@@ -1,0 +1,122 @@
+import * as Calendar from 'expo-calendar/legacy';
+import * as Contacts from 'expo-contacts/legacy';
+import { Platform } from 'react-native';
+
+import { bulkAddPeople, type CalendarMeeting } from '@/data/repository';
+
+export type ImportResult = {
+  granted: boolean;
+  /** number of new records created (people or touchpoints) */
+  count: number;
+  /** true when the platform can't provide this source (e.g. web) */
+  unavailable?: boolean;
+};
+
+export type CalendarAccess = {
+  granted: boolean;
+  /** true when the platform can't provide a calendar (e.g. web) */
+  unavailable?: boolean;
+};
+
+const isNative = Platform.OS === 'ios' || Platform.OS === 'android';
+
+/**
+ * Only count attendees from reasonably small meetings — a 30-person all-hands
+ * is a weak relationship signal, a 1:1 or small recurring sync is a strong one.
+ */
+const MAX_ATTENDEES = 8;
+
+/** Prompt for calendar access. Must be called from the foreground (UI thread). */
+export async function requestCalendarAccess(): Promise<CalendarAccess> {
+  if (!isNative) return { granted: false, unavailable: true };
+  try {
+    const { status } = await Calendar.requestCalendarPermissionsAsync();
+    return { granted: status === 'granted' };
+  } catch {
+    return { granted: false };
+  }
+}
+
+/** Read current calendar permission without prompting (safe from a background task). */
+export async function getCalendarAccess(): Promise<CalendarAccess> {
+  if (!isNative) return { granted: false, unavailable: true };
+  try {
+    const { status } = await Calendar.getCalendarPermissionsAsync();
+    return { granted: status === 'granted' };
+  } catch {
+    return { granted: false };
+  }
+}
+
+async function eventCalendarIds(): Promise<string[]> {
+  const calendars = await Calendar.getCalendarsAsync(Calendar.EntityTypes.EVENT);
+  return calendars.map((c) => c.id);
+}
+
+/**
+ * Scan a single time window and return the small-meeting attendees found in it.
+ * Bounded work suitable for one background-task slice — the caller advances the
+ * window across runs. Frequency + name/email only; event details stay on-device.
+ */
+export async function scanCalendarWindow(
+  start: number,
+  end: number,
+): Promise<CalendarMeeting[]> {
+  if (!isNative || end <= start) return [];
+  const ids = await eventCalendarIds();
+  if (ids.length === 0) return [];
+
+  let events: Awaited<ReturnType<typeof Calendar.getEventsAsync>> = [];
+  try {
+    events = await Calendar.getEventsAsync(ids, new Date(start), new Date(end));
+  } catch {
+    return [];
+  }
+
+  const meetings: CalendarMeeting[] = [];
+  for (const event of events) {
+    const occurredAt = new Date(event.startDate as string).getTime();
+    if (Number.isNaN(occurredAt)) continue;
+
+    let attendees: Awaited<ReturnType<typeof Calendar.getAttendeesForEventAsync>> = [];
+    try {
+      attendees = await Calendar.getAttendeesForEventAsync(event.id);
+    } catch {
+      continue;
+    }
+    // Skip solo events and large broadcasts — small meetings signal closeness.
+    if (attendees.length < 2 || attendees.length > MAX_ATTENDEES) continue;
+
+    for (const a of attendees) {
+      if (a.isCurrentUser) continue;
+      const email = (a.email ?? '').trim().toLowerCase();
+      if (!email || !email.includes('@')) continue;
+      const name = a.name?.trim() || email.split('@')[0];
+      meetings.push({ email, name, occurredAt });
+    }
+  }
+  return meetings;
+}
+
+/** Pull device contacts in as Network people. No-ops gracefully if denied/unavailable. */
+export async function importContacts(limit = 500): Promise<ImportResult> {
+  if (!isNative) return { granted: false, count: 0, unavailable: true };
+  try {
+    const { status } = await Contacts.requestPermissionsAsync();
+    if (status !== 'granted') return { granted: false, count: 0 };
+
+    const { data } = await Contacts.getContactsAsync({
+      fields: [Contacts.Fields.Name],
+    });
+
+    const entries = data
+      .filter((c) => !!c.name && !!c.id)
+      .slice(0, limit)
+      .map((c) => ({ id: `contact_${c.id}`, name: c.name as string }));
+
+    const count = await bulkAddPeople(entries);
+    return { granted: true, count };
+  } catch {
+    return { granted: false, count: 0 };
+  }
+}

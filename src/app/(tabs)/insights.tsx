@@ -1,0 +1,140 @@
+import { StyleSheet, View } from 'react-native';
+
+import { Card } from '@/components/Card';
+import { Screen } from '@/components/Screen';
+import { Body, Display, DisplayEm, Eyebrow, Muted } from '@/components/Text';
+import { CircleColors, type Palette, Radius, Spacing } from '@/constants/theme';
+import { useInsights } from '@/hooks/use-dunbar-data';
+import { useColors, useThemedStyles } from '@/hooks/use-theme';
+
+type Stat = { value: string; label: string; sub: string; accent?: boolean };
+
+export default function Insights() {
+  const styles = useThemedStyles(makeStyles);
+  const c = useColors();
+  const insights = useInsights();
+  const total = insights.split.reduce((s, x) => s + x.count, 0) || 1;
+
+  const stats: Stat[] = [
+    { value: String(insights.reachOutsThisWeek), label: 'reach-outs', sub: 'this week', accent: true },
+    { value: String(insights.drifting), label: 'drifting', sub: 'need attention' },
+    {
+      value: `${insights.newFriendsGoal.current} / ${insights.newFriendsGoal.target}`,
+      label: 'new friends',
+      sub: 'goal this year',
+    },
+    { value: String(insights.sharedTrips), label: 'shared trips', sub: 'this year' },
+  ];
+
+  return (
+    <Screen tabBarPadding contentStyle={styles.content}>
+      <Eyebrow>This season</Eyebrow>
+      <Display style={styles.headline}>
+        You showed up{' '}
+        <DisplayEm>
+          {insights.reachOutsThisWeek} {insights.reachOutsThisWeek === 1 ? 'time' : 'times'}
+        </DisplayEm>{' '}
+        this week.
+      </Display>
+
+      <View style={styles.grid}>
+        {stats.map((s) => (
+          <Card key={s.label} style={styles.statCard}>
+            <Display style={[styles.statValue, s.accent && { color: c.accent }]}>
+              {s.value}
+            </Display>
+            <Body style={styles.statLabel}>{s.label}</Body>
+            <Muted style={styles.statSub}>{s.sub}</Muted>
+          </Card>
+        ))}
+      </View>
+
+      <Eyebrow style={styles.splitLabel}>How your circles split</Eyebrow>
+      <View style={styles.splitBar}>
+        {insights.split.map((seg) => (
+          <View
+            key={seg.key}
+            style={{
+              flex: seg.count / total,
+              backgroundColor: CircleColors[seg.key].color,
+            }}
+          />
+        ))}
+      </View>
+      <View style={styles.legend}>
+        {insights.split.map((seg) => (
+          <View key={seg.key} style={styles.legendItem}>
+            <View style={[styles.legendDot, { backgroundColor: CircleColors[seg.key].color }]} />
+            <Muted style={styles.legendText}>
+              {seg.label} · {seg.count}
+            </Muted>
+          </View>
+        ))}
+      </View>
+    </Screen>
+  );
+}
+
+const makeStyles = (c: Palette) =>
+  StyleSheet.create({
+  content: {
+    gap: 0,
+  },
+  headline: {
+    marginTop: Spacing.xs,
+    marginBottom: Spacing.xl,
+  },
+  grid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 12,
+  },
+  statCard: {
+    width: '47.5%',
+    flexGrow: 1,
+    gap: 4,
+    paddingVertical: 18,
+  },
+  statValue: {
+    fontSize: 34,
+    lineHeight: 38,
+  },
+  statLabel: {
+    color: c.ink,
+    fontWeight: '600',
+    fontSize: 14,
+    marginTop: 4,
+  },
+  statSub: {
+    fontSize: 12,
+  },
+  splitLabel: {
+    marginTop: Spacing.xxl,
+    marginBottom: 10,
+  },
+  splitBar: {
+    flexDirection: 'row',
+    height: 12,
+    borderRadius: Radius.pill,
+    overflow: 'hidden',
+  },
+  legend: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 14,
+    marginTop: 12,
+  },
+  legendItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  legendDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+  },
+  legendText: {
+    fontSize: 12.5,
+  },
+  });

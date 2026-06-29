@@ -1,0 +1,41 @@
+import type { CircleKey } from '@/constants/theme';
+
+export type Cadence = 'Weekly' | 'Monthly' | 'Quarterly' | 'Yearly';
+
+export type Channel = 'text' | 'call' | 'plan' | 'voice';
+
+export type Touchpoint = {
+  id: string;
+  kind: 'Texted' | 'Phone call' | 'Met up' | 'Voice note' | 'Email';
+  detail: string;
+  /** Days ago since last contact, for display + sorting */
+  daysAgo: number;
+  whenLabel: string;
+};
+
+export type Person = {
+  id: string;
+  name: string;
+  initials: string;
+  circle: CircleKey;
+  cadence: Cadence;
+  /** preferred channel verb, e.g. "usually texts" */
+  channelLabel: string;
+  /** how many days since last contact */
+  lastContactDays: number;
+  /** progress toward the next reach-out, 0..1 (1 = overdue) */
+  rhythmProgress: number;
+  /** short status note shown as a pill on Today */
+  note?: string;
+  /** tone of the note pill: 'warm' (overdue) or 'calm' */
+  noteTone?: 'warm' | 'calm';
+  touchpoints: Touchpoint[];
+  reps: { texts: number; calls: number; inPerson: number };
+};
+
+export type NewFriend = {
+  id: string;
+  name: string;
+  initials: string;
+  meta: string;
+};

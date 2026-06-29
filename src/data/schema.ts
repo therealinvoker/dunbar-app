@@ -1,0 +1,57 @@
+import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+
+import type { CircleKey } from '@/constants/theme';
+import type { Cadence, Channel, Touchpoint } from '@/data/types';
+
+export const people = sqliteTable('people', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  initials: text('initials').notNull(),
+  circle: text('circle').$type<CircleKey>().notNull(),
+  cadence: text('cadence').$type<Cadence>().notNull(),
+  channelLabel: text('channel_label').notNull().default(''),
+  email: text('email'),
+  phone: text('phone'),
+  /** epoch ms of the most recent touchpoint */
+  lastContactAt: integer('last_contact_at').notNull(),
+  note: text('note'),
+  noteTone: text('note_tone').$type<'warm' | 'calm'>(),
+  repsTexts: integer('reps_texts').notNull().default(0),
+  repsCalls: integer('reps_calls').notNull().default(0),
+  repsInPerson: integer('reps_in_person').notNull().default(0),
+  /** where this person came from: seed | contacts */
+  source: text('source').notNull().default('seed'),
+  createdAt: integer('created_at').notNull(),
+});
+
+export const touchpoints = sqliteTable('touchpoints', {
+  id: text('id').primaryKey(),
+  personId: text('person_id').notNull(),
+  kind: text('kind').$type<Touchpoint['kind']>().notNull(),
+  channel: text('channel').$type<Channel>(),
+  detail: text('detail').notNull().default(''),
+  /** epoch ms the touchpoint happened */
+  occurredAt: integer('occurred_at').notNull(),
+  /** seed | manual | calendar */
+  source: text('source').notNull().default('manual'),
+});
+
+export const newFriends = sqliteTable('new_friends', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  initials: text('initials').notNull(),
+  meta: text('meta').notNull().default(''),
+  createdAt: integer('created_at').notNull(),
+});
+
+export const settings = sqliteTable('settings', {
+  key: text('key').primaryKey(),
+  value: text('value').notNull(),
+});
+
+export type PersonRow = typeof people.$inferSelect;
+export type PersonInsert = typeof people.$inferInsert;
+export type TouchpointRow = typeof touchpoints.$inferSelect;
+export type TouchpointInsert = typeof touchpoints.$inferInsert;
+export type NewFriendRow = typeof newFriends.$inferSelect;
+export type SettingRow = typeof settings.$inferSelect;

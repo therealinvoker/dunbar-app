@@ -1,0 +1,111 @@
+import * as DocumentPicker from 'expo-document-picker';
+import { File } from 'expo-file-system';
+import { Platform } from 'react-native';
+import * as XLSX from 'xlsx';
+
+import { importSpreadsheetPeople, type SpreadsheetPerson } from '@/data/repository';
+
+export type FileImportResult = {
+  /** user dismissed the picker */
+  canceled?: boolean;
+  /** new people created */
+  count: number;
+  /** rows that had no usable name/email/phone */
+  skipped?: number;
+  /** human-readable failure reason */
+  error?: string;
+};
+
+const isNative = Platform.OS === 'ios' || Platform.OS === 'android';
+
+/** Spreadsheet mime types we let the picker surface (csv, xls, xlsx). */
+const SHEET_TYPES = [
+  'text/csv',
+  'text/comma-separated-values',
+  'application/csv',
+  'application/vnd.ms-excel',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+];
+
+const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+/** Find the first header key whose normalized form satisfies `match`. */
+function findKey(keys: string[], match: (n: string) => boolean): string | undefined {
+  return keys.find((k) => match(norm(k)));
+}
+
+function mapRows(rows: Record<string, unknown>[]): {
+  people: SpreadsheetPerson[];
+  skipped: number;
+} {
+  if (rows.length === 0) return { people: [], skipped: 0 };
+  const keys = Object.keys(rows[0]);
+
+  const nameKey = findKey(keys, (n) =>
+    ['name', 'fullname', 'contactname', 'displayname', 'contact'].includes(n),
+  );
+  const firstKey = findKey(keys, (n) => ['firstname', 'first', 'givenname'].includes(n));
+  const lastKey = findKey(keys, (n) => ['lastname', 'last', 'surname', 'familyname'].includes(n));
+  const emailKey = findKey(keys, (n) => n.includes('email') || n === 'mail');
+  const phoneKey = findKey(
+    keys,
+    (n) =>
+      n.includes('phone') ||
+      n.includes('mobile') ||
+      n.includes('cell') ||
+      n === 'tel' ||
+      n.includes('telephone'),
+  );
+
+  const cell = (row: Record<string, unknown>, key?: string) =>
+    key && row[key] != null ? String(row[key]).trim() : '';
+
+  let skipped = 0;
+  const people: SpreadsheetPerson[] = [];
+  for (const row of rows) {
+    const name =
+      cell(row, nameKey) || [cell(row, firstKey), cell(row, lastKey)].filter(Boolean).join(' ');
+    const email = cell(row, emailKey);
+    const phone = cell(row, phoneKey);
+    if (!name && !email && !phone) {
+      skipped += 1;
+      continue;
+    }
+    people.push({ name, email: email || undefined, phone: phone || undefined });
+  }
+  return { people, skipped };
+}
+
+/**
+ * Let the user pick a CSV/XLS/Google-Sheets export, parse it, map the
+ * name/email/phone columns, and import the contacts. Everything is parsed
+ * on-device; the file is never uploaded anywhere.
+ */
+export async function importFromFile(): Promise<FileImportResult> {
+  if (!isNative) return { count: 0, error: 'Not available on this device' };
+  try {
+    const picked = await DocumentPicker.getDocumentAsync({
+      type: SHEET_TYPES,
+      copyToCacheDirectory: true,
+      multiple: false,
+    });
+    if (picked.canceled || !picked.assets?.length) return { canceled: true, count: 0 };
+
+    const asset = picked.assets[0];
+    const base64 = await new File(asset.uri).base64();
+    const workbook = XLSX.read(base64, { type: 'base64' });
+    const sheet = workbook.Sheets[workbook.SheetNames[0]];
+    if (!sheet) return { count: 0, error: 'That file had no readable sheet' };
+
+    const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '' });
+    const { people, skipped } = mapRows(rows);
+    if (people.length === 0) {
+      return { count: 0, skipped, error: 'No name, email, or phone columns found' };
+    }
+
+    const count = await importSpreadsheetPeople(people);
+    return { count, skipped };
+  } catch {
+    return { count: 0, error: "Couldn't read that file" };
+  }
+}

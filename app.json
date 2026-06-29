@@ -1,23 +1,38 @@
 {
   "expo": {
-    "name": "dunbar-app",
+    "name": "Dunbar",
     "slug": "dunbar-app",
+    "owner": "therealinvoker",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "dunbarapp",
     "userInterfaceStyle": "automatic",
+    "backgroundColor": "#F4EEE3",
     "ios": {
-      "icon": "./assets/expo.icon"
+      "bundleIdentifier": "com.dunbarapp.mobile",
+      "infoPlist": {
+        "NSContactsUsageDescription": "Dunbar uses your contacts to map the people in your circles. Your contacts never leave your device.",
+        "NSCalendarsUsageDescription": "Dunbar reads your calendar to count meet-ups with people you care about. Event details never leave your device.",
+        "NSCalendarsFullAccessUsageDescription": "Dunbar reads your calendar to count meet-ups with people you care about. Event details never leave your device.",
+        "ITSAppUsesNonExemptEncryption": false
+      }
     },
     "android": {
+      "package": "com.dunbarapp.mobile",
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
+        "backgroundColor": "#F4EEE3",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
         "backgroundImage": "./assets/images/android-icon-background.png",
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
-      "predictiveBackGestureEnabled": false
+      "predictiveBackGestureEnabled": false,
+      "permissions": [
+        "android.permission.READ_CONTACTS",
+        "android.permission.READ_CALENDAR",
+        "android.permission.WRITE_CONTACTS",
+        "android.permission.WRITE_CALENDAR"
+      ]
     },
     "web": {
       "output": "static",
@@ -28,17 +43,38 @@
       [
         "expo-splash-screen",
         {
-          "backgroundColor": "#208AEF",
+          "backgroundColor": "#F4EEE3",
           "android": {
             "image": "./assets/images/splash-icon.png",
             "imageWidth": 76
           }
         }
-      ]
+      ],
+      "expo-sqlite",
+      [
+        "expo-contacts",
+        {
+          "contactsPermission": "Dunbar uses your contacts to map the people in your circles. Your contacts never leave your device."
+        }
+      ],
+      [
+        "expo-calendar",
+        {
+          "calendarPermission": "Dunbar reads your calendar to count meet-ups with people you care about. Event details never leave your device."
+        }
+      ],
+      "expo-notifications",
+      "expo-background-task"
     ],
     "experiments": {
       "typedRoutes": true,
       "reactCompiler": true
+    },
+    "extra": {
+      "router": {},
+      "eas": {
+        "projectId": "ac60ac08-22f5-4dce-bcd1-db4be6d31408"
+      }
     }
   }
 }

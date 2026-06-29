@@ -1,0 +1,91 @@
+import { View } from 'react-native';
+import Svg, { Circle, G, Text as SvgText } from 'react-native-svg';
+
+import { Fonts } from '@/constants/theme';
+import { useColors } from '@/hooks/use-theme';
+
+export type Ring = {
+  label: string;
+  /** outer radius as a fraction of the max radius (0..1) */
+  r: number;
+  color?: string;
+};
+
+type Props = {
+  size?: number;
+  rings: Ring[];
+  /** label for the center node */
+  centerLabel?: string;
+  /**
+   * Place each label one ring further out (in the band toward the next-larger
+   * ring) so the innermost label clears the center "You" node.
+   */
+  labelOutset?: boolean;
+};
+
+/**
+ * Concentric "Dunbar circles" diagram. Rings are drawn outer -> inner (the
+ * `rings` prop is expected outermost-first) with a filled terracotta "You" node
+ * at the center. Labels sit near the top of each ring.
+ */
+export function CirclesDiagram({
+  size = 320,
+  rings,
+  centerLabel = 'You',
+  labelOutset = false,
+}: Props) {
+  const c = useColors();
+  const cx = size / 2;
+  const cy = size / 2;
+  // Leave headroom at the top so the outermost ring's label isn't clipped.
+  const maxR = size / 2 - 22;
+  const centerR = maxR * 0.16;
+
+  return (
+    <View style={{ width: size, height: size }}>
+      <Svg width={size} height={size}>
+        {rings.map((ring, i) => {
+          const r = maxR * ring.r;
+          // By default the label hugs the inside-top of its own ring. With
+          // `labelOutset`, seat each label just above its own ring line at 12
+          // o'clock; because every ring has a different radius the labels fan
+          // out evenly, and the innermost label clears the center "You" node.
+          const labelY = labelOutset ? cy - r - 5 : cy - r + 14;
+          return (
+            <G key={`${ring.label}-${i}`}>
+              <Circle
+                cx={cx}
+                cy={cy}
+                r={r}
+                stroke={ring.color ?? c.faintest}
+                strokeWidth={1.4}
+                fill="none"
+                opacity={0.55}
+              />
+              <SvgText
+                x={cx}
+                y={labelY}
+                fill={ring.color ?? c.faint}
+                fontSize={12}
+                fontWeight="600"
+                textAnchor="middle">
+                {ring.label}
+              </SvgText>
+            </G>
+          );
+        })}
+
+        <Circle cx={cx} cy={cy} r={centerR} fill={c.accent} />
+        <SvgText
+          x={cx}
+          y={cy + 5}
+          fill={c.white}
+          fontSize={15}
+          fontFamily={Fonts.serif}
+          textAnchor="middle">
+          {centerLabel}
+        </SvgText>
+      </Svg>
+    </View>
+  );
+}

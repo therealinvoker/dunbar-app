@@ -1,14 +1,24 @@
-/**
- * Learn more about light and dark modes:
- * https://docs.expo.dev/guides/color-schemes/
- */
+import { useMemo } from 'react';
+import { useColorScheme } from 'react-native';
 
-import { Colors } from '@/constants/theme';
-import { useColorScheme } from '@/hooks/use-color-scheme';
+import { DarkColors, LightColors, type Palette } from '@/constants/theme';
 
-export function useTheme() {
+/** Resolve the active color palette from the system (light/dark) color scheme. */
+export function useColors(): Palette {
   const scheme = useColorScheme();
-  const theme = scheme === 'unspecified' ? 'light' : scheme;
+  return scheme === 'dark' ? DarkColors : LightColors;
+}
 
-  return Colors[theme];
+/** True when the system is currently in dark mode. */
+export function useIsDark(): boolean {
+  return useColorScheme() === 'dark';
+}
+
+/**
+ * Build a memoized StyleSheet from a palette-aware factory. Pass a module-scope
+ * factory (stable identity) so styles only rebuild when the palette changes.
+ */
+export function useThemedStyles<T>(factory: (c: Palette) => T): T {
+  const colors = useColors();
+  return useMemo(() => factory(colors), [factory, colors]);
 }

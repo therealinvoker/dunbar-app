@@ -1,3 +1,29 @@
-# Expo HAS CHANGED
+# AGENTS.md
 
-Read the exact versioned docs at https://docs.expo.dev/versions/v56.0.0/ before writing any code.
+## ⚠️ Expo SDK 56 (Navigation)
+- `expo-router` does not use `@react-navigation/*`. Use **`expo-router/js-tabs`** for custom tab bars.
+- Refer to [Expo 56 Docs](https://docs.expo.dev/versions/v56.0.0/) for unfamiliar APIs; do not guess based on previous versions.
+
+## Architecture Rules
+1.  **Data Gateway:** All data access must flow through `src/data/repository.ts` and its associated hooks in `src/hooks/use-dunbar-data.ts`. Do **not** import `db`, Drizzle, or `expo-sqlite` in components.
+2.  **Web Fallback:** `src/data/db.ts` is null on web. All repository functions must handle `db === null` by returning mock data (from `@/data/mock`) or a no-op. 
+3.  **Rhythm Logic:** Pure math/logic for calculations must stay in `src/lib/rhythm.ts`. No I/O allowed there.
+4.  **Reactivity:** Updates go through the repository; state updates occur via the `store_v` mechanism in `store.ts`. Do not implement ad-hoc refetching.
+5.  **Styling:** Use defined colors and spacing from `@/constants/theme`. No hardcoded hex values or raw `<Text>` tags (use components in `src/components/Text.tsx`).
+
+## Development Workflow
+- **New Features:** 
+    - Routes: `src/app/`
+    - Data Logic: `src/data/repository.ts` & `src/hooks/use-dunbar-data.ts`
+    - DB Changes: Update both `src/data/schema.ts` and the DDL string in `src/data/db.ts`.
+- **Sync:** Updates to schema require corresponding updates in `src/data/seed.ts`.
+
+## Verification (Mandatory)
+Run these before declaring a task complete:
+```bash
+npx tsc --noEmit
+npx expo export --platform ios --output-dir /tmp/dunbar-export
+```
+
+## Stubs (DO NOT ATTEMPT TO FIX)
+- **Gmail / Apple Authentication:** These are intentionally stubbed. Do not attempt to implement these unless explicitly asked by the user with provided credentials.

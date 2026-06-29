@@ -1,0 +1,90 @@
+import { eq } from 'drizzle-orm';
+
+import { db, expoDb } from '@/data/db';
+import * as schema from '@/data/schema';
+import { NEW_FRIENDS, PEOPLE } from '@/data/mock';
+import { DAY_MS } from '@/lib/rhythm';
+
+export const SETTINGS_DEFAULTS = {
+  seeded: '1',
+  daily_reachouts_enabled: '1',
+  daily_reachout_hour: '9',
+  paused: '0',
+  new_friends_target: '5',
+  onboarding_complete: '0',
+} as const;
+
+function alreadySeeded(): boolean {
+  if (!db) return true;
+  const row = db
+    .select()
+    .from(schema.settings)
+    .where(eq(schema.settings.key, 'seeded'))
+    .get();
+  return row?.value === '1';
+}
+
+/**
+ * Populate the database from the existing mock data on first launch. Idempotent:
+ * guarded by the `seeded` setting and wrapped in a single transaction.
+ */
+export function seedIfNeeded(): void {
+  if (!db || !expoDb) return;
+  if (alreadySeeded()) return;
+
+  const database = db;
+  const now = Date.now();
+
+  expoDb.withTransactionSync(() => {
+    for (const p of PEOPLE) {
+      const lastContactAt = now - p.lastContactDays * DAY_MS;
+      database.insert(schema.people)
+        .values({
+          id: p.id,
+          name: p.name,
+          initials: p.initials,
+          circle: p.circle,
+          cadence: p.cadence,
+          channelLabel: p.channelLabel,
+          lastContactAt,
+          note: p.note ?? null,
+          noteTone: p.noteTone ?? null,
+          repsTexts: p.reps.texts,
+          repsCalls: p.reps.calls,
+          repsInPerson: p.reps.inPerson,
+          source: 'seed',
+          createdAt: now,
+        })
+        .run();
+
+      for (const t of p.touchpoints) {
+        database.insert(schema.touchpoints)
+          .values({
+            id: `${p.id}-${t.id}`,
+            personId: p.id,
+            kind: t.kind,
+            detail: t.detail,
+            occurredAt: now - t.daysAgo * DAY_MS,
+            source: 'seed',
+          })
+          .run();
+      }
+    }
+
+    for (const nf of NEW_FRIENDS) {
+      database.insert(schema.newFriends)
+        .values({
+          id: nf.id,
+          name: nf.name,
+          initials: nf.initials,
+          meta: nf.meta,
+          createdAt: now,
+        })
+        .run();
+    }
+
+    for (const [key, value] of Object.entries(SETTINGS_DEFAULTS)) {
+      database.insert(schema.settings).values({ key, value }).run();
+    }
+  });
+}

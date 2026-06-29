@@ -1,0 +1,97 @@
+import { drizzle } from 'drizzle-orm/expo-sqlite';
+import { openDatabaseSync } from 'expo-sqlite';
+
+import * as schema from '@/data/schema';
+
+const DATABASE_NAME = 'dunbar.db';
+
+/**
+ * On web, expo-sqlite needs a WASM build that isn't bundled by `expo export`.
+ * We only open a real database on native; the repository falls back to mock
+ * data when this is null so the app still renders in a browser.
+ */
+const isWeb = typeof navigator !== 'undefined' && navigator.product === 'ReactNativeWeb';
+
+export const expoDb = isWeb
+  ? null
+  : openDatabaseSync(DATABASE_NAME, { enableChangeListener: true });
+
+export const db = expoDb ? drizzle(expoDb, { schema }) : null;
+
+export const hasDatabase = db !== null;
+
+const DDL = `
+CREATE TABLE IF NOT EXISTS people (
+  id TEXT PRIMARY KEY NOT NULL,
+  name TEXT NOT NULL,
+  initials TEXT NOT NULL,
+  circle TEXT NOT NULL,
+  cadence TEXT NOT NULL,
+  channel_label TEXT NOT NULL DEFAULT '',
+  email TEXT,
+  phone TEXT,
+  last_contact_at INTEGER NOT NULL,
+  note TEXT,
+  note_tone TEXT,
+  reps_texts INTEGER NOT NULL DEFAULT 0,
+  reps_calls INTEGER NOT NULL DEFAULT 0,
+  reps_in_person INTEGER NOT NULL DEFAULT 0,
+  source TEXT NOT NULL DEFAULT 'seed',
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS touchpoints (
+  id TEXT PRIMARY KEY NOT NULL,
+  person_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  channel TEXT,
+  detail TEXT NOT NULL DEFAULT '',
+  occurred_at INTEGER NOT NULL,
+  source TEXT NOT NULL DEFAULT 'manual'
+);
+
+CREATE INDEX IF NOT EXISTS touchpoints_person_idx ON touchpoints (person_id);
+CREATE INDEX IF NOT EXISTS touchpoints_occurred_idx ON touchpoints (occurred_at);
+
+CREATE TABLE IF NOT EXISTS new_friends (
+  id TEXT PRIMARY KEY NOT NULL,
+  name TEXT NOT NULL,
+  initials TEXT NOT NULL,
+  meta TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY NOT NULL,
+  value TEXT NOT NULL
+);
+`;
+
+/** Add a column to an existing table only if it isn't already present. */
+function ensureColumn(table: string, column: string, decl: string): void {
+  if (!expoDb) return;
+  const cols = expoDb.getAllSync<{ name: string }>(`PRAGMA table_info(${table})`);
+  if (!cols.some((c) => c.name === column)) {
+    expoDb.execSync(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`);
+  }
+}
+
+/** Create tables if they don't exist. Safe to call repeatedly. */
+export function createSchema(): void {
+  if (!expoDb) return;
+  expoDb.execSync(DDL);
+  // Migrations for installs created before these columns existed.
+  ensureColumn('people', 'email', 'TEXT');
+  ensureColumn('people', 'phone', 'TEXT');
+}
+
+/** Drop every table so the next schema + seed pass behaves like a fresh install. */
+export function dropAllTables(): void {
+  if (!expoDb) return;
+  expoDb.execSync(`
+DROP TABLE IF EXISTS touchpoints;
+DROP TABLE IF EXISTS people;
+DROP TABLE IF EXISTS new_friends;
+DROP TABLE IF EXISTS settings;
+`);
+}

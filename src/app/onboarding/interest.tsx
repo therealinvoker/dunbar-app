@@ -1,0 +1,85 @@
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import { StyleSheet, View } from 'react-native';
+import Animated, { FadeInDown, ZoomIn } from 'react-native-reanimated';
+
+import { Button } from '@/components/Button';
+import { Screen } from '@/components/Screen';
+import { Body, Display, DisplayEm, Eyebrow } from '@/components/Text';
+import { type Palette, Spacing } from '@/constants/theme';
+import { useThemedStyles } from '@/hooks/use-theme';
+import type { InterestSource } from '@/lib/interest';
+
+const LABELS: Record<InterestSource, string> = {
+  gmail: 'Gmail / Outlook',
+  instagram: 'Instagram',
+};
+
+export default function Interest() {
+  const styles = useThemedStyles(makeStyles);
+  const router = useRouter();
+  const { source } = useLocalSearchParams<{ source?: InterestSource }>();
+  const name = source && source in LABELS ? LABELS[source] : 'that';
+
+  return (
+    <Screen scroll={false} contentStyle={styles.content}>
+      <View style={styles.top}>
+        <Animated.View entering={ZoomIn.duration(420)} style={styles.check}>
+          <Display style={styles.checkMark}>✓</Display>
+        </Animated.View>
+        <Animated.View entering={FadeInDown.delay(180).duration(500)} style={styles.copy}>
+          <Eyebrow>You're on the list</Eyebrow>
+          <Display style={styles.headline}>
+            Thanks for your <DisplayEm>interest.</DisplayEm>
+          </Display>
+          <Body style={styles.body}>
+            {name} sync isn't ready yet — but noting your interest helps us decide what to build
+            next. We'll let you know the moment it's available.
+          </Body>
+        </Animated.View>
+      </View>
+
+      <Button label="Back to sources" variant="outline" onPress={() => router.back()} />
+    </Screen>
+  );
+}
+
+const makeStyles = (c: Palette) =>
+  StyleSheet.create({
+    content: {
+      flexGrow: 1,
+      justifyContent: 'space-between',
+      paddingVertical: Spacing.xxl,
+    },
+    top: {
+      flex: 1,
+      justifyContent: 'center',
+      alignItems: 'center',
+      gap: Spacing.xl,
+    },
+    check: {
+      width: 76,
+      height: 76,
+      borderRadius: 38,
+      backgroundColor: c.sage,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    checkMark: {
+      color: c.white,
+      fontSize: 38,
+      lineHeight: 44,
+    },
+    copy: {
+      alignItems: 'center',
+      gap: Spacing.sm,
+    },
+    headline: {
+      textAlign: 'center',
+      fontSize: 32,
+      lineHeight: 38,
+    },
+    body: {
+      textAlign: 'center',
+      paddingHorizontal: Spacing.md,
+    },
+  });
