@@ -16,6 +16,11 @@
     }
   },
   "submit": {
-    "production": {}
+    "production": {
+      "ios": {
+        "appleId": "ryanh@hootsuite.com",
+        "appleTeamId": "9X293F5QVH"
+      }
+    }
   }
 }
