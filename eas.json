@@ -19,7 +19,8 @@
     "production": {
       "ios": {
         "appleId": "ryanh@hootsuite.com",
-        "appleTeamId": "9X293F5QVH"
+        "appleTeamId": "9X293F5QVH",
+        "ascAppId": "6785679511"
       }
     }
   }
