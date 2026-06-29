@@ -12,6 +12,7 @@
     "ios": {
       "bundleIdentifier": "com.dunbarapp.mobile",
       "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false,
         "NSContactsUsageDescription": "Dunbar uses your contacts to map the people in your circles. Your contacts never leave your device.",
         "NSCalendarsUsageDescription": "Dunbar reads your calendar to count meet-ups with people you care about. Event details never leave your device.",
         "NSCalendarsFullAccessUsageDescription": "Dunbar reads your calendar to count meet-ups with people you care about. Event details never leave your device.",
