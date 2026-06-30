@@ -53,8 +53,8 @@ const CADENCE_WORD: Record<CircleKey, string> = {
 };
 
 const UNDO_MS = 4000;
-/** Compact nested-circle diagram size for the header (down from the original ~320). */
-const DIAGRAM_SIZE = 140;
+/** Compact nested-circle diagram size; sized to fit the narrow 1/3 header column. */
+const DIAGRAM_SIZE = 104;
 /** Ring radii (fraction of max) for the four rhythm circles, outermost → innermost. */
 const RING_RADIUS: Record<'acquaintances' | 'friends' | 'close' | 'inner', number> = {
   acquaintances: 1,
@@ -158,9 +158,10 @@ export default function Circles() {
     [N, W, tx, startTx],
   );
 
-  // Outermost (acquaintances) → innermost (inner); label each ring with its headcount.
+  // Outermost (acquaintances) → innermost (inner). Labels are intentionally blank
+  // so the header reads as clean concentric rings (counts live in the dots/pages).
   const rings = (['acquaintances', 'friends', 'close', 'inner'] as const).map((key) => ({
-    label: String(counts[key]),
+    label: '',
     r: RING_RADIUS[key],
     color: CircleColors[key].color,
   }));
@@ -443,7 +444,7 @@ const makeStyles = (c: Palette) =>
       gap: Spacing.md,
     },
     copyCol: {
-      flex: 1,
+      flex: 2,
     },
     count: {
       marginTop: Spacing.xs,
@@ -454,6 +455,7 @@ const makeStyles = (c: Palette) =>
       color: c.muted,
     },
     diagramCol: {
+      flex: 1,
       alignItems: 'center',
       justifyContent: 'center',
     },
