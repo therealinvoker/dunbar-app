@@ -26,14 +26,14 @@ import Animated, {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Avatar } from '@/components/Avatar';
-import { Body, Eyebrow, Muted, Title } from '@/components/Text';
+import { CirclesDiagram } from '@/components/CirclesDiagram';
+import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
 import {
   CIRCLE_KEYS,
   CircleColors,
   type CircleKey,
   type Palette,
   Radius,
-  RING_KEYS,
   Spacing,
 } from '@/constants/theme';
 import { setCircle } from '@/data/repository';
@@ -53,6 +53,15 @@ const CADENCE_WORD: Record<CircleKey, string> = {
 };
 
 const UNDO_MS = 4000;
+/** Compact nested-circle diagram size for the header (down from the original ~320). */
+const DIAGRAM_SIZE = 140;
+/** Ring radii (fraction of max) for the four rhythm circles, outermost → innermost. */
+const RING_RADIUS: Record<'acquaintances' | 'friends' | 'close' | 'inner', number> = {
+  acquaintances: 1,
+  friends: 0.72,
+  close: 0.48,
+  inner: 0.28,
+};
 /** Fixed row geometry so the (potentially huge) lists can use getItemLayout. */
 const CARD_HEIGHT = 66;
 const CARD_GAP = 10;
@@ -149,6 +158,13 @@ export default function Circles() {
     [N, W, tx, startTx],
   );
 
+  // Outermost (acquaintances) → innermost (inner); label each ring with its headcount.
+  const rings = (['acquaintances', 'friends', 'close', 'inner'] as const).map((key) => ({
+    label: String(counts[key]),
+    r: RING_RADIUS[key],
+    color: CircleColors[key].color,
+  }));
+
   const rowStyle = useAnimatedStyle(() => ({ transform: [{ translateX: tx.value }] }));
 
   const renderCard = useCallback(
@@ -169,35 +185,17 @@ export default function Circles() {
   return (
     <View style={[styles.root, { paddingTop: insets.top + Spacing.lg }]}>
       <View style={styles.header}>
-        <Eyebrow>Your circles</Eyebrow>
-        <Muted style={styles.summary}>
-          {people.length} {people.length === 1 ? 'person' : 'people'} · four rhythms
-        </Muted>
-
-        <View style={styles.grid}>
-          {RING_KEYS.map((key) => {
-            const meta = CircleColors[key];
-            const idx = ORDER.indexOf(key);
-            const active = idx === page;
-            return (
-              <Pressable
-                key={key}
-                onPress={() => goTo(idx)}
-                style={styles.cell}
-                accessibilityRole="button"
-                accessibilityLabel={`Show ${meta.label}, ${counts[key]} people`}>
-                <View style={[styles.cellInner, active && styles.cellActive]}>
-                  <View style={[styles.ring, { borderColor: meta.color }]} />
-                  <View style={styles.cellText}>
-                    <Title style={styles.cellLabel} numberOfLines={1}>
-                      {meta.label}
-                    </Title>
-                    <Muted style={styles.cellCount}>{counts[key]}</Muted>
-                  </View>
-                </View>
-              </Pressable>
-            );
-          })}
+        <View style={styles.topRow}>
+          <View style={styles.copyCol}>
+            <Eyebrow>Your circles</Eyebrow>
+            <Display style={styles.count}>
+              {people.length} {people.length === 1 ? 'person' : 'people'}
+            </Display>
+            <Muted style={styles.subtitle}>four rhythms</Muted>
+          </View>
+          <View style={styles.diagramCol}>
+            <CirclesDiagram rings={rings} size={DIAGRAM_SIZE} labelOutset />
+          </View>
         </View>
 
         <Muted style={styles.tagline}>
@@ -439,51 +437,25 @@ const makeStyles = (c: Palette) =>
     header: {
       paddingHorizontal: Spacing.xl,
     },
-    summary: {
-      marginTop: Spacing.xs,
-      fontSize: 13,
-      color: c.inkSecondary,
-    },
-    grid: {
-      flexDirection: 'row',
-      flexWrap: 'wrap',
-      marginTop: Spacing.md,
-      marginHorizontal: -4,
-    },
-    cell: {
-      width: '50%',
-      padding: 4,
-    },
-    cellInner: {
+    topRow: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 10,
-      paddingVertical: 8,
-      paddingHorizontal: 10,
-      borderRadius: Radius.md,
-      borderWidth: 1,
-      borderColor: 'transparent',
+      gap: Spacing.md,
     },
-    cellActive: {
-      backgroundColor: c.surfaceAlt,
-      borderColor: c.border,
-    },
-    ring: {
-      width: 24,
-      height: 24,
-      borderRadius: 12,
-      borderWidth: 3,
-    },
-    cellText: {
+    copyCol: {
       flex: 1,
     },
-    cellLabel: {
-      fontSize: 13,
+    count: {
+      marginTop: Spacing.xs,
     },
-    cellCount: {
-      fontSize: 11.5,
-      color: c.faint,
-      fontWeight: '600',
+    subtitle: {
+      marginTop: 2,
+      fontSize: 13,
+      color: c.muted,
+    },
+    diagramCol: {
+      alignItems: 'center',
+      justifyContent: 'center',
     },
     tagline: {
       marginTop: Spacing.md,
