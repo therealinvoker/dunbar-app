@@ -1,25 +1,36 @@
+import * as Clipboard from 'expo-clipboard';
 import { useRouter } from 'expo-router';
-import { StyleSheet, Text, View } from 'react-native';
+import { SymbolView } from 'expo-symbols';
+import { useState } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { Button } from '@/components/Button';
 import { Screen } from '@/components/Screen';
 import { Body, Display, DisplayEm, Eyebrow, Muted } from '@/components/Text';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
-import { useThemedStyles } from '@/hooks/use-theme';
+import { useColors, useThemedStyles } from '@/hooks/use-theme';
 
-// TODO: Publish the helper to npm as `dunbar-messages-helper` so this command
-// works for external users. Until then it only runs from a local checkout.
-const HELPER_COMMAND = 'npx dunbar-messages-helper';
+// TODO: Publish the helper to npm as `dunbar-app` so this command works for
+// external users. Until then it only runs from a local checkout.
+const HELPER_COMMAND = 'npx dunbar-app';
 
 const STEPS = [
-  'On your Mac, open Terminal and run the command below. (Terminal needs Full Disk Access — enable it in System Settings → Privacy & Security → Full Disk Access, the same as the README.)',
-  'It reads your Messages history locally — frequency and last-contacted only, never the message text — then prints a QR code.',
+  'On your Mac, open Terminal and run:',
+  'We find and rank the friends you message most frequently.',
   'Scan that QR with this iPhone (both devices on the same Wi-Fi) to import automatically. No AirDrop, no files.',
 ];
 
 export default function MessagesHelper() {
   const styles = useThemedStyles(makeStyles);
+  const c = useColors();
   const router = useRouter();
+  const [copied, setCopied] = useState(false);
+
+  const copyCommand = async () => {
+    await Clipboard.setStringAsync(HELPER_COMMAND);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
+  };
 
   return (
     <Screen contentStyle={styles.content}>
@@ -29,9 +40,8 @@ export default function MessagesHelper() {
           Add Messages from your <DisplayEm>Mac.</DisplayEm>
         </Display>
         <Body>
-          iOS sandboxing means Dunbar can't read iMessage directly. Instead, a tiny Mac helper reads
-          your Messages history locally and hands it straight to this iPhone over your Wi-Fi —
-          frequency and last-contacted only, never the message text.
+          A tiny Mac helper reads your Messages history locally and hands it straight to this iPhone
+          over your Wi-Fi — frequency and last-contacted only, never the message text.
         </Body>
 
         <View style={styles.steps}>
@@ -40,19 +50,31 @@ export default function MessagesHelper() {
               <View style={styles.stepNum}>
                 <Body style={styles.stepNumText}>{i + 1}</Body>
               </View>
-              <Body style={styles.stepText}>{step}</Body>
+              <View style={styles.stepBody}>
+                <Body>{step}</Body>
+                {i === 0 ? (
+                  <View style={styles.codeBlock}>
+                    <Text selectable style={styles.codeText}>
+                      {HELPER_COMMAND}
+                    </Text>
+                    <Pressable
+                      onPress={copyCommand}
+                      hitSlop={10}
+                      accessibilityRole="button"
+                      accessibilityLabel={copied ? 'Command copied' : 'Copy command'}
+                      style={styles.copyButton}>
+                      <SymbolView
+                        name={copied ? 'checkmark' : 'doc.on.doc'}
+                        size={18}
+                        tintColor={copied ? c.sage : c.muted}
+                      />
+                    </Pressable>
+                  </View>
+                ) : null}
+              </View>
             </View>
           ))}
         </View>
-
-        <View style={styles.codeBlock}>
-          {/* No clipboard module is installed in this project, so the command is
-              long-press selectable rather than copied by a button. */}
-          <Text selectable style={styles.codeText}>
-            {HELPER_COMMAND}
-          </Text>
-        </View>
-        <Muted style={styles.note}>Long-press the command to copy it.</Muted>
 
         <Muted style={styles.note}>
           Prefer to do it by hand? Spreadsheet import still works as a manual fallback — export a CSV
@@ -79,8 +101,9 @@ const makeStyles = (c: Palette) =>
       marginTop: Spacing.xs,
     },
     steps: {
-      gap: Spacing.sm,
-      marginTop: Spacing.sm,
+      gap: Spacing.lg,
+      marginTop: Spacing.md,
+      paddingVertical: Spacing.sm,
     },
     step: {
       flexDirection: 'row',
@@ -100,22 +123,30 @@ const makeStyles = (c: Palette) =>
       fontWeight: '700',
       fontSize: 13,
     },
-    stepText: {
+    stepBody: {
       flex: 1,
+      gap: 8,
     },
     codeBlock: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: Spacing.md,
       backgroundColor: c.surfaceAlt,
       borderWidth: 1,
       borderColor: c.borderStrong,
       borderRadius: Radius.md,
       paddingVertical: Spacing.md,
       paddingHorizontal: Spacing.lg,
-      marginTop: Spacing.xs,
+      marginTop: 2,
     },
     codeText: {
+      flex: 1,
       fontFamily: 'Courier',
       fontSize: 15,
       color: c.ink,
+    },
+    copyButton: {
+      padding: 2,
     },
     note: {
       fontSize: 12.5,
