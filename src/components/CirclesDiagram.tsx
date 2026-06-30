@@ -21,6 +21,12 @@ type Props = {
    * ring) so the innermost label clears the center "You" node.
    */
   labelOutset?: boolean;
+  /** Margin (px) reserved around the rings; smaller fills the box at compact sizes. */
+  edgePadding?: number;
+  /** Center disc radius as a fraction of the max ring radius. */
+  centerRadiusFactor?: number;
+  /** Font size of the center label; lower it to fit inside a small center disc. */
+  centerLabelFontSize?: number;
 };
 
 /**
@@ -33,13 +39,16 @@ export function CirclesDiagram({
   rings,
   centerLabel = 'You',
   labelOutset = false,
+  edgePadding = 22,
+  centerRadiusFactor = 0.16,
+  centerLabelFontSize = 15,
 }: Props) {
   const c = useColors();
   const cx = size / 2;
   const cy = size / 2;
   // Leave headroom at the top so the outermost ring's label isn't clipped.
-  const maxR = size / 2 - 22;
-  const centerR = maxR * 0.16;
+  const maxR = size / 2 - edgePadding;
+  const centerR = maxR * centerRadiusFactor;
 
   return (
     <View style={{ width: size, height: size }}>
@@ -78,9 +87,9 @@ export function CirclesDiagram({
         <Circle cx={cx} cy={cy} r={centerR} fill={c.accent} />
         <SvgText
           x={cx}
-          y={cy + 5}
+          y={cy + centerLabelFontSize / 3}
           fill={c.white}
-          fontSize={15}
+          fontSize={centerLabelFontSize}
           fontFamily={Fonts.serif}
           textAnchor="middle">
           {centerLabel}

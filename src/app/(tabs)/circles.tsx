@@ -53,8 +53,8 @@ const CADENCE_WORD: Record<CircleKey, string> = {
 };
 
 const UNDO_MS = 4000;
-/** Compact nested-circle diagram size; sized to fit the narrow 1/3 header column. */
-const DIAGRAM_SIZE = 104;
+/** Compact nested-circle diagram size for the header (down from the original ~320). */
+const DIAGRAM_SIZE = 116;
 /** Ring radii (fraction of max) for the four rhythm circles, outermost → innermost. */
 const RING_RADIUS: Record<'acquaintances' | 'friends' | 'close' | 'inner', number> = {
   acquaintances: 1,
@@ -195,7 +195,13 @@ export default function Circles() {
             <Muted style={styles.subtitle}>four rhythms</Muted>
           </View>
           <View style={styles.diagramCol}>
-            <CirclesDiagram rings={rings} size={DIAGRAM_SIZE} labelOutset />
+            <CirclesDiagram
+              rings={rings}
+              size={DIAGRAM_SIZE}
+              edgePadding={6}
+              centerRadiusFactor={0.24}
+              centerLabelFontSize={11}
+            />
           </View>
         </View>
 
@@ -442,9 +448,10 @@ const makeStyles = (c: Palette) =>
       flexDirection: 'row',
       alignItems: 'center',
       gap: Spacing.md,
+      marginBottom: Spacing.xs,
     },
     copyCol: {
-      flex: 2,
+      flex: 1,
     },
     count: {
       marginTop: Spacing.xs,
@@ -454,8 +461,9 @@ const makeStyles = (c: Palette) =>
       fontSize: 13,
       color: c.muted,
     },
+    // Auto-width so the diagram hugs the right edge at the screen's padding inset
+    // instead of floating in the middle of a wide flexed column.
     diagramCol: {
-      flex: 1,
       alignItems: 'center',
       justifyContent: 'center',
     },
