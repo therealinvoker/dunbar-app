@@ -1,0 +1,167 @@
+import { useEffect, useState } from 'react';
+import {
+  type KeyboardTypeOptions,
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  Pressable,
+  StyleSheet,
+  TextInput,
+  View,
+} from 'react-native';
+
+import { type Palette, Radius, Spacing } from '@/constants/theme';
+import { useColors, useThemedStyles } from '@/hooks/use-theme';
+import { Body, Title } from '@/components/Text';
+
+type Props = {
+  visible: boolean;
+  title: string;
+  message?: string;
+  placeholder?: string;
+  initialValue?: string;
+  submitLabel?: string;
+  keyboardType?: KeyboardTypeOptions;
+  autoCapitalize?: 'none' | 'sentences' | 'words' | 'characters';
+  onCancel: () => void;
+  onSubmit: (value: string) => void;
+};
+
+/**
+ * A small, theme-aware text-input dialog that works on both iOS and Android
+ * (unlike `Alert.prompt`, which is iOS-only). Submitting trims the value and
+ * is disabled when empty.
+ */
+export function InputDialog({
+  visible,
+  title,
+  message,
+  placeholder,
+  initialValue = '',
+  submitLabel = 'Save',
+  keyboardType = 'default',
+  autoCapitalize = 'none',
+  onCancel,
+  onSubmit,
+}: Props) {
+  const styles = useThemedStyles(makeStyles);
+  const c = useColors();
+  const [value, setValue] = useState(initialValue);
+
+  // Reset the field each time the dialog is (re)opened.
+  useEffect(() => {
+    if (visible) setValue(initialValue);
+  }, [visible, initialValue]);
+
+  const trimmed = value.trim();
+  const submit = () => {
+    if (!trimmed) return;
+    onSubmit(trimmed);
+  };
+
+  return (
+    <Modal visible={visible} transparent animationType="fade" onRequestClose={onCancel}>
+      <Pressable style={styles.backdrop} onPress={onCancel}>
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={styles.center}>
+          {/* Stop taps inside the card from dismissing the modal. */}
+          <Pressable style={styles.card} onPress={() => {}}>
+            <Title style={styles.title}>{title}</Title>
+            {message ? <Body style={styles.message}>{message}</Body> : null}
+
+            <TextInput
+              value={value}
+              onChangeText={setValue}
+              placeholder={placeholder}
+              placeholderTextColor={c.faintest}
+              keyboardType={keyboardType}
+              autoCapitalize={autoCapitalize}
+              autoCorrect={false}
+              autoFocus
+              returnKeyType="done"
+              onSubmitEditing={submit}
+              style={styles.input}
+            />
+
+            <View style={styles.actions}>
+              <Pressable onPress={onCancel} style={[styles.btn, styles.cancel]} hitSlop={6}>
+                <Body style={styles.cancelText}>Cancel</Body>
+              </Pressable>
+              <Pressable
+                onPress={submit}
+                disabled={!trimmed}
+                style={[styles.btn, styles.save, !trimmed && styles.saveDisabled]}
+                hitSlop={6}>
+                <Body style={styles.saveText}>{submitLabel}</Body>
+              </Pressable>
+            </View>
+          </Pressable>
+        </KeyboardAvoidingView>
+      </Pressable>
+    </Modal>
+  );
+}
+
+const makeStyles = (c: Palette) =>
+  StyleSheet.create({
+    backdrop: {
+      flex: 1,
+      backgroundColor: 'rgba(0,0,0,0.4)',
+    },
+    center: {
+      flex: 1,
+      justifyContent: 'center',
+      paddingHorizontal: Spacing.xl,
+    },
+    card: {
+      backgroundColor: c.surface,
+      borderRadius: Radius.lg,
+      padding: Spacing.lg,
+      gap: 12,
+    },
+    title: {
+      fontSize: 17,
+    },
+    message: {
+      fontSize: 14,
+    },
+    input: {
+      borderWidth: 1,
+      borderColor: c.borderStrong,
+      borderRadius: Radius.md,
+      paddingHorizontal: 13,
+      paddingVertical: 12,
+      fontSize: 16,
+      color: c.ink,
+      backgroundColor: c.bg,
+    },
+    actions: {
+      flexDirection: 'row',
+      justifyContent: 'flex-end',
+      gap: 8,
+      marginTop: 2,
+    },
+    btn: {
+      paddingVertical: 9,
+      paddingHorizontal: 16,
+      borderRadius: Radius.md,
+    },
+    cancel: {
+      backgroundColor: 'transparent',
+    },
+    cancelText: {
+      color: c.muted,
+      fontWeight: '600',
+    },
+    save: {
+      backgroundColor: c.accent,
+    },
+    saveDisabled: {
+      opacity: 0.45,
+    },
+    saveText: {
+      color: c.white,
+      fontWeight: '600',
+    },
+  });

@@ -1,16 +1,18 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useState } from 'react';
 import { Alert, Linking, Pressable, StyleSheet, View } from 'react-native';
 
 import { Avatar } from '@/components/Avatar';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
+import { InputDialog } from '@/components/InputDialog';
 import { Pill } from '@/components/Pill';
 import { RhythmBar } from '@/components/RhythmBar';
 import { Screen } from '@/components/Screen';
 import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
 import { type Palette, Spacing } from '@/constants/theme';
 import { circleMeta } from '@/data/mock';
-import { addTouchpoint } from '@/data/repository';
+import { addTouchpoint, setContactDetail } from '@/data/repository';
 import { usePerson } from '@/hooks/use-dunbar-data';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { daysOverdue, isOverdue } from '@/lib/rhythm';
@@ -21,6 +23,10 @@ export default function PersonDetail() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
   const person = usePerson(id);
+
+  // When a reach-out is missing the needed detail, we open this dialog to
+  // capture it (works on iOS + Android, unlike Alert.prompt).
+  const [prompt, setPrompt] = useState<{ channel: 'text' | 'call' | 'email' } | null>(null);
 
   if (!person) {
     return (
@@ -39,37 +45,46 @@ export default function PersonDetail() {
   const overdue = isOverdue(rhythmInput);
   const overdueDays = daysOverdue(rhythmInput);
 
+  const urlFor = (channel: 'text' | 'call' | 'email', value: string) =>
+    channel === 'text' ? `sms:${value}` : channel === 'call' ? `tel:${value}` : `mailto:${value}`;
+
+  const openAndLog = async (channel: 'text' | 'call' | 'email', value: string) => {
+    const url = urlFor(channel, value);
+    const ok = await Linking.canOpenURL(url).catch(() => false);
+    // Only log the touchpoint if we can actually hand off to the native app.
+    // On the iOS Simulator there's no Phone/Messages/Mail app, so we surface a
+    // clear message instead of silently logging a reach-out that never happened.
+    if (!ok) {
+      const verb = channel === 'call' ? 'Calling' : channel === 'text' ? 'Texting' : 'Email';
+      Alert.alert(`${verb} isn't available here`, 'Try this on a real device.');
+      return;
+    }
+    const opened = await Linking.openURL(url).then(() => true).catch(() => false);
+    if (opened) void addTouchpoint(person.id, channel);
+  };
+
   // Open the right native composer (Messages / dialer / Mail) using the
   // person's saved contact detail, then log the touchpoint so the rhythm
-  // updates. If we don't have a number/email on file, we still log it.
-  const reachOut = async (channel: 'text' | 'call' | 'email') => {
-    const target = channel === 'email' ? person.email : person.phone;
-    const url =
-      channel === 'text'
-        ? `sms:${target}`
-        : channel === 'call'
-          ? `tel:${target}`
-          : `mailto:${target}`;
-
-    if (target) {
-      const ok = await Linking.canOpenURL(url).catch(() => false);
-      if (ok) {
-        await Linking.openURL(url).catch(() => undefined);
-        void addTouchpoint(person.id, channel);
-        return;
-      }
+  // updates. If we don't have a number/email on file, prompt the user to add it.
+  const reachOut = (channel: 'text' | 'call' | 'email') => {
+    const existing = channel === 'email' ? person.email : person.phone;
+    if (existing) {
+      void openAndLog(channel, existing);
+      return;
     }
-
-    const what = channel === 'email' ? 'email address' : 'phone number';
-    Alert.alert(
-      `No ${what} saved`,
-      `We don't have a ${what} for ${person.name} yet. Log this reach-out anyway?`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Log it', onPress: () => void addTouchpoint(person.id, channel) },
-      ],
-    );
+    setPrompt({ channel });
   };
+
+  const savePromptValue = (value: string) => {
+    if (!prompt) return;
+    const { channel } = prompt;
+    const field = channel === 'email' ? 'email' : 'phone';
+    setPrompt(null);
+    void setContactDetail(person.id, field, value).then(() => openAndLog(channel, value));
+  };
+
+  const promptIsEmail = prompt?.channel === 'email';
+  const promptWhat = promptIsEmail ? 'email address' : 'phone number';
 
   return (
     <Screen contentStyle={styles.content}>
@@ -101,31 +116,12 @@ export default function PersonDetail() {
         </Muted>
       </Card>
 
-      <Eyebrow style={styles.sectionLabel}>Reps this quarter</Eyebrow>
-      <Card style={styles.repsCard}>
-        <Rep value={person.reps.texts} label="texts" sub="maintenance" />
+      <Card style={[styles.repsCard, styles.repsCardSpacing]}>
+        <Rep value={person.reps.texts} label="texts" />
         <View style={styles.repDivider} />
-        <Rep value={person.reps.calls} label="calls" sub="moderate" />
+        <Rep value={person.reps.calls} label="calls" />
         <View style={styles.repDivider} />
-        <Rep value={person.reps.inPerson} label="in person" sub="heavy lift" />
-      </Card>
-
-      <Eyebrow style={styles.sectionLabel}>Recent touchpoints</Eyebrow>
-      <Card padded={false}>
-        {person.touchpoints.length === 0 ? (
-          <View style={styles.tpRow}>
-            <Muted style={styles.tpDetail}>No touchpoints yet — log one below.</Muted>
-          </View>
-        ) : (
-          person.touchpoints.map((t, i) => (
-            <View key={t.id} style={[styles.tpRow, i > 0 && styles.divider]}>
-              <View style={[styles.tpDot, { backgroundColor: circle.color }]} />
-              <Body style={styles.tpKind}>{t.kind}</Body>
-              <Muted style={styles.tpDetail}>· {t.detail}</Muted>
-              <Muted style={styles.tpWhen}>{t.whenLabel}</Muted>
-            </View>
-          ))
-        )}
+        <Rep value={person.reps.inPerson} label="in person" />
       </Card>
 
       <View style={styles.actions}>
@@ -153,17 +149,45 @@ export default function PersonDetail() {
         style={styles.planAction}
         onPress={() => addTouchpoint(person.id, 'plan')}
       />
+
+      <Eyebrow style={styles.sectionLabel}>Recent touchpoints</Eyebrow>
+      <Card padded={false}>
+        {person.touchpoints.length === 0 ? (
+          <View style={styles.tpRow}>
+            <Muted style={styles.tpDetail}>No touchpoints yet — log one above.</Muted>
+          </View>
+        ) : (
+          person.touchpoints.map((t, i) => (
+            <View key={t.id} style={[styles.tpRow, i > 0 && styles.divider]}>
+              <View style={[styles.tpDot, { backgroundColor: circle.color }]} />
+              <Body style={styles.tpKind}>{t.kind}</Body>
+              <Muted style={styles.tpDetail}>· {t.detail}</Muted>
+              <Muted style={styles.tpWhen}>{t.whenLabel}</Muted>
+            </View>
+          ))
+        )}
+      </Card>
+
+      <InputDialog
+        visible={prompt !== null}
+        title={`Add ${promptWhat}`}
+        message={`We don't have ${promptIsEmail ? 'an' : 'a'} ${promptWhat} for ${person.name}. Add one to reach out — we'll save it for next time.`}
+        placeholder={promptIsEmail ? 'name@example.com' : 'Phone number'}
+        submitLabel="Save & open"
+        keyboardType={promptIsEmail ? 'email-address' : 'phone-pad'}
+        onCancel={() => setPrompt(null)}
+        onSubmit={savePromptValue}
+      />
     </Screen>
   );
 }
 
-function Rep({ value, label, sub }: { value: number; label: string; sub: string }) {
+function Rep({ value, label }: { value: number; label: string }) {
   const styles = useThemedStyles(makeStyles);
   return (
     <View style={styles.rep}>
       <Display style={styles.repValue}>{value}</Display>
       <Muted style={styles.repLabel}>{label}</Muted>
-      <Muted style={styles.repSub}>{sub}</Muted>
     </View>
   );
 }
@@ -175,7 +199,11 @@ const makeStyles = (c: Palette) =>
   },
   close: {
     alignSelf: 'flex-start',
+    marginTop: -Spacing.lg,
+    marginLeft: -Spacing.xs,
     marginBottom: Spacing.lg,
+    paddingVertical: Spacing.xs,
+    paddingHorizontal: Spacing.xs,
   },
   closeText: {
     color: c.muted,
@@ -231,6 +259,9 @@ const makeStyles = (c: Palette) =>
     alignItems: 'center',
     paddingVertical: 18,
   },
+  repsCardSpacing: {
+    marginTop: Spacing.xl,
+  },
   rep: {
     flex: 1,
     alignItems: 'center',
@@ -244,10 +275,6 @@ const makeStyles = (c: Palette) =>
     color: c.ink,
     fontWeight: '600',
     fontSize: 12.5,
-  },
-  repSub: {
-    fontSize: 11,
-    color: c.faint,
   },
   repDivider: {
     width: 1,

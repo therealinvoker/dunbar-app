@@ -132,6 +132,21 @@ export async function setCircle(id: string, circle: CircleKey): Promise<void> {
     .run();
 }
 
+/** Save (or overwrite) a person's phone number or email address. */
+export async function setContactDetail(
+  id: string,
+  field: 'phone' | 'email',
+  value: string,
+): Promise<void> {
+  if (!db) return;
+  const trimmed = value.trim();
+  if (!trimmed) return;
+  db.update(schema.people)
+    .set(field === 'phone' ? { phone: trimmed } : { email: trimmed })
+    .where(eq(schema.people.id, id))
+    .run();
+}
+
 export async function addTouchpoint(personId: string, channel: Channel): Promise<void> {
   if (!db) return;
   const now = Date.now();

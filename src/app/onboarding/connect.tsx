@@ -14,10 +14,9 @@ import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { startCalendarImport, useCalendarSync } from '@/lib/calendar-sync';
 import { importContacts, type ImportResult } from '@/lib/contacts';
 import {
+  GOOGLE_CALENDAR_CLIENT,
   GOOGLE_DISCOVERY,
-  GOOGLE_IOS_CLIENT_ID,
-  GOOGLE_REVERSED_CLIENT_ID,
-  GOOGLE_SCOPES,
+  GOOGLE_MAIL_CLIENT,
   importGmail,
 } from '@/lib/gmail';
 import { importGoogleCalendar } from '@/lib/google-calendar';
@@ -27,64 +26,110 @@ import { recordInterest } from '@/lib/interest';
 // Required so the in-app browser closes itself after the OAuth redirect.
 WebBrowser.maybeCompleteAuthSession();
 
-const GMAIL_REDIRECT_URI = AuthSession.makeRedirectUri({
-  native: `${GOOGLE_REVERSED_CLIENT_ID}:/oauthredirect`,
+// Mail and Calendar are separate OAuth clients, each with its own redirect
+// scheme (the reversed client id), so consent screens stay scope-specific.
+const MAIL_REDIRECT_URI = AuthSession.makeRedirectUri({
+  native: `${GOOGLE_MAIL_CLIENT.reversedClientId}:/oauthredirect`,
+});
+const CALENDAR_REDIRECT_URI = AuthSession.makeRedirectUri({
+  native: `${GOOGLE_CALENDAR_CLIENT.reversedClientId}:/oauthredirect`,
 });
 
 type Status = 'idle' | 'connecting' | 'connected' | 'unavailable' | 'soon' | 'interested';
 
-type SourceKey = 'contacts' | 'calendar' | 'spreadsheet' | 'gmail' | 'instagram' | 'manual';
+/**
+ * Every connectable target. Mail and Calendar are *groups* of providers; the
+ * rest are single-action rows. Microsoft is interest-only for now.
+ */
+type ConnectKey =
+  | 'contacts'
+  | 'spreadsheet'
+  | 'mail_gmail'
+  | 'mail_ms'
+  | 'cal_iphone'
+  | 'cal_gmail'
+  | 'cal_ms'
+  | 'social_instagram'
+  | 'social_x';
 
-type Source = {
-  key: SourceKey;
+type Simple = {
+  key: ConnectKey;
   name: string;
   desc: string;
   glyph: string;
   color: string;
-  initial: Status;
 };
 
-const SOURCES: Source[] = [
-  {
-    key: 'contacts',
-    name: 'Contacts',
-    desc: 'Your address book — the people you already know',
-    glyph: 'C',
-    color: '#C0714B',
-    initial: 'idle',
-  },
-  {
-    key: 'calendar',
-    name: 'Calendar',
-    desc: 'People you meet with — weekly meetings are a strong signal',
-    glyph: 'Cal',
-    color: '#7C8B6B',
-    initial: 'idle',
-  },
-  {
-    key: 'spreadsheet',
-    name: 'Spreadsheet',
-    desc: 'Upload XLS, CSV, or Google Sheets — name, email, phone',
-    glyph: 'XLS',
-    color: '#3F8E7D',
-    initial: 'idle',
-  },
-  {
-    key: 'gmail',
-    name: 'Google',
-    desc: 'Gmail + Calendar frequency — never content',
-    glyph: 'G',
-    color: '#B5635A',
-    initial: 'idle',
-  },
-  {
-    key: 'instagram',
-    name: 'Instagram',
-    desc: 'How often you dm — frequency only, never content',
-    glyph: 'I',
-    color: '#E1306C',
-    initial: 'idle',
-  },
+type Provider = { key: ConnectKey; name: string; desc: string };
+
+type Group = {
+  key: 'mail' | 'calendar' | 'social';
+  name: string;
+  desc: string;
+  glyph: string;
+  color: string;
+  providers: Provider[];
+};
+
+const CONTACTS: Simple = {
+  key: 'contacts',
+  name: 'Contacts',
+  desc: 'Your address book — the people you already know',
+  glyph: 'C',
+  color: '#C0714B',
+};
+
+const MAIL: Group = {
+  key: 'mail',
+  name: 'Mail',
+  desc: 'Who you email most — frequency only, never content',
+  glyph: '✉',
+  color: '#B5635A',
+  providers: [
+    { key: 'mail_gmail', name: 'Gmail', desc: 'Header metadata only — never message content' },
+    { key: 'mail_ms', name: 'Microsoft 365 / Outlook', desc: 'Coming soon — tap to register interest' },
+  ],
+};
+
+const CALENDAR: Group = {
+  key: 'calendar',
+  name: 'Calendar',
+  desc: 'People you meet with — weekly meetings are a strong signal',
+  glyph: 'Cal',
+  color: '#7C8B6B',
+  providers: [
+    { key: 'cal_iphone', name: 'iPhone', desc: 'Any calendar synced to this device' },
+    { key: 'cal_gmail', name: 'Google Calendar', desc: 'Meetings & attendees — read-only' },
+    { key: 'cal_ms', name: 'Microsoft 365 / Outlook', desc: 'Coming soon — tap to register interest' },
+  ],
+};
+
+const SOCIAL: Group = {
+  key: 'social',
+  name: 'Social',
+  desc: 'How often you DM — frequency only, never content',
+  glyph: '@',
+  color: '#E1306C',
+  providers: [
+    { key: 'social_instagram', name: 'Instagram', desc: 'Coming soon — tap to register interest' },
+    { key: 'social_x', name: 'X', desc: 'Coming soon — tap to register interest' },
+  ],
+};
+
+const SPREADSHEET: Simple = {
+  key: 'spreadsheet',
+  name: 'Spreadsheet',
+  desc: 'Upload XLS, CSV, or Google Sheets — name, email, phone',
+  glyph: 'XLS',
+  color: '#3F8E7D',
+};
+
+const ALL_KEYS: ConnectKey[] = [
+  CONTACTS.key,
+  SPREADSHEET.key,
+  ...MAIL.providers.map((p) => p.key),
+  ...CALENDAR.providers.map((p) => p.key),
+  ...SOCIAL.providers.map((p) => p.key),
 ];
 
 function resultMessage(r: ImportResult): string {
@@ -100,80 +145,135 @@ export default function Connect() {
   const { entry } = useLocalSearchParams<{ entry?: string }>();
   const fromSettings = entry === 'settings';
   const cal = useCalendarSync();
-  const [status, setStatus] = useState<Record<SourceKey, Status>>(() =>
-    Object.fromEntries(SOURCES.map((s) => [s.key, s.initial])) as Record<SourceKey, Status>,
-  );
-  const [messages, setMessages] = useState<Partial<Record<SourceKey, string>>>({});
 
-  const setOne = (key: SourceKey, s: Status, msg?: string) => {
+  const [status, setStatus] = useState<Record<ConnectKey, Status>>(
+    () => Object.fromEntries(ALL_KEYS.map((k) => [k, 'idle'])) as Record<ConnectKey, Status>,
+  );
+  const [messages, setMessages] = useState<Partial<Record<ConnectKey, string>>>({});
+  const [open, setOpen] = useState<Record<Group['key'], boolean>>({
+    mail: false,
+    calendar: false,
+    social: false,
+  });
+
+  const setOne = (key: ConnectKey, s: Status, msg?: string) => {
     setStatus((prev) => ({ ...prev, [key]: s }));
     if (msg !== undefined) setMessages((prev) => ({ ...prev, [key]: msg }));
   };
 
-  // Instagram is still interest-only; Gmail is now a real connector.
+  // Social (Instagram, X) + Microsoft are interest-only; Gmail / Google Calendar are real.
   const instagramInterested = (useSetting('interest_instagram') ?? '0') !== '0';
-  const interestStatus = (key: SourceKey): Status | undefined => {
-    if (key === 'instagram' && instagramInterested) return 'interested';
+  const xInterested = (useSetting('interest_x') ?? '0') !== '0';
+  const microsoftInterested = (useSetting('interest_microsoft') ?? '0') !== '0';
+  const interestStatus = (key: ConnectKey): Status | undefined => {
+    if (key === 'social_instagram' && instagramInterested) return 'interested';
+    if (key === 'social_x' && xInterested) return 'interested';
+    if ((key === 'mail_ms' || key === 'cal_ms') && microsoftInterested) return 'interested';
     return undefined;
   };
 
-  // Gmail OAuth (PKCE, on-device). We exchange the code → token in the effect
-  // below, then scan header metadata to rank who you email most.
-  const [gmailRequest, gmailResponse, gmailPrompt] = AuthSession.useAuthRequest(
+  // --- Mail OAuth: Gmail header metadata only (separate scope-specific client) ---
+  const [mailRequest, mailResponse, mailPrompt] = AuthSession.useAuthRequest(
     {
-      clientId: GOOGLE_IOS_CLIENT_ID,
-      scopes: GOOGLE_SCOPES,
-      redirectUri: GMAIL_REDIRECT_URI,
+      clientId: GOOGLE_MAIL_CLIENT.clientId,
+      scopes: GOOGLE_MAIL_CLIENT.scopes,
+      redirectUri: MAIL_REDIRECT_URI,
       usePKCE: true,
     },
     GOOGLE_DISCOVERY,
   );
 
   useEffect(() => {
-    if (!gmailResponse) return;
-    if (gmailResponse.type !== 'success') {
-      // dismiss / cancel / error — let the user retry.
-      setOne('gmail', 'idle');
+    if (!mailResponse) return;
+    if (mailResponse.type !== 'success') {
+      setOne('mail_gmail', 'idle');
       return;
     }
-    const code = gmailResponse.params.code;
-    if (!code || !gmailRequest) {
-      setOne('gmail', 'idle', "Couldn't connect — tap to retry");
+    const code = mailResponse.params.code;
+    if (!code || !mailRequest) {
+      setOne('mail_gmail', 'idle', "Couldn't connect — tap to retry");
       return;
     }
     (async () => {
       try {
         const token = await AuthSession.exchangeCodeAsync(
           {
-            clientId: GOOGLE_IOS_CLIENT_ID,
+            clientId: GOOGLE_MAIL_CLIENT.clientId,
             code,
-            redirectUri: GMAIL_REDIRECT_URI,
-            extraParams: { code_verifier: gmailRequest.codeVerifier ?? '' },
+            redirectUri: MAIL_REDIRECT_URI,
+            extraParams: { code_verifier: mailRequest.codeVerifier ?? '' },
           },
           GOOGLE_DISCOVERY,
         );
         const mail = await importGmail(token.accessToken, (f) =>
-          setOne('gmail', 'connecting', `Reading your email… ${Math.round(f * 100)}%`),
+          setOne('mail_gmail', 'connecting', `Reading your email… ${Math.round(f * 100)}%`),
         );
-        const cal = await importGoogleCalendar(token.accessToken, (f) =>
-          setOne('gmail', 'connecting', `Reading your calendar… ${Math.round(f * 100)}%`),
-        );
-        const sorted = mail.created + mail.promoted + cal.people;
+        const sorted = mail.created + mail.promoted;
         setOne(
-          'gmail',
+          'mail_gmail',
           'connected',
           sorted > 0
             ? `Sorted ${sorted} people from ${mail.account}`
             : `Connected ${mail.account} — no frequent contacts yet`,
         );
       } catch {
-        setOne('gmail', 'idle', "Couldn't read your mail — tap to retry");
+        setOne('mail_gmail', 'idle', "Couldn't read your mail — tap to retry");
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gmailResponse]);
+  }, [mailResponse]);
 
-  // The calendar row reflects the shared, durable sync store so progress
+  // --- Calendar OAuth: read-only Google Calendar (separate scope-specific client) ---
+  const [calRequest, calResponse, calPrompt] = AuthSession.useAuthRequest(
+    {
+      clientId: GOOGLE_CALENDAR_CLIENT.clientId,
+      scopes: GOOGLE_CALENDAR_CLIENT.scopes,
+      redirectUri: CALENDAR_REDIRECT_URI,
+      usePKCE: true,
+    },
+    GOOGLE_DISCOVERY,
+  );
+
+  useEffect(() => {
+    if (!calResponse) return;
+    if (calResponse.type !== 'success') {
+      setOne('cal_gmail', 'idle');
+      return;
+    }
+    const code = calResponse.params.code;
+    if (!code || !calRequest) {
+      setOne('cal_gmail', 'idle', "Couldn't connect — tap to retry");
+      return;
+    }
+    (async () => {
+      try {
+        const token = await AuthSession.exchangeCodeAsync(
+          {
+            clientId: GOOGLE_CALENDAR_CLIENT.clientId,
+            code,
+            redirectUri: CALENDAR_REDIRECT_URI,
+            extraParams: { code_verifier: calRequest.codeVerifier ?? '' },
+          },
+          GOOGLE_DISCOVERY,
+        );
+        const result = await importGoogleCalendar(token.accessToken, (f) =>
+          setOne('cal_gmail', 'connecting', `Reading your calendar… ${Math.round(f * 100)}%`),
+        );
+        setOne(
+          'cal_gmail',
+          'connected',
+          result.people > 0
+            ? `Sorted ${result.people} people from your meetings`
+            : 'Connected — no frequent meeting contacts yet',
+        );
+      } catch {
+        setOne('cal_gmail', 'idle', "Couldn't read your calendar — tap to retry");
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [calResponse]);
+
+  // The iPhone calendar row reflects the shared, durable sync store so progress
   // persists even if the user leaves this screen — or closes the app — mid-scan.
   const calStatus: Status =
     cal.status === 'running'
@@ -184,7 +284,7 @@ export default function Connect() {
           ? cal.unavailable
             ? 'unavailable'
             : 'idle'
-          : status.calendar;
+          : status.cal_iphone;
   const calMessage =
     cal.status === 'running'
       ? `Scanning your meetings… ${Math.round(cal.fraction * 100)}%`
@@ -198,58 +298,126 @@ export default function Connect() {
             : 'Permission needed — tap to retry'
           : undefined;
 
-  const handlePress = async (key: SourceKey) => {
-    if (key === 'manual') return;
-    if (key === 'gmail') {
-      if (!gmailRequest) return;
-      setOne('gmail', 'connecting', 'Opening Google…');
-      void gmailPrompt();
-      return;
-    }
-    if (key === 'instagram') {
-      void recordInterest(key);
-      setOne(key, 'interested');
-      router.push({ pathname: '/onboarding/interest', params: { source: key } });
-      return;
-    }
-    if (key === 'calendar') {
-      // Durable + non-blocking: continues in the background if the app closes,
-      // progress shown via the shared store.
-      startCalendarImport();
-      return;
-    }
-    if (key === 'spreadsheet') {
-      setOne('spreadsheet', 'connecting');
-      const r = await importFromFile();
-      if (r.canceled) {
-        setOne('spreadsheet', 'idle');
+  const statusFor = (key: ConnectKey): Status =>
+    key === 'cal_iphone' ? calStatus : interestStatus(key) ?? status[key];
+  const messageFor = (key: ConnectKey): string | undefined =>
+    key === 'cal_iphone' ? calMessage : messages[key];
+
+  const handlePress = async (key: ConnectKey) => {
+    switch (key) {
+      case 'mail_gmail':
+        if (!mailRequest) return;
+        setOne('mail_gmail', 'connecting', 'Opening Google…');
+        void mailPrompt();
+        return;
+      case 'cal_gmail':
+        if (!calRequest) return;
+        setOne('cal_gmail', 'connecting', 'Opening Google…');
+        void calPrompt();
+        return;
+      case 'cal_iphone':
+        // Durable + non-blocking: continues in the background if the app closes.
+        startCalendarImport();
+        return;
+      case 'mail_ms':
+      case 'cal_ms':
+        void recordInterest('microsoft');
+        router.push({ pathname: '/onboarding/interest', params: { source: 'microsoft' } });
+        return;
+      case 'social_instagram':
+        void recordInterest('instagram');
+        router.push({ pathname: '/onboarding/interest', params: { source: 'instagram' } });
+        return;
+      case 'social_x':
+        void recordInterest('x');
+        router.push({ pathname: '/onboarding/interest', params: { source: 'x' } });
+        return;
+      case 'spreadsheet': {
+        setOne('spreadsheet', 'connecting');
+        const r = await importFromFile();
+        if (r.canceled) {
+          setOne('spreadsheet', 'idle');
+          return;
+        }
+        if (r.error) {
+          setOne('spreadsheet', 'idle', r.error);
+          return;
+        }
+        setOne(
+          'spreadsheet',
+          'connected',
+          r.count > 0 ? `Imported ${r.count} contacts` : 'No new contacts in that file',
+        );
         return;
       }
-      if (r.error) {
-        setOne('spreadsheet', 'idle', r.error);
+      case 'contacts': {
+        setOne('contacts', 'connecting');
+        const result = await importContacts();
+        const granted = result.granted && !result.unavailable;
+        setOne(
+          'contacts',
+          result.unavailable ? 'unavailable' : granted ? 'connected' : 'idle',
+          resultMessage(result),
+        );
         return;
       }
-      setOne(
-        'spreadsheet',
-        'connected',
-        r.count > 0 ? `Imported ${r.count} contacts` : 'No new contacts in that file',
-      );
-      return;
     }
-    setOne(key, 'connecting');
-    const result = await importContacts();
-    const granted = result.granted && !result.unavailable;
-    setOne(
-      key,
-      result.unavailable ? 'unavailable' : granted ? 'connected' : 'idle',
-      resultMessage(result),
+  };
+
+  const renderSimple = (s: Simple) => (
+    <Card key={s.key} style={styles.row}>
+      <View style={[styles.glyph, { backgroundColor: s.color }]}>
+        <Text style={styles.glyphText}>{s.glyph}</Text>
+      </View>
+      <View style={styles.rowText}>
+        <Title style={styles.rowName}>{s.name}</Title>
+        <Muted style={styles.rowDesc}>{messageFor(s.key) ?? s.desc}</Muted>
+      </View>
+      <StatusControl status={statusFor(s.key)} onPress={() => handlePress(s.key)} />
+    </Card>
+  );
+
+  const renderGroup = (g: Group) => {
+    const isOpen = open[g.key];
+    return (
+      <Card key={g.key} style={styles.group}>
+        <Pressable
+          onPress={() => setOpen((p) => ({ ...p, [g.key]: !p[g.key] }))}
+          style={styles.groupHeader}
+          hitSlop={6}>
+          <View style={[styles.glyph, { backgroundColor: g.color }]}>
+            <Text style={styles.glyphText}>{g.glyph}</Text>
+          </View>
+          <View style={styles.rowText}>
+            <Title style={styles.rowName}>{g.name}</Title>
+            <Muted style={styles.rowDesc}>{g.desc}</Muted>
+          </View>
+          {isOpen ? (
+            <Text style={styles.chevron}>▾</Text>
+          ) : (
+            <StatusControl status="idle" onPress={() => setOpen((p) => ({ ...p, [g.key]: true }))} />
+          )}
+        </Pressable>
+
+        {isOpen
+          ? g.providers.map((p) => (
+              <View key={p.key} style={styles.providerRow}>
+                <View style={styles.providerText}>
+                  <Title style={styles.providerName}>{p.name}</Title>
+                  <Muted style={styles.rowDesc}>{messageFor(p.key) ?? p.desc}</Muted>
+                </View>
+                <StatusControl status={statusFor(p.key)} onPress={() => handlePress(p.key)} />
+              </View>
+            ))
+          : null}
+      </Card>
     );
   };
 
   return (
     <Screen contentStyle={styles.content}>
       <View style={styles.top}>
-        <Eyebrow>{fromSettings ? 'Connected accounts' : 'Step one'}</Eyebrow>
+        <Eyebrow>{fromSettings ? 'Mail and Calendar' : 'Step one'}</Eyebrow>
         <Display style={styles.headline}>
           Relationships are a practice, not a personality <DisplayEm>trait.</DisplayEm>
         </Display>
@@ -259,23 +427,11 @@ export default function Connect() {
         </Body>
 
         <View style={styles.list}>
-          {SOURCES.map((s) => {
-            const st =
-              s.key === 'calendar' ? calStatus : interestStatus(s.key) ?? status[s.key];
-            const msg = s.key === 'calendar' ? calMessage : messages[s.key];
-            return (
-              <Card key={s.key} style={styles.row}>
-                <View style={[styles.glyph, { backgroundColor: s.color }]}>
-                  <Text style={styles.glyphText}>{s.glyph}</Text>
-                </View>
-                <View style={styles.rowText}>
-                  <Title style={styles.rowName}>{s.name}</Title>
-                  <Muted style={styles.rowDesc}>{msg ?? s.desc}</Muted>
-                </View>
-                <StatusControl status={st} onPress={() => handlePress(s.key)} />
-              </Card>
-            );
-          })}
+          {renderSimple(CONTACTS)}
+          {renderGroup(MAIL)}
+          {renderGroup(CALENDAR)}
+          {renderGroup(SOCIAL)}
+          {renderSimple(SPREADSHEET)}
         </View>
       </View>
 
@@ -348,6 +504,39 @@ const makeStyles = (c: Palette) =>
     gap: 13,
     paddingVertical: 12,
     paddingHorizontal: 13,
+  },
+  group: {
+    paddingVertical: 12,
+    paddingHorizontal: 13,
+    gap: 4,
+  },
+  groupHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 13,
+  },
+  chevron: {
+    color: c.faintest,
+    fontSize: 14,
+    width: 16,
+    textAlign: 'center',
+  },
+  providerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingTop: 12,
+    marginTop: 8,
+    marginLeft: 51,
+    borderTopWidth: 1,
+    borderTopColor: c.border,
+  },
+  providerText: {
+    flex: 1,
+    gap: 2,
+  },
+  providerName: {
+    fontSize: 14,
   },
   glyph: {
     width: 38,

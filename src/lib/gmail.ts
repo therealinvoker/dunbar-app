@@ -17,6 +17,41 @@ export const GOOGLE_CALENDAR_SCOPES = ['https://www.googleapis.com/auth/calendar
 /** Everything we request in the single Google sign-in (mail + calendar). */
 export const GOOGLE_SCOPES = [...GMAIL_SCOPES, ...GOOGLE_CALENDAR_SCOPES];
 
+/**
+ * A Google OAuth iOS client + the exact scope set it requests. We keep Mail and
+ * Calendar as *separate* clients so each consent screen asks for only what that
+ * feature needs (Mail → gmail.metadata; Calendar → calendar.readonly).
+ */
+export type GoogleClient = {
+  clientId: string;
+  /** Reversed client id — the iOS URL scheme Google redirects back to. */
+  reversedClientId: string;
+  scopes: string[];
+};
+
+/** Mail connector — requests header-only Gmail access. */
+export const GOOGLE_MAIL_CLIENT: GoogleClient = {
+  clientId: GOOGLE_IOS_CLIENT_ID,
+  reversedClientId: GOOGLE_REVERSED_CLIENT_ID,
+  scopes: GMAIL_SCOPES,
+};
+
+/**
+ * Calendar connector — requests read-only Calendar access only.
+ *
+ * TODO: create a dedicated "Dunbar Calendar" iOS OAuth client in Google Cloud
+ * Console (authorized for calendar.readonly only) and paste its id + reversed id
+ * below, then add the reversed id to ios.infoPlist.CFBundleURLTypes in app.json.
+ * Until then we reuse the existing client (which already has both scopes
+ * registered) but request *only* the calendar scope, so the consent screen still
+ * shows calendar access alone and no app.json change is needed yet.
+ */
+export const GOOGLE_CALENDAR_CLIENT: GoogleClient = {
+  clientId: GOOGLE_IOS_CLIENT_ID,
+  reversedClientId: GOOGLE_REVERSED_CLIENT_ID,
+  scopes: GOOGLE_CALENDAR_SCOPES,
+};
+
 export const GOOGLE_DISCOVERY = {
   authorizationEndpoint: 'https://accounts.google.com/o/oauth2/v2/auth',
   tokenEndpoint: 'https://oauth2.googleapis.com/token',

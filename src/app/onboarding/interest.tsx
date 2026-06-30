@@ -12,6 +12,8 @@ import type { InterestSource } from '@/lib/interest';
 const LABELS: Record<InterestSource, string> = {
   gmail: 'Gmail / Outlook',
   instagram: 'Instagram',
+  microsoft: 'Microsoft 365 / Outlook',
+  x: 'X',
 };
 
 export default function Interest() {

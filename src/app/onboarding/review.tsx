@@ -1,6 +1,6 @@
 import { useRouter } from 'expo-router';
-import { useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { useMemo, useState } from 'react';
+import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Avatar } from '@/components/Avatar';
@@ -45,6 +45,26 @@ export default function Review() {
   const toggle = (key: CircleKey) =>
     setExpanded((prev) => ({ ...prev, [key]: !prev[key] }));
 
+  const [query, setQuery] = useState('');
+  const q = query.trim().toLowerCase();
+  const searching = q.length > 0;
+
+  // Index people by circle, applying the search filter when one is active.
+  const byCircle = useMemo(() => {
+    const map: Record<CircleKey, typeof people> = {
+      inner: [],
+      close: [],
+      friends: [],
+      acquaintances: [],
+      network: [],
+    };
+    for (const p of people) {
+      if (q && !p.name.toLowerCase().includes(q)) continue;
+      map[p.circle]?.push(p);
+    }
+    return map;
+  }, [people, q]);
+
   const finish = async () => {
     await setSetting('onboarding_complete', '1');
     void syncDailyNudgeFromSettings();
@@ -54,18 +74,42 @@ export default function Review() {
   return (
     <View style={styles.root}>
       <Screen contentStyle={styles.content}>
+        <Pressable
+          onPress={() => (router.canGoBack() ? router.back() : router.push('/onboarding/connect'))}
+          style={styles.back}
+          hitSlop={8}>
+          <Text style={styles.backText}>‹ Connections</Text>
+        </Pressable>
         <Eyebrow>Step two</Eyebrow>
         <Display style={styles.headline}>Review your circles.</Display>
         <Body style={styles.body}>
           We sorted everyone by how often you actually talk. Move anyone who feels off.
         </Body>
-        <Muted style={styles.hint}>Tap a circle to expand · scroll to see everyone</Muted>
+        <View style={styles.search}>
+          <Text style={styles.searchIcon}>⌕</Text>
+          <TextInput
+            value={query}
+            onChangeText={setQuery}
+            placeholder="Search people"
+            placeholderTextColor={styles.searchPlaceholder.color}
+            autoCapitalize="none"
+            autoCorrect={false}
+            returnKeyType="search"
+            clearButtonMode="while-editing"
+            style={styles.searchInput}
+          />
+        </View>
+
+        {searching && ORDER.every((k) => byCircle[k].length === 0) ? (
+          <Muted style={styles.empty}>No one matches “{query.trim()}”.</Muted>
+        ) : null}
 
         {ORDER.map((key) => {
           const meta = CircleColors[key];
-          const members = people.filter((p) => p.circle === key);
+          const members = byCircle[key];
           if (members.length === 0) return null;
-          const open = expanded[key];
+          // While searching, force every matching group open so hits are visible.
+          const open = searching || expanded[key];
           return (
             <View key={key} style={styles.group}>
               <Pressable
@@ -138,16 +182,47 @@ const makeStyles = (c: Palette) =>
     content: {
       gap: Spacing.sm,
     },
+    back: {
+      alignSelf: 'flex-start',
+      paddingVertical: 4,
+    },
+    backText: {
+      fontSize: 15,
+      fontWeight: '600',
+      color: c.accent,
+    },
     headline: {
       marginTop: Spacing.xs,
     },
     body: {
       marginBottom: 2,
     },
-    hint: {
-      fontSize: 12.5,
+    search: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      paddingHorizontal: 12,
+      borderRadius: Radius.md,
+      borderWidth: 1,
+      borderColor: c.borderStrong,
+      backgroundColor: c.surface,
+    },
+    searchIcon: {
+      fontSize: 17,
       color: c.faint,
-      marginBottom: Spacing.sm,
+    },
+    searchPlaceholder: {
+      color: c.faintest,
+    },
+    searchInput: {
+      flex: 1,
+      paddingVertical: 11,
+      fontSize: 15,
+      color: c.ink,
+    },
+    empty: {
+      marginTop: Spacing.md,
+      fontSize: 13,
     },
     group: {
       gap: 10,
