@@ -26,6 +26,8 @@ export const people = sqliteTable('people', {
   circleLocked: integer('circle_locked').notNull().default(0),
   /** epoch ms of the most recent touchpoint */
   lastContactAt: integer('last_contact_at').notNull(),
+  /** 1 when lastContactAt is a real contact date, 0 when it's a placeholder import stamp */
+  contactAnchorReal: integer('contact_anchor_real').notNull().default(0),
   note: text('note'),
   noteTone: text('note_tone').$type<'warm' | 'calm'>(),
   repsTexts: integer('reps_texts').notNull().default(0),

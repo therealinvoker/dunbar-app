@@ -7,7 +7,6 @@ import { DAY_MS } from '@/lib/rhythm';
 
 export const SETTINGS_DEFAULTS = {
   seeded: '1',
-  daily_reachouts_enabled: '1',
   daily_reachout_hour: '9',
   paused: '0',
   new_friends_target: '5',
@@ -62,6 +61,8 @@ export function seedIfNeeded(): void {
           // Demo people have no real signals, so lock them from auto-scoring.
           circleLocked: 1,
           lastContactAt,
+          // Seeded dates are deliberate (real), so don't stagger them.
+          contactAnchorReal: 1,
           note: p.note ?? null,
           noteTone: p.noteTone ?? null,
           repsTexts: p.reps.texts,

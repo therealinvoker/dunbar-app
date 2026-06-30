@@ -44,6 +44,7 @@ export default function PersonDetail() {
     circle: person.circle,
     cadence: person.cadence,
     lastContactDays: person.lastContactDays,
+    intervalDays: person.intervalDays,
   };
   const overdue = isOverdue(rhythmInput);
   const overdueDays = daysOverdue(rhythmInput);

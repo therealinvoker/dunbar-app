@@ -97,6 +97,25 @@ function mapRows(rows: Record<string, unknown>[]): {
 }
 
 /**
+ * Parse raw CSV text into the row shape `importSpreadsheetPeople` expects.
+ *
+ * Reuses the exact same column-detection / mapping logic as the file picker
+ * path: the CSV is read into a worksheet with `XLSX.read(..., { type: 'string' })`
+ * and run through the shared `mapRows`, so `source` / `message_count` /
+ * `last_contacted_at` columns are detected identically. Used by the Mac→phone
+ * Messages handoff, where the CSV body arrives over the network instead of from
+ * a file. Returns `[]` for empty / unreadable text.
+ */
+export function parseCsvText(text: string): SpreadsheetPerson[] {
+  if (!text.trim()) return [];
+  const workbook = XLSX.read(text, { type: 'string' });
+  const sheet = workbook.Sheets[workbook.SheetNames[0]];
+  if (!sheet) return [];
+  const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '' });
+  return mapRows(rows).people;
+}
+
+/**
  * Let the user pick a CSV/XLS/Google-Sheets export, parse it, map the
  * name/email/phone columns, and import the contacts. Everything is parsed
  * on-device; the file is never uploaded anywhere.

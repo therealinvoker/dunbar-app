@@ -32,17 +32,30 @@ export type RhythmInput = {
   cadence: Cadence;
   /** whole days since the last logged touchpoint */
   lastContactDays: number;
-  /** user-configured days between reach-outs; overrides the cadence mapping */
+  /**
+   * User-configured days between reach-outs; the single source of truth when
+   * present. `0` means "Never" (no reach-outs). Only `undefined` falls back to
+   * the categorical cadence mapping.
+   */
   intervalDays?: number;
+  /**
+   * Deterministic stagger fraction in [0,1) added to progress so a batch of
+   * placeholder-anchored people (imported the same day) fan out across the
+   * interval instead of all coming due together. 0/omitted for real anchors.
+   */
+  phase?: number;
 };
 
 export function cadenceToIntervalDays(cadence: Cadence): number {
   return CADENCE_DAYS[cadence];
 }
 
-/** The effective reach-out interval: the user's custom value, else the cadence. */
+/**
+ * The effective reach-out interval: the user's custom value (including an
+ * explicit `0` = Never), else the categorical cadence. `<= 0` means Never.
+ */
 export function rhythmIntervalDays(input: RhythmInput): number {
-  return input.intervalDays && input.intervalDays > 0
+  return input.intervalDays !== undefined
     ? input.intervalDays
     : cadenceToIntervalDays(input.cadence);
 }
@@ -58,8 +71,9 @@ export function daysSince(timestampMs: number, now: number = Date.now()): number
  */
 export function rhythmProgress(input: RhythmInput): number {
   const interval = rhythmIntervalDays(input);
-  if (interval <= 0) return 0;
-  return Math.max(0, input.lastContactDays / interval);
+  if (interval <= 0) return 0; // Never ⇒ never due
+  const phase = input.phase && input.phase > 0 ? input.phase : 0;
+  return Math.max(0, input.lastContactDays / interval + phase);
 }
 
 /** Progress clamped to 0..1 for bar rendering. */
@@ -71,9 +85,11 @@ export function isOverdue(input: RhythmInput): boolean {
   return rhythmProgress(input) >= 1;
 }
 
-/** Whole days a person is past due (0 when still in rhythm). */
+/** Whole days a person is past due (0 when still in rhythm or Never). */
 export function daysOverdue(input: RhythmInput): number {
-  return Math.max(0, input.lastContactDays - rhythmIntervalDays(input));
+  const interval = rhythmIntervalDays(input);
+  if (interval <= 0) return 0; // Never ⇒ never overdue (guard against 0-interval)
+  return Math.max(0, input.lastContactDays - interval);
 }
 
 export type RhythmStatus = 'in-rhythm' | 'approaching' | 'due' | 'overdue';

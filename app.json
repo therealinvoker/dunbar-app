@@ -12,7 +12,7 @@
     },
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
-    "scheme": "dunbarapp",
+    "scheme": ["dunbarapp", "dunbar"],
     "userInterfaceStyle": "automatic",
     "backgroundColor": "#F4EEE3",
     "ios": {
@@ -22,6 +22,10 @@
         "NSContactsUsageDescription": "Dunbar uses your contacts to map the people in your circles. Your contacts never leave your device.",
         "NSCalendarsUsageDescription": "Dunbar reads your calendar to count meet-ups with people you care about. Event details never leave your device.",
         "NSCalendarsFullAccessUsageDescription": "Dunbar reads your calendar to count meet-ups with people you care about. Event details never leave your device.",
+        "NSLocalNetworkUsageDescription": "Dunbar connects to your Mac on your Wi-Fi to import your Messages export.",
+        "NSAppTransportSecurity": {
+          "NSAllowsLocalNetworking": true
+        },
         "CFBundleURLTypes": [
           {
             "CFBundleURLSchemes": [

@@ -11,7 +11,7 @@ import { getSetting, setSetting } from '@/data/repository';
  * an event. Swap in `posthog-react-native` later if you want autocapture.
  */
 
-export type InterestSource = 'gmail' | 'instagram' | 'microsoft' | 'x';
+export type InterestSource = 'gmail' | 'instagram' | 'microsoft' | 'x' | 'messenger' | 'whatsapp';
 
 /**
  * Your PostHog project. Fill in the Project API key from

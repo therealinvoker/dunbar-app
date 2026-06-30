@@ -62,6 +62,9 @@ type ConnectKey =
   | 'cal_iphone'
   | 'cal_gmail'
   | 'cal_ms'
+  | 'social_messages'
+  | 'social_messenger'
+  | 'social_whatsapp'
   | 'social_instagram'
   | 'social_x';
 
@@ -119,11 +122,18 @@ const CALENDAR: Group = {
 
 const SOCIAL: Group = {
   key: 'social',
-  name: 'Social',
-  desc: 'How often you DM — frequency only, never content',
+  name: 'Messaging and Social',
+  desc: 'How often you message — frequency only, never content',
   glyph: '@',
   color: '#E1306C',
   providers: [
+    {
+      key: 'social_messages',
+      name: 'Messages',
+      desc: 'Export from your Mac — frequency only, never message text',
+    },
+    { key: 'social_messenger', name: 'Messenger', desc: 'Coming soon — tap to register interest' },
+    { key: 'social_whatsapp', name: 'WhatsApp', desc: 'Coming soon — tap to register interest' },
     { key: 'social_instagram', name: 'Instagram', desc: 'Coming soon — tap to register interest' },
     { key: 'social_x', name: 'X', desc: 'Coming soon — tap to register interest' },
   ],
@@ -169,13 +179,18 @@ export default function Connect() {
     if (msg !== undefined) setMessages((prev) => ({ ...prev, [key]: msg }));
   };
 
-  // Social (Instagram, X) + Microsoft are interest-only; Gmail / Google Calendar are real.
+  // Social (Instagram, X, Messenger, WhatsApp) + Microsoft are interest-only;
+  // Gmail / Google Calendar / Messages (Mac CSV export) are real import paths.
   const instagramInterested = (useSetting('interest_instagram') ?? '0') !== '0';
   const xInterested = (useSetting('interest_x') ?? '0') !== '0';
+  const messengerInterested = (useSetting('interest_messenger') ?? '0') !== '0';
+  const whatsappInterested = (useSetting('interest_whatsapp') ?? '0') !== '0';
   const microsoftInterested = (useSetting('interest_microsoft') ?? '0') !== '0';
   const interestStatus = (key: ConnectKey): Status | undefined => {
     if (key === 'social_instagram' && instagramInterested) return 'interested';
     if (key === 'social_x' && xInterested) return 'interested';
+    if (key === 'social_messenger' && messengerInterested) return 'interested';
+    if (key === 'social_whatsapp' && whatsappInterested) return 'interested';
     if ((key === 'mail_ms' || key === 'cal_ms') && microsoftInterested) return 'interested';
     return undefined;
   };
@@ -393,6 +408,19 @@ export default function Connect() {
       case 'cal_ms':
         void recordInterest('microsoft');
         router.push({ pathname: '/onboarding/interest', params: { source: 'microsoft' } });
+        return;
+      case 'social_messages':
+        // Real (manual) import path: the macOS helper exports Messages chat.db to
+        // a CSV that the user then imports via the Spreadsheet connector. No interest call.
+        router.push('/onboarding/messages-helper');
+        return;
+      case 'social_messenger':
+        void recordInterest('messenger');
+        router.push({ pathname: '/onboarding/interest', params: { source: 'messenger' } });
+        return;
+      case 'social_whatsapp':
+        void recordInterest('whatsapp');
+        router.push({ pathname: '/onboarding/interest', params: { source: 'whatsapp' } });
         return;
       case 'social_instagram':
         void recordInterest('instagram');

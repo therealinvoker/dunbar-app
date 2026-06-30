@@ -14,6 +14,8 @@ const LABELS: Record<InterestSource, string> = {
   instagram: 'Instagram',
   microsoft: 'Microsoft 365 / Outlook',
   x: 'X',
+  messenger: 'Messenger',
+  whatsapp: 'WhatsApp',
 };
 
 export default function Interest() {

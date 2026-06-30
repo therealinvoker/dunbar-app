@@ -68,10 +68,13 @@ export async function syncDailyNudge(opts: {
   return scheduleDailyNudge(opts.hour);
 }
 
-/** Read rhythm settings from the database and apply the daily nudge schedule. */
+/**
+ * Read rhythm settings from the database and apply the daily nudge schedule.
+ * The per-circle "Reach-out rhythm" now governs cadence, so the only global
+ * gate is `paused` — nudges run whenever the user hasn't paused.
+ */
 export async function syncDailyNudgeFromSettings(): Promise<boolean> {
-  const enabled = (await getSetting('daily_reachouts_enabled')) !== '0';
   const paused = (await getSetting('paused')) === '1';
   const hour = Number((await getSetting('daily_reachout_hour')) ?? '9');
-  return syncDailyNudge({ enabled, paused, hour });
+  return syncDailyNudge({ enabled: true, paused, hour });
 }

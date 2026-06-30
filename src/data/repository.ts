@@ -35,12 +35,17 @@ export const CADENCE_DAYS_SETTING = 'cadence_days';
 /**
  * Defaults that reproduce today's categorical behavior, derived from the
  * circle → cadence map and the cadence → days table (Weekly 7 … Yearly 365).
+ * Network defaults to 0 (Never) — the unsorted inbox shouldn't generate nudges.
  */
 export const DEFAULT_CADENCE_DAYS: CadenceDays = Object.fromEntries(
-  CIRCLE_KEYS.map((k) => [k, CADENCE_DAYS[CADENCE_FOR_CIRCLE[k]]]),
+  CIRCLE_KEYS.map((k) => [k, k === 'network' ? 0 : CADENCE_DAYS[CADENCE_FOR_CIRCLE[k]]]),
 ) as CadenceDays;
 
-/** Parse a persisted blob into a full map, falling back to defaults per circle. */
+/**
+ * Parse a persisted blob into a full map, falling back to defaults per circle.
+ * `0` is a valid value meaning "Never", so only negative / non-finite entries
+ * are rejected.
+ */
 function readCadenceDays(raw: string | undefined): CadenceDays {
   const out: CadenceDays = { ...DEFAULT_CADENCE_DAYS };
   if (!raw) return out;
@@ -48,7 +53,7 @@ function readCadenceDays(raw: string | undefined): CadenceDays {
     const parsed = JSON.parse(raw) as Partial<Record<CircleKey, number>>;
     for (const k of CIRCLE_KEYS) {
       const v = parsed[k];
-      if (typeof v === 'number' && v > 0) out[k] = Math.round(v);
+      if (typeof v === 'number' && Number.isFinite(v) && v >= 0) out[k] = Math.round(v);
     }
   } catch {
     // Corrupt blob → fall back entirely to defaults.
@@ -71,6 +76,16 @@ const CHANNEL_MAP: Record<Channel, ChannelMeta> = {
   voice: { kind: 'Voice note', detail: 'voice note', rep: 'texts' },
 };
 
+/** Stable string hash → [0,1). Deterministic per id; used to spread rhythms. */
+function hashUnit(id: string): number {
+  let h = 2166136261; // FNV-1a
+  for (let i = 0; i < id.length; i++) {
+    h ^= id.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0) / 4294967296;
+}
+
 /** Map a stored row to the UI `Person` shape, computing live rhythm fields. */
 export function rowToPerson(
   row: PersonRow,
@@ -79,9 +94,20 @@ export function rowToPerson(
 ): Person {
   const lastContactDays = daysSince(row.lastContactAt, now);
   const intervalDays = cadenceDays[row.circle];
-  const rhythmInput = { circle: row.circle, cadence: row.cadence, lastContactDays, intervalDays };
+  // Placeholder anchors (importer stamped `now` with no real contact date) get a
+  // deterministic phase so same-day batches fan out across the interval instead
+  // of clustering. Real anchors keep phase 0. Computed at read time so it
+  // re-spreads automatically when the circle/interval later changes.
+  const phase = row.contactAnchorReal ? 0 : hashUnit(row.id);
+  const rhythmInput = {
+    circle: row.circle,
+    cadence: row.cadence,
+    lastContactDays,
+    intervalDays,
+    phase,
+  };
   const derived = deriveNote(rhythmInput);
-  return {
+  const person: Person = {
     id: row.id,
     name: row.name,
     initials: row.initials,
@@ -100,6 +126,9 @@ export function rowToPerson(
     reps: { texts: row.repsTexts, calls: row.repsCalls, inPerson: row.repsInPerson },
     score: row.score,
   };
+  // Attach the stagger phase for the nudge selectors without widening the public
+  // Person type (display fields stay the real "days ago").
+  return Object.assign(person, { phase });
 }
 
 function rowToTouchpoint(row: TouchpointRow, now: number = Date.now()): Touchpoint {
@@ -237,6 +266,8 @@ export async function addTouchpoint(personId: string, channel: Channel): Promise
   db.update(schema.people)
     .set({
       lastContactAt: now,
+      // A logged reach-out is a real contact date, not a placeholder import stamp.
+      contactAnchorReal: 1,
       note: null,
       noteTone: null,
       repsTexts:
@@ -463,9 +494,16 @@ export async function importSpreadsheetPeople(
       const nextLastContact = hasLastContact
         ? Math.max(existing.lastContactAt, r.lastContactAt as number)
         : existing.lastContactAt;
+      // The stored anchor is real once a real date wins (or already was real).
+      const nextAnchorReal =
+        existing.contactAnchorReal ||
+        (hasLastContact && (r.lastContactAt as number) >= existing.lastContactAt)
+          ? 1
+          : 0;
       const changed =
         nextMessageCount !== existing.messageCount ||
         nextLastContact !== existing.lastContactAt ||
+        nextAnchorReal !== existing.contactAnchorReal ||
         (!existing.email && !!email) ||
         (!existing.phone && !!phone);
       if (changed) {
@@ -474,6 +512,7 @@ export async function importSpreadsheetPeople(
           .set({
             messageCount: nextMessageCount,
             lastContactAt: nextLastContact,
+            contactAnchorReal: nextAnchorReal,
             email: existing.email ?? email ?? null,
             phone: existing.phone ?? phone ?? null,
           })
@@ -498,6 +537,8 @@ export async function importSpreadsheetPeople(
         messageCount,
         inContacts: 1,
         lastContactAt: hasLastContact ? (r.lastContactAt as number) : now,
+        // Real when the row supplied a contact date; otherwise a placeholder.
+        contactAnchorReal: hasLastContact ? 1 : 0,
         source: 'import',
         createdAt: now,
       })
@@ -692,12 +733,14 @@ export async function recomputeCalendarPeople(emails: string[]): Promise<void> {
     const total = agg?.total ?? 0;
     if (total === 0) continue;
 
-    // Reps + last-contact only; the unified scoring pass owns the circle.
+    // Reps + last-contact only; the unified scoring pass owns the circle. The
+    // last-contact now comes from a real meeting touchpoint, so mark it real.
     database
       .update(schema.people)
       .set({
         repsInPerson: total,
         lastContactAt: Number(agg?.last ?? Date.now()),
+        contactAnchorReal: 1,
       })
       .where(and(eq(schema.people.id, id), eq(schema.people.source, 'calendar')))
       .run();
@@ -856,6 +899,7 @@ export async function recomputeAllScores(onProgress?: ScoreProgress): Promise<vo
         emailCount: Math.max(canon.emailCount, p.emailCount),
         messageCount: Math.max(canon.messageCount, p.messageCount),
         lastContactAt: Math.max(canon.lastContactAt, p.lastContactAt),
+        contactAnchorReal: canon.contactAnchorReal || p.contactAnchorReal ? 1 : 0,
         inContacts: canon.inContacts || p.inContacts ? 1 : 0,
         circleLocked: canon.circleLocked || p.circleLocked ? 1 : 0,
         photoUri: canon.photoUri ?? p.photoUri ?? null,
@@ -975,6 +1019,7 @@ export async function getCadenceDays(): Promise<CadenceDays> {
 /** Persist a new days-between-reach-outs value for a single circle. */
 export async function setCadenceDaysForCircle(circle: CircleKey, days: number): Promise<void> {
   const current = readCadenceDays(await getSetting(CADENCE_DAYS_SETTING));
-  current[circle] = Math.max(1, Math.round(days));
+  // Clamp to >= 0; 0 means Never.
+  current[circle] = Math.max(0, Math.round(days));
   await setSetting(CADENCE_DAYS_SETTING, JSON.stringify(current));
 }

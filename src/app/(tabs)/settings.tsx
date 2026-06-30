@@ -3,9 +3,10 @@ import { useEffect, useState } from 'react';
 import { Alert, Pressable, Share, StyleSheet, View } from 'react-native';
 
 import { Card } from '@/components/Card';
+import { InputDialog } from '@/components/InputDialog';
 import { Screen } from '@/components/Screen';
 import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
-import { CircleColors, type Palette, Radius, RING_KEYS, Spacing } from '@/constants/theme';
+import { CIRCLE_KEYS, CircleColors, type CircleKey, type Palette, Radius, Spacing } from '@/constants/theme';
 import { resetDatabaseSync } from '@/data/init';
 import { listPeople, setCadenceDaysForCircle, setSetting } from '@/data/repository';
 import { useCadenceDays, useSetting } from '@/hooks/use-dunbar-data';
@@ -56,18 +57,28 @@ function ThemeSelector() {
 const RHYTHM_PRESETS = [3, 7, 14, 30, 60, 90, 180, 365] as const;
 
 function rhythmSummary(days: number): string {
+  if (days <= 0) return 'never';
   if (days % 365 === 0) return days === 365 ? 'about yearly' : `every ${days} days`;
   if (days % 30 === 0) return days === 30 ? 'about monthly' : `every ${days / 30} months`;
   if (days % 7 === 0) return days === 7 ? 'weekly' : `every ${days / 7} weeks`;
   return `every ${days} days`;
 }
 
-/** Collapsible editor for per-circle days between reach-outs. */
+/** Collapsible editor for per-circle days between reach-outs (incl. Never/Custom). */
 function RhythmEditor() {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
   const [open, setOpen] = useState(false);
+  const [customKey, setCustomKey] = useState<CircleKey | null>(null);
   const cadenceDays = useCadenceDays();
+
+  const submitCustom = (value: string) => {
+    const key = customKey;
+    setCustomKey(null);
+    if (!key) return;
+    const days = Math.round(Number(value));
+    if (Number.isFinite(days) && days > 0) void setCadenceDaysForCircle(key, days);
+  };
 
   return (
     <Card padded={false} style={[styles.group, styles.rhythmCard]}>
@@ -79,19 +90,32 @@ function RhythmEditor() {
         <Body style={[styles.chevron, open && styles.chevronOpen]}>›</Body>
       </Pressable>
       {open
-        ? RING_KEYS.map((key) => {
+        ? CIRCLE_KEYS.map((key) => {
             const circle = CircleColors[key];
             const current = cadenceDays[key];
+            // Network has no ring color — fall back to a neutral theme tone.
+            const accent = key === 'network' ? c.faint : circle.color;
+            const isNever = current === 0;
+            const isPreset = (RHYTHM_PRESETS as readonly number[]).includes(current);
+            const isCustom = !isNever && !isPreset;
             return (
               <View key={key} style={[styles.rhythmRow, styles.divider]}>
                 <View style={styles.rhythmHeader}>
-                  <View style={[styles.dot, { backgroundColor: circle.color }]} />
+                  <View style={[styles.dot, { backgroundColor: accent }]} />
                   <Title style={styles.rowTitle}>{circle.label}</Title>
                   <Muted style={styles.rhythmValue}>
-                    {current}d · {rhythmSummary(current)}
+                    {isNever ? 'Never' : `${current}d · ${rhythmSummary(current)}`}
                   </Muted>
                 </View>
                 <View style={styles.chips}>
+                  <Pressable
+                    onPress={() => setCadenceDaysForCircle(key, 0)}
+                    style={[
+                      styles.chip,
+                      isNever && { backgroundColor: accent, borderColor: accent },
+                    ]}>
+                    <Body style={[styles.chipText, isNever && { color: c.white }]}>Never</Body>
+                  </Pressable>
                   {RHYTHM_PRESETS.map((days) => {
                     const active = current === days;
                     return (
@@ -100,17 +124,40 @@ function RhythmEditor() {
                         onPress={() => setCadenceDaysForCircle(key, days)}
                         style={[
                           styles.chip,
-                          active && { backgroundColor: circle.color, borderColor: circle.color },
+                          active && { backgroundColor: accent, borderColor: accent },
                         ]}>
                         <Body style={[styles.chipText, active && { color: c.white }]}>{days}</Body>
                       </Pressable>
                     );
                   })}
+                  <Pressable
+                    onPress={() => setCustomKey(key)}
+                    style={[
+                      styles.chip,
+                      isCustom && { backgroundColor: accent, borderColor: accent },
+                    ]}>
+                    <Body style={[styles.chipText, isCustom && { color: c.white }]}>
+                      {isCustom ? `${current}` : 'Custom'}
+                    </Body>
+                  </Pressable>
                 </View>
               </View>
             );
           })
         : null}
+      <InputDialog
+        visible={customKey !== null}
+        title="Custom rhythm"
+        message={
+          customKey ? `Days between reach-outs for ${CircleColors[customKey].label}.` : undefined
+        }
+        placeholder="Days, e.g. 21"
+        initialValue={customKey ? String(cadenceDays[customKey]) : ''}
+        submitLabel="Save"
+        keyboardType="number-pad"
+        onCancel={() => setCustomKey(null)}
+        onSubmit={submitCustom}
+      />
     </Card>
   );
 }
@@ -149,18 +196,17 @@ export default function Settings() {
   const styles = useThemedStyles(makeStyles);
   const router = useRouter();
 
-  const enabled = (useSetting('daily_reachouts_enabled') ?? '1') === '1';
   const paused = (useSetting('paused') ?? '0') === '1';
   const hour = Number(useSetting('daily_reachout_hour') ?? '9');
 
   const gmailInterest = Number(useSetting('interest_gmail') ?? '0');
   const instagramInterest = Number(useSetting('interest_instagram') ?? '0');
 
+  // Cadence is governed by the per-circle rhythm now; nudges run unless paused.
   useEffect(() => {
-    syncDailyNudge({ enabled, paused, hour });
-  }, [enabled, paused, hour]);
+    syncDailyNudge({ enabled: true, paused, hour });
+  }, [paused, hour]);
 
-  const toggleEnabled = () => setSetting('daily_reachouts_enabled', enabled ? '0' : '1');
   const togglePaused = () => setSetting('paused', paused ? '0' : '1');
 
   const exportData = async () => {
@@ -220,21 +266,16 @@ export default function Settings() {
       />
 
       <Eyebrow style={styles.sectionLabel}>Rhythm</Eyebrow>
+      <RhythmEditor />
       <SettingsGroup
         rows={[
           {
-            title: 'Daily reach-outs',
-            value: enabled ? 'About 3 a day' : 'Off',
-            onPress: toggleEnabled,
+            title: 'Pause for a while',
+            value: paused ? 'On' : 'Off',
+            onPress: togglePaused,
           },
-            {
-              title: 'Pause for a while',
-              value: paused ? 'On' : 'Off',
-              onPress: togglePaused,
-            },
         ]}
       />
-      <RhythmEditor />
 
       <Eyebrow style={styles.sectionLabel}>Appearance</Eyebrow>
       <ThemeSelector />
