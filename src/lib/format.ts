@@ -18,3 +18,28 @@ export function initialsFromName(name: string): string {
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
 }
+
+/**
+ * Cleaned display/storage form of a phone number: strip spaces and punctuation,
+ * keep a single leading "+" when present. Returns '' when there are no digits.
+ */
+export function normalizePhone(raw: string): string {
+  if (!raw) return '';
+  const hasPlus = raw.trim().startsWith('+');
+  const digits = raw.replace(/\D/g, '');
+  if (!digits) return '';
+  return hasPlus ? `+${digits}` : digits;
+}
+
+/**
+ * Canonical MATCH key for identity resolution, robust to country-code
+ * differences: digits only, then the last 10. So "+1 (555) 123-4567",
+ * "15551234567", and "555-123-4567" all collapse to "5551234567". Returns ''
+ * for fewer than 7 digits (too short to trust). Never invents a country code.
+ */
+export function phoneKey(raw: string): string {
+  if (!raw) return '';
+  const digits = raw.replace(/\D/g, '');
+  if (digits.length < 7) return '';
+  return digits.slice(-10);
+}

@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS people (
   phone TEXT,
   photo_uri TEXT,
   email_count INTEGER NOT NULL DEFAULT 0,
+  message_count INTEGER NOT NULL DEFAULT 0,
   in_contacts INTEGER NOT NULL DEFAULT 0,
   score INTEGER NOT NULL DEFAULT 0,
   circle_locked INTEGER NOT NULL DEFAULT 0,
@@ -90,6 +91,7 @@ export function createSchema(): void {
   ensureColumn('people', 'phone', 'TEXT');
   ensureColumn('people', 'photo_uri', 'TEXT');
   ensureColumn('people', 'email_count', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('people', 'message_count', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn('people', 'in_contacts', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn('people', 'score', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn('people', 'circle_locked', 'INTEGER NOT NULL DEFAULT 0');

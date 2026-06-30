@@ -1,12 +1,16 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 
 import {
+  DEFAULT_CADENCE_DAYS,
+  getCadenceDays,
   getInsights,
   getPerson,
   getSetting,
   getTodayData,
   listNewFriends,
+  listNewPeople,
   listPeople,
+  type CadenceDays,
   type InsightsData,
   type TodayData,
 } from '@/data/repository';
@@ -64,6 +68,16 @@ export function useNewFriends(): NewFriend[] {
   return useDbValue(listNewFriends, []);
 }
 
+/** Unsorted Network inbox, ranked by closeness — the New people triage list. */
+export function useNewPeople(): Person[] {
+  return useDbValue(listNewPeople, []);
+}
+
 export function useSetting(key: string): string | undefined {
   return useDbValue(() => getSetting(key), undefined, [key]);
+}
+
+/** Per-circle reach-out interval days, reactive to settings changes. */
+export function useCadenceDays(): CadenceDays {
+  return useDbValue(getCadenceDays, DEFAULT_CADENCE_DAYS);
 }

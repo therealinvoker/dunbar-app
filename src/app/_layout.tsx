@@ -7,14 +7,17 @@ import {
 import { Stack } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { AppState } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { ImportBanner } from '@/components/ImportBanner';
+import { NewPeopleToast } from '@/components/NewPeopleToast';
 import { initDatabaseSync } from '@/data/init';
 import { useColors, useIsDark } from '@/hooks/use-theme';
 import { resumeCalendarImport } from '@/lib/calendar-sync';
+import { autoSyncContacts } from '@/lib/scoring';
 
 SplashScreen.preventAutoHideAsync();
 
@@ -44,6 +47,20 @@ export default function RootLayout() {
     if (ready) resumeCalendarImport();
   }, [ready]);
 
+  // Silently look for newly-added contacts on launch and whenever the app comes
+  // back to the foreground. Throttled to once a day inside autoSyncContacts.
+  const appState = useRef(AppState.currentState);
+  useEffect(() => {
+    if (!ready) return;
+    autoSyncContacts();
+    const sub = AppState.addEventListener('change', (next) => {
+      const came = appState.current.match(/inactive|background/) && next === 'active';
+      appState.current = next;
+      if (came) autoSyncContacts();
+    });
+    return () => sub.remove();
+  }, [ready]);
+
   if (!ready) return null;
 
   return (
@@ -62,8 +79,13 @@ export default function RootLayout() {
             name="person/[id]"
             options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
           />
+          <Stack.Screen
+            name="new-friends"
+            options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
+          />
         </Stack>
         <ImportBanner />
+        <NewPeopleToast />
       </SafeAreaProvider>
     </GestureHandlerRootView>
   );

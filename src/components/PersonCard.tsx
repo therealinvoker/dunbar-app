@@ -9,12 +9,14 @@ import { RhythmBar } from '@/components/RhythmBar';
 import { Muted, Title } from '@/components/Text';
 import { circleMeta } from '@/data/mock';
 import { addTouchpoint } from '@/data/repository';
+import { useColors } from '@/hooks/use-theme';
 import type { Person } from '@/data/types';
 
 type Props = { person: Person };
 
 export function PersonCard({ person }: Props) {
   const router = useRouter();
+  const c = useColors();
   const circle = circleMeta(person.circle);
 
   return (
@@ -25,10 +27,10 @@ export function PersonCard({ person }: Props) {
         <Avatar id={person.id} initials={person.initials} photoUri={person.photoUri} />
         <View style={styles.headerText}>
           <Title>{person.name}</Title>
-          <Muted style={styles.meta}>
-            <Muted style={[styles.cadence, { color: circle.color }]}>{person.cadence}</Muted>
-            {`  ·  ${circle.label} ${circle.limit}`}
-          </Muted>
+          <View style={styles.meta}>
+            <View style={[styles.metaDot, { backgroundColor: circle.color }]} />
+            <Muted style={[styles.metaLabel, { color: c.inkSecondary }]}>{circle.label}</Muted>
+          </View>
         </View>
         {person.note ? <Pill label={person.note} tone={person.noteTone ?? 'neutral'} /> : null}
       </Pressable>
@@ -76,9 +78,18 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   meta: {
-    marginTop: 1,
+    marginTop: 3,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
-  cadence: {
+  metaDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+  },
+  metaLabel: {
+    fontSize: 13,
     fontWeight: '600',
   },
   lastContact: {

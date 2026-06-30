@@ -32,10 +32,19 @@ export type RhythmInput = {
   cadence: Cadence;
   /** whole days since the last logged touchpoint */
   lastContactDays: number;
+  /** user-configured days between reach-outs; overrides the cadence mapping */
+  intervalDays?: number;
 };
 
 export function cadenceToIntervalDays(cadence: Cadence): number {
   return CADENCE_DAYS[cadence];
+}
+
+/** The effective reach-out interval: the user's custom value, else the cadence. */
+export function rhythmIntervalDays(input: RhythmInput): number {
+  return input.intervalDays && input.intervalDays > 0
+    ? input.intervalDays
+    : cadenceToIntervalDays(input.cadence);
 }
 
 /** Whole days between a past timestamp and now (never negative). */
@@ -48,7 +57,7 @@ export function daysSince(timestampMs: number, now: number = Date.now()): number
  * >1 = overdue. Not clamped, so it can be used for sorting urgency.
  */
 export function rhythmProgress(input: RhythmInput): number {
-  const interval = cadenceToIntervalDays(input.cadence);
+  const interval = rhythmIntervalDays(input);
   if (interval <= 0) return 0;
   return Math.max(0, input.lastContactDays / interval);
 }
@@ -64,7 +73,7 @@ export function isOverdue(input: RhythmInput): boolean {
 
 /** Whole days a person is past due (0 when still in rhythm). */
 export function daysOverdue(input: RhythmInput): number {
-  return Math.max(0, input.lastContactDays - cadenceToIntervalDays(input.cadence));
+  return Math.max(0, input.lastContactDays - rhythmIntervalDays(input));
 }
 
 export type RhythmStatus = 'in-rhythm' | 'approaching' | 'due' | 'overdue';

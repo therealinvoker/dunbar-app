@@ -1,11 +1,20 @@
 import { useRouter } from 'expo-router';
-import { memo, useDeferredValue, useMemo, useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { memo, useDeferredValue, useEffect, useMemo, useState } from 'react';
+import {
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Avatar } from '@/components/Avatar';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Screen } from '@/components/Screen';
 import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
 import {
@@ -17,7 +26,7 @@ import {
   RING_KEYS,
   Spacing,
 } from '@/constants/theme';
-import { setCircle, setSetting } from '@/data/repository';
+import { removeFromCircle, setCircle, setSetting } from '@/data/repository';
 import type { Person } from '@/data/types';
 import { usePeople } from '@/hooks/use-dunbar-data';
 import { useThemedStyles } from '@/hooks/use-theme';
@@ -27,8 +36,10 @@ import { syncDailyNudgeFromSettings } from '@/lib/notifications';
 const ORDER: readonly CircleKey[] = CIRCLE_KEYS;
 /** A person can be filed into one of the four curated circles. */
 const PICKER: readonly CircleKey[] = RING_KEYS;
-/** Cap cards rendered per group so a huge address book (1000s) stays smooth. */
-const MAX_VISIBLE_PER_GROUP = 25;
+/** How many more cards to reveal each time the user nears the bottom. */
+const PAGE_SIZE = 30;
+/** Distance (px) from the bottom that triggers revealing the next page. */
+const NEAR_BOTTOM_THRESHOLD = 360;
 
 export default function Review() {
   const styles = useThemedStyles(makeStyles);
@@ -54,6 +65,14 @@ export default function Review() {
   const q = deferredQuery.trim().toLowerCase();
   const searching = q.length > 0;
 
+  // Lazy window: render this many cards per group, growing by a page as the
+  // user scrolls toward the bottom so huge groups stay smooth but nothing is
+  // permanently hidden. Reset whenever the filter changes.
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  useEffect(() => {
+    setVisibleCount(PAGE_SIZE);
+  }, [q]);
+
   // Index people by circle, applying the search filter when one is active.
   const byCircle = useMemo(() => {
     const map: Record<CircleKey, typeof people> = {
@@ -70,6 +89,20 @@ export default function Review() {
     return map;
   }, [people, q]);
 
+  // Any open group still holding back rows beyond the current window?
+  const hasMore = useMemo(
+    () => ORDER.some((key) => (searching || expanded[key]) && byCircle[key].length > visibleCount),
+    [byCircle, expanded, searching, visibleCount],
+  );
+
+  const onScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    if (!hasMore) return;
+    const { layoutMeasurement, contentOffset, contentSize } = e.nativeEvent;
+    const nearBottom =
+      contentOffset.y + layoutMeasurement.height >= contentSize.height - NEAR_BOTTOM_THRESHOLD;
+    if (nearBottom) setVisibleCount((v) => v + PAGE_SIZE);
+  };
+
   const finish = async () => {
     await setSetting('onboarding_complete', '1');
     void syncDailyNudgeFromSettings();
@@ -78,7 +111,7 @@ export default function Review() {
 
   return (
     <View style={styles.root}>
-      <Screen contentStyle={styles.content}>
+      <Screen contentStyle={styles.content} onScroll={onScroll}>
         <Pressable
           onPress={() => (router.canGoBack() ? router.back() : router.push('/onboarding/connect'))}
           style={styles.back}
@@ -129,14 +162,11 @@ export default function Review() {
 
               {open ? (
                 <>
-                  {members.slice(0, MAX_VISIBLE_PER_GROUP).map((p) => (
+                  {members.slice(0, visibleCount).map((p) => (
                     <ReviewPersonCard key={p.id} person={p} />
                   ))}
-                  {members.length > MAX_VISIBLE_PER_GROUP ? (
-                    <Muted style={styles.moreNote}>
-                      +{(members.length - MAX_VISIBLE_PER_GROUP).toLocaleString()} more —{' '}
-                      {searching ? 'keep typing to narrow' : 'search by name to find someone'}
-                    </Muted>
+                  {members.length > visibleCount ? (
+                    <Muted style={styles.moreNote}>Loading more…</Muted>
                   ) : null}
                 </>
               ) : null}
@@ -164,6 +194,15 @@ const ReviewPersonCard = memo(function ReviewPersonCard({ person }: { person: Pe
   const styles = useThemedStyles(makeStyles);
   const router = useRouter();
   const detail = person.email || person.phone || person.channelLabel;
+  const [confirmRemove, setConfirmRemove] = useState(false);
+
+  const onSegmentPress = (opt: CircleKey) => {
+    // Tapping the circle they're already in de-circles them (with confirm);
+    // tapping a different circle moves them straight there.
+    if (person.circle === opt) setConfirmRemove(true);
+    else void setCircle(person.id, opt);
+  };
+
   return (
     <Card style={styles.personCard}>
       <Pressable
@@ -188,7 +227,7 @@ const ReviewPersonCard = memo(function ReviewPersonCard({ person }: { person: Pe
             return (
               <Pressable
                 key={opt}
-                onPress={() => setCircle(person.id, opt)}
+                onPress={() => onSegmentPress(opt)}
                 style={[styles.segment, active && { backgroundColor: CircleColors[opt].color }]}>
                 <Text
                   numberOfLines={1}
@@ -200,6 +239,19 @@ const ReviewPersonCard = memo(function ReviewPersonCard({ person }: { person: Pe
           })}
         </View>
       </View>
+
+      <ConfirmDialog
+        visible={confirmRemove}
+        title={`Remove ${person.name} from ${CircleColors[person.circle].label}?`}
+        message="They'll move back to your Network to sort later. You can add them to a circle again anytime."
+        confirmLabel="Remove"
+        destructive
+        onCancel={() => setConfirmRemove(false)}
+        onConfirm={() => {
+          setConfirmRemove(false);
+          void removeFromCircle(person.id);
+        }}
+      />
     </Card>
   );
 });

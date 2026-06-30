@@ -108,6 +108,27 @@ export default function PersonDetail() {
         </View>
       </View>
 
+      {person.phone || person.email ? (
+        <Card padded={false} style={styles.contactCard}>
+          {person.phone ? (
+            <View style={styles.contactRow}>
+              <Muted style={styles.contactLabel}>Phone</Muted>
+              <Body selectable style={styles.contactValue}>
+                {person.phone}
+              </Body>
+            </View>
+          ) : null}
+          {person.email ? (
+            <View style={[styles.contactRow, !!person.phone && styles.contactDivider]}>
+              <Muted style={styles.contactLabel}>Email</Muted>
+              <Body selectable style={styles.contactValue} numberOfLines={1}>
+                {person.email}
+              </Body>
+            </View>
+          ) : null}
+        </Card>
+      ) : null}
+
       <Card style={styles.rhythmCard}>
         <View style={styles.rhythmHeader}>
           <Title style={styles.rhythmTitle}>{person.cadence} rhythm</Title>
@@ -248,6 +269,32 @@ const makeStyles = (c: Palette) =>
   change: {
     color: c.muted,
     fontSize: 13,
+  },
+  contactCard: {
+    marginTop: Spacing.xl,
+  },
+  contactRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    paddingHorizontal: 15,
+    paddingVertical: 13,
+  },
+  contactDivider: {
+    borderTopWidth: 1,
+    borderTopColor: c.border,
+  },
+  contactLabel: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: c.faint,
+  },
+  contactValue: {
+    flexShrink: 1,
+    fontSize: 14,
+    color: c.ink,
+    textAlign: 'right',
   },
   rhythmCard: {
     gap: 10,

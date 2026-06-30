@@ -19,6 +19,8 @@ export type Person = {
   initials: string;
   circle: CircleKey;
   cadence: Cadence;
+  /** effective days between reach-outs (user override of the cadence), if set */
+  intervalDays?: number;
   /** preferred channel verb, e.g. "usually texts" */
   channelLabel: string;
   /** contact details used to launch the dialer / Messages / Mail, when known */
@@ -36,6 +38,8 @@ export type Person = {
   noteTone?: 'warm' | 'calm';
   touchpoints: Touchpoint[];
   reps: { texts: number; calls: number; inPerson: number };
+  /** unified cross-source closeness score (used to rank the triage inbox) */
+  score?: number;
 };
 
 export type NewFriend = {

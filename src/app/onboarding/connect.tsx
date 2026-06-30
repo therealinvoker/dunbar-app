@@ -10,6 +10,7 @@ import { Card } from '@/components/Card';
 import { Screen } from '@/components/Screen';
 import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
+import { setSetting } from '@/data/repository';
 import { useSetting } from '@/hooks/use-dunbar-data';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { startCalendarImport, useCalendarSync } from '@/lib/calendar-sync';
@@ -22,10 +23,21 @@ import {
 import { importGoogleCalendar } from '@/lib/google-calendar';
 import { importFromFile } from '@/lib/import-file';
 import { recordInterest } from '@/lib/interest';
-import { rescoreInBackground, startContactsImport, useContactsImport } from '@/lib/scoring';
+import {
+  CONTACTS_IMPORTED_KEY,
+  rescoreInBackground,
+  startContactsImport,
+  useContactsImport,
+} from '@/lib/scoring';
 
 // Required so the in-app browser closes itself after the OAuth redirect.
 WebBrowser.maybeCompleteAuthSession();
+
+// Persisted "connected" markers for the OAuth sources, so the row keeps showing
+// Connected when the screen is reopened (e.g. from Settings) or after relaunch.
+// We store the success summary string so the message survives too.
+const MAIL_GMAIL_KEY = 'connected_mail_gmail';
+const CAL_GOOGLE_KEY = 'connected_cal_google';
 
 // Mail and Calendar are separate OAuth clients, each with its own redirect
 // scheme (the reversed client id), so consent screens stay scope-specific.
@@ -205,13 +217,12 @@ export default function Connect() {
           setOne('mail_gmail', 'connecting', `Reading your email… ${Math.round(f * 100)}%`),
         );
         const sorted = mail.created + mail.promoted;
-        setOne(
-          'mail_gmail',
-          'connected',
+        const msg =
           sorted > 0
             ? `Sorted ${sorted} people from ${mail.account}`
-            : `Connected ${mail.account} — no frequent contacts yet`,
-        );
+            : `Connected ${mail.account} — no frequent contacts yet`;
+        setOne('mail_gmail', 'connected', msg);
+        void setSetting(MAIL_GMAIL_KEY, msg);
         rescoreInBackground();
       } catch {
         setOne('mail_gmail', 'idle', "Couldn't read your mail — tap to retry");
@@ -256,13 +267,12 @@ export default function Connect() {
         const result = await importGoogleCalendar(token.accessToken, (f) =>
           setOne('cal_gmail', 'connecting', `Reading your calendar… ${Math.round(f * 100)}%`),
         );
-        setOne(
-          'cal_gmail',
-          'connected',
+        const msg =
           result.people > 0
             ? `Sorted ${result.people} people from your meetings`
-            : 'Connected — no frequent meeting contacts yet',
-        );
+            : 'Connected — no frequent meeting contacts yet';
+        setOne('cal_gmail', 'connected', msg);
+        void setSetting(CAL_GOOGLE_KEY, msg);
         rescoreInBackground();
       } catch {
         setOne('cal_gmail', 'idle', "Couldn't read your calendar — tap to retry");
@@ -297,6 +307,9 @@ export default function Connect() {
           : undefined;
 
   // Contacts import + scoring runs in the background; reflect the shared store.
+  // The persisted flag keeps the row "Connected" across app restarts (the
+  // in-memory store resets each launch) — tapping again re-imports + rescore.
+  const contactsEverImported = (useSetting(CONTACTS_IMPORTED_KEY) ?? '0') !== '0';
   const contactsStatus: Status =
     imp.status === 'running'
       ? 'connecting'
@@ -306,7 +319,9 @@ export default function Connect() {
           ? imp.unavailable
             ? 'unavailable'
             : 'idle'
-          : status.contacts;
+          : contactsEverImported
+            ? 'connected'
+            : status.contacts;
   const contactsMessage =
     imp.status === 'running'
       ? imp.fraction < 0.6
@@ -320,16 +335,43 @@ export default function Connect() {
           ? imp.unavailable
             ? 'Not available on this device'
             : 'Permission needed — tap to retry'
-          : undefined;
+          : contactsEverImported
+            ? 'Connected — tap to refresh'
+            : undefined;
+
+  // Google Mail / Calendar connections persist across navigation + relaunch via
+  // settings (the in-memory status resets each mount). The live session status
+  // wins while connecting/connected; otherwise we fall back to the saved marker.
+  const gmailSaved = useSetting(MAIL_GMAIL_KEY);
+  const calGoogleSaved = useSetting(CAL_GOOGLE_KEY);
+  const googleStatus = (key: ConnectKey, saved?: string): Status => {
+    const s = status[key];
+    if (s === 'connecting' || s === 'connected') return s;
+    return saved ? 'connected' : s;
+  };
+  const googleMessage = (key: ConnectKey, saved?: string): string | undefined =>
+    messages[key] ?? saved;
 
   const statusFor = (key: ConnectKey): Status =>
     key === 'cal_iphone'
       ? calStatus
       : key === 'contacts'
         ? contactsStatus
-        : interestStatus(key) ?? status[key];
+        : key === 'mail_gmail'
+          ? googleStatus('mail_gmail', gmailSaved)
+          : key === 'cal_gmail'
+            ? googleStatus('cal_gmail', calGoogleSaved)
+            : interestStatus(key) ?? status[key];
   const messageFor = (key: ConnectKey): string | undefined =>
-    key === 'cal_iphone' ? calMessage : key === 'contacts' ? contactsMessage : messages[key];
+    key === 'cal_iphone'
+      ? calMessage
+      : key === 'contacts'
+        ? contactsMessage
+        : key === 'mail_gmail'
+          ? googleMessage('mail_gmail', gmailSaved)
+          : key === 'cal_gmail'
+            ? googleMessage('cal_gmail', calGoogleSaved)
+            : messages[key];
 
   const handlePress = async (key: ConnectKey) => {
     switch (key) {
@@ -371,12 +413,17 @@ export default function Connect() {
           setOne('spreadsheet', 'idle', r.error);
           return;
         }
+        const changed = r.count > 0 || (r.updated ?? 0) > 0;
         setOne(
           'spreadsheet',
           'connected',
-          r.count > 0 ? `Imported ${r.count} contacts` : 'No new contacts in that file',
+          r.count > 0
+            ? `Imported ${r.count} contacts`
+            : (r.updated ?? 0) > 0
+              ? `Updated ${r.updated} contacts`
+              : 'No new contacts in that file',
         );
-        if (r.count > 0) rescoreInBackground();
+        if (changed) rescoreInBackground();
         return;
       }
       case 'contacts':
@@ -402,6 +449,9 @@ export default function Connect() {
 
   const renderGroup = (g: Group) => {
     const isOpen = open[g.key];
+    // Surface a connected provider on the collapsed header so a real connection
+    // (e.g. Gmail) isn't hidden behind a generic "Connect" pill.
+    const anyConnected = g.providers.some((p) => statusFor(p.key) === 'connected');
     return (
       <Card key={g.key} style={styles.group}>
         <Pressable
@@ -418,7 +468,10 @@ export default function Connect() {
           {isOpen ? (
             <Text style={styles.chevron}>▾</Text>
           ) : (
-            <StatusControl status="idle" onPress={() => setOpen((p) => ({ ...p, [g.key]: true }))} />
+            <StatusControl
+              status={anyConnected ? 'connected' : 'idle'}
+              onPress={() => setOpen((p) => ({ ...p, [g.key]: true }))}
+            />
           )}
         </Pressable>
 

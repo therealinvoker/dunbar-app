@@ -1,14 +1,14 @@
 import { useRouter } from 'expo-router';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { Alert, Pressable, Share, StyleSheet, View } from 'react-native';
 
 import { Card } from '@/components/Card';
 import { Screen } from '@/components/Screen';
 import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
-import { type Palette, Radius, Spacing } from '@/constants/theme';
+import { CircleColors, type Palette, Radius, RING_KEYS, Spacing } from '@/constants/theme';
 import { resetDatabaseSync } from '@/data/init';
-import { listPeople, setSetting } from '@/data/repository';
-import { useSetting } from '@/hooks/use-dunbar-data';
+import { listPeople, setCadenceDaysForCircle, setSetting } from '@/data/repository';
+import { useCadenceDays, useSetting } from '@/hooks/use-dunbar-data';
 import {
   setThemePref,
   type ThemePref,
@@ -48,6 +48,69 @@ function ThemeSelector() {
           );
         })}
       </View>
+    </Card>
+  );
+}
+
+/** Preset day-counts offered per circle for the reach-out rhythm. */
+const RHYTHM_PRESETS = [3, 7, 14, 30, 60, 90, 180, 365] as const;
+
+function rhythmSummary(days: number): string {
+  if (days % 365 === 0) return days === 365 ? 'about yearly' : `every ${days} days`;
+  if (days % 30 === 0) return days === 30 ? 'about monthly' : `every ${days / 30} months`;
+  if (days % 7 === 0) return days === 7 ? 'weekly' : `every ${days / 7} weeks`;
+  return `every ${days} days`;
+}
+
+/** Collapsible editor for per-circle days between reach-outs. */
+function RhythmEditor() {
+  const styles = useThemedStyles(makeStyles);
+  const c = useColors();
+  const [open, setOpen] = useState(false);
+  const cadenceDays = useCadenceDays();
+
+  return (
+    <Card padded={false} style={[styles.group, styles.rhythmCard]}>
+      <Pressable onPress={() => setOpen((o) => !o)} style={styles.row}>
+        <View style={styles.rowText}>
+          <Title style={styles.rowTitle}>Reach-out rhythm</Title>
+          <Muted style={styles.rowSub}>Days between reach-outs for each circle</Muted>
+        </View>
+        <Body style={[styles.chevron, open && styles.chevronOpen]}>›</Body>
+      </Pressable>
+      {open
+        ? RING_KEYS.map((key) => {
+            const circle = CircleColors[key];
+            const current = cadenceDays[key];
+            return (
+              <View key={key} style={[styles.rhythmRow, styles.divider]}>
+                <View style={styles.rhythmHeader}>
+                  <View style={[styles.dot, { backgroundColor: circle.color }]} />
+                  <Title style={styles.rowTitle}>{circle.label}</Title>
+                  <Muted style={styles.rhythmValue}>
+                    {current}d · {rhythmSummary(current)}
+                  </Muted>
+                </View>
+                <View style={styles.chips}>
+                  {RHYTHM_PRESETS.map((days) => {
+                    const active = current === days;
+                    return (
+                      <Pressable
+                        key={days}
+                        onPress={() => setCadenceDaysForCircle(key, days)}
+                        style={[
+                          styles.chip,
+                          active && { backgroundColor: circle.color, borderColor: circle.color },
+                        ]}>
+                        <Body style={[styles.chipText, active && { color: c.white }]}>{days}</Body>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+            );
+          })
+        : null}
     </Card>
   );
 }
@@ -145,14 +208,12 @@ export default function Settings() {
           {
             title: 'Connected accounts',
             sub: 'Contacts · Calendar · Spreadsheet',
-            accent: true,
             onPress: () =>
               router.push({ pathname: '/onboarding/connect', params: { entry: 'settings' } }),
           },
           {
             title: 'Review your circles',
             sub: 'Re-sort and adjust who sits where',
-            accent: true,
             onPress: () => router.push('/onboarding/review'),
           },
         ]}
@@ -173,6 +234,7 @@ export default function Settings() {
             },
         ]}
       />
+      <RhythmEditor />
 
       <Eyebrow style={styles.sectionLabel}>Appearance</Eyebrow>
       <ThemeSelector />
@@ -293,6 +355,53 @@ const makeStyles = (c: Palette) =>
     color: c.faintest,
     fontSize: 22,
     marginTop: -2,
+  },
+  chevronOpen: {
+    transform: [{ rotate: '90deg' }],
+  },
+  rhythmCard: {
+    marginTop: 10,
+  },
+  rhythmRow: {
+    paddingHorizontal: 15,
+    paddingVertical: 12,
+    gap: 10,
+  },
+  rhythmHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  dot: {
+    width: 10,
+    height: 10,
+    borderRadius: Radius.pill,
+  },
+  rhythmValue: {
+    flex: 1,
+    textAlign: 'right',
+    color: c.muted,
+    fontSize: 12,
+  },
+  chips: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  chip: {
+    minWidth: 42,
+    alignItems: 'center',
+    paddingVertical: 7,
+    paddingHorizontal: 11,
+    borderRadius: Radius.pill,
+    borderWidth: 1,
+    borderColor: c.borderStrong,
+    backgroundColor: c.surface,
+  },
+  chipText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: c.inkSecondary,
   },
   footer: {
     textAlign: 'center',

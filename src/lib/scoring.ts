@@ -1,7 +1,16 @@
 import { useSyncExternalStore } from 'react';
 
-import { recomputeAllScores } from '@/data/repository';
-import { importContacts } from '@/lib/contacts';
+import { getSetting, recomputeAllScores, setSetting } from '@/data/repository';
+import { getContactsAccess, importContacts } from '@/lib/contacts';
+
+/** Settings flag: set once the address book has been imported at least once. */
+export const CONTACTS_IMPORTED_KEY = 'contacts_imported';
+
+/** Settings key: epoch ms of the last background contacts auto-sync. */
+export const CONTACTS_LAST_SYNC_KEY = 'contacts_last_sync';
+
+/** Re-scan the address book at most once a day on launch/foreground. */
+const AUTO_SYNC_THROTTLE_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Non-blocking contacts import + cross-source rescoring.
@@ -72,6 +81,9 @@ export function startContactsImport(): void {
         return;
       }
       patch({ imported: res.count, fraction: 0.6 });
+      // Persist that contacts have been connected so the UI shows "Connected"
+      // across app restarts (the in-memory store above resets each launch).
+      await setSetting(CONTACTS_IMPORTED_KEY, '1');
       await recomputeAllScores((f) => patch({ fraction: 0.6 + f * 0.4 }));
       patch({ status: 'done', fraction: 1 });
     } catch {
@@ -88,4 +100,77 @@ export function rescoreInBackground(): void {
 /** Subscribe to contacts-import + scoring progress from any component. */
 export function useContactsImport(): ContactsImportState {
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+// --- Background auto-sync + "new people found" notice --------------------
+
+export type NewPeopleNotice = { count: number; at: number };
+
+let notice: NewPeopleNotice | null = null;
+const noticeListeners = new Set<() => void>();
+
+function emitNotice() {
+  for (const l of noticeListeners) l();
+}
+
+/** Raise the "we found N new people" toast (consumed by NewPeopleToast). */
+export function notifyNewPeople(count: number): void {
+  if (count <= 0) return;
+  // Coalesce repeated finds in one session so the count keeps climbing.
+  notice = { count: (notice?.count ?? 0) + count, at: Date.now() };
+  emitNotice();
+}
+
+export function clearNewPeopleNotice(): void {
+  notice = null;
+  emitNotice();
+}
+
+export function useNewPeopleNotice(): NewPeopleNotice | null {
+  return useSyncExternalStore(
+    (cb) => {
+      noticeListeners.add(cb);
+      return () => noticeListeners.delete(cb);
+    },
+    () => notice,
+    () => notice,
+  );
+}
+
+/**
+ * Silently re-scan the address book to discover newly-added people, then fold
+ * them into the unified score. Runs on launch/foreground and is safe to call
+ * unconditionally — it no-ops unless:
+ *   • contacts were connected at least once (we never silently read contacts a
+ *     user hasn't opted into), and
+ *   • permission is still granted (checked without prompting), and
+ *   • it hasn't already synced within the throttle window.
+ * When new people are found it rescores and raises the new-people notice.
+ */
+export function autoSyncContacts(): void {
+  if (state.status === 'running') return;
+  void (async () => {
+    try {
+      const everConnected = await getSetting(CONTACTS_IMPORTED_KEY);
+      if (!everConnected) return;
+
+      const access = await getContactsAccess();
+      if (!access.granted) return;
+
+      const lastStr = await getSetting(CONTACTS_LAST_SYNC_KEY);
+      const last = lastStr ? Number(lastStr) : 0;
+      if (Number.isFinite(last) && Date.now() - last < AUTO_SYNC_THROTTLE_MS) return;
+
+      const res = await importContacts();
+      if (!res.granted) return;
+      await setSetting(CONTACTS_LAST_SYNC_KEY, String(Date.now()));
+
+      if (res.count > 0) {
+        await recomputeAllScores();
+        notifyNewPeople(res.count);
+      }
+    } catch {
+      // Best-effort background work — never surface an error here.
+    }
+  })();
 }

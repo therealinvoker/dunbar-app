@@ -16,6 +16,8 @@ export const people = sqliteTable('people', {
   photoUri: text('photo_uri'),
   /** # of recent emails exchanged (Gmail signal) */
   emailCount: integer('email_count').notNull().default(0),
+  /** total messages exchanged over the lookback window (companion export signal) */
+  messageCount: integer('message_count').notNull().default(0),
   /** 1 if this person was found in the device address book */
   inContacts: integer('in_contacts').notNull().default(0),
   /** last computed unified closeness score (debug / sorting) */

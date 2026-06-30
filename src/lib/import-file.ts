@@ -10,6 +10,8 @@ export type FileImportResult = {
   canceled?: boolean;
   /** new people created */
   count: number;
+  /** existing people whose signals (messages / last contact) changed */
+  updated?: number;
   /** rows that had no usable name/email/phone */
   skipped?: number;
   /** human-readable failure reason */
@@ -56,6 +58,10 @@ function mapRows(rows: Record<string, unknown>[]): {
       n === 'tel' ||
       n.includes('telephone'),
   );
+  // Optional companion-export columns: source, message_count, last_contacted_at.
+  const messageCountKey = findKey(keys, (n) => n.includes('message') && n.includes('count'));
+  const lastContactKey = findKey(keys, (n) => n.includes('last') && n.includes('contact'));
+  const sourceKey = findKey(keys, (n) => n === 'source');
 
   const cell = (row: Record<string, unknown>, key?: string) =>
     key && row[key] != null ? String(row[key]).trim() : '';
@@ -71,7 +77,21 @@ function mapRows(rows: Record<string, unknown>[]): {
       skipped += 1;
       continue;
     }
-    people.push({ name, email: email || undefined, phone: phone || undefined });
+
+    const messageRaw = cell(row, messageCountKey);
+    const messageCount = messageRaw ? Number(messageRaw.replace(/[^0-9.]/g, '')) : NaN;
+    const lastRaw = cell(row, lastContactKey);
+    const lastContactAt = lastRaw ? Date.parse(lastRaw) : NaN;
+    const source = cell(row, sourceKey);
+
+    people.push({
+      name,
+      email: email || undefined,
+      phone: phone || undefined,
+      messageCount: Number.isFinite(messageCount) ? messageCount : undefined,
+      lastContactAt: Number.isFinite(lastContactAt) ? lastContactAt : undefined,
+      source: source || undefined,
+    });
   }
   return { people, skipped };
 }
@@ -103,8 +123,8 @@ export async function importFromFile(): Promise<FileImportResult> {
       return { count: 0, skipped, error: 'No name, email, or phone columns found' };
     }
 
-    const count = await importSpreadsheetPeople(people);
-    return { count, skipped };
+    const { added, updated } = await importSpreadsheetPeople(people);
+    return { count: added, updated, skipped };
   } catch {
     return { count: 0, error: "Couldn't read that file" };
   }

@@ -3,6 +3,7 @@ import * as Contacts from 'expo-contacts/legacy';
 import { Platform } from 'react-native';
 
 import { bulkAddPeople, type CalendarMeeting } from '@/data/repository';
+import { normalizePhone } from '@/lib/format';
 
 export type ImportResult = {
   granted: boolean;
@@ -31,6 +32,17 @@ export async function requestCalendarAccess(): Promise<CalendarAccess> {
   if (!isNative) return { granted: false, unavailable: true };
   try {
     const { status } = await Calendar.requestCalendarPermissionsAsync();
+    return { granted: status === 'granted' };
+  } catch {
+    return { granted: false };
+  }
+}
+
+/** Read current contacts permission without prompting (safe for silent resync). */
+export async function getContactsAccess(): Promise<CalendarAccess> {
+  if (!isNative) return { granted: false, unavailable: true };
+  try {
+    const { status } = await Contacts.getPermissionsAsync();
     return { granted: status === 'granted' };
   } catch {
     return { granted: false };
@@ -140,7 +152,7 @@ export async function importContacts(limit?: number): Promise<ImportResult> {
     const entries = capped.map((c) => ({
       id: `contact_${c.id}`,
       name: c.name as string,
-      phone: c.phoneNumbers?.[0]?.number?.replace(/\s+/g, '') || undefined,
+      phone: normalizePhone(c.phoneNumbers?.[0]?.number ?? '') || undefined,
       email: c.emails?.[0]?.email || undefined,
       photoUri: c.imageAvailable ? c.image?.uri || undefined : undefined,
     }));

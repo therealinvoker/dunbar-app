@@ -1,4 +1,11 @@
-import { ScrollView, StyleSheet, View, type ViewStyle } from 'react-native';
+import {
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+  ScrollView,
+  StyleSheet,
+  View,
+  type ViewStyle,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { type Palette, Spacing } from '@/constants/theme';
@@ -10,9 +17,20 @@ type Props = {
   contentStyle?: ViewStyle;
   /** extra bottom padding so content clears the floating tab bar */
   tabBarPadding?: boolean;
+  /** optional scroll listener (only used when scroll is enabled) */
+  onScroll?: (event: NativeSyntheticEvent<NativeScrollEvent>) => void;
+  /** scroll event cadence in ms; pairs with onScroll */
+  scrollEventThrottle?: number;
 };
 
-export function Screen({ children, scroll = true, contentStyle, tabBarPadding }: Props) {
+export function Screen({
+  children,
+  scroll = true,
+  contentStyle,
+  tabBarPadding,
+  onScroll,
+  scrollEventThrottle,
+}: Props) {
   const styles = useThemedStyles(makeStyles);
   const insets = useSafeAreaInsets();
   const padTop = insets.top + Spacing.lg;
@@ -32,6 +50,11 @@ export function Screen({ children, scroll = true, contentStyle, tabBarPadding }:
         { paddingTop: padTop, paddingBottom: padBottom },
         contentStyle,
       ]}
+      onScroll={onScroll}
+      scrollEventThrottle={scrollEventThrottle ?? (onScroll ? 16 : undefined)}
+      // Let taps on buttons (e.g. circle pickers) register on the first press
+      // while the keyboard is open, instead of being swallowed to dismiss it.
+      keyboardShouldPersistTaps="handled"
       showsVerticalScrollIndicator={false}>
       {children}
     </ScrollView>

@@ -1,4 +1,5 @@
-import { StyleSheet, View } from 'react-native';
+import { useRouter } from 'expo-router';
+import { Pressable, StyleSheet, View } from 'react-native';
 
 import { Card } from '@/components/Card';
 import { Screen } from '@/components/Screen';
@@ -7,11 +8,12 @@ import { CircleColors, type Palette, Radius, Spacing } from '@/constants/theme';
 import { useInsights } from '@/hooks/use-dunbar-data';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 
-type Stat = { value: string; label: string; sub: string; accent?: boolean };
+type Stat = { value: string; label: string; sub: string; accent?: boolean; href?: '/new-friends' };
 
 export default function Insights() {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
+  const router = useRouter();
   const insights = useInsights();
   const total = insights.split.reduce((s, x) => s + x.count, 0) || 1;
 
@@ -21,7 +23,8 @@ export default function Insights() {
     {
       value: `${insights.newFriendsGoal.current} / ${insights.newFriendsGoal.target}`,
       label: 'new friends',
-      sub: 'goal this year',
+      sub: 'tap to sort',
+      href: '/new-friends',
     },
     { value: String(insights.sharedTrips), label: 'shared trips', sub: 'this year' },
   ];
@@ -38,15 +41,26 @@ export default function Insights() {
       </Display>
 
       <View style={styles.grid}>
-        {stats.map((s) => (
-          <Card key={s.label} style={styles.statCard}>
-            <Display style={[styles.statValue, s.accent && { color: c.accent }]}>
-              {s.value}
-            </Display>
-            <Body style={styles.statLabel}>{s.label}</Body>
-            <Muted style={styles.statSub}>{s.sub}</Muted>
-          </Card>
-        ))}
+        {stats.map((s) => {
+          const inner = (
+            <Card style={styles.statCard}>
+              <Display style={[styles.statValue, s.accent && { color: c.accent }]}>
+                {s.value}
+              </Display>
+              <Body style={styles.statLabel}>{s.label}</Body>
+              <Muted style={[styles.statSub, s.href && { color: c.accent }]}>{s.sub}</Muted>
+            </Card>
+          );
+          return s.href ? (
+            <Pressable key={s.label} style={styles.statPressable} onPress={() => router.push(s.href!)}>
+              {inner}
+            </Pressable>
+          ) : (
+            <View key={s.label} style={styles.statPressable}>
+              {inner}
+            </View>
+          );
+        })}
       </View>
 
       <Eyebrow style={styles.splitLabel}>How your circles split</Eyebrow>
@@ -89,9 +103,11 @@ const makeStyles = (c: Palette) =>
     flexWrap: 'wrap',
     gap: 12,
   },
-  statCard: {
+  statPressable: {
     width: '47.5%',
     flexGrow: 1,
+  },
+  statCard: {
     gap: 4,
     paddingVertical: 18,
   },

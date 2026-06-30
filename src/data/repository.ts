@@ -5,8 +5,9 @@ import { db } from '@/data/db';
 import * as schema from '@/data/schema';
 import { PEOPLE, NEW_FRIENDS } from '@/data/mock';
 import type { Cadence, Channel, NewFriend, Person, Touchpoint } from '@/data/types';
-import { formatRelative, initialsFromName } from '@/lib/format';
+import { formatRelative, initialsFromName, normalizePhone, phoneKey } from '@/lib/format';
 import {
+  CADENCE_DAYS,
   DAY_MS,
   daysSince,
   deriveNote,
@@ -25,6 +26,36 @@ const CADENCE_FOR_CIRCLE: Record<CircleKey, Cadence> = {
   network: 'Yearly',
 };
 
+/** User-configurable days between reach-outs, keyed by circle. */
+export type CadenceDays = Record<CircleKey, number>;
+
+/** Settings key holding the per-circle cadence-days JSON blob. */
+export const CADENCE_DAYS_SETTING = 'cadence_days';
+
+/**
+ * Defaults that reproduce today's categorical behavior, derived from the
+ * circle → cadence map and the cadence → days table (Weekly 7 … Yearly 365).
+ */
+export const DEFAULT_CADENCE_DAYS: CadenceDays = Object.fromEntries(
+  CIRCLE_KEYS.map((k) => [k, CADENCE_DAYS[CADENCE_FOR_CIRCLE[k]]]),
+) as CadenceDays;
+
+/** Parse a persisted blob into a full map, falling back to defaults per circle. */
+function readCadenceDays(raw: string | undefined): CadenceDays {
+  const out: CadenceDays = { ...DEFAULT_CADENCE_DAYS };
+  if (!raw) return out;
+  try {
+    const parsed = JSON.parse(raw) as Partial<Record<CircleKey, number>>;
+    for (const k of CIRCLE_KEYS) {
+      const v = parsed[k];
+      if (typeof v === 'number' && v > 0) out[k] = Math.round(v);
+    }
+  } catch {
+    // Corrupt blob → fall back entirely to defaults.
+  }
+  return out;
+}
+
 type ChannelMeta = {
   kind: Touchpoint['kind'];
   detail: string;
@@ -41,9 +72,14 @@ const CHANNEL_MAP: Record<Channel, ChannelMeta> = {
 };
 
 /** Map a stored row to the UI `Person` shape, computing live rhythm fields. */
-export function rowToPerson(row: PersonRow, now: number = Date.now()): Person {
+export function rowToPerson(
+  row: PersonRow,
+  now: number = Date.now(),
+  cadenceDays: CadenceDays = getCadenceDaysSync(),
+): Person {
   const lastContactDays = daysSince(row.lastContactAt, now);
-  const rhythmInput = { circle: row.circle, cadence: row.cadence, lastContactDays };
+  const intervalDays = cadenceDays[row.circle];
+  const rhythmInput = { circle: row.circle, cadence: row.cadence, lastContactDays, intervalDays };
   const derived = deriveNote(rhythmInput);
   return {
     id: row.id,
@@ -51,6 +87,7 @@ export function rowToPerson(row: PersonRow, now: number = Date.now()): Person {
     initials: row.initials,
     circle: row.circle,
     cadence: row.cadence,
+    intervalDays,
     channelLabel: row.channelLabel,
     phone: row.phone ?? undefined,
     email: row.email ?? undefined,
@@ -61,6 +98,7 @@ export function rowToPerson(row: PersonRow, now: number = Date.now()): Person {
     noteTone: row.noteTone ?? derived?.tone,
     touchpoints: [],
     reps: { texts: row.repsTexts, calls: row.repsCalls, inPerson: row.repsInPerson },
+    score: row.score,
   };
 }
 
@@ -82,8 +120,27 @@ function mockPeople(): Person[] {
 export async function listPeople(): Promise<Person[]> {
   if (!db) return mockPeople();
   const now = Date.now();
+  const cadenceDays = getCadenceDaysSync();
   const rows = db.select().from(schema.people).all();
-  return rows.map((r) => rowToPerson(r, now));
+  return rows.map((r) => rowToPerson(r, now, cadenceDays));
+}
+
+/**
+ * The unsorted "Network" triage inbox — everyone imported/discovered but not
+ * yet placed in a ring. Ranked by closeness score (best candidates first), then
+ * most recently added, so the people worth sorting surface at the top.
+ */
+export async function listNewPeople(): Promise<Person[]> {
+  if (!db) return [];
+  const now = Date.now();
+  const cadenceDays = getCadenceDaysSync();
+  const rows = db
+    .select()
+    .from(schema.people)
+    .where(eq(schema.people.circle, 'network'))
+    .orderBy(desc(schema.people.score), desc(schema.people.createdAt))
+    .all();
+  return rows.map((r) => rowToPerson(r, now, cadenceDays));
 }
 
 export async function getPerson(id: string): Promise<Person | undefined> {
@@ -129,6 +186,19 @@ export async function setCircle(id: string, circle: CircleKey): Promise<void> {
   // A manual choice locks the circle so auto-scoring never overrides it.
   db.update(schema.people)
     .set({ circle, cadence: CADENCE_FOR_CIRCLE[circle], circleLocked: 1 })
+    .where(eq(schema.people.id, id))
+    .run();
+}
+
+/**
+ * Remove someone from their curated circle, returning them to the unsorted
+ * Network inbox. Kept locked so the de-circle sticks and auto-scoring won't
+ * immediately re-file them — the user can re-sort from the triage view.
+ */
+export async function removeFromCircle(id: string): Promise<void> {
+  if (!db) return;
+  db.update(schema.people)
+    .set({ circle: 'network', cadence: CADENCE_FOR_CIRCLE.network, circleLocked: 1 })
     .where(eq(schema.people.id, id))
     .run();
 }
@@ -339,31 +409,82 @@ export async function bulkAddPeople(
   return added;
 }
 
-export type SpreadsheetPerson = { name: string; email?: string; phone?: string };
+export type SpreadsheetPerson = {
+  name: string;
+  email?: string;
+  phone?: string;
+  /** total messages exchanged over the lookback window (companion export) */
+  messageCount?: number;
+  /** epoch ms of the most recent contact reported by this source, if known */
+  lastContactAt?: number;
+  /** original export source label, e.g. "imessage" | "whatsapp" */
+  source?: string;
+};
 
 /**
- * Import people from an uploaded spreadsheet (CSV / XLS / Google Sheets export).
- * Keyed by email → phone → name so re-uploading the same list is idempotent and
- * doesn't create duplicates. Returns the number of new people created.
+ * Import people from an uploaded spreadsheet (CSV / XLS / Google Sheets export,
+ * or the macOS message-frequency helper).
+ *
+ * Keyed by email → phone → name so re-uploading the same list is idempotent.
+ * Optional `messageCount` / `lastContactAt` signals fold into an existing import
+ * row by max / newest, so re-imports and multi-source rows (imessage, whatsapp)
+ * reinforce rather than duplicate. Cross-source identity (e.g. a contacts row
+ * with the same email) is merged later by `recomputeAllScores`. Returns the
+ * count of new people created plus the count of existing rows whose signals
+ * changed (so callers know a rescore is worthwhile even with no new people).
  */
-export async function importSpreadsheetPeople(rows: SpreadsheetPerson[]): Promise<number> {
-  if (!db || rows.length === 0) return 0;
+export async function importSpreadsheetPeople(
+  rows: SpreadsheetPerson[],
+): Promise<{ added: number; updated: number }> {
+  if (!db || rows.length === 0) return { added: 0, updated: 0 };
   const database = db;
   const now = Date.now();
   let added = 0;
+  let updated = 0;
 
   for (const r of rows) {
     const name = r.name.trim();
     const email = r.email?.trim().toLowerCase() || undefined;
-    const phone = r.phone?.trim() || undefined;
+    const phone = normalizePhone(r.phone ?? '') || undefined;
     if (!name && !email && !phone) continue;
 
     const basis =
       email ?? phone?.replace(/[^0-9+]/g, '') ?? name.toLowerCase().replace(/\s+/g, '_');
     const id = `imp_${basis}`;
     const display = name || email?.split('@')[0] || phone || 'Contact';
+    const messageCount = r.messageCount && r.messageCount > 0 ? Math.round(r.messageCount) : 0;
+    const hasLastContact = typeof r.lastContactAt === 'number' && r.lastContactAt > 0;
 
-    const result = database
+    const existing = database.select().from(schema.people).where(eq(schema.people.id, id)).get();
+    if (existing) {
+      // Re-import / multi-source safe: keep the strongest message signal and the
+      // most recent contact, and backfill any contact detail we didn't have.
+      const nextMessageCount = Math.max(existing.messageCount, messageCount);
+      const nextLastContact = hasLastContact
+        ? Math.max(existing.lastContactAt, r.lastContactAt as number)
+        : existing.lastContactAt;
+      const changed =
+        nextMessageCount !== existing.messageCount ||
+        nextLastContact !== existing.lastContactAt ||
+        (!existing.email && !!email) ||
+        (!existing.phone && !!phone);
+      if (changed) {
+        database
+          .update(schema.people)
+          .set({
+            messageCount: nextMessageCount,
+            lastContactAt: nextLastContact,
+            email: existing.email ?? email ?? null,
+            phone: existing.phone ?? phone ?? null,
+          })
+          .where(eq(schema.people.id, id))
+          .run();
+        updated += 1;
+      }
+      continue;
+    }
+
+    database
       .insert(schema.people)
       .values({
         id,
@@ -374,17 +495,17 @@ export async function importSpreadsheetPeople(rows: SpreadsheetPerson[]): Promis
         channelLabel: 'from Spreadsheet',
         email,
         phone,
+        messageCount,
         inContacts: 1,
-        lastContactAt: now,
+        lastContactAt: hasLastContact ? (r.lastContactAt as number) : now,
         source: 'import',
         createdAt: now,
       })
-      .onConflictDoNothing()
       .run();
-    if (result.changes > 0) added += 1;
+    added += 1;
   }
 
-  return added;
+  return { added, updated };
 }
 
 export type EmailCorrespondent = { email: string; name?: string; count: number };
@@ -597,24 +718,31 @@ function circleFromScore(score: number): CircleKey {
 }
 
 /**
- * Weighted closeness score. Email frequency and meeting cadence each contribute
- * up to 60 points; being a saved contact (with a photo) adds a small base. A
- * multi-source reinforcement multiplier rewards agreement across signals — the
- * same person found in contacts AND email AND calendar scores far higher than
- * any single signal alone.
+ * Weighted closeness score. Messages, email frequency, and meeting cadence each
+ * contribute up to 60 points — messages are weighted to count at least as much
+ * as email (they reach the cap from a real back-and-forth history). Being a
+ * saved contact (with a photo) adds a small base. A multi-source reinforcement
+ * multiplier rewards agreement across signals — the same person found in
+ * messages AND contacts AND email AND calendar scores far higher than any
+ * single signal alone.
  */
 function closenessScore(s: {
   emailCount: number;
+  messageCount: number;
   meetingsRecent: number;
   inContacts: boolean;
   hasPhoto: boolean;
 }): number {
   const emailPts = Math.min(60, s.emailCount * 3);
+  const messagePts = Math.min(60, s.messageCount * 1.5);
   const meetingPts = Math.min(60, s.meetingsRecent * 4);
   const contactPts = (s.inContacts ? 10 : 0) + (s.hasPhoto ? 5 : 0);
-  const base = emailPts + meetingPts + contactPts;
+  const base = emailPts + messagePts + meetingPts + contactPts;
   const sources =
-    (s.emailCount > 0 ? 1 : 0) + (s.meetingsRecent > 0 ? 1 : 0) + (s.inContacts ? 1 : 0);
+    (s.emailCount > 0 ? 1 : 0) +
+    (s.messageCount > 0 ? 1 : 0) +
+    (s.meetingsRecent > 0 ? 1 : 0) +
+    (s.inContacts ? 1 : 0);
   const multiplier = 1 + 0.25 * Math.max(0, sources - 1);
   return Math.round(base * multiplier);
 }
@@ -636,10 +764,10 @@ export type ScoreProgress = (fraction: number) => void;
  * Identity-resolve, merge duplicates, and recompute every person's unified
  * closeness score + circle. Idempotent and safe to re-run after any import.
  *
- * 1. Records sharing an email are merged into one canonical person — their
- *    touchpoints are re-pointed and the strongest signals carried over — so a
- *    contact you also email and meet becomes a single, reinforced person
- *    instead of three separate rows.
+ * 1. Records sharing an email OR a phone key are merged into one canonical
+ *    person — their touchpoints are re-pointed and the strongest signals carried
+ *    over — so a phone-only contact you also message (iMessage handles are
+ *    phone-based) becomes a single, reinforced person instead of separate rows.
  * 2. Each person is rescored from email frequency + recent meetings + contact
  *    presence and assigned a circle, except user-locked circles and the inner
  *    ring, which stays reserved for explicit choice.
@@ -650,41 +778,98 @@ export async function recomputeAllScores(onProgress?: ScoreProgress): Promise<vo
   if (!db) return;
   const database = db;
 
-  // 1) Merge duplicates that share an email.
+  // 1) Identity-resolve duplicates by shared email OR phone key.
+  //
+  // We union records into groups with a disjoint-set forest, linking any two
+  // rows that share a normalized email or a `phoneKey`. A row tied to one record
+  // by email and to a different record by phone therefore collapses into a
+  // single group — that's how the email-vs-phone canonical conflict is resolved:
+  // both links join one group and exactly one canonical is chosen per group, so
+  // we never double-merge or pick two winners.
   const all = database.select().from(schema.people).all();
-  const canonByEmail = new Map<string, PersonRow>();
+
+  const parent = new Map<string, string>();
+  for (const p of all) parent.set(p.id, p.id);
+  const find = (x: string): string => {
+    let root = x;
+    while (parent.get(root) !== root) root = parent.get(root) as string;
+    let cur = x;
+    while (cur !== root) {
+      const next = parent.get(cur) as string;
+      parent.set(cur, root);
+      cur = next;
+    }
+    return root;
+  };
+  const union = (a: string, b: string): void => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent.set(ra, rb);
+  };
+
+  const firstByEmail = new Map<string, string>();
+  const firstByPhone = new Map<string, string>();
   for (const p of all) {
     const email = p.email?.trim().toLowerCase();
-    if (!email) continue;
-    const cur = canonByEmail.get(email);
-    if (!cur || mergeRank(p) > mergeRank(cur)) canonByEmail.set(email, p);
+    if (email) {
+      const prev = firstByEmail.get(email);
+      if (prev) union(prev, p.id);
+      else firstByEmail.set(email, p.id);
+    }
+    const pk = phoneKey(p.phone ?? '');
+    if (pk) {
+      const prev = firstByPhone.get(pk);
+      if (prev) union(prev, p.id);
+      else firstByPhone.set(pk, p.id);
+    }
   }
+
+  const groups = new Map<string, PersonRow[]>();
   for (const p of all) {
-    const email = p.email?.trim().toLowerCase();
-    if (!email) continue;
-    const canon = canonByEmail.get(email);
-    if (!canon || canon.id === p.id) continue;
+    const root = find(p.id);
+    const g = groups.get(root);
+    if (g) g.push(p);
+    else groups.set(root, [p]);
+  }
 
-    database
-      .update(schema.touchpoints)
-      .set({ personId: canon.id })
-      .where(eq(schema.touchpoints.personId, p.id))
-      .run();
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    // Strongest member wins (mergeRank), with a deterministic id tie-break so
+    // re-runs always pick the same canonical.
+    let canon = group[0];
+    for (const p of group) {
+      const cmp = mergeRank(p) - mergeRank(canon);
+      if (cmp > 0 || (cmp === 0 && p.id < canon.id)) canon = p;
+    }
 
-    const takeName = !canon.name.includes(' ') && p.name.includes(' ');
-    const merged = {
-      emailCount: Math.max(canon.emailCount, p.emailCount),
-      inContacts: canon.inContacts || p.inContacts ? 1 : 0,
-      circleLocked: canon.circleLocked || p.circleLocked ? 1 : 0,
-      photoUri: canon.photoUri ?? p.photoUri ?? null,
-      phone: canon.phone ?? p.phone ?? null,
-      name: takeName ? p.name : canon.name,
-      initials: takeName ? initialsFromName(p.name) : canon.initials,
-    };
-    database.update(schema.people).set(merged).where(eq(schema.people.id, canon.id)).run();
-    database.delete(schema.people).where(eq(schema.people.id, p.id)).run();
-    // Keep the in-memory canonical in sync for any further merges into it.
-    Object.assign(canon, merged);
+    for (const p of group) {
+      if (p.id === canon.id) continue;
+
+      database
+        .update(schema.touchpoints)
+        .set({ personId: canon.id })
+        .where(eq(schema.touchpoints.personId, p.id))
+        .run();
+
+      const takeName = !canon.name.includes(' ') && p.name.includes(' ');
+      const merged = {
+        emailCount: Math.max(canon.emailCount, p.emailCount),
+        messageCount: Math.max(canon.messageCount, p.messageCount),
+        lastContactAt: Math.max(canon.lastContactAt, p.lastContactAt),
+        inContacts: canon.inContacts || p.inContacts ? 1 : 0,
+        circleLocked: canon.circleLocked || p.circleLocked ? 1 : 0,
+        photoUri: canon.photoUri ?? p.photoUri ?? null,
+        // Backfill a contact detail the canonical lacks from the duplicate.
+        email: canon.email ?? p.email ?? null,
+        phone: canon.phone ?? p.phone ?? null,
+        name: takeName ? p.name : canon.name,
+        initials: takeName ? initialsFromName(p.name) : canon.initials,
+      };
+      database.update(schema.people).set(merged).where(eq(schema.people.id, canon.id)).run();
+      database.delete(schema.people).where(eq(schema.people.id, p.id)).run();
+      // Keep the in-memory canonical in sync for any further merges into it.
+      Object.assign(canon, merged);
+    }
   }
 
   // 2) Rescore the merged graph in chunks, yielding between batches.
@@ -706,6 +891,7 @@ export async function recomputeAllScores(onProgress?: ScoreProgress): Promise<vo
       .get();
     const score = closenessScore({
       emailCount: p.emailCount,
+      messageCount: p.messageCount,
       meetingsRecent: recent?.c ?? 0,
       inContacts: !!p.inContacts,
       hasPhoto: !!p.photoUri,
@@ -774,4 +960,21 @@ export async function setSetting(key: string, value: string): Promise<void> {
     .values({ key, value })
     .onConflictDoUpdate({ target: schema.settings.key, set: { value } })
     .run();
+}
+
+/** Per-circle reach-out interval days, merged over defaults (sync, for rhythm). */
+export function getCadenceDaysSync(): CadenceDays {
+  return readCadenceDays(getSettingSync(CADENCE_DAYS_SETTING));
+}
+
+/** Per-circle reach-out interval days, merged over defaults (async, for hooks). */
+export async function getCadenceDays(): Promise<CadenceDays> {
+  return readCadenceDays(await getSetting(CADENCE_DAYS_SETTING));
+}
+
+/** Persist a new days-between-reach-outs value for a single circle. */
+export async function setCadenceDaysForCircle(circle: CircleKey, days: number): Promise<void> {
+  const current = readCadenceDays(await getSetting(CADENCE_DAYS_SETTING));
+  current[circle] = Math.max(1, Math.round(days));
+  await setSetting(CADENCE_DAYS_SETTING, JSON.stringify(current));
 }
