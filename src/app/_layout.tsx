@@ -83,6 +83,10 @@ export default function RootLayout() {
             name="new-friends"
             options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
           />
+          <Stack.Screen
+            name="duplicates"
+            options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
+          />
         </Stack>
         <ImportBanner />
         <NewPeopleToast />

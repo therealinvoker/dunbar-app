@@ -1,0 +1,327 @@
+import { useRouter } from 'expo-router';
+import { memo, useRef, useState } from 'react';
+import { Pressable, StyleSheet, View } from 'react-native';
+
+import { Avatar } from '@/components/Avatar';
+import { Card } from '@/components/Card';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { Screen } from '@/components/Screen';
+import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
+import { CircleColors, type Palette, Radius, Spacing } from '@/constants/theme';
+import { mergePeople, type DuplicateCandidate, type DuplicateCluster } from '@/data/repository';
+import { useDuplicateCandidates } from '@/hooks/use-dunbar-data';
+import { useThemedStyles } from '@/hooks/use-theme';
+
+const SNACKBAR_MS = 4000;
+
+export default function Duplicates() {
+  const styles = useThemedStyles(makeStyles);
+  const router = useRouter();
+  const clusters = useDuplicateCandidates();
+
+  const [pending, setPending] = useState<DuplicateCluster | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const survivorName = (cluster: DuplicateCluster) =>
+    cluster.people.find((p) => p.survivor)?.name ?? cluster.name;
+
+  const confirmMerge = async () => {
+    const cluster = pending;
+    setPending(null);
+    if (!cluster) return;
+    const kept = survivorName(cluster);
+    const absorbed = cluster.people.length - 1;
+    await mergePeople(cluster.people.map((p) => p.id));
+    setToast(`Merged ${absorbed} ${absorbed === 1 ? 'record' : 'records'} into ${kept}`);
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), SNACKBAR_MS);
+  };
+
+  return (
+    <View style={styles.root}>
+      <Screen contentStyle={styles.content}>
+        <Pressable onPress={() => router.back()} style={styles.close}>
+          <Body style={styles.closeText}>‹ Close</Body>
+        </Pressable>
+
+        <Eyebrow>Tidy up</Eyebrow>
+        <Display style={styles.headline}>
+          {clusters.length === 0 ? (
+            <>
+              No duplicates to <DisplayEm>review</DisplayEm>.
+            </>
+          ) : (
+            <>
+              {clusters.length} possible {clusters.length === 1 ? 'duplicate' : 'duplicates'} to{' '}
+              <DisplayEm>review</DisplayEm>.
+            </>
+          )}
+        </Display>
+        <Muted style={styles.subhead}>
+          People who share a name but we couldn&apos;t confidently match. Merge the ones who are the
+          same person — we&apos;ll keep every detail and reach-out from each.
+        </Muted>
+
+        {clusters.length === 0 ? (
+          <Card style={styles.emptyCard}>
+            <Muted style={styles.emptyText}>
+              Nothing to merge right now. We automatically combine high-confidence matches as you
+              import — anything unclear shows up here for you to decide.
+            </Muted>
+          </Card>
+        ) : (
+          <View style={styles.cards}>
+            {clusters.map((cluster) => (
+              <ClusterCard key={cluster.key} cluster={cluster} onMerge={() => setPending(cluster)} />
+            ))}
+          </View>
+        )}
+      </Screen>
+
+      <ConfirmDialog
+        visible={pending !== null}
+        title="Merge these contacts?"
+        message={
+          pending
+            ? `We'll keep ${survivorName(pending)} and fold the other ${
+                pending.people.length - 1
+              } into it — phone, email, photo, history and counts are all preserved. This can't be undone.`
+            : undefined
+        }
+        confirmLabel="Merge"
+        cancelLabel="Cancel"
+        destructive
+        onConfirm={confirmMerge}
+        onCancel={() => setPending(null)}
+      />
+
+      {toast ? (
+        <View style={styles.snackbar}>
+          <Body style={styles.snackbarText} numberOfLines={2}>
+            {toast}
+          </Body>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+type ClusterProps = {
+  cluster: DuplicateCluster;
+  onMerge: () => void;
+};
+
+const ClusterCard = memo(function ClusterCard({ cluster, onMerge }: ClusterProps) {
+  const styles = useThemedStyles(makeStyles);
+
+  return (
+    <Card style={styles.cluster}>
+      <View style={styles.clusterHeader}>
+        <Title style={styles.clusterName} numberOfLines={1}>
+          {cluster.name}
+        </Title>
+        <Muted style={styles.clusterCount}>{cluster.people.length} records</Muted>
+      </View>
+
+      <View style={styles.people}>
+        {cluster.people.map((p) => (
+          <CandidateRow key={p.id} person={p} />
+        ))}
+      </View>
+
+      <Pressable onPress={onMerge} style={styles.mergeBtn}>
+        <Body style={styles.mergeBtnText}>Merge into one</Body>
+      </Pressable>
+    </Card>
+  );
+});
+
+const CandidateRow = memo(function CandidateRow({ person }: { person: DuplicateCandidate }) {
+  const styles = useThemedStyles(makeStyles);
+
+  const facts: string[] = [];
+  facts.push(CircleColors[person.circle].label);
+  if (person.messageCount > 0) facts.push(`${person.messageCount} msgs`);
+  if (person.emailCount > 0) facts.push(`${person.emailCount} emails`);
+  facts.push(person.source);
+  const detail = person.email || person.phone;
+
+  return (
+    <View style={styles.personRow}>
+      <Avatar id={person.id} initials={person.initials} photoUri={person.photoUri} size={34} />
+      <View style={styles.personText}>
+        <View style={styles.personNameRow}>
+          <Title style={styles.personName} numberOfLines={1}>
+            {person.name}
+          </Title>
+          {person.survivor ? (
+            <View style={styles.keepBadge}>
+              <Body style={styles.keepBadgeText}>Kept</Body>
+            </View>
+          ) : null}
+          {person.circleLocked ? (
+            <View style={styles.lockBadge}>
+              <Body style={styles.lockBadgeText}>Locked</Body>
+            </View>
+          ) : null}
+        </View>
+        {detail ? (
+          <Muted style={styles.personDetail} numberOfLines={1}>
+            {detail}
+          </Muted>
+        ) : null}
+        <Muted style={styles.personFacts} numberOfLines={1}>
+          {facts.join(' · ')}
+        </Muted>
+      </View>
+    </View>
+  );
+});
+
+const makeStyles = (c: Palette) =>
+  StyleSheet.create({
+    root: {
+      flex: 1,
+    },
+    content: {
+      gap: 0,
+      paddingTop: Spacing.sm,
+    },
+    close: {
+      alignSelf: 'flex-start',
+      marginLeft: -Spacing.xs,
+      marginBottom: Spacing.md,
+      paddingVertical: Spacing.xs,
+      paddingHorizontal: Spacing.xs,
+    },
+    closeText: {
+      color: c.muted,
+      fontSize: 15,
+    },
+    headline: {
+      marginTop: 4,
+    },
+    subhead: {
+      marginTop: 10,
+      marginBottom: Spacing.lg,
+    },
+    emptyCard: {
+      marginTop: Spacing.sm,
+    },
+    emptyText: {
+      fontSize: 13.5,
+      lineHeight: 20,
+    },
+    cards: {
+      gap: 12,
+    },
+    cluster: {
+      gap: 12,
+      paddingVertical: 14,
+      paddingHorizontal: 14,
+    },
+    clusterHeader: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+    },
+    clusterName: {
+      flex: 1,
+      fontSize: 15,
+    },
+    clusterCount: {
+      fontSize: 12,
+      color: c.faint,
+    },
+    people: {
+      gap: 12,
+    },
+    personRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+    },
+    personText: {
+      flex: 1,
+      gap: 2,
+    },
+    personNameRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+    },
+    personName: {
+      flexShrink: 1,
+      fontSize: 14,
+    },
+    keepBadge: {
+      paddingHorizontal: 7,
+      paddingVertical: 2,
+      borderRadius: Radius.pill,
+      backgroundColor: c.accentWash,
+    },
+    keepBadgeText: {
+      fontSize: 9.5,
+      fontWeight: '700',
+      letterSpacing: 0.4,
+      textTransform: 'uppercase',
+      color: c.accent,
+    },
+    lockBadge: {
+      paddingHorizontal: 7,
+      paddingVertical: 2,
+      borderRadius: Radius.pill,
+      backgroundColor: c.surfaceAlt,
+    },
+    lockBadgeText: {
+      fontSize: 9.5,
+      fontWeight: '700',
+      letterSpacing: 0.4,
+      textTransform: 'uppercase',
+      color: c.muted,
+    },
+    personDetail: {
+      fontSize: 12,
+    },
+    personFacts: {
+      fontSize: 11,
+      color: c.faint,
+    },
+    mergeBtn: {
+      alignItems: 'center',
+      paddingVertical: 11,
+      borderRadius: Radius.sm,
+      borderWidth: 1,
+      borderColor: c.borderStrong,
+      backgroundColor: c.surface,
+    },
+    mergeBtnText: {
+      fontSize: 13,
+      fontWeight: '600',
+      color: c.ink,
+    },
+    snackbar: {
+      position: 'absolute',
+      left: Spacing.lg,
+      right: Spacing.lg,
+      bottom: 40,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 12,
+      paddingVertical: 12,
+      paddingHorizontal: 16,
+      borderRadius: Radius.lg,
+      backgroundColor: c.ink,
+      shadowColor: '#000',
+      shadowOpacity: 0.18,
+      shadowRadius: 12,
+      shadowOffset: { width: 0, height: 4 },
+      elevation: 6,
+    },
+    snackbarText: {
+      flex: 1,
+      color: c.bg,
+      fontSize: 13.5,
+    },
+  });

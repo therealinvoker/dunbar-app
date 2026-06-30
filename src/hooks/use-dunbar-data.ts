@@ -2,6 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 
 import {
   DEFAULT_CADENCE_DAYS,
+  findDuplicateCandidates,
   getCadenceDays,
   getInsights,
   getPerson,
@@ -11,6 +12,7 @@ import {
   listNewPeople,
   listPeople,
   type CadenceDays,
+  type DuplicateCluster,
   type InsightsData,
   type TodayData,
 } from '@/data/repository';
@@ -75,6 +77,11 @@ export function useNewPeople(): Person[] {
 
 export function useSetting(key: string): string | undefined {
   return useDbValue(() => getSetting(key), undefined, [key]);
+}
+
+/** Clusters of likely-duplicate people for the manual "Review duplicates" screen. */
+export function useDuplicateCandidates(): DuplicateCluster[] {
+  return useDbValue(findDuplicateCandidates, []);
 }
 
 /** Per-circle reach-out interval days, reactive to settings changes. */

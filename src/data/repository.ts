@@ -1,9 +1,10 @@
 import { and, count, desc, eq, gte, max, sql } from 'drizzle-orm';
 
 import { CIRCLE_KEYS, CircleColors, type CircleKey } from '@/constants/theme';
-import { db } from '@/data/db';
+import { db, expoDb } from '@/data/db';
 import * as schema from '@/data/schema';
 import { PEOPLE, NEW_FRIENDS } from '@/data/mock';
+import { bumpVersion } from '@/data/store';
 import type { Cadence, Channel, NewFriend, Person, Touchpoint } from '@/data/types';
 import { formatRelative, initialsFromName, normalizePhone, phoneKey } from '@/lib/format';
 import {
@@ -801,6 +802,137 @@ function mergeRank(p: PersonRow): number {
   return r;
 }
 
+/** Closeness order used to resolve conflicting locked circles (Inner is innermost). */
+const CIRCLE_MERGE_RANK: Record<CircleKey, number> = {
+  inner: 0,
+  close: 1,
+  friends: 2,
+  acquaintances: 3,
+  network: 4,
+};
+
+/** Free / consumer mail providers — a shared domain here means nothing (millions share it). */
+const FREE_EMAIL_DOMAINS = new Set([
+  'gmail.com',
+  'googlemail.com',
+  'yahoo.com',
+  'ymail.com',
+  'hotmail.com',
+  'outlook.com',
+  'live.com',
+  'msn.com',
+  'icloud.com',
+  'me.com',
+  'mac.com',
+  'aol.com',
+  'proton.me',
+  'protonmail.com',
+  'gmx.com',
+]);
+
+/** Lowercase, trim, and collapse internal whitespace — the identity form of a name. */
+function normalizeFullName(name: string): string {
+  return name.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+/** Domain part of an email (after `@`), lowercased; '' when absent. */
+function emailDomain(email: string | null | undefined): string {
+  if (!email) return '';
+  const at = email.toLowerCase().indexOf('@');
+  return at > 0 ? email.toLowerCase().slice(at + 1) : '';
+}
+
+/** Local part of an email (before `@`), lowercased and stripped to letters/digits. */
+function emailLocalPart(email: string | null | undefined): string {
+  if (!email) return '';
+  const at = email.toLowerCase().indexOf('@');
+  const local = at > 0 ? email.toLowerCase().slice(0, at) : email.toLowerCase();
+  return local.replace(/[^a-z0-9]/g, '');
+}
+
+/**
+ * Prefer the longest / most complete name: a name with a space (a real
+ * first+last) always beats a bare single token; among equals, the longer wins.
+ */
+function isMoreCompleteName(candidate: string, current: string): boolean {
+  const c = candidate.trim();
+  const cur = current.trim();
+  const cHasSpace = c.includes(' ');
+  const curHasSpace = cur.includes(' ');
+  if (cHasSpace !== curHasSpace) return cHasSpace;
+  return c.length > cur.length;
+}
+
+/**
+ * UNION/FILL field precedence applied when folding duplicate `p` into the
+ * canonical `canon`. Keeps ALL data: strongest signal counters (max), the most
+ * recent contact, OR'd boolean flags, the preferred photo, backfilled
+ * phone/email, and the most complete name. Shared by the automatic identity
+ * merge and the manual "Review duplicates" merge so both behave identically.
+ */
+function mergedFields(canon: PersonRow, p: PersonRow): Partial<PersonRow> {
+  const takeName = isMoreCompleteName(p.name, canon.name);
+  return {
+    emailCount: Math.max(canon.emailCount, p.emailCount),
+    messageCount: Math.max(canon.messageCount, p.messageCount),
+    lastContactAt: Math.max(canon.lastContactAt, p.lastContactAt),
+    contactAnchorReal: canon.contactAnchorReal || p.contactAnchorReal ? 1 : 0,
+    inContacts: canon.inContacts || p.inContacts ? 1 : 0,
+    circleLocked: canon.circleLocked || p.circleLocked ? 1 : 0,
+    photoUri: canon.photoUri ?? p.photoUri ?? null,
+    // Backfill a contact detail the canonical lacks from the duplicate.
+    email: canon.email ?? p.email ?? null,
+    phone: canon.phone ?? p.phone ?? null,
+    name: takeName ? p.name : canon.name,
+    initials: takeName ? initialsFromName(p.name) : canon.initials,
+  };
+}
+
+/**
+ * The circle a merged survivor must keep to preserve a user's manual choice.
+ * Returns the innermost (highest-priority) circle among any `circleLocked`
+ * members, or null when nothing in the group was user-curated (callers then
+ * fall back to the normal computed circle). When two locked records disagree,
+ * Inner > Close > Friends > Acquaintances > Network wins — we never silently
+ * demote someone the user pulled closer.
+ */
+function lockedSurvivorCircle(members: PersonRow[]): CircleKey | null {
+  let best: CircleKey | null = null;
+  for (const m of members) {
+    if (m.circleLocked !== 1) continue;
+    if (best === null || CIRCLE_MERGE_RANK[m.circle] < CIRCLE_MERGE_RANK[best]) best = m.circle;
+  }
+  return best;
+}
+
+/**
+ * High-confidence corroboration for an identical-name auto-merge. Two records
+ * that share an identical normalized full name are only merged automatically
+ * when ALSO tied by a conservative weak signal:
+ *
+ *  1. A shared *non-free* email domain (a private/corporate domain ⇒ same org
+ *     or family). Free providers like gmail.com are ignored — millions share
+ *     them, so they corroborate nothing.
+ *  2. An email whose local part literally spells one of the name's tokens
+ *     (≥3 chars), e.g. `john.smith@…` or `jsmith@…` for "John Smith".
+ *
+ * Identical-name-only, with no corroboration, deliberately returns false so
+ * those land in the manual "Review duplicates" screen instead of auto-merging.
+ */
+function nameMergeCorroborated(a: PersonRow, b: PersonRow, normName: string): boolean {
+  const domainA = emailDomain(a.email);
+  const domainB = emailDomain(b.email);
+  if (domainA && domainA === domainB && !FREE_EMAIL_DOMAINS.has(domainA)) return true;
+
+  const tokens = normName.split(' ').filter((t) => t.length >= 3);
+  if (tokens.length === 0) return false;
+  for (const local of [emailLocalPart(a.email), emailLocalPart(b.email)]) {
+    if (!local) continue;
+    for (const t of tokens) if (local.includes(t)) return true;
+  }
+  return false;
+}
+
 export type ScoreProgress = (fraction: number) => void;
 
 /**
@@ -867,6 +999,30 @@ export async function recomputeAllScores(onProgress?: ScoreProgress): Promise<vo
     }
   }
 
+  // High-confidence name-based merge: bucket rows by their normalized FULL name
+  // (a real first+last — single tokens are too collision-prone to trust) and,
+  // within each same-name bucket, union only the pairs that also share a weak
+  // corroborating signal (see `nameMergeCorroborated`). Same-name buckets are
+  // tiny, so the pairwise check is cheap even across thousands of people; the
+  // identical-name records left without corroboration fall through to the
+  // manual "Review duplicates" screen instead of merging automatically.
+  const byNormName = new Map<string, PersonRow[]>();
+  for (const p of all) {
+    const nn = normalizeFullName(p.name);
+    if (!nn.includes(' ')) continue;
+    const bucket = byNormName.get(nn);
+    if (bucket) bucket.push(p);
+    else byNormName.set(nn, [p]);
+  }
+  for (const [nn, rows] of byNormName) {
+    if (rows.length < 2) continue;
+    for (let i = 0; i < rows.length; i++) {
+      for (let j = i + 1; j < rows.length; j++) {
+        if (nameMergeCorroborated(rows[i], rows[j], nn)) union(rows[i].id, rows[j].id);
+      }
+    }
+  }
+
   const groups = new Map<string, PersonRow[]>();
   for (const p of all) {
     const root = find(p.id);
@@ -885,6 +1041,11 @@ export async function recomputeAllScores(onProgress?: ScoreProgress): Promise<vo
       if (cmp > 0 || (cmp === 0 && p.id < canon.id)) canon = p;
     }
 
+    // Preserve a user's manual circle: if anyone in the group was locked, the
+    // survivor must keep a locked circle (innermost on conflict). Computed up
+    // front from the original rows, since folding only mutates the canonical.
+    const lockedCircle = lockedSurvivorCircle(group);
+
     for (const p of group) {
       if (p.id === canon.id) continue;
 
@@ -894,25 +1055,22 @@ export async function recomputeAllScores(onProgress?: ScoreProgress): Promise<vo
         .where(eq(schema.touchpoints.personId, p.id))
         .run();
 
-      const takeName = !canon.name.includes(' ') && p.name.includes(' ');
-      const merged = {
-        emailCount: Math.max(canon.emailCount, p.emailCount),
-        messageCount: Math.max(canon.messageCount, p.messageCount),
-        lastContactAt: Math.max(canon.lastContactAt, p.lastContactAt),
-        contactAnchorReal: canon.contactAnchorReal || p.contactAnchorReal ? 1 : 0,
-        inContacts: canon.inContacts || p.inContacts ? 1 : 0,
-        circleLocked: canon.circleLocked || p.circleLocked ? 1 : 0,
-        photoUri: canon.photoUri ?? p.photoUri ?? null,
-        // Backfill a contact detail the canonical lacks from the duplicate.
-        email: canon.email ?? p.email ?? null,
-        phone: canon.phone ?? p.phone ?? null,
-        name: takeName ? p.name : canon.name,
-        initials: takeName ? initialsFromName(p.name) : canon.initials,
-      };
+      const merged = mergedFields(canon, p);
       database.update(schema.people).set(merged).where(eq(schema.people.id, canon.id)).run();
       database.delete(schema.people).where(eq(schema.people.id, p.id)).run();
       // Keep the in-memory canonical in sync for any further merges into it.
       Object.assign(canon, merged);
+    }
+
+    // Re-pin the survivor onto the preserved (innermost) locked circle so the
+    // rescore pass below treats it as locked and never recomputes it away.
+    if (lockedCircle && lockedCircle !== canon.circle) {
+      database
+        .update(schema.people)
+        .set({ circle: lockedCircle, cadence: CADENCE_FOR_CIRCLE[lockedCircle] })
+        .where(eq(schema.people.id, canon.id))
+        .run();
+      canon.circle = lockedCircle;
     }
   }
 
@@ -958,6 +1116,159 @@ export async function recomputeAllScores(onProgress?: ScoreProgress): Promise<vo
     }
   }
   onProgress?.(1);
+}
+
+// --- Manual duplicate review + merge --------------------------------------
+
+/** One member of a duplicate cluster, with the fields that distinguish them. */
+export type DuplicateCandidate = {
+  id: string;
+  name: string;
+  initials: string;
+  circle: CircleKey;
+  circleLocked: boolean;
+  phone?: string;
+  email?: string;
+  photoUri?: string;
+  source: string;
+  messageCount: number;
+  emailCount: number;
+  lastContactAt: number;
+  /** true for the row that would become the survivor if this cluster is merged */
+  survivor: boolean;
+};
+
+/** A set of likely-duplicate people sharing an identical normalized full name. */
+export type DuplicateCluster = {
+  /** stable cluster id = normalized full name */
+  key: string;
+  /** the most complete display name in the cluster */
+  name: string;
+  people: DuplicateCandidate[];
+};
+
+/**
+ * Surface clusters of LIKELY duplicates that the automatic identity merge in
+ * `recomputeAllScores` did NOT collapse — i.e. records sharing an identical
+ * normalized full name with no high-confidence corroboration. One pass groups
+ * everyone by normalized full name (cheap for thousands of people), keeps the
+ * buckets with 2+ members, and flags the row that would survive a merge
+ * (highest `mergeRank`, id tie-break) so the UI can show what will be kept.
+ *
+ * Anything auto-merged earlier is already a single row, so it never reappears
+ * here; what's left is exactly the set a human should decide on.
+ */
+export async function findDuplicateCandidates(): Promise<DuplicateCluster[]> {
+  if (!db) return [];
+  const rows = db.select().from(schema.people).all();
+
+  const byName = new Map<string, PersonRow[]>();
+  for (const p of rows) {
+    const nn = normalizeFullName(p.name);
+    // Only real first+last names — single tokens are too noisy to review.
+    if (!nn.includes(' ')) continue;
+    const bucket = byName.get(nn);
+    if (bucket) bucket.push(p);
+    else byName.set(nn, [p]);
+  }
+
+  const clusters: DuplicateCluster[] = [];
+  for (const [key, members] of byName) {
+    if (members.length < 2) continue;
+
+    let canon = members[0];
+    for (const p of members) {
+      const cmp = mergeRank(p) - mergeRank(canon);
+      if (cmp > 0 || (cmp === 0 && p.id < canon.id)) canon = p;
+    }
+
+    let displayName = canon.name;
+    for (const p of members) if (isMoreCompleteName(p.name, displayName)) displayName = p.name;
+
+    const people: DuplicateCandidate[] = members
+      .map((p) => ({
+        id: p.id,
+        name: p.name,
+        initials: p.initials,
+        circle: p.circle,
+        circleLocked: p.circleLocked === 1,
+        phone: p.phone ?? undefined,
+        email: p.email ?? undefined,
+        photoUri: p.photoUri ?? undefined,
+        source: p.source,
+        messageCount: p.messageCount,
+        emailCount: p.emailCount,
+        lastContactAt: p.lastContactAt,
+        survivor: p.id === canon.id,
+      }))
+      // Survivor first, then most-recently-contacted, so the kept row leads.
+      .sort((a, b) => Number(b.survivor) - Number(a.survivor) || b.lastContactAt - a.lastContactAt);
+
+    clusters.push({ key, name: displayName, people });
+  }
+
+  // Biggest clusters first, then alphabetical — the messiest duplicates lead.
+  clusters.sort((a, b) => b.people.length - a.people.length || a.name.localeCompare(b.name));
+  return clusters;
+}
+
+/**
+ * Manually merge a chosen set of people into one survivor, using the SAME
+ * union/fill precedence as the automatic merge (`mergedFields` +
+ * `lockedSurvivorCircle`). Touchpoints are re-pointed to the survivor, the
+ * absorbed rows are deleted, and a user-locked circle is preserved (innermost
+ * on conflict). Runs inside a single transaction so a partial merge can never
+ * orphan touchpoints or leave two half-merged rows. Returns the survivor id.
+ */
+export async function mergePeople(ids: string[]): Promise<string | undefined> {
+  if (!db || !expoDb) return undefined;
+  const database = db;
+
+  const uniqueIds = [...new Set(ids)];
+  if (uniqueIds.length < 2) return undefined;
+
+  const rows = uniqueIds
+    .map((id) => database.select().from(schema.people).where(eq(schema.people.id, id)).get())
+    .filter((r): r is PersonRow => !!r);
+  if (rows.length < 2) return undefined;
+
+  // Strongest member survives (mergeRank), deterministic id tie-break.
+  let canon = rows[0];
+  for (const p of rows) {
+    const cmp = mergeRank(p) - mergeRank(canon);
+    if (cmp > 0 || (cmp === 0 && p.id < canon.id)) canon = p;
+  }
+  const lockedCircle = lockedSurvivorCircle(rows);
+
+  expoDb.withTransactionSync(() => {
+    for (const p of rows) {
+      if (p.id === canon.id) continue;
+
+      database
+        .update(schema.touchpoints)
+        .set({ personId: canon.id })
+        .where(eq(schema.touchpoints.personId, p.id))
+        .run();
+
+      const merged = mergedFields(canon, p);
+      database.update(schema.people).set(merged).where(eq(schema.people.id, canon.id)).run();
+      database.delete(schema.people).where(eq(schema.people.id, p.id)).run();
+      Object.assign(canon, merged);
+    }
+
+    if (lockedCircle && lockedCircle !== canon.circle) {
+      database
+        .update(schema.people)
+        .set({ circle: lockedCircle, cadence: CADENCE_FOR_CIRCLE[lockedCircle] })
+        .where(eq(schema.people.id, canon.id))
+        .run();
+      canon.circle = lockedCircle;
+    }
+  });
+
+  // Nudge reactive stores so every open list reflects the merge immediately.
+  bumpVersion();
+  return canon.id;
 }
 
 /** How many people currently originate from the calendar import. */

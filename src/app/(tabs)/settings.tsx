@@ -9,7 +9,7 @@ import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
 import { CIRCLE_KEYS, CircleColors, type CircleKey, type Palette, Radius, Spacing } from '@/constants/theme';
 import { resetDatabaseSync } from '@/data/init';
 import { listPeople, setCadenceDaysForCircle, setSetting } from '@/data/repository';
-import { useCadenceDays, useSetting } from '@/hooks/use-dunbar-data';
+import { useCadenceDays, useDuplicateCandidates, useSetting } from '@/hooks/use-dunbar-data';
 import {
   setThemePref,
   type ThemePref,
@@ -202,6 +202,8 @@ export default function Settings() {
   const gmailInterest = Number(useSetting('interest_gmail') ?? '0');
   const instagramInterest = Number(useSetting('interest_instagram') ?? '0');
 
+  const duplicateClusters = useDuplicateCandidates().length;
+
   // Cadence is governed by the per-circle rhythm now; nudges run unless paused.
   useEffect(() => {
     syncDailyNudge({ enabled: true, paused, hour });
@@ -261,6 +263,12 @@ export default function Settings() {
             title: 'Review your circles',
             sub: 'Re-sort and adjust who sits where',
             onPress: () => router.push('/onboarding/review'),
+          },
+          {
+            title: 'Review duplicate contacts',
+            sub: 'Merge people who show up more than once',
+            value: duplicateClusters > 0 ? String(duplicateClusters) : undefined,
+            onPress: () => router.push('/duplicates'),
           },
         ]}
       />
