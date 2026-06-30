@@ -26,13 +26,14 @@ import Animated, {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Avatar } from '@/components/Avatar';
-import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
+import { Body, Eyebrow, Muted, Title } from '@/components/Text';
 import {
   CIRCLE_KEYS,
   CircleColors,
   type CircleKey,
   type Palette,
   Radius,
+  RING_KEYS,
   Spacing,
 } from '@/constants/theme';
 import { setCircle } from '@/data/repository';
@@ -169,9 +170,36 @@ export default function Circles() {
     <View style={[styles.root, { paddingTop: insets.top + Spacing.lg }]}>
       <View style={styles.header}>
         <Eyebrow>Your circles</Eyebrow>
-        <Display style={styles.headline}>
-          {people.length} {people.length === 1 ? 'person' : 'people'}, five rhythms.
-        </Display>
+        <Muted style={styles.summary}>
+          {people.length} {people.length === 1 ? 'person' : 'people'} · four rhythms
+        </Muted>
+
+        <View style={styles.grid}>
+          {RING_KEYS.map((key) => {
+            const meta = CircleColors[key];
+            const idx = ORDER.indexOf(key);
+            const active = idx === page;
+            return (
+              <Pressable
+                key={key}
+                onPress={() => goTo(idx)}
+                style={styles.cell}
+                accessibilityRole="button"
+                accessibilityLabel={`Show ${meta.label}, ${counts[key]} people`}>
+                <View style={[styles.cellInner, active && styles.cellActive]}>
+                  <View style={[styles.ring, { borderColor: meta.color }]} />
+                  <View style={styles.cellText}>
+                    <Title style={styles.cellLabel} numberOfLines={1}>
+                      {meta.label}
+                    </Title>
+                    <Muted style={styles.cellCount}>{counts[key]}</Muted>
+                  </View>
+                </View>
+              </Pressable>
+            );
+          })}
+        </View>
+
         <Muted style={styles.tagline}>
           Swipe to flip circles · drag a card left = closer, right = farther
         </Muted>
@@ -411,11 +439,54 @@ const makeStyles = (c: Palette) =>
     header: {
       paddingHorizontal: Spacing.xl,
     },
-    headline: {
+    summary: {
       marginTop: Spacing.xs,
+      fontSize: 13,
+      color: c.inkSecondary,
+    },
+    grid: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      marginTop: Spacing.md,
+      marginHorizontal: -4,
+    },
+    cell: {
+      width: '50%',
+      padding: 4,
+    },
+    cellInner: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+      paddingVertical: 8,
+      paddingHorizontal: 10,
+      borderRadius: Radius.md,
+      borderWidth: 1,
+      borderColor: 'transparent',
+    },
+    cellActive: {
+      backgroundColor: c.surfaceAlt,
+      borderColor: c.border,
+    },
+    ring: {
+      width: 24,
+      height: 24,
+      borderRadius: 12,
+      borderWidth: 3,
+    },
+    cellText: {
+      flex: 1,
+    },
+    cellLabel: {
+      fontSize: 13,
+    },
+    cellCount: {
+      fontSize: 11.5,
+      color: c.faint,
+      fontWeight: '600',
     },
     tagline: {
-      marginTop: 8,
+      marginTop: Spacing.md,
       fontSize: 12,
       color: c.faint,
     },
