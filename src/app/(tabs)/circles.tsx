@@ -53,8 +53,8 @@ const CADENCE_WORD: Record<CircleKey, string> = {
 };
 
 const UNDO_MS = 4000;
-/** Compact nested-circle diagram size for the header (down from the original ~320). */
-const DIAGRAM_SIZE = 116;
+/** Sized so the diagram's height ~matches the left copy block (eyebrow + count + subtitle). */
+const DIAGRAM_SIZE = 88;
 /** Ring radii (fraction of max) for the four rhythm circles, outermost → innermost. */
 const RING_RADIUS: Record<'acquaintances' | 'friends' | 'close' | 'inner', number> = {
   acquaintances: 1,
@@ -199,8 +199,8 @@ export default function Circles() {
               rings={rings}
               size={DIAGRAM_SIZE}
               edgePadding={6}
-              centerRadiusFactor={0.24}
-              centerLabelFontSize={11}
+              centerRadiusFactor={0.26}
+              centerLabelFontSize={10}
             />
           </View>
         </View>
