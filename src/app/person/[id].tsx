@@ -5,16 +5,16 @@ import { Alert, Linking, Pressable, StyleSheet, View } from 'react-native';
 import { Avatar } from '@/components/Avatar';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
-import { CirclePicker } from '@/components/CirclePicker';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { InputDialog } from '@/components/InputDialog';
 import { Pill } from '@/components/Pill';
 import type { CircleKey } from '@/constants/theme';
 import { RhythmBar } from '@/components/RhythmBar';
 import { Screen } from '@/components/Screen';
 import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
-import { type Palette, Spacing } from '@/constants/theme';
+import { CircleColors, type Palette, Radius, RING_KEYS, Spacing } from '@/constants/theme';
 import { circleMeta } from '@/data/mock';
-import { addTouchpoint, setCircle, setContactDetail } from '@/data/repository';
+import { addTouchpoint, removeFromCircle, setCircle, setContactDetail } from '@/data/repository';
 import { usePerson } from '@/hooks/use-dunbar-data';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { daysOverdue, isOverdue } from '@/lib/rhythm';
@@ -29,7 +29,7 @@ export default function PersonDetail() {
   // When a reach-out is missing the needed detail, we open this dialog to
   // capture it (works on iOS + Android, unlike Alert.prompt).
   const [prompt, setPrompt] = useState<{ channel: 'text' | 'call' | 'email' } | null>(null);
-  const [movePickerOpen, setMovePickerOpen] = useState(false);
+  const [confirmRemove, setConfirmRemove] = useState(false);
 
   if (!person) {
     return (
@@ -90,6 +90,13 @@ export default function PersonDetail() {
   const promptIsEmail = prompt?.channel === 'email';
   const promptWhat = promptIsEmail ? 'email address' : 'phone number';
 
+  // Tapping the circle they're already in de-circles them (with confirm);
+  // tapping a different circle moves them straight there — no modal.
+  const onCirclePress = (key: CircleKey) => {
+    if (key === person.circle) setConfirmRemove(true);
+    else void setCircle(person.id, key);
+  };
+
   return (
     <Screen contentStyle={styles.content}>
       <Pressable onPress={() => router.back()} style={styles.close}>
@@ -100,12 +107,28 @@ export default function PersonDetail() {
         <Avatar id={person.id} initials={person.initials} photoUri={person.photoUri} size={56} />
         <View style={styles.headerText}>
           <Display style={styles.name}>{person.name}</Display>
-          <View style={styles.circleRow}>
-            <Pill label={circle.label} tone="warm" />
-            <Pressable onPress={() => setMovePickerOpen(true)} hitSlop={8}>
-              <Body style={styles.change}>change</Body>
-            </Pressable>
-          </View>
+          <Pill label={circle.label} tone="warm" />
+        </View>
+      </View>
+
+      <View style={styles.circleSelector}>
+        <Eyebrow style={styles.circleSelectorLabel}>Circle</Eyebrow>
+        <View style={styles.selector}>
+          {RING_KEYS.map((key) => {
+            const active = key === person.circle;
+            return (
+              <Pressable
+                key={key}
+                onPress={() => onCirclePress(key)}
+                style={[styles.segment, active && { backgroundColor: CircleColors[key].color }]}>
+                <Body
+                  numberOfLines={1}
+                  style={[styles.segmentText, active && styles.segmentTextActive]}>
+                  {CircleColors[key].shortLabel}
+                </Body>
+              </Pressable>
+            );
+          })}
         </View>
       </View>
 
@@ -195,14 +218,16 @@ export default function PersonDetail() {
         )}
       </Card>
 
-      <CirclePicker
-        visible={movePickerOpen}
-        name={person.name}
-        current={person.circle as CircleKey}
-        onCancel={() => setMovePickerOpen(false)}
-        onSelect={(circle) => {
-          setMovePickerOpen(false);
-          if (circle !== person.circle) void setCircle(person.id, circle);
+      <ConfirmDialog
+        visible={confirmRemove}
+        title={`Remove ${person.name} from ${circle.label}?`}
+        message="They'll move back to your Network to sort later. You can add them to a circle again anytime."
+        confirmLabel="Remove"
+        destructive
+        onCancel={() => setConfirmRemove(false)}
+        onConfirm={() => {
+          setConfirmRemove(false);
+          void removeFromCircle(person.id);
         }}
       />
 
@@ -262,14 +287,33 @@ const makeStyles = (c: Palette) =>
     fontSize: 26,
     lineHeight: 30,
   },
-  circleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
+  circleSelector: {
+    marginTop: Spacing.lg,
+    gap: 8,
   },
-  change: {
+  circleSelectorLabel: {
+    fontSize: 11,
+  },
+  selector: {
+    flexDirection: 'row',
+    gap: 6,
+  },
+  segment: {
+    flex: 1,
+    alignItems: 'center',
+    paddingVertical: 9,
+    borderRadius: Radius.sm,
+    borderWidth: 1,
+    borderColor: c.borderStrong,
+    backgroundColor: c.surface,
+  },
+  segmentText: {
+    fontSize: 11.5,
+    fontWeight: '600',
     color: c.muted,
-    fontSize: 13,
+  },
+  segmentTextActive: {
+    color: c.white,
   },
   contactCard: {
     marginTop: Spacing.xl,
