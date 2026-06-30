@@ -31,6 +31,10 @@
             "CFBundleURLSchemes": [
               "com.googleusercontent.apps.532659159168-s1261p3t7ru929oa4j61lipau7te3nf6"
             ]
+          },
+          {
+            "CFBundleURLName": "com.dunbarapp.mobile",
+            "CFBundleURLSchemes": ["dunbar", "dunbarapp"]
           }
         ]
       }
