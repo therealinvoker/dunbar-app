@@ -59,7 +59,16 @@ export default function ImportFromMac() {
     };
   }, [host, port, token]);
 
-  const done = () => router.replace('/(tabs)/today');
+  // Dismiss reliably in both launch modes: when opened via deep link while the
+  // app is already running there's history to pop; when the deep link cold-starts
+  // the app the stack only holds this route, so fall back to entering the tabs.
+  const done = () => {
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace('/(tabs)/today');
+    }
+  };
 
   return (
     <Screen scroll={false} contentStyle={styles.content}>
