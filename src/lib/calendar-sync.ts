@@ -7,6 +7,7 @@ import {
   type CalendarMeeting,
   countCalendarPeople,
   getSetting,
+  recomputeAllScores,
   recomputeCalendarPeople,
   recordCalendarMeetings,
   setSetting,
@@ -144,8 +145,11 @@ export async function runCalendarSyncStep(): Promise<SyncStepResult> {
     if (chunkStart <= floor) nextBackfillDone = true;
   }
 
-  const { affectedEmails } = await recordCalendarMeetings(meetings);
+  const { newMeetings, affectedEmails } = await recordCalendarMeetings(meetings);
   await recomputeCalendarPeople(affectedEmails);
+  // Fold the new meeting signal into the unified cross-source score. Only when
+  // this slice actually found meetings, so empty backfill windows stay cheap.
+  if (newMeetings > 0) await recomputeAllScores();
 
   // Advance + persist cursors so the next step (here or in the background)
   // resumes exactly where this one stopped.

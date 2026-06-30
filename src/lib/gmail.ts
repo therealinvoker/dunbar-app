@@ -61,7 +61,7 @@ export const GOOGLE_DISCOVERY = {
 const API = 'https://gmail.googleapis.com/gmail/v1/users/me';
 // gmail.metadata caps us to headers; we sample the most recent messages rather
 // than the entire mailbox to keep the scan fast and within quota.
-const MAX_MESSAGES = 600;
+const MAX_MESSAGES = 2000;
 const PAGE = 100;
 const CONCURRENCY = 12;
 

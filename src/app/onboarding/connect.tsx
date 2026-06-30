@@ -3,6 +3,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
@@ -12,7 +13,6 @@ import { type Palette, Radius, Spacing } from '@/constants/theme';
 import { useSetting } from '@/hooks/use-dunbar-data';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { startCalendarImport, useCalendarSync } from '@/lib/calendar-sync';
-import { importContacts, type ImportResult } from '@/lib/contacts';
 import {
   GOOGLE_CALENDAR_CLIENT,
   GOOGLE_DISCOVERY,
@@ -22,6 +22,7 @@ import {
 import { importGoogleCalendar } from '@/lib/google-calendar';
 import { importFromFile } from '@/lib/import-file';
 import { recordInterest } from '@/lib/interest';
+import { rescoreInBackground, startContactsImport, useContactsImport } from '@/lib/scoring';
 
 // Required so the in-app browser closes itself after the OAuth redirect.
 WebBrowser.maybeCompleteAuthSession();
@@ -132,19 +133,14 @@ const ALL_KEYS: ConnectKey[] = [
   ...SOCIAL.providers.map((p) => p.key),
 ];
 
-function resultMessage(r: ImportResult): string {
-  if (r.unavailable) return 'Not available on this device';
-  if (!r.granted) return 'Permission needed — tap to retry';
-  if (r.count === 0) return 'No new contacts found';
-  return `Imported ${r.count} people`;
-}
-
 export default function Connect() {
   const styles = useThemedStyles(makeStyles);
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const { entry } = useLocalSearchParams<{ entry?: string }>();
   const fromSettings = entry === 'settings';
   const cal = useCalendarSync();
+  const imp = useContactsImport();
 
   const [status, setStatus] = useState<Record<ConnectKey, Status>>(
     () => Object.fromEntries(ALL_KEYS.map((k) => [k, 'idle'])) as Record<ConnectKey, Status>,
@@ -216,6 +212,7 @@ export default function Connect() {
             ? `Sorted ${sorted} people from ${mail.account}`
             : `Connected ${mail.account} — no frequent contacts yet`,
         );
+        rescoreInBackground();
       } catch {
         setOne('mail_gmail', 'idle', "Couldn't read your mail — tap to retry");
       }
@@ -266,6 +263,7 @@ export default function Connect() {
             ? `Sorted ${result.people} people from your meetings`
             : 'Connected — no frequent meeting contacts yet',
         );
+        rescoreInBackground();
       } catch {
         setOne('cal_gmail', 'idle', "Couldn't read your calendar — tap to retry");
       }
@@ -298,10 +296,40 @@ export default function Connect() {
             : 'Permission needed — tap to retry'
           : undefined;
 
+  // Contacts import + scoring runs in the background; reflect the shared store.
+  const contactsStatus: Status =
+    imp.status === 'running'
+      ? 'connecting'
+      : imp.status === 'done'
+        ? 'connected'
+        : imp.status === 'error'
+          ? imp.unavailable
+            ? 'unavailable'
+            : 'idle'
+          : status.contacts;
+  const contactsMessage =
+    imp.status === 'running'
+      ? imp.fraction < 0.6
+        ? `Importing contacts… ${Math.round(imp.fraction * 100)}%`
+        : `Scoring relationships… ${Math.round(imp.fraction * 100)}%`
+      : imp.status === 'done'
+        ? imp.imported > 0
+          ? `Imported ${imp.imported.toLocaleString()} contacts`
+          : 'No new contacts found'
+        : imp.status === 'error'
+          ? imp.unavailable
+            ? 'Not available on this device'
+            : 'Permission needed — tap to retry'
+          : undefined;
+
   const statusFor = (key: ConnectKey): Status =>
-    key === 'cal_iphone' ? calStatus : interestStatus(key) ?? status[key];
+    key === 'cal_iphone'
+      ? calStatus
+      : key === 'contacts'
+        ? contactsStatus
+        : interestStatus(key) ?? status[key];
   const messageFor = (key: ConnectKey): string | undefined =>
-    key === 'cal_iphone' ? calMessage : messages[key];
+    key === 'cal_iphone' ? calMessage : key === 'contacts' ? contactsMessage : messages[key];
 
   const handlePress = async (key: ConnectKey) => {
     switch (key) {
@@ -348,19 +376,14 @@ export default function Connect() {
           'connected',
           r.count > 0 ? `Imported ${r.count} contacts` : 'No new contacts in that file',
         );
+        if (r.count > 0) rescoreInBackground();
         return;
       }
-      case 'contacts': {
-        setOne('contacts', 'connecting');
-        const result = await importContacts();
-        const granted = result.granted && !result.unavailable;
-        setOne(
-          'contacts',
-          result.unavailable ? 'unavailable' : granted ? 'connected' : 'idle',
-          resultMessage(result),
-        );
+      case 'contacts':
+        // Non-blocking: imports the full address book then rescores, with
+        // progress surfaced via the shared store (handles thousands of rows).
+        startContactsImport();
         return;
-      }
     }
   };
 
@@ -415,31 +438,38 @@ export default function Connect() {
   };
 
   return (
-    <Screen contentStyle={styles.content}>
-      <View style={styles.top}>
-        <Eyebrow>{fromSettings ? 'Mail and Calendar' : 'Step one'}</Eyebrow>
-        <Display style={styles.headline}>
-          Relationships are a practice, not a personality <DisplayEm>trait.</DisplayEm>
-        </Display>
-        <Body>
-          Dunbar helps your <DisplayEm style={styles.inlineEm}>prioratize</DisplayEm> your
-          relationships to surface the people quietly slipping away.
-        </Body>
+    <View style={styles.root}>
+      <Screen contentStyle={styles.content}>
+        <View style={styles.top}>
+          <Eyebrow>{fromSettings ? 'Mail and Calendar' : 'Step one'}</Eyebrow>
+          <Display style={styles.headline}>
+            Relationships are a practice, not a personality <DisplayEm>trait.</DisplayEm>
+          </Display>
+          <Body>
+            Dunbar helps your <DisplayEm style={styles.inlineEm}>prioratize</DisplayEm> your
+            relationships to surface the people quietly slipping away.
+          </Body>
 
-        <View style={styles.list}>
-          {renderSimple(CONTACTS)}
-          {renderGroup(MAIL)}
-          {renderGroup(CALENDAR)}
-          {renderGroup(SOCIAL)}
-          {renderSimple(SPREADSHEET)}
+          <View style={styles.list}>
+            {renderSimple(CONTACTS)}
+            {renderGroup(MAIL)}
+            {renderGroup(CALENDAR)}
+            {renderGroup(SOCIAL)}
+            {renderSimple(SPREADSHEET)}
+          </View>
         </View>
-      </View>
 
-      <Button
-        label={fromSettings ? 'Done' : 'Start mapping my circles'}
-        onPress={() => (fromSettings ? router.back() : router.push('/onboarding/review'))}
-      />
-    </Screen>
+        {/* Clears the pinned footer so the last card isn't hidden behind it. */}
+        <View style={styles.footerSpacer} />
+      </Screen>
+
+      <View style={[styles.footer, { paddingBottom: insets.bottom + Spacing.md }]}>
+        <Button
+          label={fromSettings ? 'Done' : 'Start mapping my circles'}
+          onPress={() => (fromSettings ? router.back() : router.push('/onboarding/review'))}
+        />
+      </View>
+    </View>
   );
 }
 
@@ -481,12 +511,32 @@ function StatusControl({ status, onPress }: { status: Status; onPress: () => voi
 
 const makeStyles = (c: Palette) =>
   StyleSheet.create({
+  root: {
+    flex: 1,
+  },
   content: {
     flexGrow: 1,
-    justifyContent: 'space-between',
   },
   top: {
     gap: Spacing.md,
+  },
+  footerSpacer: {
+    height: 72,
+  },
+  footer: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    paddingHorizontal: Spacing.xl,
+    paddingTop: Spacing.md,
+    backgroundColor: c.bg,
+    borderTopWidth: 1,
+    borderTopColor: c.border,
+    shadowColor: '#000',
+    shadowOpacity: 0.06,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: -3 },
   },
   headline: {
     marginTop: Spacing.xs,

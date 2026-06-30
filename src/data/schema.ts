@@ -14,6 +14,14 @@ export const people = sqliteTable('people', {
   phone: text('phone'),
   /** local uri of the contact's assigned photo, when available */
   photoUri: text('photo_uri'),
+  /** # of recent emails exchanged (Gmail signal) */
+  emailCount: integer('email_count').notNull().default(0),
+  /** 1 if this person was found in the device address book */
+  inContacts: integer('in_contacts').notNull().default(0),
+  /** last computed unified closeness score (debug / sorting) */
+  score: integer('score').notNull().default(0),
+  /** 1 once the user manually set the circle — auto-scoring won't override it */
+  circleLocked: integer('circle_locked').notNull().default(0),
   /** epoch ms of the most recent touchpoint */
   lastContactAt: integer('last_contact_at').notNull(),
   note: text('note'),

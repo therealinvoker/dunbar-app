@@ -59,6 +59,8 @@ export function seedIfNeeded(): void {
           circle: p.circle,
           cadence: p.cadence,
           channelLabel: p.channelLabel,
+          // Demo people have no real signals, so lock them from auto-scoring.
+          circleLocked: 1,
           lastContactAt,
           note: p.note ?? null,
           noteTone: p.noteTone ?? null,

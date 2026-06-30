@@ -5,10 +5,11 @@ import {
 } from '@/data/repository';
 
 const CAL_API = 'https://www.googleapis.com/calendar/v3';
-// Two years of history is plenty to establish a cadence; the circle derivation
-// itself only looks at the last 12 months.
-const LOOKBACK_MS = 2 * 365 * 24 * 60 * 60 * 1000;
-const MAX_EVENTS_PER_CAL = 2500;
+// Ten years of history to match the on-device calendar scan; the circle
+// derivation itself only looks at the last 12 months, but the deeper pull
+// captures long-running recurring relationships.
+const LOOKBACK_MS = 10 * 365 * 24 * 60 * 60 * 1000;
+const MAX_EVENTS_PER_CAL = 10000;
 // Skip large invites (all-hands, mailing lists) — they aren't a 1:1 signal.
 const MAX_ATTENDEES = 8;
 

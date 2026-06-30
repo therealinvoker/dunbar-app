@@ -98,32 +98,52 @@ export async function scanCalendarWindow(
   return meetings;
 }
 
-/** Pull device contacts in as Network people. No-ops gracefully if denied/unavailable. */
-export async function importContacts(limit = 500): Promise<ImportResult> {
+type ContactRows = Awaited<ReturnType<typeof Contacts.getContactsAsync>>['data'];
+
+/**
+ * Pull *all* device contacts in as Network people. Pages through the address
+ * book so large devices (thousands of contacts) import fully — a single
+ * unpaged fetch is slow and can be truncated. No-ops gracefully if denied.
+ *
+ * @param limit optional cap on the number of contacts to import (default: all).
+ */
+export async function importContacts(limit?: number): Promise<ImportResult> {
   if (!isNative) return { granted: false, count: 0, unavailable: true };
   try {
     const { status } = await Contacts.requestPermissionsAsync();
     if (status !== 'granted') return { granted: false, count: 0 };
 
-    const { data } = await Contacts.getContactsAsync({
-      fields: [
-        Contacts.Fields.Name,
-        Contacts.Fields.PhoneNumbers,
-        Contacts.Fields.Emails,
-        Contacts.Fields.Image,
-      ],
-    });
+    const fields = [
+      Contacts.Fields.Name,
+      Contacts.Fields.PhoneNumbers,
+      Contacts.Fields.Emails,
+      Contacts.Fields.Image,
+    ];
 
-    const entries = data
-      .filter((c) => !!c.name && !!c.id)
-      .slice(0, limit)
-      .map((c) => ({
-        id: `contact_${c.id}`,
-        name: c.name as string,
-        phone: c.phoneNumbers?.[0]?.number?.replace(/\s+/g, '') || undefined,
-        email: c.emails?.[0]?.email || undefined,
-        photoUri: c.imageAvailable ? c.image?.uri || undefined : undefined,
-      }));
+    const all: ContactRows = [];
+    const pageSize = 500;
+    let pageOffset = 0;
+    for (;;) {
+      const { data, hasNextPage } = await Contacts.getContactsAsync({
+        fields,
+        pageSize,
+        pageOffset,
+      });
+      all.push(...data);
+      if (data.length === 0 || !hasNextPage) break;
+      if (limit != null && all.length >= limit) break;
+      pageOffset += data.length;
+    }
+
+    const named = all.filter((c) => !!c.name && !!c.id);
+    const capped = limit != null ? named.slice(0, limit) : named;
+    const entries = capped.map((c) => ({
+      id: `contact_${c.id}`,
+      name: c.name as string,
+      phone: c.phoneNumbers?.[0]?.number?.replace(/\s+/g, '') || undefined,
+      email: c.emails?.[0]?.email || undefined,
+      photoUri: c.imageAvailable ? c.image?.uri || undefined : undefined,
+    }));
 
     const count = await bulkAddPeople(entries);
     return { granted: true, count };

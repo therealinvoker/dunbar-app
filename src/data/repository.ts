@@ -126,8 +126,9 @@ export async function getTodayData(): Promise<TodayData> {
 
 export async function setCircle(id: string, circle: CircleKey): Promise<void> {
   if (!db) return;
+  // A manual choice locks the circle so auto-scoring never overrides it.
   db.update(schema.people)
-    .set({ circle, cadence: CADENCE_FOR_CIRCLE[circle] })
+    .set({ circle, cadence: CADENCE_FOR_CIRCLE[circle], circleLocked: 1 })
     .where(eq(schema.people.id, id))
     .run();
 }
@@ -267,6 +268,7 @@ export async function addNewFriendToCircle(id: string, circle: CircleKey): Promi
       circle,
       cadence: CADENCE_FOR_CIRCLE[circle],
       channelLabel: nf.meta,
+      circleLocked: 1,
       lastContactAt: now,
       source: 'seed',
       createdAt: now,
@@ -319,6 +321,7 @@ export async function bulkAddPeople(
         phone: e.phone ?? null,
         email: e.email ?? null,
         photoUri: e.photoUri ?? null,
+        inContacts: 1,
         lastContactAt: e.lastContactAt ?? now,
         source: 'contacts',
         createdAt: now,
@@ -327,6 +330,12 @@ export async function bulkAddPeople(
       .run();
     if (result.changes > 0) added += 1;
   }
+  // Backfill the contact flag for rows imported before this column existed, so
+  // a re-import scores long-standing contacts correctly.
+  db.update(schema.people)
+    .set({ inContacts: 1 })
+    .where(eq(schema.people.source, 'contacts'))
+    .run();
   return added;
 }
 
@@ -365,6 +374,7 @@ export async function importSpreadsheetPeople(rows: SpreadsheetPerson[]): Promis
         channelLabel: 'from Spreadsheet',
         email,
         phone,
+        inContacts: 1,
         lastContactAt: now,
         source: 'import',
         createdAt: now,
@@ -419,14 +429,14 @@ export async function importEmailFrequency(
 
     const found = byEmail.get(email);
     if (found) {
-      if (found.circle === 'network') {
-        database
-          .update(schema.people)
-          .set({ circle, cadence: CADENCE_FOR_CIRCLE[circle] })
-          .where(eq(schema.people.id, found.id))
-          .run();
-        promoted += 1;
-      }
+      // Record the email-frequency signal on the existing person; the unified
+      // scoring pass decides their circle from this plus other signals.
+      database
+        .update(schema.people)
+        .set({ emailCount: Math.max(found.emailCount ?? 0, r.count) })
+        .where(eq(schema.people.id, found.id))
+        .run();
+      if (found.circle === 'network') promoted += 1;
       continue;
     }
 
@@ -441,6 +451,7 @@ export async function importEmailFrequency(
         cadence: CADENCE_FOR_CIRCLE[circle],
         channelLabel: 'from Gmail',
         email,
+        emailCount: r.count,
         lastContactAt: now,
         source: 'gmail',
         createdAt: now,
@@ -454,17 +465,6 @@ export async function importEmailFrequency(
 }
 
 const YEAR_MS = 365 * DAY_MS;
-
-/**
- * Map recent (last 12 months) meeting cadence to a circle. Weekly+ is a strong
- * closeness signal; monthly+ reads as a real friend; anything rarer is network.
- */
-function circleFromRecentMeetings(recent: number): CircleKey {
-  const perWeek = recent / 52;
-  if (perWeek >= 1) return 'close';
-  if (perWeek >= 0.25) return 'friends';
-  return 'network';
-}
 
 /** A single calendar meet-up with one attendee, keyed by their email. */
 export type CalendarMeeting = {
@@ -509,6 +509,7 @@ export async function recordCalendarMeetings(
         circle: 'network',
         cadence: CADENCE_FOR_CIRCLE.network,
         channelLabel: 'from Calendar',
+        email,
         lastContactAt: now,
         source: 'calendar',
         createdAt: now,
@@ -558,7 +559,6 @@ export async function recordCalendarMeetings(
 export async function recomputeCalendarPeople(emails: string[]): Promise<void> {
   if (!db || emails.length === 0) return;
   const database = db;
-  const recentCutoff = Date.now() - YEAR_MS;
 
   for (const email of emails) {
     const id = `cal_${email}`;
@@ -571,30 +571,163 @@ export async function recomputeCalendarPeople(emails: string[]): Promise<void> {
     const total = agg?.total ?? 0;
     if (total === 0) continue;
 
-    const recentRow = database
-      .select({ c: count() })
-      .from(schema.touchpoints)
-      .where(
-        and(
-          eq(schema.touchpoints.personId, id),
-          eq(schema.touchpoints.source, 'calendar'),
-          gte(schema.touchpoints.occurredAt, recentCutoff),
-        ),
-      )
-      .get();
-
-    const circle = circleFromRecentMeetings(recentRow?.c ?? 0);
+    // Reps + last-contact only; the unified scoring pass owns the circle.
     database
       .update(schema.people)
       .set({
-        circle,
-        cadence: CADENCE_FOR_CIRCLE[circle],
         repsInPerson: total,
         lastContactAt: Number(agg?.last ?? Date.now()),
       })
       .where(and(eq(schema.people.id, id), eq(schema.people.source, 'calendar')))
       .run();
   }
+}
+
+// --- Unified cross-source scoring ----------------------------------------
+
+const SCORE_THRESHOLDS: { min: number; circle: CircleKey }[] = [
+  { min: 80, circle: 'close' },
+  { min: 40, circle: 'friends' },
+  { min: 15, circle: 'acquaintances' },
+];
+
+function circleFromScore(score: number): CircleKey {
+  for (const t of SCORE_THRESHOLDS) if (score >= t.min) return t.circle;
+  return 'network';
+}
+
+/**
+ * Weighted closeness score. Email frequency and meeting cadence each contribute
+ * up to 60 points; being a saved contact (with a photo) adds a small base. A
+ * multi-source reinforcement multiplier rewards agreement across signals — the
+ * same person found in contacts AND email AND calendar scores far higher than
+ * any single signal alone.
+ */
+function closenessScore(s: {
+  emailCount: number;
+  meetingsRecent: number;
+  inContacts: boolean;
+  hasPhoto: boolean;
+}): number {
+  const emailPts = Math.min(60, s.emailCount * 3);
+  const meetingPts = Math.min(60, s.meetingsRecent * 4);
+  const contactPts = (s.inContacts ? 10 : 0) + (s.hasPhoto ? 5 : 0);
+  const base = emailPts + meetingPts + contactPts;
+  const sources =
+    (s.emailCount > 0 ? 1 : 0) + (s.meetingsRecent > 0 ? 1 : 0) + (s.inContacts ? 1 : 0);
+  const multiplier = 1 + 0.25 * Math.max(0, sources - 1);
+  return Math.round(base * multiplier);
+}
+
+/** Which duplicate becomes canonical when merging by identity (higher wins). */
+function mergeRank(p: PersonRow): number {
+  let r = 0;
+  if (p.circleLocked) r += 100; // never discard a user-curated record
+  if (p.source === 'contacts') r += 8;
+  if (p.inContacts) r += 4;
+  if (p.photoUri) r += 2;
+  if (p.name.includes(' ')) r += 1;
+  return r;
+}
+
+export type ScoreProgress = (fraction: number) => void;
+
+/**
+ * Identity-resolve, merge duplicates, and recompute every person's unified
+ * closeness score + circle. Idempotent and safe to re-run after any import.
+ *
+ * 1. Records sharing an email are merged into one canonical person — their
+ *    touchpoints are re-pointed and the strongest signals carried over — so a
+ *    contact you also email and meet becomes a single, reinforced person
+ *    instead of three separate rows.
+ * 2. Each person is rescored from email frequency + recent meetings + contact
+ *    presence and assigned a circle, except user-locked circles and the inner
+ *    ring, which stays reserved for explicit choice.
+ *
+ * Chunked with yields so a large address book never blocks the UI thread.
+ */
+export async function recomputeAllScores(onProgress?: ScoreProgress): Promise<void> {
+  if (!db) return;
+  const database = db;
+
+  // 1) Merge duplicates that share an email.
+  const all = database.select().from(schema.people).all();
+  const canonByEmail = new Map<string, PersonRow>();
+  for (const p of all) {
+    const email = p.email?.trim().toLowerCase();
+    if (!email) continue;
+    const cur = canonByEmail.get(email);
+    if (!cur || mergeRank(p) > mergeRank(cur)) canonByEmail.set(email, p);
+  }
+  for (const p of all) {
+    const email = p.email?.trim().toLowerCase();
+    if (!email) continue;
+    const canon = canonByEmail.get(email);
+    if (!canon || canon.id === p.id) continue;
+
+    database
+      .update(schema.touchpoints)
+      .set({ personId: canon.id })
+      .where(eq(schema.touchpoints.personId, p.id))
+      .run();
+
+    const takeName = !canon.name.includes(' ') && p.name.includes(' ');
+    const merged = {
+      emailCount: Math.max(canon.emailCount, p.emailCount),
+      inContacts: canon.inContacts || p.inContacts ? 1 : 0,
+      circleLocked: canon.circleLocked || p.circleLocked ? 1 : 0,
+      photoUri: canon.photoUri ?? p.photoUri ?? null,
+      phone: canon.phone ?? p.phone ?? null,
+      name: takeName ? p.name : canon.name,
+      initials: takeName ? initialsFromName(p.name) : canon.initials,
+    };
+    database.update(schema.people).set(merged).where(eq(schema.people.id, canon.id)).run();
+    database.delete(schema.people).where(eq(schema.people.id, p.id)).run();
+    // Keep the in-memory canonical in sync for any further merges into it.
+    Object.assign(canon, merged);
+  }
+
+  // 2) Rescore the merged graph in chunks, yielding between batches.
+  const recentCutoff = Date.now() - YEAR_MS;
+  const people = database.select().from(schema.people).all();
+  const CHUNK = 200;
+  for (let i = 0; i < people.length; i++) {
+    const p = people[i];
+    const recent = database
+      .select({ c: count() })
+      .from(schema.touchpoints)
+      .where(
+        and(
+          eq(schema.touchpoints.personId, p.id),
+          eq(schema.touchpoints.source, 'calendar'),
+          gte(schema.touchpoints.occurredAt, recentCutoff),
+        ),
+      )
+      .get();
+    const score = closenessScore({
+      emailCount: p.emailCount,
+      meetingsRecent: recent?.c ?? 0,
+      inContacts: !!p.inContacts,
+      hasPhoto: !!p.photoUri,
+    });
+
+    // Respect manual choices and never auto-place into the inner ring.
+    const locked = p.circleLocked === 1 || p.circle === 'inner';
+    const nextCircle = circleFromScore(score);
+    database
+      .update(schema.people)
+      .set(
+        locked ? { score } : { score, circle: nextCircle, cadence: CADENCE_FOR_CIRCLE[nextCircle] },
+      )
+      .where(eq(schema.people.id, p.id))
+      .run();
+
+    if (i % CHUNK === CHUNK - 1) {
+      onProgress?.((i + 1) / people.length);
+      await new Promise((res) => setTimeout(res, 0));
+    }
+  }
+  onProgress?.(1);
 }
 
 /** How many people currently originate from the calendar import. */
