@@ -27,6 +27,12 @@ type Props = {
   centerRadiusFactor?: number;
   /** Font size of the center label; lower it to fit inside a small center disc. */
   centerLabelFontSize?: number;
+  /**
+   * Index into `rings` of the ring to emphasise (others dim). `null` dims all
+   * rings (e.g. a circle with no ring). Omit entirely to disable highlighting
+   * and render every ring uniformly (default / legacy behavior).
+   */
+  activeIndex?: number | null;
 };
 
 /**
@@ -42,6 +48,7 @@ export function CirclesDiagram({
   edgePadding = 22,
   centerRadiusFactor = 0.16,
   centerLabelFontSize = 15,
+  activeIndex,
 }: Props) {
   const c = useColors();
   const cx = size / 2;
@@ -49,6 +56,8 @@ export function CirclesDiagram({
   // Leave headroom at the top so the outermost ring's label isn't clipped.
   const maxR = size / 2 - edgePadding;
   const centerR = maxR * centerRadiusFactor;
+  // Highlighting is opt-in: only when `activeIndex` is passed at all.
+  const highlighting = activeIndex !== undefined;
 
   return (
     <View style={{ width: size, height: size }}>
@@ -60,6 +69,11 @@ export function CirclesDiagram({
           // o'clock; because every ring has a different radius the labels fan
           // out evenly, and the innermost label clears the center "You" node.
           const labelY = labelOutset ? cy - r - 5 : cy - r + 14;
+          // When highlighting, the active ring reads bright + thick and the rest
+          // recede; otherwise every ring renders uniformly (legacy behavior).
+          const isActive = highlighting && i === activeIndex;
+          const strokeWidth = highlighting ? (isActive ? 2.6 : 1.2) : 1.4;
+          const opacity = highlighting ? (isActive ? 1 : 0.22) : 0.55;
           return (
             <G key={`${ring.label}-${i}`}>
               <Circle
@@ -67,9 +81,9 @@ export function CirclesDiagram({
                 cy={cy}
                 r={r}
                 stroke={ring.color ?? c.faintest}
-                strokeWidth={1.4}
+                strokeWidth={strokeWidth}
                 fill="none"
-                opacity={0.55}
+                opacity={opacity}
               />
               <SvgText
                 x={cx}

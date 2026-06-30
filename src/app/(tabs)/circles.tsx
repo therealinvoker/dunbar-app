@@ -55,8 +55,11 @@ const CADENCE_WORD: Record<CircleKey, string> = {
 const UNDO_MS = 4000;
 /** Sized so the diagram's height ~matches the left copy block (eyebrow + count + subtitle). */
 const DIAGRAM_SIZE = 88;
+/** The four rhythm circles drawn as rings, outermost → innermost (matches diagram order). */
+const DIAGRAM_RING_ORDER = ['acquaintances', 'friends', 'close', 'inner'] as const satisfies readonly CircleKey[];
+
 /** Ring radii (fraction of max) for the four rhythm circles, outermost → innermost. */
-const RING_RADIUS: Record<'acquaintances' | 'friends' | 'close' | 'inner', number> = {
+const RING_RADIUS: Record<(typeof DIAGRAM_RING_ORDER)[number], number> = {
   acquaintances: 1,
   friends: 0.72,
   close: 0.48,
@@ -88,6 +91,9 @@ export default function Circles() {
   // gesture and the tappable page dots.
   const tx = useSharedValue(0);
   const startTx = useSharedValue(0);
+  // Mirrors the page React state on the UI thread so the swipe can push live
+  // page changes (for the dots + the active-ring highlight) without spamming JS.
+  const reportedPage = useSharedValue(0);
   const pagerRef = useRef<GestureType | undefined>(undefined);
 
   // Single pass: bucket everyone by circle so we don't refilter per page.
@@ -109,9 +115,10 @@ export default function Circles() {
     (p: number) => {
       const clamped = Math.max(0, Math.min(N - 1, p));
       setPage(clamped);
+      reportedPage.value = clamped;
       tx.value = withTiming(-clamped * W, { duration: 260 });
     },
-    [N, W, tx],
+    [N, W, tx, reportedPage],
   );
 
   const onOpen = useCallback((p: Person) => router.push(`/person/${p.id}`), [router]);
@@ -145,6 +152,12 @@ export default function Circles() {
         })
         .onUpdate((e) => {
           tx.value = clamp(startTx.value + e.translationX, -(N - 1) * W, 0);
+          // Flip the highlight/dots once the drag crosses a page midpoint.
+          const live = Math.round(-tx.value / W);
+          if (live !== reportedPage.value) {
+            reportedPage.value = live;
+            runOnJS(setPage)(live);
+          }
         })
         .onEnd((e) => {
           const current = -tx.value / W;
@@ -153,18 +166,24 @@ export default function Circles() {
           else if (e.velocityX > 600) target = Math.floor(current);
           target = Math.max(0, Math.min(N - 1, target));
           tx.value = withTiming(-target * W, { duration: 240 });
+          if (target !== reportedPage.value) reportedPage.value = target;
           runOnJS(setPage)(target);
         }),
-    [N, W, tx, startTx],
+    [N, W, tx, startTx, reportedPage],
   );
 
   // Outermost (acquaintances) → innermost (inner). Labels are intentionally blank
   // so the header reads as clean concentric rings (counts live in the dots/pages).
-  const rings = (['acquaintances', 'friends', 'close', 'inner'] as const).map((key) => ({
+  const rings = DIAGRAM_RING_ORDER.map((key) => ({
     label: '',
     r: RING_RADIUS[key],
     color: CircleColors[key].color,
   }));
+  // Map the current carousel page → the matching ring. Network (no ring) → null
+  // so every ring dims. `page` is the same state the dots use, kept in sync with
+  // the swipe below, so the highlight tracks paging live.
+  const activeRingIndex = DIAGRAM_RING_ORDER.findIndex((key) => key === ORDER[page]);
+  const diagramActiveIndex = activeRingIndex >= 0 ? activeRingIndex : null;
 
   const rowStyle = useAnimatedStyle(() => ({ transform: [{ translateX: tx.value }] }));
 
@@ -201,6 +220,7 @@ export default function Circles() {
               edgePadding={6}
               centerRadiusFactor={0.26}
               centerLabelFontSize={10}
+              activeIndex={diagramActiveIndex}
             />
           </View>
         </View>
