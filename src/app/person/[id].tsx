@@ -5,14 +5,16 @@ import { Alert, Linking, Pressable, StyleSheet, View } from 'react-native';
 import { Avatar } from '@/components/Avatar';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
+import { CirclePicker } from '@/components/CirclePicker';
 import { InputDialog } from '@/components/InputDialog';
 import { Pill } from '@/components/Pill';
+import type { CircleKey } from '@/constants/theme';
 import { RhythmBar } from '@/components/RhythmBar';
 import { Screen } from '@/components/Screen';
 import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
 import { type Palette, Spacing } from '@/constants/theme';
 import { circleMeta } from '@/data/mock';
-import { addTouchpoint, setContactDetail } from '@/data/repository';
+import { addTouchpoint, setCircle, setContactDetail } from '@/data/repository';
 import { usePerson } from '@/hooks/use-dunbar-data';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { daysOverdue, isOverdue } from '@/lib/rhythm';
@@ -27,6 +29,7 @@ export default function PersonDetail() {
   // When a reach-out is missing the needed detail, we open this dialog to
   // capture it (works on iOS + Android, unlike Alert.prompt).
   const [prompt, setPrompt] = useState<{ channel: 'text' | 'call' | 'email' } | null>(null);
+  const [movePickerOpen, setMovePickerOpen] = useState(false);
 
   if (!person) {
     return (
@@ -97,8 +100,10 @@ export default function PersonDetail() {
         <View style={styles.headerText}>
           <Display style={styles.name}>{person.name}</Display>
           <View style={styles.circleRow}>
-            <Pill label={`${person.cadence} · ${circle.label} ${circle.limit}`} tone="warm" />
-            <Body style={styles.change}>change</Body>
+            <Pill label={circle.label} tone="warm" />
+            <Pressable onPress={() => setMovePickerOpen(true)} hitSlop={8}>
+              <Body style={styles.change}>change</Body>
+            </Pressable>
           </View>
         </View>
       </View>
@@ -168,6 +173,17 @@ export default function PersonDetail() {
         )}
       </Card>
 
+      <CirclePicker
+        visible={movePickerOpen}
+        name={person.name}
+        current={person.circle as CircleKey}
+        onCancel={() => setMovePickerOpen(false)}
+        onSelect={(circle) => {
+          setMovePickerOpen(false);
+          if (circle !== person.circle) void setCircle(person.id, circle);
+        }}
+      />
+
       <InputDialog
         visible={prompt !== null}
         title={`Add ${promptWhat}`}
@@ -196,12 +212,14 @@ const makeStyles = (c: Palette) =>
   StyleSheet.create({
   content: {
     gap: 0,
+    // Modal sheet: override Screen's safe-area top padding so Close sits near
+    // the top of the sheet (the modal doesn't underlap the status bar).
+    paddingTop: Spacing.sm,
   },
   close: {
     alignSelf: 'flex-start',
-    marginTop: -Spacing.lg,
     marginLeft: -Spacing.xs,
-    marginBottom: Spacing.lg,
+    marginBottom: Spacing.md,
     paddingVertical: Spacing.xs,
     paddingHorizontal: Spacing.xs,
   },

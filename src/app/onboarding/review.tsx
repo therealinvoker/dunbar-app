@@ -1,5 +1,5 @@
 import { useRouter } from 'expo-router';
-import { useMemo, useState } from 'react';
+import { memo, useDeferredValue, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -18,6 +18,7 @@ import {
   Spacing,
 } from '@/constants/theme';
 import { setCircle, setSetting } from '@/data/repository';
+import type { Person } from '@/data/types';
 import { usePeople } from '@/hooks/use-dunbar-data';
 import { useThemedStyles } from '@/hooks/use-theme';
 import { syncDailyNudgeFromSettings } from '@/lib/notifications';
@@ -26,6 +27,8 @@ import { syncDailyNudgeFromSettings } from '@/lib/notifications';
 const ORDER: readonly CircleKey[] = CIRCLE_KEYS;
 /** A person can be filed into one of the four curated circles. */
 const PICKER: readonly CircleKey[] = RING_KEYS;
+/** Cap cards rendered per group so a huge address book (1000s) stays smooth. */
+const MAX_VISIBLE_PER_GROUP = 25;
 
 export default function Review() {
   const styles = useThemedStyles(makeStyles);
@@ -46,7 +49,9 @@ export default function Review() {
     setExpanded((prev) => ({ ...prev, [key]: !prev[key] }));
 
   const [query, setQuery] = useState('');
-  const q = query.trim().toLowerCase();
+  // Defer the heavy filtering/render so each keystroke keeps the input snappy.
+  const deferredQuery = useDeferredValue(query);
+  const q = deferredQuery.trim().toLowerCase();
   const searching = q.length > 0;
 
   // Index people by circle, applying the search filter when one is active.
@@ -122,43 +127,19 @@ export default function Review() {
                 <Text style={styles.chevron}>{open ? '▾' : '▸'}</Text>
               </Pressable>
 
-              {open
-                ? members.map((p) => (
-                    <Card key={p.id} style={styles.personCard}>
-                      <View style={styles.personHeader}>
-                        <Avatar id={p.id} initials={p.initials} photoUri={p.photoUri} size={42} />
-                        <View style={styles.personText}>
-                          <Title style={styles.personName}>{p.name}</Title>
-                          <Muted style={styles.personMeta}>{p.channelLabel}</Muted>
-                        </View>
-                      </View>
-
-                      <View style={styles.selectorRow}>
-                        <Text style={styles.selectorLabel}>CIRCLE</Text>
-                        <View style={styles.selector}>
-                          {PICKER.map((opt) => {
-                            const active = p.circle === opt;
-                            return (
-                              <Pressable
-                                key={opt}
-                                onPress={() => setCircle(p.id, opt)}
-                                style={[
-                                  styles.segment,
-                                  active && { backgroundColor: CircleColors[opt].color },
-                                ]}>
-                                <Text
-                                  numberOfLines={1}
-                                  style={[styles.segmentText, active && styles.segmentTextActive]}>
-                                  {CircleColors[opt].shortLabel}
-                                </Text>
-                              </Pressable>
-                            );
-                          })}
-                        </View>
-                      </View>
-                    </Card>
-                  ))
-                : null}
+              {open ? (
+                <>
+                  {members.slice(0, MAX_VISIBLE_PER_GROUP).map((p) => (
+                    <ReviewPersonCard key={p.id} person={p} />
+                  ))}
+                  {members.length > MAX_VISIBLE_PER_GROUP ? (
+                    <Muted style={styles.moreNote}>
+                      +{(members.length - MAX_VISIBLE_PER_GROUP).toLocaleString()} more —{' '}
+                      {searching ? 'keep typing to narrow' : 'search by name to find someone'}
+                    </Muted>
+                  ) : null}
+                </>
+              ) : null}
             </View>
           );
         })}
@@ -173,6 +154,55 @@ export default function Review() {
     </View>
   );
 }
+
+/**
+ * One reviewable person + circle picker. Memoized so re-filtering on each
+ * keystroke only re-renders cards whose data actually changed — critical with
+ * thousands of contacts.
+ */
+const ReviewPersonCard = memo(function ReviewPersonCard({ person }: { person: Person }) {
+  const styles = useThemedStyles(makeStyles);
+  const router = useRouter();
+  const detail = person.email || person.phone || person.channelLabel;
+  return (
+    <Card style={styles.personCard}>
+      <Pressable
+        onPress={() => router.push(`/person/${person.id}`)}
+        style={styles.personHeader}
+        hitSlop={6}>
+        <Avatar id={person.id} initials={person.initials} photoUri={person.photoUri} size={42} />
+        <View style={styles.personText}>
+          <Title style={styles.personName}>{person.name}</Title>
+          <Muted style={styles.personMeta} numberOfLines={1}>
+            {detail}
+          </Muted>
+        </View>
+        <Text style={styles.personChevron}>›</Text>
+      </Pressable>
+
+      <View style={styles.selectorRow}>
+        <Text style={styles.selectorLabel}>CIRCLE</Text>
+        <View style={styles.selector}>
+          {PICKER.map((opt) => {
+            const active = person.circle === opt;
+            return (
+              <Pressable
+                key={opt}
+                onPress={() => setCircle(person.id, opt)}
+                style={[styles.segment, active && { backgroundColor: CircleColors[opt].color }]}>
+                <Text
+                  numberOfLines={1}
+                  style={[styles.segmentText, active && styles.segmentTextActive]}>
+                  {CircleColors[opt].shortLabel}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      </View>
+    </Card>
+  );
+});
 
 const makeStyles = (c: Palette) =>
   StyleSheet.create({
@@ -196,6 +226,12 @@ const makeStyles = (c: Palette) =>
     },
     body: {
       marginBottom: 2,
+    },
+    moreNote: {
+      fontSize: 12.5,
+      color: c.faint,
+      paddingVertical: 6,
+      paddingLeft: 2,
     },
     search: {
       flexDirection: 'row',
@@ -264,6 +300,11 @@ const makeStyles = (c: Palette) =>
     personText: {
       flex: 1,
       gap: 2,
+    },
+    personChevron: {
+      color: c.faintest,
+      fontSize: 22,
+      paddingHorizontal: 2,
     },
     personName: {
       fontSize: 15,
