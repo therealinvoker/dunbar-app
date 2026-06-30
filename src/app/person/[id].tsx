@@ -1,5 +1,5 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Alert, Linking, Pressable, StyleSheet, View } from 'react-native';
 
 import { Avatar } from '@/components/Avatar';
 import { Button } from '@/components/Button';
@@ -39,6 +39,38 @@ export default function PersonDetail() {
   const overdue = isOverdue(rhythmInput);
   const overdueDays = daysOverdue(rhythmInput);
 
+  // Open the right native composer (Messages / dialer / Mail) using the
+  // person's saved contact detail, then log the touchpoint so the rhythm
+  // updates. If we don't have a number/email on file, we still log it.
+  const reachOut = async (channel: 'text' | 'call' | 'email') => {
+    const target = channel === 'email' ? person.email : person.phone;
+    const url =
+      channel === 'text'
+        ? `sms:${target}`
+        : channel === 'call'
+          ? `tel:${target}`
+          : `mailto:${target}`;
+
+    if (target) {
+      const ok = await Linking.canOpenURL(url).catch(() => false);
+      if (ok) {
+        await Linking.openURL(url).catch(() => undefined);
+        void addTouchpoint(person.id, channel);
+        return;
+      }
+    }
+
+    const what = channel === 'email' ? 'email address' : 'phone number';
+    Alert.alert(
+      `No ${what} saved`,
+      `We don't have a ${what} for ${person.name} yet. Log this reach-out anyway?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Log it', onPress: () => void addTouchpoint(person.id, channel) },
+      ],
+    );
+  };
+
   return (
     <Screen contentStyle={styles.content}>
       <Pressable onPress={() => router.back()} style={styles.close}>
@@ -46,7 +78,7 @@ export default function PersonDetail() {
       </Pressable>
 
       <View style={styles.header}>
-        <Avatar id={person.id} initials={person.initials} size={56} />
+        <Avatar id={person.id} initials={person.initials} photoUri={person.photoUri} size={56} />
         <View style={styles.headerText}>
           <Display style={styles.name}>{person.name}</Display>
           <View style={styles.circleRow}>
@@ -101,16 +133,26 @@ export default function PersonDetail() {
           label="Text"
           variant="outline"
           style={styles.action}
-          onPress={() => addTouchpoint(person.id, 'text')}
+          onPress={() => reachOut('text')}
         />
         <Button
           label="Call"
           variant="outline"
           style={styles.action}
-          onPress={() => addTouchpoint(person.id, 'call')}
+          onPress={() => reachOut('call')}
         />
-        <Button label="Plan" style={styles.action} onPress={() => addTouchpoint(person.id, 'plan')} />
+        <Button
+          label="Email"
+          variant="outline"
+          style={styles.action}
+          onPress={() => reachOut('email')}
+        />
       </View>
+      <Button
+        label="Log a plan"
+        style={styles.planAction}
+        onPress={() => addTouchpoint(person.id, 'plan')}
+      />
     </Screen>
   );
 }
@@ -246,6 +288,10 @@ const makeStyles = (c: Palette) =>
   },
   action: {
     flex: 1,
+    paddingVertical: 12,
+  },
+  planAction: {
+    marginTop: Spacing.sm,
     paddingVertical: 12,
   },
   });

@@ -5,12 +5,52 @@ import { Alert, Pressable, Share, StyleSheet, View } from 'react-native';
 import { Card } from '@/components/Card';
 import { Screen } from '@/components/Screen';
 import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
-import { type Palette, Spacing } from '@/constants/theme';
+import { type Palette, Radius, Spacing } from '@/constants/theme';
 import { resetDatabaseSync } from '@/data/init';
 import { listPeople, setSetting } from '@/data/repository';
 import { useSetting } from '@/hooks/use-dunbar-data';
-import { useColors, useThemedStyles } from '@/hooks/use-theme';
+import {
+  setThemePref,
+  type ThemePref,
+  useColors,
+  useThemedStyles,
+  useThemePref,
+} from '@/hooks/use-theme';
 import { syncDailyNudge } from '@/lib/notifications';
+
+const THEME_OPTIONS: { key: ThemePref; label: string }[] = [
+  { key: 'system', label: 'System' },
+  { key: 'light', label: 'Light' },
+  { key: 'dark', label: 'Dark' },
+];
+
+function ThemeSelector() {
+  const styles = useThemedStyles(makeStyles);
+  const pref = useThemePref();
+  return (
+    <Card padded={false} style={styles.group}>
+      <View style={styles.themeHeader}>
+        <Title style={styles.rowTitle}>Theme</Title>
+        <Muted style={styles.rowSub}>Match your phone, or force light or dark</Muted>
+      </View>
+      <View style={styles.segments}>
+        {THEME_OPTIONS.map((opt) => {
+          const active = pref === opt.key;
+          return (
+            <Pressable
+              key={opt.key}
+              onPress={() => setThemePref(opt.key)}
+              style={[styles.segment, active && styles.segmentActive]}>
+              <Body style={[styles.segmentText, active && styles.segmentTextActive]}>
+                {opt.label}
+              </Body>
+            </Pressable>
+          );
+        })}
+      </View>
+    </Card>
+  );
+}
 
 type Row = {
   title: string;
@@ -134,6 +174,9 @@ export default function Settings() {
         ]}
       />
 
+      <Eyebrow style={styles.sectionLabel}>Appearance</Eyebrow>
+      <ThemeSelector />
+
       <Eyebrow style={styles.sectionLabel}>Privacy</Eyebrow>
       <SettingsGroup
         rows={[
@@ -211,6 +254,40 @@ const makeStyles = (c: Palette) =>
   rowValue: {
     color: c.muted,
     fontSize: 13,
+  },
+  themeHeader: {
+    paddingHorizontal: 15,
+    paddingTop: 14,
+    paddingBottom: 4,
+    gap: 3,
+  },
+  segments: {
+    flexDirection: 'row',
+    gap: 8,
+    paddingHorizontal: 15,
+    paddingTop: 8,
+    paddingBottom: 15,
+  },
+  segment: {
+    flex: 1,
+    alignItems: 'center',
+    paddingVertical: 9,
+    borderRadius: Radius.sm,
+    borderWidth: 1,
+    borderColor: c.borderStrong,
+    backgroundColor: c.surface,
+  },
+  segmentActive: {
+    backgroundColor: c.accent,
+    borderColor: c.accent,
+  },
+  segmentText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: c.muted,
+  },
+  segmentTextActive: {
+    color: c.white,
   },
   chevron: {
     color: c.faintest,

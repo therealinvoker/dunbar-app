@@ -2,7 +2,7 @@ import type { CircleKey } from '@/constants/theme';
 
 export type Cadence = 'Weekly' | 'Monthly' | 'Quarterly' | 'Yearly';
 
-export type Channel = 'text' | 'call' | 'plan' | 'voice';
+export type Channel = 'text' | 'call' | 'email' | 'plan' | 'voice';
 
 export type Touchpoint = {
   id: string;
@@ -21,6 +21,11 @@ export type Person = {
   cadence: Cadence;
   /** preferred channel verb, e.g. "usually texts" */
   channelLabel: string;
+  /** contact details used to launch the dialer / Messages / Mail, when known */
+  phone?: string;
+  email?: string;
+  /** local uri of the contact's assigned photo, when available */
+  photoUri?: string;
   /** how many days since last contact */
   lastContactDays: number;
   /** progress toward the next reach-out, 0..1 (1 = overdue) */

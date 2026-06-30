@@ -6,16 +6,23 @@ import { Card } from '@/components/Card';
 import { CirclesDiagram } from '@/components/CirclesDiagram';
 import { Screen } from '@/components/Screen';
 import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
-import { CircleColors, type CircleKey, type Palette, Spacing } from '@/constants/theme';
+import {
+  CIRCLE_KEYS,
+  CircleColors,
+  type CircleKey,
+  type Palette,
+  RING_KEYS,
+  Spacing,
+} from '@/constants/theme';
 import { circleMeta } from '@/data/mock';
 import { usePeople } from '@/hooks/use-dunbar-data';
 import { useThemedStyles } from '@/hooks/use-theme';
 
-const ORDER: CircleKey[] = ['inner', 'close', 'friends', 'network'];
+const ORDER: readonly CircleKey[] = CIRCLE_KEYS;
 
-/** Rings draw outermost-first; radii are spaced for the four circles. */
-const RING_RADIUS: Record<CircleKey, number> = {
-  network: 1,
+/** Ring radii for the four curated circles. Network is not drawn as a ring. */
+const RING_RADIUS: Record<(typeof RING_KEYS)[number], number> = {
+  acquaintances: 1,
   friends: 0.72,
   close: 0.48,
   inner: 0.28,
@@ -25,7 +32,8 @@ const CADENCE_WORD: Record<CircleKey, string> = {
   inner: 'weekly',
   close: 'monthly',
   friends: 'quarterly',
-  network: 'yearly',
+  acquaintances: 'yearly',
+  network: 'unsorted',
 };
 
 export default function Circles() {
@@ -35,8 +43,8 @@ export default function Circles() {
 
   const countFor = (key: CircleKey) => people.filter((p) => p.circle === key).length;
 
-  // Outermost (network) -> innermost (inner); label each ring with its headcount.
-  const rings = (['network', 'friends', 'close', 'inner'] as CircleKey[]).map((key) => ({
+  // Outermost (acquaintances) -> innermost (inner); label each ring with its headcount.
+  const rings = (['acquaintances', 'friends', 'close', 'inner'] as const).map((key) => ({
     label: String(countFor(key)),
     r: RING_RADIUS[key],
     color: CircleColors[key].color,
@@ -75,7 +83,7 @@ export default function Circles() {
                   key={p.id}
                   onPress={() => router.push(`/person/${p.id}`)}
                   style={[styles.row, i > 0 && styles.divider]}>
-                  <Avatar id={p.id} initials={p.initials} size={36} />
+                  <Avatar id={p.id} initials={p.initials} photoUri={p.photoUri} size={36} />
                   <View style={styles.rowText}>
                     <Title style={styles.rowName}>{p.name}</Title>
                     <Muted style={styles.rowMeta}>

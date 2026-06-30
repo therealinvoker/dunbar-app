@@ -16,7 +16,8 @@ const CIRCLE_RANK: Record<CircleKey, number> = {
   inner: 0,
   close: 1,
   friends: 2,
-  network: 3,
+  acquaintances: 3,
+  network: 4,
 };
 
 /**

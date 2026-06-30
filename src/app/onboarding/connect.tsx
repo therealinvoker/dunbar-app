@@ -1,5 +1,7 @@
+import * as AuthSession from 'expo-auth-session';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useState } from 'react';
+import * as WebBrowser from 'expo-web-browser';
+import { useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { Button } from '@/components/Button';
@@ -11,8 +13,23 @@ import { useSetting } from '@/hooks/use-dunbar-data';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { startCalendarImport, useCalendarSync } from '@/lib/calendar-sync';
 import { importContacts, type ImportResult } from '@/lib/contacts';
+import {
+  GOOGLE_DISCOVERY,
+  GOOGLE_IOS_CLIENT_ID,
+  GOOGLE_REVERSED_CLIENT_ID,
+  GOOGLE_SCOPES,
+  importGmail,
+} from '@/lib/gmail';
+import { importGoogleCalendar } from '@/lib/google-calendar';
 import { importFromFile } from '@/lib/import-file';
 import { recordInterest } from '@/lib/interest';
+
+// Required so the in-app browser closes itself after the OAuth redirect.
+WebBrowser.maybeCompleteAuthSession();
+
+const GMAIL_REDIRECT_URI = AuthSession.makeRedirectUri({
+  native: `${GOOGLE_REVERSED_CLIENT_ID}:/oauthredirect`,
+});
 
 type Status = 'idle' | 'connecting' | 'connected' | 'unavailable' | 'soon' | 'interested';
 
@@ -54,9 +71,9 @@ const SOURCES: Source[] = [
   },
   {
     key: 'gmail',
-    name: 'Gmail / Outlook',
-    desc: 'How often you email — frequency only, never content',
-    glyph: 'M',
+    name: 'Google',
+    desc: 'Gmail + Calendar frequency — never content',
+    glyph: 'G',
     color: '#B5635A',
     initial: 'idle',
   },
@@ -93,14 +110,68 @@ export default function Connect() {
     if (msg !== undefined) setMessages((prev) => ({ ...prev, [key]: msg }));
   };
 
-  // Persisted interest so the row stays "On the list" across visits.
-  const gmailInterested = (useSetting('interest_gmail') ?? '0') !== '0';
+  // Instagram is still interest-only; Gmail is now a real connector.
   const instagramInterested = (useSetting('interest_instagram') ?? '0') !== '0';
   const interestStatus = (key: SourceKey): Status | undefined => {
-    if (key === 'gmail' && gmailInterested) return 'interested';
     if (key === 'instagram' && instagramInterested) return 'interested';
     return undefined;
   };
+
+  // Gmail OAuth (PKCE, on-device). We exchange the code → token in the effect
+  // below, then scan header metadata to rank who you email most.
+  const [gmailRequest, gmailResponse, gmailPrompt] = AuthSession.useAuthRequest(
+    {
+      clientId: GOOGLE_IOS_CLIENT_ID,
+      scopes: GOOGLE_SCOPES,
+      redirectUri: GMAIL_REDIRECT_URI,
+      usePKCE: true,
+    },
+    GOOGLE_DISCOVERY,
+  );
+
+  useEffect(() => {
+    if (!gmailResponse) return;
+    if (gmailResponse.type !== 'success') {
+      // dismiss / cancel / error — let the user retry.
+      setOne('gmail', 'idle');
+      return;
+    }
+    const code = gmailResponse.params.code;
+    if (!code || !gmailRequest) {
+      setOne('gmail', 'idle', "Couldn't connect — tap to retry");
+      return;
+    }
+    (async () => {
+      try {
+        const token = await AuthSession.exchangeCodeAsync(
+          {
+            clientId: GOOGLE_IOS_CLIENT_ID,
+            code,
+            redirectUri: GMAIL_REDIRECT_URI,
+            extraParams: { code_verifier: gmailRequest.codeVerifier ?? '' },
+          },
+          GOOGLE_DISCOVERY,
+        );
+        const mail = await importGmail(token.accessToken, (f) =>
+          setOne('gmail', 'connecting', `Reading your email… ${Math.round(f * 100)}%`),
+        );
+        const cal = await importGoogleCalendar(token.accessToken, (f) =>
+          setOne('gmail', 'connecting', `Reading your calendar… ${Math.round(f * 100)}%`),
+        );
+        const sorted = mail.created + mail.promoted + cal.people;
+        setOne(
+          'gmail',
+          'connected',
+          sorted > 0
+            ? `Sorted ${sorted} people from ${mail.account}`
+            : `Connected ${mail.account} — no frequent contacts yet`,
+        );
+      } catch {
+        setOne('gmail', 'idle', "Couldn't read your mail — tap to retry");
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gmailResponse]);
 
   // The calendar row reflects the shared, durable sync store so progress
   // persists even if the user leaves this screen — or closes the app — mid-scan.
@@ -129,7 +200,13 @@ export default function Connect() {
 
   const handlePress = async (key: SourceKey) => {
     if (key === 'manual') return;
-    if (key === 'gmail' || key === 'instagram') {
+    if (key === 'gmail') {
+      if (!gmailRequest) return;
+      setOne('gmail', 'connecting', 'Opening Google…');
+      void gmailPrompt();
+      return;
+    }
+    if (key === 'instagram') {
       void recordInterest(key);
       setOne(key, 'interested');
       router.push({ pathname: '/onboarding/interest', params: { source: key } });

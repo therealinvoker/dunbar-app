@@ -1,0 +1,111 @@
+import {
+  type CalendarMeeting,
+  recomputeCalendarPeople,
+  recordCalendarMeetings,
+} from '@/data/repository';
+
+const CAL_API = 'https://www.googleapis.com/calendar/v3';
+// Two years of history is plenty to establish a cadence; the circle derivation
+// itself only looks at the last 12 months.
+const LOOKBACK_MS = 2 * 365 * 24 * 60 * 60 * 1000;
+const MAX_EVENTS_PER_CAL = 2500;
+// Skip large invites (all-hands, mailing lists) — they aren't a 1:1 signal.
+const MAX_ATTENDEES = 8;
+
+type Json = Record<string, any>;
+
+async function authedGet(url: string, token: string): Promise<Json> {
+  const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+  if (!res.ok) throw new Error(`Calendar API ${res.status}`);
+  return (await res.json()) as Json;
+}
+
+/** Calendar ids the user can read, plus their own ("primary") address. */
+async function getCalendars(token: string): Promise<{ ids: string[]; self: string }> {
+  const data = await authedGet(`${CAL_API}/users/me/calendarList`, token);
+  const items = (data.items as Json[]) ?? [];
+  let self = '';
+  const ids: string[] = [];
+  for (const it of items) {
+    ids.push(String(it.id));
+    if (it.primary) self = String(it.id).toLowerCase();
+  }
+  return { ids, self };
+}
+
+async function listEvents(
+  token: string,
+  calId: string,
+  timeMin: string,
+  timeMax: string,
+): Promise<Json[]> {
+  const events: Json[] = [];
+  let pageToken: string | undefined;
+  do {
+    const url =
+      `${CAL_API}/calendars/${encodeURIComponent(calId)}/events` +
+      `?singleEvents=true&maxResults=2500&timeMin=${timeMin}&timeMax=${timeMax}` +
+      (pageToken ? `&pageToken=${pageToken}` : '');
+    const data = await authedGet(url, token).catch(() => null);
+    if (!data) break;
+    for (const e of (data.items as Json[]) ?? []) events.push(e);
+    pageToken = data.nextPageToken as string | undefined;
+    if (events.length >= MAX_EVENTS_PER_CAL) break;
+  } while (pageToken);
+  return events;
+}
+
+/** Turn calendar events into one meeting per (attendee, event start). */
+function meetingsFromEvents(events: Json[], self: string): CalendarMeeting[] {
+  const out: CalendarMeeting[] = [];
+  for (const e of events) {
+    const startStr = (e.start?.dateTime ?? e.start?.date) as string | undefined;
+    if (!startStr) continue;
+    const occurredAt = Date.parse(startStr);
+    if (Number.isNaN(occurredAt)) continue;
+
+    const attendees = (e.attendees as Json[]) ?? [];
+    if (attendees.length > MAX_ATTENDEES) continue;
+
+    const participants: Json[] = [...attendees];
+    if (e.organizer?.email) participants.push(e.organizer);
+
+    const seen = new Set<string>();
+    for (const a of participants) {
+      if (!a?.email || a.self || a.resource) continue;
+      const email = String(a.email).toLowerCase();
+      if (!email || email === self || seen.has(email)) continue;
+      seen.add(email);
+      out.push({ email, name: a.displayName || email.split('@')[0], occurredAt });
+    }
+  }
+  return out;
+}
+
+export type GoogleCalendarProgress = (fraction: number) => void;
+
+export type GoogleCalendarResult = { newMeetings: number; people: number };
+
+/** Pull Google Calendar meetings and fold attendees into the graph. */
+export async function importGoogleCalendar(
+  token: string,
+  onProgress?: GoogleCalendarProgress,
+): Promise<GoogleCalendarResult> {
+  const { ids, self } = await getCalendars(token);
+  const now = Date.now();
+  const timeMin = new Date(now - LOOKBACK_MS).toISOString();
+  const timeMax = new Date(now).toISOString();
+
+  const meetings: CalendarMeeting[] = [];
+  let scanned = 0;
+  for (const calId of ids) {
+    const events = await listEvents(token, calId, timeMin, timeMax);
+    meetings.push(...meetingsFromEvents(events, self));
+    scanned += 1;
+    onProgress?.(ids.length ? scanned / ids.length : 1);
+  }
+
+  const { newMeetings, affectedEmails } = await recordCalendarMeetings(meetings);
+  await recomputeCalendarPeople(affectedEmails);
+  return { newMeetings, people: affectedEmails.length };
+}

@@ -22,7 +22,7 @@ export function PersonCard({ person }: Props) {
       <Pressable
         style={styles.header}
         onPress={() => router.push(`/person/${person.id}`)}>
-        <Avatar id={person.id} initials={person.initials} />
+        <Avatar id={person.id} initials={person.initials} photoUri={person.photoUri} />
         <View style={styles.headerText}>
           <Title>{person.name}</Title>
           <Muted style={styles.meta}>

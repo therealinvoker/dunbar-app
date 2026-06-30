@@ -10,7 +10,7 @@ import { CircleColors, type Palette, Spacing } from '@/constants/theme';
 import { useThemedStyles } from '@/hooks/use-theme';
 
 const RINGS = [
-  { label: 'Acquaintances', r: 1, color: CircleColors.network.color },
+  { label: 'Acquaintances', r: 1, color: CircleColors.acquaintances.color },
   { label: 'Friends', r: 0.72, color: CircleColors.friends.color },
   { label: 'Close', r: 0.48, color: CircleColors.close.color },
   { label: 'Inner', r: 0.28, color: CircleColors.inner.color },

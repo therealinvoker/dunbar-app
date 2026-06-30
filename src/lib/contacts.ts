@@ -106,13 +106,24 @@ export async function importContacts(limit = 500): Promise<ImportResult> {
     if (status !== 'granted') return { granted: false, count: 0 };
 
     const { data } = await Contacts.getContactsAsync({
-      fields: [Contacts.Fields.Name],
+      fields: [
+        Contacts.Fields.Name,
+        Contacts.Fields.PhoneNumbers,
+        Contacts.Fields.Emails,
+        Contacts.Fields.Image,
+      ],
     });
 
     const entries = data
       .filter((c) => !!c.name && !!c.id)
       .slice(0, limit)
-      .map((c) => ({ id: `contact_${c.id}`, name: c.name as string }));
+      .map((c) => ({
+        id: `contact_${c.id}`,
+        name: c.name as string,
+        phone: c.phoneNumbers?.[0]?.number?.replace(/\s+/g, '') || undefined,
+        email: c.emails?.[0]?.email || undefined,
+        photoUri: c.imageAvailable ? c.image?.uri || undefined : undefined,
+      }));
 
     const count = await bulkAddPeople(entries);
     return { granted: true, count };

@@ -35,6 +35,19 @@ export function seedIfNeeded(): void {
   const database = db;
   const now = Date.now();
 
+  // In release builds (TestFlight / App Store) we never want demo people — the
+  // app should start empty and fill from the user's real Contacts / Calendar /
+  // Spreadsheet imports. Sample data is only loaded in development to exercise
+  // the UI. Settings defaults are always written.
+  if (!__DEV__) {
+    expoDb.withTransactionSync(() => {
+      for (const [key, value] of Object.entries(SETTINGS_DEFAULTS)) {
+        database.insert(schema.settings).values({ key, value }).run();
+      }
+    });
+    return;
+  }
+
   expoDb.withTransactionSync(() => {
     for (const p of PEOPLE) {
       const lastContactAt = now - p.lastContactDays * DAY_MS;

@@ -56,10 +56,19 @@ export const CircleColors = {
   inner: { key: 'inner', label: 'Inner', shortLabel: 'Inner', limit: 5, color: '#C0714B', tint: '#E7C9B6' },
   close: { key: 'close', label: 'Close', shortLabel: 'Close', limit: 15, color: '#C98E62', tint: '#EAD3BF' },
   friends: { key: 'friends', label: 'Friends', shortLabel: 'Friends', limit: 50, color: '#A89373', tint: '#E2D6C2' },
-  network: { key: 'network', label: 'Acquaintances', shortLabel: 'Acquaintance', limit: 150, color: '#9AA486', tint: '#DBDDC9' },
+  acquaintances: { key: 'acquaintances', label: 'Acquaintances', shortLabel: 'Acquaintance', limit: 150, color: '#9AA486', tint: '#DBDDC9' },
+  // The outermost holding group: everyone imported but not yet sorted into a
+  // ring. Not drawn in the circles diagram — surfaced as a folder to triage.
+  network: { key: 'network', label: 'Network', shortLabel: 'Network', limit: 1500, color: '#9C948A', tint: '#E3DDD2' },
 } as const;
 
 export type CircleKey = keyof typeof CircleColors;
+
+/** The four curated circles drawn as rings (closest → outermost). Excludes Network. */
+export const RING_KEYS = ['inner', 'close', 'friends', 'acquaintances'] as const satisfies readonly CircleKey[];
+
+/** Every group including the unsorted Network inbox (closest → most distant). */
+export const CIRCLE_KEYS = ['inner', 'close', 'friends', 'acquaintances', 'network'] as const satisfies readonly CircleKey[];
 
 export const Fonts = {
   /** Newsreader serif — editorial headlines */

@@ -8,13 +8,24 @@ import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
 import { Screen } from '@/components/Screen';
 import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
-import { CircleColors, type CircleKey, type Palette, Radius, Spacing } from '@/constants/theme';
+import {
+  CIRCLE_KEYS,
+  CircleColors,
+  type CircleKey,
+  type Palette,
+  Radius,
+  RING_KEYS,
+  Spacing,
+} from '@/constants/theme';
 import { setCircle, setSetting } from '@/data/repository';
 import { usePeople } from '@/hooks/use-dunbar-data';
 import { useThemedStyles } from '@/hooks/use-theme';
 import { syncDailyNudgeFromSettings } from '@/lib/notifications';
 
-const ORDER: CircleKey[] = ['inner', 'close', 'friends', 'network'];
+/** Folders shown on the review screen — every group, Network (unsorted) last. */
+const ORDER: readonly CircleKey[] = CIRCLE_KEYS;
+/** A person can be filed into one of the four curated circles. */
+const PICKER: readonly CircleKey[] = RING_KEYS;
 
 export default function Review() {
   const styles = useThemedStyles(makeStyles);
@@ -28,6 +39,7 @@ export default function Review() {
     inner: true,
     close: false,
     friends: false,
+    acquaintances: false,
     network: false,
   });
   const toggle = (key: CircleKey) =>
@@ -70,7 +82,7 @@ export default function Review() {
                 ? members.map((p) => (
                     <Card key={p.id} style={styles.personCard}>
                       <View style={styles.personHeader}>
-                        <Avatar id={p.id} initials={p.initials} size={42} />
+                        <Avatar id={p.id} initials={p.initials} photoUri={p.photoUri} size={42} />
                         <View style={styles.personText}>
                           <Title style={styles.personName}>{p.name}</Title>
                           <Muted style={styles.personMeta}>{p.channelLabel}</Muted>
@@ -80,7 +92,7 @@ export default function Review() {
                       <View style={styles.selectorRow}>
                         <Text style={styles.selectorLabel}>CIRCLE</Text>
                         <View style={styles.selector}>
-                          {ORDER.map((opt) => {
+                          {PICKER.map((opt) => {
                             const active = p.circle === opt;
                             return (
                               <Pressable

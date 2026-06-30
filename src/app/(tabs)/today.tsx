@@ -7,7 +7,7 @@ import { Card } from '@/components/Card';
 import { PersonCard } from '@/components/PersonCard';
 import { Screen } from '@/components/Screen';
 import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
-import { CircleColors, type CircleKey, type Palette, Radius, Spacing } from '@/constants/theme';
+import { CircleColors, type CircleKey, type Palette, Radius, RING_KEYS, Spacing } from '@/constants/theme';
 import { addNewFriendToCircle, undoAddNewFriendToCircle } from '@/data/repository';
 import type { NewFriend } from '@/data/types';
 import { useNewFriends, useTodayData } from '@/hooks/use-dunbar-data';
@@ -17,7 +17,7 @@ const UNDO_MS = 5000;
 
 const COUNT_WORDS = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six'];
 
-const CIRCLE_ORDER: CircleKey[] = ['inner', 'close', 'friends', 'network'];
+const CIRCLE_ORDER: readonly CircleKey[] = RING_KEYS;
 
 function countWord(n: number): string {
   return COUNT_WORDS[n] ?? String(n);
@@ -99,7 +99,7 @@ export default function Today() {
                 key={p.id}
                 onPress={() => router.push(`/person/${p.id}`)}
                 style={[styles.alsoRow, i > 0 && styles.alsoDivider]}>
-                <Avatar id={p.id} initials={p.initials} size={32} />
+                <Avatar id={p.id} initials={p.initials} photoUri={p.photoUri} size={32} />
                 <Title style={styles.alsoName}>{p.name}</Title>
                 <Muted style={styles.alsoMeta}>
                   {p.cadence} · {p.lastContactDays}d ago

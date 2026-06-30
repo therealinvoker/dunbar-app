@@ -1,6 +1,6 @@
 import { and, count, desc, eq, gte, max, sql } from 'drizzle-orm';
 
-import type { CircleKey } from '@/constants/theme';
+import { CIRCLE_KEYS, CircleColors, type CircleKey } from '@/constants/theme';
 import { db } from '@/data/db';
 import * as schema from '@/data/schema';
 import { PEOPLE, NEW_FRIENDS } from '@/data/mock';
@@ -21,21 +21,21 @@ const CADENCE_FOR_CIRCLE: Record<CircleKey, Cadence> = {
   inner: 'Weekly',
   close: 'Monthly',
   friends: 'Quarterly',
+  acquaintances: 'Yearly',
   network: 'Yearly',
 };
 
-const CADENCE_LABEL: Record<CircleKey, string> = {
-  inner: 'Weekly',
-  close: 'Monthly',
-  friends: 'Quarterly',
-  network: 'Yearly',
+type ChannelMeta = {
+  kind: Touchpoint['kind'];
+  detail: string;
+  /** which rep counter to bump, if any (email logs a touchpoint but no rep) */
+  rep?: 'texts' | 'calls' | 'inPerson';
 };
-
-type ChannelMeta = { kind: Touchpoint['kind']; detail: string; rep: 'texts' | 'calls' | 'inPerson' };
 
 const CHANNEL_MAP: Record<Channel, ChannelMeta> = {
   text: { kind: 'Texted', detail: 'quick text', rep: 'texts' },
   call: { kind: 'Phone call', detail: 'quick call', rep: 'calls' },
+  email: { kind: 'Email', detail: 'sent an email' },
   plan: { kind: 'Met up', detail: 'made a plan', rep: 'inPerson' },
   voice: { kind: 'Voice note', detail: 'voice note', rep: 'texts' },
 };
@@ -52,6 +52,9 @@ export function rowToPerson(row: PersonRow, now: number = Date.now()): Person {
     circle: row.circle,
     cadence: row.cadence,
     channelLabel: row.channelLabel,
+    phone: row.phone ?? undefined,
+    email: row.email ?? undefined,
+    photoUri: row.photoUri ?? undefined,
     lastContactDays,
     rhythmProgress: displayProgress(rhythmInput),
     note: row.note ?? derived?.note,
@@ -172,7 +175,7 @@ export type InsightsData = {
   split: { key: CircleKey; label: string; count: number }[];
 };
 
-const CIRCLE_ORDER: CircleKey[] = ['inner', 'close', 'friends', 'network'];
+const CIRCLE_ORDER: readonly CircleKey[] = CIRCLE_KEYS;
 
 export async function getInsights(): Promise<InsightsData> {
   if (!db) {
@@ -184,7 +187,7 @@ export async function getInsights(): Promise<InsightsData> {
       sharedTrips: 0,
       split: CIRCLE_ORDER.map((key) => ({
         key,
-        label: CADENCE_LABEL[key],
+        label: CircleColors[key].label,
         count: PEOPLE.filter((p) => p.circle === key).length,
       })),
     };
@@ -212,7 +215,7 @@ export async function getInsights(): Promise<InsightsData> {
 
   const split = CIRCLE_ORDER.map((key) => ({
     key,
-    label: CADENCE_LABEL[key],
+    label: CircleColors[key].label,
     count: people.filter((p) => p.circle === key).length,
   }));
 
@@ -276,7 +279,14 @@ export async function undoAddNewFriendToCircle(friend: NewFriend): Promise<void>
 
 /** Bulk add imported contacts as Network people (skips ids that already exist). */
 export async function bulkAddPeople(
-  entries: { id: string; name: string; lastContactAt?: number }[],
+  entries: {
+    id: string;
+    name: string;
+    phone?: string;
+    email?: string;
+    photoUri?: string;
+    lastContactAt?: number;
+  }[],
 ): Promise<number> {
   if (!db || entries.length === 0) return 0;
   const now = Date.now();
@@ -291,6 +301,9 @@ export async function bulkAddPeople(
         circle: 'network',
         cadence: CADENCE_FOR_CIRCLE.network,
         channelLabel: 'from Contacts',
+        phone: e.phone ?? null,
+        email: e.email ?? null,
+        photoUri: e.photoUri ?? null,
         lastContactAt: e.lastContactAt ?? now,
         source: 'contacts',
         createdAt: now,
@@ -347,6 +360,82 @@ export async function importSpreadsheetPeople(rows: SpreadsheetPerson[]): Promis
   }
 
   return added;
+}
+
+export type EmailCorrespondent = { email: string; name?: string; count: number };
+
+/** Map email correspondence volume (over the scanned window) to a circle. */
+function circleFromEmailCount(count: number): CircleKey {
+  if (count >= 20) return 'close';
+  if (count >= 8) return 'friends';
+  if (count >= 3) return 'acquaintances';
+  return 'network';
+}
+
+/**
+ * Fold Gmail correspondence frequency into the graph. We only act on people you
+ * email enough to clear the acquaintance bar (≥3) — Gmail's job is to surface
+ * who you actually talk to, not to dump every address you've ever cc'd.
+ *
+ * - Unknown frequent emailers → created as new people in the suggested circle.
+ * - Existing people still in the unsorted Network inbox → promoted inward.
+ * We never demote or override a circle the user already curated.
+ */
+export async function importEmailFrequency(
+  rows: EmailCorrespondent[],
+): Promise<{ created: number; promoted: number }> {
+  if (!db || rows.length === 0) return { created: 0, promoted: 0 };
+  const database = db;
+  const now = Date.now();
+
+  const existing = database.select().from(schema.people).all();
+  const byEmail = new Map<string, (typeof existing)[number]>();
+  for (const p of existing) {
+    if (p.email) byEmail.set(p.email.toLowerCase(), p);
+  }
+
+  let created = 0;
+  let promoted = 0;
+  for (const r of rows) {
+    const email = r.email.trim().toLowerCase();
+    if (!email) continue;
+    const circle = circleFromEmailCount(r.count);
+    if (circle === 'network') continue; // not frequent enough to matter
+
+    const found = byEmail.get(email);
+    if (found) {
+      if (found.circle === 'network') {
+        database
+          .update(schema.people)
+          .set({ circle, cadence: CADENCE_FOR_CIRCLE[circle] })
+          .where(eq(schema.people.id, found.id))
+          .run();
+        promoted += 1;
+      }
+      continue;
+    }
+
+    const display = (r.name && r.name.trim()) || email.split('@')[0];
+    const result = database
+      .insert(schema.people)
+      .values({
+        id: `gmail_${email}`,
+        name: display,
+        initials: initialsFromName(display),
+        circle,
+        cadence: CADENCE_FOR_CIRCLE[circle],
+        channelLabel: 'from Gmail',
+        email,
+        lastContactAt: now,
+        source: 'gmail',
+        createdAt: now,
+      })
+      .onConflictDoNothing()
+      .run();
+    if (result.changes > 0) created += 1;
+  }
+
+  return { created, promoted };
 }
 
 const YEAR_MS = 365 * DAY_MS;
@@ -519,6 +608,13 @@ export async function exportData(): Promise<string> {
 }
 
 export async function getSetting(key: string): Promise<string | undefined> {
+  if (!db) return undefined;
+  const row = db.select().from(schema.settings).where(eq(schema.settings.key, key)).get();
+  return row?.value;
+}
+
+/** Synchronous settings read for startup paths that can't await (e.g. theme). */
+export function getSettingSync(key: string): string | undefined {
   if (!db) return undefined;
   const row = db.select().from(schema.settings).where(eq(schema.settings.key, key)).get();
   return row?.value;

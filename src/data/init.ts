@@ -1,5 +1,6 @@
 import { createSchema, dropAllTables } from '@/data/db';
 import { seedIfNeeded } from '@/data/seed';
+import { loadThemePrefSync } from '@/hooks/use-theme';
 
 let initialized = false;
 
@@ -8,6 +9,7 @@ export function initDatabaseSync(): void {
   if (initialized) return;
   createSchema();
   seedIfNeeded();
+  loadThemePrefSync();
   initialized = true;
 }
 
@@ -19,5 +21,6 @@ export function resetDatabaseSync(): void {
   dropAllTables();
   createSchema();
   seedIfNeeded();
+  loadThemePrefSync();
   initialized = true;
 }

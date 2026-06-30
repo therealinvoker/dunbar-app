@@ -12,6 +12,8 @@ export const people = sqliteTable('people', {
   channelLabel: text('channel_label').notNull().default(''),
   email: text('email'),
   phone: text('phone'),
+  /** local uri of the contact's assigned photo, when available */
+  photoUri: text('photo_uri'),
   /** epoch ms of the most recent touchpoint */
   lastContactAt: integer('last_contact_at').notNull(),
   note: text('note'),

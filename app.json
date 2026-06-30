@@ -4,6 +4,12 @@
     "slug": "dunbar-app",
     "owner": "therealinvoker",
     "version": "1.0.0",
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/ac60ac08-22f5-4dce-bcd1-db4be6d31408"
+    },
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "dunbarapp",
@@ -16,7 +22,13 @@
         "NSContactsUsageDescription": "Dunbar uses your contacts to map the people in your circles. Your contacts never leave your device.",
         "NSCalendarsUsageDescription": "Dunbar reads your calendar to count meet-ups with people you care about. Event details never leave your device.",
         "NSCalendarsFullAccessUsageDescription": "Dunbar reads your calendar to count meet-ups with people you care about. Event details never leave your device.",
-        "ITSAppUsesNonExemptEncryption": false
+        "CFBundleURLTypes": [
+          {
+            "CFBundleURLSchemes": [
+              "com.googleusercontent.apps.532659159168-s1261p3t7ru929oa4j61lipau7te3nf6"
+            ]
+          }
+        ]
       }
     },
     "android": {
@@ -65,7 +77,8 @@
         }
       ],
       "expo-notifications",
-      "expo-background-task"
+      "expo-background-task",
+      "expo-web-browser"
     ],
     "experiments": {
       "typedRoutes": true,

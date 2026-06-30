@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS people (
   channel_label TEXT NOT NULL DEFAULT '',
   email TEXT,
   phone TEXT,
+  photo_uri TEXT,
   last_contact_at INTEGER NOT NULL,
   note TEXT,
   note_tone TEXT,
@@ -83,6 +84,7 @@ export function createSchema(): void {
   // Migrations for installs created before these columns existed.
   ensureColumn('people', 'email', 'TEXT');
   ensureColumn('people', 'phone', 'TEXT');
+  ensureColumn('people', 'photo_uri', 'TEXT');
 }
 
 /** Drop every table so the next schema + seed pass behaves like a fresh install. */
