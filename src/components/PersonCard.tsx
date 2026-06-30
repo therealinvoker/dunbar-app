@@ -9,6 +9,7 @@ import { RhythmBar } from '@/components/RhythmBar';
 import { Muted, Title } from '@/components/Text';
 import { circleMeta } from '@/data/mock';
 import { addTouchpoint } from '@/data/repository';
+import { useReachOut } from '@/hooks/use-reach-out';
 import { useColors } from '@/hooks/use-theme';
 import type { Channel, Person } from '@/data/types';
 
@@ -25,9 +26,15 @@ export function PersonCard({ person, reachedOut = false, onReachOut }: Props) {
   const c = useColors();
   const circle = circleMeta(person.circle);
 
-  const reachOut = (channel: Channel) => {
-    void addTouchpoint(person.id, channel);
-    onReachOut?.(channel);
+  // Text/Call launch the native composer (with add-a-number-on-the-fly) and
+  // only log + mark "reached out" when the launch actually succeeds.
+  const { reachOut, dialog } = useReachOut(person, onReachOut);
+
+  // Plan isn't a native channel — keep the existing "log a plan" behavior and
+  // keep the card visible via onReachOut, matching the previous Today flow.
+  const logPlan = () => {
+    void addTouchpoint(person.id, 'plan');
+    onReachOut?.('plan');
   };
 
   return (
@@ -72,9 +79,11 @@ export function PersonCard({ person, reachedOut = false, onReachOut }: Props) {
           label="Plan"
           variant="outline"
           style={styles.action}
-          onPress={() => reachOut('plan')}
+          onPress={logPlan}
         />
       </View>
+
+      {dialog}
     </Card>
   );
 }

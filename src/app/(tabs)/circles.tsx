@@ -1,10 +1,12 @@
 import { useRouter } from 'expo-router';
-import { memo, useCallback, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useDeferredValue, useMemo, useRef, useState } from 'react';
 import {
   FlatList,
   type ListRenderItemInfo,
   Pressable,
   StyleSheet,
+  Text,
+  TextInput,
   useWindowDimensions,
   View,
 } from 'react-native';
@@ -69,6 +71,8 @@ const RING_RADIUS: Record<(typeof DIAGRAM_RING_ORDER)[number], number> = {
 const CARD_HEIGHT = 66;
 const CARD_GAP = 10;
 const ROW_HEIGHT = CARD_HEIGHT + CARD_GAP;
+/** Fixed search-result row height for getItemLayout (thousands of contacts). */
+const SEARCH_ROW_HEIGHT = 62;
 /** Horizontal travel before a release commits a move. */
 const COMMIT_THRESHOLD = 92;
 
@@ -86,6 +90,12 @@ export default function Circles() {
     null,
   );
   const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Cross-circle search. Defer the heavy filter so each keystroke stays snappy.
+  const [query, setQuery] = useState('');
+  const deferredQuery = useDeferredValue(query);
+  const q = deferredQuery.trim().toLowerCase();
+  const searching = q.length > 0;
 
   // The pager's horizontal offset. A single shared value drives both the swipe
   // gesture and the tappable page dots.
@@ -121,7 +131,23 @@ export default function Circles() {
     [N, W, tx, reportedPage],
   );
 
+  // Matches across every circle on name, email, or phone (case-insensitive).
+  const results = useMemo(() => {
+    if (!q) return [];
+    return people.filter(
+      (p) =>
+        p.name.toLowerCase().includes(q) ||
+        (p.email ? p.email.toLowerCase().includes(q) : false) ||
+        (p.phone ? p.phone.toLowerCase().includes(q) : false),
+    );
+  }, [people, q]);
+
   const onOpen = useCallback((p: Person) => router.push(`/person/${p.id}`), [router]);
+
+  const renderResult = useCallback(
+    (info: ListRenderItemInfo<Person>) => <SearchResultRow person={info.item} onOpen={onOpen} />,
+    [onOpen],
+  );
 
   const onMove = useCallback(
     (id: string, from: CircleKey, name: string, target: CircleKey) => {

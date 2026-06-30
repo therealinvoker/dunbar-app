@@ -1,12 +1,11 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useState } from 'react';
-import { Alert, Linking, Pressable, StyleSheet, View } from 'react-native';
+import { Pressable, StyleSheet, View } from 'react-native';
 
 import { Avatar } from '@/components/Avatar';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
-import { InputDialog } from '@/components/InputDialog';
 import { Pill } from '@/components/Pill';
 import type { CircleKey } from '@/constants/theme';
 import { RhythmBar } from '@/components/RhythmBar';
@@ -14,8 +13,9 @@ import { Screen } from '@/components/Screen';
 import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
 import { CircleColors, type Palette, Radius, RING_KEYS, Spacing } from '@/constants/theme';
 import { circleMeta } from '@/data/mock';
-import { addTouchpoint, removeFromCircle, setCircle, setContactDetail } from '@/data/repository';
+import { addTouchpoint, removeFromCircle, setCircle } from '@/data/repository';
 import { usePerson } from '@/hooks/use-dunbar-data';
+import { useReachOut } from '@/hooks/use-reach-out';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { daysOverdue, isOverdue } from '@/lib/rhythm';
 
@@ -25,10 +25,8 @@ export default function PersonDetail() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
   const person = usePerson(id);
+  const { reachOut, dialog } = useReachOut(person);
 
-  // When a reach-out is missing the needed detail, we open this dialog to
-  // capture it (works on iOS + Android, unlike Alert.prompt).
-  const [prompt, setPrompt] = useState<{ channel: 'text' | 'call' | 'email' } | null>(null);
   const [confirmRemove, setConfirmRemove] = useState(false);
 
   if (!person) {
@@ -48,47 +46,6 @@ export default function PersonDetail() {
   };
   const overdue = isOverdue(rhythmInput);
   const overdueDays = daysOverdue(rhythmInput);
-
-  const urlFor = (channel: 'text' | 'call' | 'email', value: string) =>
-    channel === 'text' ? `sms:${value}` : channel === 'call' ? `tel:${value}` : `mailto:${value}`;
-
-  const openAndLog = async (channel: 'text' | 'call' | 'email', value: string) => {
-    const url = urlFor(channel, value);
-    const ok = await Linking.canOpenURL(url).catch(() => false);
-    // Only log the touchpoint if we can actually hand off to the native app.
-    // On the iOS Simulator there's no Phone/Messages/Mail app, so we surface a
-    // clear message instead of silently logging a reach-out that never happened.
-    if (!ok) {
-      const verb = channel === 'call' ? 'Calling' : channel === 'text' ? 'Texting' : 'Email';
-      Alert.alert(`${verb} isn't available here`, 'Try this on a real device.');
-      return;
-    }
-    const opened = await Linking.openURL(url).then(() => true).catch(() => false);
-    if (opened) void addTouchpoint(person.id, channel);
-  };
-
-  // Open the right native composer (Messages / dialer / Mail) using the
-  // person's saved contact detail, then log the touchpoint so the rhythm
-  // updates. If we don't have a number/email on file, prompt the user to add it.
-  const reachOut = (channel: 'text' | 'call' | 'email') => {
-    const existing = channel === 'email' ? person.email : person.phone;
-    if (existing) {
-      void openAndLog(channel, existing);
-      return;
-    }
-    setPrompt({ channel });
-  };
-
-  const savePromptValue = (value: string) => {
-    if (!prompt) return;
-    const { channel } = prompt;
-    const field = channel === 'email' ? 'email' : 'phone';
-    setPrompt(null);
-    void setContactDetail(person.id, field, value).then(() => openAndLog(channel, value));
-  };
-
-  const promptIsEmail = prompt?.channel === 'email';
-  const promptWhat = promptIsEmail ? 'email address' : 'phone number';
 
   // Tapping the circle they're already in de-circles them (with confirm);
   // tapping a different circle moves them straight there — no modal.
@@ -231,16 +188,7 @@ export default function PersonDetail() {
         }}
       />
 
-      <InputDialog
-        visible={prompt !== null}
-        title={`Add ${promptWhat}`}
-        message={`We don't have ${promptIsEmail ? 'an' : 'a'} ${promptWhat} for ${person.name}. Add one to reach out — we'll save it for next time.`}
-        placeholder={promptIsEmail ? 'name@example.com' : 'Phone number'}
-        submitLabel="Save & open"
-        keyboardType={promptIsEmail ? 'email-address' : 'phone-pad'}
-        onCancel={() => setPrompt(null)}
-        onSubmit={savePromptValue}
-      />
+      {dialog}
     </Screen>
   );
 }
