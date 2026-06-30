@@ -15,13 +15,9 @@ import { useThemedStyles } from '@/hooks/use-theme';
 
 const UNDO_MS = 5000;
 
-const COUNT_WORDS = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six'];
-
 const CIRCLE_ORDER: readonly CircleKey[] = RING_KEYS;
 
-function countWord(n: number): string {
-  return COUNT_WORDS[n] ?? String(n);
-}
+const EMPTY_REACHED: ReadonlySet<string> = new Set();
 
 function todayLabel(): string {
   return new Date().toLocaleDateString('en-US', {
@@ -31,13 +27,43 @@ function todayLabel(): string {
   });
 }
 
+/** Stable per-calendar-day key so the frozen nudge list recomputes fresh daily. */
+function dayKey(): string {
+  return new Date().toDateString();
+}
+
 export default function Today() {
   const styles = useThemedStyles(makeStyles);
   const router = useRouter();
   const { nudges, alsoThisWeek } = useTodayData();
   const newFriends = useNewFriends();
 
-  const count = nudges.length;
+  // Freeze the day's nudges once they've loaded so logging a touchpoint (which
+  // sets lastContactAt = now and pushes the person back "in rhythm") doesn't
+  // instantly re-filter the card out from under the user. The snapshot is keyed
+  // by calendar day, so the next day / a relaunch recomputes a fresh list.
+  const today = dayKey();
+  const snapshot = useRef<{ day: string; people: typeof nudges } | null>(null);
+  if (snapshot.current?.day !== today && nudges.length > 0) {
+    snapshot.current = { day: today, people: nudges };
+  }
+  const frozenNudges = snapshot.current?.day === today ? snapshot.current.people : [];
+
+  // People reached out to this session — kept visible with a "Reached out" badge
+  // rather than vanishing. Tied to the day so it resets alongside the snapshot.
+  const [reached, setReached] = useState<{ day: string; ids: Set<string> }>(() => ({
+    day: today,
+    ids: new Set(),
+  }));
+  const reachedIds = reached.day === today ? reached.ids : EMPTY_REACHED;
+  const markReached = (id: string) => {
+    setReached((prev) => {
+      const base = prev.day === today ? prev.ids : new Set<string>();
+      const ids = new Set(base);
+      ids.add(id);
+      return { day: today, ids };
+    });
+  };
 
   const [undo, setUndo] = useState<{ friend: NewFriend; circle: CircleKey } | null>(null);
   const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -70,14 +96,13 @@ export default function Today() {
       <View style={styles.headerText}>
         <Eyebrow>{todayLabel()}</Eyebrow>
         <Display style={styles.headline}>
-          {count === 0 ? (
+          {frozenNudges.length === 0 ? (
             <>
               You&apos;re all caught up <DisplayEm>today</DisplayEm>.
             </>
           ) : (
             <>
-              {countWord(count)} {count === 1 ? 'person' : 'people'} on your{' '}
-              <DisplayEm>mind</DisplayEm> today.
+              Friendships to nourish <DisplayEm>today</DisplayEm>
             </>
           )}
         </Display>
@@ -85,8 +110,13 @@ export default function Today() {
       <Muted style={styles.subhead}>A quick note is plenty to stay close.</Muted>
 
       <View style={styles.cards}>
-        {nudges.map((p) => (
-          <PersonCard key={p.id} person={p} />
+        {frozenNudges.map((p) => (
+          <PersonCard
+            key={p.id}
+            person={p}
+            reachedOut={reachedIds.has(p.id)}
+            onReachOut={() => markReached(p.id)}
+          />
         ))}
       </View>
 

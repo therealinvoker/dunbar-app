@@ -10,14 +10,25 @@ import { Muted, Title } from '@/components/Text';
 import { circleMeta } from '@/data/mock';
 import { addTouchpoint } from '@/data/repository';
 import { useColors } from '@/hooks/use-theme';
-import type { Person } from '@/data/types';
+import type { Channel, Person } from '@/data/types';
 
-type Props = { person: Person };
+type Props = {
+  person: Person;
+  /** Shows a subtle "Reached out" state instead of removing the card. */
+  reachedOut?: boolean;
+  /** Called after a touchpoint is logged so the parent can keep the card visible. */
+  onReachOut?: (channel: Channel) => void;
+};
 
-export function PersonCard({ person }: Props) {
+export function PersonCard({ person, reachedOut = false, onReachOut }: Props) {
   const router = useRouter();
   const c = useColors();
   const circle = circleMeta(person.circle);
+
+  const reachOut = (channel: Channel) => {
+    void addTouchpoint(person.id, channel);
+    onReachOut?.(channel);
+  };
 
   return (
     <Card style={styles.card}>
@@ -32,7 +43,11 @@ export function PersonCard({ person }: Props) {
             <Muted style={[styles.metaLabel, { color: c.inkSecondary }]}>{circle.label}</Muted>
           </View>
         </View>
-        {person.note ? <Pill label={person.note} tone={person.noteTone ?? 'neutral'} /> : null}
+        {reachedOut ? (
+          <Pill label="Reached out ✓" tone="calm" />
+        ) : person.note ? (
+          <Pill label={person.note} tone={person.noteTone ?? 'neutral'} />
+        ) : null}
       </Pressable>
 
       <Muted style={styles.lastContact}>
@@ -45,19 +60,19 @@ export function PersonCard({ person }: Props) {
           label="Text"
           variant="outline"
           style={styles.action}
-          onPress={() => addTouchpoint(person.id, 'text')}
+          onPress={() => reachOut('text')}
         />
         <Button
           label="Call"
           variant="outline"
           style={styles.action}
-          onPress={() => addTouchpoint(person.id, 'call')}
+          onPress={() => reachOut('call')}
         />
         <Button
           label="Plan"
           variant="outline"
           style={styles.action}
-          onPress={() => addTouchpoint(person.id, 'plan')}
+          onPress={() => reachOut('plan')}
         />
       </View>
     </Card>
