@@ -139,10 +139,12 @@ export default function Circles() {
     setUndo(null);
   }, [undo]);
 
-  const pagerPan = useMemo(
+  // Builds the carousel pan handlers. Reused for two grab zones that drive the
+  // same `tx` / `page`: the pager row itself, and the header area above the list
+  // (so paging works even when a full contact list leaves no empty background).
+  const makePagerPan = useCallback(
     () =>
       Gesture.Pan()
-        .withRef(pagerRef)
         // Demand a clear horizontal intent before paging, and bail on vertical
         // motion so the contact lists keep scrolling.
         .activeOffsetX([-24, 24])
@@ -171,6 +173,11 @@ export default function Circles() {
         }),
     [N, W, tx, startTx, reportedPage],
   );
+
+  // Row pan keeps the ref so contact-card drags can block it; the header pan is a
+  // separate detector over the top area (no cards there, so nothing to block).
+  const pagerPan = useMemo(() => makePagerPan().withRef(pagerRef), [makePagerPan]);
+  const headerPan = useMemo(() => makePagerPan(), [makePagerPan]);
 
   // Outermost (acquaintances) → innermost (inner). Labels are intentionally blank
   // so the header reads as clean concentric rings (counts live in the dots/pages).
@@ -204,7 +211,8 @@ export default function Circles() {
 
   return (
     <View style={[styles.root, { paddingTop: insets.top + Spacing.lg }]}>
-      <View style={styles.header}>
+      <GestureDetector gesture={headerPan}>
+        <View style={styles.header}>
         <View style={styles.topRow}>
           <View style={styles.copyCol}>
             <Eyebrow>Your circles</Eyebrow>
@@ -252,7 +260,8 @@ export default function Circles() {
             );
           })}
         </View>
-      </View>
+        </View>
+      </GestureDetector>
 
       <View style={styles.pagerContainer}>
         <GestureDetector gesture={pagerPan}>
