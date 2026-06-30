@@ -237,6 +237,52 @@ export default function Circles() {
 
   return (
     <View style={[styles.root, { paddingTop: insets.top + Spacing.lg }]}>
+      <View style={styles.searchWrap}>
+        <View style={styles.search}>
+          <Text style={styles.searchIcon}>⌕</Text>
+          <TextInput
+            value={query}
+            onChangeText={setQuery}
+            placeholder="Search all circles"
+            placeholderTextColor={styles.searchPlaceholder.color}
+            autoCapitalize="none"
+            autoCorrect={false}
+            returnKeyType="search"
+            style={styles.searchInput}
+          />
+          {query.length > 0 ? (
+            <Pressable
+              onPress={() => setQuery('')}
+              hitSlop={10}
+              accessibilityRole="button"
+              accessibilityLabel="Clear search">
+              <Text style={styles.searchClear}>✕</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      </View>
+
+      {searching ? (
+        <FlatList
+          style={styles.results}
+          data={results}
+          keyExtractor={keyOf}
+          renderItem={renderResult}
+          getItemLayout={getResultLayout}
+          initialNumToRender={12}
+          maxToRenderPerBatch={12}
+          windowSize={9}
+          removeClippedSubviews
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          showsVerticalScrollIndicator={false}
+          contentContainerStyle={[styles.resultsContent, { paddingBottom: 96 + insets.bottom }]}
+          ListEmptyComponent={
+            <Muted style={styles.noMatch}>No matches for “{query.trim()}”.</Muted>
+          }
+        />
+      ) : (
+        <>
       <GestureDetector gesture={headerPan}>
         <View style={styles.header}>
         <View style={styles.topRow}>
@@ -337,6 +383,8 @@ export default function Circles() {
           </Animated.View>
         </GestureDetector>
       </View>
+        </>
+      )}
 
       {undo ? (
         <View style={[styles.snackbar, { bottom: 40 + insets.bottom }]}>
@@ -358,6 +406,53 @@ const getItemLayout = (_: ArrayLike<Person> | null | undefined, index: number) =
   length: ROW_HEIGHT,
   offset: ROW_HEIGHT * index,
   index,
+});
+
+const getResultLayout = (_: ArrayLike<Person> | null | undefined, index: number) => ({
+  length: SEARCH_ROW_HEIGHT,
+  offset: SEARCH_ROW_HEIGHT * index,
+  index,
+});
+
+/**
+ * Compact cross-circle search result: avatar + name/detail, a color-coded circle
+ * badge (which circle they live in), and a tap target to open the person. Memoized
+ * so re-filtering on each keystroke only re-renders rows whose data changed.
+ */
+const SearchResultRow = memo(function SearchResultRow({
+  person,
+  onOpen,
+}: {
+  person: Person;
+  onOpen: (p: Person) => void;
+}) {
+  const styles = useThemedStyles(makeStyles);
+  const meta = CircleColors[person.circle];
+  const detail = person.email || person.phone || person.channelLabel;
+  return (
+    <Pressable
+      style={styles.resultRow}
+      onPress={() => onOpen(person)}
+      accessibilityRole="button"
+      accessibilityLabel={`Open ${person.name}, in ${meta.label}`}>
+      <Avatar id={person.id} initials={person.initials} photoUri={person.photoUri} size={40} />
+      <View style={styles.resultText}>
+        <Title style={styles.resultName} numberOfLines={1}>
+          {person.name}
+        </Title>
+        {detail ? (
+          <Muted style={styles.resultMeta} numberOfLines={1}>
+            {detail}
+          </Muted>
+        ) : null}
+      </View>
+      <View style={[styles.badge, { backgroundColor: meta.tint }]}>
+        <Text style={[styles.badgeText, { color: meta.color }]} numberOfLines={1}>
+          {meta.label}
+        </Text>
+      </View>
+    </Pressable>
+  );
 });
 
 type CardProps = {
@@ -495,6 +590,77 @@ const makeStyles = (c: Palette) =>
     root: {
       flex: 1,
       backgroundColor: c.bg,
+    },
+    searchWrap: {
+      paddingHorizontal: Spacing.xl,
+      marginBottom: Spacing.md,
+    },
+    search: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      paddingHorizontal: 12,
+      borderRadius: Radius.md,
+      borderWidth: 1,
+      borderColor: c.borderStrong,
+      backgroundColor: c.surface,
+    },
+    searchIcon: {
+      fontSize: 17,
+      color: c.faint,
+    },
+    searchPlaceholder: {
+      color: c.faintest,
+    },
+    searchInput: {
+      flex: 1,
+      paddingVertical: 11,
+      fontSize: 15,
+      color: c.ink,
+    },
+    searchClear: {
+      fontSize: 14,
+      fontWeight: '700',
+      color: c.faint,
+      paddingHorizontal: 2,
+    },
+    results: {
+      flex: 1,
+    },
+    resultsContent: {
+      paddingHorizontal: Spacing.xl,
+    },
+    resultRow: {
+      height: SEARCH_ROW_HEIGHT,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 12,
+      borderBottomWidth: 1,
+      borderBottomColor: c.border,
+    },
+    resultText: {
+      flex: 1,
+      gap: 2,
+    },
+    resultName: {
+      fontSize: 15,
+    },
+    resultMeta: {
+      fontSize: 12,
+    },
+    badge: {
+      paddingHorizontal: 10,
+      paddingVertical: 5,
+      borderRadius: Radius.pill,
+    },
+    badgeText: {
+      fontSize: 11.5,
+      fontWeight: '700',
+    },
+    noMatch: {
+      marginTop: Spacing.xl,
+      textAlign: 'center',
+      fontSize: 13.5,
     },
     header: {
       paddingHorizontal: Spacing.xl,
