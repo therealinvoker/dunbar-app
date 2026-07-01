@@ -2,6 +2,7 @@ import { useRouter } from 'expo-router';
 import { memo, useCallback, useDeferredValue, useMemo, useRef, useState } from 'react';
 import {
   FlatList,
+  Keyboard,
   type ListRenderItemInfo,
   Pressable,
   StyleSheet,
@@ -96,6 +97,16 @@ export default function Circles() {
   const deferredQuery = useDeferredValue(query);
   const q = deferredQuery.trim().toLowerCase();
   const searching = q.length > 0;
+  const searchInputRef = useRef<TextInput>(null);
+
+  // Clear the query, blur the field, and drop the keyboard together — otherwise
+  // clearing collapses the results while the input keeps focus and the keyboard
+  // lingers with nothing to type into.
+  const dismissSearch = useCallback(() => {
+    setQuery('');
+    searchInputRef.current?.blur();
+    Keyboard.dismiss();
+  }, []);
 
   // The pager's horizontal offset. A single shared value drives both the swipe
   // gesture and the tappable page dots.
@@ -143,7 +154,13 @@ export default function Circles() {
     );
   }, [people, q]);
 
-  const onOpen = useCallback((p: Person) => router.push(`/person/${p.id}`), [router]);
+  const onOpen = useCallback(
+    (p: Person) => {
+      Keyboard.dismiss();
+      router.push(`/person/${p.id}`);
+    },
+    [router],
+  );
 
   const renderResult = useCallback(
     (info: ListRenderItemInfo<Person>) => <SearchResultRow person={info.item} onOpen={onOpen} />,
@@ -242,6 +259,7 @@ export default function Circles() {
         <View style={styles.search}>
           <Text style={styles.searchIcon}>⌕</Text>
           <TextInput
+            ref={searchInputRef}
             value={query}
             onChangeText={setQuery}
             placeholder="Search all circles"
@@ -249,11 +267,12 @@ export default function Circles() {
             autoCapitalize="none"
             autoCorrect={false}
             returnKeyType="search"
+            onSubmitEditing={() => Keyboard.dismiss()}
             style={styles.searchInput}
           />
           {query.length > 0 ? (
             <Pressable
-              onPress={() => setQuery('')}
+              onPress={dismissSearch}
               hitSlop={10}
               accessibilityRole="button"
               accessibilityLabel="Clear search">
