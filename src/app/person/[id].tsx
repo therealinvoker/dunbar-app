@@ -6,13 +6,12 @@ import { Avatar } from '@/components/Avatar';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
-import { InputDialog } from '@/components/InputDialog';
 import { Pill } from '@/components/Pill';
 import type { CircleKey } from '@/constants/theme';
 import { RhythmBar } from '@/components/RhythmBar';
 import { Screen } from '@/components/Screen';
 import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
-import { CircleColors, type Palette, Radius, RING_KEYS, Spacing } from '@/constants/theme';
+import { CircleColors, Fonts, type Palette, Radius, RING_KEYS, Spacing } from '@/constants/theme';
 import { circleMeta } from '@/data/mock';
 import {
   addTouchpoint,
@@ -45,6 +44,9 @@ export default function PersonDetail() {
   const [editingName, setEditingName] = useState(false);
   const [editingNote, setEditingNote] = useState(false);
   const [noteDraft, setNoteDraft] = useState('');
+  const [nameDraft, setNameDraft] = useState('');
+  const [phoneDraft, setPhoneDraft] = useState('');
+  const [emailDraft, setEmailDraft] = useState('');
 
   if (!person) {
     return (
@@ -81,6 +83,26 @@ export default function PersonDetail() {
   };
   const cancelNote = () => setEditingNote(false);
 
+  const startEditName = () => {
+    setNameDraft(person.name);
+    setEditingName(true);
+  };
+  const saveName = () => {
+    void setPersonName(person.id, nameDraft);
+    setEditingName(false);
+  };
+
+  const startEditField = (field: 'phone' | 'email') => {
+    if (editingField === field) return;
+    if (field === 'phone') setPhoneDraft(person.phone ?? '');
+    else setEmailDraft(person.email ?? '');
+    setEditingField(field);
+  };
+  const saveField = (field: 'phone' | 'email') => {
+    void setContactDetail(person.id, field, field === 'phone' ? phoneDraft : emailDraft);
+    setEditingField((current) => (current === field ? null : current));
+  };
+
   return (
     <Screen contentStyle={styles.content}>
       {/* Swipe-down hint: the sheet is dismissed by dragging down, so show the
@@ -90,13 +112,29 @@ export default function PersonDetail() {
       <View style={styles.header}>
         <Avatar id={person.id} initials={person.initials} photoUri={person.photoUri} size={56} />
         <View style={styles.headerText}>
-          <Pressable
-            onPress={() => setEditingName(true)}
-            hitSlop={6}
-            accessibilityRole="button"
-            accessibilityLabel="Edit name">
-            <Display style={styles.name}>{displayName(person.name)}</Display>
-          </Pressable>
+          {editingName ? (
+            <TextInput
+              value={nameDraft}
+              onChangeText={setNameDraft}
+              onBlur={saveName}
+              onSubmitEditing={saveName}
+              blurOnSubmit
+              autoFocus
+              autoCapitalize="words"
+              placeholder="Name"
+              placeholderTextColor={c.faintest}
+              accessibilityLabel="Name"
+              style={styles.nameInput}
+            />
+          ) : (
+            <Pressable
+              onPress={startEditName}
+              hitSlop={6}
+              accessibilityRole="button"
+              accessibilityLabel="Edit name">
+              <Display style={styles.name}>{displayName(person.name)}</Display>
+            </Pressable>
+          )}
           <Pill label={circle.label} tone="warm" />
         </View>
       </View>
@@ -125,11 +163,25 @@ export default function PersonDetail() {
       <Card padded={false} style={styles.contactCard}>
         <Pressable
           style={styles.contactRow}
-          onPress={() => setEditingField('phone')}
+          onPress={() => startEditField('phone')}
           accessibilityRole="button"
           accessibilityLabel={person.phone ? 'Edit phone' : 'Add phone'}>
           <Muted style={styles.contactLabel}>Phone</Muted>
-          {person.phone ? (
+          {editingField === 'phone' ? (
+            <TextInput
+              value={phoneDraft}
+              onChangeText={setPhoneDraft}
+              onBlur={() => saveField('phone')}
+              onSubmitEditing={() => saveField('phone')}
+              blurOnSubmit
+              autoFocus
+              keyboardType="phone-pad"
+              placeholder="Add phone"
+              placeholderTextColor={c.faintest}
+              accessibilityLabel="Phone"
+              style={styles.contactInput}
+            />
+          ) : person.phone ? (
             <Body style={styles.contactValue} numberOfLines={1}>
               {formatPhonePretty(person.phone)}
             </Body>
@@ -139,11 +191,26 @@ export default function PersonDetail() {
         </Pressable>
         <Pressable
           style={[styles.contactRow, styles.contactDivider]}
-          onPress={() => setEditingField('email')}
+          onPress={() => startEditField('email')}
           accessibilityRole="button"
           accessibilityLabel={person.email ? 'Edit email' : 'Add email'}>
           <Muted style={styles.contactLabel}>Email</Muted>
-          {person.email ? (
+          {editingField === 'email' ? (
+            <TextInput
+              value={emailDraft}
+              onChangeText={setEmailDraft}
+              onBlur={() => saveField('email')}
+              onSubmitEditing={() => saveField('email')}
+              blurOnSubmit
+              autoFocus
+              keyboardType="email-address"
+              autoCapitalize="none"
+              placeholder="Add email"
+              placeholderTextColor={c.faintest}
+              accessibilityLabel="Email"
+              style={styles.contactInput}
+            />
+          ) : person.email ? (
             <Body style={styles.contactValue} numberOfLines={1}>
               {person.email}
             </Body>
@@ -271,39 +338,6 @@ export default function PersonDetail() {
         <Body style={styles.removeText}>Remove permanently</Body>
       </Pressable>
 
-      <InputDialog
-        visible={editingName}
-        title="Name"
-        placeholder="Name"
-        initialValue={person.name}
-        autoCapitalize="words"
-        onCancel={() => setEditingName(false)}
-        onSubmit={(value) => {
-          void setPersonName(person.id, value);
-          setEditingName(false);
-        }}
-      />
-
-      <InputDialog
-        visible={editingField !== null}
-        title={editingField === 'phone' ? 'Phone number' : 'Email address'}
-        placeholder={editingField === 'phone' ? 'Add phone' : 'Add email'}
-        initialValue={
-          editingField === 'phone'
-            ? person.phone ?? ''
-            : editingField === 'email'
-              ? person.email ?? ''
-              : ''
-        }
-        keyboardType={editingField === 'phone' ? 'phone-pad' : 'email-address'}
-        autoCapitalize="none"
-        onCancel={() => setEditingField(null)}
-        onSubmit={(value) => {
-          if (editingField) void setContactDetail(person.id, editingField, value);
-          setEditingField(null);
-        }}
-      />
-
       <ConfirmDialog
         visible={confirmHide}
         title={`Remove ${person.name} permanently?`}
@@ -375,6 +409,17 @@ const makeStyles = (c: Palette) =>
     fontSize: 26,
     lineHeight: 30,
   },
+  nameInput: {
+    fontFamily: Fonts.serif,
+    fontSize: 26,
+    lineHeight: 30,
+    letterSpacing: -0.3,
+    color: c.ink,
+    paddingVertical: 2,
+    paddingHorizontal: 0,
+    borderBottomWidth: 1,
+    borderBottomColor: c.borderStrong,
+  },
   circleSelector: {
     marginTop: Spacing.lg,
     gap: 8,
@@ -434,6 +479,16 @@ const makeStyles = (c: Palette) =>
     fontSize: 14,
     color: c.faintest,
     textAlign: 'right',
+  },
+  contactInput: {
+    flex: 1,
+    fontSize: 14,
+    color: c.ink,
+    textAlign: 'right',
+    paddingVertical: 2,
+    paddingHorizontal: 0,
+    borderBottomWidth: 1,
+    borderBottomColor: c.borderStrong,
   },
   notesCard: {
     gap: 10,
