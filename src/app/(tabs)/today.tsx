@@ -10,6 +10,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
 import { Display, DisplayEm, Eyebrow, Muted } from '@/components/Text';
 import { TodayConnectCard } from '@/components/TodayConnectCard';
@@ -226,6 +227,24 @@ export default function Today() {
 
   const safePage = Math.min(page, N - 1);
 
+  // "Start from the beginning": re-freeze the reconnect order fresh from current
+  // data and clear ONLY the feed's session retirements — daily-nudge retirements
+  // stay, and daily nudges + "Never"-interval people remain excluded — then page
+  // back to the first reconnect card so the user can loop through the deck again.
+  const restartFeed = useCallback(() => {
+    feedSnap.current = null;
+    setActioned((prev) => {
+      const kept = new Set<string>();
+      for (const id of prev.ids) if (dailyExclude.has(id)) kept.add(id);
+      return { day: today, ids: kept };
+    });
+    setFeedCount(FEED_BATCH);
+    const firstFeedPage = remainingDaily.length + 1;
+    setPage(firstFeedPage);
+    reportedPage.value = firstFeedPage;
+    tx.value = withTiming(-firstFeedPage * W, { duration: 240 });
+  }, [dailyExclude, today, remainingDaily.length, reportedPage, tx, W]);
+
   return (
     <View style={[styles.root, { paddingTop: insets.top + Spacing.lg }]}>
       <View style={styles.header}>
@@ -270,6 +289,11 @@ export default function Today() {
                       <Muted style={styles.messageHint}>
                         {"You've reached out to everyone in your circles. Beautiful work."}
                       </Muted>
+                      <Button
+                        label="Start from the beginning"
+                        onPress={restartFeed}
+                        style={styles.restartBtn}
+                      />
                     </Card>
                   )}
                 </View>
@@ -343,6 +367,10 @@ const makeStyles = (c: Palette) =>
     messageHint: {
       textAlign: 'center',
       fontSize: 13,
+    },
+    restartBtn: {
+      marginTop: Spacing.md,
+      alignSelf: 'stretch',
     },
     dots: {
       flexDirection: 'row',
