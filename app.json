@@ -86,7 +86,14 @@
       ],
       "expo-notifications",
       "expo-background-task",
-      "expo-web-browser"
+      "expo-web-browser",
+      "expo-mail-composer",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Dunbar attaches a photo you choose to the message you're sending your circle. Photos never leave your device except in the message you send."
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true,
