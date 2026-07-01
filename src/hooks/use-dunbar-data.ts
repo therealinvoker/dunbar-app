@@ -133,13 +133,34 @@ export function useSetting(key: string): string | undefined {
 }
 
 /**
+ * Memoize the heavy duplicate-candidate scan by store `version` so every
+ * consumer of `useDuplicateCandidates` in the same version shares ONE
+ * computation. The Duplicates screen and the Settings badge both subscribe;
+ * without this each would run its own full union-find scan on every bump (twice
+ * per change). Cached by `version` — the single source of DB-change truth — so
+ * the scan recomputes only when the data actually changes and both consumers
+ * await the same promise.
+ */
+let dedupeCache: { version: number; promise: Promise<DuplicateCluster[]> } | null = null;
+
+function findDuplicateCandidatesShared(): Promise<DuplicateCluster[]> {
+  const version = getVersion();
+  if (dedupeCache?.version === version) return dedupeCache.promise;
+  const promise = findDuplicateCandidates();
+  dedupeCache = { version, promise };
+  return promise;
+}
+
+/**
  * Clusters of likely-duplicate people for the manual "Review duplicates" screen,
  * plus a `loading` flag. The candidate computation is heavy on large lists, so
  * the screen must show a loading state until the first result resolves rather
- * than flashing the "No duplicates" empty state while it computes.
+ * than flashing the "No duplicates" empty state while it computes. Backed by a
+ * per-version shared computation so multiple consumers (screen + Settings badge)
+ * don't each rescan on every change.
  */
 export function useDuplicateCandidates(): { clusters: DuplicateCluster[]; loading: boolean } {
-  const { value, loading } = useDbValueWithStatus(findDuplicateCandidates, []);
+  const { value, loading } = useDbValueWithStatus(findDuplicateCandidatesShared, []);
   return { clusters: value, loading };
 }
 

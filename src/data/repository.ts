@@ -1,10 +1,10 @@
-import { and, count, desc, eq, gte, like, max, or, sql } from 'drizzle-orm';
+import { and, count, desc, eq, gte, inArray, like, max, or, sql } from 'drizzle-orm';
 
 import { CIRCLE_KEYS, CircleColors, type CircleKey } from '@/constants/theme';
 import { db, expoDb } from '@/data/db';
 import * as schema from '@/data/schema';
 import { PEOPLE, NEW_FRIENDS } from '@/data/mock';
-import { bumpVersion } from '@/data/store';
+import { bumpVersion, runBatched } from '@/data/store';
 import type { Cadence, Channel, NewFriend, Person, Touchpoint } from '@/data/types';
 import {
   extractEmbeddedEmail,
@@ -1766,9 +1766,13 @@ export async function findDuplicateCandidates(): Promise<DuplicateCluster[]> {
  * stores. Returns the survivor id, or undefined if there was nothing to merge.
  */
 export async function mergePeople(ids: string[]): Promise<string | undefined> {
-  const survivorId = mergePeopleTx(ids);
-  // Nudge reactive stores so every open list reflects the merge immediately.
-  if (survivorId) bumpVersion();
+  // Coalesce the transaction's per-row change events + the explicit bump into a
+  // single version bump so subscribers re-render once, not once per touchpoint.
+  const survivorId = runBatched(() => {
+    const result = mergePeopleTx(ids);
+    if (result) bumpVersion();
+    return result?.survivorId;
+  });
   return survivorId;
 }
 
@@ -1807,42 +1811,46 @@ export async function mergePeopleWithUndo(
   const uniqueIds = [...new Set(ids)];
   if (uniqueIds.length < 2) return undefined;
 
-  // Snapshot the full people rows for the whole cluster BEFORE merging — the
-  // survivor's fields get overwritten and the absorbed rows get deleted.
-  const peopleRows = uniqueIds
-    .map((id) => database.select().from(schema.people).where(eq(schema.people.id, id)).get())
-    .filter((r): r is PersonRow => !!r);
+  // Snapshot the full people rows for the whole cluster BEFORE merging (one
+  // `IN (...)` query, not one `.get()` per id) — the survivor's fields get
+  // overwritten and the absorbed rows get deleted, so this is the undo baseline.
+  const peopleRows = database
+    .select()
+    .from(schema.people)
+    .where(inArray(schema.people.id, uniqueIds))
+    .all();
   if (peopleRows.length < 2) return undefined;
 
-  // Snapshot every touchpoint in the cluster with its ORIGINAL person, so undo
-  // can re-point exactly the ones the merge moved to the survivor.
-  const touchpoints: { id: string; personId: string }[] = [];
-  for (const p of peopleRows) {
-    const tps = database
-      .select({ id: schema.touchpoints.id })
-      .from(schema.touchpoints)
-      .where(eq(schema.touchpoints.personId, p.id))
-      .all();
-    for (const t of tps) touchpoints.push({ id: t.id, personId: p.id });
-  }
+  // Snapshot every touchpoint in the cluster with its ORIGINAL person (one
+  // `IN (...)` query, not one per person), so undo can re-point exactly the ones
+  // the merge moved to the survivor.
+  const touchpoints = database
+    .select({ id: schema.touchpoints.id, personId: schema.touchpoints.personId })
+    .from(schema.touchpoints)
+    .where(inArray(schema.touchpoints.personId, uniqueIds))
+    .all()
+    .map((t) => ({ id: t.id, personId: t.personId }));
 
-  // Which suppression keys already existed BEFORE the merge, so we can compute
-  // exactly which ones this merge adds (and undo only those).
-  const keysBefore = suppressedKeySet();
-
-  const survivorId = mergePeopleTx(uniqueIds);
-  if (!survivorId) return undefined;
-
-  const keysAfter = suppressedKeySet();
-  const addedSuppressionKeys: string[] = [];
-  for (const key of keysAfter) if (!keysBefore.has(key)) addedSuppressionKeys.push(key);
-
-  // Nudge reactive stores so every open list reflects the merge immediately.
-  bumpVersion();
+  // Hand the tx a COPY of the fetched rows so it can mutate the survivor in place
+  // without corrupting our pristine undo snapshot, and coalesce the merge's
+  // per-row change events + explicit bump into a single version bump.
+  const result = runBatched(() => {
+    const r = mergePeopleTx(uniqueIds, peopleRows.map((row) => ({ ...row })));
+    if (r) bumpVersion();
+    return r;
+  });
+  if (!result) return undefined;
 
   return {
-    survivorId,
-    undo: { survivorId, peopleRows, touchpoints, addedSuppressionKeys },
+    survivorId: result.survivorId,
+    undo: {
+      survivorId: result.survivorId,
+      peopleRows,
+      touchpoints,
+      // Exactly the suppression keys THIS merge inserted (from the tx), so undo
+      // removes only those and never a pre-existing key.
+      addedSuppressionKeys: result.insertedKeys,
+    },
   };
 }
 
@@ -1861,33 +1869,38 @@ export async function mergePeopleWithUndo(
 export async function undoMerge(undo: MergeUndo): Promise<void> {
   if (!db || !expoDb) return;
   const database = db;
+  const edb = expoDb;
 
-  expoDb.withTransactionSync(() => {
-    // Restore the survivor's fields and re-create absorbed rows in one uniform
-    // pass: delete removes the mutated survivor (absorbed ids are already gone),
-    // then insert lays the snapshot row back down exactly as captured.
-    for (const row of undo.peopleRows) {
-      database.delete(schema.people).where(eq(schema.people.id, row.id)).run();
-      database.insert(schema.people).values(row).run();
-    }
+  // Coalesce the reversal's per-row change events + the explicit bump into one
+  // version bump so the restore re-renders subscribers once, not once per row.
+  runBatched(() => {
+    edb.withTransactionSync(() => {
+      // Restore the survivor's fields and re-create absorbed rows in one uniform
+      // pass: delete removes the mutated survivor (absorbed ids are already gone),
+      // then insert lays the snapshot row back down exactly as captured.
+      for (const row of undo.peopleRows) {
+        database.delete(schema.people).where(eq(schema.people.id, row.id)).run();
+        database.insert(schema.people).values(row).run();
+      }
 
-    for (const t of undo.touchpoints) {
-      database
-        .update(schema.touchpoints)
-        .set({ personId: t.personId })
-        .where(eq(schema.touchpoints.id, t.id))
-        .run();
-    }
+      for (const t of undo.touchpoints) {
+        database
+          .update(schema.touchpoints)
+          .set({ personId: t.personId })
+          .where(eq(schema.touchpoints.id, t.id))
+          .run();
+      }
 
-    for (const key of undo.addedSuppressionKeys) {
-      database
-        .delete(schema.suppressedIdentities)
-        .where(eq(schema.suppressedIdentities.key, key))
-        .run();
-    }
+      for (const key of undo.addedSuppressionKeys) {
+        database
+          .delete(schema.suppressedIdentities)
+          .where(eq(schema.suppressedIdentities.key, key))
+          .run();
+      }
+    });
+
+    bumpVersion();
   });
-
-  bumpVersion();
 }
 
 /**
@@ -1904,16 +1917,19 @@ async function mergeAllOfConfidence(confidence: DuplicateConfidence): Promise<nu
 
   const clusters = (await findDuplicateCandidates()).filter((c) => c.confidence === confidence);
   let merged = 0;
-  for (const cluster of clusters) {
-    try {
-      const survivorId = mergePeopleTx(cluster.people.map((p) => p.id));
-      if (survivorId) merged += 1;
-    } catch {
-      // Skip a cluster that failed to merge so the remaining ones still run.
+  // Coalesce every cluster's per-row change events into a single bump at the end
+  // so a big bulk merge re-renders subscribers once, not once per touched row.
+  runBatched(() => {
+    for (const cluster of clusters) {
+      try {
+        const result = mergePeopleTx(cluster.people.map((p) => p.id));
+        if (result) merged += 1;
+      } catch {
+        // Skip a cluster that failed to merge so the remaining ones still run.
+      }
     }
-  }
-
-  if (merged > 0) bumpVersion();
+    if (merged > 0) bumpVersion();
+  });
   return merged;
 }
 
@@ -1939,6 +1955,11 @@ export async function mergeAllSuggestedCandidates(): Promise<number> {
   return mergeAllOfConfidence('low');
 }
 
+/** Result of a transactional merge: the survivor plus the suppression keys THIS
+ * merge actually inserted (excluding any that already existed), so an undo can
+ * delete exactly those and never a pre-existing key. */
+type MergeTxResult = { survivorId: string; insertedKeys: string[] };
+
 /**
  * The transactional core shared by `mergePeople` and `mergeAllDuplicateCandidates`.
  * Merges a chosen set of people into one survivor using the SAME union/fill
@@ -1946,18 +1967,26 @@ export async function mergeAllSuggestedCandidates(): Promise<number> {
  * re-points touchpoints, deletes absorbed rows, and preserves a user-locked
  * circle (innermost on conflict). Runs inside a single transaction so a partial
  * merge can never orphan touchpoints or leave two half-merged rows. Does NOT
- * bump reactive stores — callers decide when to notify. Returns the survivor id.
+ * bump reactive stores — callers decide when to notify.
+ *
+ * `preloadedRows` lets a caller that has already fetched the cluster's people
+ * rows (e.g. `mergePeopleWithUndo`, for its undo snapshot) hand them in so the tx
+ * doesn't re-query the same rows. It MUST NOT be a reference the caller still
+ * needs pristine — the survivor object is mutated in place — so pass a copy.
+ * When omitted, the tx loads the rows itself in a single `IN (...)` query.
+ *
+ * Returns `{ survivorId, insertedKeys }`, or undefined when there's nothing to merge.
  */
-function mergePeopleTx(ids: string[]): string | undefined {
+function mergePeopleTx(ids: string[], preloadedRows?: PersonRow[]): MergeTxResult | undefined {
   if (!db || !expoDb) return undefined;
   const database = db;
 
   const uniqueIds = [...new Set(ids)];
   if (uniqueIds.length < 2) return undefined;
 
-  const rows = uniqueIds
-    .map((id) => database.select().from(schema.people).where(eq(schema.people.id, id)).get())
-    .filter((r): r is PersonRow => !!r);
+  const rows =
+    preloadedRows ??
+    database.select().from(schema.people).where(inArray(schema.people.id, uniqueIds)).all();
   if (rows.length < 2) return undefined;
 
   // Strongest member survives (mergeRank), deterministic id tie-break.
@@ -1969,6 +1998,9 @@ function mergePeopleTx(ids: string[]): string | undefined {
   const lockedCircle = lockedSurvivorCircle(rows);
   const absorbed = rows.filter((p) => p.id !== canon.id);
   const now = Date.now();
+  // The suppression keys this merge actually inserts (see the tx below), returned
+  // so an undo can remove exactly these.
+  const insertedKeys: string[] = [];
 
   expoDb.withTransactionSync(() => {
     for (const p of rows) {
@@ -1993,17 +2025,38 @@ function mergePeopleTx(ids: string[]): string | undefined {
     // it differs from the survivor's final name — suppressing a name the
     // survivor also carries would let a future sync hide the survivor itself.
     const survivorNameKey = `name:${normalizeFullName(canon.name)}`;
+    const candidates: { key: string; kind: 'phone' | 'email' | 'name' }[] = [];
     const recorded = new Set<string>();
     for (const p of absorbed) {
       for (const key of identityKeys(p)) {
         if (key === survivorNameKey || recorded.has(key)) continue;
         recorded.add(key);
         const kind = key.slice(0, key.indexOf(':')) as 'phone' | 'email' | 'name';
+        candidates.push({ key, kind });
+      }
+    }
+
+    // Find (in one targeted query) which candidate keys already exist so we can
+    // report EXACTLY the keys this merge adds — undo deletes only those, never a
+    // pre-existing key. This replaces two full-table `suppressedKeySet()` scans
+    // the caller used to diff.
+    if (candidates.length > 0) {
+      const existing = new Set(
+        database
+          .select({ key: schema.suppressedIdentities.key })
+          .from(schema.suppressedIdentities)
+          .where(inArray(schema.suppressedIdentities.key, candidates.map((c) => c.key)))
+          .all()
+          .map((r) => r.key),
+      );
+      for (const { key, kind } of candidates) {
+        if (existing.has(key)) continue;
         database
           .insert(schema.suppressedIdentities)
           .values({ key, kind, createdAt: now })
           .onConflictDoNothing()
           .run();
+        insertedKeys.push(key);
       }
     }
 
@@ -2017,7 +2070,7 @@ function mergePeopleTx(ids: string[]): string | undefined {
     }
   });
 
-  return canon.id;
+  return { survivorId: canon.id, insertedKeys };
 }
 
 /**

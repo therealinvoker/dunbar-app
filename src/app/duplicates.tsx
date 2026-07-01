@@ -1,5 +1,5 @@
 import { useRouter } from 'expo-router';
-import { memo, useCallback, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Keyboard,
@@ -48,9 +48,10 @@ type Dialog = { kind: 'all' } | { kind: 'suggested' };
 
 /**
  * The snackbar's content: a message plus, for reversible per-cluster merges, an
- * `undo` payload that fully reverses the merge when the user taps Undo.
+ * `undo` payload that fully reverses the merge when the user taps Undo, and the
+ * `clusterKey` we optimistically hid — so tapping Undo can un-hide that card.
  */
-type Toast = { message: string; undo?: MergeUndo };
+type Toast = { message: string; undo?: MergeUndo; clusterKey?: string };
 
 /**
  * Which record survives a merge of `people`, mirroring `mergePeopleTx`'s
@@ -70,12 +71,41 @@ function pickSurvivorId(people: DuplicateCandidate[]): string | undefined {
   return best?.id;
 }
 
+/** The name of the record that will survive a confident cluster's merge. */
+function survivorName(cluster: DuplicateCluster): string {
+  return cluster.people.find((p) => p.survivor)?.name ?? cluster.name;
+}
+
 export default function Duplicates() {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
   const router = useRouter();
   const displayName = useDisplayName();
   const { clusters, loading } = useDuplicateCandidates();
+
+  // Clusters we've optimistically hidden the instant the user tapped Merge, so
+  // the card disappears immediately instead of waiting for the deferred
+  // `findDuplicateCandidates` recompute. Keyed by `cluster.key`. Reconciled
+  // below once the recompute lands, and cleared on Undo / a no-op merge.
+  const [removedKeys, setRemovedKeys] = useState<Set<string>>(() => new Set());
+
+  const removeClusterKey = useCallback((key: string) => {
+    setRemovedKeys((prev) => {
+      if (prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+  }, []);
+
+  const restoreClusterKey = useCallback((key: string) => {
+    setRemovedKeys((prev) => {
+      if (!prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.delete(key);
+      return next;
+    });
+  }, []);
 
   // Free-text filter over the surfaced clusters. Trimmed + lower-cased once so
   // the memoized filter compares consistently and an all-whitespace query reads
@@ -85,14 +115,46 @@ export default function Duplicates() {
   const searching = q.length > 0;
   const searchInputRef = useRef<TextInput>(null);
 
-  // Split into the two tiers and, when a query is active, keep only clusters
-  // with at least one person matching the query on their display name (honoring
-  // the name-order preference) or a visible detail field (email / phone) — the
-  // same fields `CandidateRow` renders. Memoized so a keystroke, not every
-  // parent render, drives the recompute.
+  // Defer the (potentially large) cluster list used for rendering so typing in
+  // the search field and the optimistic hide stay responsive while a recompute
+  // is in flight. `removedKeys` is NOT deferred, so an optimistic hide applies
+  // instantly even though the deferred list lags a frame behind.
+  const deferredClusters = useDeferredValue(clusters);
+
+  // Reconcile the optimistic set with the list actually being rendered: once a
+  // hidden cluster is genuinely gone from `deferredClusters` (the merge landed
+  // and the recompute dropped it), forget its key — the cluster stays gone
+  // because the list no longer contains it, so there's no flicker or re-add.
+  // Keying off the DEFERRED list (not the raw one) keeps pruning in lockstep with
+  // what's on screen, so a key is never dropped while the rendered list still
+  // shows its card. Keys still present are kept hidden (bridging until the
+  // recompute lands); an Undo or a no-op merge explicitly clears its key so the
+  // card can reappear.
+  useEffect(() => {
+    setRemovedKeys((prev) => {
+      if (prev.size === 0) return prev;
+      const present = new Set(deferredClusters.map((cl) => cl.key));
+      let changed = false;
+      const next = new Set<string>();
+      for (const k of prev) {
+        if (present.has(k)) next.add(k);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [deferredClusters]);
+
+  // Split into the two tiers, dropping optimistically-removed clusters, and when
+  // a query is active keep only clusters with at least one person matching the
+  // query on their display name (honoring the name-order preference) or a visible
+  // detail field (email / phone) — the same fields `CandidateRow` renders.
+  // Memoized so a keystroke, not every parent render, drives the recompute.
   const { visibleHigh, visibleLow } = useMemo(() => {
-    const high = clusters.filter((cl) => cl.confidence === 'high');
-    const low = clusters.filter((cl) => cl.confidence === 'low');
+    const active = removedKeys.size
+      ? deferredClusters.filter((cl) => !removedKeys.has(cl.key))
+      : deferredClusters;
+    const high = active.filter((cl) => cl.confidence === 'high');
+    const low = active.filter((cl) => cl.confidence === 'low');
     if (!q) return { visibleHigh: high, visibleLow: low };
     const clusterMatches = (cl: DuplicateCluster) =>
       cl.people.some(
@@ -102,7 +164,7 @@ export default function Duplicates() {
           (p.phone ? p.phone.toLowerCase().includes(q) : false),
       );
     return { visibleHigh: high.filter(clusterMatches), visibleLow: low.filter(clusterMatches) };
-  }, [clusters, q, displayName]);
+  }, [deferredClusters, removedKeys, q, displayName]);
 
   // Only surface the friendly empty state once the computation has genuinely
   // finished with zero results. While computing (initial load or a post-merge
@@ -134,57 +196,76 @@ export default function Duplicates() {
   // don't re-render on every parent render.
   const openPerson = useCallback((personId: string) => router.push(`/person/${personId}`), [router]);
 
-  const survivorName = (cluster: DuplicateCluster) =>
-    cluster.people.find((p) => p.survivor)?.name ?? cluster.name;
-
   // When an `undo` payload is present, keep the toast up longer (a real window
   // to tap Undo) and drop the stored payload on dismiss so a stale undo can
-  // never fire after the toast is gone.
-  const showToast = (message: string, undo?: MergeUndo) => {
-    setToast({ message, undo });
+  // never fire after the toast is gone. Stable so the memoized cards' merge
+  // callbacks (which depend on it) don't churn every render.
+  const showToast = useCallback((message: string, undo?: MergeUndo, clusterKey?: string) => {
+    setToast({ message, undo, clusterKey });
     if (toastTimer.current) clearTimeout(toastTimer.current);
     toastTimer.current = setTimeout(() => setToast(null), undo ? UNDO_SNACKBAR_MS : SNACKBAR_MS);
-  };
+  }, []);
 
-  // Reverse the last per-cluster merge. The reactive recompute (driven by
-  // `useDuplicateCandidates` on `bumpVersion`) restores the cluster on screen.
+  // Reverse the last per-cluster merge. Un-hide the optimistically-removed card
+  // first, then reverse the DB change; the reactive recompute (driven by
+  // `useDuplicateCandidates` on the coalesced bump) restores the cluster.
   const handleUndo = () => {
     const payload = toast?.undo;
+    const key = toast?.clusterKey;
     if (toastTimer.current) clearTimeout(toastTimer.current);
     setToast(null);
+    if (key) restoreClusterKey(key);
     if (payload) void undoMerge(payload);
   };
 
   // One-time backfill: canonicalize every stored phone to E.164. Non-destructive
   // and idempotent, so it's safe to run repeatedly.
-  const cleanUpPhones = async () => {
+  const cleanUpPhones = useCallback(async () => {
     const changed = await normalizeAllPhones();
     showToast(
       changed > 0
         ? `Normalized ${changed} phone ${changed === 1 ? 'number' : 'numbers'}`
         : 'Phone numbers already tidy',
     );
-  };
+  }, [showToast]);
 
   // Per-cluster merge: run it IMMEDIATELY (no confirm) and offer Undo. Shared by
   // the confident "Merge into one" and the suggested "Merge selected" actions.
-  const runClusterMerge = async (ids: string[], keptName: string) => {
-    if (ids.length < 2) return;
-    const absorbed = ids.length - 1;
-    const result = await mergePeopleWithUndo(ids);
-    if (!result) return;
-    showToast(
-      `Merged ${absorbed} ${absorbed === 1 ? 'record' : 'records'} into ${keptName}`,
-      result.undo,
-    );
-  };
+  // Hides the card up front for a perceived-instant merge, reverting the hide if
+  // nothing actually merged.
+  const runClusterMerge = useCallback(
+    async (ids: string[], keptName: string, clusterKey: string) => {
+      if (ids.length < 2) return;
+      const absorbed = ids.length - 1;
+      removeClusterKey(clusterKey);
+      const result = await mergePeopleWithUndo(ids);
+      if (!result) {
+        restoreClusterKey(clusterKey);
+        return;
+      }
+      showToast(
+        `Merged ${absorbed} ${absorbed === 1 ? 'record' : 'records'} into ${keptName}`,
+        result.undo,
+        clusterKey,
+      );
+    },
+    [removeClusterKey, restoreClusterKey, showToast],
+  );
 
-  // Confident cluster: an all-or-nothing merge of every record in it.
-  const openClusterMerge = (cluster: DuplicateCluster) =>
-    runClusterMerge(cluster.people.map((p) => p.id), survivorName(cluster));
+  // Confident cluster: an all-or-nothing merge of every record in it. Stable, and
+  // takes the cluster so `ClusterCard` can pass a stable `onMerge` reference.
+  const openClusterMerge = useCallback(
+    (cluster: DuplicateCluster) =>
+      runClusterMerge(cluster.people.map((p) => p.id), survivorName(cluster), cluster.key),
+    [runClusterMerge],
+  );
 
   // Suggested cluster: merge only the records the user left selected.
-  const openSelectedMerge = (ids: string[], keptName: string) => runClusterMerge(ids, keptName);
+  const openSelectedMerge = useCallback(
+    (ids: string[], keptName: string, clusterKey: string) =>
+      runClusterMerge(ids, keptName, clusterKey),
+    [runClusterMerge],
+  );
 
   // Only the two BULK actions still confirm through the modal.
   const confirmDialog = async () => {
@@ -347,7 +428,7 @@ export default function Duplicates() {
                     <ClusterCard
                       key={cluster.key}
                       cluster={cluster}
-                      onMerge={() => openClusterMerge(cluster)}
+                      onMerge={openClusterMerge}
                       onOpenPerson={openPerson}
                     />
                   ))}
@@ -426,7 +507,7 @@ export default function Duplicates() {
 
 type ClusterProps = {
   cluster: DuplicateCluster;
-  onMerge: () => void;
+  onMerge: (cluster: DuplicateCluster) => void;
   onOpenPerson: (id: string) => void;
 };
 
@@ -459,7 +540,10 @@ const ClusterCard = memo(function ClusterCard({ cluster, onMerge, onOpenPerson }
         ))}
       </View>
 
-      <Pressable onPress={onMerge} style={styles.mergeBtn} accessibilityRole="button">
+      <Pressable
+        onPress={() => onMerge(cluster)}
+        style={styles.mergeBtn}
+        accessibilityRole="button">
         <Body style={styles.mergeBtnText}>Merge into one</Body>
       </Pressable>
     </Card>
@@ -571,7 +655,7 @@ const CandidateRow = memo(function CandidateRow({
 
 type SuggestedProps = {
   cluster: DuplicateCluster;
-  onMerge: (ids: string[], keptName: string) => void;
+  onMerge: (ids: string[], keptName: string, clusterKey: string) => void;
   onOpenPerson: (id: string) => void;
 };
 
@@ -610,6 +694,7 @@ const SuggestedClusterCard = memo(function SuggestedClusterCard({
     onMerge(
       selectedPeople.map((p) => p.id),
       kept?.name ?? cluster.name,
+      cluster.key,
     );
   };
 
