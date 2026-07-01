@@ -352,16 +352,33 @@ function identityKeys(parts: IdentityParts): string[] {
   return keys;
 }
 
+/**
+ * STRONG identity keys only (phone / email) — the subset safe to auto-hide a
+ * newly re-imported row on. A shared NAME is deliberately excluded: names are
+ * not unique and duplicates share them, so re-hiding on a name match would
+ * collaterally hide a DIFFERENT person the user deliberately kept. A kept
+ * sibling / merge survivor almost always carries a different phone/email, so
+ * phone/email are the precise signals for "this exact identity was removed".
+ */
+function strongIdentityKeys(parts: IdentityParts): string[] {
+  return identityKeys(parts).filter((k) => !k.startsWith('name:'));
+}
+
 /** Load every suppressed identity key into a Set for fast bulk membership checks. */
 function suppressedKeySet(): Set<string> {
   if (!db) return new Set();
   return new Set(db.select().from(schema.suppressedIdentities).all().map((r) => r.key));
 }
 
-/** True when any identity key derived from `parts` is in the suppressed `set`. */
-function anyKeySuppressed(set: Set<string>, parts: IdentityParts): boolean {
+/**
+ * True when a STRONG identity key (phone/email) derived from `parts` is in the
+ * suppressed `set`. Used by the import re-hide sites to fold a genuinely-new
+ * re-creation of a permanently-removed / merged-away identity back out of view.
+ * Intentionally ignores name-only matches so kept same-name records stay visible.
+ */
+function anyStrongKeySuppressed(set: Set<string>, parts: IdentityParts): boolean {
   if (set.size === 0) return false;
-  return identityKeys(parts).some((k) => set.has(k));
+  return strongIdentityKeys(parts).some((k) => set.has(k));
 }
 
 /** True when any of the given identity keys was permanently removed by the user. */
@@ -598,8 +615,9 @@ export async function bulkAddPeople(
       .run();
     if (result.changes > 0) {
       added += 1;
-      // Re-hide a permanently-removed person the moment they're re-imported.
-      if (anyKeySuppressed(suppressed, { name: e.name, phone: e.phone, email: e.email })) {
+      // Re-hide a permanently-removed person the moment they're re-imported —
+      // only on a strong phone/email match, never a bare shared name.
+      if (anyStrongKeySuppressed(suppressed, { name: e.name, phone: e.phone, email: e.email })) {
         db.update(schema.people).set({ hidden: 1 }).where(eq(schema.people.id, e.id)).run();
       }
     } else if (note) {
@@ -725,8 +743,9 @@ export async function importSpreadsheetPeople(
       })
       .run();
     added += 1;
-    // Re-hide a permanently-removed person the moment they're re-imported.
-    if (anyKeySuppressed(suppressed, { name, email, phone })) {
+    // Re-hide a permanently-removed person the moment they're re-imported —
+    // only on a strong phone/email match, never a bare shared name.
+    if (anyStrongKeySuppressed(suppressed, { name, email, phone })) {
       database.update(schema.people).set({ hidden: 1 }).where(eq(schema.people.id, id)).run();
     }
   }
@@ -808,8 +827,9 @@ export async function importEmailFrequency(
       .run();
     if (result.changes > 0) {
       created += 1;
-      // Re-hide a permanently-removed person the moment they're re-imported.
-      if (anyKeySuppressed(suppressed, { name: display, email })) {
+      // Re-hide a permanently-removed person the moment they're re-imported —
+      // only on a strong phone/email match, never a bare shared name.
+      if (anyStrongKeySuppressed(suppressed, { name: display, email })) {
         database
           .update(schema.people)
           .set({ hidden: 1 })
@@ -879,8 +899,9 @@ export async function recordCalendarMeetings(
       .onConflictDoNothing()
       .run();
 
-    // Re-hide a permanently-removed person the moment they're re-imported.
-    if (inserted.changes > 0 && anyKeySuppressed(suppressed, { name, email })) {
+    // Re-hide a permanently-removed person the moment they're re-imported —
+    // only on a strong phone/email match, never a bare shared name.
+    if (inserted.changes > 0 && anyStrongKeySuppressed(suppressed, { name, email })) {
       database.update(schema.people).set({ hidden: 1 }).where(eq(schema.people.id, id)).run();
     }
 
@@ -1739,6 +1760,8 @@ function mergePeopleTx(ids: string[]): string | undefined {
     if (cmp > 0 || (cmp === 0 && p.id < canon.id)) canon = p;
   }
   const lockedCircle = lockedSurvivorCircle(rows);
+  const absorbed = rows.filter((p) => p.id !== canon.id);
+  const now = Date.now();
 
   expoDb.withTransactionSync(() => {
     for (const p of rows) {
@@ -1754,6 +1777,27 @@ function mergePeopleTx(ids: string[]): string | undefined {
       database.update(schema.people).set(merged).where(eq(schema.people.id, canon.id)).run();
       database.delete(schema.people).where(eq(schema.people.id, p.id)).run();
       Object.assign(canon, merged);
+    }
+
+    // Remember the absorbed identities so a later background re-import (calendar
+    // / contacts / gmail / spreadsheet / messages) folds them back out of view
+    // instead of resurrecting a merged-away contact as a fresh visible row.
+    // We record phone/email keys precisely, and the absorbed NAME key ONLY when
+    // it differs from the survivor's final name — suppressing a name the
+    // survivor also carries would let a future sync hide the survivor itself.
+    const survivorNameKey = `name:${normalizeFullName(canon.name)}`;
+    const recorded = new Set<string>();
+    for (const p of absorbed) {
+      for (const key of identityKeys(p)) {
+        if (key === survivorNameKey || recorded.has(key)) continue;
+        recorded.add(key);
+        const kind = key.slice(0, key.indexOf(':')) as 'phone' | 'email' | 'name';
+        database
+          .insert(schema.suppressedIdentities)
+          .values({ key, kind, createdAt: now })
+          .onConflictDoNothing()
+          .run();
+      }
     }
 
     if (lockedCircle && lockedCircle !== canon.circle) {
