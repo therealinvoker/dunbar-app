@@ -8,7 +8,12 @@ import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Screen } from '@/components/Screen';
 import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
 import { CircleColors, type Palette, Radius, Spacing } from '@/constants/theme';
-import { mergePeople, type DuplicateCandidate, type DuplicateCluster } from '@/data/repository';
+import {
+  mergeAllDuplicateCandidates,
+  mergePeople,
+  type DuplicateCandidate,
+  type DuplicateCluster,
+} from '@/data/repository';
 import { useDuplicateCandidates } from '@/hooks/use-dunbar-data';
 import { useThemedStyles } from '@/hooks/use-theme';
 
@@ -20,11 +25,18 @@ export default function Duplicates() {
   const clusters = useDuplicateCandidates();
 
   const [pending, setPending] = useState<DuplicateCluster | null>(null);
+  const [mergeAllPending, setMergeAllPending] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const survivorName = (cluster: DuplicateCluster) =>
     cluster.people.find((p) => p.survivor)?.name ?? cluster.name;
+
+  const showToast = (message: string) => {
+    setToast(message);
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), SNACKBAR_MS);
+  };
 
   const confirmMerge = async () => {
     const cluster = pending;
@@ -33,9 +45,15 @@ export default function Duplicates() {
     const kept = survivorName(cluster);
     const absorbed = cluster.people.length - 1;
     await mergePeople(cluster.people.map((p) => p.id));
-    setToast(`Merged ${absorbed} ${absorbed === 1 ? 'record' : 'records'} into ${kept}`);
-    if (toastTimer.current) clearTimeout(toastTimer.current);
-    toastTimer.current = setTimeout(() => setToast(null), SNACKBAR_MS);
+    showToast(`Merged ${absorbed} ${absorbed === 1 ? 'record' : 'records'} into ${kept}`);
+  };
+
+  const confirmMergeAll = async () => {
+    setMergeAllPending(false);
+    const merged = await mergeAllDuplicateCandidates();
+    if (merged > 0) {
+      showToast(`Merged ${merged} ${merged === 1 ? 'group' : 'groups'}`);
+    }
   };
 
   return (
@@ -71,11 +89,26 @@ export default function Duplicates() {
             </Muted>
           </Card>
         ) : (
-          <View style={styles.cards}>
-            {clusters.map((cluster) => (
-              <ClusterCard key={cluster.key} cluster={cluster} onMerge={() => setPending(cluster)} />
-            ))}
-          </View>
+          <>
+            <Pressable
+              onPress={() => setMergeAllPending(true)}
+              style={styles.mergeAllBtn}
+              accessibilityRole="button">
+              <Body style={styles.mergeAllBtnText}>
+                Merge all ({clusters.length} {clusters.length === 1 ? 'group' : 'groups'})
+              </Body>
+            </Pressable>
+
+            <View style={styles.cards}>
+              {clusters.map((cluster) => (
+                <ClusterCard
+                  key={cluster.key}
+                  cluster={cluster}
+                  onMerge={() => setPending(cluster)}
+                />
+              ))}
+            </View>
+          </>
         )}
       </Screen>
 
@@ -94,6 +127,21 @@ export default function Duplicates() {
         destructive
         onConfirm={confirmMerge}
         onCancel={() => setPending(null)}
+      />
+
+      <ConfirmDialog
+        visible={mergeAllPending}
+        title={`Merge all ${clusters.length} ${clusters.length === 1 ? 'group' : 'groups'}?`}
+        message={
+          `We'll merge every detected duplicate group into a single contact each — keeping the ` +
+          `strongest record in each and folding in every phone, email, photo, history and count. ` +
+          `This can't be undone.`
+        }
+        confirmLabel="Merge all"
+        cancelLabel="Cancel"
+        destructive
+        onConfirm={confirmMergeAll}
+        onCancel={() => setMergeAllPending(false)}
       />
 
       {toast ? (
@@ -212,6 +260,18 @@ const makeStyles = (c: Palette) =>
     emptyText: {
       fontSize: 13.5,
       lineHeight: 20,
+    },
+    mergeAllBtn: {
+      alignItems: 'center',
+      paddingVertical: 13,
+      marginBottom: Spacing.md,
+      borderRadius: Radius.sm,
+      backgroundColor: c.accent,
+    },
+    mergeAllBtnText: {
+      fontSize: 14,
+      fontWeight: '700',
+      color: c.white,
     },
     cards: {
       gap: 12,

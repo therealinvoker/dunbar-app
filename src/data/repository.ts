@@ -1213,14 +1213,53 @@ export async function findDuplicateCandidates(): Promise<DuplicateCluster[]> {
 }
 
 /**
- * Manually merge a chosen set of people into one survivor, using the SAME
- * union/fill precedence as the automatic merge (`mergedFields` +
- * `lockedSurvivorCircle`). Touchpoints are re-pointed to the survivor, the
- * absorbed rows are deleted, and a user-locked circle is preserved (innermost
- * on conflict). Runs inside a single transaction so a partial merge can never
- * orphan touchpoints or leave two half-merged rows. Returns the survivor id.
+ * Manually merge a chosen set of people into one survivor (single cluster).
+ * Delegates the transactional work to `mergePeopleTx` and then notifies reactive
+ * stores. Returns the survivor id, or undefined if there was nothing to merge.
  */
 export async function mergePeople(ids: string[]): Promise<string | undefined> {
+  const survivorId = mergePeopleTx(ids);
+  // Nudge reactive stores so every open list reflects the merge immediately.
+  if (survivorId) bumpVersion();
+  return survivorId;
+}
+
+/**
+ * Merge EVERY duplicate cluster surfaced by `findDuplicateCandidates` in one go.
+ * We snapshot the candidate clusters up front and merge that snapshot; clusters
+ * are disjoint (distinct people, distinct normalized names) so merging one never
+ * invalidates another's ids. Each cluster runs in its own transaction and a
+ * cluster that throws is skipped, so a single bad merge can't abort the rest.
+ * Bumps reactive stores once at the end. Returns the number of clusters merged.
+ */
+export async function mergeAllDuplicateCandidates(): Promise<number> {
+  if (!db || !expoDb) return 0;
+
+  const clusters = await findDuplicateCandidates();
+  let merged = 0;
+  for (const cluster of clusters) {
+    try {
+      const survivorId = mergePeopleTx(cluster.people.map((p) => p.id));
+      if (survivorId) merged += 1;
+    } catch {
+      // Skip a cluster that failed to merge so the remaining ones still run.
+    }
+  }
+
+  if (merged > 0) bumpVersion();
+  return merged;
+}
+
+/**
+ * The transactional core shared by `mergePeople` and `mergeAllDuplicateCandidates`.
+ * Merges a chosen set of people into one survivor using the SAME union/fill
+ * precedence as the automatic merge (`mergedFields` + `lockedSurvivorCircle`),
+ * re-points touchpoints, deletes absorbed rows, and preserves a user-locked
+ * circle (innermost on conflict). Runs inside a single transaction so a partial
+ * merge can never orphan touchpoints or leave two half-merged rows. Does NOT
+ * bump reactive stores — callers decide when to notify. Returns the survivor id.
+ */
+function mergePeopleTx(ids: string[]): string | undefined {
   if (!db || !expoDb) return undefined;
   const database = db;
 
@@ -1266,8 +1305,6 @@ export async function mergePeople(ids: string[]): Promise<string | undefined> {
     }
   });
 
-  // Nudge reactive stores so every open list reflects the merge immediately.
-  bumpVersion();
   return canon.id;
 }
 
