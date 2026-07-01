@@ -102,6 +102,14 @@ export function formatPhonePretty(value: string): string {
 const HONORIFICS = new Set(['mr', 'mrs', 'ms', 'miss', 'dr', 'prof', 'sir', 'madam', 'mx', 'rev', 'fr']);
 
 /**
+ * A single token that is clearly an email address: a local part, an "@", and a
+ * dotted domain (e.g. "julie@waltherfamily.com"). Used to drop emails that got
+ * embedded into a name field on import so they don't pollute name matching.
+ * Conservative: "julie@" (no dotted domain) is NOT treated as an email.
+ */
+const EMAIL_TOKEN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/**
  * Strip trailing noise that isn't part of a person's actual name: a
  * " @ location" qualifier (e.g. "Tara @ Vancouver" → "Tara") and any trailing
  * parenthetical / bracketed segment ("(external)", "[EN]"). Conservative — only
@@ -141,6 +149,10 @@ export function personNameParts(raw: string): string[] {
 
   let parts = s
     .split(/\s+/)
+    // Drop tokens that are clearly email addresses (an email embedded into the
+    // name field on import); tested before edge-punctuation stripping so the
+    // "@" and dotted domain are still intact.
+    .filter((t) => !EMAIL_TOKEN.test(t))
     .map((t) => t.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, ''))
     .filter(Boolean);
   // Drop leading honorifics ("Dr", "Mr.").
