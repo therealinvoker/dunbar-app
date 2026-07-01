@@ -30,7 +30,7 @@ const FEED_LOOKAHEAD = 2;
 const RENDER_WINDOW = 2;
 
 const EMPTY: ReadonlySet<string> = new Set();
-const NO_PEOPLE: Person[] = [];
+const NO_IDS: string[] = [];
 
 function todayLabel(): string {
   return new Date().toLocaleDateString('en-US', {
@@ -58,16 +58,35 @@ export default function Today() {
   const { nudges } = useTodayData();
   const allPeople = usePeople();
 
-  // Freeze the day's nudge snapshot once data loads so logging a touchpoint
-  // (which pushes a person back "in rhythm") doesn't re-filter the daily cards
-  // out from under the user. Keyed by calendar day, so the next day / a relaunch
-  // recomputes.
+  // Live lookup by id so a card always renders current data — e.g. a circle
+  // reassignment shows immediately — even though the deck's membership and order
+  // are frozen for the day (below) so nothing shifts or vanishes under the user.
+  const liveById = useMemo(() => {
+    const m = new Map<string, Person>();
+    for (const p of allPeople) m.set(p.id, p);
+    return m;
+  }, [allPeople]);
+
   const today = dayKey();
-  const snapshot = useRef<{ day: string; daily: Person[] } | null>(null);
-  if (snapshot.current?.day !== today && nudges.length > 0) {
-    snapshot.current = { day: today, daily: nudges };
+
+  // Freeze the day's nudge ids so logging a touchpoint (which pushes a person
+  // back "in rhythm") or changing a circle doesn't re-filter the daily cards out
+  // from under the user. Keyed by calendar day, so the next day recomputes.
+  const dailySnap = useRef<{ day: string; ids: string[] } | null>(null);
+  if (dailySnap.current?.day !== today && nudges.length > 0) {
+    dailySnap.current = { day: today, ids: nudges.map((p) => p.id) };
   }
-  const frozenDaily = snapshot.current?.day === today ? snapshot.current.daily : NO_PEOPLE;
+  const dailyIds = dailySnap.current?.day === today ? dailySnap.current.ids : NO_IDS;
+
+  // Freeze the full reconnect ORDER (all eligible people, most-due first) once
+  // the DB has loaded. Because the order is frozen, a mid-session rhythm shift —
+  // including a circle change that alters someone's cadence — never reorders or
+  // vanishes a card; we page through this order lazily and hydrate display live.
+  const feedSnap = useRef<{ day: string; ids: string[] } | null>(null);
+  if (feedSnap.current?.day !== today && allPeople.length > 0) {
+    feedSnap.current = { day: today, ids: selectReconnectFeed(allPeople).map((p) => p.id) };
+  }
+  const feedOrder = feedSnap.current?.day === today ? feedSnap.current.ids : NO_IDS;
 
   // People actioned (successfully reached out to) this session — their card is
   // retired from the deck. Tied to the day so it resets alongside the snapshot.
@@ -88,24 +107,40 @@ export default function Today() {
     [today],
   );
 
-  const remainingDaily = frozenDaily.filter((p) => !actionedIds.has(p.id));
+  // Today's daily contacts: frozen membership, hydrated live, minus actioned.
+  const dailyExclude = useMemo(() => new Set(dailyIds), [dailyIds]);
+  const remainingDaily = useMemo(
+    () =>
+      dailyIds
+        .map((id) => liveById.get(id))
+        .filter((p): p is Person => !!p && !actionedIds.has(p.id)),
+    [dailyIds, liveById, actionedIds],
+  );
 
-  // The infinite "reconnect feed" revealed past the caught-up card: EVERYONE
-  // worth reaching out to, most-due first, minus today's nudges, anyone actioned
-  // this session, and people set to "Never". Ordered once (memoized) so a
-  // 4000-contact database never re-sorts on every render.
-  const frozenDailyIds = useMemo(() => frozenDaily.map((p) => p.id), [frozenDaily]);
-  const feed = useMemo(
-    () => selectReconnectFeed(allPeople, [...frozenDailyIds, ...actionedIds]),
-    [allPeople, frozenDailyIds, actionedIds],
+  // The infinite "reconnect feed" revealed past the caught-up card: the frozen
+  // order minus today's nudges, anyone actioned this session, and anyone since
+  // deleted. "Never"-interval people are already absent from the frozen order.
+  const feedEligibleIds = useMemo(
+    () =>
+      feedOrder.filter(
+        (id) => !dailyExclude.has(id) && !actionedIds.has(id) && liveById.has(id),
+      ),
+    [feedOrder, dailyExclude, actionedIds, liveById],
   );
 
   // How many feed cards are currently in the deck; grows just-in-time as the
   // user swipes toward the end, so we never materialize the whole list. Resets
   // with the day.
   const [feedCount, setFeedCount] = useState(FEED_BATCH);
-  const feedVisible = feed.slice(0, feedCount);
-  const feedExhausted = feedCount >= feed.length;
+  const feedVisible = useMemo(
+    () =>
+      feedEligibleIds
+        .slice(0, feedCount)
+        .map((id) => liveById.get(id))
+        .filter((p): p is Person => !!p),
+    [feedEligibleIds, feedCount, liveById],
+  );
+  const feedExhausted = feedCount >= feedEligibleIds.length;
 
   // Deck: today's remaining daily contacts, the celebration card, then the
   // lazily-extending reconnect feed. The gentle end card only appears once the
@@ -154,9 +189,9 @@ export default function Today() {
     if (feedExhausted) return;
     const lastFeedPage = remainingDaily.length + feedVisible.length;
     if (page >= lastFeedPage - FEED_LOOKAHEAD) {
-      setFeedCount((c) => Math.min(feed.length, c + FEED_BATCH));
+      setFeedCount((c) => Math.min(feedEligibleIds.length, c + FEED_BATCH));
     }
-  }, [page, feedExhausted, feed.length, remainingDaily.length, feedVisible.length]);
+  }, [page, feedExhausted, feedEligibleIds.length, remainingDaily.length, feedVisible.length]);
 
   const pan = useMemo(
     () =>

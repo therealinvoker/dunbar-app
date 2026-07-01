@@ -1,12 +1,15 @@
 import { useRouter } from 'expo-router';
+import { useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 
 import { Avatar } from '@/components/Avatar';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
+import { CirclePicker } from '@/components/CirclePicker';
 import { RhythmBar } from '@/components/RhythmBar';
 import { Body, Muted, Title } from '@/components/Text';
-import { CircleColors, type Palette, Radius, Spacing } from '@/constants/theme';
+import { CircleColors, type CircleKey, type Palette, Radius, Spacing } from '@/constants/theme';
+import { setCircle } from '@/data/repository';
 import type { Person } from '@/data/types';
 import { type ReachChannel, useReachOut } from '@/hooks/use-reach-out';
 import { useThemedStyles } from '@/hooks/use-theme';
@@ -29,6 +32,14 @@ export function TodayConnectCard({ person, onReached }: Props) {
   const router = useRouter();
   const circle = CircleColors[person.circle];
   const { reachOut, dialog } = useReachOut(person, onReached);
+  const [pickerVisible, setPickerVisible] = useState(false);
+
+  // Reassign the person's circle immediately, mirroring circle moves elsewhere
+  // (setCircle locks the manual choice so auto-scoring won't override it).
+  const handleSelectCircle = (next: CircleKey) => {
+    if (next !== person.circle) void setCircle(person.id, next);
+    setPickerVisible(false);
+  };
 
   const note = deriveNote({
     circle: person.circle,
@@ -39,16 +50,26 @@ export function TodayConnectCard({ person, onReached }: Props) {
 
   return (
     <Card style={styles.card}>
-      <Pressable style={styles.top} onPress={() => router.push(`/person/${person.id}`)}>
-        <Avatar id={person.id} initials={person.initials} photoUri={person.photoUri} size={72} />
-        <Title style={styles.name} numberOfLines={2}>
-          {person.name}
-        </Title>
-        <View style={[styles.circlePill, { backgroundColor: circle.tint }]}>
+      <View style={styles.top}>
+        <Pressable
+          style={styles.identity}
+          onPress={() => router.push(`/person/${person.id}`)}
+          accessibilityRole="button">
+          <Avatar id={person.id} initials={person.initials} photoUri={person.photoUri} size={72} />
+          <Title style={styles.name} numberOfLines={2}>
+            {person.name}
+          </Title>
+        </Pressable>
+        {/* Separate tap target: opens the circle picker instead of navigating. */}
+        <Pressable
+          onPress={() => setPickerVisible(true)}
+          style={[styles.circlePill, { backgroundColor: circle.tint }]}
+          accessibilityRole="button"
+          accessibilityLabel={`Circle: ${circle.label}. Tap to change.`}>
           <View style={[styles.circleDot, { backgroundColor: circle.color }]} />
           <Body style={[styles.circleLabel, { color: circle.color }]}>{circle.label}</Body>
-        </View>
-      </Pressable>
+        </Pressable>
+      </View>
 
       <Muted style={styles.note}>
         {note ? `${note.note} · ` : ''}
@@ -101,6 +122,13 @@ export function TodayConnectCard({ person, onReached }: Props) {
       </View>
 
       {dialog}
+      <CirclePicker
+        visible={pickerVisible}
+        name={person.name}
+        current={person.circle}
+        onSelect={handleSelectCircle}
+        onCancel={() => setPickerVisible(false)}
+      />
     </Card>
   );
 }
@@ -113,6 +141,10 @@ const makeStyles = (c: Palette) =>
       paddingHorizontal: Spacing.xl,
     },
     top: {
+      alignItems: 'center',
+      gap: 10,
+    },
+    identity: {
       alignItems: 'center',
       gap: 10,
     },
