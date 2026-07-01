@@ -224,6 +224,46 @@ export async function getTodayData(): Promise<TodayData> {
   return deriveToday(await listPeople());
 }
 
+/**
+ * The Today deck's daily boundary: a local calendar-day key. Matches the deck's
+ * per-day snapshot (which keys off `new Date().toDateString()`), so a skip
+ * recorded with today's key expires exactly when the deck rolls over to a new
+ * day and the contact returns on a future day per their rhythm.
+ */
+function localDayKey(now: number = Date.now()): string {
+  return new Date(now).toDateString();
+}
+
+/**
+ * Retire a person from the Today deck for the rest of the local calendar day
+ * WITHOUT logging a touchpoint — the user tapped "Skip". Unlike a reach-out this
+ * doesn't reset rhythm or count as contact, so the person resurfaces on a future
+ * day per their normal cadence. Persisted so the skip survives an app reload;
+ * re-skipping just refreshes the day stamp.
+ */
+export async function skipPersonToday(personId: string): Promise<void> {
+  if (!db) return;
+  const now = Date.now();
+  const day = localDayKey(now);
+  db.insert(schema.dailySkips)
+    .values({ personId, day, skippedAt: now })
+    .onConflictDoUpdate({ target: schema.dailySkips.personId, set: { day, skippedAt: now } })
+    .run();
+  bumpVersion();
+}
+
+/** Ids of people the user skipped on the Today deck earlier this local day. */
+export async function listSkippedTodayIds(): Promise<string[]> {
+  if (!db) return [];
+  const today = localDayKey();
+  const rows = db
+    .select({ personId: schema.dailySkips.personId })
+    .from(schema.dailySkips)
+    .where(eq(schema.dailySkips.day, today))
+    .all();
+  return rows.map((r) => r.personId);
+}
+
 export async function setCircle(id: string, circle: CircleKey): Promise<void> {
   if (!db) return;
   // A manual choice locks the circle so auto-scoring never overrides it.

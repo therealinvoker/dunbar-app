@@ -68,6 +68,14 @@ CREATE TABLE IF NOT EXISTS touchpoints (
 CREATE INDEX IF NOT EXISTS touchpoints_person_idx ON touchpoints (person_id);
 CREATE INDEX IF NOT EXISTS touchpoints_occurred_idx ON touchpoints (occurred_at);
 
+CREATE TABLE IF NOT EXISTS daily_skips (
+  person_id TEXT PRIMARY KEY NOT NULL,
+  day TEXT NOT NULL,
+  skipped_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS daily_skips_day_idx ON daily_skips (day);
+
 CREATE TABLE IF NOT EXISTS new_friends (
   id TEXT PRIMARY KEY NOT NULL,
   name TEXT NOT NULL,
@@ -118,5 +126,6 @@ DROP TABLE IF EXISTS people;
 DROP TABLE IF EXISTS new_friends;
 DROP TABLE IF EXISTS settings;
 DROP TABLE IF EXISTS suppressed_identities;
+DROP TABLE IF EXISTS daily_skips;
 `);
 }

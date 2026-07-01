@@ -65,6 +65,22 @@ export const touchpoints = sqliteTable('touchpoints', {
   source: text('source').notNull().default('manual'),
 });
 
+/**
+ * People the user tapped "Skip" on in the Today deck. A skip retires the card
+ * for the rest of the local calendar day WITHOUT logging a touchpoint (so it
+ * doesn't reset rhythm or count as a reach-out). Keyed by person so re-skipping
+ * just refreshes the stamp; `day` is the local calendar-day string (matching the
+ * Today deck's daily boundary) so the skip naturally expires at day rollover and
+ * the contact returns on a future day per their rhythm.
+ */
+export const dailySkips = sqliteTable('daily_skips', {
+  personId: text('person_id').primaryKey(),
+  /** local calendar-day string (new Date().toDateString()) the skip belongs to */
+  day: text('day').notNull(),
+  /** epoch ms the skip happened */
+  skippedAt: integer('skipped_at').notNull(),
+});
+
 export const newFriends = sqliteTable('new_friends', {
   id: text('id').primaryKey(),
   name: text('name').notNull(),
@@ -86,3 +102,5 @@ export type NewFriendRow = typeof newFriends.$inferSelect;
 export type SettingRow = typeof settings.$inferSelect;
 export type SuppressedIdentityRow = typeof suppressedIdentities.$inferSelect;
 export type SuppressedIdentityInsert = typeof suppressedIdentities.$inferInsert;
+export type DailySkipRow = typeof dailySkips.$inferSelect;
+export type DailySkipInsert = typeof dailySkips.$inferInsert;

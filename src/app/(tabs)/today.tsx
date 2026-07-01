@@ -15,8 +15,9 @@ import { Card } from '@/components/Card';
 import { Display, DisplayEm, Eyebrow, Muted } from '@/components/Text';
 import { TodayConnectCard } from '@/components/TodayConnectCard';
 import { type Palette, Spacing } from '@/constants/theme';
+import { skipPersonToday } from '@/data/repository';
 import type { Person } from '@/data/types';
-import { usePeople, useTodayData } from '@/hooks/use-dunbar-data';
+import { usePeople, useSkippedTodayIds, useTodayData } from '@/hooks/use-dunbar-data';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { rhythmIntervalDays, selectReconnectFeed } from '@/lib/rhythm';
 
@@ -108,6 +109,23 @@ export default function Today() {
     [today],
   );
 
+  // People the user skipped earlier today, persisted so the skip survives an app
+  // reload (a reach-out already survives via its logged touchpoint; a skip logs
+  // nothing, so it needs its own persisted marker). The record is stamped with
+  // the local day and expires at day rollover, so a skipped contact returns on a
+  // FUTURE day per their rhythm — this is NOT permanent hiding (that's `hidden`).
+  const skippedIds = useSkippedTodayIds();
+  const skippedSet = useMemo(() => new Set(skippedIds), [skippedIds]);
+  // Skip = optimistically retire the card this session AND persist it, so the
+  // source of truth survives reload without waiting on the async re-read.
+  const skipPerson = useCallback(
+    (id: string) => {
+      markActioned(id);
+      void skipPersonToday(id);
+    },
+    [markActioned],
+  );
+
   // Today's daily contacts: frozen membership, hydrated live, minus actioned.
   const dailyExclude = useMemo(() => new Set(dailyIds), [dailyIds]);
   // Live-exclude anyone whose CURRENT effective rhythm is "Never" (interval <= 0)
@@ -118,8 +136,11 @@ export default function Today() {
     () =>
       dailyIds
         .map((id) => liveById.get(id))
-        .filter((p): p is Person => !!p && !actionedIds.has(p.id) && rhythmIntervalDays(p) > 0),
-    [dailyIds, liveById, actionedIds],
+        .filter(
+          (p): p is Person =>
+            !!p && !actionedIds.has(p.id) && !skippedSet.has(p.id) && rhythmIntervalDays(p) > 0,
+        ),
+    [dailyIds, liveById, actionedIds, skippedSet],
   );
 
   // The infinite "reconnect feed" revealed past the caught-up card: the frozen
@@ -133,11 +154,12 @@ export default function Today() {
         return (
           !dailyExclude.has(id) &&
           !actionedIds.has(id) &&
+          !skippedSet.has(id) &&
           !!live &&
           rhythmIntervalDays(live) > 0
         );
       }),
-    [feedOrder, dailyExclude, actionedIds, liveById],
+    [feedOrder, dailyExclude, actionedIds, skippedSet, liveById],
   );
 
   // How many feed cards are currently in the deck; grows just-in-time as the
@@ -282,7 +304,7 @@ export default function Today() {
                     <TodayConnectCard
                       person={item.person}
                       onReached={() => markActioned(item.person.id)}
-                      onSkip={() => markActioned(item.person.id)}
+                      onSkip={() => skipPerson(item.person.id)}
                     />
                   ) : item.kind === 'caughtUp' ? (
                     <Card style={styles.messageCard}>
