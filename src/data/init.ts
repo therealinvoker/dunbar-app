@@ -1,4 +1,5 @@
 import { createSchema, dropAllTables } from '@/data/db';
+import { backfillEmbeddedEmails } from '@/data/repository';
 import { seedIfNeeded } from '@/data/seed';
 import { loadNameOrderSync } from '@/hooks/use-name-order';
 import { loadThemePrefSync } from '@/hooks/use-theme';
@@ -10,6 +11,9 @@ export function initDatabaseSync(): void {
   if (initialized) return;
   createSchema();
   seedIfNeeded();
+  // Recover emails that older imports left buried in the name field. Idempotent
+  // and bounded by a `LIKE '%@%'` prefilter, so it's a cheap no-op once done.
+  backfillEmbeddedEmails();
   loadThemePrefSync();
   loadNameOrderSync();
   initialized = true;

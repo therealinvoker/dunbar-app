@@ -1,4 +1,4 @@
-import { and, count, desc, eq, gte, max, sql } from 'drizzle-orm';
+import { and, count, desc, eq, gte, like, max, sql } from 'drizzle-orm';
 
 import { CIRCLE_KEYS, CircleColors, type CircleKey } from '@/constants/theme';
 import { db, expoDb } from '@/data/db';
@@ -7,6 +7,7 @@ import { PEOPLE, NEW_FRIENDS } from '@/data/mock';
 import { bumpVersion } from '@/data/store';
 import type { Cadence, Channel, NewFriend, Person, Touchpoint } from '@/data/types';
 import {
+  extractEmbeddedEmail,
   formatRelative,
   initialsFromName,
   nameTokens,
@@ -303,7 +304,9 @@ export async function createManualPerson(input: {
   const id = `manual_${now}_${Math.random().toString(36).slice(2, 8)}`;
   const circle = input.circle ?? 'network';
   const phone = toE164(input.phone ?? '') || null;
-  const email = input.email?.trim() || null;
+  // Prefer a real provided email; otherwise pull one out of the name field if
+  // the user typed it there (the stored name stays raw — display strips it).
+  const email = input.email?.trim() || extractEmbeddedEmail(name).email || null;
 
   db.insert(schema.people)
     .values({
@@ -593,6 +596,9 @@ export async function bulkAddPeople(
   let added = 0;
   for (const e of entries) {
     const note = e.note?.trim() || undefined;
+    // Keep the raw name as-is; only fall back to an email embedded in the name
+    // when the source gave us no dedicated email.
+    const email = e.email ?? extractEmbeddedEmail(e.name).email ?? null;
     const result = db
       .insert(schema.people)
       .values({
@@ -603,7 +609,7 @@ export async function bulkAddPeople(
         cadence: CADENCE_FOR_CIRCLE.network,
         channelLabel: 'from Contacts',
         phone: e.phone ? toE164(e.phone) : null,
-        email: e.email ?? null,
+        email,
         photoUri: e.photoUri ?? null,
         contactNote: note ?? null,
         inContacts: 1,
@@ -674,7 +680,9 @@ export async function importSpreadsheetPeople(
 
   for (const r of rows) {
     const name = r.name.trim();
-    const email = r.email?.trim().toLowerCase() || undefined;
+    // Fall back to an email embedded in the name column when the row has no
+    // dedicated email; the raw name is still stored (display strips the email).
+    const email = r.email?.trim().toLowerCase() || extractEmbeddedEmail(name).email || undefined;
     const phone = toE164(r.phone ?? '') || undefined;
     if (!name && !email && !phone) continue;
 
@@ -1980,6 +1988,38 @@ export async function normalizeAllPhones(): Promise<number> {
   }
   if (changed > 0) bumpVersion();
   return changed;
+}
+
+/**
+ * One-time (idempotent) backfill: for existing people who have no email but
+ * whose name field carries an embedded one (e.g. `name = "Julie Herendeen
+ * julie@waltherfamily.com"`, `email = NULL`), pull it out via
+ * `extractEmbeddedEmail` and write it to `people.email`. The stored `name` is
+ * left untouched — the display layer already strips the embedded email. A cheap
+ * `LIKE '%@%'` prefilter bounds the scan; once backfilled those rows have a
+ * non-empty email, so re-running on every launch is a safe no-op. Runs in a
+ * single transaction and bumps reactive stores only when something changed.
+ * Guards a null db/expoDb like its siblings. Returns the number of rows updated.
+ */
+export function backfillEmbeddedEmails(): number {
+  if (!db || !expoDb) return 0;
+  const database = db;
+
+  const rows = database.select().from(schema.people).where(like(schema.people.name, '%@%')).all();
+
+  let updated = 0;
+  expoDb.withTransactionSync(() => {
+    for (const p of rows) {
+      if (p.email && p.email.trim()) continue;
+      const { email } = extractEmbeddedEmail(p.name);
+      if (!email) continue;
+      database.update(schema.people).set({ email }).where(eq(schema.people.id, p.id)).run();
+      updated += 1;
+    }
+  });
+
+  if (updated > 0) bumpVersion();
+  return updated;
 }
 
 /** How many people currently originate from the calendar import. */

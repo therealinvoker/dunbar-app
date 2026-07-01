@@ -110,6 +110,27 @@ const HONORIFICS = new Set(['mr', 'mrs', 'ms', 'miss', 'dr', 'prof', 'sir', 'mad
 const EMAIL_TOKEN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /**
+ * Pull an email address that got embedded into a name field on import (e.g.
+ * "Julie Herendeen julie@waltherfamily.com") back out as usable contact data.
+ * Scans the whitespace-split tokens and, on the FIRST token that is clearly an
+ * email (same conservative `EMAIL_TOKEN` semantics as the dedupe path — "@" and
+ * a dotted domain), returns it lowercased as `email` and the name with that one
+ * token removed (whitespace trimmed/collapsed). With no email token it returns
+ * the trimmed name unchanged and `email` undefined. Pure; the caller decides
+ * whether to persist the extracted email.
+ */
+export function extractEmbeddedEmail(name: string): { name: string; email?: string } {
+  const trimmed = name.trim();
+  if (!trimmed) return { name: trimmed };
+  const tokens = trimmed.split(/\s+/);
+  const idx = tokens.findIndex((t) => EMAIL_TOKEN.test(t));
+  if (idx < 0) return { name: trimmed };
+  const email = tokens[idx].toLowerCase();
+  const rest = [...tokens.slice(0, idx), ...tokens.slice(idx + 1)].join(' ');
+  return { name: rest, email };
+}
+
+/**
  * Strip trailing noise that isn't part of a person's actual name: a
  * " @ location" qualifier (e.g. "Tara @ Vancouver" → "Tara") and any trailing
  * parenthetical / bracketed segment ("(external)", "[EN]"). Conservative — only
