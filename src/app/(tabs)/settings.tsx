@@ -1,6 +1,7 @@
+import Constants from 'expo-constants';
 import { useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
-import { Alert, Pressable, Share, StyleSheet, View } from 'react-native';
+import { Alert, Platform, Pressable, Share, StyleSheet, View } from 'react-native';
 
 import { Card } from '@/components/Card';
 import { InputDialog } from '@/components/InputDialog';
@@ -10,6 +11,7 @@ import { CIRCLE_KEYS, CircleColors, type CircleKey, type Palette, Radius, Spacin
 import { resetDatabaseSync } from '@/data/init';
 import { listPeople, setCadenceDaysForCircle, setSetting } from '@/data/repository';
 import { useCadenceDays, useDuplicateCandidates, useSetting } from '@/hooks/use-dunbar-data';
+import { captureEvent } from '@/lib/analytics';
 import {
   setThemePref,
   type ThemePref,
@@ -204,6 +206,8 @@ export default function Settings() {
 
   const duplicateClusters = useDuplicateCandidates().length;
 
+  const [featureRequestOpen, setFeatureRequestOpen] = useState(false);
+
   // Cadence is governed by the per-circle rhythm now; nudges run unless paused.
   useEffect(() => {
     syncDailyNudge({ enabled: true, paused, hour });
@@ -223,6 +227,20 @@ export default function Settings() {
     } catch {
       Alert.alert('Export', 'Could not open the share sheet on this device.');
     }
+  };
+
+  // Free-form feature request → best-effort PostHog event. Capture is fire-and-
+  // forget and never throws, so we can confirm optimistically without a crash.
+  const submitFeatureRequest = (text: string) => {
+    const trimmed = text.trim();
+    setFeatureRequestOpen(false);
+    if (!trimmed) return;
+    void captureEvent('feature_request', {
+      text: trimmed,
+      platform: Platform.OS,
+      app_version: Constants.expoConfig?.version,
+    });
+    Alert.alert('Thanks!', 'Thanks — your request was sent.');
   };
 
   const comingSoon = () =>
@@ -254,7 +272,7 @@ export default function Settings() {
       <SettingsGroup
         rows={[
           {
-            title: 'Connected accounts',
+            title: 'Connections',
             sub: 'Contacts · Calendar · Spreadsheet',
             onPress: () =>
               router.push({ pathname: '/onboarding/connect', params: { entry: 'settings' } }),
@@ -302,6 +320,17 @@ export default function Settings() {
         ]}
       />
 
+      <Eyebrow style={styles.sectionLabel}>Support</Eyebrow>
+      <SettingsGroup
+        rows={[
+          {
+            title: 'Request a feature',
+            sub: 'Tell us what you’d like Dunbar to do',
+            onPress: () => setFeatureRequestOpen(true),
+          },
+        ]}
+      />
+
       {__DEV__ ? (
         <>
           <Eyebrow style={styles.sectionLabel}>Developer</Eyebrow>
@@ -322,6 +351,18 @@ export default function Settings() {
       ) : null}
 
       <Muted style={styles.footer}>Dunbar v1.0 · made for slow, steady friendship</Muted>
+
+      <InputDialog
+        visible={featureRequestOpen}
+        title="Request a feature"
+        message="What would make Dunbar better for you?"
+        placeholder="Tell us what you’d like to see…"
+        submitLabel="Send"
+        autoCapitalize="sentences"
+        multiline
+        onCancel={() => setFeatureRequestOpen(false)}
+        onSubmit={submitFeatureRequest}
+      />
     </Screen>
   );
 }

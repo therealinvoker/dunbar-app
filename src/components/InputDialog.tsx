@@ -23,6 +23,8 @@ type Props = {
   submitLabel?: string;
   keyboardType?: KeyboardTypeOptions;
   autoCapitalize?: 'none' | 'sentences' | 'words' | 'characters';
+  /** Render a taller, multi-line input (e.g. for free-form text). */
+  multiline?: boolean;
   onCancel: () => void;
   onSubmit: (value: string) => void;
 };
@@ -41,6 +43,7 @@ export function InputDialog({
   submitLabel = 'Save',
   keyboardType = 'default',
   autoCapitalize = 'none',
+  multiline = false,
   onCancel,
   onSubmit,
 }: Props) {
@@ -77,11 +80,13 @@ export function InputDialog({
               placeholderTextColor={c.faintest}
               keyboardType={keyboardType}
               autoCapitalize={autoCapitalize}
-              autoCorrect={false}
+              autoCorrect={multiline}
               autoFocus
-              returnKeyType="done"
-              onSubmitEditing={submit}
-              style={styles.input}
+              multiline={multiline}
+              textAlignVertical={multiline ? 'top' : 'center'}
+              returnKeyType={multiline ? 'default' : 'done'}
+              onSubmitEditing={multiline ? undefined : submit}
+              style={[styles.input, multiline && styles.inputMultiline]}
             />
 
             <View style={styles.actions}>
@@ -135,6 +140,10 @@ const makeStyles = (c: Palette) =>
       fontSize: 16,
       color: c.ink,
       backgroundColor: c.bg,
+    },
+    inputMultiline: {
+      minHeight: 96,
+      paddingTop: 12,
     },
     actions: {
       flexDirection: 'row',
