@@ -506,7 +506,7 @@ export default function Duplicates() {
         // underneath — only the Undo `Pressable` captures touches — so the
         // toast never blocks kicking off another merge.
         <View style={styles.snackbar} pointerEvents="box-none">
-          <Body style={styles.snackbarText} numberOfLines={2}>
+          <Body style={styles.snackbarText} numberOfLines={2} pointerEvents="none">
             {toast.message}
           </Body>
           {toast.undo ? (

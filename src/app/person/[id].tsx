@@ -83,10 +83,6 @@ export default function PersonDetail() {
 
   return (
     <Screen contentStyle={styles.content}>
-      <Pressable onPress={() => router.back()} style={styles.close}>
-        <Body style={styles.closeText}>‹ Close</Body>
-      </Pressable>
-
       <View style={styles.header}>
         <Avatar id={person.id} initials={person.initials} photoUri={person.photoUri} size={56} />
         <View style={styles.headerText}>
@@ -350,20 +346,9 @@ const makeStyles = (c: Palette) =>
   StyleSheet.create({
   content: {
     gap: 0,
-    // Modal sheet: override Screen's safe-area top padding so Close sits near
-    // the top of the sheet (the modal doesn't underlap the status bar).
+    // Modal sheet: override Screen's safe-area top padding so the content sits
+    // near the top of the sheet (the modal doesn't underlap the status bar).
     paddingTop: Spacing.sm,
-  },
-  close: {
-    alignSelf: 'flex-start',
-    marginLeft: -Spacing.xs,
-    marginBottom: Spacing.md,
-    paddingVertical: Spacing.xs,
-    paddingHorizontal: Spacing.xs,
-  },
-  closeText: {
-    color: c.muted,
-    fontSize: 15,
   },
   header: {
     flexDirection: 'row',
