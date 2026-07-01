@@ -18,7 +18,7 @@ import { type Palette, Spacing } from '@/constants/theme';
 import type { Person } from '@/data/types';
 import { usePeople, useTodayData } from '@/hooks/use-dunbar-data';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
-import { selectReconnectFeed } from '@/lib/rhythm';
+import { rhythmIntervalDays, selectReconnectFeed } from '@/lib/rhythm';
 
 /** Horizontal travel / velocity thresholds for committing a page flip. */
 const FLING_VELOCITY = 600;
@@ -110,22 +110,33 @@ export default function Today() {
 
   // Today's daily contacts: frozen membership, hydrated live, minus actioned.
   const dailyExclude = useMemo(() => new Set(dailyIds), [dailyIds]);
+  // Live-exclude anyone whose CURRENT effective rhythm is "Never" (interval <= 0)
+  // — e.g. just moved to the Network circle — even though membership is frozen.
+  // A logged touchpoint only pushes rhythm progress back (interval stays > 0), so
+  // this never retires a card the user merely reached out to; the freeze holds.
   const remainingDaily = useMemo(
     () =>
       dailyIds
         .map((id) => liveById.get(id))
-        .filter((p): p is Person => !!p && !actionedIds.has(p.id)),
+        .filter((p): p is Person => !!p && !actionedIds.has(p.id) && rhythmIntervalDays(p) > 0),
     [dailyIds, liveById, actionedIds],
   );
 
   // The infinite "reconnect feed" revealed past the caught-up card: the frozen
   // order minus today's nudges, anyone actioned this session, and anyone since
-  // deleted. "Never"-interval people are already absent from the frozen order.
+  // deleted. Also live-exclude anyone now on a "Never" rhythm (interval <= 0),
+  // e.g. just moved to Network, since the frozen order can't reflect that shift.
   const feedEligibleIds = useMemo(
     () =>
-      feedOrder.filter(
-        (id) => !dailyExclude.has(id) && !actionedIds.has(id) && liveById.has(id),
-      ),
+      feedOrder.filter((id) => {
+        const live = liveById.get(id);
+        return (
+          !dailyExclude.has(id) &&
+          !actionedIds.has(id) &&
+          !!live &&
+          rhythmIntervalDays(live) > 0
+        );
+      }),
     [feedOrder, dailyExclude, actionedIds, liveById],
   );
 
@@ -271,6 +282,7 @@ export default function Today() {
                     <TodayConnectCard
                       person={item.person}
                       onReached={() => markActioned(item.person.id)}
+                      onSkip={() => markActioned(item.person.id)}
                     />
                   ) : item.kind === 'caughtUp' ? (
                     <Card style={styles.messageCard}>

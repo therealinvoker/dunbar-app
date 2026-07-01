@@ -21,6 +21,11 @@ type Props = {
   person: Person;
   /** Fires only when a reach-out actually launches, so the deck can retire the card. */
   onReached: (channel: ReachChannel) => void;
+  /**
+   * Retires the card for the day WITHOUT logging a touchpoint — the user chose to
+   * skip this person. When omitted, the Skip control is not rendered.
+   */
+  onSkip?: () => void;
 };
 
 /**
@@ -29,7 +34,7 @@ type Props = {
  * wired through the shared `useReachOut` hook (which handles add-a-number-on-the-fly
  * and only reports success when the native composer launches).
  */
-export function TodayConnectCard({ person, onReached }: Props) {
+export function TodayConnectCard({ person, onReached, onSkip }: Props) {
   const styles = useThemedStyles(makeStyles);
   const router = useRouter();
   const displayName = useDisplayName();
@@ -122,6 +127,15 @@ export function TodayConnectCard({ person, onReached }: Props) {
           style={styles.action}
           onPress={() => reachOut('email')}
         />
+        {onSkip ? (
+          <Pressable
+            onPress={onSkip}
+            accessibilityRole="button"
+            accessibilityLabel={`Skip ${displayName(person.name)}`}
+            style={({ pressed }) => [styles.skip, pressed && styles.skipPressed]}>
+            <Muted style={styles.skipLabel}>Skip</Muted>
+          </Pressable>
+        ) : null}
       </View>
 
       {dialog}
@@ -218,5 +232,26 @@ const makeStyles = (c: Palette) =>
     action: {
       flex: 1,
       paddingVertical: 12,
+    },
+    // Secondary, muted sibling of the reach-out buttons: same rounded shape and
+    // vertical rhythm, but a softer surface/border and muted label so it reads
+    // as an escape hatch rather than a primary action.
+    skip: {
+      borderRadius: Radius.md,
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingVertical: 12,
+      paddingHorizontal: 14,
+      backgroundColor: c.surfaceAlt,
+      borderWidth: 1,
+      borderColor: c.border,
+    },
+    skipPressed: {
+      opacity: 0.7,
+    },
+    skipLabel: {
+      fontSize: 13,
+      fontWeight: '600',
+      color: c.faint,
     },
   });
