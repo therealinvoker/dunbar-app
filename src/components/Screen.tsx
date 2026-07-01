@@ -21,6 +21,8 @@ type Props = {
   onScroll?: (event: NativeSyntheticEvent<NativeScrollEvent>) => void;
   /** scroll event cadence in ms; pairs with onScroll */
   scrollEventThrottle?: number;
+  /** ref to the underlying ScrollView, e.g. to scroll back to top on demand */
+  scrollRef?: React.RefObject<ScrollView | null>;
 };
 
 export function Screen({
@@ -30,6 +32,7 @@ export function Screen({
   tabBarPadding,
   onScroll,
   scrollEventThrottle,
+  scrollRef,
 }: Props) {
   const styles = useThemedStyles(makeStyles);
   const insets = useSafeAreaInsets();
@@ -44,6 +47,7 @@ export function Screen({
 
   return (
     <ScrollView
+      ref={scrollRef}
       style={styles.bg}
       contentContainerStyle={[
         styles.content,

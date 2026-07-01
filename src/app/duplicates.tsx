@@ -1,6 +1,6 @@
 import { useRouter } from 'expo-router';
 import { memo, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Pressable, type ScrollView, StyleSheet, View } from 'react-native';
 
 import { Avatar } from '@/components/Avatar';
 import { Card } from '@/components/Card';
@@ -72,6 +72,11 @@ export default function Duplicates() {
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scrollRef = useRef<ScrollView>(null);
+
+  // Tapping the header title snaps the sheet back to the top (like tapping the
+  // iOS status bar), handy after scrolling through a long list of clusters.
+  const scrollToTop = () => scrollRef.current?.scrollTo({ y: 0, animated: true });
 
   const survivorName = (cluster: DuplicateCluster) =>
     cluster.people.find((p) => p.survivor)?.name ?? cluster.name;
@@ -150,28 +155,33 @@ export default function Duplicates() {
 
   return (
     <View style={styles.root}>
-      <Screen contentStyle={styles.content}>
+      <Screen contentStyle={styles.content} scrollRef={scrollRef}>
         <Pressable onPress={() => router.back()} style={styles.close}>
           <Body style={styles.closeText}>‹ Close</Body>
         </Pressable>
 
-        <Eyebrow>Tidy up</Eyebrow>
-        <Display style={styles.headline}>
-          {isComputing ? (
-            <>
-              Finding <DisplayEm>duplicates…</DisplayEm>
-            </>
-          ) : clusters.length === 0 ? (
-            <>
-              No duplicates to <DisplayEm>review</DisplayEm>.
-            </>
-          ) : (
-            <>
-              {clusters.length} possible {clusters.length === 1 ? 'duplicate' : 'duplicates'} to{' '}
-              <DisplayEm>review</DisplayEm>.
-            </>
-          )}
-        </Display>
+        <Pressable
+          onPress={scrollToTop}
+          accessibilityRole="button"
+          accessibilityLabel="Scroll to top">
+          <Eyebrow>Tidy up</Eyebrow>
+          <Display style={styles.headline}>
+            {isComputing ? (
+              <>
+                Finding <DisplayEm>duplicates…</DisplayEm>
+              </>
+            ) : clusters.length === 0 ? (
+              <>
+                No duplicates to <DisplayEm>review</DisplayEm>.
+              </>
+            ) : (
+              <>
+                {clusters.length} possible {clusters.length === 1 ? 'duplicate' : 'duplicates'} to{' '}
+                <DisplayEm>review</DisplayEm>.
+              </>
+            )}
+          </Display>
+        </Pressable>
         <Muted style={styles.subhead}>
           People who might be the same person that we couldn&apos;t confidently merge on their own.
           Combine any real duplicates — we&apos;ll keep every detail and reach-out from each.
