@@ -10,6 +10,7 @@ import {
   formatRelative,
   initialsFromName,
   nameTokens,
+  normalizePersonName,
   normalizePhone,
   phoneKey,
   withinOneEdit,
@@ -830,11 +831,14 @@ export async function recordCalendarMeetings(
   const suppressed = suppressedKeySet();
 
   // Pick the best display name we've seen for each email this batch (prefer a
-  // full name with a space over a bare email local-part).
+  // full name with a space over a bare email local-part). Clean each candidate
+  // first so a calendar attendee's "Finnegan, Tara @ Vancouver" is stored and
+  // shown as "Tara Finnegan" (and matches contact rows more readily).
   const bestName = new Map<string, string>();
   for (const m of meetings) {
+    const cleaned = normalizePersonName(m.name);
     const cur = bestName.get(m.email);
-    if (!cur || (!cur.includes(' ') && m.name.includes(' '))) bestName.set(m.email, m.name);
+    if (!cur || (!cur.includes(' ') && cleaned.includes(' '))) bestName.set(m.email, cleaned);
   }
 
   for (const [email, name] of bestName) {
