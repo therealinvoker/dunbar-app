@@ -385,6 +385,18 @@ export default function Circles() {
                     <Muted style={styles.pageCount}>
                       {counts[key]} · {CADENCE_WORD[key]}
                     </Muted>
+                    {members.length > 0 ? (
+                      <Pressable
+                        onPress={() =>
+                          router.push({ pathname: '/message-circle', params: { circle: key } })
+                        }
+                        hitSlop={8}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Message everyone in ${meta.label}`}
+                        style={styles.messageAllBtn}>
+                        <Text style={styles.messageAllText}>Message all</Text>
+                      </Pressable>
+                    ) : null}
                   </View>
 
                   {members.length === 0 ? (
@@ -797,6 +809,17 @@ const makeStyles = (c: Palette) =>
     pageCount: {
       color: c.faint,
       fontWeight: '600',
+    },
+    messageAllBtn: {
+      paddingHorizontal: 12,
+      paddingVertical: 6,
+      borderRadius: Radius.pill,
+      backgroundColor: c.accentWash,
+    },
+    messageAllText: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: c.accent,
     },
     empty: {
       paddingHorizontal: Spacing.xl,
