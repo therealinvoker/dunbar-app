@@ -20,6 +20,40 @@ import { useColors, useThemedStyles } from '@/hooks/use-theme';
 
 const SNACKBAR_MS = 4000;
 
+/**
+ * The single confirmation the screen can show at any moment. Modelled as one
+ * discriminated union (rather than three independent booleans) so exactly ONE
+ * `ConfirmDialog` — i.e. one native `<Modal>` — is ever mounted. Mounting
+ * several RN `<Modal>`s as siblings is why the per-cluster "Merge into one"
+ * confirm never opened on iOS: only one modal can be presented at a time.
+ *  - `merge`     — merge a specific set of ids (a confident cluster, or the
+ *                  selected subset of a suggested cluster) into `keptName`.
+ *  - `all`       — bulk-merge every confident cluster.
+ *  - `suggested` — bulk-merge every suggested cluster (the guarded action).
+ */
+type Dialog =
+  | { kind: 'merge'; ids: string[]; keptName: string; absorbed: number }
+  | { kind: 'all' }
+  | { kind: 'suggested' };
+
+/**
+ * Which record survives a merge of `people`, mirroring `mergePeopleTx`'s
+ * choice exactly: highest `rank` wins, ties broken by the smallest id. Used to
+ * show the live "Kept" record as the user toggles a suggested cluster's subset.
+ */
+function pickSurvivorId(people: DuplicateCandidate[]): string | undefined {
+  let best: DuplicateCandidate | undefined;
+  for (const p of people) {
+    if (!best) {
+      best = p;
+      continue;
+    }
+    const cmp = p.rank - best.rank;
+    if (cmp > 0 || (cmp === 0 && p.id < best.id)) best = p;
+  }
+  return best?.id;
+}
+
 export default function Duplicates() {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
@@ -35,9 +69,7 @@ export default function Duplicates() {
   const isComputing = loading && clusters.length === 0;
   const isEmpty = !loading && clusters.length === 0;
 
-  const [pending, setPending] = useState<DuplicateCluster | null>(null);
-  const [mergeAllPending, setMergeAllPending] = useState(false);
-  const [mergeSuggestedPending, setMergeSuggestedPending] = useState(false);
+  const [dialog, setDialog] = useState<Dialog | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -50,31 +82,71 @@ export default function Duplicates() {
     toastTimer.current = setTimeout(() => setToast(null), SNACKBAR_MS);
   };
 
-  const confirmMerge = async () => {
-    const cluster = pending;
-    setPending(null);
-    if (!cluster) return;
-    const kept = survivorName(cluster);
-    const absorbed = cluster.people.length - 1;
-    await mergePeople(cluster.people.map((p) => p.id));
-    showToast(`Merged ${absorbed} ${absorbed === 1 ? 'record' : 'records'} into ${kept}`);
-  };
+  // Confident cluster: an all-or-nothing merge of every record in it.
+  const openClusterMerge = (cluster: DuplicateCluster) =>
+    setDialog({
+      kind: 'merge',
+      ids: cluster.people.map((p) => p.id),
+      keptName: survivorName(cluster),
+      absorbed: cluster.people.length - 1,
+    });
 
-  const confirmMergeAll = async () => {
-    setMergeAllPending(false);
-    const merged = await mergeAllDuplicateCandidates();
-    if (merged > 0) {
-      showToast(`Merged ${merged} ${merged === 1 ? 'group' : 'groups'}`);
+  // Suggested cluster: merge only the records the user left selected.
+  const openSelectedMerge = (ids: string[], keptName: string) =>
+    setDialog({ kind: 'merge', ids, keptName, absorbed: ids.length - 1 });
+
+  const confirmDialog = async () => {
+    const d = dialog;
+    setDialog(null);
+    if (!d) return;
+    if (d.kind === 'merge') {
+      if (d.ids.length < 2) return;
+      await mergePeople(d.ids);
+      showToast(
+        `Merged ${d.absorbed} ${d.absorbed === 1 ? 'record' : 'records'} into ${d.keptName}`,
+      );
+    } else if (d.kind === 'all') {
+      const merged = await mergeAllDuplicateCandidates();
+      if (merged > 0) showToast(`Merged ${merged} ${merged === 1 ? 'group' : 'groups'}`);
+    } else {
+      const merged = await mergeAllSuggestedCandidates();
+      if (merged > 0) showToast(`Merged ${merged} suggested ${merged === 1 ? 'group' : 'groups'}`);
     }
   };
 
-  const confirmMergeSuggested = async () => {
-    setMergeSuggestedPending(false);
-    const merged = await mergeAllSuggestedCandidates();
-    if (merged > 0) {
-      showToast(`Merged ${merged} suggested ${merged === 1 ? 'group' : 'groups'}`);
-    }
-  };
+  const dialogView =
+    dialog?.kind === 'merge'
+      ? {
+          title: 'Merge these contacts?',
+          message: `We'll keep ${dialog.keptName} and fold the other ${dialog.absorbed} ${
+            dialog.absorbed === 1 ? 'record' : 'records'
+          } into it — phone, email, photo, history and counts are all preserved. This can't be undone.`,
+          confirmLabel: 'Merge',
+        }
+      : dialog?.kind === 'all'
+        ? {
+            title: `Merge all ${highClusters.length} ${
+              highClusters.length === 1 ? 'group' : 'groups'
+            }?`,
+            message:
+              `We'll merge every high-confidence duplicate group into a single contact each — keeping ` +
+              `the strongest record in each and folding in every phone, email, photo, history and ` +
+              `count. Low-confidence suggestions are left for you to review one by one. This can't be ` +
+              `undone.`,
+            confirmLabel: 'Merge all',
+          }
+        : dialog?.kind === 'suggested'
+          ? {
+              title: `Merge all ${lowClusters.length} suggested ${
+                lowClusters.length === 1 ? 'match' : 'matches'
+              }?`,
+              message:
+                `These are lower-confidence possible matches — some may be different people. Merging all ` +
+                `of them at once can combine contacts that aren't actually the same, and this can't be ` +
+                `undone. We recommend reviewing each instead.`,
+              confirmLabel: 'Merge all anyway',
+            }
+          : null;
 
   return (
     <View style={styles.root}>
@@ -130,7 +202,7 @@ export default function Duplicates() {
                 </Muted>
 
                 <Pressable
-                  onPress={() => setMergeAllPending(true)}
+                  onPress={() => setDialog({ kind: 'all' })}
                   style={styles.mergeAllBtn}
                   accessibilityRole="button">
                   <Body style={styles.mergeAllBtnText}>
@@ -144,7 +216,7 @@ export default function Duplicates() {
                     <ClusterCard
                       key={cluster.key}
                       cluster={cluster}
-                      onMerge={() => setPending(cluster)}
+                      onMerge={() => openClusterMerge(cluster)}
                     />
                   ))}
                 </View>
@@ -164,7 +236,7 @@ export default function Duplicates() {
                 </Muted>
 
                 <Pressable
-                  onPress={() => setMergeSuggestedPending(true)}
+                  onPress={() => setDialog({ kind: 'suggested' })}
                   style={styles.mergeSuggestedBtn}
                   accessibilityRole="button">
                   <Body style={styles.mergeSuggestedBtnText}>
@@ -174,10 +246,10 @@ export default function Duplicates() {
 
                 <View style={styles.cards}>
                   {lowClusters.map((cluster) => (
-                    <ClusterCard
+                    <SuggestedClusterCard
                       key={cluster.key}
                       cluster={cluster}
-                      onMerge={() => setPending(cluster)}
+                      onMerge={openSelectedMerge}
                     />
                   ))}
                 </View>
@@ -187,54 +259,16 @@ export default function Duplicates() {
         )}
       </Screen>
 
+      {/* Exactly one modal is ever mounted — see the `Dialog` union above. */}
       <ConfirmDialog
-        visible={pending !== null}
-        title="Merge these contacts?"
-        message={
-          pending
-            ? `We'll keep ${survivorName(pending)} and fold the other ${
-                pending.people.length - 1
-              } into it — phone, email, photo, history and counts are all preserved. This can't be undone.`
-            : undefined
-        }
-        confirmLabel="Merge"
+        visible={dialog !== null}
+        title={dialogView?.title ?? ''}
+        message={dialogView?.message}
+        confirmLabel={dialogView?.confirmLabel}
         cancelLabel="Cancel"
         destructive
-        onConfirm={confirmMerge}
-        onCancel={() => setPending(null)}
-      />
-
-      <ConfirmDialog
-        visible={mergeAllPending}
-        title={`Merge all ${highClusters.length} ${highClusters.length === 1 ? 'group' : 'groups'}?`}
-        message={
-          `We'll merge every high-confidence duplicate group into a single contact each — keeping ` +
-          `the strongest record in each and folding in every phone, email, photo, history and ` +
-          `count. Low-confidence suggestions are left for you to review one by one. This can't be ` +
-          `undone.`
-        }
-        confirmLabel="Merge all"
-        cancelLabel="Cancel"
-        destructive
-        onConfirm={confirmMergeAll}
-        onCancel={() => setMergeAllPending(false)}
-      />
-
-      <ConfirmDialog
-        visible={mergeSuggestedPending}
-        title={`Merge all ${lowClusters.length} suggested ${
-          lowClusters.length === 1 ? 'match' : 'matches'
-        }?`}
-        message={
-          `These are lower-confidence possible matches — some may be different people. Merging all ` +
-          `of them at once can combine contacts that aren't actually the same, and this can't be ` +
-          `undone. We recommend reviewing each instead.`
-        }
-        confirmLabel="Merge all anyway"
-        cancelLabel="Cancel"
-        destructive
-        onConfirm={confirmMergeSuggested}
-        onCancel={() => setMergeSuggestedPending(false)}
+        onConfirm={confirmDialog}
+        onCancel={() => setDialog(null)}
       />
 
       {toast ? (
@@ -281,14 +315,31 @@ const ClusterCard = memo(function ClusterCard({ cluster, onMerge }: ClusterProps
         ))}
       </View>
 
-      <Pressable onPress={onMerge} style={styles.mergeBtn}>
+      <Pressable onPress={onMerge} style={styles.mergeBtn} accessibilityRole="button">
         <Body style={styles.mergeBtnText}>Merge into one</Body>
       </Pressable>
     </Card>
   );
 });
 
-const CandidateRow = memo(function CandidateRow({ person }: { person: DuplicateCandidate }) {
+type CandidateRowProps = {
+  person: DuplicateCandidate;
+  /** render a leading checkbox and make the whole row a selection toggle */
+  selectable?: boolean;
+  /** current selection state (only meaningful when `selectable`) */
+  selected?: boolean;
+  /** override the survivor flag — the live "Kept" record for the current selection */
+  isKept?: boolean;
+  onToggle?: () => void;
+};
+
+const CandidateRow = memo(function CandidateRow({
+  person,
+  selectable = false,
+  selected = false,
+  isKept,
+  onToggle,
+}: CandidateRowProps) {
   const styles = useThemedStyles(makeStyles);
 
   const facts: string[] = [];
@@ -297,16 +348,23 @@ const CandidateRow = memo(function CandidateRow({ person }: { person: DuplicateC
   if (person.emailCount > 0) facts.push(`${person.emailCount} emails`);
   facts.push(person.source);
   const detail = person.email || person.phone;
+  const kept = isKept ?? person.survivor;
+  const dimmed = selectable && !selected;
 
-  return (
-    <View style={styles.personRow}>
+  const inner = (
+    <>
+      {selectable ? (
+        <View style={[styles.checkbox, selected && styles.checkboxOn]}>
+          {selected ? <Body style={styles.checkboxMark}>✓</Body> : null}
+        </View>
+      ) : null}
       <Avatar id={person.id} initials={person.initials} photoUri={person.photoUri} size={34} />
       <View style={styles.personText}>
         <View style={styles.personNameRow}>
           <Title style={styles.personName} numberOfLines={1}>
             {person.name}
           </Title>
-          {person.survivor ? (
+          {kept ? (
             <View style={styles.keepBadge}>
               <Body style={styles.keepBadgeText}>Kept</Body>
             </View>
@@ -326,7 +384,103 @@ const CandidateRow = memo(function CandidateRow({ person }: { person: DuplicateC
           {facts.join(' · ')}
         </Muted>
       </View>
-    </View>
+    </>
+  );
+
+  if (selectable) {
+    return (
+      <Pressable
+        onPress={onToggle}
+        accessibilityRole="checkbox"
+        accessibilityState={{ checked: selected }}
+        style={[styles.personRow, dimmed && styles.personRowDeselected]}>
+        {inner}
+      </Pressable>
+    );
+  }
+
+  return <View style={styles.personRow}>{inner}</View>;
+});
+
+type SuggestedProps = {
+  cluster: DuplicateCluster;
+  onMerge: (ids: string[], keptName: string) => void;
+};
+
+/**
+ * A LOW-confidence ('suggested') cluster: each record is a selectable row so the
+ * user can untick anyone who isn't the same person. All records start selected;
+ * the action merges only the selected ids (min 2), with the "Kept" survivor
+ * recomputed live to match what `mergePeopleTx` will choose.
+ */
+const SuggestedClusterCard = memo(function SuggestedClusterCard({ cluster, onMerge }: SuggestedProps) {
+  const styles = useThemedStyles(makeStyles);
+  const [selected, setSelected] = useState<Set<string>>(
+    () => new Set(cluster.people.map((p) => p.id)),
+  );
+
+  const toggle = (id: string) =>
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+
+  const selectedPeople = cluster.people.filter((p) => selected.has(p.id));
+  const survivorId = pickSurvivorId(selectedPeople);
+  const canMerge = selectedPeople.length >= 2;
+
+  const handleMerge = () => {
+    if (!canMerge || !survivorId) return;
+    const kept = cluster.people.find((p) => p.id === survivorId);
+    onMerge(
+      selectedPeople.map((p) => p.id),
+      kept?.name ?? cluster.name,
+    );
+  };
+
+  return (
+    <Card style={[styles.cluster, styles.clusterLow]}>
+      <View style={styles.clusterHeader}>
+        <Title style={styles.clusterName} numberOfLines={1}>
+          {cluster.name}
+        </Title>
+        <View style={styles.possibleBadge}>
+          <Body style={styles.possibleBadgeText}>Possible match</Body>
+        </View>
+        <Muted style={styles.clusterCount}>{cluster.people.length} records</Muted>
+      </View>
+
+      <Muted style={styles.lowHint}>
+        Not sure these are the same person — untick anyone who doesn&apos;t belong, then merge the
+        rest.
+      </Muted>
+
+      <View style={styles.people}>
+        {cluster.people.map((p) => (
+          <CandidateRow
+            key={p.id}
+            person={p}
+            selectable
+            selected={selected.has(p.id)}
+            isKept={p.id === survivorId}
+            onToggle={() => toggle(p.id)}
+          />
+        ))}
+      </View>
+
+      <Pressable
+        onPress={handleMerge}
+        disabled={!canMerge}
+        accessibilityRole="button"
+        accessibilityState={{ disabled: !canMerge }}
+        style={[styles.mergeBtn, !canMerge && styles.mergeBtnDisabled]}>
+        <Body style={[styles.mergeBtnText, !canMerge && styles.mergeBtnTextDisabled]}>
+          Merge selected ({selectedPeople.length})
+        </Body>
+      </Pressable>
+    </Card>
   );
 });
 
@@ -476,6 +630,29 @@ const makeStyles = (c: Palette) =>
       alignItems: 'center',
       gap: 10,
     },
+    personRowDeselected: {
+      opacity: 0.42,
+    },
+    checkbox: {
+      width: 22,
+      height: 22,
+      borderRadius: 6,
+      borderWidth: 1.5,
+      borderColor: c.borderStrong,
+      backgroundColor: c.surface,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    checkboxOn: {
+      backgroundColor: c.accent,
+      borderColor: c.accent,
+    },
+    checkboxMark: {
+      color: c.white,
+      fontSize: 13,
+      lineHeight: 16,
+      fontWeight: '700',
+    },
     personText: {
       flex: 1,
       gap: 2,
@@ -534,6 +711,12 @@ const makeStyles = (c: Palette) =>
       fontSize: 13,
       fontWeight: '600',
       color: c.ink,
+    },
+    mergeBtnDisabled: {
+      opacity: 0.5,
+    },
+    mergeBtnTextDisabled: {
+      color: c.muted,
     },
     snackbar: {
       position: 'absolute',

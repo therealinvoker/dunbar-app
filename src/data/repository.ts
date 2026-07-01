@@ -907,45 +907,6 @@ function nameShape(name: string): NameShape {
 }
 
 /**
- * Decide whether two names are a plausible LOWER-confidence duplicate — the
- * loose calendar-vs-contact cases the exact-name key misses. Every rule needs a
- * real corroborating overlap (compact spelling, initial+surname, or shared
- * surname + first initial), so a bare shared last name alone never matches.
- */
-function fuzzyNameMatch(a: NameShape, b: NameShape): boolean {
-  if (!a.compact || !b.compact) return false;
-
-  // Rule A — same letters, different formatting: "Jane Doe" vs "jane.doe" /
-  // "jane_doe" / "janedoe". Guard trivial single tokens (e.g. two "john"s)
-  // unless one side is a real first+last or the spelling is distinctive.
-  if (a.compact === b.compact && a.compact.length >= 4) {
-    if (a.multiword || b.multiword || a.compact.length >= 6) return true;
-  }
-
-  // Rule B — first-initial + surname vs full name: "jdoe" vs "Jane Doe".
-  const single = !a.multiword ? a : !b.multiword ? b : null;
-  const multi = a.multiword ? a : b.multiword ? b : null;
-  if (single && multi && single !== multi && multi.last.length >= 2) {
-    if (single.compact === multi.first.charAt(0) + multi.last) return true;
-  }
-
-  // Rules C/D — both are real first+last names.
-  if (a.multiword && b.multiword && a.last.length >= 2) {
-    // C: shared surname + shared first initial ("Jane Doe" vs "J Doe" / "Jane A Doe").
-    if (a.last === b.last && a.first.charAt(0) === b.first.charAt(0)) return true;
-    // D: one name's tokens are a subset of the other's, sharing ≥2 tokens.
-    const setA = new Set(a.tokens);
-    const setB = new Set(b.tokens);
-    let shared = 0;
-    for (const t of setA) if (setB.has(t)) shared += 1;
-    const smaller = Math.min(setA.size, setB.size);
-    if (shared >= 2 && shared === smaller) return true;
-  }
-
-  return false;
-}
-
-/**
  * Prefer the longest / most complete name: a name with a space (a real
  * first+last) always beats a bare single token; among equals, the longer wins.
  */
@@ -1231,6 +1192,13 @@ export type DuplicateCandidate = {
   lastContactAt: number;
   /** true for the row that would become the survivor if this cluster is merged */
   survivor: boolean;
+  /**
+   * Merge precedence for this row (higher wins, ties broken by ascending id) —
+   * the SAME `mergeRank` the transactional merge uses to pick a survivor. Lets
+   * the UI recompute which record will be kept as the user toggles a subset of a
+   * suggested cluster on/off, matching `mergePeopleTx` exactly.
+   */
+  rank: number;
 };
 
 /**
@@ -1287,6 +1255,7 @@ function buildCluster(
       emailCount: p.emailCount,
       lastContactAt: p.lastContactAt,
       survivor: p.id === canon.id,
+      rank: mergeRank(p),
     }))
     // Survivor first, then most-recently-contacted, so the kept row leads.
     .sort((a, b) => Number(b.survivor) - Number(a.survivor) || b.lastContactAt - a.lastContactAt);
@@ -1300,15 +1269,20 @@ function buildCluster(
  *
  *  - HIGH — records sharing an identical normalized full name (the original,
  *    safe-to-bulk-merge set). One pass buckets everyone by normalized full name.
- *  - LOW  — fuzzy calendar-vs-contact matches the exact-name key misses: same
- *    letters spelled differently ("jane.doe" ⇄ "Jane Doe"), first-initial +
- *    surname ("jdoe"), or shared surname + first initial / token-subset. These
- *    are suggestions only — never bulk-merged.
+ *  - LOW  — the SAME name in different formatting only: names that collapse to
+ *    an identical compact letter-sequence once case, punctuation and separators
+ *    are stripped ("Jane Doe" ⇄ "jane.doe" ⇄ "jane_doe" ⇄ "janedoe"), including
+ *    an email handle that literally spells a real first+last name (email-only
+ *    rows carry their local part as their display name, so it shapes to the same
+ *    letters). These are suggestions only — never bulk-merged. We deliberately do
+ *    NOT group on a shared surname, a shared first initial, shared leading
+ *    letters / email prefixes, or token subsets — those lump unrelated people
+ *    (different "… Johnson"s, unrelated "t…@…" emails) into one cluster.
  *
- * Cost is bounded on large lists by BLOCKING before any pairwise work: each
- * person emits a few cheap keys (compact spelling, surname, first-initial+
- * surname) and fuzzy comparison only ever happens inside a shared bucket, with
- * over-large buckets skipped (`FUZZY_BUCKET_CAP`). People already grouped in a
+ * Cost is bounded on large lists by BLOCKING: each candidate is bucketed by its
+ * exact compact letter-sequence, so a bucket already IS the candidate cluster —
+ * no pairwise comparison, and every member shares identical letters. Over-large
+ * buckets are skipped (`FUZZY_BUCKET_CAP`). People already grouped in a
  * high-confidence cluster are excluded from the low pass so nothing is shown twice.
  *
  * Anything auto-merged earlier is already a single row, so it never reappears
@@ -1336,7 +1310,7 @@ export async function findDuplicateCandidates(): Promise<DuplicateCluster[]> {
     clusters.push(buildCluster(key, members, 'high'));
   }
 
-  // --- LOW tier: fuzzy / partial / email-local-part matches. ---
+  // --- LOW tier: the SAME name in different formatting only. ---
   // Precompute each candidate's name shape once, skipping high-tier members.
   const shapes = new Map<string, NameShape>();
   const candidates: PersonRow[] = [];
@@ -1348,68 +1322,32 @@ export async function findDuplicateCandidates(): Promise<DuplicateCluster[]> {
     candidates.push(p);
   }
 
-  // Blocking: emit a handful of cheap keys per person; only compare within a key.
-  const blocks = new Map<string, PersonRow[]>();
-  const addToBlock = (bkey: string, p: PersonRow) => {
-    const bucket = blocks.get(bkey);
-    if (bucket) bucket.push(p);
-    else blocks.set(bkey, [p]);
-  };
+  // Blocking: bucket STRICTLY by the compact letter-sequence. Every record in a
+  // bucket has byte-identical letters (case/punctuation/separator-insensitive),
+  // so a bucket already IS the candidate cluster — no surname/initial/prefix
+  // comparison (that was the over-grouping bug that lumped different "… Johnson"s
+  // and unrelated emails together). An email handle that spells a real first+last
+  // ("janedoe" / "jane.doe" ⇄ "Jane Doe") lands in the same bucket for free,
+  // because email-only rows carry their local part as their display name.
+  const byCompact = new Map<string, PersonRow[]>();
   for (const p of candidates) {
     const s = shapes.get(p.id) as NameShape;
-    if (s.compact.length >= 4) addToBlock(`c:${s.compact}`, p);
-    if (s.multiword && s.last.length >= 2) {
-      addToBlock(`l:${s.last}`, p);
-      addToBlock(`il:${s.first.charAt(0)}${s.last}`, p);
-    } else {
-      addToBlock(`il:${s.compact}`, p);
-    }
-  }
-
-  // Union-find over the fuzzy matches so a person lands in exactly one cluster.
-  const parent = new Map<string, string>();
-  for (const p of candidates) parent.set(p.id, p.id);
-  const find = (x: string): string => {
-    let root = x;
-    while (parent.get(root) !== root) root = parent.get(root) as string;
-    let cur = x;
-    while (cur !== root) {
-      const next = parent.get(cur) as string;
-      parent.set(cur, root);
-      cur = next;
-    }
-    return root;
-  };
-  const union = (a: string, b: string) => {
-    const ra = find(a);
-    const rb = find(b);
-    if (ra !== rb) parent.set(ra, rb);
-  };
-
-  for (const bucket of blocks.values()) {
-    if (bucket.length < 2 || bucket.length > FUZZY_BUCKET_CAP) continue;
-    for (let i = 0; i < bucket.length; i++) {
-      for (let j = i + 1; j < bucket.length; j++) {
-        const a = bucket[i];
-        const b = bucket[j];
-        if (find(a.id) === find(b.id)) continue;
-        if (fuzzyNameMatch(shapes.get(a.id) as NameShape, shapes.get(b.id) as NameShape)) {
-          union(a.id, b.id);
-        }
-      }
-    }
-  }
-
-  const lowGroups = new Map<string, PersonRow[]>();
-  for (const p of candidates) {
-    const root = find(p.id);
-    const bucket = lowGroups.get(root);
+    const bucket = byCompact.get(s.compact);
     if (bucket) bucket.push(p);
-    else lowGroups.set(root, [p]);
+    else byCompact.set(s.compact, [p]);
   }
-  for (const [root, members] of lowGroups) {
-    if (members.length < 2) continue;
-    clusters.push(buildCluster(`low:${root}`, members, 'low'));
+
+  for (const [compact, members] of byCompact) {
+    if (members.length < 2 || members.length > FUZZY_BUCKET_CAP) continue;
+    // Guard against generic single-word collisions (two unrelated "Sam"s / "Tom"s):
+    // only surface a bucket when at least one side is a real first+last name
+    // (so the shared spelling means "jane.doe" ⇄ "Jane Doe"), or the shared
+    // spelling is long/distinctive enough (>= 6 letters) to be the same identity
+    // on its own. A bare, short, single-token collision is not a duplicate signal.
+    const distinctive =
+      compact.length >= 6 || members.some((m) => (shapes.get(m.id) as NameShape).multiword);
+    if (!distinctive) continue;
+    clusters.push(buildCluster(`low:${compact}`, members, 'low'));
   }
 
   // High confidence first, then biggest, then alphabetical — safest/messiest lead.
