@@ -11,15 +11,30 @@ type Props = {
   photoUri?: string;
 };
 
+/**
+ * expo-contacts returns iOS photo URIs as bare absolute paths
+ * (`/var/mobile/.../Contacts/…Data.png`) with no scheme. Passed straight to
+ * <Image>, RN's file + data request handlers both claim it at equal priority,
+ * which redboxes in dev and loads non-deterministically in prod. Prefixing a
+ * `file://` scheme makes only the file handler match. Leaves already-schemed
+ * URIs (http, data, ph, content, asset, file) untouched.
+ */
+function normalizePhotoUri(uri?: string) {
+  if (!uri) return undefined;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(uri)) return uri;
+  return `file://${uri}`;
+}
+
 export function Avatar({ id, initials, size = 46, photoUri }: Props) {
   const { tint, ink } = avatarTint(id);
   const [failed, setFailed] = useState(false);
   const dimensions = { width: size, height: size, borderRadius: size / 2 };
+  const uri = normalizePhotoUri(photoUri);
 
-  if (photoUri && !failed) {
+  if (uri && !failed) {
     return (
       <Image
-        source={{ uri: photoUri }}
+        source={{ uri }}
         style={[styles.base, dimensions, { backgroundColor: tint }]}
         onError={() => setFailed(true)}
         accessibilityIgnoresInvertColors
