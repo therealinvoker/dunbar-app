@@ -280,6 +280,17 @@ export default function Circles() {
             </Pressable>
           ) : null}
         </View>
+        <Pressable
+          onPress={() => {
+            Keyboard.dismiss();
+            router.push('/new-contact');
+          }}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel="New contact"
+          style={styles.addBtn}>
+          <Text style={styles.addBtnText}>+</Text>
+        </Pressable>
       </View>
 
       {searching ? (
@@ -616,10 +627,14 @@ const makeStyles = (c: Palette) =>
       backgroundColor: c.bg,
     },
     searchWrap: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
       paddingHorizontal: Spacing.xl,
       marginBottom: Spacing.md,
     },
     search: {
+      flex: 1,
       flexDirection: 'row',
       alignItems: 'center',
       gap: 8,
@@ -628,6 +643,20 @@ const makeStyles = (c: Palette) =>
       borderWidth: 1,
       borderColor: c.borderStrong,
       backgroundColor: c.surface,
+    },
+    addBtn: {
+      width: 42,
+      height: 42,
+      alignItems: 'center',
+      justifyContent: 'center',
+      borderRadius: Radius.md,
+      backgroundColor: c.accent,
+    },
+    addBtnText: {
+      color: c.white,
+      fontSize: 24,
+      lineHeight: 26,
+      fontWeight: '600',
     },
     searchIcon: {
       fontSize: 17,

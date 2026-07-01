@@ -252,6 +252,54 @@ export async function setContactDetail(
     .run();
 }
 
+/**
+ * Create a brand-new person from an in-app form (not from any device import).
+ * Mirrors the required-field defaults other creators use so it participates in
+ * scoring/rhythm just like an imported person: a placeholder contact anchor
+ * (so the rhythm phase fans out), Network by default, and a locked circle when
+ * the user explicitly picks a ring so auto-scoring won't move them. Returns the
+ * new person's id. Phone is normalized; blank phone/email are stored as NULL.
+ */
+export async function createManualPerson(input: {
+  name: string;
+  phone?: string;
+  email?: string;
+  circle?: CircleKey;
+}): Promise<string | undefined> {
+  if (!db) return undefined;
+  const name = input.name.trim();
+  if (!name) return undefined;
+
+  const now = Date.now();
+  const id = `manual_${now}_${Math.random().toString(36).slice(2, 8)}`;
+  const circle = input.circle ?? 'network';
+  const phone = normalizePhone(input.phone ?? '') || null;
+  const email = input.email?.trim() || null;
+
+  db.insert(schema.people)
+    .values({
+      id,
+      name,
+      initials: initialsFromName(name),
+      circle,
+      cadence: CADENCE_FOR_CIRCLE[circle],
+      channelLabel: 'Added by you',
+      phone,
+      email,
+      // A user-chosen ring is a manual choice — lock it so scoring won't refile.
+      circleLocked: circle !== 'network' ? 1 : 0,
+      lastContactAt: now,
+      // No real contact date yet — placeholder anchor spreads the rhythm phase.
+      contactAnchorReal: 0,
+      source: 'manual',
+      createdAt: now,
+    })
+    .run();
+
+  bumpVersion();
+  return id;
+}
+
 // --- Hide / permanent removal + re-import suppression ---------------------
 
 type IdentityParts = { phone?: string | null; email?: string | null; name?: string | null };
