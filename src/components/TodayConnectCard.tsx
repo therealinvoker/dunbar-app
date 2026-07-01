@@ -11,6 +11,7 @@ import { Body, Muted, Title } from '@/components/Text';
 import { CircleColors, type CircleKey, type Palette, Radius, Spacing } from '@/constants/theme';
 import { setCircle } from '@/data/repository';
 import type { Person } from '@/data/types';
+import { useDisplayName } from '@/hooks/use-name-order';
 import { type ReachChannel, useReachOut } from '@/hooks/use-reach-out';
 import { useThemedStyles } from '@/hooks/use-theme';
 import { deriveNote } from '@/lib/rhythm';
@@ -30,6 +31,7 @@ type Props = {
 export function TodayConnectCard({ person, onReached }: Props) {
   const styles = useThemedStyles(makeStyles);
   const router = useRouter();
+  const displayName = useDisplayName();
   const circle = CircleColors[person.circle];
   const { reachOut, dialog } = useReachOut(person, onReached);
   const [pickerVisible, setPickerVisible] = useState(false);
@@ -57,7 +59,7 @@ export function TodayConnectCard({ person, onReached }: Props) {
           accessibilityRole="button">
           <Avatar id={person.id} initials={person.initials} photoUri={person.photoUri} size={72} />
           <Title style={styles.name} numberOfLines={2}>
-            {person.name}
+            {displayName(person.name)}
           </Title>
         </Pressable>
         {/* Separate tap target: opens the circle picker instead of navigating. */}
@@ -124,7 +126,7 @@ export function TodayConnectCard({ person, onReached }: Props) {
       {dialog}
       <CirclePicker
         visible={pickerVisible}
-        name={person.name}
+        name={displayName(person.name)}
         current={person.circle}
         onSelect={handleSelectCircle}
         onCancel={() => setPickerVisible(false)}

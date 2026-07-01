@@ -21,6 +21,7 @@ import { type Palette, Radius, Spacing } from '@/constants/theme';
 import { recordInviteSent } from '@/data/repository';
 import type { Person } from '@/data/types';
 import { usePeople } from '@/hooks/use-dunbar-data';
+import { useDisplayName } from '@/hooks/use-name-order';
 import { useThemedStyles } from '@/hooks/use-theme';
 import { captureEvent, getOrCreateAnonId } from '@/lib/analytics';
 import {
@@ -60,6 +61,7 @@ const getRowLayout = (_: ArrayLike<Person> | null | undefined, index: number) =>
 export function InvitePicker({ visible, onClose }: Props) {
   const styles = useThemedStyles(makeStyles);
   const insets = useSafeAreaInsets();
+  const displayName = useDisplayName();
   const people = usePeople();
 
   const [query, setQuery] = useState('');
@@ -239,7 +241,7 @@ export function InvitePicker({ visible, onClose }: Props) {
             />
             <View style={[styles.sheetWrap, { paddingBottom: Spacing.md + insets.bottom }]}>
               <View style={styles.sheet}>
-                <Title style={styles.sheetHeading}>{`Invite ${choosing.name} by…`}</Title>
+                <Title style={styles.sheetHeading}>{`Invite ${displayName(choosing.name)} by…`}</Title>
                 <Pressable style={styles.sheetOption} onPress={() => chooseChannel('text')}>
                   <Title style={styles.sheetOptionText}>Text</Title>
                   {choosing.phone ? (
@@ -284,6 +286,7 @@ const InviteRow = memo(function InviteRow({
   onSelect: (p: Person) => void;
 }) {
   const styles = useThemedStyles(makeStyles);
+  const displayName = useDisplayName();
   const hasPhone = !!person.phone?.trim();
   const hasEmail = !!person.email?.trim();
   const hint =
@@ -304,7 +307,7 @@ const InviteRow = memo(function InviteRow({
       <Avatar id={person.id} initials={person.initials} photoUri={person.photoUri} size={40} />
       <View style={styles.rowText}>
         <Title style={styles.rowName} numberOfLines={1}>
-          {person.name}
+          {displayName(person.name)}
         </Title>
         <Muted style={[styles.rowHint, !reachable && styles.rowHintEmpty]} numberOfLines={1}>
           {hint}

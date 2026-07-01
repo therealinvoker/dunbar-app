@@ -29,6 +29,7 @@ import {
 import { removeFromCircle, setCircle, setSetting } from '@/data/repository';
 import type { Person } from '@/data/types';
 import { usePeople } from '@/hooks/use-dunbar-data';
+import { useDisplayName } from '@/hooks/use-name-order';
 import { useThemedStyles } from '@/hooks/use-theme';
 import { syncDailyNudgeFromSettings } from '@/lib/notifications';
 
@@ -198,6 +199,7 @@ export default function Review() {
 const ReviewPersonCard = memo(function ReviewPersonCard({ person }: { person: Person }) {
   const styles = useThemedStyles(makeStyles);
   const router = useRouter();
+  const displayName = useDisplayName();
   const detail = person.email || person.phone || person.channelLabel;
   const [confirmRemove, setConfirmRemove] = useState(false);
 
@@ -216,7 +218,7 @@ const ReviewPersonCard = memo(function ReviewPersonCard({ person }: { person: Pe
         hitSlop={6}>
         <Avatar id={person.id} initials={person.initials} photoUri={person.photoUri} size={42} />
         <View style={styles.personText}>
-          <Title style={styles.personName}>{person.name}</Title>
+          <Title style={styles.personName}>{displayName(person.name)}</Title>
           <Muted style={styles.personMeta} numberOfLines={1}>
             {detail}
           </Muted>

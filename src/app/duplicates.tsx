@@ -16,7 +16,9 @@ import {
   type DuplicateCluster,
 } from '@/data/repository';
 import { useDuplicateCandidates } from '@/hooks/use-dunbar-data';
+import { useDisplayName, useNameOrder } from '@/hooks/use-name-order';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
+import { type NameOrder } from '@/lib/format';
 
 const SNACKBAR_MS = 4000;
 
@@ -189,6 +191,8 @@ export default function Duplicates() {
           we&apos;ll keep every detail and reach-out from each.
         </Muted>
 
+        <NameOrderSection />
+
         {isComputing ? (
           <Card style={styles.loadingCard}>
             <ActivityIndicator color={c.accent} />
@@ -304,13 +308,14 @@ type ClusterProps = {
 
 const ClusterCard = memo(function ClusterCard({ cluster, onMerge, onOpenPerson }: ClusterProps) {
   const styles = useThemedStyles(makeStyles);
+  const displayName = useDisplayName();
   const isLow = cluster.confidence === 'low';
 
   return (
     <Card style={[styles.cluster, isLow && styles.clusterLow]}>
       <View style={styles.clusterHeader}>
         <Title style={styles.clusterName} numberOfLines={1}>
-          {cluster.name}
+          {displayName(cluster.name)}
         </Title>
         {isLow ? (
           <View style={styles.possibleBadge}>
@@ -359,6 +364,7 @@ const CandidateRow = memo(function CandidateRow({
   onOpen,
 }: CandidateRowProps) {
   const styles = useThemedStyles(makeStyles);
+  const displayName = useDisplayName();
 
   const facts: string[] = [];
   facts.push(CircleColors[person.circle].label);
@@ -377,7 +383,7 @@ const CandidateRow = memo(function CandidateRow({
       <View style={styles.personText}>
         <View style={styles.personNameRow}>
           <Title style={styles.personName} numberOfLines={1}>
-            {person.name}
+            {displayName(person.name)}
           </Title>
           {kept ? (
             <View style={styles.keepBadge}>
@@ -457,6 +463,7 @@ const SuggestedClusterCard = memo(function SuggestedClusterCard({
   onOpenPerson,
 }: SuggestedProps) {
   const styles = useThemedStyles(makeStyles);
+  const displayName = useDisplayName();
   const [selected, setSelected] = useState<Set<string>>(
     () => new Set(cluster.people.map((p) => p.id)),
   );
@@ -486,7 +493,7 @@ const SuggestedClusterCard = memo(function SuggestedClusterCard({
     <Card style={[styles.cluster, styles.clusterLow]}>
       <View style={styles.clusterHeader}>
         <Title style={styles.clusterName} numberOfLines={1}>
-          {cluster.name}
+          {displayName(cluster.name)}
         </Title>
         <View style={styles.possibleBadge}>
           <Body style={styles.possibleBadgeText}>Possible match</Body>
@@ -527,10 +534,96 @@ const SuggestedClusterCard = memo(function SuggestedClusterCard({
   );
 });
 
+const NAME_ORDER_OPTIONS: { key: NameOrder; label: string }[] = [
+  { key: 'first-last', label: 'First Last' },
+  { key: 'last-first', label: 'Last, First' },
+];
+
+/**
+ * Live, non-destructive name-order control. Flips how names read everywhere in
+ * the app (via the shared `useNameOrder` store) without touching stored data.
+ */
+const NameOrderSection = memo(function NameOrderSection() {
+  const styles = useThemedStyles(makeStyles);
+  const { order, setOrder } = useNameOrder();
+  return (
+    <Card padded={false} style={styles.normalizeCard}>
+      <View style={styles.normalizeHeader}>
+        <Title style={styles.normalizeTitle}>Name order</Title>
+        <Muted style={styles.normalizeSub}>
+          How names read across the app — display only, your saved contacts don&apos;t change.
+        </Muted>
+      </View>
+      <View style={styles.segments}>
+        {NAME_ORDER_OPTIONS.map((opt) => {
+          const active = order === opt.key;
+          return (
+            <Pressable
+              key={opt.key}
+              onPress={() => setOrder(opt.key)}
+              accessibilityRole="button"
+              accessibilityState={{ selected: active }}
+              style={[styles.segment, active && styles.segmentActive]}>
+              <Body style={[styles.segmentText, active && styles.segmentTextActive]}>
+                {opt.label}
+              </Body>
+            </Pressable>
+          );
+        })}
+      </View>
+    </Card>
+  );
+});
+
 const makeStyles = (c: Palette) =>
   StyleSheet.create({
     root: {
       flex: 1,
+    },
+    normalizeCard: {
+      overflow: 'hidden',
+      marginBottom: Spacing.xl,
+    },
+    normalizeHeader: {
+      paddingHorizontal: 15,
+      paddingTop: 14,
+      paddingBottom: 4,
+      gap: 3,
+    },
+    normalizeTitle: {
+      fontSize: 15,
+    },
+    normalizeSub: {
+      fontSize: 12.5,
+      color: c.muted,
+    },
+    segments: {
+      flexDirection: 'row',
+      gap: 8,
+      paddingHorizontal: 15,
+      paddingTop: 8,
+      paddingBottom: 15,
+    },
+    segment: {
+      flex: 1,
+      alignItems: 'center',
+      paddingVertical: 9,
+      borderRadius: Radius.sm,
+      borderWidth: 1,
+      borderColor: c.borderStrong,
+      backgroundColor: c.surface,
+    },
+    segmentActive: {
+      backgroundColor: c.accent,
+      borderColor: c.accent,
+    },
+    segmentText: {
+      fontSize: 13,
+      fontWeight: '600',
+      color: c.muted,
+    },
+    segmentTextActive: {
+      color: c.white,
     },
     grabberHit: {
       position: 'absolute',

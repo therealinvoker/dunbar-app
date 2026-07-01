@@ -17,6 +17,7 @@ import {
 import { setCircle } from '@/data/repository';
 import type { Person } from '@/data/types';
 import { useNewPeople } from '@/hooks/use-dunbar-data';
+import { useDisplayName } from '@/hooks/use-name-order';
 import { useThemedStyles } from '@/hooks/use-theme';
 
 const MAX_VISIBLE = 50;
@@ -28,6 +29,7 @@ const CIRCLE_ORDER: readonly CircleKey[] = RING_KEYS;
 export default function NewPeople() {
   const styles = useThemedStyles(makeStyles);
   const router = useRouter();
+  const displayName = useDisplayName();
   const people = useNewPeople();
 
   const [undo, setUndo] = useState<{ person: Person; circle: CircleKey } | null>(null);
@@ -103,7 +105,7 @@ export default function NewPeople() {
       {undo ? (
         <View style={styles.snackbar}>
           <Body style={styles.snackbarText} numberOfLines={1}>
-            Added {undo.person.name} to {CircleColors[undo.circle].label}
+            Added {displayName(undo.person.name)} to {CircleColors[undo.circle].label}
           </Body>
           <Pressable onPress={handleUndo} hitSlop={8}>
             <Body style={styles.snackbarAction}>Undo</Body>
@@ -122,6 +124,7 @@ type CardProps = {
 
 const NewPersonCard = memo(function NewPersonCard({ person, onAssign, onOpen }: CardProps) {
   const styles = useThemedStyles(makeStyles);
+  const displayName = useDisplayName();
   const detail = person.email || person.phone || person.channelLabel;
 
   return (
@@ -129,7 +132,7 @@ const NewPersonCard = memo(function NewPersonCard({ person, onAssign, onOpen }: 
       <Pressable style={styles.headerRow} onPress={onOpen}>
         <Avatar id={person.id} initials={person.initials} photoUri={person.photoUri} size={38} />
         <View style={styles.headerText}>
-          <Title style={styles.name}>{person.name}</Title>
+          <Title style={styles.name}>{displayName(person.name)}</Title>
           {detail ? (
             <Muted style={styles.meta} numberOfLines={1}>
               {detail}

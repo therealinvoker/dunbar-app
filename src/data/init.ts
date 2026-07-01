@@ -1,5 +1,6 @@
 import { createSchema, dropAllTables } from '@/data/db';
 import { seedIfNeeded } from '@/data/seed';
+import { loadNameOrderSync } from '@/hooks/use-name-order';
 import { loadThemePrefSync } from '@/hooks/use-theme';
 
 let initialized = false;
@@ -10,6 +11,7 @@ export function initDatabaseSync(): void {
   createSchema();
   seedIfNeeded();
   loadThemePrefSync();
+  loadNameOrderSync();
   initialized = true;
 }
 
@@ -22,5 +24,6 @@ export function resetDatabaseSync(): void {
   createSchema();
   seedIfNeeded();
   loadThemePrefSync();
+  loadNameOrderSync();
   initialized = true;
 }

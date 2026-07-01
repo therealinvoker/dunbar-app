@@ -23,6 +23,7 @@ import {
   setNote,
 } from '@/data/repository';
 import { usePerson } from '@/hooks/use-dunbar-data';
+import { useDisplayName } from '@/hooks/use-name-order';
 import { useReachOut } from '@/hooks/use-reach-out';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { daysOverdue, isOverdue } from '@/lib/rhythm';
@@ -33,6 +34,7 @@ export default function PersonDetail() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
   const person = usePerson(id);
+  const displayName = useDisplayName();
   const { reachOut, dialog } = useReachOut(person);
 
   const [confirmRemove, setConfirmRemove] = useState(false);
@@ -85,7 +87,7 @@ export default function PersonDetail() {
       <View style={styles.header}>
         <Avatar id={person.id} initials={person.initials} photoUri={person.photoUri} size={56} />
         <View style={styles.headerText}>
-          <Display style={styles.name}>{person.name}</Display>
+          <Display style={styles.name}>{displayName(person.name)}</Display>
           <Pill label={circle.label} tone="warm" />
         </View>
       </View>

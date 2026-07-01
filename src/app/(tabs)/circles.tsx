@@ -41,6 +41,7 @@ import {
 } from '@/constants/theme';
 import { setCircle } from '@/data/repository';
 import { usePeople } from '@/hooks/use-dunbar-data';
+import { useDisplayName } from '@/hooks/use-name-order';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import type { Person } from '@/data/types';
 
@@ -82,6 +83,7 @@ export default function Circles() {
   const c = useColors();
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  const displayName = useDisplayName();
   const people = usePeople();
   const { width: W } = useWindowDimensions();
   const N = ORDER.length;
@@ -424,7 +426,7 @@ export default function Circles() {
       {undo ? (
         <View style={[styles.snackbar, { bottom: 40 + insets.bottom }]}>
           <Body style={styles.snackbarText} numberOfLines={1}>
-            Moved {undo.name} to {CircleColors[undo.to].label}
+            Moved {displayName(undo.name)} to {CircleColors[undo.to].label}
           </Body>
           <Pressable onPress={handleUndo} hitSlop={8}>
             <Body style={styles.snackbarAction}>Undo</Body>
@@ -462,6 +464,7 @@ const SearchResultRow = memo(function SearchResultRow({
   onOpen: (p: Person) => void;
 }) {
   const styles = useThemedStyles(makeStyles);
+  const displayName = useDisplayName();
   const meta = CircleColors[person.circle];
   const detail = person.email || person.phone || person.channelLabel;
   return (
@@ -473,7 +476,7 @@ const SearchResultRow = memo(function SearchResultRow({
       <Avatar id={person.id} initials={person.initials} photoUri={person.photoUri} size={40} />
       <View style={styles.resultText}>
         <Title style={styles.resultName} numberOfLines={1}>
-          {person.name}
+          {displayName(person.name)}
         </Title>
         {detail ? (
           <Muted style={styles.resultMeta} numberOfLines={1}>
@@ -518,6 +521,7 @@ const CircleContactCard = memo(function CircleContactCard({
   onMove,
 }: CardProps) {
   const styles = useThemedStyles(makeStyles);
+  const displayName = useDisplayName();
   const tx = useSharedValue(0);
 
   const hasLeft = closerKey !== null;
@@ -604,7 +608,7 @@ const CircleContactCard = memo(function CircleContactCard({
             <Avatar id={person.id} initials={person.initials} photoUri={person.photoUri} size={40} />
             <View style={styles.cardText}>
               <Title style={styles.cardName} numberOfLines={1}>
-                {person.name}
+                {displayName(person.name)}
               </Title>
               <Muted style={styles.cardMeta} numberOfLines={1}>
                 <Muted style={{ color: CircleColors[person.circle].color, fontWeight: '600' }}>

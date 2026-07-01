@@ -121,6 +121,27 @@ export function nameTokens(raw: string): string[] {
     .filter(Boolean);
 }
 
+/** How a person's name reads on screen — a non-destructive DISPLAY choice. */
+export type NameOrder = 'first-last' | 'last-first';
+
+/**
+ * Render a stored name for display in the chosen order WITHOUT mutating storage.
+ * Splits with `personNameParts` (so "Finnegan, Tara @ Vancouver" is cleaned to
+ * "Tara Finnegan" first), treats the LAST token as the surname and everything
+ * before it as given name(s):
+ *  - 'first-last' → "Tara Finnegan" / "Mary Anne Smith"
+ *  - 'last-first' → "Finnegan, Tara" / "Smith, Mary Anne"
+ * Names it can't confidently split (single token, or nothing left after
+ * cleaning) are returned as the cleaned name unchanged — never reordered.
+ */
+export function formatDisplayName(name: string, order: NameOrder = 'first-last'): string {
+  const parts = personNameParts(name);
+  if (parts.length < 2) return parts[0] ?? name.trim();
+  const surname = parts[parts.length - 1];
+  const given = parts.slice(0, -1).join(' ');
+  return order === 'last-first' ? `${surname}, ${given}` : `${given} ${surname}`;
+}
+
 /**
  * True when `a` and `b` are within a single edit — one insertion, deletion, or
  * substitution ("finnegan" ⇄ "finnigan"). A bounded, early-exiting Levenshtein

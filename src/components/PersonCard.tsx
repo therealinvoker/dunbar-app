@@ -9,6 +9,7 @@ import { RhythmBar } from '@/components/RhythmBar';
 import { Muted, Title } from '@/components/Text';
 import { circleMeta } from '@/data/mock';
 import { addTouchpoint } from '@/data/repository';
+import { useDisplayName } from '@/hooks/use-name-order';
 import { useReachOut } from '@/hooks/use-reach-out';
 import { useColors } from '@/hooks/use-theme';
 import type { Channel, Person } from '@/data/types';
@@ -24,6 +25,7 @@ type Props = {
 export function PersonCard({ person, reachedOut = false, onReachOut }: Props) {
   const router = useRouter();
   const c = useColors();
+  const displayName = useDisplayName();
   const circle = circleMeta(person.circle);
 
   // Text/Call launch the native composer (with add-a-number-on-the-fly) and
@@ -44,7 +46,7 @@ export function PersonCard({ person, reachedOut = false, onReachOut }: Props) {
         onPress={() => router.push(`/person/${person.id}`)}>
         <Avatar id={person.id} initials={person.initials} photoUri={person.photoUri} />
         <View style={styles.headerText}>
-          <Title>{person.name}</Title>
+          <Title>{displayName(person.name)}</Title>
           <View style={styles.meta}>
             <View style={[styles.metaDot, { backgroundColor: circle.color }]} />
             <Muted style={[styles.metaLabel, { color: c.inkSecondary }]}>{circle.label}</Muted>
