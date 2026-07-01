@@ -264,6 +264,20 @@ export default function Circles() {
     [W, onOpen, onMove],
   );
 
+  // One stable renderItem per circle. The neighbour circles (closer/distant) are
+  // fixed by ORDER, so these closures never change identity across DB mutations —
+  // handing each FlatList a stable renderItem so a bump doesn't force every
+  // mounted cell to re-render (which is what froze the list on merge).
+  const circleRenderers = useMemo(
+    () =>
+      ORDER.map((_, index) => {
+        const closerKey = index > 0 ? ORDER[index - 1] : null;
+        const distantKey = index < N - 1 ? ORDER[index + 1] : null;
+        return (info: ListRenderItemInfo<Person>) => renderCard(info, closerKey, distantKey);
+      }),
+    [renderCard, N],
+  );
+
   return (
     <View style={[styles.root, { paddingTop: insets.top + Spacing.lg }]}>
       <View style={styles.searchWrap}>
@@ -383,8 +397,6 @@ export default function Circles() {
             {ORDER.map((key, index) => {
               const meta = CircleColors[key];
               const members = byCircle[key];
-              const closerKey = index > 0 ? ORDER[index - 1] : null;
-              const distantKey = index < N - 1 ? ORDER[index + 1] : null;
               return (
                 <View key={key} style={[styles.page, { width: W }]}>
                   <View style={styles.pageHeader}>
@@ -418,7 +430,7 @@ export default function Circles() {
                     <FlatList
                       data={members}
                       keyExtractor={keyOf}
-                      renderItem={(info) => renderCard(info, closerKey, distantKey)}
+                      renderItem={circleRenderers[index]}
                       getItemLayout={getItemLayout}
                       initialNumToRender={10}
                       maxToRenderPerBatch={10}
@@ -513,7 +525,20 @@ const SearchResultRow = memo(function SearchResultRow({
       </View>
     </Pressable>
   );
-});
+},
+// Every DB mutation hands `usePeople()` a brand-new array of new Person objects,
+// so referential equality always fails. Compare only the fields this row renders
+// so an unrelated bump (e.g. a merge elsewhere) doesn't re-render every result.
+(a, b) =>
+  a.onOpen === b.onOpen &&
+  a.person.id === b.person.id &&
+  a.person.name === b.person.name &&
+  a.person.initials === b.person.initials &&
+  a.person.photoUri === b.person.photoUri &&
+  a.person.circle === b.person.circle &&
+  a.person.email === b.person.email &&
+  a.person.phone === b.person.phone &&
+  a.person.channelLabel === b.person.channelLabel);
 
 type CardProps = {
   person: Person;
@@ -668,7 +693,25 @@ const CircleContactCard = memo(function CircleContactCard({
       />
     </View>
   );
-});
+},
+// `usePeople()` returns fresh Person objects on every DB mutation, so the default
+// shallow compare would re-render all mounted cards (thousands in Network) on any
+// bump — the merge freeze. The neighbour keys / width / handlers are stable, so
+// compare them plus only the person fields this card actually renders.
+(a, b) =>
+  a.closerKey === b.closerKey &&
+  a.distantKey === b.distantKey &&
+  a.width === b.width &&
+  a.onOpen === b.onOpen &&
+  a.onMove === b.onMove &&
+  a.pagerRef === b.pagerRef &&
+  a.person.id === b.person.id &&
+  a.person.name === b.person.name &&
+  a.person.initials === b.person.initials &&
+  a.person.photoUri === b.person.photoUri &&
+  a.person.circle === b.person.circle &&
+  a.person.cadence === b.person.cadence &&
+  a.person.lastContactDays === b.person.lastContactDays);
 
 const makeStyles = (c: Palette) =>
   StyleSheet.create({

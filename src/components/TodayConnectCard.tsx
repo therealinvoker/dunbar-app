@@ -1,5 +1,5 @@
 import { useRouter } from 'expo-router';
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 
 import { Avatar } from '@/components/Avatar';
@@ -34,7 +34,7 @@ type Props = {
  * wired through the shared `useReachOut` hook (which handles add-a-number-on-the-fly
  * and only reports success when the native composer launches).
  */
-export function TodayConnectCard({ person, onReached, onSkip }: Props) {
+export const TodayConnectCard = memo(function TodayConnectCard({ person, onReached, onSkip }: Props) {
   const styles = useThemedStyles(makeStyles);
   const router = useRouter();
   const displayName = useDisplayName();
@@ -148,7 +148,26 @@ export function TodayConnectCard({ person, onReached, onSkip }: Props) {
       />
     </Card>
   );
-}
+},
+// Today keeps the tab mounted, so every DB mutation (merge, touchpoint, circle
+// change) re-runs `usePeople()` and hands this card a fresh Person object. Compare
+// the fields actually rendered so an unrelated bump doesn't re-render the deck.
+// The `onReached` / `onSkip` handlers only retire this same person, so their
+// identity is irrelevant to output and is intentionally excluded from the compare.
+(a, b) =>
+  a.person.id === b.person.id &&
+  a.person.name === b.person.name &&
+  a.person.initials === b.person.initials &&
+  a.person.photoUri === b.person.photoUri &&
+  a.person.circle === b.person.circle &&
+  a.person.cadence === b.person.cadence &&
+  a.person.intervalDays === b.person.intervalDays &&
+  a.person.lastContactDays === b.person.lastContactDays &&
+  a.person.rhythmProgress === b.person.rhythmProgress &&
+  a.person.phone === b.person.phone &&
+  a.person.email === b.person.email &&
+  a.person.channelLabel === b.person.channelLabel &&
+  (a.onSkip == null) === (b.onSkip == null));
 
 const makeStyles = (c: Palette) =>
   StyleSheet.create({
