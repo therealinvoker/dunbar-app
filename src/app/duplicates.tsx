@@ -1,5 +1,5 @@
 import { useRouter } from 'expo-router';
-import { memo, useRef, useState } from 'react';
+import { memo, useCallback, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, type ScrollView, StyleSheet, View } from 'react-native';
 
 import { Avatar } from '@/components/Avatar';
@@ -77,6 +77,10 @@ export default function Duplicates() {
   // Tapping the header title snaps the sheet back to the top (like tapping the
   // iOS status bar), handy after scrolling through a long list of clusters.
   const scrollToTop = () => scrollRef.current?.scrollTo({ y: 0, animated: true });
+
+  // Open a single record's contact card. Stable so the memoized rows/cards
+  // don't re-render on every parent render.
+  const openPerson = useCallback((personId: string) => router.push(`/person/${personId}`), [router]);
 
   const survivorName = (cluster: DuplicateCluster) =>
     cluster.people.find((p) => p.survivor)?.name ?? cluster.name;
@@ -227,6 +231,7 @@ export default function Duplicates() {
                       key={cluster.key}
                       cluster={cluster}
                       onMerge={() => openClusterMerge(cluster)}
+                      onOpenPerson={openPerson}
                     />
                   ))}
                 </View>
@@ -260,6 +265,7 @@ export default function Duplicates() {
                       key={cluster.key}
                       cluster={cluster}
                       onMerge={openSelectedMerge}
+                      onOpenPerson={openPerson}
                     />
                   ))}
                 </View>
@@ -295,9 +301,10 @@ export default function Duplicates() {
 type ClusterProps = {
   cluster: DuplicateCluster;
   onMerge: () => void;
+  onOpenPerson: (id: string) => void;
 };
 
-const ClusterCard = memo(function ClusterCard({ cluster, onMerge }: ClusterProps) {
+const ClusterCard = memo(function ClusterCard({ cluster, onMerge, onOpenPerson }: ClusterProps) {
   const styles = useThemedStyles(makeStyles);
   const isLow = cluster.confidence === 'low';
 
@@ -321,7 +328,7 @@ const ClusterCard = memo(function ClusterCard({ cluster, onMerge }: ClusterProps
 
       <View style={styles.people}>
         {cluster.people.map((p) => (
-          <CandidateRow key={p.id} person={p} />
+          <CandidateRow key={p.id} person={p} onOpen={() => onOpenPerson(p.id)} />
         ))}
       </View>
 
@@ -341,6 +348,8 @@ type CandidateRowProps = {
   /** override the survivor flag — the live "Kept" record for the current selection */
   isKept?: boolean;
   onToggle?: () => void;
+  /** open this record's contact card (tapping the row body) */
+  onOpen?: () => void;
 };
 
 const CandidateRow = memo(function CandidateRow({
@@ -349,6 +358,7 @@ const CandidateRow = memo(function CandidateRow({
   selected = false,
   isKept,
   onToggle,
+  onOpen,
 }: CandidateRowProps) {
   const styles = useThemedStyles(makeStyles);
 
@@ -361,13 +371,10 @@ const CandidateRow = memo(function CandidateRow({
   const kept = isKept ?? person.survivor;
   const dimmed = selectable && !selected;
 
-  const inner = (
+  // The avatar + text block: tapping it always opens the contact card, whether
+  // or not the row also carries a selection checkbox.
+  const body = (
     <>
-      {selectable ? (
-        <View style={[styles.checkbox, selected && styles.checkboxOn]}>
-          {selected ? <Body style={styles.checkboxMark}>✓</Body> : null}
-        </View>
-      ) : null}
       <Avatar id={person.id} initials={person.initials} photoUri={person.photoUri} size={34} />
       <View style={styles.personText}>
         <View style={styles.personNameRow}>
@@ -397,24 +404,47 @@ const CandidateRow = memo(function CandidateRow({
     </>
   );
 
+  // Selectable (suggested-cluster) rows keep the checkbox as the selection
+  // toggle; the body is a separate tap target that opens the card — so opening
+  // and selecting never fight over the same press.
   if (selectable) {
     return (
-      <Pressable
-        onPress={onToggle}
-        accessibilityRole="checkbox"
-        accessibilityState={{ checked: selected }}
-        style={[styles.personRow, dimmed && styles.personRowDeselected]}>
-        {inner}
-      </Pressable>
+      <View style={[styles.personRow, dimmed && styles.personRowDeselected]}>
+        <Pressable
+          onPress={onToggle}
+          accessibilityRole="checkbox"
+          accessibilityState={{ checked: selected }}
+          hitSlop={6}>
+          <View style={[styles.checkbox, selected && styles.checkboxOn]}>
+            {selected ? <Body style={styles.checkboxMark}>✓</Body> : null}
+          </View>
+        </Pressable>
+        <Pressable
+          style={styles.personBody}
+          onPress={onOpen}
+          accessibilityRole="button"
+          accessibilityLabel={`Open ${person.name}`}>
+          {body}
+        </Pressable>
+      </View>
     );
   }
 
-  return <View style={styles.personRow}>{inner}</View>;
+  return (
+    <Pressable
+      style={styles.personRow}
+      onPress={onOpen}
+      accessibilityRole="button"
+      accessibilityLabel={`Open ${person.name}`}>
+      {body}
+    </Pressable>
+  );
 });
 
 type SuggestedProps = {
   cluster: DuplicateCluster;
   onMerge: (ids: string[], keptName: string) => void;
+  onOpenPerson: (id: string) => void;
 };
 
 /**
@@ -423,7 +453,11 @@ type SuggestedProps = {
  * the action merges only the selected ids (min 2), with the "Kept" survivor
  * recomputed live to match what `mergePeopleTx` will choose.
  */
-const SuggestedClusterCard = memo(function SuggestedClusterCard({ cluster, onMerge }: SuggestedProps) {
+const SuggestedClusterCard = memo(function SuggestedClusterCard({
+  cluster,
+  onMerge,
+  onOpenPerson,
+}: SuggestedProps) {
   const styles = useThemedStyles(makeStyles);
   const [selected, setSelected] = useState<Set<string>>(
     () => new Set(cluster.people.map((p) => p.id)),
@@ -476,6 +510,7 @@ const SuggestedClusterCard = memo(function SuggestedClusterCard({ cluster, onMer
             selected={selected.has(p.id)}
             isKept={p.id === survivorId}
             onToggle={() => toggle(p.id)}
+            onOpen={() => onOpenPerson(p.id)}
           />
         ))}
       </View>
@@ -636,6 +671,12 @@ const makeStyles = (c: Palette) =>
       gap: 12,
     },
     personRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+    },
+    personBody: {
+      flex: 1,
       flexDirection: 'row',
       alignItems: 'center',
       gap: 10,
