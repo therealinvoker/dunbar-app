@@ -13,7 +13,7 @@ import { Screen } from '@/components/Screen';
 import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
 import { CircleColors, type Palette, Radius, RING_KEYS, Spacing } from '@/constants/theme';
 import { circleMeta } from '@/data/mock';
-import { addTouchpoint, removeFromCircle, setCircle, setNote } from '@/data/repository';
+import { addTouchpoint, hideContact, removeFromCircle, setCircle, setNote } from '@/data/repository';
 import { usePerson } from '@/hooks/use-dunbar-data';
 import { useReachOut } from '@/hooks/use-reach-out';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
@@ -28,6 +28,7 @@ export default function PersonDetail() {
   const { reachOut, dialog } = useReachOut(person);
 
   const [confirmRemove, setConfirmRemove] = useState(false);
+  const [confirmHide, setConfirmHide] = useState(false);
   const [editingNote, setEditingNote] = useState(false);
   const [noteDraft, setNoteDraft] = useState('');
 
@@ -230,6 +231,29 @@ export default function PersonDetail() {
           ))
         )}
       </Card>
+
+      <Pressable
+        onPress={() => setConfirmHide(true)}
+        style={styles.removeBtn}
+        hitSlop={6}
+        accessibilityRole="button"
+        accessibilityLabel={`Remove ${person.name} permanently`}>
+        <Body style={styles.removeText}>Remove permanently</Body>
+      </Pressable>
+
+      <ConfirmDialog
+        visible={confirmHide}
+        title={`Remove ${person.name} permanently?`}
+        message="They'll be hidden from every circle and list, and we won't add them back if they turn up again in a future import (contacts, calendar, email, messages or a spreadsheet). This can't be undone."
+        confirmLabel="Remove permanently"
+        destructive
+        onCancel={() => setConfirmHide(false)}
+        onConfirm={() => {
+          setConfirmHide(false);
+          void hideContact(person.id);
+          router.back();
+        }}
+      />
 
       <ConfirmDialog
         visible={confirmRemove}
@@ -492,5 +516,15 @@ const makeStyles = (c: Palette) =>
   planAction: {
     marginTop: Spacing.sm,
     paddingVertical: 12,
+  },
+  removeBtn: {
+    alignItems: 'center',
+    marginTop: Spacing.xl,
+    paddingVertical: 12,
+  },
+  removeText: {
+    color: c.accent,
+    fontSize: 14,
+    fontWeight: '600',
   },
   });

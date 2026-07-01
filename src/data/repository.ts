@@ -127,6 +127,7 @@ export function rowToPerson(
     touchpoints: [],
     reps: { texts: row.repsTexts, calls: row.repsCalls, inPerson: row.repsInPerson },
     score: row.score,
+    hidden: row.hidden === 1,
   };
   // Attach the stagger phase for the nudge selectors without widening the public
   // Person type (display fields stay the real "days ago").
@@ -152,7 +153,9 @@ export async function listPeople(): Promise<Person[]> {
   if (!db) return mockPeople();
   const now = Date.now();
   const cadenceDays = getCadenceDaysSync();
-  const rows = db.select().from(schema.people).all();
+  // Permanently-removed people are excluded from every list this feeds
+  // (Today, Circles, cross-circle search, Insights).
+  const rows = db.select().from(schema.people).where(eq(schema.people.hidden, 0)).all();
   return rows.map((r) => rowToPerson(r, now, cadenceDays));
 }
 
@@ -168,7 +171,7 @@ export async function listNewPeople(): Promise<Person[]> {
   const rows = db
     .select()
     .from(schema.people)
-    .where(eq(schema.people.circle, 'network'))
+    .where(and(eq(schema.people.circle, 'network'), eq(schema.people.hidden, 0)))
     .orderBy(desc(schema.people.score), desc(schema.people.createdAt))
     .all();
   return rows.map((r) => rowToPerson(r, now, cadenceDays));
@@ -247,6 +250,71 @@ export async function setContactDetail(
     .set(field === 'phone' ? { phone: trimmed } : { email: trimmed })
     .where(eq(schema.people.id, id))
     .run();
+}
+
+// --- Hide / permanent removal + re-import suppression ---------------------
+
+type IdentityParts = { phone?: string | null; email?: string | null; name?: string | null };
+
+/**
+ * Stable identity keys for a person, used to suppress them on re-import.
+ * Namespaced by kind so a phone can never collide with an email or a name:
+ *  - `phone:<phoneKey>`  — last-10-digits match, robust to country codes
+ *  - `email:<lowercased/trimmed>`
+ *  - `name:<normalized full name>` — only for a real first+last name, since a
+ *    lone first name would wrongly suppress unrelated people who share it.
+ */
+function identityKeys(parts: IdentityParts): string[] {
+  const keys: string[] = [];
+  const pk = phoneKey(parts.phone ?? '');
+  if (pk) keys.push(`phone:${pk}`);
+  const email = parts.email?.trim().toLowerCase();
+  if (email) keys.push(`email:${email}`);
+  const name = normalizeFullName(parts.name ?? '');
+  if (name.includes(' ')) keys.push(`name:${name}`);
+  return keys;
+}
+
+/** Load every suppressed identity key into a Set for fast bulk membership checks. */
+function suppressedKeySet(): Set<string> {
+  if (!db) return new Set();
+  return new Set(db.select().from(schema.suppressedIdentities).all().map((r) => r.key));
+}
+
+/** True when any identity key derived from `parts` is in the suppressed `set`. */
+function anyKeySuppressed(set: Set<string>, parts: IdentityParts): boolean {
+  if (set.size === 0) return false;
+  return identityKeys(parts).some((k) => set.has(k));
+}
+
+/** True when any of the given identity keys was permanently removed by the user. */
+export function isSuppressed(keys: string[]): boolean {
+  if (!db || keys.length === 0) return false;
+  const set = suppressedKeySet();
+  return keys.some((k) => set.has(k));
+}
+
+/**
+ * Permanently remove a person: hide them from every list AND remember their
+ * identity keys so the same person never resurfaces if re-imported from any
+ * source (contacts / calendar / gmail / spreadsheet / messages).
+ */
+export async function hideContact(id: string): Promise<void> {
+  if (!db) return;
+  const row = db.select().from(schema.people).where(eq(schema.people.id, id)).get();
+  if (!row) return;
+  const now = Date.now();
+
+  db.update(schema.people).set({ hidden: 1 }).where(eq(schema.people.id, id)).run();
+
+  for (const key of identityKeys(row)) {
+    const kind = key.slice(0, key.indexOf(':')) as 'phone' | 'email' | 'name';
+    db.insert(schema.suppressedIdentities)
+      .values({ key, kind, createdAt: now })
+      .onConflictDoNothing()
+      .run();
+  }
+  bumpVersion();
 }
 
 /**
@@ -427,6 +495,7 @@ export async function bulkAddPeople(
 ): Promise<number> {
   if (!db || entries.length === 0) return 0;
   const now = Date.now();
+  const suppressed = suppressedKeySet();
   let added = 0;
   for (const e of entries) {
     const note = e.note?.trim() || undefined;
@@ -450,8 +519,13 @@ export async function bulkAddPeople(
       })
       .onConflictDoNothing()
       .run();
-    if (result.changes > 0) added += 1;
-    else if (note) {
+    if (result.changes > 0) {
+      added += 1;
+      // Re-hide a permanently-removed person the moment they're re-imported.
+      if (anyKeySuppressed(suppressed, { name: e.name, phone: e.phone, email: e.email })) {
+        db.update(schema.people).set({ hidden: 1 }).where(eq(schema.people.id, e.id)).run();
+      }
+    } else if (note) {
       // Existing row: import a non-empty note without clobbering a user-entered
       // one with an empty import (empty incoming notes are skipped entirely).
       db.update(schema.people)
@@ -499,6 +573,7 @@ export async function importSpreadsheetPeople(
   if (!db || rows.length === 0) return { added: 0, updated: 0 };
   const database = db;
   const now = Date.now();
+  const suppressed = suppressedKeySet();
   let added = 0;
   let updated = 0;
 
@@ -573,6 +648,10 @@ export async function importSpreadsheetPeople(
       })
       .run();
     added += 1;
+    // Re-hide a permanently-removed person the moment they're re-imported.
+    if (anyKeySuppressed(suppressed, { name, email, phone })) {
+      database.update(schema.people).set({ hidden: 1 }).where(eq(schema.people.id, id)).run();
+    }
   }
 
   return { added, updated };
@@ -603,6 +682,7 @@ export async function importEmailFrequency(
   if (!db || rows.length === 0) return { created: 0, promoted: 0 };
   const database = db;
   const now = Date.now();
+  const suppressed = suppressedKeySet();
 
   const existing = database.select().from(schema.people).all();
   const byEmail = new Map<string, (typeof existing)[number]>();
@@ -649,7 +729,17 @@ export async function importEmailFrequency(
       })
       .onConflictDoNothing()
       .run();
-    if (result.changes > 0) created += 1;
+    if (result.changes > 0) {
+      created += 1;
+      // Re-hide a permanently-removed person the moment they're re-imported.
+      if (anyKeySuppressed(suppressed, { name: display, email })) {
+        database
+          .update(schema.people)
+          .set({ hidden: 1 })
+          .where(eq(schema.people.id, `gmail_${email}`))
+          .run();
+      }
+    }
   }
 
   return { created, promoted };
@@ -680,6 +770,7 @@ export async function recordCalendarMeetings(
   if (!db || meetings.length === 0) return { newMeetings: 0, affectedEmails: [] };
   const database = db;
   const now = Date.now();
+  const suppressed = suppressedKeySet();
 
   // Pick the best display name we've seen for each email this batch (prefer a
   // full name with a space over a bare email local-part).
@@ -691,7 +782,7 @@ export async function recordCalendarMeetings(
 
   for (const [email, name] of bestName) {
     const id = `cal_${email}`;
-    database
+    const inserted = database
       .insert(schema.people)
       .values({
         id,
@@ -707,6 +798,11 @@ export async function recordCalendarMeetings(
       })
       .onConflictDoNothing()
       .run();
+
+    // Re-hide a permanently-removed person the moment they're re-imported.
+    if (inserted.changes > 0 && anyKeySuppressed(suppressed, { name, email })) {
+      database.update(schema.people).set({ hidden: 1 }).where(eq(schema.people.id, id)).run();
+    }
 
     if (name.includes(' ')) {
       database
@@ -935,6 +1031,9 @@ function mergedFields(canon: PersonRow, p: PersonRow): Partial<PersonRow> {
     contactAnchorReal: canon.contactAnchorReal || p.contactAnchorReal ? 1 : 0,
     inContacts: canon.inContacts || p.inContacts ? 1 : 0,
     circleLocked: canon.circleLocked || p.circleLocked ? 1 : 0,
+    // A merge must never resurface a permanently-removed person: if either
+    // side was hidden, the survivor stays hidden.
+    hidden: canon.hidden || p.hidden ? 1 : 0,
     photoUri: canon.photoUri ?? p.photoUri ?? null,
     // Backfill a contact detail the canonical lacks from the duplicate.
     email: canon.email ?? p.email ?? null,
@@ -1290,7 +1389,8 @@ function buildCluster(
  */
 export async function findDuplicateCandidates(): Promise<DuplicateCluster[]> {
   if (!db) return [];
-  const rows = db.select().from(schema.people).all();
+  // Permanently-removed people never appear as merge candidates.
+  const rows = db.select().from(schema.people).where(eq(schema.people.hidden, 0)).all();
 
   // --- HIGH tier: identical normalized full name (first+last only). ---
   const byName = new Map<string, PersonRow[]>();

@@ -42,6 +42,8 @@ export type Person = {
   reps: { texts: number; calls: number; inPerson: number };
   /** unified cross-source closeness score (used to rank the triage inbox) */
   score?: number;
+  /** true when the user permanently removed this person (defaults to false) */
+  hidden?: boolean;
 };
 
 export type NewFriend = {

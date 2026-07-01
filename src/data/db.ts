@@ -45,6 +45,13 @@ CREATE TABLE IF NOT EXISTS people (
   reps_calls INTEGER NOT NULL DEFAULT 0,
   reps_in_person INTEGER NOT NULL DEFAULT 0,
   source TEXT NOT NULL DEFAULT 'seed',
+  hidden INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS suppressed_identities (
+  key TEXT PRIMARY KEY NOT NULL,
+  kind TEXT NOT NULL,
   created_at INTEGER NOT NULL
 );
 
@@ -99,6 +106,7 @@ export function createSchema(): void {
   ensureColumn('people', 'circle_locked', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn('people', 'contact_anchor_real', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn('people', 'contact_note', 'TEXT');
+  ensureColumn('people', 'hidden', 'INTEGER NOT NULL DEFAULT 0');
 }
 
 /** Drop every table so the next schema + seed pass behaves like a fresh install. */
@@ -109,5 +117,6 @@ DROP TABLE IF EXISTS touchpoints;
 DROP TABLE IF EXISTS people;
 DROP TABLE IF EXISTS new_friends;
 DROP TABLE IF EXISTS settings;
+DROP TABLE IF EXISTS suppressed_identities;
 `);
 }

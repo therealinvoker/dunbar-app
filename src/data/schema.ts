@@ -37,6 +37,19 @@ export const people = sqliteTable('people', {
   repsInPerson: integer('reps_in_person').notNull().default(0),
   /** where this person came from: seed | contacts */
   source: text('source').notNull().default('seed'),
+  /** 1 when the user permanently removed this person — hidden from every list and never resurfaced on re-import */
+  hidden: integer('hidden').notNull().default(0),
+  createdAt: integer('created_at').notNull(),
+});
+
+/**
+ * Stable identity keys the user has permanently removed. Any imported person
+ * matching one of these keys is re-hidden instead of resurfacing. Keys are
+ * namespaced by kind: `phone:<phoneKey>`, `email:<lowercased>`, `name:<normalized full name>`.
+ */
+export const suppressedIdentities = sqliteTable('suppressed_identities', {
+  key: text('key').primaryKey(),
+  kind: text('kind').$type<'phone' | 'email' | 'name'>().notNull(),
   createdAt: integer('created_at').notNull(),
 });
 
@@ -71,3 +84,5 @@ export type TouchpointRow = typeof touchpoints.$inferSelect;
 export type TouchpointInsert = typeof touchpoints.$inferInsert;
 export type NewFriendRow = typeof newFriends.$inferSelect;
 export type SettingRow = typeof settings.$inferSelect;
+export type SuppressedIdentityRow = typeof suppressedIdentities.$inferSelect;
+export type SuppressedIdentityInsert = typeof suppressedIdentities.$inferInsert;
