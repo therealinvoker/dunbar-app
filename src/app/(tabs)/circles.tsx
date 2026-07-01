@@ -369,7 +369,11 @@ export default function Circles() {
                       initialNumToRender={10}
                       maxToRenderPerBatch={10}
                       windowSize={7}
-                      removeClippedSubviews
+                      // Must stay off: clipping detaches a row's native view, which
+                      // drops its card drag handler from gesture hit-testing so the
+                      // pager (not the card) wins the swipe on scrolled-in rows.
+                      // windowSize already bounds the mounted rows for large lists.
+                      removeClippedSubviews={false}
                       showsVerticalScrollIndicator={false}
                       contentContainerStyle={[
                         styles.listContent,
