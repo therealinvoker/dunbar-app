@@ -120,3 +120,45 @@ export function nameTokens(raw: string): string[] {
     .map((t) => t.toLowerCase().replace(/[^a-z]/g, ''))
     .filter(Boolean);
 }
+
+/**
+ * True when `a` and `b` are within a single edit — one insertion, deletion, or
+ * substitution ("finnegan" ⇄ "finnigan"). A bounded, early-exiting Levenshtein
+ * (≤ 1): O(n), no allocation, for near-duplicate name-token matching.
+ */
+export function withinOneEdit(a: string, b: string): boolean {
+  if (a === b) return true;
+  const la = a.length;
+  const lb = b.length;
+  if (Math.abs(la - lb) > 1) return false;
+
+  if (la === lb) {
+    // Same length → at most one substitution allowed.
+    let diffs = 0;
+    for (let i = 0; i < la; i += 1) {
+      if (a[i] !== b[i]) {
+        diffs += 1;
+        if (diffs > 1) return false;
+      }
+    }
+    return true;
+  }
+
+  // Lengths differ by one → the shorter must be the longer with one char removed.
+  const short = la < lb ? a : b;
+  const long = la < lb ? b : a;
+  let i = 0;
+  let j = 0;
+  let edited = false;
+  while (i < short.length && j < long.length) {
+    if (short[i] === long[j]) {
+      i += 1;
+      j += 1;
+    } else {
+      if (edited) return false;
+      edited = true;
+      j += 1; // consume the extra char in the longer string
+    }
+  }
+  return true;
+}

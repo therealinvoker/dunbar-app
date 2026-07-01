@@ -6,7 +6,14 @@ import * as schema from '@/data/schema';
 import { PEOPLE, NEW_FRIENDS } from '@/data/mock';
 import { bumpVersion } from '@/data/store';
 import type { Cadence, Channel, NewFriend, Person, Touchpoint } from '@/data/types';
-import { formatRelative, initialsFromName, nameTokens, normalizePhone, phoneKey } from '@/lib/format';
+import {
+  formatRelative,
+  initialsFromName,
+  nameTokens,
+  normalizePhone,
+  phoneKey,
+  withinOneEdit,
+} from '@/lib/format';
 import {
   CADENCE_DAYS,
   DAY_MS,
@@ -1378,6 +1385,47 @@ export type DuplicateCluster = {
 /** Largest bucket we'll do pairwise fuzzy comparison inside — guards O(n²) blowup. */
 const FUZZY_BUCKET_CAP = 60;
 
+/**
+ * Blocking width for the ≤1-edit near-match pass: candidates only get compared
+ * when their sorted-token key shares this many leading letters. Keeps buckets
+ * small (bounded pairwise cost) while still catching a one-letter surname typo
+ * ("finnegantara" and "finnigantara" both block under "finn").
+ */
+const NEAR_MATCH_BLOCK_PREFIX = 4;
+
+/**
+ * Decide whether two multiword names are a LOW/"suggested" near-duplicate: the
+ * SAME name with a single one-letter typo. Compared ORDER-INDEPENDENTLY (tokens
+ * sorted), they must (a) both be first+last (multiword) with the same token
+ * count, (b) differ in exactly ONE token, and (c) that lone differing token is
+ * distinctive (≥ 4 letters on at least one side) and within a single edit.
+ *
+ * Catches "tara finnegan" ⇄ "tara finnigan" (the shared "tara", one edit on the
+ * distinctive "finnegan"). Rejects "jon smith" ⇄ "jan smith" (the edit lands on
+ * the short 3-letter "jon"/"jan") and anyone who merely shares a surname
+ * ("mike johnson" ⇄ "sarah johnson" differ by far more than one edit).
+ */
+function isNearNameMatch(a: NameShape, b: NameShape): boolean {
+  if (!a.multiword || !b.multiword) return false;
+  if (a.tokens.length !== b.tokens.length) return false;
+
+  const ta = [...a.tokens].sort();
+  const tb = [...b.tokens].sort();
+  let diffIndex = -1;
+  for (let i = 0; i < ta.length; i += 1) {
+    if (ta[i] !== tb[i]) {
+      if (diffIndex !== -1) return false; // more than one token differs
+      diffIndex = i;
+    }
+  }
+  if (diffIndex === -1) return false; // identical → already an exact LOW match
+
+  const x = ta[diffIndex];
+  const y = tb[diffIndex];
+  if (Math.max(x.length, y.length) < 4) return false; // edit must be on a distinctive token
+  return withinOneEdit(x, y);
+}
+
 /** Shape a set of duplicate members into a `DuplicateCluster` (shared by both tiers). */
 function buildCluster(
   key: string,
@@ -1533,6 +1581,32 @@ export async function findDuplicateCandidates(): Promise<DuplicateCluster[]> {
   };
   unionExactBuckets((s) => s.compact);
   unionExactBuckets((s) => s.sorted);
+
+  // ≤1-edit near matches: block multiword candidates by a short sorted-token
+  // prefix so a one-letter typo still lands in the same bucket ("finnegantara"
+  // and "finnigantara" both block under "finn"), then union any pair that
+  // passes `isNearNameMatch`. Blocking keeps the pairwise cost bounded and
+  // over-large buckets are skipped (`FUZZY_BUCKET_CAP`). This is the only fuzzy
+  // step, and it stays strictly in the suggested tier.
+  const nearBlocks = new Map<string, PersonRow[]>();
+  for (const p of candidates) {
+    const s = shapes.get(p.id) as NameShape;
+    if (!s.multiword) continue;
+    const key = s.sorted.slice(0, NEAR_MATCH_BLOCK_PREFIX);
+    const block = nearBlocks.get(key);
+    if (block) block.push(p);
+    else nearBlocks.set(key, [p]);
+  }
+  for (const [, members] of nearBlocks) {
+    if (members.length < 2 || members.length > FUZZY_BUCKET_CAP) continue;
+    for (let i = 0; i < members.length; i += 1) {
+      const si = shapes.get(members[i].id) as NameShape;
+      for (let j = i + 1; j < members.length; j += 1) {
+        const sj = shapes.get(members[j].id) as NameShape;
+        if (isNearNameMatch(si, sj)) union(members[i].id, members[j].id);
+      }
+    }
+  }
 
   // Emit each connected component (>= 2 members) as one LOW/suggested cluster.
   const lowGroups = new Map<string, PersonRow[]>();
