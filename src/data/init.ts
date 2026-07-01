@@ -1,5 +1,9 @@
 import { createSchema, dropAllTables } from '@/data/db';
-import { backfillEmailBrackets, backfillEmbeddedEmails } from '@/data/repository';
+import {
+  backfillCalendarDottedNames,
+  backfillEmailBrackets,
+  backfillEmbeddedEmails,
+} from '@/data/repository';
 import { seedIfNeeded } from '@/data/seed';
 import { loadNameOrderSync } from '@/hooks/use-name-order';
 import { loadThemePrefSync } from '@/hooks/use-theme';
@@ -17,6 +21,10 @@ export function initDatabaseSync(): void {
   // Strip email-header angle brackets (`<addr@domain>`) that older imports left
   // on existing rows. Idempotent and bounded by a `LIKE '%<%'`/`'%>%'` prefilter.
   backfillEmailBrackets();
+  // Rewrite calendar people still named by a bare email local-part
+  // ("leah.vanidestine") into a spaced "Leah Vanidestine". Idempotent and
+  // bounded by a `source = 'calendar'` + `NOT LIKE '% %'` prefilter.
+  backfillCalendarDottedNames();
   loadThemePrefSync();
   loadNameOrderSync();
   initialized = true;

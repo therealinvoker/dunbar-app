@@ -234,6 +234,28 @@ export function normalizePersonName(raw: string): string {
 }
 
 /**
+ * Turn an email-local-part style token into a spaced, title-cased name:
+ * "leah.vanidestine" → "Leah Vanidestine", "first_last" → "First Last",
+ * "john.doe2024" → "John Doe". Conservative and pure — leaves anything that
+ * isn't a splittable handle untouched:
+ *  - already-spaced names and anything containing "@" are returned unchanged;
+ *  - the token is split on ".", "_" and "-", each piece stripped of non-letters
+ *    and title-cased;
+ *  - if fewer than two non-empty pieces survive (single-word handles like
+ *    "madonna" or "noreply"), the ORIGINAL input is returned unchanged.
+ */
+export function prettifyLocalPartName(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes(' ') || trimmed.includes('@')) return raw;
+  const parts = trimmed
+    .split(/[._-]/)
+    .map((p) => p.replace(/[^A-Za-z]/g, ''))
+    .filter(Boolean)
+    .map((p) => p[0].toUpperCase() + p.slice(1).toLowerCase());
+  return parts.length < 2 ? raw : parts.join(' ');
+}
+
+/**
  * Lowercase, letters-only MATCH tokens for a person name, in first→last order
  * after cleaning (see `personNameParts`). Sort the result for an
  * order-independent key so "Finnegan, Tara" and "Tara Finnegan" line up.

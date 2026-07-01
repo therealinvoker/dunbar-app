@@ -1,4 +1,4 @@
-import { and, count, desc, eq, gte, inArray, like, max, or, sql } from 'drizzle-orm';
+import { and, count, desc, eq, gte, inArray, like, max, notLike, or, sql } from 'drizzle-orm';
 
 import { CIRCLE_KEYS, CircleColors, type CircleKey } from '@/constants/theme';
 import { db, expoDb } from '@/data/db';
@@ -14,6 +14,7 @@ import {
   normalizeEmail,
   normalizePersonName,
   phoneKey,
+  prettifyLocalPartName,
   toE164,
   withinOneEdit,
 } from '@/lib/format';
@@ -934,7 +935,11 @@ export async function recordCalendarMeetings(
   for (const m of meetings) {
     const email = normalizeEmail(m.email);
     if (!email) continue;
-    const cleaned = normalizePersonName(m.name);
+    let cleaned = normalizePersonName(m.name);
+    // A calendar attendee with no real display name arrives as a bare email
+    // local-part ("leah.vanidestine"); derive a spaced "Leah Vanidestine" so the
+    // prefer-a-name-with-a-space logic below can pick it over the raw handle.
+    if (!cleaned.includes(' ')) cleaned = prettifyLocalPartName(cleaned);
     const cur = bestName.get(email);
     if (!cur || (!cur.includes(' ') && cleaned.includes(' '))) bestName.set(email, cleaned);
   }
@@ -2156,6 +2161,47 @@ export function backfillEmailBrackets(): number {
       const cleaned = normalizeEmail(p.email) ?? null;
       if (cleaned === p.email) continue;
       database.update(schema.people).set({ email: cleaned }).where(eq(schema.people.id, p.id)).run();
+      updated += 1;
+    }
+  });
+
+  if (updated > 0) bumpVersion();
+  return updated;
+}
+
+/**
+ * One-time (idempotent) backfill for existing calendar-imported people whose
+ * name is still a bare email local-part ("leah.vanidestine",
+ * "lindsay.staniforth") because older imports fell back to the address when an
+ * attendee had no display name. A `source = 'calendar'` + `NOT LIKE '% %'`
+ * prefilter bounds the scan to unspaced calendar rows; each is run through
+ * `prettifyLocalPartName` and rewritten (name + recomputed initials) only when
+ * that yields a different, spaced name — single-word handles ("madonna") and
+ * already-clean rows are skipped. Runs in a single transaction and bumps
+ * reactive stores only when something changed. Once rewritten the name contains
+ * a space, so the prefilter excludes it on later launches. Guards a null
+ * db/expoDb like its siblings. Returns the number of rows updated.
+ */
+export function backfillCalendarDottedNames(): number {
+  if (!db || !expoDb) return 0;
+  const database = db;
+
+  const rows = database
+    .select()
+    .from(schema.people)
+    .where(and(eq(schema.people.source, 'calendar'), notLike(schema.people.name, '% %')))
+    .all();
+
+  let updated = 0;
+  expoDb.withTransactionSync(() => {
+    for (const p of rows) {
+      const next = prettifyLocalPartName(p.name);
+      if (next === p.name || !next.includes(' ')) continue;
+      database
+        .update(schema.people)
+        .set({ name: next, initials: initialsFromName(next) })
+        .where(eq(schema.people.id, p.id))
+        .run();
       updated += 1;
     }
   });
