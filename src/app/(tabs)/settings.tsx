@@ -204,7 +204,7 @@ export default function Settings() {
   const gmailInterest = Number(useSetting('interest_gmail') ?? '0');
   const instagramInterest = Number(useSetting('interest_instagram') ?? '0');
 
-  const duplicateClusters = useDuplicateCandidates().length;
+  const duplicateClusters = useDuplicateCandidates().clusters.length;
 
   const [featureRequestOpen, setFeatureRequestOpen] = useState(false);
 

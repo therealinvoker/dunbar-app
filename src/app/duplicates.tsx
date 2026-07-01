@@ -1,6 +1,6 @@
 import { useRouter } from 'expo-router';
 import { memo, useRef, useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 
 import { Avatar } from '@/components/Avatar';
 import { Card } from '@/components/Card';
@@ -16,16 +16,24 @@ import {
   type DuplicateCluster,
 } from '@/data/repository';
 import { useDuplicateCandidates } from '@/hooks/use-dunbar-data';
-import { useThemedStyles } from '@/hooks/use-theme';
+import { useColors, useThemedStyles } from '@/hooks/use-theme';
 
 const SNACKBAR_MS = 4000;
 
 export default function Duplicates() {
   const styles = useThemedStyles(makeStyles);
+  const c = useColors();
   const router = useRouter();
-  const clusters = useDuplicateCandidates();
-  const highClusters = clusters.filter((c) => c.confidence === 'high');
-  const lowClusters = clusters.filter((c) => c.confidence === 'low');
+  const { clusters, loading } = useDuplicateCandidates();
+  const highClusters = clusters.filter((cl) => cl.confidence === 'high');
+  const lowClusters = clusters.filter((cl) => cl.confidence === 'low');
+
+  // Only surface the friendly empty state once the computation has genuinely
+  // finished with zero results. While computing (initial load or a post-merge
+  // recompute), show a loading affordance / keep existing content instead of
+  // flashing "No duplicates".
+  const isComputing = loading && clusters.length === 0;
+  const isEmpty = !loading && clusters.length === 0;
 
   const [pending, setPending] = useState<DuplicateCluster | null>(null);
   const [mergeAllPending, setMergeAllPending] = useState(false);
@@ -77,7 +85,11 @@ export default function Duplicates() {
 
         <Eyebrow>Tidy up</Eyebrow>
         <Display style={styles.headline}>
-          {clusters.length === 0 ? (
+          {isComputing ? (
+            <>
+              Finding <DisplayEm>duplicates…</DisplayEm>
+            </>
+          ) : clusters.length === 0 ? (
             <>
               No duplicates to <DisplayEm>review</DisplayEm>.
             </>
@@ -93,7 +105,12 @@ export default function Duplicates() {
           Combine any real duplicates — we&apos;ll keep every detail and reach-out from each.
         </Muted>
 
-        {clusters.length === 0 ? (
+        {isComputing ? (
+          <Card style={styles.loadingCard}>
+            <ActivityIndicator color={c.accent} />
+            <Muted style={styles.loadingText}>Finding duplicates…</Muted>
+          </Card>
+        ) : isEmpty ? (
           <Card style={styles.emptyCard}>
             <Muted style={styles.emptyText}>
               Nothing to merge right now. We automatically combine high-confidence matches as you
@@ -344,6 +361,16 @@ const makeStyles = (c: Palette) =>
       marginTop: Spacing.sm,
     },
     emptyText: {
+      fontSize: 13.5,
+      lineHeight: 20,
+    },
+    loadingCard: {
+      marginTop: Spacing.sm,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: Spacing.md,
+    },
+    loadingText: {
       fontSize: 13.5,
       lineHeight: 20,
     },
