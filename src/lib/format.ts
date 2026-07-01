@@ -44,6 +44,60 @@ export function phoneKey(raw: string): string {
   return digits.slice(-10);
 }
 
+/**
+ * Best-effort canonical E.164 phone for STORAGE. Conservative — never corrupts:
+ *  - an existing leading "+" is kept, digits after it preserved ("+1 (604)…" → "+16046267072")
+ *  - NANP heuristics for plus-less input: 10 digits → "+1XXXXXXXXXX";
+ *    11 digits starting with "1" → "+1XXXXXXXXXX"
+ *  - anything we can't confidently canonicalize (7-digit local, non-NANP
+ *    plus-less international, empty) falls back to the cleaned digits/string via
+ *    `normalizePhone`, so no information is invented or lost.
+ */
+export function toE164(raw: string): string {
+  if (!raw) return '';
+  const trimmed = raw.trim();
+  const digits = trimmed.replace(/\D/g, '');
+  if (!digits) return normalizePhone(trimmed);
+  if (trimmed.startsWith('+')) return `+${digits}`;
+  if (digits.length === 10) return `+1${digits}`;
+  if (digits.length === 11 && digits.startsWith('1')) return `+${digits}`;
+  return normalizePhone(trimmed);
+}
+
+/**
+ * Prettify a stored phone for DISPLAY. NANP E.164 ("+16046267072") and bare
+ * 10-digit numbers render as "+1 (604) 626-7072". Other "+" international
+ * numbers get a light space-grouped format; anything else falls back to the raw
+ * string unchanged.
+ */
+export function formatPhonePretty(value: string): string {
+  if (!value) return value;
+  const trimmed = value.trim();
+  const digits = trimmed.replace(/\D/g, '');
+
+  const nanp =
+    trimmed.startsWith('+1') && digits.length === 11
+      ? digits.slice(1)
+      : !trimmed.startsWith('+') && digits.length === 10
+        ? digits
+        : '';
+  if (nanp) return `+1 (${nanp.slice(0, 3)}) ${nanp.slice(3, 6)}-${nanp.slice(6)}`;
+
+  // Other international E.164: group the trailing digits in threes for legibility.
+  if (trimmed.startsWith('+') && digits.length >= 8 && digits.length <= 15) {
+    const groups: string[] = [];
+    let rest = digits;
+    while (rest.length > 4) {
+      groups.unshift(rest.slice(-3));
+      rest = rest.slice(0, -3);
+    }
+    groups.unshift(rest);
+    return `+${groups.join(' ')}`;
+  }
+
+  return trimmed;
+}
+
 /** Titles/honorifics dropped from the FRONT of a name before matching. */
 const HONORIFICS = new Set(['mr', 'mrs', 'ms', 'miss', 'dr', 'prof', 'sir', 'madam', 'mx', 'rev', 'fr']);
 

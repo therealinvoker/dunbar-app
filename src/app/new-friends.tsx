@@ -19,6 +19,7 @@ import type { Person } from '@/data/types';
 import { useNewPeople } from '@/hooks/use-dunbar-data';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useThemedStyles } from '@/hooks/use-theme';
+import { formatPhonePretty } from '@/lib/format';
 
 const MAX_VISIBLE = 50;
 const UNDO_MS = 5000;
@@ -125,7 +126,8 @@ type CardProps = {
 const NewPersonCard = memo(function NewPersonCard({ person, onAssign, onOpen }: CardProps) {
   const styles = useThemedStyles(makeStyles);
   const displayName = useDisplayName();
-  const detail = person.email || person.phone || person.channelLabel;
+  const detail =
+    person.email || (person.phone ? formatPhonePretty(person.phone) : '') || person.channelLabel;
 
   return (
     <Card style={styles.row}>

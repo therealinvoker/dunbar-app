@@ -11,8 +11,8 @@ import {
   initialsFromName,
   nameTokens,
   normalizePersonName,
-  normalizePhone,
   phoneKey,
+  toE164,
   withinOneEdit,
 } from '@/lib/format';
 import {
@@ -254,8 +254,10 @@ export async function setContactDetail(
   if (!db) return;
   const trimmed = value.trim();
   if (!trimmed) return;
+  // Store phones canonically (E.164) so display and matching stay consistent.
+  const stored = field === 'phone' ? toE164(trimmed) : trimmed;
   db.update(schema.people)
-    .set(field === 'phone' ? { phone: trimmed } : { email: trimmed })
+    .set(field === 'phone' ? { phone: stored } : { email: stored })
     .where(eq(schema.people.id, id))
     .run();
   // Nudge reactive stores so the detail view + search reflect the edit at once.
@@ -283,7 +285,7 @@ export async function createManualPerson(input: {
   const now = Date.now();
   const id = `manual_${now}_${Math.random().toString(36).slice(2, 8)}`;
   const circle = input.circle ?? 'network';
-  const phone = normalizePhone(input.phone ?? '') || null;
+  const phone = toE164(input.phone ?? '') || null;
   const email = input.email?.trim() || null;
 
   db.insert(schema.people)
@@ -566,7 +568,7 @@ export async function bulkAddPeople(
         circle: 'network',
         cadence: CADENCE_FOR_CIRCLE.network,
         channelLabel: 'from Contacts',
-        phone: e.phone ?? null,
+        phone: e.phone ? toE164(e.phone) : null,
         email: e.email ?? null,
         photoUri: e.photoUri ?? null,
         contactNote: note ?? null,
@@ -638,7 +640,7 @@ export async function importSpreadsheetPeople(
   for (const r of rows) {
     const name = r.name.trim();
     const email = r.email?.trim().toLowerCase() || undefined;
-    const phone = normalizePhone(r.phone ?? '') || undefined;
+    const phone = toE164(r.phone ?? '') || undefined;
     if (!name && !email && !phone) continue;
 
     const basis =
@@ -1748,6 +1750,29 @@ function mergePeopleTx(ids: string[]): string | undefined {
   });
 
   return canon.id;
+}
+
+/**
+ * One-time backfill: rewrite every stored `phone` to its canonical E.164 form
+ * (`toE164`), skipping rows with no phone or whose value is already canonical.
+ * `phoneKey`-based matching is unaffected (it uses the last 10 digits either
+ * way), so this never changes dedupe/anchor behavior. Bumps reactive stores
+ * when anything changed. Returns the number of phone numbers rewritten.
+ */
+export async function normalizeAllPhones(): Promise<number> {
+  if (!db) return 0;
+  const rows = db.select().from(schema.people).all();
+  let changed = 0;
+  for (const p of rows) {
+    if (!p.phone) continue;
+    const next = toE164(p.phone);
+    if (next && next !== p.phone) {
+      db.update(schema.people).set({ phone: next }).where(eq(schema.people.id, p.id)).run();
+      changed += 1;
+    }
+  }
+  if (changed > 0) bumpVersion();
+  return changed;
 }
 
 /** How many people currently originate from the calendar import. */

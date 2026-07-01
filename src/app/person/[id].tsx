@@ -26,6 +26,7 @@ import { usePerson } from '@/hooks/use-dunbar-data';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useReachOut } from '@/hooks/use-reach-out';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
+import { formatPhonePretty } from '@/lib/format';
 import { daysOverdue, isOverdue } from '@/lib/rhythm';
 
 export default function PersonDetail() {
@@ -122,7 +123,7 @@ export default function PersonDetail() {
           <Muted style={styles.contactLabel}>Phone</Muted>
           {person.phone ? (
             <Body style={styles.contactValue} numberOfLines={1}>
-              {person.phone}
+              {formatPhonePretty(person.phone)}
             </Body>
           ) : (
             <Body style={styles.contactPlaceholder}>Add phone</Body>

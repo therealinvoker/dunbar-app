@@ -43,6 +43,7 @@ import { setCircle } from '@/data/repository';
 import { usePeople } from '@/hooks/use-dunbar-data';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
+import { formatPhonePretty } from '@/lib/format';
 import type { Person } from '@/data/types';
 
 /** Page order, left → right = closest → most distant. */
@@ -466,7 +467,8 @@ const SearchResultRow = memo(function SearchResultRow({
   const styles = useThemedStyles(makeStyles);
   const displayName = useDisplayName();
   const meta = CircleColors[person.circle];
-  const detail = person.email || person.phone || person.channelLabel;
+  const detail =
+    person.email || (person.phone ? formatPhonePretty(person.phone) : '') || person.channelLabel;
   return (
     <Pressable
       style={styles.resultRow}

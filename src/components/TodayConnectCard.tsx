@@ -14,6 +14,7 @@ import type { Person } from '@/data/types';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { type ReachChannel, useReachOut } from '@/hooks/use-reach-out';
 import { useThemedStyles } from '@/hooks/use-theme';
+import { formatPhonePretty } from '@/lib/format';
 import { deriveNote } from '@/lib/rhythm';
 
 type Props = {
@@ -85,7 +86,7 @@ export function TodayConnectCard({ person, onReached }: Props) {
             <View style={styles.contactRow}>
               <Muted style={styles.contactLabel}>Phone</Muted>
               <Body selectable style={styles.contactValue} numberOfLines={1}>
-                {person.phone}
+                {formatPhonePretty(person.phone)}
               </Body>
             </View>
           ) : null}

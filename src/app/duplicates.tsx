@@ -12,13 +12,14 @@ import {
   mergeAllDuplicateCandidates,
   mergeAllSuggestedCandidates,
   mergePeople,
+  normalizeAllPhones,
   type DuplicateCandidate,
   type DuplicateCluster,
 } from '@/data/repository';
 import { useDuplicateCandidates } from '@/hooks/use-dunbar-data';
 import { useDisplayName, useNameOrder } from '@/hooks/use-name-order';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
-import { type NameOrder } from '@/lib/format';
+import { formatPhonePretty, type NameOrder } from '@/lib/format';
 
 const SNACKBAR_MS = 4000;
 
@@ -91,6 +92,17 @@ export default function Duplicates() {
     setToast(message);
     if (toastTimer.current) clearTimeout(toastTimer.current);
     toastTimer.current = setTimeout(() => setToast(null), SNACKBAR_MS);
+  };
+
+  // One-time backfill: canonicalize every stored phone to E.164. Non-destructive
+  // and idempotent, so it's safe to run repeatedly.
+  const cleanUpPhones = async () => {
+    const changed = await normalizeAllPhones();
+    showToast(
+      changed > 0
+        ? `Normalized ${changed} phone ${changed === 1 ? 'number' : 'numbers'}`
+        : 'Phone numbers already tidy',
+    );
   };
 
   // Confident cluster: an all-or-nothing merge of every record in it.
@@ -192,6 +204,21 @@ export default function Duplicates() {
         </Muted>
 
         <NameOrderSection />
+
+        <Card padded={false} style={styles.phoneCard}>
+          <View style={styles.phoneHeader}>
+            <Title style={styles.phoneTitle}>Phone numbers</Title>
+            <Muted style={styles.phoneSub}>
+              Rewrite saved numbers to one clean format, e.g. +1 (604) 626-7072.
+            </Muted>
+          </View>
+          <Pressable
+            onPress={cleanUpPhones}
+            style={styles.phoneButton}
+            accessibilityRole="button">
+            <Body style={styles.phoneButtonText}>Clean up phone numbers</Body>
+          </Pressable>
+        </Card>
 
         {isComputing ? (
           <Card style={styles.loadingCard}>
@@ -371,7 +398,7 @@ const CandidateRow = memo(function CandidateRow({
   if (person.messageCount > 0) facts.push(`${person.messageCount} msgs`);
   if (person.emailCount > 0) facts.push(`${person.emailCount} emails`);
   facts.push(person.source);
-  const detail = person.email || person.phone;
+  const detail = person.email || (person.phone ? formatPhonePretty(person.phone) : undefined);
   const kept = isKept ?? person.survivor;
   const dimmed = selectable && !selected;
 
@@ -624,6 +651,39 @@ const makeStyles = (c: Palette) =>
     },
     segmentTextActive: {
       color: c.white,
+    },
+    phoneCard: {
+      overflow: 'hidden',
+      marginBottom: Spacing.xl,
+    },
+    phoneHeader: {
+      paddingHorizontal: 15,
+      paddingTop: 14,
+      paddingBottom: 4,
+      gap: 3,
+    },
+    phoneTitle: {
+      fontSize: 15,
+    },
+    phoneSub: {
+      fontSize: 12.5,
+      color: c.muted,
+    },
+    phoneButton: {
+      alignItems: 'center',
+      marginHorizontal: 15,
+      marginTop: 8,
+      marginBottom: 15,
+      paddingVertical: 11,
+      borderRadius: Radius.sm,
+      borderWidth: 1,
+      borderColor: c.borderStrong,
+      backgroundColor: c.surface,
+    },
+    phoneButtonText: {
+      fontSize: 13,
+      fontWeight: '600',
+      color: c.ink,
     },
     grabberHit: {
       position: 'absolute',

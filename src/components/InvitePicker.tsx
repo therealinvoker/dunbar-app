@@ -24,6 +24,7 @@ import { usePeople } from '@/hooks/use-dunbar-data';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useThemedStyles } from '@/hooks/use-theme';
 import { captureEvent, getOrCreateAnonId } from '@/lib/analytics';
+import { formatPhonePretty } from '@/lib/format';
 import {
   buildInviteUrl,
   buildMailtoUrl,
@@ -246,7 +247,7 @@ export function InvitePicker({ visible, onClose }: Props) {
                   <Title style={styles.sheetOptionText}>Text</Title>
                   {choosing.phone ? (
                     <Muted style={styles.sheetOptionMeta} numberOfLines={1}>
-                      {choosing.phone}
+                      {formatPhonePretty(choosing.phone)}
                     </Muted>
                   ) : null}
                 </Pressable>

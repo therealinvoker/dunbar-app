@@ -31,6 +31,7 @@ import type { Person } from '@/data/types';
 import { usePeople } from '@/hooks/use-dunbar-data';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useThemedStyles } from '@/hooks/use-theme';
+import { formatPhonePretty } from '@/lib/format';
 import { syncDailyNudgeFromSettings } from '@/lib/notifications';
 
 /** Folders shown on the review screen — every group, Network (unsorted) last. */
@@ -200,7 +201,8 @@ const ReviewPersonCard = memo(function ReviewPersonCard({ person }: { person: Pe
   const styles = useThemedStyles(makeStyles);
   const router = useRouter();
   const displayName = useDisplayName();
-  const detail = person.email || person.phone || person.channelLabel;
+  const detail =
+    person.email || (person.phone ? formatPhonePretty(person.phone) : '') || person.channelLabel;
   const [confirmRemove, setConfirmRemove] = useState(false);
 
   const onSegmentPress = (opt: CircleKey) => {
