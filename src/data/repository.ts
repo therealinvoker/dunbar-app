@@ -1585,6 +1585,22 @@ export async function setSetting(key: string, value: string): Promise<void> {
     .run();
 }
 
+/** Settings key holding the running count of invites the user has sent. */
+export const INVITES_SENT_SETTING = 'invites_sent';
+
+/**
+ * Increment the persisted "invites sent" counter and return the new total.
+ * Bumps the reactive store so the Settings invite card count updates
+ * immediately. Call this ONLY once an invite has actually launched.
+ */
+export async function recordInviteSent(): Promise<number> {
+  const current = Number((await getSetting(INVITES_SENT_SETTING)) ?? '0');
+  const next = (Number.isFinite(current) ? current : 0) + 1;
+  await setSetting(INVITES_SENT_SETTING, String(next));
+  bumpVersion();
+  return next;
+}
+
 /** Per-circle reach-out interval days, merged over defaults (sync, for rhythm). */
 export function getCadenceDaysSync(): CadenceDays {
   return readCadenceDays(getSettingSync(CADENCE_DAYS_SETTING));

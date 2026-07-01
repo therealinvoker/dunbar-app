@@ -5,6 +5,7 @@ import { Alert, Platform, Pressable, Share, StyleSheet, View } from 'react-nativ
 
 import { Card } from '@/components/Card';
 import { InputDialog } from '@/components/InputDialog';
+import { InvitePicker } from '@/components/InvitePicker';
 import { Screen } from '@/components/Screen';
 import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
 import { CIRCLE_KEYS, CircleColors, type CircleKey, type Palette, Radius, Spacing } from '@/constants/theme';
@@ -206,7 +207,10 @@ export default function Settings() {
 
   const duplicateClusters = useDuplicateCandidates().clusters.length;
 
+  const invitesSent = Number(useSetting('invites_sent') ?? '0');
+
   const [featureRequestOpen, setFeatureRequestOpen] = useState(false);
+  const [inviteOpen, setInviteOpen] = useState(false);
 
   // Cadence is governed by the per-circle rhythm now; nudges run unless paused.
   useEffect(() => {
@@ -267,6 +271,26 @@ export default function Settings() {
     <Screen tabBarPadding contentStyle={styles.content}>
       <Eyebrow>Dunbar</Eyebrow>
       <Display style={styles.headline}>Settings</Display>
+
+      <Pressable
+        onPress={() => setInviteOpen(true)}
+        accessibilityRole="button"
+        accessibilityLabel="Invite a friend">
+        <Card style={styles.inviteCard}>
+          <View style={styles.inviteIcon}>
+            <Body style={styles.inviteIconGlyph}>＋</Body>
+          </View>
+          <View style={styles.inviteText}>
+            <Title style={styles.inviteTitle}>Invite a friend</Title>
+            <Muted style={styles.inviteSub}>
+              {invitesSent > 0
+                ? `You've invited ${invitesSent} ${invitesSent === 1 ? 'friend' : 'friends'}`
+                : 'Share Dunbar with someone you care about'}
+            </Muted>
+          </View>
+          <Body style={styles.inviteChevron}>›</Body>
+        </Card>
+      </Pressable>
 
       <Eyebrow style={styles.sectionLabel}>Your data</Eyebrow>
       <SettingsGroup
@@ -363,6 +387,8 @@ export default function Settings() {
         onCancel={() => setFeatureRequestOpen(false)}
         onSubmit={submitFeatureRequest}
       />
+
+      <InvitePicker visible={inviteOpen} onClose={() => setInviteOpen(false)} />
     </Screen>
   );
 }
@@ -374,6 +400,44 @@ const makeStyles = (c: Palette) =>
   },
   headline: {
     marginTop: Spacing.xs,
+  },
+  inviteCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    padding: 16,
+    marginTop: Spacing.lg,
+    borderColor: c.accentSoft,
+  },
+  inviteIcon: {
+    width: 44,
+    height: 44,
+    borderRadius: Radius.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: c.accent,
+  },
+  inviteIconGlyph: {
+    color: c.white,
+    fontSize: 24,
+    lineHeight: 28,
+    fontWeight: '600',
+  },
+  inviteText: {
+    flex: 1,
+    gap: 3,
+  },
+  inviteTitle: {
+    fontSize: 16,
+    color: c.accent,
+  },
+  inviteSub: {
+    fontSize: 12.5,
+  },
+  inviteChevron: {
+    color: c.faintest,
+    fontSize: 22,
+    marginTop: -2,
   },
   sectionLabel: {
     marginTop: Spacing.xl,
