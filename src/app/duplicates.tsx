@@ -3,13 +3,13 @@ import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useSta
 import {
   ActivityIndicator,
   Keyboard,
-  LayoutAnimation,
   Pressable,
   type ScrollView,
   StyleSheet,
   TextInput,
   View,
 } from 'react-native';
+import Animated, { FadeIn, FadeOut, LinearTransition } from 'react-native-reanimated';
 
 import { Avatar } from '@/components/Avatar';
 import { Card } from '@/components/Card';
@@ -251,15 +251,13 @@ export default function Duplicates() {
       // Drop any toast from a prior merge up front so it can't sit over the list
       // (or block the next merge) while this one runs.
       dismissToast();
-      // Animate the card out (and neighbours sliding up) instead of an abrupt
-      // pop, and show the toast immediately — the Undo action is attached once
-      // the merge resolves a moment later, so there's no perceived lag.
-      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+      // Hide the card (its Animated.View wrapper fades/collapses out) and show
+      // the toast immediately — the Undo action is attached once the merge
+      // resolves a moment later, so there's no perceived lag.
       removeClusterKey(clusterKey);
       showToast(message);
       const result = await mergePeopleWithUndo(ids);
       if (!result) {
-        LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
         restoreClusterKey(clusterKey);
         dismissToast();
         return;
@@ -442,12 +440,17 @@ export default function Duplicates() {
 
                 <View style={styles.cards}>
                   {visibleHigh.map((cluster) => (
-                    <ClusterCard
+                    <Animated.View
                       key={cluster.key}
-                      cluster={cluster}
-                      onMerge={openClusterMerge}
-                      onOpenPerson={openPerson}
-                    />
+                      entering={FadeIn.duration(160)}
+                      exiting={FadeOut.duration(180)}
+                      layout={LinearTransition.duration(200)}>
+                      <ClusterCard
+                        cluster={cluster}
+                        onMerge={openClusterMerge}
+                        onOpenPerson={openPerson}
+                      />
+                    </Animated.View>
                   ))}
                 </View>
               </View>
@@ -480,12 +483,17 @@ export default function Duplicates() {
 
                 <View style={styles.cards}>
                   {visibleLow.map((cluster) => (
-                    <SuggestedClusterCard
+                    <Animated.View
                       key={cluster.key}
-                      cluster={cluster}
-                      onMerge={openSelectedMerge}
-                      onOpenPerson={openPerson}
-                    />
+                      entering={FadeIn.duration(160)}
+                      exiting={FadeOut.duration(180)}
+                      layout={LinearTransition.duration(200)}>
+                      <SuggestedClusterCard
+                        cluster={cluster}
+                        onMerge={openSelectedMerge}
+                        onOpenPerson={openPerson}
+                      />
+                    </Animated.View>
                   ))}
                 </View>
               </View>
@@ -564,7 +572,7 @@ const ClusterCard = memo(function ClusterCard({ cluster, onMerge, onOpenPerson }
         onPress={() => onMerge(cluster)}
         style={styles.mergeBtn}
         accessibilityRole="button">
-        <Body style={styles.mergeBtnText}>Merge into one</Body>
+        <Body style={styles.mergeBtnText}>Merge</Body>
       </Pressable>
     </Card>
   );
