@@ -20,6 +20,7 @@ import type { Person } from '@/data/types';
 import { usePeople } from '@/hooks/use-dunbar-data';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
+import { prepareImageAttachment, resolveAttachmentNaming } from '@/lib/attachment';
 import {
   describeReach,
   FIRST_NAME_TOKEN,
@@ -38,8 +39,13 @@ const MODE_OPTIONS: { key: SendMode; label: string }[] = [
 
 const VALID_CIRCLES = new Set<string>(Object.keys(CircleColors));
 
-/** A photo chosen for the broadcast; kept minimal for both SMS + Mail attachment APIs. */
-type PhotoAsset = { uri: string; mimeType?: string; fileName?: string | null };
+/**
+ * A photo chosen for the broadcast, already prepared for both the SMS + Mail
+ * attachment APIs: `uri` is a stable, readable `file://` copy and `mimeType` /
+ * `filename` are guaranteed consistent. `displayName` is the original picker
+ * name, kept only for the on-screen label.
+ */
+type PhotoAsset = { uri: string; mimeType: string; filename: string; displayName?: string | null };
 
 /** Where the screen is in the broadcast lifecycle. */
 type Phase = 'compose' | 'running' | 'done';
@@ -96,7 +102,17 @@ export default function MessageCircle() {
     }).catch(() => null);
     if (res && !res.canceled && res.assets?.[0]) {
       const a = res.assets[0];
-      setImage({ uri: a.uri, mimeType: a.mimeType, fileName: a.fileName });
+      const picked = { uri: a.uri, mimeType: a.mimeType, fileName: a.fileName };
+      // Copy the picked image into the persistent document dir so the native
+      // composer can still read it on every member of the run. If the copy
+      // fails (e.g. web), fall back to the raw asset with consistent naming.
+      const prepared = await prepareImageAttachment(picked).catch(() => null);
+      if (prepared) {
+        setImage({ ...prepared, displayName: a.fileName });
+      } else {
+        const { mimeType, filename } = resolveAttachmentNaming(picked);
+        setImage({ uri: a.uri, mimeType, filename, displayName: a.fileName });
+      }
     }
   };
 
@@ -142,8 +158,8 @@ export default function MessageCircle() {
                 attachments: [
                   {
                     uri: image.uri,
-                    mimeType: image.mimeType ?? 'image/jpeg',
-                    filename: image.fileName ?? 'photo.jpg',
+                    mimeType: image.mimeType,
+                    filename: image.filename,
                   },
                 ],
               }
@@ -274,7 +290,7 @@ export default function MessageCircle() {
                 <View style={styles.photoRow}>
                   <Image source={{ uri: image.uri }} style={styles.thumb} />
                   <Muted style={styles.photoName} numberOfLines={1}>
-                    {image.fileName ?? 'Attached photo'}
+                    {image.displayName ?? image.filename}
                   </Muted>
                   <Pressable
                     onPress={() => setImage(null)}
