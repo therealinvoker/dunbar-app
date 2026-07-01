@@ -209,6 +209,7 @@ export default function Connect() {
   useEffect(() => {
     if (!mailResponse) return;
     if (mailResponse.type !== 'success') {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- reset the auth tile in response to an external OAuth redirect result
       setOne('mail_gmail', 'idle');
       return;
     }
@@ -260,6 +261,7 @@ export default function Connect() {
   useEffect(() => {
     if (!calResponse) return;
     if (calResponse.type !== 'success') {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- reset the auth tile in response to an external OAuth redirect result
       setOne('cal_gmail', 'idle');
       return;
     }

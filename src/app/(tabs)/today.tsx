@@ -75,9 +75,12 @@ export default function Today() {
   // back "in rhythm") or changing a circle doesn't re-filter the daily cards out
   // from under the user. Keyed by calendar day, so the next day recomputes.
   const dailySnap = useRef<{ day: string; ids: string[] } | null>(null);
+  // eslint-disable-next-line react-hooks/refs -- deliberate per-day frozen snapshot cached in a ref; recomputed only on day change
   if (dailySnap.current?.day !== today && nudges.length > 0) {
+    // eslint-disable-next-line react-hooks/refs -- deliberate per-day frozen snapshot cached in a ref; recomputed only on day change
     dailySnap.current = { day: today, ids: nudges.map((p) => p.id) };
   }
+  // eslint-disable-next-line react-hooks/refs -- read the frozen daily snapshot; falls back to a stable empty array until data loads
   const dailyIds = dailySnap.current?.day === today ? dailySnap.current.ids : NO_IDS;
 
   // Freeze the full reconnect ORDER (all eligible people, most-due first) once
@@ -85,9 +88,12 @@ export default function Today() {
   // including a circle change that alters someone's cadence — never reorders or
   // vanishes a card; we page through this order lazily and hydrate display live.
   const feedSnap = useRef<{ day: string; ids: string[] } | null>(null);
+  // eslint-disable-next-line react-hooks/refs -- deliberate per-day frozen reconnect order cached in a ref; recomputed only on day change
   if (feedSnap.current?.day !== today && allPeople.length > 0) {
+    // eslint-disable-next-line react-hooks/refs -- deliberate per-day frozen reconnect order cached in a ref; recomputed only on day change
     feedSnap.current = { day: today, ids: selectReconnectFeed(allPeople).map((p) => p.id) };
   }
+  // eslint-disable-next-line react-hooks/refs -- read the frozen reconnect order; falls back to a stable empty array until data loads
   const feedOrder = feedSnap.current?.day === today ? feedSnap.current.ids : NO_IDS;
 
   // People actioned (successfully reached out to) this session — their card is
@@ -127,6 +133,7 @@ export default function Today() {
   );
 
   // Today's daily contacts: frozen membership, hydrated live, minus actioned.
+  // eslint-disable-next-line react-hooks/refs -- dailyIds derives from the frozen daily snapshot ref, memoized by value
   const dailyExclude = useMemo(() => new Set(dailyIds), [dailyIds]);
   // Live-exclude anyone whose CURRENT effective rhythm is "Never" (interval <= 0)
   // — e.g. just moved to the Network circle — even though membership is frozen.
@@ -134,6 +141,7 @@ export default function Today() {
   // this never retires a card the user merely reached out to; the freeze holds.
   const remainingDaily = useMemo(
     () =>
+      // eslint-disable-next-line react-hooks/refs -- dailyIds derives from the frozen daily snapshot ref, memoized by value
       dailyIds
         .map((id) => liveById.get(id))
         .filter(
@@ -149,6 +157,7 @@ export default function Today() {
   // e.g. just moved to Network, since the frozen order can't reflect that shift.
   const feedEligibleIds = useMemo(
     () =>
+      // eslint-disable-next-line react-hooks/refs -- feedOrder derives from the frozen reconnect-order ref, memoized by value
       feedOrder.filter((id) => {
         const live = liveById.get(id);
         return (
@@ -211,8 +220,11 @@ export default function Today() {
   useEffect(() => {
     const max = Math.max(0, N - 1);
     if (page > max) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- clamp current page after the deck shrinks
       setPage(max);
+      // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
       reportedPage.value = max;
+      // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
       tx.value = withTiming(-max * W, { duration: 220 });
     }
   }, [N, page, W, reportedPage, tx]);
@@ -223,6 +235,7 @@ export default function Today() {
     if (feedExhausted) return;
     const lastFeedPage = remainingDaily.length + feedVisible.length;
     if (page >= lastFeedPage - FEED_LOOKAHEAD) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- grow the lazily-hydrated feed window as the user pages toward the end
       setFeedCount((c) => Math.min(feedEligibleIds.length, c + FEED_BATCH));
     }
   }, [page, feedExhausted, feedEligibleIds.length, remainingDaily.length, feedVisible.length]);
@@ -233,12 +246,15 @@ export default function Today() {
         .activeOffsetX([-20, 20])
         .failOffsetY([-18, 18])
         .onStart(() => {
+          // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
           startTx.value = tx.value;
         })
         .onUpdate((e) => {
+          // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
           tx.value = clamp(startTx.value + e.translationX, -(N - 1) * W, 0);
           const live = Math.round(-tx.value / W);
           if (live !== reportedPage.value) {
+            // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
             reportedPage.value = live;
             runOnJS(setPage)(live);
           }
@@ -249,7 +265,9 @@ export default function Today() {
           if (e.velocityX < -FLING_VELOCITY) target = Math.ceil(current);
           else if (e.velocityX > FLING_VELOCITY) target = Math.floor(current);
           target = Math.max(0, Math.min(N - 1, target));
+          // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
           tx.value = withTiming(-target * W, { duration: 240 });
+          // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
           if (target !== reportedPage.value) reportedPage.value = target;
           runOnJS(setPage)(target);
         }),
@@ -274,7 +292,9 @@ export default function Today() {
     setFeedCount(FEED_BATCH);
     const firstFeedPage = remainingDaily.length + 1;
     setPage(firstFeedPage);
+    // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
     reportedPage.value = firstFeedPage;
+    // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
     tx.value = withTiming(-firstFeedPage * W, { duration: 240 });
   }, [dailyExclude, today, remainingDaily.length, reportedPage, tx, W]);
 

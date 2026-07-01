@@ -19,6 +19,7 @@ export function ImportBanner() {
   const [hidden, setHidden] = useState(false);
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- banner visibility syncs to external calendar-sync status transitions
     if (status === 'running') setHidden(false);
     if (status === 'done' || status === 'error') {
       const t = setTimeout(() => {

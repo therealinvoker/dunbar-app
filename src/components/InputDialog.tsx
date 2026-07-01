@@ -53,6 +53,7 @@ export function InputDialog({
 
   // Reset the field each time the dialog is (re)opened.
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- intentionally reset the field to initialValue when the dialog (re)opens
     if (visible) setValue(initialValue);
   }, [visible, initialValue]);
 

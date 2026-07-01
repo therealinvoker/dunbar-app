@@ -105,7 +105,7 @@ export default function ImportFromMac() {
             <View style={[styles.badge, { backgroundColor: c.accent }]}>
               <Display style={styles.badgeMark}>!</Display>
             </View>
-            <Eyebrow>Couldn't import</Eyebrow>
+            <Eyebrow>Couldn&apos;t import</Eyebrow>
             <Display style={styles.headline}>
               Something went <DisplayEm>wrong.</DisplayEm>
             </Display>

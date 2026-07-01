@@ -147,7 +147,9 @@ export default function Circles() {
     (p: number) => {
       const clamped = Math.max(0, Math.min(N - 1, p));
       setPage(clamped);
+      // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
       reportedPage.value = clamped;
+      // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
       tx.value = withTiming(-clamped * W, { duration: 260 });
     },
     [N, W, tx, reportedPage],
@@ -231,6 +233,7 @@ export default function Circles() {
 
   // Row pan keeps the ref so contact-card drags can block it; the header pan is a
   // separate detector over the top area (no cards there, so nothing to block).
+  // eslint-disable-next-line react-hooks/refs -- gesture ref is attached via withRef, not read during render
   const pagerPan = useMemo(() => makePagerPan().withRef(pagerRef), [makePagerPan]);
   const headerPan = useMemo(() => makePagerPan(), [makePagerPan]);
 
@@ -594,10 +597,12 @@ const CircleContactCard = memo(function CircleContactCard({
           // Rubber-band when there's no circle to move to on that side.
           if (x > 0 && !hasRight) x = x * 0.22;
           if (x < 0 && !hasLeft) x = x * 0.22;
+          // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
           tx.value = x;
         })
         .onEnd((e) => {
           if (e.translationX > COMMIT_THRESHOLD && hasRight && distantKey) {
+            // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
             tx.value = withTiming(width, { duration: 200 }, () => {
               runOnJS(onMove)(pid, pfrom, pname, distantKey);
             });
@@ -684,6 +689,7 @@ const CircleContactCard = memo(function CircleContactCard({
         destructive
         onCancel={() => {
           setConfirmDelete(false);
+          // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
           tx.value = withSpring(0, { damping: 18, stiffness: 220 });
         }}
         onConfirm={() => {

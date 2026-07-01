@@ -23,6 +23,7 @@ export function NewPeopleToast() {
 
   useEffect(() => {
     if (!notice) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- reveal toast in response to an external new-people notice
     setHidden(false);
     const t = setTimeout(() => setHidden(true), VISIBLE_MS);
     return () => clearTimeout(t);

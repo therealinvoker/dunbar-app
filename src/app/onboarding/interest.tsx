@@ -31,13 +31,13 @@ export default function Interest() {
           <Display style={styles.checkMark}>✓</Display>
         </Animated.View>
         <Animated.View entering={FadeInDown.delay(180).duration(500)} style={styles.copy}>
-          <Eyebrow>You're on the list</Eyebrow>
+          <Eyebrow>You&apos;re on the list</Eyebrow>
           <Display style={styles.headline}>
             Thanks for your <DisplayEm>interest.</DisplayEm>
           </Display>
           <Body style={styles.body}>
-            {name} sync isn't ready yet — but noting your interest helps us decide what to build
-            next. We'll let you know the moment it's available.
+            {name} sync isn&apos;t ready yet — but noting your interest helps us decide what to build
+            next. We&apos;ll let you know the moment it&apos;s available.
           </Body>
         </Animated.View>
       </View>

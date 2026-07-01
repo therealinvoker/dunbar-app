@@ -132,6 +132,7 @@ export default function Duplicates() {
   // recompute lands); an Undo or a no-op merge explicitly clears its key so the
   // card can reappear.
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- prune the optimistic removed-keys set to stay in lockstep with the rendered deferred list
     setRemovedKeys((prev) => {
       if (prev.size === 0) return prev;
       const present = new Set(deferredClusters.map((cl) => cl.key));

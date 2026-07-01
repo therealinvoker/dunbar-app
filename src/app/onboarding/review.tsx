@@ -72,6 +72,7 @@ export default function Review() {
   // permanently hidden. Reset whenever the filter changes.
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- reset the lazy window when the deferred search query changes
     setVisibleCount(PAGE_SIZE);
   }, [q]);
 

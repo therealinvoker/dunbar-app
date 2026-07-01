@@ -68,6 +68,7 @@ function useDbValueWithStatus<T>(
 
   useEffect(() => {
     let alive = true;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- signal loading before the deferred, version-triggered DB read
     setLoading(true);
     // Defer the (potentially heavy, synchronous) loader until after interactions
     // so the loading state paints first, then the compute runs and populates.

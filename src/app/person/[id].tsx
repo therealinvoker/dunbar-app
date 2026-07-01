@@ -7,11 +7,10 @@ import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Pill } from '@/components/Pill';
-import type { CircleKey } from '@/constants/theme';
+import { CircleColors, type CircleKey, Fonts, type Palette, Radius, RING_KEYS, Spacing } from '@/constants/theme';
 import { RhythmBar } from '@/components/RhythmBar';
 import { Screen } from '@/components/Screen';
 import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
-import { CircleColors, Fonts, type Palette, Radius, RING_KEYS, Spacing } from '@/constants/theme';
 import { circleMeta } from '@/data/mock';
 import {
   addTouchpoint,
