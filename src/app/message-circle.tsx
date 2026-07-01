@@ -1,0 +1,542 @@
+import * as ImagePicker from 'expo-image-picker';
+import * as MailComposer from 'expo-mail-composer';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import * as SMS from 'expo-sms';
+import { useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, Image, Pressable, StyleSheet, TextInput, View } from 'react-native';
+
+import { Screen } from '@/components/Screen';
+import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
+import {
+  CircleColors,
+  type CircleKey,
+  type Palette,
+  Radius,
+  Spacing,
+} from '@/constants/theme';
+import { addTouchpoint } from '@/data/repository';
+import { bumpVersion } from '@/data/store';
+import type { Person } from '@/data/types';
+import { usePeople } from '@/hooks/use-dunbar-data';
+import { useDisplayName } from '@/hooks/use-name-order';
+import { useColors, useThemedStyles } from '@/hooks/use-theme';
+import {
+  describeReach,
+  FIRST_NAME_TOKEN,
+  personalize,
+  resolveChannel,
+  type SendMode,
+  summarizeReach,
+} from '@/lib/broadcast';
+
+/** The three send modes, in segmented-control order. */
+const MODE_OPTIONS: { key: SendMode; label: string }[] = [
+  { key: 'text', label: 'Text' },
+  { key: 'email', label: 'Email' },
+  { key: 'both', label: 'Text + Email' },
+];
+
+const VALID_CIRCLES = new Set<string>(Object.keys(CircleColors));
+
+/** A photo chosen for the broadcast; kept minimal for both SMS + Mail attachment APIs. */
+type PhotoAsset = { uri: string; mimeType?: string; fileName?: string | null };
+
+/** Where the screen is in the broadcast lifecycle. */
+type Phase = 'compose' | 'running' | 'done';
+
+/** Tally of what actually happened once the cycle finishes. */
+type RunResult = { textSent: number; emailSent: number; skipped: number; cancelled: boolean };
+
+export default function MessageCircle() {
+  const styles = useThemedStyles(makeStyles);
+  const c = useColors();
+  const router = useRouter();
+  const displayName = useDisplayName();
+  const people = usePeople();
+
+  const params = useLocalSearchParams<{ circle?: string }>();
+  // Fall back to the unsorted Network group if an unknown key ever arrives.
+  const circleKey: CircleKey = VALID_CIRCLES.has(params.circle ?? '')
+    ? (params.circle as CircleKey)
+    : 'network';
+  const meta = CircleColors[circleKey];
+
+  // Members of just this circle (hidden people are already filtered by usePeople).
+  const members = useMemo(
+    () => people.filter((p) => p.circle === circleKey),
+    [people, circleKey],
+  );
+
+  const [mode, setMode] = useState<SendMode>('text');
+  const [message, setMessage] = useState('');
+  const [subject, setSubject] = useState('');
+  const [image, setImage] = useState<PhotoAsset | null>(null);
+
+  const [phase, setPhase] = useState<Phase>('compose');
+  const [progress, setProgress] = useState(0);
+  const [currentPerson, setCurrentPerson] = useState<Person | null>(null);
+  const [result, setResult] = useState<RunResult | null>(null);
+  // A ref (not state) so the running loop reads the latest cancel intent
+  // synchronously between members without waiting for a re-render.
+  const cancelRef = useRef(false);
+
+  const showSubject = mode !== 'text';
+  const summary = useMemo(() => summarizeReach(members, mode), [members, mode]);
+  const canStart = message.trim().length > 0 && summary.reachable > 0 && phase === 'compose';
+
+  const insertFirstName = () => {
+    // Append the literal token; personalize() swaps every occurrence per member.
+    setMessage((m) => (m.length === 0 || m.endsWith(' ') ? m : `${m} `) + FIRST_NAME_TOKEN);
+  };
+
+  const pickPhoto = async () => {
+    const res = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      quality: 0.8,
+    }).catch(() => null);
+    if (res && !res.canceled && res.assets?.[0]) {
+      const a = res.assets[0];
+      setImage({ uri: a.uri, mimeType: a.mimeType, fileName: a.fileName });
+    }
+  };
+
+  const start = async () => {
+    if (!canStart) return;
+    cancelRef.current = false;
+    setResult(null);
+    setPhase('running');
+
+    // Probe both composers once up front; on the Simulator these are false and
+    // every send is treated as skipped rather than silently logged.
+    const smsAvailable = await SMS.isAvailableAsync().catch(() => false);
+    const mailAvailable = await MailComposer.isAvailableAsync().catch(() => false);
+
+    let textSent = 0;
+    let emailSent = 0;
+    let skipped = 0;
+
+    for (let i = 0; i < members.length; i += 1) {
+      if (cancelRef.current) break;
+      const person = members[i];
+      setProgress(i + 1);
+      setCurrentPerson(person);
+
+      const channel = resolveChannel(person, mode);
+      if (!channel) {
+        skipped += 1;
+        continue;
+      }
+
+      const body = personalize(message, person.name);
+
+      if (channel === 'text') {
+        if (!smsAvailable || !person.phone) {
+          skipped += 1;
+          continue;
+        }
+        const { result: smsResult } = await SMS.sendSMSAsync(
+          [person.phone],
+          body,
+          image
+            ? {
+                attachments: [
+                  {
+                    uri: image.uri,
+                    mimeType: image.mimeType ?? 'image/jpeg',
+                    filename: image.fileName ?? 'photo.jpg',
+                  },
+                ],
+              }
+            : undefined,
+        ).catch(() => ({ result: 'unknown' as const }));
+        // Only a real Send logs a touchpoint; cancelled/unknown just advances.
+        if (smsResult === 'sent') {
+          await addTouchpoint(person.id, 'text');
+          textSent += 1;
+        }
+      } else {
+        if (!mailAvailable || !person.email) {
+          skipped += 1;
+          continue;
+        }
+        const { status } = await MailComposer.composeAsync({
+          recipients: [person.email],
+          subject: subject.trim() || undefined,
+          body,
+          attachments: image ? [image.uri] : undefined,
+        }).catch(() => ({ status: MailComposer.MailComposerStatus.CANCELLED }));
+        if (
+          status === MailComposer.MailComposerStatus.SENT ||
+          status === MailComposer.MailComposerStatus.SAVED
+        ) {
+          await addTouchpoint(person.id, 'email');
+          emailSent += 1;
+        }
+      }
+    }
+
+    // Nudge every reactive screen so rhythm / last-contact reflect the new
+    // touchpoints immediately (addTouchpoint also fires the DB listener, but a
+    // manual bump guarantees a refresh even if none landed).
+    bumpVersion();
+    setResult({ textSent, emailSent, skipped, cancelled: cancelRef.current });
+    setPhase('done');
+  };
+
+  const cancel = () => {
+    // Stops the loop before the next member; the composer already open for the
+    // current person still resolves normally.
+    cancelRef.current = true;
+  };
+
+  return (
+    <View style={styles.root}>
+      <Screen contentStyle={styles.content}>
+        <Pressable onPress={() => router.back()} style={styles.close}>
+          <Body style={styles.closeText}>‹ Close</Body>
+        </Pressable>
+
+        <Eyebrow>Message all</Eyebrow>
+        <Display style={styles.headline}>
+          Message <DisplayEm>{meta.label}</DisplayEm>.
+        </Display>
+        <Muted style={styles.subhead}>
+          {members.length} {members.length === 1 ? 'person' : 'people'} · one message at a time, each
+          personalized. iOS opens a composer per person — you tap send.
+        </Muted>
+
+        {phase === 'compose' ? (
+          <>
+            <View style={styles.field}>
+              <Eyebrow style={styles.label}>Send by</Eyebrow>
+              <View style={styles.segments}>
+                {MODE_OPTIONS.map((opt) => {
+                  const active = mode === opt.key;
+                  return (
+                    <Pressable
+                      key={opt.key}
+                      onPress={() => setMode(opt.key)}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
+                      style={[styles.segment, active && styles.segmentActive]}>
+                      <Body
+                        numberOfLines={1}
+                        style={[styles.segmentText, active && styles.segmentTextActive]}>
+                        {opt.label}
+                      </Body>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+
+            <View style={styles.field}>
+              <View style={styles.labelRow}>
+                <Eyebrow style={styles.label}>Message</Eyebrow>
+                <Pressable
+                  onPress={insertFirstName}
+                  accessibilityRole="button"
+                  accessibilityLabel="Insert first name token"
+                  style={styles.chip}>
+                  <Body style={styles.chipText}>Insert {FIRST_NAME_TOKEN}</Body>
+                </Pressable>
+              </View>
+              <TextInput
+                value={message}
+                onChangeText={setMessage}
+                placeholder="Hi {firstname}, thinking of you…"
+                placeholderTextColor={c.faintest}
+                multiline
+                autoCapitalize="sentences"
+                style={[styles.input, styles.messageInput]}
+              />
+              <Muted style={styles.hint}>
+                {FIRST_NAME_TOKEN} is replaced with each person&apos;s first name.
+              </Muted>
+            </View>
+
+            {showSubject ? (
+              <View style={styles.field}>
+                <Eyebrow style={styles.label}>Subject (email)</Eyebrow>
+                <TextInput
+                  value={subject}
+                  onChangeText={setSubject}
+                  placeholder="Optional email subject"
+                  placeholderTextColor={c.faintest}
+                  style={styles.input}
+                />
+              </View>
+            ) : null}
+
+            <View style={styles.field}>
+              <Eyebrow style={styles.label}>Photo</Eyebrow>
+              {image ? (
+                <View style={styles.photoRow}>
+                  <Image source={{ uri: image.uri }} style={styles.thumb} />
+                  <Muted style={styles.photoName} numberOfLines={1}>
+                    {image.fileName ?? 'Attached photo'}
+                  </Muted>
+                  <Pressable
+                    onPress={() => setImage(null)}
+                    hitSlop={8}
+                    accessibilityRole="button"
+                    accessibilityLabel="Remove photo"
+                    style={styles.removePhoto}>
+                    <Body style={styles.removePhotoText}>✕</Body>
+                  </Pressable>
+                </View>
+              ) : (
+                <Pressable onPress={pickPhoto} style={styles.photoBtn} accessibilityRole="button">
+                  <Body style={styles.photoBtnText}>Add photo</Body>
+                </Pressable>
+              )}
+            </View>
+
+            <View style={styles.summaryCard}>
+              <Muted style={styles.summaryText}>{describeReach(summary, mode)}</Muted>
+            </View>
+
+            <Pressable
+              onPress={start}
+              disabled={!canStart}
+              accessibilityRole="button"
+              style={[styles.startBtn, !canStart && styles.startBtnDisabled]}>
+              <Body style={styles.startBtnText}>
+                Start · {summary.reachable} {summary.reachable === 1 ? 'message' : 'messages'}
+              </Body>
+            </Pressable>
+          </>
+        ) : phase === 'running' ? (
+          <View style={styles.runningCard}>
+            <ActivityIndicator color={c.accent} />
+            <Title style={styles.runningCount}>
+              {progress} of {members.length}
+            </Title>
+            <Muted style={styles.runningName}>
+              {currentPerson ? displayName(currentPerson.name) : ''}
+            </Muted>
+            <Pressable onPress={cancel} accessibilityRole="button" style={styles.cancelBtn}>
+              <Body style={styles.cancelBtnText}>Cancel</Body>
+            </Pressable>
+          </View>
+        ) : result ? (
+          <>
+            <View style={styles.summaryCard}>
+              <Title style={styles.doneTitle}>
+                {result.cancelled ? 'Stopped early' : 'All done'}
+              </Title>
+              <Muted style={styles.summaryText}>
+                {result.textSent > 0 ? `${result.textSent} texted` : null}
+                {result.textSent > 0 && result.emailSent > 0 ? ' · ' : ''}
+                {result.emailSent > 0 ? `${result.emailSent} emailed` : null}
+                {result.textSent === 0 && result.emailSent === 0 ? 'Nothing sent' : ''}
+                {result.skipped > 0 ? ` · ${result.skipped} skipped` : ''}
+              </Muted>
+            </View>
+            <Pressable
+              onPress={() => router.back()}
+              accessibilityRole="button"
+              style={styles.startBtn}>
+              <Body style={styles.startBtnText}>Done</Body>
+            </Pressable>
+          </>
+        ) : null}
+      </Screen>
+    </View>
+  );
+}
+
+const makeStyles = (c: Palette) =>
+  StyleSheet.create({
+    root: {
+      flex: 1,
+    },
+    content: {
+      gap: 0,
+      paddingTop: Spacing.sm,
+    },
+    close: {
+      alignSelf: 'flex-start',
+      marginLeft: -Spacing.xs,
+      marginBottom: Spacing.md,
+      paddingVertical: Spacing.xs,
+      paddingHorizontal: Spacing.xs,
+    },
+    closeText: {
+      color: c.muted,
+      fontSize: 15,
+    },
+    headline: {
+      marginTop: 4,
+    },
+    subhead: {
+      marginTop: 10,
+      marginBottom: Spacing.lg,
+    },
+    field: {
+      gap: 8,
+      marginTop: Spacing.lg,
+    },
+    label: {
+      fontSize: 11,
+    },
+    labelRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+    },
+    segments: {
+      flexDirection: 'row',
+      gap: 6,
+    },
+    segment: {
+      flex: 1,
+      alignItems: 'center',
+      paddingVertical: 9,
+      borderRadius: Radius.sm,
+      borderWidth: 1,
+      borderColor: c.borderStrong,
+      backgroundColor: c.surface,
+    },
+    segmentActive: {
+      backgroundColor: c.accent,
+      borderColor: c.accent,
+    },
+    segmentText: {
+      fontSize: 12.5,
+      fontWeight: '600',
+      color: c.muted,
+    },
+    segmentTextActive: {
+      color: c.white,
+    },
+    input: {
+      borderWidth: 1,
+      borderColor: c.borderStrong,
+      borderRadius: Radius.md,
+      paddingHorizontal: 13,
+      paddingVertical: 12,
+      fontSize: 16,
+      color: c.ink,
+      backgroundColor: c.surface,
+    },
+    messageInput: {
+      minHeight: 108,
+      textAlignVertical: 'top',
+    },
+    hint: {
+      fontSize: 12,
+      color: c.faint,
+    },
+    chip: {
+      paddingHorizontal: 11,
+      paddingVertical: 5,
+      borderRadius: Radius.pill,
+      borderWidth: 1,
+      borderColor: c.borderStrong,
+      backgroundColor: c.surface,
+    },
+    chipText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: c.accent,
+    },
+    photoRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 12,
+    },
+    thumb: {
+      width: 48,
+      height: 48,
+      borderRadius: Radius.sm,
+      backgroundColor: c.surfaceAlt,
+    },
+    photoName: {
+      flex: 1,
+      fontSize: 13,
+    },
+    removePhoto: {
+      width: 28,
+      height: 28,
+      alignItems: 'center',
+      justifyContent: 'center',
+      borderRadius: Radius.pill,
+      backgroundColor: c.surfaceAlt,
+    },
+    removePhotoText: {
+      fontSize: 13,
+      fontWeight: '700',
+      color: c.muted,
+    },
+    photoBtn: {
+      alignItems: 'center',
+      paddingVertical: 11,
+      borderRadius: Radius.sm,
+      borderWidth: 1,
+      borderColor: c.borderStrong,
+      borderStyle: 'dashed',
+      backgroundColor: c.surface,
+    },
+    photoBtnText: {
+      fontSize: 13,
+      fontWeight: '600',
+      color: c.ink,
+    },
+    summaryCard: {
+      marginTop: Spacing.xl,
+      padding: 14,
+      borderRadius: Radius.md,
+      backgroundColor: c.surfaceAlt,
+      gap: 6,
+    },
+    summaryText: {
+      fontSize: 13.5,
+      lineHeight: 20,
+    },
+    startBtn: {
+      alignItems: 'center',
+      marginTop: Spacing.lg,
+      paddingVertical: 14,
+      borderRadius: Radius.sm,
+      backgroundColor: c.accent,
+    },
+    startBtnDisabled: {
+      opacity: 0.45,
+    },
+    startBtnText: {
+      fontSize: 14,
+      fontWeight: '700',
+      color: c.white,
+    },
+    runningCard: {
+      marginTop: Spacing.xxl,
+      alignItems: 'center',
+      gap: Spacing.md,
+      padding: Spacing.xl,
+    },
+    runningCount: {
+      fontSize: 20,
+    },
+    runningName: {
+      fontSize: 15,
+      color: c.inkSecondary,
+    },
+    cancelBtn: {
+      marginTop: Spacing.md,
+      paddingVertical: 11,
+      paddingHorizontal: 28,
+      borderRadius: Radius.sm,
+      borderWidth: 1,
+      borderColor: c.borderStrong,
+      backgroundColor: c.surface,
+    },
+    cancelBtnText: {
+      fontSize: 13,
+      fontWeight: '600',
+      color: c.ink,
+    },
+    doneTitle: {
+      fontSize: 16,
+    },
+  });
