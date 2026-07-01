@@ -24,7 +24,7 @@ export default function Duplicates() {
   const router = useRouter();
   const clusters = useDuplicateCandidates();
   const highClusters = clusters.filter((c) => c.confidence === 'high');
-  const hasLowConfidence = clusters.some((c) => c.confidence === 'low');
+  const lowClusters = clusters.filter((c) => c.confidence === 'low');
 
   const [pending, setPending] = useState<DuplicateCluster | null>(null);
   const [mergeAllPending, setMergeAllPending] = useState(false);
@@ -79,8 +79,8 @@ export default function Duplicates() {
           )}
         </Display>
         <Muted style={styles.subhead}>
-          People who share a name but we couldn&apos;t confidently match. Merge the ones who are the
-          same person — we&apos;ll keep every detail and reach-out from each.
+          People who might be the same person that we couldn&apos;t confidently merge on their own.
+          Combine any real duplicates — we&apos;ll keep every detail and reach-out from each.
         </Muted>
 
         {clusters.length === 0 ? (
@@ -93,7 +93,15 @@ export default function Duplicates() {
         ) : (
           <>
             {highClusters.length > 0 ? (
-              <>
+              <View style={styles.section}>
+                <View style={styles.sectionHeader}>
+                  <Title style={styles.sectionTitle}>Confident matches</Title>
+                  <Muted style={styles.sectionCount}>{highClusters.length}</Muted>
+                </View>
+                <Muted style={styles.sectionSub}>
+                  Same name, left for you to confirm. Safe to merge together in one step.
+                </Muted>
+
                 <Pressable
                   onPress={() => setMergeAllPending(true)}
                   style={styles.mergeAllBtn}
@@ -103,23 +111,42 @@ export default function Duplicates() {
                     {highClusters.length === 1 ? 'group' : 'groups'})
                   </Body>
                 </Pressable>
-                {hasLowConfidence ? (
-                  <Muted style={styles.mergeAllCaption}>
-                    Low-confidence matches below are merged individually.
-                  </Muted>
-                ) : null}
-              </>
+
+                <View style={styles.cards}>
+                  {highClusters.map((cluster) => (
+                    <ClusterCard
+                      key={cluster.key}
+                      cluster={cluster}
+                      onMerge={() => setPending(cluster)}
+                    />
+                  ))}
+                </View>
+              </View>
             ) : null}
 
-            <View style={styles.cards}>
-              {clusters.map((cluster) => (
-                <ClusterCard
-                  key={cluster.key}
-                  cluster={cluster}
-                  onMerge={() => setPending(cluster)}
-                />
-              ))}
-            </View>
+            {lowClusters.length > 0 ? (
+              <View style={styles.section}>
+                <View style={styles.sectionHeader}>
+                  <Title style={styles.sectionTitle}>Suggested — review each</Title>
+                  <Muted style={styles.sectionCount}>{lowClusters.length}</Muted>
+                </View>
+                <Muted style={styles.sectionSub}>
+                  Lower-confidence possible matches — like a calendar name next to a saved contact.
+                  We won&apos;t merge these for you. Check each one and merge only if it&apos;s really
+                  the same person.
+                </Muted>
+
+                <View style={styles.cards}>
+                  {lowClusters.map((cluster) => (
+                    <ClusterCard
+                      key={cluster.key}
+                      cluster={cluster}
+                      onMerge={() => setPending(cluster)}
+                    />
+                  ))}
+                </View>
+              </View>
+            ) : null}
           </>
         )}
       </Screen>
@@ -284,6 +311,28 @@ const makeStyles = (c: Palette) =>
       fontSize: 13.5,
       lineHeight: 20,
     },
+    section: {
+      marginBottom: Spacing.xl,
+    },
+    sectionHeader: {
+      flexDirection: 'row',
+      alignItems: 'baseline',
+      gap: 8,
+    },
+    sectionTitle: {
+      fontSize: 16,
+    },
+    sectionCount: {
+      fontSize: 13,
+      color: c.faint,
+    },
+    sectionSub: {
+      marginTop: 4,
+      marginBottom: Spacing.md,
+      fontSize: 12.5,
+      lineHeight: 18,
+      color: c.muted,
+    },
     mergeAllBtn: {
       alignItems: 'center',
       paddingVertical: 13,
@@ -295,12 +344,6 @@ const makeStyles = (c: Palette) =>
       fontSize: 14,
       fontWeight: '700',
       color: c.white,
-    },
-    mergeAllCaption: {
-      marginTop: 8,
-      marginBottom: Spacing.md,
-      fontSize: 12,
-      color: c.faint,
     },
     cards: {
       gap: 12,
