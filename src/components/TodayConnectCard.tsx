@@ -1,0 +1,187 @@
+import { useRouter } from 'expo-router';
+import { Pressable, StyleSheet, View } from 'react-native';
+
+import { Avatar } from '@/components/Avatar';
+import { Button } from '@/components/Button';
+import { Card } from '@/components/Card';
+import { RhythmBar } from '@/components/RhythmBar';
+import { Body, Muted, Title } from '@/components/Text';
+import { CircleColors, type Palette, Radius, Spacing } from '@/constants/theme';
+import type { Person } from '@/data/types';
+import { type ReachChannel, useReachOut } from '@/hooks/use-reach-out';
+import { useThemedStyles } from '@/hooks/use-theme';
+import { deriveNote } from '@/lib/rhythm';
+
+type Props = {
+  person: Person;
+  /** Fires only when a reach-out actually launches, so the deck can retire the card. */
+  onReached: (channel: ReachChannel) => void;
+};
+
+/**
+ * A rich "contact detail" card for the Today connect deck: avatar, name, circle
+ * pill, a short rhythm note, contact details, and Text / Call / Email actions
+ * wired through the shared `useReachOut` hook (which handles add-a-number-on-the-fly
+ * and only reports success when the native composer launches).
+ */
+export function TodayConnectCard({ person, onReached }: Props) {
+  const styles = useThemedStyles(makeStyles);
+  const router = useRouter();
+  const circle = CircleColors[person.circle];
+  const { reachOut, dialog } = useReachOut(person, onReached);
+
+  const note = deriveNote({
+    circle: person.circle,
+    cadence: person.cadence,
+    lastContactDays: person.lastContactDays,
+    intervalDays: person.intervalDays,
+  });
+
+  return (
+    <Card style={styles.card}>
+      <Pressable style={styles.top} onPress={() => router.push(`/person/${person.id}`)}>
+        <Avatar id={person.id} initials={person.initials} photoUri={person.photoUri} size={72} />
+        <Title style={styles.name} numberOfLines={2}>
+          {person.name}
+        </Title>
+        <View style={[styles.circlePill, { backgroundColor: circle.tint }]}>
+          <View style={[styles.circleDot, { backgroundColor: circle.color }]} />
+          <Body style={[styles.circleLabel, { color: circle.color }]}>{circle.label}</Body>
+        </View>
+      </Pressable>
+
+      <Muted style={styles.note}>
+        {note ? `${note.note} · ` : ''}
+        {`Last contact ${person.lastContactDays}d ago`}
+      </Muted>
+      <RhythmBar progress={person.rhythmProgress} color={circle.color} />
+
+      {person.phone || person.email ? (
+        <View style={styles.contact}>
+          {person.phone ? (
+            <View style={styles.contactRow}>
+              <Muted style={styles.contactLabel}>Phone</Muted>
+              <Body selectable style={styles.contactValue} numberOfLines={1}>
+                {person.phone}
+              </Body>
+            </View>
+          ) : null}
+          {person.email ? (
+            <View style={[styles.contactRow, !!person.phone && styles.contactDivider]}>
+              <Muted style={styles.contactLabel}>Email</Muted>
+              <Body selectable style={styles.contactValue} numberOfLines={1}>
+                {person.email}
+              </Body>
+            </View>
+          ) : null}
+        </View>
+      ) : (
+        <Muted style={styles.noContact}>{person.channelLabel}</Muted>
+      )}
+
+      <View style={styles.actions}>
+        <Button
+          label="Text"
+          variant="outline"
+          style={styles.action}
+          onPress={() => reachOut('text')}
+        />
+        <Button
+          label="Call"
+          variant="outline"
+          style={styles.action}
+          onPress={() => reachOut('call')}
+        />
+        <Button
+          label="Email"
+          variant="outline"
+          style={styles.action}
+          onPress={() => reachOut('email')}
+        />
+      </View>
+
+      {dialog}
+    </Card>
+  );
+}
+
+const makeStyles = (c: Palette) =>
+  StyleSheet.create({
+    card: {
+      gap: 14,
+      paddingVertical: Spacing.xl,
+      paddingHorizontal: Spacing.xl,
+    },
+    top: {
+      alignItems: 'center',
+      gap: 10,
+    },
+    name: {
+      fontSize: 22,
+      textAlign: 'center',
+    },
+    circlePill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      paddingHorizontal: 11,
+      paddingVertical: 5,
+      borderRadius: Radius.pill,
+    },
+    circleDot: {
+      width: 8,
+      height: 8,
+      borderRadius: 4,
+    },
+    circleLabel: {
+      fontSize: 12.5,
+      fontWeight: '700',
+    },
+    note: {
+      textAlign: 'center',
+      fontSize: 13,
+    },
+    contact: {
+      borderRadius: Radius.md,
+      borderWidth: 1,
+      borderColor: c.border,
+      backgroundColor: c.surfaceAlt,
+      overflow: 'hidden',
+    },
+    contactRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 12,
+      paddingHorizontal: 14,
+      paddingVertical: 11,
+    },
+    contactDivider: {
+      borderTopWidth: 1,
+      borderTopColor: c.border,
+    },
+    contactLabel: {
+      fontSize: 12.5,
+      fontWeight: '600',
+      color: c.faint,
+    },
+    contactValue: {
+      flexShrink: 1,
+      fontSize: 14,
+      color: c.ink,
+      textAlign: 'right',
+    },
+    noContact: {
+      textAlign: 'center',
+      fontSize: 13,
+    },
+    actions: {
+      flexDirection: 'row',
+      gap: 9,
+      marginTop: 2,
+    },
+    action: {
+      flex: 1,
+      paddingVertical: 12,
+    },
+  });
