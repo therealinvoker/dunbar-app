@@ -31,9 +31,9 @@ import { useDisplayName, useNameOrder } from '@/hooks/use-name-order';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { formatPhonePretty, type NameOrder } from '@/lib/format';
 
-const SNACKBAR_MS = 4000;
-/** A merge toast stays up longer so there's a real window to tap Undo. */
-const UNDO_SNACKBAR_MS = 6000;
+const SNACKBAR_MS = 2500;
+/** A merge toast stays up a touch longer so there's a real window to tap Undo. */
+const UNDO_SNACKBAR_MS = 4000;
 
 /**
  * The single confirmation the screen can show at any moment. Modelled as one
@@ -196,6 +196,16 @@ export default function Duplicates() {
   // don't re-render on every parent render.
   const openPerson = useCallback((personId: string) => router.push(`/person/${personId}`), [router]);
 
+  // Clear any live toast and its timer right now. Stable so it can seed a fresh
+  // merge (dropping the previous merge's undo so a stale undo can never fire).
+  const dismissToast = useCallback(() => {
+    if (toastTimer.current) {
+      clearTimeout(toastTimer.current);
+      toastTimer.current = null;
+    }
+    setToast(null);
+  }, []);
+
   // When an `undo` payload is present, keep the toast up longer (a real window
   // to tap Undo) and drop the stored payload on dismiss so a stale undo can
   // never fire after the toast is gone. Stable so the memoized cards' merge
@@ -212,8 +222,7 @@ export default function Duplicates() {
   const handleUndo = () => {
     const payload = toast?.undo;
     const key = toast?.clusterKey;
-    if (toastTimer.current) clearTimeout(toastTimer.current);
-    setToast(null);
+    dismissToast();
     if (key) restoreClusterKey(key);
     if (payload) void undoMerge(payload);
   };
@@ -237,6 +246,9 @@ export default function Duplicates() {
     async (ids: string[], keptName: string, clusterKey: string) => {
       if (ids.length < 2) return;
       const absorbed = ids.length - 1;
+      // Drop any toast from a prior merge up front so it can't sit over the list
+      // (or block the next merge) while this one runs.
+      dismissToast();
       removeClusterKey(clusterKey);
       const result = await mergePeopleWithUndo(ids);
       if (!result) {
@@ -249,7 +261,7 @@ export default function Duplicates() {
         clusterKey,
       );
     },
-    [removeClusterKey, restoreClusterKey, showToast],
+    [dismissToast, removeClusterKey, restoreClusterKey, showToast],
   );
 
   // Confident cluster: an all-or-nothing merge of every record in it. Stable, and
@@ -490,7 +502,10 @@ export default function Duplicates() {
       />
 
       {toast ? (
-        <View style={styles.snackbar}>
+        // `box-none` lets taps fall through the pill to the merge buttons
+        // underneath — only the Undo `Pressable` captures touches — so the
+        // toast never blocks kicking off another merge.
+        <View style={styles.snackbar} pointerEvents="box-none">
           <Body style={styles.snackbarText} numberOfLines={2}>
             {toast.message}
           </Body>
