@@ -10,6 +10,7 @@ import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Te
 import { CircleColors, type Palette, Radius, Spacing } from '@/constants/theme';
 import {
   mergeAllDuplicateCandidates,
+  mergeAllSuggestedCandidates,
   mergePeople,
   type DuplicateCandidate,
   type DuplicateCluster,
@@ -28,6 +29,7 @@ export default function Duplicates() {
 
   const [pending, setPending] = useState<DuplicateCluster | null>(null);
   const [mergeAllPending, setMergeAllPending] = useState(false);
+  const [mergeSuggestedPending, setMergeSuggestedPending] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -55,6 +57,14 @@ export default function Duplicates() {
     const merged = await mergeAllDuplicateCandidates();
     if (merged > 0) {
       showToast(`Merged ${merged} ${merged === 1 ? 'group' : 'groups'}`);
+    }
+  };
+
+  const confirmMergeSuggested = async () => {
+    setMergeSuggestedPending(false);
+    const merged = await mergeAllSuggestedCandidates();
+    if (merged > 0) {
+      showToast(`Merged ${merged} suggested ${merged === 1 ? 'group' : 'groups'}`);
     }
   };
 
@@ -136,6 +146,15 @@ export default function Duplicates() {
                   the same person.
                 </Muted>
 
+                <Pressable
+                  onPress={() => setMergeSuggestedPending(true)}
+                  style={styles.mergeSuggestedBtn}
+                  accessibilityRole="button">
+                  <Body style={styles.mergeSuggestedBtnText}>
+                    Merge all suggested ({lowClusters.length})
+                  </Body>
+                </Pressable>
+
                 <View style={styles.cards}>
                   {lowClusters.map((cluster) => (
                     <ClusterCard
@@ -182,6 +201,23 @@ export default function Duplicates() {
         destructive
         onConfirm={confirmMergeAll}
         onCancel={() => setMergeAllPending(false)}
+      />
+
+      <ConfirmDialog
+        visible={mergeSuggestedPending}
+        title={`Merge all ${lowClusters.length} suggested ${
+          lowClusters.length === 1 ? 'match' : 'matches'
+        }?`}
+        message={
+          `These are lower-confidence possible matches — some may be different people. Merging all ` +
+          `of them at once can combine contacts that aren't actually the same, and this can't be ` +
+          `undone. We recommend reviewing each instead.`
+        }
+        confirmLabel="Merge all anyway"
+        cancelLabel="Cancel"
+        destructive
+        onConfirm={confirmMergeSuggested}
+        onCancel={() => setMergeSuggestedPending(false)}
       />
 
       {toast ? (
@@ -344,6 +380,21 @@ const makeStyles = (c: Palette) =>
       fontSize: 14,
       fontWeight: '700',
       color: c.white,
+    },
+    mergeSuggestedBtn: {
+      alignItems: 'center',
+      paddingVertical: 12,
+      marginBottom: Spacing.md,
+      borderRadius: Radius.sm,
+      borderWidth: 1,
+      borderColor: c.accent,
+      borderStyle: 'dashed',
+      backgroundColor: c.surface,
+    },
+    mergeSuggestedBtnText: {
+      fontSize: 13,
+      fontWeight: '600',
+      color: c.accent,
     },
     cards: {
       gap: 12,

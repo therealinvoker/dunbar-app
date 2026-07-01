@@ -1433,21 +1433,18 @@ export async function mergePeople(ids: string[]): Promise<string | undefined> {
 }
 
 /**
- * Merge every HIGH-confidence duplicate cluster surfaced by
- * `findDuplicateCandidates` in one go. LOW-confidence (fuzzy) suggestions are
- * deliberately EXCLUDED — bulk merge must never collapse an uncertain pair; the
- * user handles those individually via the per-cluster confirm flow.
+ * Bulk-merge every candidate cluster of a single confidence tier in one go.
  *
  * We snapshot the candidate clusters up front and merge that snapshot; clusters
  * are disjoint (distinct people) so merging one never invalidates another's ids.
- * Each cluster runs in its own transaction and a cluster that throws is skipped,
- * so a single bad merge can't abort the rest. Bumps reactive stores once at the
- * end. Returns the number of clusters merged.
+ * Each cluster runs in its own transaction (via `mergePeopleTx`) and a cluster
+ * that throws is skipped, so a single bad merge can't abort the rest. Bumps
+ * reactive stores once at the end. Returns the number of clusters merged.
  */
-export async function mergeAllDuplicateCandidates(): Promise<number> {
+async function mergeAllOfConfidence(confidence: DuplicateConfidence): Promise<number> {
   if (!db || !expoDb) return 0;
 
-  const clusters = (await findDuplicateCandidates()).filter((c) => c.confidence === 'high');
+  const clusters = (await findDuplicateCandidates()).filter((c) => c.confidence === confidence);
   let merged = 0;
   for (const cluster of clusters) {
     try {
@@ -1460,6 +1457,28 @@ export async function mergeAllDuplicateCandidates(): Promise<number> {
 
   if (merged > 0) bumpVersion();
   return merged;
+}
+
+/**
+ * Merge every HIGH-confidence duplicate cluster surfaced by
+ * `findDuplicateCandidates` in one go — the safe, identical-name set. LOW-
+ * confidence (fuzzy) suggestions are deliberately EXCLUDED here; they have their
+ * own, more cautious bulk action (`mergeAllSuggestedCandidates`) and per-cluster
+ * confirm flow. Returns the number of clusters merged.
+ */
+export async function mergeAllDuplicateCandidates(): Promise<number> {
+  return mergeAllOfConfidence('high');
+}
+
+/**
+ * Merge every LOW-confidence ('suggested') duplicate cluster in one go. These
+ * are looser calendar-vs-contact style matches, so this is the risky bulk action
+ * the UI guards behind an emphatic destructive confirmation — some suggestions
+ * may be different people. Shares the exact same transactional merge core as the
+ * confident bulk merge. Returns the number of clusters merged.
+ */
+export async function mergeAllSuggestedCandidates(): Promise<number> {
+  return mergeAllOfConfidence('low');
 }
 
 /**
