@@ -1,6 +1,14 @@
 import { useRouter } from 'expo-router';
-import { memo, useCallback, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, type ScrollView, StyleSheet, View } from 'react-native';
+import { memo, useCallback, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Keyboard,
+  Pressable,
+  type ScrollView,
+  StyleSheet,
+  TextInput,
+  View,
+} from 'react-native';
 
 import { Avatar } from '@/components/Avatar';
 import { Card } from '@/components/Card';
@@ -66,9 +74,35 @@ export default function Duplicates() {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
   const router = useRouter();
+  const displayName = useDisplayName();
   const { clusters, loading } = useDuplicateCandidates();
-  const highClusters = clusters.filter((cl) => cl.confidence === 'high');
-  const lowClusters = clusters.filter((cl) => cl.confidence === 'low');
+
+  // Free-text filter over the surfaced clusters. Trimmed + lower-cased once so
+  // the memoized filter compares consistently and an all-whitespace query reads
+  // as "no filter" (the original, show-everything behavior).
+  const [query, setQuery] = useState('');
+  const q = query.trim().toLowerCase();
+  const searching = q.length > 0;
+  const searchInputRef = useRef<TextInput>(null);
+
+  // Split into the two tiers and, when a query is active, keep only clusters
+  // with at least one person matching the query on their display name (honoring
+  // the name-order preference) or a visible detail field (email / phone) — the
+  // same fields `CandidateRow` renders. Memoized so a keystroke, not every
+  // parent render, drives the recompute.
+  const { visibleHigh, visibleLow } = useMemo(() => {
+    const high = clusters.filter((cl) => cl.confidence === 'high');
+    const low = clusters.filter((cl) => cl.confidence === 'low');
+    if (!q) return { visibleHigh: high, visibleLow: low };
+    const clusterMatches = (cl: DuplicateCluster) =>
+      cl.people.some(
+        (p) =>
+          displayName(p.name).toLowerCase().includes(q) ||
+          (p.email ? p.email.toLowerCase().includes(q) : false) ||
+          (p.phone ? p.phone.toLowerCase().includes(q) : false),
+      );
+    return { visibleHigh: high.filter(clusterMatches), visibleLow: low.filter(clusterMatches) };
+  }, [clusters, q, displayName]);
 
   // Only surface the friendly empty state once the computation has genuinely
   // finished with zero results. While computing (initial load or a post-merge
@@ -76,11 +110,21 @@ export default function Duplicates() {
   // flashing "No duplicates".
   const isComputing = loading && clusters.length === 0;
   const isEmpty = !loading && clusters.length === 0;
+  // A query that filters every cluster away — distinct from "nothing to merge".
+  const noMatches = searching && visibleHigh.length === 0 && visibleLow.length === 0;
 
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [toast, setToast] = useState<Toast | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scrollRef = useRef<ScrollView>(null);
+
+  // Clear the query, blur the field, and drop the keyboard together — mirrors
+  // the Circles search so clearing never leaves a focused, empty field behind.
+  const dismissSearch = useCallback(() => {
+    setQuery('');
+    searchInputRef.current?.blur();
+    Keyboard.dismiss();
+  }, []);
 
   // Tapping the header title snaps the sheet back to the top (like tapping the
   // iOS status bar), handy after scrolling through a long list of clusters.
@@ -159,8 +203,8 @@ export default function Duplicates() {
   const dialogView =
     dialog?.kind === 'all'
       ? {
-          title: `Merge all ${highClusters.length} ${
-            highClusters.length === 1 ? 'group' : 'groups'
+          title: `Merge all ${visibleHigh.length} ${
+            visibleHigh.length === 1 ? 'group' : 'groups'
           }?`,
           message:
             `We'll merge every high-confidence duplicate group into a single contact each — keeping ` +
@@ -171,8 +215,8 @@ export default function Duplicates() {
         }
       : dialog?.kind === 'suggested'
         ? {
-            title: `Merge all ${lowClusters.length} suggested ${
-              lowClusters.length === 1 ? 'match' : 'matches'
+            title: `Merge all ${visibleLow.length} suggested ${
+              visibleLow.length === 1 ? 'match' : 'matches'
             }?`,
             message:
               `These are lower-confidence possible matches — some may be different people. Merging all ` +
@@ -245,28 +289,65 @@ export default function Duplicates() {
           </Card>
         ) : (
           <>
-            {highClusters.length > 0 ? (
+            <View style={styles.search}>
+              <Body style={styles.searchIcon}>⌕</Body>
+              <TextInput
+                ref={searchInputRef}
+                value={query}
+                onChangeText={setQuery}
+                placeholder="Search people to merge"
+                placeholderTextColor={styles.searchPlaceholder.color}
+                autoCapitalize="none"
+                autoCorrect={false}
+                returnKeyType="search"
+                onSubmitEditing={() => Keyboard.dismiss()}
+                accessibilityLabel="Search people to merge"
+                style={styles.searchInput}
+              />
+              {query.length > 0 ? (
+                <Pressable
+                  onPress={dismissSearch}
+                  hitSlop={10}
+                  accessibilityRole="button"
+                  accessibilityLabel="Clear search">
+                  <Body style={styles.searchClear}>✕</Body>
+                </Pressable>
+              ) : null}
+            </View>
+
+            {noMatches ? (
+              <Card style={styles.emptyCard}>
+                <Muted style={styles.emptyText}>No matches for “{query.trim()}”.</Muted>
+              </Card>
+            ) : null}
+
+            {visibleHigh.length > 0 ? (
               <View style={styles.section}>
                 <View style={styles.sectionHeader}>
                   <Title style={styles.sectionTitle}>Confident matches</Title>
-                  <Muted style={styles.sectionCount}>{highClusters.length}</Muted>
+                  <Muted style={styles.sectionCount}>{visibleHigh.length}</Muted>
                 </View>
                 <Muted style={styles.sectionSub}>
                   Same name, left for you to confirm. Safe to merge together in one step.
                 </Muted>
 
-                <Pressable
-                  onPress={() => setDialog({ kind: 'all' })}
-                  style={styles.mergeAllBtn}
-                  accessibilityRole="button">
-                  <Body style={styles.mergeAllBtnText}>
-                    Merge all ({highClusters.length}{' '}
-                    {highClusters.length === 1 ? 'group' : 'groups'})
-                  </Body>
-                </Pressable>
+                {/* Bulk "Merge all" acts on the whole tier (the repo merges every
+                    cluster regardless of this UI filter), so hide it while a
+                    search is active to avoid merging clusters the user can't see. */}
+                {searching ? null : (
+                  <Pressable
+                    onPress={() => setDialog({ kind: 'all' })}
+                    style={styles.mergeAllBtn}
+                    accessibilityRole="button">
+                    <Body style={styles.mergeAllBtnText}>
+                      Merge all ({visibleHigh.length}{' '}
+                      {visibleHigh.length === 1 ? 'group' : 'groups'})
+                    </Body>
+                  </Pressable>
+                )}
 
                 <View style={styles.cards}>
-                  {highClusters.map((cluster) => (
+                  {visibleHigh.map((cluster) => (
                     <ClusterCard
                       key={cluster.key}
                       cluster={cluster}
@@ -278,11 +359,11 @@ export default function Duplicates() {
               </View>
             ) : null}
 
-            {lowClusters.length > 0 ? (
+            {visibleLow.length > 0 ? (
               <View style={styles.section}>
                 <View style={styles.sectionHeader}>
                   <Title style={styles.sectionTitle}>Suggested — review each</Title>
-                  <Muted style={styles.sectionCount}>{lowClusters.length}</Muted>
+                  <Muted style={styles.sectionCount}>{visibleLow.length}</Muted>
                 </View>
                 <Muted style={styles.sectionSub}>
                   Lower-confidence possible matches — like a calendar name next to a saved contact.
@@ -290,17 +371,21 @@ export default function Duplicates() {
                   the same person.
                 </Muted>
 
-                <Pressable
-                  onPress={() => setDialog({ kind: 'suggested' })}
-                  style={styles.mergeSuggestedBtn}
-                  accessibilityRole="button">
-                  <Body style={styles.mergeSuggestedBtnText}>
-                    Merge all suggested ({lowClusters.length})
-                  </Body>
-                </Pressable>
+                {/* Same rationale as the confident tier: bulk-merge ignores the
+                    filter, so hide it whenever a query is narrowing the list. */}
+                {searching ? null : (
+                  <Pressable
+                    onPress={() => setDialog({ kind: 'suggested' })}
+                    style={styles.mergeSuggestedBtn}
+                    accessibilityRole="button">
+                    <Body style={styles.mergeSuggestedBtnText}>
+                      Merge all suggested ({visibleLow.length})
+                    </Body>
+                  </Pressable>
+                )}
 
                 <View style={styles.cards}>
-                  {lowClusters.map((cluster) => (
+                  {visibleLow.map((cluster) => (
                     <SuggestedClusterCard
                       key={cluster.key}
                       cluster={cluster}
@@ -738,6 +823,36 @@ const makeStyles = (c: Palette) =>
     subhead: {
       marginTop: 10,
       marginBottom: Spacing.lg,
+    },
+    search: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      paddingHorizontal: 12,
+      marginBottom: Spacing.lg,
+      borderRadius: Radius.md,
+      borderWidth: 1,
+      borderColor: c.borderStrong,
+      backgroundColor: c.surface,
+    },
+    searchIcon: {
+      fontSize: 17,
+      color: c.faint,
+    },
+    searchPlaceholder: {
+      color: c.faintest,
+    },
+    searchInput: {
+      flex: 1,
+      paddingVertical: 11,
+      fontSize: 15,
+      color: c.ink,
+    },
+    searchClear: {
+      fontSize: 14,
+      fontWeight: '700',
+      color: c.faint,
+      paddingHorizontal: 2,
     },
     emptyCard: {
       marginTop: Spacing.sm,
