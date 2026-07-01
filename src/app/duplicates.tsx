@@ -3,6 +3,7 @@ import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useSta
 import {
   ActivityIndicator,
   Keyboard,
+  LayoutAnimation,
   Pressable,
   type ScrollView,
   StyleSheet,
@@ -246,20 +247,24 @@ export default function Duplicates() {
     async (ids: string[], keptName: string, clusterKey: string) => {
       if (ids.length < 2) return;
       const absorbed = ids.length - 1;
+      const message = `Merged ${absorbed} ${absorbed === 1 ? 'record' : 'records'} into ${keptName}`;
       // Drop any toast from a prior merge up front so it can't sit over the list
       // (or block the next merge) while this one runs.
       dismissToast();
+      // Animate the card out (and neighbours sliding up) instead of an abrupt
+      // pop, and show the toast immediately — the Undo action is attached once
+      // the merge resolves a moment later, so there's no perceived lag.
+      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
       removeClusterKey(clusterKey);
+      showToast(message);
       const result = await mergePeopleWithUndo(ids);
       if (!result) {
+        LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
         restoreClusterKey(clusterKey);
+        dismissToast();
         return;
       }
-      showToast(
-        `Merged ${absorbed} ${absorbed === 1 ? 'record' : 'records'} into ${keptName}`,
-        result.undo,
-        clusterKey,
-      );
+      showToast(message, result.undo, clusterKey);
     },
     [dismissToast, removeClusterKey, restoreClusterKey, showToast],
   );

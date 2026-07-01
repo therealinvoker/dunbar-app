@@ -83,6 +83,10 @@ export default function PersonDetail() {
 
   return (
     <Screen contentStyle={styles.content}>
+      {/* Swipe-down hint: the sheet is dismissed by dragging down, so show the
+          little grabber line at the top instead of a Close button. */}
+      <View style={styles.grabber} />
+
       <View style={styles.header}>
         <Avatar id={person.id} initials={person.initials} photoUri={person.photoUri} size={56} />
         <View style={styles.headerText}>
@@ -349,6 +353,14 @@ const makeStyles = (c: Palette) =>
     // Modal sheet: override Screen's safe-area top padding so the content sits
     // near the top of the sheet (the modal doesn't underlap the status bar).
     paddingTop: Spacing.sm,
+  },
+  grabber: {
+    alignSelf: 'center',
+    width: 40,
+    height: 5,
+    borderRadius: 3,
+    marginBottom: Spacing.md,
+    backgroundColor: c.borderStrong,
   },
   header: {
     flexDirection: 'row',
