@@ -1389,13 +1389,6 @@ export type DuplicateCluster = {
 /** Largest bucket we'll do pairwise fuzzy comparison inside — guards O(n²) blowup. */
 const FUZZY_BUCKET_CAP = 60;
 
-/**
- * Blocking width for the ≤1-edit near-match pass: candidates only get compared
- * when their sorted-token key shares this many leading letters. Keeps buckets
- * small (bounded pairwise cost) while still catching a one-letter surname typo
- * ("finnegantara" and "finnigantara" both block under "finn").
- */
-const NEAR_MATCH_BLOCK_PREFIX = 4;
 
 /**
  * Decide whether two multiword names are a LOW/"suggested" near-duplicate: the
@@ -1586,20 +1579,25 @@ export async function findDuplicateCandidates(): Promise<DuplicateCluster[]> {
   unionExactBuckets((s) => s.compact);
   unionExactBuckets((s) => s.sorted);
 
-  // ≤1-edit near matches: block multiword candidates by a short sorted-token
-  // prefix so a one-letter typo still lands in the same bucket ("finnegantara"
-  // and "finnigantara" both block under "finn"), then union any pair that
-  // passes `isNearNameMatch`. Blocking keeps the pairwise cost bounded and
-  // over-large buckets are skipped (`FUZZY_BUCKET_CAP`). This is the only fuzzy
-  // step, and it stays strictly in the suggested tier.
+  // ≤1-edit near matches: a one-edit pair always shares one IDENTICAL token, so
+  // block every multiword candidate under EACH of its exact tokens — the shared
+  // token guarantees the pair meets in at least one bucket regardless of which
+  // token carries the typo ("tara finnigan"/"tara finnegan" both block under
+  // "tara"; "amy finnegan"/"amy finnigan" under "amy"). Then union any pair that
+  // passes `isNearNameMatch`. Blocking on exact tokens (never a prefix, initial,
+  // or surname-as-group) keeps the pairwise cost bounded; over-large buckets are
+  // skipped (`FUZZY_BUCKET_CAP`). This is the only fuzzy step and it stays
+  // strictly in the suggested tier — the strict predicate, not the block, is
+  // what decides a match.
   const nearBlocks = new Map<string, PersonRow[]>();
   for (const p of candidates) {
     const s = shapes.get(p.id) as NameShape;
     if (!s.multiword) continue;
-    const key = s.sorted.slice(0, NEAR_MATCH_BLOCK_PREFIX);
-    const block = nearBlocks.get(key);
-    if (block) block.push(p);
-    else nearBlocks.set(key, [p]);
+    for (const token of new Set(s.tokens)) {
+      const block = nearBlocks.get(token);
+      if (block) block.push(p);
+      else nearBlocks.set(token, [p]);
+    }
   }
   for (const [, members] of nearBlocks) {
     if (members.length < 2 || members.length > FUZZY_BUCKET_CAP) continue;
