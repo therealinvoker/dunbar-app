@@ -307,8 +307,8 @@ export default function Settings() {
             onPress: () => router.push('/onboarding/review'),
           },
           {
-            title: 'Review duplicate contacts',
-            sub: 'Merge people who show up more than once',
+            title: 'Clean up contacts',
+            sub: 'Tidy names and numbers, merge duplicates',
             value: duplicateClusters > 0 ? String(duplicateClusters) : undefined,
             onPress: () => router.push('/duplicates'),
           },

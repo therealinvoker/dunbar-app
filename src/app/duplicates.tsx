@@ -181,25 +181,12 @@ export default function Duplicates() {
           accessibilityLabel="Scroll to top">
           <Eyebrow>Tidy up</Eyebrow>
           <Display style={styles.headline}>
-            {isComputing ? (
-              <>
-                Finding <DisplayEm>duplicates…</DisplayEm>
-              </>
-            ) : clusters.length === 0 ? (
-              <>
-                No duplicates to <DisplayEm>review</DisplayEm>.
-              </>
-            ) : (
-              <>
-                {clusters.length} possible {clusters.length === 1 ? 'duplicate' : 'duplicates'} to{' '}
-                <DisplayEm>review</DisplayEm>.
-              </>
-            )}
+            Clean up <DisplayEm>contacts</DisplayEm>.
           </Display>
         </Pressable>
         <Muted style={styles.subhead}>
-          People who might be the same person that we couldn&apos;t confidently merge on their own.
-          Combine any real duplicates — we&apos;ll keep every detail and reach-out from each.
+          Choose how names read, tidy up phone numbers, and merge people who show up more than once —
+          we&apos;ll keep every detail and reach-out from each.
         </Muted>
 
         {isComputing ? (
