@@ -265,6 +265,23 @@ export async function setContactDetail(
 }
 
 /**
+ * Rename a person, editing the raw stored `name` (display order is applied
+ * non-destructively elsewhere via `formatDisplayName`). Keeps the avatar
+ * initials in sync and ignores an empty/whitespace-only value. Bumps the
+ * reactive store so the detail view + search reflect the edit at once.
+ */
+export async function setPersonName(id: string, name: string): Promise<void> {
+  if (!db) return;
+  const trimmed = name.trim();
+  if (!trimmed) return;
+  db.update(schema.people)
+    .set({ name: trimmed, initials: initialsFromName(trimmed) })
+    .where(eq(schema.people.id, id))
+    .run();
+  bumpVersion();
+}
+
+/**
  * Create a brand-new person from an in-app form (not from any device import).
  * Mirrors the required-field defaults other creators use so it participates in
  * scoring/rhythm just like an imported person: a placeholder contact anchor

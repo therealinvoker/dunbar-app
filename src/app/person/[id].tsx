@@ -21,6 +21,7 @@ import {
   setCircle,
   setContactDetail,
   setNote,
+  setPersonName,
 } from '@/data/repository';
 import { usePerson } from '@/hooks/use-dunbar-data';
 import { useDisplayName } from '@/hooks/use-name-order';
@@ -41,6 +42,7 @@ export default function PersonDetail() {
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [confirmHide, setConfirmHide] = useState(false);
   const [editingField, setEditingField] = useState<'phone' | 'email' | null>(null);
+  const [editingName, setEditingName] = useState(false);
   const [editingNote, setEditingNote] = useState(false);
   const [noteDraft, setNoteDraft] = useState('');
 
@@ -88,7 +90,13 @@ export default function PersonDetail() {
       <View style={styles.header}>
         <Avatar id={person.id} initials={person.initials} photoUri={person.photoUri} size={56} />
         <View style={styles.headerText}>
-          <Display style={styles.name}>{displayName(person.name)}</Display>
+          <Pressable
+            onPress={() => setEditingName(true)}
+            hitSlop={6}
+            accessibilityRole="button"
+            accessibilityLabel="Edit name">
+            <Display style={styles.name}>{displayName(person.name)}</Display>
+          </Pressable>
           <Pill label={circle.label} tone="warm" />
         </View>
       </View>
@@ -262,6 +270,19 @@ export default function PersonDetail() {
         accessibilityLabel={`Remove ${person.name} permanently`}>
         <Body style={styles.removeText}>Remove permanently</Body>
       </Pressable>
+
+      <InputDialog
+        visible={editingName}
+        title="Name"
+        placeholder="Name"
+        initialValue={person.name}
+        autoCapitalize="words"
+        onCancel={() => setEditingName(false)}
+        onSubmit={(value) => {
+          void setPersonName(person.id, value);
+          setEditingName(false);
+        }}
+      />
 
       <InputDialog
         visible={editingField !== null}
