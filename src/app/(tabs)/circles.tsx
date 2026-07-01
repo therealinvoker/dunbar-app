@@ -30,6 +30,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Avatar } from '@/components/Avatar';
 import { CirclesDiagram } from '@/components/CirclesDiagram';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
 import {
   CIRCLE_KEYS,
@@ -39,7 +40,7 @@ import {
   Radius,
   Spacing,
 } from '@/constants/theme';
-import { setCircle } from '@/data/repository';
+import { hideContact, setCircle } from '@/data/repository';
 import { usePeople } from '@/hooks/use-dunbar-data';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
@@ -131,9 +132,16 @@ export default function Circles() {
     } as Record<CircleKey, Person[]>;
     for (const p of people) (map[p.circle] ?? map.network).push(p);
     const counts = {} as Record<CircleKey, number>;
-    for (const k of ORDER) counts[k] = map[k].length;
+    // Sort each circle's members alphabetically by their display name (respecting
+    // the user's name-order preference), case-insensitive, before they render.
+    for (const k of ORDER) {
+      map[k].sort((a, b) =>
+        displayName(a.name).localeCompare(displayName(b.name), undefined, { sensitivity: 'base' }),
+      );
+      counts[k] = map[k].length;
+    }
     return { byCircle: map, counts };
-  }, [people]);
+  }, [people, displayName]);
 
   const goTo = useCallback(
     (p: number) => {
@@ -537,12 +545,16 @@ const CircleContactCard = memo(function CircleContactCard({
   const styles = useThemedStyles(makeStyles);
   const displayName = useDisplayName();
   const tx = useSharedValue(0);
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   const hasLeft = closerKey !== null;
   const hasRight = distantKey !== null;
   const pid = person.id;
   const pname = person.name;
   const pfrom = person.circle;
+  // Network is the outermost circle (no farther circle), so a right-swipe there
+  // has no promote target — repurpose it to confirm permanent removal.
+  const isNetwork = pfrom === 'network';
 
   const pan = useMemo(
     () =>
@@ -568,11 +580,15 @@ const CircleContactCard = memo(function CircleContactCard({
             tx.value = withTiming(-width, { duration: 200 }, () => {
               runOnJS(onMove)(pid, pfrom, pname, closerKey);
             });
+          } else if (e.translationX > COMMIT_THRESHOLD && isNetwork) {
+            // Filling the dead right-swipe in Network: pop a delete confirm.
+            // Leave the card nudged open; cancel resets it, confirm unmounts it.
+            runOnJS(setConfirmDelete)(true);
           } else {
             tx.value = withSpring(0, { damping: 18, stiffness: 220 });
           }
         }),
-    [hasLeft, hasRight, closerKey, distantKey, pid, pname, pfrom, onMove, pagerRef, width, tx],
+    [hasLeft, hasRight, closerKey, distantKey, pid, pname, pfrom, isNetwork, onMove, pagerRef, width, tx],
   );
 
   const cardStyle = useAnimatedStyle(() => ({ transform: [{ translateX: tx.value }] }));
@@ -634,6 +650,22 @@ const CircleContactCard = memo(function CircleContactCard({
           </Pressable>
         </Animated.View>
       </GestureDetector>
+
+      <ConfirmDialog
+        visible={confirmDelete}
+        title={`Remove ${person.name} permanently?`}
+        message="They'll be hidden from every circle and list, and we won't add them back if they turn up again in a future import (contacts, calendar, email, messages or a spreadsheet). This can't be undone."
+        confirmLabel="Remove permanently"
+        destructive
+        onCancel={() => {
+          setConfirmDelete(false);
+          tx.value = withSpring(0, { damping: 18, stiffness: 220 });
+        }}
+        onConfirm={() => {
+          setConfirmDelete(false);
+          void hideContact(person.id);
+        }}
+      />
     </View>
   );
 });
