@@ -571,9 +571,11 @@ const ClusterCard = memo(function ClusterCard({ cluster, onMerge, onOpenPerson }
 
       <Pressable
         onPress={() => onMerge(cluster)}
-        style={styles.mergeBtn}
+        style={({ pressed }) => [styles.mergeBtn, pressed && styles.mergeBtnPressed]}
         accessibilityRole="button">
-        <Body style={styles.mergeBtnText}>Merge</Body>
+        {({ pressed }) => (
+          <Body style={[styles.mergeBtnText, pressed && styles.mergeBtnTextPressed]}>Merge</Body>
+        )}
       </Pressable>
     </Card>
   );
@@ -763,10 +765,21 @@ const SuggestedClusterCard = memo(function SuggestedClusterCard({
         disabled={!canMerge}
         accessibilityRole="button"
         accessibilityState={{ disabled: !canMerge }}
-        style={[styles.mergeBtn, !canMerge && styles.mergeBtnDisabled]}>
-        <Body style={[styles.mergeBtnText, !canMerge && styles.mergeBtnTextDisabled]}>
-          Merge selected ({selectedPeople.length})
-        </Body>
+        style={({ pressed }) => [
+          styles.mergeBtn,
+          !canMerge && styles.mergeBtnDisabled,
+          pressed && canMerge && styles.mergeBtnPressed,
+        ]}>
+        {({ pressed }) => (
+          <Body
+            style={[
+              styles.mergeBtnText,
+              !canMerge && styles.mergeBtnTextDisabled,
+              pressed && canMerge && styles.mergeBtnTextPressed,
+            ]}>
+            Merge selected ({selectedPeople.length})
+          </Body>
+        )}
       </Pressable>
     </Card>
   );
@@ -1159,6 +1172,13 @@ const makeStyles = (c: Palette) =>
       fontSize: 13,
       fontWeight: '600',
       color: c.ink,
+    },
+    mergeBtnPressed: {
+      backgroundColor: c.accent,
+      borderColor: c.accent,
+    },
+    mergeBtnTextPressed: {
+      color: c.white,
     },
     mergeBtnDisabled: {
       opacity: 0.5,
