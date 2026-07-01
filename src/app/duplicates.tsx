@@ -240,10 +240,6 @@ export default function Duplicates() {
       </Pressable>
 
       <Screen contentStyle={styles.content} scrollRef={scrollRef}>
-        <Pressable onPress={() => router.back()} style={styles.close}>
-          <Body style={styles.closeText}>‹ Close</Body>
-        </Pressable>
-
         <Pressable
           onPress={scrollToTop}
           accessibilityRole="button"
@@ -805,17 +801,6 @@ const makeStyles = (c: Palette) =>
     content: {
       gap: 0,
       paddingTop: Spacing.sm,
-    },
-    close: {
-      alignSelf: 'flex-start',
-      marginLeft: -Spacing.xs,
-      marginBottom: Spacing.md,
-      paddingVertical: Spacing.xs,
-      paddingHorizontal: Spacing.xs,
-    },
-    closeText: {
-      color: c.muted,
-      fontSize: 15,
     },
     headline: {
       marginTop: 4,
