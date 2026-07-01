@@ -1417,7 +1417,7 @@ export type DuplicateConfidence = 'high' | 'low';
 
 /** A set of likely-duplicate people, tiered by how sure we are they match. */
 export type DuplicateCluster = {
-  /** stable cluster id (normalized full name for high, survivor-scoped for low) */
+  /** stable, deterministic cluster id (root-member-scoped: `high:`/`low:` prefix) */
   key: string;
   /** the most complete display name in the cluster */
   name: string;
@@ -1505,26 +1505,29 @@ function buildCluster(
  * Surface clusters of LIKELY duplicates that the automatic identity merge in
  * `recomputeAllScores` did NOT collapse, in two confidence tiers:
  *
- *  - HIGH — records sharing an identical normalized full name (the original,
- *    safe-to-bulk-merge set). One pass buckets everyone by normalized full name.
- *  - LOW  — the SAME name in different formatting only: names that collapse to
- *    an identical compact letter-sequence once case, punctuation and separators
- *    are stripped ("Jane Doe" ⇄ "jane.doe" ⇄ "jane_doe" ⇄ "janedoe"), including
- *    an email handle that literally spells a real first+last name (email-only
- *    rows carry their local part as their display name, so it shapes to the same
- *    letters). It also folds together names that match ORDER-INDEPENDENTLY once
- *    normalized ("Finnegan, Tara" ⇄ "Tara Finnegan"). These are suggestions
- *    only — never bulk-merged. We deliberately do NOT group on a shared surname,
- *    a shared first initial, shared leading letters / email prefixes, or token
- *    subsets — those lump unrelated people (different "… Johnson"s, unrelated
- *    "t…@…" emails) into one cluster.
+ *  - HIGH — auto-mergeable, the SAME name once case, punctuation and separators
+ *    are ignored. Three EXACT signals fold into one union-find: (1) an identical
+ *    normalized full name ("Jane Doe" ⇄ "jane doe"); (2) an identical compact
+ *    letter-sequence in first→last order ("noel.pullen" ⇄ "noel pullen" ⇄
+ *    "noelpullen", including an email handle that literally spells a real
+ *    first+last name); and (3) an identical ORDER-INDEPENDENT sorted-token key
+ *    ("Finnegan, Tara" ⇄ "Tara Finnegan"). Signals (2)/(3) keep a distinctiveness
+ *    guard (a real first+last on some side, or a shared spelling ≥ 6 letters) so
+ *    short single-token collisions (two unrelated "Sam"s) never auto-merge.
+ *  - LOW  — near-duplicates that still need manual review: the SAME name with a
+ *    single one-letter typo ("tara finnegan" ⇄ "tara finnigan"), decided by the
+ *    ≤1-edit `isNearNameMatch` predicate. Suggestions only — never bulk-merged.
+ *
+ * We deliberately do NOT group on a shared surname, a shared first initial,
+ * shared leading letters / email prefixes, or token subsets — those lump
+ * unrelated people (different "… Johnson"s, unrelated "t…@…" emails) together.
  *
  * Cost is bounded on large lists by BLOCKING: each candidate is bucketed by its
- * exact compact and sorted-token letter-sequences, so a bucket already IS the
- * candidate cluster — no fuzzy pairwise comparison, and every member shares
- * identical letters. Over-large buckets are skipped (`FUZZY_BUCKET_CAP`).
- * People already grouped in a high-confidence cluster are excluded from the low
- * pass so nothing is shown twice.
+ * exact compact and sorted-token letter-sequences (and, for the fuzzy pass, by
+ * each exact token), so a bucket already IS the candidate cluster. Over-large
+ * buckets are skipped (`FUZZY_BUCKET_CAP`). People claimed by a HIGH cluster are
+ * excluded from the LOW pass so nothing is shown twice, and the three HIGH
+ * signals share one union-find so overlapping matches never double-emit.
  *
  * Anything auto-merged earlier is already a single row, so it never reappears
  * here; what's left is exactly the set a human should decide on.
@@ -1534,7 +1537,47 @@ export async function findDuplicateCandidates(): Promise<DuplicateCluster[]> {
   // Permanently-removed people never appear as merge candidates.
   const rows = db.select().from(schema.people).where(eq(schema.people.hidden, 0)).all();
 
-  // --- HIGH tier: identical normalized full name (first+last only). ---
+  const clusters: DuplicateCluster[] = [];
+  const usedInHigh = new Set<string>();
+
+  // Union-find factory shared by the HIGH and LOW passes. The smaller id always
+  // becomes the root, so cluster keys are stable and deterministic.
+  const makeUnionFind = (ids: string[]) => {
+    const parent = new Map<string, string>();
+    for (const id of ids) parent.set(id, id);
+    const find = (x: string): string => {
+      let root = x;
+      while (parent.get(root) !== root) root = parent.get(root) as string;
+      let cur = x;
+      while (parent.get(cur) !== root) {
+        const next = parent.get(cur) as string;
+        parent.set(cur, root);
+        cur = next;
+      }
+      return root;
+    };
+    const union = (a: string, b: string): void => {
+      const ra = find(a);
+      const rb = find(b);
+      if (ra === rb) return;
+      if (ra < rb) parent.set(rb, ra);
+      else parent.set(ra, rb);
+    };
+    return { find, union };
+  };
+
+  // Name shapes for every candidate, computed once and reused by both tiers.
+  const shapes = new Map<string, NameShape>();
+  for (const p of rows) shapes.set(p.id, nameShape(p.name));
+
+  // --- HIGH tier: the SAME name in different formatting — auto-mergeable. ---
+  // Three EXACT signals fold into one union-find so overlapping matches never
+  // emit the same person twice: identical normalized full name, identical
+  // compact letter-sequence, and identical sorted-token key.
+  const { find: findHigh, union: unionHigh } = makeUnionFind(rows.map((p) => p.id));
+
+  // Signal 1: identical normalized full name (a real first+last, has a space).
+  // No size cap — an entire team of "John Smith"s is still one confident group.
   const byName = new Map<string, PersonRow[]>();
   for (const p of rows) {
     const nn = normalizeFullName(p.name);
@@ -1543,66 +1586,25 @@ export async function findDuplicateCandidates(): Promise<DuplicateCluster[]> {
     if (bucket) bucket.push(p);
     else byName.set(nn, [p]);
   }
-
-  const clusters: DuplicateCluster[] = [];
-  const usedInHigh = new Set<string>();
-  for (const [key, members] of byName) {
-    if (members.length < 2) continue;
-    for (const p of members) usedInHigh.add(p.id);
-    clusters.push(buildCluster(key, members, 'high'));
+  for (const [, members] of byName) {
+    for (let i = 1; i < members.length; i += 1) unionHigh(members[0].id, members[i].id);
   }
 
-  // --- LOW tier: the SAME name in different formatting only. ---
-  // Precompute each candidate's name shape once, skipping high-tier members.
-  const shapes = new Map<string, NameShape>();
-  const candidates: PersonRow[] = [];
-  for (const p of rows) {
-    if (usedInHigh.has(p.id)) continue;
-    const shape = nameShape(p.name);
-    if (!shape.compact || shape.compact.length < 3) continue; // too little to match on
-    shapes.set(p.id, shape);
-    candidates.push(p);
-  }
-
-  // Cluster LOW candidates with a union-find so several formatting signals fold
-  // into one disjoint suggestion: (a) an identical compact letter-sequence in
-  // first→last order ("jane.doe" / "janedoe" ⇄ "Jane Doe" — email local parts
-  // line up for free), and (b) an identical ORDER-INDEPENDENT sorted-token key
-  // ("Finnegan, Tara" ⇄ "Tara Finnegan"). We still bucket STRICTLY by exact
-  // letters — never by shared surname / first initial / leading letters / token
-  // subsets (the over-grouping bug that lumped different "… Johnson"s and
-  // unrelated emails together).
-  const parent = new Map<string, string>();
-  for (const p of candidates) parent.set(p.id, p.id);
-  const find = (x: string): string => {
-    let root = x;
-    while (parent.get(root) !== root) root = parent.get(root) as string;
-    let cur = x;
-    while (parent.get(cur) !== root) {
-      const next = parent.get(cur) as string;
-      parent.set(cur, root);
-      cur = next;
-    }
-    return root;
-  };
-  const union = (a: string, b: string): void => {
-    const ra = find(a);
-    const rb = find(b);
-    if (ra === rb) return;
-    // Smaller id becomes the root so cluster keys are stable/deterministic.
-    if (ra < rb) parent.set(rb, ra);
-    else parent.set(ra, rb);
-  };
-
-  // Union every candidate that shares an exact key, subject to the same
-  // distinctiveness guard as before: only surface a bucket when at least one
-  // side is a real first+last name, or the shared spelling is long/distinctive
-  // enough (>= 6 letters). A bare, short, single-token collision (two unrelated
-  // "Sam"s / "Tom"s) is not a duplicate signal.
+  // Signals 2 & 3: identical compact letter-sequence in first→last order
+  // ("noel.pullen" ⇄ "noel pullen" both shape to "noelpullen" — email local
+  // parts line up for free), and identical ORDER-INDEPENDENT sorted-token key
+  // ("Finnegan, Tara" ⇄ "Tara Finnegan"). We bucket STRICTLY by exact letters —
+  // never by shared surname / first initial / leading letters / token subsets
+  // (the over-grouping bug that lumped different "… Johnson"s and unrelated
+  // emails together). Only surface a bucket when it's distinctive: a real
+  // first+last on some side, or a shared spelling >= 6 letters, so a bare short
+  // single-token collision (two unrelated "Sam"s / "Tom"s) never auto-merges.
   const unionExactBuckets = (keyOf: (s: NameShape) => string): void => {
     const buckets = new Map<string, PersonRow[]>();
-    for (const p of candidates) {
-      const key = keyOf(shapes.get(p.id) as NameShape);
+    for (const p of rows) {
+      const shape = shapes.get(p.id) as NameShape;
+      if (!shape.compact || shape.compact.length < 3) continue; // too little to match on
+      const key = keyOf(shape);
       if (!key) continue;
       const bucket = buckets.get(key);
       if (bucket) bucket.push(p);
@@ -1613,11 +1615,37 @@ export async function findDuplicateCandidates(): Promise<DuplicateCluster[]> {
       const distinctive =
         key.length >= 6 || members.some((m) => (shapes.get(m.id) as NameShape).multiword);
       if (!distinctive) continue;
-      for (let i = 1; i < members.length; i += 1) union(members[0].id, members[i].id);
+      for (let i = 1; i < members.length; i += 1) unionHigh(members[0].id, members[i].id);
     }
   };
   unionExactBuckets((s) => s.compact);
   unionExactBuckets((s) => s.sorted);
+
+  // Emit each HIGH connected component (>= 2 members) as one auto-mergeable
+  // cluster and claim its members so the LOW pass never re-surfaces them.
+  const highGroups = new Map<string, PersonRow[]>();
+  for (const p of rows) {
+    const root = findHigh(p.id);
+    const group = highGroups.get(root);
+    if (group) group.push(p);
+    else highGroups.set(root, [p]);
+  }
+  for (const [root, members] of highGroups) {
+    if (members.length < 2) continue;
+    for (const p of members) usedInHigh.add(p.id);
+    clusters.push(buildCluster(`high:${root}`, members, 'high'));
+  }
+
+  // --- LOW tier: near-duplicates (one-letter typo) that need manual review. ---
+  // Candidates are the rows the HIGH pass didn't already claim.
+  const candidates: PersonRow[] = [];
+  for (const p of rows) {
+    if (usedInHigh.has(p.id)) continue;
+    const shape = shapes.get(p.id) as NameShape;
+    if (!shape.compact || shape.compact.length < 3) continue; // too little to match on
+    candidates.push(p);
+  }
+  const { find: findLow, union: unionLow } = makeUnionFind(candidates.map((p) => p.id));
 
   // ≤1-edit near matches: a one-edit pair always shares one IDENTICAL token, so
   // block every multiword candidate under EACH of its exact tokens — the shared
@@ -1645,7 +1673,7 @@ export async function findDuplicateCandidates(): Promise<DuplicateCluster[]> {
       const si = shapes.get(members[i].id) as NameShape;
       for (let j = i + 1; j < members.length; j += 1) {
         const sj = shapes.get(members[j].id) as NameShape;
-        if (isNearNameMatch(si, sj)) union(members[i].id, members[j].id);
+        if (isNearNameMatch(si, sj)) unionLow(members[i].id, members[j].id);
       }
     }
   }
@@ -1653,7 +1681,7 @@ export async function findDuplicateCandidates(): Promise<DuplicateCluster[]> {
   // Emit each connected component (>= 2 members) as one LOW/suggested cluster.
   const lowGroups = new Map<string, PersonRow[]>();
   for (const p of candidates) {
-    const root = find(p.id);
+    const root = findLow(p.id);
     const group = lowGroups.get(root);
     if (group) group.push(p);
     else lowGroups.set(root, [p]);
