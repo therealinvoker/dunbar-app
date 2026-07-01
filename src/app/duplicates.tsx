@@ -159,6 +159,17 @@ export default function Duplicates() {
 
   return (
     <View style={styles.root}>
+      {/* Fixed grabber pinned to the top of the sheet: always visible (unlike the
+          title, which scrolls away) and taps to snap back to the top. */}
+      <Pressable
+        onPress={scrollToTop}
+        style={styles.grabberHit}
+        hitSlop={8}
+        accessibilityRole="button"
+        accessibilityLabel="Scroll to top">
+        <View style={styles.grabber} />
+      </Pressable>
+
       <Screen contentStyle={styles.content} scrollRef={scrollRef}>
         <Pressable onPress={() => router.back()} style={styles.close}>
           <Body style={styles.closeText}>‹ Close</Body>
@@ -533,6 +544,22 @@ const makeStyles = (c: Palette) =>
   StyleSheet.create({
     root: {
       flex: 1,
+    },
+    grabberHit: {
+      position: 'absolute',
+      top: 0,
+      left: 0,
+      right: 0,
+      alignItems: 'center',
+      paddingTop: 8,
+      paddingBottom: 10,
+      zIndex: 10,
+    },
+    grabber: {
+      width: 40,
+      height: 5,
+      borderRadius: 3,
+      backgroundColor: c.borderStrong,
     },
     content: {
       gap: 0,
