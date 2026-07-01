@@ -11,10 +11,12 @@ import { CircleColors, type Palette, Radius, Spacing } from '@/constants/theme';
 import {
   mergeAllDuplicateCandidates,
   mergeAllSuggestedCandidates,
-  mergePeople,
+  mergePeopleWithUndo,
   normalizeAllPhones,
+  undoMerge,
   type DuplicateCandidate,
   type DuplicateCluster,
+  type MergeUndo,
 } from '@/data/repository';
 import { useDuplicateCandidates } from '@/hooks/use-dunbar-data';
 import { useDisplayName, useNameOrder } from '@/hooks/use-name-order';
@@ -22,22 +24,25 @@ import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { formatPhonePretty, type NameOrder } from '@/lib/format';
 
 const SNACKBAR_MS = 4000;
+/** A merge toast stays up longer so there's a real window to tap Undo. */
+const UNDO_SNACKBAR_MS = 6000;
 
 /**
  * The single confirmation the screen can show at any moment. Modelled as one
- * discriminated union (rather than three independent booleans) so exactly ONE
- * `ConfirmDialog` — i.e. one native `<Modal>` — is ever mounted. Mounting
- * several RN `<Modal>`s as siblings is why the per-cluster "Merge into one"
- * confirm never opened on iOS: only one modal can be presented at a time.
- *  - `merge`     — merge a specific set of ids (a confident cluster, or the
- *                  selected subset of a suggested cluster) into `keptName`.
+ * discriminated union (rather than two independent booleans) so exactly ONE
+ * `ConfirmDialog` — i.e. one native `<Modal>` — is ever mounted. Only the two
+ * BULK actions still confirm; per-cluster merges now run immediately and offer
+ * an Undo toast instead.
  *  - `all`       — bulk-merge every confident cluster.
  *  - `suggested` — bulk-merge every suggested cluster (the guarded action).
  */
-type Dialog =
-  | { kind: 'merge'; ids: string[]; keptName: string; absorbed: number }
-  | { kind: 'all' }
-  | { kind: 'suggested' };
+type Dialog = { kind: 'all' } | { kind: 'suggested' };
+
+/**
+ * The snackbar's content: a message plus, for reversible per-cluster merges, an
+ * `undo` payload that fully reverses the merge when the user taps Undo.
+ */
+type Toast = { message: string; undo?: MergeUndo };
 
 /**
  * Which record survives a merge of `people`, mirroring `mergePeopleTx`'s
@@ -73,7 +78,7 @@ export default function Duplicates() {
   const isEmpty = !loading && clusters.length === 0;
 
   const [dialog, setDialog] = useState<Dialog | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<Toast | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scrollRef = useRef<ScrollView>(null);
 
@@ -88,10 +93,22 @@ export default function Duplicates() {
   const survivorName = (cluster: DuplicateCluster) =>
     cluster.people.find((p) => p.survivor)?.name ?? cluster.name;
 
-  const showToast = (message: string) => {
-    setToast(message);
+  // When an `undo` payload is present, keep the toast up longer (a real window
+  // to tap Undo) and drop the stored payload on dismiss so a stale undo can
+  // never fire after the toast is gone.
+  const showToast = (message: string, undo?: MergeUndo) => {
+    setToast({ message, undo });
     if (toastTimer.current) clearTimeout(toastTimer.current);
-    toastTimer.current = setTimeout(() => setToast(null), SNACKBAR_MS);
+    toastTimer.current = setTimeout(() => setToast(null), undo ? UNDO_SNACKBAR_MS : SNACKBAR_MS);
+  };
+
+  // Reverse the last per-cluster merge. The reactive recompute (driven by
+  // `useDuplicateCandidates` on `bumpVersion`) restores the cluster on screen.
+  const handleUndo = () => {
+    const payload = toast?.undo;
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    setToast(null);
+    if (payload) void undoMerge(payload);
   };
 
   // One-time backfill: canonicalize every stored phone to E.164. Non-destructive
@@ -105,30 +122,32 @@ export default function Duplicates() {
     );
   };
 
+  // Per-cluster merge: run it IMMEDIATELY (no confirm) and offer Undo. Shared by
+  // the confident "Merge into one" and the suggested "Merge selected" actions.
+  const runClusterMerge = async (ids: string[], keptName: string) => {
+    if (ids.length < 2) return;
+    const absorbed = ids.length - 1;
+    const result = await mergePeopleWithUndo(ids);
+    if (!result) return;
+    showToast(
+      `Merged ${absorbed} ${absorbed === 1 ? 'record' : 'records'} into ${keptName}`,
+      result.undo,
+    );
+  };
+
   // Confident cluster: an all-or-nothing merge of every record in it.
   const openClusterMerge = (cluster: DuplicateCluster) =>
-    setDialog({
-      kind: 'merge',
-      ids: cluster.people.map((p) => p.id),
-      keptName: survivorName(cluster),
-      absorbed: cluster.people.length - 1,
-    });
+    runClusterMerge(cluster.people.map((p) => p.id), survivorName(cluster));
 
   // Suggested cluster: merge only the records the user left selected.
-  const openSelectedMerge = (ids: string[], keptName: string) =>
-    setDialog({ kind: 'merge', ids, keptName, absorbed: ids.length - 1 });
+  const openSelectedMerge = (ids: string[], keptName: string) => runClusterMerge(ids, keptName);
 
+  // Only the two BULK actions still confirm through the modal.
   const confirmDialog = async () => {
     const d = dialog;
     setDialog(null);
     if (!d) return;
-    if (d.kind === 'merge') {
-      if (d.ids.length < 2) return;
-      await mergePeople(d.ids);
-      showToast(
-        `Merged ${d.absorbed} ${d.absorbed === 1 ? 'record' : 'records'} into ${d.keptName}`,
-      );
-    } else if (d.kind === 'all') {
+    if (d.kind === 'all') {
       const merged = await mergeAllDuplicateCandidates();
       if (merged > 0) showToast(`Merged ${merged} ${merged === 1 ? 'group' : 'groups'}`);
     } else {
@@ -138,38 +157,30 @@ export default function Duplicates() {
   };
 
   const dialogView =
-    dialog?.kind === 'merge'
+    dialog?.kind === 'all'
       ? {
-          title: 'Merge these contacts?',
-          message: `We'll keep ${dialog.keptName} and fold the other ${dialog.absorbed} ${
-            dialog.absorbed === 1 ? 'record' : 'records'
-          } into it — phone, email, photo, history and counts are all preserved. This can't be undone.`,
-          confirmLabel: 'Merge',
+          title: `Merge all ${highClusters.length} ${
+            highClusters.length === 1 ? 'group' : 'groups'
+          }?`,
+          message:
+            `We'll merge every high-confidence duplicate group into a single contact each — keeping ` +
+            `the strongest record in each and folding in every phone, email, photo, history and ` +
+            `count. Low-confidence suggestions are left for you to review one by one. This can't be ` +
+            `undone.`,
+          confirmLabel: 'Merge all',
         }
-      : dialog?.kind === 'all'
+      : dialog?.kind === 'suggested'
         ? {
-            title: `Merge all ${highClusters.length} ${
-              highClusters.length === 1 ? 'group' : 'groups'
+            title: `Merge all ${lowClusters.length} suggested ${
+              lowClusters.length === 1 ? 'match' : 'matches'
             }?`,
             message:
-              `We'll merge every high-confidence duplicate group into a single contact each — keeping ` +
-              `the strongest record in each and folding in every phone, email, photo, history and ` +
-              `count. Low-confidence suggestions are left for you to review one by one. This can't be ` +
-              `undone.`,
-            confirmLabel: 'Merge all',
+              `These are lower-confidence possible matches — some may be different people. Merging all ` +
+              `of them at once can combine contacts that aren't actually the same, and this can't be ` +
+              `undone. We recommend reviewing each instead.`,
+            confirmLabel: 'Merge all anyway',
           }
-        : dialog?.kind === 'suggested'
-          ? {
-              title: `Merge all ${lowClusters.length} suggested ${
-                lowClusters.length === 1 ? 'match' : 'matches'
-              }?`,
-              message:
-                `These are lower-confidence possible matches — some may be different people. Merging all ` +
-                `of them at once can combine contacts that aren't actually the same, and this can't be ` +
-                `undone. We recommend reviewing each instead.`,
-              confirmLabel: 'Merge all anyway',
-            }
-          : null;
+        : null;
 
   return (
     <View style={styles.root}>
@@ -319,8 +330,13 @@ export default function Duplicates() {
       {toast ? (
         <View style={styles.snackbar}>
           <Body style={styles.snackbarText} numberOfLines={2}>
-            {toast}
+            {toast.message}
           </Body>
+          {toast.undo ? (
+            <Pressable onPress={handleUndo} hitSlop={8} accessibilityRole="button">
+              <Body style={styles.snackbarAction}>Undo</Body>
+            </Pressable>
+          ) : null}
         </View>
       ) : null}
     </View>
@@ -958,5 +974,10 @@ const makeStyles = (c: Palette) =>
       flex: 1,
       color: c.bg,
       fontSize: 13.5,
+    },
+    snackbarAction: {
+      color: c.accentSoft,
+      fontSize: 14,
+      fontWeight: '700',
     },
   });

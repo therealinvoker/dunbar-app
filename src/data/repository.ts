@@ -1712,6 +1712,124 @@ export async function mergePeople(ids: string[]): Promise<string | undefined> {
 }
 
 /**
+ * Everything needed to fully reverse a single-cluster merge performed by
+ * `mergePeopleWithUndo`. Captured BEFORE the merge mutates anything:
+ *  - `peopleRows`  — the full `people` snapshot for every id in the cluster,
+ *                    including the eventual survivor (whose fields the merge
+ *                    overwrites) so undo can restore them verbatim.
+ *  - `touchpoints` — each touchpoint in the cluster paired with its ORIGINAL
+ *                    `personId`, so undo can re-point the ones the merge moved.
+ *  - `addedSuppressionKeys` — only the `suppressed_identities` keys THIS merge
+ *                    inserted (keys present after minus keys present before), so
+ *                    undo deletes exactly those and never a pre-existing key.
+ */
+export type MergeUndo = {
+  survivorId: string;
+  peopleRows: PersonRow[];
+  touchpoints: { id: string; personId: string }[];
+  addedSuppressionKeys: string[];
+};
+
+/**
+ * Merge a chosen set of people into one survivor (single cluster), capturing a
+ * snapshot that `undoMerge` can use to fully reverse it. Behaves identically to
+ * `mergePeople` (reuses the same `mergePeopleTx` core and bumps reactive stores)
+ * but additionally returns an undo payload. Returns undefined when there was
+ * nothing to merge.
+ */
+export async function mergePeopleWithUndo(
+  ids: string[],
+): Promise<{ survivorId: string; undo: MergeUndo } | undefined> {
+  if (!db || !expoDb) return undefined;
+  const database = db;
+
+  const uniqueIds = [...new Set(ids)];
+  if (uniqueIds.length < 2) return undefined;
+
+  // Snapshot the full people rows for the whole cluster BEFORE merging — the
+  // survivor's fields get overwritten and the absorbed rows get deleted.
+  const peopleRows = uniqueIds
+    .map((id) => database.select().from(schema.people).where(eq(schema.people.id, id)).get())
+    .filter((r): r is PersonRow => !!r);
+  if (peopleRows.length < 2) return undefined;
+
+  // Snapshot every touchpoint in the cluster with its ORIGINAL person, so undo
+  // can re-point exactly the ones the merge moved to the survivor.
+  const touchpoints: { id: string; personId: string }[] = [];
+  for (const p of peopleRows) {
+    const tps = database
+      .select({ id: schema.touchpoints.id })
+      .from(schema.touchpoints)
+      .where(eq(schema.touchpoints.personId, p.id))
+      .all();
+    for (const t of tps) touchpoints.push({ id: t.id, personId: p.id });
+  }
+
+  // Which suppression keys already existed BEFORE the merge, so we can compute
+  // exactly which ones this merge adds (and undo only those).
+  const keysBefore = suppressedKeySet();
+
+  const survivorId = mergePeopleTx(uniqueIds);
+  if (!survivorId) return undefined;
+
+  const keysAfter = suppressedKeySet();
+  const addedSuppressionKeys: string[] = [];
+  for (const key of keysAfter) if (!keysBefore.has(key)) addedSuppressionKeys.push(key);
+
+  // Nudge reactive stores so every open list reflects the merge immediately.
+  bumpVersion();
+
+  return {
+    survivorId,
+    undo: { survivorId, peopleRows, touchpoints, addedSuppressionKeys },
+  };
+}
+
+/**
+ * Fully reverse a merge captured by `mergePeopleWithUndo`, in ONE transaction:
+ *  1. Restore every cluster row to its snapshot — delete-then-insert each row so
+ *     the survivor's overwritten fields AND the deleted absorbed rows come back
+ *     byte-for-byte as they were before the merge.
+ *  2. Re-point every snapshotted touchpoint back to its ORIGINAL person.
+ *  3. Delete exactly the suppression keys this merge added (never a key that
+ *     pre-existed the merge).
+ * Then bump reactive stores. Safe to call once; guards against a null db like
+ * every other repository function. No touchpoint FK is enforced, so the delete-
+ * then-insert of a temporarily-orphaning survivor row is safe inside the tx.
+ */
+export async function undoMerge(undo: MergeUndo): Promise<void> {
+  if (!db || !expoDb) return;
+  const database = db;
+
+  expoDb.withTransactionSync(() => {
+    // Restore the survivor's fields and re-create absorbed rows in one uniform
+    // pass: delete removes the mutated survivor (absorbed ids are already gone),
+    // then insert lays the snapshot row back down exactly as captured.
+    for (const row of undo.peopleRows) {
+      database.delete(schema.people).where(eq(schema.people.id, row.id)).run();
+      database.insert(schema.people).values(row).run();
+    }
+
+    for (const t of undo.touchpoints) {
+      database
+        .update(schema.touchpoints)
+        .set({ personId: t.personId })
+        .where(eq(schema.touchpoints.id, t.id))
+        .run();
+    }
+
+    for (const key of undo.addedSuppressionKeys) {
+      database
+        .delete(schema.suppressedIdentities)
+        .where(eq(schema.suppressedIdentities.key, key))
+        .run();
+    }
+  });
+
+  bumpVersion();
+}
+
+/**
  * Bulk-merge every candidate cluster of a single confidence tier in one go.
  *
  * We snapshot the candidate clusters up front and merge that snapshot; clusters
