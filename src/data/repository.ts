@@ -622,6 +622,32 @@ export async function undoAddNewFriendToCircle(friend: NewFriend): Promise<void>
     .run();
 }
 
+/**
+ * Fields to refresh on an EXISTING contact row during a re-import / background
+ * auto-sync. A device contact's photo (or note) can change — or a photo can be
+ * added — after the first import, but `bulkAddPeople` inserts with
+ * INSERT-or-ignore, so existing rows are otherwise never updated and their
+ * stored `photoUri` goes stale. Pure so it's unit-testable in isolation.
+ *
+ * Only a field the device actually PROVIDES (non-empty) and that DIFFERS from
+ * what's stored is returned, so: (1) an empty incoming value never clobbers a
+ * stored photo/note, and (2) a re-sync of an unchanged address book yields no
+ * updates (no needless writes / re-renders).
+ */
+export function contactReimportUpdates(
+  existing: Pick<PersonRow, 'photoUri' | 'contactNote'>,
+  incoming: { photoUri?: string; note?: string },
+): Partial<Pick<PersonRow, 'photoUri' | 'contactNote'>> {
+  const updates: Partial<Pick<PersonRow, 'photoUri' | 'contactNote'>> = {};
+  if (incoming.photoUri && incoming.photoUri !== existing.photoUri) {
+    updates.photoUri = incoming.photoUri;
+  }
+  if (incoming.note && incoming.note !== existing.contactNote) {
+    updates.contactNote = incoming.note;
+  }
+  return updates;
+}
+
 /** Bulk add imported contacts as Network people (skips ids that already exist). */
 export async function bulkAddPeople(
   entries: {
@@ -672,13 +698,24 @@ export async function bulkAddPeople(
       if (anyStrongKeySuppressed(suppressed, { name: e.name, phone: e.phone, email })) {
         db.update(schema.people).set({ hidden: 1 }).where(eq(schema.people.id, e.id)).run();
       }
-    } else if (note) {
-      // Existing row: import a non-empty note without clobbering a user-entered
-      // one with an empty import (empty incoming notes are skipped entirely).
-      db.update(schema.people)
-        .set({ contactNote: note })
+    } else {
+      // Existing row: refresh the photo (and note) from the device when they
+      // actually changed. INSERT-or-ignore skips the row above, so without this
+      // a contact's photo that changed/was added after the first import would
+      // stay stale forever. Never clobbers a stored value with an empty import,
+      // and does nothing when nothing changed (so a re-sync of an unchanged
+      // address book writes nothing).
+      const existing = db
+        .select({ photoUri: schema.people.photoUri, contactNote: schema.people.contactNote })
+        .from(schema.people)
         .where(eq(schema.people.id, e.id))
-        .run();
+        .get();
+      if (existing) {
+        const updates = contactReimportUpdates(existing, { photoUri: e.photoUri, note });
+        if (Object.keys(updates).length > 0) {
+          db.update(schema.people).set(updates).where(eq(schema.people.id, e.id)).run();
+        }
+      }
     }
   }
   // Backfill the contact flag for rows imported before this column existed, so

@@ -1,0 +1,65 @@
+/// <reference types="jest" />
+import { contactReimportUpdates } from './repository';
+
+// The repository module imports the SQLite-backed db at load time, which has no
+// native binding under Jest. `contactReimportUpdates` is pure and never touches
+// the db, so stub the db module to null (matching the web/no-db path) so the
+// pure helper can be imported and tested in isolation. `jest.mock` is hoisted
+// above the import above by babel, so the stub is in place before it loads.
+jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
+
+describe('contactReimportUpdates', () => {
+  it('should refresh the photo when the device provides a changed uri', () => {
+    const updates = contactReimportUpdates(
+      { photoUri: '/old/path.png', contactNote: null },
+      { photoUri: '/new/path.png' },
+    );
+
+    expect(updates).toEqual({ photoUri: '/new/path.png' });
+  });
+
+  it('should add the photo when the existing row has none', () => {
+    const updates = contactReimportUpdates(
+      { photoUri: null, contactNote: null },
+      { photoUri: '/added/path.png' },
+    );
+
+    expect(updates).toEqual({ photoUri: '/added/path.png' });
+  });
+
+  it('should not clobber a stored photo when the device provides none', () => {
+    const updates = contactReimportUpdates(
+      { photoUri: '/kept/path.png', contactNote: null },
+      { photoUri: undefined },
+    );
+
+    expect(updates).toEqual({});
+  });
+
+  it('should do nothing when the incoming photo matches the stored one', () => {
+    const updates = contactReimportUpdates(
+      { photoUri: '/same/path.png', contactNote: null },
+      { photoUri: '/same/path.png' },
+    );
+
+    expect(updates).toEqual({});
+  });
+
+  it('should refresh both the photo and the note when both changed', () => {
+    const updates = contactReimportUpdates(
+      { photoUri: '/old.png', contactNote: 'old note' },
+      { photoUri: '/new.png', note: 'new note' },
+    );
+
+    expect(updates).toEqual({ photoUri: '/new.png', contactNote: 'new note' });
+  });
+
+  it('should not clobber a stored note with an empty incoming note', () => {
+    const updates = contactReimportUpdates(
+      { photoUri: null, contactNote: 'kept note' },
+      { note: undefined },
+    );
+
+    expect(updates).toEqual({});
+  });
+});
