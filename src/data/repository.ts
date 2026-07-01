@@ -250,6 +250,8 @@ export async function setContactDetail(
     .set(field === 'phone' ? { phone: trimmed } : { email: trimmed })
     .where(eq(schema.people.id, id))
     .run();
+  // Nudge reactive stores so the detail view + search reflect the edit at once.
+  bumpVersion();
 }
 
 /**

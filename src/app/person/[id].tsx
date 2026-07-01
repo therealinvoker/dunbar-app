@@ -6,6 +6,7 @@ import { Avatar } from '@/components/Avatar';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { InputDialog } from '@/components/InputDialog';
 import { Pill } from '@/components/Pill';
 import type { CircleKey } from '@/constants/theme';
 import { RhythmBar } from '@/components/RhythmBar';
@@ -13,7 +14,14 @@ import { Screen } from '@/components/Screen';
 import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
 import { CircleColors, type Palette, Radius, RING_KEYS, Spacing } from '@/constants/theme';
 import { circleMeta } from '@/data/mock';
-import { addTouchpoint, hideContact, removeFromCircle, setCircle, setNote } from '@/data/repository';
+import {
+  addTouchpoint,
+  hideContact,
+  removeFromCircle,
+  setCircle,
+  setContactDetail,
+  setNote,
+} from '@/data/repository';
 import { usePerson } from '@/hooks/use-dunbar-data';
 import { useReachOut } from '@/hooks/use-reach-out';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
@@ -29,6 +37,7 @@ export default function PersonDetail() {
 
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [confirmHide, setConfirmHide] = useState(false);
+  const [editingField, setEditingField] = useState<'phone' | 'email' | null>(null);
   const [editingNote, setEditingNote] = useState(false);
   const [noteDraft, setNoteDraft] = useState('');
 
@@ -102,26 +111,36 @@ export default function PersonDetail() {
         </View>
       </View>
 
-      {person.phone || person.email ? (
-        <Card padded={false} style={styles.contactCard}>
+      <Card padded={false} style={styles.contactCard}>
+        <Pressable
+          style={styles.contactRow}
+          onPress={() => setEditingField('phone')}
+          accessibilityRole="button"
+          accessibilityLabel={person.phone ? 'Edit phone' : 'Add phone'}>
+          <Muted style={styles.contactLabel}>Phone</Muted>
           {person.phone ? (
-            <View style={styles.contactRow}>
-              <Muted style={styles.contactLabel}>Phone</Muted>
-              <Body selectable style={styles.contactValue}>
-                {person.phone}
-              </Body>
-            </View>
-          ) : null}
+            <Body style={styles.contactValue} numberOfLines={1}>
+              {person.phone}
+            </Body>
+          ) : (
+            <Body style={styles.contactPlaceholder}>Add phone</Body>
+          )}
+        </Pressable>
+        <Pressable
+          style={[styles.contactRow, styles.contactDivider]}
+          onPress={() => setEditingField('email')}
+          accessibilityRole="button"
+          accessibilityLabel={person.email ? 'Edit email' : 'Add email'}>
+          <Muted style={styles.contactLabel}>Email</Muted>
           {person.email ? (
-            <View style={[styles.contactRow, !!person.phone && styles.contactDivider]}>
-              <Muted style={styles.contactLabel}>Email</Muted>
-              <Body selectable style={styles.contactValue} numberOfLines={1}>
-                {person.email}
-              </Body>
-            </View>
-          ) : null}
-        </Card>
-      ) : null}
+            <Body style={styles.contactValue} numberOfLines={1}>
+              {person.email}
+            </Body>
+          ) : (
+            <Body style={styles.contactPlaceholder}>Add email</Body>
+          )}
+        </Pressable>
+      </Card>
 
       <Card style={styles.notesCard}>
         <View style={styles.notesHeader}>
@@ -240,6 +259,26 @@ export default function PersonDetail() {
         accessibilityLabel={`Remove ${person.name} permanently`}>
         <Body style={styles.removeText}>Remove permanently</Body>
       </Pressable>
+
+      <InputDialog
+        visible={editingField !== null}
+        title={editingField === 'phone' ? 'Phone number' : 'Email address'}
+        placeholder={editingField === 'phone' ? 'Add phone' : 'Add email'}
+        initialValue={
+          editingField === 'phone'
+            ? person.phone ?? ''
+            : editingField === 'email'
+              ? person.email ?? ''
+              : ''
+        }
+        keyboardType={editingField === 'phone' ? 'phone-pad' : 'email-address'}
+        autoCapitalize="none"
+        onCancel={() => setEditingField(null)}
+        onSubmit={(value) => {
+          if (editingField) void setContactDetail(person.id, editingField, value);
+          setEditingField(null);
+        }}
+      />
 
       <ConfirmDialog
         visible={confirmHide}
@@ -367,6 +406,12 @@ const makeStyles = (c: Palette) =>
     flexShrink: 1,
     fontSize: 14,
     color: c.ink,
+    textAlign: 'right',
+  },
+  contactPlaceholder: {
+    flexShrink: 1,
+    fontSize: 14,
+    color: c.faintest,
     textAlign: 'right',
   },
   notesCard: {
