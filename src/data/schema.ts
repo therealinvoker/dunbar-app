@@ -30,6 +30,8 @@ export const people = sqliteTable('people', {
   contactAnchorReal: integer('contact_anchor_real').notNull().default(0),
   note: text('note'),
   noteTone: text('note_tone').$type<'warm' | 'calm'>(),
+  /** user-authored freeform note about this contact (imported from the device card or edited in-app) */
+  contactNote: text('contact_note'),
   repsTexts: integer('reps_texts').notNull().default(0),
   repsCalls: integer('reps_calls').notNull().default(0),
   repsInPerson: integer('reps_in_person').notNull().default(0),

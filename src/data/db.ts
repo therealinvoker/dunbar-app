@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS people (
   contact_anchor_real INTEGER NOT NULL DEFAULT 0,
   note TEXT,
   note_tone TEXT,
+  contact_note TEXT,
   reps_texts INTEGER NOT NULL DEFAULT 0,
   reps_calls INTEGER NOT NULL DEFAULT 0,
   reps_in_person INTEGER NOT NULL DEFAULT 0,
@@ -97,6 +98,7 @@ export function createSchema(): void {
   ensureColumn('people', 'score', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn('people', 'circle_locked', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn('people', 'contact_anchor_real', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('people', 'contact_note', 'TEXT');
 }
 
 /** Drop every table so the next schema + seed pass behaves like a fresh install. */

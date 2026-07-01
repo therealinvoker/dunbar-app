@@ -1,6 +1,6 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Pressable, StyleSheet, TextInput, View } from 'react-native';
 
 import { Avatar } from '@/components/Avatar';
 import { Button } from '@/components/Button';
@@ -13,7 +13,7 @@ import { Screen } from '@/components/Screen';
 import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
 import { CircleColors, type Palette, Radius, RING_KEYS, Spacing } from '@/constants/theme';
 import { circleMeta } from '@/data/mock';
-import { addTouchpoint, removeFromCircle, setCircle } from '@/data/repository';
+import { addTouchpoint, removeFromCircle, setCircle, setNote } from '@/data/repository';
 import { usePerson } from '@/hooks/use-dunbar-data';
 import { useReachOut } from '@/hooks/use-reach-out';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
@@ -28,6 +28,8 @@ export default function PersonDetail() {
   const { reachOut, dialog } = useReachOut(person);
 
   const [confirmRemove, setConfirmRemove] = useState(false);
+  const [editingNote, setEditingNote] = useState(false);
+  const [noteDraft, setNoteDraft] = useState('');
 
   if (!person) {
     return (
@@ -53,6 +55,16 @@ export default function PersonDetail() {
     if (key === person.circle) setConfirmRemove(true);
     else void setCircle(person.id, key);
   };
+
+  const startEditNote = () => {
+    setNoteDraft(person.contactNote ?? '');
+    setEditingNote(true);
+  };
+  const saveNote = () => {
+    void setNote(person.id, noteDraft);
+    setEditingNote(false);
+  };
+  const cancelNote = () => setEditingNote(false);
 
   return (
     <Screen contentStyle={styles.content}>
@@ -109,6 +121,50 @@ export default function PersonDetail() {
           ) : null}
         </Card>
       ) : null}
+
+      <Card style={styles.notesCard}>
+        <View style={styles.notesHeader}>
+          <Eyebrow>Notes</Eyebrow>
+          {!editingNote ? (
+            <Pressable
+              onPress={startEditNote}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={person.contactNote ? 'Edit note' : 'Add note'}>
+              <Body style={styles.notesEdit}>{person.contactNote ? 'Edit' : 'Add'}</Body>
+            </Pressable>
+          ) : null}
+        </View>
+
+        {editingNote ? (
+          <>
+            <TextInput
+              value={noteDraft}
+              onChangeText={setNoteDraft}
+              placeholder="Add a note about this person…"
+              placeholderTextColor={c.faintest}
+              multiline
+              autoFocus
+              textAlignVertical="top"
+              style={styles.notesInput}
+            />
+            <View style={styles.notesActions}>
+              <Pressable onPress={cancelNote} hitSlop={6} style={[styles.noteBtn, styles.noteCancel]}>
+                <Body style={styles.noteCancelText}>Cancel</Body>
+              </Pressable>
+              <Pressable onPress={saveNote} hitSlop={6} style={[styles.noteBtn, styles.noteSave]}>
+                <Body style={styles.noteSaveText}>Save</Body>
+              </Pressable>
+            </View>
+          </>
+        ) : person.contactNote ? (
+          <Body style={styles.notesText}>{person.contactNote}</Body>
+        ) : (
+          <Pressable onPress={startEditNote} hitSlop={6}>
+            <Muted style={styles.notesEmpty}>Add a note</Muted>
+          </Pressable>
+        )}
+      </Card>
 
       <Card style={styles.rhythmCard}>
         <View style={styles.rhythmHeader}>
@@ -288,6 +344,64 @@ const makeStyles = (c: Palette) =>
     fontSize: 14,
     color: c.ink,
     textAlign: 'right',
+  },
+  notesCard: {
+    gap: 10,
+    marginTop: Spacing.xl,
+  },
+  notesHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  notesEdit: {
+    color: c.accent,
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  notesText: {
+    color: c.ink,
+  },
+  notesEmpty: {
+    fontSize: 13.5,
+  },
+  notesInput: {
+    borderWidth: 1,
+    borderColor: c.borderStrong,
+    borderRadius: Radius.md,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 15,
+    lineHeight: 21,
+    color: c.ink,
+    backgroundColor: c.bg,
+    minHeight: 90,
+  },
+  notesActions: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: 8,
+  },
+  noteBtn: {
+    paddingVertical: 8,
+    paddingHorizontal: 16,
+    borderRadius: Radius.md,
+  },
+  noteCancel: {
+    backgroundColor: 'transparent',
+  },
+  noteCancelText: {
+    color: c.muted,
+    fontWeight: '600',
+    fontSize: 14,
+  },
+  noteSave: {
+    backgroundColor: c.accent,
+  },
+  noteSaveText: {
+    color: c.white,
+    fontWeight: '600',
+    fontSize: 14,
   },
   rhythmCard: {
     gap: 10,

@@ -130,6 +130,11 @@ export async function importContacts(limit?: number): Promise<ImportResult> {
       Contacts.Fields.PhoneNumbers,
       Contacts.Fields.Emails,
       Contacts.Fields.Image,
+      // iOS gates the Notes field behind the special `com.apple.developer.
+      // contacts.notes` entitlement (granted only with Apple justification), so
+      // `c.note` may be undefined even with contacts permission. We request it
+      // and import it when present; otherwise the note simply stays empty.
+      Contacts.Fields.Note,
     ];
 
     const all: ContactRows = [];
@@ -155,6 +160,7 @@ export async function importContacts(limit?: number): Promise<ImportResult> {
       phone: normalizePhone(c.phoneNumbers?.[0]?.number ?? '') || undefined,
       email: c.emails?.[0]?.email || undefined,
       photoUri: c.imageAvailable ? c.image?.uri || undefined : undefined,
+      note: c.note?.trim() || undefined,
     }));
 
     const count = await bulkAddPeople(entries);

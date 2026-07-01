@@ -83,7 +83,12 @@ export default function Review() {
       network: [],
     };
     for (const p of people) {
-      if (q && !p.name.toLowerCase().includes(q)) continue;
+      if (
+        q &&
+        !p.name.toLowerCase().includes(q) &&
+        !(p.contactNote ? p.contactNote.toLowerCase().includes(q) : false)
+      )
+        continue;
       map[p.circle]?.push(p);
     }
     return map;

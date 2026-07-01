@@ -36,6 +36,8 @@ export type Person = {
   note?: string;
   /** tone of the note pill: 'warm' (overdue) or 'calm' */
   noteTone?: 'warm' | 'calm';
+  /** user-authored freeform note (imported from the contact card / edited in the detail view) */
+  contactNote?: string;
   touchpoints: Touchpoint[];
   reps: { texts: number; calls: number; inPerson: number };
   /** unified cross-source closeness score (used to rank the triage inbox) */

@@ -123,6 +123,7 @@ export function rowToPerson(
     rhythmProgress: displayProgress(rhythmInput),
     note: row.note ?? derived?.note,
     noteTone: row.noteTone ?? derived?.tone,
+    contactNote: row.contactNote ?? undefined,
     touchpoints: [],
     reps: { texts: row.repsTexts, calls: row.repsCalls, inPerson: row.repsInPerson },
     score: row.score,
@@ -246,6 +247,21 @@ export async function setContactDetail(
     .set(field === 'phone' ? { phone: trimmed } : { email: trimmed })
     .where(eq(schema.people.id, id))
     .run();
+}
+
+/**
+ * Save (or clear) a person's freeform contact note. An empty/whitespace value
+ * clears the note (stored as NULL). Bumps the reactive store so the detail view
+ * and cross-circle search reflect the change immediately.
+ */
+export async function setNote(id: string, note: string): Promise<void> {
+  if (!db) return;
+  const trimmed = note.trim();
+  db.update(schema.people)
+    .set({ contactNote: trimmed || null })
+    .where(eq(schema.people.id, id))
+    .run();
+  bumpVersion();
 }
 
 export async function addTouchpoint(personId: string, channel: Channel): Promise<void> {
@@ -404,6 +420,8 @@ export async function bulkAddPeople(
     phone?: string;
     email?: string;
     photoUri?: string;
+    /** freeform note from the device contact card, when available */
+    note?: string;
     lastContactAt?: number;
   }[],
 ): Promise<number> {
@@ -411,6 +429,7 @@ export async function bulkAddPeople(
   const now = Date.now();
   let added = 0;
   for (const e of entries) {
+    const note = e.note?.trim() || undefined;
     const result = db
       .insert(schema.people)
       .values({
@@ -423,6 +442,7 @@ export async function bulkAddPeople(
         phone: e.phone ?? null,
         email: e.email ?? null,
         photoUri: e.photoUri ?? null,
+        contactNote: note ?? null,
         inContacts: 1,
         lastContactAt: e.lastContactAt ?? now,
         source: 'contacts',
@@ -431,6 +451,14 @@ export async function bulkAddPeople(
       .onConflictDoNothing()
       .run();
     if (result.changes > 0) added += 1;
+    else if (note) {
+      // Existing row: import a non-empty note without clobbering a user-entered
+      // one with an empty import (empty incoming notes are skipped entirely).
+      db.update(schema.people)
+        .set({ contactNote: note })
+        .where(eq(schema.people.id, e.id))
+        .run();
+    }
   }
   // Backfill the contact flag for rows imported before this column existed, so
   // a re-import scores long-standing contacts correctly.

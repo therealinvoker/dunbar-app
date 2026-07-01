@@ -131,12 +131,13 @@ export default function Circles() {
     [N, W, tx, reportedPage],
   );
 
-  // Matches across every circle on name, email, or phone (case-insensitive).
+  // Matches across every circle on name, note, email, or phone (case-insensitive).
   const results = useMemo(() => {
     if (!q) return [];
     return people.filter(
       (p) =>
         p.name.toLowerCase().includes(q) ||
+        (p.contactNote ? p.contactNote.toLowerCase().includes(q) : false) ||
         (p.email ? p.email.toLowerCase().includes(q) : false) ||
         (p.phone ? p.phone.toLowerCase().includes(q) : false),
     );
