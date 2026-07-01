@@ -1,4 +1,4 @@
-import { and, count, desc, eq, gte, like, max, sql } from 'drizzle-orm';
+import { and, count, desc, eq, gte, like, max, or, sql } from 'drizzle-orm';
 
 import { CIRCLE_KEYS, CircleColors, type CircleKey } from '@/constants/theme';
 import { db, expoDb } from '@/data/db';
@@ -11,6 +11,7 @@ import {
   formatRelative,
   initialsFromName,
   nameTokens,
+  normalizeEmail,
   normalizePersonName,
   phoneKey,
   toE164,
@@ -295,8 +296,10 @@ export async function setContactDetail(
   if (!db) return;
   const trimmed = value.trim();
   if (!trimmed) return;
-  // Store phones canonically (E.164) so display and matching stay consistent.
-  const stored = field === 'phone' ? toE164(trimmed) : trimmed;
+  // Store phones canonically (E.164) so display and matching stay consistent;
+  // strip any `Display Name <addr>` / bracket wrapper from a pasted email but
+  // keep the user's literal input when it isn't a parseable address.
+  const stored = field === 'phone' ? toE164(trimmed) : (normalizeEmail(trimmed) ?? trimmed);
   db.update(schema.people)
     .set(field === 'phone' ? { phone: stored } : { email: stored })
     .where(eq(schema.people.id, id))
@@ -344,9 +347,10 @@ export async function createManualPerson(input: {
   const id = `manual_${now}_${Math.random().toString(36).slice(2, 8)}`;
   const circle = input.circle ?? 'network';
   const phone = toE164(input.phone ?? '') || null;
-  // Prefer a real provided email; otherwise pull one out of the name field if
-  // the user typed it there (the stored name stays raw — display strips it).
-  const email = input.email?.trim() || extractEmbeddedEmail(name).email || null;
+  // Prefer a real provided email (bracket-stripped); otherwise pull one out of
+  // the name field if the user typed it there (the stored name stays raw —
+  // display strips it).
+  const email = normalizeEmail(input.email) ?? extractEmbeddedEmail(name).email ?? null;
 
   db.insert(schema.people)
     .values({
@@ -636,9 +640,10 @@ export async function bulkAddPeople(
   let added = 0;
   for (const e of entries) {
     const note = e.note?.trim() || undefined;
-    // Keep the raw name as-is; only fall back to an email embedded in the name
-    // when the source gave us no dedicated email.
-    const email = e.email ?? extractEmbeddedEmail(e.name).email ?? null;
+    // Keep the raw name as-is; sanitize the provided email (strip any bracket
+    // wrapper) and only fall back to an email embedded in the name when the
+    // source gave us no usable dedicated email.
+    const email = normalizeEmail(e.email) ?? extractEmbeddedEmail(e.name).email ?? null;
     const result = db
       .insert(schema.people)
       .values({
@@ -663,7 +668,7 @@ export async function bulkAddPeople(
       added += 1;
       // Re-hide a permanently-removed person the moment they're re-imported —
       // only on a strong phone/email match, never a bare shared name.
-      if (anyStrongKeySuppressed(suppressed, { name: e.name, phone: e.phone, email: e.email })) {
+      if (anyStrongKeySuppressed(suppressed, { name: e.name, phone: e.phone, email })) {
         db.update(schema.people).set({ hidden: 1 }).where(eq(schema.people.id, e.id)).run();
       }
     } else if (note) {
@@ -720,9 +725,11 @@ export async function importSpreadsheetPeople(
 
   for (const r of rows) {
     const name = r.name.trim();
-    // Fall back to an email embedded in the name column when the row has no
-    // dedicated email; the raw name is still stored (display strips the email).
-    const email = r.email?.trim().toLowerCase() || extractEmbeddedEmail(name).email || undefined;
+    // Sanitize the email cell (strip any `Display Name <addr>` / bracket
+    // wrapper) and fall back to an email embedded in the name column when the
+    // row has no usable dedicated email; the raw name is still stored (display
+    // strips the email).
+    const email = normalizeEmail(r.email) ?? extractEmbeddedEmail(name).email ?? undefined;
     const phone = toE164(r.phone ?? '') || undefined;
     if (!name && !email && !phone) continue;
 
@@ -837,7 +844,9 @@ export async function importEmailFrequency(
   let created = 0;
   let promoted = 0;
   for (const r of rows) {
-    const email = r.email.trim().toLowerCase();
+    // Gmail headers arrive as `Display Name <addr@domain>` / bare `<addr>` — keep
+    // only the sanitized address; skip rows without a usable one.
+    const email = normalizeEmail(r.email);
     if (!email) continue;
     const circle = circleFromEmailCount(r.count);
     if (circle === 'network') continue; // not frequent enough to matter
@@ -923,9 +932,11 @@ export async function recordCalendarMeetings(
   // shown as "Tara Finnegan" (and matches contact rows more readily).
   const bestName = new Map<string, string>();
   for (const m of meetings) {
+    const email = normalizeEmail(m.email);
+    if (!email) continue;
     const cleaned = normalizePersonName(m.name);
-    const cur = bestName.get(m.email);
-    if (!cur || (!cur.includes(' ') && cleaned.includes(' '))) bestName.set(m.email, cleaned);
+    const cur = bestName.get(email);
+    if (!cur || (!cur.includes(' ') && cleaned.includes(' '))) bestName.set(email, cleaned);
   }
 
   for (const [email, name] of bestName) {
@@ -965,11 +976,13 @@ export async function recordCalendarMeetings(
   let newMeetings = 0;
   const affected = new Set<string>();
   for (const m of meetings) {
+    const email = normalizeEmail(m.email);
+    if (!email) continue;
     const result = database
       .insert(schema.touchpoints)
       .values({
-        id: `cal_${m.email}_${m.occurredAt}`,
-        personId: `cal_${m.email}`,
+        id: `cal_${email}_${m.occurredAt}`,
+        personId: `cal_${email}`,
         kind: 'Met up',
         detail: 'met up',
         occurredAt: m.occurredAt,
@@ -979,7 +992,7 @@ export async function recordCalendarMeetings(
       .run();
     if (result.changes > 0) {
       newMeetings += 1;
-      affected.add(m.email);
+      affected.add(email);
     }
   }
 
@@ -2054,6 +2067,42 @@ export function backfillEmbeddedEmails(): number {
       const { email } = extractEmbeddedEmail(p.name);
       if (!email) continue;
       database.update(schema.people).set({ email }).where(eq(schema.people.id, p.id)).run();
+      updated += 1;
+    }
+  });
+
+  if (updated > 0) bumpVersion();
+  return updated;
+}
+
+/**
+ * One-time (idempotent) cleanup for existing rows whose `email` still carries
+ * the email-header `Display Name <addr@domain>` / bare `<addr>` form (e.g.
+ * `<christiane@beachhousegrp.com>`) from older imports. A cheap `LIKE` prefilter
+ * on `<`/`>` bounds the scan; each match is re-run through `normalizeEmail` and
+ * written back stripped/lowercased (or set NULL when it no longer parses). Runs
+ * in a single transaction and bumps reactive stores only when something changed.
+ * Idempotent — cleaned values have no brackets, so the prefilter matches nothing
+ * on later launches. Guards a null db/expoDb like its siblings. Returns the
+ * number of rows updated.
+ */
+export function backfillEmailBrackets(): number {
+  if (!db || !expoDb) return 0;
+  const database = db;
+
+  const rows = database
+    .select()
+    .from(schema.people)
+    .where(or(like(schema.people.email, '%<%'), like(schema.people.email, '%>%')))
+    .all();
+
+  let updated = 0;
+  expoDb.withTransactionSync(() => {
+    for (const p of rows) {
+      if (!p.email) continue;
+      const cleaned = normalizeEmail(p.email) ?? null;
+      if (cleaned === p.email) continue;
+      database.update(schema.people).set({ email: cleaned }).where(eq(schema.people.id, p.id)).run();
       updated += 1;
     }
   });

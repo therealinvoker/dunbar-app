@@ -110,22 +110,57 @@ const HONORIFICS = new Set(['mr', 'mrs', 'ms', 'miss', 'dr', 'prof', 'sir', 'mad
 const EMAIL_TOKEN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /**
+ * Strip surrounding angle brackets and quotes from a single token so an
+ * email-header form like `<addr@domain>` (or `"addr@domain"`) can be tested and
+ * used as a bare address. Only edge wrappers are removed — the inner value is
+ * left untouched — so it's safe to run on ordinary name/email tokens (a no-op).
+ */
+function unwrapEmailToken(token: string): string {
+  return token.replace(/^[<"']+/, '').replace(/[>"']+$/, '');
+}
+
+/**
+ * Sanitize a raw email value for STORAGE. Conservative and pure:
+ *  - `undefined` for empty/nullish input;
+ *  - a `Display Name <addr@domain>` or bare `<addr@domain>` form yields what's
+ *    inside the first `<`…`>` pair;
+ *  - otherwise strips stray leading/trailing `<`/`>` plus surrounding quotes and
+ *    whitespace;
+ *  - lowercases the result;
+ *  - returns `undefined` when what remains isn't a plausible email (no "@" with
+ *    a dotted domain, per `EMAIL_TOKEN`).
+ */
+export function normalizeEmail(raw: string | null | undefined): string | undefined {
+  if (raw == null) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  // `Display Name <addr@domain>` / bare `<addr@domain>`: take what's between the
+  // first "<" and the next ">"; otherwise work from the whole trimmed value.
+  const open = trimmed.indexOf('<');
+  const close = open >= 0 ? trimmed.indexOf('>', open + 1) : -1;
+  const inner = open >= 0 && close > open ? trimmed.slice(open + 1, close) : trimmed;
+  const cleaned = inner.replace(/^[\s<>"']+/, '').replace(/[\s<>"']+$/, '').toLowerCase();
+  return EMAIL_TOKEN.test(cleaned) ? cleaned : undefined;
+}
+
+/**
  * Pull an email address that got embedded into a name field on import (e.g.
  * "Julie Herendeen julie@waltherfamily.com") back out as usable contact data.
  * Scans the whitespace-split tokens and, on the FIRST token that is clearly an
  * email (same conservative `EMAIL_TOKEN` semantics as the dedupe path — "@" and
- * a dotted domain), returns it lowercased as `email` and the name with that one
- * token removed (whitespace trimmed/collapsed). With no email token it returns
- * the trimmed name unchanged and `email` undefined. Pure; the caller decides
+ * a dotted domain — after unwrapping any `<…>`/quote wrapper), returns it
+ * lowercased and bracket-free as `email` and the name with that one token
+ * removed (whitespace trimmed/collapsed). With no email token it returns the
+ * trimmed name unchanged and `email` undefined. Pure; the caller decides
  * whether to persist the extracted email.
  */
 export function extractEmbeddedEmail(name: string): { name: string; email?: string } {
   const trimmed = name.trim();
   if (!trimmed) return { name: trimmed };
   const tokens = trimmed.split(/\s+/);
-  const idx = tokens.findIndex((t) => EMAIL_TOKEN.test(t));
+  const idx = tokens.findIndex((t) => EMAIL_TOKEN.test(unwrapEmailToken(t)));
   if (idx < 0) return { name: trimmed };
-  const email = tokens[idx].toLowerCase();
+  const email = unwrapEmailToken(tokens[idx]).toLowerCase();
   const rest = [...tokens.slice(0, idx), ...tokens.slice(idx + 1)].join(' ');
   return { name: rest, email };
 }
@@ -172,8 +207,9 @@ export function personNameParts(raw: string): string[] {
     .split(/\s+/)
     // Drop tokens that are clearly email addresses (an email embedded into the
     // name field on import); tested before edge-punctuation stripping so the
-    // "@" and dotted domain are still intact.
-    .filter((t) => !EMAIL_TOKEN.test(t))
+    // "@" and dotted domain are still intact, and after unwrapping any
+    // `<addr@domain>`/quote wrapper so bracketed forms are recognized too.
+    .filter((t) => !EMAIL_TOKEN.test(unwrapEmailToken(t)))
     .map((t) => t.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, ''))
     .filter(Boolean);
   // Drop leading honorifics ("Dr", "Mr.").

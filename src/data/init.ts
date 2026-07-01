@@ -1,5 +1,5 @@
 import { createSchema, dropAllTables } from '@/data/db';
-import { backfillEmbeddedEmails } from '@/data/repository';
+import { backfillEmailBrackets, backfillEmbeddedEmails } from '@/data/repository';
 import { seedIfNeeded } from '@/data/seed';
 import { loadNameOrderSync } from '@/hooks/use-name-order';
 import { loadThemePrefSync } from '@/hooks/use-theme';
@@ -14,6 +14,9 @@ export function initDatabaseSync(): void {
   // Recover emails that older imports left buried in the name field. Idempotent
   // and bounded by a `LIKE '%@%'` prefilter, so it's a cheap no-op once done.
   backfillEmbeddedEmails();
+  // Strip email-header angle brackets (`<addr@domain>`) that older imports left
+  // on existing rows. Idempotent and bounded by a `LIKE '%<%'`/`'%>%'` prefilter.
+  backfillEmailBrackets();
   loadThemePrefSync();
   loadNameOrderSync();
   initialized = true;
