@@ -152,6 +152,30 @@ export function selectAlsoThisWeek<T extends Sortable>(
     .slice(0, limit);
 }
 
+/**
+ * The full "reconnect feed" order for the Today deck once daily nudges are done:
+ * EVERYONE, most-due first (highest rhythm progress, i.e. most overdue), then
+ * longest-since-contact, then a stable id tiebreak. People set to "Never"
+ * (interval <= 0) are omitted, as are any `excludeIds` (today's nudges + anyone
+ * already actioned/shown). Pure + totally ordered so the screen can page through
+ * it lazily instead of materializing a card per contact.
+ */
+export function selectReconnectFeed<T extends Sortable>(
+  people: T[],
+  excludeIds: Iterable<string> = [],
+): T[] {
+  const exclude = new Set(excludeIds);
+  return people
+    .filter((p) => !exclude.has(p.id) && rhythmIntervalDays(p) > 0)
+    .sort((a, b) => {
+      const progDiff = rhythmProgress(b) - rhythmProgress(a);
+      if (progDiff !== 0) return progDiff;
+      const contactDiff = b.lastContactDays - a.lastContactDays;
+      if (contactDiff !== 0) return contactDiff;
+      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+    });
+}
+
 /** Count of relationships that are due or overdue (drifting away). */
 export function driftingCount(people: RhythmInput[]): number {
   return people.filter((p) => rhythmProgress(p) >= NUDGE_THRESHOLD).length;
