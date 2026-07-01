@@ -1,3 +1,4 @@
+import * as SMS from 'expo-sms';
 import { useState } from 'react';
 import { Alert, Linking } from 'react-native';
 
@@ -31,7 +32,14 @@ export function useReachOut(
   // capture it (works on iOS + Android, unlike Alert.prompt).
   const [prompt, setPrompt] = useState<{ channel: ReachChannel } | null>(null);
 
-  const openAndLog = async (channel: ReachChannel, value: string) => {
+  const logTouchpoint = (channel: ReachChannel) => {
+    if (!person) return;
+    void addTouchpoint(person.id, channel);
+    onSuccess?.(channel);
+  };
+
+  // Call / email still hand off via the OS URL scheme.
+  const openViaLinking = async (channel: ReachChannel, value: string) => {
     if (!person) return;
     const url = urlFor(channel, value);
     const ok = await Linking.canOpenURL(url).catch(() => false);
@@ -44,11 +52,28 @@ export function useReachOut(
       return;
     }
     const opened = await Linking.openURL(url).then(() => true).catch(() => false);
-    if (opened) {
-      void addTouchpoint(person.id, channel);
-      onSuccess?.(channel);
-    }
+    if (opened) logTouchpoint(channel);
   };
+
+  // Text uses the in-app SMS composer (a native modal sheet) so the user never
+  // leaves the app. `result === 'sent'` means they tapped Send in the sheet; we
+  // only log the touchpoint then. If the composer isn't available (e.g. the iOS
+  // Simulator), fall back to the sms: URL so behavior degrades gracefully.
+  const openText = async (value: string) => {
+    if (!person) return;
+    const available = await SMS.isAvailableAsync().catch(() => false);
+    if (!available) {
+      await openViaLinking('text', value);
+      return;
+    }
+    const { result } = await SMS.sendSMSAsync([value], '').catch(() => ({
+      result: 'unknown' as const,
+    }));
+    if (result === 'sent') logTouchpoint('text');
+  };
+
+  const openAndLog = (channel: ReachChannel, value: string) =>
+    channel === 'text' ? void openText(value) : void openViaLinking(channel, value);
 
   // Open the right native composer using the person's saved contact detail,
   // then log the touchpoint so the rhythm updates. If we don't have a
