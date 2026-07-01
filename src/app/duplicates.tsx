@@ -23,6 +23,8 @@ export default function Duplicates() {
   const styles = useThemedStyles(makeStyles);
   const router = useRouter();
   const clusters = useDuplicateCandidates();
+  const highClusters = clusters.filter((c) => c.confidence === 'high');
+  const hasLowConfidence = clusters.some((c) => c.confidence === 'low');
 
   const [pending, setPending] = useState<DuplicateCluster | null>(null);
   const [mergeAllPending, setMergeAllPending] = useState(false);
@@ -90,14 +92,24 @@ export default function Duplicates() {
           </Card>
         ) : (
           <>
-            <Pressable
-              onPress={() => setMergeAllPending(true)}
-              style={styles.mergeAllBtn}
-              accessibilityRole="button">
-              <Body style={styles.mergeAllBtnText}>
-                Merge all ({clusters.length} {clusters.length === 1 ? 'group' : 'groups'})
-              </Body>
-            </Pressable>
+            {highClusters.length > 0 ? (
+              <>
+                <Pressable
+                  onPress={() => setMergeAllPending(true)}
+                  style={styles.mergeAllBtn}
+                  accessibilityRole="button">
+                  <Body style={styles.mergeAllBtnText}>
+                    Merge all ({highClusters.length}{' '}
+                    {highClusters.length === 1 ? 'group' : 'groups'})
+                  </Body>
+                </Pressable>
+                {hasLowConfidence ? (
+                  <Muted style={styles.mergeAllCaption}>
+                    Low-confidence matches below are merged individually.
+                  </Muted>
+                ) : null}
+              </>
+            ) : null}
 
             <View style={styles.cards}>
               {clusters.map((cluster) => (
@@ -131,11 +143,12 @@ export default function Duplicates() {
 
       <ConfirmDialog
         visible={mergeAllPending}
-        title={`Merge all ${clusters.length} ${clusters.length === 1 ? 'group' : 'groups'}?`}
+        title={`Merge all ${highClusters.length} ${highClusters.length === 1 ? 'group' : 'groups'}?`}
         message={
-          `We'll merge every detected duplicate group into a single contact each — keeping the ` +
-          `strongest record in each and folding in every phone, email, photo, history and count. ` +
-          `This can't be undone.`
+          `We'll merge every high-confidence duplicate group into a single contact each — keeping ` +
+          `the strongest record in each and folding in every phone, email, photo, history and ` +
+          `count. Low-confidence suggestions are left for you to review one by one. This can't be ` +
+          `undone.`
         }
         confirmLabel="Merge all"
         cancelLabel="Cancel"
@@ -162,15 +175,25 @@ type ClusterProps = {
 
 const ClusterCard = memo(function ClusterCard({ cluster, onMerge }: ClusterProps) {
   const styles = useThemedStyles(makeStyles);
+  const isLow = cluster.confidence === 'low';
 
   return (
-    <Card style={styles.cluster}>
+    <Card style={[styles.cluster, isLow && styles.clusterLow]}>
       <View style={styles.clusterHeader}>
         <Title style={styles.clusterName} numberOfLines={1}>
           {cluster.name}
         </Title>
+        {isLow ? (
+          <View style={styles.possibleBadge}>
+            <Body style={styles.possibleBadgeText}>Possible match</Body>
+          </View>
+        ) : null}
         <Muted style={styles.clusterCount}>{cluster.people.length} records</Muted>
       </View>
+
+      {isLow ? (
+        <Muted style={styles.lowHint}>Not sure these are the same person — review carefully.</Muted>
+      ) : null}
 
       <View style={styles.people}>
         {cluster.people.map((p) => (
@@ -273,6 +296,12 @@ const makeStyles = (c: Palette) =>
       fontWeight: '700',
       color: c.white,
     },
+    mergeAllCaption: {
+      marginTop: 8,
+      marginBottom: Spacing.md,
+      fontSize: 12,
+      color: c.faint,
+    },
     cards: {
       gap: 12,
     },
@@ -280,6 +309,30 @@ const makeStyles = (c: Palette) =>
       gap: 12,
       paddingVertical: 14,
       paddingHorizontal: 14,
+    },
+    clusterLow: {
+      backgroundColor: c.surfaceAlt,
+      borderWidth: 1,
+      borderColor: c.border,
+      borderStyle: 'dashed',
+    },
+    possibleBadge: {
+      paddingHorizontal: 7,
+      paddingVertical: 2,
+      borderRadius: Radius.pill,
+      backgroundColor: c.surface,
+    },
+    possibleBadgeText: {
+      fontSize: 9.5,
+      fontWeight: '700',
+      letterSpacing: 0.4,
+      textTransform: 'uppercase',
+      color: c.muted,
+    },
+    lowHint: {
+      fontSize: 12,
+      color: c.faint,
+      marginTop: -4,
     },
     clusterHeader: {
       flexDirection: 'row',

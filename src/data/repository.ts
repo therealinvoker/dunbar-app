@@ -851,6 +851,73 @@ function emailLocalPart(email: string | null | undefined): string {
 }
 
 /**
+ * Break a display name into comparable alphabetic tokens for FUZZY matching.
+ * Splits on any non-letter (so `jane.doe`, `jane_doe`, `Jane Doe` all yield
+ * `['jane','doe']`), lower-cased; `compact` is the letters-only concatenation
+ * (`janedoe`) so email-local-part spellings line up with a real "Jane Doe".
+ */
+type NameShape = {
+  tokens: string[];
+  compact: string;
+  first: string;
+  last: string;
+  multiword: boolean;
+};
+function nameShape(name: string): NameShape {
+  const tokens = name
+    .toLowerCase()
+    .split(/[^a-z]+/)
+    .filter(Boolean);
+  const compact = tokens.join('');
+  return {
+    tokens,
+    compact,
+    first: tokens[0] ?? '',
+    last: tokens[tokens.length - 1] ?? '',
+    multiword: tokens.length >= 2,
+  };
+}
+
+/**
+ * Decide whether two names are a plausible LOWER-confidence duplicate — the
+ * loose calendar-vs-contact cases the exact-name key misses. Every rule needs a
+ * real corroborating overlap (compact spelling, initial+surname, or shared
+ * surname + first initial), so a bare shared last name alone never matches.
+ */
+function fuzzyNameMatch(a: NameShape, b: NameShape): boolean {
+  if (!a.compact || !b.compact) return false;
+
+  // Rule A — same letters, different formatting: "Jane Doe" vs "jane.doe" /
+  // "jane_doe" / "janedoe". Guard trivial single tokens (e.g. two "john"s)
+  // unless one side is a real first+last or the spelling is distinctive.
+  if (a.compact === b.compact && a.compact.length >= 4) {
+    if (a.multiword || b.multiword || a.compact.length >= 6) return true;
+  }
+
+  // Rule B — first-initial + surname vs full name: "jdoe" vs "Jane Doe".
+  const single = !a.multiword ? a : !b.multiword ? b : null;
+  const multi = a.multiword ? a : b.multiword ? b : null;
+  if (single && multi && single !== multi && multi.last.length >= 2) {
+    if (single.compact === multi.first.charAt(0) + multi.last) return true;
+  }
+
+  // Rules C/D — both are real first+last names.
+  if (a.multiword && b.multiword && a.last.length >= 2) {
+    // C: shared surname + shared first initial ("Jane Doe" vs "J Doe" / "Jane A Doe").
+    if (a.last === b.last && a.first.charAt(0) === b.first.charAt(0)) return true;
+    // D: one name's tokens are a subset of the other's, sharing ≥2 tokens.
+    const setA = new Set(a.tokens);
+    const setB = new Set(b.tokens);
+    let shared = 0;
+    for (const t of setA) if (setB.has(t)) shared += 1;
+    const smaller = Math.min(setA.size, setB.size);
+    if (shared >= 2 && shared === smaller) return true;
+  }
+
+  return false;
+}
+
+/**
  * Prefer the longest / most complete name: a name with a space (a real
  * first+last) always beats a bare single token; among equals, the longer wins.
  */
@@ -1138,22 +1205,83 @@ export type DuplicateCandidate = {
   survivor: boolean;
 };
 
-/** A set of likely-duplicate people sharing an identical normalized full name. */
+/**
+ * Confidence that a surfaced cluster is really the same person:
+ *  - `high` — records share an identical normalized full name (the original,
+ *    safe-to-bulk-merge tier).
+ *  - `low`  — a fuzzy / partial / email-local-part match (calendar-vs-contact
+ *    style). Real enough to suggest, too loose to bulk-merge; the user decides
+ *    each one individually.
+ */
+export type DuplicateConfidence = 'high' | 'low';
+
+/** A set of likely-duplicate people, tiered by how sure we are they match. */
 export type DuplicateCluster = {
-  /** stable cluster id = normalized full name */
+  /** stable cluster id (normalized full name for high, survivor-scoped for low) */
   key: string;
   /** the most complete display name in the cluster */
   name: string;
+  /** how confident we are these are the same person */
+  confidence: DuplicateConfidence;
   people: DuplicateCandidate[];
 };
 
+/** Largest bucket we'll do pairwise fuzzy comparison inside — guards O(n²) blowup. */
+const FUZZY_BUCKET_CAP = 60;
+
+/** Shape a set of duplicate members into a `DuplicateCluster` (shared by both tiers). */
+function buildCluster(
+  key: string,
+  members: PersonRow[],
+  confidence: DuplicateConfidence,
+): DuplicateCluster {
+  let canon = members[0];
+  for (const p of members) {
+    const cmp = mergeRank(p) - mergeRank(canon);
+    if (cmp > 0 || (cmp === 0 && p.id < canon.id)) canon = p;
+  }
+
+  let displayName = canon.name;
+  for (const p of members) if (isMoreCompleteName(p.name, displayName)) displayName = p.name;
+
+  const people: DuplicateCandidate[] = members
+    .map((p) => ({
+      id: p.id,
+      name: p.name,
+      initials: p.initials,
+      circle: p.circle,
+      circleLocked: p.circleLocked === 1,
+      phone: p.phone ?? undefined,
+      email: p.email ?? undefined,
+      photoUri: p.photoUri ?? undefined,
+      source: p.source,
+      messageCount: p.messageCount,
+      emailCount: p.emailCount,
+      lastContactAt: p.lastContactAt,
+      survivor: p.id === canon.id,
+    }))
+    // Survivor first, then most-recently-contacted, so the kept row leads.
+    .sort((a, b) => Number(b.survivor) - Number(a.survivor) || b.lastContactAt - a.lastContactAt);
+
+  return { key, name: displayName, confidence, people };
+}
+
 /**
  * Surface clusters of LIKELY duplicates that the automatic identity merge in
- * `recomputeAllScores` did NOT collapse — i.e. records sharing an identical
- * normalized full name with no high-confidence corroboration. One pass groups
- * everyone by normalized full name (cheap for thousands of people), keeps the
- * buckets with 2+ members, and flags the row that would survive a merge
- * (highest `mergeRank`, id tie-break) so the UI can show what will be kept.
+ * `recomputeAllScores` did NOT collapse, in two confidence tiers:
+ *
+ *  - HIGH — records sharing an identical normalized full name (the original,
+ *    safe-to-bulk-merge set). One pass buckets everyone by normalized full name.
+ *  - LOW  — fuzzy calendar-vs-contact matches the exact-name key misses: same
+ *    letters spelled differently ("jane.doe" ⇄ "Jane Doe"), first-initial +
+ *    surname ("jdoe"), or shared surname + first initial / token-subset. These
+ *    are suggestions only — never bulk-merged.
+ *
+ * Cost is bounded on large lists by BLOCKING before any pairwise work: each
+ * person emits a few cheap keys (compact spelling, surname, first-initial+
+ * surname) and fuzzy comparison only ever happens inside a shared bucket, with
+ * over-large buckets skipped (`FUZZY_BUCKET_CAP`). People already grouped in a
+ * high-confidence cluster are excluded from the low pass so nothing is shown twice.
  *
  * Anything auto-merged earlier is already a single row, so it never reappears
  * here; what's left is exactly the set a human should decide on.
@@ -1162,10 +1290,10 @@ export async function findDuplicateCandidates(): Promise<DuplicateCluster[]> {
   if (!db) return [];
   const rows = db.select().from(schema.people).all();
 
+  // --- HIGH tier: identical normalized full name (first+last only). ---
   const byName = new Map<string, PersonRow[]>();
   for (const p of rows) {
     const nn = normalizeFullName(p.name);
-    // Only real first+last names — single tokens are too noisy to review.
     if (!nn.includes(' ')) continue;
     const bucket = byName.get(nn);
     if (bucket) bucket.push(p);
@@ -1173,42 +1301,94 @@ export async function findDuplicateCandidates(): Promise<DuplicateCluster[]> {
   }
 
   const clusters: DuplicateCluster[] = [];
+  const usedInHigh = new Set<string>();
   for (const [key, members] of byName) {
     if (members.length < 2) continue;
-
-    let canon = members[0];
-    for (const p of members) {
-      const cmp = mergeRank(p) - mergeRank(canon);
-      if (cmp > 0 || (cmp === 0 && p.id < canon.id)) canon = p;
-    }
-
-    let displayName = canon.name;
-    for (const p of members) if (isMoreCompleteName(p.name, displayName)) displayName = p.name;
-
-    const people: DuplicateCandidate[] = members
-      .map((p) => ({
-        id: p.id,
-        name: p.name,
-        initials: p.initials,
-        circle: p.circle,
-        circleLocked: p.circleLocked === 1,
-        phone: p.phone ?? undefined,
-        email: p.email ?? undefined,
-        photoUri: p.photoUri ?? undefined,
-        source: p.source,
-        messageCount: p.messageCount,
-        emailCount: p.emailCount,
-        lastContactAt: p.lastContactAt,
-        survivor: p.id === canon.id,
-      }))
-      // Survivor first, then most-recently-contacted, so the kept row leads.
-      .sort((a, b) => Number(b.survivor) - Number(a.survivor) || b.lastContactAt - a.lastContactAt);
-
-    clusters.push({ key, name: displayName, people });
+    for (const p of members) usedInHigh.add(p.id);
+    clusters.push(buildCluster(key, members, 'high'));
   }
 
-  // Biggest clusters first, then alphabetical — the messiest duplicates lead.
-  clusters.sort((a, b) => b.people.length - a.people.length || a.name.localeCompare(b.name));
+  // --- LOW tier: fuzzy / partial / email-local-part matches. ---
+  // Precompute each candidate's name shape once, skipping high-tier members.
+  const shapes = new Map<string, NameShape>();
+  const candidates: PersonRow[] = [];
+  for (const p of rows) {
+    if (usedInHigh.has(p.id)) continue;
+    const shape = nameShape(p.name);
+    if (!shape.compact || shape.compact.length < 3) continue; // too little to match on
+    shapes.set(p.id, shape);
+    candidates.push(p);
+  }
+
+  // Blocking: emit a handful of cheap keys per person; only compare within a key.
+  const blocks = new Map<string, PersonRow[]>();
+  const addToBlock = (bkey: string, p: PersonRow) => {
+    const bucket = blocks.get(bkey);
+    if (bucket) bucket.push(p);
+    else blocks.set(bkey, [p]);
+  };
+  for (const p of candidates) {
+    const s = shapes.get(p.id) as NameShape;
+    if (s.compact.length >= 4) addToBlock(`c:${s.compact}`, p);
+    if (s.multiword && s.last.length >= 2) {
+      addToBlock(`l:${s.last}`, p);
+      addToBlock(`il:${s.first.charAt(0)}${s.last}`, p);
+    } else {
+      addToBlock(`il:${s.compact}`, p);
+    }
+  }
+
+  // Union-find over the fuzzy matches so a person lands in exactly one cluster.
+  const parent = new Map<string, string>();
+  for (const p of candidates) parent.set(p.id, p.id);
+  const find = (x: string): string => {
+    let root = x;
+    while (parent.get(root) !== root) root = parent.get(root) as string;
+    let cur = x;
+    while (cur !== root) {
+      const next = parent.get(cur) as string;
+      parent.set(cur, root);
+      cur = next;
+    }
+    return root;
+  };
+  const union = (a: string, b: string) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent.set(ra, rb);
+  };
+
+  for (const bucket of blocks.values()) {
+    if (bucket.length < 2 || bucket.length > FUZZY_BUCKET_CAP) continue;
+    for (let i = 0; i < bucket.length; i++) {
+      for (let j = i + 1; j < bucket.length; j++) {
+        const a = bucket[i];
+        const b = bucket[j];
+        if (find(a.id) === find(b.id)) continue;
+        if (fuzzyNameMatch(shapes.get(a.id) as NameShape, shapes.get(b.id) as NameShape)) {
+          union(a.id, b.id);
+        }
+      }
+    }
+  }
+
+  const lowGroups = new Map<string, PersonRow[]>();
+  for (const p of candidates) {
+    const root = find(p.id);
+    const bucket = lowGroups.get(root);
+    if (bucket) bucket.push(p);
+    else lowGroups.set(root, [p]);
+  }
+  for (const [root, members] of lowGroups) {
+    if (members.length < 2) continue;
+    clusters.push(buildCluster(`low:${root}`, members, 'low'));
+  }
+
+  // High confidence first, then biggest, then alphabetical — safest/messiest lead.
+  clusters.sort((a, b) => {
+    if (a.confidence !== b.confidence) return a.confidence === 'high' ? -1 : 1;
+    return b.people.length - a.people.length || a.name.localeCompare(b.name);
+  });
   return clusters;
 }
 
@@ -1225,17 +1405,21 @@ export async function mergePeople(ids: string[]): Promise<string | undefined> {
 }
 
 /**
- * Merge EVERY duplicate cluster surfaced by `findDuplicateCandidates` in one go.
+ * Merge every HIGH-confidence duplicate cluster surfaced by
+ * `findDuplicateCandidates` in one go. LOW-confidence (fuzzy) suggestions are
+ * deliberately EXCLUDED — bulk merge must never collapse an uncertain pair; the
+ * user handles those individually via the per-cluster confirm flow.
+ *
  * We snapshot the candidate clusters up front and merge that snapshot; clusters
- * are disjoint (distinct people, distinct normalized names) so merging one never
- * invalidates another's ids. Each cluster runs in its own transaction and a
- * cluster that throws is skipped, so a single bad merge can't abort the rest.
- * Bumps reactive stores once at the end. Returns the number of clusters merged.
+ * are disjoint (distinct people) so merging one never invalidates another's ids.
+ * Each cluster runs in its own transaction and a cluster that throws is skipped,
+ * so a single bad merge can't abort the rest. Bumps reactive stores once at the
+ * end. Returns the number of clusters merged.
  */
 export async function mergeAllDuplicateCandidates(): Promise<number> {
   if (!db || !expoDb) return 0;
 
-  const clusters = await findDuplicateCandidates();
+  const clusters = (await findDuplicateCandidates()).filter((c) => c.confidence === 'high');
   let merged = 0;
   for (const cluster of clusters) {
     try {
