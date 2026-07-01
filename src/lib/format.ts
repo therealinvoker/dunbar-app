@@ -43,3 +43,80 @@ export function phoneKey(raw: string): string {
   if (digits.length < 7) return '';
   return digits.slice(-10);
 }
+
+/** Titles/honorifics dropped from the FRONT of a name before matching. */
+const HONORIFICS = new Set(['mr', 'mrs', 'ms', 'miss', 'dr', 'prof', 'sir', 'madam', 'mx', 'rev', 'fr']);
+
+/**
+ * Strip trailing noise that isn't part of a person's actual name: a
+ * " @ location" qualifier (e.g. "Tara @ Vancouver" → "Tara") and any trailing
+ * parenthetical / bracketed segment ("(external)", "[EN]"). Conservative — only
+ * clearly-noise suffixes are removed.
+ */
+function stripNameQualifiers(raw: string): string {
+  let s = raw.trim();
+  const at = s.indexOf(' @ ');
+  if (at >= 0) s = s.slice(0, at).trim();
+  let prev: string;
+  do {
+    prev = s;
+    s = s.replace(/[([{][^)\]}]*[)\]}]\s*$/, '').trim();
+  } while (s !== prev);
+  return s;
+}
+
+/**
+ * Ordered name tokens with original casing preserved, after: stripping a
+ * trailing "@ location"/parenthetical qualifier, reordering a classic
+ * `Last, First [Middle]` comma form to `First … Last`, trimming edge
+ * punctuation, dropping leading honorifics, and dropping trailing
+ * single-letter / punctuation-only noise. Real name tokens are never discarded.
+ */
+export function personNameParts(raw: string): string[] {
+  if (!raw) return [];
+  let s = stripNameQualifiers(raw);
+
+  // "Last, First [Middle]" → "First [Middle] Last" — only the classic form
+  // where a single surname token precedes the comma (never "Jane Doe, Jr").
+  const comma = s.indexOf(',');
+  if (comma >= 0) {
+    const before = s.slice(0, comma).trim();
+    const after = s.slice(comma + 1).trim();
+    if (before && after && !before.includes(' ')) s = `${after} ${before}`;
+  }
+
+  let parts = s
+    .split(/\s+/)
+    .map((t) => t.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, ''))
+    .filter(Boolean);
+  // Drop leading honorifics ("Dr", "Mr.").
+  while (parts.length > 1 && HONORIFICS.has(parts[0].toLowerCase().replace(/\./g, ''))) {
+    parts = parts.slice(1);
+  }
+  // Drop trailing single-letter / punctuation-only noise (keep ≥2-letter tokens).
+  while (parts.length > 1 && parts[parts.length - 1].replace(/[^A-Za-z]/g, '').length < 2) {
+    parts = parts.slice(0, -1);
+  }
+  return parts;
+}
+
+/**
+ * Cleaned DISPLAY/storage form of a person name:
+ * "Finnegan, Tara @ Vancouver" → "Tara Finnegan". Falls back to the trimmed
+ * original when nothing survives cleaning.
+ */
+export function normalizePersonName(raw: string): string {
+  const parts = personNameParts(raw);
+  return parts.length ? parts.join(' ') : raw.trim();
+}
+
+/**
+ * Lowercase, letters-only MATCH tokens for a person name, in first→last order
+ * after cleaning (see `personNameParts`). Sort the result for an
+ * order-independent key so "Finnegan, Tara" and "Tara Finnegan" line up.
+ */
+export function nameTokens(raw: string): string[] {
+  return personNameParts(raw)
+    .map((t) => t.toLowerCase().replace(/[^a-z]/g, ''))
+    .filter(Boolean);
+}

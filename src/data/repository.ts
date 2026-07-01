@@ -6,7 +6,7 @@ import * as schema from '@/data/schema';
 import { PEOPLE, NEW_FRIENDS } from '@/data/mock';
 import { bumpVersion } from '@/data/store';
 import type { Cadence, Channel, NewFriend, Person, Touchpoint } from '@/data/types';
-import { formatRelative, initialsFromName, normalizePhone, phoneKey } from '@/lib/format';
+import { formatRelative, initialsFromName, nameTokens, normalizePhone, phoneKey } from '@/lib/format';
 import {
   CADENCE_DAYS,
   DAY_MS,
@@ -1026,26 +1026,30 @@ function emailLocalPart(email: string | null | undefined): string {
 
 /**
  * Break a display name into comparable alphabetic tokens for FUZZY matching.
- * Splits on any non-letter (so `jane.doe`, `jane_doe`, `Jane Doe` all yield
- * `['jane','doe']`), lower-cased; `compact` is the letters-only concatenation
- * (`janedoe`) so email-local-part spellings line up with a real "Jane Doe".
+ * Uses the shared `nameTokens` normalizer, so a `Last, First` comma form is
+ * reordered, a trailing " @ location"/parenthetical qualifier is stripped, and
+ * honorifics/edge-punctuation are dropped before tokenizing (lower-cased,
+ * letters-only). `compact` is the letters-only concatenation in first→last
+ * order (`janedoe`) so email-local-part spellings line up with a real
+ * "Jane Doe"; `sorted` is the same letters with tokens sorted, an
+ * ORDER-INDEPENDENT key so "Finnegan, Tara" and "Tara Finnegan" collide.
  */
 type NameShape = {
   tokens: string[];
   compact: string;
+  sorted: string;
   first: string;
   last: string;
   multiword: boolean;
 };
 function nameShape(name: string): NameShape {
-  const tokens = name
-    .toLowerCase()
-    .split(/[^a-z]+/)
-    .filter(Boolean);
+  const tokens = nameTokens(name);
   const compact = tokens.join('');
+  const sorted = [...tokens].sort().join('');
   return {
     tokens,
     compact,
+    sorted,
     first: tokens[0] ?? '',
     last: tokens[tokens.length - 1] ?? '',
     multiword: tokens.length >= 2,
@@ -1423,16 +1427,19 @@ function buildCluster(
  *    are stripped ("Jane Doe" ⇄ "jane.doe" ⇄ "jane_doe" ⇄ "janedoe"), including
  *    an email handle that literally spells a real first+last name (email-only
  *    rows carry their local part as their display name, so it shapes to the same
- *    letters). These are suggestions only — never bulk-merged. We deliberately do
- *    NOT group on a shared surname, a shared first initial, shared leading
- *    letters / email prefixes, or token subsets — those lump unrelated people
- *    (different "… Johnson"s, unrelated "t…@…" emails) into one cluster.
+ *    letters). It also folds together names that match ORDER-INDEPENDENTLY once
+ *    normalized ("Finnegan, Tara" ⇄ "Tara Finnegan"). These are suggestions
+ *    only — never bulk-merged. We deliberately do NOT group on a shared surname,
+ *    a shared first initial, shared leading letters / email prefixes, or token
+ *    subsets — those lump unrelated people (different "… Johnson"s, unrelated
+ *    "t…@…" emails) into one cluster.
  *
  * Cost is bounded on large lists by BLOCKING: each candidate is bucketed by its
- * exact compact letter-sequence, so a bucket already IS the candidate cluster —
- * no pairwise comparison, and every member shares identical letters. Over-large
- * buckets are skipped (`FUZZY_BUCKET_CAP`). People already grouped in a
- * high-confidence cluster are excluded from the low pass so nothing is shown twice.
+ * exact compact and sorted-token letter-sequences, so a bucket already IS the
+ * candidate cluster — no fuzzy pairwise comparison, and every member shares
+ * identical letters. Over-large buckets are skipped (`FUZZY_BUCKET_CAP`).
+ * People already grouped in a high-confidence cluster are excluded from the low
+ * pass so nothing is shown twice.
  *
  * Anything auto-merged earlier is already a single row, so it never reappears
  * here; what's left is exactly the set a human should decide on.
@@ -1472,32 +1479,72 @@ export async function findDuplicateCandidates(): Promise<DuplicateCluster[]> {
     candidates.push(p);
   }
 
-  // Blocking: bucket STRICTLY by the compact letter-sequence. Every record in a
-  // bucket has byte-identical letters (case/punctuation/separator-insensitive),
-  // so a bucket already IS the candidate cluster — no surname/initial/prefix
-  // comparison (that was the over-grouping bug that lumped different "… Johnson"s
-  // and unrelated emails together). An email handle that spells a real first+last
-  // ("janedoe" / "jane.doe" ⇄ "Jane Doe") lands in the same bucket for free,
-  // because email-only rows carry their local part as their display name.
-  const byCompact = new Map<string, PersonRow[]>();
-  for (const p of candidates) {
-    const s = shapes.get(p.id) as NameShape;
-    const bucket = byCompact.get(s.compact);
-    if (bucket) bucket.push(p);
-    else byCompact.set(s.compact, [p]);
-  }
+  // Cluster LOW candidates with a union-find so several formatting signals fold
+  // into one disjoint suggestion: (a) an identical compact letter-sequence in
+  // first→last order ("jane.doe" / "janedoe" ⇄ "Jane Doe" — email local parts
+  // line up for free), and (b) an identical ORDER-INDEPENDENT sorted-token key
+  // ("Finnegan, Tara" ⇄ "Tara Finnegan"). We still bucket STRICTLY by exact
+  // letters — never by shared surname / first initial / leading letters / token
+  // subsets (the over-grouping bug that lumped different "… Johnson"s and
+  // unrelated emails together).
+  const parent = new Map<string, string>();
+  for (const p of candidates) parent.set(p.id, p.id);
+  const find = (x: string): string => {
+    let root = x;
+    while (parent.get(root) !== root) root = parent.get(root) as string;
+    let cur = x;
+    while (parent.get(cur) !== root) {
+      const next = parent.get(cur) as string;
+      parent.set(cur, root);
+      cur = next;
+    }
+    return root;
+  };
+  const union = (a: string, b: string): void => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra === rb) return;
+    // Smaller id becomes the root so cluster keys are stable/deterministic.
+    if (ra < rb) parent.set(rb, ra);
+    else parent.set(ra, rb);
+  };
 
-  for (const [compact, members] of byCompact) {
+  // Union every candidate that shares an exact key, subject to the same
+  // distinctiveness guard as before: only surface a bucket when at least one
+  // side is a real first+last name, or the shared spelling is long/distinctive
+  // enough (>= 6 letters). A bare, short, single-token collision (two unrelated
+  // "Sam"s / "Tom"s) is not a duplicate signal.
+  const unionExactBuckets = (keyOf: (s: NameShape) => string): void => {
+    const buckets = new Map<string, PersonRow[]>();
+    for (const p of candidates) {
+      const key = keyOf(shapes.get(p.id) as NameShape);
+      if (!key) continue;
+      const bucket = buckets.get(key);
+      if (bucket) bucket.push(p);
+      else buckets.set(key, [p]);
+    }
+    for (const [key, members] of buckets) {
+      if (members.length < 2 || members.length > FUZZY_BUCKET_CAP) continue;
+      const distinctive =
+        key.length >= 6 || members.some((m) => (shapes.get(m.id) as NameShape).multiword);
+      if (!distinctive) continue;
+      for (let i = 1; i < members.length; i += 1) union(members[0].id, members[i].id);
+    }
+  };
+  unionExactBuckets((s) => s.compact);
+  unionExactBuckets((s) => s.sorted);
+
+  // Emit each connected component (>= 2 members) as one LOW/suggested cluster.
+  const lowGroups = new Map<string, PersonRow[]>();
+  for (const p of candidates) {
+    const root = find(p.id);
+    const group = lowGroups.get(root);
+    if (group) group.push(p);
+    else lowGroups.set(root, [p]);
+  }
+  for (const [root, members] of lowGroups) {
     if (members.length < 2 || members.length > FUZZY_BUCKET_CAP) continue;
-    // Guard against generic single-word collisions (two unrelated "Sam"s / "Tom"s):
-    // only surface a bucket when at least one side is a real first+last name
-    // (so the shared spelling means "jane.doe" ⇄ "Jane Doe"), or the shared
-    // spelling is long/distinctive enough (>= 6 letters) to be the same identity
-    // on its own. A bare, short, single-token collision is not a duplicate signal.
-    const distinctive =
-      compact.length >= 6 || members.some((m) => (shapes.get(m.id) as NameShape).multiword);
-    if (!distinctive) continue;
-    clusters.push(buildCluster(`low:${compact}`, members, 'low'));
+    clusters.push(buildCluster(`low:${root}`, members, 'low'));
   }
 
   // High confidence first, then biggest, then alphabetical — safest/messiest lead.
