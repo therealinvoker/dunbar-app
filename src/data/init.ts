@@ -3,6 +3,7 @@ import {
   backfillCalendarDottedNames,
   backfillEmailBrackets,
   backfillEmbeddedEmails,
+  deleteNumericOnlyNamePeople,
 } from '@/data/repository';
 import { seedIfNeeded } from '@/data/seed';
 import { loadNameOrderSync } from '@/hooks/use-name-order';
@@ -25,6 +26,10 @@ export function initDatabaseSync(): void {
   // ("leah.vanidestine") into a spaced "Leah Vanidestine". Idempotent and
   // bounded by a `source = 'calendar'` + `NOT LIKE '% %'` prefilter.
   backfillCalendarDottedNames();
+  // Remove phone-number-as-name rows the Messages import created before the
+  // import-time filter existed. Idempotent — once cleaned, later launches find
+  // none (a `NOT GLOB '*[A-Za-z]*'` prefilter keeps the scan cheap).
+  deleteNumericOnlyNamePeople();
   loadThemePrefSync();
   loadNameOrderSync();
   initialized = true;

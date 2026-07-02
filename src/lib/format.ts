@@ -98,6 +98,23 @@ export function formatPhonePretty(value: string): string {
   return trimmed;
 }
 
+/**
+ * True when a display name carries NO real name signal — it's made up ONLY of
+ * phone-number characters (digits, spaces, and the separators `+ - ( ) .`), or
+ * is blank/whitespace. Used to drop "phone-number-as-name" rows that the
+ * Messages import creates when a number never resolved to a saved contact
+ * (e.g. "16042395733", "+1 (604) 239-5733").
+ *
+ * A name is kept the moment it contains ANY other character — a latin OR a
+ * non-latin letter — so real names, including non-ASCII ones, are never dropped
+ * ("John" / "John 2" / "李伟" → false). Blank / whitespace-only names carry no
+ * signal and are treated as numeric-only (true) so they're skipped too.
+ */
+export function isNumericOnlyName(name: string): boolean {
+  if (!name || !name.trim()) return true;
+  return !/[^0-9+\-().\s]/.test(name);
+}
+
 /** Titles/honorifics dropped from the FRONT of a name before matching. */
 const HONORIFICS = new Set(['mr', 'mrs', 'ms', 'miss', 'dr', 'prof', 'sir', 'madam', 'mx', 'rev', 'fr']);
 

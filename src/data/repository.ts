@@ -10,6 +10,7 @@ import {
   extractEmbeddedEmail,
   formatRelative,
   initialsFromName,
+  isNumericOnlyName,
   nameTokens,
   normalizeEmail,
   normalizePersonName,
@@ -887,6 +888,11 @@ export async function importSpreadsheetPeople(
       email ?? phone?.replace(/[^0-9+]/g, '') ?? name.toLowerCase().replace(/\s+/g, '_');
     const id = `imp_${basis}`;
     const display = name || email?.split('@')[0] || phone || 'Contact';
+    // Drop "phone-number-as-name" rows the Messages/SMS import creates when a
+    // number never resolved to a saved contact (e.g. "16042395733"). They carry
+    // no name signal and only clog the Network triage inbox. Entries that DID
+    // resolve to a real name (any letter present) fall through and import.
+    if (isNumericOnlyName(display)) continue;
     const messageCount = r.messageCount && r.messageCount > 0 ? Math.round(r.messageCount) : 0;
     const hasLastContact = typeof r.lastContactAt === 'number' && r.lastContactAt > 0;
 
@@ -2357,6 +2363,54 @@ export function backfillCalendarDottedNames(): number {
 
   if (updated > 0) bumpVersion();
   return updated;
+}
+
+/**
+ * One-time (idempotent) cleanup: permanently delete people whose display name is
+ * "numeric-only" — a phone-number-as-name (or blank) row the Messages/SMS import
+ * created when a number never resolved to a saved contact (see
+ * `isNumericOnlyName`). SQLite has no regex, so a cheap `NOT GLOB '*[A-Za-z]*'`
+ * prefilter narrows the scan to rows with no ASCII letter (plus blanks); each is
+ * then CONFIRMED in JS with `isNumericOnlyName` so a real non-latin name (which
+ * also has no A–Z) is never deleted.
+ *
+ * Deletes each match's dependent rows first — touchpoints and any Today-deck
+ * daily-skip keyed by `personId` — so no orphans are left behind (there are no
+ * enforced FKs, and `suppressed_identities` is keyed by identity string, not
+ * `personId`, so it needs no cleanup here). Runs in a single transaction and
+ * bumps reactive stores only when something was removed. Idempotent: once the
+ * import-time filter is in place no new numeric rows appear, so re-running on a
+ * later launch finds none. Guards a null db/expoDb like its siblings. Returns
+ * the number of people removed.
+ */
+export function deleteNumericOnlyNamePeople(): number {
+  if (!db || !expoDb) return 0;
+  const database = db;
+  const edb = expoDb;
+
+  const candidates = database
+    .select({ id: schema.people.id, name: schema.people.name })
+    .from(schema.people)
+    .where(sql`${schema.people.name} NOT GLOB '*[A-Za-z]*'`)
+    .all();
+
+  const ids = candidates.filter((c) => isNumericOnlyName(c.name)).map((c) => c.id);
+  if (ids.length === 0) return 0;
+
+  // Keep each `IN (...)` well under SQLite's bound-variable limit.
+  const CHUNK = 500;
+  edb.withTransactionSync(() => {
+    for (let i = 0; i < ids.length; i += CHUNK) {
+      const chunk = ids.slice(i, i + CHUNK);
+      database.delete(schema.touchpoints).where(inArray(schema.touchpoints.personId, chunk)).run();
+      database.delete(schema.dailySkips).where(inArray(schema.dailySkips.personId, chunk)).run();
+      database.delete(schema.people).where(inArray(schema.people.id, chunk)).run();
+    }
+  });
+
+  console.log(`[dunbar] removed ${ids.length} numeric-only (phone-number) name rows`);
+  bumpVersion();
+  return ids.length;
 }
 
 /** How many people currently originate from the calendar import. */

@@ -1,5 +1,5 @@
 /// <reference types="jest" />
-import { prettifyLocalPartName } from './format';
+import { isNumericOnlyName, prettifyLocalPartName } from './format';
 
 describe('prettifyLocalPartName', () => {
   it('should split a dotted local-part into a spaced, title-cased name', () => {
@@ -48,5 +48,49 @@ describe('prettifyLocalPartName', () => {
     const result = prettifyLocalPartName('leah.vanidestine@example.com');
 
     expect(result).toBe('leah.vanidestine@example.com');
+  });
+});
+
+describe('isNumericOnlyName', () => {
+  it('should treat a bare phone number as numeric-only', () => {
+    const result = isNumericOnlyName('16042395733');
+
+    expect(result).toBe(true);
+  });
+
+  it('should treat a formatted phone number as numeric-only', () => {
+    const result = isNumericOnlyName('+1 (604) 239-5733');
+
+    expect(result).toBe(true);
+  });
+
+  it('should keep a plain name with letters', () => {
+    const result = isNumericOnlyName('John');
+
+    expect(result).toBe(false);
+  });
+
+  it('should keep a name that mixes letters and digits', () => {
+    const result = isNumericOnlyName('John 2');
+
+    expect(result).toBe(false);
+  });
+
+  it('should treat an empty string as numeric-only', () => {
+    const result = isNumericOnlyName('');
+
+    expect(result).toBe(true);
+  });
+
+  it('should treat a whitespace-only string as numeric-only', () => {
+    const result = isNumericOnlyName('   ');
+
+    expect(result).toBe(true);
+  });
+
+  it('should keep a non-latin name that has no ASCII letters', () => {
+    const result = isNumericOnlyName('李伟');
+
+    expect(result).toBe(false);
   });
 });
