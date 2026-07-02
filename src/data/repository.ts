@@ -133,6 +133,7 @@ export function rowToPerson(
     email: row.email ?? undefined,
     photoUri: row.photoUri ?? undefined,
     lastContactDays,
+    lastContactAt: row.lastContactAt,
     // Placeholder import stamps (contactAnchorReal = 0) drive the "Added Nd ago"
     // display; a real logged/calendar contact keeps the literal "Last contact".
     hasRealContact: !!row.contactAnchorReal,

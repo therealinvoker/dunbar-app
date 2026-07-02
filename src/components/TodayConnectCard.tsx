@@ -14,7 +14,7 @@ import type { Person } from '@/data/types';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { type ReachChannel, useReachOut } from '@/hooks/use-reach-out';
 import { useThemedStyles } from '@/hooks/use-theme';
-import { formatPhonePretty } from '@/lib/format';
+import { formatPhonePretty, relativeDayLabel } from '@/lib/format';
 import { deriveNote } from '@/lib/rhythm';
 
 type Props = {
@@ -82,8 +82,8 @@ export const TodayConnectCard = memo(function TodayConnectCard({ person, onReach
       <Muted style={styles.note}>
         {note ? `${note.note} · ` : ''}
         {person.hasRealContact
-          ? `Last contact ${person.lastContactDays}d ago`
-          : `Added ${person.lastContactDays}d ago`}
+          ? `Last contact ${relativeDayLabel(person.lastContactAt)}`
+          : `Added ${relativeDayLabel(person.lastContactAt)}`}
       </Muted>
       <RhythmBar progress={person.rhythmProgress} color={circle.color} />
 
@@ -165,6 +165,7 @@ export const TodayConnectCard = memo(function TodayConnectCard({ person, onReach
   a.person.cadence === b.person.cadence &&
   a.person.intervalDays === b.person.intervalDays &&
   a.person.lastContactDays === b.person.lastContactDays &&
+  a.person.lastContactAt === b.person.lastContactAt &&
   a.person.hasRealContact === b.person.hasRealContact &&
   a.person.rhythmProgress === b.person.rhythmProgress &&
   a.person.phone === b.person.phone &&

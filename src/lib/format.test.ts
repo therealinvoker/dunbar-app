@@ -1,5 +1,78 @@
 /// <reference types="jest" />
-import { isNumericOnlyName, prettifyLocalPartName } from './format';
+import {
+  calendarDaysBetween,
+  isNumericOnlyName,
+  prettifyLocalPartName,
+  relativeDayLabel,
+} from './format';
+
+/** Local-time timestamp for a given calendar date + clock, so tests are deterministic. */
+const at = (y: number, mo: number, d: number, h = 0, min = 0): number =>
+  new Date(y, mo - 1, d, h, min, 0, 0).getTime();
+
+describe('calendarDaysBetween', () => {
+  it('should return 0 for two instants on the same calendar day', () => {
+    const result = calendarDaysBetween(at(2026, 7, 2, 8, 0), at(2026, 7, 2, 23, 59));
+
+    expect(result).toBe(0);
+  });
+
+  it('should return 1 for a <24h span that crosses local midnight', () => {
+    const result = calendarDaysBetween(at(2026, 7, 1, 20, 0), at(2026, 7, 2, 9, 0));
+
+    expect(result).toBe(1);
+  });
+
+  it('should count whole calendar days regardless of clock time', () => {
+    const result = calendarDaysBetween(at(2026, 6, 30, 23, 30), at(2026, 7, 2, 0, 15));
+
+    expect(result).toBe(2);
+  });
+
+  it('should treat an exact-midnight boundary as a full calendar day', () => {
+    const result = calendarDaysBetween(at(2026, 7, 1, 0, 0), at(2026, 7, 2, 0, 0));
+
+    expect(result).toBe(1);
+  });
+
+  it('should clamp a future timestamp to 0', () => {
+    const result = calendarDaysBetween(at(2026, 7, 3, 9, 0), at(2026, 7, 2, 9, 0));
+
+    expect(result).toBe(0);
+  });
+});
+
+describe('relativeDayLabel', () => {
+  it('should say "today" for a contact a few minutes ago on the same day', () => {
+    const result = relativeDayLabel(at(2026, 7, 2, 8, 30), at(2026, 7, 2, 8, 45));
+
+    expect(result).toBe('today');
+  });
+
+  it('should say "yesterday" for a late-yesterday contact seen this morning (the core bug)', () => {
+    const result = relativeDayLabel(at(2026, 7, 1, 20, 0), at(2026, 7, 2, 9, 0));
+
+    expect(result).toBe('yesterday');
+  });
+
+  it('should say "2 days ago" for a two-calendar-day gap', () => {
+    const result = relativeDayLabel(at(2026, 6, 30, 12, 0), at(2026, 7, 2, 9, 0));
+
+    expect(result).toBe('2 days ago');
+  });
+
+  it('should say "yesterday" at an exact-midnight boundary', () => {
+    const result = relativeDayLabel(at(2026, 7, 1, 0, 0), at(2026, 7, 2, 0, 0));
+
+    expect(result).toBe('yesterday');
+  });
+
+  it('should clamp a future timestamp to "today"', () => {
+    const result = relativeDayLabel(at(2026, 7, 3, 9, 0), at(2026, 7, 2, 9, 0));
+
+    expect(result).toBe('today');
+  });
+});
 
 describe('prettifyLocalPartName', () => {
   it('should split a dotted local-part into a spaced, title-cased name', () => {

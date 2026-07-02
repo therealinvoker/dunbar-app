@@ -1,5 +1,11 @@
 import { AvatarTints, CircleColors, type CircleKey } from '@/constants/theme';
 import type { NewFriend, Person } from '@/data/types';
+import { DAY_MS } from '@/lib/rhythm';
+
+// Anchor the mock timestamps once at load so the derived `lastContactAt` stays
+// consistent with each person's fixed `lastContactDays`.
+const MOCK_NOW = Date.now();
+const daysAgoMs = (days: number): number => MOCK_NOW - days * DAY_MS;
 
 export const PEOPLE: Person[] = [
   {
@@ -10,6 +16,7 @@ export const PEOPLE: Person[] = [
     cadence: 'Weekly',
     channelLabel: 'usually texts',
     lastContactDays: 9,
+    lastContactAt: daysAgoMs(9),
     hasRealContact: true,
     rhythmProgress: 0.95,
     note: "It's been a while",
@@ -29,6 +36,7 @@ export const PEOPLE: Person[] = [
     cadence: 'Monthly',
     channelLabel: 'usually calls',
     lastContactDays: 34,
+    lastContactAt: daysAgoMs(34),
     hasRealContact: true,
     rhythmProgress: 1,
     note: 'Quieter lately',
@@ -48,6 +56,7 @@ export const PEOPLE: Person[] = [
     cadence: 'Weekly',
     channelLabel: 'daily voice notes',
     lastContactDays: 3,
+    lastContactAt: daysAgoMs(3),
     hasRealContact: true,
     rhythmProgress: 0.4,
     note: 'In rhythm',
@@ -66,6 +75,7 @@ export const PEOPLE: Person[] = [
     cadence: 'Monthly',
     channelLabel: 'old roommate',
     lastContactDays: 21,
+    lastContactAt: daysAgoMs(21),
     hasRealContact: true,
     rhythmProgress: 0.7,
     note: 'On track',
@@ -83,6 +93,7 @@ export const PEOPLE: Person[] = [
     cadence: 'Quarterly',
     channelLabel: 'work friend',
     lastContactDays: 58,
+    lastContactAt: daysAgoMs(58),
     hasRealContact: true,
     rhythmProgress: 0.6,
     reps: { texts: 4, calls: 0, inPerson: 2 },
@@ -98,6 +109,7 @@ export const PEOPLE: Person[] = [
     cadence: 'Quarterly',
     channelLabel: 'usually texts',
     lastContactDays: 84,
+    lastContactAt: daysAgoMs(84),
     hasRealContact: true,
     rhythmProgress: 0.92,
     note: 'Drifting',
@@ -115,6 +127,7 @@ export const PEOPLE: Person[] = [
     cadence: 'Yearly',
     channelLabel: 'former colleague',
     lastContactDays: 210,
+    lastContactAt: daysAgoMs(210),
     hasRealContact: true,
     rhythmProgress: 0.5,
     reps: { texts: 1, calls: 0, inPerson: 0 },

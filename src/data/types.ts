@@ -31,6 +31,12 @@ export type Person = {
   /** how many days since last contact */
   lastContactDays: number;
   /**
+   * Raw ms timestamp of the last-contact anchor. Feeds calendar-day display
+   * labels (`relativeDayLabel`) so "Today / Yesterday / N days ago" respect the
+   * local calendar date rather than elapsed 24h blocks.
+   */
+  lastContactAt: number;
+  /**
    * true when `lastContactDays` is anchored on a REAL contact date (a logged
    * touchpoint, calendar meeting, etc.); false when it's a placeholder import
    * stamp (mirrors `people.contactAnchorReal`). Drives whether the UI says

@@ -50,7 +50,7 @@ import {
 import { usePeople } from '@/hooks/use-dunbar-data';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
-import { formatPhonePretty } from '@/lib/format';
+import { formatPhonePretty, relativeDayLabel } from '@/lib/format';
 import { addSelection, toggleSelection } from '@/lib/selection';
 import type { HideUndo, MergeUndo } from '@/data/repository';
 import type { Person } from '@/data/types';
@@ -909,8 +909,8 @@ const CircleContactCard = memo(function CircleContactCard({
                   {person.cadence}
                 </Muted>
                 {person.hasRealContact
-                  ? `  ·  last ${person.lastContactDays}d ago`
-                  : `  ·  added ${person.lastContactDays}d ago`}
+                  ? `  ·  ${relativeDayLabel(person.lastContactAt)}`
+                  : `  ·  added ${relativeDayLabel(person.lastContactAt)}`}
               </Muted>
             </View>
           </Pressable>
@@ -938,6 +938,7 @@ const CircleContactCard = memo(function CircleContactCard({
   a.person.circle === b.person.circle &&
   a.person.cadence === b.person.cadence &&
   a.person.lastContactDays === b.person.lastContactDays &&
+  a.person.lastContactAt === b.person.lastContactAt &&
   a.person.hasRealContact === b.person.hasRealContact);
 
 const makeStyles = (c: Palette) =>

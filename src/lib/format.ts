@@ -1,4 +1,4 @@
-import { daysSince } from '@/lib/rhythm';
+import { DAY_MS, daysSince } from '@/lib/rhythm';
 
 /** Compact relative label for a past timestamp, e.g. "9d ago", "3w ago", "2mo ago". */
 export function formatRelative(timestampMs: number, now: number = Date.now()): string {
@@ -9,6 +9,36 @@ export function formatRelative(timestampMs: number, now: number = Date.now()): s
   if (days < 60) return `${Math.round(days / 7)}w ago`;
   if (days < 365) return `${Math.round(days / 30)}mo ago`;
   return `${Math.round(days / 365)}y ago`;
+}
+
+/**
+ * Number of LOCAL calendar days between a past timestamp and now: both instants
+ * are normalized to local midnight, then differenced. So Monday 8pm →
+ * Tuesday 9am is 1 (a calendar-day crossing), and any two instants on the same
+ * local date are 0 — independent of the elapsed clock time. Future timestamps
+ * clamp to 0. Contrast with `daysSince` (elapsed 24h blocks, used by rhythm).
+ */
+export function calendarDaysBetween(timestampMs: number, now: number = Date.now()): number {
+  const startOfDay = (ms: number) => {
+    const d = new Date(ms);
+    d.setHours(0, 0, 0, 0);
+    return d.getTime();
+  };
+  const diffMs = startOfDay(now) - startOfDay(timestampMs);
+  return Math.max(0, Math.round(diffMs / DAY_MS));
+}
+
+/**
+ * Calendar-day relative label for embedding after a prefix (e.g. "Last contact
+ * ${…}"): 'today' for the same local date, 'yesterday' for the previous local
+ * date, else 'N days ago'. Lowercase by design; future/negative spans clamp to
+ * 'today'.
+ */
+export function relativeDayLabel(timestampMs: number, now: number = Date.now()): string {
+  const days = calendarDaysBetween(timestampMs, now);
+  if (days === 0) return 'today';
+  if (days === 1) return 'yesterday';
+  return `${days} days ago`;
 }
 
 /** First-letter pair initials for an arbitrary contact name. */
