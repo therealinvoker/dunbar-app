@@ -98,7 +98,10 @@ const COMMIT_THRESHOLD = 92;
 type Snack =
   | { kind: 'move'; id: string; name: string; from: CircleKey; to: CircleKey }
   | { kind: 'merge'; undo: MergeUndo; count: number }
-  | { kind: 'delete'; undo: HideUndo; name: string };
+  // `undo` is null for the instant window between the optimistic slide-off and
+  // the deferred DB hide resolving; the payload is attached once it does (like
+  // the merge toast). `id` lets Undo revert the optimistic removal directly.
+  | { kind: 'delete'; id: string; undo: HideUndo | null; name: string };
 
 export default function Circles() {
   const styles = useThemedStyles(makeStyles);
@@ -117,6 +120,32 @@ export default function Circles() {
   // non-blocking behaviour identical across all three.
   const [snack, setSnack] = useState<Snack | null>(null);
   const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Ids optimistically dropped from the visible lists the instant a Network
+  // right-swipe commits, so the card leaves and its siblings glide up without
+  // waiting on the deferred DB hide (and its re-fetch of every person). Mirrors
+  // the optimistic `removedKeys` merge pattern in `duplicates.tsx`. Reconciled
+  // below once the hide lands (the person drops out of `people`), and cleared on
+  // Undo / a no-op hide so the card can reappear.
+  const [removedIds, setRemovedIds] = useState<Set<string>>(() => new Set());
+
+  const removeId = useCallback((id: string) => {
+    setRemovedIds((prev) => {
+      if (prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+  }, []);
+
+  const restoreId = useCallback((id: string) => {
+    setRemovedIds((prev) => {
+      if (!prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
+  }, []);
 
   // Cross-circle search multi-select: long-press a result to enter selection
   // mode, tap rows to toggle, then merge 2+ into one contact.
@@ -150,6 +179,15 @@ export default function Circles() {
   const reportedPage = useSharedValue(0);
   const pagerRef = useRef<GestureType | undefined>(undefined);
 
+  // Everyone still on screen: `people` minus the ids optimistically removed by a
+  // Network swipe-delete that the DB hide hasn't dropped yet. Every downstream
+  // view (per-circle lists, the header count, cross-circle search) reads this so
+  // a swiped-away card vanishes everywhere at once, instantly.
+  const visiblePeople = useMemo(
+    () => (removedIds.size ? people.filter((p) => !removedIds.has(p.id)) : people),
+    [people, removedIds],
+  );
+
   // Single pass: bucket everyone by circle so we don't refilter per page.
   const { byCircle, counts } = useMemo(() => {
     const map = {
@@ -159,7 +197,7 @@ export default function Circles() {
       acquaintances: [],
       network: [],
     } as Record<CircleKey, Person[]>;
-    for (const p of people) (map[p.circle] ?? map.network).push(p);
+    for (const p of visiblePeople) (map[p.circle] ?? map.network).push(p);
     const counts = {} as Record<CircleKey, number>;
     // Sort each circle's members alphabetically by their display name (respecting
     // the user's name-order preference), case-insensitive, before they render.
@@ -170,7 +208,26 @@ export default function Circles() {
       counts[k] = map[k].length;
     }
     return { byCircle: map, counts };
-  }, [people, displayName]);
+  }, [visiblePeople, displayName]);
+
+  // Once the deferred hide lands and the person genuinely leaves `people`, forget
+  // their id — the row stays gone because the source list no longer contains it,
+  // so there's no flicker or re-add. Keys still present in `people` are kept
+  // (bridging until the hide resolves); Undo / a no-op hide clears them directly.
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- prune the optimistic removed-ids set to stay in lockstep with the reactive people list
+    setRemovedIds((prev) => {
+      if (prev.size === 0) return prev;
+      const present = new Set(people.map((p) => p.id));
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (present.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [people]);
 
   const goTo = useCallback(
     (p: number) => {
@@ -187,14 +244,14 @@ export default function Circles() {
   // Matches across every circle on name, note, email, or phone (case-insensitive).
   const results = useMemo(() => {
     if (!q) return [];
-    return people.filter(
+    return visiblePeople.filter(
       (p) =>
         p.name.toLowerCase().includes(q) ||
         (p.contactNote ? p.contactNote.toLowerCase().includes(q) : false) ||
         (p.email ? p.email.toLowerCase().includes(q) : false) ||
         (p.phone ? p.phone.toLowerCase().includes(q) : false),
     );
-  }, [people, q]);
+  }, [visiblePeople, q]);
 
   const onOpen = useCallback(
     (p: Person) => {
@@ -245,24 +302,47 @@ export default function Circles() {
     [],
   );
 
-  // Network right-swipe: delete immediately and offer Undo (no confirm modal).
-  // The repository hands back a snapshot so Undo restores the person and removes
-  // only the suppression keys this delete added.
-  const onDelete = useCallback(async (p: Person) => {
-    const undo = await hideContactWithUndo(p.id);
-    if (!undo) return;
-    setSnack({ kind: 'delete', undo, name: p.name });
-    if (undoTimer.current) clearTimeout(undoTimer.current);
-    undoTimer.current = setTimeout(() => setSnack(null), UNDO_MS);
-  }, []);
+  // Network right-swipe: delete optimistically and offer Undo (no confirm modal).
+  // Mirrors the merge flow's instant-UI + deferred-persistence pattern: drop the
+  // card from the visible list and show the "Removed" toast RIGHT NOW so the
+  // slide-off reads as instant and siblings glide up, then run the DB hide (with
+  // its snapshot/suppression-key work + full re-fetch) after, attaching the Undo
+  // payload once it resolves. If nothing was hidden (no such row / no db), revert
+  // the optimistic removal.
+  const onDelete = useCallback(
+    async (p: Person) => {
+      removeId(p.id);
+      setSnack({ kind: 'delete', id: p.id, undo: null, name: p.name });
+      if (undoTimer.current) clearTimeout(undoTimer.current);
+      undoTimer.current = setTimeout(() => setSnack(null), UNDO_MS);
+
+      const undo = await hideContactWithUndo(p.id);
+      if (!undo) {
+        restoreId(p.id);
+        return;
+      }
+      // Attach the Undo payload to the still-showing toast for this delete (a
+      // later action may have replaced it, so only update our own).
+      setSnack((prev) =>
+        prev && prev.kind === 'delete' && prev.id === p.id ? { ...prev, undo } : prev,
+      );
+    },
+    [removeId, restoreId],
+  );
 
   const handleUndo = useCallback(() => {
     if (snack?.kind === 'move') void setCircle(snack.id, snack.from);
     else if (snack?.kind === 'merge') void undoMerge(snack.undo);
-    else if (snack?.kind === 'delete') void undoHide(snack.undo);
+    else if (snack?.kind === 'delete') {
+      // Bring the optimistically-removed card back first, then reverse the DB
+      // hide if it already landed (undo payload attached). If the hide is still
+      // in flight, restoring the id is enough — the reconcile keeps it visible.
+      restoreId(snack.id);
+      if (snack.undo) void undoHide(snack.undo);
+    }
     if (undoTimer.current) clearTimeout(undoTimer.current);
     setSnack(null);
-  }, [snack]);
+  }, [snack, restoreId]);
 
   // Merge the selected contacts immediately (no confirm) and offer Undo. The
   // survivor is chosen by the repository's most-complete-record precedence.
@@ -442,7 +522,7 @@ export default function Circles() {
           <View style={styles.copyCol}>
             <Eyebrow>Your circles</Eyebrow>
             <Display style={styles.count}>
-              {people.length} {people.length === 1 ? 'person' : 'people'}
+              {visiblePeople.length} {visiblePeople.length === 1 ? 'person' : 'people'}
             </Display>
             <Muted style={styles.subtitle}>four rhythms</Muted>
           </View>
