@@ -118,6 +118,22 @@ export function deriveNote(input: RhythmInput): { note: string; tone: 'warm' | '
 
 type Sortable = RhythmInput & { id: string };
 
+/** Rhythm input plus whether the last-contact anchor is a REAL reach-out. */
+type ContactAware = RhythmInput & { hasRealContact?: boolean };
+
+/**
+ * Whether a person is "cadence-satisfied" for the reconnect feed: they've had a
+ * REAL reach-out AND are still comfortably in rhythm (progress below the
+ * approaching line) — recently contacted, not due or coming due soon. A
+ * never-contacted-yet person (placeholder anchor, `hasRealContact` false) is
+ * never satisfied: they still await a first hello, so they belong up front with
+ * the people who need attention. Pure; drives the feed's two-tier order.
+ */
+export function isCadenceSatisfied(input: ContactAware): boolean {
+  if (!input.hasRealContact) return false;
+  return rhythmProgress(input) < APPROACHING_THRESHOLD;
+}
+
 /**
  * Order people by how much they need a reach-out: closer circles first, then
  * most overdue. Used as the shared comparator for nudges and the weekly list.
@@ -153,14 +169,25 @@ export function selectAlsoThisWeek<T extends Sortable>(
 }
 
 /**
- * The full "reconnect feed" order for the Today deck once daily nudges are done:
- * EVERYONE, most-due first (highest rhythm progress, i.e. most overdue), then
- * longest-since-contact, then a stable id tiebreak. People set to "Never"
- * (interval <= 0) are omitted, as are any `excludeIds` (today's nudges + anyone
- * already actioned/shown). Pure + totally ordered so the screen can page through
- * it lazily instead of materializing a card per contact.
+ * The full "reconnect feed" order for the Today deck once daily nudges are done.
+ * Two tiers, so the people who actually need attention lead and the ones already
+ * handled sink to the back:
+ *
+ *  1. NEEDS ATTENTION (front) — overdue, due/coming-due-soon, or never contacted
+ *     yet. Ordered most-overdue first (highest rhythm progress), then
+ *     longest-since-contact, then a stable id tiebreak.
+ *  2. CADENCE-SATISFIED (end) — a real reach-out AND comfortably in rhythm (see
+ *     `isCadenceSatisfied`); e.g. "contacted yesterday" on a weekly/monthly
+ *     cadence. Same within-tier order, so the ones CLOSEST to coming due lead and
+ *     the just-contacted trail.
+ *
+ * People set to "Never" (interval <= 0) are omitted, as are any `excludeIds`
+ * (today's nudges + anyone already actioned/shown). Nobody is filtered by
+ * satisfaction — a satisfied friend still appears, just at the back. Pure +
+ * totally ordered so the screen can page through it lazily instead of
+ * materializing a card per contact.
  */
-export function selectReconnectFeed<T extends Sortable>(
+export function selectReconnectFeed<T extends Sortable & { hasRealContact?: boolean }>(
   people: T[],
   excludeIds: Iterable<string> = [],
 ): T[] {
@@ -168,6 +195,12 @@ export function selectReconnectFeed<T extends Sortable>(
   return people
     .filter((p) => !exclude.has(p.id) && rhythmIntervalDays(p) > 0)
     .sort((a, b) => {
+      // Tier split: cadence-satisfied people (recently reached out, in rhythm)
+      // sink below everyone still needing attention. false(0) sorts before
+      // true(1), so satisfied lands last.
+      const satDiff = Number(isCadenceSatisfied(a)) - Number(isCadenceSatisfied(b));
+      if (satDiff !== 0) return satDiff;
+      // Within a tier: most-overdue first, then longest-since-contact, then id.
       const progDiff = rhythmProgress(b) - rhythmProgress(a);
       if (progDiff !== 0) return progDiff;
       const contactDiff = b.lastContactDays - a.lastContactDays;

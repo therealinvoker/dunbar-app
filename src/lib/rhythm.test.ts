@@ -1,5 +1,11 @@
 /// <reference types="jest" />
-import { driftingCount, isDrifting, selectDrifting } from './rhythm';
+import {
+  driftingCount,
+  isCadenceSatisfied,
+  isDrifting,
+  selectDrifting,
+  selectReconnectFeed,
+} from './rhythm';
 
 // A drifting person is due (>= 0.85 progress) or overdue (>= 1). With an
 // explicit 10-day interval: 9 days ⇒ 0.9 (due), 12 days ⇒ 1.2 (overdue), and
@@ -73,5 +79,105 @@ describe('selectDrifting', () => {
     const result = selectDrifting([inRhythm]);
 
     expect(result).toEqual([]);
+  });
+});
+
+// Feed fixtures share a 10-day interval so progress reads directly as
+// lastContactDays/10: 1d ⇒ 0.1 (in rhythm), 4d ⇒ 0.4 (in rhythm), 6d ⇒ 0.6
+// (approaching / due-soon), 15d ⇒ 1.5 (overdue).
+const overdueReal = {
+  id: 'overdue-real',
+  circle: 'inner' as const,
+  cadence: 'Weekly' as const,
+  lastContactDays: 15,
+  intervalDays: 10,
+  hasRealContact: true,
+};
+const dueSoonReal = {
+  id: 'due-soon-real',
+  circle: 'inner' as const,
+  cadence: 'Weekly' as const,
+  lastContactDays: 6,
+  intervalDays: 10,
+  hasRealContact: true,
+};
+const contactedYesterday = {
+  id: 'contacted-yesterday',
+  circle: 'inner' as const,
+  cadence: 'Weekly' as const,
+  lastContactDays: 1,
+  intervalDays: 10,
+  hasRealContact: true,
+};
+const neverContacted = {
+  id: 'never-contacted',
+  circle: 'inner' as const,
+  cadence: 'Weekly' as const,
+  lastContactDays: 2,
+  intervalDays: 10,
+  hasRealContact: false,
+};
+
+describe('isCadenceSatisfied', () => {
+  it('should be true for a recently contacted person comfortably in rhythm', () => {
+    const result = isCadenceSatisfied(contactedYesterday);
+
+    expect(result).toBe(true);
+  });
+
+  it('should be false for a person coming due soon even with a real contact', () => {
+    const result = isCadenceSatisfied(dueSoonReal);
+
+    expect(result).toBe(false);
+  });
+
+  it('should be false for an overdue person', () => {
+    const result = isCadenceSatisfied(overdueReal);
+
+    expect(result).toBe(false);
+  });
+
+  it('should be false for a never-contacted-yet person regardless of progress', () => {
+    const result = isCadenceSatisfied(neverContacted);
+
+    expect(result).toBe(false);
+  });
+});
+
+describe('selectReconnectFeed', () => {
+  it('should sink cadence-satisfied friends below everyone needing attention', () => {
+    const result = selectReconnectFeed([
+      contactedYesterday,
+      overdueReal,
+      neverContacted,
+      dueSoonReal,
+    ]);
+
+    expect(result.map((p) => p.id)).toEqual([
+      'overdue-real', // most overdue leads the needs-attention tier
+      'due-soon-real', // coming due soon, still up front
+      'never-contacted', // never reached yet, up front despite low progress
+      'contacted-yesterday', // recently satisfied → sinks to the very end
+    ]);
+  });
+
+  it('should order the satisfied tier closest-to-due before just-contacted', () => {
+    const contactedFourDaysAgo = { ...contactedYesterday, id: 'four-days', lastContactDays: 4 };
+    const result = selectReconnectFeed([contactedYesterday, contactedFourDaysAgo]);
+
+    expect(result.map((p) => p.id)).toEqual(['four-days', 'contacted-yesterday']);
+  });
+
+  it('should still include a fully satisfied friend (re-order only, never filter)', () => {
+    const result = selectReconnectFeed([contactedYesterday]);
+
+    expect(result.map((p) => p.id)).toEqual(['contacted-yesterday']);
+  });
+
+  it('should omit people on a Never rhythm (interval <= 0)', () => {
+    const never = { ...contactedYesterday, id: 'never-rhythm', intervalDays: 0 };
+    const result = selectReconnectFeed([overdueReal, never]);
+
+    expect(result.map((p) => p.id)).toEqual(['overdue-real']);
   });
 });
