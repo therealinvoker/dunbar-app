@@ -114,7 +114,7 @@ const EMPTY_INSIGHTS: InsightsData = {
   reachOutsThisWeek: 0,
   drifting: 0,
   newFriendsGoal: { current: 0, target: 5 },
-  sharedTrips: 0,
+  inPersonMeetings: 0,
   split: [],
 };
 export function useInsights(): InsightsData {

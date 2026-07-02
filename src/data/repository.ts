@@ -639,7 +639,8 @@ export type InsightsData = {
   reachOutsThisWeek: number;
   drifting: number;
   newFriendsGoal: { current: number; target: number };
-  sharedTrips: number;
+  /** In-person meetings ("Met up" touchpoints) logged this calendar year. */
+  inPersonMeetings: number;
   split: { key: CircleKey; label: string; count: number }[];
 };
 
@@ -652,7 +653,7 @@ export async function getInsights(): Promise<InsightsData> {
       reachOutsThisWeek: 0,
       drifting: driftingOf(PEOPLE),
       newFriendsGoal: { current: NEW_FRIENDS.length, target: 5 },
-      sharedTrips: 0,
+      inPersonMeetings: 0,
       split: CIRCLE_ORDER.map((key) => ({
         key,
         label: CircleColors[key].label,
@@ -663,7 +664,9 @@ export async function getInsights(): Promise<InsightsData> {
 
   const now = Date.now();
   const weekAgo = now - 7 * 24 * 60 * 60 * 1000;
-  const yearAgo = now - 365 * 24 * 60 * 60 * 1000;
+  // Start of the current calendar year — "this year" is the literal Jan 1 → now
+  // window, not a trailing 365 days.
+  const yearStart = new Date(new Date(now).getFullYear(), 0, 1).getTime();
   const people = (await listPeople()) ?? [];
 
   const reachOuts = db
@@ -672,10 +675,14 @@ export async function getInsights(): Promise<InsightsData> {
     .where(gte(schema.touchpoints.occurredAt, weekAgo))
     .get();
 
-  const trips = db
+  // In-person meetings this year: "Met up" touchpoints (calendar meet-ups +
+  // manually-logged plans) with an occurrence in the current calendar year.
+  const meetings = db
     .select({ c: count() })
     .from(schema.touchpoints)
-    .where(and(eq(schema.touchpoints.kind, 'Met up'), gte(schema.touchpoints.occurredAt, yearAgo)))
+    .where(
+      and(eq(schema.touchpoints.kind, 'Met up'), gte(schema.touchpoints.occurredAt, yearStart)),
+    )
     .get();
 
   const newFriendsCount = db.select({ c: count() }).from(schema.newFriends).get();
@@ -692,7 +699,7 @@ export async function getInsights(): Promise<InsightsData> {
     reachOutsThisWeek: reachOuts?.c ?? 0,
     drifting: driftingOf(people),
     newFriendsGoal: { current: newFriendsCount?.c ?? 0, target },
-    sharedTrips: trips?.c ?? 0,
+    inPersonMeetings: meetings?.c ?? 0,
     split,
   };
 }

@@ -32,7 +32,7 @@ export default function Insights() {
       sub: 'tap to sort',
       href: '/new-friends',
     },
-    { value: String(insights.sharedTrips), label: 'shared trips', sub: 'this year' },
+    { value: String(insights.inPersonMeetings), label: 'in-person meetings', sub: 'this year' },
   ];
 
   return (
