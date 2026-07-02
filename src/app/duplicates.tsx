@@ -219,6 +219,16 @@ export default function Duplicates() {
     toastTimer.current = setTimeout(() => setToast(null), undo ? UNDO_SNACKBAR_MS : SNACKBAR_MS);
   }, []);
 
+  // Clear any pending auto-dismiss timer if the screen unmounts (e.g. the user
+  // swipes the sheet closed) while a toast is up, so the timer can never fire a
+  // setState on an unmounted screen or leave a stray timeout running.
+  useEffect(
+    () => () => {
+      if (toastTimer.current) clearTimeout(toastTimer.current);
+    },
+    [],
+  );
+
   // Reverse the last per-cluster merge. Un-hide the optimistically-removed card
   // first, then reverse the DB change; the reactive recompute (driven by
   // `useDuplicateCandidates` on the coalesced bump) restores the cluster.
@@ -510,18 +520,23 @@ export default function Duplicates() {
       />
 
       {toast ? (
-        // `box-none` lets taps fall through the pill to the merge buttons
-        // underneath — only the Undo `Pressable` captures touches — so the
-        // toast never blocks kicking off another merge.
-        <View style={styles.snackbar} pointerEvents="box-none">
-          <Body style={styles.snackbarText} numberOfLines={2} pointerEvents="none">
-            {toast.message}
-          </Body>
-          {toast.undo ? (
-            <Pressable onPress={handleUndo} hitSlop={8} accessibilityRole="button">
-              <Body style={styles.snackbarAction}>Undo</Body>
-            </Pressable>
-          ) : null}
+        // The wrapper spans the bottom of the sheet but is `box-none`, so every
+        // area around the pill passes touches straight through — the list stays
+        // scrollable, the merge buttons stay tappable, and the grabber can still
+        // swipe/close the sheet while the toast is up. Only the solid pill takes
+        // taps (its message is `none`, so just the pill body + Undo are live),
+        // which also stops taps on the toast leaking to the rows behind it.
+        <View style={styles.snackbarWrap} pointerEvents="box-none">
+          <View style={styles.snackbar} pointerEvents="auto">
+            <Body style={styles.snackbarText} numberOfLines={2} pointerEvents="none">
+              {toast.message}
+            </Body>
+            {toast.undo ? (
+              <Pressable onPress={handleUndo} hitSlop={8} accessibilityRole="button">
+                <Body style={styles.snackbarAction}>Undo</Body>
+              </Pressable>
+            ) : null}
+          </View>
         </View>
       ) : null}
     </View>
@@ -1164,11 +1179,20 @@ const makeStyles = (c: Palette) =>
     mergeBtnTextDisabled: {
       color: c.muted,
     },
-    snackbar: {
+    // Transparent, `box-none` positioning layer: it defines where the toast
+    // sits but never captures touches, so the page stays interactive around it.
+    snackbarWrap: {
       position: 'absolute',
       left: Spacing.lg,
       right: Spacing.lg,
       bottom: 40,
+      flexDirection: 'row',
+      alignItems: 'center',
+    },
+    // The visible pill itself. Solid (`pointerEvents="auto"`) so taps land on it
+    // rather than leaking to the cluster rows behind it.
+    snackbar: {
+      flex: 1,
       flexDirection: 'row',
       alignItems: 'center',
       gap: 12,
