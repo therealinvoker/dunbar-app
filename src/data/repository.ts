@@ -460,6 +460,115 @@ export async function hideContact(id: string): Promise<void> {
 }
 
 /**
+ * The suppression keys a hide/merge would NEWLY insert: the given identity keys
+ * minus any already present in the suppressed set, de-duplicated in order. Pure
+ * so the "only remove what this action added" undo math is unit-testable without
+ * a database — mirrors the diff `mergePeopleTx` does inside its transaction.
+ */
+export function newSuppressionKeys(keys: string[], existing: Set<string>): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const key of keys) {
+    if (existing.has(key) || seen.has(key)) continue;
+    seen.add(key);
+    out.push(key);
+  }
+  return out;
+}
+
+/**
+ * Everything needed to reverse a single `hideContactWithUndo`, captured BEFORE it
+ * mutates anything (mirrors `MergeUndo`):
+ *  - `personId`            — the hidden person.
+ *  - `addedSuppressionKeys` — only the `suppressed_identities` keys THIS call
+ *                    inserted (keys not already present), so undo deletes exactly
+ *                    those and never a pre-existing key.
+ *  - `wasHidden`           — whether the row was ALREADY hidden, so undo only
+ *                    un-hides someone this action actually hid.
+ */
+export type HideUndo = { personId: string; addedSuppressionKeys: string[]; wasHidden: boolean };
+
+/**
+ * Permanently remove a person like `hideContact`, but capture a snapshot that
+ * `undoHide` can use to fully reverse it. Records only the suppression keys this
+ * call newly inserts and whether the person was already hidden, so undo removes
+ * exactly those keys and only un-hides someone this action hid. Returns undefined
+ * when there's no such person (or no db).
+ */
+export async function hideContactWithUndo(id: string): Promise<HideUndo | undefined> {
+  if (!db) return undefined;
+  const database = db;
+  const row = database.select().from(schema.people).where(eq(schema.people.id, id)).get();
+  if (!row) return undefined;
+  const now = Date.now();
+  const wasHidden = row.hidden === 1;
+
+  // Figure out (in one `IN (...)` query) which identity keys already exist so we
+  // record EXACTLY the keys this call adds — undo deletes only those.
+  const keys = identityKeys(row);
+  const existing =
+    keys.length > 0
+      ? new Set(
+          database
+            .select({ key: schema.suppressedIdentities.key })
+            .from(schema.suppressedIdentities)
+            .where(inArray(schema.suppressedIdentities.key, keys))
+            .all()
+            .map((r) => r.key),
+        )
+      : new Set<string>();
+  const addedSuppressionKeys = newSuppressionKeys(keys, existing);
+
+  database.update(schema.people).set({ hidden: 1 }).where(eq(schema.people.id, id)).run();
+
+  for (const key of addedSuppressionKeys) {
+    const kind = key.slice(0, key.indexOf(':')) as 'phone' | 'email' | 'name';
+    database
+      .insert(schema.suppressedIdentities)
+      .values({ key, kind, createdAt: now })
+      .onConflictDoNothing()
+      .run();
+  }
+  bumpVersion();
+
+  return { personId: id, addedSuppressionKeys, wasHidden };
+}
+
+/**
+ * Reverse a hide captured by `hideContactWithUndo`, in ONE transaction:
+ *  1. Un-hide the person ONLY if this action hid them (`!wasHidden`) — a contact
+ *     that was already hidden stays hidden.
+ *  2. Delete exactly the suppression keys this action added (never a pre-existing
+ *     key), so a genuinely-new re-import wouldn't be permanently suppressed.
+ * Then bump reactive stores. Guards a null db/expoDb like its siblings.
+ */
+export async function undoHide(undo: HideUndo): Promise<void> {
+  if (!db || !expoDb) return;
+  const database = db;
+  const edb = expoDb;
+
+  runBatched(() => {
+    edb.withTransactionSync(() => {
+      if (!undo.wasHidden) {
+        database
+          .update(schema.people)
+          .set({ hidden: 0 })
+          .where(eq(schema.people.id, undo.personId))
+          .run();
+      }
+      for (const key of undo.addedSuppressionKeys) {
+        database
+          .delete(schema.suppressedIdentities)
+          .where(eq(schema.suppressedIdentities.key, key))
+          .run();
+      }
+    });
+
+    bumpVersion();
+  });
+}
+
+/**
  * Save (or clear) a person's freeform contact note. An empty/whitespace value
  * clears the note (stored as NULL). Bumps the reactive store so the detail view
  * and cross-circle search reflect the change immediately.

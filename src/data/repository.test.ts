@@ -1,5 +1,5 @@
 /// <reference types="jest" />
-import { contactReimportUpdates } from './repository';
+import { contactReimportUpdates, newSuppressionKeys } from './repository';
 
 // The repository module imports the SQLite-backed db at load time, which has no
 // native binding under Jest. `contactReimportUpdates` is pure and never touches
@@ -61,5 +61,46 @@ describe('contactReimportUpdates', () => {
     );
 
     expect(updates).toEqual({});
+  });
+});
+
+describe('newSuppressionKeys', () => {
+  it('should return only the keys not already present', () => {
+    const added = newSuppressionKeys(
+      ['phone:5551234567', 'email:jane@x.com', 'name:jane doe'],
+      new Set(['email:jane@x.com']),
+    );
+
+    expect(added).toEqual(['phone:5551234567', 'name:jane doe']);
+  });
+
+  it('should return an empty array when every key already exists', () => {
+    const added = newSuppressionKeys(
+      ['phone:5551234567', 'email:jane@x.com'],
+      new Set(['phone:5551234567', 'email:jane@x.com']),
+    );
+
+    expect(added).toEqual([]);
+  });
+
+  it('should return all keys when the suppressed set is empty', () => {
+    const added = newSuppressionKeys(['phone:5551234567', 'email:jane@x.com'], new Set());
+
+    expect(added).toEqual(['phone:5551234567', 'email:jane@x.com']);
+  });
+
+  it('should de-duplicate repeated keys, keeping first-seen order', () => {
+    const added = newSuppressionKeys(
+      ['email:jane@x.com', 'phone:5551234567', 'email:jane@x.com'],
+      new Set(),
+    );
+
+    expect(added).toEqual(['email:jane@x.com', 'phone:5551234567']);
+  });
+
+  it('should return an empty array for no keys', () => {
+    const added = newSuppressionKeys([], new Set(['email:jane@x.com']));
+
+    expect(added).toEqual([]);
   });
 });

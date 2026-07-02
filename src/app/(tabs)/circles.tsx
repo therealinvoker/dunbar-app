@@ -30,7 +30,6 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Avatar } from '@/components/Avatar';
 import { CirclesDiagram } from '@/components/CirclesDiagram';
-import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
 import {
   CIRCLE_KEYS,
@@ -40,13 +39,19 @@ import {
   Radius,
   Spacing,
 } from '@/constants/theme';
-import { hideContact, mergePeopleWithUndo, setCircle, undoMerge } from '@/data/repository';
+import {
+  hideContactWithUndo,
+  mergePeopleWithUndo,
+  setCircle,
+  undoHide,
+  undoMerge,
+} from '@/data/repository';
 import { usePeople } from '@/hooks/use-dunbar-data';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { formatPhonePretty } from '@/lib/format';
 import { addSelection, toggleSelection } from '@/lib/selection';
-import type { MergeUndo } from '@/data/repository';
+import type { HideUndo, MergeUndo } from '@/data/repository';
 import type { Person } from '@/data/types';
 
 /** Page order, left → right = closest → most distant. */
@@ -86,11 +91,13 @@ const COMMIT_THRESHOLD = 92;
 
 /**
  * The single undo snackbar's payload. `move` reverses one circle change; `merge`
- * reverses a search multi-select merge via the repository's captured snapshot.
+ * reverses a search multi-select merge; `delete` reverses a Network right-swipe
+ * removal — both `merge` and `delete` via a repository-captured snapshot.
  */
 type Snack =
   | { kind: 'move'; id: string; name: string; from: CircleKey; to: CircleKey }
-  | { kind: 'merge'; undo: MergeUndo; count: number };
+  | { kind: 'merge'; undo: MergeUndo; count: number }
+  | { kind: 'delete'; undo: HideUndo; name: string };
 
 export default function Circles() {
   const styles = useThemedStyles(makeStyles);
@@ -103,10 +110,10 @@ export default function Circles() {
   const N = ORDER.length;
 
   const [page, setPage] = useState(0);
-  // One reusable undo snackbar drives both flows: a single circle-move undo and a
-  // search multi-select merge undo. They never coexist (move is a carousel-only
-  // gesture; merge is search-only), so one slot + one timer keeps the toast
-  // styling and non-blocking behaviour identical across both.
+  // One reusable undo snackbar drives every flow: a circle-move undo, a search
+  // multi-select merge undo, and a Network right-swipe delete undo. They never
+  // truly coexist, so one slot + one timer keeps the toast styling and
+  // non-blocking behaviour identical across all three.
   const [snack, setSnack] = useState<Snack | null>(null);
   const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -235,9 +242,21 @@ export default function Circles() {
     [],
   );
 
+  // Network right-swipe: delete immediately and offer Undo (no confirm modal).
+  // The repository hands back a snapshot so Undo restores the person and removes
+  // only the suppression keys this delete added.
+  const onDelete = useCallback(async (p: Person) => {
+    const undo = await hideContactWithUndo(p.id);
+    if (!undo) return;
+    setSnack({ kind: 'delete', undo, name: p.name });
+    if (undoTimer.current) clearTimeout(undoTimer.current);
+    undoTimer.current = setTimeout(() => setSnack(null), UNDO_MS);
+  }, []);
+
   const handleUndo = useCallback(() => {
     if (snack?.kind === 'move') void setCircle(snack.id, snack.from);
     else if (snack?.kind === 'merge') void undoMerge(snack.undo);
+    else if (snack?.kind === 'delete') void undoHide(snack.undo);
     if (undoTimer.current) clearTimeout(undoTimer.current);
     setSnack(null);
   }, [snack]);
@@ -332,9 +351,10 @@ export default function Circles() {
         width={W}
         onOpen={onOpen}
         onMove={onMove}
+        onDelete={onDelete}
       />
     ),
-    [W, onOpen, onMove],
+    [W, onOpen, onMove, onDelete],
   );
 
   // One stable renderItem per circle. The neighbour circles (closer/distant) are
@@ -558,7 +578,9 @@ export default function Circles() {
           <Body style={styles.snackbarText} numberOfLines={1} pointerEvents="none">
             {snack.kind === 'move'
               ? `Moved ${displayName(snack.name)} to ${CircleColors[snack.to].label}`
-              : `Merged ${snack.count} contacts`}
+              : snack.kind === 'delete'
+                ? `Removed ${displayName(snack.name)}`
+                : `Merged ${snack.count} contacts`}
           </Body>
           <Pressable onPress={handleUndo} hitSlop={8} accessibilityRole="button">
             <Body style={styles.snackbarAction}>Undo</Body>
@@ -673,6 +695,7 @@ type CardProps = {
   width: number;
   onOpen: (p: Person) => void;
   onMove: (id: string, from: CircleKey, name: string, target: CircleKey) => void;
+  onDelete: (p: Person) => void;
 };
 
 /**
@@ -689,11 +712,11 @@ const CircleContactCard = memo(function CircleContactCard({
   width,
   onOpen,
   onMove,
+  onDelete,
 }: CardProps) {
   const styles = useThemedStyles(makeStyles);
   const displayName = useDisplayName();
   const tx = useSharedValue(0);
-  const [confirmDelete, setConfirmDelete] = useState(false);
 
   const hasLeft = closerKey !== null;
   const hasRight = distantKey !== null;
@@ -701,7 +724,7 @@ const CircleContactCard = memo(function CircleContactCard({
   const pname = person.name;
   const pfrom = person.circle;
   // Network is the outermost circle (no farther circle), so a right-swipe there
-  // has no promote target — repurpose it to confirm permanent removal.
+  // has no promote target — repurpose it to delete the contact immediately.
   const isNetwork = pfrom === 'network';
 
   const pan = useMemo(
@@ -731,14 +754,17 @@ const CircleContactCard = memo(function CircleContactCard({
               runOnJS(onMove)(pid, pfrom, pname, closerKey);
             });
           } else if (e.translationX > COMMIT_THRESHOLD && isNetwork) {
-            // Filling the dead right-swipe in Network: pop a delete confirm.
-            // Leave the card nudged open; cancel resets it, confirm unmounts it.
-            runOnJS(setConfirmDelete)(true);
+            // Filling the dead right-swipe in Network: delete immediately (Undo
+            // via the parent snackbar). Slide the card off like a move; hiding
+            // the person drops it from the list so it never springs back.
+            tx.value = withTiming(width, { duration: 200 }, () => {
+              runOnJS(onDelete)(person);
+            });
           } else {
             tx.value = withSpring(0, { damping: 18, stiffness: 220 });
           }
         }),
-    [hasLeft, hasRight, closerKey, distantKey, pid, pname, pfrom, isNetwork, onMove, pagerRef, width, tx],
+    [hasLeft, hasRight, closerKey, distantKey, pid, pname, pfrom, isNetwork, onMove, onDelete, person, pagerRef, width, tx],
   );
 
   const cardStyle = useAnimatedStyle(() => ({ transform: [{ translateX: tx.value }] }));
@@ -800,23 +826,6 @@ const CircleContactCard = memo(function CircleContactCard({
           </Pressable>
         </Animated.View>
       </GestureDetector>
-
-      <ConfirmDialog
-        visible={confirmDelete}
-        title={`Remove ${person.name} permanently?`}
-        message="They'll be hidden from every circle and list, and we won't add them back if they turn up again in a future import (contacts, calendar, email, messages or a spreadsheet). This can't be undone."
-        confirmLabel="Remove permanently"
-        destructive
-        onCancel={() => {
-          setConfirmDelete(false);
-          // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
-          tx.value = withSpring(0, { damping: 18, stiffness: 220 });
-        }}
-        onConfirm={() => {
-          setConfirmDelete(false);
-          void hideContact(person.id);
-        }}
-      />
     </View>
   );
 },
@@ -830,6 +839,7 @@ const CircleContactCard = memo(function CircleContactCard({
   a.width === b.width &&
   a.onOpen === b.onOpen &&
   a.onMove === b.onMove &&
+  a.onDelete === b.onDelete &&
   a.pagerRef === b.pagerRef &&
   a.person.id === b.person.id &&
   a.person.name === b.person.name &&
