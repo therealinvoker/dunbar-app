@@ -20,6 +20,7 @@ import Animated, {
   Extrapolation,
   clamp,
   interpolate,
+  LinearTransition,
   runOnJS,
   useAnimatedStyle,
   useSharedValue,
@@ -776,7 +777,12 @@ const CircleContactCard = memo(function CircleContactCard({
   }));
 
   return (
-    <View style={styles.cardWrap}>
+    // `layout` glides this row's siblings up to fill the void when a card is
+    // removed (Network right-swipe delete, or a left/right move out of the
+    // circle) — the leaving card slides off via `cardStyle`, then the rows below
+    // animate to their new positions instead of snapping. Mirrors the
+    // LinearTransition polish used in duplicates.tsx.
+    <Animated.View style={styles.cardWrap} layout={LinearTransition.duration(200)}>
       {distantKey ? (
         <Animated.View
           style={[
@@ -826,7 +832,7 @@ const CircleContactCard = memo(function CircleContactCard({
           </Pressable>
         </Animated.View>
       </GestureDetector>
-    </View>
+    </Animated.View>
   );
 },
 // `usePeople()` returns fresh Person objects on every DB mutation, so the default
