@@ -14,6 +14,7 @@ import Animated, { FadeIn, FadeOut, LinearTransition } from 'react-native-reanim
 import { Avatar } from '@/components/Avatar';
 import { Card } from '@/components/Card';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { Grabber } from '@/components/Grabber';
 import { Screen } from '@/components/Screen';
 import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
 import { CircleColors, type Palette, Radius, Spacing } from '@/constants/theme';
@@ -327,14 +328,7 @@ export default function Duplicates() {
     <View style={styles.root}>
       {/* Fixed grabber pinned to the top of the sheet: always visible (unlike the
           title, which scrolls away) and taps to snap back to the top. */}
-      <Pressable
-        onPress={scrollToTop}
-        style={styles.grabberHit}
-        hitSlop={8}
-        accessibilityRole="button"
-        accessibilityLabel="Scroll to top">
-        <View style={styles.grabber} />
-      </Pressable>
+      <Grabber fixed onPress={scrollToTop} />
 
       <Screen contentStyle={styles.content} scrollRef={scrollRef}>
         <Pressable
@@ -908,22 +902,6 @@ const makeStyles = (c: Palette) =>
       fontSize: 13,
       fontWeight: '600',
       color: c.ink,
-    },
-    grabberHit: {
-      position: 'absolute',
-      top: 0,
-      left: 0,
-      right: 0,
-      alignItems: 'center',
-      paddingTop: 8,
-      paddingBottom: 10,
-      zIndex: 10,
-    },
-    grabber: {
-      width: 40,
-      height: 5,
-      borderRadius: 3,
-      backgroundColor: c.borderStrong,
     },
     content: {
       gap: 0,

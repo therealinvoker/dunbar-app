@@ -4,6 +4,7 @@ import { Pressable, StyleSheet, View } from 'react-native';
 
 import { Avatar } from '@/components/Avatar';
 import { Card } from '@/components/Card';
+import { Grabber } from '@/components/Grabber';
 import { Screen } from '@/components/Screen';
 import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
 import {
@@ -55,9 +56,7 @@ export default function NewPeople() {
   return (
     <View style={styles.root}>
       <Screen contentStyle={styles.content}>
-        <Pressable onPress={() => router.back()} style={styles.close}>
-          <Body style={styles.closeText}>‹ Close</Body>
-        </Pressable>
+        <Grabber />
 
         <Eyebrow>Your network</Eyebrow>
         <Display style={styles.headline}>
@@ -164,17 +163,6 @@ const makeStyles = (c: Palette) =>
     content: {
       gap: 0,
       paddingTop: Spacing.sm,
-    },
-    close: {
-      alignSelf: 'flex-start',
-      marginLeft: -Spacing.xs,
-      marginBottom: Spacing.md,
-      paddingVertical: Spacing.xs,
-      paddingHorizontal: Spacing.xs,
-    },
-    closeText: {
-      color: c.muted,
-      fontSize: 15,
     },
     headline: {
       marginTop: 4,

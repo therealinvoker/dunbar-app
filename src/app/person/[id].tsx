@@ -6,6 +6,7 @@ import { Avatar } from '@/components/Avatar';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { Grabber } from '@/components/Grabber';
 import { Pill } from '@/components/Pill';
 import { CircleColors, type CircleKey, Fonts, type Palette, Radius, RING_KEYS, Spacing } from '@/constants/theme';
 import { RhythmBar } from '@/components/RhythmBar';
@@ -131,7 +132,7 @@ export default function PersonDetail() {
     <Screen contentStyle={styles.content}>
       {/* Swipe-down hint: the sheet is dismissed by dragging down, so show the
           little grabber line at the top instead of a Close button. */}
-      <View style={styles.grabber} />
+      <Grabber />
 
       <View style={styles.header}>
         <Avatar id={person.id} initials={person.initials} photoUri={person.photoUri} size={56} />
@@ -412,14 +413,6 @@ const makeStyles = (c: Palette) =>
     // Modal sheet: override Screen's safe-area top padding so the content sits
     // near the top of the sheet (the modal doesn't underlap the status bar).
     paddingTop: Spacing.sm,
-  },
-  grabber: {
-    alignSelf: 'center',
-    width: 40,
-    height: 5,
-    borderRadius: 3,
-    marginBottom: Spacing.md,
-    backgroundColor: c.borderStrong,
   },
   header: {
     flexDirection: 'row',
