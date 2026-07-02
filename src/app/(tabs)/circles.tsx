@@ -210,7 +210,9 @@ export default function Circles() {
   }, []);
 
   // Long-press: enter selection mode (if not already) and select the pressed row.
+  // Drop the keyboard so it can't cover the "Merge (N)" selection bar at the bottom.
   const enterSelection = useCallback((p: Person) => {
+    Keyboard.dismiss();
     setSelectionMode(true);
     setSelected((prev) => addSelection(prev, p.id));
   }, []);
