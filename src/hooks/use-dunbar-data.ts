@@ -9,6 +9,7 @@ import {
   getPerson,
   getSetting,
   getTodayData,
+  listDrifting,
   listNewFriends,
   listNewPeople,
   listPeople,
@@ -118,6 +119,12 @@ const EMPTY_INSIGHTS: InsightsData = {
 };
 export function useInsights(): InsightsData {
   return useDbValue(getInsights, EMPTY_INSIGHTS);
+}
+
+const NO_DRIFTING: Person[] = [];
+/** The people behind the Insights "drifting" count, most-urgent first. */
+export function useDrifting(): Person[] {
+  return useDbValue(listDrifting, NO_DRIFTING);
 }
 
 export function useNewFriends(): NewFriend[] {

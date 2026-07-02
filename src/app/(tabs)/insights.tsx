@@ -8,7 +8,13 @@ import { CircleColors, type Palette, Radius, Spacing } from '@/constants/theme';
 import { useInsights } from '@/hooks/use-dunbar-data';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 
-type Stat = { value: string; label: string; sub: string; accent?: boolean; href?: '/new-friends' };
+type Stat = {
+  value: string;
+  label: string;
+  sub: string;
+  accent?: boolean;
+  href?: '/new-friends' | '/drifting';
+};
 
 export default function Insights() {
   const styles = useThemedStyles(makeStyles);
@@ -19,7 +25,7 @@ export default function Insights() {
 
   const stats: Stat[] = [
     { value: String(insights.reachOutsThisWeek), label: 'reach-outs', sub: 'this week', accent: true },
-    { value: String(insights.drifting), label: 'drifting', sub: 'need attention' },
+    { value: String(insights.drifting), label: 'drifting', sub: 'tap to view', href: '/drifting' },
     {
       value: `${insights.newFriendsGoal.current} / ${insights.newFriendsGoal.target}`,
       label: 'new friends',

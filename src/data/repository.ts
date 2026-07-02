@@ -27,6 +27,7 @@ import {
   displayProgress,
   driftingCount as driftingOf,
   selectAlsoThisWeek,
+  selectDrifting,
   selectNudges,
 } from '@/lib/rhythm';
 import type { PersonRow, TouchpointRow } from '@/data/schema';
@@ -228,6 +229,16 @@ export function deriveToday(people: Person[]): TodayData {
 
 export async function getTodayData(): Promise<TodayData> {
   return deriveToday(await listPeople());
+}
+
+/**
+ * Everyone who has drifted (due or overdue), most-urgent first — the people
+ * behind the Insights "drifting" count. Reuses `selectDrifting`, the same shared
+ * predicate `getInsights` counts with (`driftingCount`), so the list the stat
+ * opens and the number on the stat always agree.
+ */
+export async function listDrifting(): Promise<Person[]> {
+  return selectDrifting(await listPeople());
 }
 
 /**

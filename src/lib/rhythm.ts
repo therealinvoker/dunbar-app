@@ -176,7 +176,25 @@ export function selectReconnectFeed<T extends Sortable>(
     });
 }
 
+/**
+ * Whether a relationship has drifted — due or overdue for a reach-out. The
+ * single shared definition behind both the drifting COUNT and the drifting
+ * LIST, so the Insights stat and the list it opens can never disagree.
+ */
+export function isDrifting(input: RhythmInput): boolean {
+  return rhythmProgress(input) >= NUDGE_THRESHOLD;
+}
+
+/**
+ * Everyone who is drifting (due or overdue), most-urgent first — the full set
+ * the Insights "drifting" count reflects, ordered like the daily nudges
+ * (closest circle first, then most overdue).
+ */
+export function selectDrifting<T extends Sortable>(people: T[]): T[] {
+  return people.filter(isDrifting).sort(byUrgency);
+}
+
 /** Count of relationships that are due or overdue (drifting away). */
 export function driftingCount(people: RhythmInput[]): number {
-  return people.filter((p) => rhythmProgress(p) >= NUDGE_THRESHOLD).length;
+  return people.filter(isDrifting).length;
 }
