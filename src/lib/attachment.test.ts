@@ -1,5 +1,5 @@
 /// <reference types="jest" />
-import { resolveAttachmentNaming } from './attachment';
+import { resolveAttachmentNaming, toSmsAttachments } from './attachment';
 
 describe('resolveAttachmentNaming', () => {
   it('should trust a recognized picker mime type and derive a matching extension', () => {
@@ -92,5 +92,47 @@ describe('resolveAttachmentNaming', () => {
     });
 
     expect(result.filename).toBe('photo.jpg');
+  });
+});
+
+describe('toSmsAttachments', () => {
+  it('should return undefined when there is no image', () => {
+    const noImage = toSmsAttachments(null);
+    const undefImage = toSmsAttachments(undefined);
+
+    expect(noImage).toBeUndefined();
+    expect(undefImage).toBeUndefined();
+  });
+
+  it('should wrap a prepared image into the expo-sms attachments option', () => {
+    const option = toSmsAttachments({
+      uri: 'file:///docs/attachment-1.jpg',
+      mimeType: 'image/jpeg',
+      filename: 'photo.jpg',
+    });
+
+    expect(option).toEqual({
+      attachments: [{ uri: 'file:///docs/attachment-1.jpg', mimeType: 'image/jpeg', filename: 'photo.jpg' }],
+    });
+  });
+
+  it('should keep only the uri, mimeType, and filename, dropping display-only fields', () => {
+    // The compose sheet's PhotoAsset carries a display-only `displayName`; a
+    // structurally-wider value is accepted, but the extra field must not reach
+    // the composer.
+    const photo = {
+      uri: 'file:///docs/attachment-2.png',
+      mimeType: 'image/png',
+      filename: 'photo.png',
+      displayName: 'My Holiday Pic.png',
+    };
+
+    const option = toSmsAttachments(photo);
+
+    expect(option?.attachments[0]).toEqual({
+      uri: 'file:///docs/attachment-2.png',
+      mimeType: 'image/png',
+      filename: 'photo.png',
+    });
   });
 });

@@ -99,6 +99,10 @@ export default function RootLayout() {
             name="message-circle"
             options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
           />
+          <Stack.Screen
+            name="message-person"
+            options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
+          />
         </Stack>
         <ImportBanner />
         <NewPeopleToast />

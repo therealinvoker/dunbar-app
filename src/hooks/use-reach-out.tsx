@@ -1,4 +1,4 @@
-import * as SMS from 'expo-sms';
+import { useRouter } from 'expo-router';
 import { useState } from 'react';
 import { Alert, Linking } from 'react-native';
 
@@ -28,6 +28,7 @@ export function useReachOut(
   person: Person | undefined,
   onSuccess?: (channel: ReachChannel) => void,
 ) {
+  const router = useRouter();
   // When a reach-out is missing the needed detail, we open this dialog to
   // capture it (works on iOS + Android, unlike Alert.prompt).
   const [prompt, setPrompt] = useState<{ channel: ReachChannel } | null>(null);
@@ -55,25 +56,18 @@ export function useReachOut(
     if (opened) logTouchpoint(channel);
   };
 
-  // Text uses the in-app SMS composer (a native modal sheet) so the user never
-  // leaves the app. `result === 'sent'` means they tapped Send in the sheet; we
-  // only log the touchpoint then. If the composer isn't available (e.g. the iOS
-  // Simulator), fall back to the sms: URL so behavior degrades gracefully.
-  const openText = async (value: string) => {
+  // Text opens the in-app "pre-text" compose sheet (`/message-person`) instead
+  // of the empty native SMS composer, so the user can write a message and
+  // PRE-attach a photo before iOS presents the Messages sheet. That screen owns
+  // the send + touchpoint logging; we only route to it here (the caller has
+  // already ensured a phone number exists, mirroring call/email).
+  const openTextComposer = () => {
     if (!person) return;
-    const available = await SMS.isAvailableAsync().catch(() => false);
-    if (!available) {
-      await openViaLinking('text', value);
-      return;
-    }
-    const { result } = await SMS.sendSMSAsync([value], '').catch(() => ({
-      result: 'unknown' as const,
-    }));
-    if (result === 'sent') logTouchpoint('text');
+    router.push({ pathname: '/message-person', params: { id: person.id } });
   };
 
   const openAndLog = (channel: ReachChannel, value: string) =>
-    channel === 'text' ? void openText(value) : void openViaLinking(channel, value);
+    channel === 'text' ? openTextComposer() : void openViaLinking(channel, value);
 
   // Open the right native composer using the person's saved contact detail,
   // then log the touchpoint so the rhythm updates. If we don't have a

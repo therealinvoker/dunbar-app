@@ -129,3 +129,21 @@ export async function prepareImageAttachment(input: PickedImage): Promise<Prepar
 
   return { uri: stored.uri, mimeType, filename };
 }
+
+/** The `attachments` option shape both `expo-sms` and the composer expect. */
+export type SmsAttachmentsOption = { attachments: PreparedAttachment[] };
+
+/**
+ * Build the `expo-sms` `attachments` option for an optional prepared image, or
+ * `undefined` when there's no photo. Normalizes to the exact
+ * `{ uri, mimeType, filename }` shape the native composer needs (dropping any
+ * display-only fields), so the send call site stays declarative and can't leak
+ * an inconsistent attachment payload.
+ */
+export function toSmsAttachments(
+  image: PreparedAttachment | null | undefined,
+): SmsAttachmentsOption | undefined {
+  if (!image) return undefined;
+  const { uri, mimeType, filename } = image;
+  return { attachments: [{ uri, mimeType, filename }] };
+}
