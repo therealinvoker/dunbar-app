@@ -39,6 +39,12 @@ export default function PersonDetail() {
 
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [confirmHide, setConfirmHide] = useState(false);
+  // Optimistic circle selection: reflect the tapped circle immediately, before
+  // the DB write + store round-trip lands, so the highlighted segment doesn't
+  // lag behind the tap. `lastCircle` tracks the last authoritative value so we
+  // can drop the override the moment a new store value arrives (see below).
+  const [pendingCircle, setPendingCircle] = useState<CircleKey | null>(null);
+  const [lastCircle, setLastCircle] = useState<CircleKey | undefined>(person?.circle);
   const [editingField, setEditingField] = useState<'phone' | 'email' | null>(null);
   const [editingName, setEditingName] = useState(false);
   const [editingNote, setEditingNote] = useState(false);
@@ -55,7 +61,20 @@ export default function PersonDetail() {
     );
   }
 
+  // When a new authoritative circle lands from the store (write succeeded, or an
+  // external change), drop the optimistic override and trust the store. On a
+  // successful tap the store value equals `pendingCircle`, so this clears the
+  // override without any flicker. (A failed write reconciles via the `.catch`
+  // in `onCirclePress`.) This render-time reset avoids a setState-in-effect.
+  if (person.circle !== lastCircle) {
+    setLastCircle(person.circle);
+    setPendingCircle(null);
+  }
+
   const circle = circleMeta(person.circle);
+  // What the selector highlights: the optimistic pick if a tap is in flight,
+  // otherwise the real stored circle.
+  const selectedCircle = pendingCircle ?? person.circle;
   const rhythmInput = {
     circle: person.circle,
     cadence: person.cadence,
@@ -66,10 +85,16 @@ export default function PersonDetail() {
   const overdueDays = daysOverdue(rhythmInput);
 
   // Tapping the circle they're already in de-circles them (with confirm);
-  // tapping a different circle moves them straight there — no modal.
+  // tapping a different circle moves them straight there — no modal. The
+  // highlight updates optimistically on press; if the write fails we snap back
+  // to the real stored value.
   const onCirclePress = (key: CircleKey) => {
-    if (key === person.circle) setConfirmRemove(true);
-    else void setCircle(person.id, key);
+    if (key === selectedCircle) {
+      setConfirmRemove(true);
+      return;
+    }
+    setPendingCircle(key);
+    void setCircle(person.id, key).catch(() => setPendingCircle(null));
   };
 
   const startEditNote = () => {
@@ -142,7 +167,7 @@ export default function PersonDetail() {
         <Eyebrow style={styles.circleSelectorLabel}>Circle</Eyebrow>
         <View style={styles.selector}>
           {RING_KEYS.map((key) => {
-            const active = key === person.circle;
+            const active = key === selectedCircle;
             return (
               <Pressable
                 key={key}
@@ -303,12 +328,13 @@ export default function PersonDetail() {
           style={styles.action}
           onPress={() => reachOut('email')}
         />
+        <Button
+          label="Meeting"
+          variant="outline"
+          style={styles.action}
+          onPress={() => addTouchpoint(person.id, 'plan')}
+        />
       </View>
-      <Button
-        label="Log a plan"
-        style={styles.planAction}
-        onPress={() => addTouchpoint(person.id, 'plan')}
-      />
 
       <Eyebrow style={styles.sectionLabel}>Recent touchpoints</Eyebrow>
       <Card padded={false}>
@@ -631,10 +657,6 @@ const makeStyles = (c: Palette) =>
   },
   action: {
     flex: 1,
-    paddingVertical: 12,
-  },
-  planAction: {
-    marginTop: Spacing.sm,
     paddingVertical: 12,
   },
   removeBtn: {
