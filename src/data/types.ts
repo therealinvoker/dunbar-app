@@ -30,6 +30,13 @@ export type Person = {
   photoUri?: string;
   /** how many days since last contact */
   lastContactDays: number;
+  /**
+   * true when `lastContactDays` is anchored on a REAL contact date (a logged
+   * touchpoint, calendar meeting, etc.); false when it's a placeholder import
+   * stamp (mirrors `people.contactAnchorReal`). Drives whether the UI says
+   * "Last contact Nd ago" vs "Added Nd ago".
+   */
+  hasRealContact: boolean;
   /** progress toward the next reach-out, 0..1 (1 = overdue) */
   rhythmProgress: number;
   /** short status note shown as a pill on Today */

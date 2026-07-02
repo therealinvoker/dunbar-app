@@ -81,7 +81,9 @@ export const TodayConnectCard = memo(function TodayConnectCard({ person, onReach
 
       <Muted style={styles.note}>
         {note ? `${note.note} · ` : ''}
-        {`Last contact ${person.lastContactDays}d ago`}
+        {person.hasRealContact
+          ? `Last contact ${person.lastContactDays}d ago`
+          : `Added ${person.lastContactDays}d ago`}
       </Muted>
       <RhythmBar progress={person.rhythmProgress} color={circle.color} />
 
@@ -163,6 +165,7 @@ export const TodayConnectCard = memo(function TodayConnectCard({ person, onReach
   a.person.cadence === b.person.cadence &&
   a.person.intervalDays === b.person.intervalDays &&
   a.person.lastContactDays === b.person.lastContactDays &&
+  a.person.hasRealContact === b.person.hasRealContact &&
   a.person.rhythmProgress === b.person.rhythmProgress &&
   a.person.phone === b.person.phone &&
   a.person.email === b.person.email &&

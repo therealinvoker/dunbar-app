@@ -828,7 +828,9 @@ const CircleContactCard = memo(function CircleContactCard({
                 <Muted style={{ color: CircleColors[person.circle].color, fontWeight: '600' }}>
                   {person.cadence}
                 </Muted>
-                {`  ·  last ${person.lastContactDays}d ago`}
+                {person.hasRealContact
+                  ? `  ·  last ${person.lastContactDays}d ago`
+                  : `  ·  added ${person.lastContactDays}d ago`}
               </Muted>
             </View>
           </Pressable>
@@ -855,7 +857,8 @@ const CircleContactCard = memo(function CircleContactCard({
   a.person.photoUri === b.person.photoUri &&
   a.person.circle === b.person.circle &&
   a.person.cadence === b.person.cadence &&
-  a.person.lastContactDays === b.person.lastContactDays);
+  a.person.lastContactDays === b.person.lastContactDays &&
+  a.person.hasRealContact === b.person.hasRealContact);
 
 const makeStyles = (c: Palette) =>
   StyleSheet.create({
