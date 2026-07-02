@@ -1,11 +1,18 @@
 import { useRouter } from 'expo-router';
-import { memo, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
+import Animated, {
+  useAnimatedStyle,
+  useSharedValue,
+  withDelay,
+  withTiming,
+} from 'react-native-reanimated';
 
 import { Avatar } from '@/components/Avatar';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
 import { CirclePicker } from '@/components/CirclePicker';
+import { Pill } from '@/components/Pill';
 import { RhythmBar } from '@/components/RhythmBar';
 import { Body, Muted, Title } from '@/components/Text';
 import { CircleColors, type CircleKey, type Palette, Radius, Spacing } from '@/constants/theme';
@@ -17,6 +24,15 @@ import { useThemedStyles } from '@/hooks/use-theme';
 import { formatPhonePretty, relativeDayLabel } from '@/lib/format';
 import { deriveNote } from '@/lib/rhythm';
 
+/**
+ * How long the rewarding "Reached out ✓" state holds before the card fades, and
+ * how long the fade itself runs. Exported so the Today deck can time the card's
+ * final removal to land right after the fade completes — keeping the visual and
+ * the deck's membership change in lockstep.
+ */
+export const CELEBRATE_HOLD_MS = 1000;
+export const CELEBRATE_FADE_MS = 320;
+
 type Props = {
   person: Person;
   /** Fires only when a reach-out actually launches, so the deck can retire the card. */
@@ -26,6 +42,13 @@ type Props = {
    * skip this person. When omitted, the Skip control is not rendered.
    */
   onSkip?: () => void;
+  /**
+   * When true the card swaps its actions for a "Reached out ✓" success state and
+   * — after a brief hold — fades itself out. The deck removes the card once the
+   * fade lands (see `CELEBRATE_HOLD_MS` / `CELEBRATE_FADE_MS`). Reach-out is a
+   * one-way transition, so this never toggles back to false for a live card.
+   */
+  celebrating?: boolean;
 };
 
 /**
@@ -34,13 +57,35 @@ type Props = {
  * wired through the shared `useReachOut` hook (which handles add-a-number-on-the-fly
  * and only reports success when the native composer launches).
  */
-export const TodayConnectCard = memo(function TodayConnectCard({ person, onReached, onSkip }: Props) {
+export const TodayConnectCard = memo(function TodayConnectCard({
+  person,
+  onReached,
+  onSkip,
+  celebrating = false,
+}: Props) {
   const styles = useThemedStyles(makeStyles);
   const router = useRouter();
   const displayName = useDisplayName();
   const circle = CircleColors[person.circle];
   const { reachOut, dialog } = useReachOut(person, onReached);
   const [pickerVisible, setPickerVisible] = useState(false);
+
+  // Hold the success state, then fade (with a subtle scale) so the card leaves
+  // gracefully instead of blinking out. The deck drops the card from its list
+  // once this lands; both are driven by the same constants so they stay in sync.
+  // withTiming honors the OS "reduce motion" setting by default, so this jumps
+  // straight to the end value when the user has that on.
+  const opacity = useSharedValue(1);
+  const scale = useSharedValue(1);
+  useEffect(() => {
+    if (!celebrating) return;
+    opacity.value = withDelay(CELEBRATE_HOLD_MS, withTiming(0, { duration: CELEBRATE_FADE_MS }));
+    scale.value = withDelay(CELEBRATE_HOLD_MS, withTiming(0.96, { duration: CELEBRATE_FADE_MS }));
+  }, [celebrating, opacity, scale]);
+  const cardAnimStyle = useAnimatedStyle(() => ({
+    opacity: opacity.value,
+    transform: [{ scale: scale.value }],
+  }));
 
   // Reassign the person's circle immediately, mirroring circle moves elsewhere
   // (setCircle locks the manual choice so auto-scoring won't override it).
@@ -57,98 +102,113 @@ export const TodayConnectCard = memo(function TodayConnectCard({ person, onReach
   });
 
   return (
-    <Card style={styles.card}>
-      <View style={styles.top}>
-        <Pressable
-          style={styles.identity}
-          onPress={() => router.push(`/person/${person.id}`)}
-          accessibilityRole="button">
-          <Avatar id={person.id} initials={person.initials} photoUri={person.photoUri} size={72} />
-          <Title style={styles.name} numberOfLines={2}>
-            {displayName(person.name)}
-          </Title>
-        </Pressable>
-        {/* Separate tap target: opens the circle picker instead of navigating. */}
-        <Pressable
-          onPress={() => setPickerVisible(true)}
-          style={[styles.circlePill, { backgroundColor: circle.tint }]}
-          accessibilityRole="button"
-          accessibilityLabel={`Circle: ${circle.label}. Tap to change.`}>
-          <View style={[styles.circleDot, { backgroundColor: circle.color }]} />
-          <Body style={[styles.circleLabel, { color: circle.color }]}>{circle.label}</Body>
-        </Pressable>
-      </View>
-
-      <Muted style={styles.note}>
-        {note ? `${note.note} · ` : ''}
-        {person.hasRealContact
-          ? `Last contact ${relativeDayLabel(person.lastContactAt)}`
-          : `Added ${relativeDayLabel(person.lastContactAt)}`}
-      </Muted>
-      <RhythmBar progress={person.rhythmProgress} color={circle.color} />
-
-      {person.phone || person.email ? (
-        <View style={styles.contact}>
-          {person.phone ? (
-            <View style={styles.contactRow}>
-              <Muted style={styles.contactLabel}>Phone</Muted>
-              <Body selectable style={styles.contactValue} numberOfLines={1}>
-                {formatPhonePretty(person.phone)}
-              </Body>
-            </View>
-          ) : null}
-          {person.email ? (
-            <View style={[styles.contactRow, !!person.phone && styles.contactDivider]}>
-              <Muted style={styles.contactLabel}>Email</Muted>
-              <Body selectable style={styles.contactValue} numberOfLines={1}>
-                {person.email}
-              </Body>
-            </View>
-          ) : null}
-        </View>
-      ) : (
-        <Muted style={styles.noContact}>{person.channelLabel}</Muted>
-      )}
-
-      <View style={styles.actions}>
-        <Button
-          label="Text"
-          variant="outline"
-          style={styles.action}
-          onPress={() => reachOut('text')}
-        />
-        <Button
-          label="Call"
-          variant="outline"
-          style={styles.action}
-          onPress={() => reachOut('call')}
-        />
-        <Button
-          label="Email"
-          variant="outline"
-          style={styles.action}
-          onPress={() => reachOut('email')}
-        />
-        {onSkip ? (
+    <Animated.View style={cardAnimStyle}>
+      <Card style={styles.card}>
+        <View style={styles.top}>
           <Pressable
-            onPress={onSkip}
-            accessibilityRole="button"
-            accessibilityLabel={`Skip ${displayName(person.name)}`}
-            style={({ pressed }) => [styles.skip, pressed && styles.skipPressed]}>
-            <Muted style={styles.skipLabel}>Skip</Muted>
+            style={styles.identity}
+            onPress={() => router.push(`/person/${person.id}`)}
+            accessibilityRole="button">
+            <Avatar
+              id={person.id}
+              initials={person.initials}
+              photoUri={person.photoUri}
+              size={72}
+            />
+            <Title style={styles.name} numberOfLines={2}>
+              {displayName(person.name)}
+            </Title>
           </Pressable>
-        ) : null}
-      </View>
+          {/* Separate tap target: opens the circle picker instead of navigating. */}
+          <Pressable
+            onPress={() => setPickerVisible(true)}
+            style={[styles.circlePill, { backgroundColor: circle.tint }]}
+            accessibilityRole="button"
+            accessibilityLabel={`Circle: ${circle.label}. Tap to change.`}>
+            <View style={[styles.circleDot, { backgroundColor: circle.color }]} />
+            <Body style={[styles.circleLabel, { color: circle.color }]}>{circle.label}</Body>
+          </Pressable>
+        </View>
 
-      {dialog}
-      <CirclePicker
-        visible={pickerVisible}
-        name={displayName(person.name)}
-        current={person.circle}
-        onSelect={handleSelectCircle}
-        onCancel={() => setPickerVisible(false)}
-      />
-    </Card>
+        <Muted style={styles.note}>
+          {note ? `${note.note} · ` : ''}
+          {person.hasRealContact
+            ? `Last contact ${relativeDayLabel(person.lastContactAt)}`
+            : `Added ${relativeDayLabel(person.lastContactAt)}`}
+        </Muted>
+        <RhythmBar progress={person.rhythmProgress} color={circle.color} />
+
+        {person.phone || person.email ? (
+          <View style={styles.contact}>
+            {person.phone ? (
+              <View style={styles.contactRow}>
+                <Muted style={styles.contactLabel}>Phone</Muted>
+                <Body selectable style={styles.contactValue} numberOfLines={1}>
+                  {formatPhonePretty(person.phone)}
+                </Body>
+              </View>
+            ) : null}
+            {person.email ? (
+              <View style={[styles.contactRow, !!person.phone && styles.contactDivider]}>
+                <Muted style={styles.contactLabel}>Email</Muted>
+                <Body selectable style={styles.contactValue} numberOfLines={1}>
+                  {person.email}
+                </Body>
+              </View>
+            ) : null}
+          </View>
+        ) : (
+          <Muted style={styles.noContact}>{person.channelLabel}</Muted>
+        )}
+
+        {/* Once reached out, swap the actions for a rewarding confirmation so the
+            tap reads as "done" while the card holds, then fades (above). */}
+        {celebrating ? (
+          <View style={styles.success}>
+            <Pill label="Reached out ✓" tone="calm" style={styles.successPill} />
+          </View>
+        ) : (
+          <View style={styles.actions}>
+            <Button
+              label="Text"
+              variant="outline"
+              style={styles.action}
+              onPress={() => reachOut('text')}
+            />
+            <Button
+              label="Call"
+              variant="outline"
+              style={styles.action}
+              onPress={() => reachOut('call')}
+            />
+            <Button
+              label="Email"
+              variant="outline"
+              style={styles.action}
+              onPress={() => reachOut('email')}
+            />
+            {onSkip ? (
+              <Pressable
+                onPress={onSkip}
+                accessibilityRole="button"
+                accessibilityLabel={`Skip ${displayName(person.name)}`}
+                style={({ pressed }) => [styles.skip, pressed && styles.skipPressed]}>
+                <Muted style={styles.skipLabel}>Skip</Muted>
+              </Pressable>
+            ) : null}
+          </View>
+        )}
+
+        {dialog}
+        <CirclePicker
+          visible={pickerVisible}
+          name={displayName(person.name)}
+          current={person.circle}
+          onSelect={handleSelectCircle}
+          onCancel={() => setPickerVisible(false)}
+        />
+      </Card>
+    </Animated.View>
   );
 },
 // Today keeps the tab mounted, so every DB mutation (merge, touchpoint, circle
@@ -171,6 +231,7 @@ export const TodayConnectCard = memo(function TodayConnectCard({ person, onReach
   a.person.phone === b.person.phone &&
   a.person.email === b.person.email &&
   a.person.channelLabel === b.person.channelLabel &&
+  a.celebrating === b.celebrating &&
   (a.onSkip == null) === (b.onSkip == null));
 
 const makeStyles = (c: Palette) =>
@@ -255,6 +316,18 @@ const makeStyles = (c: Palette) =>
     action: {
       flex: 1,
       paddingVertical: 12,
+    },
+    // Confirmation shown in place of the actions after a reach-out. Matched to
+    // the actions' vertical rhythm so the card doesn't jump before it fades.
+    success: {
+      marginTop: 2,
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingVertical: 14,
+    },
+    successPill: {
+      paddingHorizontal: 16,
+      paddingVertical: 9,
     },
     // Secondary, muted sibling of the reach-out buttons: same rounded shape and
     // vertical rhythm, but a softer surface/border and muted label so it reads

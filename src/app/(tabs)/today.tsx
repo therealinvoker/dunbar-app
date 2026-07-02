@@ -13,7 +13,11 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
 import { Display, DisplayEm, Eyebrow, Muted } from '@/components/Text';
-import { TodayConnectCard } from '@/components/TodayConnectCard';
+import {
+  CELEBRATE_FADE_MS,
+  CELEBRATE_HOLD_MS,
+  TodayConnectCard,
+} from '@/components/TodayConnectCard';
 import { type Palette, Spacing } from '@/constants/theme';
 import { skipPersonToday } from '@/data/repository';
 import type { Person } from '@/data/types';
@@ -116,6 +120,59 @@ export default function Today() {
     [today],
   );
 
+  // People currently showing the rewarding "Reached out ✓" state before their
+  // card fades out and retires. Transient and tied to the day like `actioned`.
+  // A card enters on its FIRST reach-out signal — the synchronous Call/Email
+  // callback OR the async store refresh after an in-app Text — renders the
+  // success state, and a per-id timer then retires it right as the card's fade
+  // lands. This is the single, channel-agnostic trigger for the celebration.
+  const [celebrating, setCelebrating] = useState<{ day: string; ids: Set<string> }>(() => ({
+    day: today,
+    ids: new Set(),
+  }));
+  const celebratingIds: ReadonlySet<string> = celebrating.day === today ? celebrating.ids : EMPTY;
+  // One pending fade→retire timer per celebrating id; cleared on unmount/rollover.
+  const celebrateTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+
+  const startCelebration = useCallback(
+    (id: string) => {
+      // The timer ref is the idempotency guard: a second signal for the same
+      // card (e.g. Call fires `onReached` AND the store refresh trips the derived
+      // check) is a no-op, so the success+fade plays exactly once.
+      if (celebrateTimers.current.has(id)) return;
+      setCelebrating((prev) => {
+        const base = prev.day === today ? prev.ids : new Set<string>();
+        if (base.has(id)) return prev.day === today ? prev : { day: today, ids: base };
+        const ids = new Set(base);
+        ids.add(id);
+        return { day: today, ids };
+      });
+      const timer = setTimeout(() => {
+        celebrateTimers.current.delete(id);
+        // Retire from the deck exactly as the fade completes, then drop the
+        // now-unmounted card from the celebrating set.
+        markActioned(id);
+        setCelebrating((prev) => {
+          if (prev.day !== today || !prev.ids.has(id)) return prev;
+          const ids = new Set(prev.ids);
+          ids.delete(id);
+          return { day: today, ids };
+        });
+      }, CELEBRATE_HOLD_MS + CELEBRATE_FADE_MS);
+      celebrateTimers.current.set(id, timer);
+    },
+    [today, markActioned],
+  );
+
+  // Clear any in-flight fade→retire timers when the deck unmounts.
+  useEffect(() => {
+    const timers = celebrateTimers.current;
+    return () => {
+      for (const t of timers.values()) clearTimeout(t);
+      timers.clear();
+    };
+  }, []);
+
   // People the user skipped earlier today, persisted so the skip survives an app
   // reload (a reach-out already survives via its logged touchpoint; a skip logs
   // nothing, so it needs its own persisted marker). The record is stamped with
@@ -123,6 +180,27 @@ export default function Today() {
   // FUTURE day per their rhythm — this is NOT permanent hiding (that's `hidden`).
   const skippedIds = useSkippedTodayIds();
   const skippedSet = useMemo(() => new Set(skippedIds), [skippedIds]);
+
+  // Ids already reached out to TODAY when the deck first loaded this day — e.g.
+  // an app reload after an earlier reach-out (whose touchpoint anchor survives).
+  // These are excluded outright and NEVER celebrated: the success+fade is only
+  // for reach-outs made in this session. Frozen per day like the deck snapshots.
+  const reachedBaseline = useRef<{ day: string; ids: Set<string> } | null>(null);
+  // eslint-disable-next-line react-hooks/refs -- deliberate per-day baseline of already-reached ids cached in a ref; recomputed only on day change
+  if (reachedBaseline.current?.day !== today && allPeople.length > 0) {
+    const ids = new Set<string>();
+    for (const p of allPeople) {
+      if (isReachedOutToday(p.lastContactAt, p.hasRealContact)) ids.add(p.id);
+    }
+    // eslint-disable-next-line react-hooks/refs -- deliberate per-day baseline of already-reached ids cached in a ref; recomputed only on day change
+    reachedBaseline.current = { day: today, ids };
+  }
+  // eslint-disable-next-line react-hooks/refs -- read the frozen baseline snapshot; recomputed only on day change
+  const baselineIds = reachedBaseline.current?.day === today ? reachedBaseline.current.ids : EMPTY;
+  // Memoize into a plain Set (mirrors `dailyExclude`) so it's a value, not a ref
+  // alias, and can be used inside the deck filters without a per-use ref read.
+  // eslint-disable-next-line react-hooks/refs -- baselineIds derives from the frozen baseline ref, memoized by value
+  const baselineReached = useMemo(() => new Set(baselineIds), [baselineIds]);
   // Skip = optimistically retire the card this session AND persist it, so the
   // source of truth survives reload without waiting on the async re-read.
   const skipPerson = useCallback(
@@ -133,17 +211,17 @@ export default function Today() {
     [markActioned],
   );
 
-  // Today's daily contacts: frozen membership, hydrated live, minus actioned and
-  // anyone reached out to today.
+  // Today's daily contacts: frozen membership, hydrated live, minus actioned,
+  // skipped, and anyone ALREADY reached out to today at load (the baseline).
   // eslint-disable-next-line react-hooks/refs -- dailyIds derives from the frozen daily snapshot ref, memoized by value
   const dailyExclude = useMemo(() => new Set(dailyIds), [dailyIds]);
   // Live-exclude anyone whose CURRENT effective rhythm is "Never" (interval <= 0)
   // — e.g. just moved to the Network circle — even though membership is frozen.
-  // Retire anyone reached out to TODAY straight from the store (`isReachedOutToday`
-  // reads the live last-contact anchor): `addTouchpoint` sets a real anchor of
-  // `now` on every send path, so a card retires whether the reach-out came from
-  // this card's Call/Email (which also fire `onReached`) or the new in-app Text
-  // compose sheet (which only logs a touchpoint) — it can't regress per-channel.
+  // A card reached out to IN THIS SESSION is deliberately KEPT here so it can
+  // play the success+fade before retiring: the transition (any channel) trips
+  // `startCelebration`, and its timer later adds the id to `actioned` — which is
+  // what finally drops it. Only the pre-load baseline is excluded up front, so a
+  // reload after an earlier reach-out still hides those without re-celebrating.
   // Rhythm progress is deliberately NOT used to retire (a touchpoint only pushes
   // it back, never past "Never"), so the freeze still holds for un-actioned cards.
   const remainingDaily = useMemo(
@@ -156,10 +234,10 @@ export default function Today() {
             !!p &&
             !actionedIds.has(p.id) &&
             !skippedSet.has(p.id) &&
-            !isReachedOutToday(p.lastContactAt, p.hasRealContact) &&
+            !baselineReached.has(p.id) &&
             rhythmIntervalDays(p) > 0,
         ),
-    [dailyIds, liveById, actionedIds, skippedSet],
+    [dailyIds, liveById, actionedIds, skippedSet, baselineReached],
   );
 
   // The infinite "reconnect feed" revealed past the caught-up card: the frozen
@@ -175,12 +253,12 @@ export default function Today() {
           !dailyExclude.has(id) &&
           !actionedIds.has(id) &&
           !skippedSet.has(id) &&
+          !baselineReached.has(id) &&
           !!live &&
-          !isReachedOutToday(live.lastContactAt, live.hasRealContact) &&
           rhythmIntervalDays(live) > 0
         );
       }),
-    [feedOrder, dailyExclude, actionedIds, skippedSet, liveById],
+    [feedOrder, dailyExclude, actionedIds, skippedSet, liveById, baselineReached],
   );
 
   // How many feed cards are currently in the deck; grows just-in-time as the
@@ -196,6 +274,32 @@ export default function Today() {
     [feedEligibleIds, feedCount, liveById],
   );
   const feedExhausted = feedCount >= feedEligibleIds.length;
+
+  // The unified, channel-agnostic celebration trigger. Any mounted card whose
+  // live anchor now reads "reached out today" but isn't celebrating yet has just
+  // transitioned — synchronously for Call/Email (whose `onReached` also fires),
+  // or asynchronously for an in-app Text once `usePeople()` refreshes. Because
+  // the filters keep in-session reached-out cards, they surface here (never the
+  // pre-load baseline, which the filters drop) and we kick them into the
+  // success+fade. Once celebrating, they fall out of this list (no re-trigger).
+  const pendingCelebration = useMemo(() => {
+    const ids: string[] = [];
+    for (const p of remainingDaily) {
+      if (!celebratingIds.has(p.id) && isReachedOutToday(p.lastContactAt, p.hasRealContact)) {
+        ids.push(p.id);
+      }
+    }
+    for (const p of feedVisible) {
+      if (!celebratingIds.has(p.id) && isReachedOutToday(p.lastContactAt, p.hasRealContact)) {
+        ids.push(p.id);
+      }
+    }
+    return ids;
+  }, [remainingDaily, feedVisible, celebratingIds]);
+
+  useEffect(() => {
+    for (const id of pendingCelebration) startCelebration(id);
+  }, [pendingCelebration, startCelebration]);
 
   // Deck: today's remaining daily contacts, the celebration card, then the
   // lazily-extending reconnect feed. The gentle end card only appears once the
@@ -222,6 +326,10 @@ export default function Today() {
       prevDay.current = today;
       setPage(0);
       setFeedCount(FEED_BATCH);
+      // Drop any mid-flight celebrations from yesterday's deck.
+      for (const t of celebrateTimers.current.values()) clearTimeout(t);
+      celebrateTimers.current.clear();
+      setCelebrating({ day: today, ids: new Set() });
       reportedPage.value = 0;
       tx.value = 0;
     }
@@ -335,7 +443,8 @@ export default function Today() {
                   {Math.abs(i - safePage) > RENDER_WINDOW ? null : item.kind === 'person' ? (
                     <TodayConnectCard
                       person={item.person}
-                      onReached={() => markActioned(item.person.id)}
+                      celebrating={celebratingIds.has(item.person.id)}
+                      onReached={() => startCelebration(item.person.id)}
                       onSkip={() => skipPerson(item.person.id)}
                     />
                   ) : item.kind === 'caughtUp' ? (
