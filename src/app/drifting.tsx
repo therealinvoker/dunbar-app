@@ -4,6 +4,7 @@ import { Pressable, StyleSheet, View } from 'react-native';
 
 import { Avatar } from '@/components/Avatar';
 import { Card } from '@/components/Card';
+import { Grabber } from '@/components/Grabber';
 import { Screen } from '@/components/Screen';
 import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
 import { CircleColors, type Palette, Spacing } from '@/constants/theme';
@@ -22,7 +23,7 @@ export default function Drifting() {
     <Screen contentStyle={styles.content}>
       {/* Swipe-down hint: the sheet is dismissed by dragging down, so show the
           little grabber line at the top instead of a Close button. */}
-      <View style={styles.grabber} />
+      <Grabber />
 
       <Eyebrow>Losing rhythm</Eyebrow>
       <Display style={styles.headline}>
@@ -97,14 +98,6 @@ const makeStyles = (c: Palette) =>
       // Modal sheet: sit near the top of the sheet (it doesn't underlap the
       // status bar), matching the person detail sheet.
       paddingTop: Spacing.sm,
-    },
-    grabber: {
-      alignSelf: 'center',
-      width: 40,
-      height: 5,
-      borderRadius: 3,
-      marginBottom: Spacing.md,
-      backgroundColor: c.borderStrong,
     },
     headline: {
       marginTop: 4,
