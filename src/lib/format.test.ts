@@ -2,6 +2,7 @@
 import {
   calendarDaysBetween,
   isNumericOnlyName,
+  isReachedOutToday,
   prettifyLocalPartName,
   relativeDayLabel,
 } from './format';
@@ -39,6 +40,32 @@ describe('calendarDaysBetween', () => {
     const result = calendarDaysBetween(at(2026, 7, 3, 9, 0), at(2026, 7, 2, 9, 0));
 
     expect(result).toBe(0);
+  });
+});
+
+describe('isReachedOutToday', () => {
+  it('should be true for a real contact earlier on the same calendar day', () => {
+    const result = isReachedOutToday(at(2026, 7, 2, 8, 0), true, at(2026, 7, 2, 21, 0));
+
+    expect(result).toBe(true);
+  });
+
+  it('should be true at an exact-midnight boundary reach-out (start of today)', () => {
+    const result = isReachedOutToday(at(2026, 7, 2, 0, 0), true, at(2026, 7, 2, 9, 0));
+
+    expect(result).toBe(true);
+  });
+
+  it('should be false for a real contact made yesterday', () => {
+    const result = isReachedOutToday(at(2026, 7, 1, 20, 0), true, at(2026, 7, 2, 9, 0));
+
+    expect(result).toBe(false);
+  });
+
+  it('should be false for a placeholder anchor added today (no real contact)', () => {
+    const result = isReachedOutToday(at(2026, 7, 2, 8, 0), false, at(2026, 7, 2, 21, 0));
+
+    expect(result).toBe(false);
   });
 });
 

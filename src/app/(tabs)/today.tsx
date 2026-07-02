@@ -19,6 +19,7 @@ import { skipPersonToday } from '@/data/repository';
 import type { Person } from '@/data/types';
 import { usePeople, useSkippedTodayIds, useTodayData } from '@/hooks/use-dunbar-data';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
+import { isReachedOutToday } from '@/lib/format';
 import { rhythmIntervalDays, selectReconnectFeed } from '@/lib/rhythm';
 
 /** Horizontal travel / velocity thresholds for committing a page flip. */
@@ -132,13 +133,19 @@ export default function Today() {
     [markActioned],
   );
 
-  // Today's daily contacts: frozen membership, hydrated live, minus actioned.
+  // Today's daily contacts: frozen membership, hydrated live, minus actioned and
+  // anyone reached out to today.
   // eslint-disable-next-line react-hooks/refs -- dailyIds derives from the frozen daily snapshot ref, memoized by value
   const dailyExclude = useMemo(() => new Set(dailyIds), [dailyIds]);
   // Live-exclude anyone whose CURRENT effective rhythm is "Never" (interval <= 0)
   // — e.g. just moved to the Network circle — even though membership is frozen.
-  // A logged touchpoint only pushes rhythm progress back (interval stays > 0), so
-  // this never retires a card the user merely reached out to; the freeze holds.
+  // Retire anyone reached out to TODAY straight from the store (`isReachedOutToday`
+  // reads the live last-contact anchor): `addTouchpoint` sets a real anchor of
+  // `now` on every send path, so a card retires whether the reach-out came from
+  // this card's Call/Email (which also fire `onReached`) or the new in-app Text
+  // compose sheet (which only logs a touchpoint) — it can't regress per-channel.
+  // Rhythm progress is deliberately NOT used to retire (a touchpoint only pushes
+  // it back, never past "Never"), so the freeze still holds for un-actioned cards.
   const remainingDaily = useMemo(
     () =>
       // eslint-disable-next-line react-hooks/refs -- dailyIds derives from the frozen daily snapshot ref, memoized by value
@@ -146,7 +153,11 @@ export default function Today() {
         .map((id) => liveById.get(id))
         .filter(
           (p): p is Person =>
-            !!p && !actionedIds.has(p.id) && !skippedSet.has(p.id) && rhythmIntervalDays(p) > 0,
+            !!p &&
+            !actionedIds.has(p.id) &&
+            !skippedSet.has(p.id) &&
+            !isReachedOutToday(p.lastContactAt, p.hasRealContact) &&
+            rhythmIntervalDays(p) > 0,
         ),
     [dailyIds, liveById, actionedIds, skippedSet],
   );
@@ -165,6 +176,7 @@ export default function Today() {
           !actionedIds.has(id) &&
           !skippedSet.has(id) &&
           !!live &&
+          !isReachedOutToday(live.lastContactAt, live.hasRealContact) &&
           rhythmIntervalDays(live) > 0
         );
       }),

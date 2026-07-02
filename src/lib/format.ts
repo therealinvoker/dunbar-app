@@ -29,6 +29,23 @@ export function calendarDaysBetween(timestampMs: number, now: number = Date.now(
 }
 
 /**
+ * True when a person's last-contact anchor is a REAL contact falling on the
+ * LOCAL calendar day of `now` — i.e. they've been reached out to (texted /
+ * called / emailed) or met today. Derived from the stored anchor (`lastContactAt`
+ * + `hasRealContact`), so it holds for ANY send path that logs a touchpoint,
+ * regardless of which screen initiated it. Placeholder import anchors
+ * (`hasRealContact` false — e.g. a contact merely ADDED today) never count, so a
+ * freshly-added person is not mistaken for one reached out to.
+ */
+export function isReachedOutToday(
+  lastContactAt: number,
+  hasRealContact: boolean,
+  now: number = Date.now(),
+): boolean {
+  return hasRealContact && calendarDaysBetween(lastContactAt, now) === 0;
+}
+
+/**
  * Calendar-day relative label for embedding after a prefix (e.g. "Last contact
  * ${…}"): 'today' for the same local date, 'yesterday' for the previous local
  * date, else 'N days ago'. Lowercase by design; future/negative spans clamp to
