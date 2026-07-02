@@ -1,5 +1,5 @@
 import { useRouter } from 'expo-router';
-import { memo, useCallback, useDeferredValue, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   FlatList,
   Keyboard,
@@ -40,11 +40,13 @@ import {
   Radius,
   Spacing,
 } from '@/constants/theme';
-import { hideContact, setCircle } from '@/data/repository';
+import { hideContact, mergePeopleWithUndo, setCircle, undoMerge } from '@/data/repository';
 import { usePeople } from '@/hooks/use-dunbar-data';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { formatPhonePretty } from '@/lib/format';
+import { addSelection, toggleSelection } from '@/lib/selection';
+import type { MergeUndo } from '@/data/repository';
 import type { Person } from '@/data/types';
 
 /** Page order, left → right = closest → most distant. */
@@ -59,6 +61,8 @@ const CADENCE_WORD: Record<CircleKey, string> = {
 };
 
 const UNDO_MS = 4000;
+/** Height to clear the floating tab bar so the selection action bar sits above it. */
+const TAB_BAR_CLEARANCE = 64;
 /** Sized so the diagram's height ~matches the left copy block (eyebrow + count + subtitle). */
 const DIAGRAM_SIZE = 88;
 /** The four rhythm circles drawn as rings, outermost → innermost (matches diagram order). */
@@ -80,6 +84,14 @@ const SEARCH_ROW_HEIGHT = 62;
 /** Horizontal travel before a release commits a move. */
 const COMMIT_THRESHOLD = 92;
 
+/**
+ * The single undo snackbar's payload. `move` reverses one circle change; `merge`
+ * reverses a search multi-select merge via the repository's captured snapshot.
+ */
+type Snack =
+  | { kind: 'move'; id: string; name: string; from: CircleKey; to: CircleKey }
+  | { kind: 'merge'; undo: MergeUndo; count: number };
+
 export default function Circles() {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
@@ -91,10 +103,17 @@ export default function Circles() {
   const N = ORDER.length;
 
   const [page, setPage] = useState(0);
-  const [undo, setUndo] = useState<{ id: string; name: string; from: CircleKey; to: CircleKey } | null>(
-    null,
-  );
+  // One reusable undo snackbar drives both flows: a single circle-move undo and a
+  // search multi-select merge undo. They never coexist (move is a carousel-only
+  // gesture; merge is search-only), so one slot + one timer keeps the toast
+  // styling and non-blocking behaviour identical across both.
+  const [snack, setSnack] = useState<Snack | null>(null);
   const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Cross-circle search multi-select: long-press a result to enter selection
+  // mode, tap rows to toggle, then merge 2+ into one contact.
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
 
   // Cross-circle search. Defer the heavy filter so each keystroke stays snappy.
   const [query, setQuery] = useState('');
@@ -110,6 +129,8 @@ export default function Circles() {
     setQuery('');
     searchInputRef.current?.blur();
     Keyboard.dismiss();
+    setSelectionMode(false);
+    setSelected(new Set());
   }, []);
 
   // The pager's horizontal offset. A single shared value drives both the swipe
@@ -175,26 +196,75 @@ export default function Circles() {
     [router],
   );
 
+  const exitSelection = useCallback(() => {
+    setSelectionMode(false);
+    setSelected(new Set());
+  }, []);
+
+  // Long-press: enter selection mode (if not already) and select the pressed row.
+  const enterSelection = useCallback((p: Person) => {
+    setSelectionMode(true);
+    setSelected((prev) => addSelection(prev, p.id));
+  }, []);
+
+  const toggleSelect = useCallback((id: string) => {
+    setSelected((prev) => toggleSelection(prev, id));
+  }, []);
+
   const renderResult = useCallback(
-    (info: ListRenderItemInfo<Person>) => <SearchResultRow person={info.item} onOpen={onOpen} />,
-    [onOpen],
+    (info: ListRenderItemInfo<Person>) => (
+      <SearchResultRow
+        person={info.item}
+        onOpen={onOpen}
+        selectionMode={selectionMode}
+        selected={selected.has(info.item.id)}
+        onToggle={toggleSelect}
+        onLongPress={enterSelection}
+      />
+    ),
+    [onOpen, selectionMode, selected, toggleSelect, enterSelection],
   );
 
   const onMove = useCallback(
     (id: string, from: CircleKey, name: string, target: CircleKey) => {
       void setCircle(id, target);
-      setUndo({ id, name, from, to: target });
+      setSnack({ kind: 'move', id, name, from, to: target });
       if (undoTimer.current) clearTimeout(undoTimer.current);
-      undoTimer.current = setTimeout(() => setUndo(null), UNDO_MS);
+      undoTimer.current = setTimeout(() => setSnack(null), UNDO_MS);
     },
     [],
   );
 
   const handleUndo = useCallback(() => {
-    if (undo) void setCircle(undo.id, undo.from);
+    if (snack?.kind === 'move') void setCircle(snack.id, snack.from);
+    else if (snack?.kind === 'merge') void undoMerge(snack.undo);
     if (undoTimer.current) clearTimeout(undoTimer.current);
-    setUndo(null);
-  }, [undo]);
+    setSnack(null);
+  }, [snack]);
+
+  // Merge the selected contacts immediately (no confirm) and offer Undo. The
+  // survivor is chosen by the repository's most-complete-record precedence.
+  const mergeSelected = useCallback(async () => {
+    if (selected.size < 2) return;
+    const ids = [...selected];
+    setSelectionMode(false);
+    setSelected(new Set());
+    const result = await mergePeopleWithUndo(ids);
+    if (!result) return;
+    setSnack({ kind: 'merge', undo: result.undo, count: ids.length });
+    if (undoTimer.current) clearTimeout(undoTimer.current);
+    undoTimer.current = setTimeout(() => setSnack(null), UNDO_MS);
+  }, [selected]);
+
+  // Selection is only meaningful while the search view is open; if the query is
+  // cleared any other way, drop back out of selection mode so a stale selection
+  // can't reappear on the next search.
+  useEffect(() => {
+    if (searching || !selectionMode) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- reset selection when the search view closes
+    setSelectionMode(false);
+    setSelected(new Set());
+  }, [searching, selectionMode]);
 
   // Builds the carousel pan handlers. Reused for two grab zones that drive the
   // same `tx` / `page`: the pager row itself, and the header area above the list
@@ -325,6 +395,7 @@ export default function Circles() {
         <FlatList
           style={styles.results}
           data={results}
+          extraData={selectionMode ? selected : null}
           keyExtractor={keyOf}
           renderItem={renderResult}
           getItemLayout={getResultLayout}
@@ -459,12 +530,37 @@ export default function Circles() {
         </>
       )}
 
-      {undo ? (
-        <View style={[styles.snackbar, { bottom: 40 + insets.bottom }]}>
-          <Body style={styles.snackbarText} numberOfLines={1}>
-            Moved {displayName(undo.name)} to {CircleColors[undo.to].label}
+      {searching && selectionMode ? (
+        <View
+          style={[styles.selectionBar, { bottom: TAB_BAR_CLEARANCE + insets.bottom }]}
+          pointerEvents="box-none">
+          <Pressable
+            onPress={exitSelection}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel="Cancel selection">
+            <Body style={styles.selectionCancel}>Cancel</Body>
+          </Pressable>
+          <Pressable
+            onPress={mergeSelected}
+            disabled={selected.size < 2}
+            accessibilityRole="button"
+            accessibilityLabel={`Merge ${selected.size} selected contacts`}
+            accessibilityState={{ disabled: selected.size < 2 }}
+            style={[styles.mergeBtn, selected.size < 2 && styles.mergeBtnDisabled]}>
+            <Body style={styles.mergeBtnText}>Merge ({selected.size})</Body>
+          </Pressable>
+        </View>
+      ) : null}
+
+      {snack ? (
+        <View style={[styles.snackbar, { bottom: 40 + insets.bottom }]} pointerEvents="box-none">
+          <Body style={styles.snackbarText} numberOfLines={1} pointerEvents="none">
+            {snack.kind === 'move'
+              ? `Moved ${displayName(snack.name)} to ${CircleColors[snack.to].label}`
+              : `Merged ${snack.count} contacts`}
           </Body>
-          <Pressable onPress={handleUndo} hitSlop={8}>
+          <Pressable onPress={handleUndo} hitSlop={8} accessibilityRole="button">
             <Body style={styles.snackbarAction}>Undo</Body>
           </Pressable>
         </View>
@@ -495,9 +591,17 @@ const getResultLayout = (_: ArrayLike<Person> | null | undefined, index: number)
 const SearchResultRow = memo(function SearchResultRow({
   person,
   onOpen,
+  selectionMode,
+  selected,
+  onToggle,
+  onLongPress,
 }: {
   person: Person;
   onOpen: (p: Person) => void;
+  selectionMode: boolean;
+  selected: boolean;
+  onToggle: (id: string) => void;
+  onLongPress: (p: Person) => void;
 }) {
   const styles = useThemedStyles(makeStyles);
   const displayName = useDisplayName();
@@ -507,9 +611,20 @@ const SearchResultRow = memo(function SearchResultRow({
   return (
     <Pressable
       style={styles.resultRow}
-      onPress={() => onOpen(person)}
-      accessibilityRole="button"
-      accessibilityLabel={`Open ${person.name}, in ${meta.label}`}>
+      onPress={() => (selectionMode ? onToggle(person.id) : onOpen(person))}
+      onLongPress={() => onLongPress(person)}
+      accessibilityRole={selectionMode ? 'checkbox' : 'button'}
+      accessibilityState={selectionMode ? { selected } : undefined}
+      accessibilityLabel={
+        selectionMode
+          ? `${selected ? 'Deselect' : 'Select'} ${person.name}`
+          : `Open ${person.name}, in ${meta.label}`
+      }>
+      {selectionMode ? (
+        <View style={[styles.selectDot, selected && styles.selectDotOn]}>
+          {selected ? <Text style={styles.selectMark}>✓</Text> : null}
+        </View>
+      ) : null}
       <Avatar id={person.id} initials={person.initials} photoUri={person.photoUri} size={40} />
       <View style={styles.resultText}>
         <Title style={styles.resultName} numberOfLines={1}>
@@ -531,9 +646,14 @@ const SearchResultRow = memo(function SearchResultRow({
 },
 // Every DB mutation hands `usePeople()` a brand-new array of new Person objects,
 // so referential equality always fails. Compare only the fields this row renders
-// so an unrelated bump (e.g. a merge elsewhere) doesn't re-render every result.
+// (now including selection state/handlers) so an unrelated bump — e.g. a merge
+// elsewhere — doesn't re-render every result.
 (a, b) =>
   a.onOpen === b.onOpen &&
+  a.onToggle === b.onToggle &&
+  a.onLongPress === b.onLongPress &&
+  a.selectionMode === b.selectionMode &&
+  a.selected === b.selected &&
   a.person.id === b.person.id &&
   a.person.name === b.person.name &&
   a.person.initials === b.person.initials &&
@@ -790,6 +910,26 @@ const makeStyles = (c: Palette) =>
       borderBottomWidth: 1,
       borderBottomColor: c.border,
     },
+    selectDot: {
+      width: 22,
+      height: 22,
+      borderRadius: 11,
+      borderWidth: 1.5,
+      borderColor: c.borderStrong,
+      backgroundColor: c.surface,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    selectDotOn: {
+      backgroundColor: c.accent,
+      borderColor: c.accent,
+    },
+    selectMark: {
+      color: c.white,
+      fontSize: 13,
+      lineHeight: 16,
+      fontWeight: '700',
+    },
     resultText: {
       flex: 1,
       gap: 2,
@@ -961,6 +1101,48 @@ const makeStyles = (c: Palette) =>
     },
     cardMeta: {
       fontSize: 12,
+    },
+    selectionBar: {
+      position: 'absolute',
+      left: Spacing.lg,
+      right: Spacing.lg,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 12,
+      paddingVertical: 10,
+      paddingHorizontal: 14,
+      borderRadius: Radius.lg,
+      borderWidth: 1,
+      borderColor: c.borderStrong,
+      backgroundColor: c.surface,
+      shadowColor: '#000',
+      shadowOpacity: 0.18,
+      shadowRadius: 12,
+      shadowOffset: { width: 0, height: 4 },
+      elevation: 6,
+    },
+    selectionCancel: {
+      fontSize: 14,
+      fontWeight: '600',
+      color: c.muted,
+      paddingHorizontal: 6,
+      paddingVertical: 6,
+    },
+    mergeBtn: {
+      paddingHorizontal: Spacing.lg,
+      paddingVertical: 10,
+      borderRadius: Radius.sm,
+      backgroundColor: c.accent,
+      alignItems: 'center',
+    },
+    mergeBtnDisabled: {
+      opacity: 0.45,
+    },
+    mergeBtnText: {
+      fontSize: 14,
+      fontWeight: '700',
+      color: c.white,
     },
     snackbar: {
       position: 'absolute',
