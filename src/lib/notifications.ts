@@ -1,10 +1,44 @@
 import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
 
-import { getSetting } from '@/data/repository';
+import { getSetting, listDrifting, setSetting } from '@/data/repository';
+import { firstNameOf } from '@/lib/broadcast';
+import { buildNudgeTitle, NUDGE_BODY, NUDGE_FALLBACK_TITLE } from '@/lib/nudge-copy';
 
 const isNative = Platform.OS === 'ios' || Platform.OS === 'android';
 const DAILY_NUDGE_ID = 'dunbar-daily-nudge';
+
+/** Settings key holding the last single-person nudge variant index (for no-repeat rotation). */
+const LAST_NUDGE_VARIANT_SETTING = 'last_nudge_variant';
+
+/**
+ * Build the personalized nudge title from whoever is due for a reach-out today,
+ * name-dropping their first names. Reuses the SAME "drifting" selection the
+ * Insights count and drifting list use (`listDrifting` → `selectDrifting`,
+ * i.e. rhythm progress ≥ NUDGE_THRESHOLD), ordered by urgency. Rotates the
+ * single-person variant without back-to-back repeats by persisting the chosen
+ * index. Falls back to a generic (never name-dropping) title if nobody is due
+ * or anything goes wrong reading the data.
+ */
+async function resolveNudgeTitle(): Promise<string> {
+  try {
+    const due = await listDrifting();
+    const names = due.map((p) => firstNameOf(p.name));
+    const lastRaw = await getSetting(LAST_NUDGE_VARIANT_SETTING);
+    const parsed = lastRaw !== undefined ? Number(lastRaw) : NaN;
+    const lastVariantIndex = Number.isFinite(parsed) ? parsed : undefined;
+
+    const { title, variantIndex } = buildNudgeTitle(names, { lastVariantIndex });
+    // Only persist a real rotating variant so the next single-person nudge can
+    // exclude it; the 0/2/3+ cases return a sentinel we don't store.
+    if (variantIndex >= 0) {
+      await setSetting(LAST_NUDGE_VARIANT_SETTING, String(variantIndex));
+    }
+    return title;
+  } catch {
+    return NUDGE_FALLBACK_TITLE;
+  }
+}
 
 export async function requestNotificationPermission(): Promise<boolean> {
   if (!isNative) return false;
@@ -36,12 +70,15 @@ export async function scheduleDailyNudge(hour: number): Promise<boolean> {
     const granted = await requestNotificationPermission();
     if (!granted) return false;
 
+    // Name-drop whoever is due for a reach-out today (falls back gracefully).
+    const title = await resolveNudgeTitle();
+
     await cancelDailyNudge();
     await Notifications.scheduleNotificationAsync({
       identifier: DAILY_NUDGE_ID,
       content: {
-        title: 'A few people are on your mind today',
-        body: 'A quick note is plenty to stay close.',
+        title,
+        body: NUDGE_BODY,
       },
       trigger: {
         type: Notifications.SchedulableTriggerInputTypes.DAILY,

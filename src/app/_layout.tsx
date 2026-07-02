@@ -17,6 +17,7 @@ import { NewPeopleToast } from '@/components/NewPeopleToast';
 import { initDatabaseSync } from '@/data/init';
 import { useColors, useIsDark } from '@/hooks/use-theme';
 import { resumeCalendarImport } from '@/lib/calendar-sync';
+import { syncDailyNudgeFromSettings } from '@/lib/notifications';
 import { autoSyncContacts } from '@/lib/scoring';
 
 SplashScreen.preventAutoHideAsync();
@@ -49,14 +50,22 @@ export default function RootLayout() {
 
   // Silently look for newly-added contacts on launch and whenever the app comes
   // back to the foreground. Throttled to once a day inside autoSyncContacts.
+  // Also re-schedule the daily nudge so its name-dropped title reflects who is
+  // due today — the due-today set drifts day to day, so refreshing on foreground
+  // keeps the notification's names current. Guarded by the same
+  // background→active transition so it can't reschedule in a tight loop.
   const appState = useRef(AppState.currentState);
   useEffect(() => {
     if (!ready) return;
     autoSyncContacts();
+    void syncDailyNudgeFromSettings();
     const sub = AppState.addEventListener('change', (next) => {
       const came = appState.current.match(/inactive|background/) && next === 'active';
       appState.current = next;
-      if (came) autoSyncContacts();
+      if (came) {
+        autoSyncContacts();
+        void syncDailyNudgeFromSettings();
+      }
     });
     return () => sub.remove();
   }, [ready]);
