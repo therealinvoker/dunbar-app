@@ -393,6 +393,44 @@ export async function createManualPerson(input: {
   return id;
 }
 
+/**
+ * Resolve the visible person a shared / imported contact ended up as, so the
+ * caller can open their detail after an import. Matches in strong-identity
+ * order — exact id, then email, then phone key — so a contact that the identity
+ * merge (`recomputeAllScores`) folded into an existing person routes to the
+ * surviving row rather than a now-deleted import id. Permanently-removed
+ * (`hidden`) people are never returned, so a re-shared suppressed contact
+ * resolves to nothing and we don't resurface them. Read-only; null-db safe.
+ */
+export async function findPersonIdByContact(parts: {
+  id?: string;
+  phone?: string | null;
+  email?: string | null;
+}): Promise<string | undefined> {
+  if (!db) return undefined;
+  const rows = db
+    .select({ id: schema.people.id, phone: schema.people.phone, email: schema.people.email })
+    .from(schema.people)
+    .where(eq(schema.people.hidden, 0))
+    .all();
+
+  if (parts.id) {
+    const byId = rows.find((r) => r.id === parts.id);
+    if (byId) return byId.id;
+  }
+  const email = normalizeEmail(parts.email);
+  if (email) {
+    const byEmail = rows.find((r) => r.email?.trim().toLowerCase() === email);
+    if (byEmail) return byEmail.id;
+  }
+  const pk = phoneKey(parts.phone ?? '');
+  if (pk) {
+    const byPhone = rows.find((r) => phoneKey(r.phone ?? '') === pk);
+    if (byPhone) return byPhone.id;
+  }
+  return undefined;
+}
+
 // --- Hide / permanent removal + re-import suppression ---------------------
 
 type IdentityParts = { phone?: string | null; email?: string | null; name?: string | null };

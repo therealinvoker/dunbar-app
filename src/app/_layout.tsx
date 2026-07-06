@@ -15,6 +15,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { ImportBanner } from '@/components/ImportBanner';
 import { NewPeopleToast } from '@/components/NewPeopleToast';
 import { initDatabaseSync } from '@/data/init';
+import { useIncomingContact } from '@/hooks/use-incoming-contact';
 import { useColors, useIsDark } from '@/hooks/use-theme';
 import { resumeCalendarImport } from '@/lib/calendar-sync';
 import { syncDailyNudgeFromSettings } from '@/lib/notifications';
@@ -37,6 +38,9 @@ export default function RootLayout() {
   const ready = loaded && dbReady;
   const colors = useColors();
   const isDark = useIsDark();
+
+  // Import a contact shared in from the iOS Contacts app ("Copy to Dunbar").
+  useIncomingContact();
 
   useEffect(() => {
     if (ready) SplashScreen.hideAsync();

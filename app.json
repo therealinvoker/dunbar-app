@@ -36,6 +36,14 @@
             "CFBundleURLName": "com.dunbarapp.mobile",
             "CFBundleURLSchemes": ["dunbar", "dunbarapp"]
           }
+        ],
+        "LSSupportsOpeningDocumentsInPlace": false,
+        "CFBundleDocumentTypes": [
+          {
+            "CFBundleTypeName": "Contact",
+            "LSHandlerRank": "Alternate",
+            "LSItemContentTypes": ["public.vcard"]
+          }
         ]
       }
     },

@@ -1,0 +1,124 @@
+import { File } from 'expo-file-system';
+import { Platform } from 'react-native';
+
+import { bulkAddPeople, findPersonIdByContact, recomputeAllScores } from '@/data/repository';
+import { captureEvent } from '@/lib/analytics';
+import { parseVCards, type ParsedVCard } from '@/lib/vcard';
+
+/** A create-contact entry in the exact shape `bulkAddPeople` consumes. */
+export type SharedContactEntry = {
+  id: string;
+  name: string;
+  phone?: string;
+  email?: string;
+  photoUri?: string;
+  note?: string;
+};
+
+export type SharedContactImport = {
+  /** vCards found in the shared file (after dropping empty ones). */
+  parsed: number;
+  /** new people actually created (0 when everything was a duplicate / suppressed). */
+  added: number;
+  /** the person to open — the first card, resolved to its surviving row. */
+  personId?: string;
+};
+
+/**
+ * Stable, idempotent id basis for a shared contact: email → phone digits →
+ * name slug. Re-sharing the same contact yields the same id, so `bulkAddPeople`
+ * (insert-or-ignore by id) never creates a duplicate from a repeat share.
+ * Mirrors the `imp_<basis>` scheme the spreadsheet importer uses.
+ */
+function idBasis(entry: { email?: string; phone?: string; name: string }): string {
+  if (entry.email) return entry.email.toLowerCase();
+  if (entry.phone) return entry.phone.replace(/[^0-9+]/g, '');
+  return entry.name.trim().toLowerCase().replace(/\s+/g, '_') || 'contact';
+}
+
+/**
+ * Map one parsed vCard to a `bulkAddPeople` entry, taking the first phone/email
+ * as the primary (the repository stores one of each and folds the rest via the
+ * identity merge). Falls back to an email local-part / phone for the display
+ * name when the card has no `FN`/`N`. PURE — returns null when the card carries
+ * no usable name, phone, or email.
+ */
+export function vCardToEntry(card: ParsedVCard): SharedContactEntry | null {
+  const phone = card.phones.find((p) => p.trim().length > 0)?.trim();
+  const email = card.emails.find((e) => e.trim().length > 0)?.trim();
+  const rawName = card.name.trim() || email?.split('@')[0] || phone || '';
+  if (!rawName && !phone && !email) return null;
+
+  const name = rawName || 'Contact';
+  return {
+    id: `shared_${idBasis({ email, phone, name })}`,
+    name,
+    phone,
+    email,
+    photoUri: card.photoUri,
+    note: card.note,
+  };
+}
+
+/**
+ * PURE: map every card in a shared file to importable entries, dropping empty
+ * cards and de-duplicating entries that resolve to the same id within one file.
+ */
+export function vCardsToEntries(cards: ParsedVCard[]): SharedContactEntry[] {
+  const entries: SharedContactEntry[] = [];
+  const seen = new Set<string>();
+  for (const card of cards) {
+    const entry = vCardToEntry(card);
+    if (!entry || seen.has(entry.id)) continue;
+    seen.add(entry.id);
+    entries.push(entry);
+  }
+  return entries;
+}
+
+/**
+ * Import a contact shared into Dunbar as a `.vcf` file: read the file, parse
+ * every vCard, and create the people via the SAME `bulkAddPeople` path the
+ * device-contacts importer uses — so E.164 phone normalization, email cleanup,
+ * photo/note handling, and re-import suppression all behave identically. Then
+ * runs the standard identity merge (`recomputeAllScores`) so a contact you
+ * already have folds into the existing person instead of lingering as a
+ * duplicate, and resolves the first card to its surviving row for navigation.
+ *
+ * Never throws: an unreadable file or a file with no usable contact returns a
+ * zero result so the caller can no-op quietly.
+ */
+export async function importSharedContactFile(uri: string): Promise<SharedContactImport> {
+  let text: string;
+  try {
+    text = await new File(uri).text();
+  } catch {
+    return { parsed: 0, added: 0 };
+  }
+
+  const cards = parseVCards(text);
+  const entries = vCardsToEntries(cards);
+  if (entries.length === 0) return { parsed: cards.length, added: 0 };
+
+  const added = await bulkAddPeople(entries);
+  // Fold freshly-imported rows into any existing person sharing a phone/email —
+  // the same identity merge every other importer relies on for dedupe.
+  await recomputeAllScores();
+
+  const first = entries[0];
+  const personId = await findPersonIdByContact({
+    id: first.id,
+    phone: first.phone,
+    email: first.email,
+  });
+
+  if (added > 0) {
+    void captureEvent('shared_contact_imported', {
+      count: added,
+      cards: entries.length,
+      platform: Platform.OS,
+    });
+  }
+
+  return { parsed: entries.length, added, personId };
+}
