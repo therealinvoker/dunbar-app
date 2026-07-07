@@ -1,6 +1,6 @@
 import { useRouter } from 'expo-router';
-import { useState } from 'react';
-import { Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { useRef, useState } from 'react';
+import { Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
 
 import { Grabber } from '@/components/Grabber';
 import { Screen } from '@/components/Screen';
@@ -13,31 +13,73 @@ import {
   Radius,
   Spacing,
 } from '@/constants/theme';
-import { createManualPerson } from '@/data/repository';
+import { createManualPerson, setCircle as setPersonCircle } from '@/data/repository';
+import { useContactPicker } from '@/hooks/use-contact-picker';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
+import { importPickedContact, type SharedContactEntry } from '@/lib/incoming-contact';
+
+const canPickContacts = Platform.OS === 'ios' || Platform.OS === 'android';
 
 export default function NewContact() {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
   const router = useRouter();
+  const { pickContact, picking } = useContactPicker();
 
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [circle, setCircle] = useState<CircleKey>('network');
   const [saving, setSaving] = useState(false);
+  // The contact the user picked from the address book, holding the fields the
+  // form doesn't surface (photo, note, OS-scoped id) so save can route through
+  // the import dedupe path and keep the photo. Null until a pick; re-picking
+  // overwrites it. A ref, not state, since it never drives rendering.
+  const picked = useRef<SharedContactEntry | null>(null);
 
   const canSave = name.trim().length > 0 && !saving;
+
+  // Open the system picker, then PREFILL the form so the user reviews/edits
+  // before saving. Cancel / unavailable / empty contact → no-op (null).
+  const chooseFromContacts = async () => {
+    const entry = await pickContact();
+    if (!entry) return;
+    picked.current = entry;
+    setName(entry.name);
+    setPhone(entry.phone ?? '');
+    setEmail(entry.email ?? '');
+  };
 
   const save = async () => {
     if (!canSave) return;
     setSaving(true);
-    const id = await createManualPerson({
-      name,
-      phone: phone.trim() || undefined,
-      email: email.trim() || undefined,
-      circle,
-    });
+
+    const origin = picked.current;
+    let id: string | undefined;
+    if (origin) {
+      // Picked-from-Contacts: reuse the vCard import orchestrator so
+      // normalization / dedupe / suppression / photo all match, folding a
+      // contact you already have into the existing person (navigate to the
+      // survivor) instead of duplicating. Carry the user's edits into the entry.
+      const result = await importPickedContact({
+        ...origin,
+        name: name.trim(),
+        phone: phone.trim() || undefined,
+        email: email.trim() || undefined,
+      });
+      id = result.personId;
+      // Apply an explicitly-chosen ring to the resolved survivor (the import
+      // path lands everyone in Network); leaving it on Network is a no-op.
+      if (id && circle !== 'network') await setPersonCircle(id, circle);
+    } else {
+      id = await createManualPerson({
+        name,
+        phone: phone.trim() || undefined,
+        email: email.trim() || undefined,
+        circle,
+      });
+    }
+
     if (id) router.replace(`/person/${id}`);
     else router.back();
   };
@@ -54,6 +96,19 @@ export default function NewContact() {
         <Muted style={styles.subhead}>
           Add a person by hand — the only required field is a name.
         </Muted>
+
+        {canPickContacts && (
+          <Pressable
+            onPress={chooseFromContacts}
+            disabled={picking || saving}
+            accessibilityRole="button"
+            accessibilityLabel="Choose from iPhone Contacts"
+            style={[styles.pickBtn, (picking || saving) && styles.pickBtnDisabled]}>
+            <Body style={styles.pickBtnText}>
+              {picking ? 'Opening Contacts…' : 'Choose from iPhone Contacts'}
+            </Body>
+          </Pressable>
+        )}
 
         <View style={styles.field}>
           <Eyebrow style={styles.label}>Name</Eyebrow>
@@ -145,6 +200,22 @@ const makeStyles = (c: Palette) =>
     subhead: {
       marginTop: 10,
       marginBottom: Spacing.lg,
+    },
+    pickBtn: {
+      alignItems: 'center',
+      paddingVertical: 13,
+      borderRadius: Radius.sm,
+      borderWidth: 1,
+      borderColor: c.accentSoft,
+      backgroundColor: c.accentWash,
+    },
+    pickBtnDisabled: {
+      opacity: 0.55,
+    },
+    pickBtnText: {
+      fontSize: 14,
+      fontWeight: '700',
+      color: c.accent,
     },
     field: {
       gap: 8,

@@ -1,5 +1,7 @@
 /// <reference types="jest" />
-import { vCardToEntry, vCardsToEntries } from './incoming-contact';
+import type { ExistingContact } from 'expo-contacts/legacy';
+
+import { pickedContactToEntry, vCardToEntry, vCardsToEntries } from './incoming-contact';
 import type { ParsedVCard } from './vcard';
 
 // `vCardToEntry` / `vCardsToEntries` are pure, but the module imports the
@@ -79,5 +81,83 @@ describe('vCardsToEntries', () => {
 
     expect(entries).toHaveLength(1);
     expect(entries[0].id).toBe('shared_jane@example.com');
+  });
+});
+
+const pickedContact = (overrides: Partial<ExistingContact> = {}): ExistingContact =>
+  ({
+    id: 'ABC-123',
+    contactType: 'person',
+    name: '',
+    ...overrides,
+  }) as ExistingContact;
+
+describe('pickedContactToEntry', () => {
+  it('should map name, first phone/email, photo, and note keyed on the OS contact id', () => {
+    const entry = pickedContactToEntry(
+      pickedContact({
+        id: 'OS-42',
+        name: 'Jane Doe',
+        phoneNumbers: [{ number: '+1 604 555 0198', label: 'mobile' }, { number: '222-222-2222', label: 'work' }],
+        emails: [{ email: 'jane@example.com', label: 'home' }, { email: 'work@example.com', label: 'work' }],
+        imageAvailable: true,
+        image: { uri: 'file:///photo.jpg' },
+        note: 'college friend',
+      }),
+    );
+
+    expect(entry).toEqual({
+      id: 'contact_OS-42',
+      name: 'Jane Doe',
+      phone: '+1 604 555 0198',
+      email: 'jane@example.com',
+      photoUri: 'file:///photo.jpg',
+      note: 'college friend',
+    });
+  });
+
+  it('should assemble a name from first/middle/last when there is no full name', () => {
+    const entry = pickedContactToEntry(
+      pickedContact({ name: '', firstName: 'Ada', middleName: 'B', lastName: 'Lovelace' }),
+    );
+
+    expect(entry?.name).toBe('Ada B Lovelace');
+  });
+
+  it('should fall back through company, then email local-part, for the display name', () => {
+    const byCompany = pickedContactToEntry(pickedContact({ name: '', company: 'Acme Inc' }));
+    const byEmail = pickedContactToEntry(
+      pickedContact({ name: '', emails: [{ email: 'taylor@example.com', label: 'home' }] }),
+    );
+
+    expect(byCompany?.name).toBe('Acme Inc');
+    expect(byEmail?.name).toBe('taylor');
+  });
+
+  it('should skip empty phones/emails and take the first non-empty one', () => {
+    const entry = pickedContactToEntry(
+      pickedContact({
+        name: 'Sam',
+        phoneNumbers: [{ number: '  ', label: 'x' }, { number: '5551234567', label: 'mobile' }],
+        emails: [{ email: '', label: 'x' }, { email: 'sam@x.com', label: 'home' }],
+      }),
+    );
+
+    expect(entry?.phone).toBe('5551234567');
+    expect(entry?.email).toBe('sam@x.com');
+  });
+
+  it('should ignore the photo when the contact has no available image', () => {
+    const entry = pickedContactToEntry(
+      pickedContact({ name: 'No Photo', imageAvailable: false, image: { uri: 'file:///stale.jpg' } }),
+    );
+
+    expect(entry?.photoUri).toBeUndefined();
+  });
+
+  it('should return null when the contact has no usable name, phone, or email', () => {
+    const entry = pickedContactToEntry(pickedContact({ name: '', jobTitle: 'Engineer' }));
+
+    expect(entry).toBeNull();
   });
 });

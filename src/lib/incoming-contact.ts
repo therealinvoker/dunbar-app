@@ -1,3 +1,4 @@
+import type { ExistingContact } from 'expo-contacts/legacy';
 import { File } from 'expo-file-system';
 import { Platform } from 'react-native';
 
@@ -121,4 +122,78 @@ export async function importSharedContactFile(uri: string): Promise<SharedContac
   }
 
   return { parsed: entries.length, added, personId };
+}
+
+/**
+ * PURE: map a contact returned by the native iOS contact picker
+ * (`Contacts.presentContactPickerAsync`) into a `bulkAddPeople` entry — the same
+ * shape the vCard and bulk-address-book importers produce, so E.164 phone
+ * normalization, email cleanup, photo/note handling, dedupe, and re-import
+ * suppression all behave identically no matter which source a contact came in
+ * through.
+ *
+ * Takes the FIRST non-empty phone/email as the primary (the repository stores
+ * one of each and folds the rest via the identity merge), consistent with the
+ * manual-add form and the other importers. Falls back through
+ * company → nickname → email local-part → phone for the display name when the
+ * card has no assembled name. The id reuses the `contact_<osId>` scheme the bulk
+ * address-book importer uses, so picking someone you already bulk-imported
+ * collides on that exact id (insert-or-ignore) instead of creating a duplicate.
+ * Returns null when the contact carries no usable name, phone, or email.
+ */
+export function pickedContactToEntry(contact: ExistingContact): SharedContactEntry | null {
+  const phone = contact.phoneNumbers?.map((p) => p.number?.trim()).find((n) => !!n) || undefined;
+  const email = contact.emails?.map((e) => e.email?.trim()).find((e) => !!e) || undefined;
+
+  const assembled = [contact.firstName, contact.middleName, contact.lastName]
+    .map((part) => part?.trim())
+    .filter(Boolean)
+    .join(' ');
+  const rawName =
+    contact.name?.trim() ||
+    assembled ||
+    contact.company?.trim() ||
+    contact.nickname?.trim() ||
+    email?.split('@')[0] ||
+    phone ||
+    '';
+  if (!rawName && !phone && !email) return null;
+
+  const photoUri = contact.imageAvailable ? contact.image?.uri?.trim() || undefined : undefined;
+  return {
+    id: `contact_${contact.id}`,
+    name: rawName || 'Contact',
+    phone,
+    email,
+    photoUri,
+    note: contact.note?.trim() || undefined,
+  };
+}
+
+/**
+ * Import ONE contact chosen from the native iOS contact picker (already mapped
+ * to a `SharedContactEntry`, so the user may have reviewed/edited it in the form
+ * first) through the EXACT same path as the vCard share importer: create via
+ * `bulkAddPeople` (E.164 / email normalization, photo/note, re-import
+ * suppression), run the identity merge (`recomputeAllScores`) so a contact you
+ * already have folds into the existing person instead of duplicating, and
+ * resolve the entry to its surviving row for navigation. Never throws.
+ */
+export async function importPickedContact(entry: SharedContactEntry): Promise<SharedContactImport> {
+  const added = await bulkAddPeople([entry]);
+  // Fold the freshly-created row into any existing person sharing a phone/email
+  // — the same identity merge every other importer relies on for dedupe.
+  await recomputeAllScores();
+
+  const personId = await findPersonIdByContact({
+    id: entry.id,
+    phone: entry.phone,
+    email: entry.email,
+  });
+
+  if (added > 0) {
+    void captureEvent('contact_picked_imported', { platform: Platform.OS });
+  }
+
+  return { parsed: 1, added, personId };
 }
