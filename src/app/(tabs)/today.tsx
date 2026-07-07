@@ -19,9 +19,9 @@ import {
   TodayConnectCard,
 } from '@/components/TodayConnectCard';
 import { type Palette, Spacing } from '@/constants/theme';
-import { skipPersonToday } from '@/data/repository';
+import { snoozePerson } from '@/data/repository';
 import type { Person } from '@/data/types';
-import { usePeople, useSkippedTodayIds, useTodayData } from '@/hooks/use-dunbar-data';
+import { usePeople, useTodayData } from '@/hooks/use-dunbar-data';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { isReachedOutToday } from '@/lib/format';
 import { rhythmIntervalDays, selectReconnectFeed } from '@/lib/rhythm';
@@ -173,14 +173,6 @@ export default function Today() {
     };
   }, []);
 
-  // People the user skipped earlier today, persisted so the skip survives an app
-  // reload (a reach-out already survives via its logged touchpoint; a skip logs
-  // nothing, so it needs its own persisted marker). The record is stamped with
-  // the local day and expires at day rollover, so a skipped contact returns on a
-  // FUTURE day per their rhythm — this is NOT permanent hiding (that's `hidden`).
-  const skippedIds = useSkippedTodayIds();
-  const skippedSet = useMemo(() => new Set(skippedIds), [skippedIds]);
-
   // Ids already reached out to TODAY when the deck first loaded this day — e.g.
   // an app reload after an earlier reach-out (whose touchpoint anchor survives).
   // These are excluded outright and NEVER celebrated: the success+fade is only
@@ -201,12 +193,15 @@ export default function Today() {
   // alias, and can be used inside the deck filters without a per-use ref read.
   // eslint-disable-next-line react-hooks/refs -- baselineIds derives from the frozen baseline ref, memoized by value
   const baselineReached = useMemo(() => new Set(baselineIds), [baselineIds]);
-  // Skip = optimistically retire the card this session AND persist it, so the
-  // source of truth survives reload without waiting on the async re-read.
+  // Skip = snooze this person for SKIP_SNOOZE_DAYS. Optimistically retire the
+  // card this session AND persist the snooze, so the source of truth survives a
+  // reload without waiting on the async re-read: once `usePeople` refreshes, a
+  // snoozed person is filtered out of the daily nudges and the reconnect feed
+  // (and the daily notification). A Skip logs no touchpoint and never celebrates.
   const skipPerson = useCallback(
     (id: string) => {
       markActioned(id);
-      void skipPersonToday(id);
+      void snoozePerson(id);
     },
     [markActioned],
   );
@@ -233,11 +228,10 @@ export default function Today() {
           (p): p is Person =>
             !!p &&
             !actionedIds.has(p.id) &&
-            !skippedSet.has(p.id) &&
             !baselineReached.has(p.id) &&
             rhythmIntervalDays(p) > 0,
         ),
-    [dailyIds, liveById, actionedIds, skippedSet, baselineReached],
+    [dailyIds, liveById, actionedIds, baselineReached],
   );
 
   // The infinite "reconnect feed" revealed past the caught-up card: the frozen
@@ -252,13 +246,12 @@ export default function Today() {
         return (
           !dailyExclude.has(id) &&
           !actionedIds.has(id) &&
-          !skippedSet.has(id) &&
           !baselineReached.has(id) &&
           !!live &&
           rhythmIntervalDays(live) > 0
         );
       }),
-    [feedOrder, dailyExclude, actionedIds, skippedSet, liveById, baselineReached],
+    [feedOrder, dailyExclude, actionedIds, liveById, baselineReached],
   );
 
   // How many feed cards are currently in the deck; grows just-in-time as the

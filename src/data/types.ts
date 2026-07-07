@@ -51,6 +51,12 @@ export type Person = {
   noteTone?: 'warm' | 'calm';
   /** user-authored freeform note (imported from the contact card / edited in the detail view) */
   contactNote?: string;
+  /**
+   * epoch ms until which a Today-deck Skip has snoozed this person. While in the
+   * future they don't appear as a Today nudge / in the reconnect feed and aren't
+   * name-dropped in the daily notification. Undefined = not snoozed.
+   */
+  snoozedUntil?: number;
   touchpoints: Touchpoint[];
   reps: { texts: number; calls: number; inPerson: number };
   /** unified cross-source closeness score (used to rank the triage inbox) */

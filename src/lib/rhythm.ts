@@ -27,6 +27,31 @@ const CIRCLE_RANK: Record<CircleKey, number> = {
 export const NUDGE_THRESHOLD = 0.85;
 export const APPROACHING_THRESHOLD = 0.5;
 
+/**
+ * How many days a Today-deck "Skip" snoozes a person for. A Skip is NOT a
+ * reach-out (it logs no touchpoint and doesn't reset rhythm) — it just silences
+ * the person for this many days so they don't nudge or get name-dropped in the
+ * daily notification, after which they resurface on their normal cadence.
+ */
+export const SKIP_SNOOZE_DAYS = 14;
+
+/** Optional snooze stamp carried by people passed to the nudge/feed selectors. */
+type Snoozable = { snoozedUntil?: number | null };
+
+/**
+ * True when a person is currently snoozed — their `snoozedUntil` stamp is still
+ * in the future relative to `now`. A missing/null stamp (or one that has passed)
+ * means not snoozed, so they resurface naturally once the window elapses.
+ */
+export function isSnoozed(snoozedUntil: number | null | undefined, now: number = Date.now()): boolean {
+  return typeof snoozedUntil === 'number' && snoozedUntil > now;
+}
+
+/** The timestamp a Skip snoozes a person until: `SKIP_SNOOZE_DAYS` out from `now`. */
+export function snoozeUntil(now: number = Date.now()): number {
+  return now + SKIP_SNOOZE_DAYS * DAY_MS;
+}
+
 export type RhythmInput = {
   circle: CircleKey;
   cadence: Cadence;
@@ -144,25 +169,39 @@ function byUrgency(a: Sortable, b: Sortable): number {
   return rhythmProgress(b) - rhythmProgress(a);
 }
 
-/** The day's ~3 reach-out nudges: due-or-overdue people, closest circles first. */
-export function selectNudges<T extends Sortable>(people: T[], limit = 3): T[] {
+/**
+ * The day's ~3 reach-out nudges: due-or-overdue people, closest circles first.
+ * A snoozed person (skipped, `snoozedUntil` in the future) is excluded so a Skip
+ * silences the nudge for the snooze window.
+ */
+export function selectNudges<T extends Sortable & Snoozable>(
+  people: T[],
+  limit = 3,
+  now: number = Date.now(),
+): T[] {
   return people
-    .filter((p) => rhythmProgress(p) >= NUDGE_THRESHOLD)
+    .filter((p) => rhythmProgress(p) >= NUDGE_THRESHOLD && !isSnoozed(p.snoozedUntil, now))
     .sort(byUrgency)
     .slice(0, limit);
 }
 
-/** "Also worth a hello" — approaching due but not yet a nudge. */
-export function selectAlsoThisWeek<T extends Sortable>(
+/** "Also worth a hello" — approaching due but not yet a nudge (snoozed excluded). */
+export function selectAlsoThisWeek<T extends Sortable & Snoozable>(
   people: T[],
   excludeIds: Iterable<string> = [],
   limit = 4,
+  now: number = Date.now(),
 ): T[] {
   const exclude = new Set(excludeIds);
   return people
     .filter((p) => {
       const prog = rhythmProgress(p);
-      return prog >= APPROACHING_THRESHOLD && prog < NUDGE_THRESHOLD && !exclude.has(p.id);
+      return (
+        prog >= APPROACHING_THRESHOLD &&
+        prog < NUDGE_THRESHOLD &&
+        !exclude.has(p.id) &&
+        !isSnoozed(p.snoozedUntil, now)
+      );
     })
     .sort((a, b) => rhythmProgress(b) - rhythmProgress(a))
     .slice(0, limit);
@@ -182,18 +221,20 @@ export function selectAlsoThisWeek<T extends Sortable>(
  *     the just-contacted trail.
  *
  * People set to "Never" (interval <= 0) are omitted, as are any `excludeIds`
- * (today's nudges + anyone already actioned/shown). Nobody is filtered by
- * satisfaction — a satisfied friend still appears, just at the back. Pure +
- * totally ordered so the screen can page through it lazily instead of
- * materializing a card per contact.
+ * (today's nudges + anyone already actioned/shown) and anyone currently snoozed
+ * by a Skip (`snoozedUntil` in the future). Nobody is filtered by satisfaction —
+ * a satisfied friend still appears, just at the back. Pure + totally ordered so
+ * the screen can page through it lazily instead of materializing a card per
+ * contact.
  */
-export function selectReconnectFeed<T extends Sortable & { hasRealContact?: boolean }>(
+export function selectReconnectFeed<T extends Sortable & Snoozable & { hasRealContact?: boolean }>(
   people: T[],
   excludeIds: Iterable<string> = [],
+  now: number = Date.now(),
 ): T[] {
   const exclude = new Set(excludeIds);
   return people
-    .filter((p) => !exclude.has(p.id) && rhythmIntervalDays(p) > 0)
+    .filter((p) => !exclude.has(p.id) && rhythmIntervalDays(p) > 0 && !isSnoozed(p.snoozedUntil, now))
     .sort((a, b) => {
       // Tier split: cadence-satisfied people (recently reached out, in rhythm)
       // sink below everyone still needing attention. false(0) sorts before
@@ -212,22 +253,28 @@ export function selectReconnectFeed<T extends Sortable & { hasRealContact?: bool
 /**
  * Whether a relationship has drifted — due or overdue for a reach-out. The
  * single shared definition behind both the drifting COUNT and the drifting
- * LIST, so the Insights stat and the list it opens can never disagree.
+ * LIST, so the Insights stat and the list it opens can never disagree. A snoozed
+ * person (skipped, `snoozedUntil` in the future) is NOT drifting: a Skip silences
+ * them everywhere drifting is surfaced — the drifting list, its count, and the
+ * daily notification name-drop (`listDrifting`) — until the snooze elapses.
  */
-export function isDrifting(input: RhythmInput): boolean {
-  return rhythmProgress(input) >= NUDGE_THRESHOLD;
+export function isDrifting(input: RhythmInput & Snoozable, now: number = Date.now()): boolean {
+  return !isSnoozed(input.snoozedUntil, now) && rhythmProgress(input) >= NUDGE_THRESHOLD;
 }
 
 /**
  * Everyone who is drifting (due or overdue), most-urgent first — the full set
  * the Insights "drifting" count reflects, ordered like the daily nudges
- * (closest circle first, then most overdue).
+ * (closest circle first, then most overdue). Snoozed people are excluded.
  */
-export function selectDrifting<T extends Sortable>(people: T[]): T[] {
-  return people.filter(isDrifting).sort(byUrgency);
+export function selectDrifting<T extends Sortable & Snoozable>(
+  people: T[],
+  now: number = Date.now(),
+): T[] {
+  return people.filter((p) => isDrifting(p, now)).sort(byUrgency);
 }
 
-/** Count of relationships that are due or overdue (drifting away). */
-export function driftingCount(people: RhythmInput[]): number {
-  return people.filter(isDrifting).length;
+/** Count of relationships that are due or overdue (drifting away); snoozed excluded. */
+export function driftingCount(people: (RhythmInput & Snoozable)[], now: number = Date.now()): number {
+  return people.filter((p) => isDrifting(p, now)).length;
 }

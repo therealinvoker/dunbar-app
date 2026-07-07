@@ -1,5 +1,8 @@
 /// <reference types="jest" />
-import { contactReimportUpdates, newSuppressionKeys } from './repository';
+import type { Person } from '@/data/types';
+import { DAY_MS, SKIP_SNOOZE_DAYS } from '@/lib/rhythm';
+
+import { contactReimportUpdates, deriveToday, newSuppressionKeys } from './repository';
 
 // The repository module imports the SQLite-backed db at load time, which has no
 // native binding under Jest. `contactReimportUpdates` is pure and never touches
@@ -102,5 +105,44 @@ describe('newSuppressionKeys', () => {
     const added = newSuppressionKeys([], new Set(['email:jane@x.com']));
 
     expect(added).toEqual([]);
+  });
+});
+
+describe('deriveToday', () => {
+  // A minimal overdue Person (progress = 40/10 = 4) — only the fields the nudge
+  // selectors read matter; the rest are cast to keep the fixture terse.
+  const overdue = (id: string, snoozedUntil?: number): Person =>
+    ({
+      id,
+      name: id,
+      circle: 'inner',
+      cadence: 'Weekly',
+      lastContactDays: 40,
+      intervalDays: 10,
+      snoozedUntil,
+    }) as unknown as Person;
+
+  it('should nudge an overdue person who is not snoozed', () => {
+    const { nudges, drifting } = deriveToday([overdue('ada')]);
+
+    expect(nudges.map((p) => p.id)).toEqual(['ada']);
+    expect(drifting).toBe(1);
+  });
+
+  it('should exclude a person snoozed by a Skip from the daily nudges and drifting count', () => {
+    const snoozed = overdue('grace', Date.now() + SKIP_SNOOZE_DAYS * DAY_MS);
+
+    const { nudges, drifting } = deriveToday([snoozed]);
+
+    expect(nudges).toEqual([]);
+    expect(drifting).toBe(0);
+  });
+
+  it('should surface a person again once their snooze has already elapsed', () => {
+    const expired = overdue('lin', Date.now() - DAY_MS);
+
+    const { nudges } = deriveToday([expired]);
+
+    expect(nudges.map((p) => p.id)).toEqual(['lin']);
   });
 });

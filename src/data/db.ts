@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS people (
   note TEXT,
   note_tone TEXT,
   contact_note TEXT,
+  snoozed_until INTEGER,
   reps_texts INTEGER NOT NULL DEFAULT 0,
   reps_calls INTEGER NOT NULL DEFAULT 0,
   reps_in_person INTEGER NOT NULL DEFAULT 0,
@@ -115,6 +116,9 @@ export function createSchema(): void {
   ensureColumn('people', 'contact_anchor_real', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn('people', 'contact_note', 'TEXT');
   ensureColumn('people', 'hidden', 'INTEGER NOT NULL DEFAULT 0');
+  // Snooze timestamp for a Today-deck Skip (nullable). Added for installs
+  // created before Skip became a 14-day snooze.
+  ensureColumn('people', 'snoozed_until', 'INTEGER');
 }
 
 /** Drop every table so the next schema + seed pass behaves like a fresh install. */

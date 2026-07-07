@@ -29,6 +29,7 @@ import {
   selectAlsoThisWeek,
   selectDrifting,
   selectNudges,
+  snoozeUntil,
 } from '@/lib/rhythm';
 import type { PersonRow, TouchpointRow } from '@/data/schema';
 
@@ -141,6 +142,7 @@ export function rowToPerson(
     note: row.note ?? derived?.note,
     noteTone: row.noteTone ?? derived?.tone,
     contactNote: row.contactNote ?? undefined,
+    snoozedUntil: row.snoozedUntil ?? undefined,
     touchpoints: [],
     reps: { texts: row.repsTexts, calls: row.repsCalls, inPerson: row.repsInPerson },
     score: row.score,
@@ -243,43 +245,22 @@ export async function listDrifting(): Promise<Person[]> {
 }
 
 /**
- * The Today deck's daily boundary: a local calendar-day key. Matches the deck's
- * per-day snapshot (which keys off `new Date().toDateString()`), so a skip
- * recorded with today's key expires exactly when the deck rolls over to a new
- * day and the contact returns on a future day per their rhythm.
+ * Snooze a person from a Today-deck "Skip": stamp `snoozedUntil` SKIP_SNOOZE_DAYS
+ * out so they stop surfacing as a Today nudge, drop out of the reconnect feed,
+ * and aren't name-dropped in the daily notification — WITHOUT logging a
+ * touchpoint. A Skip is NOT a reach-out: it never resets rhythm, counts as
+ * contact, or bumps any engagement stat. Persisted so the snooze survives an app
+ * reload; re-skipping an already-snoozed person just refreshes the window. Once
+ * the stamp passes the person resurfaces on their normal cadence — this is NOT
+ * permanent hiding (that's `hidden`).
  */
-function localDayKey(now: number = Date.now()): string {
-  return new Date(now).toDateString();
-}
-
-/**
- * Retire a person from the Today deck for the rest of the local calendar day
- * WITHOUT logging a touchpoint — the user tapped "Skip". Unlike a reach-out this
- * doesn't reset rhythm or count as contact, so the person resurfaces on a future
- * day per their normal cadence. Persisted so the skip survives an app reload;
- * re-skipping just refreshes the day stamp.
- */
-export async function skipPersonToday(personId: string): Promise<void> {
+export async function snoozePerson(personId: string): Promise<void> {
   if (!db) return;
-  const now = Date.now();
-  const day = localDayKey(now);
-  db.insert(schema.dailySkips)
-    .values({ personId, day, skippedAt: now })
-    .onConflictDoUpdate({ target: schema.dailySkips.personId, set: { day, skippedAt: now } })
+  db.update(schema.people)
+    .set({ snoozedUntil: snoozeUntil() })
+    .where(eq(schema.people.id, personId))
     .run();
   bumpVersion();
-}
-
-/** Ids of people the user skipped on the Today deck earlier this local day. */
-export async function listSkippedTodayIds(): Promise<string[]> {
-  if (!db) return [];
-  const today = localDayKey();
-  const rows = db
-    .select({ personId: schema.dailySkips.personId })
-    .from(schema.dailySkips)
-    .where(eq(schema.dailySkips.day, today))
-    .all();
-  return rows.map((r) => r.personId);
 }
 
 export async function setCircle(id: string, circle: CircleKey): Promise<void> {

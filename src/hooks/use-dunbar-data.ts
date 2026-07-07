@@ -13,7 +13,6 @@ import {
   listNewFriends,
   listNewPeople,
   listPeople,
-  listSkippedTodayIds,
   type CadenceDays,
   type DuplicateCluster,
   type InsightsData,
@@ -101,12 +100,6 @@ export function usePerson(id: string): Person | undefined {
 const EMPTY_TODAY: TodayData = { nudges: [], alsoThisWeek: [], drifting: 0 };
 export function useTodayData(): TodayData {
   return useDbValue(getTodayData, EMPTY_TODAY);
-}
-
-const NO_SKIPPED_IDS: string[] = [];
-/** Ids skipped on the Today deck earlier this local day, reactive to new skips. */
-export function useSkippedTodayIds(): string[] {
-  return useDbValue(listSkippedTodayIds, NO_SKIPPED_IDS);
 }
 
 const EMPTY_INSIGHTS: InsightsData = {
