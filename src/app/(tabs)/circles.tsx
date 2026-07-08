@@ -19,7 +19,6 @@ import {
 } from 'react-native-gesture-handler';
 import Animated, {
   Extrapolation,
-  clamp,
   interpolate,
   LinearTransition,
   runOnJS,
@@ -54,11 +53,7 @@ import {
 } from '@/data/repository';
 import { useCadenceDays, usePeople } from '@/hooks/use-dunbar-data';
 import { useDisplayName } from '@/hooks/use-name-order';
-import {
-  markCirclesSwipeHintSeen,
-  markFriendCardSwipeHintSeen,
-  useOnboardingHints,
-} from '@/hooks/use-onboarding-hints';
+import { useFirstRunHints } from '@/hooks/use-onboarding-hints';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { cadenceLabel, formatPhonePretty, relativeDayLabel } from '@/lib/format';
 import { pageFromOffset } from '@/lib/pager';
@@ -70,7 +65,12 @@ import type { Person } from '@/data/types';
 const ORDER: readonly CircleKey[] = CIRCLE_KEYS;
 
 const UNDO_MS = 4000;
-/** Height to clear the floating tab bar so the selection action bar sits above it. */
+/**
+ * Height to clear the floating tab bar so bottom-anchored overlays (the merge
+ * selection bar and the move/merge/delete undo snackbar) sit fully above it.
+ * The tab bar is ~48pt of content (padding + icon + label) plus the safe-area
+ * inset; 64 + inset clears it with a little breathing room.
+ */
 const TAB_BAR_CLEARANCE = 64;
 /** Sized so the diagram's height ~matches the left copy block (eyebrow + count + subtitle). */
 const DIAGRAM_SIZE = 88;
@@ -94,6 +94,12 @@ const ROW_HEIGHT = CARD_HEIGHT + CARD_GAP;
 const SEARCH_ROW_HEIGHT = 62;
 /** Horizontal travel before a release commits a move. */
 const COMMIT_THRESHOLD = 92;
+/**
+ * Rubber-band factor applied to drag past the first/last circle: only this
+ * fraction of the overscroll distance is honoured, so the carousel resists the
+ * pull (iOS-style) and springs back on release. Lower = stiffer edge.
+ */
+const OVERSCROLL_RESISTANCE = 0.22;
 
 /**
  * First-run "swipe" hint wiggle: a few damped left→right nudges on `translateX`,
@@ -221,9 +227,12 @@ export default function Circles() {
   // paging / card drags — they just add a one-shot nudge on first visit.
   const circlesHintTx = useSharedValue(0);
   const friendHintTx = useSharedValue(0);
-  const { circlesSwipeHintSeen, friendCardSwipeHintSeen } = useOnboardingHints();
+  // Whether we're still within the first-run window (first 10 launches). The
+  // wiggles replay once per run while this holds, then stop for good.
+  const firstRunHints = useFirstRunHints();
   // Guard so the hint fires at most once per app run even as `people` streams in
-  // and this heavy screen re-renders; the persisted flags stop cross-run replays.
+  // and this heavy screen re-renders; a fresh mount on the next launch resets it,
+  // and the run-count gate stops the replay after the first-run window closes.
   const hintStartedRef = useRef(false);
 
   // Everyone still on screen: `people` minus the ids optimistically removed by a
@@ -428,19 +437,38 @@ export default function Circles() {
           startTx.value = tx.value;
         })
         .onUpdate((e) => {
-          tx.value = clamp(startTx.value + e.translationX, -(N - 1) * W, 0);
+          const min = -(N - 1) * W;
+          const raw = startTx.value + e.translationX;
+          // Within bounds this is a plain 1:1 drag; past either edge only a
+          // fraction of the extra travel is honoured, so the first/last circle
+          // rubber-bands instead of dragging freely off-screen.
+          let next = raw;
+          if (raw > 0) next = raw * OVERSCROLL_RESISTANCE;
+          else if (raw < min) next = min + (raw - min) * OVERSCROLL_RESISTANCE;
+          tx.value = next;
           // Track the active page live on the UI thread as the drag crosses each
           // page midpoint — the dots + active-ring highlight read this directly,
           // so the indicator follows the swipe with no React re-render.
+          // `pageFromOffset` clamps into [0, N-1], so an overscrolled offset
+          // can't push the indicator past the edge.
           reportedPage.value = pageFromOffset(tx.value, W, N);
         })
         .onEnd((e) => {
+          const min = -(N - 1) * W;
           const current = -tx.value / W;
           let target = Math.round(current);
           if (e.velocityX < -600) target = Math.ceil(current);
           else if (e.velocityX > 600) target = Math.floor(current);
           target = Math.max(0, Math.min(N - 1, target));
-          tx.value = withTiming(-target * W, { duration: 240 });
+          const dest = -target * W;
+          // Bounce back with a spring when releasing from an overscrolled edge
+          // (offset beyond [min, 0]) for a natural rubber-band settle; a quick
+          // timing settle keeps normal page-to-page snaps crisp.
+          if (tx.value > 0 || tx.value < min) {
+            tx.value = withSpring(dest, { damping: 18, stiffness: 200 });
+          } else {
+            tx.value = withTiming(dest, { duration: 240 });
+          }
           reportedPage.value = target;
         }),
     [N, W, tx, startTx, reportedPage],
@@ -514,44 +542,32 @@ export default function Circles() {
     [renderCard, N, friendHintTx],
   );
 
-  // First visit to the Circles tab: play a gentle one-shot wiggle to teach the
-  // two swipe gestures, then persist each flag so it never replays. Fires at most
-  // once per app run (`hintStartedRef`), only when the carousel view is showing
-  // and there's actual content to swipe (never on an empty state), and skips the
-  // motion entirely when the OS "reduce motion" setting is on (still marking the
-  // flag so the first run is considered consumed). The carousel wiggle leads; the
-  // friend-card wiggle is staggered after it so nothing wiggles two things at once.
+  // Visit to the Circles tab during the first-run window: play a gentle one-shot
+  // wiggle to teach the two swipe gestures. Replays once per launch for the first
+  // 10 runs (gated by `firstRunHints`), then stops. Fires at most once per run
+  // (`hintStartedRef`), only when the carousel view is showing and there's actual
+  // content to swipe (never on an empty state), and skips the motion entirely when
+  // the OS "reduce motion" setting is on. The carousel wiggle leads; the friend-
+  // card wiggle is staggered after it so nothing wiggles two things at once.
   useEffect(() => {
-    if (hintStartedRef.current || searching) return;
-    const wantCircles = !circlesSwipeHintSeen && visiblePeople.length > 0;
-    const wantFriend = !friendCardSwipeHintSeen && byCircle[ORDER[0]].length > 0;
+    if (hintStartedRef.current || searching || !firstRunHints) return;
+    const wantCircles = visiblePeople.length > 0;
+    const wantFriend = byCircle[ORDER[0]].length > 0;
     if (!wantCircles && !wantFriend) return;
     hintStartedRef.current = true;
 
     let cancelled = false;
     void AccessibilityInfo.isReduceMotionEnabled().then((reduced) => {
-      if (cancelled) return;
-      if (!reduced) {
-        if (wantCircles) playWiggle(circlesHintTx, CIRCLE_HINT_AMP, 0);
-        if (wantFriend) {
-          playWiggle(friendHintTx, CARD_HINT_AMP, wantCircles ? HINT_STAGGER_MS : 0);
-        }
+      if (cancelled || reduced) return;
+      if (wantCircles) playWiggle(circlesHintTx, CIRCLE_HINT_AMP, 0);
+      if (wantFriend) {
+        playWiggle(friendHintTx, CARD_HINT_AMP, wantCircles ? HINT_STAGGER_MS : 0);
       }
-      if (wantCircles) markCirclesSwipeHintSeen();
-      if (wantFriend) markFriendCardSwipeHintSeen();
     });
     return () => {
       cancelled = true;
     };
-  }, [
-    searching,
-    circlesSwipeHintSeen,
-    friendCardSwipeHintSeen,
-    visiblePeople.length,
-    byCircle,
-    circlesHintTx,
-    friendHintTx,
-  ]);
+  }, [searching, firstRunHints, visiblePeople.length, byCircle, circlesHintTx, friendHintTx]);
 
   return (
     <View style={[styles.root, { paddingTop: insets.top + Spacing.lg }]}>
@@ -747,7 +763,9 @@ export default function Circles() {
       ) : null}
 
       {snack ? (
-        <View style={[styles.snackbar, { bottom: 40 + insets.bottom }]} pointerEvents="box-none">
+        <View
+          style={[styles.snackbar, { bottom: TAB_BAR_CLEARANCE + insets.bottom }]}
+          pointerEvents="box-none">
           <Body style={styles.snackbarText} numberOfLines={1} pointerEvents="none">
             {snack.kind === 'move'
               ? `Moved ${displayName(snack.name)} to ${CircleColors[snack.to].label}`

@@ -2,31 +2,26 @@ import { useSyncExternalStore } from 'react';
 
 import { getSettingSync, setSetting } from '@/data/repository';
 
-/** Settings key: set once the Circles-tab carousel swipe hint has played. */
-const CIRCLES_SWIPE_HINT_KEY = 'circles_swipe_hint_seen';
-/** Settings key: set once the Circles-tab friend-card swipe hint has played. */
-const FRIEND_CARD_SWIPE_HINT_KEY = 'friend_card_swipe_hint_seen';
+/** Settings key: persisted count of app launches (cold starts). */
+const APP_RUN_COUNT_KEY = 'app_run_count';
 
-/** Persisted flag value written once a one-time hint has been shown. */
-const SEEN = '1';
+/**
+ * First-run visual hints (the Circles carousel + friend-card swipe wiggles, and
+ * future cues like the friend-detail picker button and Today-card circle button)
+ * replay on each of the first `FIRST_RUN_LIMIT` app launches, then stop. A small,
+ * forgiving window so the cues reinforce the gestures without nagging. Any hint
+ * can gate on the same signal via `useFirstRunHints()` / `shouldShowFirstRunHints()`.
+ */
+export const FIRST_RUN_LIMIT = 10;
 
-/** The two persisted first-run visual-cue flags. Both default to not-seen. */
-export type OnboardingHints = {
-  /** The horizontal carousel-swipe cue (swipe to change circles) has played. */
-  circlesSwipeHintSeen: boolean;
-  /** The friend-card swipe cue (swipe a contact card) has played. */
-  friendCardSwipeHintSeen: boolean;
-};
-
-// Module-level store so the Circles screen reacts to a flag flip without a
-// context, and so the "seen" state is shared app-wide. Initialized synchronously
-// from the SQLite settings table at startup via `loadOnboardingHintsSync()`.
+// Module-level store mirroring the persisted launch count so any screen can
+// react to it without a context, and so the "first-run" signal is shared
+// app-wide. Initialized synchronously from the SQLite settings table at startup:
+// bumped once per cold start via `incrementAppRunCount()` (from the init path),
+// or reloaded read-only via `loadAppRunCountSync()` (from the DB-reset path).
 // Mirrors the theme / name-order preference stores in `use-theme.ts` /
 // `use-name-order.ts`.
-let hints: OnboardingHints = {
-  circlesSwipeHintSeen: false,
-  friendCardSwipeHintSeen: false,
-};
+let runCount = 0;
 const listeners = new Set<() => void>();
 
 function emit(): void {
@@ -40,35 +35,52 @@ function subscribe(cb: () => void): () => void {
   };
 }
 
-function getSnapshot(): OnboardingHints {
-  return hints;
+/** Read the persisted launch count, coercing a missing/garbage value to 0. */
+function readPersistedRunCount(): number {
+  const n = Number(getSettingSync(APP_RUN_COUNT_KEY));
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
 }
 
-/** Load the saved flags synchronously, before the first render. */
-export function loadOnboardingHintsSync(): void {
-  hints = {
-    circlesSwipeHintSeen: getSettingSync(CIRCLES_SWIPE_HINT_KEY) === SEEN,
-    friendCardSwipeHintSeen: getSettingSync(FRIEND_CARD_SWIPE_HINT_KEY) === SEEN,
-  };
+/** Snapshot: true while still within the first `FIRST_RUN_LIMIT` launches. */
+function getSnapshot(): boolean {
+  return runCount <= FIRST_RUN_LIMIT;
 }
 
-/** Mark the carousel-swipe cue as seen, notify subscribers, and persist it. */
-export function markCirclesSwipeHintSeen(): void {
-  if (hints.circlesSwipeHintSeen) return;
-  hints = { ...hints, circlesSwipeHintSeen: true };
+/**
+ * Load the persisted launch count into the store WITHOUT incrementing it. Used
+ * by the DB-reset path so the store reflects the wiped value (a reset drops the
+ * settings table, so the app returns to its first-run state). Safe before the
+ * first render.
+ */
+export function loadAppRunCountSync(): void {
+  runCount = readPersistedRunCount();
+}
+
+/**
+ * Bump the persisted launch counter once, on cold start. Reads the stored count,
+ * increments, updates the reactive store, and persists. Call EXACTLY once per
+ * app launch, from the init path — never from the reset path — so runs aren't
+ * double-counted.
+ */
+export function incrementAppRunCount(): void {
+  runCount = readPersistedRunCount() + 1;
   emit();
-  void setSetting(CIRCLES_SWIPE_HINT_KEY, SEEN);
+  void setSetting(APP_RUN_COUNT_KEY, String(runCount));
 }
 
-/** Mark the friend-card swipe cue as seen, notify subscribers, and persist it. */
-export function markFriendCardSwipeHintSeen(): void {
-  if (hints.friendCardSwipeHintSeen) return;
-  hints = { ...hints, friendCardSwipeHintSeen: true };
-  emit();
-  void setSetting(FRIEND_CARD_SWIPE_HINT_KEY, SEEN);
+/**
+ * Non-reactive gate for worklet/render-time checks: whether first-run hints
+ * should still play this launch (i.e. we're within the first `FIRST_RUN_LIMIT`
+ * runs). Reads the current in-memory count set at startup.
+ */
+export function shouldShowFirstRunHints(): boolean {
+  return runCount <= FIRST_RUN_LIMIT;
 }
 
-/** Reactive first-run onboarding-hint flags (both default to not-seen). */
-export function useOnboardingHints(): OnboardingHints {
+/**
+ * Reactive gate: true while within the first `FIRST_RUN_LIMIT` launches, false
+ * afterwards. Any first-run hint can subscribe to this to decide whether to play.
+ */
+export function useFirstRunHints(): boolean {
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }

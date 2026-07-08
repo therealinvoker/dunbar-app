@@ -4,15 +4,15 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 
 import { setSetting } from '@/data/repository';
 import {
-  loadOnboardingHintsSync,
-  markCirclesSwipeHintSeen,
-  markFriendCardSwipeHintSeen,
-  type OnboardingHints,
-  useOnboardingHints,
+  FIRST_RUN_LIMIT,
+  incrementAppRunCount,
+  loadAppRunCountSync,
+  shouldShowFirstRunHints,
+  useFirstRunHints,
 } from './use-onboarding-hints';
 
 // A mutable in-memory stand-in for the SQLite settings table so the store's
-// reads/writes persist within a test and survive a `loadOnboardingHintsSync()`
+// reads/writes persist within a test and survive a `loadAppRunCountSync()`
 // "restart". `mock`-prefixed names are allowed inside the hoisted jest.mock
 // factory, and are only read lazily (inside the mocked functions), so they're
 // initialized by the time any test calls them.
@@ -28,9 +28,9 @@ jest.mock('@/data/repository', () => ({
 // A tiny host that mirrors the store's current value into a module-scope probe
 // so tests can assert what subscribers see, captured in an effect (never during
 // render) so the host stays pure.
-let latest: OnboardingHints | null = null;
+let latest: boolean | null = null;
 const Host = () => {
-  const value = useOnboardingHints();
+  const value = useFirstRunHints();
   useEffect(() => {
     latest = value;
   }, [value]);
@@ -44,13 +44,13 @@ const mount = () => {
   });
 };
 
-describe('useOnboardingHints', () => {
+describe('useFirstRunHints', () => {
   beforeEach(() => {
     latest = null;
     for (const key of Object.keys(mockSettings)) delete mockSettings[key];
     (setSetting as jest.Mock).mockClear();
     // Reset the module store from the (now-empty) backing store.
-    loadOnboardingHintsSync();
+    loadAppRunCountSync();
   });
 
   afterEach(() => {
@@ -60,68 +60,84 @@ describe('useOnboardingHints', () => {
     renderer = null;
   });
 
-  it('should default both hints to not-seen', () => {
+  it('should treat a fresh install (no persisted count) as within the first-run window', () => {
     mount();
 
-    expect(latest).toEqual({ circlesSwipeHintSeen: false, friendCardSwipeHintSeen: false });
+    expect(latest).toBe(true);
+    expect(shouldShowFirstRunHints()).toBe(true);
   });
 
-  it('should mark the circles-swipe hint seen and persist it', () => {
-    mount();
-
+  it('should increment the run count once and persist it', () => {
     act(() => {
-      markCirclesSwipeHintSeen();
-    });
-
-    expect(latest?.circlesSwipeHintSeen).toBe(true);
-    expect(latest?.friendCardSwipeHintSeen).toBe(false);
-    expect(setSetting).toHaveBeenCalledWith('circles_swipe_hint_seen', '1');
-  });
-
-  it('should mark the friend-card swipe hint seen and persist it', () => {
-    mount();
-
-    act(() => {
-      markFriendCardSwipeHintSeen();
-    });
-
-    expect(latest?.friendCardSwipeHintSeen).toBe(true);
-    expect(latest?.circlesSwipeHintSeen).toBe(false);
-    expect(setSetting).toHaveBeenCalledWith('friend_card_swipe_hint_seen', '1');
-  });
-
-  it('should not persist again once a hint is already seen', () => {
-    mount();
-
-    act(() => {
-      markCirclesSwipeHintSeen();
-    });
-    act(() => {
-      markCirclesSwipeHintSeen();
+      incrementAppRunCount();
     });
 
     expect(setSetting).toHaveBeenCalledTimes(1);
+    expect(setSetting).toHaveBeenCalledWith('app_run_count', '1');
+    expect(mockSettings.app_run_count).toBe('1');
   });
 
-  it('should stay seen across a reload once persisted', () => {
-    // First run: mark both seen (persists to the backing store).
-    mount();
+  it('should increment once per launch, reading the persisted value each time', () => {
     act(() => {
-      markCirclesSwipeHintSeen();
-      markFriendCardSwipeHintSeen();
+      incrementAppRunCount();
     });
     act(() => {
-      renderer?.unmount();
+      incrementAppRunCount();
     });
-    renderer = null;
 
-    // Simulate an app restart: reload the module store from persistence, then a
-    // fresh subscriber should still see both hints as seen.
-    act(() => {
-      loadOnboardingHintsSync();
-    });
+    expect(mockSettings.app_run_count).toBe('2');
+    expect(setSetting).toHaveBeenLastCalledWith('app_run_count', '2');
+  });
+
+  it('should keep the gate open for runs 1 through 10', () => {
+    for (let run = 1; run <= FIRST_RUN_LIMIT; run++) {
+      mockSettings.app_run_count = String(run);
+      loadAppRunCountSync();
+
+      expect(shouldShowFirstRunHints()).toBe(true);
+    }
+  });
+
+  it('should close the gate at run 11 and beyond', () => {
+    mockSettings.app_run_count = String(FIRST_RUN_LIMIT + 1);
+    loadAppRunCountSync();
+
+    expect(shouldShowFirstRunHints()).toBe(false);
+
+    mockSettings.app_run_count = '99';
+    loadAppRunCountSync();
+
+    expect(shouldShowFirstRunHints()).toBe(false);
+  });
+
+  it('should notify subscribers reactively when the window closes', () => {
+    mockSettings.app_run_count = String(FIRST_RUN_LIMIT);
+    loadAppRunCountSync();
     mount();
 
-    expect(latest).toEqual({ circlesSwipeHintSeen: true, friendCardSwipeHintSeen: true });
+    expect(latest).toBe(true);
+
+    // Simulate the launch that tips the count past the window; subscribers flip.
+    mockSettings.app_run_count = String(FIRST_RUN_LIMIT);
+    act(() => {
+      incrementAppRunCount();
+    });
+
+    expect(latest).toBe(false);
+  });
+
+  it('should persist the run count across a reload', () => {
+    act(() => {
+      incrementAppRunCount();
+    });
+    act(() => {
+      incrementAppRunCount();
+    });
+
+    // Simulate an app restart: reload the module store from persistence.
+    loadAppRunCountSync();
+
+    expect(mockSettings.app_run_count).toBe('2');
+    expect(shouldShowFirstRunHints()).toBe(true);
   });
 });
