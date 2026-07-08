@@ -64,35 +64,55 @@ export default function NewContact() {
 
     try {
       const origin = picked.current;
-      let id: string | undefined;
       if (origin) {
-        // Picked-from-Contacts: reuse the vCard import orchestrator so
-        // normalization / dedupe / suppression / photo all match, folding a
-        // contact you already have into the existing person (navigate to the
-        // survivor) instead of duplicating. Carry the user's edits into the entry.
-        const result = await importPickedContact({
+        // Picked-from-Contacts. Close the sheet IMMEDIATELY, then run the import
+        // AFTER the dismiss transition — off the UI thread. The import routes
+        // through the vCard orchestrator (`importPickedContact`) so
+        // normalization / dedupe / suppression / photo all match; that path runs
+        // `recomputeAllScores`, an identity-merge + full rescore that, on a large
+        // real address book, is seconds of synchronous SQLite work. Awaiting it
+        // before navigating is exactly what froze the sheet open. We pop back to
+        // the list rather than deep-linking onto the person because the surviving
+        // (possibly folded) id is only known once the merge runs — navigating
+        // first could land on a row the merge folds away. The folded survivor
+        // simply appears in the list when the background pass bumps the store.
+        //
+        // `requestAnimationFrame` lets the `router.back()` dismiss commit before
+        // the heavy work starts (`InteractionManager` is deprecated in this RN);
+        // the import's own chunked `recomputeAllScores` then keeps yielding.
+        const entry: SharedContactEntry = {
           ...origin,
           name: name.trim(),
           phone: phone.trim() || undefined,
           email: email.trim() || undefined,
+        };
+        const chosenCircle = circle;
+        router.back();
+        requestAnimationFrame(() => {
+          void importPickedContact(entry)
+            .then((result) => {
+              // Apply an explicitly-chosen ring to the resolved survivor (the
+              // import path lands everyone in Network); Network is a no-op.
+              if (result.personId && chosenCircle !== 'network') {
+                return setPersonCircle(result.personId, chosenCircle);
+              }
+            })
+            .catch(() => {
+              // Best-effort background import: a failure never crashes the app.
+            });
         });
-        id = result.personId;
-        // Apply an explicitly-chosen ring to the resolved survivor (the import
-        // path lands everyone in Network); leaving it on Network is a no-op.
-        if (id && circle !== 'network') await setPersonCircle(id, circle);
       } else {
-        id = await createManualPerson({
+        // Manual entry creates a brand-new, uniquely-keyed person with no merge
+        // or rescore, so the insert is cheap — replace straight onto them.
+        const id = await createManualPerson({
           name,
           phone: phone.trim() || undefined,
           email: email.trim() || undefined,
           circle,
         });
+        if (id) router.replace(`/person/${id}`);
+        else router.back();
       }
-
-      // Both paths close the sheet: replace with the person on success, else
-      // just pop back. `replace` swaps this modal for the person modal.
-      if (id) router.replace(`/person/${id}`);
-      else router.back();
     } finally {
       // Always release the saving lock so a failed save never wedges the sheet
       // open with a permanently-disabled button.

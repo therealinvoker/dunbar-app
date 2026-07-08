@@ -84,6 +84,17 @@ const saveButton = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
       n.props.accessibilityState === undefined,
   )[0];
 
+// Circle segments are the only buttons carrying an `accessibilityState.selected`.
+// They render in CIRCLE_KEYS order, so index 0 is "Inner" (a non-Network ring).
+const circleSegments = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
+  tree.root.findAll(
+    (n) =>
+      n.props.accessibilityRole === 'button' &&
+      typeof n.props.onPress === 'function' &&
+      n.props.accessibilityState !== undefined &&
+      typeof n.props.accessibilityState.selected === 'boolean',
+  );
+
 const pickedEntry: SharedContactEntry = {
   id: 'contact_OS-9',
   name: 'Jane Doe',
@@ -94,6 +105,11 @@ const pickedEntry: SharedContactEntry = {
 };
 
 describe('NewContact', () => {
+  // Capture the task the picked-save path defers via `requestAnimationFrame` so
+  // tests can assert the sheet closes BEFORE the heavy import runs, then run the
+  // deferred work on demand.
+  let deferredTask: (() => void) | null;
+
   beforeEach(() => {
     mockReplace.mockClear();
     mockBack.mockClear();
@@ -101,6 +117,18 @@ describe('NewContact', () => {
     mockSetCircle.mockReset();
     mockImportPicked.mockReset();
     mockPick.mockReset();
+
+    deferredTask = null;
+    jest
+      .spyOn(globalThis, 'requestAnimationFrame')
+      .mockImplementation(((cb: FrameRequestCallback) => {
+        deferredTask = () => cb(0);
+        return 0;
+      }) as typeof requestAnimationFrame);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
   });
 
   it('should create a manual person and close the sheet onto the new person', async () => {
@@ -119,7 +147,7 @@ describe('NewContact', () => {
     expect(mockImportPicked).not.toHaveBeenCalled();
   });
 
-  it('should route a picked contact through the import orchestrator and close the sheet', async () => {
+  it('should close the sheet immediately on a picked save, BEFORE the heavy import runs', async () => {
     mockPick.mockResolvedValue(pickedEntry);
     mockImportPicked.mockResolvedValue({ parsed: 1, added: 1, personId: 'survivor_1' });
     const tree = render();
@@ -131,11 +159,56 @@ describe('NewContact', () => {
       await saveButton(tree).props.onPress();
     });
 
+    // The sheet pops back the instant the button is tapped — the import is only
+    // scheduled, not yet run, so a slow rescore can never freeze the dismiss.
+    expect(mockBack).toHaveBeenCalledTimes(1);
+    expect(mockReplace).not.toHaveBeenCalled();
+    expect(mockImportPicked).not.toHaveBeenCalled();
+    expect(deferredTask).toBeInstanceOf(Function);
+  });
+
+  it('should route the picked contact through the import orchestrator once interactions settle', async () => {
+    mockPick.mockResolvedValue(pickedEntry);
+    mockImportPicked.mockResolvedValue({ parsed: 1, added: 1, personId: 'survivor_1' });
+    const tree = render();
+
+    await act(async () => {
+      await pickButton(tree).props.onPress();
+    });
+    await act(async () => {
+      await saveButton(tree).props.onPress();
+    });
+    await act(async () => {
+      deferredTask?.();
+    });
+
+    // Dedupe/merge/suppression are still exercised — the save just defers them.
     expect(mockImportPicked).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'contact_OS-9', name: 'Jane Doe', email: 'jane@example.com' }),
     );
     expect(mockCreateManual).not.toHaveBeenCalled();
-    expect(mockReplace).toHaveBeenCalledWith('/person/survivor_1');
+  });
+
+  it('should apply an explicitly-chosen ring to the resolved survivor in the deferred import', async () => {
+    mockPick.mockResolvedValue(pickedEntry);
+    mockImportPicked.mockResolvedValue({ parsed: 1, added: 1, personId: 'survivor_1' });
+    const tree = render();
+
+    await act(async () => {
+      await pickButton(tree).props.onPress();
+    });
+    // Pick the first (non-Network) ring so the survivor gets an explicit circle.
+    act(() => {
+      circleSegments(tree)[0].props.onPress();
+    });
+    await act(async () => {
+      await saveButton(tree).props.onPress();
+    });
+    await act(async () => {
+      deferredTask?.();
+    });
+
+    expect(mockSetCircle).toHaveBeenCalledWith('survivor_1', 'inner');
   });
 
   it('should still close the sheet when a picked import resolves no survivor', async () => {
@@ -149,9 +222,14 @@ describe('NewContact', () => {
     await act(async () => {
       await saveButton(tree).props.onPress();
     });
+    await act(async () => {
+      deferredTask?.();
+    });
 
+    // The sheet always closes to the list; a no-survivor import applies no ring.
     expect(mockReplace).not.toHaveBeenCalled();
     expect(mockBack).toHaveBeenCalledTimes(1);
+    expect(mockSetCircle).not.toHaveBeenCalled();
   });
 
   it('should re-enable the save button after a save resolves (saving lock released)', async () => {
