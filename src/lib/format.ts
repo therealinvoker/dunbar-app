@@ -58,6 +58,21 @@ export function relativeDayLabel(timestampMs: number, now: number = Date.now()):
   return `${days} days ago`;
 }
 
+/**
+ * Human label for an effective reach-out interval in days: 1 → "Daily",
+ * 7 → "Weekly", 30/31 → "Monthly", any other positive N → "Every N days" (DAYS
+ * wording by design — "Every 14 days", never "biweekly"). A non-positive
+ * interval means no reach-outs → "Never". Pure; derives purely from the stored
+ * interval so the label always tracks the actual rhythm.
+ */
+export function cadenceLabel(intervalDays: number): string {
+  if (intervalDays <= 0) return 'Never';
+  if (intervalDays === 1) return 'Daily';
+  if (intervalDays === 7) return 'Weekly';
+  if (intervalDays === 30 || intervalDays === 31) return 'Monthly';
+  return `Every ${intervalDays} days`;
+}
+
 /** First-letter pair initials for an arbitrary contact name. */
 export function initialsFromName(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);

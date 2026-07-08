@@ -1,5 +1,6 @@
 /// <reference types="jest" />
 import {
+  cadenceLabel,
   calendarDaysBetween,
   isNumericOnlyName,
   isReachedOutToday,
@@ -98,6 +99,50 @@ describe('relativeDayLabel', () => {
     const result = relativeDayLabel(at(2026, 7, 3, 9, 0), at(2026, 7, 2, 9, 0));
 
     expect(result).toBe('today');
+  });
+});
+
+describe('cadenceLabel', () => {
+  it('should say "Daily" for a 1-day interval', () => {
+    const result = cadenceLabel(1);
+
+    expect(result).toBe('Daily');
+  });
+
+  it('should say "Weekly" for a 7-day interval', () => {
+    const result = cadenceLabel(7);
+
+    expect(result).toBe('Weekly');
+  });
+
+  it('should say "Every 14 days" for a 14-day interval (days wording, not "biweekly")', () => {
+    const result = cadenceLabel(14);
+
+    expect(result).toBe('Every 14 days');
+  });
+
+  it('should say "Monthly" for a 30- or 31-day interval', () => {
+    const result30 = cadenceLabel(30);
+    const result31 = cadenceLabel(31);
+
+    expect(result30).toBe('Monthly');
+    expect(result31).toBe('Monthly');
+  });
+
+  it('should say "Every N days" for a general interval', () => {
+    const result3 = cadenceLabel(3);
+    const result90 = cadenceLabel(90);
+
+    expect(result3).toBe('Every 3 days');
+    expect(result90).toBe('Every 90 days');
+  });
+
+  it('should say "Never" for a zero or negative interval', () => {
+    const resultZero = cadenceLabel(0);
+    const resultNegative = cadenceLabel(-5);
+
+    expect(resultZero).toBe('Never');
+    expect(resultNegative).toBe('Never');
   });
 });
 

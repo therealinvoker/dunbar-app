@@ -52,7 +52,7 @@ import {
   undoHide,
   undoMerge,
 } from '@/data/repository';
-import { usePeople } from '@/hooks/use-dunbar-data';
+import { useCadenceDays, usePeople } from '@/hooks/use-dunbar-data';
 import { useDisplayName } from '@/hooks/use-name-order';
 import {
   markCirclesSwipeHintSeen,
@@ -60,7 +60,7 @@ import {
   useOnboardingHints,
 } from '@/hooks/use-onboarding-hints';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
-import { formatPhonePretty, relativeDayLabel } from '@/lib/format';
+import { cadenceLabel, formatPhonePretty, relativeDayLabel } from '@/lib/format';
 import { pageFromOffset } from '@/lib/pager';
 import { addSelection, toggleSelection } from '@/lib/selection';
 import type { HideUndo, MergeUndo } from '@/data/repository';
@@ -68,14 +68,6 @@ import type { Person } from '@/data/types';
 
 /** Page order, left → right = closest → most distant. */
 const ORDER: readonly CircleKey[] = CIRCLE_KEYS;
-
-const CADENCE_WORD: Record<CircleKey, string> = {
-  inner: 'weekly',
-  close: 'monthly',
-  friends: 'quarterly',
-  acquaintances: 'yearly',
-  network: 'unsorted',
-};
 
 const UNDO_MS = 4000;
 /** Height to clear the floating tab bar so the selection action bar sits above it. */
@@ -148,6 +140,10 @@ export default function Circles() {
   const router = useRouter();
   const displayName = useDisplayName();
   const people = usePeople();
+  // Per-circle effective reach-out interval (days), reactive to Settings changes.
+  // Drives the header cadence label so it reflects the ACTUAL stored rhythm
+  // (e.g. "Every 14 days") instead of a fixed per-circle word.
+  const cadenceDays = useCadenceDays();
   const { width: W } = useWindowDimensions();
   const N = ORDER.length;
 
@@ -673,7 +669,8 @@ export default function Circles() {
                     <View style={[styles.circleDot, { backgroundColor: meta.color }]} />
                     <Title style={styles.pageName}>{meta.label}</Title>
                     <Muted style={styles.pageCount}>
-                      {counts[key]} · {CADENCE_WORD[key]}
+                      {counts[key]} ·{' '}
+                      {key === 'network' ? 'Unsorted' : cadenceLabel(cadenceDays[key])}
                     </Muted>
                     {members.length > 0 ? (
                       <Pressable
@@ -1047,12 +1044,9 @@ const CircleContactCard = memo(function CircleContactCard({
                 {displayName(person.name)}
               </Title>
               <Muted style={styles.cardMeta} numberOfLines={1}>
-                <Muted style={{ color: CircleColors[person.circle].color, fontWeight: '600' }}>
-                  {person.cadence}
-                </Muted>
                 {person.hasRealContact
-                  ? `  ·  ${relativeDayLabel(person.lastContactAt)}`
-                  : `  ·  added ${relativeDayLabel(person.lastContactAt)}`}
+                  ? relativeDayLabel(person.lastContactAt)
+                  : `Added ${relativeDayLabel(person.lastContactAt)}`}
               </Muted>
             </View>
           </Pressable>
@@ -1079,7 +1073,6 @@ const CircleContactCard = memo(function CircleContactCard({
   a.person.initials === b.person.initials &&
   a.person.photoUri === b.person.photoUri &&
   a.person.circle === b.person.circle &&
-  a.person.cadence === b.person.cadence &&
   a.person.lastContactDays === b.person.lastContactDays &&
   a.person.lastContactAt === b.person.lastContactAt &&
   a.person.hasRealContact === b.person.hasRealContact);
