@@ -1,6 +1,6 @@
 import { useRouter } from 'expo-router';
 import { useRef, useState } from 'react';
-import { Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { Keyboard, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
 
 import { Grabber } from '@/components/Grabber';
 import { Screen } from '@/components/Screen';
@@ -36,12 +36,19 @@ export default function NewContact() {
   // the import dedupe path and keep the photo. Null until a pick; re-picking
   // overwrites it. A ref, not state, since it never drives rendering.
   const picked = useRef<SharedContactEntry | null>(null);
+  const nameRef = useRef<TextInput>(null);
 
   const canSave = name.trim().length > 0 && !saving;
 
   // Open the system picker, then PREFILL the form so the user reviews/edits
   // before saving. Cancel / unavailable / empty contact → no-op (null).
   const chooseFromContacts = async () => {
+    // Blur the auto-focused Name field and drop the keyboard before the native
+    // picker presents — a lingering first responder wedges the picker on iOS.
+    // `pickContact` also dismisses defensively; blurring here targets the exact
+    // input and gives immediate visual feedback the instant the button is tapped.
+    nameRef.current?.blur();
+    Keyboard.dismiss();
     const entry = await pickContact();
     if (!entry) return;
     picked.current = entry;
@@ -52,36 +59,45 @@ export default function NewContact() {
 
   const save = async () => {
     if (!canSave) return;
+    Keyboard.dismiss();
     setSaving(true);
 
-    const origin = picked.current;
-    let id: string | undefined;
-    if (origin) {
-      // Picked-from-Contacts: reuse the vCard import orchestrator so
-      // normalization / dedupe / suppression / photo all match, folding a
-      // contact you already have into the existing person (navigate to the
-      // survivor) instead of duplicating. Carry the user's edits into the entry.
-      const result = await importPickedContact({
-        ...origin,
-        name: name.trim(),
-        phone: phone.trim() || undefined,
-        email: email.trim() || undefined,
-      });
-      id = result.personId;
-      // Apply an explicitly-chosen ring to the resolved survivor (the import
-      // path lands everyone in Network); leaving it on Network is a no-op.
-      if (id && circle !== 'network') await setPersonCircle(id, circle);
-    } else {
-      id = await createManualPerson({
-        name,
-        phone: phone.trim() || undefined,
-        email: email.trim() || undefined,
-        circle,
-      });
-    }
+    try {
+      const origin = picked.current;
+      let id: string | undefined;
+      if (origin) {
+        // Picked-from-Contacts: reuse the vCard import orchestrator so
+        // normalization / dedupe / suppression / photo all match, folding a
+        // contact you already have into the existing person (navigate to the
+        // survivor) instead of duplicating. Carry the user's edits into the entry.
+        const result = await importPickedContact({
+          ...origin,
+          name: name.trim(),
+          phone: phone.trim() || undefined,
+          email: email.trim() || undefined,
+        });
+        id = result.personId;
+        // Apply an explicitly-chosen ring to the resolved survivor (the import
+        // path lands everyone in Network); leaving it on Network is a no-op.
+        if (id && circle !== 'network') await setPersonCircle(id, circle);
+      } else {
+        id = await createManualPerson({
+          name,
+          phone: phone.trim() || undefined,
+          email: email.trim() || undefined,
+          circle,
+        });
+      }
 
-    if (id) router.replace(`/person/${id}`);
-    else router.back();
+      // Both paths close the sheet: replace with the person on success, else
+      // just pop back. `replace` swaps this modal for the person modal.
+      if (id) router.replace(`/person/${id}`);
+      else router.back();
+    } finally {
+      // Always release the saving lock so a failed save never wedges the sheet
+      // open with a permanently-disabled button.
+      setSaving(false);
+    }
   };
 
   return (
@@ -113,6 +129,7 @@ export default function NewContact() {
         <View style={styles.field}>
           <Eyebrow style={styles.label}>Name</Eyebrow>
           <TextInput
+            ref={nameRef}
             value={name}
             onChangeText={setName}
             placeholder="Full name"

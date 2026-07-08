@@ -1,6 +1,6 @@
 import * as Contacts from 'expo-contacts/legacy';
 import { useCallback, useRef, useState } from 'react';
-import { Platform } from 'react-native';
+import { Keyboard, Platform } from 'react-native';
 
 import { pickedContactToEntry, type SharedContactEntry } from '@/lib/incoming-contact';
 
@@ -32,6 +32,12 @@ export function useContactPicker(): {
     if (!isNative || inFlight.current) return null;
     inFlight.current = true;
     setPicking(true);
+    // Resign the keyboard / first responder BEFORE presenting the native picker.
+    // On iOS, presenting CNContactPickerViewController while a TextInput still
+    // owns first responder wedges the UI — the presentation never settles, so
+    // `presentContactPickerAsync` never resolves and this await hangs (the app
+    // "freezes"). Dismissing first lets the picker present and resolve cleanly.
+    Keyboard.dismiss();
     try {
       const contact = await Contacts.presentContactPickerAsync();
       if (!contact) return null;

@@ -1,6 +1,7 @@
 /// <reference types="jest" />
 import type { ExistingContact } from 'expo-contacts/legacy';
 import { createElement, useEffect } from 'react';
+import { Keyboard } from 'react-native';
 import { act, create } from 'react-test-renderer';
 
 import { useContactPicker } from './use-contact-picker';
@@ -94,5 +95,20 @@ describe('useContactPicker', () => {
     });
 
     expect(result).toBeNull();
+  });
+
+  it('should dismiss the keyboard before presenting the native picker', async () => {
+    const dismiss = jest.spyOn(Keyboard, 'dismiss');
+    mockPresent.mockResolvedValue(null);
+    await mount();
+
+    await act(async () => {
+      await box.pick!();
+    });
+
+    expect(dismiss).toHaveBeenCalled();
+    expect(dismiss.mock.invocationCallOrder[0]).toBeLessThan(mockPresent.mock.invocationCallOrder[0]);
+
+    dismiss.mockRestore();
   });
 });
