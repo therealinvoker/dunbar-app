@@ -1,6 +1,7 @@
 import { useRouter } from 'expo-router';
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AccessibilityInfo,
   FlatList,
   Keyboard,
   type ListRenderItemInfo,
@@ -26,6 +27,8 @@ import Animated, {
   useAnimatedStyle,
   useDerivedValue,
   useSharedValue,
+  withDelay,
+  withSequence,
   withSpring,
   withTiming,
 } from 'react-native-reanimated';
@@ -51,6 +54,11 @@ import {
 } from '@/data/repository';
 import { usePeople } from '@/hooks/use-dunbar-data';
 import { useDisplayName } from '@/hooks/use-name-order';
+import {
+  markCirclesSwipeHintSeen,
+  markFriendCardSwipeHintSeen,
+  useOnboardingHints,
+} from '@/hooks/use-onboarding-hints';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { formatPhonePretty, relativeDayLabel } from '@/lib/format';
 import { pageFromOffset } from '@/lib/pager';
@@ -94,6 +102,31 @@ const ROW_HEIGHT = CARD_HEIGHT + CARD_GAP;
 const SEARCH_ROW_HEIGHT = 62;
 /** Horizontal travel before a release commits a move. */
 const COMMIT_THRESHOLD = 92;
+
+/**
+ * First-run "swipe" hint wiggle: a few damped left→right nudges on `translateX`,
+ * driven entirely on the UI thread via an additive shared value so it never
+ * causes a React re-render and never touches the real gesture's own offset.
+ * ~430ms per wiggle; a couple of px of travel — a hint, not a bounce. The
+ * carousel hint reveals a sliver of the neighbouring circle; the card hint nudges
+ * a single contact card. The friend-card hint is staggered after the carousel
+ * one so the screen never wiggles two things at once.
+ */
+const CIRCLE_HINT_AMP = 12;
+const CARD_HINT_AMP = 14;
+const HINT_STAGGER_MS = 520;
+
+function playWiggle(sv: SharedValue<number>, amp: number, delayMs: number): void {
+  sv.value = withDelay(
+    delayMs,
+    withSequence(
+      withTiming(-amp, { duration: 90 }),
+      withTiming(amp * 0.72, { duration: 110 }),
+      withTiming(-amp * 0.4, { duration: 100 }),
+      withTiming(0, { duration: 130 }),
+    ),
+  );
+}
 
 /**
  * The single undo snackbar's payload. `move` reverses one circle change; `merge`
@@ -184,6 +217,18 @@ export default function Circles() {
   // without a per-frame React re-render of this heavy screen (five FlatLists).
   const reportedPage = useSharedValue(0);
   const pagerRef = useRef<GestureType | undefined>(undefined);
+
+  // First-run "swipe" hint offsets. Additive nudges composed onto the real
+  // transforms on the UI thread: `circlesHintTx` wiggles the whole pager row
+  // (teaching horizontal paging); `friendHintTx` wiggles only the top contact
+  // card (teaching the card swipe). Both rest at 0, so they never interfere with
+  // paging / card drags — they just add a one-shot nudge on first visit.
+  const circlesHintTx = useSharedValue(0);
+  const friendHintTx = useSharedValue(0);
+  const { circlesSwipeHintSeen, friendCardSwipeHintSeen } = useOnboardingHints();
+  // Guard so the hint fires at most once per app run even as `people` streams in
+  // and this heavy screen re-renders; the persisted flags stop cross-run replays.
+  const hintStartedRef = useRef(false);
 
   // Everyone still on screen: `people` minus the ids optimistically removed by a
   // Network swipe-delete that the DB hide hasn't dropped yet. Every downstream
@@ -424,10 +469,17 @@ export default function Circles() {
   // frame without re-rendering this screen.
   const activeRingSV = useDerivedValue(() => RING_ORDER_KEYS.indexOf(ORDER[reportedPage.value]));
 
-  const rowStyle = useAnimatedStyle(() => ({ transform: [{ translateX: tx.value }] }));
+  const rowStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: tx.value + circlesHintTx.value }],
+  }));
 
   const renderCard = useCallback(
-    (info: ListRenderItemInfo<Person>, closerKey: CircleKey | null, distantKey: CircleKey | null) => (
+    (
+      info: ListRenderItemInfo<Person>,
+      closerKey: CircleKey | null,
+      distantKey: CircleKey | null,
+      hintTx?: SharedValue<number>,
+    ) => (
       <CircleContactCard
         person={info.item}
         closerKey={closerKey}
@@ -437,6 +489,7 @@ export default function Circles() {
         onOpen={onOpen}
         onMove={onMove}
         onDelete={onDelete}
+        hintTx={hintTx}
       />
     ),
     [W, onOpen, onMove, onDelete],
@@ -451,10 +504,58 @@ export default function Circles() {
       ORDER.map((_, index) => {
         const closerKey = index > 0 ? ORDER[index - 1] : null;
         const distantKey = index < N - 1 ? ORDER[index + 1] : null;
-        return (info: ListRenderItemInfo<Person>) => renderCard(info, closerKey, distantKey);
+        // Only the first card of the first (initially visible) circle carries the
+        // one-shot friend-card swipe hint. `friendHintTx` is a stable shared-value
+        // ref, so this stays referentially stable across DB bumps.
+        return (info: ListRenderItemInfo<Person>) =>
+          renderCard(
+            info,
+            closerKey,
+            distantKey,
+            index === 0 && info.index === 0 ? friendHintTx : undefined,
+          );
       }),
-    [renderCard, N],
+    [renderCard, N, friendHintTx],
   );
+
+  // First visit to the Circles tab: play a gentle one-shot wiggle to teach the
+  // two swipe gestures, then persist each flag so it never replays. Fires at most
+  // once per app run (`hintStartedRef`), only when the carousel view is showing
+  // and there's actual content to swipe (never on an empty state), and skips the
+  // motion entirely when the OS "reduce motion" setting is on (still marking the
+  // flag so the first run is considered consumed). The carousel wiggle leads; the
+  // friend-card wiggle is staggered after it so nothing wiggles two things at once.
+  useEffect(() => {
+    if (hintStartedRef.current || searching) return;
+    const wantCircles = !circlesSwipeHintSeen && visiblePeople.length > 0;
+    const wantFriend = !friendCardSwipeHintSeen && byCircle[ORDER[0]].length > 0;
+    if (!wantCircles && !wantFriend) return;
+    hintStartedRef.current = true;
+
+    let cancelled = false;
+    void AccessibilityInfo.isReduceMotionEnabled().then((reduced) => {
+      if (cancelled) return;
+      if (!reduced) {
+        if (wantCircles) playWiggle(circlesHintTx, CIRCLE_HINT_AMP, 0);
+        if (wantFriend) {
+          playWiggle(friendHintTx, CARD_HINT_AMP, wantCircles ? HINT_STAGGER_MS : 0);
+        }
+      }
+      if (wantCircles) markCirclesSwipeHintSeen();
+      if (wantFriend) markFriendCardSwipeHintSeen();
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    searching,
+    circlesSwipeHintSeen,
+    friendCardSwipeHintSeen,
+    visiblePeople.length,
+    byCircle,
+    circlesHintTx,
+    friendHintTx,
+  ]);
 
   return (
     <View style={[styles.root, { paddingTop: insets.top + Spacing.lg }]}>
@@ -810,6 +911,13 @@ type CardProps = {
   onOpen: (p: Person) => void;
   onMove: (id: string, from: CircleKey, name: string, target: CircleKey) => void;
   onDelete: (p: Person) => void;
+  /**
+   * Optional additive first-run "swipe me" hint offset (px). Only the first card
+   * of the initially visible circle receives this; it composes onto the card's
+   * own drag `translateX` on the UI thread and rests at 0, so it never interferes
+   * with the real drag gesture. Undefined for every other card.
+   */
+  hintTx?: SharedValue<number>;
 };
 
 /**
@@ -827,6 +935,7 @@ const CircleContactCard = memo(function CircleContactCard({
   onOpen,
   onMove,
   onDelete,
+  hintTx,
 }: CardProps) {
   const styles = useThemedStyles(makeStyles);
   const displayName = useDisplayName();
@@ -881,7 +990,9 @@ const CircleContactCard = memo(function CircleContactCard({
     [hasLeft, hasRight, closerKey, distantKey, pid, pname, pfrom, isNetwork, onMove, onDelete, person, pagerRef, width, tx],
   );
 
-  const cardStyle = useAnimatedStyle(() => ({ transform: [{ translateX: tx.value }] }));
+  const cardStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: tx.value + (hintTx ? hintTx.value : 0) }],
+  }));
   const distantHintStyle = useAnimatedStyle(() => ({
     opacity: interpolate(tx.value, [0, COMMIT_THRESHOLD], [0, 1], Extrapolation.CLAMP),
   }));
@@ -962,6 +1073,7 @@ const CircleContactCard = memo(function CircleContactCard({
   a.onMove === b.onMove &&
   a.onDelete === b.onDelete &&
   a.pagerRef === b.pagerRef &&
+  a.hintTx === b.hintTx &&
   a.person.id === b.person.id &&
   a.person.name === b.person.name &&
   a.person.initials === b.person.initials &&

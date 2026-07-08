@@ -7,6 +7,7 @@ import {
 } from '@/data/repository';
 import { seedIfNeeded } from '@/data/seed';
 import { loadNameOrderSync } from '@/hooks/use-name-order';
+import { loadOnboardingHintsSync } from '@/hooks/use-onboarding-hints';
 import { loadThemePrefSync } from '@/hooks/use-theme';
 
 let initialized = false;
@@ -32,6 +33,7 @@ export function initDatabaseSync(): void {
   deleteNumericOnlyNamePeople();
   loadThemePrefSync();
   loadNameOrderSync();
+  loadOnboardingHintsSync();
   initialized = true;
 }
 
@@ -45,5 +47,6 @@ export function resetDatabaseSync(): void {
   seedIfNeeded();
   loadThemePrefSync();
   loadNameOrderSync();
+  loadOnboardingHintsSync();
   initialized = true;
 }
