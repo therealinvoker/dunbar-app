@@ -14,6 +14,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { ImportBanner } from '@/components/ImportBanner';
 import { NewPeopleToast } from '@/components/NewPeopleToast';
+import { SuccessToast } from '@/components/SuccessToast';
 import { initDatabaseSync } from '@/data/init';
 import { useIncomingContact } from '@/hooks/use-incoming-contact';
 import { useColors, useIsDark } from '@/hooks/use-theme';
@@ -119,6 +120,7 @@ export default function RootLayout() {
         </Stack>
         <ImportBanner />
         <NewPeopleToast />
+        <SuccessToast />
       </SafeAreaProvider>
     </GestureHandlerRootView>
   );

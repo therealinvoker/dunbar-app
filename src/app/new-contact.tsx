@@ -15,6 +15,7 @@ import {
 } from '@/constants/theme';
 import { createManualPerson, setCircle as setPersonCircle } from '@/data/repository';
 import { useContactPicker } from '@/hooks/use-contact-picker';
+import { showSuccessToast } from '@/hooks/use-success-toast';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { importPickedContact, type SharedContactEntry } from '@/lib/incoming-contact';
 
@@ -62,6 +63,14 @@ export default function NewContact() {
     Keyboard.dismiss();
     setSaving(true);
 
+    // Optimistic confirmation copy: greet by first name when we have one, else a
+    // neutral fallback. Fired at the dismiss so it lands on the destination
+    // screen (see below) — it confirms the add was accepted and never waits on
+    // the deferred background import / rescore.
+    const trimmedName = name.trim();
+    const firstName = trimmedName.split(/\s+/)[0];
+    const addedMessage = firstName ? `Added ${firstName}` : 'Contact added';
+
     try {
       const origin = picked.current;
       if (origin) {
@@ -87,6 +96,10 @@ export default function NewContact() {
           email: email.trim() || undefined,
         };
         const chosenCircle = circle;
+        // Confirm optimistically the instant we pop back — the root-mounted
+        // toast survives the dismiss and shows on the list, independent of the
+        // deferred import resolving.
+        showSuccessToast(addedMessage);
         router.back();
         requestAnimationFrame(() => {
           void importPickedContact(entry)
@@ -110,8 +123,14 @@ export default function NewContact() {
           email: email.trim() || undefined,
           circle,
         });
-        if (id) router.replace(`/person/${id}`);
-        else router.back();
+        if (id) {
+          // Confirm on the destination person screen; the root-mounted toast
+          // survives the replace navigation.
+          showSuccessToast(addedMessage);
+          router.replace(`/person/${id}`);
+        } else {
+          router.back();
+        }
       }
     } finally {
       // Always release the saving lock so a failed save never wedges the sheet

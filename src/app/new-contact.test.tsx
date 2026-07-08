@@ -44,6 +44,14 @@ jest.mock('@/hooks/use-contact-picker', () => ({
   useContactPicker: () => ({ pickContact: mockPick, picking: false }),
 }));
 
+// Capture the app-wide success toast so we can assert a successful save fires it.
+// The real store is a pure module; mocking just the trigger keeps the assertion
+// focused on the save paths (the toast component/hook are tested on their own).
+const mockShowSuccessToast = jest.fn();
+jest.mock('@/hooks/use-success-toast', () => ({
+  showSuccessToast: (message: string) => mockShowSuccessToast(message),
+}));
+
 const metrics: Metrics = {
   frame: { x: 0, y: 0, width: 390, height: 844 },
   insets: { top: 47, left: 0, right: 0, bottom: 34 },
@@ -117,6 +125,7 @@ describe('NewContact', () => {
     mockSetCircle.mockReset();
     mockImportPicked.mockReset();
     mockPick.mockReset();
+    mockShowSuccessToast.mockClear();
 
     deferredTask = null;
     jest
@@ -145,6 +154,37 @@ describe('NewContact', () => {
     expect(mockCreateManual).toHaveBeenCalledWith(expect.objectContaining({ name: 'New Person' }));
     expect(mockReplace).toHaveBeenCalledWith('/person/manual_1');
     expect(mockImportPicked).not.toHaveBeenCalled();
+    expect(mockShowSuccessToast).toHaveBeenCalledWith('Added New');
+  });
+
+  it('should greet by the single-token name when there is no surname', async () => {
+    mockCreateManual.mockResolvedValue('manual_2');
+    const tree = render();
+
+    act(() => {
+      nameInput(tree).props.onChangeText('Madonna');
+    });
+    await act(async () => {
+      await saveButton(tree).props.onPress();
+    });
+
+    expect(mockShowSuccessToast).toHaveBeenCalledWith('Added Madonna');
+  });
+
+  it('should NOT fire the success toast when a manual create fails to return an id', async () => {
+    mockCreateManual.mockResolvedValue(undefined);
+    const tree = render();
+
+    act(() => {
+      nameInput(tree).props.onChangeText('New Person');
+    });
+    await act(async () => {
+      await saveButton(tree).props.onPress();
+    });
+
+    expect(mockReplace).not.toHaveBeenCalled();
+    expect(mockBack).toHaveBeenCalledTimes(1);
+    expect(mockShowSuccessToast).not.toHaveBeenCalled();
   });
 
   it('should close the sheet immediately on a picked save, BEFORE the heavy import runs', async () => {
@@ -165,6 +205,10 @@ describe('NewContact', () => {
     expect(mockReplace).not.toHaveBeenCalled();
     expect(mockImportPicked).not.toHaveBeenCalled();
     expect(deferredTask).toBeInstanceOf(Function);
+    // The confirmation fires optimistically at the dismiss — before the deferred
+    // import runs — so it never waits on the rescore.
+    expect(mockShowSuccessToast).toHaveBeenCalledWith('Added Jane');
+    expect(mockShowSuccessToast).toHaveBeenCalledTimes(1);
   });
 
   it('should route the picked contact through the import orchestrator once interactions settle', async () => {
