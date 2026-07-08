@@ -1,4 +1,4 @@
-import { and, count, desc, eq, gte, inArray, like, max, notLike, or, sql } from 'drizzle-orm';
+import { and, count, desc, eq, gte, inArray, like, max, ne, notLike, or, sql } from 'drizzle-orm';
 
 import { CIRCLE_KEYS, CircleColors, type CircleKey } from '@/constants/theme';
 import { db, expoDb } from '@/data/db';
@@ -29,7 +29,6 @@ import {
   selectAlsoThisWeek,
   selectDrifting,
   selectNudges,
-  snoozeUntil,
 } from '@/lib/rhythm';
 import type { PersonRow, TouchpointRow } from '@/data/schema';
 
@@ -91,6 +90,22 @@ const CHANNEL_MAP: Record<Channel, ChannelMeta> = {
   voice: { kind: 'Voice note', detail: 'voice note', rep: 'texts' },
 };
 
+/**
+ * The neutral touchpoint a Today-deck Skip records. It resets the rhythm anchor
+ * (so the person de-stales and resurfaces on their own cadence) but is NOT a
+ * reach-out: every engagement query filters it out by `source` so it never
+ * counts toward reach-outs, in-person meetings, reps, closeness score, or the
+ * visible history/timeline. `kind: 'Skipped'` (never `'Met up'`) also keeps it
+ * out of the in-person meeting count on its own.
+ */
+export const SKIP_TOUCHPOINT_KIND = 'Skipped' as const;
+export const SKIP_TOUCHPOINT_SOURCE = 'skip' as const;
+
+/** True for the neutral Skip touchpoint — the one excluded from all engagement stats. */
+export function isSkipTouchpoint(source: string): boolean {
+  return source === SKIP_TOUCHPOINT_SOURCE;
+}
+
 /** Stable string hash → [0,1). Deterministic per id; used to spread rhythms. */
 function hashUnit(id: string): number {
   let h = 2166136261; // FNV-1a
@@ -142,7 +157,6 @@ export function rowToPerson(
     note: row.note ?? derived?.note,
     noteTone: row.noteTone ?? derived?.tone,
     contactNote: row.contactNote ?? undefined,
-    snoozedUntil: row.snoozedUntil ?? undefined,
     touchpoints: [],
     reps: { texts: row.repsTexts, calls: row.repsCalls, inPerson: row.repsInPerson },
     score: row.score,
@@ -204,10 +218,17 @@ export async function getPerson(id: string): Promise<Person | undefined> {
   const now = Date.now();
   const row = db.select().from(schema.people).where(eq(schema.people.id, id)).get();
   if (!row) return undefined;
+  // Neutral Skip touchpoints reset the clock but are NOT real contacts, so they
+  // never appear in the visible history/timeline.
   const tps = db
     .select()
     .from(schema.touchpoints)
-    .where(eq(schema.touchpoints.personId, id))
+    .where(
+      and(
+        eq(schema.touchpoints.personId, id),
+        ne(schema.touchpoints.source, SKIP_TOUCHPOINT_SOURCE),
+      ),
+    )
     .orderBy(desc(schema.touchpoints.occurredAt))
     .all();
   return { ...rowToPerson(row, now), touchpoints: tps.map((t) => rowToTouchpoint(t, now)) };
@@ -245,19 +266,46 @@ export async function listDrifting(): Promise<Person[]> {
 }
 
 /**
- * Snooze a person from a Today-deck "Skip": stamp `snoozedUntil` SKIP_SNOOZE_DAYS
- * out so they stop surfacing as a Today nudge, drop out of the reconnect feed,
- * and aren't name-dropped in the daily notification — WITHOUT logging a
- * touchpoint. A Skip is NOT a reach-out: it never resets rhythm, counts as
- * contact, or bumps any engagement stat. Persisted so the snooze survives an app
- * reload; re-skipping an already-snoozed person just refreshes the window. Once
- * the stamp passes the person resurfaces on their normal cadence — this is NOT
- * permanent hiding (that's `hidden`).
+ * Record a Today-deck "Skip" as a NEUTRAL touchpoint that resets the person's
+ * rhythm clock without counting as engagement. It writes a `Skipped` touchpoint
+ * (source `skip`) dated now and re-anchors the person to now (a real, deliberate
+ * anchor — `contactAnchorReal = 1` — so their rhythm phase stays 0 and progress
+ * resets cleanly to 0), clearing the stale status note. Result: the person
+ * de-stales (their card reads "today"), drops out of the Today nudges / drifting
+ * / daily notification, and resurfaces naturally once their OWN per-circle
+ * cadence interval elapses — NOT a flat 14 days, and never permanently hidden.
+ *
+ * A Skip is explicitly NOT a reach-out: it bumps no rep counter, and every
+ * engagement query filters the `skip` source out (reach-out count, in-person
+ * meetings, closeness score, visible history), so it changes nothing but the
+ * clock. It also does NOT drive the Today "Reached out ✓" celebrate — the deck
+ * retires a skipped card via its `actioned`/baseline path, never the success
+ * state (which is only for real reach-outs).
  */
-export async function snoozePerson(personId: string): Promise<void> {
+export async function recordSkip(personId: string): Promise<void> {
   if (!db) return;
+  const now = Date.now();
+  db.insert(schema.touchpoints)
+    .values({
+      id: `skip_${now}_${Math.random().toString(36).slice(2, 8)}`,
+      personId,
+      kind: SKIP_TOUCHPOINT_KIND,
+      detail: 'skipped',
+      occurredAt: now,
+      source: SKIP_TOUCHPOINT_SOURCE,
+    })
+    .run();
+
   db.update(schema.people)
-    .set({ snoozedUntil: snoozeUntil() })
+    .set({
+      lastContactAt: now,
+      // A Skip is a deliberate anchor reset at a known time, not a placeholder
+      // import stamp — so mark it real to keep the rhythm phase at 0 (clean
+      // reset). It bumps NO rep counter and logs a non-engagement touchpoint.
+      contactAnchorReal: 1,
+      note: null,
+      noteTone: null,
+    })
     .where(eq(schema.people.id, personId))
     .run();
   bumpVersion();
@@ -689,10 +737,17 @@ export async function getInsights(): Promise<InsightsData> {
   const yearStart = new Date(new Date(now).getFullYear(), 0, 1).getTime();
   const people = (await listPeople()) ?? [];
 
+  // Reach-outs this week: real touchpoints only. Neutral Skip touchpoints reset
+  // the clock but are NOT reach-outs, so exclude the `skip` source here.
   const reachOuts = db
     .select({ c: count() })
     .from(schema.touchpoints)
-    .where(gte(schema.touchpoints.occurredAt, weekAgo))
+    .where(
+      and(
+        gte(schema.touchpoints.occurredAt, weekAgo),
+        ne(schema.touchpoints.source, SKIP_TOUCHPOINT_SOURCE),
+      ),
+    )
     .get();
 
   // In-person meetings this year: "Met up" touchpoints (calendar meet-ups +

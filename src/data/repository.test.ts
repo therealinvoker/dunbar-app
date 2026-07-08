@@ -1,8 +1,13 @@
 /// <reference types="jest" />
 import type { Person } from '@/data/types';
-import { DAY_MS, SKIP_SNOOZE_DAYS } from '@/lib/rhythm';
 
-import { contactReimportUpdates, deriveToday, newSuppressionKeys } from './repository';
+import {
+  contactReimportUpdates,
+  deriveToday,
+  isSkipTouchpoint,
+  newSuppressionKeys,
+  SKIP_TOUCHPOINT_SOURCE,
+} from './repository';
 
 // The repository module imports the SQLite-backed db at load time, which has no
 // native binding under Jest. `contactReimportUpdates` is pure and never touches
@@ -108,40 +113,57 @@ describe('newSuppressionKeys', () => {
   });
 });
 
+describe('isSkipTouchpoint', () => {
+  it('should be true only for the neutral skip source', () => {
+    const skip = isSkipTouchpoint(SKIP_TOUCHPOINT_SOURCE);
+
+    expect(skip).toBe(true);
+  });
+
+  it('should be false for real touchpoint sources (so they still count as engagement)', () => {
+    const manual = isSkipTouchpoint('manual');
+    const calendar = isSkipTouchpoint('calendar');
+    const seed = isSkipTouchpoint('seed');
+
+    expect(manual).toBe(false);
+    expect(calendar).toBe(false);
+    expect(seed).toBe(false);
+  });
+});
+
 describe('deriveToday', () => {
-  // A minimal overdue Person (progress = 40/10 = 4) — only the fields the nudge
-  // selectors read matter; the rest are cast to keep the fixture terse.
-  const overdue = (id: string, snoozedUntil?: number): Person =>
+  // A minimal Person for the nudge selectors — only the rhythm fields matter, so
+  // the rest is cast to keep the fixture terse. `lastContactDays` drives due-ness
+  // (progress = lastContactDays / intervalDays).
+  const person = (id: string, lastContactDays: number, intervalDays = 10): Person =>
     ({
       id,
       name: id,
       circle: 'inner',
       cadence: 'Weekly',
-      lastContactDays: 40,
-      intervalDays: 10,
-      snoozedUntil,
+      lastContactDays,
+      intervalDays,
     }) as unknown as Person;
 
-  it('should nudge an overdue person who is not snoozed', () => {
-    const { nudges, drifting } = deriveToday([overdue('ada')]);
+  it('should nudge an overdue person', () => {
+    const { nudges, drifting } = deriveToday([person('ada', 40)]);
 
     expect(nudges.map((p) => p.id)).toEqual(['ada']);
     expect(drifting).toBe(1);
   });
 
-  it('should exclude a person snoozed by a Skip from the daily nudges and drifting count', () => {
-    const snoozed = overdue('grace', Date.now() + SKIP_SNOOZE_DAYS * DAY_MS);
-
-    const { nudges, drifting } = deriveToday([snoozed]);
+  it('should drop a just-skipped person (reset anchor, 0 days) from nudges and drifting', () => {
+    // A Skip re-anchors the person to now, so their lastContactDays is 0 and
+    // progress falls well below the nudge threshold — no flat 14-day snooze.
+    const { nudges, drifting } = deriveToday([person('grace', 0)]);
 
     expect(nudges).toEqual([]);
     expect(drifting).toBe(0);
   });
 
-  it('should surface a person again once their snooze has already elapsed', () => {
-    const expired = overdue('lin', Date.now() - DAY_MS);
-
-    const { nudges } = deriveToday([expired]);
+  it('should resurface a skipped person once their OWN cadence interval elapses', () => {
+    // Skipped on a 10-day cadence, now 10 days on: due again on their own rhythm.
+    const { nudges } = deriveToday([person('lin', 10, 10)]);
 
     expect(nudges.map((p) => p.id)).toEqual(['lin']);
   });

@@ -116,8 +116,10 @@ export function createSchema(): void {
   ensureColumn('people', 'contact_anchor_real', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn('people', 'contact_note', 'TEXT');
   ensureColumn('people', 'hidden', 'INTEGER NOT NULL DEFAULT 0');
-  // Snooze timestamp for a Today-deck Skip (nullable). Added for installs
-  // created before Skip became a 14-day snooze.
+  // LEGACY / DORMANT snooze stamp (nullable). Skip now records a neutral
+  // touchpoint that resets the rhythm anchor instead (see `recordSkip`), so
+  // nothing writes/reads this. Kept so the ADD COLUMN stays a valid no-op on
+  // installs that already have it, and never dropped on installs that don't.
   ensureColumn('people', 'snoozed_until', 'INTEGER');
 }
 

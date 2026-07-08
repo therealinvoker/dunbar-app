@@ -19,7 +19,7 @@ import {
   TodayConnectCard,
 } from '@/components/TodayConnectCard';
 import { type Palette, Spacing } from '@/constants/theme';
-import { snoozePerson } from '@/data/repository';
+import { recordSkip } from '@/data/repository';
 import type { Person } from '@/data/types';
 import { usePeople, useTodayData } from '@/hooks/use-dunbar-data';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
@@ -193,15 +193,19 @@ export default function Today() {
   // alias, and can be used inside the deck filters without a per-use ref read.
   // eslint-disable-next-line react-hooks/refs -- baselineIds derives from the frozen baseline ref, memoized by value
   const baselineReached = useMemo(() => new Set(baselineIds), [baselineIds]);
-  // Skip = snooze this person for SKIP_SNOOZE_DAYS. Optimistically retire the
-  // card this session AND persist the snooze, so the source of truth survives a
-  // reload without waiting on the async re-read: once `usePeople` refreshes, a
-  // snoozed person is filtered out of the daily nudges and the reconnect feed
-  // (and the daily notification). A Skip logs no touchpoint and never celebrates.
+  // Skip = record a NEUTRAL touchpoint that resets this person's rhythm clock.
+  // Optimistically retire the card this session (markActioned) AND persist the
+  // reset: once `usePeople` refreshes, the person's anchor is now, so they fall
+  // below the nudge threshold and drop out of the daily nudges, the reconnect
+  // feed, drifting, and the daily notification — resurfacing only when their own
+  // cadence elapses. A Skip bumps no stat and is deliberately retired via the
+  // `actioned` path here, so it NEVER plays the "Reached out ✓" celebrate (that
+  // is only for real reach-outs). On a same-day reload the reset anchor lands the
+  // person in the reached-out baseline, which excludes (never celebrates) them.
   const skipPerson = useCallback(
     (id: string) => {
       markActioned(id);
-      void snoozePerson(id);
+      void recordSkip(id);
     },
     [markActioned],
   );

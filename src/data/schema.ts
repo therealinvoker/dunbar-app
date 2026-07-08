@@ -33,10 +33,10 @@ export const people = sqliteTable('people', {
   /** user-authored freeform note about this contact (imported from the device card or edited in-app) */
   contactNote: text('contact_note'),
   /**
-   * epoch ms until which the person is snoozed by a Today-deck Skip. While in the
-   * future they're excluded from Today nudges, the reconnect feed, and the daily
-   * notification name-drop — WITHOUT logging a touchpoint. NULL = not snoozed.
-   * Once it passes they resurface on their normal cadence (see `SKIP_SNOOZE_DAYS`).
+   * LEGACY / DORMANT: the old flat 14-day Skip snooze stamp. Skip now records a
+   * neutral `Skipped` touchpoint that resets the rhythm anchor (see `recordSkip`),
+   * so nothing writes or reads this column anymore. Retained (never dropped) so
+   * the migration stays valid on already-installed DBs that have the column.
    */
   snoozedUntil: integer('snoozed_until'),
   repsTexts: integer('reps_texts').notNull().default(0),
@@ -73,10 +73,11 @@ export const touchpoints = sqliteTable('touchpoints', {
 });
 
 /**
- * LEGACY: the old per-day Skip store. Skip is now a 14-day snooze stamped on
- * `people.snoozedUntil` (see `snoozePerson` / `SKIP_SNOOZE_DAYS`), so nothing
- * writes here anymore. The table is retained (and cleaned up alongside deleted
- * people) so existing installs with old rows migrate cleanly without a drop.
+ * LEGACY: the old per-day Skip store. Skip now records a neutral `Skipped`
+ * touchpoint that resets the rhythm anchor (see `recordSkip`) — it briefly went
+ * through a `people.snoozed_until` snooze in between — so nothing writes here
+ * anymore. The table is retained (and cleaned up alongside deleted people) so
+ * existing installs with old rows migrate cleanly without a drop.
  */
 export const dailySkips = sqliteTable('daily_skips', {
   personId: text('person_id').primaryKey(),

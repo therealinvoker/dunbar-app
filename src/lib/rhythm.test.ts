@@ -1,15 +1,11 @@
 /// <reference types="jest" />
 import {
-  DAY_MS,
   driftingCount,
   isCadenceSatisfied,
   isDrifting,
-  isSnoozed,
   selectDrifting,
   selectNudges,
   selectReconnectFeed,
-  SKIP_SNOOZE_DAYS,
-  snoozeUntil,
 } from './rhythm';
 
 // A drifting person is due (>= 0.85 progress) or overdue (>= 1). With an
@@ -187,83 +183,58 @@ describe('selectReconnectFeed', () => {
   });
 });
 
-// A fixed "now" so snooze math is deterministic regardless of the clock.
-const NOW = 1_700_000_000_000;
+// A Skip records a neutral touchpoint that re-anchors the person to "now", so in
+// the rhythm layer a skipped person is simply one whose lastContactDays reset to
+// 0. These fixtures model that reset: `justSkipped` is the same overdue inner
+// person after a Skip (progress 0), and resurfacing is governed by their OWN
+// per-circle interval, not a flat 14-day window.
+const justSkipped = { ...overdueInner, id: 'just-skipped', lastContactDays: 0 };
 
-describe('SKIP_SNOOZE_DAYS / snoozeUntil', () => {
-  it('should default a Skip to a 14-day snooze', () => {
-    expect(SKIP_SNOOZE_DAYS).toBe(14);
+describe('a Skip resets the rhythm anchor (drops from due, resurfaces on own cadence)', () => {
+  it('should drop a just-skipped person out of the daily nudges', () => {
+    const nudges = selectNudges([justSkipped], 3);
+
+    expect(nudges).toEqual([]);
   });
 
-  it('should stamp the snooze SKIP_SNOOZE_DAYS out from now', () => {
-    const until = snoozeUntil(NOW);
-
-    expect(until).toBe(NOW + 14 * DAY_MS);
-  });
-});
-
-describe('isSnoozed', () => {
-  it('should be true while the snooze stamp is still in the future', () => {
-    const result = isSnoozed(snoozeUntil(NOW), NOW + 13 * DAY_MS);
-
-    expect(result).toBe(true);
-  });
-
-  it('should be false once the snooze window has elapsed (resurfaces)', () => {
-    const result = isSnoozed(snoozeUntil(NOW), NOW + SKIP_SNOOZE_DAYS * DAY_MS + 1);
+  it('should not count a just-skipped person as drifting', () => {
+    const result = isDrifting(justSkipped);
 
     expect(result).toBe(false);
   });
 
-  it('should be false for a null / undefined stamp (never snoozed)', () => {
-    const nullResult = isSnoozed(null, NOW);
-    const undefinedResult = isSnoozed(undefined, NOW);
-
-    expect(nullResult).toBe(false);
-    expect(undefinedResult).toBe(false);
-  });
-});
-
-// An overdue person (progress 1.2) who has been skipped/snoozed 14 days out.
-const snoozedOverdue = { ...overdueInner, id: 'snoozed-overdue', snoozedUntil: snoozeUntil(NOW) };
-
-describe('snooze excludes a person from nudges/feed/drifting', () => {
-  it('should exclude a snoozed person from the daily nudges', () => {
-    const midSnooze = selectNudges([snoozedOverdue], 3, NOW + 7 * DAY_MS);
-
-    expect(midSnooze).toEqual([]);
-  });
-
-  it('should resurface the person in nudges once the snooze elapses', () => {
-    const afterSnooze = selectNudges([snoozedOverdue], 3, NOW + SKIP_SNOOZE_DAYS * DAY_MS + 1);
-
-    expect(afterSnooze.map((p) => p.id)).toEqual(['snoozed-overdue']);
-  });
-
-  it('should exclude a snoozed person from the reconnect feed', () => {
-    const result = selectReconnectFeed([overdueReal, snoozedOverdue], [], NOW + 7 * DAY_MS);
-
-    expect(result.map((p) => p.id)).toEqual(['overdue-real']);
-  });
-
-  it('should not count a snoozed person as drifting even when overdue', () => {
-    const result = isDrifting(snoozedOverdue, NOW + 7 * DAY_MS);
-
-    expect(result).toBe(false);
-  });
-
-  it('should exclude a snoozed person from the drifting list (and its notification name-drop)', () => {
-    const result = selectDrifting([overdueInner, snoozedOverdue], NOW + 7 * DAY_MS);
+  it('should exclude a just-skipped person from the drifting list (and its notification name-drop)', () => {
+    const result = selectDrifting([overdueInner, justSkipped]);
 
     expect(result.map((p) => p.id)).toEqual(['overdue-inner']);
   });
 
-  it('should keep the drifting list and count in agreement while someone is snoozed', () => {
-    const people = [overdueInner, dueClose, snoozedOverdue];
-    const now = NOW + 7 * DAY_MS;
+  it('should keep the just-skipped person in the reconnect feed but sunk to the back', () => {
+    // Same reset person but marked as a real anchor (a Skip re-anchors as real),
+    // so they read as cadence-satisfied and sink below anyone needing attention.
+    const skippedReal = { ...justSkipped, hasRealContact: true };
+    const result = selectReconnectFeed([skippedReal, overdueReal]);
 
-    const listLength = selectDrifting(people, now).length;
-    const count = driftingCount(people, now);
+    expect(result.map((p) => p.id)).toEqual(['overdue-real', 'just-skipped']);
+  });
+
+  it('should resurface the person on their OWN cadence interval, not a flat 14 days', () => {
+    // Two skipped people on different circles/intervals (weekly 7 vs monthly 30),
+    // each after their interval has elapsed since the Skip: the weekly one is due
+    // again while the monthly one is not — i.e. they return on their own cadence.
+    const weeklySkipped = { ...justSkipped, id: 'weekly', intervalDays: 7, lastContactDays: 7 };
+    const monthlySkipped = { ...justSkipped, id: 'monthly', intervalDays: 30, lastContactDays: 7 };
+
+    const drifting = selectDrifting([weeklySkipped, monthlySkipped]).map((p) => p.id);
+
+    expect(drifting).toEqual(['weekly']);
+  });
+
+  it('should keep the drifting list and count in agreement after a Skip', () => {
+    const people = [overdueInner, dueClose, justSkipped];
+
+    const listLength = selectDrifting(people).length;
+    const count = driftingCount(people);
 
     expect(listLength).toBe(count);
     expect(count).toBe(2);
