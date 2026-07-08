@@ -89,9 +89,9 @@ function render(): TestRenderer.ReactTestRenderer {
   return tree;
 }
 
-// The single circle control: the only button whose label announces the current
-// circle and invites a tap to change it.
-const circleButton = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
+// The circle badge under the name doubles as the picker launcher: it's the only
+// button whose label announces the current circle and invites a tap to change it.
+const circleBadge = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
   tree.root.findAll(
     (n) =>
       typeof n.props.accessibilityLabel === 'string' &&
@@ -110,7 +110,7 @@ describe('PersonDetail circle picker', () => {
     jest.restoreAllMocks();
   });
 
-  it('should keep the circle picker closed until the circle button is tapped', () => {
+  it('should keep the circle picker closed until the circle badge is tapped', () => {
     const tree = render();
 
     const picker = tree.root.findByType(CirclePicker);
@@ -119,11 +119,11 @@ describe('PersonDetail circle picker', () => {
     expect(picker.props.current).toBe('inner');
   });
 
-  it('should open the circle picker when the circle button is tapped', () => {
+  it('should open the circle picker when the circle badge is tapped', () => {
     const tree = render();
 
     act(() => {
-      circleButton(tree).props.onPress();
+      circleBadge(tree).props.onPress();
     });
 
     const picker = tree.root.findByType(CirclePicker);
@@ -135,19 +135,19 @@ describe('PersonDetail circle picker', () => {
     const tree = render();
 
     act(() => {
-      circleButton(tree).props.onPress();
+      circleBadge(tree).props.onPress();
     });
     act(() => {
       tree.root.findByType(CirclePicker).props.onSelect('close');
     });
 
     expect(mockSetCircle).toHaveBeenCalledWith('p1', 'close');
-    // The button reflects the optimistic pick immediately, before any store
+    // The badge reflects the optimistic pick immediately, before any store
     // round-trip, and the picker closes.
-    const button = circleButton(tree);
+    const badge = circleBadge(tree);
     const picker = tree.root.findByType(CirclePicker);
 
-    expect(button.props.accessibilityLabel).toBe('Circle: Close. Tap to change.');
+    expect(badge.props.accessibilityLabel).toBe('Circle: Close. Tap to change.');
     expect(picker.props.visible).toBe(false);
   });
 
@@ -155,7 +155,7 @@ describe('PersonDetail circle picker', () => {
     const tree = render();
 
     act(() => {
-      circleButton(tree).props.onPress();
+      circleBadge(tree).props.onPress();
     });
     act(() => {
       tree.root.findByType(CirclePicker).props.onSelect('inner');

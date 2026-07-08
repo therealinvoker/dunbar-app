@@ -39,7 +39,8 @@ export default function PersonDetail() {
   const person = usePerson(id);
   const displayName = useDisplayName();
   const { reachOut, dialog } = useReachOut(person);
-  // First-run "tap me" nudge on the circle button — hints it opens the picker.
+  // First-run "tap me" nudge on the circle badge under the name — hints it opens
+  // the picker.
   const circleWiggle = useFirstRunWiggle();
 
   const [pickerVisible, setPickerVisible] = useState(false);
@@ -164,23 +165,20 @@ export default function PersonDetail() {
               <Display style={styles.name}>{displayName(person.name)}</Display>
             </Pressable>
           )}
-          <Pill label={circle.label} tone="warm" />
+          {/* The circle badge under the name is the picker launcher: tap it to
+              move this person to a different circle. It wiggles once on first
+              runs to hint it's tappable, and reflects the optimistic pick
+              instantly (selectedMeta) while a change is in flight. */}
+          <Animated.View style={[styles.circleBadge, circleWiggle]}>
+            <Pressable
+              onPress={() => setPickerVisible(true)}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={`Circle: ${selectedMeta.label}. Tap to change.`}>
+              <Pill label={selectedMeta.label} tone="warm" />
+            </Pressable>
+          </Animated.View>
         </View>
-      </View>
-
-      <View style={styles.circleSelector}>
-        <Eyebrow style={styles.circleSelectorLabel}>Circle</Eyebrow>
-        <Animated.View style={circleWiggle}>
-          <Pressable
-            onPress={() => setPickerVisible(true)}
-            accessibilityRole="button"
-            accessibilityLabel={`Circle: ${selectedMeta.label}. Tap to change.`}
-            style={styles.circleButton}>
-            <View style={[styles.circleDot, { backgroundColor: selectedMeta.color }]} />
-            <Body style={styles.circleButtonLabel}>{selectedMeta.label}</Body>
-            <Body style={styles.circleButtonChevron}>›</Body>
-          </Pressable>
-        </Animated.View>
       </View>
 
       <Card padded={false} style={styles.contactCard}>
@@ -431,39 +429,10 @@ const makeStyles = (c: Palette) =>
     borderBottomWidth: 1,
     borderBottomColor: c.borderStrong,
   },
-  circleSelector: {
-    marginTop: Spacing.lg,
-    gap: 8,
-  },
-  circleSelectorLabel: {
-    fontSize: 11,
-  },
-  circleButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingVertical: 12,
-    paddingHorizontal: 14,
-    borderRadius: Radius.sm,
-    borderWidth: 1,
-    borderColor: c.borderStrong,
-    backgroundColor: c.surface,
-  },
-  circleDot: {
-    width: 12,
-    height: 12,
-    borderRadius: 6,
-  },
-  circleButtonLabel: {
-    flex: 1,
-    fontSize: 14,
-    fontWeight: '600',
-    color: c.ink,
-  },
-  circleButtonChevron: {
-    fontSize: 20,
-    lineHeight: 20,
-    color: c.faint,
+  // Keep the tappable badge sized to its content so it stays a small chip (not a
+  // full-width button); the Animated wrapper carries the first-run wiggle.
+  circleBadge: {
+    alignSelf: 'flex-start',
   },
   contactCard: {
     marginTop: Spacing.xl,
