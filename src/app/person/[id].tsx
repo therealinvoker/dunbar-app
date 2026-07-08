@@ -1,14 +1,16 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useState } from 'react';
 import { Pressable, StyleSheet, TextInput, View } from 'react-native';
+import Animated from 'react-native-reanimated';
 
 import { Avatar } from '@/components/Avatar';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
+import { CirclePicker } from '@/components/CirclePicker';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Grabber } from '@/components/Grabber';
 import { Pill } from '@/components/Pill';
-import { CircleColors, type CircleKey, Fonts, type Palette, Radius, RING_KEYS, Spacing } from '@/constants/theme';
+import { CircleColors, type CircleKey, Fonts, type Palette, Radius, Spacing } from '@/constants/theme';
 import { RhythmBar } from '@/components/RhythmBar';
 import { Screen } from '@/components/Screen';
 import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
@@ -16,13 +18,13 @@ import { circleMeta } from '@/data/mock';
 import {
   addTouchpoint,
   hideContact,
-  removeFromCircle,
   setCircle,
   setContactDetail,
   setNote,
   setPersonName,
 } from '@/data/repository';
 import { usePerson } from '@/hooks/use-dunbar-data';
+import { useFirstRunWiggle } from '@/hooks/use-first-run-wiggle';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useReachOut } from '@/hooks/use-reach-out';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
@@ -37,8 +39,10 @@ export default function PersonDetail() {
   const person = usePerson(id);
   const displayName = useDisplayName();
   const { reachOut, dialog } = useReachOut(person);
+  // First-run "tap me" nudge on the circle button — hints it opens the picker.
+  const circleWiggle = useFirstRunWiggle();
 
-  const [confirmRemove, setConfirmRemove] = useState(false);
+  const [pickerVisible, setPickerVisible] = useState(false);
   const [confirmHide, setConfirmHide] = useState(false);
   // Optimistic circle selection: reflect the tapped circle immediately, before
   // the DB write + store round-trip lands, so the highlighted segment doesn't
@@ -73,9 +77,10 @@ export default function PersonDetail() {
   }
 
   const circle = circleMeta(person.circle);
-  // What the selector highlights: the optimistic pick if a tap is in flight,
+  // What the circle button shows: the optimistic pick if a change is in flight,
   // otherwise the real stored circle.
   const selectedCircle = pendingCircle ?? person.circle;
+  const selectedMeta = CircleColors[selectedCircle];
   const rhythmInput = {
     circle: person.circle,
     cadence: person.cadence,
@@ -85,15 +90,14 @@ export default function PersonDetail() {
   const overdue = isOverdue(rhythmInput);
   const overdueDays = daysOverdue(rhythmInput);
 
-  // Tapping the circle they're already in de-circles them (with confirm);
-  // tapping a different circle moves them straight there — no modal. The
-  // highlight updates optimistically on press; if the write fails we snap back
-  // to the real stored value.
-  const onCirclePress = (key: CircleKey) => {
-    if (key === selectedCircle) {
-      setConfirmRemove(true);
-      return;
-    }
+  // Choosing a circle from the picker moves them there. The button updates
+  // optimistically the instant a new circle is picked; if the write fails we
+  // snap back to the real stored value. Picking the current circle is a no-op.
+  // Network is a selectable option, so moving someone back to the unsorted inbox
+  // (the old "remove from circle") happens through the same picker.
+  const handleSelectCircle = (key: CircleKey) => {
+    setPickerVisible(false);
+    if (key === selectedCircle) return;
     setPendingCircle(key);
     void setCircle(person.id, key).catch(() => setPendingCircle(null));
   };
@@ -166,23 +170,17 @@ export default function PersonDetail() {
 
       <View style={styles.circleSelector}>
         <Eyebrow style={styles.circleSelectorLabel}>Circle</Eyebrow>
-        <View style={styles.selector}>
-          {RING_KEYS.map((key) => {
-            const active = key === selectedCircle;
-            return (
-              <Pressable
-                key={key}
-                onPress={() => onCirclePress(key)}
-                style={[styles.segment, active && { backgroundColor: CircleColors[key].color }]}>
-                <Body
-                  numberOfLines={1}
-                  style={[styles.segmentText, active && styles.segmentTextActive]}>
-                  {CircleColors[key].shortLabel}
-                </Body>
-              </Pressable>
-            );
-          })}
-        </View>
+        <Animated.View style={circleWiggle}>
+          <Pressable
+            onPress={() => setPickerVisible(true)}
+            accessibilityRole="button"
+            accessibilityLabel={`Circle: ${selectedMeta.label}. Tap to change.`}
+            style={styles.circleButton}>
+            <View style={[styles.circleDot, { backgroundColor: selectedMeta.color }]} />
+            <Body style={styles.circleButtonLabel}>{selectedMeta.label}</Body>
+            <Body style={styles.circleButtonChevron}>›</Body>
+          </Pressable>
+        </Animated.View>
       </View>
 
       <Card padded={false} style={styles.contactCard}>
@@ -378,17 +376,12 @@ export default function PersonDetail() {
         }}
       />
 
-      <ConfirmDialog
-        visible={confirmRemove}
-        title={`Remove ${person.name} from ${circle.label}?`}
-        message="They'll move back to your Network to sort later. You can add them to a circle again anytime."
-        confirmLabel="Remove"
-        destructive
-        onCancel={() => setConfirmRemove(false)}
-        onConfirm={() => {
-          setConfirmRemove(false);
-          void removeFromCircle(person.id);
-        }}
+      <CirclePicker
+        visible={pickerVisible}
+        name={displayName(person.name)}
+        current={selectedCircle}
+        onSelect={handleSelectCircle}
+        onCancel={() => setPickerVisible(false)}
       />
 
       {dialog}
@@ -445,26 +438,32 @@ const makeStyles = (c: Palette) =>
   circleSelectorLabel: {
     fontSize: 11,
   },
-  selector: {
+  circleButton: {
     flexDirection: 'row',
-    gap: 6,
-  },
-  segment: {
-    flex: 1,
     alignItems: 'center',
-    paddingVertical: 9,
+    gap: 10,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
     borderRadius: Radius.sm,
     borderWidth: 1,
     borderColor: c.borderStrong,
     backgroundColor: c.surface,
   },
-  segmentText: {
-    fontSize: 11.5,
-    fontWeight: '600',
-    color: c.muted,
+  circleDot: {
+    width: 12,
+    height: 12,
+    borderRadius: 6,
   },
-  segmentTextActive: {
-    color: c.white,
+  circleButtonLabel: {
+    flex: 1,
+    fontSize: 14,
+    fontWeight: '600',
+    color: c.ink,
+  },
+  circleButtonChevron: {
+    fontSize: 20,
+    lineHeight: 20,
+    color: c.faint,
   },
   contactCard: {
     marginTop: Spacing.xl,

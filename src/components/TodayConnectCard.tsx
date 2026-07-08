@@ -18,6 +18,7 @@ import { Body, Muted, Title } from '@/components/Text';
 import { CircleColors, type CircleKey, type Palette, Radius, Spacing } from '@/constants/theme';
 import { setCircle } from '@/data/repository';
 import type { Person } from '@/data/types';
+import { useFirstRunWiggle } from '@/hooks/use-first-run-wiggle';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { type ReachChannel, useReachOut } from '@/hooks/use-reach-out';
 import { useThemedStyles } from '@/hooks/use-theme';
@@ -69,6 +70,8 @@ export const TodayConnectCard = memo(function TodayConnectCard({
   const circle = CircleColors[person.circle];
   const { reachOut, dialog } = useReachOut(person, onReached);
   const [pickerVisible, setPickerVisible] = useState(false);
+  // First-run "tap me" nudge on the circle pill — hints it opens the picker.
+  const circleWiggle = useFirstRunWiggle();
 
   // Hold the success state, then fade (with a subtle scale) so the card leaves
   // gracefully instead of blinking out. The deck drops the card from its list
@@ -120,14 +123,16 @@ export const TodayConnectCard = memo(function TodayConnectCard({
             </Title>
           </Pressable>
           {/* Separate tap target: opens the circle picker instead of navigating. */}
-          <Pressable
-            onPress={() => setPickerVisible(true)}
-            style={[styles.circlePill, { backgroundColor: circle.tint }]}
-            accessibilityRole="button"
-            accessibilityLabel={`Circle: ${circle.label}. Tap to change.`}>
-            <View style={[styles.circleDot, { backgroundColor: circle.color }]} />
-            <Body style={[styles.circleLabel, { color: circle.color }]}>{circle.label}</Body>
-          </Pressable>
+          <Animated.View style={circleWiggle}>
+            <Pressable
+              onPress={() => setPickerVisible(true)}
+              style={[styles.circlePill, { backgroundColor: circle.tint }]}
+              accessibilityRole="button"
+              accessibilityLabel={`Circle: ${circle.label}. Tap to change.`}>
+              <View style={[styles.circleDot, { backgroundColor: circle.color }]} />
+              <Body style={[styles.circleLabel, { color: circle.color }]}>{circle.label}</Body>
+            </Pressable>
+          </Animated.View>
         </View>
 
         <Muted style={styles.note}>

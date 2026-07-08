@@ -16,6 +16,7 @@ jest.mock('react-native-reanimated', () => ({
   useAnimatedStyle: (factory: () => object) => factory(),
   withTiming: (toValue: number) => toValue,
   withDelay: (_delay: number, animation: number) => animation,
+  withSequence: (...steps: number[]) => steps[steps.length - 1] ?? 0,
 }));
 
 // The theme + reach-out hooks reach through the repository to the SQLite-backed

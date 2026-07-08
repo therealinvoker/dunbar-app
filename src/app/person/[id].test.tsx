@@ -1,0 +1,166 @@
+/// <reference types="jest" />
+import { AccessibilityInfo } from 'react-native';
+import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
+import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
+
+import { CirclePicker } from '@/components/CirclePicker';
+import type { Person } from '@/data/types';
+
+import PersonDetail from './[id]';
+
+// No worklets runtime under Jest — stub the tiny reanimated surface the screen
+// and the wiggle hook touch. `Animated.View` is a transparent passthrough so
+// the wrapped circle button still renders.
+jest.mock('react-native-reanimated', () => ({
+  __esModule: true,
+  default: { View: ({ children }: { children?: React.ReactNode }) => children },
+  useSharedValue: (initial: number) => ({ value: initial }),
+  useAnimatedStyle: (factory: () => object) => factory(),
+  withTiming: (toValue: number) => toValue,
+  withDelay: (_delay: number, animation: number) => animation,
+  withSequence: (...steps: number[]) => steps[steps.length - 1] ?? 0,
+}));
+
+// The theme + data hooks reach through the repository to the SQLite-backed db,
+// which has no native binding under Jest. Stub it to the no-db path.
+jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
+
+jest.mock('expo-router', () => ({
+  useLocalSearchParams: () => ({ id: 'p1' }),
+  useRouter: () => ({ back: jest.fn(), push: jest.fn() }),
+}));
+
+// Stub the repository entry points the screen and shared hooks call. `mock`-
+// prefixed names are allowed inside the hoisted jest.mock factory.
+const mockSetCircle = jest.fn((_id: string, _circle: string) => Promise.resolve());
+jest.mock('@/data/repository', () => ({
+  addTouchpoint: jest.fn(),
+  hideContact: jest.fn(),
+  setCircle: (id: string, circle: string) => mockSetCircle(id, circle),
+  setContactDetail: jest.fn(),
+  setNote: jest.fn(),
+  setPersonName: jest.fn(),
+  getSettingSync: () => undefined,
+  setSetting: jest.fn(),
+}));
+
+// Reach-out is exercised in its own hook test; here it's inert.
+jest.mock('@/hooks/use-reach-out', () => ({
+  useReachOut: () => ({ reachOut: jest.fn(), dialog: null }),
+}));
+
+const mockPerson: Person = {
+  id: 'p1',
+  name: 'Jane Doe',
+  initials: 'JD',
+  circle: 'inner',
+  cadence: 'Monthly',
+  channelLabel: 'usually texts',
+  phone: '5551234567',
+  email: undefined,
+  lastContactDays: 3,
+  lastContactAt: Date.now(),
+  hasRealContact: true,
+  rhythmProgress: 0.5,
+  intervalDays: 30,
+  contactNote: undefined,
+  touchpoints: [],
+  reps: { texts: 0, calls: 0, inPerson: 0 },
+};
+
+jest.mock('@/hooks/use-dunbar-data', () => ({
+  usePerson: () => mockPerson,
+}));
+
+const metrics: Metrics = {
+  frame: { x: 0, y: 0, width: 390, height: 844 },
+  insets: { top: 47, left: 0, right: 0, bottom: 34 },
+};
+
+function render(): TestRenderer.ReactTestRenderer {
+  let tree!: TestRenderer.ReactTestRenderer;
+  act(() => {
+    tree = TestRenderer.create(
+      <SafeAreaProvider initialMetrics={metrics}>
+        <PersonDetail />
+      </SafeAreaProvider>,
+    );
+  });
+  return tree;
+}
+
+// The single circle control: the only button whose label announces the current
+// circle and invites a tap to change it.
+const circleButton = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
+  tree.root.findAll(
+    (n) =>
+      typeof n.props.accessibilityLabel === 'string' &&
+      n.props.accessibilityLabel.startsWith('Circle: ') &&
+      typeof n.props.onPress === 'function',
+  )[0];
+
+describe('PersonDetail circle picker', () => {
+  beforeEach(() => {
+    mockSetCircle.mockClear();
+    // Keep the first-run wiggle inert so it never schedules async work in tests.
+    jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('should keep the circle picker closed until the circle button is tapped', () => {
+    const tree = render();
+
+    const picker = tree.root.findByType(CirclePicker);
+
+    expect(picker.props.visible).toBe(false);
+    expect(picker.props.current).toBe('inner');
+  });
+
+  it('should open the circle picker when the circle button is tapped', () => {
+    const tree = render();
+
+    act(() => {
+      circleButton(tree).props.onPress();
+    });
+
+    const picker = tree.root.findByType(CirclePicker);
+
+    expect(picker.props.visible).toBe(true);
+  });
+
+  it('should apply the picked circle optimistically via setCircle', () => {
+    const tree = render();
+
+    act(() => {
+      circleButton(tree).props.onPress();
+    });
+    act(() => {
+      tree.root.findByType(CirclePicker).props.onSelect('close');
+    });
+
+    expect(mockSetCircle).toHaveBeenCalledWith('p1', 'close');
+    // The button reflects the optimistic pick immediately, before any store
+    // round-trip, and the picker closes.
+    const button = circleButton(tree);
+    const picker = tree.root.findByType(CirclePicker);
+
+    expect(button.props.accessibilityLabel).toBe('Circle: Close. Tap to change.');
+    expect(picker.props.visible).toBe(false);
+  });
+
+  it('should be a no-op when the already-current circle is picked', () => {
+    const tree = render();
+
+    act(() => {
+      circleButton(tree).props.onPress();
+    });
+    act(() => {
+      tree.root.findByType(CirclePicker).props.onSelect('inner');
+    });
+
+    expect(mockSetCircle).not.toHaveBeenCalled();
+  });
+});
