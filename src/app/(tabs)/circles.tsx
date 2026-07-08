@@ -22,7 +22,9 @@ import Animated, {
   interpolate,
   LinearTransition,
   runOnJS,
+  type SharedValue,
   useAnimatedStyle,
+  useDerivedValue,
   useSharedValue,
   withSpring,
   withTiming,
@@ -51,6 +53,7 @@ import { usePeople } from '@/hooks/use-dunbar-data';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { formatPhonePretty, relativeDayLabel } from '@/lib/format';
+import { pageFromOffset } from '@/lib/pager';
 import { addSelection, toggleSelection } from '@/lib/selection';
 import type { HideUndo, MergeUndo } from '@/data/repository';
 import type { Person } from '@/data/types';
@@ -73,6 +76,8 @@ const TAB_BAR_CLEARANCE = 64;
 const DIAGRAM_SIZE = 88;
 /** The four rhythm circles drawn as rings, outermost → innermost (matches diagram order). */
 const DIAGRAM_RING_ORDER = ['acquaintances', 'friends', 'close', 'inner'] as const satisfies readonly CircleKey[];
+/** Widened view of the ring order for `indexOf(page-key)` in the diagram worklet. */
+const RING_ORDER_KEYS: readonly CircleKey[] = DIAGRAM_RING_ORDER;
 
 /** Ring radii (fraction of max) for the four rhythm circles, outermost → innermost. */
 const RING_RADIUS: Record<(typeof DIAGRAM_RING_ORDER)[number], number> = {
@@ -113,7 +118,6 @@ export default function Circles() {
   const { width: W } = useWindowDimensions();
   const N = ORDER.length;
 
-  const [page, setPage] = useState(0);
   // One reusable undo snackbar drives every flow: a circle-move undo, a search
   // multi-select merge undo, and a Network right-swipe delete undo. They never
   // truly coexist, so one slot + one timer keeps the toast styling and
@@ -174,8 +178,10 @@ export default function Circles() {
   // gesture and the tappable page dots.
   const tx = useSharedValue(0);
   const startTx = useSharedValue(0);
-  // Mirrors the page React state on the UI thread so the swipe can push live
-  // page changes (for the dots + the active-ring highlight) without spamming JS.
+  // The active page, held on the UI thread. The swipe/settle handlers write it
+  // and the page indicator (dots + the active-ring highlight) reads it via
+  // animated worklets — so the indicator tracks the swipe on the UI thread
+  // without a per-frame React re-render of this heavy screen (five FlatLists).
   const reportedPage = useSharedValue(0);
   const pagerRef = useRef<GestureType | undefined>(undefined);
 
@@ -232,7 +238,6 @@ export default function Circles() {
   const goTo = useCallback(
     (p: number) => {
       const clamped = Math.max(0, Math.min(N - 1, p));
-      setPage(clamped);
       // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
       reportedPage.value = clamped;
       // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
@@ -383,12 +388,10 @@ export default function Circles() {
         })
         .onUpdate((e) => {
           tx.value = clamp(startTx.value + e.translationX, -(N - 1) * W, 0);
-          // Flip the highlight/dots once the drag crosses a page midpoint.
-          const live = Math.round(-tx.value / W);
-          if (live !== reportedPage.value) {
-            reportedPage.value = live;
-            runOnJS(setPage)(live);
-          }
+          // Track the active page live on the UI thread as the drag crosses each
+          // page midpoint — the dots + active-ring highlight read this directly,
+          // so the indicator follows the swipe with no React re-render.
+          reportedPage.value = pageFromOffset(tx.value, W, N);
         })
         .onEnd((e) => {
           const current = -tx.value / W;
@@ -397,8 +400,7 @@ export default function Circles() {
           else if (e.velocityX > 600) target = Math.floor(current);
           target = Math.max(0, Math.min(N - 1, target));
           tx.value = withTiming(-target * W, { duration: 240 });
-          if (target !== reportedPage.value) reportedPage.value = target;
-          runOnJS(setPage)(target);
+          reportedPage.value = target;
         }),
     [N, W, tx, startTx, reportedPage],
   );
@@ -416,11 +418,11 @@ export default function Circles() {
     r: RING_RADIUS[key],
     color: CircleColors[key].color,
   }));
-  // Map the current carousel page → the matching ring. Network (no ring) → null
-  // so every ring dims. `page` is the same state the dots use, kept in sync with
-  // the swipe below, so the highlight tracks paging live.
-  const activeRingIndex = DIAGRAM_RING_ORDER.findIndex((key) => key === ORDER[page]);
-  const diagramActiveIndex = activeRingIndex >= 0 ? activeRingIndex : null;
+  // Map the live carousel page → the matching ring index on the UI thread
+  // (Network has no ring → -1, so every ring dims). Driven off the same
+  // `reportedPage` the dots use, so the highlight tracks the swipe frame-for-
+  // frame without re-rendering this screen.
+  const activeRingSV = useDerivedValue(() => RING_ORDER_KEYS.indexOf(ORDER[reportedPage.value]));
 
   const rowStyle = useAnimatedStyle(() => ({ transform: [{ translateX: tx.value }] }));
 
@@ -533,7 +535,7 @@ export default function Circles() {
               edgePadding={6}
               centerRadiusFactor={0.26}
               centerLabelFontSize={10}
-              activeIndex={diagramActiveIndex}
+              activeIndexSV={activeRingSV}
             />
           </View>
         </View>
@@ -543,27 +545,17 @@ export default function Circles() {
         </Muted>
 
         <View style={styles.dots}>
-          {ORDER.map((key, i) => {
-            const active = i === page;
-            return (
-              <Pressable
-                key={key}
-                onPress={() => goTo(i)}
-                hitSlop={8}
-                style={styles.dotHit}
-                accessibilityRole="button"
-                accessibilityLabel={`Show ${CircleColors[key].label}`}>
-                <View
-                  style={[
-                    styles.dot,
-                    active
-                      ? { backgroundColor: CircleColors[key].color, width: 22 }
-                      : { backgroundColor: c.faintest },
-                  ]}
-                />
-              </Pressable>
-            );
-          })}
+          {ORDER.map((key, i) => (
+            <PageDot
+              key={key}
+              index={i}
+              activePage={reportedPage}
+              color={CircleColors[key].color}
+              faint={c.faintest}
+              label={CircleColors[key].label}
+              onPress={goTo}
+            />
+          ))}
         </View>
         </View>
       </GestureDetector>
@@ -686,6 +678,45 @@ const getResultLayout = (_: ArrayLike<Person> | null | undefined, index: number)
   length: SEARCH_ROW_HEIGHT,
   offset: SEARCH_ROW_HEIGHT * index,
   index,
+});
+
+/**
+ * One page-indicator dot. The active dot (its index matches the live
+ * `activePage`) reads wide + circle-coloured, the rest a faint pill. The
+ * active/inactive switch runs in a `useAnimatedStyle` worklet off the shared
+ * value, so a swipe repaints the dot on the UI thread with no React re-render.
+ * All props are referentially stable, so the memo never re-renders after mount.
+ */
+const PageDot = memo(function PageDot({
+  index,
+  activePage,
+  color,
+  faint,
+  label,
+  onPress,
+}: {
+  index: number;
+  activePage: SharedValue<number>;
+  color: string;
+  faint: string;
+  label: string;
+  onPress: (index: number) => void;
+}) {
+  const styles = useThemedStyles(makeStyles);
+  const dotStyle = useAnimatedStyle(() => {
+    const active = activePage.value === index;
+    return { width: active ? 22 : 8, backgroundColor: active ? color : faint };
+  });
+  return (
+    <Pressable
+      onPress={() => onPress(index)}
+      hitSlop={8}
+      style={styles.dotHit}
+      accessibilityRole="button"
+      accessibilityLabel={`Show ${label}`}>
+      <Animated.View style={[styles.dot, dotStyle]} />
+    </Pressable>
+  );
 });
 
 /**
