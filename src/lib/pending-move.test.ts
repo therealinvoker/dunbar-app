@@ -37,6 +37,7 @@ describe('pendingMoveLabel', () => {
 });
 
 describe('upsertPendingMove / removePendingMove', () => {
+  // Pending entries are confirm-strip state only; setCircle already ran on swipe.
   const moveA: PendingMove = {
     id: 'a',
     from: 'inner',

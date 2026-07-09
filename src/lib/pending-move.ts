@@ -1,6 +1,9 @@
 import { CIRCLE_KEYS, CircleColors, type CircleKey } from '@/constants/theme';
 
-/** A circle move waiting on the inline Undo strip before `setCircle` runs. */
+/**
+ * A circle move with an inline Undo strip. The DB already reflects `to`;
+ * the strip is confirm UI only (Undo calls `setCircle` back to `from`).
+ */
 export type PendingMove = {
   id: string;
   from: CircleKey;

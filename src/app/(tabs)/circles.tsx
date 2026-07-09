@@ -72,8 +72,8 @@ import type { Person } from '@/data/types';
 const ORDER: readonly CircleKey[] = CIRCLE_KEYS;
 
 const UNDO_MS = 4000;
-/** How long the destination confirm strip stays fully visible before dissolving. */
-const PENDING_MOVE_HOLD_MS = 1800;
+/** How long the source-circle confirm strip stays fully visible before dissolving. */
+const PENDING_MOVE_HOLD_MS = 1400;
 /** Fade + height collapse duration for the pending-move confirm strip. */
 const PENDING_MOVE_FADE_MS = 350;
 /**
@@ -173,10 +173,10 @@ function playPeek(sv: SharedValue<number>, peek: number, delayMs: number): void 
 type SelectionSource = 'search' | 'circle';
 
 /**
- * The single undo snackbar's payload. Circle moves use an inline confirm strip
- * (see `pendingMoves`) instead of this toast. `merge` reverses a multi-select
- * merge (from search or a circle list); `delete` reverses a Network right-swipe
- * removal — both via a repository-captured snapshot.
+ * The single undo snackbar's payload. Circle moves commit immediately and use
+ * an inline confirm strip (`pendingMoves`) instead of this toast. `merge`
+ * reverses a multi-select merge (from search or a circle list); `delete`
+ * reverses a Network right-swipe removal — both via a repository-captured snapshot.
  */
 type Snack =
   | { kind: 'merge'; undo: MergeUndo; count: number }
@@ -202,13 +202,13 @@ export default function Circles() {
   // so edge swipes never land on a contact drag.
   const edgeWidth = edgeSwipeWidth(W);
 
-  // One reusable undo snackbar for merge + Network delete. Circle moves defer
-  // `setCircle` and show an inline confirm strip (`pendingMoves`) instead.
+  // One reusable undo snackbar for merge + Network delete. Circle moves commit
+  // immediately via `setCircle` and show an inline confirm strip (`pendingMoves`).
   const [snack, setSnack] = useState<Snack | null>(null);
   const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Swiped circle moves waiting on the inline Undo strip. Keyed by person id so
-  // several can be pending at once; `setCircle` runs only when a strip dissolves.
+  // Swiped circle moves with an inline Undo strip still visible. Keyed by person
+  // id so several can be pending at once; `setCircle` already ran on swipe commit.
   const [pendingMoves, setPendingMoves] = useState<Map<string, PendingMove>>(
     () => new Map(),
   );
@@ -217,14 +217,6 @@ export default function Circles() {
   useEffect(() => {
     pendingMovesRef.current = pendingMoves;
   }, [pendingMoves]);
-
-  // After a strip dissolves and `setCircle` fires, bridge until `people` reflects
-  // the new circle — otherwise the card flickers back in the source list for one
-  // frame. Value is the destination circle; drop the id once `person.circle`
-  // matches (or the person is gone).
-  const [committedMoves, setCommittedMoves] = useState<Map<string, CircleKey>>(
-    () => new Map(),
-  );
 
   // Ids optimistically dropped from the visible lists the instant a Network
   // right-swipe commits, so the card leaves and its siblings glide up without
@@ -316,8 +308,8 @@ export default function Circles() {
   );
 
   // Single pass: bucket everyone by circle so we don't refilter per page.
-  // Committed moves (dissolve finished, store not yet refreshed) are omitted from
-  // their stale source circle so the row doesn't flash back after the strip goes.
+  // Pending moves already live in `to` via `people`; we also inject a strip
+  // placeholder into `from` so Undo stays visible in the source list.
   const { byCircle, counts } = useMemo(() => {
     const map = {
       inner: [],
@@ -326,22 +318,58 @@ export default function Circles() {
       acquaintances: [],
       network: [],
     } as Record<CircleKey, Person[]>;
+    const byId = new Map(visiblePeople.map((p) => [p.id, p]));
     for (const p of visiblePeople) {
-      const dest = committedMoves.get(p.id);
-      if (dest && p.circle !== dest) continue;
       (map[p.circle] ?? map.network).push(p);
     }
+    // Ghost strip rows in the source circle while the confirm UI is up.
+    for (const move of pendingMoves.values()) {
+      const alreadyInFrom = map[move.from].some((p) => p.id === move.id);
+      if (alreadyInFrom) continue;
+      const person = byId.get(move.id);
+      if (person) {
+        map[move.from].push(person);
+      } else {
+        // Person briefly missing from `people` (store lag) — still show the strip.
+        map[move.from].push({
+          id: move.id,
+          name: move.name,
+          initials: '',
+          circle: move.from,
+          cadence: 'Monthly',
+          channelLabel: '',
+          lastContactDays: 0,
+          lastContactAt: 0,
+          hasRealContact: false,
+          rhythmProgress: 0,
+          touchpoints: [],
+          reps: { texts: 0, calls: 0, inPerson: 0 },
+        });
+      }
+    }
     const counts = {} as Record<CircleKey, number>;
+    for (const k of ORDER) counts[k] = 0;
+    for (const p of visiblePeople) {
+      counts[p.circle] = (counts[p.circle] ?? 0) + 1;
+    }
     // Sort each circle's members alphabetically by their display name (respecting
     // the user's name-order preference), case-insensitive, before they render.
+    // Pending strip rows stay at the top of the source list (not sorted away).
+    // Header counts use real membership (`person.circle`), so strip ghosts in
+    // `from` are not double-counted with the person already in `to`.
     for (const k of ORDER) {
-      map[k].sort((a, b) =>
+      const pendingIds = new Set(
+        [...pendingMoves.values()].filter((m) => m.from === k).map((m) => m.id),
+      );
+      const pendingRows = map[k].filter((p) => pendingIds.has(p.id));
+      const rest = map[k].filter((p) => !pendingIds.has(p.id));
+      rest.sort((a, b) =>
         displayName(a.name).localeCompare(displayName(b.name), undefined, { sensitivity: 'base' }),
       );
-      counts[k] = map[k].length;
+      map[k] = [...pendingRows, ...rest];
     }
     return { byCircle: map, counts };
-  }, [visiblePeople, displayName, committedMoves]);
+  }, [visiblePeople, displayName, pendingMoves]);
 
   // Once the deferred hide lands and the person genuinely leaves `people`, forget
   // their id — the row stays gone because the source list no longer contains it,
@@ -356,23 +384,6 @@ export default function Circles() {
       const next = new Set<string>();
       for (const id of prev) {
         if (present.has(id)) next.add(id);
-        else changed = true;
-      }
-      return changed ? next : prev;
-    });
-  }, [people]);
-
-  // Drop committed-move bridges once the store shows the destination circle.
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- prune committed moves when people catches up
-    setCommittedMoves((prev) => {
-      if (prev.size === 0) return prev;
-      const byId = new Map(people.map((p) => [p.id, p]));
-      let changed = false;
-      const next = new Map<string, CircleKey>();
-      for (const [id, to] of prev) {
-        const person = byId.get(id);
-        if (person && person.circle !== to) next.set(id, to);
         else changed = true;
       }
       return changed ? next : prev;
@@ -444,9 +455,9 @@ export default function Circles() {
     [onOpen, selectionMode, selectionSource, selected, toggleSelect, enterSearchSelection],
   );
 
-  // Timers for each pending move (hold → fade → commit). Cleared on Undo / unmount.
+  // Timers for each pending strip (hold → fade → clear). Cleared on Undo / unmount.
   const pendingTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
-  // Ids whose confirm strip is mid-dissolve (opacity/height collapsing before commit).
+  // Ids whose confirm strip is mid-dissolve (opacity/height collapsing).
   const [dissolvingIds, setDissolvingIds] = useState<Set<string>>(() => new Set());
 
   const clearPendingTimer = useCallback((id: string) => {
@@ -457,18 +468,12 @@ export default function Circles() {
     }
   }, []);
 
-  const commitPendingMove = useCallback(
+  // Strip finished dissolving — DB already updated on swipe; just drop confirm UI.
+  const clearPendingStrip = useCallback(
     (id: string) => {
-      const move = pendingMovesRef.current.get(id);
-      if (!move) return;
-      void setCircle(move.id, move.to);
+      if (!pendingMovesRef.current.has(id)) return;
       clearPendingTimer(id);
       setPendingMoves((prev) => removePendingMove(prev, id));
-      setCommittedMoves((prev) => {
-        const next = new Map(prev);
-        next.set(id, move.to);
-        return next;
-      });
       setDissolvingIds((prev) => {
         if (!prev.has(id)) return prev;
         const next = new Set(prev);
@@ -491,15 +496,19 @@ export default function Circles() {
       clearPendingTimer(id);
       pendingTimersRef.current.set(
         id,
-        setTimeout(() => commitPendingMove(id), PENDING_MOVE_FADE_MS),
+        setTimeout(() => clearPendingStrip(id), PENDING_MOVE_FADE_MS),
       );
     },
-    [clearPendingTimer, commitPendingMove],
+    [clearPendingTimer, clearPendingStrip],
   );
 
+  // Undo: reverse the already-committed move and drop the confirm strip.
   const cancelPendingMove = useCallback(
     (id: string) => {
+      const move = pendingMovesRef.current.get(id);
+      if (!move) return;
       clearPendingTimer(id);
+      void setCircle(move.id, move.from);
       setPendingMoves((prev) => removePendingMove(prev, id));
       setDissolvingIds((prev) => {
         if (!prev.has(id)) return prev;
@@ -511,10 +520,11 @@ export default function Circles() {
     [clearPendingTimer],
   );
 
-  // Register a pending move after the card slides off. Do not touch the DB yet —
-  // Undo cancels instantly; dissolve completion calls `setCircle`.
-  const onMovePending = useCallback(
+  // Swipe commit: write the new circle immediately, then show the source-list
+  // confirm strip with Undo. Dissolve only clears the strip (no second setCircle).
+  const onMoveCommit = useCallback(
     (id: string, from: CircleKey, name: string, target: CircleKey) => {
+      void setCircle(id, target);
       clearPendingTimer(id);
       setDissolvingIds((prev) => {
         if (!prev.has(id)) return prev;
@@ -701,12 +711,14 @@ export default function Circles() {
   const renderCard = useCallback(
     (
       info: ListRenderItemInfo<Person>,
+      circleKey: CircleKey,
       closerKey: CircleKey | null,
       distantKey: CircleKey | null,
       hintTx?: SharedValue<number>,
     ) => {
       const pending = pendingMoves.get(info.item.id);
-      if (pending && pending.from === info.item.circle) {
+      // Confirm strip only in the source circle; destination shows the normal card.
+      if (pending && pending.from === circleKey) {
         return (
           <PendingMoveRow
             move={pending}
@@ -723,7 +735,7 @@ export default function Circles() {
           pagerRef={pagerRef}
           width={W}
           onOpen={onOpen}
-          onMove={onMovePending}
+          onMove={onMoveCommit}
           onDelete={onDelete}
           hintTx={hintTx}
           selectionMode={selectionMode && selectionSource === 'circle'}
@@ -736,7 +748,7 @@ export default function Circles() {
     [
       W,
       onOpen,
-      onMovePending,
+      onMoveCommit,
       onDelete,
       selectionMode,
       selectionSource,
@@ -755,7 +767,7 @@ export default function Circles() {
   // mounted cell to re-render (which is what froze the list on merge).
   const circleRenderers = useMemo(
     () =>
-      ORDER.map((_, index) => {
+      ORDER.map((circleKey, index) => {
         const closerKey = index > 0 ? ORDER[index - 1] : null;
         const distantKey = index < N - 1 ? ORDER[index + 1] : null;
         // Only the first card of the first (initially visible) circle carries the
@@ -764,6 +776,7 @@ export default function Circles() {
         return (info: ListRenderItemInfo<Person>) =>
           renderCard(
             info,
+            circleKey,
             closerKey,
             distantKey,
             index === 0 && info.index === 0 ? friendHintTx : undefined,
@@ -920,7 +933,7 @@ export default function Circles() {
                       {counts[key]} ·{' '}
                       {key === 'network' ? 'Unsorted' : cadenceLabel(cadenceDays[key])}
                     </Muted>
-                    {members.length > 0 ? (
+                    {counts[key] > 0 ? (
                       <Pressable
                         onPress={() =>
                           router.push({ pathname: '/message-circle', params: { circle: key } })
@@ -1194,9 +1207,9 @@ const SearchResultRow = memo(function SearchResultRow({
   a.person.channelLabel === b.person.channelLabel);
 
 /**
- * Full-opacity confirm strip shown after a card slides off a circle move.
- * Holds briefly with destination tint + Undo, then dissolves; parent commits
- * `setCircle` when the fade finishes (or cancels on Undo without touching the DB).
+ * Confirm strip shown in the source circle after a move commits. Holds briefly
+ * with destination tint + Undo, then dissolves. Undo reverses via `setCircle`
+ * back to `from`; dissolve only clears the strip (DB already updated).
  */
 const PendingMoveRow = memo(function PendingMoveRow({
   move,
@@ -1270,7 +1283,7 @@ type CardProps = {
   pagerRef: React.MutableRefObject<GestureType | undefined>;
   width: number;
   onOpen: (p: Person) => void;
-  /** Registers a deferred circle move (inline Undo strip); does not write the DB yet. */
+  /** Commits the circle move immediately and registers the inline Undo strip. */
   onMove: (id: string, from: CircleKey, name: string, target: CircleKey) => void;
   onDelete: (p: Person) => void;
   /**
@@ -1343,18 +1356,16 @@ const CircleContactCard = memo(function CircleContactCard({
         })
         .onEnd((e) => {
           if (e.translationX > COMMIT_THRESHOLD && hasRight && distantKey) {
-            // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
-            tx.value = withTiming(width, { duration: 200 }, () => {
-              runOnJS(onMove)(pid, pfrom, pname, distantKey);
-            });
+            // Commit + show Undo strip immediately; parent swaps this cell to
+            // PendingMoveRow (no 200ms slide delay before Undo appears).
+            runOnJS(onMove)(pid, pfrom, pname, distantKey);
           } else if (e.translationX < -COMMIT_THRESHOLD && hasLeft && closerKey) {
-            tx.value = withTiming(-width, { duration: 200 }, () => {
-              runOnJS(onMove)(pid, pfrom, pname, closerKey);
-            });
+            runOnJS(onMove)(pid, pfrom, pname, closerKey);
           } else if (e.translationX > COMMIT_THRESHOLD && isNetwork) {
             // Filling the dead right-swipe in Network: delete immediately (Undo
             // via the parent snackbar). Slide the card off like a move; hiding
             // the person drops it from the list so it never springs back.
+            // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
             tx.value = withTiming(width, { duration: 200 }, () => {
               runOnJS(onDelete)(person);
             });
