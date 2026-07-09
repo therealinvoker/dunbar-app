@@ -35,6 +35,11 @@ export type ContactsImportState = {
   fraction: number;
   imported: number;
   needsPermission: boolean;
+  /**
+   * Permission permanently denied — UI should open system Settings instead of
+   * re-prompting (which would no-op with no dialog).
+   */
+  needsSettings: boolean;
   unavailable: boolean;
 };
 
@@ -43,6 +48,7 @@ const INITIAL: ContactsImportState = {
   fraction: 0,
   imported: 0,
   needsPermission: false,
+  needsSettings: false,
   unavailable: false,
 };
 
@@ -82,7 +88,16 @@ export function startContactsImport(): void {
         return;
       }
       if (!res.granted) {
-        patch({ status: 'error', needsPermission: true });
+        patch({
+          status: 'error',
+          needsPermission: true,
+          needsSettings: !!res.needsSettings,
+        });
+        return;
+      }
+      if (res.importFailed) {
+        // Granted but import threw — generic error, not permission wording.
+        patch({ status: 'error' });
         return;
       }
       patch({ imported: res.count, fraction: 0.6 });
@@ -95,6 +110,15 @@ export function startContactsImport(): void {
       patch({ status: 'error' });
     }
   })();
+}
+
+/**
+ * After opening system Settings for Contacts, clear `needsSettings` so the next
+ * tap retries `startContactsImport` instead of re-opening Settings.
+ */
+export function contactsSettingsOpened(): void {
+  if (!state.needsSettings) return;
+  patch({ needsSettings: false });
 }
 
 /** Fire-and-forget rescore after Gmail / Calendar / Spreadsheet imports. */

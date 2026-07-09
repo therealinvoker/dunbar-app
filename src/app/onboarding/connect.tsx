@@ -2,7 +2,7 @@ import * as AuthSession from 'expo-auth-session';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Button } from '@/components/Button';
@@ -26,6 +26,7 @@ import { importFromFile } from '@/lib/import-file';
 import { recordInterest } from '@/lib/interest';
 import {
   CONTACTS_IMPORTED_KEY,
+  contactsSettingsOpened,
   rescoreInBackground,
   startContactsImport,
   useContactsImport,
@@ -362,7 +363,11 @@ export default function Connect() {
         : imp.status === 'error'
           ? imp.unavailable
             ? 'Not available on this device'
-            : 'Permission needed — tap to retry'
+            : imp.needsSettings
+              ? 'Open Settings to allow Contacts'
+              : imp.needsPermission
+                ? 'Permission needed — tap to retry'
+                : "Couldn't import contacts — tap to retry"
           : contactsEverImported
             ? 'Connected — tap to refresh'
             : undefined;
@@ -468,6 +473,12 @@ export default function Connect() {
         return;
       }
       case 'contacts':
+        // Permanently denied: system will not re-prompt — open Settings instead.
+        if (imp.status === 'error' && imp.needsSettings) {
+          contactsSettingsOpened();
+          void Linking.openSettings();
+          return;
+        }
         // Non-blocking: imports the full address book then rescores, with
         // progress surfaced via the shared store (handles thousands of rows).
         startContactsImport();

@@ -3,7 +3,14 @@ import * as Contacts from 'expo-contacts/legacy';
 import { Platform } from 'react-native';
 
 import { bulkAddPeople, type CalendarMeeting } from '@/data/repository';
+import {
+  classifyContactsPermission,
+  type ContactsPermissionInput,
+} from '@/lib/contacts-permission';
 import { normalizePhone } from '@/lib/format';
+
+export type { ContactsPermissionClass, ContactsPermissionInput } from '@/lib/contacts-permission';
+export { classifyContactsPermission } from '@/lib/contacts-permission';
 
 export type ImportResult = {
   granted: boolean;
@@ -11,12 +18,23 @@ export type ImportResult = {
   count: number;
   /** true when the platform can't provide this source (e.g. web) */
   unavailable?: boolean;
+  /**
+   * Permission permanently denied (`canAskAgain: false`) — the system will not
+   * show a dialog; the user must enable Contacts in iOS/Android Settings.
+   */
+  needsSettings?: boolean;
+  /**
+   * Permission was granted but fetch/persist threw — not a permission failure.
+   */
+  importFailed?: boolean;
 };
 
 export type CalendarAccess = {
   granted: boolean;
   /** true when the platform can't provide a calendar (e.g. web) */
   unavailable?: boolean;
+  /** Contacts only: permanently denied; open system Settings */
+  needsSettings?: boolean;
 };
 
 const isNative = Platform.OS === 'ios' || Platform.OS === 'android';
@@ -42,8 +60,10 @@ export async function requestCalendarAccess(): Promise<CalendarAccess> {
 export async function getContactsAccess(): Promise<CalendarAccess> {
   if (!isNative) return { granted: false, unavailable: true };
   try {
-    const { status } = await Contacts.getPermissionsAsync();
-    return { granted: status === 'granted' };
+    const permission = await Contacts.getPermissionsAsync();
+    const classified = classifyContactsPermission(permission);
+    if (classified.granted) return { granted: true };
+    return { granted: false, needsSettings: classified.needsSettings };
   } catch {
     return { granted: false };
   }
@@ -121,10 +141,25 @@ type ContactRows = Awaited<ReturnType<typeof Contacts.getContactsAsync>>['data']
  */
 export async function importContacts(limit?: number): Promise<ImportResult> {
   if (!isNative) return { granted: false, count: 0, unavailable: true };
-  try {
-    const { status } = await Contacts.requestPermissionsAsync();
-    if (status !== 'granted') return { granted: false, count: 0 };
 
+  let permission: ContactsPermissionInput;
+  try {
+    permission = await Contacts.requestPermissionsAsync();
+  } catch {
+    // Permission API itself failed — treat as not granted (can still ask).
+    return { granted: false, count: 0, needsSettings: false };
+  }
+
+  const classified = classifyContactsPermission(permission);
+  if (!classified.granted) {
+    return {
+      granted: false,
+      count: 0,
+      needsSettings: classified.needsSettings,
+    };
+  }
+
+  try {
     const fields = [
       Contacts.Fields.Name,
       Contacts.Fields.PhoneNumbers,
@@ -166,6 +201,7 @@ export async function importContacts(limit?: number): Promise<ImportResult> {
     const count = await bulkAddPeople(entries);
     return { granted: true, count };
   } catch {
-    return { granted: false, count: 0 };
+    // Permission succeeded; fetch/persist failed — do not mislabel as permission.
+    return { granted: true, count: 0, importFailed: true };
   }
 }
