@@ -927,9 +927,12 @@ export default function Circles() {
                       }
                       keyExtractor={(p) => circleListKey(p.id, key, pendingMoves)}
                       renderItem={circleRenderers[index]}
-                      // Skip fixed layout while a confirm strip may be collapsing —
-                      // PendingMoveRow animates height and would disagree with ROW_HEIGHT.
-                      getItemLayout={pendingMoves.size > 0 ? undefined : getItemLayout}
+                      // Always on: the confirm strip is a fixed-height fade (no
+                      // height collapse), so it matches ROW_HEIGHT. Dropping this
+                      // while strips are up forced the huge Network list to measure
+                      // on the fly and janked the UI toward a freeze after several
+                      // swipes.
+                      getItemLayout={getItemLayout}
                       initialNumToRender={10}
                       maxToRenderPerBatch={10}
                       windowSize={7}
@@ -1194,17 +1197,16 @@ const PendingMoveRow = memo(function PendingMoveRow({
   const label = pendingMoveLabel(move.from, move.to, ORDER);
   const farther = ORDER.indexOf(move.to) > ORDER.indexOf(move.from);
   const opacity = useSharedValue(1);
-  const height = useSharedValue(CARD_HEIGHT);
-  const marginBottom = useSharedValue(CARD_GAP);
 
-  // Kick off the fade when the hold elapses, resuming from `committedAt` so a
-  // remount doesn't restart it. Removal itself is owned by the parent timer.
+  // Fade only (fixed row height) when the hold elapses, resuming from
+  // `committedAt` so a remount doesn't restart it. Removal is owned by the
+  // parent timer. Keeping the height fixed lets every circle FlatList keep its
+  // `getItemLayout` while strips are up — otherwise measuring the huge Network
+  // list on the fly janks the UI toward a freeze after several swipes.
   useEffect(() => {
     const remaining = pendingHoldRemaining(move.committedAt, PENDING_MOVE_HOLD_MS);
     const fade = () => {
       opacity.value = withTiming(0, { duration: PENDING_MOVE_FADE_MS });
-      height.value = withTiming(0, { duration: PENDING_MOVE_FADE_MS });
-      marginBottom.value = withTiming(0, { duration: PENDING_MOVE_FADE_MS });
     };
     if (remaining === 0) {
       fade();
@@ -1212,18 +1214,15 @@ const PendingMoveRow = memo(function PendingMoveRow({
     }
     const hold = setTimeout(fade, remaining);
     return () => clearTimeout(hold);
-  }, [move.id, move.committedAt, opacity, height, marginBottom]);
+  }, [move.id, move.committedAt, opacity]);
 
   const wrapStyle = useAnimatedStyle(() => ({
     opacity: opacity.value,
-    height: height.value,
-    marginBottom: marginBottom.value,
   }));
 
   return (
     <Animated.View
       style={[styles.pendingWrap, { backgroundColor: meta.tint }, wrapStyle]}
-      layout={LinearTransition.duration(200)}
       accessibilityLabel={`Moving to ${meta.label}. Undo available.`}>
       {farther ? (
         <>
