@@ -1279,6 +1279,7 @@ const CircleContactCard = memo(function CircleContactCard({
   onEnterSelection,
 }: CardProps) {
   const styles = useThemedStyles(makeStyles);
+  const c = useColors();
   const displayName = useDisplayName();
   const tx = useSharedValue(0);
   /** True once a move/delete commit starts so onFinalize won't spring back over the slide-off. */
@@ -1388,23 +1389,27 @@ const CircleContactCard = memo(function CircleContactCard({
         <Animated.View
           style={[
             styles.hint,
-            styles.hintStart,
+            styles.hintRow,
             { backgroundColor: CircleColors[distantKey].tint },
             distantHintStyle,
           ]}>
           <Body style={[styles.hintText, { color: CircleColors[distantKey].color }]}>
             {`→  ${CircleColors[distantKey].label}`}
           </Body>
+          {/* Optimistic Undo label — same layout as PendingMoveRow so it isn't
+              delayed until the post-commit strip mounts. */}
+          <Body style={[styles.hintUndo, { color: c.accent }]}>Undo</Body>
         </Animated.View>
       ) : null}
       {closerKey ? (
         <Animated.View
           style={[
             styles.hint,
-            styles.hintEnd,
+            styles.hintRow,
             { backgroundColor: CircleColors[closerKey].tint },
             closerHintStyle,
           ]}>
+          <Body style={[styles.hintUndo, { color: c.accent }]}>Undo</Body>
           <Body style={[styles.hintText, { color: CircleColors[closerKey].color }]}>
             {`${CircleColors[closerKey].label}  ←`}
           </Body>
@@ -1723,14 +1728,18 @@ const makeStyles = (c: Palette) =>
       justifyContent: 'center',
       paddingHorizontal: Spacing.lg,
     },
-    hintStart: {
-      alignItems: 'flex-start',
-    },
-    hintEnd: {
-      alignItems: 'flex-end',
+    // Match PendingMoveRow: destination label + Undo on opposite edges.
+    hintRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
     },
     hintText: {
       fontSize: 13,
+      fontWeight: '700',
+    },
+    hintUndo: {
+      fontSize: 14,
       fontWeight: '700',
     },
     card: {
