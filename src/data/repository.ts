@@ -1756,15 +1756,22 @@ export async function recomputeAllScores(onProgress?: ScoreProgress): Promise<vo
     });
 
     // Respect manual choices and never auto-place into the inner ring.
+    // Re-check lock at write time via WHERE: a concurrent `setCircle` during a
+    // yield can lock the row after we read `p`, and must not be overwritten.
     const locked = p.circleLocked === 1 || p.circle === 'inner';
     const nextCircle = circleFromScore(score);
     database
       .update(schema.people)
-      .set(
-        locked ? { score } : { score, circle: nextCircle, cadence: CADENCE_FOR_CIRCLE[nextCircle] },
-      )
+      .set({ score })
       .where(eq(schema.people.id, p.id))
       .run();
+    if (!locked) {
+      database
+        .update(schema.people)
+        .set({ circle: nextCircle, cadence: CADENCE_FOR_CIRCLE[nextCircle] })
+        .where(and(eq(schema.people.id, p.id), eq(schema.people.circleLocked, 0)))
+        .run();
+    }
 
     const done = i + 1;
     if (done === people.length || done % PROGRESS_EVERY === 0) {

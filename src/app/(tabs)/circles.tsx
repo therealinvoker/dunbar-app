@@ -15,6 +15,7 @@ import {
 import {
   Gesture,
   GestureDetector,
+  Pressable as GHPressable,
   type GestureType,
 } from 'react-native-gesture-handler';
 import Animated, {
@@ -987,38 +988,42 @@ export default function Circles() {
         {/* Invisible edge hit zones over the list area (below the page header).
             Sit above the FlatList in z-order so near-edge horizontal swipes page
             the carousel instead of dragging a card. Cards are inset by the same
-            width, so the strips only cover empty gutter. Bottom is inset so the
-            strips never cover the undo snackbar / tab bar even if z-order slips. */}
-        <GestureDetector gesture={edgePanLeft}>
-          <View
-            style={[
-              styles.edgeStrip,
-              {
-                width: edgeWidth,
-                left: 0,
-                top: PAGE_HEADER_CLEARANCE,
-                bottom: SNACKBAR_CLEARANCE + TAB_BAR_CLEARANCE,
-              },
-            ]}
-            accessibilityElementsHidden
-            importantForAccessibility="no-hide-descendants"
-          />
-        </GestureDetector>
-        <GestureDetector gesture={edgePanRight}>
-          <View
-            style={[
-              styles.edgeStrip,
-              {
-                width: edgeWidth,
-                right: 0,
-                top: PAGE_HEADER_CLEARANCE,
-                bottom: SNACKBAR_CLEARANCE + TAB_BAR_CLEARANCE,
-              },
-            ]}
-            accessibilityElementsHidden
-            importantForAccessibility="no-hide-descendants"
-          />
-        </GestureDetector>
+            width, so the strips only cover empty gutter. Hidden while a confirm
+            strip is up so Undo taps aren't stolen by the edge pan. */}
+        {pendingMoves.size === 0 && !snack ? (
+          <>
+            <GestureDetector gesture={edgePanLeft}>
+              <View
+                style={[
+                  styles.edgeStrip,
+                  {
+                    width: edgeWidth,
+                    left: 0,
+                    top: PAGE_HEADER_CLEARANCE,
+                    bottom: SNACKBAR_CLEARANCE + TAB_BAR_CLEARANCE,
+                  },
+                ]}
+                accessibilityElementsHidden
+                importantForAccessibility="no-hide-descendants"
+              />
+            </GestureDetector>
+            <GestureDetector gesture={edgePanRight}>
+              <View
+                style={[
+                  styles.edgeStrip,
+                  {
+                    width: edgeWidth,
+                    right: 0,
+                    top: PAGE_HEADER_CLEARANCE,
+                    bottom: SNACKBAR_CLEARANCE + TAB_BAR_CLEARANCE,
+                  },
+                ]}
+                accessibilityElementsHidden
+                importantForAccessibility="no-hide-descendants"
+              />
+            </GestureDetector>
+          </>
+        ) : null}
       </View>
         </>
       )}
@@ -1247,23 +1252,23 @@ const PendingMoveRow = memo(function PendingMoveRow({
       {farther ? (
         <>
           <Body style={[styles.pendingLabel, { color: meta.color }]}>{label}</Body>
-          <Pressable
+          <GHPressable
             onPress={() => onUndo(move.id)}
             hitSlop={12}
             accessibilityRole="button"
             accessibilityLabel={`Undo move to ${meta.label}`}>
             <Body style={[styles.pendingUndo, { color: c.accent }]}>Undo</Body>
-          </Pressable>
+          </GHPressable>
         </>
       ) : (
         <>
-          <Pressable
+          <GHPressable
             onPress={() => onUndo(move.id)}
             hitSlop={12}
             accessibilityRole="button"
             accessibilityLabel={`Undo move to ${meta.label}`}>
             <Body style={[styles.pendingUndo, { color: c.accent }]}>Undo</Body>
-          </Pressable>
+          </GHPressable>
           <Body style={[styles.pendingLabel, { color: meta.color }]}>{label}</Body>
         </>
       )}
@@ -1757,6 +1762,8 @@ const makeStyles = (c: Palette) =>
       justifyContent: 'space-between',
       paddingHorizontal: Spacing.lg,
       overflow: 'hidden',
+      // Above edge strips (zIndex 2) so Undo wins the hit-test while strips are up.
+      zIndex: 5,
     },
     pendingLabel: {
       fontSize: 13,
