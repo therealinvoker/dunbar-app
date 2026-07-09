@@ -15,7 +15,7 @@ type Props = {
   children: React.ReactNode;
   scroll?: boolean;
   contentStyle?: ViewStyle;
-  /** extra bottom padding so content clears the floating tab bar */
+  /** extra bottom padding when the tab bar used to float over content (now in-flow; keep small) */
   tabBarPadding?: boolean;
   /** optional scroll listener (only used when scroll is enabled) */
   onScroll?: (event: NativeSyntheticEvent<NativeScrollEvent>) => void;
@@ -37,7 +37,10 @@ export function Screen({
   const styles = useThemedStyles(makeStyles);
   const insets = useSafeAreaInsets();
   const padTop = insets.top + Spacing.lg;
-  const padBottom = (tabBarPadding ? 96 : Spacing.xl) + insets.bottom;
+  // Tab bar sits in document flow under the screen; only need normal content padding.
+  // `tabBarPadding` is kept for call-site compatibility (was for the old floating bar).
+  void tabBarPadding;
+  const padBottom = Spacing.xl;
 
   if (!scroll) {
     return (

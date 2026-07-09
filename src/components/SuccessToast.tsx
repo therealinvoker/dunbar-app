@@ -40,7 +40,7 @@ export function SuccessToast() {
   if (!toast) return null;
 
   return (
-    <View style={[styles.wrap, { bottom: insets.bottom + 104 }]} pointerEvents="box-none">
+    <View style={[styles.wrap, { bottom: insets.bottom + 72 }]} pointerEvents="box-none">
       <Animated.View
         key={toast.id}
         entering={FadeIn.duration(180)}

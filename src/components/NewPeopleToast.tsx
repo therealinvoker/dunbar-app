@@ -39,7 +39,7 @@ export function NewPeopleToast() {
 
   return (
     <View
-      style={[styles.wrap, { bottom: insets.bottom + 104 }]}
+      style={[styles.wrap, { bottom: insets.bottom + 72 }]}
       pointerEvents="box-none">
       <Pressable style={styles.toast} onPress={open}>
         <View style={styles.dot} />

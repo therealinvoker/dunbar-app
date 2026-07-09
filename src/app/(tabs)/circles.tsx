@@ -79,15 +79,14 @@ const PENDING_MOVE_HOLD_MS = 1400;
 /** Fade + height collapse duration for the pending-move confirm strip. */
 const PENDING_MOVE_FADE_MS = 350;
 /**
- * Height to clear the floating tab bar so bottom-anchored overlays (the merge
- * selection bar and the merge/delete undo snackbar) sit fully above it.
- * The tab bar is ~48pt of content (padding + icon + label) plus the safe-area
- * inset; 64 + inset clears it with a little breathing room.
+ * Height reserved above the in-flow tab bar for bottom-anchored overlays
+ * (merge selection bar, merge/delete undo snackbar). The tab bar no longer
+ * overlays the screen, so this is just breathing room above the bar edge.
  */
-const TAB_BAR_CLEARANCE = 64;
+const TAB_BAR_CLEARANCE = 12;
 /**
  * Snackbar pill height (~padding + one line of text). Edge swipe strips inset
- * from the bottom by this plus tab-bar clearance so they never cover Undo.
+ * from the bottom by this plus a small clearance so they never cover Undo.
  */
 const SNACKBAR_CLEARANCE = 56;
 /** Sized so the diagram's height ~matches the left copy block (eyebrow + count + subtitle). */
@@ -867,7 +866,7 @@ export default function Circles() {
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
           showsVerticalScrollIndicator={false}
-          contentContainerStyle={[styles.resultsContent, { paddingBottom: 96 + insets.bottom }]}
+          contentContainerStyle={[styles.resultsContent, { paddingBottom: Spacing.xl }]}
           ListEmptyComponent={
             <Muted style={styles.noMatch}>No matches for “{query.trim()}”.</Muted>
           }
@@ -976,7 +975,7 @@ export default function Circles() {
                       showsVerticalScrollIndicator={false}
                       contentContainerStyle={{
                         paddingHorizontal: edgeWidth,
-                        paddingBottom: 96 + insets.bottom,
+                        paddingBottom: Spacing.xl,
                       }}
                     />
                   )}
@@ -998,7 +997,7 @@ export default function Circles() {
                 width: edgeWidth,
                 left: 0,
                 top: PAGE_HEADER_CLEARANCE,
-                bottom: TAB_BAR_CLEARANCE + SNACKBAR_CLEARANCE + insets.bottom,
+                bottom: SNACKBAR_CLEARANCE + TAB_BAR_CLEARANCE,
               },
             ]}
             accessibilityElementsHidden
@@ -1013,7 +1012,7 @@ export default function Circles() {
                 width: edgeWidth,
                 right: 0,
                 top: PAGE_HEADER_CLEARANCE,
-                bottom: TAB_BAR_CLEARANCE + SNACKBAR_CLEARANCE + insets.bottom,
+                bottom: SNACKBAR_CLEARANCE + TAB_BAR_CLEARANCE,
               },
             ]}
             accessibilityElementsHidden
@@ -1028,7 +1027,7 @@ export default function Circles() {
       ((selectionSource === 'search' && searching) ||
         (selectionSource === 'circle' && !searching)) ? (
         <View
-          style={[styles.selectionBar, { bottom: TAB_BAR_CLEARANCE + insets.bottom }]}
+          style={[styles.selectionBar, { bottom: TAB_BAR_CLEARANCE }]}
           pointerEvents="box-none">
           <Pressable
             onPress={exitSelection}
@@ -1053,7 +1052,7 @@ export default function Circles() {
         // Match duplicates: wrap=`box-none` so taps around the pill pass through;
         // pill=`auto` so Undo receives presses. zIndex above edge strips (2).
         <View
-          style={[styles.snackbarWrap, { bottom: TAB_BAR_CLEARANCE + insets.bottom }]}
+          style={[styles.snackbarWrap, { bottom: TAB_BAR_CLEARANCE }]}
           pointerEvents="box-none">
           <View style={styles.snackbar} pointerEvents="auto">
             <Body style={styles.snackbarText} numberOfLines={1} pointerEvents="none">
@@ -1369,31 +1368,35 @@ const CircleContactCard = memo(function CircleContactCard({
         })
         .onEnd((e) => {
           if (e.translationX > COMMIT_THRESHOLD && hasRight && distantKey) {
-            // Commit immediately; keep the card at the release offset until the
-            // parent swaps this cell to PendingMoveRow (new list key). Resetting
-            // translateX to 0 here looked like a failed swipe and raced the strip.
+            // Commit + Undo strip immediately, then finish the slide visually.
+            // Delaying onMove until the animation ends dropped commits when the
+            // gesture was interrupted (hung mid-drag, no circle change).
             // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
             committed.value = 1;
             runOnJS(onMove)(pid, pfrom, pname, distantKey, listIndex);
+            // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
+            tx.value = withTiming(width, { duration: 160 });
           } else if (e.translationX < -COMMIT_THRESHOLD && hasLeft && closerKey) {
             committed.value = 1;
             runOnJS(onMove)(pid, pfrom, pname, closerKey, listIndex);
+            tx.value = withTiming(-width, { duration: 160 });
           } else if (e.translationX > COMMIT_THRESHOLD && isNetwork) {
             // Filling the dead right-swipe in Network: delete after the slide-off
             // (Undo via the parent snackbar). Hiding the person drops it from the
             // list so it never springs back.
             committed.value = 1;
             // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
-            tx.value = withTiming(width, { duration: 200 }, () => {
-              runOnJS(onDelete)(person);
+            tx.value = withTiming(width, { duration: 200 }, (finished) => {
+              if (finished) runOnJS(onDelete)(person);
             });
           } else {
+            // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
             tx.value = withSpring(0, { damping: 18, stiffness: 220 });
           }
         })
-        .onFinalize(() => {
-          // Cancel / fail: spring home unless a commit already owns the row.
-          if (committed.value === 0) {
+        .onFinalize((_e, success) => {
+          // Interrupted / cancelled pans must not leave a mid-drag card.
+          if (!success && committed.value === 0) {
             // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
             tx.value = withSpring(0, { damping: 18, stiffness: 220 });
           }

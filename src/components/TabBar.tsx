@@ -22,9 +22,10 @@ const LABELS: Record<string, string> = {
 };
 
 /**
- * Custom bottom tabs. Absolute over each screen; Circles/Today mount full-height
- * RNGH pans underneath, so this bar must sit above them in z-order and use
- * gesture-handler Pressables — RN Pressable loses the hit-test race intermittently.
+ * Custom bottom tabs. Laid out in normal document flow under the screen
+ * content (not `position: 'absolute'`) so Circles/Today full-height pans
+ * never cover the hit targets. Gesture-handler Pressables keep taps in the
+ * same RNGH tree as those pans.
  */
 export function TabBar({ state, navigation }: BottomTabBarProps) {
   const styles = useThemedStyles(makeStyles);
@@ -107,13 +108,6 @@ function SettingsIcon({ active, c }: { active: boolean; c: Palette }) {
 const makeStyles = (c: Palette) =>
   StyleSheet.create({
     wrap: {
-      position: 'absolute',
-      left: 0,
-      right: 0,
-      bottom: 0,
-      // Above Circles/Today full-height pans (and their edge strips at zIndex 2).
-      zIndex: 100,
-      elevation: 100,
       backgroundColor: c.surface,
       borderTopWidth: 1,
       borderTopColor: c.border,

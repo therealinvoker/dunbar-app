@@ -475,7 +475,7 @@ export default function Today() {
         </GestureDetector>
       </View>
 
-      <View style={[styles.dots, { paddingBottom: 96 + insets.bottom }]}>
+      <View style={[styles.dots, { paddingBottom: Spacing.xl }]}>
         {/* Dots track the bounded daily run up to the caught-up card; the feed
             beyond it is infinite, so the caught-up dot stays lit while exploring. */}
         {deck.slice(0, caughtUpIndex + 1).map((item, i) => (
