@@ -1441,7 +1441,7 @@ const makeStyles = (c: Palette) =>
     cardSelected: {
       borderColor: c.accent,
       borderWidth: 1.5,
-      backgroundColor: c.accentWash,
+      backgroundColor: c.surfaceAlt,
     },
     cardInner: {
       flex: 1,
