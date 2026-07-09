@@ -701,6 +701,10 @@ export async function addTouchpoint(personId: string, channel: Channel): Promise
     })
     .where(eq(schema.people.id, personId))
     .run();
+
+  // Match recordSkip: Call/Email/Meeting paths must not rely solely on the
+  // native SQLite change listener for Today celebration / live hydration.
+  bumpVersion();
 }
 
 export type InsightsData = {

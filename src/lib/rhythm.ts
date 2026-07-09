@@ -121,6 +121,17 @@ type Sortable = RhythmInput & { id: string };
 /** Rhythm input plus whether the last-contact anchor is a REAL reach-out. */
 type ContactAware = RhythmInput & { hasRealContact?: boolean };
 
+/** Circles from closest to furthest — used to walk diversity picks. */
+const CIRCLES_BY_RANK: readonly CircleKey[] = (
+  Object.keys(CIRCLE_RANK) as CircleKey[]
+).sort((a, b) => CIRCLE_RANK[a] - CIRCLE_RANK[b]);
+
+/**
+ * Progress delta below which two same-circle people are treated as a near-tie
+ * and broken by a day-salted hash so the winner rotates across calendar days.
+ */
+const NEAR_TIE_EPSILON = 0.1;
+
 /**
  * Whether a person is "cadence-satisfied" for the reconnect feed: they've had a
  * REAL reach-out AND are still comfortably in rhythm (progress below the
@@ -134,9 +145,20 @@ export function isCadenceSatisfied(input: ContactAware): boolean {
   return rhythmProgress(input) < APPROACHING_THRESHOLD;
 }
 
+/** Stable string hash → [0,1). Deterministic; used for day-salted near-tie breaks. */
+export function hashUnit(key: string): number {
+  let h = 2166136261; // FNV-1a
+  for (let i = 0; i < key.length; i++) {
+    h ^= key.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0) / 4294967296;
+}
+
 /**
  * Order people by how much they need a reach-out: closer circles first, then
- * most overdue. Used as the shared comparator for nudges and the weekly list.
+ * most overdue. Used as the shared comparator for drifting (and as the fill
+ * pass base for nudges, which layers day rotation on top).
  */
 function byUrgency(a: Sortable, b: Sortable): number {
   const rankDiff = CIRCLE_RANK[a.circle] - CIRCLE_RANK[b.circle];
@@ -145,19 +167,82 @@ function byUrgency(a: Sortable, b: Sortable): number {
 }
 
 /**
- * The day's ~3 reach-out nudges: due-or-overdue people, closest circles first.
- * A Skip records a neutral touchpoint that resets the rhythm anchor to now, so a
- * skipped person naturally falls below the nudge threshold (progress → 0) and
- * drops out here until their own cadence interval elapses again.
+ * Within one circle: higher progress wins, but near-ties (|Δ| < epsilon) break
+ * via a day-salted hash so the same face doesn't monopolize every day.
+ */
+function byProgressWithDayRotation(a: Sortable, b: Sortable, dayKey: string): number {
+  const progA = rhythmProgress(a);
+  const progB = rhythmProgress(b);
+  if (Math.abs(progA - progB) < NEAR_TIE_EPSILON) {
+    return hashUnit(b.id + dayKey) - hashUnit(a.id + dayKey);
+  }
+  return progB - progA;
+}
+
+/** Urgency with same-circle near-tie day rotation (for nudge fill pass). */
+function byUrgencyWithDay(a: Sortable, b: Sortable, dayKey: string): number {
+  const rankDiff = CIRCLE_RANK[a.circle] - CIRCLE_RANK[b.circle];
+  if (rankDiff !== 0) return rankDiff;
+  return byProgressWithDayRotation(a, b, dayKey);
+}
+
+export type SelectNudgesOptions = {
+  /** Freeze "today" for tests; defaults to `new Date()`. */
+  now?: Date;
+  /** Explicit calendar day key; defaults to `now.toDateString()`. */
+  dayKey?: string;
+};
+
+/**
+ * The day's ~3 reach-out nudges: due-or-overdue people, diversified across
+ * circles then filled by urgency. A Skip records a neutral touchpoint that
+ * resets the rhythm anchor to now, so a skipped person naturally falls below
+ * the nudge threshold (progress → 0) and drops out here until their own
+ * cadence interval elapses again.
+ *
+ * Selection:
+ *  1. Diversity — one most-urgent person per circle (inner→network) until
+ *     `limit` or no more circles with due people.
+ *  2. Fill — remaining slots from leftover due people by urgency (closer
+ *     circle, then higher progress), excluding already picked ids.
+ *  3. Near-tie rotation — within a circle, progress within 0.1 of each other
+ *     breaks via a stable day-salted hash so #1 rotates across days.
  */
 export function selectNudges<T extends Sortable>(
   people: T[],
   limit = 3,
+  options?: SelectNudgesOptions,
 ): T[] {
-  return people
-    .filter((p) => rhythmProgress(p) >= NUDGE_THRESHOLD)
-    .sort(byUrgency)
-    .slice(0, limit);
+  const dayKey =
+    options?.dayKey ?? (options?.now ?? new Date()).toDateString();
+  const due = people.filter((p) => rhythmProgress(p) >= NUDGE_THRESHOLD);
+  const picked: T[] = [];
+  const pickedIds = new Set<string>();
+
+  // Diversity pass: one most-urgent person per circle, closest first.
+  for (const circle of CIRCLES_BY_RANK) {
+    if (picked.length >= limit) break;
+    const candidates = due.filter((p) => p.circle === circle && !pickedIds.has(p.id));
+    if (candidates.length === 0) continue;
+    candidates.sort((a, b) => byProgressWithDayRotation(a, b, dayKey));
+    const best = candidates[0]!;
+    picked.push(best);
+    pickedIds.add(best.id);
+  }
+
+  // Fill pass: remaining slots by pure urgency (with near-tie day rotation).
+  if (picked.length < limit) {
+    const remaining = due
+      .filter((p) => !pickedIds.has(p.id))
+      .sort((a, b) => byUrgencyWithDay(a, b, dayKey));
+    for (const person of remaining) {
+      if (picked.length >= limit) break;
+      picked.push(person);
+      pickedIds.add(person.id);
+    }
+  }
+
+  return picked;
 }
 
 /** "Also worth a hello" — approaching due but not yet a nudge. */

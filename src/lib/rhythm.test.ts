@@ -83,6 +83,77 @@ describe('selectDrifting', () => {
   });
 });
 
+describe('selectNudges', () => {
+  const dueFriends = {
+    id: 'due-friends',
+    circle: 'friends' as const,
+    cadence: 'Monthly' as const,
+    lastContactDays: 10,
+    intervalDays: 10,
+  };
+
+  it('should diversify across circles when due people span inner+close+friends', () => {
+    // Without diversity, three inners would monopolize; with it, each circle
+    // contributes one pick when limit=3.
+    const anotherInner = { ...overdueInner, id: 'another-inner', lastContactDays: 11 };
+    const thirdInner = { ...overdueInner, id: 'third-inner', lastContactDays: 10 };
+    const people = [overdueInner, anotherInner, thirdInner, dueClose, dueFriends];
+
+    const nudges = selectNudges(people, 3);
+    const circles = new Set(nudges.map((p) => p.circle));
+
+    expect(nudges).toHaveLength(3);
+    expect(circles.size).toBeGreaterThan(1);
+    expect(circles).toEqual(new Set(['inner', 'close', 'friends']));
+  });
+
+  it('should still return three inners when only inners are overdue', () => {
+    const innerA = { ...overdueInner, id: 'inner-a', lastContactDays: 15 };
+    const innerB = { ...overdueInner, id: 'inner-b', lastContactDays: 12 };
+    const innerC = { ...overdueInner, id: 'inner-c', lastContactDays: 10 };
+
+    const nudges = selectNudges([innerA, innerB, innerC], 3);
+
+    expect(nudges.map((p) => p.id)).toEqual(['inner-a', 'inner-b', 'inner-c']);
+  });
+
+  it('should rotate same-circle near-ties when dayKey changes', () => {
+    // Progress 1.2 vs 1.15 → |Δ| = 0.05 < 0.1 near-tie epsilon.
+    const alice = { ...overdueInner, id: 'alice', lastContactDays: 12 };
+    const bob = { ...overdueInner, id: 'bob', lastContactDays: 11.5 };
+
+    // Mon → bob wins the salted hash; Thu → alice (verified against FNV).
+    const dayOne = selectNudges([alice, bob], 1, { dayKey: 'Mon Jul 06 2026' });
+    const dayTwo = selectNudges([alice, bob], 1, { dayKey: 'Thu Jul 09 2026' });
+
+    expect(dayOne).toHaveLength(1);
+    expect(dayTwo).toHaveLength(1);
+    expect(dayOne[0]!.id).toBe('bob');
+    expect(dayTwo[0]!.id).toBe('alice');
+  });
+
+  it('should exclude Never-interval people (progress 0)', () => {
+    const never = { ...overdueInner, id: 'never', intervalDays: 0, lastContactDays: 100 };
+
+    const nudges = selectNudges([never, dueClose], 3);
+
+    expect(nudges.map((p) => p.id)).toEqual(['due-close']);
+  });
+
+  it('should fill remaining slots by urgency after the diversity pass', () => {
+    // Only two circles due → diversity takes one each; fill adds the second
+    // overdue inner so limit=3 is still met.
+    const secondInner = { ...overdueInner, id: 'second-inner', lastContactDays: 11 };
+    const people = [overdueInner, secondInner, dueClose];
+
+    const nudges = selectNudges(people, 3);
+
+    expect(nudges).toHaveLength(3);
+    expect(nudges.map((p) => p.circle).filter((c) => c === 'inner')).toHaveLength(2);
+    expect(nudges.some((p) => p.circle === 'close')).toBe(true);
+  });
+});
+
 // Feed fixtures share a 10-day interval so progress reads directly as
 // lastContactDays/10: 1d ⇒ 0.1 (in rhythm), 4d ⇒ 0.4 (in rhythm), 6d ⇒ 0.6
 // (approaching / due-soon), 15d ⇒ 1.5 (overdue).
