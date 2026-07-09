@@ -59,6 +59,7 @@ import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { cadenceLabel, formatPhonePretty, relativeDayLabel } from '@/lib/format';
 import { edgeSwipeWidth, pageFromOffset } from '@/lib/pager';
 import {
+  circleListKey,
   pendingMoveLabel,
   removePendingMove,
   upsertPendingMove,
@@ -203,7 +204,8 @@ export default function Circles() {
   const edgeWidth = edgeSwipeWidth(W);
 
   // One reusable undo snackbar for merge + Network delete. Circle moves commit
-  // immediately via `setCircle` and show an inline confirm strip (`pendingMoves`).
+  // immediately via `setCircle` and show an inline confirm strip (`pendingMoves`);
+  // strip state is registered before the circle write so the first paint includes Undo.
   const [snack, setSnack] = useState<Snack | null>(null);
   const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -520,11 +522,11 @@ export default function Circles() {
     [clearPendingTimer],
   );
 
-  // Swipe commit: write the new circle immediately, then show the source-list
-  // confirm strip with Undo. Dissolve only clears the strip (no second setCircle).
+  // Swipe commit: register the source-list confirm strip first so the first
+  // paint includes Undo, then write the new circle. Dissolve only clears the
+  // strip (no second setCircle).
   const onMoveCommit = useCallback(
     (id: string, from: CircleKey, name: string, target: CircleKey) => {
-      void setCircle(id, target);
       clearPendingTimer(id);
       setDissolvingIds((prev) => {
         if (!prev.has(id)) return prev;
@@ -535,6 +537,7 @@ export default function Circles() {
       setPendingMoves((prev) =>
         upsertPendingMove(prev, { id, from, to: target, name }),
       );
+      void setCircle(id, target);
       pendingTimersRef.current.set(
         id,
         setTimeout(() => beginDissolve(id), PENDING_MOVE_HOLD_MS),
@@ -962,7 +965,7 @@ export default function Circles() {
                           ? { selected, pendingMoves, dissolvingIds }
                           : null
                       }
-                      keyExtractor={keyOf}
+                      keyExtractor={(p) => circleListKey(p.id, key, pendingMoves)}
                       renderItem={circleRenderers[index]}
                       // Skip fixed layout while a confirm strip may be collapsing —
                       // PendingMoveRow animates height and would disagree with ROW_HEIGHT.
@@ -1325,6 +1328,8 @@ const CircleContactCard = memo(function CircleContactCard({
   const styles = useThemedStyles(makeStyles);
   const displayName = useDisplayName();
   const tx = useSharedValue(0);
+  /** True once a move/delete commit starts so onFinalize won't spring back over the slide-off. */
+  const committed = useSharedValue(0);
 
   const hasLeft = closerKey !== null;
   const hasRight = distantKey !== null;
@@ -1346,6 +1351,10 @@ const CircleContactCard = memo(function CircleContactCard({
         .enabled(!selectionMode)
         .activeOffsetX([-14, 14])
         .failOffsetY([-12, 12])
+        .onBegin(() => {
+          // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
+          committed.value = 0;
+        })
         .onUpdate((e) => {
           let x = e.translationX;
           // Rubber-band when there's no circle to move to on that side.
@@ -1356,24 +1365,37 @@ const CircleContactCard = memo(function CircleContactCard({
         })
         .onEnd((e) => {
           if (e.translationX > COMMIT_THRESHOLD && hasRight && distantKey) {
-            // Commit + show Undo strip immediately; parent swaps this cell to
-            // PendingMoveRow (no 200ms slide delay before Undo appears).
-            runOnJS(onMove)(pid, pfrom, pname, distantKey);
-          } else if (e.translationX < -COMMIT_THRESHOLD && hasLeft && closerKey) {
-            runOnJS(onMove)(pid, pfrom, pname, closerKey);
-          } else if (e.translationX > COMMIT_THRESHOLD && isNetwork) {
-            // Filling the dead right-swipe in Network: delete immediately (Undo
-            // via the parent snackbar). Slide the card off like a move; hiding
-            // the person drops it from the list so it never springs back.
+            // Commit + Undo strip immediately, and finish the slide visually so a
+            // recycled native view never hangs mid-drag when the row swaps.
             // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
+            committed.value = 1;
+            runOnJS(onMove)(pid, pfrom, pname, distantKey);
+            // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
+            tx.value = withTiming(width, { duration: 180 });
+          } else if (e.translationX < -COMMIT_THRESHOLD && hasLeft && closerKey) {
+            committed.value = 1;
+            runOnJS(onMove)(pid, pfrom, pname, closerKey);
+            tx.value = withTiming(-width, { duration: 180 });
+          } else if (e.translationX > COMMIT_THRESHOLD && isNetwork) {
+            // Filling the dead right-swipe in Network: delete after the slide-off
+            // (Undo via the parent snackbar). Hiding the person drops it from the
+            // list so it never springs back.
+            committed.value = 1;
             tx.value = withTiming(width, { duration: 200 }, () => {
               runOnJS(onDelete)(person);
             });
           } else {
             tx.value = withSpring(0, { damping: 18, stiffness: 220 });
           }
+        })
+        .onFinalize(() => {
+          // Cancel / fail: spring home unless a commit already owns the animation.
+          if (committed.value === 0) {
+            // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
+            tx.value = withSpring(0, { damping: 18, stiffness: 220 });
+          }
         }),
-    [hasLeft, hasRight, closerKey, distantKey, pid, pname, pfrom, isNetwork, onMove, onDelete, person, pagerRef, width, tx, selectionMode],
+    [hasLeft, hasRight, closerKey, distantKey, pid, pname, pfrom, isNetwork, onMove, onDelete, person, pagerRef, width, tx, committed, selectionMode],
   );
 
   const cardStyle = useAnimatedStyle(() => ({

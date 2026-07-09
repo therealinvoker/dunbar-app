@@ -53,3 +53,18 @@ export function removePendingMove(
   next.delete(id);
   return next;
 }
+
+/**
+ * FlatList key for a circle row. Pending confirm strips use a distinct key so
+ * React Native does not recycle the mid-swipe contact-card native view (and its
+ * stuck `translateX`) into the Undo strip.
+ */
+export function circleListKey(
+  id: string,
+  circleKey: CircleKey,
+  pendingMoves: ReadonlyMap<string, PendingMove>,
+): string {
+  const pending = pendingMoves.get(id);
+  if (pending && pending.from === circleKey) return `pending:${id}`;
+  return id;
+}

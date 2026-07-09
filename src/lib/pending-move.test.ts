@@ -1,6 +1,7 @@
 /// <reference types="jest" />
 
 import {
+  circleListKey,
   isMovingFarther,
   pendingMoveLabel,
   removePendingMove,
@@ -82,5 +83,34 @@ describe('upsertPendingMove / removePendingMove', () => {
     const result = removePendingMove(empty, 'missing');
 
     expect(result).toBe(empty);
+  });
+});
+
+describe('circleListKey', () => {
+  const move: PendingMove = {
+    id: 'a',
+    from: 'close',
+    to: 'inner',
+    name: 'Ada',
+  };
+
+  it('should prefix pending when the id has a strip in this circle', () => {
+    const pending = upsertPendingMove(new Map(), move);
+    const key = circleListKey('a', 'close', pending);
+
+    expect(key).toBe('pending:a');
+  });
+
+  it('should return the plain id in the destination circle', () => {
+    const pending = upsertPendingMove(new Map(), move);
+    const key = circleListKey('a', 'inner', pending);
+
+    expect(key).toBe('a');
+  });
+
+  it('should return the plain id when there is no pending move', () => {
+    const key = circleListKey('a', 'close', new Map());
+
+    expect(key).toBe('a');
   });
 });
