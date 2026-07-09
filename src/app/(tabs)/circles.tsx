@@ -58,6 +58,12 @@ import { useFirstRunHints } from '@/hooks/use-onboarding-hints';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { cadenceLabel, formatPhonePretty, relativeDayLabel } from '@/lib/format';
 import { edgeSwipeWidth, pageFromOffset } from '@/lib/pager';
+import {
+  pendingMoveLabel,
+  removePendingMove,
+  upsertPendingMove,
+  type PendingMove,
+} from '@/lib/pending-move';
 import { addSelection, toggleSelection } from '@/lib/selection';
 import type { HideUndo, MergeUndo } from '@/data/repository';
 import type { Person } from '@/data/types';
@@ -66,9 +72,13 @@ import type { Person } from '@/data/types';
 const ORDER: readonly CircleKey[] = CIRCLE_KEYS;
 
 const UNDO_MS = 4000;
+/** How long the destination confirm strip stays fully visible before dissolving. */
+const PENDING_MOVE_HOLD_MS = 1800;
+/** Fade + height collapse duration for the pending-move confirm strip. */
+const PENDING_MOVE_FADE_MS = 350;
 /**
  * Height to clear the floating tab bar so bottom-anchored overlays (the merge
- * selection bar and the move/merge/delete undo snackbar) sit fully above it.
+ * selection bar and the merge/delete undo snackbar) sit fully above it.
  * The tab bar is ~48pt of content (padding + icon + label) plus the safe-area
  * inset; 64 + inset clears it with a little breathing room.
  */
@@ -163,13 +173,12 @@ function playPeek(sv: SharedValue<number>, peek: number, delayMs: number): void 
 type SelectionSource = 'search' | 'circle';
 
 /**
- * The single undo snackbar's payload. `move` reverses one circle change; `merge`
- * reverses a multi-select merge (from search or a circle list); `delete` reverses
- * a Network right-swipe removal — both `merge` and `delete` via a
- * repository-captured snapshot.
+ * The single undo snackbar's payload. Circle moves use an inline confirm strip
+ * (see `pendingMoves`) instead of this toast. `merge` reverses a multi-select
+ * merge (from search or a circle list); `delete` reverses a Network right-swipe
+ * removal — both via a repository-captured snapshot.
  */
 type Snack =
-  | { kind: 'move'; id: string; name: string; from: CircleKey; to: CircleKey }
   | { kind: 'merge'; undo: MergeUndo; count: number }
   // `undo` is null for the instant window between the optimistic slide-off and
   // the deferred DB hide resolving; the payload is attached once it does (like
@@ -193,12 +202,29 @@ export default function Circles() {
   // so edge swipes never land on a contact drag.
   const edgeWidth = edgeSwipeWidth(W);
 
-  // One reusable undo snackbar drives every flow: a circle-move undo, a search
-  // multi-select merge undo, and a Network right-swipe delete undo. They never
-  // truly coexist, so one slot + one timer keeps the toast styling and
-  // non-blocking behaviour identical across all three.
+  // One reusable undo snackbar for merge + Network delete. Circle moves defer
+  // `setCircle` and show an inline confirm strip (`pendingMoves`) instead.
   const [snack, setSnack] = useState<Snack | null>(null);
   const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Swiped circle moves waiting on the inline Undo strip. Keyed by person id so
+  // several can be pending at once; `setCircle` runs only when a strip dissolves.
+  const [pendingMoves, setPendingMoves] = useState<Map<string, PendingMove>>(
+    () => new Map(),
+  );
+  // Timers / dissolve callbacks read the latest map without re-binding closures.
+  const pendingMovesRef = useRef(pendingMoves);
+  useEffect(() => {
+    pendingMovesRef.current = pendingMoves;
+  }, [pendingMoves]);
+
+  // After a strip dissolves and `setCircle` fires, bridge until `people` reflects
+  // the new circle — otherwise the card flickers back in the source list for one
+  // frame. Value is the destination circle; drop the id once `person.circle`
+  // matches (or the person is gone).
+  const [committedMoves, setCommittedMoves] = useState<Map<string, CircleKey>>(
+    () => new Map(),
+  );
 
   // Ids optimistically dropped from the visible lists the instant a Network
   // right-swipe commits, so the card leaves and its siblings glide up without
@@ -290,6 +316,8 @@ export default function Circles() {
   );
 
   // Single pass: bucket everyone by circle so we don't refilter per page.
+  // Committed moves (dissolve finished, store not yet refreshed) are omitted from
+  // their stale source circle so the row doesn't flash back after the strip goes.
   const { byCircle, counts } = useMemo(() => {
     const map = {
       inner: [],
@@ -298,7 +326,11 @@ export default function Circles() {
       acquaintances: [],
       network: [],
     } as Record<CircleKey, Person[]>;
-    for (const p of visiblePeople) (map[p.circle] ?? map.network).push(p);
+    for (const p of visiblePeople) {
+      const dest = committedMoves.get(p.id);
+      if (dest && p.circle !== dest) continue;
+      (map[p.circle] ?? map.network).push(p);
+    }
     const counts = {} as Record<CircleKey, number>;
     // Sort each circle's members alphabetically by their display name (respecting
     // the user's name-order preference), case-insensitive, before they render.
@@ -309,7 +341,7 @@ export default function Circles() {
       counts[k] = map[k].length;
     }
     return { byCircle: map, counts };
-  }, [visiblePeople, displayName]);
+  }, [visiblePeople, displayName, committedMoves]);
 
   // Once the deferred hide lands and the person genuinely leaves `people`, forget
   // their id — the row stays gone because the source list no longer contains it,
@@ -324,6 +356,23 @@ export default function Circles() {
       const next = new Set<string>();
       for (const id of prev) {
         if (present.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [people]);
+
+  // Drop committed-move bridges once the store shows the destination circle.
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- prune committed moves when people catches up
+    setCommittedMoves((prev) => {
+      if (prev.size === 0) return prev;
+      const byId = new Map(people.map((p) => [p.id, p]));
+      let changed = false;
+      const next = new Map<string, CircleKey>();
+      for (const [id, to] of prev) {
+        const person = byId.get(id);
+        if (person && person.circle !== to) next.set(id, to);
         else changed = true;
       }
       return changed ? next : prev;
@@ -395,12 +444,99 @@ export default function Circles() {
     [onOpen, selectionMode, selectionSource, selected, toggleSelect, enterSearchSelection],
   );
 
-  const onMove = useCallback(
+  // Timers for each pending move (hold → fade → commit). Cleared on Undo / unmount.
+  const pendingTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  // Ids whose confirm strip is mid-dissolve (opacity/height collapsing before commit).
+  const [dissolvingIds, setDissolvingIds] = useState<Set<string>>(() => new Set());
+
+  const clearPendingTimer = useCallback((id: string) => {
+    const t = pendingTimersRef.current.get(id);
+    if (t) {
+      clearTimeout(t);
+      pendingTimersRef.current.delete(id);
+    }
+  }, []);
+
+  const commitPendingMove = useCallback(
+    (id: string) => {
+      const move = pendingMovesRef.current.get(id);
+      if (!move) return;
+      void setCircle(move.id, move.to);
+      clearPendingTimer(id);
+      setPendingMoves((prev) => removePendingMove(prev, id));
+      setCommittedMoves((prev) => {
+        const next = new Map(prev);
+        next.set(id, move.to);
+        return next;
+      });
+      setDissolvingIds((prev) => {
+        if (!prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+    },
+    [clearPendingTimer],
+  );
+
+  const beginDissolve = useCallback(
+    (id: string) => {
+      if (!pendingMovesRef.current.has(id)) return;
+      setDissolvingIds((prev) => {
+        if (prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.add(id);
+        return next;
+      });
+      clearPendingTimer(id);
+      pendingTimersRef.current.set(
+        id,
+        setTimeout(() => commitPendingMove(id), PENDING_MOVE_FADE_MS),
+      );
+    },
+    [clearPendingTimer, commitPendingMove],
+  );
+
+  const cancelPendingMove = useCallback(
+    (id: string) => {
+      clearPendingTimer(id);
+      setPendingMoves((prev) => removePendingMove(prev, id));
+      setDissolvingIds((prev) => {
+        if (!prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+    },
+    [clearPendingTimer],
+  );
+
+  // Register a pending move after the card slides off. Do not touch the DB yet —
+  // Undo cancels instantly; dissolve completion calls `setCircle`.
+  const onMovePending = useCallback(
     (id: string, from: CircleKey, name: string, target: CircleKey) => {
-      void setCircle(id, target);
-      setSnack({ kind: 'move', id, name, from, to: target });
-      if (undoTimer.current) clearTimeout(undoTimer.current);
-      undoTimer.current = setTimeout(() => setSnack(null), UNDO_MS);
+      clearPendingTimer(id);
+      setDissolvingIds((prev) => {
+        if (!prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+      setPendingMoves((prev) =>
+        upsertPendingMove(prev, { id, from, to: target, name }),
+      );
+      pendingTimersRef.current.set(
+        id,
+        setTimeout(() => beginDissolve(id), PENDING_MOVE_HOLD_MS),
+      );
+    },
+    [clearPendingTimer, beginDissolve],
+  );
+
+  useEffect(
+    () => () => {
+      for (const t of pendingTimersRef.current.values()) clearTimeout(t);
+      pendingTimersRef.current.clear();
     },
     [],
   );
@@ -434,8 +570,7 @@ export default function Circles() {
   );
 
   const handleUndo = useCallback(() => {
-    if (snack?.kind === 'move') void setCircle(snack.id, snack.from);
-    else if (snack?.kind === 'merge') void undoMerge(snack.undo);
+    if (snack?.kind === 'merge') void undoMerge(snack.undo);
     else if (snack?.kind === 'delete') {
       // Bring the optimistically-removed card back first, then reverse the DB
       // hide if it already landed (undo payload attached). If the hide is still
@@ -569,33 +704,48 @@ export default function Circles() {
       closerKey: CircleKey | null,
       distantKey: CircleKey | null,
       hintTx?: SharedValue<number>,
-    ) => (
-      <CircleContactCard
-        person={info.item}
-        closerKey={closerKey}
-        distantKey={distantKey}
-        pagerRef={pagerRef}
-        width={W}
-        onOpen={onOpen}
-        onMove={onMove}
-        onDelete={onDelete}
-        hintTx={hintTx}
-        selectionMode={selectionMode && selectionSource === 'circle'}
-        selected={selected.has(info.item.id)}
-        onToggle={toggleSelect}
-        onEnterSelection={enterCircleSelection}
-      />
-    ),
+    ) => {
+      const pending = pendingMoves.get(info.item.id);
+      if (pending && pending.from === info.item.circle) {
+        return (
+          <PendingMoveRow
+            move={pending}
+            dissolving={dissolvingIds.has(pending.id)}
+            onUndo={cancelPendingMove}
+          />
+        );
+      }
+      return (
+        <CircleContactCard
+          person={info.item}
+          closerKey={closerKey}
+          distantKey={distantKey}
+          pagerRef={pagerRef}
+          width={W}
+          onOpen={onOpen}
+          onMove={onMovePending}
+          onDelete={onDelete}
+          hintTx={hintTx}
+          selectionMode={selectionMode && selectionSource === 'circle'}
+          selected={selected.has(info.item.id)}
+          onToggle={toggleSelect}
+          onEnterSelection={enterCircleSelection}
+        />
+      );
+    },
     [
       W,
       onOpen,
-      onMove,
+      onMovePending,
       onDelete,
       selectionMode,
       selectionSource,
       selected,
       toggleSelect,
       enterCircleSelection,
+      pendingMoves,
+      dissolvingIds,
+      cancelPendingMove,
     ],
   );
 
@@ -794,10 +944,16 @@ export default function Circles() {
                   ) : (
                     <FlatList
                       data={members}
-                      extraData={selectionMode ? selected : null}
+                      extraData={
+                        selectionMode || pendingMoves.size > 0
+                          ? { selected, pendingMoves, dissolvingIds }
+                          : null
+                      }
                       keyExtractor={keyOf}
                       renderItem={circleRenderers[index]}
-                      getItemLayout={getItemLayout}
+                      // Skip fixed layout while a confirm strip may be collapsing —
+                      // PendingMoveRow animates height and would disagree with ROW_HEIGHT.
+                      getItemLayout={pendingMoves.size > 0 ? undefined : getItemLayout}
                       initialNumToRender={10}
                       maxToRenderPerBatch={10}
                       windowSize={7}
@@ -890,11 +1046,9 @@ export default function Circles() {
           pointerEvents="box-none">
           <View style={styles.snackbar} pointerEvents="auto">
             <Body style={styles.snackbarText} numberOfLines={1} pointerEvents="none">
-              {snack.kind === 'move'
-                ? `Moved ${displayName(snack.name)} to ${CircleColors[snack.to].label}`
-                : snack.kind === 'delete'
-                  ? `Removed ${displayName(snack.name)}`
-                  : `Merged ${snack.count} contacts`}
+              {snack.kind === 'delete'
+                ? `Removed ${displayName(snack.name)}`
+                : `Merged ${snack.count} contacts`}
             </Body>
             <Pressable onPress={handleUndo} hitSlop={8} accessibilityRole="button">
               <Body style={styles.snackbarAction}>Undo</Body>
@@ -1039,6 +1193,74 @@ const SearchResultRow = memo(function SearchResultRow({
   a.person.phone === b.person.phone &&
   a.person.channelLabel === b.person.channelLabel);
 
+/**
+ * Full-opacity confirm strip shown after a card slides off a circle move.
+ * Holds briefly with destination tint + Undo, then dissolves; parent commits
+ * `setCircle` when the fade finishes (or cancels on Undo without touching the DB).
+ */
+const PendingMoveRow = memo(function PendingMoveRow({
+  move,
+  dissolving,
+  onUndo,
+}: {
+  move: PendingMove;
+  dissolving: boolean;
+  onUndo: (id: string) => void;
+}) {
+  const styles = useThemedStyles(makeStyles);
+  const c = useColors();
+  const meta = CircleColors[move.to];
+  const label = pendingMoveLabel(move.from, move.to, ORDER);
+  const farther = ORDER.indexOf(move.to) > ORDER.indexOf(move.from);
+  const opacity = useSharedValue(1);
+  const height = useSharedValue(CARD_HEIGHT);
+  const marginBottom = useSharedValue(CARD_GAP);
+
+  useEffect(() => {
+    if (!dissolving) return;
+    opacity.value = withTiming(0, { duration: PENDING_MOVE_FADE_MS });
+    height.value = withTiming(0, { duration: PENDING_MOVE_FADE_MS });
+    marginBottom.value = withTiming(0, { duration: PENDING_MOVE_FADE_MS });
+  }, [dissolving, opacity, height, marginBottom]);
+
+  const wrapStyle = useAnimatedStyle(() => ({
+    opacity: opacity.value,
+    height: height.value,
+    marginBottom: marginBottom.value,
+  }));
+
+  return (
+    <Animated.View
+      style={[styles.pendingWrap, { backgroundColor: meta.tint }, wrapStyle]}
+      layout={LinearTransition.duration(200)}
+      accessibilityLabel={`Moving to ${meta.label}. Undo available.`}>
+      {farther ? (
+        <>
+          <Body style={[styles.pendingLabel, { color: meta.color }]}>{label}</Body>
+          <Pressable
+            onPress={() => onUndo(move.id)}
+            hitSlop={12}
+            accessibilityRole="button"
+            accessibilityLabel={`Undo move to ${meta.label}`}>
+            <Body style={[styles.pendingUndo, { color: c.accent }]}>Undo</Body>
+          </Pressable>
+        </>
+      ) : (
+        <>
+          <Pressable
+            onPress={() => onUndo(move.id)}
+            hitSlop={12}
+            accessibilityRole="button"
+            accessibilityLabel={`Undo move to ${meta.label}`}>
+            <Body style={[styles.pendingUndo, { color: c.accent }]}>Undo</Body>
+          </Pressable>
+          <Body style={[styles.pendingLabel, { color: meta.color }]}>{label}</Body>
+        </>
+      )}
+    </Animated.View>
+  );
+});
+
 type CardProps = {
   person: Person;
   /** circle one step closer (left neighbour) — drag LEFT target, or null at the edge. */
@@ -1048,6 +1270,7 @@ type CardProps = {
   pagerRef: React.MutableRefObject<GestureType | undefined>;
   width: number;
   onOpen: (p: Person) => void;
+  /** Registers a deferred circle move (inline Undo strip); does not write the DB yet. */
   onMove: (id: string, from: CircleKey, name: string, target: CircleKey) => void;
   onDelete: (p: Person) => void;
   /**
@@ -1466,6 +1689,24 @@ const makeStyles = (c: Palette) =>
       height: CARD_HEIGHT,
       marginBottom: CARD_GAP,
       justifyContent: 'center',
+    },
+    pendingWrap: {
+      height: CARD_HEIGHT,
+      marginBottom: CARD_GAP,
+      borderRadius: Radius.lg,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      paddingHorizontal: Spacing.lg,
+      overflow: 'hidden',
+    },
+    pendingLabel: {
+      fontSize: 13,
+      fontWeight: '700',
+    },
+    pendingUndo: {
+      fontSize: 14,
+      fontWeight: '700',
     },
     hint: {
       position: 'absolute',
