@@ -452,10 +452,45 @@ export default function Circles() {
     [onOpen, selectionMode, selectionSource, selected, toggleSelect, enterSearchSelection],
   );
 
-  // Strip finished dissolving — DB already updated on swipe; just drop confirm UI.
-  // Each `PendingMoveRow` owns its hold/fade timers and calls this when done.
+  // Drop the confirm strip UI (DB already updated on swipe).
   const clearPendingStrip = useCallback((id: string) => {
     setPendingMoves((prev) => removePendingMove(prev, id));
+  }, []);
+
+  // Authoritative dissolve timers, keyed by person id and held in a ref so they
+  // survive re-renders / FlatList row remounts. The PendingMoveRow only handles
+  // the fade animation; the PARENT owns removal so a strip can never get stuck
+  // open just because its row unmounted mid-fade. Reconciled on every change:
+  // schedule removal for newly-pending ids (resuming from `committedAt`), and
+  // cancel timers for ids that were undone / already removed.
+  const dismissTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  useEffect(() => {
+    const timers = dismissTimersRef.current;
+    for (const [id, move] of pendingMoves) {
+      if (timers.has(id)) continue;
+      const delay = pendingHoldRemaining(move.committedAt, PENDING_MOVE_HOLD_MS) + PENDING_MOVE_FADE_MS;
+      timers.set(
+        id,
+        setTimeout(() => {
+          timers.delete(id);
+          clearPendingStrip(id);
+        }, delay),
+      );
+    }
+    for (const id of [...timers.keys()]) {
+      if (!pendingMoves.has(id)) {
+        clearTimeout(timers.get(id));
+        timers.delete(id);
+      }
+    }
+  }, [pendingMoves, clearPendingStrip]);
+
+  useEffect(() => {
+    const timers = dismissTimersRef.current;
+    return () => {
+      for (const t of timers.values()) clearTimeout(t);
+      timers.clear();
+    };
   }, []);
 
   // Undo: reverse the already-committed move and drop the confirm strip.
@@ -653,13 +688,7 @@ export default function Circles() {
       const pending = pendingMoves.get(info.item.id);
       // Confirm strip only in the source circle; destination shows the normal card.
       if (pending && pending.from === circleKey) {
-        return (
-          <PendingMoveRow
-            move={pending}
-            onUndo={cancelPendingMove}
-            onDismiss={clearPendingStrip}
-          />
-        );
+        return <PendingMoveRow move={pending} onUndo={cancelPendingMove} />;
       }
       return (
         <CircleContactCard
@@ -692,7 +721,6 @@ export default function Circles() {
       enterCircleSelection,
       pendingMoves,
       cancelPendingMove,
-      clearPendingStrip,
     ],
   );
 
@@ -1146,19 +1174,19 @@ const SearchResultRow = memo(function SearchResultRow({
   a.person.channelLabel === b.person.channelLabel);
 
 /**
- * Confirm strip shown in the source circle after a move commits. Owns its own
- * hold → fade → dismiss timer so parent re-renders / FlatList recycling can't
- * leave a stuck strip after several moves. Undo reverses via `setCircle` back
- * to `from`; dismiss only clears the strip (DB already updated).
+ * Confirm strip shown in the source circle after a move commits. Handles ONLY
+ * the fade/collapse animation — the parent (`dismissTimersRef`) authoritatively
+ * removes the strip on a ref-held timer, so a row remounting mid-fade can never
+ * leave a strip stuck open. The fade start is timestamp-anchored to `committedAt`
+ * so a remount resumes the countdown instead of restarting it. Undo reverses via
+ * `setCircle` back to `from`.
  */
 const PendingMoveRow = memo(function PendingMoveRow({
   move,
   onUndo,
-  onDismiss,
 }: {
   move: PendingMove;
   onUndo: (id: string) => void;
-  onDismiss: (id: string) => void;
 }) {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
@@ -1168,31 +1196,23 @@ const PendingMoveRow = memo(function PendingMoveRow({
   const opacity = useSharedValue(1);
   const height = useSharedValue(CARD_HEIGHT);
   const marginBottom = useSharedValue(CARD_GAP);
-  const [dissolving, setDissolving] = useState(false);
-  const dismissedRef = useRef(false);
 
-  // Timestamp-anchored hold: derive the remaining time from `committedAt` so a
-  // remount (FlatList recycling / a background-sync re-render) resumes the
-  // countdown instead of restarting it — the bug that left strips stuck open.
+  // Kick off the fade when the hold elapses, resuming from `committedAt` so a
+  // remount doesn't restart it. Removal itself is owned by the parent timer.
   useEffect(() => {
-    dismissedRef.current = false;
     const remaining = pendingHoldRemaining(move.committedAt, PENDING_MOVE_HOLD_MS);
-    const hold = setTimeout(() => setDissolving(true), remaining);
+    const fade = () => {
+      opacity.value = withTiming(0, { duration: PENDING_MOVE_FADE_MS });
+      height.value = withTiming(0, { duration: PENDING_MOVE_FADE_MS });
+      marginBottom.value = withTiming(0, { duration: PENDING_MOVE_FADE_MS });
+    };
+    if (remaining === 0) {
+      fade();
+      return;
+    }
+    const hold = setTimeout(fade, remaining);
     return () => clearTimeout(hold);
-  }, [move.id, move.committedAt]);
-
-  useEffect(() => {
-    if (!dissolving) return;
-    opacity.value = withTiming(0, { duration: PENDING_MOVE_FADE_MS });
-    height.value = withTiming(0, { duration: PENDING_MOVE_FADE_MS });
-    marginBottom.value = withTiming(0, { duration: PENDING_MOVE_FADE_MS });
-    const done = setTimeout(() => {
-      if (dismissedRef.current) return;
-      dismissedRef.current = true;
-      onDismiss(move.id);
-    }, PENDING_MOVE_FADE_MS);
-    return () => clearTimeout(done);
-  }, [dissolving, opacity, height, marginBottom, onDismiss, move.id]);
+  }, [move.id, move.committedAt, opacity, height, marginBottom]);
 
   const wrapStyle = useAnimatedStyle(() => ({
     opacity: opacity.value,
