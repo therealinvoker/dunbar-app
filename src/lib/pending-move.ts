@@ -3,12 +3,17 @@ import { CIRCLE_KEYS, CircleColors, type CircleKey } from '@/constants/theme';
 /**
  * A circle move with an inline Undo strip. The DB already reflects `to`;
  * the strip is confirm UI only (Undo calls `setCircle` back to `from`).
+ *
+ * `fromIndex` keeps the ghost strip in the source list’s original slot so the
+ * row does not jump to the top (which remounts FlatList cells mid-swipe).
  */
 export type PendingMove = {
   id: string;
   from: CircleKey;
   to: CircleKey;
   name: string;
+  /** Index in the source circle list at commit time. */
+  fromIndex: number;
 };
 
 /** True when `to` is farther out than `from` on the closest→distant axis. */
@@ -67,4 +72,19 @@ export function circleListKey(
   const pending = pendingMoves.get(id);
   if (pending && pending.from === circleKey) return `pending:${id}`;
   return id;
+}
+
+/**
+ * Insert a source-circle ghost row at the index captured when the swipe
+ * committed, clamped into the current list length.
+ */
+export function insertPendingGhost<T>(
+  list: T[],
+  ghost: T,
+  fromIndex: number,
+): T[] {
+  const idx = Math.max(0, Math.min(Math.floor(fromIndex), list.length));
+  const next = list.slice();
+  next.splice(idx, 0, ghost);
+  return next;
 }

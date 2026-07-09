@@ -2,6 +2,7 @@
 
 import {
   circleListKey,
+  insertPendingGhost,
   isMovingFarther,
   pendingMoveLabel,
   removePendingMove,
@@ -38,33 +39,32 @@ describe('pendingMoveLabel', () => {
 });
 
 describe('upsertPendingMove / removePendingMove', () => {
-  // Pending entries are confirm-strip state only; setCircle already ran on swipe.
   const moveA: PendingMove = {
     id: 'a',
-    from: 'inner',
-    to: 'close',
+    from: 'close',
+    to: 'inner',
     name: 'Ada',
+    fromIndex: 0,
   };
   const moveB: PendingMove = {
     id: 'b',
     from: 'friends',
-    to: 'acquaintances',
+    to: 'close',
     name: 'Bea',
+    fromIndex: 2,
   };
 
   it('should support multiple pending moves by id', () => {
-    const withA = upsertPendingMove(new Map(), moveA);
-    const withBoth = upsertPendingMove(withA, moveB);
+    const next = upsertPendingMove(upsertPendingMove(new Map(), moveA), moveB);
 
-    expect(withBoth.size).toBe(2);
-    expect(withBoth.get('a')).toEqual(moveA);
-    expect(withBoth.get('b')).toEqual(moveB);
+    expect(next.size).toBe(2);
+    expect(next.get('a')).toEqual(moveA);
+    expect(next.get('b')).toEqual(moveB);
   });
 
   it('should replace an existing pending move for the same id', () => {
-    const replaced: PendingMove = { ...moveA, to: 'friends' };
-    const withA = upsertPendingMove(new Map(), moveA);
-    const next = upsertPendingMove(withA, replaced);
+    const replaced: PendingMove = { ...moveA, to: 'friends', fromIndex: 1 };
+    const next = upsertPendingMove(upsertPendingMove(new Map(), moveA), replaced);
 
     expect(next.size).toBe(1);
     expect(next.get('a')?.to).toBe('friends');
@@ -92,6 +92,7 @@ describe('circleListKey', () => {
     from: 'close',
     to: 'inner',
     name: 'Ada',
+    fromIndex: 3,
   };
 
   it('should prefix pending when the id has a strip in this circle', () => {
@@ -112,5 +113,25 @@ describe('circleListKey', () => {
     const key = circleListKey('a', 'close', new Map());
 
     expect(key).toBe('a');
+  });
+});
+
+describe('insertPendingGhost', () => {
+  it('should insert at the captured index', () => {
+    const list = insertPendingGhost(['a', 'b', 'c'], 'ghost', 1);
+
+    expect(list).toEqual(['a', 'ghost', 'b', 'c']);
+  });
+
+  it('should clamp past the end to append', () => {
+    const list = insertPendingGhost(['a'], 'ghost', 99);
+
+    expect(list).toEqual(['a', 'ghost']);
+  });
+
+  it('should clamp negative indexes to 0', () => {
+    const list = insertPendingGhost(['a'], 'ghost', -2);
+
+    expect(list).toEqual(['ghost', 'a']);
   });
 });
