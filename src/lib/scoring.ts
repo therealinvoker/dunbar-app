@@ -1,6 +1,11 @@
 import { useSyncExternalStore } from 'react';
 
-import { getSetting, recomputeAllScores, setSetting } from '@/data/repository';
+import {
+  getSetting,
+  hasEphemeralContactPhotos,
+  recomputeAllScores,
+  setSetting,
+} from '@/data/repository';
 import { getContactsAccess, importContacts } from '@/lib/contacts';
 
 /** Settings flag: set once the address book has been imported at least once. */
@@ -169,6 +174,36 @@ export function autoSyncContacts(): void {
         await recomputeAllScores();
         notifyNewPeople(res.count);
       }
+    } catch {
+      // Best-effort background work — never surface an error here.
+    }
+  })();
+}
+
+/**
+ * One-shot heal for contact photos still stored as iOS cache paths. Fire-and-
+ * forget on launch: if contacts were imported, permission is still granted, and
+ * at least one `photo_uri` is ephemeral, re-run `importContacts` so
+ * `bulkAddPeople` persists thumbnails into the document directory. Skips when
+ * the daily auto-sync is due (that path already re-imports).
+ */
+export function backfillEphemeralContactPhotos(): void {
+  if (state.status === 'running') return;
+  void (async () => {
+    try {
+      const everConnected = await getSetting(CONTACTS_IMPORTED_KEY);
+      if (!everConnected) return;
+
+      const access = await getContactsAccess();
+      if (!access.granted) return;
+
+      if (!hasEphemeralContactPhotos()) return;
+
+      const lastStr = await getSetting(CONTACTS_LAST_SYNC_KEY);
+      const last = lastStr ? Number(lastStr) : 0;
+      if (!Number.isFinite(last) || Date.now() - last >= AUTO_SYNC_THROTTLE_MS) return;
+
+      await importContacts();
     } catch {
       // Best-effort background work — never surface an error here.
     }

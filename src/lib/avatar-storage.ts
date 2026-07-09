@@ -1,0 +1,123 @@
+import { Directory, File, Paths } from 'expo-file-system';
+
+/** Persistent subfolder under the document directory for contact photos. */
+export const CONTACT_AVATARS_DIR = 'contact-avatars';
+
+const DATA_IMAGE_RE = /^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/i;
+
+const EXT_BY_MIME: Record<string, string> = {
+  'image/jpeg': 'jpg',
+  'image/jpg': 'jpg',
+  'image/png': 'png',
+  'image/gif': 'gif',
+  'image/webp': 'webp',
+  'image/heic': 'heic',
+  'image/heif': 'heif',
+};
+
+const KNOWN_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'heic', 'heif']);
+
+/** Alphanumeric + dash/underscore only; falls back to `unknown` if empty. */
+export function sanitizePersonId(personId: string): string {
+  const cleaned = personId.replace(/[^a-zA-Z0-9-_]/g, '');
+  return cleaned || 'unknown';
+}
+
+/**
+ * True when `uri` already lives under our persistent `contact-avatars/` folder
+ * (document directory). Idempotent check for `persistContactPhoto`.
+ */
+export function isPersistedContactPhotoUri(uri: string): boolean {
+  if (!uri) return false;
+  const marker = `/${CONTACT_AVATARS_DIR}/`;
+  return uri.includes(marker);
+}
+
+/**
+ * True when a stored photo URI still points at the reclaimable iOS cache
+ * (expo-contacts thumbnail path). Used to gate a one-shot re-import backfill.
+ */
+export function isEphemeralContactPhotoUri(uri: string | null | undefined): boolean {
+  if (!uri) return false;
+  return (
+    uri.includes('/Caches/') ||
+    uri.includes('CNContactThumbnailImageDataKey') ||
+    (uri.includes('/Contacts/') && !isPersistedContactPhotoUri(uri))
+  );
+}
+
+/** Mime + extension + base64 payload from a `data:image/...;base64,...` URI. */
+export function parseDataImageUri(
+  uri: string,
+): { mime: string; ext: string; base64: string } | undefined {
+  const match = DATA_IMAGE_RE.exec(uri.trim());
+  if (!match) return undefined;
+  const mime = match[1].toLowerCase();
+  const ext = EXT_BY_MIME[mime];
+  if (!ext) return undefined;
+  const base64 = match[2].replace(/\s+/g, '');
+  if (!base64) return undefined;
+  return { mime, ext, base64 };
+}
+
+/** File extension from a path/uri, defaulting to `png` (expo-contacts thumbnails). */
+export function extensionFromPhotoUri(uri: string): string {
+  const clean = uri.split(/[?#]/)[0];
+  const base = clean.slice(clean.lastIndexOf('/') + 1);
+  const dot = base.lastIndexOf('.');
+  if (dot <= 0 || dot === base.length - 1) return 'png';
+  const ext = base.slice(dot + 1).toLowerCase();
+  if (!KNOWN_EXTS.has(ext)) return 'png';
+  return ext === 'jpeg' ? 'jpg' : ext;
+}
+
+function ensureAvatarsDir(): Directory {
+  const dir = new Directory(Paths.document, CONTACT_AVATARS_DIR);
+  dir.create({ intermediates: true, idempotent: true });
+  return dir;
+}
+
+/**
+ * Copy or decode a contact photo into the persistent document `contact-avatars/`
+ * folder and return a stable `file://` uri. Never throws — returns `undefined`
+ * on empty input or I/O failure so imports are never blocked.
+ *
+ * - Already under `contact-avatars/` → returned unchanged.
+ * - `https://` → returned unchanged (no download in this path).
+ * - `data:image/...;base64,...` → decoded and written.
+ * - Bare path / `file://` → copied into the document dir.
+ */
+export async function persistContactPhoto(
+  sourceUri: string,
+  personId: string,
+): Promise<string | undefined> {
+  const trimmed = sourceUri?.trim();
+  if (!trimmed) return undefined;
+
+  try {
+    if (isPersistedContactPhotoUri(trimmed)) return trimmed;
+
+    if (/^https?:\/\//i.test(trimmed)) return trimmed;
+
+    const safeId = sanitizePersonId(personId);
+    const dir = ensureAvatarsDir();
+
+    const data = parseDataImageUri(trimmed);
+    if (data) {
+      const dest = new File(dir, `${safeId}.${data.ext}`);
+      if (dest.exists) dest.delete();
+      dest.create();
+      dest.write(data.base64, { encoding: 'base64' });
+      return dest.uri;
+    }
+
+    const ext = extensionFromPhotoUri(trimmed);
+    const dest = new File(dir, `${safeId}.${ext}`);
+    if (dest.exists) dest.delete();
+    const source = new File(trimmed);
+    await source.copy(dest);
+    return dest.uri;
+  } catch {
+    return undefined;
+  }
+}

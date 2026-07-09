@@ -20,7 +20,7 @@ import { useIncomingContact } from '@/hooks/use-incoming-contact';
 import { useColors, useIsDark } from '@/hooks/use-theme';
 import { resumeCalendarImport } from '@/lib/calendar-sync';
 import { syncDailyNudgeFromSettings } from '@/lib/notifications';
-import { autoSyncContacts } from '@/lib/scoring';
+import { autoSyncContacts, backfillEphemeralContactPhotos } from '@/lib/scoring';
 
 SplashScreen.preventAutoHideAsync();
 
@@ -59,16 +59,20 @@ export default function RootLayout() {
   // due today — the due-today set drifts day to day, so refreshing on foreground
   // keeps the notification's names current. Guarded by the same
   // background→active transition so it can't reschedule in a tight loop.
+  // One-shot photo backfill heals stale cache-path avatars when daily sync is
+  // throttled (fire-and-forget; no-ops once photos live in the document dir).
   const appState = useRef(AppState.currentState);
   useEffect(() => {
     if (!ready) return;
     autoSyncContacts();
+    backfillEphemeralContactPhotos();
     void syncDailyNudgeFromSettings();
     const sub = AppState.addEventListener('change', (next) => {
       const came = appState.current.match(/inactive|background/) && next === 'active';
       appState.current = next;
       if (came) {
         autoSyncContacts();
+        backfillEphemeralContactPhotos();
         void syncDailyNudgeFromSettings();
       }
     });

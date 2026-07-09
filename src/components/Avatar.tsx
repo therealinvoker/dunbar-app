@@ -19,7 +19,7 @@ type Props = {
  * `file://` scheme makes only the file handler match. Leaves already-schemed
  * URIs (http, data, ph, content, asset, file) untouched.
  */
-function normalizePhotoUri(uri?: string) {
+export function normalizePhotoUri(uri?: string) {
   if (!uri) return undefined;
   if (/^[a-z][a-z0-9+.-]*:/i.test(uri)) return uri;
   return `file://${uri}`;
@@ -27,16 +27,19 @@ function normalizePhotoUri(uri?: string) {
 
 export function Avatar({ id, initials, size = 46, photoUri }: Props) {
   const { tint, ink } = avatarTint(id);
-  const [failed, setFailed] = useState(false);
+  // Sticky failure is keyed to the uri that failed, so a restored/persisted
+  // photoUri automatically retries instead of staying on initials forever.
+  const [failedUri, setFailedUri] = useState<string | undefined>(undefined);
   const dimensions = { width: size, height: size, borderRadius: size / 2 };
   const uri = normalizePhotoUri(photoUri);
+  const failed = !!uri && failedUri === uri;
 
   if (uri && !failed) {
     return (
       <Image
         source={{ uri }}
         style={[styles.base, dimensions, { backgroundColor: tint }]}
-        onError={() => setFailed(true)}
+        onError={() => setFailedUri(uri)}
         accessibilityIgnoresInvertColors
       />
     );

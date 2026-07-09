@@ -6,6 +6,7 @@ import * as schema from '@/data/schema';
 import { PEOPLE, NEW_FRIENDS } from '@/data/mock';
 import { bumpVersion, runBatched } from '@/data/store';
 import type { Cadence, Channel, NewFriend, Person, Touchpoint } from '@/data/types';
+import { isEphemeralContactPhotoUri, persistContactPhoto } from '@/lib/avatar-storage';
 import {
   extractEmbeddedEmail,
   formatRelative,
@@ -854,6 +855,13 @@ export function contactReimportUpdates(
   return updates;
 }
 
+/** True when any stored person photo still points at a reclaimable cache path. */
+export function hasEphemeralContactPhotos(): boolean {
+  if (!db) return false;
+  const rows = db.select({ photoUri: schema.people.photoUri }).from(schema.people).all();
+  return rows.some((r) => isEphemeralContactPhotoUri(r.photoUri));
+}
+
 /** Bulk add imported contacts as Network people (skips ids that already exist). */
 export async function bulkAddPeople(
   entries: {
@@ -877,6 +885,10 @@ export async function bulkAddPeople(
     // wrapper) and only fall back to an email embedded in the name when the
     // source gave us no usable dedicated email.
     const email = normalizeEmail(e.email) ?? extractEmbeddedEmail(e.name).email ?? null;
+    // Persist cache/data URIs into the document dir before writing SQLite so
+    // avatars survive iOS cache eviction. Failures yield undefined (never store
+    // a raw cache path).
+    const photoUri = e.photoUri ? await persistContactPhoto(e.photoUri, e.id) : undefined;
     const result = db
       .insert(schema.people)
       .values({
@@ -888,7 +900,7 @@ export async function bulkAddPeople(
         channelLabel: 'from Contacts',
         phone: e.phone ? toE164(e.phone) : null,
         email,
-        photoUri: e.photoUri ?? null,
+        photoUri: photoUri ?? null,
         contactNote: note ?? null,
         inContacts: 1,
         lastContactAt: e.lastContactAt ?? now,
@@ -917,7 +929,7 @@ export async function bulkAddPeople(
         .where(eq(schema.people.id, e.id))
         .get();
       if (existing) {
-        const updates = contactReimportUpdates(existing, { photoUri: e.photoUri, note });
+        const updates = contactReimportUpdates(existing, { photoUri, note });
         if (Object.keys(updates).length > 0) {
           db.update(schema.people).set(updates).where(eq(schema.people.id, e.id)).run();
         }
