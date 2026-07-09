@@ -102,9 +102,11 @@ const COMMIT_THRESHOLD = 92;
 const OVERSCROLL_RESISTANCE = 0.22;
 
 /**
- * First-run "swipe" hint wiggle: a few damped left→right nudges on `translateX`,
- * driven entirely on the UI thread via an additive shared value so it never
- * causes a React re-render and never touches the real gesture's own offset.
+ * First-run "swipe" hint wiggle: a few damped right→left nudges on `translateX`,
+ * leading and dominating rightward to match the swipe direction users make from
+ * the Inner circle view. Driven entirely on the UI thread via an additive shared
+ * value so it never causes a React re-render and never touches the real gesture's
+ * own offset.
  * ~430ms per wiggle; a couple of px of travel — a hint, not a bounce. The
  * carousel hint reveals a sliver of the neighbouring circle; the card hint nudges
  * a single contact card. The friend-card hint is staggered after the carousel
@@ -118,9 +120,9 @@ function playWiggle(sv: SharedValue<number>, amp: number, delayMs: number): void
   sv.value = withDelay(
     delayMs,
     withSequence(
-      withTiming(-amp, { duration: 90 }),
-      withTiming(amp * 0.72, { duration: 110 }),
-      withTiming(-amp * 0.4, { duration: 100 }),
+      withTiming(amp, { duration: 90 }),
+      withTiming(-amp * 0.72, { duration: 110 }),
+      withTiming(amp * 0.4, { duration: 100 }),
       withTiming(0, { duration: 130 }),
     ),
   );
