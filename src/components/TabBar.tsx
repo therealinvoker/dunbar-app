@@ -1,5 +1,6 @@
 import type { BottomTabBarProps } from 'expo-router/js-tabs';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
+import { Pressable } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Circle, Line, Rect } from 'react-native-svg';
 
@@ -20,6 +21,11 @@ const LABELS: Record<string, string> = {
   settings: 'Settings',
 };
 
+/**
+ * Custom bottom tabs. Absolute over each screen; Circles/Today mount full-height
+ * RNGH pans underneath, so this bar must sit above them in z-order and use
+ * gesture-handler Pressables — RN Pressable loses the hit-test race intermittently.
+ */
 export function TabBar({ state, navigation }: BottomTabBarProps) {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
@@ -39,7 +45,13 @@ export function TabBar({ state, navigation }: BottomTabBarProps) {
             if (!active && !event.defaultPrevented) navigation.navigate(route.name);
           };
           return (
-            <Pressable key={route.key} style={styles.tab} onPress={onPress}>
+            <Pressable
+              key={route.key}
+              style={styles.tab}
+              onPress={onPress}
+              accessibilityRole="button"
+              accessibilityState={{ selected: active }}
+              accessibilityLabel={LABELS[route.name] ?? route.name}>
               <View style={styles.icon}>{ICONS[route.name]?.(active, c)}</View>
               <Text style={[styles.label, { color }]}>{LABELS[route.name] ?? route.name}</Text>
             </Pressable>
@@ -99,27 +111,30 @@ const makeStyles = (c: Palette) =>
       left: 0,
       right: 0,
       bottom: 0,
+      // Above Circles/Today full-height pans (and their edge strips at zIndex 2).
+      zIndex: 100,
+      elevation: 100,
       backgroundColor: c.surface,
       borderTopWidth: 1,
       borderTopColor: c.border,
       paddingTop: 10,
       paddingHorizontal: 8,
     },
-  bar: {
-    flexDirection: 'row',
-  },
-  tab: {
-    flex: 1,
-    alignItems: 'center',
-    gap: 5,
-  },
-  icon: {
-    height: 20,
-    justifyContent: 'center',
-  },
-  label: {
-    fontSize: 10,
-    fontWeight: '600',
-    letterSpacing: 0.2,
-  },
-});
+    bar: {
+      flexDirection: 'row',
+    },
+    tab: {
+      flex: 1,
+      alignItems: 'center',
+      gap: 5,
+    },
+    icon: {
+      height: 20,
+      justifyContent: 'center',
+    },
+    label: {
+      fontSize: 10,
+      fontWeight: '600',
+      letterSpacing: 0.2,
+    },
+  });
