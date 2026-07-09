@@ -451,99 +451,28 @@ export default function Circles() {
     [onOpen, selectionMode, selectionSource, selected, toggleSelect, enterSearchSelection],
   );
 
-  // Timers for each pending strip (hold → fade → clear). Cleared on Undo / unmount.
-  const pendingTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
-  // Ids whose confirm strip is mid-dissolve (opacity/height collapsing).
-  const [dissolvingIds, setDissolvingIds] = useState<Set<string>>(() => new Set());
-
-  const clearPendingTimer = useCallback((id: string) => {
-    const t = pendingTimersRef.current.get(id);
-    if (t) {
-      clearTimeout(t);
-      pendingTimersRef.current.delete(id);
-    }
+  // Strip finished dissolving — DB already updated on swipe; just drop confirm UI.
+  // Each `PendingMoveRow` owns its hold/fade timers and calls this when done.
+  const clearPendingStrip = useCallback((id: string) => {
+    setPendingMoves((prev) => removePendingMove(prev, id));
   }, []);
 
-  // Strip finished dissolving — DB already updated on swipe; just drop confirm UI.
-  const clearPendingStrip = useCallback(
-    (id: string) => {
-      if (!pendingMovesRef.current.has(id)) return;
-      clearPendingTimer(id);
-      setPendingMoves((prev) => removePendingMove(prev, id));
-      setDissolvingIds((prev) => {
-        if (!prev.has(id)) return prev;
-        const next = new Set(prev);
-        next.delete(id);
-        return next;
-      });
-    },
-    [clearPendingTimer],
-  );
-
-  const beginDissolve = useCallback(
-    (id: string) => {
-      if (!pendingMovesRef.current.has(id)) return;
-      setDissolvingIds((prev) => {
-        if (prev.has(id)) return prev;
-        const next = new Set(prev);
-        next.add(id);
-        return next;
-      });
-      clearPendingTimer(id);
-      pendingTimersRef.current.set(
-        id,
-        setTimeout(() => clearPendingStrip(id), PENDING_MOVE_FADE_MS),
-      );
-    },
-    [clearPendingTimer, clearPendingStrip],
-  );
-
   // Undo: reverse the already-committed move and drop the confirm strip.
-  const cancelPendingMove = useCallback(
-    (id: string) => {
-      const move = pendingMovesRef.current.get(id);
-      if (!move) return;
-      clearPendingTimer(id);
-      void setCircle(move.id, move.from);
-      setPendingMoves((prev) => removePendingMove(prev, id));
-      setDissolvingIds((prev) => {
-        if (!prev.has(id)) return prev;
-        const next = new Set(prev);
-        next.delete(id);
-        return next;
-      });
-    },
-    [clearPendingTimer],
-  );
+  const cancelPendingMove = useCallback((id: string) => {
+    const move = pendingMovesRef.current.get(id);
+    if (!move) return;
+    void setCircle(move.id, move.from);
+    setPendingMoves((prev) => removePendingMove(prev, id));
+  }, []);
 
-  // Swipe commit: register the source-list confirm strip first (same list slot
-  // as the card) so the first paint swaps in place, then write the new circle.
-  // Dissolve only clears the strip (no second setCircle).
+  // Swipe commit: register the Undo strip immediately (optimistic), then write
+  // the new circle. The strip self-dissolves after a short hold.
   const onMoveCommit = useCallback(
     (id: string, from: CircleKey, name: string, target: CircleKey, fromIndex: number) => {
-      clearPendingTimer(id);
-      setDissolvingIds((prev) => {
-        if (!prev.has(id)) return prev;
-        const next = new Set(prev);
-        next.delete(id);
-        return next;
-      });
       setPendingMoves((prev) =>
         upsertPendingMove(prev, { id, from, to: target, name, fromIndex }),
       );
       void setCircle(id, target);
-      pendingTimersRef.current.set(
-        id,
-        setTimeout(() => beginDissolve(id), PENDING_MOVE_HOLD_MS),
-      );
-    },
-    [clearPendingTimer, beginDissolve],
-  );
-
-  useEffect(
-    () => () => {
-      for (const t of pendingTimersRef.current.values()) clearTimeout(t);
-      pendingTimersRef.current.clear();
     },
     [],
   );
@@ -719,8 +648,8 @@ export default function Circles() {
         return (
           <PendingMoveRow
             move={pending}
-            dissolving={dissolvingIds.has(pending.id)}
             onUndo={cancelPendingMove}
+            onDismiss={clearPendingStrip}
           />
         );
       }
@@ -754,8 +683,8 @@ export default function Circles() {
       toggleSelect,
       enterCircleSelection,
       pendingMoves,
-      dissolvingIds,
       cancelPendingMove,
+      clearPendingStrip,
     ],
   );
 
@@ -957,7 +886,7 @@ export default function Circles() {
                       data={members}
                       extraData={
                         selectionMode || pendingMoves.size > 0
-                          ? { selected, pendingMoves, dissolvingIds }
+                          ? { selected, pendingMoves }
                           : null
                       }
                       keyExtractor={(p) => circleListKey(p.id, key, pendingMoves)}
@@ -1209,18 +1138,19 @@ const SearchResultRow = memo(function SearchResultRow({
   a.person.channelLabel === b.person.channelLabel);
 
 /**
- * Confirm strip shown in the source circle after a move commits. Holds briefly
- * with destination tint + Undo, then dissolves. Undo reverses via `setCircle`
- * back to `from`; dissolve only clears the strip (DB already updated).
+ * Confirm strip shown in the source circle after a move commits. Owns its own
+ * hold → fade → dismiss timer so parent re-renders / FlatList recycling can't
+ * leave a stuck strip after several moves. Undo reverses via `setCircle` back
+ * to `from`; dismiss only clears the strip (DB already updated).
  */
 const PendingMoveRow = memo(function PendingMoveRow({
   move,
-  dissolving,
   onUndo,
+  onDismiss,
 }: {
   move: PendingMove;
-  dissolving: boolean;
   onUndo: (id: string) => void;
+  onDismiss: (id: string) => void;
 }) {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
@@ -1230,13 +1160,28 @@ const PendingMoveRow = memo(function PendingMoveRow({
   const opacity = useSharedValue(1);
   const height = useSharedValue(CARD_HEIGHT);
   const marginBottom = useSharedValue(CARD_GAP);
+  const [dissolving, setDissolving] = useState(false);
+  const dismissedRef = useRef(false);
+
+  // Self-timed: hold, then fade, then tell the parent to drop the strip.
+  useEffect(() => {
+    dismissedRef.current = false;
+    const hold = setTimeout(() => setDissolving(true), PENDING_MOVE_HOLD_MS);
+    return () => clearTimeout(hold);
+  }, [move.id]);
 
   useEffect(() => {
     if (!dissolving) return;
     opacity.value = withTiming(0, { duration: PENDING_MOVE_FADE_MS });
     height.value = withTiming(0, { duration: PENDING_MOVE_FADE_MS });
     marginBottom.value = withTiming(0, { duration: PENDING_MOVE_FADE_MS });
-  }, [dissolving, opacity, height, marginBottom]);
+    const done = setTimeout(() => {
+      if (dismissedRef.current) return;
+      dismissedRef.current = true;
+      onDismiss(move.id);
+    }, PENDING_MOVE_FADE_MS);
+    return () => clearTimeout(done);
+  }, [dissolving, opacity, height, marginBottom, onDismiss, move.id]);
 
   const wrapStyle = useAnimatedStyle(() => ({
     opacity: opacity.value,
@@ -1373,18 +1318,14 @@ const CircleContactCard = memo(function CircleContactCard({
         })
         .onEnd((e) => {
           if (e.translationX > COMMIT_THRESHOLD && hasRight && distantKey) {
-            // Commit + Undo strip immediately, then finish the slide visually.
-            // Delaying onMove until the animation ends dropped commits when the
-            // gesture was interrupted (hung mid-drag, no circle change).
+            // Optimistic: register Undo strip + setCircle immediately. No slide-off
+            // wait — the parent swaps this cell to PendingMoveRow on the next paint.
             // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
             committed.value = 1;
             runOnJS(onMove)(pid, pfrom, pname, distantKey, listIndex);
-            // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
-            tx.value = withTiming(width, { duration: 160 });
           } else if (e.translationX < -COMMIT_THRESHOLD && hasLeft && closerKey) {
             committed.value = 1;
             runOnJS(onMove)(pid, pfrom, pname, closerKey, listIndex);
-            tx.value = withTiming(-width, { duration: 160 });
           } else if (e.translationX > COMMIT_THRESHOLD && isNetwork) {
             // Filling the dead right-swipe in Network: delete after the slide-off
             // (Undo via the parent snackbar). Hiding the person drops it from the
@@ -1395,7 +1336,6 @@ const CircleContactCard = memo(function CircleContactCard({
               if (finished) runOnJS(onDelete)(person);
             });
           } else {
-            // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
             tx.value = withSpring(0, { damping: 18, stiffness: 220 });
           }
         })
