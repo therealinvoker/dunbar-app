@@ -7,6 +7,7 @@ import {
   FIRST_RUN_LIMIT,
   incrementAppRunCount,
   loadAppRunCountSync,
+  resetAppRunCount,
   shouldShowFirstRunHints,
   useFirstRunHints,
 } from './use-onboarding-hints';
@@ -124,6 +125,35 @@ describe('useFirstRunHints', () => {
     });
 
     expect(latest).toBe(false);
+  });
+
+  it('should reset the run count to 0 and reopen the first-run window', () => {
+    mockSettings.app_run_count = String(FIRST_RUN_LIMIT + 15);
+    loadAppRunCountSync();
+
+    expect(shouldShowFirstRunHints()).toBe(false);
+
+    act(() => {
+      resetAppRunCount();
+    });
+
+    expect(setSetting).toHaveBeenCalledWith('app_run_count', '0');
+    expect(mockSettings.app_run_count).toBe('0');
+    expect(shouldShowFirstRunHints()).toBe(true);
+  });
+
+  it('should notify subscribers reactively when the tips are replayed', () => {
+    mockSettings.app_run_count = String(FIRST_RUN_LIMIT + 5);
+    loadAppRunCountSync();
+    mount();
+
+    expect(latest).toBe(false);
+
+    act(() => {
+      resetAppRunCount();
+    });
+
+    expect(latest).toBe(true);
   });
 
   it('should persist the run count across a reload', () => {

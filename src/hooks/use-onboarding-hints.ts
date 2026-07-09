@@ -69,6 +69,20 @@ export function incrementAppRunCount(): void {
 }
 
 /**
+ * Reset the persisted launch counter to 0 so the first-run hints replay for the
+ * next `FIRST_RUN_LIMIT` launches — a user-facing "replay the tips" control that
+ * does NOT touch the user's SQLite data. Mirrors `incrementAppRunCount()`: update
+ * the reactive store, notify subscribers so `useFirstRunHints()` consumers
+ * re-read, and persist. The next cold start bumps this to run 1, reopening the
+ * window.
+ */
+export function resetAppRunCount(): void {
+  runCount = 0;
+  emit();
+  void setSetting(APP_RUN_COUNT_KEY, '0');
+}
+
+/**
  * Non-reactive gate for worklet/render-time checks: whether first-run hints
  * should still play this launch (i.e. we're within the first `FIRST_RUN_LIMIT`
  * runs). Reads the current in-memory count set at startup.

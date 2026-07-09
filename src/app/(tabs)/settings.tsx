@@ -12,6 +12,8 @@ import { CIRCLE_KEYS, CircleColors, type CircleKey, type Palette, Radius, Spacin
 import { resetDatabaseSync } from '@/data/init';
 import { listPeople, setCadenceDaysForCircle, setSetting } from '@/data/repository';
 import { useCadenceDays, useDuplicateCandidates, useSetting } from '@/hooks/use-dunbar-data';
+import { resetAppRunCount } from '@/hooks/use-onboarding-hints';
+import { showSuccessToast } from '@/hooks/use-success-toast';
 import { captureEvent } from '@/lib/analytics';
 import {
   setThemePref,
@@ -250,6 +252,11 @@ export default function Settings() {
   const comingSoon = () =>
     Alert.alert('Backup & sync', 'Sign in with Apple for encrypted backup is coming soon.');
 
+  const replayTips = () => {
+    resetAppRunCount();
+    showSuccessToast('Tips will replay');
+  };
+
   const resetApp = () =>
     Alert.alert(
       'Reset app & start over',
@@ -347,6 +354,11 @@ export default function Settings() {
       <Eyebrow style={styles.sectionLabel}>Support</Eyebrow>
       <SettingsGroup
         rows={[
+          {
+            title: 'Replay tips',
+            sub: 'Show the swipe & tap hints again',
+            onPress: replayTips,
+          },
           {
             title: 'Request a feature',
             sub: 'Tell us what you’d like Dunbar to do',
