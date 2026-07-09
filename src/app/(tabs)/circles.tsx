@@ -1319,20 +1319,23 @@ const CircleContactCard = memo(function CircleContactCard({
         })
         .onEnd((e) => {
           if (e.translationX > COMMIT_THRESHOLD && hasRight && distantKey) {
-            // Optimistic: register Undo strip + setCircle immediately. No slide-off
-            // wait — the parent swaps this cell to PendingMoveRow on the next paint.
+            // Commit + register Undo strip immediately, then slide the card fully
+            // off so it never hangs at the release offset. The Undo label lives on
+            // the reveal beneath, so it's already visible during the slide.
             // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
             committed.value = 1;
             runOnJS(onMove)(pid, pfrom, pname, distantKey, listIndex);
+            // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
+            tx.value = withTiming(width, { duration: 160 });
           } else if (e.translationX < -COMMIT_THRESHOLD && hasLeft && closerKey) {
             committed.value = 1;
             runOnJS(onMove)(pid, pfrom, pname, closerKey, listIndex);
+            tx.value = withTiming(-width, { duration: 160 });
           } else if (e.translationX > COMMIT_THRESHOLD && isNetwork) {
             // Filling the dead right-swipe in Network: delete after the slide-off
             // (Undo via the parent snackbar). Hiding the person drops it from the
             // list so it never springs back.
             committed.value = 1;
-            // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
             tx.value = withTiming(width, { duration: 200 }, (finished) => {
               if (finished) runOnJS(onDelete)(person);
             });
