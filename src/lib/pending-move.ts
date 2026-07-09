@@ -14,7 +14,27 @@ export type PendingMove = {
   name: string;
   /** Index in the source circle list at commit time. */
   fromIndex: number;
+  /**
+   * `Date.now()` when the swipe committed. The confirm strip derives its
+   * remaining hold from this so a remount (FlatList recycling, a background
+   * sync re-render) resumes the countdown instead of resetting it — otherwise
+   * a strip can get stuck open indefinitely.
+   */
+  committedAt: number;
 };
+
+/**
+ * Milliseconds left before the confirm strip should dissolve, given the hold
+ * window and the time already elapsed since commit. Never negative, so an
+ * already-expired strip dissolves immediately on (re)mount.
+ */
+export function pendingHoldRemaining(
+  committedAt: number,
+  holdMs: number,
+  now: number = Date.now(),
+): number {
+  return Math.max(0, committedAt + holdMs - now);
+}
 
 /** True when `to` is farther out than `from` on the closest→distant axis. */
 export function isMovingFarther(

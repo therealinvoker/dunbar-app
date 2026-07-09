@@ -4,6 +4,7 @@ import {
   circleListKey,
   insertPendingGhost,
   isMovingFarther,
+  pendingHoldRemaining,
   pendingMoveLabel,
   removePendingMove,
   upsertPendingMove,
@@ -45,6 +46,7 @@ describe('upsertPendingMove / removePendingMove', () => {
     to: 'inner',
     name: 'Ada',
     fromIndex: 0,
+    committedAt: 1000,
   };
   const moveB: PendingMove = {
     id: 'b',
@@ -52,6 +54,7 @@ describe('upsertPendingMove / removePendingMove', () => {
     to: 'close',
     name: 'Bea',
     fromIndex: 2,
+    committedAt: 2000,
   };
 
   it('should support multiple pending moves by id', () => {
@@ -93,6 +96,7 @@ describe('circleListKey', () => {
     to: 'inner',
     name: 'Ada',
     fromIndex: 3,
+    committedAt: 0,
   };
 
   it('should prefix pending when the id has a strip in this circle', () => {
@@ -133,5 +137,25 @@ describe('insertPendingGhost', () => {
     const list = insertPendingGhost(['a'], 'ghost', -2);
 
     expect(list).toEqual(['ghost', 'a']);
+  });
+});
+
+describe('pendingHoldRemaining', () => {
+  it('should return the full hold immediately after commit', () => {
+    const remaining = pendingHoldRemaining(1000, 1400, 1000);
+
+    expect(remaining).toBe(1400);
+  });
+
+  it('should resume the countdown from elapsed time (survives remount)', () => {
+    const remaining = pendingHoldRemaining(1000, 1400, 1600);
+
+    expect(remaining).toBe(800);
+  });
+
+  it('should clamp to zero once the hold has elapsed', () => {
+    const remaining = pendingHoldRemaining(1000, 1400, 5000);
+
+    expect(remaining).toBe(0);
   });
 });

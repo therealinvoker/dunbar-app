@@ -62,6 +62,7 @@ import { edgeSwipeWidth, pageFromOffset } from '@/lib/pager';
 import {
   circleListKey,
   insertPendingGhost,
+  pendingHoldRemaining,
   pendingMoveLabel,
   removePendingMove,
   upsertPendingMove,
@@ -470,7 +471,14 @@ export default function Circles() {
   const onMoveCommit = useCallback(
     (id: string, from: CircleKey, name: string, target: CircleKey, fromIndex: number) => {
       setPendingMoves((prev) =>
-        upsertPendingMove(prev, { id, from, to: target, name, fromIndex }),
+        upsertPendingMove(prev, {
+          id,
+          from,
+          to: target,
+          name,
+          fromIndex,
+          committedAt: Date.now(),
+        }),
       );
       void setCircle(id, target);
     },
@@ -1163,12 +1171,15 @@ const PendingMoveRow = memo(function PendingMoveRow({
   const [dissolving, setDissolving] = useState(false);
   const dismissedRef = useRef(false);
 
-  // Self-timed: hold, then fade, then tell the parent to drop the strip.
+  // Timestamp-anchored hold: derive the remaining time from `committedAt` so a
+  // remount (FlatList recycling / a background-sync re-render) resumes the
+  // countdown instead of restarting it — the bug that left strips stuck open.
   useEffect(() => {
     dismissedRef.current = false;
-    const hold = setTimeout(() => setDissolving(true), PENDING_MOVE_HOLD_MS);
+    const remaining = pendingHoldRemaining(move.committedAt, PENDING_MOVE_HOLD_MS);
+    const hold = setTimeout(() => setDissolving(true), remaining);
     return () => clearTimeout(hold);
-  }, [move.id]);
+  }, [move.id, move.committedAt]);
 
   useEffect(() => {
     if (!dissolving) return;
