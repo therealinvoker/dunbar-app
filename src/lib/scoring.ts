@@ -184,8 +184,13 @@ export function autoSyncContacts(): void {
  * One-shot heal for contact photos still stored as iOS cache paths. Fire-and-
  * forget on launch: if contacts were imported, permission is still granted, and
  * at least one `photo_uri` is ephemeral, re-run `importContacts` so
- * `bulkAddPeople` persists thumbnails into the document directory. Skips when
- * the daily auto-sync is due (that path already re-imports).
+ * `bulkAddPeople` persists thumbnails into the document directory and bumps the
+ * reactive store when rows change. Skips when the daily auto-sync is due (that
+ * path already re-imports — and now bumps on photo-only updates too).
+ *
+ * NULL `photo_uri` rows are not ephemeral; heal those via Settings → Connections
+ * → Contacts re-import (`startContactsImport`), which always calls
+ * `importContacts` with `Contacts.Fields.Image`.
  */
 export function backfillEphemeralContactPhotos(): void {
   if (state.status === 'running') return;
@@ -199,6 +204,9 @@ export function backfillEphemeralContactPhotos(): void {
 
       if (!hasEphemeralContactPhotos()) return;
 
+      // Only run inside the throttle window: when sync is due, `autoSyncContacts`
+      // already calls `importContacts`. When sync was recent but photos are still
+      // ephemeral (e.g. auto-sync found 0 new people), this path heals them.
       const lastStr = await getSetting(CONTACTS_LAST_SYNC_KEY);
       const last = lastStr ? Number(lastStr) : 0;
       if (!Number.isFinite(last) || Date.now() - last >= AUTO_SYNC_THROTTLE_MS) return;

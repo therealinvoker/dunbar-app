@@ -1,7 +1,7 @@
 import * as AuthSession from 'expo-auth-session';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -12,6 +12,7 @@ import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Te
 import { type Palette, Radius, Spacing } from '@/constants/theme';
 import { setSetting } from '@/data/repository';
 import { useSetting } from '@/hooks/use-dunbar-data';
+import { showSuccessToast } from '@/hooks/use-success-toast';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { startCalendarImport, useCalendarSync } from '@/lib/calendar-sync';
 import {
@@ -163,6 +164,16 @@ export default function Connect() {
   const fromSettings = entry === 'settings';
   const cal = useCalendarSync();
   const imp = useContactsImport();
+  // Toast only on a running→done transition so remounting with a stale "done"
+  // status (same session) does not re-fire feedback.
+  const prevContactsStatus = useRef(imp.status);
+  useEffect(() => {
+    const prev = prevContactsStatus.current;
+    prevContactsStatus.current = imp.status;
+    if (prev === 'running' && imp.status === 'done') {
+      showSuccessToast('Contacts updated');
+    }
+  }, [imp.status]);
 
   const [status, setStatus] = useState<Record<ConnectKey, Status>>(
     () => Object.fromEntries(ALL_KEYS.map((k) => [k, 'idle'])) as Record<ConnectKey, Status>,
@@ -347,7 +358,7 @@ export default function Connect() {
       : imp.status === 'done'
         ? imp.imported > 0
           ? `Imported ${imp.imported.toLocaleString()} contacts`
-          : 'No new contacts found'
+          : 'Contacts updated'
         : imp.status === 'error'
           ? imp.unavailable
             ? 'Not available on this device'

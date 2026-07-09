@@ -879,6 +879,10 @@ export async function bulkAddPeople(
   const now = Date.now();
   const suppressed = suppressedKeySet();
   let added = 0;
+  // Photo/note refreshes on EXISTING rows must also notify reactive hooks —
+  // without a bump, `usePeople` keeps the stale `photoUri` (or initials) until
+  // some unrelated write happens.
+  let refreshed = 0;
   for (const e of entries) {
     const note = e.note?.trim() || undefined;
     // Keep the raw name as-is; sanitize the provided email (strip any bracket
@@ -932,6 +936,7 @@ export async function bulkAddPeople(
         const updates = contactReimportUpdates(existing, { photoUri, note });
         if (Object.keys(updates).length > 0) {
           db.update(schema.people).set(updates).where(eq(schema.people.id, e.id)).run();
+          refreshed += 1;
         }
       }
     }
@@ -942,6 +947,9 @@ export async function bulkAddPeople(
     .set({ inContacts: 1 })
     .where(eq(schema.people.source, 'contacts'))
     .run();
+  // Only bump when something subscribers care about changed — a no-op re-import
+  // (no new people, no photo/note diffs) must not force a full list re-render.
+  if (added > 0 || refreshed > 0) bumpVersion();
   return added;
 }
 
