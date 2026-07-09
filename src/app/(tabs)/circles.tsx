@@ -128,10 +128,14 @@ function playWiggle(sv: SharedValue<number>, amp: number, delayMs: number): void
   );
 }
 
+/** Which surface started the current multi-select: the search results or a circle list. */
+type SelectionSource = 'search' | 'circle';
+
 /**
  * The single undo snackbar's payload. `move` reverses one circle change; `merge`
- * reverses a search multi-select merge; `delete` reverses a Network right-swipe
- * removal — both `merge` and `delete` via a repository-captured snapshot.
+ * reverses a multi-select merge (from search or a circle list); `delete` reverses
+ * a Network right-swipe removal — both `merge` and `delete` via a
+ * repository-captured snapshot.
  */
 type Snack =
   | { kind: 'move'; id: string; name: string; from: CircleKey; to: CircleKey }
@@ -188,9 +192,13 @@ export default function Circles() {
     });
   }, []);
 
-  // Cross-circle search multi-select: long-press a result to enter selection
-  // mode, tap rows to toggle, then merge 2+ into one contact.
+  // Multi-select merge shared by two surfaces: long-press a search result OR a
+  // friend card in a circle list to enter selection mode, tap to toggle, then
+  // merge 2+ into one contact. `selectionSource` records which surface started
+  // it so the reset effect only tears the selection down when THAT surface
+  // closes (search → when the query clears; circle → when a search opens).
   const [selectionMode, setSelectionMode] = useState(false);
+  const [selectionSource, setSelectionSource] = useState<SelectionSource>('search');
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
 
   // Cross-circle search. Defer the heavy filter so each keystroke stays snappy.
@@ -325,11 +333,14 @@ export default function Circles() {
 
   // Long-press: enter selection mode (if not already) and select the pressed row.
   // Drop the keyboard so it can't cover the "Merge (N)" selection bar at the bottom.
-  const enterSelection = useCallback((p: Person) => {
+  const enterSelection = useCallback((p: Person, source: SelectionSource) => {
     Keyboard.dismiss();
+    setSelectionSource(source);
     setSelectionMode(true);
     setSelected((prev) => addSelection(prev, p.id));
   }, []);
+  const enterSearchSelection = useCallback((p: Person) => enterSelection(p, 'search'), [enterSelection]);
+  const enterCircleSelection = useCallback((p: Person) => enterSelection(p, 'circle'), [enterSelection]);
 
   const toggleSelect = useCallback((id: string) => {
     setSelected((prev) => toggleSelection(prev, id));
@@ -340,13 +351,13 @@ export default function Circles() {
       <SearchResultRow
         person={info.item}
         onOpen={onOpen}
-        selectionMode={selectionMode}
+        selectionMode={selectionMode && selectionSource === 'search'}
         selected={selected.has(info.item.id)}
         onToggle={toggleSelect}
-        onLongPress={enterSelection}
+        onLongPress={enterSearchSelection}
       />
     ),
-    [onOpen, selectionMode, selected, toggleSelect, enterSelection],
+    [onOpen, selectionMode, selectionSource, selected, toggleSelect, enterSearchSelection],
   );
 
   const onMove = useCallback(
@@ -402,28 +413,44 @@ export default function Circles() {
   }, [snack, restoreId]);
 
   // Merge the selected contacts immediately (no confirm) and offer Undo. The
-  // survivor is chosen by the repository's most-complete-record precedence.
+  // survivor is chosen by the repository's most-complete-record precedence, so
+  // merging across circles is fine — the survivor keeps its own circle (matching
+  // duplicates.tsx). Optimistically drop every selected card the instant Merge is
+  // tapped (reusing the Network-delete removal set) so the cards collapse away via
+  // the cards' `LinearTransition` without waiting on the DB + re-fetch; the
+  // survivor is un-removed once the merge resolves and the reactive store refresh
+  // brings it back in place. Reverts the optimistic removal if nothing merged.
   const mergeSelected = useCallback(async () => {
     if (selected.size < 2) return;
     const ids = [...selected];
     setSelectionMode(false);
     setSelected(new Set());
+    ids.forEach(removeId);
     const result = await mergePeopleWithUndo(ids);
-    if (!result) return;
+    if (!result) {
+      ids.forEach(restoreId);
+      return;
+    }
+    restoreId(result.survivorId);
     setSnack({ kind: 'merge', undo: result.undo, count: ids.length });
     if (undoTimer.current) clearTimeout(undoTimer.current);
     undoTimer.current = setTimeout(() => setSnack(null), UNDO_MS);
-  }, [selected]);
+  }, [selected, removeId, restoreId]);
 
-  // Selection is only meaningful while the search view is open; if the query is
-  // cleared any other way, drop back out of selection mode so a stale selection
-  // can't reappear on the next search.
+  // A selection only lives on the surface that started it: a search selection is
+  // meaningful only while the search view is open, and a circle selection only
+  // while the carousel is showing. When the query flips the visible surface,
+  // drop the other surface's selection so a stale one can't reappear.
   useEffect(() => {
-    if (searching || !selectionMode) return;
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- reset selection when the search view closes
+    if (!selectionMode) return;
+    const stale =
+      (selectionSource === 'search' && !searching) ||
+      (selectionSource === 'circle' && searching);
+    if (!stale) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- reset selection when its originating surface closes
     setSelectionMode(false);
     setSelected(new Set());
-  }, [searching, selectionMode]);
+  }, [searching, selectionMode, selectionSource]);
 
   // Builds the carousel pan handlers. Reused for two grab zones that drive the
   // same `tx` / `page`: the pager row itself, and the header area above the list
@@ -516,9 +543,23 @@ export default function Circles() {
         onMove={onMove}
         onDelete={onDelete}
         hintTx={hintTx}
+        selectionMode={selectionMode && selectionSource === 'circle'}
+        selected={selected.has(info.item.id)}
+        onToggle={toggleSelect}
+        onEnterSelection={enterCircleSelection}
       />
     ),
-    [W, onOpen, onMove, onDelete],
+    [
+      W,
+      onOpen,
+      onMove,
+      onDelete,
+      selectionMode,
+      selectionSource,
+      selected,
+      toggleSelect,
+      enterCircleSelection,
+    ],
   );
 
   // One stable renderItem per circle. The neighbour circles (closer/distant) are
@@ -714,6 +755,7 @@ export default function Circles() {
                   ) : (
                     <FlatList
                       data={members}
+                      extraData={selectionMode ? selected : null}
                       keyExtractor={keyOf}
                       renderItem={circleRenderers[index]}
                       getItemLayout={getItemLayout}
@@ -741,7 +783,9 @@ export default function Circles() {
         </>
       )}
 
-      {searching && selectionMode ? (
+      {selectionMode &&
+      ((selectionSource === 'search' && searching) ||
+        (selectionSource === 'circle' && !searching)) ? (
         <View
           style={[styles.selectionBar, { bottom: TAB_BAR_CLEARANCE + insets.bottom }]}
           pointerEvents="box-none">
@@ -935,6 +979,12 @@ type CardProps = {
    * with the real drag gesture. Undefined for every other card.
    */
   hintTx?: SharedValue<number>;
+  /** Multi-select is active on the circle lists: tap toggles instead of opening, and the drag gesture is suspended. */
+  selectionMode: boolean;
+  /** Whether this card is part of the current selection. */
+  selected: boolean;
+  onToggle: (id: string) => void;
+  onEnterSelection: (p: Person) => void;
 };
 
 /**
@@ -953,6 +1003,10 @@ const CircleContactCard = memo(function CircleContactCard({
   onMove,
   onDelete,
   hintTx,
+  selectionMode,
+  selected,
+  onToggle,
+  onEnterSelection,
 }: CardProps) {
   const styles = useThemedStyles(makeStyles);
   const displayName = useDisplayName();
@@ -973,6 +1027,9 @@ const CircleContactCard = memo(function CircleContactCard({
         // Card drag wins over the pager: the pager can't activate until this
         // gesture fails (i.e. unless the drag is vertical / not on a card).
         .blocksExternalGesture(pagerRef)
+        // Suspend swipe-to-move / swipe-to-delete while multi-selecting so a drag
+        // can't fight the tap-to-toggle; paging still works (the pager takes over).
+        .enabled(!selectionMode)
         .activeOffsetX([-14, 14])
         .failOffsetY([-12, 12])
         .onUpdate((e) => {
@@ -1004,7 +1061,7 @@ const CircleContactCard = memo(function CircleContactCard({
             tx.value = withSpring(0, { damping: 18, stiffness: 220 });
           }
         }),
-    [hasLeft, hasRight, closerKey, distantKey, pid, pname, pfrom, isNetwork, onMove, onDelete, person, pagerRef, width, tx],
+    [hasLeft, hasRight, closerKey, distantKey, pid, pname, pfrom, isNetwork, onMove, onDelete, person, pagerRef, width, tx, selectionMode],
   );
 
   const cardStyle = useAnimatedStyle(() => ({
@@ -1052,12 +1109,23 @@ const CircleContactCard = memo(function CircleContactCard({
       ) : null}
 
       <GestureDetector gesture={pan}>
-        <Animated.View style={[styles.card, cardStyle]}>
+        <Animated.View style={[styles.card, selectionMode && selected && styles.cardSelected, cardStyle]}>
           <Pressable
             style={styles.cardInner}
-            onPress={() => onOpen(person)}
-            accessibilityRole="button"
-            accessibilityLabel={`Open ${person.name}`}>
+            onPress={() => (selectionMode ? onToggle(person.id) : onOpen(person))}
+            onLongPress={() => onEnterSelection(person)}
+            accessibilityRole={selectionMode ? 'checkbox' : 'button'}
+            accessibilityState={selectionMode ? { selected } : undefined}
+            accessibilityLabel={
+              selectionMode
+                ? `${selected ? 'Deselect' : 'Select'} ${person.name}`
+                : `Open ${person.name}`
+            }>
+            {selectionMode ? (
+              <View style={[styles.selectDot, selected && styles.selectDotOn]}>
+                {selected ? <Text style={styles.selectMark}>✓</Text> : null}
+              </View>
+            ) : null}
             <Avatar id={person.id} initials={person.initials} photoUri={person.photoUri} size={40} />
             <View style={styles.cardText}>
               <Title style={styles.cardName} numberOfLines={1}>
@@ -1088,6 +1156,10 @@ const CircleContactCard = memo(function CircleContactCard({
   a.onDelete === b.onDelete &&
   a.pagerRef === b.pagerRef &&
   a.hintTx === b.hintTx &&
+  a.selectionMode === b.selectionMode &&
+  a.selected === b.selected &&
+  a.onToggle === b.onToggle &&
+  a.onEnterSelection === b.onEnterSelection &&
   a.person.id === b.person.id &&
   a.person.name === b.person.name &&
   a.person.initials === b.person.initials &&
@@ -1342,6 +1414,11 @@ const makeStyles = (c: Palette) =>
       borderWidth: 1,
       borderColor: c.border,
       backgroundColor: c.surface,
+    },
+    cardSelected: {
+      borderColor: c.accent,
+      borderWidth: 1.5,
+      backgroundColor: c.accentWash,
     },
     cardInner: {
       flex: 1,
