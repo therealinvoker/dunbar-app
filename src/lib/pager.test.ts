@@ -1,5 +1,5 @@
 /// <reference types="jest" />
-import { pageFromOffset } from './pager';
+import { edgeSwipeWidth, pageFromOffset } from './pager';
 
 const W = 390;
 const N = 5;
@@ -51,5 +51,31 @@ describe('pageFromOffset', () => {
     const page = pageFromOffset(-100, W, 0);
 
     expect(page).toBe(0);
+  });
+});
+
+describe('edgeSwipeWidth', () => {
+  it('should return the min width for a narrow phone', () => {
+    const width = edgeSwipeWidth(300);
+
+    expect(width).toBe(48);
+  });
+
+  it('should use ~15% of width on a typical phone', () => {
+    const width = edgeSwipeWidth(390);
+
+    expect(width).toBe(59);
+  });
+
+  it('should cap at the max width on a wide screen', () => {
+    const width = edgeSwipeWidth(800);
+
+    expect(width).toBe(64);
+  });
+
+  it('should return the min width for a non-positive screen width', () => {
+    const width = edgeSwipeWidth(0);
+
+    expect(width).toBe(48);
   });
 });

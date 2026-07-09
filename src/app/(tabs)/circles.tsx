@@ -57,7 +57,7 @@ import { useDisplayName } from '@/hooks/use-name-order';
 import { useFirstRunHints } from '@/hooks/use-onboarding-hints';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { cadenceLabel, formatPhonePretty, relativeDayLabel } from '@/lib/format';
-import { pageFromOffset } from '@/lib/pager';
+import { edgeSwipeWidth, pageFromOffset } from '@/lib/pager';
 import { addSelection, toggleSelection } from '@/lib/selection';
 import type { HideUndo, MergeUndo } from '@/data/repository';
 import type { Person } from '@/data/types';
@@ -91,6 +91,12 @@ const RING_RADIUS: Record<(typeof DIAGRAM_RING_ORDER)[number], number> = {
 const CARD_HEIGHT = 66;
 const CARD_GAP = 10;
 const ROW_HEIGHT = CARD_HEIGHT + CARD_GAP;
+/**
+ * Top inset for the pager-level edge strips so they cover the contact list
+ * (and empty state) but leave the per-page header (name + Message all) free.
+ * Matches pageHeader content (~28) + paddingBottom (Spacing.md = 12).
+ */
+const PAGE_HEADER_CLEARANCE = 40;
 /** Fixed search-result row height for getItemLayout (thousands of contacts). */
 const SEARCH_ROW_HEIGHT = 62;
 /** Horizontal travel before a release commits a move. */
@@ -178,6 +184,9 @@ export default function Circles() {
   const cadenceDays = useCadenceDays();
   const { width: W } = useWindowDimensions();
   const N = ORDER.length;
+  // Invisible left/right hit zones for paging; cards inset by the same amount
+  // so edge swipes never land on a contact drag.
+  const edgeWidth = edgeSwipeWidth(W);
 
   // One reusable undo snackbar drives every flow: a circle-move undo, a search
   // multi-select merge undo, and a Network right-swipe delete undo. They never
@@ -473,9 +482,9 @@ export default function Circles() {
     setSelected(new Set());
   }, [searching, selectionMode, selectionSource]);
 
-  // Builds the carousel pan handlers. Reused for two grab zones that drive the
-  // same `tx` / `page`: the pager row itself, and the header area above the list
-  // (so paging works even when a full contact list leaves no empty background).
+  // Builds the carousel pan handlers. Reused for the pager row, the header, and
+  // the left/right edge strips over each list (so paging wins near the screen
+  // edges even when cards fill the middle).
   const makePagerPan = useCallback(
     () =>
       Gesture.Pan()
@@ -524,11 +533,13 @@ export default function Circles() {
     [N, W, tx, startTx, reportedPage],
   );
 
-  // Row pan keeps the ref so contact-card drags can block it; the header pan is a
-  // separate detector over the top area (no cards there, so nothing to block).
+  // Row pan keeps the ref so contact-card drags can block it; header + edge
+  // strips are separate detectors (no cards under them once lists are inset).
   // eslint-disable-next-line react-hooks/refs -- gesture ref is attached via withRef, not read during render
   const pagerPan = useMemo(() => makePagerPan().withRef(pagerRef), [makePagerPan]);
   const headerPan = useMemo(() => makePagerPan(), [makePagerPan]);
+  const edgePanLeft = useMemo(() => makePagerPan(), [makePagerPan]);
+  const edgePanRight = useMemo(() => makePagerPan(), [makePagerPan]);
 
   // Outermost (acquaintances) → innermost (inner). Labels are intentionally blank
   // so the header reads as clean concentric rings (counts live in the dots/pages).
@@ -769,7 +780,7 @@ export default function Circles() {
                   </View>
 
                   {members.length === 0 ? (
-                    <View style={styles.empty}>
+                    <View style={[styles.empty, { paddingHorizontal: edgeWidth }]}>
                       <Muted style={styles.emptyText}>
                         No one in {meta.label.toLowerCase()} yet. Drag a card here from a
                         neighbouring circle.
@@ -791,16 +802,40 @@ export default function Circles() {
                       // windowSize already bounds the mounted rows for large lists.
                       removeClippedSubviews={false}
                       showsVerticalScrollIndicator={false}
-                      contentContainerStyle={[
-                        styles.listContent,
-                        { paddingBottom: 96 + insets.bottom },
-                      ]}
+                      contentContainerStyle={{
+                        paddingHorizontal: edgeWidth,
+                        paddingBottom: 96 + insets.bottom,
+                      }}
                     />
                   )}
                 </View>
               );
             })}
           </Animated.View>
+        </GestureDetector>
+        {/* Invisible edge hit zones over the list area (below the page header).
+            Sit above the FlatList in z-order so near-edge horizontal swipes page
+            the carousel instead of dragging a card. Cards are inset by the same
+            width, so the strips only cover empty gutter. */}
+        <GestureDetector gesture={edgePanLeft}>
+          <View
+            style={[
+              styles.edgeStrip,
+              { width: edgeWidth, left: 0, top: PAGE_HEADER_CLEARANCE },
+            ]}
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+          />
+        </GestureDetector>
+        <GestureDetector gesture={edgePanRight}>
+          <View
+            style={[
+              styles.edgeStrip,
+              { width: edgeWidth, right: 0, top: PAGE_HEADER_CLEARANCE },
+            ]}
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+          />
         </GestureDetector>
       </View>
         </>
@@ -1395,16 +1430,18 @@ const makeStyles = (c: Palette) =>
       fontWeight: '700',
       color: c.accent,
     },
+    // Invisible; width/left|right/top set inline from edgeSwipeWidth() + header clearance.
+    edgeStrip: {
+      position: 'absolute',
+      bottom: 0,
+      zIndex: 2,
+    },
     empty: {
-      paddingHorizontal: Spacing.xl,
       paddingTop: Spacing.xl,
     },
     emptyText: {
       fontSize: 13.5,
       lineHeight: 20,
-    },
-    listContent: {
-      paddingHorizontal: Spacing.xl,
     },
     cardWrap: {
       height: CARD_HEIGHT,
