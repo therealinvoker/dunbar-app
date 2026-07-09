@@ -353,9 +353,7 @@ export default function Connect() {
             : status.contacts;
   const contactsMessage =
     imp.status === 'running'
-      ? imp.fraction < 0.6
-        ? `Importing contacts… ${Math.round(imp.fraction * 100)}%`
-        : `Scoring relationships… ${Math.round(imp.fraction * 100)}%`
+      ? `Syncing… ${Math.round(imp.fraction * 100)}% — you can leave`
       : imp.status === 'done'
         ? imp.imported > 0
           ? `Imported ${imp.imported.toLocaleString()} contacts`

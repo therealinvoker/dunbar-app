@@ -7,6 +7,7 @@ import { PEOPLE, NEW_FRIENDS } from '@/data/mock';
 import { bumpVersion, runBatched } from '@/data/store';
 import type { Cadence, Channel, NewFriend, Person, Touchpoint } from '@/data/types';
 import { isEphemeralContactPhotoUri, persistContactPhoto } from '@/lib/avatar-storage';
+import { scoreRecomputeFraction } from '@/lib/contacts-import-progress';
 import {
   extractEmbeddedEmail,
   formatRelative,
@@ -878,6 +879,7 @@ export async function bulkAddPeople(
     note?: string;
     lastContactAt?: number;
   }[],
+  onProgress?: (fraction: number) => void,
 ): Promise<number> {
   if (!db || entries.length === 0) return 0;
   const now = Date.now();
@@ -887,7 +889,13 @@ export async function bulkAddPeople(
   // without a bump, `usePeople` keeps the stale `photoUri` (or initials) until
   // some unrelated write happens.
   let refreshed = 0;
-  for (const e of entries) {
+  // Yield + report often enough that photo-persist AND sync DB writes on large
+  // books don't monopolize the JS thread (Done / back must stay tappable).
+  const PROGRESS_EVERY = 20;
+  const YIELD_EVERY = 15;
+  const total = entries.length;
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i];
     const note = e.note?.trim() || undefined;
     // Keep the raw name as-is; sanitize the provided email (strip any bracket
     // wrapper) and only fall back to an email embedded in the name when the
@@ -944,6 +952,15 @@ export async function bulkAddPeople(
         }
       }
     }
+    const done = i + 1;
+    if (done === total || done % PROGRESS_EVERY === 0) {
+      onProgress?.(done / total);
+    }
+    // Always yield periodically — even entries without photos do sync SQLite
+    // writes that otherwise stall the UI for seconds on large books.
+    if (done % YIELD_EVERY === 0) {
+      await new Promise((res) => setTimeout(res, 0));
+    }
   }
   // Backfill the contact flag for rows imported before this column existed, so
   // a re-import scores long-standing contacts correctly.
@@ -954,6 +971,7 @@ export async function bulkAddPeople(
   // Only bump when something subscribers care about changed — a no-op re-import
   // (no new people, no photo/note diffs) must not force a full list re-render.
   if (added > 0 || refreshed > 0) bumpVersion();
+  onProgress?.(1);
   return added;
 }
 
@@ -1550,6 +1568,9 @@ export type ScoreProgress = (fraction: number) => void;
 export async function recomputeAllScores(onProgress?: ScoreProgress): Promise<void> {
   if (!db) return;
   const database = db;
+  // Dense yields so navigation (Done / back) stays responsive mid-sync on large
+  // address books — prefer ~100–200ms tap latency over maximizing throughput.
+  const yieldToUi = () => new Promise<void>((res) => setTimeout(res, 0));
 
   // 1) Identity-resolve duplicates by shared email OR phone key.
   //
@@ -1582,7 +1603,9 @@ export async function recomputeAllScores(onProgress?: ScoreProgress): Promise<vo
 
   const firstByEmail = new Map<string, string>();
   const firstByPhone = new Map<string, string>();
-  for (const p of all) {
+  const UNION_YIELD_EVERY = 100;
+  for (let ui = 0; ui < all.length; ui++) {
+    const p = all[ui];
     const email = p.email?.trim().toLowerCase();
     if (email) {
       const prev = firstByEmail.get(email);
@@ -1595,87 +1618,118 @@ export async function recomputeAllScores(onProgress?: ScoreProgress): Promise<vo
       if (prev) union(prev, p.id);
       else firstByPhone.set(pk, p.id);
     }
+    if ((ui + 1) % UNION_YIELD_EVERY === 0) await yieldToUi();
   }
 
   // High-confidence name-based merge: bucket rows by their normalized FULL name
   // (a real first+last — single tokens are too collision-prone to trust) and,
   // within each same-name bucket, union only the pairs that also share a weak
   // corroborating signal (see `nameMergeCorroborated`). Same-name buckets are
-  // tiny, so the pairwise check is cheap even across thousands of people; the
-  // identical-name records left without corroboration fall through to the
-  // manual "Review duplicates" screen instead of merging automatically.
+  // usually tiny, but a large collision bucket is O(n²) and must yield or it
+  // freezes the UI for minutes; identical-name records left without
+  // corroboration fall through to the manual "Review duplicates" screen.
   const byNormName = new Map<string, PersonRow[]>();
-  for (const p of all) {
+  for (let bi = 0; bi < all.length; bi++) {
+    const p = all[bi];
     const nn = normalizeFullName(p.name);
     if (!nn.includes(' ')) continue;
     const bucket = byNormName.get(nn);
     if (bucket) bucket.push(p);
     else byNormName.set(nn, [p]);
+    if ((bi + 1) % UNION_YIELD_EVERY === 0) await yieldToUi();
   }
+  let pairChecks = 0;
+  const PAIR_YIELD_EVERY = 40;
   for (const [nn, rows] of byNormName) {
     if (rows.length < 2) continue;
     for (let i = 0; i < rows.length; i++) {
       for (let j = i + 1; j < rows.length; j++) {
         if (nameMergeCorroborated(rows[i], rows[j], nn)) union(rows[i].id, rows[j].id);
+        pairChecks += 1;
+        if (pairChecks % PAIR_YIELD_EVERY === 0) await yieldToUi();
       }
     }
+    // Large collision buckets are the freeze risk — yield after each of those.
+    if (rows.length >= 5) await yieldToUi();
   }
 
   const groups = new Map<string, PersonRow[]>();
-  for (const p of all) {
+  for (let gi = 0; gi < all.length; gi++) {
+    const p = all[gi];
     const root = find(p.id);
     const g = groups.get(root);
     if (g) g.push(p);
     else groups.set(root, [p]);
+    if ((gi + 1) % UNION_YIELD_EVERY === 0) await yieldToUi();
   }
 
-  for (const group of groups.values()) {
-    if (group.length < 2) continue;
-    // Strongest member wins (mergeRank), with a deterministic id tie-break so
-    // re-runs always pick the same canonical.
-    let canon = group[0];
-    for (const p of group) {
-      const cmp = mergeRank(p) - mergeRank(canon);
-      if (cmp > 0 || (cmp === 0 && p.id < canon.id)) canon = p;
+  const groupList = [...groups.values()];
+  const mergeTotal = Math.max(groupList.length, 1);
+  // Yield every few groups (and after every multi-member merge) so Done stays
+  // tappable; report progress every ~10 groups so % keeps moving.
+  const MERGE_PROGRESS_EVERY = 10;
+  const MERGE_YIELD_EVERY = 5;
+  for (let gi = 0; gi < groupList.length; gi++) {
+    const group = groupList[gi];
+    if (group.length >= 2) {
+      // Strongest member wins (mergeRank), with a deterministic id tie-break so
+      // re-runs always pick the same canonical.
+      let canon = group[0];
+      for (const p of group) {
+        const cmp = mergeRank(p) - mergeRank(canon);
+        if (cmp > 0 || (cmp === 0 && p.id < canon.id)) canon = p;
+      }
+
+      // Preserve a user's manual circle: if anyone in the group was locked, the
+      // survivor must keep a locked circle (innermost on conflict). Computed up
+      // front from the original rows, since folding only mutates the canonical.
+      const lockedCircle = lockedSurvivorCircle(group);
+
+      for (const p of group) {
+        if (p.id === canon.id) continue;
+
+        database
+          .update(schema.touchpoints)
+          .set({ personId: canon.id })
+          .where(eq(schema.touchpoints.personId, p.id))
+          .run();
+
+        const merged = mergedFields(canon, p);
+        database.update(schema.people).set(merged).where(eq(schema.people.id, canon.id)).run();
+        database.delete(schema.people).where(eq(schema.people.id, p.id)).run();
+        // Keep the in-memory canonical in sync for any further merges into it.
+        Object.assign(canon, merged);
+      }
+
+      // Re-pin the survivor onto the preserved (innermost) locked circle so the
+      // rescore pass below treats it as locked and never recomputes it away.
+      if (lockedCircle && lockedCircle !== canon.circle) {
+        database
+          .update(schema.people)
+          .set({ circle: lockedCircle, cadence: CADENCE_FOR_CIRCLE[lockedCircle] })
+          .where(eq(schema.people.id, canon.id))
+          .run();
+        canon.circle = lockedCircle;
+      }
+      // Multi-member merges do several sync DB writes — yield after each.
+      await yieldToUi();
     }
 
-    // Preserve a user's manual circle: if anyone in the group was locked, the
-    // survivor must keep a locked circle (innermost on conflict). Computed up
-    // front from the original rows, since folding only mutates the canonical.
-    const lockedCircle = lockedSurvivorCircle(group);
-
-    for (const p of group) {
-      if (p.id === canon.id) continue;
-
-      database
-        .update(schema.touchpoints)
-        .set({ personId: canon.id })
-        .where(eq(schema.touchpoints.personId, p.id))
-        .run();
-
-      const merged = mergedFields(canon, p);
-      database.update(schema.people).set(merged).where(eq(schema.people.id, canon.id)).run();
-      database.delete(schema.people).where(eq(schema.people.id, p.id)).run();
-      // Keep the in-memory canonical in sync for any further merges into it.
-      Object.assign(canon, merged);
+    const mergeDone = gi + 1;
+    if (mergeDone === groupList.length || mergeDone % MERGE_PROGRESS_EVERY === 0) {
+      onProgress?.(scoreRecomputeFraction('merge', mergeDone / mergeTotal));
     }
-
-    // Re-pin the survivor onto the preserved (innermost) locked circle so the
-    // rescore pass below treats it as locked and never recomputes it away.
-    if (lockedCircle && lockedCircle !== canon.circle) {
-      database
-        .update(schema.people)
-        .set({ circle: lockedCircle, cadence: CADENCE_FOR_CIRCLE[lockedCircle] })
-        .where(eq(schema.people.id, canon.id))
-        .run();
-      canon.circle = lockedCircle;
-    }
+    if (mergeDone % MERGE_YIELD_EVERY === 0) await yieldToUi();
   }
+  onProgress?.(scoreRecomputeFraction('merge', 1));
 
   // 2) Rescore the merged graph in chunks, yielding between batches.
   const recentCutoff = Date.now() - YEAR_MS;
   const people = database.select().from(schema.people).all();
-  const CHUNK = 200;
+  // Progress every ~25; yield every ~30 so taps land within ~100–200ms.
+  const PROGRESS_EVERY = 25;
+  const YIELD_EVERY = 30;
+  const peopleTotal = Math.max(people.length, 1);
   for (let i = 0; i < people.length; i++) {
     const p = people[i];
     const recent = database
@@ -1708,10 +1762,11 @@ export async function recomputeAllScores(onProgress?: ScoreProgress): Promise<vo
       .where(eq(schema.people.id, p.id))
       .run();
 
-    if (i % CHUNK === CHUNK - 1) {
-      onProgress?.((i + 1) / people.length);
-      await new Promise((res) => setTimeout(res, 0));
+    const done = i + 1;
+    if (done === people.length || done % PROGRESS_EVERY === 0) {
+      onProgress?.(scoreRecomputeFraction('rescore', done / peopleTotal));
     }
+    if (done % YIELD_EVERY === 0) await yieldToUi();
   }
   onProgress?.(1);
 }

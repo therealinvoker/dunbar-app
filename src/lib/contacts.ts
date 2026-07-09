@@ -138,8 +138,13 @@ type ContactRows = Awaited<ReturnType<typeof Contacts.getContactsAsync>>['data']
  * unpaged fetch is slow and can be truncated. No-ops gracefully if denied.
  *
  * @param limit optional cap on the number of contacts to import (default: all).
+ * @param onProgress optional 0..1 across fetch pages (~0–0.15) then
+ *   photo-persist + insert (~0.15–1). Callers map this into overall UI %.
  */
-export async function importContacts(limit?: number): Promise<ImportResult> {
+export async function importContacts(
+  limit?: number,
+  onProgress?: (fraction: number) => void,
+): Promise<ImportResult> {
   if (!isNative) return { granted: false, count: 0, unavailable: true };
 
   let permission: ContactsPermissionInput;
@@ -171,9 +176,14 @@ export async function importContacts(limit?: number): Promise<ImportResult> {
       Contacts.Fields.Image,
     ];
 
+    // Fetch occupies ~0–0.15 of import progress; persist/insert the rest.
+    // Without a known total page count we nudge upward per page (capped).
+    const FETCH_END = 0.15;
+    onProgress?.(0);
     const all: ContactRows = [];
     const pageSize = 500;
     let pageOffset = 0;
+    let pageIndex = 0;
     for (;;) {
       const { data, hasNextPage } = await Contacts.getContactsAsync({
         fields,
@@ -181,10 +191,14 @@ export async function importContacts(limit?: number): Promise<ImportResult> {
         pageOffset,
       });
       all.push(...data);
+      pageIndex += 1;
+      // Soft estimate: assume ~20 pages max for progress; never exceed FETCH_END.
+      onProgress?.(Math.min(FETCH_END, (pageIndex / 20) * FETCH_END));
       if (data.length === 0 || !hasNextPage) break;
       if (limit != null && all.length >= limit) break;
       pageOffset += data.length;
     }
+    onProgress?.(FETCH_END);
 
     const named = all.filter((c) => !!c.name && !!c.id);
     const capped = limit != null ? named.slice(0, limit) : named;
@@ -196,7 +210,10 @@ export async function importContacts(limit?: number): Promise<ImportResult> {
       photoUri: c.imageAvailable ? c.image?.uri || undefined : undefined,
     }));
 
-    const count = await bulkAddPeople(entries);
+    const count = await bulkAddPeople(entries, (f) =>
+      onProgress?.(FETCH_END + f * (1 - FETCH_END)),
+    );
+    onProgress?.(1);
     return { granted: true, count };
   } catch {
     // Permission succeeded; fetch/persist failed — do not mislabel as permission.

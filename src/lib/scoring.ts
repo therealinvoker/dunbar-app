@@ -7,6 +7,7 @@ import {
   setSetting,
 } from '@/data/repository';
 import { getContactsAccess, importContacts } from '@/lib/contacts';
+import { contactsImportOverallFraction } from '@/lib/contacts-import-progress';
 
 /** Settings flag: set once the address book has been imported at least once. */
 export const CONTACTS_IMPORTED_KEY = 'contacts_imported';
@@ -25,13 +26,17 @@ const AUTO_SYNC_THROTTLE_MS = 24 * 60 * 60 * 1000;
  * progress published through this store, and `recomputeAllScores` yields
  * between chunks. Other connectors (Gmail, Calendar, Spreadsheet) reuse
  * `rescoreInBackground` to fold their new signals into the unified score.
+ *
+ * Overall fraction bands (see `contactsImportOverallFraction`):
+ *   import  0.05 → 0.55
+ *   scoring 0.55 → 1.00
  */
 
 export type ScoringStatus = 'idle' | 'running' | 'done' | 'error';
 
 export type ContactsImportState = {
   status: ScoringStatus;
-  /** 0..1 across import (0→0.6) then scoring (0.6→1) */
+  /** 0..1 across import (0.05→0.55) then scoring (0.55→1) */
   fraction: number;
   imported: number;
   needsPermission: boolean;
@@ -75,14 +80,26 @@ function getSnapshot() {
   return state;
 }
 
+/** Reset the UI banner back to idle (e.g. after the user dismisses it). */
+export function resetContactsImportBanner(): void {
+  if (state.status === 'running') return;
+  patch({ ...INITIAL });
+}
+
 /** Import the entire address book, then rescore — non-blocking, with progress. */
 export function startContactsImport(): void {
   if (state.status === 'running') return;
-  patch({ ...INITIAL, status: 'running', fraction: 0.08 });
+  patch({
+    ...INITIAL,
+    status: 'running',
+    fraction: contactsImportOverallFraction('import', 0),
+  });
 
   void (async () => {
     try {
-      const res = await importContacts();
+      const res = await importContacts(undefined, (f) =>
+        patch({ fraction: contactsImportOverallFraction('import', f) }),
+      );
       if (res.unavailable) {
         patch({ status: 'error', unavailable: true });
         return;
@@ -100,11 +117,16 @@ export function startContactsImport(): void {
         patch({ status: 'error' });
         return;
       }
-      patch({ imported: res.count, fraction: 0.6 });
+      patch({
+        imported: res.count,
+        fraction: contactsImportOverallFraction('score', 0),
+      });
       // Persist that contacts have been connected so the UI shows "Connected"
       // across app restarts (the in-memory store above resets each launch).
       await setSetting(CONTACTS_IMPORTED_KEY, '1');
-      await recomputeAllScores((f) => patch({ fraction: 0.6 + f * 0.4 }));
+      await recomputeAllScores((f) =>
+        patch({ fraction: contactsImportOverallFraction('score', f) }),
+      );
       patch({ status: 'done', fraction: 1 });
     } catch {
       patch({ status: 'error' });

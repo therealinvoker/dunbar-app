@@ -6,55 +6,102 @@ import { Body } from '@/components/Text';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { resetCalendarSyncBanner, useCalendarSync } from '@/lib/calendar-sync';
+import { resetContactsImportBanner, useContactsImport } from '@/lib/scoring';
+
+type BannerSource = 'calendar' | 'contacts';
 
 /**
- * App-wide, non-blocking progress banner for the durable calendar import.
+ * App-wide, non-blocking progress banner for calendar + contacts sync.
  * Stays visible across navigation; auto-dismisses a few seconds after finishing.
+ *
+ * Priority when both could show:
+ *   1. Prefer whichever is currently `running` (calendar wins if both running —
+ *      calendar steps are shorter slices; contacts keep going in the background).
+ *   2. Else prefer the most recent non-idle terminal state (done/error).
+ *   3. Else hide.
  */
 export function ImportBanner() {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
   const insets = useSafeAreaInsets();
-  const { status, fraction, imported, unavailable, needsPermission } = useCalendarSync();
+  const cal = useCalendarSync();
+  const contacts = useContactsImport();
   const [hidden, setHidden] = useState(false);
+  const [dismissedSource, setDismissedSource] = useState<BannerSource | null>(null);
+
+  const source: BannerSource | null = (() => {
+    if (cal.status === 'running') return 'calendar';
+    if (contacts.status === 'running') return 'contacts';
+    if (cal.status === 'done' || cal.status === 'error') return 'calendar';
+    if (contacts.status === 'done' || contacts.status === 'error') return 'contacts';
+    return null;
+  })();
+
+  const active =
+    source === 'calendar'
+      ? cal
+      : source === 'contacts'
+        ? contacts
+        : null;
+  const status = active?.status ?? 'idle';
 
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- banner visibility syncs to external calendar-sync status transitions
-    if (status === 'running') setHidden(false);
+    if (status === 'running') {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- banner visibility syncs to external sync status transitions
+      setHidden(false);
+      setDismissedSource(null);
+    }
     if (status === 'done' || status === 'error') {
       const t = setTimeout(() => {
         setHidden(true);
-        resetCalendarSyncBanner();
+        if (source === 'calendar') resetCalendarSyncBanner();
+        else if (source === 'contacts') resetContactsImportBanner();
       }, 4000);
       return () => clearTimeout(t);
     }
-  }, [status]);
+  }, [status, source]);
 
-  if (status === 'idle' || hidden) return null;
+  if (!source || !active || status === 'idle' || hidden || dismissedSource === source) {
+    return null;
+  }
 
+  const pct = Math.round(active.fraction * 100);
   const message =
-    status === 'running'
-      ? `Scanning your calendar… ${Math.round(fraction * 100)}%`
-      : status === 'done'
-        ? imported > 0
-          ? `Imported ${imported.toLocaleString()} from your meetings`
-          : 'No meeting contacts found'
-        : unavailable
-          ? 'Calendar not available on this device'
-          : needsPermission
-            ? 'Calendar permission needed'
-            : 'Calendar sync paused';
+    source === 'calendar'
+      ? status === 'running'
+        ? `Scanning your calendar… ${pct}%`
+        : status === 'done'
+          ? active.imported > 0
+            ? `Imported ${active.imported.toLocaleString()} from your meetings`
+            : 'No meeting contacts found'
+          : active.unavailable
+            ? 'Calendar not available on this device'
+            : active.needsPermission
+              ? 'Calendar permission needed'
+              : 'Calendar sync paused'
+      : status === 'running'
+        ? `Syncing contacts… ${pct}% — you can keep using the app`
+        : status === 'done'
+          ? active.imported > 0
+            ? `Imported ${active.imported.toLocaleString()} contacts`
+            : 'Contacts updated'
+          : active.unavailable
+            ? 'Contacts not available on this device'
+            : active.needsPermission
+              ? 'Contacts permission needed'
+              : 'Contacts sync paused';
+
+  const dismiss = () => {
+    if (status === 'running') return;
+    setHidden(true);
+    setDismissedSource(source);
+    if (source === 'calendar') resetCalendarSyncBanner();
+    else resetContactsImportBanner();
+  };
 
   return (
     <View style={[styles.wrap, { top: insets.top + Spacing.xs }]} pointerEvents="box-none">
-      <Pressable
-        style={styles.banner}
-        onPress={() => {
-          if (status !== 'running') {
-            setHidden(true);
-            resetCalendarSyncBanner();
-          }
-        }}>
+      <Pressable style={styles.banner} onPress={dismiss}>
         {status === 'running' ? (
           <ActivityIndicator size="small" color={c.accentSoft} />
         ) : (
