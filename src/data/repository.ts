@@ -320,6 +320,9 @@ export async function setCircle(id: string, circle: CircleKey): Promise<void> {
     .set({ circle, cadence: CADENCE_FOR_CIRCLE[circle], circleLocked: 1 })
     .where(eq(schema.people.id, id))
     .run();
+  // Match recordSkip / addTouchpoint: don't rely solely on the native SQLite
+  // listener — move + move-undo need an immediate store bump so lists refresh.
+  bumpVersion();
 }
 
 /**
@@ -333,6 +336,7 @@ export async function removeFromCircle(id: string): Promise<void> {
     .set({ circle: 'network', cadence: CADENCE_FOR_CIRCLE.network, circleLocked: 1 })
     .where(eq(schema.people.id, id))
     .run();
+  bumpVersion();
 }
 
 /** Save (or overwrite) a person's phone number or email address. */

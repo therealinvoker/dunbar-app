@@ -73,6 +73,11 @@ const UNDO_MS = 4000;
  * inset; 64 + inset clears it with a little breathing room.
  */
 const TAB_BAR_CLEARANCE = 64;
+/**
+ * Snackbar pill height (~padding + one line of text). Edge swipe strips inset
+ * from the bottom by this plus tab-bar clearance so they never cover Undo.
+ */
+const SNACKBAR_CLEARANCE = 56;
 /** Sized so the diagram's height ~matches the left copy block (eyebrow + count + subtitle). */
 const DIAGRAM_SIZE = 88;
 /** The four rhythm circles drawn as rings, outermost → innermost (matches diagram order). */
@@ -816,12 +821,18 @@ export default function Circles() {
         {/* Invisible edge hit zones over the list area (below the page header).
             Sit above the FlatList in z-order so near-edge horizontal swipes page
             the carousel instead of dragging a card. Cards are inset by the same
-            width, so the strips only cover empty gutter. */}
+            width, so the strips only cover empty gutter. Bottom is inset so the
+            strips never cover the undo snackbar / tab bar even if z-order slips. */}
         <GestureDetector gesture={edgePanLeft}>
           <View
             style={[
               styles.edgeStrip,
-              { width: edgeWidth, left: 0, top: PAGE_HEADER_CLEARANCE },
+              {
+                width: edgeWidth,
+                left: 0,
+                top: PAGE_HEADER_CLEARANCE,
+                bottom: TAB_BAR_CLEARANCE + SNACKBAR_CLEARANCE + insets.bottom,
+              },
             ]}
             accessibilityElementsHidden
             importantForAccessibility="no-hide-descendants"
@@ -831,7 +842,12 @@ export default function Circles() {
           <View
             style={[
               styles.edgeStrip,
-              { width: edgeWidth, right: 0, top: PAGE_HEADER_CLEARANCE },
+              {
+                width: edgeWidth,
+                right: 0,
+                top: PAGE_HEADER_CLEARANCE,
+                bottom: TAB_BAR_CLEARANCE + SNACKBAR_CLEARANCE + insets.bottom,
+              },
             ]}
             accessibilityElementsHidden
             importantForAccessibility="no-hide-descendants"
@@ -867,19 +883,23 @@ export default function Circles() {
       ) : null}
 
       {snack ? (
+        // Match duplicates: wrap=`box-none` so taps around the pill pass through;
+        // pill=`auto` so Undo receives presses. zIndex above edge strips (2).
         <View
-          style={[styles.snackbar, { bottom: TAB_BAR_CLEARANCE + insets.bottom }]}
+          style={[styles.snackbarWrap, { bottom: TAB_BAR_CLEARANCE + insets.bottom }]}
           pointerEvents="box-none">
-          <Body style={styles.snackbarText} numberOfLines={1} pointerEvents="none">
-            {snack.kind === 'move'
-              ? `Moved ${displayName(snack.name)} to ${CircleColors[snack.to].label}`
-              : snack.kind === 'delete'
-                ? `Removed ${displayName(snack.name)}`
-                : `Merged ${snack.count} contacts`}
-          </Body>
-          <Pressable onPress={handleUndo} hitSlop={8} accessibilityRole="button">
-            <Body style={styles.snackbarAction}>Undo</Body>
-          </Pressable>
+          <View style={styles.snackbar} pointerEvents="auto">
+            <Body style={styles.snackbarText} numberOfLines={1} pointerEvents="none">
+              {snack.kind === 'move'
+                ? `Moved ${displayName(snack.name)} to ${CircleColors[snack.to].label}`
+                : snack.kind === 'delete'
+                  ? `Removed ${displayName(snack.name)}`
+                  : `Merged ${snack.count} contacts`}
+            </Body>
+            <Pressable onPress={handleUndo} hitSlop={8} accessibilityRole="button">
+              <Body style={styles.snackbarAction}>Undo</Body>
+            </Pressable>
+          </View>
         </View>
       ) : null}
     </View>
@@ -1430,10 +1450,9 @@ const makeStyles = (c: Palette) =>
       fontWeight: '700',
       color: c.accent,
     },
-    // Invisible; width/left|right/top set inline from edgeSwipeWidth() + header clearance.
+    // Invisible; width/left|right/top/bottom set inline (header + snackbar clearance).
     edgeStrip: {
       position: 'absolute',
-      bottom: 0,
       zIndex: 2,
     },
     empty: {
@@ -1539,10 +1558,18 @@ const makeStyles = (c: Palette) =>
       fontWeight: '700',
       color: c.white,
     },
-    snackbar: {
+    // Transparent positioning layer above edge strips; passes taps outside the pill.
+    snackbarWrap: {
       position: 'absolute',
       left: Spacing.lg,
       right: Spacing.lg,
+      zIndex: 10,
+      flexDirection: 'row',
+      alignItems: 'center',
+    },
+    // Solid pill so Undo taps land here instead of leaking to the list / strips.
+    snackbar: {
+      flex: 1,
       flexDirection: 'row',
       alignItems: 'center',
       gap: 12,
