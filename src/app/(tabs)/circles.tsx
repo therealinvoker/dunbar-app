@@ -50,9 +50,11 @@ import {
   hideContactWithUndo,
   mergePeopleWithUndo,
   setCircle,
+  setCircleQuiet,
   undoHide,
   undoMerge,
 } from '@/data/repository';
+import { bumpVersionSoon } from '@/data/store';
 import { useCadenceDays, usePeople } from '@/hooks/use-dunbar-data';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useFirstRunHints } from '@/hooks/use-onboarding-hints';
@@ -80,6 +82,12 @@ const UNDO_MS = 4000;
 const PENDING_MOVE_HOLD_MS = 1400;
 /** Fade + height collapse duration for the pending-move confirm strip. */
 const PENDING_MOVE_FADE_MS = 350;
+/**
+ * How long paging is frozen after a contact move commits, covering the card
+ * slide-off (~160ms) plus the coalesced reload, so a circle swipe can't fight
+ * an in-flight move.
+ */
+const MOVE_SETTLE_MS = 280;
 /**
  * Height reserved above the in-flow tab bar for bottom-anchored overlays
  * (merge selection bar, merge/delete undo snackbar). The tab bar no longer
@@ -285,6 +293,12 @@ export default function Circles() {
   // without a per-frame React re-render of this heavy screen (five FlatLists).
   const reportedPage = useSharedValue(0);
   const pagerRef = useRef<GestureType | undefined>(undefined);
+  // Non-zero during the brief window after a contact move commits, while the
+  // card slides off and the coalesced reload lands. The pager reads this to
+  // ignore paging until the move settles — paging mid-commit was piling gesture
+  // + settle work onto the in-flight reload and helping tip the UI into a freeze.
+  const settleSV = useSharedValue(0);
+  const settleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // First-run hint offsets. Additive nudges composed onto the real transforms on
   // the UI thread: `circlesHintTx` peek-reveals the whole pager row (a one-shot
@@ -515,7 +529,25 @@ export default function Circles() {
           committedAt: Date.now(),
         }),
       );
-      void setCircle(id, target);
+      // Freeze paging for the settle window so a circle swipe can't pile onto the
+      // move's in-flight reload; reset each move so a burst extends the window.
+      // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
+      settleSV.value = 1;
+      if (settleTimer.current) clearTimeout(settleTimer.current);
+      settleTimer.current = setTimeout(() => {
+        settleSV.value = 0;
+      }, MOVE_SETTLE_MS);
+      // Quiet write + coalesced reload: a rapid burst of moves triggers ONE
+      // full-list reload instead of one per swipe (the freeze after N swipes).
+      void setCircleQuiet(id, target);
+      bumpVersionSoon();
+    },
+    [settleSV],
+  );
+
+  useEffect(
+    () => () => {
+      if (settleTimer.current) clearTimeout(settleTimer.current);
     },
     [],
   );
@@ -615,6 +647,8 @@ export default function Circles() {
           startTx.value = tx.value;
         })
         .onUpdate((e) => {
+          // Ignore paging while a contact move is settling so the two don't fight.
+          if (settleSV.value) return;
           const min = -(N - 1) * W;
           const raw = startTx.value + e.translationX;
           // Within bounds this is a plain 1:1 drag; past either edge only a
@@ -632,6 +666,8 @@ export default function Circles() {
           reportedPage.value = pageFromOffset(tx.value, W, N);
         })
         .onEnd((e) => {
+          // Move still settling — leave the page where it is (no snap fight).
+          if (settleSV.value) return;
           const min = -(N - 1) * W;
           const current = -tx.value / W;
           let target = Math.round(current);
@@ -649,7 +685,7 @@ export default function Circles() {
           }
           reportedPage.value = target;
         }),
-    [N, W, tx, startTx, reportedPage],
+    [N, W, tx, startTx, reportedPage, settleSV],
   );
 
   // Row pan keeps the ref so contact-card drags can block it; header + edge

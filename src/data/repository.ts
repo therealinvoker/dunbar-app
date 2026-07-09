@@ -326,6 +326,20 @@ export async function setCircle(id: string, circle: CircleKey): Promise<void> {
 }
 
 /**
+ * Like `setCircle` but WITHOUT an immediate store bump. Used by the Circles
+ * swipe-to-move flow, which shows an optimistic confirm strip and coalesces the
+ * reactive reload via `bumpVersionSoon` — so a rapid burst of moves triggers a
+ * single reload instead of one full (thousands-of-rows) reload per swipe.
+ */
+export async function setCircleQuiet(id: string, circle: CircleKey): Promise<void> {
+  if (!db) return;
+  db.update(schema.people)
+    .set({ circle, cadence: CADENCE_FOR_CIRCLE[circle], circleLocked: 1 })
+    .where(eq(schema.people.id, id))
+    .run();
+}
+
+/**
  * Remove someone from their curated circle, returning them to the unsorted
  * Network inbox. Kept locked so the de-circle sticks and auto-scoring won't
  * immediately re-file them — the user can re-sort from the triage view.
