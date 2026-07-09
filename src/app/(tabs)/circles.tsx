@@ -311,8 +311,8 @@ export default function Circles() {
   );
 
   // Single pass: bucket everyone by circle so we don't refilter per page.
-  // Pending moves already live in `to` via `people`; we also inject a strip
-  // placeholder into `from` at the swipe's original index so the row swaps
+  // Pending moves already live in `to` via `people`; we also keep a strip
+  // placeholder in `from` at the swipe's original index so the row swaps
   // in place (no jump-to-top remount that leaves a mid-drag card hanging).
   const { byCircle, counts } = useMemo(() => {
     const map = {
@@ -331,36 +331,38 @@ export default function Circles() {
     for (const p of visiblePeople) {
       counts[p.circle] = (counts[p.circle] ?? 0) + 1;
     }
-    // Sort real members first, then inject strip ghosts at their captured
-    // indexes. Header counts use real membership (`person.circle`), so strip
-    // ghosts in `from` are not double-counted with the person already in `to`.
+    // Sort real members, then pin each confirm strip at the index captured on
+    // swipe. Pull pending ids out first so a person still in `from` (before
+    // setCircle lands) is not left at an alphabetical slot while the strip
+    // expects `fromIndex`.
+    const moves = [...pendingMoves.values()].sort((a, b) => a.fromIndex - b.fromIndex);
     for (const k of ORDER) {
-      map[k].sort((a, b) =>
+      const pendingHere = moves.filter((m) => m.from === k);
+      const pendingIds = new Set(pendingHere.map((m) => m.id));
+      const rest = map[k].filter((p) => !pendingIds.has(p.id));
+      rest.sort((a, b) =>
         displayName(a.name).localeCompare(displayName(b.name), undefined, { sensitivity: 'base' }),
       );
-    }
-    // Stable order: earlier commits first so later inserts don't shift earlier
-    // ghosts when several strips are open in the same circle.
-    const moves = [...pendingMoves.values()].sort((a, b) => a.fromIndex - b.fromIndex);
-    for (const move of moves) {
-      const alreadyInFrom = map[move.from].some((p) => p.id === move.id);
-      if (alreadyInFrom) continue;
-      const person = byId.get(move.id);
-      const ghost: Person = person ?? {
-        id: move.id,
-        name: move.name,
-        initials: '',
-        circle: move.from,
-        cadence: 'Monthly',
-        channelLabel: '',
-        lastContactDays: 0,
-        lastContactAt: 0,
-        hasRealContact: false,
-        rhythmProgress: 0,
-        touchpoints: [],
-        reps: { texts: 0, calls: 0, inPerson: 0 },
-      };
-      map[move.from] = insertPendingGhost(map[move.from], ghost, move.fromIndex);
+      let list = rest;
+      for (const move of pendingHere) {
+        const person = byId.get(move.id);
+        const ghost: Person = person ?? {
+          id: move.id,
+          name: move.name,
+          initials: '',
+          circle: move.from,
+          cadence: 'Monthly',
+          channelLabel: '',
+          lastContactDays: 0,
+          lastContactAt: 0,
+          hasRealContact: false,
+          rhythmProgress: 0,
+          touchpoints: [],
+          reps: { texts: 0, calls: 0, inPerson: 0 },
+        };
+        list = insertPendingGhost(list, ghost, move.fromIndex);
+      }
+      map[k] = list;
     }
     return { byCircle: map, counts };
   }, [visiblePeople, displayName, pendingMoves]);
@@ -515,9 +517,8 @@ export default function Circles() {
   );
 
   // Swipe commit: register the source-list confirm strip first (same list slot
-  // as the card) so the first paint swaps in place, then write the new circle
-  // on the next frame so FlatList isn't also reordering destination membership
-  // in the same commit that remounts the strip.
+  // as the card) so the first paint swaps in place, then write the new circle.
+  // Dissolve only clears the strip (no second setCircle).
   const onMoveCommit = useCallback(
     (id: string, from: CircleKey, name: string, target: CircleKey, fromIndex: number) => {
       clearPendingTimer(id);
@@ -530,9 +531,7 @@ export default function Circles() {
       setPendingMoves((prev) =>
         upsertPendingMove(prev, { id, from, to: target, name, fromIndex }),
       );
-      requestAnimationFrame(() => {
-        void setCircle(id, target);
-      });
+      void setCircle(id, target);
       pendingTimersRef.current.set(
         id,
         setTimeout(() => beginDissolve(id), PENDING_MOVE_HOLD_MS),
@@ -1370,32 +1369,31 @@ const CircleContactCard = memo(function CircleContactCard({
         })
         .onEnd((e) => {
           if (e.translationX > COMMIT_THRESHOLD && hasRight && distantKey) {
-            // Swap to the Undo strip in the same list slot. Clear translateX
-            // immediately so a recycled native view never hangs mid-drag; do not
-            // animate off-screen (that race left cards stuck at ~50%).
+            // Commit immediately; keep the card at the release offset until the
+            // parent swaps this cell to PendingMoveRow (new list key). Resetting
+            // translateX to 0 here looked like a failed swipe and raced the strip.
             // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
             committed.value = 1;
-            // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
-            tx.value = 0;
             runOnJS(onMove)(pid, pfrom, pname, distantKey, listIndex);
           } else if (e.translationX < -COMMIT_THRESHOLD && hasLeft && closerKey) {
             committed.value = 1;
-            tx.value = 0;
             runOnJS(onMove)(pid, pfrom, pname, closerKey, listIndex);
           } else if (e.translationX > COMMIT_THRESHOLD && isNetwork) {
             // Filling the dead right-swipe in Network: delete after the slide-off
             // (Undo via the parent snackbar). Hiding the person drops it from the
             // list so it never springs back.
             committed.value = 1;
+            // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
             tx.value = withTiming(width, { duration: 200 }, () => {
               runOnJS(onDelete)(person);
             });
           } else {
+            // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
             tx.value = withSpring(0, { damping: 18, stiffness: 220 });
           }
         })
         .onFinalize(() => {
-          // Cancel / fail: spring home unless a commit already owns the animation.
+          // Cancel / fail: spring home unless a commit already owns the row.
           if (committed.value === 0) {
             // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
             tx.value = withSpring(0, { damping: 18, stiffness: 220 });
