@@ -18,6 +18,7 @@ import {
   type GestureType,
 } from 'react-native-gesture-handler';
 import Animated, {
+  Easing,
   Extrapolation,
   interpolate,
   LinearTransition,
@@ -102,19 +103,28 @@ const COMMIT_THRESHOLD = 92;
 const OVERSCROLL_RESISTANCE = 0.22;
 
 /**
- * First-run "swipe" hint wiggle: a few damped right→left nudges on `translateX`,
- * leading and dominating rightward to match the swipe direction users make from
- * the Inner circle view. Driven entirely on the UI thread via an additive shared
- * value so it never causes a React re-render and never touches the real gesture's
- * own offset.
- * ~430ms per wiggle; a couple of px of travel — a hint, not a bounce. The
- * carousel hint reveals a sliver of the neighbouring circle; the card hint nudges
- * a single contact card. The friend-card hint is staggered after the carousel
- * one so the screen never wiggles two things at once.
+ * First-run friend-card "swipe" hint wiggle: a few damped right→left nudges on
+ * `translateX`, leading and dominating rightward to match the swipe direction
+ * users make on a contact card. Driven entirely on the UI thread via an additive
+ * shared value so it never causes a React re-render and never touches the real
+ * gesture's own offset. ~430ms; a couple of px of travel — a hint, not a bounce.
  */
-const CIRCLE_HINT_AMP = 12;
 const CARD_HINT_AMP = 14;
+/** Gap between the carousel peek and the friend-card wiggle so nothing moves two things at once. */
 const HINT_STAGGER_MS = 520;
+
+/**
+ * First-run carousel "peek-reveal": slide the whole pager row a sliver to the
+ * LEFT (negative `translateX`) so a slice of the next circle (Close) shows to
+ * the right of Inner, briefly hold, then spring back to rest. The peek travel is
+ * 15% of the page width. Additive on the UI thread via a shared value, so it
+ * composes with paging / edge-bounce without fighting them and never causes a
+ * React re-render. One-shot; only meaningful from the Inner page (see effect).
+ */
+const CIRCLE_PEEK_FRACTION = 0.15;
+/** Ease-out slide out to the peek, then the beat we hold before springing back. */
+const CIRCLE_PEEK_OUT_MS = 420;
+const CIRCLE_PEEK_HOLD_MS = 220;
 
 function playWiggle(sv: SharedValue<number>, amp: number, delayMs: number): void {
   sv.value = withDelay(
@@ -124,6 +134,16 @@ function playWiggle(sv: SharedValue<number>, amp: number, delayMs: number): void
       withTiming(-amp * 0.72, { duration: 110 }),
       withTiming(amp * 0.4, { duration: 100 }),
       withTiming(0, { duration: 130 }),
+    ),
+  );
+}
+
+function playPeek(sv: SharedValue<number>, peek: number, delayMs: number): void {
+  sv.value = withDelay(
+    delayMs,
+    withSequence(
+      withTiming(-peek, { duration: CIRCLE_PEEK_OUT_MS, easing: Easing.out(Easing.cubic) }),
+      withDelay(CIRCLE_PEEK_HOLD_MS, withSpring(0, { damping: 16, stiffness: 140 })),
     ),
   );
 }
@@ -230,15 +250,16 @@ export default function Circles() {
   const reportedPage = useSharedValue(0);
   const pagerRef = useRef<GestureType | undefined>(undefined);
 
-  // First-run "swipe" hint offsets. Additive nudges composed onto the real
-  // transforms on the UI thread: `circlesHintTx` wiggles the whole pager row
-  // (teaching horizontal paging); `friendHintTx` wiggles only the top contact
-  // card (teaching the card swipe). Both rest at 0, so they never interfere with
-  // paging / card drags — they just add a one-shot nudge on first visit.
+  // First-run hint offsets. Additive nudges composed onto the real transforms on
+  // the UI thread: `circlesHintTx` peek-reveals the whole pager row (a one-shot
+  // slide left that exposes the neighbouring Close card, teaching horizontal
+  // paging); `friendHintTx` wiggles only the top contact card (teaching the card
+  // swipe). Both rest at 0, so they never interfere with paging / card drags —
+  // they just add a one-shot motion on first visit.
   const circlesHintTx = useSharedValue(0);
   const friendHintTx = useSharedValue(0);
   // Whether we're still within the first-run window (first 10 launches). The
-  // wiggles replay once per run while this holds, then stop for good.
+  // hints replay once per run while this holds, then stop for good.
   const firstRunHints = useFirstRunHints();
   // Guard so the hint fires at most once per app run even as `people` streams in
   // and this heavy screen re-renders; a fresh mount on the next launch resets it,
@@ -586,15 +607,17 @@ export default function Circles() {
   );
 
   // Visit to the Circles tab during the first-run window: play a gentle one-shot
-  // wiggle to teach the two swipe gestures. Replays once per launch for the first
-  // 10 runs (gated by `firstRunHints`), then stops. Fires at most once per run
-  // (`hintStartedRef`), only when the carousel view is showing and there's actual
-  // content to swipe (never on an empty state), and skips the motion entirely when
-  // the OS "reduce motion" setting is on. The carousel wiggle leads; the friend-
-  // card wiggle is staggered after it so nothing wiggles two things at once.
+  // onboarding hint. Replays once per launch for the first 10 runs (gated by
+  // `firstRunHints`), then stops. Fires at most once per run (`hintStartedRef`),
+  // only when the carousel view is showing and there's actual content to swipe
+  // (never on an empty state), and skips the motion entirely when the OS "reduce
+  // motion" setting is on. The carousel peek-reveal (slide left to expose the
+  // Close card) leads; the friend-card wiggle is staggered after it so nothing
+  // moves two things at once. The peek only makes sense from the Inner page (it
+  // reveals the neighbour to its right), so it's gated on `reportedPage` being 0.
   useEffect(() => {
     if (hintStartedRef.current || searching || !firstRunHints) return;
-    const wantCircles = visiblePeople.length > 0;
+    const wantCircles = reportedPage.value === 0 && visiblePeople.length > 0;
     const wantFriend = byCircle[ORDER[0]].length > 0;
     if (!wantCircles && !wantFriend) return;
     hintStartedRef.current = true;
@@ -602,7 +625,7 @@ export default function Circles() {
     let cancelled = false;
     void AccessibilityInfo.isReduceMotionEnabled().then((reduced) => {
       if (cancelled || reduced) return;
-      if (wantCircles) playWiggle(circlesHintTx, CIRCLE_HINT_AMP, 0);
+      if (wantCircles) playPeek(circlesHintTx, W * CIRCLE_PEEK_FRACTION, 0);
       if (wantFriend) {
         playWiggle(friendHintTx, CARD_HINT_AMP, wantCircles ? HINT_STAGGER_MS : 0);
       }
@@ -610,7 +633,7 @@ export default function Circles() {
     return () => {
       cancelled = true;
     };
-  }, [searching, firstRunHints, visiblePeople.length, byCircle, circlesHintTx, friendHintTx]);
+  }, [searching, firstRunHints, visiblePeople.length, byCircle, circlesHintTx, friendHintTx, reportedPage, W]);
 
   return (
     <View style={[styles.root, { paddingTop: insets.top + Spacing.lg }]}>
