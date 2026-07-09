@@ -1383,7 +1383,6 @@ const CircleContactCard = memo(function CircleContactCard({
             // (Undo via the parent snackbar). Hiding the person drops it from the
             // list so it never springs back.
             committed.value = 1;
-            // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
             tx.value = withTiming(width, { duration: 200 }, () => {
               runOnJS(onDelete)(person);
             });
