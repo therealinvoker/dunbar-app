@@ -10,6 +10,7 @@ import {
   deriveTint,
   insertCircle,
   makeCircleKey,
+  resequence,
   setRingOrder,
   sortCircles,
 } from '@/lib/circles';
@@ -148,6 +149,41 @@ export async function reorderCircles(orderedRingKeys: string[]): Promise<void> {
   const database = db;
   expoDb.withTransactionSync(() => {
     for (const d of next) {
+      database
+        .update(schema.circles)
+        .set({ position: d.position })
+        .where(eq(schema.circles.key, d.key))
+        .run();
+    }
+  });
+  refresh();
+  bumpVersion();
+}
+
+/**
+ * Delete a circle, first reassigning every member (people whose `circle` is the
+ * deleted key) to `reassignToKey`. Refuses to delete the terminal (Network)
+ * group or reassign into the circle being deleted. Runs in one transaction:
+ * repoint members (locked so scoring won't move them), remove the circle row,
+ * and re-sequence the remaining positions. Refreshes the cache and bumps.
+ */
+export async function deleteCircle(key: string, reassignToKey: string): Promise<void> {
+  if (!db || !expoDb) return;
+  const defs = getCirclesSync();
+  const victim = defs.find((d) => d.key === key);
+  const target = defs.find((d) => d.key === reassignToKey);
+  if (!victim || victim.isTerminal || !target || key === reassignToKey) return;
+
+  const database = db;
+  const remaining = resequence(defs.filter((d) => d.key !== key));
+  expoDb.withTransactionSync(() => {
+    database
+      .update(schema.people)
+      .set({ circle: reassignToKey, circleLocked: 1 })
+      .where(eq(schema.people.circle, key))
+      .run();
+    database.delete(schema.circles).where(eq(schema.circles.key, key)).run();
+    for (const d of remaining) {
       database
         .update(schema.circles)
         .set({ position: d.position })

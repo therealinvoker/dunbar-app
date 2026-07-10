@@ -1,6 +1,6 @@
 import { useRouter } from 'expo-router';
-import { useEffect, useMemo } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { useEffect, useMemo, useState } from 'react';
+import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
   runOnJS,
@@ -15,7 +15,8 @@ import { Grabber } from '@/components/Grabber';
 import { Screen } from '@/components/Screen';
 import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
-import { reorderCircles } from '@/data/repository';
+import { deleteCircle, reorderCircles } from '@/data/repository';
+import { usePeople } from '@/hooks/use-dunbar-data';
 import { type CircleView, useCircles, useColors, useThemedStyles } from '@/hooks/use-theme';
 
 /** Fixed row geometry so the absolutely-positioned drag list can lay itself out. */
@@ -37,12 +38,14 @@ function DragRow({
   draggingKey,
   count,
   onDrop,
+  onDelete,
 }: {
   view: CircleView;
   positions: SharedValue<Record<string, number>>;
   draggingKey: SharedValue<string | null>;
   count: number;
   onDrop: (orderedKeys: string[]) => void;
+  onDelete: (view: CircleView) => void;
 }) {
   const styles = useThemedStyles(makeStyles);
   const key = view.key;
@@ -133,6 +136,14 @@ function DragRow({
           <Title style={styles.rowTitle} numberOfLines={1}>
             {view.label}
           </Title>
+          <Pressable
+            onPress={() => onDelete(view)}
+            hitSlop={8}
+            style={styles.deleteBtn}
+            accessibilityRole="button"
+            accessibilityLabel={`Delete ${view.label}`}>
+            <Text style={styles.deleteGlyph}>✕</Text>
+          </Pressable>
           <View
             style={styles.grip}
             accessibilityElementsHidden
@@ -156,9 +167,25 @@ export default function ManageCircles() {
   const c = useColors();
   const router = useRouter();
   const circles = useCircles();
+  const people = usePeople();
 
   const rings = useMemo(() => circles.filter((v) => !v.isTerminal), [circles]);
   const terminal = useMemo(() => circles.find((v) => v.isTerminal), [circles]);
+  // Members per circle, so a delete can tell the user how many contacts move.
+  const counts = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const p of people) map[p.circle] = (map[p.circle] ?? 0) + 1;
+    return map;
+  }, [people]);
+  // The circle pending deletion (its confirm/reassign sheet is open).
+  const [deleting, setDeleting] = useState<CircleView | null>(null);
+  const deletingCount = deleting ? (counts[deleting.key] ?? 0) : 0;
+  const reassignTargets = deleting ? circles.filter((v) => v.key !== deleting.key) : [];
+
+  const confirmDelete = (reassignToKey: string) => {
+    if (deleting) void deleteCircle(deleting.key, reassignToKey);
+    setDeleting(null);
+  };
   // Stable signature of the current ring order — rebuild the shared positions
   // map only when the SET / ORDER of rings actually changes (add-circle, or the
   // post-drop store bump), never on unrelated re-renders.
@@ -204,6 +231,7 @@ export default function ManageCircles() {
               draggingKey={draggingKey}
               count={rings.length}
               onDrop={persistOrder}
+              onDelete={setDeleting}
             />
           ))}
         </View>
@@ -231,6 +259,54 @@ export default function ManageCircles() {
           <Body style={[styles.doneText, { color: c.muted }]}>Done</Body>
         </Pressable>
       </Screen>
+
+      <Modal
+        visible={deleting !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setDeleting(null)}>
+        <Pressable style={styles.backdrop} onPress={() => setDeleting(null)}>
+          <View style={styles.sheetWrap}>
+            <Pressable style={styles.sheet} onPress={() => {}}>
+              <Title style={styles.sheetHeading}>Delete {deleting?.label ?? 'circle'}?</Title>
+              {deletingCount > 0 ? (
+                <>
+                  <Muted style={styles.sheetSub}>
+                    Move its {deletingCount} {deletingCount === 1 ? 'contact' : 'contacts'} to:
+                  </Muted>
+                  <ScrollView style={styles.sheetOptions} showsVerticalScrollIndicator={false}>
+                    {reassignTargets.map((target) => (
+                      <Pressable
+                        key={target.key}
+                        onPress={() => confirmDelete(target.key)}
+                        style={styles.sheetOption}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Move contacts to ${target.label} and delete`}>
+                        <View style={[styles.dot, { backgroundColor: target.color }]} />
+                        <Title style={styles.sheetOptionText}>{target.label}</Title>
+                      </Pressable>
+                    ))}
+                  </ScrollView>
+                </>
+              ) : (
+                <>
+                  <Muted style={styles.sheetSub}>This circle is empty.</Muted>
+                  <Pressable
+                    onPress={() => confirmDelete(reassignTargets[0]?.key ?? '')}
+                    style={styles.deleteConfirm}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Delete ${deleting?.label ?? 'circle'}`}>
+                    <Body style={styles.deleteConfirmText}>Delete circle</Body>
+                  </Pressable>
+                </>
+              )}
+              <Pressable onPress={() => setDeleting(null)} style={styles.done} hitSlop={6}>
+                <Body style={[styles.doneText, { color: c.muted }]}>Cancel</Body>
+              </Pressable>
+            </Pressable>
+          </View>
+        </Pressable>
+      </Modal>
     </View>
   );
 }
@@ -242,6 +318,7 @@ const makeStyles = (c: Palette) =>
     },
     content: {
       paddingTop: Spacing.sm,
+      paddingHorizontal: Spacing.xl,
     },
     headline: {
       marginTop: 4,
@@ -283,6 +360,15 @@ const makeStyles = (c: Palette) =>
     rowTitle: {
       flex: 1,
       fontSize: 15,
+    },
+    deleteBtn: {
+      paddingHorizontal: 6,
+      paddingVertical: 4,
+    },
+    deleteGlyph: {
+      fontSize: 15,
+      color: c.faint,
+      fontWeight: '700',
     },
     grip: {
       paddingLeft: Spacing.sm,
@@ -336,5 +422,52 @@ const makeStyles = (c: Palette) =>
     },
     doneText: {
       fontWeight: '600',
+    },
+    backdrop: {
+      flex: 1,
+      backgroundColor: 'rgba(0,0,0,0.4)',
+      justifyContent: 'flex-end',
+    },
+    sheetWrap: {
+      padding: Spacing.md,
+    },
+    sheet: {
+      backgroundColor: c.surface,
+      borderRadius: Radius.lg,
+      padding: Spacing.lg,
+      gap: 6,
+    },
+    sheetHeading: {
+      fontSize: 17,
+    },
+    sheetSub: {
+      fontSize: 13,
+      marginBottom: 6,
+    },
+    sheetOptions: {
+      maxHeight: 320,
+    },
+    sheetOption: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 12,
+      paddingVertical: 12,
+      paddingHorizontal: 10,
+      borderRadius: Radius.md,
+    },
+    sheetOptionText: {
+      fontSize: 15,
+    },
+    deleteConfirm: {
+      marginTop: 6,
+      borderRadius: Radius.md,
+      backgroundColor: c.accentWash,
+      alignItems: 'center',
+      paddingVertical: 13,
+    },
+    deleteConfirmText: {
+      color: c.accent,
+      fontSize: 15,
+      fontWeight: '700',
     },
   });
