@@ -38,6 +38,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Avatar } from '@/components/Avatar';
 import { CirclePicker } from '@/components/CirclePicker';
+import { RhythmPicker } from '@/components/RhythmPicker';
 import { CirclesDiagram } from '@/components/CirclesDiagram';
 import { Body, Display, Muted, Title } from '@/components/Text';
 import {
@@ -295,6 +296,9 @@ export default function Circles() {
   // state so the (stable) picker handlers can read the target without deps.
   const [circlePickerPerson, setCirclePickerPerson] = useState<Person | null>(null);
   const circlePickerRef = useRef<Person | null>(null);
+  // The circle whose reach-out rhythm popup is open (tapped from a page's
+  // "Every X days" label). Null when closed.
+  const [rhythmKey, setRhythmKey] = useState<CircleKey | null>(null);
 
   // Cross-circle search. Defer the heavy filter so each keystroke stays snappy.
   const [query, setQuery] = useState('');
@@ -1010,10 +1014,20 @@ export default function Circles() {
               return (
                 <View key={key} style={[styles.page, { width: W }]}>
                   <View style={styles.pageHeader}>
-                    <Muted style={styles.pageCount}>
-                      {counts[key]} ·{' '}
-                      {view?.isTerminal ? 'Unsorted' : cadenceLabel(cadenceDays[key])}
-                    </Muted>
+                    {view?.isTerminal ? (
+                      <Muted style={styles.pageCount}>Unsorted</Muted>
+                    ) : (
+                      <Pressable
+                        onPress={() => setRhythmKey(key)}
+                        hitSlop={8}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Change reach-out rhythm for ${label}`}
+                        style={styles.pageCadenceBtn}>
+                        <Muted style={styles.pageCadence}>
+                          {cadenceLabel(cadenceDays[key])} ›
+                        </Muted>
+                      </Pressable>
+                    )}
                     {counts[key] > 0 ? (
                       <Pressable
                         onPress={() =>
@@ -1164,6 +1178,15 @@ export default function Circles() {
         current={circlePickerPerson?.circle}
         onSelect={handleCirclePicked}
         onCancel={closeCirclePicker}
+      />
+
+      <RhythmPicker
+        visible={rhythmKey !== null}
+        circleKey={rhythmKey ?? undefined}
+        label={rhythmKey ? circleMap[rhythmKey]?.label : undefined}
+        color={rhythmKey ? circleColors[rhythmKey]?.color : undefined}
+        currentDays={rhythmKey ? (cadenceDays[rhythmKey] ?? 0) : 0}
+        onClose={() => setRhythmKey(null)}
       />
     </View>
   );
@@ -1888,6 +1911,13 @@ const makeStyles = (c: Palette) =>
     pageCount: {
       flex: 1,
       color: c.faint,
+      fontWeight: '600',
+    },
+    pageCadenceBtn: {
+      flex: 1,
+    },
+    pageCadence: {
+      color: c.accent,
       fontWeight: '600',
     },
     messageAllBtn: {
