@@ -899,7 +899,8 @@ export default function Circles() {
         </View>
 
         <Muted style={styles.tagline}>
-          Swipe to flip circles · drag a card left = closer, right = farther
+          <Text style={styles.taglineGrip}>↔</Text> Drag a card: left = closer, right =
+          farther · swipe anywhere to flip circles
         </Muted>
 
         <View style={styles.dots}>
@@ -1519,6 +1520,19 @@ const CircleContactCard = memo(function CircleContactCard({
                   : `Added ${relativeDayLabel(person.lastContactAt)}`}
               </Muted>
             </View>
+            {/* Always-visible drag affordance: signals the card slides sideways
+                to change circles, so the gesture isn't only taught by the
+                one-shot first-run wiggle. Decorative — hidden from screen
+                readers (moves happen via the long-press circle picker). */}
+            {!selectionMode ? (
+              <View
+                style={styles.dragGrip}
+                pointerEvents="none"
+                accessibilityElementsHidden
+                importantForAccessibility="no-hide-descendants">
+                <Text style={styles.dragGripGlyph}>↔</Text>
+              </View>
+            ) : null}
           </Pressable>
         </Animated.View>
       </GestureDetector>
@@ -1698,6 +1712,10 @@ const makeStyles = (c: Palette) =>
       fontSize: 12,
       color: c.faint,
     },
+    taglineGrip: {
+      color: c.accent,
+      fontWeight: '700',
+    },
     dots: {
       flexDirection: 'row',
       alignItems: 'center',
@@ -1844,6 +1862,16 @@ const makeStyles = (c: Palette) =>
     },
     cardMeta: {
       fontSize: 12,
+    },
+    dragGrip: {
+      paddingLeft: Spacing.sm,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    dragGripGlyph: {
+      fontSize: 17,
+      color: c.faintest,
+      fontWeight: '600',
     },
     selectionBar: {
       position: 'absolute',
