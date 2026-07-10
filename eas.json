@@ -24,6 +24,11 @@
         "appleId": "ryanh@hootsuite.com",
         "appleTeamId": "9X293F5QVH",
         "ascAppId": "6785679511"
+      },
+      "android": {
+        "serviceAccountKeyPath": "./google-service-account.json",
+        "track": "internal",
+        "releaseStatus": "draft"
       }
     }
   }
