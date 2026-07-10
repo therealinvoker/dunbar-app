@@ -895,6 +895,7 @@ export default function Circles() {
   const activeKey = ORDER[Math.min(Math.max(activePageIdx, 0), N - 1)] ?? ORDER[0];
   const activeLabel = circleMap[activeKey]?.label ?? activeKey;
   const activeColor = circleColors[activeKey]?.color ?? c.faint;
+  const activeTint = circleColors[activeKey]?.tint ?? c.surfaceAlt;
 
   return (
     <View style={[styles.root, { paddingTop: insets.top + Spacing.lg }]}>
@@ -991,9 +992,10 @@ export default function Circles() {
             </View>
           ) : null}
 
-          <View style={styles.headerTitleRow}>
-            <View style={[styles.headerTitleDot, { backgroundColor: activeColor }]} />
-            <Display style={styles.headerTitle}>{activeLabel}</Display>
+          <View style={styles.headerTitleWrap}>
+            <Display style={[styles.headerTitle, { backgroundColor: activeTint, color: activeColor }]}>
+              {activeLabel}
+            </Display>
           </View>
         </View>
       </GestureDetector>
@@ -1818,8 +1820,8 @@ const makeStyles = (c: Palette) =>
     // dots) sits at the bottom via flex-end.
     header: {
       paddingHorizontal: Spacing.xl,
-      minHeight: 96,
-      justifyContent: 'flex-end',
+      minHeight: 104,
+      justifyContent: 'center',
       overflow: 'hidden',
       position: 'relative',
     },
@@ -1854,23 +1856,20 @@ const makeStyles = (c: Palette) =>
       fontSize: 14,
       paddingHorizontal: 2,
     },
-    // The active circle's title (replaces the old page dots). Right-aligned so
-    // it sits clear of the bottom-left bullseye motif.
-    headerTitleRow: {
-      flexDirection: 'row',
+    // The active circle's title (replaces the old page dots), centered in the
+    // header as a pale circle-tinted pill.
+    headerTitleWrap: {
       alignItems: 'center',
-      justifyContent: 'flex-end',
-      gap: 8,
-      marginTop: Spacing.md,
-      marginBottom: Spacing.md,
-    },
-    headerTitleDot: {
-      width: 10,
-      height: 10,
-      borderRadius: 5,
+      justifyContent: 'center',
+      marginVertical: Spacing.sm,
     },
     headerTitle: {
       fontSize: 26,
+      textAlign: 'center',
+      paddingHorizontal: 18,
+      paddingVertical: 4,
+      borderRadius: Radius.lg,
+      overflow: 'hidden',
     },
     pagerContainer: {
       flex: 1,
