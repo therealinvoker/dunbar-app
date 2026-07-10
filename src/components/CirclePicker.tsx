@@ -45,7 +45,17 @@ export function CirclePicker({ visible, name, current, onSelect, onCancel }: Pro
         <View style={styles.sheetWrap}>
           {/* Stop taps inside the sheet from dismissing it. */}
           <Pressable style={styles.sheet} onPress={() => {}}>
-            <Title style={styles.heading}>{name ? `Move ${name} to…` : 'Move to circle'}</Title>
+            <View style={styles.headerRow}>
+              <Title style={styles.heading}>{name ? `Move ${name} to…` : 'Move to circle'}</Title>
+              <Pressable
+                onPress={addCircle}
+                style={styles.addBtn}
+                hitSlop={6}
+                accessibilityRole="button"
+                accessibilityLabel="Create a new circle">
+                <Body style={styles.addBtnText}>＋ New circle</Body>
+              </Pressable>
+            </View>
 
             <ScrollView style={styles.options} showsVerticalScrollIndicator={false}>
               {circles.map((view) => {
@@ -67,17 +77,6 @@ export function CirclePicker({ visible, name, current, onSelect, onCancel }: Pro
                   </Pressable>
                 );
               })}
-
-              <Pressable
-                onPress={addCircle}
-                style={styles.addOption}
-                accessibilityRole="button"
-                accessibilityLabel="Create a new circle">
-                <View style={styles.addPlus}>
-                  <Body style={styles.addPlusGlyph}>＋</Body>
-                </View>
-                <Title style={styles.addText}>New circle</Title>
-              </Pressable>
             </ScrollView>
 
             <Pressable onPress={onCancel} style={styles.cancel} hitSlop={6}>
@@ -106,11 +105,29 @@ const makeStyles = (c: Palette) =>
       padding: Spacing.md,
       gap: 6,
     },
-    heading: {
-      fontSize: 16,
+    headerRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
       paddingHorizontal: 6,
       paddingTop: 4,
       paddingBottom: 8,
+    },
+    heading: {
+      flex: 1,
+      fontSize: 16,
+    },
+    // Pinned in the sheet header (top-right) so it never scrolls off / gets cut.
+    addBtn: {
+      paddingHorizontal: 12,
+      paddingVertical: 6,
+      borderRadius: Radius.pill,
+      backgroundColor: c.accentWash,
+    },
+    addBtnText: {
+      color: c.accent,
+      fontWeight: '700',
+      fontSize: 13,
     },
     // Cap the list height so a long registry stays scrollable inside the sheet.
     options: {
@@ -146,30 +163,6 @@ const makeStyles = (c: Palette) =>
       color: c.accent,
       fontSize: 16,
       fontWeight: '700',
-    },
-    addOption: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 12,
-      paddingVertical: 12,
-      paddingHorizontal: 12,
-      borderRadius: Radius.md,
-      marginTop: 2,
-    },
-    addPlus: {
-      width: 12,
-      height: 12,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    addPlusGlyph: {
-      color: c.accent,
-      fontSize: 15,
-      fontWeight: '700',
-    },
-    addText: {
-      fontSize: 15,
-      color: c.accent,
     },
     cancel: {
       alignItems: 'center',

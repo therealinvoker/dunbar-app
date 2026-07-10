@@ -10,6 +10,7 @@ import {
   deriveTint,
   insertCircle,
   makeCircleKey,
+  reorderCircle,
   sortCircles,
 } from '@/lib/circles';
 
@@ -133,6 +134,29 @@ function readLegacyCadenceOverrides(): Record<string, number> {
     // Corrupt blob → ignore, fall back to built-in defaults.
   }
   return out;
+}
+
+/**
+ * Reorder a ring circle one step inward (`'up'`) or outward (`'down'`) and
+ * persist every circle's re-sequenced position in one transaction. Terminal
+ * (Network) stays pinned last. Refreshes the cache and bumps the store so the
+ * pager, pickers, and diagram re-order live.
+ */
+export async function moveCircle(key: string, direction: 'up' | 'down'): Promise<void> {
+  if (!db || !expoDb) return;
+  const next = reorderCircle(getCirclesSync(), key, direction);
+  const database = db;
+  expoDb.withTransactionSync(() => {
+    for (const d of next) {
+      database
+        .update(schema.circles)
+        .set({ position: d.position })
+        .where(eq(schema.circles.key, d.key))
+        .run();
+    }
+  });
+  refresh();
+  bumpVersion();
 }
 
 /** Persist a new days-between-reach-outs value for one circle (0 = never). */

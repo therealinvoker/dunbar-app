@@ -1017,20 +1017,16 @@ export default function Circles() {
               return (
                 <View key={key} style={[styles.page, { width: W }]}>
                   <View style={styles.pageHeader}>
-                    {view?.isTerminal ? (
-                      <Muted style={styles.pageCount}>No Rhythm</Muted>
-                    ) : (
-                      <Pressable
-                        onPress={() => setRhythmKey(key)}
-                        hitSlop={8}
-                        accessibilityRole="button"
-                        accessibilityLabel={`Change reach-out rhythm for ${label}`}
-                        style={styles.pageCadenceBtn}>
-                        <Muted style={styles.pageCadence}>
-                          {cadenceLabel(cadenceDays[key])} ›
-                        </Muted>
-                      </Pressable>
-                    )}
+                    <Pressable
+                      onPress={() => setRhythmKey(key)}
+                      hitSlop={8}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Change reach-out rhythm for ${label}`}
+                      style={styles.pageCadenceBtn}>
+                      <Muted style={styles.pageCadence}>
+                        {(cadenceDays[key] ?? 0) > 0 ? `${cadenceLabel(cadenceDays[key])} ›` : 'No Rhythm ›'}
+                      </Muted>
+                    </Pressable>
                     {counts[key] > 0 ? (
                       <Pressable
                         onPress={() =>
@@ -1910,11 +1906,6 @@ const makeStyles = (c: Palette) =>
       gap: 8,
       paddingHorizontal: Spacing.xl,
       paddingBottom: Spacing.md,
-    },
-    pageCount: {
-      flex: 1,
-      color: c.faint,
-      fontWeight: '600',
     },
     pageCadenceBtn: {
       flex: 1,

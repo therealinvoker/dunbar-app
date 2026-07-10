@@ -18,7 +18,7 @@ import {
   Spacing,
 } from '@/constants/theme';
 import { resetDatabaseSync } from '@/data/init';
-import { listPeople, setCadenceDaysForCircle, setSetting } from '@/data/repository';
+import { listPeople, moveCircle, setCadenceDaysForCircle, setSetting } from '@/data/repository';
 import { useCadenceDays, useDuplicateCandidates, useSetting } from '@/hooks/use-dunbar-data';
 import { resetAppRunCount } from '@/hooks/use-onboarding-hints';
 import { showSuccessToast } from '@/hooks/use-success-toast';
@@ -229,6 +229,59 @@ function RhythmEditor() {
   );
 }
 
+/** Collapsible editor to reorder the ring circles (Network stays pinned last). */
+function CircleOrderEditor() {
+  const styles = useThemedStyles(makeStyles);
+  const circles = useCircles();
+  const [open, setOpen] = useState(false);
+  const rings = circles.filter((v) => !v.isTerminal);
+
+  return (
+    <Card padded={false} style={[styles.group, styles.rhythmCard]}>
+      <Pressable onPress={() => setOpen((o) => !o)} style={styles.row}>
+        <View style={styles.rowText}>
+          <Title style={styles.rowTitle}>Circle order</Title>
+          <Muted style={styles.rowSub}>Reorder circles, closest → most distant</Muted>
+        </View>
+        <Body style={[styles.chevron, open && styles.chevronOpen]}>›</Body>
+      </Pressable>
+      {open
+        ? rings.map((circle, i) => (
+            <View key={circle.key} style={[styles.rhythmRow, styles.divider]}>
+              <View style={styles.rhythmHeader}>
+                <View style={[styles.dot, { backgroundColor: circle.color }]} />
+                <Title style={[styles.rowTitle, styles.orderLabel]}>{circle.label}</Title>
+                <View style={styles.orderBtns}>
+                  <Pressable
+                    disabled={i === 0}
+                    onPress={() => moveCircle(circle.key, 'up')}
+                    hitSlop={6}
+                    style={styles.orderBtn}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Move ${circle.label} closer`}>
+                    <Body style={[styles.orderArrow, i === 0 && styles.orderArrowOff]}>▲</Body>
+                  </Pressable>
+                  <Pressable
+                    disabled={i === rings.length - 1}
+                    onPress={() => moveCircle(circle.key, 'down')}
+                    hitSlop={6}
+                    style={styles.orderBtn}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Move ${circle.label} more distant`}>
+                    <Body
+                      style={[styles.orderArrow, i === rings.length - 1 && styles.orderArrowOff]}>
+                      ▼
+                    </Body>
+                  </Pressable>
+                </View>
+              </View>
+            </View>
+          ))
+        : null}
+    </Card>
+  );
+}
+
 type Row = {
   title: string;
   sub?: string;
@@ -391,6 +444,9 @@ export default function Settings() {
           },
         ]}
       />
+
+      <Eyebrow style={styles.sectionLabel}>Circles</Eyebrow>
+      <CircleOrderEditor />
 
       <Eyebrow style={styles.sectionLabel}>Rhythm</Eyebrow>
       <RhythmEditor />
@@ -652,6 +708,25 @@ const makeStyles = (c: Palette) =>
     textAlign: 'right',
     color: c.muted,
     fontSize: 12,
+  },
+  orderLabel: {
+    flex: 1,
+  },
+  orderBtns: {
+    flexDirection: 'row',
+    gap: 4,
+  },
+  orderBtn: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+  },
+  orderArrow: {
+    color: c.accent,
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  orderArrowOff: {
+    color: c.faintest,
   },
   chips: {
     flexDirection: 'row',

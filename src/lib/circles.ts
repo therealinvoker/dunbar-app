@@ -181,6 +181,31 @@ export function insertCircle(
   return [...nextRings, ...terminals].map((d, i) => ({ ...d, position: i }));
 }
 
+/**
+ * Move a ring circle one step toward the innermost (`'up'`) or the outermost
+ * (`'down'`) along the ordered axis, keeping the terminal circle pinned last.
+ * Returns re-sequenced defs (dense 0..n positions). A no-op at the ends or for
+ * a terminal/missing key (still returns a re-sequenced list so positions stay
+ * consistent).
+ */
+export function reorderCircle(
+  defs: readonly CircleDef[],
+  key: string,
+  direction: 'up' | 'down',
+): CircleDef[] {
+  const rings = ringCircles(defs);
+  const terminals = sortCircles(defs).filter((d) => d.isTerminal);
+  const seq = (list: readonly CircleDef[]): CircleDef[] =>
+    [...list, ...terminals].map((d, idx) => ({ ...d, position: idx }));
+  const i = rings.findIndex((d) => d.key === key);
+  if (i === -1) return seq(rings);
+  const j = direction === 'up' ? i - 1 : i + 1;
+  if (j < 0 || j >= rings.length) return seq(rings);
+  const next = [...rings];
+  [next[i], next[j]] = [next[j]!, next[i]!];
+  return seq(next);
+}
+
 /** Preset ring colors offered when adding a new circle (color + pale tint). */
 export const CIRCLE_COLOR_PRESETS: readonly { color: string; tint: string }[] = [
   { color: '#C0714B', tint: '#EFD9CB' },

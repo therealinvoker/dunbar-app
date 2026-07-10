@@ -2686,5 +2686,5 @@ export async function setCadenceDaysForCircle(circle: CircleKey, days: number): 
 
 // Circle registry mutations, re-exported through the repository gateway so
 // components never import the `@/data/circles` module directly.
-export { addCircle } from '@/data/circles';
+export { addCircle, moveCircle } from '@/data/circles';
 export type { AddCircleInput } from '@/data/circles';

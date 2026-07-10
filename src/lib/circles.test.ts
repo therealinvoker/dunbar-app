@@ -9,6 +9,7 @@ import {
   insertCircle,
   neighborKey,
   orderedKeys,
+  reorderCircle,
   resequence,
   ringCircles,
   sortCircles,
@@ -160,6 +161,39 @@ describe('circleRank', () => {
     const rank = circleRank(['inner', 'close', 'friends']);
 
     expect(rank).toEqual({ inner: 0, close: 1, friends: 2 });
+  });
+});
+
+describe('reorderCircle', () => {
+  it('should move a ring circle up (toward innermost)', () => {
+    const keys = orderedKeys(reorderCircle(BUILTIN_CIRCLES, 'close', 'up'));
+
+    expect(keys).toEqual(['close', 'inner', 'friends', 'acquaintances', 'network']);
+  });
+
+  it('should move a ring circle down (toward outermost) keeping terminal last', () => {
+    const keys = orderedKeys(reorderCircle(BUILTIN_CIRCLES, 'friends', 'down'));
+
+    expect(keys).toEqual(['inner', 'close', 'acquaintances', 'friends', 'network']);
+    expect(keys[keys.length - 1]).toBe('network');
+  });
+
+  it('should no-op at the innermost end', () => {
+    const keys = orderedKeys(reorderCircle(BUILTIN_CIRCLES, 'inner', 'up'));
+
+    expect(keys).toEqual(['inner', 'close', 'friends', 'acquaintances', 'network']);
+  });
+
+  it('should never move the terminal circle', () => {
+    const keys = orderedKeys(reorderCircle(BUILTIN_CIRCLES, 'network', 'up'));
+
+    expect(keys[keys.length - 1]).toBe('network');
+  });
+
+  it('should return dense sequential positions', () => {
+    const next = reorderCircle(BUILTIN_CIRCLES, 'friends', 'up');
+
+    expect(next.map((d) => d.position)).toEqual([0, 1, 2, 3, 4]);
   });
 });
 
