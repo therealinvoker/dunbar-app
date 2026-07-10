@@ -2,6 +2,7 @@ import { useRouter } from 'expo-router';
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AccessibilityInfo,
+  ActivityIndicator,
   FlatList,
   Keyboard,
   type ListRenderItemInfo,
@@ -50,7 +51,6 @@ import {
   getSettingSync,
   hideContactWithUndo,
   mergePeopleWithUndo,
-  setCircle,
   setCircleQuiet,
   setSetting,
   undoHide,
@@ -89,6 +89,12 @@ const UNDO_MS = 4000;
 const PENDING_MOVE_HOLD_MS = 1400;
 /** Fade + height collapse duration for the pending-move confirm strip. */
 const PENDING_MOVE_FADE_MS = 350;
+/**
+ * How long the confirm strip shows an "Undoing…" loader after Undo is tapped —
+ * covers the coalesced circle re-write + list reload so the strip only swaps
+ * back to the real card once the person is actually back in their circle.
+ */
+const UNDO_SPINNER_MS = 450;
 /**
  * How long paging is frozen after a contact move commits, covering the card
  * slide-off (~160ms) plus the coalesced reload, so a circle swipe can't fight
@@ -256,6 +262,11 @@ export default function Circles() {
   useEffect(() => {
     pendingMovesRef.current = pendingMoves;
   }, [pendingMoves]);
+
+  // Ids whose Undo was tapped and whose revert is in flight — the strip shows an
+  // "Undoing…" loader until the reverted circle reload lands and it swaps back
+  // to the real card.
+  const [undoingIds, setUndoingIds] = useState<Set<string>>(() => new Set());
 
   // Ids optimistically dropped from the visible lists the instant a Network
   // right-swipe commits, so the card leaves and its siblings glide up without
@@ -540,12 +551,36 @@ export default function Circles() {
     };
   }, []);
 
-  // Undo: reverse the already-committed move and drop the confirm strip.
+  // Undo: reverse the already-committed move with the same fast, coalesced path
+  // as a normal commit (quiet write + debounced reload), showing an "Undoing…"
+  // loader on the strip until the person is back — then swap to the real card.
   const cancelPendingMove = useCallback((id: string) => {
     const move = pendingMovesRef.current.get(id);
     if (!move) return;
-    void setCircle(move.id, move.from);
-    setPendingMoves((prev) => removePendingMove(prev, id));
+    const timers = dismissTimersRef.current;
+    const existing = timers.get(id);
+    if (existing) clearTimeout(existing);
+    setUndoingIds((prev) => {
+      if (prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+    void setCircleQuiet(move.id, move.from);
+    bumpVersionSoon();
+    timers.set(
+      id,
+      setTimeout(() => {
+        timers.delete(id);
+        setUndoingIds((prev) => {
+          if (!prev.has(id)) return prev;
+          const next = new Set(prev);
+          next.delete(id);
+          return next;
+        });
+        setPendingMoves((prev) => removePendingMove(prev, id));
+      }, UNDO_SPINNER_MS),
+    );
   }, []);
 
   // Swipe commit: register the Undo strip immediately (optimistic), then write
@@ -778,7 +813,14 @@ export default function Circles() {
       const pending = pendingMoves.get(info.item.id);
       // Confirm strip only in the source circle; destination shows the normal card.
       if (pending && pending.from === circleKey) {
-        return <PendingMoveRow move={pending} onUndo={cancelPendingMove} />;
+        return (
+          <PendingMoveRow
+            move={pending}
+            undoing={undoingIds.has(pending.id)}
+            edgeInset={edgeWidth}
+            onUndo={cancelPendingMove}
+          />
+        );
       }
       return (
         <CircleContactCard
@@ -814,6 +856,7 @@ export default function Circles() {
       toggleSelect,
       enterCircleSelection,
       pendingMoves,
+      undoingIds,
       cancelPendingMove,
     ],
   );
@@ -1281,9 +1324,15 @@ const SearchResultRow = memo(function SearchResultRow({
  */
 const PendingMoveRow = memo(function PendingMoveRow({
   move,
+  undoing,
+  edgeInset,
   onUndo,
 }: {
   move: PendingMove;
+  /** true once Undo was tapped — shows a loader until the revert lands */
+  undoing: boolean;
+  /** list edge-swipe gutter; the strip bleeds into it to stay full-width */
+  edgeInset: number;
   onUndo: (id: string) => void;
 }) {
   const styles = useThemedStyles(makeStyles);
@@ -1297,11 +1346,10 @@ const PendingMoveRow = memo(function PendingMoveRow({
   const opacity = useSharedValue(1);
 
   // Fade only (fixed row height) when the hold elapses, resuming from
-  // `committedAt` so a remount doesn't restart it. Removal is owned by the
-  // parent timer. Keeping the height fixed lets every circle FlatList keep its
-  // `getItemLayout` while strips are up — otherwise measuring the huge Network
-  // list on the fly janks the UI toward a freeze after several swipes.
+  // `committedAt` so a remount doesn't restart it. Skipped while undoing (the
+  // strip must stay solid under the loader). Removal is owned by the parent.
   useEffect(() => {
+    if (undoing) return;
     const remaining = pendingHoldRemaining(move.committedAt, PENDING_MOVE_HOLD_MS);
     const fade = () => {
       opacity.value = withTiming(0, { duration: PENDING_MOVE_FADE_MS });
@@ -1312,15 +1360,30 @@ const PendingMoveRow = memo(function PendingMoveRow({
     }
     const hold = setTimeout(fade, remaining);
     return () => clearTimeout(hold);
-  }, [move.id, move.committedAt, opacity]);
+  }, [move.id, move.committedAt, opacity, undoing]);
 
   const wrapStyle = useAnimatedStyle(() => ({
     opacity: opacity.value,
   }));
 
+  // Full-bleed into the edge gutters (matches the swipe reveal), so the strip
+  // doesn't snap from full width to card width when it replaces the card.
+  const bleed = { marginHorizontal: -edgeInset, paddingHorizontal: Spacing.md };
+
+  if (undoing) {
+    return (
+      <Animated.View
+        style={[styles.pendingWrap, styles.pendingUndoing, bleed, { backgroundColor: view.tint }, wrapStyle]}
+        accessibilityLabel="Undoing move">
+        <ActivityIndicator size="small" color={view.color} />
+        <Body style={[styles.pendingLabel, { color: view.color }]}>Undoing…</Body>
+      </Animated.View>
+    );
+  }
+
   return (
     <Animated.View
-      style={[styles.pendingWrap, { backgroundColor: view.tint }, wrapStyle]}
+      style={[styles.pendingWrap, bleed, { backgroundColor: view.tint }, wrapStyle]}
       accessibilityLabel={`Moving to ${view.label}. Undo available.`}>
       {farther ? (
         <>
@@ -1932,6 +1995,11 @@ const makeStyles = (c: Palette) =>
       overflow: 'hidden',
       // Above edge strips (zIndex 2) so Undo wins the hit-test while strips are up.
       zIndex: 5,
+    },
+    // Center the loader + "Undoing…" while a revert is in flight.
+    pendingUndoing: {
+      justifyContent: 'center',
+      gap: 8,
     },
     pendingLabel: {
       fontSize: 13,
