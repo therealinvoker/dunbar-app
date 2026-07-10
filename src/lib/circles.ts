@@ -182,28 +182,35 @@ export function insertCircle(
 }
 
 /**
- * Move a ring circle one step toward the innermost (`'up'`) or the outermost
- * (`'down'`) along the ordered axis, keeping the terminal circle pinned last.
- * Returns re-sequenced defs (dense 0..n positions). A no-op at the ends or for
- * a terminal/missing key (still returns a re-sequenced list so positions stay
- * consistent).
+ * Reorder the ring circles to match `orderedRingKeys` (closest → most distant),
+ * keeping the terminal circle pinned last, and return re-sequenced defs (dense
+ * 0..n positions). Ring keys not named in `orderedRingKeys` are appended in
+ * their current order, and unknown keys are ignored, so a partial or stale list
+ * still yields a complete, consistent registry. Drives drag-to-sort, which can
+ * move a circle to an arbitrary slot (not just an adjacent swap).
  */
-export function reorderCircle(
+export function setRingOrder(
   defs: readonly CircleDef[],
-  key: string,
-  direction: 'up' | 'down',
+  orderedRingKeys: readonly string[],
 ): CircleDef[] {
   const rings = ringCircles(defs);
   const terminals = sortCircles(defs).filter((d) => d.isTerminal);
-  const seq = (list: readonly CircleDef[]): CircleDef[] =>
-    [...list, ...terminals].map((d, idx) => ({ ...d, position: idx }));
-  const i = rings.findIndex((d) => d.key === key);
-  if (i === -1) return seq(rings);
-  const j = direction === 'up' ? i - 1 : i + 1;
-  if (j < 0 || j >= rings.length) return seq(rings);
-  const next = [...rings];
-  [next[i], next[j]] = [next[j]!, next[i]!];
-  return seq(next);
+  const byKey = new Map(rings.map((d) => [d.key, d]));
+  const nextRings: CircleDef[] = [];
+  const seen = new Set<string>();
+  for (const key of orderedRingKeys) {
+    const def = byKey.get(key);
+    if (def && !seen.has(key)) {
+      nextRings.push(def);
+      seen.add(key);
+    }
+  }
+  // Append any ring not named in the incoming order, preserving current order,
+  // so a partial list can never drop a circle.
+  for (const def of rings) {
+    if (!seen.has(def.key)) nextRings.push(def);
+  }
+  return [...nextRings, ...terminals].map((d, i) => ({ ...d, position: i }));
 }
 
 /** Preset ring colors offered when adding a new circle (color + pale tint). */

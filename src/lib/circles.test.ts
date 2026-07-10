@@ -9,9 +9,9 @@ import {
   insertCircle,
   neighborKey,
   orderedKeys,
-  reorderCircle,
   resequence,
   ringCircles,
+  setRingOrder,
   sortCircles,
 } from './circles';
 
@@ -164,34 +164,40 @@ describe('circleRank', () => {
   });
 });
 
-describe('reorderCircle', () => {
-  it('should move a ring circle up (toward innermost)', () => {
-    const keys = orderedKeys(reorderCircle(BUILTIN_CIRCLES, 'close', 'up'));
+describe('setRingOrder', () => {
+  it('should apply an arbitrary new ring order (not just adjacent swaps)', () => {
+    const keys = orderedKeys(
+      setRingOrder(BUILTIN_CIRCLES, ['acquaintances', 'inner', 'friends', 'close']),
+    );
+
+    expect(keys).toEqual(['acquaintances', 'inner', 'friends', 'close', 'network']);
+  });
+
+  it('should keep the terminal circle pinned last even if named in the order', () => {
+    const keys = orderedKeys(
+      setRingOrder(BUILTIN_CIRCLES, ['network', 'friends', 'inner', 'close', 'acquaintances']),
+    );
+
+    expect(keys[keys.length - 1]).toBe('network');
+    expect(keys).toEqual(['friends', 'inner', 'close', 'acquaintances', 'network']);
+  });
+
+  it('should append rings missing from a partial order in their current order', () => {
+    const keys = orderedKeys(setRingOrder(BUILTIN_CIRCLES, ['friends']));
+
+    expect(keys).toEqual(['friends', 'inner', 'close', 'acquaintances', 'network']);
+  });
+
+  it('should ignore unknown keys', () => {
+    const keys = orderedKeys(
+      setRingOrder(BUILTIN_CIRCLES, ['nope', 'close', 'inner', 'friends', 'acquaintances']),
+    );
 
     expect(keys).toEqual(['close', 'inner', 'friends', 'acquaintances', 'network']);
   });
 
-  it('should move a ring circle down (toward outermost) keeping terminal last', () => {
-    const keys = orderedKeys(reorderCircle(BUILTIN_CIRCLES, 'friends', 'down'));
-
-    expect(keys).toEqual(['inner', 'close', 'acquaintances', 'friends', 'network']);
-    expect(keys[keys.length - 1]).toBe('network');
-  });
-
-  it('should no-op at the innermost end', () => {
-    const keys = orderedKeys(reorderCircle(BUILTIN_CIRCLES, 'inner', 'up'));
-
-    expect(keys).toEqual(['inner', 'close', 'friends', 'acquaintances', 'network']);
-  });
-
-  it('should never move the terminal circle', () => {
-    const keys = orderedKeys(reorderCircle(BUILTIN_CIRCLES, 'network', 'up'));
-
-    expect(keys[keys.length - 1]).toBe('network');
-  });
-
   it('should return dense sequential positions', () => {
-    const next = reorderCircle(BUILTIN_CIRCLES, 'friends', 'up');
+    const next = setRingOrder(BUILTIN_CIRCLES, ['close', 'inner', 'acquaintances', 'friends']);
 
     expect(next.map((d) => d.position)).toEqual([0, 1, 2, 3, 4]);
   });

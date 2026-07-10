@@ -10,7 +10,7 @@ import {
   deriveTint,
   insertCircle,
   makeCircleKey,
-  reorderCircle,
+  setRingOrder,
   sortCircles,
 } from '@/lib/circles';
 
@@ -137,14 +137,14 @@ function readLegacyCadenceOverrides(): Record<string, number> {
 }
 
 /**
- * Reorder a ring circle one step inward (`'up'`) or outward (`'down'`) and
+ * Reorder the ring circles to the given closest → most-distant key order and
  * persist every circle's re-sequenced position in one transaction. Terminal
- * (Network) stays pinned last. Refreshes the cache and bumps the store so the
- * pager, pickers, and diagram re-order live.
+ * (Network) stays pinned last regardless of the incoming order. Refreshes the
+ * cache and bumps the store so the pager, pickers, and diagram re-order live.
  */
-export async function moveCircle(key: string, direction: 'up' | 'down'): Promise<void> {
+export async function reorderCircles(orderedRingKeys: string[]): Promise<void> {
   if (!db || !expoDb) return;
-  const next = reorderCircle(getCirclesSync(), key, direction);
+  const next = setRingOrder(getCirclesSync(), orderedRingKeys);
   const database = db;
   expoDb.withTransactionSync(() => {
     for (const d of next) {
