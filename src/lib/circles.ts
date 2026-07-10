@@ -116,6 +116,21 @@ export function circleAtDistance(
   return keys[j]!;
 }
 
+/**
+ * How many circle steps a horizontal drag of `absDx` px selects for the
+ * multi-part far-swipe. The FIRST step costs `firstPx` (a deliberate commit
+ * threshold so a small nudge doesn't move anyone); each ADDITIONAL step costs
+ * the smaller `stepPx`, so reaching a distant circle doesn't require an
+ * unreasonably long slide across the screen. Returns 0 below the threshold.
+ * Worklet-safe (used directly inside the pan gesture on the UI thread).
+ */
+export function farSwipeSteps(absDx: number, firstPx: number, stepPx: number): number {
+  'worklet';
+  if (absDx < firstPx) return 0;
+  if (stepPx <= 0) return 1;
+  return 1 + Math.floor((absDx - firstPx) / stepPx);
+}
+
 /** A key → order-index rank map (closest = 0), for urgency/diversity ordering. */
 export function circleRank(keys: readonly string[]): Record<string, number> {
   const rank: Record<string, number> = {};

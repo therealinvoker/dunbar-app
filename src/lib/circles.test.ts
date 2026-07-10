@@ -5,6 +5,7 @@ import {
   circleAtDistance,
   circleRank,
   deriveTint,
+  farSwipeSteps,
   insertCircle,
   neighborKey,
   orderedKeys,
@@ -116,6 +117,41 @@ describe('circleAtDistance', () => {
     const target = circleAtDistance(keys, 'friends', 10);
 
     expect(target).toBe('network');
+  });
+});
+
+describe('farSwipeSteps', () => {
+  it('should be 0 below the first-step threshold', () => {
+    const steps = farSwipeSteps(60, 92, 50);
+
+    expect(steps).toBe(0);
+  });
+
+  it('should be 1 at the first threshold', () => {
+    const steps = farSwipeSteps(92, 92, 50);
+
+    expect(steps).toBe(1);
+  });
+
+  it('should add a step per smaller band beyond the first', () => {
+    const two = farSwipeSteps(92 + 50, 92, 50);
+    const three = farSwipeSteps(92 + 100, 92, 50);
+
+    expect(two).toBe(2);
+    expect(three).toBe(3);
+  });
+
+  it('should reach far circles in less travel than one threshold per step', () => {
+    // 3 circles now costs 92 + 2*50 = 192px, versus 3*92 = 276px before.
+    const steps = farSwipeSteps(192, 92, 50);
+
+    expect(steps).toBe(3);
+  });
+
+  it('should treat a non-positive band as a single step', () => {
+    const steps = farSwipeSteps(200, 92, 0);
+
+    expect(steps).toBe(1);
   });
 });
 

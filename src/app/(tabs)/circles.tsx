@@ -64,6 +64,7 @@ import {
   useColors,
   useThemedStyles,
 } from '@/hooks/use-theme';
+import { farSwipeSteps } from '@/lib/circles';
 import { cadenceLabel, formatPhonePretty, relativeDayLabel } from '@/lib/format';
 import { edgeSwipeWidth, pageFromOffset } from '@/lib/pager';
 import {
@@ -127,8 +128,14 @@ const ROW_HEIGHT = CARD_HEIGHT + CARD_GAP;
 const PAGE_HEADER_CLEARANCE = 40;
 /** Fixed search-result row height for getItemLayout (thousands of contacts). */
 const SEARCH_ROW_HEIGHT = 62;
-/** Horizontal travel before a release commits a move. */
+/** Horizontal travel before a release commits a move (the first circle step). */
 const COMMIT_THRESHOLD = 92;
+/**
+ * Extra travel for EACH circle beyond the first in a multi-part far-swipe.
+ * Smaller than `COMMIT_THRESHOLD` so reaching a distant circle takes a
+ * reasonable slide instead of one full threshold per circle.
+ */
+const FAR_SWIPE_BAND = 50;
 /**
  * Rubber-band factor applied to drag past the first/last circle: only this
  * fraction of the overscroll distance is honoured, so the carousel resists the
@@ -1488,7 +1495,7 @@ const CircleContactCard = memo(function CircleContactCard({
           tx.value = x;
           // Which band the finger is in → how many circles away the release
           // would land, clamped to however many circles exist on that side.
-          const bands = Math.floor(Math.abs(x) / COMMIT_THRESHOLD);
+          const bands = farSwipeSteps(Math.abs(x), COMMIT_THRESHOLD, FAR_SWIPE_BAND);
           const signed = x > 0 ? bands : x < 0 ? -bands : 0;
           if (signed !== lastStepsSV.value) {
             // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
@@ -1506,7 +1513,7 @@ const CircleContactCard = memo(function CircleContactCard({
         })
         .onEnd((e) => {
           const raw = e.translationX;
-          const bands = Math.floor(Math.abs(raw) / COMMIT_THRESHOLD);
+          const bands = farSwipeSteps(Math.abs(raw), COMMIT_THRESHOLD, FAR_SWIPE_BAND);
           if (raw > COMMIT_THRESHOLD && hasRight && rightTargets.length > 0) {
             // Commit to the circle `bands` steps out (clamped to the last one),
             // then slide the card fully off. The reveal beneath already names it.
