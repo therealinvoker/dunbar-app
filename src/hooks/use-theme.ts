@@ -3,14 +3,17 @@ import { useColorScheme } from 'react-native';
 
 import {
   BrightColors,
+  type CircleColorSet,
   circlePaletteFor,
-  type CirclePalette,
   type CircleTheme,
   DarkColors,
   LightColors,
   type Palette,
 } from '@/constants/theme';
+import { getCirclesSync } from '@/data/circles';
 import { getSettingSync, setSetting } from '@/data/repository';
+import { getVersion, subscribe as subscribeStore } from '@/data/store';
+import { type CircleDef, deriveTint, sortCircles } from '@/lib/circles';
 
 /** User-selectable appearance: follow the OS, or force light/dark. */
 export type ThemePref = 'system' | 'light' | 'dark';
@@ -149,7 +152,58 @@ export function useCircleTheme(): CircleTheme {
   return useSyncExternalStore(subscribeCircle, getCircleSnapshot, getCircleSnapshot);
 }
 
-/** The active circle ring palette, reactive to the named-theme preference. */
-export function useCircleColors(): CirclePalette {
-  return circlePaletteFor(useCircleTheme());
+// ── Dynamic circle registry views ───────────────────────────────────────────
+// The circle list is a runtime registry (built-ins + user-created). These hooks
+// resolve it into ready-to-render views: the registry metadata (label, order,
+// cadence, limit) plus a theme-resolved `color`/`tint`. Built-ins follow the
+// active named ring palette (Earthtone / Bright); user circles use their stored
+// color. Reactive to BOTH the named-theme store and the DB store version, so a
+// theme switch OR an add-circle refreshes every consumer.
+
+/** A circle definition plus its resolved ring color for the active theme. */
+export type CircleView = CircleDef & CircleColorSet;
+
+/** Resolve a registry list into ordered, theme-colored views. */
+export function resolveCircleViews(defs: CircleDef[], theme: CircleTheme): CircleView[] {
+  // Index the named (built-in) palette by arbitrary key; entries are undefined
+  // for user circles, which supply their own color below.
+  const palette = circlePaletteFor(theme) as Record<string, CircleColorSet | undefined>;
+  return sortCircles(defs).map((def) => {
+    // A user circle carries its own color; a built-in follows the named palette.
+    if (def.color) {
+      return { ...def, color: def.color, tint: def.tint ?? deriveTint(def.color) };
+    }
+    const named = palette[def.key];
+    if (named) return { ...def, color: named.color, tint: named.tint };
+    // Unknown / palette-less built-in (shouldn't happen): neutral stone fallback.
+    return { ...def, color: '#9C948A', tint: '#E3DDD2' };
+  });
+}
+
+/** The ordered circle views (closest → most distant), reactive to theme + data. */
+export function useCircles(): CircleView[] {
+  const theme = useCircleTheme();
+  const version = useSyncExternalStore(subscribeStore, getVersion, getVersion);
+  return useMemo(
+    () => resolveCircleViews(getCirclesSync(), theme),
+    // `version` gates re-resolution when the registry changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [theme, version],
+  );
+}
+
+/** A key → view map, for `circleColors[person.circle]`-style lookups. */
+export function useCircleMap(): Record<string, CircleView> {
+  const list = useCircles();
+  return useMemo(() => Object.fromEntries(list.map((v) => [v.key, v])), [list]);
+}
+
+/**
+ * The active circle ring colors keyed by circle key, reactive to the named
+ * theme AND the registry. Superset of the old palette: each entry also carries
+ * the circle's label/order/cadence, so consumers can read `.color`, `.tint`,
+ * `.label`, etc. from one map.
+ */
+export function useCircleColors(): Record<string, CircleView> {
+  return useCircleMap();
 }

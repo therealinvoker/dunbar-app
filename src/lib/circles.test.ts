@@ -1,0 +1,172 @@
+/// <reference types="jest" />
+import {
+  BUILTIN_CIRCLES,
+  type CircleDef,
+  circleAtDistance,
+  circleRank,
+  deriveTint,
+  insertCircle,
+  neighborKey,
+  orderedKeys,
+  resequence,
+  ringCircles,
+  sortCircles,
+} from './circles';
+
+const custom = (over: Partial<CircleDef>): CircleDef => ({
+  key: 'k',
+  label: 'K',
+  shortLabel: 'K',
+  position: 0,
+  cadenceDays: 30,
+  isBuiltin: false,
+  isTerminal: false,
+  ...over,
+});
+
+describe('BUILTIN_CIRCLES', () => {
+  it('should seed the five built-ins in the closest→distant order', () => {
+    const keys = orderedKeys(BUILTIN_CIRCLES);
+
+    expect(keys).toEqual(['inner', 'close', 'friends', 'acquaintances', 'network']);
+  });
+
+  it('should keep Network as the terminal group with no cadence and Inner limited to 5', () => {
+    const network = BUILTIN_CIRCLES.find((d) => d.key === 'network');
+    const inner = BUILTIN_CIRCLES.find((d) => d.key === 'inner');
+
+    expect(network?.isTerminal).toBe(true);
+    expect(network?.cadenceDays).toBe(0);
+    expect(inner?.softLimit).toBe(5);
+  });
+});
+
+describe('sortCircles', () => {
+  it('should force the terminal circle last even with a stale position', () => {
+    const defs = [
+      custom({ key: 'net', position: 1, isTerminal: true }),
+      custom({ key: 'a', position: 2 }),
+      custom({ key: 'b', position: 3 }),
+    ];
+
+    const sorted = sortCircles(defs).map((d) => d.key);
+
+    expect(sorted).toEqual(['a', 'b', 'net']);
+  });
+});
+
+describe('ringCircles', () => {
+  it('should exclude the terminal circle', () => {
+    const rings = ringCircles(BUILTIN_CIRCLES).map((d) => d.key);
+
+    expect(rings).toEqual(['inner', 'close', 'friends', 'acquaintances']);
+  });
+});
+
+describe('neighborKey', () => {
+  const keys = orderedKeys(BUILTIN_CIRCLES);
+
+  it('should return the closer neighbour', () => {
+    const closer = neighborKey(keys, 'friends', 'closer');
+
+    expect(closer).toBe('close');
+  });
+
+  it('should return the more-distant neighbour', () => {
+    const distant = neighborKey(keys, 'friends', 'distant');
+
+    expect(distant).toBe('acquaintances');
+  });
+
+  it('should return null past the closest edge', () => {
+    const closer = neighborKey(keys, 'inner', 'closer');
+
+    expect(closer).toBeNull();
+  });
+
+  it('should return null past the most-distant edge', () => {
+    const distant = neighborKey(keys, 'network', 'distant');
+
+    expect(distant).toBeNull();
+  });
+});
+
+describe('circleAtDistance', () => {
+  const keys = orderedKeys(BUILTIN_CIRCLES);
+
+  it('should step inward for negative distance', () => {
+    const target = circleAtDistance(keys, 'friends', -2);
+
+    expect(target).toBe('inner');
+  });
+
+  it('should step outward for positive distance', () => {
+    const target = circleAtDistance(keys, 'inner', 3);
+
+    expect(target).toBe('acquaintances');
+  });
+
+  it('should clamp to the closest end', () => {
+    const target = circleAtDistance(keys, 'close', -5);
+
+    expect(target).toBe('inner');
+  });
+
+  it('should clamp to the most-distant end', () => {
+    const target = circleAtDistance(keys, 'friends', 10);
+
+    expect(target).toBe('network');
+  });
+});
+
+describe('circleRank', () => {
+  it('should rank keys by their position in the ordered list', () => {
+    const rank = circleRank(['inner', 'close', 'friends']);
+
+    expect(rank).toEqual({ inner: 0, close: 1, friends: 2 });
+  });
+});
+
+describe('insertCircle / resequence', () => {
+  it('should insert innermost when afterKey is null and re-sequence positions', () => {
+    const next = insertCircle(BUILTIN_CIRCLES, custom({ key: 'vip', label: 'VIP' }), null);
+    const keys = next.map((d) => d.key);
+
+    expect(keys).toEqual(['vip', 'inner', 'close', 'friends', 'acquaintances', 'network']);
+    expect(next.map((d) => d.position)).toEqual([0, 1, 2, 3, 4, 5]);
+  });
+
+  it('should insert after a named circle and keep the terminal circle last', () => {
+    const next = insertCircle(BUILTIN_CIRCLES, custom({ key: 'work', label: 'Work' }), 'close');
+    const keys = next.map((d) => d.key);
+
+    expect(keys).toEqual(['inner', 'close', 'work', 'friends', 'acquaintances', 'network']);
+    expect(next[next.length - 1]!.key).toBe('network');
+  });
+
+  it('should densely re-sequence positions', () => {
+    const defs = [
+      custom({ key: 'a', position: 10 }),
+      custom({ key: 'b', position: 20 }),
+      custom({ key: 'net', position: 30, isTerminal: true }),
+    ];
+
+    const positions = resequence(defs).map((d) => d.position);
+
+    expect(positions).toEqual([0, 1, 2]);
+  });
+});
+
+describe('deriveTint', () => {
+  it('should lighten a color toward white', () => {
+    const tint = deriveTint('#000000', 0.5);
+
+    expect(tint).toBe('#808080');
+  });
+
+  it('should return the input when it cannot be parsed', () => {
+    const tint = deriveTint('not-a-color');
+
+    expect(tint).toBe('not-a-color');
+  });
+});

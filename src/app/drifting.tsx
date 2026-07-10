@@ -7,11 +7,11 @@ import { Card } from '@/components/Card';
 import { Grabber } from '@/components/Grabber';
 import { Screen } from '@/components/Screen';
 import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
-import { CircleColors, type Palette, Spacing } from '@/constants/theme';
+import { type Palette, Spacing } from '@/constants/theme';
 import type { Person } from '@/data/types';
 import { useDrifting } from '@/hooks/use-dunbar-data';
 import { useDisplayName } from '@/hooks/use-name-order';
-import { useColors, useThemedStyles } from '@/hooks/use-theme';
+import { useCircleMap, useColors, useThemedStyles } from '@/hooks/use-theme';
 import { daysOverdue } from '@/lib/rhythm';
 
 export default function Drifting() {
@@ -67,6 +67,7 @@ const DriftingRow = memo(function DriftingRow({ person, onOpen }: RowProps) {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
   const displayName = useDisplayName();
+  const circleMap = useCircleMap();
   const overdue = daysOverdue({
     circle: person.circle,
     cadence: person.cadence,
@@ -82,7 +83,7 @@ const DriftingRow = memo(function DriftingRow({ person, onOpen }: RowProps) {
         <View style={styles.headerText}>
           <Title style={styles.name}>{displayName(person.name)}</Title>
           <Muted style={styles.meta} numberOfLines={1}>
-            {CircleColors[person.circle].label} · {person.cadence}
+            {circleMap[person.circle]?.label ?? person.circle} · {person.cadence}
           </Muted>
         </View>
         <Body style={[styles.overdue, { color: c.accent }]}>{overdueLabel}</Body>

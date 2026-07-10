@@ -18,27 +18,20 @@ import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Screen } from '@/components/Screen';
 import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
 import {
-  CIRCLE_KEYS,
-  CircleColors,
   type CircleKey,
   type Palette,
   Radius,
-  RING_KEYS,
   Spacing,
 } from '@/constants/theme';
 import { removeFromCircle, setCircle, setSetting } from '@/data/repository';
 import type { Person } from '@/data/types';
 import { usePeople, useSetting } from '@/hooks/use-dunbar-data';
 import { useDisplayName } from '@/hooks/use-name-order';
-import { useCircleColors, useThemedStyles } from '@/hooks/use-theme';
+import { useCircleColors, useCircleMap, useCircles, useThemedStyles } from '@/hooks/use-theme';
 import { formatPhonePretty } from '@/lib/format';
 import { syncDailyNudgeFromSettings } from '@/lib/notifications';
 import { innerCircleGate, innerCirclePrompt } from '@/lib/onboarding';
 
-/** Folders shown on the review screen — every group, Network (unsorted) last. */
-const ORDER: readonly CircleKey[] = CIRCLE_KEYS;
-/** A person can be filed into one of the four curated circles. */
-const PICKER: readonly CircleKey[] = RING_KEYS;
 /** How many more cards to reveal each time the user nears the bottom. */
 const PAGE_SIZE = 30;
 /** Distance (px) from the bottom that triggers revealing the next page. */
@@ -47,6 +40,11 @@ const NEAR_BOTTOM_THRESHOLD = 360;
 export default function Review() {
   const styles = useThemedStyles(makeStyles);
   const circleColors = useCircleColors();
+  const circleMap = useCircleMap();
+  const circles = useCircles();
+  // Folders shown on the review screen — every circle in registry order, the
+  // terminal (unsorted) group last.
+  const ORDER = useMemo(() => circles.map((v) => v.key), [circles]);
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const people = usePeople();
@@ -68,13 +66,7 @@ export default function Review() {
 
   // Progressive disclosure: Inner is open by default; the rest start collapsed
   // but show their count so nothing feels hidden. Tap a header to expand.
-  const [expanded, setExpanded] = useState<Record<CircleKey, boolean>>({
-    inner: true,
-    close: false,
-    friends: false,
-    acquaintances: false,
-    network: false,
-  });
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({ inner: true });
   const toggle = (key: CircleKey) =>
     setExpanded((prev) => ({ ...prev, [key]: !prev[key] }));
 
@@ -95,13 +87,9 @@ export default function Review() {
 
   // Index people by circle, applying the search filter when one is active.
   const byCircle = useMemo(() => {
-    const map: Record<CircleKey, typeof people> = {
-      inner: [],
-      close: [],
-      friends: [],
-      acquaintances: [],
-      network: [],
-    };
+    const terminalKey = ORDER[ORDER.length - 1];
+    const map: Record<string, typeof people> = {};
+    for (const k of ORDER) map[k] = [];
     for (const p of people) {
       if (
         q &&
@@ -109,15 +97,18 @@ export default function Review() {
         !(p.contactNote ? p.contactNote.toLowerCase().includes(q) : false)
       )
         continue;
-      map[p.circle]?.push(p);
+      (map[p.circle] ?? (terminalKey ? map[terminalKey] : undefined))?.push(p);
     }
     return map;
-  }, [people, q]);
+  }, [people, q, ORDER]);
 
   // Any open group still holding back rows beyond the current window?
   const hasMore = useMemo(
-    () => ORDER.some((key) => (searching || expanded[key]) && byCircle[key].length > visibleCount),
-    [byCircle, expanded, searching, visibleCount],
+    () =>
+      ORDER.some(
+        (key) => (searching || expanded[key]) && (byCircle[key]?.length ?? 0) > visibleCount,
+      ),
+    [byCircle, expanded, searching, visibleCount, ORDER],
   );
 
   const onScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -171,8 +162,7 @@ export default function Review() {
         ) : null}
 
         {ORDER.map((key) => {
-          const meta = CircleColors[key];
-          const members = byCircle[key];
+          const members = byCircle[key] ?? [];
           if (members.length === 0) return null;
           // While searching, force every matching group open so hits are visible.
           const open = searching || expanded[key];
@@ -182,8 +172,8 @@ export default function Review() {
                 onPress={() => toggle(key)}
                 style={styles.groupHeader}
                 hitSlop={8}>
-                <View style={[styles.dot, { backgroundColor: circleColors[key].color }]} />
-                <Title style={styles.groupName}>{meta.label}</Title>
+                <View style={[styles.dot, { backgroundColor: circleColors[key]?.color ?? '#9C948A' }]} />
+                <Title style={styles.groupName}>{circleMap[key]?.label ?? key}</Title>
                 <Muted style={styles.groupCount}>{members.length}</Muted>
                 <Text style={styles.chevron}>{open ? '▾' : '▸'}</Text>
               </Pressable>
@@ -230,7 +220,9 @@ export default function Review() {
  */
 const ReviewPersonCard = memo(function ReviewPersonCard({ person }: { person: Person }) {
   const styles = useThemedStyles(makeStyles);
-  const circleColors = useCircleColors();
+  const circleMap = useCircleMap();
+  // A person can be filed into any non-terminal (ring) circle.
+  const picker = useCircles().filter((v) => !v.isTerminal);
   const router = useRouter();
   const displayName = useDisplayName();
   const detail =
@@ -263,17 +255,17 @@ const ReviewPersonCard = memo(function ReviewPersonCard({ person }: { person: Pe
       <View style={styles.selectorRow}>
         <Text style={styles.selectorLabel}>CIRCLE</Text>
         <View style={styles.selector}>
-          {PICKER.map((opt) => {
-            const active = person.circle === opt;
+          {picker.map((opt) => {
+            const active = person.circle === opt.key;
             return (
               <Pressable
-                key={opt}
-                onPress={() => onSegmentPress(opt)}
-                style={[styles.segment, active && { backgroundColor: circleColors[opt].color }]}>
+                key={opt.key}
+                onPress={() => onSegmentPress(opt.key)}
+                style={[styles.segment, active && { backgroundColor: opt.color }]}>
                 <Text
                   numberOfLines={1}
                   style={[styles.segmentText, active && styles.segmentTextActive]}>
-                  {CircleColors[opt].shortLabel}
+                  {opt.shortLabel}
                 </Text>
               </Pressable>
             );
@@ -283,7 +275,7 @@ const ReviewPersonCard = memo(function ReviewPersonCard({ person }: { person: Pe
 
       <ConfirmDialog
         visible={confirmRemove}
-        title={`Remove ${person.name} from ${CircleColors[person.circle].label}?`}
+        title={`Remove ${person.name} from ${circleMap[person.circle]?.label ?? person.circle}?`}
         message="They'll move back to your Network to sort later. You can add them to a circle again anytime."
         confirmLabel="Remove"
         destructive

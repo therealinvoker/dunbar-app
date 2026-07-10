@@ -100,12 +100,39 @@ export const settings = sqliteTable('settings', {
   value: text('value').notNull(),
 });
 
+/**
+ * The dynamic circle registry — the single source of truth for which circles
+ * exist, their labels/colors/order, per-circle cadence, and optional soft
+ * limit. Seeded with the built-in five (see `@/lib/circles`) and extended with
+ * user-created circles. `people.circle` references a row here by `key`.
+ * Built-ins leave `color`/`tint` NULL and follow the active named ring palette;
+ * user circles store a concrete color.
+ */
+export const circles = sqliteTable('circles', {
+  key: text('key').primaryKey(),
+  label: text('label').notNull(),
+  shortLabel: text('short_label').notNull(),
+  /** order on the closest → most-distant axis */
+  position: integer('position').notNull(),
+  color: text('color'),
+  tint: text('tint'),
+  /** days between reach-outs; 0 = never */
+  cadenceDays: integer('cadence_days').notNull(),
+  softLimit: integer('soft_limit'),
+  isBuiltin: integer('is_builtin').notNull().default(0),
+  /** 1 for the unsorted, terminal "Network" group (always last, no cadence) */
+  isTerminal: integer('is_terminal').notNull().default(0),
+  createdAt: integer('created_at').notNull(),
+});
+
 export type PersonRow = typeof people.$inferSelect;
 export type PersonInsert = typeof people.$inferInsert;
 export type TouchpointRow = typeof touchpoints.$inferSelect;
 export type TouchpointInsert = typeof touchpoints.$inferInsert;
 export type NewFriendRow = typeof newFriends.$inferSelect;
 export type SettingRow = typeof settings.$inferSelect;
+export type CircleRow = typeof circles.$inferSelect;
+export type CircleInsert = typeof circles.$inferInsert;
 export type SuppressedIdentityRow = typeof suppressedIdentities.$inferSelect;
 export type SuppressedIdentityInsert = typeof suppressedIdentities.$inferInsert;
 export type DailySkipRow = typeof dailySkips.$inferSelect;

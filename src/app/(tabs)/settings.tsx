@@ -9,8 +9,6 @@ import { InvitePicker } from '@/components/InvitePicker';
 import { Screen } from '@/components/Screen';
 import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
 import {
-  CIRCLE_KEYS,
-  CircleColors,
   type CircleKey,
   circlePaletteFor,
   type CircleTheme,
@@ -29,7 +27,8 @@ import {
   setCircleTheme,
   setThemePref,
   type ThemePref,
-  useCircleColors,
+  useCircleMap,
+  useCircles,
   useCircleTheme,
   useColors,
   useThemedStyles,
@@ -132,7 +131,8 @@ function rhythmSummary(days: number): string {
 function RhythmEditor() {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
-  const circleColors = useCircleColors();
+  const circles = useCircles();
+  const circleMap = useCircleMap();
   const [open, setOpen] = useState(false);
   const [customKey, setCustomKey] = useState<CircleKey | null>(null);
   const cadenceDays = useCadenceDays();
@@ -155,11 +155,11 @@ function RhythmEditor() {
         <Body style={[styles.chevron, open && styles.chevronOpen]}>›</Body>
       </Pressable>
       {open
-        ? CIRCLE_KEYS.map((key) => {
-            const circle = CircleColors[key];
-            const current = cadenceDays[key];
-            // Network has no ring color — fall back to a neutral theme tone.
-            const accent = key === 'network' ? c.faint : circleColors[key].color;
+        ? circles.map((circle) => {
+            const key = circle.key;
+            const current = cadenceDays[key] ?? 0;
+            // Terminal (unsorted) circle has no rhythm accent — use a neutral tone.
+            const accent = circle.isTerminal ? c.faint : circle.color;
             const isNever = current === 0;
             const isPreset = (RHYTHM_PRESETS as readonly number[]).includes(current);
             const isCustom = !isNever && !isPreset;
@@ -214,7 +214,9 @@ function RhythmEditor() {
         visible={customKey !== null}
         title="Custom rhythm"
         message={
-          customKey ? `Days between reach-outs for ${CircleColors[customKey].label}.` : undefined
+          customKey
+            ? `Days between reach-outs for ${circleMap[customKey]?.label ?? customKey}.`
+            : undefined
         }
         placeholder="Days, e.g. 21"
         initialValue={customKey ? String(cadenceDays[customKey]) : ''}
@@ -375,6 +377,11 @@ export default function Settings() {
             title: 'Review your circles',
             sub: 'Re-sort and adjust who sits where',
             onPress: () => router.push('/onboarding/review'),
+          },
+          {
+            title: 'Add a circle',
+            sub: 'Create a custom circle with its own rhythm',
+            onPress: () => router.push('/new-circle'),
           },
           {
             title: 'Clean up contacts',

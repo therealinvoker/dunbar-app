@@ -40,8 +40,6 @@ import { CirclePicker } from '@/components/CirclePicker';
 import { CirclesDiagram } from '@/components/CirclesDiagram';
 import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
 import {
-  CIRCLE_KEYS,
-  CircleColors,
   type CircleKey,
   type Palette,
   Radius,
@@ -59,7 +57,13 @@ import { bumpVersionSoon } from '@/data/store';
 import { useCadenceDays, usePeople } from '@/hooks/use-dunbar-data';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useFirstRunHints } from '@/hooks/use-onboarding-hints';
-import { useCircleColors, useColors, useThemedStyles } from '@/hooks/use-theme';
+import {
+  useCircleColors,
+  useCircleMap,
+  useCircles,
+  useColors,
+  useThemedStyles,
+} from '@/hooks/use-theme';
 import { cadenceLabel, formatPhonePretty, relativeDayLabel } from '@/lib/format';
 import { edgeSwipeWidth, pageFromOffset } from '@/lib/pager';
 import {
@@ -74,9 +78,6 @@ import {
 import { addSelection, toggleSelection } from '@/lib/selection';
 import type { HideUndo, MergeUndo } from '@/data/repository';
 import type { Person } from '@/data/types';
-
-/** Page order, left → right = closest → most distant. */
-const ORDER: readonly CircleKey[] = CIRCLE_KEYS;
 
 const UNDO_MS = 4000;
 /** How long the source-circle confirm strip stays fully visible before dissolving. */
@@ -102,18 +103,18 @@ const TAB_BAR_CLEARANCE = 12;
 const SNACKBAR_CLEARANCE = 56;
 /** Sized so the diagram's height ~matches the left copy block (eyebrow + count + subtitle). */
 const DIAGRAM_SIZE = 88;
-/** The four rhythm circles drawn as rings, outermost → innermost (matches diagram order). */
-const DIAGRAM_RING_ORDER = ['acquaintances', 'friends', 'close', 'inner'] as const satisfies readonly CircleKey[];
-/** Widened view of the ring order for `indexOf(page-key)` in the diagram worklet. */
-const RING_ORDER_KEYS: readonly CircleKey[] = DIAGRAM_RING_ORDER;
+/** Innermost ring radius (fraction of max); rings fan out evenly to 1.0 outward. */
+const INNER_RING_RADIUS = 0.28;
 
-/** Ring radii (fraction of max) for the four rhythm circles, outermost → innermost. */
-const RING_RADIUS: Record<(typeof DIAGRAM_RING_ORDER)[number], number> = {
-  acquaintances: 1,
-  friends: 0.72,
-  close: 0.48,
-  inner: 0.28,
-};
+/**
+ * Ring radius (fraction of max) for the `i`-th ring counting from the innermost
+ * (0) out to the outermost (`count-1`). Spreads evenly from the inner radius to
+ * the full radius so any number of rings reads as clean concentric circles.
+ */
+function ringRadius(i: number, count: number): number {
+  if (count <= 1) return 1;
+  return INNER_RING_RADIUS + (1 - INNER_RING_RADIUS) * (i / (count - 1));
+}
 /** Fixed row geometry so the (potentially huge) lists can use getItemLayout. */
 const CARD_HEIGHT = 66;
 const CARD_GAP = 10;
@@ -201,6 +202,11 @@ export default function Circles() {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
   const circleColors = useCircleColors();
+  // The live, ordered circle registry (built-ins + user-created). Everything
+  // that used to key off the fixed CIRCLE_KEYS enum now derives from this, so a
+  // new circle appears as its own page/dot/ring automatically.
+  const circles = useCircles();
+  const circleMap = useCircleMap();
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const displayName = useDisplayName();
@@ -210,7 +216,11 @@ export default function Circles() {
   // (e.g. "Every 14 days") instead of a fixed per-circle word.
   const cadenceDays = useCadenceDays();
   const { width: W } = useWindowDimensions();
+  /** Page order, left → right = closest → most distant (registry order). */
+  const ORDER = useMemo(() => circles.map((v) => v.key), [circles]);
   const N = ORDER.length;
+  /** The ring (non-terminal) circles, closest → most distant. */
+  const ringViews = useMemo(() => circles.filter((v) => !v.isTerminal), [circles]);
   // Invisible left/right hit zones for paging; cards inset by the same amount
   // so edge swipes never land on a contact drag.
   const edgeWidth = edgeSwipeWidth(W);
@@ -340,21 +350,20 @@ export default function Circles() {
   // placeholder in `from` at the swipe's original index so the row swaps
   // in place (no jump-to-top remount that leaves a mid-drag card hanging).
   const { byCircle, counts } = useMemo(() => {
-    const map = {
-      inner: [],
-      close: [],
-      friends: [],
-      acquaintances: [],
-      network: [],
-    } as Record<CircleKey, Person[]>;
+    // Bucket by circle key from the live registry order. People whose stored
+    // circle isn't in the registry fall into the terminal (unsorted) group.
+    const terminalKey = ORDER[ORDER.length - 1];
+    const map: Record<string, Person[]> = {};
+    for (const k of ORDER) map[k] = [];
     const byId = new Map(visiblePeople.map((p) => [p.id, p]));
     for (const p of visiblePeople) {
-      (map[p.circle] ?? map.network).push(p);
+      (map[p.circle] ?? (terminalKey ? map[terminalKey] : undefined))?.push(p);
     }
-    const counts = {} as Record<CircleKey, number>;
+    const counts: Record<string, number> = {};
     for (const k of ORDER) counts[k] = 0;
     for (const p of visiblePeople) {
-      counts[p.circle] = (counts[p.circle] ?? 0) + 1;
+      const k = map[p.circle] ? p.circle : terminalKey;
+      if (k) counts[k] = (counts[k] ?? 0) + 1;
     }
     // Sort real members, then pin each confirm strip at the index captured on
     // swipe. Pull pending ids out first so a person still in `from` (before
@@ -390,7 +399,7 @@ export default function Circles() {
       map[k] = list;
     }
     return { byCircle: map, counts };
-  }, [visiblePeople, displayName, pendingMoves]);
+  }, [visiblePeople, displayName, pendingMoves, ORDER]);
 
   // Once the deferred hide lands and the person genuinely leaves `people`, forget
   // their id — the row stays gone because the source list no longer contains it,
@@ -728,18 +737,31 @@ export default function Circles() {
   const edgePanLeft = useMemo(() => makePagerPan(), [makePagerPan]);
   const edgePanRight = useMemo(() => makePagerPan(), [makePagerPan]);
 
-  // Outermost (acquaintances) → innermost (inner). Labels are intentionally blank
-  // so the header reads as clean concentric rings (counts live in the dots/pages).
-  const rings = DIAGRAM_RING_ORDER.map((key) => ({
-    label: '',
-    r: RING_RADIUS[key],
-    color: circleColors[key].color,
-  }));
-  // Map the live carousel page → the matching ring index on the UI thread
-  // (Network has no ring → -1, so every ring dims). Driven off the same
-  // `reportedPage` the dots use, so the highlight tracks the swipe frame-for-
-  // frame without re-rendering this screen.
-  const activeRingSV = useDerivedValue(() => RING_ORDER_KEYS.indexOf(ORDER[reportedPage.value]));
+  // Concentric rings for the header diagram, outermost → innermost. Labels are
+  // intentionally blank so it reads as clean rings (counts live in the dots /
+  // pages). Built from the live ring circles, so a new circle adds a ring.
+  const rings = useMemo(() => {
+    const count = ringViews.length;
+    return ringViews
+      .map((v, i) => ({ label: '', r: ringRadius(i, count), color: v.color }))
+      .reverse();
+  }, [ringViews]);
+  // Map the live carousel page → the matching ring index (outermost-first) on
+  // the UI thread; the terminal/unsorted page has no ring (-1, so every ring
+  // dims). Driven off the same `reportedPage` the dots use, so the highlight
+  // tracks the swipe frame-for-frame without re-rendering this screen.
+  const ringIndexByPage = useMemo(
+    () =>
+      ORDER.map((key) => {
+        const j = ringViews.findIndex((v) => v.key === key);
+        return j === -1 ? -1 : ringViews.length - 1 - j;
+      }),
+    [ORDER, ringViews],
+  );
+  const activeRingSV = useDerivedValue(() => {
+    const idx = ringIndexByPage[reportedPage.value];
+    return idx === undefined ? -1 : idx;
+  }, [ringIndexByPage]);
 
   const rowStyle = useAnimatedStyle(() => ({
     transform: [{ translateX: tx.value + circlesHintTx.value }],
@@ -813,7 +835,7 @@ export default function Circles() {
             index === 0 && info.index === 0 ? friendHintTx : undefined,
           );
       }),
-    [renderCard, N, friendHintTx],
+    [renderCard, N, ORDER, friendHintTx],
   );
 
   // Visit to the Circles tab during the first-run window: play a gentle one-shot
@@ -828,7 +850,7 @@ export default function Circles() {
   useEffect(() => {
     if (hintStartedRef.current || searching || !firstRunHints) return;
     const wantCircles = reportedPage.value === 0 && visiblePeople.length > 0;
-    const wantFriend = byCircle[ORDER[0]].length > 0;
+    const wantFriend = (byCircle[ORDER[0]!]?.length ?? 0) > 0;
     if (!wantCircles && !wantFriend) return;
     hintStartedRef.current = true;
 
@@ -843,7 +865,7 @@ export default function Circles() {
     return () => {
       cancelled = true;
     };
-  }, [searching, firstRunHints, visiblePeople.length, byCircle, circlesHintTx, friendHintTx, reportedPage, W]);
+  }, [searching, firstRunHints, visiblePeople.length, byCircle, ORDER, circlesHintTx, friendHintTx, reportedPage, W]);
 
   return (
     <View style={[styles.root, { paddingTop: insets.top + Spacing.lg }]}>
@@ -940,9 +962,9 @@ export default function Circles() {
               key={key}
               index={i}
               activePage={reportedPage}
-              color={circleColors[key].color}
+              color={circleColors[key]?.color ?? c.faint}
               faint={c.faintest}
-              label={CircleColors[key].label}
+              label={circleMap[key]?.label ?? key}
               onPress={goTo}
             />
           ))}
@@ -954,16 +976,17 @@ export default function Circles() {
         <GestureDetector gesture={pagerPan}>
           <Animated.View style={[styles.pagerRow, { width: W * N }, rowStyle]}>
             {ORDER.map((key, index) => {
-              const meta = CircleColors[key];
-              const members = byCircle[key];
+              const view = circleMap[key];
+              const label = view?.label ?? key;
+              const members = byCircle[key] ?? [];
               return (
                 <View key={key} style={[styles.page, { width: W }]}>
                   <View style={styles.pageHeader}>
-                    <View style={[styles.circleDot, { backgroundColor: circleColors[key].color }]} />
-                    <Title style={styles.pageName}>{meta.label}</Title>
+                    <View style={[styles.circleDot, { backgroundColor: circleColors[key]?.color ?? c.faint }]} />
+                    <Title style={styles.pageName}>{label}</Title>
                     <Muted style={styles.pageCount}>
                       {counts[key]} ·{' '}
-                      {key === 'network' ? 'Unsorted' : cadenceLabel(cadenceDays[key])}
+                      {view?.isTerminal ? 'Unsorted' : cadenceLabel(cadenceDays[key])}
                     </Muted>
                     {counts[key] > 0 ? (
                       <Pressable
@@ -972,7 +995,7 @@ export default function Circles() {
                         }
                         hitSlop={8}
                         accessibilityRole="button"
-                        accessibilityLabel={`Message everyone in ${meta.label}`}
+                        accessibilityLabel={`Message everyone in ${label}`}
                         style={styles.messageAllBtn}>
                         <Text style={styles.messageAllText}>Message all</Text>
                       </Pressable>
@@ -982,7 +1005,7 @@ export default function Circles() {
                   {members.length === 0 ? (
                     <View style={[styles.empty, { paddingHorizontal: edgeWidth }]}>
                       <Muted style={styles.emptyText}>
-                        No one in {meta.label.toLowerCase()} yet. Drag a card here from a
+                        No one in {label.toLowerCase()} yet. Drag a card here from a
                         neighbouring circle.
                       </Muted>
                     </View>
@@ -1196,8 +1219,11 @@ const SearchResultRow = memo(function SearchResultRow({
   const styles = useThemedStyles(makeStyles);
   const displayName = useDisplayName();
   const circleColors = useCircleColors();
-  const meta = CircleColors[person.circle];
-  const colors = circleColors[person.circle];
+  const view = circleColors[person.circle] ?? {
+    color: '#9C948A',
+    tint: '#E3DDD2',
+    label: person.circle,
+  };
   const detail =
     person.email || (person.phone ? formatPhonePretty(person.phone) : '') || person.channelLabel;
   return (
@@ -1210,7 +1236,7 @@ const SearchResultRow = memo(function SearchResultRow({
       accessibilityLabel={
         selectionMode
           ? `${selected ? 'Deselect' : 'Select'} ${person.name}`
-          : `Open ${person.name}, in ${meta.label}`
+          : `Open ${person.name}, in ${view.label}`
       }>
       {selectionMode ? (
         <View style={[styles.selectDot, selected && styles.selectDotOn]}>
@@ -1228,9 +1254,9 @@ const SearchResultRow = memo(function SearchResultRow({
           </Muted>
         ) : null}
       </View>
-      <View style={[styles.badge, { backgroundColor: colors.tint }]}>
-        <Text style={[styles.badgeText, { color: colors.color }]} numberOfLines={1}>
-          {meta.label}
+      <View style={[styles.badge, { backgroundColor: view.tint }]}>
+        <Text style={[styles.badgeText, { color: view.color }]} numberOfLines={1}>
+          {view.label}
         </Text>
       </View>
     </Pressable>
@@ -1272,10 +1298,12 @@ const PendingMoveRow = memo(function PendingMoveRow({
 }) {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
-  const meta = CircleColors[move.to];
-  const colors = useCircleColors()[move.to];
-  const label = pendingMoveLabel(move.from, move.to, ORDER);
-  const farther = ORDER.indexOf(move.to) > ORDER.indexOf(move.from);
+  const circleColors = useCircleColors();
+  const circles = useCircles();
+  const order = useMemo(() => circles.map((v) => v.key), [circles]);
+  const view = circleColors[move.to] ?? { color: '#9C948A', tint: '#E3DDD2', label: move.to };
+  const label = pendingMoveLabel(move.from, move.to, view.label, order);
+  const farther = order.indexOf(move.to) > order.indexOf(move.from);
   const opacity = useSharedValue(1);
 
   // Fade only (fixed row height) when the hold elapses, resuming from
@@ -1302,16 +1330,16 @@ const PendingMoveRow = memo(function PendingMoveRow({
 
   return (
     <Animated.View
-      style={[styles.pendingWrap, { backgroundColor: colors.tint }, wrapStyle]}
-      accessibilityLabel={`Moving to ${meta.label}. Undo available.`}>
+      style={[styles.pendingWrap, { backgroundColor: view.tint }, wrapStyle]}
+      accessibilityLabel={`Moving to ${view.label}. Undo available.`}>
       {farther ? (
         <>
-          <Body style={[styles.pendingLabel, { color: colors.color }]}>{label}</Body>
+          <Body style={[styles.pendingLabel, { color: view.color }]}>{label}</Body>
           <GHPressable
             onPress={() => onUndo(move.id)}
             hitSlop={12}
             accessibilityRole="button"
-            accessibilityLabel={`Undo move to ${meta.label}`}>
+            accessibilityLabel={`Undo move to ${view.label}`}>
             <Body style={[styles.pendingUndo, { color: c.accent }]}>Undo</Body>
           </GHPressable>
         </>
@@ -1321,10 +1349,10 @@ const PendingMoveRow = memo(function PendingMoveRow({
             onPress={() => onUndo(move.id)}
             hitSlop={12}
             accessibilityRole="button"
-            accessibilityLabel={`Undo move to ${meta.label}`}>
+            accessibilityLabel={`Undo move to ${view.label}`}>
             <Body style={[styles.pendingUndo, { color: c.accent }]}>Undo</Body>
           </GHPressable>
-          <Body style={[styles.pendingLabel, { color: colors.color }]}>{label}</Body>
+          <Body style={[styles.pendingLabel, { color: view.color }]}>{label}</Body>
         </>
       )}
     </Animated.View>
@@ -1509,7 +1537,7 @@ const CircleContactCard = memo(function CircleContactCard({
             distantHintStyle,
           ]}>
           <Body style={[styles.hintText, { color: circleColors[distantKey].color }]}>
-            {`→  ${CircleColors[distantKey].label}`}
+            {`→  ${circleColors[distantKey]?.label ?? distantKey}`}
           </Body>
           {/* Optimistic Undo label — same layout as PendingMoveRow so it isn't
               delayed until the post-commit strip mounts. */}
@@ -1526,7 +1554,7 @@ const CircleContactCard = memo(function CircleContactCard({
           ]}>
           <Body style={[styles.hintUndo, { color: c.accent }]}>Undo</Body>
           <Body style={[styles.hintText, { color: circleColors[closerKey].color }]}>
-            {`${CircleColors[closerKey].label}  ←`}
+            {`${circleColors[closerKey]?.label ?? closerKey}  ←`}
           </Body>
         </Animated.View>
       ) : null}

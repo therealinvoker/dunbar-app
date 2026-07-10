@@ -1,5 +1,6 @@
 import type { CircleKey } from '@/constants/theme';
 import type { Cadence } from '@/data/types';
+import { BUILTIN_CIRCLE_ORDER, circleRank } from '@/lib/circles';
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -11,14 +12,15 @@ export const CADENCE_DAYS: Record<Cadence, number> = {
   Yearly: 365,
 };
 
-/** Closeness order — Inner is most important to keep warm. */
-const CIRCLE_RANK: Record<CircleKey, number> = {
-  inner: 0,
-  close: 1,
-  friends: 2,
-  acquaintances: 3,
-  network: 4,
-};
+/**
+ * Closeness rank for a circle key, given the ordered circle keys (closest
+ * first). Unknown keys sort last. Defaults to the built-in order so callers
+ * without a dynamic registry (and existing tests) behave exactly as before.
+ */
+function rankOf(circle: CircleKey, rank: Record<string, number>): number {
+  const r = rank[circle];
+  return r === undefined ? Number.MAX_SAFE_INTEGER : r;
+}
 
 /**
  * A reach-out becomes a nudge once rhythm progress crosses this line; below the
@@ -121,11 +123,6 @@ type Sortable = RhythmInput & { id: string };
 /** Rhythm input plus whether the last-contact anchor is a REAL reach-out. */
 type ContactAware = RhythmInput & { hasRealContact?: boolean };
 
-/** Circles from closest to furthest — used to walk diversity picks. */
-const CIRCLES_BY_RANK: readonly CircleKey[] = (
-  Object.keys(CIRCLE_RANK) as CircleKey[]
-).sort((a, b) => CIRCLE_RANK[a] - CIRCLE_RANK[b]);
-
 /**
  * Progress delta below which two same-circle people are treated as a near-tie
  * and broken by a day-salted hash so the winner rotates across calendar days.
@@ -160,8 +157,8 @@ export function hashUnit(key: string): number {
  * most overdue. Used as the shared comparator for drifting (and as the fill
  * pass base for nudges, which layers day rotation on top).
  */
-function byUrgency(a: Sortable, b: Sortable): number {
-  const rankDiff = CIRCLE_RANK[a.circle] - CIRCLE_RANK[b.circle];
+function byUrgency(a: Sortable, b: Sortable, rank: Record<string, number>): number {
+  const rankDiff = rankOf(a.circle, rank) - rankOf(b.circle, rank);
   if (rankDiff !== 0) return rankDiff;
   return rhythmProgress(b) - rhythmProgress(a);
 }
@@ -180,8 +177,13 @@ function byProgressWithDayRotation(a: Sortable, b: Sortable, dayKey: string): nu
 }
 
 /** Urgency with same-circle near-tie day rotation (for nudge fill pass). */
-function byUrgencyWithDay(a: Sortable, b: Sortable, dayKey: string): number {
-  const rankDiff = CIRCLE_RANK[a.circle] - CIRCLE_RANK[b.circle];
+function byUrgencyWithDay(
+  a: Sortable,
+  b: Sortable,
+  dayKey: string,
+  rank: Record<string, number>,
+): number {
+  const rankDiff = rankOf(a.circle, rank) - rankOf(b.circle, rank);
   if (rankDiff !== 0) return rankDiff;
   return byProgressWithDayRotation(a, b, dayKey);
 }
@@ -191,6 +193,12 @@ export type SelectNudgesOptions = {
   now?: Date;
   /** Explicit calendar day key; defaults to `now.toDateString()`. */
   dayKey?: string;
+  /**
+   * Circle keys ordered closest → most distant. Drives the diversity + urgency
+   * ordering so custom circles slot in at their real position. Defaults to the
+   * built-in five.
+   */
+  circleOrder?: readonly string[];
 };
 
 /**
@@ -215,12 +223,14 @@ export function selectNudges<T extends Sortable>(
 ): T[] {
   const dayKey =
     options?.dayKey ?? (options?.now ?? new Date()).toDateString();
+  const order = options?.circleOrder ?? BUILTIN_CIRCLE_ORDER;
+  const rank = circleRank(order);
   const due = people.filter((p) => rhythmProgress(p) >= NUDGE_THRESHOLD);
   const picked: T[] = [];
   const pickedIds = new Set<string>();
 
   // Diversity pass: one most-urgent person per circle, closest first.
-  for (const circle of CIRCLES_BY_RANK) {
+  for (const circle of order) {
     if (picked.length >= limit) break;
     const candidates = due.filter((p) => p.circle === circle && !pickedIds.has(p.id));
     if (candidates.length === 0) continue;
@@ -234,7 +244,7 @@ export function selectNudges<T extends Sortable>(
   if (picked.length < limit) {
     const remaining = due
       .filter((p) => !pickedIds.has(p.id))
-      .sort((a, b) => byUrgencyWithDay(a, b, dayKey));
+      .sort((a, b) => byUrgencyWithDay(a, b, dayKey, rank));
     for (const person of remaining) {
       if (picked.length >= limit) break;
       picked.push(person);
@@ -321,8 +331,12 @@ export function isDrifting(input: RhythmInput): boolean {
  * the Insights "drifting" count reflects, ordered like the daily nudges
  * (closest circle first, then most overdue).
  */
-export function selectDrifting<T extends Sortable>(people: T[]): T[] {
-  return people.filter((p) => isDrifting(p)).sort(byUrgency);
+export function selectDrifting<T extends Sortable>(
+  people: T[],
+  circleOrder: readonly string[] = BUILTIN_CIRCLE_ORDER,
+): T[] {
+  const rank = circleRank(circleOrder);
+  return people.filter((p) => isDrifting(p)).sort((a, b) => byUrgency(a, b, rank));
 }
 
 /** Count of relationships that are due or overdue (drifting away). */

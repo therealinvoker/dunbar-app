@@ -1,0 +1,205 @@
+import { asc, eq } from 'drizzle-orm';
+
+import { db, expoDb } from '@/data/db';
+import * as schema from '@/data/schema';
+import type { CircleInsert, CircleRow } from '@/data/schema';
+import { bumpVersion } from '@/data/store';
+import {
+  BUILTIN_CIRCLES,
+  type CircleDef,
+  deriveTint,
+  insertCircle,
+  makeCircleKey,
+  sortCircles,
+} from '@/lib/circles';
+
+/**
+ * Database gateway for the circle registry (see `@/lib/circles` for the pure
+ * model). Reads are served from a synchronously-loaded in-memory cache so hot
+ * paths — `rowToPerson`'s cadence lookup, `useCircleColors`'s palette build —
+ * never hit SQLite per call. Writes refresh the cache and bump the reactive
+ * store so every subscriber re-resolves the live list.
+ */
+
+let cache: CircleDef[] | null = null;
+
+function rowToDef(r: CircleRow): CircleDef {
+  return {
+    key: r.key,
+    label: r.label,
+    shortLabel: r.shortLabel,
+    position: r.position,
+    color: r.color ?? undefined,
+    tint: r.tint ?? undefined,
+    cadenceDays: r.cadenceDays,
+    softLimit: r.softLimit ?? undefined,
+    isBuiltin: r.isBuiltin === 1,
+    isTerminal: r.isTerminal === 1,
+  };
+}
+
+function defToInsert(def: CircleDef, now: number): CircleInsert {
+  return {
+    key: def.key,
+    label: def.label,
+    shortLabel: def.shortLabel,
+    position: def.position,
+    color: def.color ?? null,
+    tint: def.tint ?? null,
+    cadenceDays: def.cadenceDays,
+    softLimit: def.softLimit ?? null,
+    isBuiltin: def.isBuiltin ? 1 : 0,
+    isTerminal: def.isTerminal ? 1 : 0,
+    createdAt: now,
+  };
+}
+
+/** Read the ordered registry straight from the DB (or built-ins on web/no-db). */
+function readFromDb(): CircleDef[] {
+  if (!db) return [...BUILTIN_CIRCLES];
+  const rows = db.select().from(schema.circles).orderBy(asc(schema.circles.position)).all();
+  if (rows.length === 0) return [...BUILTIN_CIRCLES];
+  return sortCircles(rows.map(rowToDef));
+}
+
+/** Populate the cache from the DB. Called once at startup (before first read). */
+export function loadCirclesSync(): void {
+  cache = readFromDb();
+}
+
+function refresh(): void {
+  cache = readFromDb();
+}
+
+/**
+ * The ordered registry (closest → most distant), served from cache. Falls back
+ * to the built-in five when the cache hasn't loaded yet or on web/no-db.
+ */
+export function getCirclesSync(): CircleDef[] {
+  if (!cache) cache = readFromDb();
+  return cache;
+}
+
+/** Async accessor for reactive hooks (`useDbValue`). */
+export async function listCircles(): Promise<CircleDef[]> {
+  return getCirclesSync();
+}
+
+/**
+ * Migrate/seed the registry. Idempotent: if the `circles` table already holds
+ * rows, does nothing. On an empty table (fresh install OR an existing install
+ * upgrading to the registry) it inserts the built-in five, carrying over any
+ * per-circle cadence the user had customised under the legacy `cadence_days`
+ * settings blob so their rhythm is preserved. Existing `people.circle` keys
+ * (inner … network) keep resolving because they map onto these built-in rows.
+ */
+export function seedCirclesIfNeeded(): void {
+  if (!db || !expoDb) return;
+  const existing = db.select({ key: schema.circles.key }).from(schema.circles).all();
+  if (existing.length > 0) {
+    refresh();
+    return;
+  }
+
+  const overrides = readLegacyCadenceOverrides();
+  const now = Date.now();
+  const database = db;
+  expoDb.withTransactionSync(() => {
+    for (const def of BUILTIN_CIRCLES) {
+      const cadenceDays = overrides[def.key] ?? def.cadenceDays;
+      database.insert(schema.circles).values(defToInsert({ ...def, cadenceDays }, now)).run();
+    }
+  });
+  refresh();
+}
+
+/**
+ * Read the legacy per-circle cadence override the app stored as a JSON blob in
+ * `settings['cadence_days']` before the registry existed, so the migration can
+ * preserve it. Read directly (not via the repository) to keep this module free
+ * of a repository dependency.
+ */
+function readLegacyCadenceOverrides(): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!db) return out;
+  const row = db.select().from(schema.settings).where(eq(schema.settings.key, 'cadence_days')).get();
+  if (!row?.value) return out;
+  try {
+    const parsed = JSON.parse(row.value) as Record<string, unknown>;
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === 'number' && Number.isFinite(v) && v >= 0) out[k] = Math.round(v);
+    }
+  } catch {
+    // Corrupt blob → ignore, fall back to built-in defaults.
+  }
+  return out;
+}
+
+/** Persist a new days-between-reach-outs value for one circle (0 = never). */
+export async function setCircleCadenceDays(key: string, days: number): Promise<void> {
+  if (!db) return;
+  const clamped = Math.max(0, Math.round(days));
+  db.update(schema.circles)
+    .set({ cadenceDays: clamped })
+    .where(eq(schema.circles.key, key))
+    .run();
+  refresh();
+  bumpVersion();
+}
+
+export type AddCircleInput = {
+  label: string;
+  color: string;
+  tint?: string;
+  cadenceDays: number;
+  softLimit?: number;
+  /** insert just after this circle key; null = innermost (front) */
+  afterKey: string | null;
+};
+
+/**
+ * Create a user-defined circle and slot it into the ordered axis. Re-sequences
+ * every circle's position in one transaction so the new list stays dense and
+ * the terminal group stays last, then refreshes the cache and bumps the store
+ * so the new circle appears automatically everywhere circles are listed.
+ * Returns the new circle's key, or undefined on web/no-db.
+ */
+export async function addCircle(input: AddCircleInput): Promise<string | undefined> {
+  if (!db || !expoDb) return undefined;
+  const label = input.label.trim();
+  if (!label) return undefined;
+  const now = Date.now();
+  const key = makeCircleKey(now);
+  const def: CircleDef = {
+    key,
+    label,
+    shortLabel: label.length > 12 ? label.slice(0, 12) : label,
+    position: 0, // re-sequenced below
+    color: input.color,
+    tint: input.tint ?? deriveTint(input.color),
+    cadenceDays: Math.max(0, Math.round(input.cadenceDays)),
+    softLimit: input.softLimit,
+    isBuiltin: false,
+    isTerminal: false,
+  };
+
+  const next = insertCircle(getCirclesSync(), def, input.afterKey);
+  const database = db;
+  expoDb.withTransactionSync(() => {
+    // Upsert the new row, then repoint every position to the re-sequenced value.
+    for (const d of next) {
+      if (d.key === key) {
+        database.insert(schema.circles).values(defToInsert(d, now)).run();
+      } else {
+        database
+          .update(schema.circles)
+          .set({ position: d.position })
+          .where(eq(schema.circles.key, d.key))
+          .run();
+      }
+    }
+  });
+  refresh();
+  bumpVersion();
+  return key;
+}

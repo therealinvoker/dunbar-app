@@ -27,13 +27,13 @@ describe('isMovingFarther', () => {
 
 describe('pendingMoveLabel', () => {
   it('should prefix an arrow when moving farther', () => {
-    const label = pendingMoveLabel('close', 'friends');
+    const label = pendingMoveLabel('close', 'friends', 'Friends');
 
     expect(label).toBe('→  Friends');
   });
 
   it('should suffix an arrow when moving closer', () => {
-    const label = pendingMoveLabel('friends', 'close');
+    const label = pendingMoveLabel('friends', 'close', 'Close');
 
     expect(label).toBe('Close  ←');
   });

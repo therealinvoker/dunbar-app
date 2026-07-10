@@ -15,13 +15,13 @@ import { CirclePicker } from '@/components/CirclePicker';
 import { Pill } from '@/components/Pill';
 import { RhythmBar } from '@/components/RhythmBar';
 import { Body, Muted, Title } from '@/components/Text';
-import { CircleColors, type CircleKey, type Palette, Radius, Spacing } from '@/constants/theme';
+import { type CircleKey, type Palette, Radius, Spacing } from '@/constants/theme';
 import { setCircle } from '@/data/repository';
 import type { Person } from '@/data/types';
 import { useFirstRunWiggle } from '@/hooks/use-first-run-wiggle';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { type ReachChannel, useReachOut } from '@/hooks/use-reach-out';
-import { useCircleColors, useThemedStyles } from '@/hooks/use-theme';
+import { useCircleMap, useThemedStyles } from '@/hooks/use-theme';
 import { formatPhonePretty, relativeDayLabel } from '@/lib/format';
 import { deriveNote } from '@/lib/rhythm';
 
@@ -67,8 +67,12 @@ export const TodayConnectCard = memo(function TodayConnectCard({
   const styles = useThemedStyles(makeStyles);
   const router = useRouter();
   const displayName = useDisplayName();
-  const circleColors = useCircleColors();
-  const circle = { ...CircleColors[person.circle], ...circleColors[person.circle] };
+  const circleMap = useCircleMap();
+  const circle = circleMap[person.circle] ?? {
+    color: '#9C948A',
+    tint: '#E3DDD2',
+    label: person.circle,
+  };
   const { reachOut, dialog } = useReachOut(person, onReached);
   const [pickerVisible, setPickerVisible] = useState(false);
   // First-run "tap me" nudge on the circle pill — hints it opens the picker.

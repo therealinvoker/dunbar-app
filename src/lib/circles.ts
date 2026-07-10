@@ -1,0 +1,205 @@
+/**
+ * The dynamic circle registry — pure model + helpers, no I/O.
+ *
+ * Circles used to be a fixed enum (`inner … network`). They are now a runtime
+ * registry: the built-in five plus any circle the user adds. This module owns
+ * the shape (`CircleDef`), the built-in seed data, and the pure ordering /
+ * neighbour / ranking helpers every consumer (pager, pickers, rhythm) reads.
+ * The database-backed source of truth lives in `@/data/circles`; the reactive,
+ * theme-resolved views live in `@/hooks/use-theme`.
+ */
+
+/**
+ * A single circle in the registry. `position` orders circles on the
+ * closest → most-distant axis. Built-ins leave `color`/`tint` unset and follow
+ * the active named ring palette (Earthtone / Bright); user-added circles store
+ * a concrete `color` (and a derived/stored `tint`) that is theme-independent.
+ */
+export type CircleDef = {
+  /** stable key stored in `people.circle` */
+  key: string;
+  label: string;
+  shortLabel: string;
+  /** order on the closest → most-distant axis (ascending) */
+  position: number;
+  /** stored ring color for user circles; undefined for built-ins (theme-driven) */
+  color?: string;
+  /** stored pale wash for user circles; undefined derives it from `color`/theme */
+  tint?: string;
+  /** days between reach-outs; 0 = never (no nudges) */
+  cadenceDays: number;
+  /** optional soft cap surfaced in pickers */
+  softLimit?: number;
+  isBuiltin: boolean;
+  /** the unsorted, terminal "Network" group: always sits last, no cadence */
+  isTerminal: boolean;
+};
+
+/** The built-in circle keys, closest → most distant. */
+export const BUILTIN_CIRCLE_ORDER = [
+  'inner',
+  'close',
+  'friends',
+  'acquaintances',
+  'network',
+] as const;
+
+/**
+ * The built-in five, preserving the historical labels, soft limits, order, and
+ * default cadences (Inner weekly … Acquaintances yearly, Network never). Colors
+ * are theme-driven, so they are intentionally omitted here.
+ */
+export const BUILTIN_CIRCLES: readonly CircleDef[] = [
+  { key: 'inner', label: 'Inner', shortLabel: 'Inner', position: 0, cadenceDays: 7, softLimit: 5, isBuiltin: true, isTerminal: false },
+  { key: 'close', label: 'Close', shortLabel: 'Close', position: 1, cadenceDays: 30, softLimit: 15, isBuiltin: true, isTerminal: false },
+  { key: 'friends', label: 'Friends', shortLabel: 'Friends', position: 2, cadenceDays: 90, softLimit: 50, isBuiltin: true, isTerminal: false },
+  { key: 'acquaintances', label: 'Acquaintances', shortLabel: 'Acquaintance', position: 3, cadenceDays: 365, softLimit: 150, isBuiltin: true, isTerminal: false },
+  { key: 'network', label: 'Network', shortLabel: 'Network', position: 4, cadenceDays: 0, softLimit: 1500, isBuiltin: true, isTerminal: true },
+];
+
+/** The special terminal (unsorted) circle key. */
+export const TERMINAL_CIRCLE_KEY = 'network';
+
+/**
+ * Sort circles on the closest → most-distant axis: by `position`, with any
+ * terminal circle forced last so the unsorted inbox always anchors the end even
+ * if a stored position is stale. Returns a new array; input is not mutated.
+ */
+export function sortCircles(defs: readonly CircleDef[]): CircleDef[] {
+  return [...defs].sort((a, b) => {
+    if (a.isTerminal !== b.isTerminal) return a.isTerminal ? 1 : -1;
+    if (a.position !== b.position) return a.position - b.position;
+    return a.key.localeCompare(b.key);
+  });
+}
+
+/** Ordered keys, closest → most distant (terminal last). */
+export function orderedKeys(defs: readonly CircleDef[]): string[] {
+  return sortCircles(defs).map((d) => d.key);
+}
+
+/** The non-terminal ring circles (everything the user can be "filed" into as a ring). */
+export function ringCircles(defs: readonly CircleDef[]): CircleDef[] {
+  return sortCircles(defs).filter((d) => !d.isTerminal);
+}
+
+/**
+ * The neighbouring circle key one step in a direction along the ordered axis,
+ * or null at the end. `closer` = one step inward (left), `distant` = one step
+ * outward (right).
+ */
+export function neighborKey(
+  keys: readonly string[],
+  key: string,
+  direction: 'closer' | 'distant',
+): string | null {
+  const i = keys.indexOf(key);
+  if (i === -1) return null;
+  const j = direction === 'closer' ? i - 1 : i + 1;
+  return j >= 0 && j < keys.length ? keys[j]! : null;
+}
+
+/**
+ * The circle `steps` away from `fromKey` along the ordered axis, clamped to the
+ * ends. Negative steps move closer (inward / left); positive move more distant
+ * (outward / right). Returns `fromKey` when it isn't in the list. Drives the
+ * multi-part far-swipe: a longer drag maps to more steps, capped at the ends.
+ */
+export function circleAtDistance(
+  keys: readonly string[],
+  fromKey: string,
+  steps: number,
+): string {
+  const i = keys.indexOf(fromKey);
+  if (i === -1) return fromKey;
+  const j = Math.max(0, Math.min(keys.length - 1, i + steps));
+  return keys[j]!;
+}
+
+/** A key → order-index rank map (closest = 0), for urgency/diversity ordering. */
+export function circleRank(keys: readonly string[]): Record<string, number> {
+  const rank: Record<string, number> = {};
+  keys.forEach((k, i) => {
+    rank[k] = i;
+  });
+  return rank;
+}
+
+/**
+ * Next sequential position for a brand-new circle placed just before the
+ * terminal group (so it lands as the most-distant *ring*). Callers that need a
+ * specific slot re-sequence positions with `resequence` instead.
+ */
+export function nextRingPosition(defs: readonly CircleDef[]): number {
+  const rings = ringCircles(defs);
+  return rings.length ? (rings[rings.length - 1]!.position ?? 0) + 1 : 0;
+}
+
+/**
+ * Re-sequence positions so the ordered ring circles get 0..n-1 and the terminal
+ * circle sits just after them. Used after inserting a new circle at an arbitrary
+ * slot so stored positions stay dense and consistent. Returns new defs.
+ */
+export function resequence(defs: readonly CircleDef[]): CircleDef[] {
+  const sorted = sortCircles(defs);
+  return sorted.map((d, i) => ({ ...d, position: i }));
+}
+
+/**
+ * Insert a new circle into the ordered list `afterKey` (null = innermost, at the
+ * very front), keeping the terminal circle last, and return re-sequenced defs.
+ */
+export function insertCircle(
+  defs: readonly CircleDef[],
+  def: CircleDef,
+  afterKey: string | null,
+): CircleDef[] {
+  const rings = ringCircles(defs);
+  const terminals = sortCircles(defs).filter((d) => d.isTerminal);
+  let index = afterKey === null ? 0 : rings.findIndex((d) => d.key === afterKey) + 1;
+  if (index < 0) index = rings.length;
+  const nextRings = [...rings];
+  nextRings.splice(index, 0, def);
+  // Assign positions by final array order (rings first, terminal last) — don't
+  // route through `resequence`, whose sort would use the new def's stale
+  // position and could reorder it against a same-position built-in.
+  return [...nextRings, ...terminals].map((d, i) => ({ ...d, position: i }));
+}
+
+/** Preset ring colors offered when adding a new circle (color + pale tint). */
+export const CIRCLE_COLOR_PRESETS: readonly { color: string; tint: string }[] = [
+  { color: '#C0714B', tint: '#EFD9CB' },
+  { color: '#E23B3B', tint: '#F8D9D9' },
+  { color: '#E8842B', tint: '#FBE3CC' },
+  { color: '#C6A93B', tint: '#F1E8C6' },
+  { color: '#3E9B54', tint: '#D4ECD6' },
+  { color: '#1FA6A0', tint: '#CDECEA' },
+  { color: '#2F6FE0', tint: '#D7E2F8' },
+  { color: '#6E56C8', tint: '#E0D9F5' },
+  { color: '#B14F9E', tint: '#F0D8EC' },
+];
+
+/** Parse `#rrggbb` into [r,g,b]; returns null for anything unparseable. */
+function parseHex(hex: string): [number, number, number] | null {
+  const m = /^#?([0-9a-fA-F]{6})$/.exec(hex.trim());
+  if (!m) return null;
+  const n = parseInt(m[1]!, 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+/**
+ * A pale wash derived from a ring color by mixing it heavily toward white —
+ * used as the soft pill/background `tint` for a user-added circle that didn't
+ * supply one. Falls back to the input when it can't be parsed.
+ */
+export function deriveTint(color: string, mix = 0.82): string {
+  const rgb = parseHex(color);
+  if (!rgb) return color;
+  const blend = rgb.map((c) => Math.round(c + (255 - c) * mix));
+  return `#${blend.map((c) => c.toString(16).padStart(2, '0')).join('')}`;
+}
+
+/** A URL/DB-safe stable key for a user-created circle. */
+export function makeCircleKey(now: number = Date.now()): string {
+  return `circle_${now}_${Math.random().toString(36).slice(2, 7)}`;
+}

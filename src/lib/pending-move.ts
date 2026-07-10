@@ -1,4 +1,5 @@
-import { CIRCLE_KEYS, CircleColors, type CircleKey } from '@/constants/theme';
+import type { CircleKey } from '@/constants/theme';
+import { BUILTIN_CIRCLE_ORDER } from '@/lib/circles';
 
 /**
  * A circle move with an inline Undo strip. The DB already reflects `to`;
@@ -40,21 +41,22 @@ export function pendingHoldRemaining(
 export function isMovingFarther(
   from: CircleKey,
   to: CircleKey,
-  order: readonly CircleKey[] = CIRCLE_KEYS,
+  order: readonly CircleKey[] = BUILTIN_CIRCLE_ORDER,
 ): boolean {
   return order.indexOf(to) > order.indexOf(from);
 }
 
 /**
  * Destination label for the confirm strip: `→ Label` when moving outward,
- * `Label ←` when moving closer. Always names the destination circle.
+ * `Label ←` when moving closer. The destination's display `label` is supplied
+ * by the caller (resolved from the dynamic registry) so this stays pure.
  */
 export function pendingMoveLabel(
   from: CircleKey,
   to: CircleKey,
-  order: readonly CircleKey[] = CIRCLE_KEYS,
+  label: string,
+  order: readonly CircleKey[] = BUILTIN_CIRCLE_ORDER,
 ): string {
-  const label = CircleColors[to].label;
   return isMovingFarther(from, to, order) ? `→  ${label}` : `${label}  ←`;
 }
 

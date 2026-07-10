@@ -10,7 +10,7 @@ import { CirclePicker } from '@/components/CirclePicker';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Grabber } from '@/components/Grabber';
 import { Pill } from '@/components/Pill';
-import { CircleColors, type CircleKey, Fonts, type Palette, Radius, Spacing } from '@/constants/theme';
+import { type CircleKey, Fonts, type Palette, Radius, Spacing } from '@/constants/theme';
 import { RhythmBar } from '@/components/RhythmBar';
 import { Screen } from '@/components/Screen';
 import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
@@ -77,11 +77,11 @@ export default function PersonDetail() {
     setPendingCircle(null);
   }
 
-  const circle = circleColors[person.circle];
+  const circle = circleColors[person.circle] ?? { color: '#9C948A', tint: '#E3DDD2' };
   // What the circle button shows: the optimistic pick if a change is in flight,
   // otherwise the real stored circle.
   const selectedCircle = pendingCircle ?? person.circle;
-  const selectedMeta = CircleColors[selectedCircle];
+  const selectedMeta = circleColors[selectedCircle] ?? { label: selectedCircle };
   const rhythmInput = {
     circle: person.circle,
     cadence: person.cadence,

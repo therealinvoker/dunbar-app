@@ -92,12 +92,21 @@ export const CircleColors = {
   network: { key: 'network', label: 'Network', shortLabel: 'Network', limit: 1500 },
 } as const;
 
-export type CircleKey = keyof typeof CircleColors;
+/**
+ * A circle key. Circles are a dynamic registry now (built-ins + user-created),
+ * so this is any string — the value stored in `people.circle` and referenced by
+ * a `circles` registry row (see `@/lib/circles`). `BuiltinCircleKey` names the
+ * original five for the static metadata / palettes below.
+ */
+export type CircleKey = string;
+
+/** The built-in five circle keys — used to type the static palettes. */
+export type BuiltinCircleKey = keyof typeof CircleColors;
 
 /** A circle's ring color (`color`) and its soft pill/background wash (`tint`). */
 export type CircleColorSet = { readonly color: string; readonly tint: string };
-/** Ring colors for every circle key — one concrete instance per named theme. */
-export type CirclePalette = { readonly [K in CircleKey]: CircleColorSet };
+/** Ring colors for the built-in circles — one concrete instance per named theme. */
+export type CirclePalette = { readonly [K in BuiltinCircleKey]: CircleColorSet };
 
 /** The set of selectable named circle palettes. */
 export type CircleTheme = 'earthtone' | 'bright';

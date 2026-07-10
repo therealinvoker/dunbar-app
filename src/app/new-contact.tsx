@@ -6,8 +6,6 @@ import { Grabber } from '@/components/Grabber';
 import { Screen } from '@/components/Screen';
 import { Body, Display, DisplayEm, Eyebrow, Muted } from '@/components/Text';
 import {
-  CIRCLE_KEYS,
-  CircleColors,
   type CircleKey,
   type Palette,
   Radius,
@@ -16,7 +14,7 @@ import {
 import { createManualPerson, setCircle as setPersonCircle } from '@/data/repository';
 import { useContactPicker } from '@/hooks/use-contact-picker';
 import { showSuccessToast } from '@/hooks/use-success-toast';
-import { useCircleColors, useColors, useThemedStyles } from '@/hooks/use-theme';
+import { useCircles, useColors, useThemedStyles } from '@/hooks/use-theme';
 import { importPickedContact, type SharedContactEntry } from '@/lib/incoming-contact';
 
 const canPickContacts = Platform.OS === 'ios' || Platform.OS === 'android';
@@ -24,7 +22,7 @@ const canPickContacts = Platform.OS === 'ios' || Platform.OS === 'android';
 export default function NewContact() {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
-  const circleColors = useCircleColors();
+  const circles = useCircles();
   const router = useRouter();
   const { pickContact, picking } = useContactPicker();
 
@@ -210,19 +208,19 @@ export default function NewContact() {
         <View style={styles.field}>
           <Eyebrow style={styles.label}>Circle</Eyebrow>
           <View style={styles.selector}>
-            {CIRCLE_KEYS.map((key) => {
-              const active = key === circle;
+            {circles.map((cir) => {
+              const active = cir.key === circle;
               return (
                 <Pressable
-                  key={key}
-                  onPress={() => setCircle(key)}
+                  key={cir.key}
+                  onPress={() => setCircle(cir.key)}
                   accessibilityRole="button"
                   accessibilityState={{ selected: active }}
-                  style={[styles.segment, active && { backgroundColor: circleColors[key].color }]}>
+                  style={[styles.segment, active && { backgroundColor: cir.color }]}>
                   <Body
                     numberOfLines={1}
                     style={[styles.segmentText, active && styles.segmentTextActive]}>
-                    {CircleColors[key].shortLabel}
+                    {cir.shortLabel}
                   </Body>
                 </Pressable>
               );

@@ -89,6 +89,20 @@ CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY NOT NULL,
   value TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS circles (
+  key TEXT PRIMARY KEY NOT NULL,
+  label TEXT NOT NULL,
+  short_label TEXT NOT NULL,
+  position INTEGER NOT NULL,
+  color TEXT,
+  tint TEXT,
+  cadence_days INTEGER NOT NULL,
+  soft_limit INTEGER,
+  is_builtin INTEGER NOT NULL DEFAULT 0,
+  is_terminal INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
 `;
 
 /** Add a column to an existing table only if it isn't already present. */
@@ -133,5 +147,6 @@ DROP TABLE IF EXISTS new_friends;
 DROP TABLE IF EXISTS settings;
 DROP TABLE IF EXISTS suppressed_identities;
 DROP TABLE IF EXISTS daily_skips;
+DROP TABLE IF EXISTS circles;
 `);
 }

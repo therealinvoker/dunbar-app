@@ -1,6 +1,7 @@
 import { and, count, desc, eq, gte, inArray, like, max, ne, notLike, or, sql } from 'drizzle-orm';
 
-import { CIRCLE_KEYS, CircleColors, type CircleKey } from '@/constants/theme';
+import type { CircleKey } from '@/constants/theme';
+import { getCirclesSync, setCircleCadenceDays } from '@/data/circles';
 import { db, expoDb } from '@/data/db';
 import * as schema from '@/data/schema';
 import { PEOPLE, NEW_FRIENDS } from '@/data/mock';
@@ -22,7 +23,6 @@ import {
   withinOneEdit,
 } from '@/lib/format';
 import {
-  CADENCE_DAYS,
   DAY_MS,
   daysSince,
   deriveNote,
@@ -32,49 +32,47 @@ import {
   selectDrifting,
   selectNudges,
 } from '@/lib/rhythm';
+import { BUILTIN_CIRCLES, orderedKeys } from '@/lib/circles';
 import type { PersonRow, TouchpointRow } from '@/data/schema';
 
-const CADENCE_FOR_CIRCLE: Record<CircleKey, Cadence> = {
-  inner: 'Weekly',
-  close: 'Monthly',
-  friends: 'Quarterly',
-  acquaintances: 'Yearly',
-  network: 'Yearly',
-};
+/**
+ * The categorical Cadence WORD for a number of days between reach-outs. Stored
+ * on `people.cadence` — a display/fallback field; the EFFECTIVE interval is the
+ * registry's per-circle `cadenceDays`, applied in `rowToPerson`. Bucketed so
+ * the built-in defaults map back to their historical words (7→Weekly … 365→
+ * Yearly), and any user circle gets a sensible nearest word.
+ */
+function cadenceWordForDays(days: number): Cadence {
+  if (days <= 0) return 'Yearly';
+  if (days <= 10) return 'Weekly';
+  if (days <= 45) return 'Monthly';
+  if (days <= 135) return 'Quarterly';
+  return 'Yearly';
+}
 
-/** User-configurable days between reach-outs, keyed by circle. */
+/** The Cadence word for a circle, resolved from the live registry cadence. */
+function cadenceWordFor(circle: CircleKey): Cadence {
+  const def = getCirclesSync().find((d) => d.key === circle);
+  return cadenceWordForDays(def ? def.cadenceDays : 0);
+}
+
+/** Per-circle days between reach-outs, keyed by circle key. */
 export type CadenceDays = Record<CircleKey, number>;
 
-/** Settings key holding the per-circle cadence-days JSON blob. */
+/** Legacy settings key that held the per-circle cadence blob (pre-registry). */
 export const CADENCE_DAYS_SETTING = 'cadence_days';
 
 /**
- * Defaults that reproduce today's categorical behavior, derived from the
- * circle → cadence map and the cadence → days table (Weekly 7 … Yearly 365).
- * Network defaults to 0 (Never) — the unsorted inbox shouldn't generate nudges.
+ * Built-in default cadence per circle (Inner 7 … Acquaintances 365, Network 0).
+ * Only used as the reactive hook's initial value before the registry loads.
  */
 export const DEFAULT_CADENCE_DAYS: CadenceDays = Object.fromEntries(
-  CIRCLE_KEYS.map((k) => [k, k === 'network' ? 0 : CADENCE_DAYS[CADENCE_FOR_CIRCLE[k]]]),
+  BUILTIN_CIRCLES.map((d) => [d.key, d.cadenceDays]),
 ) as CadenceDays;
 
-/**
- * Parse a persisted blob into a full map, falling back to defaults per circle.
- * `0` is a valid value meaning "Never", so only negative / non-finite entries
- * are rejected.
- */
-function readCadenceDays(raw: string | undefined): CadenceDays {
-  const out: CadenceDays = { ...DEFAULT_CADENCE_DAYS };
-  if (!raw) return out;
-  try {
-    const parsed = JSON.parse(raw) as Partial<Record<CircleKey, number>>;
-    for (const k of CIRCLE_KEYS) {
-      const v = parsed[k];
-      if (typeof v === 'number' && Number.isFinite(v) && v >= 0) out[k] = Math.round(v);
-    }
-  } catch {
-    // Corrupt blob → fall back entirely to defaults.
-  }
-  return out;
+/** Snapshot the live per-circle cadence from the registry, keyed by circle key. */
+function cadenceDaysFromRegistry(): CadenceDays {
+  return Object.fromEntries(getCirclesSync().map((d) => [d.key, d.cadenceDays])) as CadenceDays;
 }
 
 type ChannelMeta = {
@@ -244,7 +242,7 @@ export type TodayData = {
 
 /** Derive the day's nudges + weekly list from a set of people (pure given input). */
 export function deriveToday(people: Person[]): TodayData {
-  const nudges = selectNudges(people, 3);
+  const nudges = selectNudges(people, 3, { circleOrder: orderedKeys(getCirclesSync()) });
   const alsoThisWeek = selectAlsoThisWeek(
     people,
     nudges.map((n) => n.id),
@@ -264,7 +262,7 @@ export async function getTodayData(): Promise<TodayData> {
  * opens and the number on the stat always agree.
  */
 export async function listDrifting(): Promise<Person[]> {
-  return selectDrifting(await listPeople());
+  return selectDrifting(await listPeople(), orderedKeys(getCirclesSync()));
 }
 
 /**
@@ -317,7 +315,7 @@ export async function setCircle(id: string, circle: CircleKey): Promise<void> {
   if (!db) return;
   // A manual choice locks the circle so auto-scoring never overrides it.
   db.update(schema.people)
-    .set({ circle, cadence: CADENCE_FOR_CIRCLE[circle], circleLocked: 1 })
+    .set({ circle, cadence: cadenceWordFor(circle), circleLocked: 1 })
     .where(eq(schema.people.id, id))
     .run();
   // Match recordSkip / addTouchpoint: don't rely solely on the native SQLite
@@ -334,7 +332,7 @@ export async function setCircle(id: string, circle: CircleKey): Promise<void> {
 export async function setCircleQuiet(id: string, circle: CircleKey): Promise<void> {
   if (!db) return;
   db.update(schema.people)
-    .set({ circle, cadence: CADENCE_FOR_CIRCLE[circle], circleLocked: 1 })
+    .set({ circle, cadence: cadenceWordFor(circle), circleLocked: 1 })
     .where(eq(schema.people.id, id))
     .run();
 }
@@ -347,7 +345,7 @@ export async function setCircleQuiet(id: string, circle: CircleKey): Promise<voi
 export async function removeFromCircle(id: string): Promise<void> {
   if (!db) return;
   db.update(schema.people)
-    .set({ circle: 'network', cadence: CADENCE_FOR_CIRCLE.network, circleLocked: 1 })
+    .set({ circle: 'network', cadence: cadenceWordFor('network'), circleLocked: 1 })
     .where(eq(schema.people.id, id))
     .run();
   bumpVersion();
@@ -424,7 +422,7 @@ export async function createManualPerson(input: {
       name,
       initials: initialsFromName(name),
       circle,
-      cadence: CADENCE_FOR_CIRCLE[circle],
+      cadence: cadenceWordFor(circle),
       channelLabel: 'Added by you',
       phone,
       email,
@@ -736,7 +734,14 @@ export type InsightsData = {
   split: { key: CircleKey; label: string; count: number }[];
 };
 
-const CIRCLE_ORDER: readonly CircleKey[] = CIRCLE_KEYS;
+/** The circle split (key/label/count) for a set of people, in registry order. */
+function circleSplit(people: readonly Person[]): InsightsData['split'] {
+  return getCirclesSync().map((def) => ({
+    key: def.key,
+    label: def.label,
+    count: people.filter((p) => p.circle === def.key).length,
+  }));
+}
 
 export async function getInsights(): Promise<InsightsData> {
   if (!db) {
@@ -746,11 +751,7 @@ export async function getInsights(): Promise<InsightsData> {
       drifting: driftingOf(PEOPLE),
       newFriendsGoal: { current: NEW_FRIENDS.length, target: 5 },
       inPersonMeetings: 0,
-      split: CIRCLE_ORDER.map((key) => ({
-        key,
-        label: CircleColors[key].label,
-        count: PEOPLE.filter((p) => p.circle === key).length,
-      })),
+      split: circleSplit(PEOPLE),
     };
   }
 
@@ -787,11 +788,7 @@ export async function getInsights(): Promise<InsightsData> {
   const newFriendsCount = db.select({ c: count() }).from(schema.newFriends).get();
   const target = Number((await getSetting('new_friends_target')) ?? '5');
 
-  const split = CIRCLE_ORDER.map((key) => ({
-    key,
-    label: CircleColors[key].label,
-    count: people.filter((p) => p.circle === key).length,
-  }));
+  const split = circleSplit(people);
 
   return {
     total: people.length,
@@ -824,7 +821,7 @@ export async function addNewFriendToCircle(id: string, circle: CircleKey): Promi
       name: nf.name,
       initials: nf.initials,
       circle,
-      cadence: CADENCE_FOR_CIRCLE[circle],
+      cadence: cadenceWordFor(circle),
       channelLabel: nf.meta,
       circleLocked: 1,
       lastContactAt: now,
@@ -930,7 +927,7 @@ export async function bulkAddPeople(
         name: e.name,
         initials: initialsFromName(e.name),
         circle: 'network',
-        cadence: CADENCE_FOR_CIRCLE.network,
+        cadence: cadenceWordFor('network'),
         channelLabel: 'from Contacts',
         phone: e.phone ? toE164(e.phone) : null,
         email,
@@ -1093,7 +1090,7 @@ export async function importSpreadsheetPeople(
         name: display,
         initials: initialsFromName(display),
         circle: 'network',
-        cadence: CADENCE_FOR_CIRCLE.network,
+        cadence: cadenceWordFor('network'),
         channelLabel: 'from Spreadsheet',
         email,
         phone,
@@ -1181,7 +1178,7 @@ export async function importEmailFrequency(
         name: display,
         initials: initialsFromName(display),
         circle,
-        cadence: CADENCE_FOR_CIRCLE[circle],
+        cadence: cadenceWordFor(circle),
         channelLabel: 'from Gmail',
         email,
         emailCount: r.count,
@@ -1261,7 +1258,7 @@ export async function recordCalendarMeetings(
         name,
         initials: initialsFromName(name),
         circle: 'network',
-        cadence: CADENCE_FOR_CIRCLE.network,
+        cadence: cadenceWordFor('network'),
         channelLabel: 'from Calendar',
         email,
         lastContactAt: now,
@@ -1724,7 +1721,7 @@ export async function recomputeAllScores(onProgress?: ScoreProgress): Promise<vo
       if (lockedCircle && lockedCircle !== canon.circle) {
         database
           .update(schema.people)
-          .set({ circle: lockedCircle, cadence: CADENCE_FOR_CIRCLE[lockedCircle] })
+          .set({ circle: lockedCircle, cadence: cadenceWordFor(lockedCircle) })
           .where(eq(schema.people.id, canon.id))
           .run();
         canon.circle = lockedCircle;
@@ -1782,7 +1779,7 @@ export async function recomputeAllScores(onProgress?: ScoreProgress): Promise<vo
     if (!locked) {
       database
         .update(schema.people)
-        .set({ circle: nextCircle, cadence: CADENCE_FOR_CIRCLE[nextCircle] })
+        .set({ circle: nextCircle, cadence: cadenceWordFor(nextCircle) })
         .where(and(eq(schema.people.id, p.id), eq(schema.people.circleLocked, 0)))
         .run();
     }
@@ -2420,7 +2417,7 @@ function mergePeopleTx(ids: string[], preloadedRows?: PersonRow[]): MergeTxResul
     if (lockedCircle && lockedCircle !== canon.circle) {
       database
         .update(schema.people)
-        .set({ circle: lockedCircle, cadence: CADENCE_FOR_CIRCLE[lockedCircle] })
+        .set({ circle: lockedCircle, cadence: cadenceWordFor(lockedCircle) })
         .where(eq(schema.people.id, canon.id))
         .run();
       canon.circle = lockedCircle;
@@ -2672,20 +2669,22 @@ export async function recordInviteSent(): Promise<number> {
   return next;
 }
 
-/** Per-circle reach-out interval days, merged over defaults (sync, for rhythm). */
+/** Per-circle reach-out interval days from the registry (sync, for rhythm). */
 export function getCadenceDaysSync(): CadenceDays {
-  return readCadenceDays(getSettingSync(CADENCE_DAYS_SETTING));
+  return cadenceDaysFromRegistry();
 }
 
-/** Per-circle reach-out interval days, merged over defaults (async, for hooks). */
+/** Per-circle reach-out interval days from the registry (async, for hooks). */
 export async function getCadenceDays(): Promise<CadenceDays> {
-  return readCadenceDays(await getSetting(CADENCE_DAYS_SETTING));
+  return cadenceDaysFromRegistry();
 }
 
-/** Persist a new days-between-reach-outs value for a single circle. */
+/** Persist a new days-between-reach-outs value for a single circle (0 = never). */
 export async function setCadenceDaysForCircle(circle: CircleKey, days: number): Promise<void> {
-  const current = readCadenceDays(await getSetting(CADENCE_DAYS_SETTING));
-  // Clamp to >= 0; 0 means Never.
-  current[circle] = Math.max(0, Math.round(days));
-  await setSetting(CADENCE_DAYS_SETTING, JSON.stringify(current));
+  await setCircleCadenceDays(circle, days);
 }
+
+// Circle registry mutations, re-exported through the repository gateway so
+// components never import the `@/data/circles` module directly.
+export { addCircle } from '@/data/circles';
+export type { AddCircleInput } from '@/data/circles';

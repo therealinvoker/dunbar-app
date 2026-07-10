@@ -9,7 +9,6 @@ import { Grabber } from '@/components/Grabber';
 import { Screen } from '@/components/Screen';
 import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
 import {
-  CircleColors,
   type CircleKey,
   type Palette,
   Radius,
@@ -20,7 +19,7 @@ import { bumpVersion } from '@/data/store';
 import type { Person } from '@/data/types';
 import { usePeople } from '@/hooks/use-dunbar-data';
 import { useDisplayName } from '@/hooks/use-name-order';
-import { useColors, useThemedStyles } from '@/hooks/use-theme';
+import { useCircles, useColors, useThemedStyles } from '@/hooks/use-theme';
 import { prepareImageAttachment, resolveAttachmentNaming } from '@/lib/attachment';
 import {
   describeReach,
@@ -37,8 +36,6 @@ const MODE_OPTIONS: { key: SendMode; label: string }[] = [
   { key: 'email', label: 'Email' },
   { key: 'both', label: 'Text + Email' },
 ];
-
-const VALID_CIRCLES = new Set<string>(Object.keys(CircleColors));
 
 /**
  * A photo chosen for the broadcast, already prepared for both the SMS + Mail
@@ -61,12 +58,13 @@ export default function MessageCircle() {
   const displayName = useDisplayName();
   const people = usePeople();
 
+  const circles = useCircles();
   const params = useLocalSearchParams<{ circle?: string }>();
   // Fall back to the unsorted Network group if an unknown key ever arrives.
-  const circleKey: CircleKey = VALID_CIRCLES.has(params.circle ?? '')
+  const circleKey: CircleKey = circles.some((cir) => cir.key === params.circle)
     ? (params.circle as CircleKey)
     : 'network';
-  const meta = CircleColors[circleKey];
+  const meta = circles.find((cir) => cir.key === circleKey) ?? { label: 'Network' };
 
   // Members of just this circle (hidden people are already filtered by usePeople).
   const members = useMemo(

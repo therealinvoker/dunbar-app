@@ -1,3 +1,4 @@
+import { loadCirclesSync, seedCirclesIfNeeded } from '@/data/circles';
 import { createSchema, dropAllTables } from '@/data/db';
 import {
   backfillCalendarDottedNames,
@@ -16,6 +17,12 @@ let initialized = false;
 export function initDatabaseSync(): void {
   if (initialized) return;
   createSchema();
+  // Seed/migrate the circle registry before any people are read: rhythm and
+  // circle-color resolution both look the registry up synchronously. Existing
+  // installs get the built-in five (carrying over any legacy per-circle
+  // cadence) so their stored `people.circle` keys keep resolving.
+  seedCirclesIfNeeded();
+  loadCirclesSync();
   seedIfNeeded();
   // Recover emails that older imports left buried in the name field. Idempotent
   // and bounded by a `LIKE '%@%'` prefilter, so it's a cheap no-op once done.
@@ -48,6 +55,8 @@ export function initDatabaseSync(): void {
 export function resetDatabaseSync(): void {
   dropAllTables();
   createSchema();
+  seedCirclesIfNeeded();
+  loadCirclesSync();
   seedIfNeeded();
   loadThemePrefSync();
   loadCircleThemeSync();

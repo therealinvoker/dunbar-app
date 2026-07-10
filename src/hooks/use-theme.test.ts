@@ -8,12 +8,16 @@ import {
   EarthtoneCircleColors,
 } from '@/constants/theme';
 import { setSetting } from '@/data/repository';
-import type { CirclePalette } from '@/constants/theme';
 import {
+  type CircleView,
   loadCircleThemeSync,
   setCircleTheme,
   useCircleColors,
 } from './use-theme';
+
+// The circle registry reads through `@/data/db`; on the no-db (web) path it
+// falls back to the built-in five, which is all these theme tests need.
+jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
 
 // A mutable in-memory stand-in for the SQLite settings table so the store's
 // reads/writes persist within a test and survive a `loadCircleThemeSync()`
@@ -27,10 +31,10 @@ jest.mock('@/data/repository', () => ({
   }),
 }));
 
-// A tiny host that mirrors the resolved circle palette into a module-scope probe
+// A tiny host that mirrors the resolved circle colors into a module-scope probe
 // so tests can assert what subscribers see, captured in an effect (never during
 // render) so the host stays pure.
-let latest: CirclePalette | null = null;
+let latest: Record<string, CircleView> | null = null;
 const Host = () => {
   const colors = useCircleColors();
   useEffect(() => {
@@ -91,7 +95,7 @@ describe('circle theme store', () => {
     loadCircleThemeSync();
     mount();
 
-    expect(latest).toBe(EarthtoneCircleColors);
+    expect(latest?.inner.color).toBe(EarthtoneCircleColors.inner.color);
   });
 
   it('should load a persisted bright preference synchronously', () => {
@@ -99,7 +103,8 @@ describe('circle theme store', () => {
     loadCircleThemeSync();
     mount();
 
-    expect(latest).toBe(BrightCircleColors);
+    expect(latest?.inner.color).toBe(BrightCircleColors.inner.color);
+    expect(latest?.network.color).toBe(BrightCircleColors.network.color);
   });
 
   it('should ignore a garbage persisted value and keep the current theme', () => {
@@ -107,19 +112,19 @@ describe('circle theme store', () => {
     loadCircleThemeSync();
     mount();
 
-    expect(latest).toBe(EarthtoneCircleColors);
+    expect(latest?.inner.color).toBe(EarthtoneCircleColors.inner.color);
   });
 
   it('should switch the palette and persist the choice reactively', () => {
     mount();
 
-    expect(latest).toBe(EarthtoneCircleColors);
+    expect(latest?.inner.color).toBe(EarthtoneCircleColors.inner.color);
 
     act(() => {
       setCircleTheme('bright');
     });
 
-    expect(latest).toBe(BrightCircleColors);
+    expect(latest?.inner.color).toBe(BrightCircleColors.inner.color);
     expect(setSetting).toHaveBeenCalledWith('circle_theme', 'bright');
   });
 

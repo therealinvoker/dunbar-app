@@ -17,7 +17,7 @@ import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Grabber } from '@/components/Grabber';
 import { Screen } from '@/components/Screen';
 import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
-import { CircleColors, type Palette, Radius, Spacing } from '@/constants/theme';
+import { type Palette, Radius, Spacing } from '@/constants/theme';
 import {
   mergeAllDuplicateCandidates,
   mergeAllSuggestedCandidates,
@@ -30,7 +30,7 @@ import {
 } from '@/data/repository';
 import { useDuplicateCandidates } from '@/hooks/use-dunbar-data';
 import { useDisplayName, useNameOrder } from '@/hooks/use-name-order';
-import { useColors, useThemedStyles } from '@/hooks/use-theme';
+import { useCircleMap, useColors, useThemedStyles } from '@/hooks/use-theme';
 import { formatPhonePretty, type NameOrder } from '@/lib/format';
 
 const SNACKBAR_MS = 2500;
@@ -613,9 +613,10 @@ const CandidateRow = memo(function CandidateRow({
 }: CandidateRowProps) {
   const styles = useThemedStyles(makeStyles);
   const displayName = useDisplayName();
+  const circleMap = useCircleMap();
 
   const facts: string[] = [];
-  facts.push(CircleColors[person.circle].label);
+  facts.push(circleMap[person.circle]?.label ?? person.circle);
   if (person.messageCount > 0) facts.push(`${person.messageCount} msgs`);
   if (person.emailCount > 0) facts.push(`${person.emailCount} emails`);
   facts.push(person.source);
