@@ -620,30 +620,16 @@ export default function Circles() {
     [],
   );
 
-  // Network right-swipe: delete optimistically and offer Undo (no confirm modal).
-  // Mirrors the merge flow's instant-UI + deferred-persistence pattern: drop the
-  // card from the visible list and show the "Removed" toast RIGHT NOW so the
-  // slide-off reads as instant and siblings glide up, then run the DB hide (with
-  // its snapshot/suppression-key work + full re-fetch) after, attaching the Undo
-  // payload once it resolves. If nothing was hidden (no such row / no db), revert
+  // Network right-swipe: delete optimistically (the "Delete" reveal behind the
+  // card is the affordance — no bottom toast). Drop the card from the visible
+  // list right away so the slide-off reads as instant and siblings glide up,
+  // then run the DB hide. If nothing was hidden (no such row / no db), revert
   // the optimistic removal.
   const onDelete = useCallback(
     async (p: Person) => {
       removeId(p.id);
-      setSnack({ kind: 'delete', id: p.id, undo: null, name: p.name });
-      if (undoTimer.current) clearTimeout(undoTimer.current);
-      undoTimer.current = setTimeout(() => setSnack(null), UNDO_MS);
-
       const undo = await hideContactWithUndo(p.id);
-      if (!undo) {
-        restoreId(p.id);
-        return;
-      }
-      // Attach the Undo payload to the still-showing toast for this delete (a
-      // later action may have replaced it, so only update our own).
-      setSnack((prev) =>
-        prev && prev.kind === 'delete' && prev.id === p.id ? { ...prev, undo } : prev,
-      );
+      if (!undo) restoreId(p.id);
     },
     [removeId, restoreId],
   );
@@ -1539,8 +1525,10 @@ const CircleContactCard = memo(function CircleContactCard({
         })
         .onUpdate((e) => {
           let x = e.translationX;
-          // Rubber-band when there's no circle to move to on that side.
-          if (x > 0 && !hasRight) x = x * 0.22;
+          // Rubber-band when there's no target on that side. In the terminal
+          // (Network) circle a right drag IS a target (delete), so let it slide
+          // freely to reveal the Delete background.
+          if (x > 0 && !hasRight && !isNetwork) x = x * 0.22;
           if (x < 0 && !hasLeft) x = x * 0.22;
           // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
           tx.value = x;
@@ -1645,6 +1633,18 @@ const CircleContactCard = memo(function CircleContactCard({
     // animate to their new positions instead of snapping. Mirrors the
     // LinearTransition polish used in duplicates.tsx.
     <Animated.View style={styles.cardWrap} layout={LinearTransition.duration(200)}>
+      {isNetwork ? (
+        <Animated.View
+          style={[
+            styles.hint,
+            styles.hintRow,
+            { left: -edgeInset, right: -edgeInset, paddingHorizontal: Spacing.md },
+            { backgroundColor: c.dangerWash },
+            distantHintStyle,
+          ]}>
+          <Body style={[styles.hintText, { color: c.danger }]}>Delete</Body>
+        </Animated.View>
+      ) : null}
       {distantRevealKey ? (
         <Animated.View
           style={[
