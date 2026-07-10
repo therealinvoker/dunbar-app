@@ -4,9 +4,9 @@ import { Pressable, StyleSheet, View } from 'react-native';
 import { Card } from '@/components/Card';
 import { Screen } from '@/components/Screen';
 import { Body, Display, DisplayEm, Eyebrow, Muted } from '@/components/Text';
-import { CircleColors, type Palette, Radius, Spacing } from '@/constants/theme';
+import { type Palette, Radius, Spacing } from '@/constants/theme';
 import { useInsights } from '@/hooks/use-dunbar-data';
-import { useColors, useThemedStyles } from '@/hooks/use-theme';
+import { useCircleColors, useColors, useThemedStyles } from '@/hooks/use-theme';
 
 type Stat = {
   value: string;
@@ -19,6 +19,7 @@ type Stat = {
 export default function Insights() {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
+  const circleColors = useCircleColors();
   const router = useRouter();
   const insights = useInsights();
   const total = insights.split.reduce((s, x) => s + x.count, 0) || 1;
@@ -76,7 +77,7 @@ export default function Insights() {
             key={seg.key}
             style={{
               flex: seg.count / total,
-              backgroundColor: CircleColors[seg.key].color,
+              backgroundColor: circleColors[seg.key].color,
             }}
           />
         ))}
@@ -84,7 +85,7 @@ export default function Insights() {
       <View style={styles.legend}>
         {insights.split.map((seg) => (
           <View key={seg.key} style={styles.legendItem}>
-            <View style={[styles.legendDot, { backgroundColor: CircleColors[seg.key].color }]} />
+            <View style={[styles.legendDot, { backgroundColor: circleColors[seg.key].color }]} />
             <Muted style={styles.legendText}>
               {seg.label} · {seg.count}
             </Muted>

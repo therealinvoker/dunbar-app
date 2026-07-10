@@ -8,7 +8,7 @@ import {
 import { seedIfNeeded } from '@/data/seed';
 import { loadNameOrderSync } from '@/hooks/use-name-order';
 import { incrementAppRunCount, loadAppRunCountSync } from '@/hooks/use-onboarding-hints';
-import { loadThemePrefSync } from '@/hooks/use-theme';
+import { loadCircleThemeSync, loadThemePrefSync } from '@/hooks/use-theme';
 
 let initialized = false;
 
@@ -32,6 +32,7 @@ export function initDatabaseSync(): void {
   // none (a `NOT GLOB '*[A-Za-z]*'` prefilter keeps the scan cheap).
   deleteNumericOnlyNamePeople();
   loadThemePrefSync();
+  loadCircleThemeSync();
   loadNameOrderSync();
   // Cold start: bump the persisted launch counter exactly once. Guarded by
   // `initialized` above, so a re-entrant init (e.g. from calendar-sync) can't
@@ -49,6 +50,7 @@ export function resetDatabaseSync(): void {
   createSchema();
   seedIfNeeded();
   loadThemePrefSync();
+  loadCircleThemeSync();
   loadNameOrderSync();
   // Reset returns the app to its first-run state: the settings table (and thus
   // the run counter) was just dropped, so reload the now-zero count WITHOUT

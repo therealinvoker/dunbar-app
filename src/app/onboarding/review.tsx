@@ -30,7 +30,7 @@ import { removeFromCircle, setCircle, setSetting } from '@/data/repository';
 import type { Person } from '@/data/types';
 import { usePeople } from '@/hooks/use-dunbar-data';
 import { useDisplayName } from '@/hooks/use-name-order';
-import { useThemedStyles } from '@/hooks/use-theme';
+import { useCircleColors, useThemedStyles } from '@/hooks/use-theme';
 import { formatPhonePretty } from '@/lib/format';
 import { syncDailyNudgeFromSettings } from '@/lib/notifications';
 
@@ -45,6 +45,7 @@ const NEAR_BOTTOM_THRESHOLD = 360;
 
 export default function Review() {
   const styles = useThemedStyles(makeStyles);
+  const circleColors = useCircleColors();
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const people = usePeople();
@@ -162,7 +163,7 @@ export default function Review() {
                 onPress={() => toggle(key)}
                 style={styles.groupHeader}
                 hitSlop={8}>
-                <View style={[styles.dot, { backgroundColor: meta.color }]} />
+                <View style={[styles.dot, { backgroundColor: circleColors[key].color }]} />
                 <Title style={styles.groupName}>{meta.label}</Title>
                 <Muted style={styles.groupCount}>{members.length}</Muted>
                 <Text style={styles.chevron}>{open ? '▾' : '▸'}</Text>
@@ -200,6 +201,7 @@ export default function Review() {
  */
 const ReviewPersonCard = memo(function ReviewPersonCard({ person }: { person: Person }) {
   const styles = useThemedStyles(makeStyles);
+  const circleColors = useCircleColors();
   const router = useRouter();
   const displayName = useDisplayName();
   const detail =
@@ -238,7 +240,7 @@ const ReviewPersonCard = memo(function ReviewPersonCard({ person }: { person: Pe
               <Pressable
                 key={opt}
                 onPress={() => onSegmentPress(opt)}
-                style={[styles.segment, active && { backgroundColor: CircleColors[opt].color }]}>
+                style={[styles.segment, active && { backgroundColor: circleColors[opt].color }]}>
                 <Text
                   numberOfLines={1}
                   style={[styles.segmentText, active && styles.segmentTextActive]}>

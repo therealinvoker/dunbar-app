@@ -8,7 +8,17 @@ import { InputDialog } from '@/components/InputDialog';
 import { InvitePicker } from '@/components/InvitePicker';
 import { Screen } from '@/components/Screen';
 import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
-import { CIRCLE_KEYS, CircleColors, type CircleKey, type Palette, Radius, Spacing } from '@/constants/theme';
+import {
+  CIRCLE_KEYS,
+  CircleColors,
+  type CircleKey,
+  circlePaletteFor,
+  type CircleTheme,
+  type Palette,
+  Radius,
+  RING_KEYS,
+  Spacing,
+} from '@/constants/theme';
 import { resetDatabaseSync } from '@/data/init';
 import { listPeople, setCadenceDaysForCircle, setSetting } from '@/data/repository';
 import { useCadenceDays, useDuplicateCandidates, useSetting } from '@/hooks/use-dunbar-data';
@@ -16,8 +26,11 @@ import { resetAppRunCount } from '@/hooks/use-onboarding-hints';
 import { showSuccessToast } from '@/hooks/use-success-toast';
 import { captureEvent } from '@/lib/analytics';
 import {
+  setCircleTheme,
   setThemePref,
   type ThemePref,
+  useCircleColors,
+  useCircleTheme,
   useColors,
   useThemedStyles,
   useThemePref,
@@ -30,9 +43,23 @@ const THEME_OPTIONS: { key: ThemePref; label: string }[] = [
   { key: 'dark', label: 'Dark' },
 ];
 
+/** The four rings previewed on each palette swatch (Inner → Acquaintances). */
+const PALETTE_PREVIEW_KEYS = RING_KEYS;
+
+const PALETTE_OPTIONS: { key: CircleTheme; label: string }[] = [
+  { key: 'earthtone', label: 'Earthtone' },
+  { key: 'bright', label: 'Bright' },
+];
+
+/**
+ * Appearance controls. Two independent axes: the light/dark axis follows the OS
+ * or is forced, and the named color palette (Earthtone / Bright) drives the
+ * circle ring colors. They compose freely, so both are offered side by side.
+ */
 function ThemeSelector() {
   const styles = useThemedStyles(makeStyles);
   const pref = useThemePref();
+  const circleTheme = useCircleTheme();
   return (
     <Card padded={false} style={styles.group}>
       <View style={styles.themeHeader}>
@@ -48,6 +75,38 @@ function ThemeSelector() {
               onPress={() => setThemePref(opt.key)}
               style={[styles.segment, active && styles.segmentActive]}>
               <Body style={[styles.segmentText, active && styles.segmentTextActive]}>
+                {opt.label}
+              </Body>
+            </Pressable>
+          );
+        })}
+      </View>
+
+      <View style={[styles.themeHeader, styles.paletteHeader]}>
+        <Title style={styles.rowTitle}>Circle colors</Title>
+        <Muted style={styles.rowSub}>Warm Earthtone, or a bold Bright palette</Muted>
+      </View>
+      <View style={styles.segments}>
+        {PALETTE_OPTIONS.map((opt) => {
+          const active = circleTheme === opt.key;
+          const palette = circlePaletteFor(opt.key);
+          return (
+            <Pressable
+              key={opt.key}
+              onPress={() => setCircleTheme(opt.key)}
+              accessibilityRole="button"
+              accessibilityState={{ selected: active }}
+              accessibilityLabel={`${opt.label} circle colors`}
+              style={[styles.paletteOption, active && styles.paletteOptionActive]}>
+              <View style={styles.paletteSwatch}>
+                {PALETTE_PREVIEW_KEYS.map((key) => (
+                  <View
+                    key={key}
+                    style={[styles.paletteDot, { backgroundColor: palette[key].color }]}
+                  />
+                ))}
+              </View>
+              <Body style={[styles.segmentText, active && styles.paletteTextActive]}>
                 {opt.label}
               </Body>
             </Pressable>
@@ -73,6 +132,7 @@ function rhythmSummary(days: number): string {
 function RhythmEditor() {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
+  const circleColors = useCircleColors();
   const [open, setOpen] = useState(false);
   const [customKey, setCustomKey] = useState<CircleKey | null>(null);
   const cadenceDays = useCadenceDays();
@@ -99,7 +159,7 @@ function RhythmEditor() {
             const circle = CircleColors[key];
             const current = cadenceDays[key];
             // Network has no ring color — fall back to a neutral theme tone.
-            const accent = key === 'network' ? c.faint : circle.color;
+            const accent = key === 'network' ? c.faint : circleColors[key].color;
             const isNever = current === 0;
             const isPreset = (RHYTHM_PRESETS as readonly number[]).includes(current);
             const isCustom = !isNever && !isPreset;
@@ -492,12 +552,46 @@ const makeStyles = (c: Palette) =>
     paddingBottom: 4,
     gap: 3,
   },
+  paletteHeader: {
+    paddingTop: 4,
+    borderTopWidth: 1,
+    borderTopColor: c.border,
+    marginTop: 4,
+  },
   segments: {
     flexDirection: 'row',
     gap: 8,
     paddingHorizontal: 15,
     paddingTop: 8,
     paddingBottom: 15,
+  },
+  paletteOption: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 9,
+    borderRadius: Radius.sm,
+    borderWidth: 1,
+    borderColor: c.borderStrong,
+    backgroundColor: c.surface,
+  },
+  paletteOptionActive: {
+    borderColor: c.accent,
+    backgroundColor: c.surfaceAlt,
+  },
+  paletteSwatch: {
+    flexDirection: 'row',
+    gap: 3,
+  },
+  paletteDot: {
+    width: 9,
+    height: 9,
+    borderRadius: Radius.pill,
+  },
+  paletteTextActive: {
+    color: c.ink,
   },
   segment: {
     flex: 1,

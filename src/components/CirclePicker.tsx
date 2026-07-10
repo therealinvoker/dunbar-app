@@ -9,7 +9,7 @@ import {
   Radius,
   Spacing,
 } from '@/constants/theme';
-import { useThemedStyles } from '@/hooks/use-theme';
+import { useCircleColors, useThemedStyles } from '@/hooks/use-theme';
 
 type Props = {
   visible: boolean;
@@ -31,6 +31,7 @@ const CADENCE_WORD: Record<CircleKey, string> = {
 /** A theme-aware sheet for moving a person into a different circle. */
 export function CirclePicker({ visible, name, current, onSelect, onCancel }: Props) {
   const styles = useThemedStyles(makeStyles);
+  const circleColors = useCircleColors();
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onCancel}>
@@ -48,7 +49,7 @@ export function CirclePicker({ visible, name, current, onSelect, onCancel }: Pro
                   key={key}
                   onPress={() => onSelect(key)}
                   style={[styles.option, active && styles.optionActive]}>
-                  <View style={[styles.dot, { backgroundColor: meta.color }]} />
+                  <View style={[styles.dot, { backgroundColor: circleColors[key].color }]} />
                   <View style={styles.optionText}>
                     <Title style={styles.optionName}>{meta.label}</Title>
                     <Muted style={styles.optionMeta}>

@@ -16,7 +16,7 @@ import {
 import { createManualPerson, setCircle as setPersonCircle } from '@/data/repository';
 import { useContactPicker } from '@/hooks/use-contact-picker';
 import { showSuccessToast } from '@/hooks/use-success-toast';
-import { useColors, useThemedStyles } from '@/hooks/use-theme';
+import { useCircleColors, useColors, useThemedStyles } from '@/hooks/use-theme';
 import { importPickedContact, type SharedContactEntry } from '@/lib/incoming-contact';
 
 const canPickContacts = Platform.OS === 'ios' || Platform.OS === 'android';
@@ -24,6 +24,7 @@ const canPickContacts = Platform.OS === 'ios' || Platform.OS === 'android';
 export default function NewContact() {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
+  const circleColors = useCircleColors();
   const router = useRouter();
   const { pickContact, picking } = useContactPicker();
 
@@ -217,7 +218,7 @@ export default function NewContact() {
                   onPress={() => setCircle(key)}
                   accessibilityRole="button"
                   accessibilityState={{ selected: active }}
-                  style={[styles.segment, active && { backgroundColor: CircleColors[key].color }]}>
+                  style={[styles.segment, active && { backgroundColor: circleColors[key].color }]}>
                   <Body
                     numberOfLines={1}
                     style={[styles.segmentText, active && styles.segmentTextActive]}>

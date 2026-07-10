@@ -1,7 +1,14 @@
 import { useMemo, useSyncExternalStore } from 'react';
 import { useColorScheme } from 'react-native';
 
-import { DarkColors, LightColors, type Palette } from '@/constants/theme';
+import {
+  circlePaletteFor,
+  type CirclePalette,
+  type CircleTheme,
+  DarkColors,
+  LightColors,
+  type Palette,
+} from '@/constants/theme';
 import { getSettingSync, setSetting } from '@/data/repository';
 
 /** User-selectable appearance: follow the OS, or force light/dark. */
@@ -76,4 +83,56 @@ export function useIsDark(): boolean {
 export function useThemedStyles<T>(factory: (c: Palette) => T): T {
   const colors = useColors();
   return useMemo(() => factory(colors), [factory, colors]);
+}
+
+// ── Named circle theme ──────────────────────────────────────────────────────
+// A SEPARATE axis from light/dark appearance above: it only swaps the circle
+// ring colors (Earthtone ↔ Bright) and is orthogonal to the OS scheme. Its own
+// module-level store mirrors the theme-pref pattern so every `useCircleColors()`
+// reacts to a change without threading a context. Persisted under its own key
+// and initialized synchronously at startup via `loadCircleThemeSync()`.
+
+const CIRCLE_THEME_KEY = 'circle_theme';
+
+let circleTheme: CircleTheme = 'earthtone';
+const circleListeners = new Set<() => void>();
+
+function emitCircle(): void {
+  circleListeners.forEach((l) => l());
+}
+
+function subscribeCircle(cb: () => void): () => void {
+  circleListeners.add(cb);
+  return () => {
+    circleListeners.delete(cb);
+  };
+}
+
+function getCircleSnapshot(): CircleTheme {
+  return circleTheme;
+}
+
+/** Load the saved named circle theme synchronously, before the first render. */
+export function loadCircleThemeSync(): void {
+  const saved = getSettingSync(CIRCLE_THEME_KEY);
+  if (saved === 'earthtone' || saved === 'bright') {
+    circleTheme = saved;
+  }
+}
+
+/** Update the named circle theme, notify subscribers immediately, and persist it. */
+export function setCircleTheme(theme: CircleTheme): void {
+  if (theme === circleTheme) return;
+  circleTheme = theme;
+  emitCircle();
+  void setSetting(CIRCLE_THEME_KEY, theme);
+}
+
+export function useCircleTheme(): CircleTheme {
+  return useSyncExternalStore(subscribeCircle, getCircleSnapshot, getCircleSnapshot);
+}
+
+/** The active circle ring palette, reactive to the named-theme preference. */
+export function useCircleColors(): CirclePalette {
+  return circlePaletteFor(useCircleTheme());
 }

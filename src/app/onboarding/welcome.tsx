@@ -6,18 +6,18 @@ import { Button } from '@/components/Button';
 import { CirclesDiagram } from '@/components/CirclesDiagram';
 import { Screen } from '@/components/Screen';
 import { Body, Display, Eyebrow } from '@/components/Text';
-import { CircleColors, type Palette, Spacing } from '@/constants/theme';
-import { useThemedStyles } from '@/hooks/use-theme';
-
-const RINGS = [
-  { label: 'Acquaintances', r: 1, color: CircleColors.acquaintances.color },
-  { label: 'Friends', r: 0.72, color: CircleColors.friends.color },
-  { label: 'Close', r: 0.48, color: CircleColors.close.color },
-  { label: 'Inner', r: 0.28, color: CircleColors.inner.color },
-];
+import { type Palette, Spacing } from '@/constants/theme';
+import { useCircleColors, useThemedStyles } from '@/hooks/use-theme';
 
 export default function Welcome() {
   const styles = useThemedStyles(makeStyles);
+  const circleColors = useCircleColors();
+  const rings = [
+    { label: 'Acquaintances', r: 1, color: circleColors.acquaintances.color },
+    { label: 'Friends', r: 0.72, color: circleColors.friends.color },
+    { label: 'Close', r: 0.48, color: circleColors.close.color },
+    { label: 'Inner', r: 0.28, color: circleColors.inner.color },
+  ];
   const router = useRouter();
   // Opened from Settings → "Replay tips" as an intro replay (data already set
   // up), so finish by returning to where they came from rather than pushing the
@@ -48,7 +48,7 @@ export default function Welcome() {
       </View>
 
       <Animated.View entering={ZoomIn.duration(1200).delay(1450)} style={styles.diagram}>
-        <CirclesDiagram rings={RINGS} size={300} labelOutset />
+        <CirclesDiagram rings={rings} size={300} labelOutset />
       </Animated.View>
 
       <Animated.View entering={FadeInDown.duration(700).delay(2050)}>

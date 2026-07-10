@@ -1,4 +1,4 @@
-import { AvatarTints, CircleColors, type CircleKey } from '@/constants/theme';
+import { AvatarTints } from '@/constants/theme';
 import type { NewFriend, Person } from '@/data/types';
 import { DAY_MS } from '@/lib/rhythm';
 
@@ -141,10 +141,6 @@ export const NEW_FRIENDS: NewFriend[] = [
   { id: 'nf1', name: 'Elena Costa', initials: 'EC', meta: 'Met at the climbing gym' },
   { id: 'nf2', name: 'Tom Hargreave', initials: 'TH', meta: 'Friend of David' },
 ];
-
-export function circleMeta(key: CircleKey) {
-  return CircleColors[key];
-}
 
 /** Deterministic avatar tint from a person id. */
 export function avatarTint(id: string) {

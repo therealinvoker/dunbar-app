@@ -58,7 +58,7 @@ import { bumpVersionSoon } from '@/data/store';
 import { useCadenceDays, usePeople } from '@/hooks/use-dunbar-data';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useFirstRunHints } from '@/hooks/use-onboarding-hints';
-import { useColors, useThemedStyles } from '@/hooks/use-theme';
+import { useCircleColors, useColors, useThemedStyles } from '@/hooks/use-theme';
 import { cadenceLabel, formatPhonePretty, relativeDayLabel } from '@/lib/format';
 import { edgeSwipeWidth, pageFromOffset } from '@/lib/pager';
 import {
@@ -199,6 +199,7 @@ type Snack =
 export default function Circles() {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
+  const circleColors = useCircleColors();
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const displayName = useDisplayName();
@@ -701,7 +702,7 @@ export default function Circles() {
   const rings = DIAGRAM_RING_ORDER.map((key) => ({
     label: '',
     r: RING_RADIUS[key],
-    color: CircleColors[key].color,
+    color: circleColors[key].color,
   }));
   // Map the live carousel page → the matching ring index on the UI thread
   // (Network has no ring → -1, so every ring dims). Driven off the same
@@ -907,7 +908,7 @@ export default function Circles() {
               key={key}
               index={i}
               activePage={reportedPage}
-              color={CircleColors[key].color}
+              color={circleColors[key].color}
               faint={c.faintest}
               label={CircleColors[key].label}
               onPress={goTo}
@@ -926,7 +927,7 @@ export default function Circles() {
               return (
                 <View key={key} style={[styles.page, { width: W }]}>
                   <View style={styles.pageHeader}>
-                    <View style={[styles.circleDot, { backgroundColor: meta.color }]} />
+                    <View style={[styles.circleDot, { backgroundColor: circleColors[key].color }]} />
                     <Title style={styles.pageName}>{meta.label}</Title>
                     <Muted style={styles.pageCount}>
                       {counts[key]} ·{' '}
@@ -1154,7 +1155,9 @@ const SearchResultRow = memo(function SearchResultRow({
 }) {
   const styles = useThemedStyles(makeStyles);
   const displayName = useDisplayName();
+  const circleColors = useCircleColors();
   const meta = CircleColors[person.circle];
+  const colors = circleColors[person.circle];
   const detail =
     person.email || (person.phone ? formatPhonePretty(person.phone) : '') || person.channelLabel;
   return (
@@ -1185,8 +1188,8 @@ const SearchResultRow = memo(function SearchResultRow({
           </Muted>
         ) : null}
       </View>
-      <View style={[styles.badge, { backgroundColor: meta.tint }]}>
-        <Text style={[styles.badgeText, { color: meta.color }]} numberOfLines={1}>
+      <View style={[styles.badge, { backgroundColor: colors.tint }]}>
+        <Text style={[styles.badgeText, { color: colors.color }]} numberOfLines={1}>
           {meta.label}
         </Text>
       </View>
@@ -1230,6 +1233,7 @@ const PendingMoveRow = memo(function PendingMoveRow({
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
   const meta = CircleColors[move.to];
+  const colors = useCircleColors()[move.to];
   const label = pendingMoveLabel(move.from, move.to, ORDER);
   const farther = ORDER.indexOf(move.to) > ORDER.indexOf(move.from);
   const opacity = useSharedValue(1);
@@ -1258,11 +1262,11 @@ const PendingMoveRow = memo(function PendingMoveRow({
 
   return (
     <Animated.View
-      style={[styles.pendingWrap, { backgroundColor: meta.tint }, wrapStyle]}
+      style={[styles.pendingWrap, { backgroundColor: colors.tint }, wrapStyle]}
       accessibilityLabel={`Moving to ${meta.label}. Undo available.`}>
       {farther ? (
         <>
-          <Body style={[styles.pendingLabel, { color: meta.color }]}>{label}</Body>
+          <Body style={[styles.pendingLabel, { color: colors.color }]}>{label}</Body>
           <GHPressable
             onPress={() => onUndo(move.id)}
             hitSlop={12}
@@ -1280,7 +1284,7 @@ const PendingMoveRow = memo(function PendingMoveRow({
             accessibilityLabel={`Undo move to ${meta.label}`}>
             <Body style={[styles.pendingUndo, { color: c.accent }]}>Undo</Body>
           </GHPressable>
-          <Body style={[styles.pendingLabel, { color: meta.color }]}>{label}</Body>
+          <Body style={[styles.pendingLabel, { color: colors.color }]}>{label}</Body>
         </>
       )}
     </Animated.View>
@@ -1346,6 +1350,7 @@ const CircleContactCard = memo(function CircleContactCard({
 }: CardProps) {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
+  const circleColors = useCircleColors();
   const displayName = useDisplayName();
   const tx = useSharedValue(0);
   /** True once a move/delete commit starts so onFinalize won't spring back over the slide-off. */
@@ -1459,10 +1464,10 @@ const CircleContactCard = memo(function CircleContactCard({
           style={[
             styles.hint,
             styles.hintRow,
-            { backgroundColor: CircleColors[distantKey].tint },
+            { backgroundColor: circleColors[distantKey].tint },
             distantHintStyle,
           ]}>
-          <Body style={[styles.hintText, { color: CircleColors[distantKey].color }]}>
+          <Body style={[styles.hintText, { color: circleColors[distantKey].color }]}>
             {`→  ${CircleColors[distantKey].label}`}
           </Body>
           {/* Optimistic Undo label — same layout as PendingMoveRow so it isn't
@@ -1475,11 +1480,11 @@ const CircleContactCard = memo(function CircleContactCard({
           style={[
             styles.hint,
             styles.hintRow,
-            { backgroundColor: CircleColors[closerKey].tint },
+            { backgroundColor: circleColors[closerKey].tint },
             closerHintStyle,
           ]}>
           <Body style={[styles.hintUndo, { color: c.accent }]}>Undo</Body>
-          <Body style={[styles.hintText, { color: CircleColors[closerKey].color }]}>
+          <Body style={[styles.hintText, { color: circleColors[closerKey].color }]}>
             {`${CircleColors[closerKey].label}  ←`}
           </Body>
         </Animated.View>

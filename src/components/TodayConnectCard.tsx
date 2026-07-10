@@ -21,7 +21,7 @@ import type { Person } from '@/data/types';
 import { useFirstRunWiggle } from '@/hooks/use-first-run-wiggle';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { type ReachChannel, useReachOut } from '@/hooks/use-reach-out';
-import { useThemedStyles } from '@/hooks/use-theme';
+import { useCircleColors, useThemedStyles } from '@/hooks/use-theme';
 import { formatPhonePretty, relativeDayLabel } from '@/lib/format';
 import { deriveNote } from '@/lib/rhythm';
 
@@ -67,7 +67,8 @@ export const TodayConnectCard = memo(function TodayConnectCard({
   const styles = useThemedStyles(makeStyles);
   const router = useRouter();
   const displayName = useDisplayName();
-  const circle = CircleColors[person.circle];
+  const circleColors = useCircleColors();
+  const circle = { ...CircleColors[person.circle], ...circleColors[person.circle] };
   const { reachOut, dialog } = useReachOut(person, onReached);
   const [pickerVisible, setPickerVisible] = useState(false);
   // First-run "tap me" nudge on the circle pill — hints it opens the picker.

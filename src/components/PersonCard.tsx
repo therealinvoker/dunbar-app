@@ -7,11 +7,11 @@ import { Card } from '@/components/Card';
 import { Pill } from '@/components/Pill';
 import { RhythmBar } from '@/components/RhythmBar';
 import { Muted, Title } from '@/components/Text';
-import { circleMeta } from '@/data/mock';
+import { CircleColors } from '@/constants/theme';
 import { addTouchpoint } from '@/data/repository';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useReachOut } from '@/hooks/use-reach-out';
-import { useColors } from '@/hooks/use-theme';
+import { useCircleColors, useColors } from '@/hooks/use-theme';
 import type { Channel, Person } from '@/data/types';
 
 type Props = {
@@ -26,7 +26,8 @@ export function PersonCard({ person, reachedOut = false, onReachOut }: Props) {
   const router = useRouter();
   const c = useColors();
   const displayName = useDisplayName();
-  const circle = circleMeta(person.circle);
+  const circleColors = useCircleColors();
+  const circle = { ...CircleColors[person.circle], ...circleColors[person.circle] };
 
   // Text/Call launch the native composer (with add-a-number-on-the-fly) and
   // only log + mark "reached out" when the launch actually succeeds.

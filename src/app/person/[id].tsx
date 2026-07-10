@@ -14,7 +14,6 @@ import { CircleColors, type CircleKey, Fonts, type Palette, Radius, Spacing } fr
 import { RhythmBar } from '@/components/RhythmBar';
 import { Screen } from '@/components/Screen';
 import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
-import { circleMeta } from '@/data/mock';
 import {
   addTouchpoint,
   hideContact,
@@ -27,13 +26,14 @@ import { usePerson } from '@/hooks/use-dunbar-data';
 import { useFirstRunWiggle } from '@/hooks/use-first-run-wiggle';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useReachOut } from '@/hooks/use-reach-out';
-import { useColors, useThemedStyles } from '@/hooks/use-theme';
+import { useCircleColors, useColors, useThemedStyles } from '@/hooks/use-theme';
 import { formatPhonePretty } from '@/lib/format';
 import { daysOverdue, isOverdue } from '@/lib/rhythm';
 
 export default function PersonDetail() {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
+  const circleColors = useCircleColors();
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
   const person = usePerson(id);
@@ -77,7 +77,7 @@ export default function PersonDetail() {
     setPendingCircle(null);
   }
 
-  const circle = circleMeta(person.circle);
+  const circle = circleColors[person.circle];
   // What the circle button shows: the optimistic pick if a change is in flight,
   // otherwise the real stored circle.
   const selectedCircle = pendingCircle ?? person.circle;

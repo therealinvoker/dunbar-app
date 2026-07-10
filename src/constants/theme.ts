@@ -49,20 +49,62 @@ export const DarkColors = {
 export type Palette = { readonly [K in keyof typeof LightColors]: string };
 
 /**
- * Circle / ring identity colors (Inner -> Network). `label` is the full display
- * name; `shortLabel` is a compact form used in tight UI like segmented pickers.
+ * Circle / ring identity metadata (Inner -> Network). `label` is the full
+ * display name; `shortLabel` is a compact form used in tight UI like segmented
+ * pickers. This is theme-INDEPENDENT — the ring COLORS live in the named circle
+ * palettes below and must be read through `useCircleColors()` so they follow the
+ * active named theme (Earthtone / Bright).
  */
 export const CircleColors = {
-  inner: { key: 'inner', label: 'Inner', shortLabel: 'Inner', limit: 5, color: '#C0714B', tint: '#E7C9B6' },
-  close: { key: 'close', label: 'Close', shortLabel: 'Close', limit: 15, color: '#C98E62', tint: '#EAD3BF' },
-  friends: { key: 'friends', label: 'Friends', shortLabel: 'Friends', limit: 50, color: '#A89373', tint: '#E2D6C2' },
-  acquaintances: { key: 'acquaintances', label: 'Acquaintances', shortLabel: 'Acquaintance', limit: 150, color: '#9AA486', tint: '#DBDDC9' },
+  inner: { key: 'inner', label: 'Inner', shortLabel: 'Inner', limit: 5 },
+  close: { key: 'close', label: 'Close', shortLabel: 'Close', limit: 15 },
+  friends: { key: 'friends', label: 'Friends', shortLabel: 'Friends', limit: 50 },
+  acquaintances: { key: 'acquaintances', label: 'Acquaintances', shortLabel: 'Acquaintance', limit: 150 },
   // The outermost holding group: everyone imported but not yet sorted into a
   // ring. Not drawn in the circles diagram — surfaced as a folder to triage.
-  network: { key: 'network', label: 'Network', shortLabel: 'Network', limit: 1500, color: '#9C948A', tint: '#E3DDD2' },
+  network: { key: 'network', label: 'Network', shortLabel: 'Network', limit: 1500 },
 } as const;
 
 export type CircleKey = keyof typeof CircleColors;
+
+/** A circle's ring color (`color`) and its soft pill/background wash (`tint`). */
+export type CircleColorSet = { readonly color: string; readonly tint: string };
+/** Ring colors for every circle key — one concrete instance per named theme. */
+export type CirclePalette = { readonly [K in CircleKey]: CircleColorSet };
+
+/** The set of selectable named circle palettes. */
+export type CircleTheme = 'earthtone' | 'bright';
+
+/**
+ * "Earthtone" — the original warm editorial palette (cream + terracotta). Inner
+ * leads with the terracotta accent and the rings cool gently toward sage/stone.
+ */
+export const EarthtoneCircleColors: CirclePalette = {
+  inner: { color: '#C0714B', tint: '#E7C9B6' },
+  close: { color: '#C98E62', tint: '#EAD3BF' },
+  friends: { color: '#A89373', tint: '#E2D6C2' },
+  acquaintances: { color: '#9AA486', tint: '#DBDDC9' },
+  network: { color: '#9C948A', tint: '#E3DDD2' },
+};
+
+/**
+ * "Bright" — a bolder, higher-chroma palette that runs a warm→cool spectrum from
+ * a red Inner out to a blue Network. Inner = red and Network = blue are fixed by
+ * design; the middle rings step through orange / green / teal so every ring reads
+ * distinctly and keeps strong contrast (saturated `color` on its pale `tint`).
+ */
+export const BrightCircleColors: CirclePalette = {
+  inner: { color: '#E23B3B', tint: '#F8D9D9' },
+  close: { color: '#E8842B', tint: '#FBE3CC' },
+  friends: { color: '#3E9B54', tint: '#D4ECD6' },
+  acquaintances: { color: '#1FA6A0', tint: '#CDECEA' },
+  network: { color: '#2F6FE0', tint: '#D7E2F8' },
+};
+
+/** Resolve a named circle theme to its concrete ring palette. */
+export function circlePaletteFor(theme: CircleTheme): CirclePalette {
+  return theme === 'bright' ? BrightCircleColors : EarthtoneCircleColors;
+}
 
 /** The four curated circles drawn as rings (closest → outermost). Excludes Network. */
 export const RING_KEYS = ['inner', 'close', 'friends', 'acquaintances'] as const satisfies readonly CircleKey[];
