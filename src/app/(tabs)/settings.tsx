@@ -84,7 +84,7 @@ function ThemeSelector() {
 
       <View style={[styles.themeHeader, styles.paletteHeader]}>
         <Title style={styles.rowTitle}>Circle colors</Title>
-        <Muted style={styles.rowSub}>Warm Earthtone, or a bold Bright palette</Muted>
+        <Muted style={styles.rowSub}>Warm Earthtone, or a bold Bright look on white</Muted>
       </View>
       <View style={styles.segments}>
         {PALETTE_OPTIONS.map((opt) => {

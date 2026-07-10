@@ -45,6 +45,33 @@ export const DarkColors = {
   white: '#FFFFFF',
 } as const;
 
+/**
+ * "Bright" base palette — the full look that pairs with the Bright circle
+ * ring colors: a crisp WHITE background (instead of Earthtone's cream) with
+ * cool, light-appropriate surfaces, near-black ink, and a bold blue accent.
+ * Selecting Bright applies this base regardless of the light/dark preference
+ * (see `useColors`), so Bright reads as one coherent bright/white theme. Shares
+ * the `Palette` shape so every consumer resolves it through the theme hooks.
+ */
+export const BrightColors = {
+  bg: '#FFFFFF',
+  surface: '#FFFFFF',
+  surfaceAlt: '#F4F6F9',
+  ink: '#1B1D21',
+  inkSecondary: '#565B63',
+  muted: '#787E88',
+  faint: '#9AA0AA',
+  faintest: '#C3C8D0',
+  accent: '#2F6FE0',
+  accentSoft: '#BBD1F7',
+  accentWash: '#E8F0FE',
+  sage: '#3E9B54',
+  sageInk: '#2E6E3D',
+  border: 'rgba(20,22,26,0.08)',
+  borderStrong: 'rgba(20,22,26,0.14)',
+  white: '#FFFFFF',
+} as const;
+
 /** Shape shared by both palettes; consumers depend on this, not a concrete one. */
 export type Palette = { readonly [K in keyof typeof LightColors]: string };
 
