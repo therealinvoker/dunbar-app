@@ -1,3 +1,4 @@
+import { useRouter } from 'expo-router';
 import { useState } from 'react';
 import { Modal, Pressable, StyleSheet, View } from 'react-native';
 
@@ -30,8 +31,14 @@ type Props = {
 export function RhythmPicker({ visible, circleKey, label, color, currentDays, onClose }: Props) {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
+  const router = useRouter();
   const [customOpen, setCustomOpen] = useState(false);
   const accent = color ?? c.accent;
+
+  const openManageCircles = () => {
+    onClose();
+    router.push('/manage-circles');
+  };
 
   const choose = (days: number) => {
     if (circleKey) void setCadenceDaysForCircle(circleKey, days);
@@ -100,6 +107,15 @@ export function RhythmPicker({ visible, circleKey, label, color, currentDays, on
                 </Pressable>
               </View>
 
+              <Pressable
+                onPress={openManageCircles}
+                style={styles.manageLink}
+                hitSlop={6}
+                accessibilityRole="button"
+                accessibilityLabel="Manage circles">
+                <Body style={styles.manageLinkText}>Manage circles  ›</Body>
+              </Pressable>
+
               <Pressable onPress={onClose} style={styles.cancel} hitSlop={6}>
                 <Body style={styles.cancelText}>Done</Body>
               </Pressable>
@@ -165,13 +181,25 @@ const makeStyles = (c: Palette) =>
       fontWeight: '600',
       color: c.ink,
     },
+    manageLink: {
+      alignItems: 'center',
+      paddingVertical: 10,
+      marginTop: 8,
+      borderTopWidth: 1,
+      borderTopColor: c.border,
+    },
+    manageLinkText: {
+      color: c.accent,
+      fontWeight: '600',
+      fontSize: 13.5,
+    },
     cancel: {
       alignItems: 'center',
       paddingVertical: 12,
-      marginTop: 6,
+      marginTop: 2,
     },
     cancelText: {
-      color: c.accent,
+      color: c.muted,
       fontWeight: '700',
     },
   });
