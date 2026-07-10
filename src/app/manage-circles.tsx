@@ -1,0 +1,340 @@
+import { useRouter } from 'expo-router';
+import { useEffect, useMemo } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import Animated, {
+  runOnJS,
+  type SharedValue,
+  useAnimatedReaction,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from 'react-native-reanimated';
+
+import { Grabber } from '@/components/Grabber';
+import { Screen } from '@/components/Screen';
+import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
+import { type Palette, Radius, Spacing } from '@/constants/theme';
+import { reorderCircles } from '@/data/repository';
+import { type CircleView, useCircles, useColors, useThemedStyles } from '@/hooks/use-theme';
+
+/** Fixed row geometry so the absolutely-positioned drag list can lay itself out. */
+const CARD_HEIGHT = 56;
+const CARD_GAP = 10;
+const ROW_HEIGHT = CARD_HEIGHT + CARD_GAP;
+/** Hold this long before a press turns into a reorder drag (vs. a stray tap). */
+const LIFT_MS = 200;
+
+/**
+ * A single draggable ring row. Layout is driven entirely from the shared
+ * `positions` map (key → index) on the UI thread, so a drag reorders every
+ * other row with no React re-render. Long-press to lift, then drag: crossing a
+ * row midpoint swaps positions live; releasing persists the new order.
+ */
+function DragRow({
+  view,
+  positions,
+  draggingKey,
+  count,
+  onDrop,
+}: {
+  view: CircleView;
+  positions: SharedValue<Record<string, number>>;
+  draggingKey: SharedValue<string | null>;
+  count: number;
+  onDrop: (orderedKeys: string[]) => void;
+}) {
+  const styles = useThemedStyles(makeStyles);
+  const key = view.key;
+  const translateY = useSharedValue((positions.value[key] ?? 0) * ROW_HEIGHT);
+  const active = useSharedValue(false);
+  const startY = useSharedValue(0);
+
+  // Glide to the laid-out slot whenever this row's index changes because ANOTHER
+  // row is being dragged past it. The dragged row drives its own translateY, so
+  // skip it while active.
+  useAnimatedReaction(
+    () => positions.value[key],
+    (index) => {
+      if (index === undefined || active.value) return;
+      translateY.value = withTiming(index * ROW_HEIGHT, { duration: 180 });
+    },
+  );
+
+  const pan = useMemo(
+    () =>
+      Gesture.Pan()
+        .activateAfterLongPress(LIFT_MS)
+        .onStart(() => {
+          // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
+          active.value = true;
+          // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
+          draggingKey.value = key;
+          // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
+          startY.value = translateY.value;
+        })
+        .onUpdate((e) => {
+          const y = startY.value + e.translationY;
+          // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
+          translateY.value = y;
+          const current = positions.value[key];
+          if (current === undefined) return;
+          const next = Math.max(0, Math.min(count - 1, Math.round(y / ROW_HEIGHT)));
+          if (next === current) return;
+          // Shift the row currently occupying the target slot back into the one
+          // this row is vacating (single-step displacement as the finger crosses
+          // each midpoint), then claim the target.
+          const updated = { ...positions.value };
+          for (const k in updated) {
+            if (updated[k] === next) updated[k] = current;
+          }
+          updated[key] = next;
+          // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
+          positions.value = updated;
+        })
+        .onEnd(() => {
+          const index = positions.value[key] ?? 0;
+          // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
+          translateY.value = withTiming(index * ROW_HEIGHT, { duration: 180 });
+          // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
+          active.value = false;
+          // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
+          draggingKey.value = null;
+          const map = positions.value;
+          const keys = Object.keys(map);
+          keys.sort((a, b) => (map[a] ?? 0) - (map[b] ?? 0));
+          runOnJS(onDrop)(keys);
+        })
+        .onFinalize((_e, success) => {
+          if (success) return;
+          // Cancelled before release: settle back to the current slot.
+          const index = positions.value[key] ?? 0;
+          // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
+          translateY.value = withTiming(index * ROW_HEIGHT, { duration: 180 });
+          // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
+          active.value = false;
+          // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
+          draggingKey.value = null;
+        }),
+    [active, count, draggingKey, key, onDrop, positions, startY, translateY],
+  );
+
+  const rowStyle = useAnimatedStyle(() => ({
+    transform: [{ translateY: translateY.value }, { scale: active.value ? 1.03 : 1 }],
+    zIndex: active.value ? 10 : 1,
+    shadowOpacity: active.value ? 0.18 : 0,
+  }));
+
+  return (
+    <GestureDetector gesture={pan}>
+      <Animated.View style={[styles.dragRow, rowStyle]}>
+        <View style={styles.rowInner}>
+          <View style={[styles.dot, { backgroundColor: view.color }]} />
+          <Title style={styles.rowTitle} numberOfLines={1}>
+            {view.label}
+          </Title>
+          <View
+            style={styles.grip}
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants">
+            <Text style={styles.gripGlyph}>≡</Text>
+          </View>
+        </View>
+      </Animated.View>
+    </GestureDetector>
+  );
+}
+
+/**
+ * Circle-management modal: drag to reorder the ring circles (closest → most
+ * distant), with the terminal Network group pinned last and non-draggable, plus
+ * an entry point to add a new circle. Lives in its own modal (not the Settings
+ * ScrollView) so the drag list never fights a parent scroll.
+ */
+export default function ManageCircles() {
+  const styles = useThemedStyles(makeStyles);
+  const c = useColors();
+  const router = useRouter();
+  const circles = useCircles();
+
+  const rings = useMemo(() => circles.filter((v) => !v.isTerminal), [circles]);
+  const terminal = useMemo(() => circles.find((v) => v.isTerminal), [circles]);
+  // Stable signature of the current ring order — rebuild the shared positions
+  // map only when the SET / ORDER of rings actually changes (add-circle, or the
+  // post-drop store bump), never on unrelated re-renders.
+  const ringSignature = rings.map((v) => v.key).join('|');
+
+  const positions = useSharedValue<Record<string, number>>({});
+  const draggingKey = useSharedValue<string | null>(null);
+
+  useEffect(() => {
+    const map: Record<string, number> = {};
+    ringSignature
+      .split('|')
+      .filter(Boolean)
+      .forEach((k, i) => {
+        map[k] = i;
+      });
+    positions.value = map;
+  }, [ringSignature, positions]);
+
+  const persistOrder = (orderedKeys: string[]) => {
+    void reorderCircles(orderedKeys);
+  };
+
+  return (
+    <View style={styles.root}>
+      <Screen scroll={false} contentStyle={styles.content}>
+        <Grabber />
+        <Eyebrow>Circles</Eyebrow>
+        <Display style={styles.headline}>
+          Your <DisplayEm>circles</DisplayEm>.
+        </Display>
+        <Muted style={styles.subhead}>
+          Press and hold a circle, then drag to reorder it — closest to the center at the top,
+          most distant at the bottom. Network always sits last.
+        </Muted>
+
+        <View style={[styles.list, { height: rings.length * ROW_HEIGHT }]}>
+          {rings.map((view) => (
+            <DragRow
+              key={view.key}
+              view={view}
+              positions={positions}
+              draggingKey={draggingKey}
+              count={rings.length}
+              onDrop={persistOrder}
+            />
+          ))}
+        </View>
+
+        {terminal ? (
+          <View style={[styles.pinnedRow, { borderColor: c.border }]}>
+            <View style={[styles.dot, { backgroundColor: terminal.color }]} />
+            <Title style={styles.rowTitle} numberOfLines={1}>
+              {terminal.label}
+            </Title>
+            <View style={styles.pinnedTag}>
+              <Text style={styles.pinnedTagText}>Pinned</Text>
+            </View>
+          </View>
+        ) : null}
+
+        <Pressable
+          onPress={() => router.push('/new-circle')}
+          accessibilityRole="button"
+          accessibilityLabel="Add a circle"
+          style={styles.addBtn}>
+          <Body style={styles.addBtnText}>＋ Add a circle</Body>
+        </Pressable>
+        <Pressable onPress={() => router.back()} style={styles.done} hitSlop={8}>
+          <Body style={[styles.doneText, { color: c.muted }]}>Done</Body>
+        </Pressable>
+      </Screen>
+    </View>
+  );
+}
+
+const makeStyles = (c: Palette) =>
+  StyleSheet.create({
+    root: {
+      flex: 1,
+    },
+    content: {
+      paddingTop: Spacing.sm,
+    },
+    headline: {
+      marginTop: 4,
+    },
+    subhead: {
+      marginTop: 10,
+      marginBottom: Spacing.lg,
+    },
+    list: {
+      position: 'relative',
+    },
+    dragRow: {
+      position: 'absolute',
+      left: 0,
+      right: 0,
+      top: 0,
+      height: CARD_HEIGHT,
+      borderRadius: Radius.lg,
+      borderWidth: 1,
+      borderColor: c.border,
+      backgroundColor: c.surface,
+      justifyContent: 'center',
+      shadowColor: '#000',
+      shadowRadius: 12,
+      shadowOffset: { width: 0, height: 4 },
+      elevation: 4,
+    },
+    rowInner: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 12,
+      paddingHorizontal: 15,
+    },
+    dot: {
+      width: 12,
+      height: 12,
+      borderRadius: Radius.pill,
+    },
+    rowTitle: {
+      flex: 1,
+      fontSize: 15,
+    },
+    grip: {
+      paddingLeft: Spacing.sm,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    gripGlyph: {
+      fontSize: 20,
+      color: c.faintest,
+      fontWeight: '600',
+    },
+    pinnedRow: {
+      height: CARD_HEIGHT,
+      marginTop: CARD_GAP,
+      borderRadius: Radius.lg,
+      borderWidth: 1,
+      borderStyle: 'dashed',
+      backgroundColor: c.surfaceAlt,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 12,
+      paddingHorizontal: 15,
+    },
+    pinnedTag: {
+      paddingHorizontal: 10,
+      paddingVertical: 4,
+      borderRadius: Radius.pill,
+      backgroundColor: c.bg,
+    },
+    pinnedTagText: {
+      fontSize: 11.5,
+      fontWeight: '700',
+      color: c.faint,
+    },
+    addBtn: {
+      marginTop: Spacing.xxl,
+      borderRadius: Radius.md,
+      backgroundColor: c.accent,
+      alignItems: 'center',
+      paddingVertical: 15,
+    },
+    addBtnText: {
+      color: c.white,
+      fontSize: 15,
+      fontWeight: '700',
+    },
+    done: {
+      alignItems: 'center',
+      paddingVertical: 14,
+      marginTop: 4,
+    },
+    doneText: {
+      fontWeight: '600',
+    },
+  });

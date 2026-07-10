@@ -123,6 +123,10 @@ export default function RootLayout() {
             options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
           />
           <Stack.Screen
+            name="manage-circles"
+            options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
+          />
+          <Stack.Screen
             name="message-circle"
             options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
           />
