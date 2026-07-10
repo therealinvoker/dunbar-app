@@ -786,6 +786,7 @@ export default function Circles() {
           listIndex={info.index}
           closerKey={closerKey}
           distantKey={distantKey}
+          orderKeys={ORDER}
           pagerRef={pagerRef}
           width={W}
           onOpen={onOpen}
@@ -801,6 +802,7 @@ export default function Circles() {
     },
     [
       W,
+      ORDER,
       onOpen,
       onMoveCommit,
       onDelete,
@@ -1367,6 +1369,11 @@ type CardProps = {
   closerKey: CircleKey | null;
   /** circle one step more distant (right neighbour) — drag RIGHT target, or null at the edge. */
   distantKey: CircleKey | null;
+  /**
+   * The full ordered circle keys (closest → most distant). A far swipe walks
+   * this list so a long drag can reach circles beyond the immediate neighbour.
+   */
+  orderKeys: readonly CircleKey[];
   pagerRef: React.MutableRefObject<GestureType | undefined>;
   width: number;
   onOpen: (p: Person) => void;
@@ -1406,6 +1413,7 @@ const CircleContactCard = memo(function CircleContactCard({
   listIndex,
   closerKey,
   distantKey,
+  orderKeys,
   pagerRef,
   width,
   onOpen,
@@ -1424,6 +1432,9 @@ const CircleContactCard = memo(function CircleContactCard({
   const tx = useSharedValue(0);
   /** True once a move/delete commit starts so onFinalize won't spring back over the slide-off. */
   const committed = useSharedValue(0);
+  // The signed drag-band count last reported to JS, so the reveal state only
+  // updates when the finger crosses into a new band (not every frame).
+  const lastStepsSV = useSharedValue(0);
 
   const hasLeft = closerKey !== null;
   const hasRight = distantKey !== null;
@@ -1432,7 +1443,24 @@ const CircleContactCard = memo(function CircleContactCard({
   const pfrom = person.circle;
   // Network is the outermost circle (no farther circle), so a right-swipe there
   // has no promote target — repurpose it to delete the contact immediately.
-  const isNetwork = pfrom === 'network';
+  const isNetwork = distantKey === null && pfrom === orderKeys[orderKeys.length - 1];
+
+  // Progressive far-swipe targets: successive circles to the right (more
+  // distant) and left (closer) of this card, so drag distance selects how far.
+  // `rightTargets[k]` is the circle k+1 steps out; `leftTargets[k]` k+1 in.
+  const { rightTargets, leftTargets } = useMemo(() => {
+    const i = orderKeys.indexOf(pfrom);
+    const right: CircleKey[] = i === -1 ? [] : orderKeys.slice(i + 1);
+    const left: CircleKey[] = i === -1 ? [] : orderKeys.slice(0, i).reverse();
+    return { rightTargets: right, leftTargets: left };
+  }, [orderKeys, pfrom]);
+
+  // The circle a release would commit to right now (drives the live reveal
+  // label). `dir` is +1 (more distant) / -1 (closer); null means "no move yet".
+  const [reveal, setReveal] = useState<{ dir: 1 | -1; key: CircleKey } | null>(null);
+  const applyReveal = useCallback((dir: 1 | -1 | 0, key: CircleKey | null) => {
+    setReveal(dir === 0 || key === null ? null : { dir, key });
+  }, []);
 
   const pan = useMemo(
     () =>
@@ -1448,6 +1476,8 @@ const CircleContactCard = memo(function CircleContactCard({
         .onBegin(() => {
           // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
           committed.value = 0;
+          // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
+          lastStepsSV.value = 0;
         })
         .onUpdate((e) => {
           let x = e.translationX;
@@ -1456,31 +1486,51 @@ const CircleContactCard = memo(function CircleContactCard({
           if (x < 0 && !hasLeft) x = x * 0.22;
           // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
           tx.value = x;
+          // Which band the finger is in → how many circles away the release
+          // would land, clamped to however many circles exist on that side.
+          const bands = Math.floor(Math.abs(x) / COMMIT_THRESHOLD);
+          const signed = x > 0 ? bands : x < 0 ? -bands : 0;
+          if (signed !== lastStepsSV.value) {
+            // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
+            lastStepsSV.value = signed;
+            if (signed > 0 && rightTargets.length > 0) {
+              const idx = Math.min(bands, rightTargets.length) - 1;
+              runOnJS(applyReveal)(1, rightTargets[idx] ?? null);
+            } else if (signed < 0 && leftTargets.length > 0) {
+              const idx = Math.min(bands, leftTargets.length) - 1;
+              runOnJS(applyReveal)(-1, leftTargets[idx] ?? null);
+            } else {
+              runOnJS(applyReveal)(0, null);
+            }
+          }
         })
         .onEnd((e) => {
-          if (e.translationX > COMMIT_THRESHOLD && hasRight && distantKey) {
-            // Commit + register Undo strip immediately, then slide the card fully
-            // off so it never hangs at the release offset. The Undo label lives on
-            // the reveal beneath, so it's already visible during the slide.
+          const raw = e.translationX;
+          const bands = Math.floor(Math.abs(raw) / COMMIT_THRESHOLD);
+          if (raw > COMMIT_THRESHOLD && hasRight && rightTargets.length > 0) {
+            // Commit to the circle `bands` steps out (clamped to the last one),
+            // then slide the card fully off. The reveal beneath already names it.
+            const target = rightTargets[Math.min(bands, rightTargets.length) - 1]!;
             // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
             committed.value = 1;
-            runOnJS(onMove)(pid, pfrom, pname, distantKey, listIndex);
+            runOnJS(onMove)(pid, pfrom, pname, target, listIndex);
             // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
             tx.value = withTiming(width, { duration: 160 });
-          } else if (e.translationX < -COMMIT_THRESHOLD && hasLeft && closerKey) {
+          } else if (raw < -COMMIT_THRESHOLD && hasLeft && leftTargets.length > 0) {
+            const target = leftTargets[Math.min(bands, leftTargets.length) - 1]!;
             committed.value = 1;
-            runOnJS(onMove)(pid, pfrom, pname, closerKey, listIndex);
+            runOnJS(onMove)(pid, pfrom, pname, target, listIndex);
             tx.value = withTiming(-width, { duration: 160 });
-          } else if (e.translationX > COMMIT_THRESHOLD && isNetwork) {
-            // Filling the dead right-swipe in Network: delete after the slide-off
-            // (Undo via the parent snackbar). Hiding the person drops it from the
-            // list so it never springs back.
+          } else if (raw > COMMIT_THRESHOLD && isNetwork) {
+            // Filling the dead right-swipe in the terminal group: delete after
+            // the slide-off (Undo via the parent snackbar).
             committed.value = 1;
             tx.value = withTiming(width, { duration: 200 }, (finished) => {
               if (finished) runOnJS(onDelete)(person);
             });
           } else {
             tx.value = withSpring(0, { damping: 18, stiffness: 220 });
+            runOnJS(applyReveal)(0, null);
           }
         })
         .onFinalize((_e, success) => {
@@ -1488,13 +1538,15 @@ const CircleContactCard = memo(function CircleContactCard({
           if (!success && committed.value === 0) {
             // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
             tx.value = withSpring(0, { damping: 18, stiffness: 220 });
+            runOnJS(applyReveal)(0, null);
           }
         }),
     [
       hasLeft,
       hasRight,
-      closerKey,
-      distantKey,
+      rightTargets,
+      leftTargets,
+      applyReveal,
       pid,
       pname,
       pfrom,
@@ -1506,10 +1558,17 @@ const CircleContactCard = memo(function CircleContactCard({
       width,
       tx,
       committed,
+      lastStepsSV,
       selectionMode,
       listIndex,
     ],
   );
+
+  // The circle each reveal names: the live far-swipe target when dragging that
+  // way, else the immediate neighbour (so the label is right the instant the
+  // reveal fades in, before the first band boundary).
+  const distantRevealKey = reveal?.dir === 1 ? reveal.key : distantKey;
+  const closerRevealKey = reveal?.dir === -1 ? reveal.key : closerKey;
 
   const cardStyle = useAnimatedStyle(() => ({
     transform: [{ translateX: tx.value + (hintTx ? hintTx.value : 0) }],
@@ -1528,33 +1587,33 @@ const CircleContactCard = memo(function CircleContactCard({
     // animate to their new positions instead of snapping. Mirrors the
     // LinearTransition polish used in duplicates.tsx.
     <Animated.View style={styles.cardWrap} layout={LinearTransition.duration(200)}>
-      {distantKey ? (
+      {distantRevealKey ? (
         <Animated.View
           style={[
             styles.hint,
             styles.hintRow,
-            { backgroundColor: circleColors[distantKey].tint },
+            { backgroundColor: circleColors[distantRevealKey]?.tint ?? c.surfaceAlt },
             distantHintStyle,
           ]}>
-          <Body style={[styles.hintText, { color: circleColors[distantKey].color }]}>
-            {`→  ${circleColors[distantKey]?.label ?? distantKey}`}
+          <Body style={[styles.hintText, { color: circleColors[distantRevealKey]?.color ?? c.ink }]}>
+            {`→  ${circleColors[distantRevealKey]?.label ?? distantRevealKey}`}
           </Body>
           {/* Optimistic Undo label — same layout as PendingMoveRow so it isn't
               delayed until the post-commit strip mounts. */}
           <Body style={[styles.hintUndo, { color: c.accent }]}>Undo</Body>
         </Animated.View>
       ) : null}
-      {closerKey ? (
+      {closerRevealKey ? (
         <Animated.View
           style={[
             styles.hint,
             styles.hintRow,
-            { backgroundColor: circleColors[closerKey].tint },
+            { backgroundColor: circleColors[closerRevealKey]?.tint ?? c.surfaceAlt },
             closerHintStyle,
           ]}>
           <Body style={[styles.hintUndo, { color: c.accent }]}>Undo</Body>
-          <Body style={[styles.hintText, { color: circleColors[closerKey].color }]}>
-            {`${circleColors[closerKey]?.label ?? closerKey}  ←`}
+          <Body style={[styles.hintText, { color: circleColors[closerRevealKey]?.color ?? c.ink }]}>
+            {`${circleColors[closerRevealKey]?.label ?? closerRevealKey}  ←`}
           </Body>
         </Animated.View>
       ) : null}
@@ -1616,6 +1675,7 @@ const CircleContactCard = memo(function CircleContactCard({
   a.listIndex === b.listIndex &&
   a.closerKey === b.closerKey &&
   a.distantKey === b.distantKey &&
+  a.orderKeys === b.orderKeys &&
   a.width === b.width &&
   a.onOpen === b.onOpen &&
   a.onMove === b.onMove &&
