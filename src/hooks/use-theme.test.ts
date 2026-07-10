@@ -79,8 +79,8 @@ describe('circle theme store', () => {
     latest = null;
     for (const key of Object.keys(mockSettings)) delete mockSettings[key];
     (setSetting as jest.Mock).mockClear();
-    // Reset the module store to the default from the (now-empty) backing store.
-    setCircleTheme('earthtone');
+    // Reset the module store to the product default (Bright).
+    setCircleTheme('bright');
     (setSetting as jest.Mock).mockClear();
   });
 
@@ -91,15 +91,7 @@ describe('circle theme store', () => {
     renderer = null;
   });
 
-  it('should default to the earthtone palette when nothing is persisted', () => {
-    loadCircleThemeSync();
-    mount();
-
-    expect(latest?.inner.color).toBe(EarthtoneCircleColors.inner.color);
-  });
-
-  it('should load a persisted bright preference synchronously', () => {
-    mockSettings.circle_theme = 'bright';
+  it('should default to the bright palette when nothing is persisted', () => {
     loadCircleThemeSync();
     mount();
 
@@ -107,32 +99,40 @@ describe('circle theme store', () => {
     expect(latest?.network.color).toBe(BrightCircleColors.network.color);
   });
 
-  it('should ignore a garbage persisted value and keep the current theme', () => {
-    mockSettings.circle_theme = 'neon';
+  it('should load a persisted earthtone preference synchronously', () => {
+    mockSettings.circle_theme = 'earthtone';
     loadCircleThemeSync();
     mount();
 
     expect(latest?.inner.color).toBe(EarthtoneCircleColors.inner.color);
   });
 
+  it('should ignore a garbage persisted value and keep the current theme', () => {
+    mockSettings.circle_theme = 'neon';
+    loadCircleThemeSync();
+    mount();
+
+    expect(latest?.inner.color).toBe(BrightCircleColors.inner.color);
+  });
+
   it('should switch the palette and persist the choice reactively', () => {
     mount();
 
-    expect(latest?.inner.color).toBe(EarthtoneCircleColors.inner.color);
+    expect(latest?.inner.color).toBe(BrightCircleColors.inner.color);
 
     act(() => {
-      setCircleTheme('bright');
+      setCircleTheme('earthtone');
     });
 
-    expect(latest?.inner.color).toBe(BrightCircleColors.inner.color);
-    expect(setSetting).toHaveBeenCalledWith('circle_theme', 'bright');
+    expect(latest?.inner.color).toBe(EarthtoneCircleColors.inner.color);
+    expect(setSetting).toHaveBeenCalledWith('circle_theme', 'earthtone');
   });
 
   it('should not re-persist when the theme is unchanged', () => {
-    setCircleTheme('bright');
+    setCircleTheme('earthtone');
     (setSetting as jest.Mock).mockClear();
 
-    setCircleTheme('bright');
+    setCircleTheme('earthtone');
 
     expect(setSetting).not.toHaveBeenCalled();
   });

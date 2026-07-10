@@ -2,6 +2,8 @@ import { useMemo, useSyncExternalStore } from 'react';
 import { useColorScheme } from 'react-native';
 
 import {
+  type AvatarTint,
+  avatarTintsFor,
   BrightColors,
   BrightDarkColors,
   type CircleColorSet,
@@ -112,7 +114,9 @@ export function useThemedStyles<T>(factory: (c: Palette) => T): T {
 
 const CIRCLE_THEME_KEY = 'circle_theme';
 
-let circleTheme: CircleTheme = 'earthtone';
+// Bright is the default look; users who haven't picked a theme get it, and the
+// saved value (if any) still wins via `loadCircleThemeSync`.
+let circleTheme: CircleTheme = 'bright';
 const circleListeners = new Set<() => void>();
 
 function emitCircle(): void {
@@ -148,6 +152,11 @@ export function setCircleTheme(theme: CircleTheme): void {
 
 export function useCircleTheme(): CircleTheme {
   return useSyncExternalStore(subscribeCircle, getCircleSnapshot, getCircleSnapshot);
+}
+
+/** Initials-avatar tint palette for the active named theme. */
+export function useAvatarTints(): readonly AvatarTint[] {
+  return avatarTintsFor(useCircleTheme());
 }
 
 // ── Dynamic circle registry views ───────────────────────────────────────────

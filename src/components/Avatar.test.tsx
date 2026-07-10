@@ -1,4 +1,10 @@
 /// <reference types="jest" />
+
+// Avatar now reads theme-aware tints via `use-theme`, which transitively pulls
+// in the SQLite-backed circle registry; stub the db to the no-db path so this
+// pure-helper test doesn't need a native binding.
+jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
+
 import { normalizePhotoUri } from './Avatar';
 
 describe('normalizePhotoUri', () => {

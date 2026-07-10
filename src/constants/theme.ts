@@ -200,12 +200,33 @@ export const Radius = {
   pill: 999,
 } as const;
 
-/** Avatar tint palette — assigned deterministically per person */
-export const AvatarTints = [
+/** Avatar tint set shape — a soft background `tint` with readable `ink`. */
+export type AvatarTint = { readonly tint: string; readonly ink: string };
+
+/** Earthtone avatar tints — warm, assigned deterministically per person. */
+export const EarthtoneAvatarTints: readonly AvatarTint[] = [
   { tint: '#E7C9B6', ink: '#9A5733' },
   { tint: '#D9E0CB', ink: '#5C6B3E' },
   { tint: '#E3D5C2', ink: '#7A6647' },
   { tint: '#CFE0E2', ink: '#3F6166' },
   { tint: '#EAD3D3', ink: '#8A5151' },
   { tint: '#DED5E2', ink: '#675579' },
-] as const;
+];
+
+/** Bright avatar tints — crisper pastels to pair with the Bright/white theme. */
+export const BrightAvatarTints: readonly AvatarTint[] = [
+  { tint: '#DCE7FF', ink: '#2F5BC0' },
+  { tint: '#FBD9D9', ink: '#C0392B' },
+  { tint: '#FBE6CC', ink: '#B4620A' },
+  { tint: '#D9F0DC', ink: '#2E7D46' },
+  { tint: '#D2ECEA', ink: '#1B7F79' },
+  { tint: '#E7DEF7', ink: '#5B44B0' },
+];
+
+/** Default (Earthtone) tints — kept as `AvatarTints` for non-theme-aware callers. */
+export const AvatarTints = EarthtoneAvatarTints;
+
+/** Avatar tints for the active named circle theme. */
+export function avatarTintsFor(theme: CircleTheme): readonly AvatarTint[] {
+  return theme === 'bright' ? BrightAvatarTints : EarthtoneAvatarTints;
+}

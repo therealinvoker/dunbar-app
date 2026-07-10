@@ -142,9 +142,13 @@ export const NEW_FRIENDS: NewFriend[] = [
   { id: 'nf2', name: 'Tom Hargreave', initials: 'TH', meta: 'Friend of David' },
 ];
 
-/** Deterministic avatar tint from a person id. */
-export function avatarTint(id: string) {
+/**
+ * Deterministic avatar tint from a person id. Pass a theme-specific palette
+ * (see `avatarTintsFor`) to make initials avatars follow the active theme; the
+ * same id maps to the same slot in any palette, so a person keeps their hue.
+ */
+export function avatarTint(id: string, tints: readonly { tint: string; ink: string }[] = AvatarTints) {
   let hash = 0;
   for (let i = 0; i < id.length; i++) hash = (hash * 31 + id.charCodeAt(i)) >>> 0;
-  return AvatarTints[hash % AvatarTints.length];
+  return tints[hash % tints.length]!;
 }

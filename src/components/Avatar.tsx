@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Image, StyleSheet, Text, View } from 'react-native';
 
 import { avatarTint } from '@/data/mock';
+import { useAvatarTints } from '@/hooks/use-theme';
 
 type Props = {
   id: string;
@@ -26,7 +27,7 @@ export function normalizePhotoUri(uri?: string) {
 }
 
 export function Avatar({ id, initials, size = 46, photoUri }: Props) {
-  const { tint, ink } = avatarTint(id);
+  const { tint, ink } = avatarTint(id, useAvatarTints());
   // Sticky failure is keyed to the uri that failed, so a restored/persisted
   // photoUri automatically retries instead of staying on initials forever.
   const [failedUri, setFailedUri] = useState<string | undefined>(undefined);
