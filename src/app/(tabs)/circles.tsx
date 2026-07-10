@@ -268,6 +268,22 @@ export default function Circles() {
   // to the real card.
   const [undoingIds, setUndoingIds] = useState<Set<string>>(() => new Set());
 
+  // Network right-swipe deletes, keyed by person id, showing an inline
+  // "Deleted · Undo" strip in the row's place. The actual DB hide is deferred
+  // until the strip dissolves, so Undo (before then) just drops the strip and
+  // the contact stays. Mirrors the pending-move confirm strip.
+  const [pendingDeletes, setPendingDeletes] = useState<Map<string, PendingDelete>>(
+    () => new Map(),
+  );
+  const deleteTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  useEffect(
+    () => () => {
+      for (const t of deleteTimersRef.current.values()) clearTimeout(t);
+      deleteTimersRef.current.clear();
+    },
+    [],
+  );
+
   // Ids optimistically dropped from the visible lists the instant a Network
   // right-swipe commits, so the card leaves and its siblings glide up without
   // waiting on the deferred DB hide (and its re-fetch of every person). Mirrors
@@ -620,19 +636,55 @@ export default function Circles() {
     [],
   );
 
-  // Network right-swipe: delete optimistically (the "Delete" reveal behind the
-  // card is the affordance — no bottom toast). Drop the card from the visible
-  // list right away so the slide-off reads as instant and siblings glide up,
-  // then run the DB hide. If nothing was hidden (no such row / no db), revert
-  // the optimistic removal.
+  // Network right-swipe: swap the card for an inline "Deleted · Undo" strip and
+  // DEFER the real hide until it dissolves — so Undo (tapped before then) just
+  // drops the strip and the contact stays put. On dissolve, optimistically drop
+  // the card and run the DB hide (reverting if nothing was hidden). Mirrors the
+  // pending-move confirm strip.
   const onDelete = useCallback(
-    async (p: Person) => {
-      removeId(p.id);
-      const undo = await hideContactWithUndo(p.id);
-      if (!undo) restoreId(p.id);
+    (p: Person) => {
+      setPendingDeletes((prev) => {
+        const next = new Map(prev);
+        next.set(p.id, { id: p.id, name: p.name, committedAt: Date.now() });
+        return next;
+      });
+      const timers = deleteTimersRef.current;
+      const existing = timers.get(p.id);
+      if (existing) clearTimeout(existing);
+      timers.set(
+        p.id,
+        setTimeout(() => {
+          timers.delete(p.id);
+          setPendingDeletes((prev) => {
+            if (!prev.has(p.id)) return prev;
+            const next = new Map(prev);
+            next.delete(p.id);
+            return next;
+          });
+          removeId(p.id);
+          void hideContactWithUndo(p.id).then((undo) => {
+            if (!undo) restoreId(p.id);
+          });
+        }, PENDING_MOVE_HOLD_MS + PENDING_MOVE_FADE_MS),
+      );
     },
     [removeId, restoreId],
   );
+
+  // Undo a pending delete before it dissolves: cancel the hide timer and drop
+  // the strip. The contact was never removed, so it just reappears as a card.
+  const cancelDelete = useCallback((id: string) => {
+    const timers = deleteTimersRef.current;
+    const t = timers.get(id);
+    if (t) clearTimeout(t);
+    timers.delete(id);
+    setPendingDeletes((prev) => {
+      if (!prev.has(id)) return prev;
+      const next = new Map(prev);
+      next.delete(id);
+      return next;
+    });
+  }, []);
 
   const handleUndo = useCallback(() => {
     if (snack?.kind === 'merge') void undoMerge(snack.undo);
@@ -796,6 +848,10 @@ export default function Circles() {
       distantKey: CircleKey | null,
       hintTx?: SharedValue<number>,
     ) => {
+      const pendingDel = pendingDeletes.get(info.item.id);
+      if (pendingDel) {
+        return <PendingDeleteRow del={pendingDel} edgeInset={edgeWidth} onUndo={cancelDelete} />;
+      }
       const pending = pendingMoves.get(info.item.id);
       // Confirm strip only in the source circle; destination shows the normal card.
       if (pending && pending.from === circleKey) {
@@ -844,6 +900,8 @@ export default function Circles() {
       pendingMoves,
       undoingIds,
       cancelPendingMove,
+      pendingDeletes,
+      cancelDelete,
     ],
   );
 
@@ -1056,11 +1114,13 @@ export default function Circles() {
                     <FlatList
                       data={members}
                       extraData={
-                        selectionMode || pendingMoves.size > 0
-                          ? { selected, pendingMoves }
+                        selectionMode || pendingMoves.size > 0 || pendingDeletes.size > 0
+                          ? { selected, pendingMoves, pendingDeletes }
                           : null
                       }
-                      keyExtractor={(p) => circleListKey(p.id, key, pendingMoves)}
+                      keyExtractor={(p) =>
+                        pendingDeletes.has(p.id) ? `del:${p.id}` : circleListKey(p.id, key, pendingMoves)
+                      }
                       renderItem={circleRenderers[index]}
                       // Always on: the confirm strip is a fixed-height fade (no
                       // height collapse), so it matches ROW_HEIGHT. Dropping this
@@ -1299,6 +1359,63 @@ const SearchResultRow = memo(function SearchResultRow({
   a.person.email === b.person.email &&
   a.person.phone === b.person.phone &&
   a.person.channelLabel === b.person.channelLabel);
+
+/** A pending Network delete showing an inline "Deleted · Undo" strip. */
+type PendingDelete = { id: string; name: string; committedAt: number };
+
+/**
+ * Inline confirm strip shown in place of a card after a Network delete commits:
+ * a red "Deleted <name>" band with Undo. The parent defers the real hide until
+ * this dissolves, so Undo cancels it cleanly. Fade is timestamp-anchored to
+ * `committedAt` (like PendingMoveRow) and it bleeds full-width into the gutters.
+ */
+const PendingDeleteRow = memo(function PendingDeleteRow({
+  del,
+  edgeInset,
+  onUndo,
+}: {
+  del: PendingDelete;
+  edgeInset: number;
+  onUndo: (id: string) => void;
+}) {
+  const styles = useThemedStyles(makeStyles);
+  const c = useColors();
+  const displayName = useDisplayName();
+  const opacity = useSharedValue(1);
+
+  useEffect(() => {
+    const remaining = pendingHoldRemaining(del.committedAt, PENDING_MOVE_HOLD_MS);
+    const fade = () => {
+      opacity.value = withTiming(0, { duration: PENDING_MOVE_FADE_MS });
+    };
+    if (remaining === 0) {
+      fade();
+      return;
+    }
+    const hold = setTimeout(fade, remaining);
+    return () => clearTimeout(hold);
+  }, [del.id, del.committedAt, opacity]);
+
+  const wrapStyle = useAnimatedStyle(() => ({ opacity: opacity.value }));
+  const bleed = { marginHorizontal: -edgeInset, paddingHorizontal: Spacing.md };
+
+  return (
+    <Animated.View
+      style={[styles.pendingWrap, bleed, { backgroundColor: c.dangerWash }, wrapStyle]}
+      accessibilityLabel={`Deleted ${del.name}. Undo available.`}>
+      <Body style={[styles.pendingLabel, styles.pendingDeleteLabel, { color: c.danger }]} numberOfLines={1}>
+        Deleted {displayName(del.name)}
+      </Body>
+      <GHPressable
+        onPress={() => onUndo(del.id)}
+        hitSlop={12}
+        accessibilityRole="button"
+        accessibilityLabel="Undo delete">
+        <Body style={[styles.pendingUndo, { color: c.accent }]}>Undo</Body>
+      </GHPressable>
+    </Animated.View>
+  );
+});
 
 /**
  * Confirm strip shown in the source circle after a move commits. Handles ONLY
@@ -1568,12 +1685,12 @@ const CircleContactCard = memo(function CircleContactCard({
             runOnJS(onMove)(pid, pfrom, pname, target, listIndex);
             tx.value = withTiming(-width, { duration: 160 });
           } else if (raw > COMMIT_THRESHOLD && isNetwork) {
-            // Filling the dead right-swipe in the terminal group: delete after
-            // the slide-off (Undo via the parent snackbar).
+            // Terminal-group right-swipe = delete: register the inline
+            // "Deleted · Undo" strip immediately, then slide the card off so the
+            // strip swaps in (mirrors a move commit).
             committed.value = 1;
-            tx.value = withTiming(width, { duration: 200 }, (finished) => {
-              if (finished) runOnJS(onDelete)(person);
-            });
+            runOnJS(onDelete)(person);
+            tx.value = withTiming(width, { duration: 160 });
           } else {
             tx.value = withSpring(0, { damping: 18, stiffness: 220 });
             runOnJS(applyReveal)(0, null);
@@ -2004,6 +2121,11 @@ const makeStyles = (c: Palette) =>
     pendingLabel: {
       fontSize: 13,
       fontWeight: '700',
+    },
+    // Let a long "Deleted <name>" truncate instead of shoving Undo off-screen.
+    pendingDeleteLabel: {
+      flexShrink: 1,
+      marginRight: 12,
     },
     pendingUndo: {
       fontSize: 14,
