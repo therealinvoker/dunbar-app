@@ -175,7 +175,10 @@ export default function PersonDetail() {
               hitSlop={8}
               accessibilityRole="button"
               accessibilityLabel={`Circle: ${selectedMeta.label}. Tap to change.`}>
-              <Pill label={selectedMeta.label} tone="warm" />
+              <Pill
+                label={selectedMeta.label}
+                color={circleColors[selectedCircle]?.color ?? circle.color}
+              />
             </Pressable>
           </Animated.View>
         </View>
