@@ -1632,8 +1632,11 @@ const CircleContactCard = memo(function CircleContactCard({
         // Suspend swipe-to-move / swipe-to-delete while multi-selecting so a drag
         // can't fight the tap-to-toggle; paging still works (the pager takes over).
         .enabled(!selectionMode)
-        .activeOffsetX([-14, 14])
-        .failOffsetY([-12, 12])
+        // Small horizontal dead-zone so the card claims the drag quickly (and
+        // uniformly across circles — at the leftmost/Inner page the old 14px
+        // zone read as extra resistance against the pager's edge rubber-band).
+        .activeOffsetX([-8, 8])
+        .failOffsetY([-14, 14])
         .onBegin(() => {
           // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
           committed.value = 0;
