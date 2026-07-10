@@ -232,8 +232,6 @@ export default function Circles() {
   /** Page order, left → right = closest → most distant (registry order). */
   const ORDER = useMemo(() => circles.map((v) => v.key), [circles]);
   const N = ORDER.length;
-  /** The ring (non-terminal) circles, closest → most distant. */
-  const ringViews = useMemo(() => circles.filter((v) => !v.isTerminal), [circles]);
   // Invisible left/right hit zones for paging; cards inset by the same amount
   // so edge swipes never land on a contact drag.
   const edgeWidth = edgeSwipeWidth(W);
@@ -751,25 +749,22 @@ export default function Circles() {
   const edgePanRight = useMemo(() => makePagerPan(), [makePagerPan]);
 
   // Concentric rings for the header diagram, outermost → innermost. Labels are
-  // intentionally blank so it reads as clean rings (counts live in the dots /
-  // pages). Built from the live ring circles, so a new circle adds a ring.
+  // intentionally blank so it reads as clean rings (counts live in the header
+  // title). Built from EVERY circle including the terminal/unsorted Network, so
+  // Network gets its own outermost ring (and any new circle adds a ring).
   const rings = useMemo(() => {
-    const count = ringViews.length;
-    return ringViews
+    const count = circles.length;
+    return circles
       .map((v, i) => ({ label: '', r: ringRadius(i, count), color: v.color }))
       .reverse();
-  }, [ringViews]);
+  }, [circles]);
   // Map the live carousel page → the matching ring index (outermost-first) on
-  // the UI thread; the terminal/unsorted page has no ring (-1, so every ring
-  // dims). Driven off the same `reportedPage` the dots use, so the highlight
-  // tracks the swipe frame-for-frame without re-rendering this screen.
+  // the UI thread. `circles`/`ORDER` are innermost-first, so page `p` maps to
+  // outermost-first index `count - 1 - p` (Network, the last page, lights the
+  // outermost ring). Tracks the swipe on the UI thread with no re-render.
   const ringIndexByPage = useMemo(
-    () =>
-      ORDER.map((key) => {
-        const j = ringViews.findIndex((v) => v.key === key);
-        return j === -1 ? -1 : ringViews.length - 1 - j;
-      }),
-    [ORDER, ringViews],
+    () => ORDER.map((_key, p) => circles.length - 1 - p),
+    [ORDER, circles.length],
   );
   const activeRingSV = useDerivedValue(() => {
     const idx = ringIndexByPage[reportedPage.value];
