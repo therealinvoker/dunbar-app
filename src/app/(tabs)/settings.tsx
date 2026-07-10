@@ -253,8 +253,11 @@ export default function Settings() {
     Alert.alert('Backup & sync', 'Sign in with Apple for encrypted backup is coming soon.');
 
   const replayTips = () => {
+    // Reset the first-run hint window (swipe/tap cues replay) and show the app
+    // intro again, entering as a replay so it returns here when done.
     resetAppRunCount();
     showSuccessToast('Tips will replay');
+    router.push({ pathname: '/onboarding/welcome', params: { entry: 'settings' } });
   };
 
   const resetApp = () =>
@@ -356,7 +359,7 @@ export default function Settings() {
         rows={[
           {
             title: 'Replay tips',
-            sub: 'Show the swipe & tap hints again',
+            sub: 'Show the intro and swipe & tap hints again',
             onPress: replayTips,
           },
           {

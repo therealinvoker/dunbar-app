@@ -1,4 +1,4 @@
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { StyleSheet, View } from 'react-native';
 import Animated, { FadeInDown, ZoomIn } from 'react-native-reanimated';
 
@@ -19,6 +19,11 @@ const RINGS = [
 export default function Welcome() {
   const styles = useThemedStyles(makeStyles);
   const router = useRouter();
+  // Opened from Settings → "Replay tips" as an intro replay (data already set
+  // up), so finish by returning to where they came from rather than pushing the
+  // full connect → review setup flow again.
+  const { entry } = useLocalSearchParams<{ entry?: string }>();
+  const isReplay = entry === 'settings';
   return (
     <Screen contentStyle={styles.content}>
       <View style={styles.top}>
@@ -47,7 +52,16 @@ export default function Welcome() {
       </Animated.View>
 
       <Animated.View entering={FadeInDown.duration(700).delay(2050)}>
-        <Button label="Next" onPress={() => router.push('/onboarding/connect')} />
+        <Button
+          label={isReplay ? 'Done' : 'Next'}
+          onPress={() =>
+            isReplay
+              ? router.canGoBack()
+                ? router.back()
+                : router.replace('/(tabs)/today')
+              : router.push('/onboarding/connect')
+          }
+        />
       </Animated.View>
     </Screen>
   );
