@@ -1590,8 +1590,9 @@ const CircleContactCard = memo(function CircleContactCard({
             styles.hint,
             styles.hintRow,
             // Full-bleed into the edge-swipe gutters so the wording sits on a
-            // continuous band, not one clipped at the card's inset.
-            { left: -edgeInset, right: -edgeInset, paddingHorizontal: Spacing.lg + edgeInset },
+            // continuous band, and hug the screen edges (small padding) so the
+            // swipe text reads at the far left / right rather than toward centre.
+            { left: -edgeInset, right: -edgeInset, paddingHorizontal: Spacing.md },
             { backgroundColor: circleColors[distantRevealKey]?.tint ?? c.surfaceAlt },
             distantHintStyle,
           ]}>
@@ -1608,7 +1609,7 @@ const CircleContactCard = memo(function CircleContactCard({
           style={[
             styles.hint,
             styles.hintRow,
-            { left: -edgeInset, right: -edgeInset, paddingHorizontal: Spacing.lg + edgeInset },
+            { left: -edgeInset, right: -edgeInset, paddingHorizontal: Spacing.md },
             { backgroundColor: circleColors[closerRevealKey]?.tint ?? c.surfaceAlt },
             closerHintStyle,
           ]}>
