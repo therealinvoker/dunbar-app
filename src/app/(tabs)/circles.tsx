@@ -1018,7 +1018,7 @@ export default function Circles() {
                 <View key={key} style={[styles.page, { width: W }]}>
                   <View style={styles.pageHeader}>
                     {view?.isTerminal ? (
-                      <Muted style={styles.pageCount}>Unsorted</Muted>
+                      <Muted style={styles.pageCount}>No Rhythm</Muted>
                     ) : (
                       <Pressable
                         onPress={() => setRhythmKey(key)}
