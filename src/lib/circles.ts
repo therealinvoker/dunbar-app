@@ -214,6 +214,20 @@ export function deriveTint(color: string, mix = 0.82): string {
   return `#${blend.map((c) => c.toString(16).padStart(2, '0')).join('')}`;
 }
 
+/**
+ * A translucent `rgba()` form of a `#rrggbb` color at `alpha` (0..1). Unlike
+ * `deriveTint` (which blends toward white and reads bright on dark backgrounds),
+ * this overlays the raw color at low opacity so it adapts to whatever base
+ * palette sits behind it — subtle in both light and dark themes. Falls back to
+ * the input when it can't be parsed.
+ */
+export function withAlpha(color: string, alpha: number): string {
+  const rgb = parseHex(color);
+  if (!rgb) return color;
+  const a = Math.max(0, Math.min(1, alpha));
+  return `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${a})`;
+}
+
 /** A URL/DB-safe stable key for a user-created circle. */
 export function makeCircleKey(now: number = Date.now()): string {
   return `circle_${now}_${Math.random().toString(36).slice(2, 7)}`;

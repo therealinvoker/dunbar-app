@@ -66,9 +66,10 @@ import {
   useCircleMap,
   useCircles,
   useColors,
+  useIsDark,
   useThemedStyles,
 } from '@/hooks/use-theme';
-import { deriveTint, farSwipeSteps } from '@/lib/circles';
+import { farSwipeSteps, withAlpha } from '@/lib/circles';
 import { cadenceLabel, formatPhonePretty, relativeDayLabel } from '@/lib/format';
 import { edgeSwipeWidth, pageFromOffset } from '@/lib/pager';
 import {
@@ -215,6 +216,7 @@ type Snack =
 export default function Circles() {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
+  const isDark = useIsDark();
   const circleColors = useCircleColors();
   // The live, ordered circle registry (built-ins + user-created). Everything
   // that used to key off the fixed CIRCLE_KEYS enum now derives from this, so a
@@ -899,9 +901,10 @@ export default function Circles() {
   const activeKey = ORDER[Math.min(Math.max(activePageIdx, 0), N - 1)] ?? ORDER[0];
   const activeLabel = circleMap[activeKey]?.label ?? activeKey;
   const activeColor = circleColors[activeKey]?.color ?? c.faint;
-  // An extra-pale wash of the active circle color to fill the whole header
-  // (paler than the standard chip tint).
-  const headerTint = deriveTint(activeColor, 0.92);
+  // A very faint translucent wash of the active circle color across the whole
+  // header. Low alpha (lower still in dark mode) so it never reads bright over
+  // a dark background — it just subtly tints whatever base palette is behind.
+  const headerTint = withAlpha(activeColor, isDark ? 0.1 : 0.14);
 
   return (
     <View style={[styles.root, { paddingTop: insets.top + Spacing.lg }]}>
