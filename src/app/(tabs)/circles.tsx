@@ -129,13 +129,12 @@ const PAGE_HEADER_CLEARANCE = 40;
 /** Fixed search-result row height for getItemLayout (thousands of contacts). */
 const SEARCH_ROW_HEIGHT = 62;
 /** Horizontal travel before a release commits a move (the first circle step). */
-const COMMIT_THRESHOLD = 92;
+const COMMIT_THRESHOLD = 30;
 /**
  * Extra travel for EACH circle beyond the first in a multi-part far-swipe.
- * Smaller than `COMMIT_THRESHOLD` so reaching a distant circle takes a
- * reasonable slide instead of one full threshold per circle.
+ * Matches the first step so every circle is an equal, short slide apart.
  */
-const FAR_SWIPE_BAND = 50;
+const FAR_SWIPE_BAND = 30;
 /**
  * Rubber-band factor applied to drag past the first/last circle: only this
  * fraction of the overscroll distance is honoured, so the carousel resists the
