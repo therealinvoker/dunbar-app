@@ -37,7 +37,6 @@ import Animated, {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Avatar } from '@/components/Avatar';
-import { CirclePicker } from '@/components/CirclePicker';
 import { RhythmPicker } from '@/components/RhythmPicker';
 import { CirclesDiagram } from '@/components/CirclesDiagram';
 import { Body, Display, Muted, Title } from '@/components/Text';
@@ -291,13 +290,6 @@ export default function Circles() {
   const [selectionSource, setSelectionSource] = useState<SelectionSource>('search');
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
 
-  // Long-pressing a contact card inside a circle opens this picker to move that
-  // person to a different circle (reusing the same sheet the person screen and
-  // Today card use). Null when closed. Merge stays reachable by long-pressing a
-  // cross-circle search result and via the Duplicates screen. A ref mirrors the
-  // state so the (stable) picker handlers can read the target without deps.
-  const [circlePickerPerson, setCirclePickerPerson] = useState<Person | null>(null);
-  const circlePickerRef = useRef<Person | null>(null);
   // The circle whose reach-out rhythm popup is open (tapped from a page's
   // "Every X days" label). Null when closed.
   const [rhythmKey, setRhythmKey] = useState<CircleKey | null>(null);
@@ -482,29 +474,10 @@ export default function Circles() {
     setSelected((prev) => addSelection(prev, p.id));
   }, []);
   const enterSearchSelection = useCallback((p: Person) => enterSelection(p, 'search'), [enterSelection]);
-
-  // Circle-card long-press: open the move-to-circle picker for this person. The
-  // handlers read the target from a ref (mirroring `cancelPendingMove`) so they
-  // keep stable `[]` identities — `openCirclePicker` is handed to the memoized
-  // contact cards, so a fresh identity each render would re-render every card.
-  const openCirclePicker = useCallback((p: Person) => {
-    Keyboard.dismiss();
-    circlePickerRef.current = p;
-    setCirclePickerPerson(p);
-  }, []);
-
-  const closeCirclePicker = useCallback(() => {
-    circlePickerRef.current = null;
-    setCirclePickerPerson(null);
-  }, []);
-
-  // Commit the picked circle (no-op if unchanged) and close the sheet.
-  const handleCirclePicked = useCallback((key: CircleKey) => {
-    const person = circlePickerRef.current;
-    if (person && key !== person.circle) void setCircle(person.id, key);
-    circlePickerRef.current = null;
-    setCirclePickerPerson(null);
-  }, []);
+  // Circle-card long-press: enter merge multi-select on the circle surface.
+  // Moving a person to another circle stays available via swipe-to-move and the
+  // person detail screen, so long-press is reserved for selecting + merging.
+  const enterCircleSelection = useCallback((p: Person) => enterSelection(p, 'circle'), [enterSelection]);
 
   const toggleSelect = useCallback((id: string) => {
     setSelected((prev) => toggleSelection(prev, id));
@@ -822,7 +795,7 @@ export default function Circles() {
           selectionMode={selectionMode && selectionSource === 'circle'}
           selected={selected.has(info.item.id)}
           onToggle={toggleSelect}
-          onLongPress={openCirclePicker}
+          onLongPress={enterCircleSelection}
         />
       );
     },
@@ -837,7 +810,7 @@ export default function Circles() {
       selectionSource,
       selected,
       toggleSelect,
-      openCirclePicker,
+      enterCircleSelection,
       pendingMoves,
       cancelPendingMove,
     ],
@@ -1171,14 +1144,6 @@ export default function Circles() {
         </View>
       ) : null}
 
-      <CirclePicker
-        visible={circlePickerPerson !== null}
-        name={circlePickerPerson ? displayName(circlePickerPerson.name) : undefined}
-        current={circlePickerPerson?.circle}
-        onSelect={handleCirclePicked}
-        onCancel={closeCirclePicker}
-      />
-
       <RhythmPicker
         visible={rhythmKey !== null}
         circleKey={rhythmKey ?? undefined}
@@ -1418,7 +1383,7 @@ type CardProps = {
   /** Whether this card is part of the current selection. */
   selected: boolean;
   onToggle: (id: string) => void;
-  /** Long-press handler — opens the move-to-circle picker for this person. */
+  /** Long-press handler — enters merge multi-select for this person. */
   onLongPress: (p: Person) => void;
 };
 
@@ -1657,7 +1622,7 @@ const CircleContactCard = memo(function CircleContactCard({
                 ? `${selected ? 'Deselect' : 'Select'} ${person.name}`
                 : `Open ${person.name}`
             }
-            accessibilityHint={selectionMode ? undefined : 'Press and hold to move to a different circle'}>
+            accessibilityHint={selectionMode ? undefined : 'Press and hold to select and merge contacts'}>
             {selectionMode ? (
               <View style={[styles.selectDot, selected && styles.selectDotOn]}>
                 {selected ? <Text style={styles.selectMark}>✓</Text> : null}
@@ -1677,7 +1642,7 @@ const CircleContactCard = memo(function CircleContactCard({
             {/* Always-visible drag affordance: signals the card slides sideways
                 to change circles, so the gesture isn't only taught by the
                 one-shot first-run wiggle. Decorative — hidden from screen
-                readers (moves happen via the long-press circle picker). */}
+                readers (moves happen via swipe or the person detail screen). */}
             {!selectionMode ? (
               <View
                 style={styles.dragGrip}
