@@ -143,14 +143,14 @@ const PAGE_HEADER_CLEARANCE = 40;
 /** Fixed search-result row height for getItemLayout (thousands of contacts). */
 const SEARCH_ROW_HEIGHT = 62;
 /** Horizontal travel before a release commits a move (the first circle step). */
-const COMMIT_THRESHOLD = 30;
+const COMMIT_THRESHOLD = 40;
 /**
- * Extra travel for EACH circle beyond the first in a multi-part far-swipe. Kept
- * very large so any normal (even firm) swipe moves exactly ONE circle; reaching
- * a further circle needs a deliberate, long drag. (At 90 a firm ~120px swipe
- * still overshot by a circle; the second step now needs ~210px.)
+ * Extra travel for EACH circle beyond the first in a multi-part far-swipe.
+ * Balanced so a short swipe moves one circle (zone ~40–110px) while multiple
+ * circles stay reachable in one slide (2 at ~110px, 3 at ~180px, …). The live
+ * reveal label names the exact target as you drag, so you can dial it in.
  */
-const FAR_SWIPE_BAND = 180;
+const FAR_SWIPE_BAND = 70;
 /**
  * Rubber-band factor applied to drag past the first/last circle: only this
  * fraction of the overscroll distance is honoured, so the carousel resists the
