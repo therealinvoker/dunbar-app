@@ -17,6 +17,7 @@ import { NewPeopleToast } from '@/components/NewPeopleToast';
 import { SuccessToast } from '@/components/SuccessToast';
 import { initDatabaseSync } from '@/data/init';
 import { useIncomingContact } from '@/hooks/use-incoming-contact';
+import { useNotificationRouting } from '@/hooks/use-notification-routing';
 import { useColors, useIsDark } from '@/hooks/use-theme';
 import { resumeCalendarImport } from '@/lib/calendar-sync';
 import { syncDailyNudgeFromSettings } from '@/lib/notifications';
@@ -42,6 +43,10 @@ export default function RootLayout() {
 
   // Import a contact shared in from the iOS Contacts app ("Copy to Dunbar").
   useIncomingContact();
+
+  // Route notification taps: a reach-out nudge opens Today (the app otherwise
+  // opens to Circles). Gated on `ready` so the router is mounted first.
+  useNotificationRouting(ready);
 
   useEffect(() => {
     if (ready) SplashScreen.hideAsync();

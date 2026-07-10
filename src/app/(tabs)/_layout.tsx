@@ -7,8 +7,9 @@ export default function TabsLayout() {
     <Tabs
       tabBar={(props) => <TabBar {...props} />}
       screenOptions={{ headerShown: false }}>
-      <Tabs.Screen name="today" />
+      {/* Circles is the primary tab and the app's default landing screen. */}
       <Tabs.Screen name="circles" />
+      <Tabs.Screen name="today" />
       <Tabs.Screen name="insights" />
       <Tabs.Screen name="settings" />
     </Tabs>

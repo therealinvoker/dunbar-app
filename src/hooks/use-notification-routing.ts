@@ -1,0 +1,28 @@
+import * as Notifications from 'expo-notifications';
+import { useRouter } from 'expo-router';
+import { useEffect } from 'react';
+
+import { routeForNotificationResponse } from '@/lib/notification-routing';
+
+/**
+ * Route to the right tab when the user taps a notification. Tapping a reach-out
+ * nudge opens the Today tab (the app otherwise opens to Circles by default).
+ *
+ * Uses `addNotificationResponseReceivedListener`, which fires for taps while the
+ * app is running/backgrounded AND for the tap that cold-launched the app —
+ * without replaying a stale past response on an ordinary launch (so it never
+ * fights the default Circles landing). Gated on `ready` so navigation only runs
+ * once the router/database are up.
+ */
+export function useNotificationRouting(ready: boolean): void {
+  const router = useRouter();
+
+  useEffect(() => {
+    if (!ready) return;
+    const sub = Notifications.addNotificationResponseReceivedListener((response) => {
+      const route = routeForNotificationResponse(response);
+      if (route) router.navigate(route);
+    });
+    return () => sub.remove();
+  }, [ready, router]);
+}
