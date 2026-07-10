@@ -10,6 +10,10 @@ type Props = {
   size?: number;
   /** local uri of the contact's photo; falls back to initials if missing/broken */
   photoUri?: string;
+  /** Override the deterministic tint (e.g. to match the person's circle color). */
+  tint?: string;
+  /** Override the initials ink color; pairs with `tint`. */
+  ink?: string;
 };
 
 /**
@@ -26,8 +30,10 @@ export function normalizePhotoUri(uri?: string) {
   return `file://${uri}`;
 }
 
-export function Avatar({ id, initials, size = 46, photoUri }: Props) {
-  const { tint, ink } = avatarTint(id, useAvatarTints());
+export function Avatar({ id, initials, size = 46, photoUri, tint: tintOverride, ink: inkOverride }: Props) {
+  const fallback = avatarTint(id, useAvatarTints());
+  const tint = tintOverride ?? fallback.tint;
+  const ink = inkOverride ?? fallback.ink;
   // Sticky failure is keyed to the uri that failed, so a restored/persisted
   // photoUri automatically retries instead of staying on initials forever.
   const [failedUri, setFailedUri] = useState<string | undefined>(undefined);

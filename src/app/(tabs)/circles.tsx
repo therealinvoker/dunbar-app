@@ -1226,7 +1226,14 @@ const SearchResultRow = memo(function SearchResultRow({
           {selected ? <Text style={styles.selectMark}>✓</Text> : null}
         </View>
       ) : null}
-      <Avatar id={person.id} initials={person.initials} photoUri={person.photoUri} size={40} />
+      <Avatar
+        id={person.id}
+        initials={person.initials}
+        photoUri={person.photoUri}
+        size={40}
+        tint={circleColors[person.circle]?.tint}
+        ink={circleColors[person.circle]?.color}
+      />
       <View style={styles.resultText}>
         <Title style={styles.resultName} numberOfLines={1}>
           {displayName(person.name)}
@@ -1630,7 +1637,14 @@ const CircleContactCard = memo(function CircleContactCard({
                 {selected ? <Text style={styles.selectMark}>✓</Text> : null}
               </View>
             ) : null}
-            <Avatar id={person.id} initials={person.initials} photoUri={person.photoUri} size={40} />
+            <Avatar
+              id={person.id}
+              initials={person.initials}
+              photoUri={person.photoUri}
+              size={40}
+              tint={circleColors[person.circle]?.tint}
+              ink={circleColors[person.circle]?.color}
+            />
             <View style={styles.cardText}>
               <Title style={styles.cardName} numberOfLines={1}>
                 {displayName(person.name)}
@@ -1882,10 +1896,8 @@ const makeStyles = (c: Palette) =>
       fontWeight: '600',
     },
     messageAllBtn: {
-      paddingHorizontal: 12,
+      paddingHorizontal: 8,
       paddingVertical: 6,
-      borderRadius: Radius.pill,
-      backgroundColor: c.accentWash,
     },
     messageAllText: {
       fontSize: 12,
