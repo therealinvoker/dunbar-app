@@ -143,12 +143,11 @@ const PAGE_HEADER_CLEARANCE = 40;
 /** Fixed search-result row height for getItemLayout (thousands of contacts). */
 const SEARCH_ROW_HEIGHT = 62;
 /** Horizontal travel before a release commits a move (the first circle step). */
-const COMMIT_THRESHOLD = 30;
+const COMMIT_THRESHOLD = 20;
 /**
- * Extra travel for EACH circle beyond the first in a multi-part far-swipe. Kept
- * equal to the first step (30px) so all circles are an equal, very short slide
- * apart — a long drag walks through many circles quickly. The live reveal label
- * names the exact target as you drag.
+ * Extra travel for EACH circle beyond the first in a multi-part far-swipe: the
+ * first circle commits at 20px, then +30px per further circle (2 at 50px, 3 at
+ * 80px, …). The live reveal label names the exact target as you drag.
  */
 const FAR_SWIPE_BAND = 30;
 /**
