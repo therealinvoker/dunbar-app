@@ -3,6 +3,7 @@ import { useColorScheme } from 'react-native';
 
 import {
   BrightColors,
+  BrightDarkColors,
   type CircleColorSet,
   circlePaletteFor,
   type CircleTheme,
@@ -71,29 +72,26 @@ function useResolvedDark(): boolean {
 }
 
 /**
- * Resolve the active base color palette. The named circle theme has two axes
- * that compose: Earthtone follows the light/dark preference (cream light /
- * warm dark), while Bright is a full bright/white look — its pure-white base
- * (`BrightColors`) takes precedence over light/dark so the background is white
- * whichever appearance is set. Ring colors are handled separately by
+ * Resolve the active base color palette. Both named circle themes follow the
+ * light/dark preference: Earthtone is cream (light) / warm dark, Bright is
+ * crisp white (light) / cool dark. So Bright's background is white in light
+ * mode and dark in dark mode. Ring colors are handled separately by
  * `useCircleColors()`.
  */
 export function useColors(): Palette {
   const bright = useCircleTheme() === 'bright';
   const dark = useResolvedDark();
-  if (bright) return BrightColors;
+  if (bright) return dark ? BrightDarkColors : BrightColors;
   return dark ? DarkColors : LightColors;
 }
 
 /**
- * True when the resolved base palette is dark. Bright forces a light (white)
- * base regardless of the light/dark preference, so it is never dark — keeping
- * the status bar and light/dark-tinted components in step with the white look.
+ * True when the resolved base palette is dark. Follows the light/dark
+ * preference for both named themes, so the status bar and light/dark-tinted
+ * components stay in step with the actual background.
  */
 export function useIsDark(): boolean {
-  const bright = useCircleTheme() === 'bright';
-  const dark = useResolvedDark();
-  return bright ? false : dark;
+  return useResolvedDark();
 }
 
 /**

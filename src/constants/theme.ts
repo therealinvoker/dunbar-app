@@ -72,6 +72,31 @@ export const BrightColors = {
   white: '#FFFFFF',
 } as const;
 
+/**
+ * Dark counterpart of `BrightColors` — used when the Bright theme is active AND
+ * the appearance is dark, so the background is dark (not white) in dark mode.
+ * Cool/neutral dark (not Earthtone's warm dark) with the same bold blue accent,
+ * so Bright stays coherent across light/dark.
+ */
+export const BrightDarkColors = {
+  bg: '#0E1116',
+  surface: '#171B22',
+  surfaceAlt: '#1F242D',
+  ink: '#EDEFF3',
+  inkSecondary: '#C2C7D0',
+  muted: '#9198A3',
+  faint: '#767D89',
+  faintest: '#5A616C',
+  accent: '#4C8DF0',
+  accentSoft: '#22314A',
+  accentWash: '#182338',
+  sage: '#5BB56F',
+  sageInk: '#BFE4C7',
+  border: 'rgba(255,255,255,0.1)',
+  borderStrong: 'rgba(255,255,255,0.16)',
+  white: '#FFFFFF',
+} as const;
+
 /** Shape shared by both palettes; consumers depend on this, not a concrete one. */
 export type Palette = { readonly [K in keyof typeof LightColors]: string };
 
