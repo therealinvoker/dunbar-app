@@ -139,10 +139,12 @@ const SEARCH_ROW_HEIGHT = 62;
 /** Horizontal travel before a release commits a move (the first circle step). */
 const COMMIT_THRESHOLD = 30;
 /**
- * Extra travel for EACH circle beyond the first in a multi-part far-swipe.
- * Matches the first step so every circle is an equal, short slide apart.
+ * Extra travel for EACH circle beyond the first in a multi-part far-swipe. Much
+ * larger than the first step so a normal-length swipe only moves ONE circle —
+ * reaching a further circle takes a deliberate long drag. (With this equal to
+ * the first step, a ~60px swipe overshot by a whole circle.)
  */
-const FAR_SWIPE_BAND = 30;
+const FAR_SWIPE_BAND = 90;
 /**
  * Rubber-band factor applied to drag past the first/last circle: only this
  * fraction of the overscroll distance is honoured, so the carousel resists the
