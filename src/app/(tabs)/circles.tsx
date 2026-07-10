@@ -1153,7 +1153,7 @@ export default function Circles() {
             the carousel instead of dragging a card. Cards are inset by the same
             width, so the strips only cover empty gutter. Hidden while a confirm
             strip is up so Undo taps aren't stolen by the edge pan. */}
-        {pendingMoves.size === 0 && !snack ? (
+        {pendingMoves.size === 0 && pendingDeletes.size === 0 && !snack ? (
           <>
             <GestureDetector gesture={edgePanLeft}>
               <View
