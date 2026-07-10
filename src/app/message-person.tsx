@@ -13,7 +13,9 @@ import { addTouchpoint } from '@/data/repository';
 import { usePerson } from '@/hooks/use-dunbar-data';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
+import { getOrCreateAnonId } from '@/lib/analytics';
 import { prepareImageAttachment, resolveAttachmentNaming, toSmsAttachments } from '@/lib/attachment';
+import { buildInviteUrl, inviteMessage } from '@/lib/invite';
 
 /**
  * A photo chosen for the message, already prepared for the SMS attachment API:
@@ -42,6 +44,14 @@ export default function MessagePerson() {
   const [image, setImage] = useState<PhotoAsset | null>(null);
   // Guards against double-taps while the availability probe / composer resolves.
   const [sending, setSending] = useState(false);
+
+  // Drop the referral-tagged invite link + blurb into the message, ready to
+  // send (append if they've already typed something).
+  const insertInvite = async () => {
+    const ref = await getOrCreateAnonId();
+    const invite = inviteMessage(buildInviteUrl(ref));
+    setMessage((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${invite}` : invite));
+  };
 
   if (!person) {
     return (
@@ -128,7 +138,16 @@ export default function MessagePerson() {
         </View>
 
         <View style={styles.field}>
-          <Eyebrow style={styles.label}>Message</Eyebrow>
+          <View style={styles.labelRow}>
+            <Eyebrow style={styles.label}>Message</Eyebrow>
+            <Pressable
+              onPress={insertInvite}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel="Insert an invite to Dunbar">
+              <Body style={styles.inviteLink}>＋ Invite to Dunbar</Body>
+            </Pressable>
+          </View>
           <TextInput
             value={message}
             onChangeText={setMessage}
@@ -202,8 +221,18 @@ const makeStyles = (c: Palette) =>
       gap: 8,
       marginTop: Spacing.xl,
     },
+    labelRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+    },
     label: {
       fontSize: 11,
+    },
+    inviteLink: {
+      fontSize: 12.5,
+      fontWeight: '700',
+      color: c.accent,
     },
     input: {
       borderWidth: 1,
