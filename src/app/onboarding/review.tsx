@@ -28,11 +28,12 @@ import {
 } from '@/constants/theme';
 import { removeFromCircle, setCircle, setSetting } from '@/data/repository';
 import type { Person } from '@/data/types';
-import { usePeople } from '@/hooks/use-dunbar-data';
+import { usePeople, useSetting } from '@/hooks/use-dunbar-data';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useCircleColors, useThemedStyles } from '@/hooks/use-theme';
 import { formatPhonePretty } from '@/lib/format';
 import { syncDailyNudgeFromSettings } from '@/lib/notifications';
+import { innerCircleGate, innerCirclePrompt } from '@/lib/onboarding';
 
 /** Folders shown on the review screen — every group, Network (unsorted) last. */
 const ORDER: readonly CircleKey[] = CIRCLE_KEYS;
@@ -49,6 +50,21 @@ export default function Review() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const people = usePeople();
+
+  // First-run gate: a brand-new account must place at least MIN_INNER_CIRCLE
+  // people in Inner before finishing, so nobody lands on an empty home screen.
+  // Count from the full people list (not the search-filtered `byCircle`) so a
+  // stray search query can't appear to satisfy or block the gate. Only enforced
+  // while onboarding is still in progress — an existing user re-reviewing from
+  // Settings is never trapped here.
+  const onboardingComplete = useSetting('onboarding_complete') === '1';
+  const innerCount = useMemo(
+    () => people.filter((p) => p.circle === 'inner').length,
+    [people],
+  );
+  const gate = innerCircleGate(innerCount);
+  const gateActive = !onboardingComplete;
+  const canFinish = onboardingComplete || gate.satisfied;
 
   // Progressive disclosure: Inner is open by default; the rest start collapsed
   // but show their count so nothing feels hidden. Tap a header to expand.
@@ -113,6 +129,9 @@ export default function Review() {
   };
 
   const finish = async () => {
+    // Defensive: the button is disabled until the gate is met, but never let a
+    // stray call finish onboarding with an under-filled Inner circle.
+    if (!canFinish) return;
     await setSetting('onboarding_complete', '1');
     void syncDailyNudgeFromSettings();
     router.replace('/(tabs)/today');
@@ -188,7 +207,17 @@ export default function Review() {
       </Screen>
 
       <View style={[styles.footer, { paddingBottom: insets.bottom + Spacing.md }]}>
-        <Button label="Looks right — continue" onPress={finish} />
+        {gateActive && !gate.satisfied ? (
+          <Muted style={styles.gateHint}>
+            Your Inner circle is the people you most want to keep close.{' '}
+            {innerCirclePrompt(gate.remaining)}
+          </Muted>
+        ) : null}
+        <Button
+          label="Looks right — continue"
+          onPress={finish}
+          disabled={!canFinish}
+        />
       </View>
     </View>
   );
@@ -408,6 +437,13 @@ const makeStyles = (c: Palette) =>
     },
     footerSpacer: {
       height: 72,
+    },
+    gateHint: {
+      fontSize: 12.5,
+      lineHeight: 18,
+      textAlign: 'center',
+      marginBottom: Spacing.sm,
+      color: c.inkSecondary,
     },
     footer: {
       position: 'absolute',

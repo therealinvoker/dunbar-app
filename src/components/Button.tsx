@@ -7,20 +7,26 @@ type Props = {
   label: string;
   onPress?: () => void;
   variant?: 'primary' | 'ghost' | 'outline';
+  /** Dims the button and blocks presses (e.g. while a gate is unmet). */
+  disabled?: boolean;
   style?: ViewStyle;
 };
 
-export function Button({ label, onPress, variant = 'primary', style }: Props) {
+export function Button({ label, onPress, variant = 'primary', disabled = false, style }: Props) {
   const styles = useThemedStyles(makeStyles);
   return (
     <Pressable
       onPress={onPress}
+      disabled={disabled}
+      accessibilityRole="button"
+      accessibilityState={{ disabled }}
       style={({ pressed }) => [
         styles.base,
         variant === 'primary' && styles.primary,
         variant === 'outline' && styles.outline,
         variant === 'ghost' && styles.ghost,
         pressed && styles.pressed,
+        disabled && styles.disabled,
         style,
       ]}>
       <Text
@@ -57,6 +63,9 @@ const makeStyles = (c: Palette) =>
     },
     pressed: {
       opacity: 0.8,
+    },
+    disabled: {
+      opacity: 0.45,
     },
     label: {
       fontSize: 15,
