@@ -25,6 +25,7 @@ import Animated, {
   LinearTransition,
   runOnJS,
   type SharedValue,
+  useAnimatedReaction,
   useAnimatedStyle,
   useDerivedValue,
   useSharedValue,
@@ -38,7 +39,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Avatar } from '@/components/Avatar';
 import { CirclePicker } from '@/components/CirclePicker';
 import { CirclesDiagram } from '@/components/CirclesDiagram';
-import { Body, Muted, Title } from '@/components/Text';
+import { Body, Display, Muted, Title } from '@/components/Text';
 import {
   type CircleKey,
   type Palette,
@@ -443,17 +444,6 @@ export default function Circles() {
     });
   }, [people]);
 
-  const goTo = useCallback(
-    (p: number) => {
-      const clamped = Math.max(0, Math.min(N - 1, p));
-      // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
-      reportedPage.value = clamped;
-      // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
-      tx.value = withTiming(-clamped * W, { duration: 260 });
-    },
-    [N, W, tx, reportedPage],
-  );
-
   // Matches across every circle on name, note, email, or phone (case-insensitive).
   const results = useMemo(() => {
     if (!q) return [];
@@ -786,6 +776,17 @@ export default function Circles() {
     return idx === undefined ? -1 : idx;
   }, [ringIndexByPage]);
 
+  // React mirror of the active page so the header can render the current
+  // circle's title (which the old page dots used to indicate). Updated only
+  // when the rounded page index changes, so it's a cheap, occasional re-render.
+  const [activePageIdx, setActivePageIdx] = useState(0);
+  useAnimatedReaction(
+    () => Math.round(reportedPage.value),
+    (cur, prev) => {
+      if (cur !== prev) runOnJS(setActivePageIdx)(cur);
+    },
+  );
+
   const rowStyle = useAnimatedStyle(() => ({
     transform: [{ translateX: tx.value + circlesHintTx.value }],
   }));
@@ -812,6 +813,7 @@ export default function Circles() {
           orderKeys={ORDER}
           pagerRef={pagerRef}
           width={W}
+          edgeInset={edgeWidth}
           onOpen={onOpen}
           onMove={onMoveCommit}
           onDelete={onDelete}
@@ -825,6 +827,7 @@ export default function Circles() {
     },
     [
       W,
+      edgeWidth,
       ORDER,
       onOpen,
       onMoveCommit,
@@ -891,6 +894,12 @@ export default function Circles() {
       cancelled = true;
     };
   }, [searching, firstRunHints, visiblePeople.length, byCircle, ORDER, circlesHintTx, friendHintTx, reportedPage, W]);
+
+  // The circle the header title names, tracking the active page (replaces the
+  // old page dots).
+  const activeKey = ORDER[Math.min(Math.max(activePageIdx, 0), N - 1)] ?? ORDER[0];
+  const activeLabel = circleMap[activeKey]?.label ?? activeKey;
+  const activeColor = circleColors[activeKey]?.color ?? c.faint;
 
   return (
     <View style={[styles.root, { paddingTop: insets.top + Spacing.lg }]}>
@@ -987,18 +996,9 @@ export default function Circles() {
             </View>
           ) : null}
 
-          <View style={styles.dots}>
-            {ORDER.map((key, i) => (
-              <PageDot
-                key={key}
-                index={i}
-                activePage={reportedPage}
-                color={circleColors[key]?.color ?? c.faint}
-                faint={c.faintest}
-                label={circleMap[key]?.label ?? key}
-                onPress={goTo}
-              />
-            ))}
+          <View style={styles.headerTitleRow}>
+            <View style={[styles.headerTitleDot, { backgroundColor: activeColor }]} />
+            <Display style={styles.headerTitle}>{activeLabel}</Display>
           </View>
         </View>
       </GestureDetector>
@@ -1013,8 +1013,6 @@ export default function Circles() {
               return (
                 <View key={key} style={[styles.page, { width: W }]}>
                   <View style={styles.pageHeader}>
-                    <View style={[styles.circleDot, { backgroundColor: circleColors[key]?.color ?? c.faint }]} />
-                    <Title style={styles.pageName}>{label}</Title>
                     <Muted style={styles.pageCount}>
                       {counts[key]} ·{' '}
                       {view?.isTerminal ? 'Unsorted' : cadenceLabel(cadenceDays[key])}
@@ -1195,38 +1193,6 @@ const getResultLayout = (_: ArrayLike<Person> | null | undefined, index: number)
  * value, so a swipe repaints the dot on the UI thread with no React re-render.
  * All props are referentially stable, so the memo never re-renders after mount.
  */
-const PageDot = memo(function PageDot({
-  index,
-  activePage,
-  color,
-  faint,
-  label,
-  onPress,
-}: {
-  index: number;
-  activePage: SharedValue<number>;
-  color: string;
-  faint: string;
-  label: string;
-  onPress: (index: number) => void;
-}) {
-  const styles = useThemedStyles(makeStyles);
-  const dotStyle = useAnimatedStyle(() => {
-    const active = activePage.value === index;
-    return { width: active ? 22 : 8, backgroundColor: active ? color : faint };
-  });
-  return (
-    <Pressable
-      onPress={() => onPress(index)}
-      hitSlop={8}
-      style={styles.dotHit}
-      accessibilityRole="button"
-      accessibilityLabel={`Show ${label}`}>
-      <Animated.View style={[styles.dot, dotStyle]} />
-    </Pressable>
-  );
-});
-
 /**
  * Compact cross-circle search result: avatar + name/detail, a color-coded circle
  * badge (which circle they live in), and a tap target to open the person. Memoized
@@ -1405,6 +1371,12 @@ type CardProps = {
   orderKeys: readonly CircleKey[];
   pagerRef: React.MutableRefObject<GestureType | undefined>;
   width: number;
+  /**
+   * Horizontal inset (px) the list applies to each card (the edge-swipe gutter).
+   * The reveal background extends by this into both margins during a drag so the
+   * destination circle wording sits on a full-bleed band, not a clipped one.
+   */
+  edgeInset: number;
   onOpen: (p: Person) => void;
   /** Commits the circle move immediately and registers the inline Undo strip. */
   onMove: (
@@ -1445,6 +1417,7 @@ const CircleContactCard = memo(function CircleContactCard({
   orderKeys,
   pagerRef,
   width,
+  edgeInset,
   onOpen,
   onMove,
   onDelete,
@@ -1621,6 +1594,9 @@ const CircleContactCard = memo(function CircleContactCard({
           style={[
             styles.hint,
             styles.hintRow,
+            // Full-bleed into the edge-swipe gutters so the wording sits on a
+            // continuous band, not one clipped at the card's inset.
+            { left: -edgeInset, right: -edgeInset, paddingHorizontal: Spacing.lg + edgeInset },
             { backgroundColor: circleColors[distantRevealKey]?.tint ?? c.surfaceAlt },
             distantHintStyle,
           ]}>
@@ -1637,6 +1613,7 @@ const CircleContactCard = memo(function CircleContactCard({
           style={[
             styles.hint,
             styles.hintRow,
+            { left: -edgeInset, right: -edgeInset, paddingHorizontal: Spacing.lg + edgeInset },
             { backgroundColor: circleColors[closerRevealKey]?.tint ?? c.surfaceAlt },
             closerHintStyle,
           ]}>
@@ -1706,6 +1683,7 @@ const CircleContactCard = memo(function CircleContactCard({
   a.distantKey === b.distantKey &&
   a.orderKeys === b.orderKeys &&
   a.width === b.width &&
+  a.edgeInset === b.edgeInset &&
   a.onOpen === b.onOpen &&
   a.onMove === b.onMove &&
   a.onDelete === b.onDelete &&
@@ -1880,21 +1858,23 @@ const makeStyles = (c: Palette) =>
       fontSize: 14,
       paddingHorizontal: 2,
     },
-    dots: {
+    // The active circle's title (replaces the old page dots). Right-aligned so
+    // it sits clear of the bottom-left bullseye motif.
+    headerTitleRow: {
       flexDirection: 'row',
       alignItems: 'center',
-      justifyContent: 'center',
-      gap: 7,
+      justifyContent: 'flex-end',
+      gap: 8,
       marginTop: Spacing.md,
       marginBottom: Spacing.md,
     },
-    dotHit: {
-      paddingVertical: 4,
+    headerTitleDot: {
+      width: 10,
+      height: 10,
+      borderRadius: 5,
     },
-    dot: {
-      width: 8,
-      height: 8,
-      borderRadius: 4,
+    headerTitle: {
+      fontSize: 26,
     },
     pagerContainer: {
       flex: 1,
@@ -1914,16 +1894,8 @@ const makeStyles = (c: Palette) =>
       paddingHorizontal: Spacing.xl,
       paddingBottom: Spacing.md,
     },
-    circleDot: {
-      width: 10,
-      height: 10,
-      borderRadius: 5,
-    },
-    pageName: {
-      flex: 1,
-      fontSize: 15,
-    },
     pageCount: {
+      flex: 1,
       color: c.faint,
       fontWeight: '600',
     },
