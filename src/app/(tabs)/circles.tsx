@@ -67,7 +67,7 @@ import {
   useColors,
   useThemedStyles,
 } from '@/hooks/use-theme';
-import { farSwipeSteps } from '@/lib/circles';
+import { deriveTint, farSwipeSteps } from '@/lib/circles';
 import { cadenceLabel, formatPhonePretty, relativeDayLabel } from '@/lib/format';
 import { edgeSwipeWidth, pageFromOffset } from '@/lib/pager';
 import {
@@ -895,7 +895,9 @@ export default function Circles() {
   const activeKey = ORDER[Math.min(Math.max(activePageIdx, 0), N - 1)] ?? ORDER[0];
   const activeLabel = circleMap[activeKey]?.label ?? activeKey;
   const activeColor = circleColors[activeKey]?.color ?? c.faint;
-  const activeTint = circleColors[activeKey]?.tint ?? c.surfaceAlt;
+  // An extra-pale wash of the active circle color to fill the whole header
+  // (paler than the standard chip tint).
+  const headerTint = deriveTint(activeColor, 0.92);
 
   return (
     <View style={[styles.root, { paddingTop: insets.top + Spacing.lg }]}>
@@ -960,7 +962,7 @@ export default function Circles() {
       ) : (
         <>
       <GestureDetector gesture={headerPan}>
-        <View style={styles.header}>
+        <View style={[styles.header, { backgroundColor: headerTint }]}>
           {/* Decorative bullseye anchored to the header's bottom-left corner so
               only its top-right quarter is revealed; faint and non-interactive
               behind the controls. */}
@@ -993,9 +995,7 @@ export default function Circles() {
           ) : null}
 
           <View style={styles.headerTitleWrap}>
-            <Display style={[styles.headerTitle, { backgroundColor: activeTint, color: activeColor }]}>
-              {activeLabel}
-            </Display>
+            <Display style={[styles.headerTitle, { color: activeColor }]}>{activeLabel}</Display>
           </View>
         </View>
       </GestureDetector>
@@ -1866,10 +1866,6 @@ const makeStyles = (c: Palette) =>
     headerTitle: {
       fontSize: 26,
       textAlign: 'center',
-      paddingHorizontal: 18,
-      paddingVertical: 4,
-      borderRadius: Radius.lg,
-      overflow: 'hidden',
     },
     pagerContainer: {
       flex: 1,
