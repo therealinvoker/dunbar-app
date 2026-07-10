@@ -2049,8 +2049,9 @@ const makeStyles = (c: Palette) =>
       justifyContent: 'center',
       marginVertical: Spacing.sm,
     },
+    // No fontSize override — matches the standard Display headline size (30)
+    // used elsewhere; the old 26 read noticeably smaller than other titles.
     headerTitle: {
-      fontSize: 26,
       textAlign: 'center',
     },
     pagerContainer: {
