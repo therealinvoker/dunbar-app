@@ -20,6 +20,7 @@ import type { Person } from '@/data/types';
 import { usePeople } from '@/hooks/use-dunbar-data';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useCircles, useColors, useThemedStyles } from '@/hooks/use-theme';
+import { getOrCreateAnonId } from '@/lib/analytics';
 import { prepareImageAttachment, resolveAttachmentNaming } from '@/lib/attachment';
 import {
   describeReach,
@@ -29,6 +30,7 @@ import {
   type SendMode,
   summarizeReach,
 } from '@/lib/broadcast';
+import { buildInviteUrl, inviteMessage } from '@/lib/invite';
 
 /** The three send modes, in segmented-control order. */
 const MODE_OPTIONS: { key: SendMode; label: string }[] = [
@@ -92,6 +94,14 @@ export default function MessageCircle() {
   const insertFirstName = () => {
     // Append the literal token; personalize() swaps every occurrence per member.
     setMessage((m) => (m.length === 0 || m.endsWith(' ') ? m : `${m} `) + FIRST_NAME_TOKEN);
+  };
+
+  // Append the referral-tagged invite link + blurb (shared across every member;
+  // personalize() leaves it untouched since it has no {firstname} token).
+  const insertInvite = async () => {
+    const ref = await getOrCreateAnonId();
+    const invite = inviteMessage(buildInviteUrl(ref));
+    setMessage((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${invite}` : invite));
   };
 
   const pickPhoto = async () => {
@@ -246,13 +256,22 @@ export default function MessageCircle() {
             <View style={styles.field}>
               <View style={styles.labelRow}>
                 <Eyebrow style={styles.label}>Message</Eyebrow>
-                <Pressable
-                  onPress={insertFirstName}
-                  accessibilityRole="button"
-                  accessibilityLabel="Insert first name token"
-                  style={styles.chip}>
-                  <Body style={styles.chipText}>Insert {FIRST_NAME_TOKEN}</Body>
-                </Pressable>
+                <View style={styles.chipRow}>
+                  <Pressable
+                    onPress={insertFirstName}
+                    accessibilityRole="button"
+                    accessibilityLabel="Insert first name token"
+                    style={styles.chip}>
+                    <Body style={styles.chipText}>Insert {FIRST_NAME_TOKEN}</Body>
+                  </Pressable>
+                  <Pressable
+                    onPress={insertInvite}
+                    accessibilityRole="button"
+                    accessibilityLabel="Insert an invite to Dunbar"
+                    style={styles.chip}>
+                    <Body style={styles.chipText}>＋ Invite</Body>
+                  </Pressable>
+                </View>
               </View>
               <TextInput
                 value={message}
@@ -386,6 +405,11 @@ const makeStyles = (c: Palette) =>
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
+    },
+    chipRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
     },
     segments: {
       flexDirection: 'row',
