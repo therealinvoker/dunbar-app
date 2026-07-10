@@ -36,6 +36,7 @@ import Animated, {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Avatar } from '@/components/Avatar';
+import { CirclePicker } from '@/components/CirclePicker';
 import { CirclesDiagram } from '@/components/CirclesDiagram';
 import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
 import {
@@ -266,6 +267,14 @@ export default function Circles() {
   const [selectionSource, setSelectionSource] = useState<SelectionSource>('search');
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
 
+  // Long-pressing a contact card inside a circle opens this picker to move that
+  // person to a different circle (reusing the same sheet the person screen and
+  // Today card use). Null when closed. Merge stays reachable by long-pressing a
+  // cross-circle search result and via the Duplicates screen. A ref mirrors the
+  // state so the (stable) picker handlers can read the target without deps.
+  const [circlePickerPerson, setCirclePickerPerson] = useState<Person | null>(null);
+  const circlePickerRef = useRef<Person | null>(null);
+
   // Cross-circle search. Defer the heavy filter so each keystroke stays snappy.
   const [query, setQuery] = useState('');
   const deferredQuery = useDeferredValue(query);
@@ -447,7 +456,29 @@ export default function Circles() {
     setSelected((prev) => addSelection(prev, p.id));
   }, []);
   const enterSearchSelection = useCallback((p: Person) => enterSelection(p, 'search'), [enterSelection]);
-  const enterCircleSelection = useCallback((p: Person) => enterSelection(p, 'circle'), [enterSelection]);
+
+  // Circle-card long-press: open the move-to-circle picker for this person. The
+  // handlers read the target from a ref (mirroring `cancelPendingMove`) so they
+  // keep stable `[]` identities — `openCirclePicker` is handed to the memoized
+  // contact cards, so a fresh identity each render would re-render every card.
+  const openCirclePicker = useCallback((p: Person) => {
+    Keyboard.dismiss();
+    circlePickerRef.current = p;
+    setCirclePickerPerson(p);
+  }, []);
+
+  const closeCirclePicker = useCallback(() => {
+    circlePickerRef.current = null;
+    setCirclePickerPerson(null);
+  }, []);
+
+  // Commit the picked circle (no-op if unchanged) and close the sheet.
+  const handleCirclePicked = useCallback((key: CircleKey) => {
+    const person = circlePickerRef.current;
+    if (person && key !== person.circle) void setCircle(person.id, key);
+    circlePickerRef.current = null;
+    setCirclePickerPerson(null);
+  }, []);
 
   const toggleSelect = useCallback((id: string) => {
     setSelected((prev) => toggleSelection(prev, id));
@@ -742,7 +773,7 @@ export default function Circles() {
           selectionMode={selectionMode && selectionSource === 'circle'}
           selected={selected.has(info.item.id)}
           onToggle={toggleSelect}
-          onEnterSelection={enterCircleSelection}
+          onLongPress={openCirclePicker}
         />
       );
     },
@@ -755,7 +786,7 @@ export default function Circles() {
       selectionSource,
       selected,
       toggleSelect,
-      enterCircleSelection,
+      openCirclePicker,
       pendingMoves,
       cancelPendingMove,
     ],
@@ -900,7 +931,7 @@ export default function Circles() {
 
         <Muted style={styles.tagline}>
           <Text style={styles.taglineGrip}>↔</Text> Drag a card: left = closer, right =
-          farther · swipe anywhere to flip circles
+          farther · hold to pick a circle · swipe anywhere to flip circles
         </Muted>
 
         <View style={styles.dots}>
@@ -1077,6 +1108,14 @@ export default function Circles() {
           </View>
         </View>
       ) : null}
+
+      <CirclePicker
+        visible={circlePickerPerson !== null}
+        name={circlePickerPerson ? displayName(circlePickerPerson.name) : undefined}
+        current={circlePickerPerson?.circle}
+        onSelect={handleCirclePicked}
+        onCancel={closeCirclePicker}
+      />
     </View>
   );
 }
@@ -1324,7 +1363,8 @@ type CardProps = {
   /** Whether this card is part of the current selection. */
   selected: boolean;
   onToggle: (id: string) => void;
-  onEnterSelection: (p: Person) => void;
+  /** Long-press handler — opens the move-to-circle picker for this person. */
+  onLongPress: (p: Person) => void;
 };
 
 /**
@@ -1347,7 +1387,7 @@ const CircleContactCard = memo(function CircleContactCard({
   selectionMode,
   selected,
   onToggle,
-  onEnterSelection,
+  onLongPress,
 }: CardProps) {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
@@ -1496,14 +1536,15 @@ const CircleContactCard = memo(function CircleContactCard({
           <Pressable
             style={styles.cardInner}
             onPress={() => (selectionMode ? onToggle(person.id) : onOpen(person))}
-            onLongPress={() => onEnterSelection(person)}
+            onLongPress={() => onLongPress(person)}
             accessibilityRole={selectionMode ? 'checkbox' : 'button'}
             accessibilityState={selectionMode ? { selected } : undefined}
             accessibilityLabel={
               selectionMode
                 ? `${selected ? 'Deselect' : 'Select'} ${person.name}`
                 : `Open ${person.name}`
-            }>
+            }
+            accessibilityHint={selectionMode ? undefined : 'Press and hold to move to a different circle'}>
             {selectionMode ? (
               <View style={[styles.selectDot, selected && styles.selectDotOn]}>
                 {selected ? <Text style={styles.selectMark}>✓</Text> : null}
@@ -1556,7 +1597,7 @@ const CircleContactCard = memo(function CircleContactCard({
   a.selectionMode === b.selectionMode &&
   a.selected === b.selected &&
   a.onToggle === b.onToggle &&
-  a.onEnterSelection === b.onEnterSelection &&
+  a.onLongPress === b.onLongPress &&
   a.person.id === b.person.id &&
   a.person.name === b.person.name &&
   a.person.initials === b.person.initials &&
