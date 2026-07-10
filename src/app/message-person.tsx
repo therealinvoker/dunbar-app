@@ -145,7 +145,7 @@ export default function MessagePerson() {
               hitSlop={8}
               accessibilityRole="button"
               accessibilityLabel="Insert an invite to Dunbar">
-              <Body style={styles.inviteLink}>＋ Invite to Dunbar</Body>
+              <Body style={styles.inviteLink}>＋ Invite</Body>
             </Pressable>
           </View>
           <TextInput
