@@ -38,7 +38,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Avatar } from '@/components/Avatar';
 import { CirclePicker } from '@/components/CirclePicker';
 import { CirclesDiagram } from '@/components/CirclesDiagram';
-import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
+import { Body, Muted, Title } from '@/components/Text';
 import {
   type CircleKey,
   type Palette,
@@ -46,10 +46,12 @@ import {
   Spacing,
 } from '@/constants/theme';
 import {
+  getSettingSync,
   hideContactWithUndo,
   mergePeopleWithUndo,
   setCircle,
   setCircleQuiet,
+  setSetting,
   undoHide,
   undoMerge,
 } from '@/data/repository';
@@ -102,8 +104,12 @@ const TAB_BAR_CLEARANCE = 12;
  * from the bottom by this plus a small clearance so they never cover Undo.
  */
 const SNACKBAR_CLEARANCE = 56;
-/** Sized so the diagram's height ~matches the left copy block (eyebrow + count + subtitle). */
-const DIAGRAM_SIZE = 88;
+/**
+ * Diameter of the decorative header bullseye. It's anchored to the header's
+ * bottom-left corner so only its top-right quarter is revealed, so the visible
+ * motif spans ~half this size up and to the right of that corner.
+ */
+const BULLSEYE_SIZE = 176;
 /** Innermost ring radius (fraction of max); rings fan out evenly to 1.0 outward. */
 const INNER_RING_RADIUS = 0.28;
 
@@ -307,6 +313,17 @@ export default function Circles() {
     Keyboard.dismiss();
     setSelectionMode(false);
     setSelected(new Set());
+  }, []);
+
+  // First-run, dismissible drag/swipe instruction. Shown while within the
+  // first-run window and until the user dismisses it (persisted), replacing the
+  // old always-on tagline.
+  const [dragTipDismissed, setDragTipDismissed] = useState(
+    () => getSettingSync('drag_tip_dismissed') === '1',
+  );
+  const dismissDragTip = useCallback(() => {
+    setDragTipDismissed(true);
+    void setSetting('drag_tip_dismissed', '1');
   }, []);
 
   // The pager's horizontal offset. A single shared value drives both the swipe
@@ -939,44 +956,50 @@ export default function Circles() {
         <>
       <GestureDetector gesture={headerPan}>
         <View style={styles.header}>
-        <View style={styles.topRow}>
-          <View style={styles.copyCol}>
-            <Eyebrow>Your circles</Eyebrow>
-            <Display style={styles.count}>
-              {visiblePeople.length} {visiblePeople.length === 1 ? 'person' : 'people'}
-            </Display>
-            <Muted style={styles.subtitle}>four rhythms</Muted>
-          </View>
-          <View style={styles.diagramCol}>
+          {/* Decorative bullseye anchored to the header's bottom-left corner so
+              only its top-right quarter is revealed; faint and non-interactive
+              behind the controls. */}
+          <View style={styles.bullseye} pointerEvents="none">
             <CirclesDiagram
               rings={rings}
-              size={DIAGRAM_SIZE}
-              edgePadding={6}
-              centerRadiusFactor={0.26}
-              centerLabelFontSize={10}
+              size={BULLSEYE_SIZE}
+              edgePadding={4}
+              centerRadiusFactor={0.12}
+              centerLabel=""
               activeIndexSV={activeRingSV}
             />
           </View>
-        </View>
 
-        <Muted style={styles.tagline}>
-          <Text style={styles.taglineGrip}>↔</Text> Drag a card: left = closer, right =
-          farther · hold to pick a circle · swipe anywhere to flip circles
-        </Muted>
+          {firstRunHints && !dragTipDismissed ? (
+            <View style={styles.dragTip}>
+              <Text style={styles.dragTipGrip}>↔</Text>
+              <Body style={styles.dragTipText}>
+                Drag a card: left = closer, right = farther · hold to pick a circle · swipe
+                anywhere to flip circles
+              </Body>
+              <Pressable
+                onPress={dismissDragTip}
+                hitSlop={10}
+                accessibilityRole="button"
+                accessibilityLabel="Dismiss tip">
+                <Text style={styles.dragTipClose}>✕</Text>
+              </Pressable>
+            </View>
+          ) : null}
 
-        <View style={styles.dots}>
-          {ORDER.map((key, i) => (
-            <PageDot
-              key={key}
-              index={i}
-              activePage={reportedPage}
-              color={circleColors[key]?.color ?? c.faint}
-              faint={c.faintest}
-              label={circleMap[key]?.label ?? key}
-              onPress={goTo}
-            />
-          ))}
-        </View>
+          <View style={styles.dots}>
+            {ORDER.map((key, i) => (
+              <PageDot
+                key={key}
+                index={i}
+                activePage={reportedPage}
+                color={circleColors[key]?.color ?? c.faint}
+                faint={c.faintest}
+                label={circleMap[key]?.label ?? key}
+                onPress={goTo}
+              />
+            ))}
+          </View>
         </View>
       </GestureDetector>
 
@@ -1816,46 +1839,53 @@ const makeStyles = (c: Palette) =>
       textAlign: 'center',
       fontSize: 13.5,
     },
+    // Relative + clipped so the decorative bullseye can be anchored off the
+    // bottom-left corner and only its top-right quarter shows. Content (tip +
+    // dots) sits at the bottom via flex-end.
     header: {
       paddingHorizontal: Spacing.xl,
+      minHeight: 96,
+      justifyContent: 'flex-end',
+      overflow: 'hidden',
+      position: 'relative',
     },
-    topRow: {
+    // Center at the header's bottom-left corner → reveals the top-right quarter.
+    bullseye: {
+      position: 'absolute',
+      left: -BULLSEYE_SIZE / 2,
+      bottom: -BULLSEYE_SIZE / 2,
+    },
+    dragTip: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: Spacing.md,
-      marginBottom: Spacing.xs,
+      gap: 8,
+      backgroundColor: c.surfaceAlt,
+      borderRadius: Radius.md,
+      paddingVertical: 8,
+      paddingHorizontal: 12,
+      marginBottom: Spacing.sm,
     },
-    copyCol: {
-      flex: 1,
-    },
-    count: {
-      marginTop: Spacing.xs,
-    },
-    subtitle: {
-      marginTop: 2,
-      fontSize: 13,
-      color: c.muted,
-    },
-    // Auto-width so the diagram hugs the right edge at the screen's padding inset
-    // instead of floating in the middle of a wide flexed column.
-    diagramCol: {
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    tagline: {
-      marginTop: Spacing.md,
-      fontSize: 12,
-      color: c.faint,
-    },
-    taglineGrip: {
+    dragTipGrip: {
       color: c.accent,
       fontWeight: '700',
+      fontSize: 13,
+    },
+    dragTipText: {
+      flex: 1,
+      fontSize: 12,
+      color: c.inkSecondary,
+    },
+    dragTipClose: {
+      color: c.muted,
+      fontSize: 14,
+      paddingHorizontal: 2,
     },
     dots: {
       flexDirection: 'row',
       alignItems: 'center',
+      justifyContent: 'center',
       gap: 7,
-      marginTop: Spacing.lg,
+      marginTop: Spacing.md,
       marginBottom: Spacing.md,
     },
     dotHit: {
