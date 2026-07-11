@@ -1544,6 +1544,9 @@ const PendingMoveRow = memo(function PendingMoveRow({
   const order = useMemo(() => circles.map((v) => v.key), [circles]);
   const view = circleColors[move.to] ?? { color: '#9C948A', tint: '#E3DDD2', label: move.to };
   const label = pendingMoveLabel(move.from, move.to, view.label, order);
+  // Match the header circle title (`activeColor`): the strip lives in the source
+  // circle you're viewing, so its title color is that circle's ring color.
+  const titleColor = circleColors[move.from]?.color ?? view.color;
   const farther = order.indexOf(move.to) > order.indexOf(move.from);
   const opacity = useSharedValue(1);
   const { dx, gesture: swipe } = useUndoSwipe(pagerRef, move.id, onUndo);
@@ -1594,26 +1597,26 @@ const PendingMoveRow = memo(function PendingMoveRow({
           <>
             <Body style={[styles.pendingLabel, { color: view.color }]}>{label}</Body>
             <View style={styles.undoCluster}>
-              <UndoGrip color={view.color} />
+              <UndoGrip color={titleColor} />
               <GHPressable
                 onPress={() => onUndo(move.id)}
                 hitSlop={12}
                 accessibilityRole="button"
                 accessibilityLabel={`Undo move to ${view.label}`}>
-                <Body style={[styles.pendingUndo, { color: view.color }]}>Undo</Body>
+                <Body style={[styles.pendingUndo, { color: titleColor }]}>Undo</Body>
               </GHPressable>
             </View>
           </>
         ) : (
           <>
             <View style={styles.undoCluster}>
-              <UndoGrip color={view.color} />
+              <UndoGrip color={titleColor} />
               <GHPressable
                 onPress={() => onUndo(move.id)}
                 hitSlop={12}
                 accessibilityRole="button"
                 accessibilityLabel={`Undo move to ${view.label}`}>
-                <Body style={[styles.pendingUndo, { color: view.color }]}>Undo</Body>
+                <Body style={[styles.pendingUndo, { color: titleColor }]}>Undo</Body>
               </GHPressable>
             </View>
             <Body style={[styles.pendingLabel, { color: view.color }]}>{label}</Body>
@@ -1844,6 +1847,10 @@ const CircleContactCard = memo(function CircleContactCard({
   // reveal fades in, before the first band boundary).
   const distantRevealKey = reveal?.dir === 1 ? reveal.key : distantKey;
   const closerRevealKey = reveal?.dir === -1 ? reveal.key : closerKey;
+  // The Undo control matches the header circle title (`activeColor`) — the color
+  // of the circle this card lives in — while the reveal label keeps naming the
+  // destination in the destination's color.
+  const titleColor = circleColors[person.circle]?.color ?? c.ink;
 
   const cardStyle = useAnimatedStyle(() => ({
     transform: [{ translateX: tx.value + (hintTx ? hintTx.value : 0) }],
@@ -1892,8 +1899,8 @@ const CircleContactCard = memo(function CircleContactCard({
           {/* Optimistic grip + Undo — same cluster as PendingMoveRow so neither
               is delayed until the post-commit strip mounts. */}
           <View style={styles.undoCluster}>
-            <UndoGrip color={circleColors[distantRevealKey]?.color ?? c.ink} />
-            <Body style={[styles.hintUndo, { color: circleColors[distantRevealKey]?.color ?? c.ink }]}>Undo</Body>
+            <UndoGrip color={titleColor} />
+            <Body style={[styles.hintUndo, { color: titleColor }]}>Undo</Body>
           </View>
         </Animated.View>
       ) : null}
@@ -1907,8 +1914,8 @@ const CircleContactCard = memo(function CircleContactCard({
             closerHintStyle,
           ]}>
           <View style={styles.undoCluster}>
-            <UndoGrip color={circleColors[closerRevealKey]?.color ?? c.ink} />
-            <Body style={[styles.hintUndo, { color: circleColors[closerRevealKey]?.color ?? c.ink }]}>Undo</Body>
+            <UndoGrip color={titleColor} />
+            <Body style={[styles.hintUndo, { color: titleColor }]}>Undo</Body>
           </View>
           <Body style={[styles.hintText, { color: circleColors[closerRevealKey]?.color ?? c.ink }]}>
             {`${circleColors[closerRevealKey]?.label ?? closerRevealKey}  ←`}
