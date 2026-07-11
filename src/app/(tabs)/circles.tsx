@@ -1413,6 +1413,38 @@ function useUndoSwipe(
   return { dx, gesture };
 }
 
+/**
+ * Grip-dots affordance for the undo strips, sitting just before the "Undo"
+ * label to hint the strip is swipeable. Subtle at rest and intensifies as the
+ * strip is dragged (driven off the swipe `dx` on the UI thread — no per-frame
+ * React re-render). Decorative — hidden from screen readers (the strip already
+ * exposes its swipe/tap Undo affordance via `accessibilityLabel`).
+ */
+const UndoGrip = memo(function UndoGrip({ dx }: { dx: SharedValue<number> }) {
+  const styles = useThemedStyles(makeStyles);
+  const gripStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(Math.abs(dx.value), [0, 14], [0.4, 0.9], Extrapolation.CLAMP),
+  }));
+  return (
+    <Animated.View
+      style={[styles.undoGrip, gripStyle]}
+      pointerEvents="none"
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants">
+      <View style={styles.dragGripCol}>
+        <View style={styles.dragGripDot} />
+        <View style={styles.dragGripDot} />
+        <View style={styles.dragGripDot} />
+      </View>
+      <View style={styles.dragGripCol}>
+        <View style={styles.dragGripDot} />
+        <View style={styles.dragGripDot} />
+        <View style={styles.dragGripDot} />
+      </View>
+    </Animated.View>
+  );
+});
+
 /** A pending Network delete showing an inline "Deleted · Undo" strip. */
 type PendingDelete = { id: string; name: string; committedAt: number };
 
@@ -1470,13 +1502,16 @@ const PendingDeleteRow = memo(function PendingDeleteRow({
         <Body style={[styles.pendingLabel, styles.pendingDeleteLabel, { color: c.danger }]} numberOfLines={1}>
           Deleted {displayName(del.name)}
         </Body>
-        <GHPressable
-          onPress={() => onUndo(del.id)}
-          hitSlop={12}
-          accessibilityRole="button"
-          accessibilityLabel="Undo delete">
-          <Body style={[styles.pendingUndo, { color: c.accent }]}>Undo</Body>
-        </GHPressable>
+        <View style={styles.undoCluster}>
+          <UndoGrip dx={dx} />
+          <GHPressable
+            onPress={() => onUndo(del.id)}
+            hitSlop={12}
+            accessibilityRole="button"
+            accessibilityLabel="Undo delete">
+            <Body style={[styles.pendingUndo, { color: c.accent }]}>Undo</Body>
+          </GHPressable>
+        </View>
       </Animated.View>
     </GestureDetector>
   );
@@ -1561,23 +1596,29 @@ const PendingMoveRow = memo(function PendingMoveRow({
         {farther ? (
           <>
             <Body style={[styles.pendingLabel, { color: view.color }]}>{label}</Body>
-            <GHPressable
-              onPress={() => onUndo(move.id)}
-              hitSlop={12}
-              accessibilityRole="button"
-              accessibilityLabel={`Undo move to ${view.label}`}>
-              <Body style={[styles.pendingUndo, { color: c.accent }]}>Undo</Body>
-            </GHPressable>
+            <View style={styles.undoCluster}>
+              <UndoGrip dx={dx} />
+              <GHPressable
+                onPress={() => onUndo(move.id)}
+                hitSlop={12}
+                accessibilityRole="button"
+                accessibilityLabel={`Undo move to ${view.label}`}>
+                <Body style={[styles.pendingUndo, { color: c.accent }]}>Undo</Body>
+              </GHPressable>
+            </View>
           </>
         ) : (
           <>
-            <GHPressable
-              onPress={() => onUndo(move.id)}
-              hitSlop={12}
-              accessibilityRole="button"
-              accessibilityLabel={`Undo move to ${view.label}`}>
-              <Body style={[styles.pendingUndo, { color: c.accent }]}>Undo</Body>
-            </GHPressable>
+            <View style={styles.undoCluster}>
+              <UndoGrip dx={dx} />
+              <GHPressable
+                onPress={() => onUndo(move.id)}
+                hitSlop={12}
+                accessibilityRole="button"
+                accessibilityLabel={`Undo move to ${view.label}`}>
+                <Body style={[styles.pendingUndo, { color: c.accent }]}>Undo</Body>
+              </GHPressable>
+            </View>
             <Body style={[styles.pendingLabel, { color: view.color }]}>{label}</Body>
           </>
         )}
@@ -1810,13 +1851,6 @@ const CircleContactCard = memo(function CircleContactCard({
   const cardStyle = useAnimatedStyle(() => ({
     transform: [{ translateX: tx.value + (hintTx ? hintTx.value : 0) }],
   }));
-  // Grab affordance: hidden at rest, fades in as the card is dragged either way
-  // and rides along with it (it lives inside the translated card), then fades
-  // back out on settle. Driven off the drag offset on the UI thread — no
-  // per-frame React re-render.
-  const grabStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(Math.abs(tx.value), [2, 14], [0, 0.9], Extrapolation.CLAMP),
-  }));
   const distantHintStyle = useAnimatedStyle(() => ({
     opacity: interpolate(tx.value, [0, COMMIT_THRESHOLD], [0, 1], Extrapolation.CLAMP),
   }));
@@ -1916,29 +1950,6 @@ const CircleContactCard = memo(function CircleContactCard({
                   : `Added ${relativeDayLabel(person.lastContactAt)}`}
               </Muted>
             </View>
-            {/* Grip-dots drag affordance revealed while the card is being
-                dragged sideways, so it's obvious the card is grabbable. Fades in
-                with the drag and back out on settle (see `grabStyle`).
-                Decorative — hidden from screen readers (moves happen via swipe or
-                the person detail screen). */}
-            {!selectionMode ? (
-              <Animated.View
-                style={[styles.dragGrip, grabStyle]}
-                pointerEvents="none"
-                accessibilityElementsHidden
-                importantForAccessibility="no-hide-descendants">
-                <View style={styles.dragGripCol}>
-                  <View style={styles.dragGripDot} />
-                  <View style={styles.dragGripDot} />
-                  <View style={styles.dragGripDot} />
-                </View>
-                <View style={styles.dragGripCol}>
-                  <View style={styles.dragGripDot} />
-                  <View style={styles.dragGripDot} />
-                  <View style={styles.dragGripDot} />
-                </View>
-              </Animated.View>
-            ) : null}
           </Pressable>
         </Animated.View>
       </GestureDetector>
@@ -2285,8 +2296,12 @@ const makeStyles = (c: Palette) =>
     cardMeta: {
       fontSize: 12,
     },
-    dragGrip: {
-      paddingLeft: Spacing.sm,
+    undoCluster: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: Spacing.sm,
+    },
+    undoGrip: {
       flexDirection: 'row',
       gap: 3,
       alignItems: 'center',
