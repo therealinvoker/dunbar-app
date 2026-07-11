@@ -1769,10 +1769,10 @@ const PendingMoveRow = memo(function PendingMoveRow({
   const order = useMemo(() => circles.map((v) => v.key), [circles]);
   const view = circleColors[move.to] ?? { color: '#9C948A', tint: '#E3DDD2', label: move.to };
   const label = pendingMoveLabel(move.from, move.to, view.label, order);
-  // Match the header circle title (`activeColor = circleColors[activeKey]?.color
-  // ?? c.faint`): the strip lives in the source circle you're viewing, so its
-  // title color is that circle's ring color — same expression, same fallback.
-  const titleColor = circleColors[move.from]?.color ?? c.faint;
+  // Match the destination label already shown in this strip: the Undo text and
+  // grabber use the destination circle's color (`view.color`, i.e.
+  // `circleColors[move.to]`) so label + Undo + grabber read as one set.
+  const titleColor = view.color ?? c.faint;
   const farther = order.indexOf(move.to) > order.indexOf(move.from);
   const opacity = useSharedValue(1);
   const { dx, gesture: swipe } = useUndoSwipe(pagerRef, move.id, onUndo);
@@ -2073,11 +2073,6 @@ const CircleContactCard = memo(function CircleContactCard({
   // reveal fades in, before the first band boundary).
   const distantRevealKey = reveal?.dir === 1 ? reveal.key : distantKey;
   const closerRevealKey = reveal?.dir === -1 ? reveal.key : closerKey;
-  // The Undo control matches the header circle title (`activeColor =
-  // circleColors[activeKey]?.color ?? c.faint`) — the color of the circle this
-  // card lives in — while the reveal label keeps naming the destination in the
-  // destination's color. Same expression + fallback as the header title.
-  const titleColor = circleColors[person.circle]?.color ?? c.faint;
 
   const cardStyle = useAnimatedStyle(() => ({
     transform: [{ translateX: tx.value + (hintTx ? hintTx.value : 0) }],
@@ -2126,8 +2121,8 @@ const CircleContactCard = memo(function CircleContactCard({
           {/* Optimistic grip + Undo — same cluster as PendingMoveRow so neither
               is delayed until the post-commit strip mounts. */}
           <View style={styles.undoCluster}>
-            <UndoGrip color={titleColor} />
-            <Body style={[styles.hintUndo, { color: titleColor }]}>Undo</Body>
+            <UndoGrip color={circleColors[distantRevealKey]?.color ?? c.faint} />
+            <Body style={[styles.hintUndo, { color: circleColors[distantRevealKey]?.color ?? c.faint }]}>Undo</Body>
           </View>
         </Animated.View>
       ) : null}
@@ -2141,8 +2136,8 @@ const CircleContactCard = memo(function CircleContactCard({
             closerHintStyle,
           ]}>
           <View style={styles.undoCluster}>
-            <UndoGrip color={titleColor} />
-            <Body style={[styles.hintUndo, { color: titleColor }]}>Undo</Body>
+            <UndoGrip color={circleColors[closerRevealKey]?.color ?? c.faint} />
+            <Body style={[styles.hintUndo, { color: circleColors[closerRevealKey]?.color ?? c.faint }]}>Undo</Body>
           </View>
           <Body style={[styles.hintText, { color: circleColors[closerRevealKey]?.color ?? c.ink }]}>
             {`${circleColors[closerRevealKey]?.label ?? closerRevealKey}  ←`}
