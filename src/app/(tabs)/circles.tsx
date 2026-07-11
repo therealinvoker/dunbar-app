@@ -1501,7 +1501,7 @@ const PendingDeleteRow = memo(function PendingDeleteRow({
           Deleted {displayName(del.name)}
         </Body>
         <View style={styles.undoCluster}>
-          <UndoGrip color={c.accent} />
+          <UndoGrip color={c.danger} />
           <GHPressable
             onPress={() => onUndo(del.id)}
             hitSlop={12}
@@ -1595,7 +1595,7 @@ const PendingMoveRow = memo(function PendingMoveRow({
           <>
             <Body style={[styles.pendingLabel, { color: view.color }]}>{label}</Body>
             <View style={styles.undoCluster}>
-              <UndoGrip color={c.accent} />
+              <UndoGrip color={view.color} />
               <GHPressable
                 onPress={() => onUndo(move.id)}
                 hitSlop={12}
@@ -1608,7 +1608,7 @@ const PendingMoveRow = memo(function PendingMoveRow({
         ) : (
           <>
             <View style={styles.undoCluster}>
-              <UndoGrip color={c.accent} />
+              <UndoGrip color={view.color} />
               <GHPressable
                 onPress={() => onUndo(move.id)}
                 hitSlop={12}
@@ -1890,9 +1890,12 @@ const CircleContactCard = memo(function CircleContactCard({
           <Body style={[styles.hintText, { color: circleColors[distantRevealKey]?.color ?? c.ink }]}>
             {`→  ${circleColors[distantRevealKey]?.label ?? distantRevealKey}`}
           </Body>
-          {/* Optimistic Undo label — same layout as PendingMoveRow so it isn't
-              delayed until the post-commit strip mounts. */}
-          <Body style={[styles.hintUndo, { color: c.accent }]}>Undo</Body>
+          {/* Optimistic grip + Undo — same cluster as PendingMoveRow so neither
+              is delayed until the post-commit strip mounts. */}
+          <View style={styles.undoCluster}>
+            <UndoGrip color={circleColors[distantRevealKey]?.color ?? c.ink} />
+            <Body style={[styles.hintUndo, { color: c.accent }]}>Undo</Body>
+          </View>
         </Animated.View>
       ) : null}
       {closerRevealKey ? (
@@ -1904,7 +1907,10 @@ const CircleContactCard = memo(function CircleContactCard({
             { backgroundColor: circleColors[closerRevealKey]?.tint ?? c.surfaceAlt },
             closerHintStyle,
           ]}>
-          <Body style={[styles.hintUndo, { color: c.accent }]}>Undo</Body>
+          <View style={styles.undoCluster}>
+            <UndoGrip color={circleColors[closerRevealKey]?.color ?? c.ink} />
+            <Body style={[styles.hintUndo, { color: c.accent }]}>Undo</Body>
+          </View>
           <Body style={[styles.hintText, { color: circleColors[closerRevealKey]?.color ?? c.ink }]}>
             {`${circleColors[closerRevealKey]?.label ?? closerRevealKey}  ←`}
           </Body>
