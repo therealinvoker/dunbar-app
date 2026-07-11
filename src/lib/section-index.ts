@@ -53,14 +53,19 @@ export function firstNameOf(name: string): string {
   return parts[0] ?? name.trim();
 }
 
+/** The section letter for an already-derived GIVEN name (no re-parsing). */
+function letterOfFirstName(first: string): string {
+  const ch = first.trim().charAt(0).toUpperCase();
+  return ch >= 'A' && ch <= 'Z' ? ch : '#';
+}
+
 /**
  * The section letter for a name: the uppercased first meaningful character of
  * its GIVEN name. Only A–Z are distinct letters; digits, symbols, and anything
  * else bucket under `#` so every section maps onto the A–Z + `#` index bar.
  */
 export function sectionLetter(name: string): string {
-  const ch = firstNameOf(name).trim().charAt(0).toUpperCase();
-  return ch >= 'A' && ch <= 'Z' ? ch : '#';
+  return letterOfFirstName(firstNameOf(name));
 }
 
 /**
@@ -73,11 +78,16 @@ export function buildSectionedRows<T>(
   members: readonly T[],
   getName: (item: T) => string,
 ): SectionedModel<T> {
-  const sorted = [...members].sort((a, b) =>
-    firstNameOf(getName(a)).localeCompare(firstNameOf(getName(b)), undefined, {
-      sensitivity: 'base',
-    }),
-  );
+  // Derive each member's given name (and its section letter) exactly ONCE, then
+  // sort on the cached string. Name parsing is comparatively expensive, so
+  // resolving it up front turns a large circle's cost from O(n log n) parses
+  // (two per comparison) into O(n) — the difference between a smooth reload and
+  // a visible stutter when a >200 circle re-buckets on a store bump.
+  const decorated = members.map((item) => {
+    const first = firstNameOf(getName(item));
+    return { item, first, letter: letterOfFirstName(first) };
+  });
+  decorated.sort((a, b) => a.first.localeCompare(b.first, undefined, { sensitivity: 'base' }));
 
   const rows: SectionRow<T>[] = [];
   const stickyHeaderIndices: number[] = [];
@@ -85,8 +95,7 @@ export function buildSectionedRows<T>(
   const letters: string[] = [];
   let currentLetter: string | null = null;
 
-  for (const item of sorted) {
-    const letter = sectionLetter(getName(item));
+  for (const { item, letter } of decorated) {
     if (letter !== currentLetter) {
       currentLetter = letter;
       const headerIndex = rows.length;

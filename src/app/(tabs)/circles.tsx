@@ -4,6 +4,7 @@ import {
   AccessibilityInfo,
   ActivityIndicator,
   FlatList,
+  type FlatListProps,
   Keyboard,
   type ListRenderItemInfo,
   Pressable,
@@ -488,6 +489,24 @@ export default function Circles() {
     }
     return out;
   }, [byCircle, counts, ORDER]);
+
+  // One stable `getItemLayout` per sectioned circle, closing over that model's
+  // prefix-sum offsets. Rebuilt only when the models do (a membership change),
+  // so scrolling never hands the FlatList a fresh closure — and each list keeps
+  // a stable layout resolver across renders.
+  const sectionedLayouts = useMemo(() => {
+    const out: Record<string, NonNullable<FlatListProps<SectionRow<Person>>['getItemLayout']>> = {};
+    for (const key of ORDER) {
+      const offsets = sectionedByKey[key]?.offsets;
+      if (!offsets) continue;
+      out[key] = (_data, i) => ({
+        length: offsets[i + 1]! - offsets[i]!,
+        offset: offsets[i]!,
+        index: i,
+      });
+    }
+    return out;
+  }, [sectionedByKey, ORDER]);
 
   // Once the deferred hide lands and the person genuinely leaves `people`, forget
   // their id — the row stays gone because the source list no longer contains it,
@@ -1049,6 +1068,19 @@ export default function Circles() {
   // The active page's sectioned model (if it's an over-threshold circle). Drives
   // whether the right-edge paging strip yields the edge to the A-Z index bar.
   const activeSectioned = sectionedByKey[activeKey] ?? null;
+  // Stable jump-to-section handler for the index bar (only the active page's bar
+  // is mounted, so it always drives the active list). Kept out of the render body
+  // so the memoized `AlphabetIndexBar` isn't handed a fresh closure — and so a
+  // scrub can't churn this heavy screen.
+  const handleSelectLetter = useCallback(
+    (letter: string) => {
+      if (!activeSectioned) return;
+      const target = resolveLetterRowIndex(letter, activeSectioned.letterToRowIndex);
+      if (target === null) return;
+      listRefs.current[activeKey]?.scrollToIndex({ index: target, animated: false, viewPosition: 0 });
+    },
+    [activeSectioned, activeKey],
+  );
   // A very faint translucent wash of the active circle color across the whole
   // header. Low alpha (lower still in dark mode) so it never reads bright over
   // a dark background — it just subtly tints whatever base palette is behind.
@@ -1223,19 +1255,19 @@ export default function Circles() {
                         stickyHeaderIndices={sectioned.stickyHeaderIndices}
                         // O(1) layout from the model's prefix-sum offsets (headers
                         // are shorter than person rows), so the huge list can jump
-                        // to any section without measuring.
-                        getItemLayout={(_data, i) => ({
-                          length: sectioned.offsets[i + 1]! - sectioned.offsets[i]!,
-                          offset: sectioned.offsets[i]!,
-                          index: i,
-                        })}
+                        // to any section without measuring. Stable per model so a
+                        // scroll never rebuilds the resolver.
+                        getItemLayout={sectionedLayouts[key]}
                         onScrollToIndexFailed={(info) => {
                           const offset = sectioned.offsets[info.index] ?? info.averageItemLength * info.index;
                           listRefs.current[key]?.scrollToOffset({ offset, animated: false });
                         }}
-                        initialNumToRender={12}
-                        maxToRenderPerBatch={12}
-                        windowSize={9}
+                        // Match the flat list's window so fling batches stay light:
+                        // the sectioned list feeds the biggest circles, and getItemLayout
+                        // already makes section jumps instant regardless of window.
+                        initialNumToRender={10}
+                        maxToRenderPerBatch={10}
+                        windowSize={7}
                         removeClippedSubviews={false}
                         showsVerticalScrollIndicator={false}
                         contentContainerStyle={{
@@ -1248,16 +1280,7 @@ export default function Circles() {
                           letters={sectioned.letters}
                           activeColor={activeColor}
                           pagerRef={pagerRef}
-                          onSelectLetter={(letter) => {
-                            const target = resolveLetterRowIndex(letter, sectioned.letterToRowIndex);
-                            if (target !== null) {
-                              listRefs.current[key]?.scrollToIndex({
-                                index: target,
-                                animated: false,
-                                viewPosition: 0,
-                              });
-                            }
-                          }}
+                          onSelectLetter={handleSelectLetter}
                         />
                       ) : null}
                     </>
