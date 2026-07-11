@@ -4,7 +4,7 @@ import { Platform } from 'react-native';
  * Public invite link. This is the current TestFlight public beta link.
  * TODO: swap for the App Store URL at launch.
  */
-export const INVITE_URL = 'https://testflight.apple.com/join/URj1Fem';
+export const INVITE_URL = 'https://testflight.apple.com/join/URJj1Fem';
 
 /** Subject line used for an email invite. */
 export const INVITE_SUBJECT = "Thought of you — a little app that's helped me stay in touch";
