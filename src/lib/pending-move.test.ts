@@ -158,4 +158,21 @@ describe('pendingHoldRemaining', () => {
 
     expect(remaining).toBe(0);
   });
+
+  // Rapid multi-delete: each pending strip's dissolve is anchored to its OWN
+  // `committedAt`, so several fired in quick succession each schedule on their
+  // own independent hold rather than collapsing onto a single shared timer.
+  it('should schedule each rapid delete independently from its own committedAt', () => {
+    const HOLD = 5000;
+    const FADE = 350;
+    const now = 3000;
+    // Three deletes committed 200ms apart (a quick right-swipe burst).
+    const committedAts = [2000, 2200, 2400];
+
+    const delays = committedAts.map((c) => pendingHoldRemaining(c, HOLD, now) + FADE);
+
+    expect(delays).toEqual([4350, 4550, 4750]);
+    // Distinct schedules — no two strips share a dissolve deadline.
+    expect(new Set(delays).size).toBe(delays.length);
+  });
 });

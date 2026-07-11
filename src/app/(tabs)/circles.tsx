@@ -303,13 +303,6 @@ export default function Circles() {
     () => new Map(),
   );
   const deleteTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
-  useEffect(
-    () => () => {
-      for (const t of deleteTimersRef.current.values()) clearTimeout(t);
-      deleteTimersRef.current.clear();
-    },
-    [],
-  );
 
   // Ids optimistically dropped from the visible lists the instant a Network
   // right-swipe commits, so the card leaves and its siblings glide up without
@@ -700,40 +693,76 @@ export default function Circles() {
     [],
   );
 
-  // Network right-swipe: swap the card for an inline "Deleted · Undo" strip and
-  // DEFER the real hide until it dissolves — so Undo (tapped before then) just
-  // drops the strip and the contact stays put. On dissolve, optimistically drop
-  // the card and run the DB hide (reverting if nothing was hidden). Mirrors the
-  // pending-move confirm strip.
-  const onDelete = useCallback(
-    (p: Person) => {
+  // Finish a pending delete: drop the confirm strip and run the deferred DB
+  // hide, reverting the optimistic removal if nothing was hidden. Fired from the
+  // parent's authoritative per-id timer (below), never the row.
+  const commitPendingDelete = useCallback(
+    (id: string) => {
       setPendingDeletes((prev) => {
+        if (!prev.has(id)) return prev;
         const next = new Map(prev);
-        next.set(p.id, { id: p.id, name: p.name, committedAt: Date.now() });
+        next.delete(id);
         return next;
       });
-      const timers = deleteTimersRef.current;
-      const existing = timers.get(p.id);
-      if (existing) clearTimeout(existing);
-      timers.set(
-        p.id,
-        setTimeout(() => {
-          timers.delete(p.id);
-          setPendingDeletes((prev) => {
-            if (!prev.has(p.id)) return prev;
-            const next = new Map(prev);
-            next.delete(p.id);
-            return next;
-          });
-          removeId(p.id);
-          void hideContactWithUndo(p.id).then((undo) => {
-            if (!undo) restoreId(p.id);
-          });
-        }, PENDING_DELETE_HOLD_MS + PENDING_MOVE_FADE_MS),
-      );
+      removeId(id);
+      void hideContactWithUndo(id).then((undo) => {
+        if (!undo) restoreId(id);
+      });
     },
     [removeId, restoreId],
   );
+
+  // Authoritative dissolve+commit timers, keyed by person id and held in a ref
+  // so they survive re-renders / FlatList row remounts. Mirrors the move strips'
+  // `dismissTimersRef`: the PendingDeleteRow only runs its fade, while the PARENT
+  // owns the deferred hide — each hide is anchored to that delete's `committedAt`
+  // (the same clock the fade resumes from), so a burst of rapid deletes each
+  // dissolves and commits independently on its own ~5s schedule instead of
+  // sharing a wall-clock timer that desyncs from the strip and leaves it stuck.
+  // Reconciled on every change: schedule a hide for each newly-pending id, and
+  // cancel timers for ids that were undone / already committed.
+  useEffect(() => {
+    const timers = deleteTimersRef.current;
+    for (const [id, del] of pendingDeletes) {
+      if (timers.has(id)) continue;
+      const delay = pendingHoldRemaining(del.committedAt, PENDING_DELETE_HOLD_MS) + PENDING_MOVE_FADE_MS;
+      timers.set(
+        id,
+        setTimeout(() => {
+          timers.delete(id);
+          commitPendingDelete(id);
+        }, delay),
+      );
+    }
+    for (const id of [...timers.keys()]) {
+      if (!pendingDeletes.has(id)) {
+        clearTimeout(timers.get(id));
+        timers.delete(id);
+      }
+    }
+  }, [pendingDeletes, commitPendingDelete]);
+
+  useEffect(() => {
+    const timers = deleteTimersRef.current;
+    return () => {
+      for (const t of timers.values()) clearTimeout(t);
+      timers.clear();
+    };
+  }, []);
+
+  // Network right-swipe: swap the card for an inline "Deleted · Undo" strip and
+  // DEFER the real hide until it dissolves — so Undo (tapped before then) just
+  // drops the strip and the contact stays put. Registering the strip with a
+  // `committedAt` anchor is all this does; the reconciling timer above owns the
+  // per-id dissolve/commit. Mirrors the pending-move confirm strip.
+  const onDelete = useCallback((p: Person) => {
+    const committedAt = Date.now();
+    setPendingDeletes((prev) => {
+      const next = new Map(prev);
+      next.set(p.id, { id: p.id, name: p.name, committedAt });
+      return next;
+    });
+  }, []);
 
   // Undo a pending delete before it dissolves: cancel the hide timer and drop
   // the strip. The contact was never removed, so it just reappears as a card.
