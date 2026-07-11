@@ -100,6 +100,12 @@ const PENDING_MOVE_HOLD_MS = 1400;
 /** Fade + height collapse duration for the pending-move confirm strip. */
 const PENDING_MOVE_FADE_MS = 350;
 /**
+ * How long the delete confirm strip stays fully visible before dissolving.
+ * Longer than the move hold so there's comfortable time to tap Undo on a
+ * destructive action.
+ */
+const PENDING_DELETE_HOLD_MS = 5000;
+/**
  * How long the confirm strip shows an "Undoing…" loader after Undo is tapped —
  * covers the coalesced circle re-write + list reload so the strip only swaps
  * back to the real card once the person is actually back in their circle.
@@ -723,7 +729,7 @@ export default function Circles() {
           void hideContactWithUndo(p.id).then((undo) => {
             if (!undo) restoreId(p.id);
           });
-        }, PENDING_MOVE_HOLD_MS + PENDING_MOVE_FADE_MS),
+        }, PENDING_DELETE_HOLD_MS + PENDING_MOVE_FADE_MS),
       );
     },
     [removeId, restoreId],
@@ -1650,7 +1656,7 @@ const PendingDeleteRow = memo(function PendingDeleteRow({
   const opacity = useSharedValue(1);
 
   useEffect(() => {
-    const remaining = pendingHoldRemaining(del.committedAt, PENDING_MOVE_HOLD_MS);
+    const remaining = pendingHoldRemaining(del.committedAt, PENDING_DELETE_HOLD_MS);
     const fade = () => {
       opacity.value = withTiming(0, { duration: PENDING_MOVE_FADE_MS });
     };
