@@ -1415,33 +1415,31 @@ function useUndoSwipe(
 
 /**
  * Grip-dots affordance for the undo strips, sitting just before the "Undo"
- * label to hint the strip is swipeable. Subtle at rest and intensifies as the
- * strip is dragged (driven off the swipe `dx` on the UI thread — no per-frame
- * React re-render). Decorative — hidden from screen readers (the strip already
- * exposes its swipe/tap Undo affordance via `accessibilityLabel`).
+ * label to hint the strip is swipeable. Rendered immediately at full opacity so
+ * it never fades in, and tinted `color` to match its strip's Undo control.
+ * Decorative — hidden from screen readers (the strip already exposes its
+ * swipe/tap Undo affordance via `accessibilityLabel`).
  */
-const UndoGrip = memo(function UndoGrip({ dx }: { dx: SharedValue<number> }) {
+const UndoGrip = memo(function UndoGrip({ color }: { color: string }) {
   const styles = useThemedStyles(makeStyles);
-  const gripStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(Math.abs(dx.value), [0, 14], [0.4, 0.9], Extrapolation.CLAMP),
-  }));
+  const dot = [styles.dragGripDot, { backgroundColor: color }];
   return (
-    <Animated.View
-      style={[styles.undoGrip, gripStyle]}
+    <View
+      style={styles.undoGrip}
       pointerEvents="none"
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants">
       <View style={styles.dragGripCol}>
-        <View style={styles.dragGripDot} />
-        <View style={styles.dragGripDot} />
-        <View style={styles.dragGripDot} />
+        <View style={dot} />
+        <View style={dot} />
+        <View style={dot} />
       </View>
       <View style={styles.dragGripCol}>
-        <View style={styles.dragGripDot} />
-        <View style={styles.dragGripDot} />
-        <View style={styles.dragGripDot} />
+        <View style={dot} />
+        <View style={dot} />
+        <View style={dot} />
       </View>
-    </Animated.View>
+    </View>
   );
 });
 
@@ -1503,7 +1501,7 @@ const PendingDeleteRow = memo(function PendingDeleteRow({
           Deleted {displayName(del.name)}
         </Body>
         <View style={styles.undoCluster}>
-          <UndoGrip dx={dx} />
+          <UndoGrip color={c.accent} />
           <GHPressable
             onPress={() => onUndo(del.id)}
             hitSlop={12}
@@ -1597,7 +1595,7 @@ const PendingMoveRow = memo(function PendingMoveRow({
           <>
             <Body style={[styles.pendingLabel, { color: view.color }]}>{label}</Body>
             <View style={styles.undoCluster}>
-              <UndoGrip dx={dx} />
+              <UndoGrip color={c.accent} />
               <GHPressable
                 onPress={() => onUndo(move.id)}
                 hitSlop={12}
@@ -1610,7 +1608,7 @@ const PendingMoveRow = memo(function PendingMoveRow({
         ) : (
           <>
             <View style={styles.undoCluster}>
-              <UndoGrip dx={dx} />
+              <UndoGrip color={c.accent} />
               <GHPressable
                 onPress={() => onUndo(move.id)}
                 hitSlop={12}
