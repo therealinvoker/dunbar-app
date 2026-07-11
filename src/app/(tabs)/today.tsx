@@ -7,6 +7,7 @@ import Animated, {
   useAnimatedStyle,
   useSharedValue,
   withTiming,
+  type SharedValue,
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -56,6 +57,40 @@ type DeckItem =
   | { key: string; kind: 'person'; person: Person }
   | { key: 'caught-up'; kind: 'caughtUp' }
   | { key: 'all-done'; kind: 'end' };
+
+type PagerDotProps = {
+  index: number;
+  /** dots stop tracking past the caught-up card (the feed beyond is infinite) */
+  cap: number;
+  /** live page — written by the pan gesture on the UI thread */
+  reportedPage: SharedValue<number>;
+  activeColor: string;
+  idleColor: string;
+};
+
+/**
+ * One pager dot, styled entirely on the UI thread from the live page shared
+ * value. Keeping the dots off React state is what lets the pan gesture defer
+ * `setPage` to gesture end without the dots going stale mid-drag.
+ */
+function PagerDot({ index, cap, reportedPage, activeColor, idleColor }: PagerDotProps) {
+  const style = useAnimatedStyle(() => {
+    const active = Math.min(reportedPage.value, cap) === index;
+    return {
+      backgroundColor: active ? activeColor : idleColor,
+      width: active ? 22 : 8,
+    };
+  });
+  return <Animated.View style={[pagerDotStyles.dot, style]} />;
+}
+
+const pagerDotStyles = StyleSheet.create({
+  dot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+  },
+});
 
 export default function Today() {
   const styles = useThemedStyles(makeStyles);
@@ -315,6 +350,9 @@ export default function Today() {
   const tx = useSharedValue(0);
   const startTx = useSharedValue(0);
   const reportedPage = useSharedValue(0);
+  // The page React last mounted the render window around; lets a long
+  // multi-page drag wake React just often enough to keep cards mounted.
+  const mountedPage = useSharedValue(0);
 
   // Reset to the first card when a new calendar day rolls the deck over.
   const prevDay = useRef(today);
@@ -365,6 +403,8 @@ export default function Today() {
         .onStart(() => {
           // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
           startTx.value = tx.value;
+          // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
+          mountedPage.value = Math.round(-tx.value / W);
         })
         .onUpdate((e) => {
           // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
@@ -373,7 +413,16 @@ export default function Today() {
           if (live !== reportedPage.value) {
             // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
             reportedPage.value = live;
-            runOnJS(setPage)(live);
+            // Live page tracking stays on the UI thread (the dots read
+            // `reportedPage` directly). React only wakes mid-drag when a LONG
+            // drag is about to out-run the ±RENDER_WINDOW mounted window —
+            // a normal one-page swipe defers all re-rendering to onEnd, so
+            // nothing mounts or re-renders while the finger is down.
+            if (Math.abs(live - mountedPage.value) >= RENDER_WINDOW) {
+              // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
+              mountedPage.value = live;
+              runOnJS(setPage)(live);
+            }
           }
         })
         .onEnd((e) => {
@@ -388,7 +437,7 @@ export default function Today() {
           if (target !== reportedPage.value) reportedPage.value = target;
           runOnJS(setPage)(target);
         }),
-    [N, W, tx, startTx, reportedPage],
+    [N, W, tx, startTx, reportedPage, mountedPage],
   );
 
   const rowStyle = useAnimatedStyle(() => ({ transform: [{ translateX: tx.value }] }));
@@ -479,14 +528,13 @@ export default function Today() {
         {/* Dots track the bounded daily run up to the caught-up card; the feed
             beyond it is infinite, so the caught-up dot stays lit while exploring. */}
         {deck.slice(0, caughtUpIndex + 1).map((item, i) => (
-          <View
+          <PagerDot
             key={item.key}
-            style={[
-              styles.dot,
-              i === Math.min(safePage, caughtUpIndex)
-                ? { backgroundColor: c.accent, width: 22 }
-                : { backgroundColor: c.faintest },
-            ]}
+            index={i}
+            cap={caughtUpIndex}
+            reportedPage={reportedPage}
+            activeColor={c.accent}
+            idleColor={c.faintest}
           />
         ))}
       </View>
@@ -550,10 +598,5 @@ const makeStyles = (c: Palette) =>
       alignItems: 'center',
       gap: 7,
       paddingTop: Spacing.lg,
-    },
-    dot: {
-      width: 8,
-      height: 8,
-      borderRadius: 4,
     },
   });

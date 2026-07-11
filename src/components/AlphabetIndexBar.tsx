@@ -55,17 +55,26 @@ export const AlphabetIndexBar = memo(function AlphabetIndexBar({
   const isDark = useIsDark();
 
   const present = useMemo(() => new Set(letters), [letters]);
-  const barHeightRef = useRef(0);
   const lastIndexRef = useRef(-1);
   const [bubbleLetter, setBubbleLetter] = useState('');
   const bubbleProgress = useSharedValue(0);
+  // Written on layout (JS), read per-frame by the scrub worklet (UI thread).
+  const barHeight = useSharedValue(0);
+  // UI-thread copy of the letter-change throttle, so a scrub only hops to the
+  // JS thread when the finger actually crosses into a new letter (~5/s) rather
+  // than on every pan frame (~60-120/s) with most hops discarded on arrival.
+  const lastIndexSV = useSharedValue(-1);
 
-  const onLayout = useCallback((e: LayoutChangeEvent) => {
-    barHeightRef.current = e.nativeEvent.layout.height;
-  }, []);
+  const onLayout = useCallback(
+    (e: LayoutChangeEvent) => {
+      barHeight.value = e.nativeEvent.layout.height;
+    },
+    [barHeight],
+  );
 
   // Throttle to letter changes: only the first crossing into a new index fires
-  // the callback, the haptic tick, and the bubble update.
+  // the callback, the haptic tick, and the bubble update. (The ref check also
+  // dedupes a tap immediately followed by a scrub of the same letter.)
   const selectIndex = useCallback(
     (index: number) => {
       const clamped = Math.max(0, Math.min(ALPHABET.length - 1, index));
@@ -79,15 +88,6 @@ export const AlphabetIndexBar = memo(function AlphabetIndexBar({
     [onSelectLetter],
   );
 
-  const selectAtY = useCallback(
-    (y: number) => {
-      const height = barHeightRef.current;
-      if (height <= 0) return;
-      selectIndex(Math.floor((y / height) * ALPHABET.length));
-    },
-    [selectIndex],
-  );
-
   const selectLetter = useCallback(
     (letter: string) => {
       selectIndex(ALPHABET.indexOf(letter));
@@ -99,6 +99,21 @@ export const AlphabetIndexBar = memo(function AlphabetIndexBar({
     lastIndexRef.current = -1;
   }, []);
 
+  // Map finger-Y → letter index and throttle ON THE UI THREAD; only a genuine
+  // letter change crosses to JS.
+  const scrubTo = useCallback(
+    (y: number) => {
+      'worklet';
+      const h = barHeight.value;
+      if (h <= 0) return;
+      const idx = Math.max(0, Math.min(ALPHABET.length - 1, Math.floor((y / h) * ALPHABET.length)));
+      if (idx === lastIndexSV.value) return;
+      lastIndexSV.value = idx;
+      runOnJS(selectIndex)(idx);
+    },
+    [barHeight, lastIndexSV, selectIndex],
+  );
+
   const pan = useMemo(
     () =>
       Gesture.Pan()
@@ -106,16 +121,17 @@ export const AlphabetIndexBar = memo(function AlphabetIndexBar({
         .activeOffsetY([-6, 6])
         .onBegin((e) => {
           bubbleProgress.value = withTiming(1, { duration: 90 });
-          runOnJS(selectAtY)(e.y);
+          scrubTo(e.y);
         })
         .onUpdate((e) => {
-          runOnJS(selectAtY)(e.y);
+          scrubTo(e.y);
         })
         .onFinalize(() => {
           bubbleProgress.value = withTiming(0, { duration: 160 });
+          lastIndexSV.value = -1;
           runOnJS(endScrub)();
         }),
-    [pagerRef, bubbleProgress, selectAtY, endScrub],
+    [pagerRef, bubbleProgress, scrubTo, lastIndexSV, endScrub],
   );
 
   const bubbleStyle = useAnimatedStyle(() => ({
