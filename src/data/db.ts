@@ -16,6 +16,13 @@ export const expoDb = isWeb
   ? null
   : openDatabaseSync(DATABASE_NAME, { enableChangeListener: true });
 
+// WAL + NORMAL cuts the per-statement commit cost several-fold. Bulk paths
+// batch statements into transactions on top of this, but plenty of single-row
+// writes (touchpoints, settings) still benefit.
+if (expoDb) {
+  expoDb.execSync('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;');
+}
+
 export const db = expoDb ? drizzle(expoDb, { schema }) : null;
 
 export const hasDatabase = db !== null;

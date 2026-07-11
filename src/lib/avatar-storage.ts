@@ -105,6 +105,12 @@ export async function persistContactPhoto(
     const data = parseDataImageUri(trimmed);
     if (data) {
       const dest = new File(dir, `${safeId}.${data.ext}`);
+      // Re-imports hand us the same photo again; a decoded-size match means the
+      // persisted copy is already current, so skip the rewrite. (Same-size
+      // different-bytes is possible but vanishingly rare for photos.)
+      const padding = data.base64.endsWith('==') ? 2 : data.base64.endsWith('=') ? 1 : 0;
+      const decodedSize = Math.floor(data.base64.length / 4) * 3 - padding;
+      if (dest.exists && dest.size === decodedSize) return dest.uri;
       if (dest.exists) dest.delete();
       dest.create();
       dest.write(data.base64, { encoding: 'base64' });
@@ -113,8 +119,12 @@ export async function persistContactPhoto(
 
     const ext = extensionFromPhotoUri(trimmed);
     const dest = new File(dir, `${safeId}.${ext}`);
-    if (dest.exists) dest.delete();
     const source = new File(trimmed);
+    // Every sync hands us a FRESH cache path even when the photo is unchanged.
+    // A byte-size match with the already-persisted copy means the delete+copy
+    // below would be pure waste (2,000 photos × every daily sync), so skip it.
+    if (dest.exists && dest.size !== null && dest.size === source.size) return dest.uri;
+    if (dest.exists) dest.delete();
     await source.copy(dest);
     return dest.uri;
   } catch {

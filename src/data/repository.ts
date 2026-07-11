@@ -5,7 +5,7 @@ import { getCirclesSync, setCircleCadenceDays } from '@/data/circles';
 import { db, expoDb } from '@/data/db';
 import * as schema from '@/data/schema';
 import { PEOPLE, NEW_FRIENDS } from '@/data/mock';
-import { bumpVersion, runBatched } from '@/data/store';
+import { bumpVersion, getVersion, runBatched } from '@/data/store';
 import type { Cadence, Channel, NewFriend, Person, Touchpoint } from '@/data/types';
 import { isEphemeralContactPhotoUri, persistContactPhoto } from '@/lib/avatar-storage';
 import { scoreRecomputeFraction } from '@/lib/contacts-import-progress';
@@ -182,7 +182,7 @@ function mockPeople(): Person[] {
   return PEOPLE.map((p) => ({ ...p, touchpoints: [] }));
 }
 
-export async function listPeople(): Promise<Person[]> {
+async function queryPeople(): Promise<Person[]> {
   if (!db) return mockPeople();
   const now = Date.now();
   const cadenceDays = getCadenceDaysSync();
@@ -190,6 +190,25 @@ export async function listPeople(): Promise<Person[]> {
   // (Today, Circles, cross-circle search, Insights).
   const rows = db.select().from(schema.people).where(eq(schema.people.hidden, 0)).all();
   return rows.map((r) => rowToPerson(r, now, cadenceDays));
+}
+
+/**
+ * Share ONE full-table scan per store version across every consumer. All four
+ * tabs stay mounted under js-tabs, so a single version bump used to trigger
+ * 4-5 independent scans + `rowToPerson` maps (usePeople on Circles, Today's
+ * hook pair, getInsights, listDrifting) — 150-400ms of redundant JS per write
+ * at a few thousand contacts. Same per-version-promise pattern as
+ * `findDuplicateCandidatesShared`. Consumers must not mutate the shared array
+ * in place (every current consumer filters/spreads before sorting).
+ */
+let peopleCache: { version: number; promise: Promise<Person[]> } | null = null;
+
+export async function listPeople(): Promise<Person[]> {
+  const version = getVersion();
+  if (peopleCache?.version === version) return peopleCache.promise;
+  const promise = queryPeople();
+  peopleCache = { version, promise };
+  return promise;
 }
 
 /**
@@ -882,6 +901,15 @@ export function hasEphemeralContactPhotos(): boolean {
   return rows.some((r) => isEphemeralContactPhotoUri(r.photoUri));
 }
 
+/** Max ids per IN(...) preload query — safely under SQLite's 999-variable cap. */
+const SQL_IN_CHUNK = 400;
+/**
+ * Rows per bulk-import write transaction. Batching turns one journal commit +
+ * fsync PER ROW into one per chunk; the chunk stays small enough that the
+ * synchronous transaction never holds the JS thread long enough to drop input.
+ */
+const IMPORT_TX_CHUNK = 250;
+
 /** Bulk add imported contacts as Network people (skips ids that already exist). */
 export async function bulkAddPeople(
   entries: {
@@ -896,7 +924,9 @@ export async function bulkAddPeople(
   }[],
   onProgress?: (fraction: number) => void,
 ): Promise<number> {
-  if (!db || entries.length === 0) return 0;
+  const database = db;
+  const rawDb = expoDb;
+  if (!database || !rawDb || entries.length === 0) return 0;
   const now = Date.now();
   const suppressed = suppressedKeySet();
   let added = 0;
@@ -904,82 +934,117 @@ export async function bulkAddPeople(
   // without a bump, `usePeople` keeps the stale `photoUri` (or initials) until
   // some unrelated write happens.
   let refreshed = 0;
-  // Yield + report often enough that photo-persist AND sync DB writes on large
-  // books don't monopolize the JS thread (Done / back must stay tappable).
-  const PROGRESS_EVERY = 20;
-  const YIELD_EVERY = 15;
   const total = entries.length;
-  for (let i = 0; i < entries.length; i++) {
-    const e = entries[i];
-    const note = e.note?.trim() || undefined;
-    // Keep the raw name as-is; sanitize the provided email (strip any bracket
-    // wrapper) and only fall back to an email embedded in the name when the
-    // source gave us no usable dedicated email.
-    const email = normalizeEmail(e.email) ?? extractEmbeddedEmail(e.name).email ?? null;
+
+  // Preload every already-imported row's photo/note in a few IN(...) queries so
+  // the loop below never does a per-row existence SELECT. Also serves as the
+  // insert-vs-refresh branch: absent from the map ⇒ new person.
+  const existingById = new Map<string, { photoUri: string | null; contactNote: string | null }>();
+  for (let i = 0; i < entries.length; i += SQL_IN_CHUNK) {
+    const ids = entries.slice(i, i + SQL_IN_CHUNK).map((e) => e.id);
+    const rows = database
+      .select({
+        id: schema.people.id,
+        photoUri: schema.people.photoUri,
+        contactNote: schema.people.contactNote,
+      })
+      .from(schema.people)
+      .where(inArray(schema.people.id, ids))
+      .all();
+    for (const row of rows) {
+      existingById.set(row.id, { photoUri: row.photoUri, contactNote: row.contactNote });
+    }
+  }
+
+  for (let start = 0; start < entries.length; start += IMPORT_TX_CHUNK) {
+    const chunk = entries.slice(start, start + IMPORT_TX_CHUNK);
     // Persist cache/data URIs into the document dir before writing SQLite so
     // avatars survive iOS cache eviction. Failures yield undefined (never store
-    // a raw cache path).
-    const photoUri = e.photoUri ? await persistContactPhoto(e.photoUri, e.id) : undefined;
-    const result = db
-      .insert(schema.people)
-      .values({
-        id: e.id,
-        name: e.name,
-        initials: initialsFromName(e.name),
-        circle: 'network',
-        cadence: cadenceWordFor('network'),
-        channelLabel: 'from Contacts',
-        phone: e.phone ? toE164(e.phone) : null,
-        email,
-        photoUri: photoUri ?? null,
-        contactNote: note ?? null,
-        inContacts: 1,
-        lastContactAt: e.lastContactAt ?? now,
-        source: 'contacts',
-        createdAt: now,
-      })
-      .onConflictDoNothing()
-      .run();
-    if (result.changes > 0) {
-      added += 1;
-      // Re-hide a permanently-removed person the moment they're re-imported —
-      // only on a strong phone/email match, never a bare shared name.
-      if (anyStrongKeySuppressed(suppressed, { name: e.name, phone: e.phone, email })) {
-        db.update(schema.people).set({ hidden: 1 }).where(eq(schema.people.id, e.id)).run();
-      }
-    } else {
-      // Existing row: refresh the photo (and note) from the device when they
-      // actually changed. INSERT-or-ignore skips the row above, so without this
-      // a contact's photo that changed/was added after the first import would
-      // stay stale forever. Never clobbers a stored value with an empty import,
-      // and does nothing when nothing changed (so a re-sync of an unchanged
-      // address book writes nothing).
-      const existing = db
-        .select({ photoUri: schema.people.photoUri, contactNote: schema.people.contactNote })
-        .from(schema.people)
-        .where(eq(schema.people.id, e.id))
-        .get();
-      if (existing) {
-        const updates = contactReimportUpdates(existing, { photoUri, note });
-        if (Object.keys(updates).length > 0) {
-          db.update(schema.people).set(updates).where(eq(schema.people.id, e.id)).run();
-          refreshed += 1;
+    // a raw cache path). Async file I/O — must happen OUTSIDE the synchronous
+    // transaction below; each await also naturally yields the JS thread so
+    // Done / back stay tappable on large books.
+    const photoUris: (string | undefined)[] = [];
+    for (let j = 0; j < chunk.length; j++) {
+      const e = chunk[j];
+      photoUris[j] = e.photoUri ? await persistContactPhoto(e.photoUri, e.id) : undefined;
+    }
+    // One transaction per chunk: SQLite commits (journal + fsync) once per ~250
+    // rows instead of once per row — the difference between a 30s and a 2s
+    // import on a large address book.
+    rawDb.withTransactionSync(() => {
+      for (let j = 0; j < chunk.length; j++) {
+        const e = chunk[j];
+        const note = e.note?.trim() || undefined;
+        // Keep the raw name as-is; sanitize the provided email (strip any
+        // bracket wrapper) and only fall back to an email embedded in the name
+        // when the source gave us no usable dedicated email.
+        const email = normalizeEmail(e.email) ?? extractEmbeddedEmail(e.name).email ?? null;
+        const photoUri = photoUris[j];
+        const existing = existingById.get(e.id);
+        if (!existing) {
+          // onConflictDoNothing stays as a belt-and-braces guard for a repeated
+          // id WITHIN this batch (the preload can't see uncommitted siblings).
+          const result = database
+            .insert(schema.people)
+            .values({
+              id: e.id,
+              name: e.name,
+              initials: initialsFromName(e.name),
+              circle: 'network',
+              cadence: cadenceWordFor('network'),
+              channelLabel: 'from Contacts',
+              phone: e.phone ? toE164(e.phone) : null,
+              email,
+              photoUri: photoUri ?? null,
+              contactNote: note ?? null,
+              inContacts: 1,
+              lastContactAt: e.lastContactAt ?? now,
+              source: 'contacts',
+              createdAt: now,
+            })
+            .onConflictDoNothing()
+            .run();
+          if (result.changes > 0) {
+            added += 1;
+            existingById.set(e.id, { photoUri: photoUri ?? null, contactNote: note ?? null });
+            // Re-hide a permanently-removed person the moment they're
+            // re-imported — only on a strong phone/email match, never a bare
+            // shared name.
+            if (anyStrongKeySuppressed(suppressed, { name: e.name, phone: e.phone, email })) {
+              database
+                .update(schema.people)
+                .set({ hidden: 1 })
+                .where(eq(schema.people.id, e.id))
+                .run();
+            }
+          }
+        } else {
+          // Existing row: refresh the photo (and note) from the device when
+          // they actually changed — without this a contact's photo that
+          // changed/was added after the first import would stay stale forever.
+          // Never clobbers a stored value with an empty import, and does
+          // nothing when nothing changed (so a re-sync of an unchanged address
+          // book writes nothing).
+          const updates = contactReimportUpdates(existing, { photoUri, note });
+          if (Object.keys(updates).length > 0) {
+            database.update(schema.people).set(updates).where(eq(schema.people.id, e.id)).run();
+            existingById.set(e.id, {
+              photoUri: updates.photoUri ?? existing.photoUri,
+              contactNote: updates.contactNote ?? existing.contactNote,
+            });
+            refreshed += 1;
+          }
         }
       }
-    }
-    const done = i + 1;
-    if (done === total || done % PROGRESS_EVERY === 0) {
-      onProgress?.(done / total);
-    }
-    // Always yield periodically — even entries without photos do sync SQLite
-    // writes that otherwise stall the UI for seconds on large books.
-    if (done % YIELD_EVERY === 0) {
-      await new Promise((res) => setTimeout(res, 0));
-    }
+    });
+    onProgress?.(Math.min(start + chunk.length, total) / total);
+    // Yield between chunks so the UI can paint the progress it was just given.
+    await new Promise((res) => setTimeout(res, 0));
   }
   // Backfill the contact flag for rows imported before this column existed, so
   // a re-import scores long-standing contacts correctly.
-  db.update(schema.people)
+  database
+    .update(schema.people)
     .set({ inContacts: 1 })
     .where(eq(schema.people.source, 'contacts'))
     .run();
@@ -1017,13 +1082,26 @@ export type SpreadsheetPerson = {
 export async function importSpreadsheetPeople(
   rows: SpreadsheetPerson[],
 ): Promise<{ added: number; updated: number }> {
-  if (!db || rows.length === 0) return { added: 0, updated: 0 };
   const database = db;
+  const rawDb = expoDb;
+  if (!database || !rawDb || rows.length === 0) return { added: 0, updated: 0 };
   const now = Date.now();
   const suppressed = suppressedKeySet();
   let added = 0;
   let updated = 0;
 
+  // Derive ids/fields for every usable row up front (pure string work), so the
+  // write phase below is a straight run over prepared entries.
+  type Prepared = {
+    id: string;
+    name: string;
+    display: string;
+    email?: string;
+    phone?: string;
+    messageCount: number;
+    lastContactAt?: number;
+  };
+  const prepared: Prepared[] = [];
   for (const r of rows) {
     const name = r.name.trim();
     // Sanitize the email cell (strip any `Display Name <addr>` / bracket
@@ -1036,79 +1114,155 @@ export async function importSpreadsheetPeople(
 
     const basis =
       email ?? phone?.replace(/[^0-9+]/g, '') ?? name.toLowerCase().replace(/\s+/g, '_');
-    const id = `imp_${basis}`;
     const display = name || email?.split('@')[0] || phone || 'Contact';
     // Drop "phone-number-as-name" rows the Messages/SMS import creates when a
     // number never resolved to a saved contact (e.g. "16042395733"). They carry
     // no name signal and only clog the Network triage inbox. Entries that DID
     // resolve to a real name (any letter present) fall through and import.
     if (isNumericOnlyName(display)) continue;
-    const messageCount = r.messageCount && r.messageCount > 0 ? Math.round(r.messageCount) : 0;
-    const hasLastContact = typeof r.lastContactAt === 'number' && r.lastContactAt > 0;
+    prepared.push({
+      id: `imp_${basis}`,
+      name,
+      display,
+      email,
+      phone,
+      messageCount: r.messageCount && r.messageCount > 0 ? Math.round(r.messageCount) : 0,
+      lastContactAt:
+        typeof r.lastContactAt === 'number' && r.lastContactAt > 0 ? r.lastContactAt : undefined,
+    });
+  }
 
-    const existing = database.select().from(schema.people).where(eq(schema.people.id, id)).get();
-    if (existing) {
-      // Re-import / multi-source safe: keep the strongest message signal and the
-      // most recent contact, and backfill any contact detail we didn't have.
-      const nextMessageCount = Math.max(existing.messageCount, messageCount);
-      const nextLastContact = hasLastContact
-        ? Math.max(existing.lastContactAt, r.lastContactAt as number)
-        : existing.lastContactAt;
-      // The stored anchor is real once a real date wins (or already was real).
-      const nextAnchorReal =
-        existing.contactAnchorReal ||
-        (hasLastContact && (r.lastContactAt as number) >= existing.lastContactAt)
-          ? 1
-          : 0;
-      const changed =
-        nextMessageCount !== existing.messageCount ||
-        nextLastContact !== existing.lastContactAt ||
-        nextAnchorReal !== existing.contactAnchorReal ||
-        (!existing.email && !!email) ||
-        (!existing.phone && !!phone);
-      if (changed) {
-        database
-          .update(schema.people)
-          .set({
-            messageCount: nextMessageCount,
-            lastContactAt: nextLastContact,
-            contactAnchorReal: nextAnchorReal,
-            email: existing.email ?? email ?? null,
-            phone: existing.phone ?? phone ?? null,
-          })
-          .where(eq(schema.people.id, id))
-          .run();
-        updated += 1;
-      }
-      continue;
-    }
-
-    database
-      .insert(schema.people)
-      .values({
-        id,
-        name: display,
-        initials: initialsFromName(display),
-        circle: 'network',
-        cadence: cadenceWordFor('network'),
-        channelLabel: 'from Spreadsheet',
-        email,
-        phone,
-        messageCount,
-        inContacts: 1,
-        lastContactAt: hasLastContact ? (r.lastContactAt as number) : now,
-        // Real when the row supplied a contact date; otherwise a placeholder.
-        contactAnchorReal: hasLastContact ? 1 : 0,
-        source: 'import',
-        createdAt: now,
+  // Preload the signal fields of every row we might merge into, in a few
+  // IN(...) queries instead of one SELECT per spreadsheet row. Kept up to date
+  // as the loop inserts/merges, so repeated ids WITHIN one upload (multi-source
+  // exports) fold together exactly like a re-upload would.
+  type ExistingSignals = {
+    messageCount: number;
+    lastContactAt: number;
+    contactAnchorReal: number;
+    email: string | null;
+    phone: string | null;
+  };
+  const existingById = new Map<string, ExistingSignals>();
+  const uniqueIds = [...new Set(prepared.map((p) => p.id))];
+  for (let i = 0; i < uniqueIds.length; i += SQL_IN_CHUNK) {
+    const ids = uniqueIds.slice(i, i + SQL_IN_CHUNK);
+    const found = database
+      .select({
+        id: schema.people.id,
+        messageCount: schema.people.messageCount,
+        lastContactAt: schema.people.lastContactAt,
+        contactAnchorReal: schema.people.contactAnchorReal,
+        email: schema.people.email,
+        phone: schema.people.phone,
       })
-      .run();
-    added += 1;
-    // Re-hide a permanently-removed person the moment they're re-imported —
-    // only on a strong phone/email match, never a bare shared name.
-    if (anyStrongKeySuppressed(suppressed, { name, email, phone })) {
-      database.update(schema.people).set({ hidden: 1 }).where(eq(schema.people.id, id)).run();
+      .from(schema.people)
+      .where(inArray(schema.people.id, ids))
+      .all();
+    for (const row of found) {
+      existingById.set(row.id, {
+        messageCount: row.messageCount,
+        lastContactAt: row.lastContactAt,
+        contactAnchorReal: row.contactAnchorReal,
+        email: row.email,
+        phone: row.phone,
+      });
     }
+  }
+
+  // Chunked transactions with a yield between chunks: one journal commit per
+  // ~250 rows instead of per row, and the JS thread comes up for air so the
+  // import screen stays responsive on multi-thousand-row uploads.
+  for (let start = 0; start < prepared.length; start += IMPORT_TX_CHUNK) {
+    const chunk = prepared.slice(start, start + IMPORT_TX_CHUNK);
+    rawDb.withTransactionSync(() => {
+      for (const p of chunk) {
+        const hasLastContact = p.lastContactAt !== undefined;
+        const existing = existingById.get(p.id);
+        if (existing) {
+          // Re-import / multi-source safe: keep the strongest message signal
+          // and the most recent contact, and backfill any contact detail we
+          // didn't have.
+          const nextMessageCount = Math.max(existing.messageCount, p.messageCount);
+          const nextLastContact = hasLastContact
+            ? Math.max(existing.lastContactAt, p.lastContactAt as number)
+            : existing.lastContactAt;
+          // The stored anchor is real once a real date wins (or already was real).
+          const nextAnchorReal =
+            existing.contactAnchorReal ||
+            (hasLastContact && (p.lastContactAt as number) >= existing.lastContactAt)
+              ? 1
+              : 0;
+          const nextEmail = existing.email ?? p.email ?? null;
+          const nextPhone = existing.phone ?? p.phone ?? null;
+          const changed =
+            nextMessageCount !== existing.messageCount ||
+            nextLastContact !== existing.lastContactAt ||
+            nextAnchorReal !== existing.contactAnchorReal ||
+            (!existing.email && !!p.email) ||
+            (!existing.phone && !!p.phone);
+          if (changed) {
+            database
+              .update(schema.people)
+              .set({
+                messageCount: nextMessageCount,
+                lastContactAt: nextLastContact,
+                contactAnchorReal: nextAnchorReal,
+                email: nextEmail,
+                phone: nextPhone,
+              })
+              .where(eq(schema.people.id, p.id))
+              .run();
+            existingById.set(p.id, {
+              messageCount: nextMessageCount,
+              lastContactAt: nextLastContact,
+              contactAnchorReal: nextAnchorReal,
+              email: nextEmail,
+              phone: nextPhone,
+            });
+            updated += 1;
+          }
+          continue;
+        }
+
+        const insertLastContact = hasLastContact ? (p.lastContactAt as number) : now;
+        // Real when the row supplied a contact date; otherwise a placeholder.
+        const insertAnchorReal = hasLastContact ? 1 : 0;
+        database
+          .insert(schema.people)
+          .values({
+            id: p.id,
+            name: p.display,
+            initials: initialsFromName(p.display),
+            circle: 'network',
+            cadence: cadenceWordFor('network'),
+            channelLabel: 'from Spreadsheet',
+            email: p.email,
+            phone: p.phone,
+            messageCount: p.messageCount,
+            inContacts: 1,
+            lastContactAt: insertLastContact,
+            contactAnchorReal: insertAnchorReal,
+            source: 'import',
+            createdAt: now,
+          })
+          .run();
+        added += 1;
+        existingById.set(p.id, {
+          messageCount: p.messageCount,
+          lastContactAt: insertLastContact,
+          contactAnchorReal: insertAnchorReal,
+          email: p.email ?? null,
+          phone: p.phone ?? null,
+        });
+        // Re-hide a permanently-removed person the moment they're re-imported —
+        // only on a strong phone/email match, never a bare shared name.
+        if (anyStrongKeySuppressed(suppressed, { name: p.name, email: p.email, phone: p.phone })) {
+          database.update(schema.people).set({ hidden: 1 }).where(eq(schema.people.id, p.id)).run();
+        }
+      }
+    });
+    await new Promise((res) => setTimeout(res, 0));
   }
 
   return { added, updated };
@@ -1581,8 +1735,9 @@ export type ScoreProgress = (fraction: number) => void;
  * Chunked with yields so a large address book never blocks the UI thread.
  */
 export async function recomputeAllScores(onProgress?: ScoreProgress): Promise<void> {
-  if (!db) return;
+  if (!db || !expoDb) return;
   const database = db;
+  const rawDb = expoDb;
   // Dense yields so navigation (Done / back) stays responsive mid-sync on large
   // address books — prefer ~100–200ms tap latency over maximizing throughput.
   const yieldToUi = () => new Promise<void>((res) => setTimeout(res, 0));
@@ -1741,54 +1896,63 @@ export async function recomputeAllScores(onProgress?: ScoreProgress): Promise<vo
   // 2) Rescore the merged graph in chunks, yielding between batches.
   const recentCutoff = Date.now() - YEAR_MS;
   const people = database.select().from(schema.people).all();
-  // Progress every ~25; yield every ~30 so taps land within ~100–200ms.
-  const PROGRESS_EVERY = 25;
-  const YIELD_EVERY = 30;
+  // ONE grouped aggregate replaces a per-person COUNT query (the old N+1): at
+  // thousands of people that's thousands of index scans folded into a single
+  // pass over the touchpoints index.
+  const meetingRows = database
+    .select({ personId: schema.touchpoints.personId, c: count() })
+    .from(schema.touchpoints)
+    .where(
+      and(
+        eq(schema.touchpoints.source, 'calendar'),
+        gte(schema.touchpoints.occurredAt, recentCutoff),
+      ),
+    )
+    .groupBy(schema.touchpoints.personId)
+    .all();
+  const meetingsByPerson = new Map(meetingRows.map((r) => [r.personId, r.c]));
+
+  // One transaction per chunk (writes commit once per batch, not once per row),
+  // sized so each sync block stays well under a frame's worth of JS time; yield
+  // between chunks so taps land within ~100-200ms.
+  const RESCORE_CHUNK = 50;
   const peopleTotal = Math.max(people.length, 1);
-  for (let i = 0; i < people.length; i++) {
-    const p = people[i];
-    const recent = database
-      .select({ c: count() })
-      .from(schema.touchpoints)
-      .where(
-        and(
-          eq(schema.touchpoints.personId, p.id),
-          eq(schema.touchpoints.source, 'calendar'),
-          gte(schema.touchpoints.occurredAt, recentCutoff),
-        ),
-      )
-      .get();
-    const score = closenessScore({
-      emailCount: p.emailCount,
-      messageCount: p.messageCount,
-      meetingsRecent: recent?.c ?? 0,
-      inContacts: !!p.inContacts,
-      hasPhoto: !!p.photoUri,
+  for (let start = 0; start < people.length; start += RESCORE_CHUNK) {
+    const chunk = people.slice(start, start + RESCORE_CHUNK);
+    rawDb.withTransactionSync(() => {
+      for (const p of chunk) {
+        const score = closenessScore({
+          emailCount: p.emailCount,
+          messageCount: p.messageCount,
+          meetingsRecent: meetingsByPerson.get(p.id) ?? 0,
+          inContacts: !!p.inContacts,
+          hasPhoto: !!p.photoUri,
+        });
+
+        // Respect manual choices and never auto-place into the inner ring.
+        // Re-check lock at write time via WHERE: a concurrent `setCircle`
+        // during a yield can lock the row after we read `p`, and must not be
+        // overwritten.
+        const locked = p.circleLocked === 1 || p.circle === 'inner';
+        const nextCircle = circleFromScore(score);
+        const nextCadence = cadenceWordFor(nextCircle);
+        // Skip no-op writes: an import that changes nothing must not rewrite
+        // (and change-notify) every row in the table.
+        if (score !== p.score) {
+          database.update(schema.people).set({ score }).where(eq(schema.people.id, p.id)).run();
+        }
+        if (!locked && (nextCircle !== p.circle || nextCadence !== p.cadence)) {
+          database
+            .update(schema.people)
+            .set({ circle: nextCircle, cadence: nextCadence })
+            .where(and(eq(schema.people.id, p.id), eq(schema.people.circleLocked, 0)))
+            .run();
+        }
+      }
     });
-
-    // Respect manual choices and never auto-place into the inner ring.
-    // Re-check lock at write time via WHERE: a concurrent `setCircle` during a
-    // yield can lock the row after we read `p`, and must not be overwritten.
-    const locked = p.circleLocked === 1 || p.circle === 'inner';
-    const nextCircle = circleFromScore(score);
-    database
-      .update(schema.people)
-      .set({ score })
-      .where(eq(schema.people.id, p.id))
-      .run();
-    if (!locked) {
-      database
-        .update(schema.people)
-        .set({ circle: nextCircle, cadence: cadenceWordFor(nextCircle) })
-        .where(and(eq(schema.people.id, p.id), eq(schema.people.circleLocked, 0)))
-        .run();
-    }
-
-    const done = i + 1;
-    if (done === people.length || done % PROGRESS_EVERY === 0) {
-      onProgress?.(scoreRecomputeFraction('rescore', done / peopleTotal));
-    }
-    if (done % YIELD_EVERY === 0) await yieldToUi();
+    const done = Math.min(start + chunk.length, people.length);
+    onProgress?.(scoreRecomputeFraction('rescore', done / peopleTotal));
+    await yieldToUi();
   }
   onProgress?.(1);
 }
