@@ -40,6 +40,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Avatar } from '@/components/Avatar';
 import { RhythmPicker } from '@/components/RhythmPicker';
 import { CirclesDiagram } from '@/components/CirclesDiagram';
+import { CirclesWatermark } from '@/components/CirclesWatermark';
 import { Body, Display, Muted, Title } from '@/components/Text';
 import {
   type CircleKey,
@@ -1069,6 +1070,9 @@ export default function Circles() {
       </GestureDetector>
 
       <View style={styles.pagerContainer}>
+        <View style={styles.watermark} pointerEvents="none">
+          <CirclesWatermark />
+        </View>
         <GestureDetector gesture={pagerPan}>
           <Animated.View style={[styles.pagerRow, { width: W * N }, rowStyle]}>
             {ORDER.map((key, index) => {
@@ -2056,6 +2060,15 @@ const makeStyles = (c: Palette) =>
     pagerContainer: {
       flex: 1,
       overflow: 'hidden',
+    },
+    watermark: {
+      position: 'absolute',
+      top: 0,
+      left: 0,
+      right: 0,
+      bottom: 0,
+      alignItems: 'center',
+      justifyContent: 'center',
     },
     pagerRow: {
       flex: 1,
