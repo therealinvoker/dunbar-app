@@ -24,7 +24,7 @@ export const LightColors = {
   danger: '#C0392B',
   dangerWash: '#F6DEDA',
   // Faint backdrop watermark (bullseye + wordmark) — very light grey on light.
-  watermark: '#E7E1D6',
+  watermark: '#EFEAE0',
   border: 'rgba(42,37,33,0.07)',
   borderStrong: 'rgba(42,37,33,0.12)',
   white: '#FFFFFF',
@@ -47,7 +47,7 @@ export const DarkColors = {
   danger: '#E8705F',
   dangerWash: '#3A2320',
   // Faint backdrop watermark — dark grey on the near-black background.
-  watermark: '#34332F',
+  watermark: '#26251F',
   border: 'rgba(255,255,255,0.1)',
   borderStrong: 'rgba(255,255,255,0.15)',
   white: '#FFFFFF',
@@ -78,7 +78,7 @@ export const BrightColors = {
   danger: '#E23B3B',
   dangerWash: '#FBE0E0',
   // Faint backdrop watermark — very light grey on the white background.
-  watermark: '#ECECEC',
+  watermark: '#F4F4F4',
   border: 'rgba(20,22,26,0.08)',
   borderStrong: 'rgba(20,22,26,0.14)',
   white: '#FFFFFF',
@@ -107,7 +107,7 @@ export const BrightDarkColors = {
   danger: '#F0685A',
   dangerWash: '#2A1B1A',
   // Faint backdrop watermark — dark grey on the near-black background.
-  watermark: '#232830',
+  watermark: '#191D24',
   border: 'rgba(255,255,255,0.1)',
   borderStrong: 'rgba(255,255,255,0.16)',
   white: '#FFFFFF',
