@@ -1103,7 +1103,7 @@ export default function Circles() {
                       accessibilityLabel={`Change reach-out rhythm for ${label}`}
                       style={styles.pageCadenceBtn}>
                       <Muted style={styles.pageCadence}>
-                        {(cadenceDays[key] ?? 0) > 0 ? `${cadenceLabel(cadenceDays[key])} ›` : 'No Rhythm ›'}
+                        {(cadenceDays[key] ?? 0) > 0 ? cadenceLabel(cadenceDays[key]) : 'No Rhythm'}
                       </Muted>
                     </Pressable>
                     {counts[key] > 0 ? (
@@ -2195,8 +2195,8 @@ const makeStyles = (c: Palette) =>
       paddingVertical: 6,
     },
     messageAllText: {
-      fontSize: 12,
-      fontWeight: '700',
+      fontSize: 12.5,
+      fontWeight: '600',
       color: c.accent,
     },
     // Invisible; width/left|right/top/bottom set inline (header + snackbar clearance).
