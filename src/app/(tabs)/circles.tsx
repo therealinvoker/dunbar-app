@@ -449,9 +449,19 @@ export default function Circles() {
       const pendingHere = moves.filter((m) => m.from === k);
       const pendingIds = new Set(pendingHere.map((m) => m.id));
       const rest = map[k].filter((p) => !pendingIds.has(p.id));
-      rest.sort((a, b) =>
-        displayName(a.name).localeCompare(displayName(b.name), undefined, { sensitivity: 'base' }),
-      );
+      // Sort here only for circles rendered as a flat list. Over-threshold
+      // circles render through `buildSectionedRows`, which re-sorts by first name
+      // regardless of incoming order, so a display-name `localeCompare` sort here
+      // is pure waste — and on the ~4000-person Network circle that wasted Intl
+      // sort (two `displayName()` formats + a collation compare per element) is
+      // the dominant cost blocking the list from reflowing after a move commits
+      // or its confirm strip dissolves. Mirrors `sectionedByKey`'s threshold
+      // exactly so flat circles are always sorted and sectioned ones never are.
+      if (counts[k] <= SECTION_THRESHOLD) {
+        rest.sort((a, b) =>
+          displayName(a.name).localeCompare(displayName(b.name), undefined, { sensitivity: 'base' }),
+        );
+      }
       let list = rest;
       for (const move of pendingHere) {
         const person = byId.get(move.id);
@@ -929,6 +939,15 @@ export default function Circles() {
     },
   );
 
+  // True only while a contact card is mid-swipe-reveal (finger down and dragging,
+  // before it either commits to a pending strip or springs back). A card drives
+  // this via `runOnJS` ONCE at gesture activation and ONCE at settle — never per
+  // frame — so it stays off the pan hot path. The A-Z index bar hides while it's
+  // set so the reveal/undo card underneath is never clipped by the band, matching
+  // the committed-pending behaviour below. Only the active page has a draggable
+  // card, so a single flag suffices.
+  const [cardRevealActive, setCardRevealActive] = useState(false);
+
   const rowStyle = useAnimatedStyle(() => ({
     transform: [{ translateX: tx.value + circlesHintTx.value }],
   }));
@@ -978,6 +997,7 @@ export default function Circles() {
           onOpen={onOpen}
           onMove={onMoveCommit}
           onDelete={onDelete}
+          onRevealActiveChange={setCardRevealActive}
           hintTx={hintTx}
           selectionMode={selectionMode && selectionSource === 'circle'}
           selected={selected.has(info.item.id)}
@@ -1318,7 +1338,7 @@ export default function Circles() {
                           paddingBottom: Spacing.xl,
                         }}
                       />
-                      {index === activePageIdx && !pendingOverlayActive ? (
+                      {index === activePageIdx && !pendingOverlayActive && !cardRevealActive ? (
                         <AlphabetIndexBar
                           letters={sectioned.letters}
                           activeColor={activeColor}
@@ -1885,6 +1905,14 @@ type CardProps = {
   ) => void;
   onDelete: (p: Person) => void;
   /**
+   * Notifies the parent when this card enters (true) or leaves (false) a
+   * mid-swipe reveal, so the parent can yield the A-Z index bar while the
+   * reveal/undo card is showing. Called via `runOnJS` exactly once at gesture
+   * activation and once at settle — never per frame — to keep the pan hot path
+   * free of per-pixel JS work.
+   */
+  onRevealActiveChange: (active: boolean) => void;
+  /**
    * Optional additive first-run "swipe me" hint offset (px). Only the first card
    * of the initially visible circle receives this; it composes onto the card's
    * own drag `translateX` on the UI thread and rests at 0, so it never interferes
@@ -1918,6 +1946,7 @@ const CircleContactCard = memo(function CircleContactCard({
   onOpen,
   onMove,
   onDelete,
+  onRevealActiveChange,
   hintTx,
   selectionMode,
   selected,
@@ -1981,6 +2010,12 @@ const CircleContactCard = memo(function CircleContactCard({
           // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
           lastStepsSV.value = 0;
         })
+        // Fires once when the drag activates (crosses the horizontal offset) — the
+        // moment the reveal starts showing. Yield the A-Z band for the whole
+        // reveal. Single runOnJS hop, not per frame.
+        .onStart(() => {
+          runOnJS(onRevealActiveChange)(true);
+        })
         .onUpdate((e) => {
           let x = e.translationX;
           // Rubber-band when there's no target on that side. In the terminal
@@ -2038,6 +2073,10 @@ const CircleContactCard = memo(function CircleContactCard({
           }
         })
         .onFinalize((_e, success) => {
+          // Always release the A-Z band at settle (single runOnJS hop). On a
+          // committed move/delete the pending strip's own overlay keeps the band
+          // hidden, so it never flashes back before the reload lands.
+          runOnJS(onRevealActiveChange)(false);
           // Interrupted / cancelled pans must not leave a mid-drag card.
           if (!success && committed.value === 0) {
             // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
@@ -2051,6 +2090,7 @@ const CircleContactCard = memo(function CircleContactCard({
       rightTargets,
       leftTargets,
       applyReveal,
+      onRevealActiveChange,
       pid,
       pname,
       pfrom,
@@ -2202,6 +2242,7 @@ const CircleContactCard = memo(function CircleContactCard({
   a.onOpen === b.onOpen &&
   a.onMove === b.onMove &&
   a.onDelete === b.onDelete &&
+  a.onRevealActiveChange === b.onRevealActiveChange &&
   a.pagerRef === b.pagerRef &&
   a.hintTx === b.hintTx &&
   a.selectionMode === b.selectionMode &&
