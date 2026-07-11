@@ -1074,6 +1074,14 @@ export default function Circles() {
   // The active page's sectioned model (if it's an over-threshold circle). Drives
   // whether the right-edge paging strip yields the edge to the A-Z index bar.
   const activeSectioned = sectionedByKey[activeKey] ?? null;
+  // A pending move/delete strip or the undo snackbar means a full-bleed strip is
+  // showing; it must read on top of the right-edge A-Z band rather than being
+  // clipped by it. The band and the strips live in separate stacking contexts
+  // (the bar is an absolute sibling of the FlatList, the strips are rows inside
+  // it), so raising a row's z-index can't win — instead yield the band while a
+  // strip is up, so the strip spans full width across the band area. Mirrors how
+  // the right paging strip already yields the edge to the bar.
+  const pendingOverlayActive = pendingMoves.size > 0 || pendingDeletes.size > 0 || !!snack;
   // Stable jump-to-section handler for the index bar (only the active page's bar
   // is mounted, so it always drives the active list). Kept out of the render body
   // so the memoized `AlphabetIndexBar` isn't handed a fresh closure — and so a
@@ -1281,7 +1289,7 @@ export default function Circles() {
                           paddingBottom: Spacing.xl,
                         }}
                       />
-                      {index === activePageIdx ? (
+                      {index === activePageIdx && !pendingOverlayActive ? (
                         <AlphabetIndexBar
                           letters={sectioned.letters}
                           activeColor={activeColor}
@@ -1726,14 +1734,16 @@ const PendingMoveRow = memo(function PendingMoveRow({
   onUndo: (id: string) => void;
 }) {
   const styles = useThemedStyles(makeStyles);
+  const c = useColors();
   const circleColors = useCircleColors();
   const circles = useCircles();
   const order = useMemo(() => circles.map((v) => v.key), [circles]);
   const view = circleColors[move.to] ?? { color: '#9C948A', tint: '#E3DDD2', label: move.to };
   const label = pendingMoveLabel(move.from, move.to, view.label, order);
-  // Match the header circle title (`activeColor`): the strip lives in the source
-  // circle you're viewing, so its title color is that circle's ring color.
-  const titleColor = circleColors[move.from]?.color ?? view.color;
+  // Match the header circle title (`activeColor = circleColors[activeKey]?.color
+  // ?? c.faint`): the strip lives in the source circle you're viewing, so its
+  // title color is that circle's ring color — same expression, same fallback.
+  const titleColor = circleColors[move.from]?.color ?? c.faint;
   const farther = order.indexOf(move.to) > order.indexOf(move.from);
   const opacity = useSharedValue(1);
   const { dx, gesture: swipe } = useUndoSwipe(pagerRef, move.id, onUndo);
@@ -2034,10 +2044,11 @@ const CircleContactCard = memo(function CircleContactCard({
   // reveal fades in, before the first band boundary).
   const distantRevealKey = reveal?.dir === 1 ? reveal.key : distantKey;
   const closerRevealKey = reveal?.dir === -1 ? reveal.key : closerKey;
-  // The Undo control matches the header circle title (`activeColor`) — the color
-  // of the circle this card lives in — while the reveal label keeps naming the
-  // destination in the destination's color.
-  const titleColor = circleColors[person.circle]?.color ?? c.ink;
+  // The Undo control matches the header circle title (`activeColor =
+  // circleColors[activeKey]?.color ?? c.faint`) — the color of the circle this
+  // card lives in — while the reveal label keeps naming the destination in the
+  // destination's color. Same expression + fallback as the header title.
+  const titleColor = circleColors[person.circle]?.color ?? c.faint;
 
   const cardStyle = useAnimatedStyle(() => ({
     transform: [{ translateX: tx.value + (hintTx ? hintTx.value : 0) }],
