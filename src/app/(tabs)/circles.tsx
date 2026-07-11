@@ -157,6 +157,12 @@ const FAR_SWIPE_BAND = 15;
  * pull (iOS-style) and springs back on release. Lower = stiffer edge.
  */
 const OVERSCROLL_RESISTANCE = 0.22;
+/**
+ * Horizontal travel on a pending confirm strip (move or delete) that commits an
+ * Undo — swipe the strip either way past this and it fires the same handler the
+ * Undo button calls. Below it the strip springs back.
+ */
+const UNDO_SWIPE_THRESHOLD = 56;
 
 /**
  * First-run friend-card "swipe" hint wiggle: a few damped right→left nudges on
@@ -850,7 +856,14 @@ export default function Circles() {
     ) => {
       const pendingDel = pendingDeletes.get(info.item.id);
       if (pendingDel) {
-        return <PendingDeleteRow del={pendingDel} edgeInset={edgeWidth} onUndo={cancelDelete} />;
+        return (
+          <PendingDeleteRow
+            del={pendingDel}
+            edgeInset={edgeWidth}
+            pagerRef={pagerRef}
+            onUndo={cancelDelete}
+          />
+        );
       }
       const pending = pendingMoves.get(info.item.id);
       // Confirm strip only in the source circle; destination shows the normal card.
@@ -860,6 +873,7 @@ export default function Circles() {
             move={pending}
             undoing={undoingIds.has(pending.id)}
             edgeInset={edgeWidth}
+            pagerRef={pagerRef}
             onUndo={cancelPendingMove}
           />
         );
@@ -1363,6 +1377,42 @@ const SearchResultRow = memo(function SearchResultRow({
   a.person.phone === b.person.phone &&
   a.person.channelLabel === b.person.channelLabel);
 
+/**
+ * Swipe-to-undo pan for a pending confirm strip (move or delete). Drags the
+ * strip horizontally via `dx`; a release past `UNDO_SWIPE_THRESHOLD` fires the
+ * same `onUndo(id)` handler the Undo button calls, otherwise it springs back.
+ * Blocks the pager (like the contact-card drag) so a horizontal swipe on the
+ * strip undoes rather than flipping circles.
+ */
+function useUndoSwipe(
+  pagerRef: React.MutableRefObject<GestureType | undefined>,
+  id: string,
+  onUndo: (id: string) => void,
+) {
+  const dx = useSharedValue(0);
+  const gesture = useMemo(
+    () =>
+      Gesture.Pan()
+        .blocksExternalGesture(pagerRef)
+        .activeOffsetX([-12, 12])
+        .failOffsetY([-14, 14])
+        .onUpdate((e) => {
+          // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
+          dx.value = e.translationX;
+        })
+        .onEnd((e) => {
+          const commit = Math.abs(e.translationX) > UNDO_SWIPE_THRESHOLD;
+          if (commit) runOnJS(onUndo)(id);
+          // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
+          dx.value = commit
+            ? withTiming(0, { duration: 140 })
+            : withSpring(0, { damping: 18, stiffness: 220 });
+        }),
+    [dx, pagerRef, id, onUndo],
+  );
+  return { dx, gesture };
+}
+
 /** A pending Network delete showing an inline "Deleted · Undo" strip. */
 type PendingDelete = { id: string; name: string; committedAt: number };
 
@@ -1375,10 +1425,12 @@ type PendingDelete = { id: string; name: string; committedAt: number };
 const PendingDeleteRow = memo(function PendingDeleteRow({
   del,
   edgeInset,
+  pagerRef,
   onUndo,
 }: {
   del: PendingDelete;
   edgeInset: number;
+  pagerRef: React.MutableRefObject<GestureType | undefined>;
   onUndo: (id: string) => void;
 }) {
   const styles = useThemedStyles(makeStyles);
@@ -1399,24 +1451,34 @@ const PendingDeleteRow = memo(function PendingDeleteRow({
     return () => clearTimeout(hold);
   }, [del.id, del.committedAt, opacity]);
 
-  const wrapStyle = useAnimatedStyle(() => ({ opacity: opacity.value }));
+  // Swipe the strip either way to Undo, as an alternative to the Undo button.
+  // Blocks the pager (like the card drag) so a horizontal swipe here undoes
+  // rather than flipping circles.
+  const { dx, gesture: swipe } = useUndoSwipe(pagerRef, del.id, onUndo);
+
+  const wrapStyle = useAnimatedStyle(() => ({
+    opacity: opacity.value,
+    transform: [{ translateX: dx.value }],
+  }));
   const bleed = { marginHorizontal: -edgeInset, paddingHorizontal: Spacing.md };
 
   return (
-    <Animated.View
-      style={[styles.pendingWrap, bleed, { backgroundColor: c.dangerWash }, wrapStyle]}
-      accessibilityLabel={`Deleted ${del.name}. Undo available.`}>
-      <Body style={[styles.pendingLabel, styles.pendingDeleteLabel, { color: c.danger }]} numberOfLines={1}>
-        Deleted {displayName(del.name)}
-      </Body>
-      <GHPressable
-        onPress={() => onUndo(del.id)}
-        hitSlop={12}
-        accessibilityRole="button"
-        accessibilityLabel="Undo delete">
-        <Body style={[styles.pendingUndo, { color: c.accent }]}>Undo</Body>
-      </GHPressable>
-    </Animated.View>
+    <GestureDetector gesture={swipe}>
+      <Animated.View
+        style={[styles.pendingWrap, bleed, { backgroundColor: c.dangerWash }, wrapStyle]}
+        accessibilityLabel={`Deleted ${del.name}. Swipe or tap Undo to restore.`}>
+        <Body style={[styles.pendingLabel, styles.pendingDeleteLabel, { color: c.danger }]} numberOfLines={1}>
+          Deleted {displayName(del.name)}
+        </Body>
+        <GHPressable
+          onPress={() => onUndo(del.id)}
+          hitSlop={12}
+          accessibilityRole="button"
+          accessibilityLabel="Undo delete">
+          <Body style={[styles.pendingUndo, { color: c.accent }]}>Undo</Body>
+        </GHPressable>
+      </Animated.View>
+    </GestureDetector>
   );
 });
 
@@ -1432,6 +1494,7 @@ const PendingMoveRow = memo(function PendingMoveRow({
   move,
   undoing,
   edgeInset,
+  pagerRef,
   onUndo,
 }: {
   move: PendingMove;
@@ -1439,6 +1502,7 @@ const PendingMoveRow = memo(function PendingMoveRow({
   undoing: boolean;
   /** list edge-swipe gutter; the strip bleeds into it to stay full-width */
   edgeInset: number;
+  pagerRef: React.MutableRefObject<GestureType | undefined>;
   onUndo: (id: string) => void;
 }) {
   const styles = useThemedStyles(makeStyles);
@@ -1450,6 +1514,7 @@ const PendingMoveRow = memo(function PendingMoveRow({
   const label = pendingMoveLabel(move.from, move.to, view.label, order);
   const farther = order.indexOf(move.to) > order.indexOf(move.from);
   const opacity = useSharedValue(1);
+  const { dx, gesture: swipe } = useUndoSwipe(pagerRef, move.id, onUndo);
 
   // Fade only (fixed row height) when the hold elapses, resuming from
   // `committedAt` so a remount doesn't restart it. Skipped while undoing (the
@@ -1470,6 +1535,7 @@ const PendingMoveRow = memo(function PendingMoveRow({
 
   const wrapStyle = useAnimatedStyle(() => ({
     opacity: opacity.value,
+    transform: [{ translateX: dx.value }],
   }));
 
   // Full-bleed into the edge gutters (matches the swipe reveal), so the strip
@@ -1488,33 +1554,35 @@ const PendingMoveRow = memo(function PendingMoveRow({
   }
 
   return (
-    <Animated.View
-      style={[styles.pendingWrap, bleed, { backgroundColor: view.tint }, wrapStyle]}
-      accessibilityLabel={`Moving to ${view.label}. Undo available.`}>
-      {farther ? (
-        <>
-          <Body style={[styles.pendingLabel, { color: view.color }]}>{label}</Body>
-          <GHPressable
-            onPress={() => onUndo(move.id)}
-            hitSlop={12}
-            accessibilityRole="button"
-            accessibilityLabel={`Undo move to ${view.label}`}>
-            <Body style={[styles.pendingUndo, { color: c.accent }]}>Undo</Body>
-          </GHPressable>
-        </>
-      ) : (
-        <>
-          <GHPressable
-            onPress={() => onUndo(move.id)}
-            hitSlop={12}
-            accessibilityRole="button"
-            accessibilityLabel={`Undo move to ${view.label}`}>
-            <Body style={[styles.pendingUndo, { color: c.accent }]}>Undo</Body>
-          </GHPressable>
-          <Body style={[styles.pendingLabel, { color: view.color }]}>{label}</Body>
-        </>
-      )}
-    </Animated.View>
+    <GestureDetector gesture={swipe}>
+      <Animated.View
+        style={[styles.pendingWrap, bleed, { backgroundColor: view.tint }, wrapStyle]}
+        accessibilityLabel={`Moving to ${view.label}. Swipe or tap Undo to reverse.`}>
+        {farther ? (
+          <>
+            <Body style={[styles.pendingLabel, { color: view.color }]}>{label}</Body>
+            <GHPressable
+              onPress={() => onUndo(move.id)}
+              hitSlop={12}
+              accessibilityRole="button"
+              accessibilityLabel={`Undo move to ${view.label}`}>
+              <Body style={[styles.pendingUndo, { color: c.accent }]}>Undo</Body>
+            </GHPressable>
+          </>
+        ) : (
+          <>
+            <GHPressable
+              onPress={() => onUndo(move.id)}
+              hitSlop={12}
+              accessibilityRole="button"
+              accessibilityLabel={`Undo move to ${view.label}`}>
+              <Body style={[styles.pendingUndo, { color: c.accent }]}>Undo</Body>
+            </GHPressable>
+            <Body style={[styles.pendingLabel, { color: view.color }]}>{label}</Body>
+          </>
+        )}
+      </Animated.View>
+    </GestureDetector>
   );
 });
 
@@ -1742,6 +1810,13 @@ const CircleContactCard = memo(function CircleContactCard({
   const cardStyle = useAnimatedStyle(() => ({
     transform: [{ translateX: tx.value + (hintTx ? hintTx.value : 0) }],
   }));
+  // Grab affordance: hidden at rest, fades in as the card is dragged either way
+  // and rides along with it (it lives inside the translated card), then fades
+  // back out on settle. Driven off the drag offset on the UI thread — no
+  // per-frame React re-render.
+  const grabStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(Math.abs(tx.value), [2, 14], [0, 0.9], Extrapolation.CLAMP),
+  }));
   const distantHintStyle = useAnimatedStyle(() => ({
     opacity: interpolate(tx.value, [0, COMMIT_THRESHOLD], [0, 1], Extrapolation.CLAMP),
   }));
@@ -1841,18 +1916,28 @@ const CircleContactCard = memo(function CircleContactCard({
                   : `Added ${relativeDayLabel(person.lastContactAt)}`}
               </Muted>
             </View>
-            {/* Always-visible drag affordance: signals the card slides sideways
-                to change circles, so the gesture isn't only taught by the
-                one-shot first-run wiggle. Decorative — hidden from screen
-                readers (moves happen via swipe or the person detail screen). */}
+            {/* Grip-dots drag affordance revealed while the card is being
+                dragged sideways, so it's obvious the card is grabbable. Fades in
+                with the drag and back out on settle (see `grabStyle`).
+                Decorative — hidden from screen readers (moves happen via swipe or
+                the person detail screen). */}
             {!selectionMode ? (
-              <View
-                style={styles.dragGrip}
+              <Animated.View
+                style={[styles.dragGrip, grabStyle]}
                 pointerEvents="none"
                 accessibilityElementsHidden
                 importantForAccessibility="no-hide-descendants">
-                <Text style={styles.dragGripGlyph}>↔</Text>
-              </View>
+                <View style={styles.dragGripCol}>
+                  <View style={styles.dragGripDot} />
+                  <View style={styles.dragGripDot} />
+                  <View style={styles.dragGripDot} />
+                </View>
+                <View style={styles.dragGripCol}>
+                  <View style={styles.dragGripDot} />
+                  <View style={styles.dragGripDot} />
+                  <View style={styles.dragGripDot} />
+                </View>
+              </Animated.View>
             ) : null}
           </Pressable>
         </Animated.View>
@@ -2202,13 +2287,19 @@ const makeStyles = (c: Palette) =>
     },
     dragGrip: {
       paddingLeft: Spacing.sm,
+      flexDirection: 'row',
+      gap: 3,
       alignItems: 'center',
       justifyContent: 'center',
     },
-    dragGripGlyph: {
-      fontSize: 17,
-      color: c.faintest,
-      fontWeight: '600',
+    dragGripCol: {
+      gap: 3,
+    },
+    dragGripDot: {
+      width: 3,
+      height: 3,
+      borderRadius: 1.5,
+      backgroundColor: c.faint,
     },
     selectionBar: {
       position: 'absolute',
