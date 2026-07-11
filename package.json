@@ -10,6 +10,7 @@
     "expo": "~56.0.12",
     "expo-auth-session": "~56.0.14",
     "expo-background-task": "~56.0.19",
+    "expo-build-properties": "~56.0.22",
     "expo-calendar": "~56.0.8",
     "expo-clipboard": "~56.0.4",
     "expo-constants": "~56.0.18",

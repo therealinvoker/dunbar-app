@@ -12,7 +12,10 @@
     },
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
-    "scheme": ["dunbarapp", "dunbar"],
+    "scheme": [
+      "dunbarapp",
+      "dunbar"
+    ],
     "userInterfaceStyle": "automatic",
     "backgroundColor": "#F4EEE3",
     "ios": {
@@ -34,7 +37,10 @@
           },
           {
             "CFBundleURLName": "com.dunbarapp.mobile",
-            "CFBundleURLSchemes": ["dunbar", "dunbarapp"]
+            "CFBundleURLSchemes": [
+              "dunbar",
+              "dunbarapp"
+            ]
           }
         ],
         "LSSupportsOpeningDocumentsInPlace": false,
@@ -42,7 +48,9 @@
           {
             "CFBundleTypeName": "Contact",
             "LSHandlerRank": "Alternate",
-            "LSItemContentTypes": ["public.vcard"]
+            "LSItemContentTypes": [
+              "public.vcard"
+            ]
           }
         ]
       }
@@ -69,6 +77,14 @@
     },
     "plugins": [
       "expo-router",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "usesCleartextTraffic": true
+          }
+        }
+      ],
       [
         "expo-splash-screen",
         {
@@ -101,7 +117,8 @@
         {
           "photosPermission": "Dunbar attaches a photo you choose to the message you're sending your circle. Photos never leave your device except in the message you send."
         }
-      ]
+      ],
+      "expo-build-properties"
     ],
     "experiments": {
       "typedRoutes": true,

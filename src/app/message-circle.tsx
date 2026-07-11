@@ -22,6 +22,7 @@ import { useDisplayName } from '@/hooks/use-name-order';
 import { useCircles, useColors, useThemedStyles } from '@/hooks/use-theme';
 import { getOrCreateAnonId } from '@/lib/analytics';
 import { prepareImageAttachment, resolveAttachmentNaming } from '@/lib/attachment';
+import { SMS_ATTACHMENTS_SUPPORTED, smsResultCountsAsSent } from '@/lib/composer-result';
 import {
   describeReach,
   FIRST_NAME_TOKEN,
@@ -162,7 +163,9 @@ export default function MessageCircle() {
         const { result: smsResult } = await SMS.sendSMSAsync(
           [person.phone],
           body,
-          image
+          // SMS attachments are iOS-only (see composer-result.ts); the same
+          // photo still rides along on the mail branch below on both platforms.
+          image && SMS_ATTACHMENTS_SUPPORTED
             ? {
                 attachments: [
                   {
@@ -173,9 +176,10 @@ export default function MessageCircle() {
                 ],
               }
             : undefined,
-        ).catch(() => ({ result: 'unknown' as const }));
-        // Only a real Send logs a touchpoint; cancelled/unknown just advances.
-        if (smsResult === 'sent') {
+        ).catch(() => ({ result: 'error' as const }));
+        // iOS: only a real Send logs; Android: the composer can't report an
+        // outcome, so returning from it is presumed sent (see composer-result.ts).
+        if (smsResultCountsAsSent(smsResult)) {
           await addTouchpoint(person.id, 'text');
           textSent += 1;
         }
@@ -190,6 +194,10 @@ export default function MessageCircle() {
           body,
           attachments: image ? [image.uri] : undefined,
         }).catch(() => ({ status: MailComposer.MailComposerStatus.CANCELLED }));
+        // Android's mail chooser reports SENT whenever it returns (even on a
+        // back-out), so this is effectively "presumed sent" there — the same
+        // policy the SMS branch applies, biased toward logging a reach-out the
+        // user explicitly launched. iOS statuses are faithful.
         if (
           status === MailComposer.MailComposerStatus.SENT ||
           status === MailComposer.MailComposerStatus.SAVED

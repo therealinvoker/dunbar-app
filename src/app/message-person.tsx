@@ -15,6 +15,7 @@ import { useDisplayName } from '@/hooks/use-name-order';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { getOrCreateAnonId } from '@/lib/analytics';
 import { prepareImageAttachment, resolveAttachmentNaming, toSmsAttachments } from '@/lib/attachment';
+import { SMS_ATTACHMENTS_SUPPORTED, smsResultCountsAsSent } from '@/lib/composer-result';
 import { buildInviteUrl, inviteMessage } from '@/lib/invite';
 
 /**
@@ -113,10 +114,11 @@ export default function MessagePerson() {
     const { result } = await SMS.sendSMSAsync(
       [person.phone],
       message,
-      toSmsAttachments(image),
-    ).catch(() => ({ result: 'unknown' as const }));
-    // Only a real Send logs a touchpoint; cancelled/unknown returns to the sheet.
-    if (result === 'sent') finishSent();
+      SMS_ATTACHMENTS_SUPPORTED ? toSmsAttachments(image) : undefined,
+    ).catch(() => ({ result: 'error' as const }));
+    // iOS: only a real Send logs; Android: the composer can't report an
+    // outcome, so returning from it is presumed sent (see composer-result.ts).
+    if (smsResultCountsAsSent(result)) finishSent();
     else setSending(false);
   };
 
@@ -159,6 +161,9 @@ export default function MessagePerson() {
           />
         </View>
 
+        {/* SMS attachments are iOS-only (see composer-result.ts); omit the
+            field entirely rather than offer a photo that can't be sent. */}
+        {SMS_ATTACHMENTS_SUPPORTED && (
         <View style={styles.field}>
           <Eyebrow style={styles.label}>Photo</Eyebrow>
           {image ? (
@@ -182,6 +187,7 @@ export default function MessagePerson() {
             </Pressable>
           )}
         </View>
+        )}
 
         <Pressable
           onPress={send}
