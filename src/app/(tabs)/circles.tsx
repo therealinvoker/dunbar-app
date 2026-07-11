@@ -37,6 +37,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { AlphabetIndexBar } from '@/components/AlphabetIndexBar';
 import { Avatar } from '@/components/Avatar';
 import { RhythmPicker } from '@/components/RhythmPicker';
 import { CirclesDiagram } from '@/components/CirclesDiagram';
@@ -81,6 +82,13 @@ import {
   upsertPendingMove,
   type PendingMove,
 } from '@/lib/pending-move';
+import {
+  buildSectionedRows,
+  resolveLetterRowIndex,
+  SECTION_HEADER_HEIGHT,
+  type SectionedModel,
+  type SectionRow,
+} from '@/lib/section-index';
 import { addSelection, toggleSelection } from '@/lib/selection';
 import type { HideUndo, MergeUndo } from '@/data/repository';
 import type { Person } from '@/data/types';
@@ -135,6 +143,12 @@ function ringRadius(i: number, count: number): number {
 const CARD_HEIGHT = 66;
 const CARD_GAP = 10;
 const ROW_HEIGHT = CARD_HEIGHT + CARD_GAP;
+/**
+ * Above this many contacts a circle switches to the sectioned (A-Z speed
+ * scroller) list — sticky letter headers plus a right-edge index bar. Smaller
+ * circles render as the plain flat list, unchanged.
+ */
+const SECTION_THRESHOLD = 200;
 /**
  * Top inset for the pager-level edge strips so they cover the contact list
  * (and empty state) but leave the per-page header (name + Message all) free.
@@ -368,6 +382,12 @@ export default function Circles() {
   // without a per-frame React re-render of this heavy screen (five FlatLists).
   const reportedPage = useSharedValue(0);
   const pagerRef = useRef<GestureType | undefined>(undefined);
+  // Per-page FlatList refs, keyed by circle key, so the A-Z index bar can scroll
+  // the ACTIVE page's list to a tapped/scrubbed letter. Only the active page's
+  // ref is ever driven (see the index bar's `onSelectLetter`).
+  const listRefs = useRef<Record<string, FlatList<Person> | FlatList<SectionRow<Person>> | null>>(
+    {},
+  );
   // Non-zero during the brief window after a contact move commits, while the
   // card slides off and the coalesced reload lands. The pager reads this to
   // ignore paging until the move settles — paging mid-commit was piling gesture
@@ -455,6 +475,19 @@ export default function Circles() {
     }
     return { byCircle: map, counts };
   }, [visiblePeople, displayName, pendingMoves, ORDER]);
+
+  // Sectioned (A-Z speed scroller) model per over-threshold circle, keyed by
+  // circle key; null for circles at/under the threshold (they stay flat lists).
+  // Sorted and sectioned strictly by GIVEN (first) name inside
+  // `buildSectionedRows`, independent of the display-name order.
+  const sectionedByKey = useMemo(() => {
+    const out: Record<string, SectionedModel<Person> | null> = {};
+    for (const key of ORDER) {
+      out[key] =
+        counts[key] > SECTION_THRESHOLD ? buildSectionedRows(byCircle[key] ?? [], getPersonName) : null;
+    }
+    return out;
+  }, [byCircle, counts, ORDER]);
 
   // Once the deferred hide lands and the person genuinely leaves `people`, forget
   // their id — the row stays gone because the source list no longer contains it,
@@ -943,6 +976,42 @@ export default function Circles() {
     [renderCard, N, ORDER, friendHintTx],
   );
 
+  // A sectioned-list row: a sticky letter header, or a person row delegating to
+  // the same card renderer as the flat list (so cards keep their drag/pending
+  // behaviour). Named via useCallback so it isn't flagged as an anon component.
+  const renderSectionRow = useCallback(
+    (
+      info: ListRenderItemInfo<SectionRow<Person>>,
+      circleKey: CircleKey,
+      closerKey: CircleKey | null,
+      distantKey: CircleKey | null,
+    ) => {
+      const row = info.item;
+      if (row.type === 'header') return <SectionHeader letter={row.letter} />;
+      return renderCard(
+        { item: row.person, index: info.index, separators: info.separators },
+        circleKey,
+        closerKey,
+        distantKey,
+      );
+    },
+    [renderCard],
+  );
+
+  // One stable renderItem per circle for the SECTIONED lists, mirroring
+  // `circleRenderers` — the neighbour keys are fixed by ORDER so identity is
+  // stable across DB bumps.
+  const sectionedRenderers = useMemo(
+    () =>
+      ORDER.map((circleKey, index) => {
+        const closerKey = index > 0 ? ORDER[index - 1] : null;
+        const distantKey = index < N - 1 ? ORDER[index + 1] : null;
+        return (info: ListRenderItemInfo<SectionRow<Person>>) =>
+          renderSectionRow(info, circleKey, closerKey, distantKey);
+      }),
+    [renderSectionRow, N, ORDER],
+  );
+
   // Visit to the Circles tab during the first-run window: play a gentle one-shot
   // onboarding hint. Replays once per launch for the first 10 runs (gated by
   // `firstRunHints`), then stops. Fires at most once per run (`hintStartedRef`),
@@ -977,6 +1046,9 @@ export default function Circles() {
   const activeKey = ORDER[Math.min(Math.max(activePageIdx, 0), N - 1)] ?? ORDER[0];
   const activeLabel = circleMap[activeKey]?.label ?? activeKey;
   const activeColor = circleColors[activeKey]?.color ?? c.faint;
+  // The active page's sectioned model (if it's an over-threshold circle). Drives
+  // whether the right-edge paging strip yields the edge to the A-Z index bar.
+  const activeSectioned = sectionedByKey[activeKey] ?? null;
   // A very faint translucent wash of the active circle color across the whole
   // header. Low alpha (lower still in dark mode) so it never reads bright over
   // a dark background — it just subtly tints whatever base palette is behind.
@@ -1093,6 +1165,7 @@ export default function Circles() {
               const view = circleMap[key];
               const label = view?.label ?? key;
               const members = byCircle[key] ?? [];
+              const sectioned = sectionedByKey[key];
               return (
                 <View key={key} style={[styles.page, { width: W }]}>
                   <View style={styles.pageHeader}>
@@ -1127,8 +1200,72 @@ export default function Circles() {
                         neighbouring circle.
                       </Muted>
                     </View>
+                  ) : sectioned ? (
+                    <>
+                      <FlatList
+                        ref={(r) => {
+                          listRefs.current[key] = r;
+                        }}
+                        data={sectioned.rows}
+                        extraData={
+                          selectionMode || pendingMoves.size > 0 || pendingDeletes.size > 0
+                            ? { selected, pendingMoves, pendingDeletes }
+                            : null
+                        }
+                        keyExtractor={(row) =>
+                          row.type === 'header'
+                            ? `hdr:${row.letter}`
+                            : pendingDeletes.has(row.person.id)
+                              ? `del:${row.person.id}`
+                              : circleListKey(row.person.id, key, pendingMoves)
+                        }
+                        renderItem={sectionedRenderers[index]}
+                        stickyHeaderIndices={sectioned.stickyHeaderIndices}
+                        // O(1) layout from the model's prefix-sum offsets (headers
+                        // are shorter than person rows), so the huge list can jump
+                        // to any section without measuring.
+                        getItemLayout={(_data, i) => ({
+                          length: sectioned.offsets[i + 1]! - sectioned.offsets[i]!,
+                          offset: sectioned.offsets[i]!,
+                          index: i,
+                        })}
+                        onScrollToIndexFailed={(info) => {
+                          const offset = sectioned.offsets[info.index] ?? info.averageItemLength * info.index;
+                          listRefs.current[key]?.scrollToOffset({ offset, animated: false });
+                        }}
+                        initialNumToRender={12}
+                        maxToRenderPerBatch={12}
+                        windowSize={9}
+                        removeClippedSubviews={false}
+                        showsVerticalScrollIndicator={false}
+                        contentContainerStyle={{
+                          paddingHorizontal: edgeWidth,
+                          paddingBottom: Spacing.xl,
+                        }}
+                      />
+                      {index === activePageIdx ? (
+                        <AlphabetIndexBar
+                          letters={sectioned.letters}
+                          activeColor={activeColor}
+                          pagerRef={pagerRef}
+                          onSelectLetter={(letter) => {
+                            const target = resolveLetterRowIndex(letter, sectioned.letterToRowIndex);
+                            if (target !== null) {
+                              listRefs.current[key]?.scrollToIndex({
+                                index: target,
+                                animated: false,
+                                viewPosition: 0,
+                              });
+                            }
+                          }}
+                        />
+                      ) : null}
+                    </>
                   ) : (
                     <FlatList
+                      ref={(r) => {
+                        listRefs.current[key] = r;
+                      }}
                       data={members}
                       extraData={
                         selectionMode || pendingMoves.size > 0 || pendingDeletes.size > 0
@@ -1187,21 +1324,25 @@ export default function Circles() {
                 importantForAccessibility="no-hide-descendants"
               />
             </GestureDetector>
-            <GestureDetector gesture={edgePanRight}>
-              <View
-                style={[
-                  styles.edgeStrip,
-                  {
-                    width: edgeWidth,
-                    right: 0,
-                    top: PAGE_HEADER_CLEARANCE,
-                    bottom: SNACKBAR_CLEARANCE + TAB_BAR_CLEARANCE,
-                  },
-                ]}
-                accessibilityElementsHidden
-                importantForAccessibility="no-hide-descendants"
-              />
-            </GestureDetector>
+            {/* The A-Z index bar owns the right edge on sectioned pages, so drop
+                the right paging strip there (left-edge + body swipes still page). */}
+            {activeSectioned ? null : (
+              <GestureDetector gesture={edgePanRight}>
+                <View
+                  style={[
+                    styles.edgeStrip,
+                    {
+                      width: edgeWidth,
+                      right: 0,
+                      top: PAGE_HEADER_CLEARANCE,
+                      bottom: SNACKBAR_CLEARANCE + TAB_BAR_CLEARANCE,
+                    },
+                  ]}
+                  accessibilityElementsHidden
+                  importantForAccessibility="no-hide-descendants"
+                />
+              </GestureDetector>
+            )}
           </>
         ) : null}
       </View>
@@ -1265,6 +1406,23 @@ export default function Circles() {
 }
 
 const keyOf = (p: Person) => p.id;
+
+/** Sort/section key source for the A-Z scroller: a person's stored name. */
+const getPersonName = (p: Person) => p.name;
+
+/**
+ * Sticky section divider for the A-Z sectioned lists. An opaque `c.surface`
+ * band so the pinned letter stays readable over scrolling cards; height matches
+ * `SECTION_HEADER_HEIGHT` so the model's offsets line up with the rendered rows.
+ */
+const SectionHeader = memo(function SectionHeader({ letter }: { letter: string }) {
+  const styles = useThemedStyles(makeStyles);
+  return (
+    <View style={styles.sectionHeader}>
+      <Text style={styles.sectionHeaderText}>{letter}</Text>
+    </View>
+  );
+});
 
 const getItemLayout = (_: ArrayLike<Person> | null | undefined, index: number) => ({
   length: ROW_HEIGHT,
@@ -2210,6 +2368,20 @@ const makeStyles = (c: Palette) =>
     edgeStrip: {
       position: 'absolute',
       zIndex: 2,
+    },
+    // Sticky A-Z section divider: opaque band (readable when pinned) sized to
+    // SECTION_HEADER_HEIGHT so the sectioned model's offsets stay exact.
+    sectionHeader: {
+      height: SECTION_HEADER_HEIGHT,
+      justifyContent: 'flex-end',
+      paddingBottom: 4,
+      backgroundColor: c.surface,
+    },
+    sectionHeaderText: {
+      fontSize: 12,
+      fontWeight: '800',
+      color: c.muted,
+      letterSpacing: 0.5,
     },
     empty: {
       paddingTop: Spacing.xl,
