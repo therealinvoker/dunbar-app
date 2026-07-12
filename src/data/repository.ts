@@ -7,6 +7,7 @@ import * as schema from '@/data/schema';
 import { PEOPLE, NEW_FRIENDS } from '@/data/mock';
 import { bumpVersion, getVersion, runBatched } from '@/data/store';
 import type { Cadence, Channel, NewFriend, Person, Touchpoint } from '@/data/types';
+import { mapWithConcurrency } from '@/lib/async-pool';
 import { isEphemeralContactPhotoUri, persistContactPhoto } from '@/lib/avatar-storage';
 import { scoreRecomputeFraction } from '@/lib/contacts-import-progress';
 import {
@@ -909,6 +910,16 @@ const SQL_IN_CHUNK = 400;
  * synchronous transaction never holds the JS thread long enough to drop input.
  */
 const IMPORT_TX_CHUNK = 250;
+/**
+ * How many contact photos to persist concurrently within a chunk. Persisting is
+ * async file I/O (copy a cache thumbnail / decode a data URI into the document
+ * dir); doing it one `await` at a time serializes the whole address book's
+ * photos into a wall — the dominant cost of a large (19k) import. A bounded pool
+ * lets the native file system pipeline several copies at once while staying
+ * small enough to avoid a file-handle / memory spike (never buffers more than
+ * this many photos in flight, preserving the paged-fetch memory fix).
+ */
+const PHOTO_PERSIST_CONCURRENCY = 12;
 
 /** Bulk add imported contacts as Network people (skips ids that already exist). */
 export async function bulkAddPeople(
@@ -961,13 +972,16 @@ export async function bulkAddPeople(
     // Persist cache/data URIs into the document dir before writing SQLite so
     // avatars survive iOS cache eviction. Failures yield undefined (never store
     // a raw cache path). Async file I/O — must happen OUTSIDE the synchronous
-    // transaction below; each await also naturally yields the JS thread so
-    // Done / back stay tappable on large books.
-    const photoUris: (string | undefined)[] = [];
-    for (let j = 0; j < chunk.length; j++) {
-      const e = chunk[j];
-      photoUris[j] = e.photoUri ? await persistContactPhoto(e.photoUri, e.id) : undefined;
-    }
+    // transaction below. Run it as a bounded-concurrency pool (not one serial
+    // await per photo) so the native file system can pipeline several copies at
+    // once — the single biggest speedup for a large import — while each in-flight
+    // await still yields the JS thread so Done / back stay tappable. Results stay
+    // index-aligned with `chunk`, so the transaction below writes them in order.
+    const photoUris: (string | undefined)[] = await mapWithConcurrency(
+      chunk,
+      PHOTO_PERSIST_CONCURRENCY,
+      (e) => (e.photoUri ? persistContactPhoto(e.photoUri, e.id) : Promise.resolve(undefined)),
+    );
     // One transaction per chunk: SQLite commits (journal + fsync) once per ~250
     // rows instead of once per row — the difference between a 30s and a 2s
     // import on a large address book.
@@ -1781,7 +1795,12 @@ export async function recomputeAllScores(onProgress?: ScoreProgress): Promise<vo
 
   const firstByEmail = new Map<string, string>();
   const firstByPhone = new Map<string, string>();
-  const UNION_YIELD_EVERY = 100;
+  // These bucketing passes are pure in-memory Map work (union-find + push) —
+  // microseconds per row — so a full 19k pass costs only a few ms of CPU. Yield
+  // rarely: a `setTimeout(0)` round-trip is itself several ms of wall time, and
+  // yielding every 100 rows turned ~570 no-op iterations into a multi-second
+  // timer storm. A coarse cadence keeps navigation responsive without the tax.
+  const UNION_YIELD_EVERY = 2000;
   for (let ui = 0; ui < all.length; ui++) {
     const p = all[ui];
     const email = p.email?.trim().toLowerCase();
@@ -1817,7 +1836,10 @@ export async function recomputeAllScores(onProgress?: ScoreProgress): Promise<vo
     if ((bi + 1) % UNION_YIELD_EVERY === 0) await yieldToUi();
   }
   let pairChecks = 0;
-  const PAIR_YIELD_EVERY = 40;
+  // Pairwise checks are the O(n²) risk inside a large same-name collision
+  // bucket, so keep yielding here (unlike the linear passes) — just not so often
+  // that tiny buckets pay the timer tax.
+  const PAIR_YIELD_EVERY = 200;
   for (const [nn, rows] of byNormName) {
     if (rows.length < 2) continue;
     for (let i = 0; i < rows.length; i++) {
@@ -1843,10 +1865,15 @@ export async function recomputeAllScores(onProgress?: ScoreProgress): Promise<vo
 
   const groupList = [...groups.values()];
   const mergeTotal = Math.max(groupList.length, 1);
-  // Yield every few groups (and after every multi-member merge) so Done stays
-  // tappable; report progress every ~10 groups so % keeps moving.
-  const MERGE_PROGRESS_EVERY = 10;
-  const MERGE_YIELD_EVERY = 5;
+  // The vast majority of groups are singletons (no duplicate) and do ZERO work,
+  // so per-iteration yielding here was the worst timer storm — ~3.8k
+  // `setTimeout(0)` round-trips for a 19k book that merges nothing. Yield after
+  // real work instead: every multi-member merge still yields (see below), and a
+  // coarse safety valve yields periodically through long singleton runs. Report
+  // progress ~100 times total (not once per 10 groups) to avoid flooding the
+  // reactive banner with re-renders.
+  const MERGE_PROGRESS_EVERY = Math.max(1, Math.floor(groupList.length / 100));
+  const MERGE_YIELD_EVERY = 500;
   for (let gi = 0; gi < groupList.length; gi++) {
     const group = groupList[gi];
     if (group.length >= 2) {
@@ -1922,8 +1949,10 @@ export async function recomputeAllScores(onProgress?: ScoreProgress): Promise<vo
 
   // One transaction per chunk (writes commit once per batch, not once per row),
   // sized so each sync block stays well under a frame's worth of JS time; yield
-  // between chunks so taps land within ~100-200ms.
-  const RESCORE_CHUNK = 50;
+  // between chunks so taps land within ~100-200ms. Most rescores are no-op
+  // writes (score/circle unchanged), so a larger chunk stays cheap while cutting
+  // the number of between-chunk timer yields ~4x on a large book.
+  const RESCORE_CHUNK = 200;
   const peopleTotal = Math.max(people.length, 1);
   for (let start = 0; start < people.length; start += RESCORE_CHUNK) {
     const chunk = people.slice(start, start + RESCORE_CHUNK);
