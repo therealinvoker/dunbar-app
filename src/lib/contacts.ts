@@ -130,14 +130,51 @@ export async function scanCalendarWindow(
   return meetings;
 }
 
-type ContactRows = Awaited<ReturnType<typeof Contacts.getContactsAsync>>['data'];
+type FetchedContact = Awaited<ReturnType<typeof Contacts.getContactsAsync>>['data'][number];
+
+/** A device contact mapped to the minimal shape `bulkAddPeople` consumes. */
+export type DeviceContactEntry = {
+  id: string;
+  name: string;
+  phone?: string;
+  email?: string;
+  photoUri?: string;
+};
+
+/**
+ * PURE: map ONE raw device contact to the minimal import entry, or `null` when
+ * it has no usable id/name. Mapping happens per fetched page (see
+ * `importContacts`) so we never retain the full raw address book — every
+ * contact's `phoneNumbers`/`emails` arrays plus its `image` object — in memory
+ * at once, which is the OOM vector that crashes very large (19k+) books.
+ *
+ * Keeps only the FIRST phone/email (the repository stores one of each and folds
+ * the rest via the identity merge), matching the other importers. Never throws:
+ * a malformed contact (e.g. a phone value that trips normalization) yields
+ * `null` and is skipped rather than aborting the whole import.
+ */
+export function deviceContactToImportEntry(c: FetchedContact): DeviceContactEntry | null {
+  try {
+    if (!c?.name || !c?.id) return null;
+    return {
+      id: `contact_${c.id}`,
+      name: c.name,
+      phone: normalizePhone(c.phoneNumbers?.[0]?.number ?? '') || undefined,
+      email: c.emails?.[0]?.email || undefined,
+      photoUri: c.imageAvailable ? c.image?.uri || undefined : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Pull *all* device contacts in as Network people. Pages through the address
  * book so large devices (thousands of contacts) import fully — a single
  * unpaged fetch is slow and can be truncated. No-ops gracefully if denied.
  *
- * @param limit optional cap on the number of contacts to import (default: all).
+ * @param limit optional cap on the number of importable (named) contacts to
+ *   take (default: all).
  * @param onProgress optional 0..1 across fetch pages (~0–0.15) then
  *   photo-persist + insert (~0.15–1). Callers map this into overall UI %.
  */
@@ -180,7 +217,12 @@ export async function importContacts(
     // Without a known total page count we nudge upward per page (capped).
     const FETCH_END = 0.15;
     onProgress?.(0);
-    const all: ContactRows = [];
+    // Map each page to the compact entry shape as it arrives and let the raw
+    // page be GC'd, so we hold only ONE small array — not the entire raw
+    // address book plus the derived filter/slice/map copies. Retaining every
+    // raw contact (phone/email arrays + image object) is the OOM crash on
+    // 19k+ books.
+    const entries: DeviceContactEntry[] = [];
     const pageSize = 500;
     let pageOffset = 0;
     let pageIndex = 0;
@@ -190,25 +232,19 @@ export async function importContacts(
         pageSize,
         pageOffset,
       });
-      all.push(...data);
+      for (const c of data) {
+        if (limit != null && entries.length >= limit) break;
+        const entry = deviceContactToImportEntry(c);
+        if (entry) entries.push(entry);
+      }
       pageIndex += 1;
       // Soft estimate: assume ~20 pages max for progress; never exceed FETCH_END.
       onProgress?.(Math.min(FETCH_END, (pageIndex / 20) * FETCH_END));
       if (data.length === 0 || !hasNextPage) break;
-      if (limit != null && all.length >= limit) break;
+      if (limit != null && entries.length >= limit) break;
       pageOffset += data.length;
     }
     onProgress?.(FETCH_END);
-
-    const named = all.filter((c) => !!c.name && !!c.id);
-    const capped = limit != null ? named.slice(0, limit) : named;
-    const entries = capped.map((c) => ({
-      id: `contact_${c.id}`,
-      name: c.name as string,
-      phone: normalizePhone(c.phoneNumbers?.[0]?.number ?? '') || undefined,
-      email: c.emails?.[0]?.email || undefined,
-      photoUri: c.imageAvailable ? c.image?.uri || undefined : undefined,
-    }));
 
     const count = await bulkAddPeople(entries, (f) =>
       onProgress?.(FETCH_END + f * (1 - FETCH_END)),

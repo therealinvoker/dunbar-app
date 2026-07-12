@@ -973,67 +973,75 @@ export async function bulkAddPeople(
     // import on a large address book.
     rawDb.withTransactionSync(() => {
       for (let j = 0; j < chunk.length; j++) {
-        const e = chunk[j];
-        const note = e.note?.trim() || undefined;
-        // Keep the raw name as-is; sanitize the provided email (strip any
-        // bracket wrapper) and only fall back to an email embedded in the name
-        // when the source gave us no usable dedicated email.
-        const email = normalizeEmail(e.email) ?? extractEmbeddedEmail(e.name).email ?? null;
-        const photoUri = photoUris[j];
-        const existing = existingById.get(e.id);
-        if (!existing) {
-          // onConflictDoNothing stays as a belt-and-braces guard for a repeated
-          // id WITHIN this batch (the preload can't see uncommitted siblings).
-          const result = database
-            .insert(schema.people)
-            .values({
-              id: e.id,
-              name: e.name,
-              initials: initialsFromName(e.name),
-              circle: 'network',
-              cadence: cadenceWordFor('network'),
-              channelLabel: 'from Contacts',
-              phone: e.phone ? toE164(e.phone) : null,
-              email,
-              photoUri: photoUri ?? null,
-              contactNote: note ?? null,
-              inContacts: 1,
-              lastContactAt: e.lastContactAt ?? now,
-              source: 'contacts',
-              createdAt: now,
-            })
-            .onConflictDoNothing()
-            .run();
-          if (result.changes > 0) {
-            added += 1;
-            existingById.set(e.id, { photoUri: photoUri ?? null, contactNote: note ?? null });
-            // Re-hide a permanently-removed person the moment they're
-            // re-imported — only on a strong phone/email match, never a bare
-            // shared name.
-            if (anyStrongKeySuppressed(suppressed, { name: e.name, phone: e.phone, email })) {
-              database
-                .update(schema.people)
-                .set({ hidden: 1 })
-                .where(eq(schema.people.id, e.id))
-                .run();
+        // Defensive: a single malformed contact (a name/phone/email that trips a
+        // helper, or a per-row SQLite error) must not throw out of the chunk
+        // transaction and abort the whole import — prior chunks have already
+        // committed. Skip the bad row; the rest of the batch still persists.
+        try {
+          const e = chunk[j];
+          const note = e.note?.trim() || undefined;
+          // Keep the raw name as-is; sanitize the provided email (strip any
+          // bracket wrapper) and only fall back to an email embedded in the name
+          // when the source gave us no usable dedicated email.
+          const email = normalizeEmail(e.email) ?? extractEmbeddedEmail(e.name).email ?? null;
+          const photoUri = photoUris[j];
+          const existing = existingById.get(e.id);
+          if (!existing) {
+            // onConflictDoNothing stays as a belt-and-braces guard for a repeated
+            // id WITHIN this batch (the preload can't see uncommitted siblings).
+            const result = database
+              .insert(schema.people)
+              .values({
+                id: e.id,
+                name: e.name,
+                initials: initialsFromName(e.name),
+                circle: 'network',
+                cadence: cadenceWordFor('network'),
+                channelLabel: 'from Contacts',
+                phone: e.phone ? toE164(e.phone) : null,
+                email,
+                photoUri: photoUri ?? null,
+                contactNote: note ?? null,
+                inContacts: 1,
+                lastContactAt: e.lastContactAt ?? now,
+                source: 'contacts',
+                createdAt: now,
+              })
+              .onConflictDoNothing()
+              .run();
+            if (result.changes > 0) {
+              added += 1;
+              existingById.set(e.id, { photoUri: photoUri ?? null, contactNote: note ?? null });
+              // Re-hide a permanently-removed person the moment they're
+              // re-imported — only on a strong phone/email match, never a bare
+              // shared name.
+              if (anyStrongKeySuppressed(suppressed, { name: e.name, phone: e.phone, email })) {
+                database
+                  .update(schema.people)
+                  .set({ hidden: 1 })
+                  .where(eq(schema.people.id, e.id))
+                  .run();
+              }
+            }
+          } else {
+            // Existing row: refresh the photo (and note) from the device when
+            // they actually changed — without this a contact's photo that
+            // changed/was added after the first import would stay stale forever.
+            // Never clobbers a stored value with an empty import, and does
+            // nothing when nothing changed (so a re-sync of an unchanged address
+            // book writes nothing).
+            const updates = contactReimportUpdates(existing, { photoUri, note });
+            if (Object.keys(updates).length > 0) {
+              database.update(schema.people).set(updates).where(eq(schema.people.id, e.id)).run();
+              existingById.set(e.id, {
+                photoUri: updates.photoUri ?? existing.photoUri,
+                contactNote: updates.contactNote ?? existing.contactNote,
+              });
+              refreshed += 1;
             }
           }
-        } else {
-          // Existing row: refresh the photo (and note) from the device when
-          // they actually changed — without this a contact's photo that
-          // changed/was added after the first import would stay stale forever.
-          // Never clobbers a stored value with an empty import, and does
-          // nothing when nothing changed (so a re-sync of an unchanged address
-          // book writes nothing).
-          const updates = contactReimportUpdates(existing, { photoUri, note });
-          if (Object.keys(updates).length > 0) {
-            database.update(schema.people).set(updates).where(eq(schema.people.id, e.id)).run();
-            existingById.set(e.id, {
-              photoUri: updates.photoUri ?? existing.photoUri,
-              contactNote: updates.contactNote ?? existing.contactNote,
-            });
-            refreshed += 1;
-          }
+        } catch {
+          // Skip the offending row; continue the batch.
         }
       }
     });
