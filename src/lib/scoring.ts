@@ -3,6 +3,8 @@ import { useSyncExternalStore } from 'react';
 import {
   getSetting,
   hasEphemeralContactPhotos,
+  hasRemoteContactPhotos,
+  localizeRemoteContactPhotos,
   recomputeAllScores,
   setSetting,
 } from '@/data/repository';
@@ -258,6 +260,27 @@ export function backfillEphemeralContactPhotos(): void {
       if (!Number.isFinite(last) || Date.now() - last >= AUTO_SYNC_THROTTLE_MS) return;
 
       await importContacts();
+    } catch {
+      // Best-effort background work — never surface an error here.
+    }
+  })();
+}
+
+/**
+ * One-shot heal for contact photos still stored as remote `http(s)://` URLs
+ * (e.g. imported from a vCard `PHOTO:https://…`). Fire-and-forget on launch:
+ * downloads each remote avatar into the document dir and rewrites the row to a
+ * local `file://` uri, so the Avatar stops falling back to initials once the
+ * photo is on disk. No-ops when nothing is remote; bounded concurrency and
+ * graceful per-photo failure live in `localizeRemoteContactPhotos`, so a slow
+ * or offline host never blocks the UI or the launch path.
+ */
+export function backfillRemoteContactPhotos(): void {
+  if (state.status === 'running') return;
+  void (async () => {
+    try {
+      if (!hasRemoteContactPhotos()) return;
+      await localizeRemoteContactPhotos();
     } catch {
       // Best-effort background work — never surface an error here.
     }

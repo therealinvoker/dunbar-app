@@ -8,7 +8,11 @@ import { PEOPLE, NEW_FRIENDS } from '@/data/mock';
 import { bumpVersion, getVersion, runBatched } from '@/data/store';
 import type { Cadence, Channel, NewFriend, Person, Touchpoint } from '@/data/types';
 import { mapWithConcurrency } from '@/lib/async-pool';
-import { isEphemeralContactPhotoUri, persistContactPhoto } from '@/lib/avatar-storage';
+import {
+  isEphemeralContactPhotoUri,
+  isRemoteContactPhotoUri,
+  persistContactPhoto,
+} from '@/lib/avatar-storage';
 import { scoreRecomputeFraction } from '@/lib/contacts-import-progress';
 import {
   extractEmbeddedEmail,
@@ -910,6 +914,54 @@ export function hasEphemeralContactPhotos(): boolean {
   if (!db) return false;
   const rows = db.select({ photoUri: schema.people.photoUri }).from(schema.people).all();
   return rows.some((r) => isEphemeralContactPhotoUri(r.photoUri));
+}
+
+/** True when any stored person photo is still a remote `http(s)://` URL. */
+export function hasRemoteContactPhotos(): boolean {
+  if (!db) return false;
+  const rows = db.select({ photoUri: schema.people.photoUri }).from(schema.people).all();
+  return rows.some((r) => isRemoteContactPhotoUri(r.photoUri));
+}
+
+/**
+ * Localize every person photo still stored as a remote `http(s)://` URL:
+ * download it into the document `contact-avatars/` folder and rewrite the row
+ * to the local `file://` uri. Idempotent (only touches remote rows), bounded
+ * concurrency (reuses {@link mapWithConcurrency}), and never throws — a failed
+ * download leaves the remote URL in place (the Avatar shows initials for it) so
+ * a later pass retries. Bumps the reactive store once when any row changed.
+ * Returns the number of rows localized.
+ */
+export async function localizeRemoteContactPhotos(): Promise<number> {
+  const database = db;
+  if (!database) return 0;
+
+  const rows = database
+    .select({ id: schema.people.id, photoUri: schema.people.photoUri })
+    .from(schema.people)
+    .all();
+  const remote = rows.filter(
+    (r): r is { id: string; photoUri: string } => isRemoteContactPhotoUri(r.photoUri),
+  );
+  if (remote.length === 0) return 0;
+
+  const localized = await mapWithConcurrency(remote, PHOTO_PERSIST_CONCURRENCY, (r) =>
+    persistContactPhoto(r.photoUri, r.id),
+  );
+
+  let changed = 0;
+  for (let i = 0; i < remote.length; i++) {
+    const uri = localized[i];
+    if (!uri || uri === remote[i].photoUri) continue;
+    database
+      .update(schema.people)
+      .set({ photoUri: uri })
+      .where(eq(schema.people.id, remote[i].id))
+      .run();
+    changed += 1;
+  }
+  if (changed > 0) bumpVersion();
+  return changed;
 }
 
 /** Max ids per IN(...) preload query — safely under SQLite's 999-variable cap. */

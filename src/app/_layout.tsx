@@ -22,7 +22,11 @@ import { useColors, useIsDark } from '@/hooks/use-theme';
 import { resumeCalendarImport } from '@/lib/calendar-sync';
 import { syncNewContacts } from '@/lib/contact-snapshot';
 import { syncDailyNudgeFromSettings } from '@/lib/notifications';
-import { autoSyncContacts, backfillEphemeralContactPhotos } from '@/lib/scoring';
+import {
+  autoSyncContacts,
+  backfillEphemeralContactPhotos,
+  backfillRemoteContactPhotos,
+} from '@/lib/scoring';
 
 SplashScreen.preventAutoHideAsync();
 
@@ -65,8 +69,10 @@ export default function RootLayout() {
   // FIRST and files brand-new contacts into the intake ("New") circle; only then
   // does the once-a-day full re-sync (`autoSyncContacts`, self-throttled) run, so
   // it can't claim a new contact into Network before the diff routes it to New.
-  // One-shot photo backfill heals stale cache-path avatars when daily sync is
-  // throttled. The daily reach-out nudge is also re-scheduled so its name-dropped
+  // One-shot photo backfills heal stale cache-path avatars (when daily sync is
+  // throttled) and localize any remote `http(s)://` avatars to on-disk files so
+  // they never stall a network image load. The daily reach-out nudge is also
+  // re-scheduled so its name-dropped
   // title reflects who is due today (the due-today set drifts day to day).
   const appState = useRef(AppState.currentState);
   useEffect(() => {
@@ -76,6 +82,7 @@ export default function RootLayout() {
         void syncNewContacts().finally(() => {
           autoSyncContacts();
           backfillEphemeralContactPhotos();
+          backfillRemoteContactPhotos();
         });
         void syncDailyNudgeFromSettings();
       });

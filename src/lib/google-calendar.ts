@@ -3,6 +3,7 @@ import {
   recomputeCalendarPeople,
   recordCalendarMeetings,
 } from '@/data/repository';
+import { fetchWithTimeout } from '@/lib/fetch-timeout';
 
 const CAL_API = 'https://www.googleapis.com/calendar/v3';
 // Ten years of history to match the on-device calendar scan; the circle
@@ -16,7 +17,7 @@ const MAX_ATTENDEES = 8;
 type Json = Record<string, any>;
 
 async function authedGet(url: string, token: string): Promise<Json> {
-  const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+  const res = await fetchWithTimeout(url, { headers: { Authorization: `Bearer ${token}` } });
   if (!res.ok) throw new Error(`Calendar API ${res.status}`);
   return (await res.json()) as Json;
 }

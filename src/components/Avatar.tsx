@@ -40,8 +40,13 @@ export function Avatar({ id, initials, size = 46, photoUri, tint: tintOverride, 
   const dimensions = { width: size, height: size, borderRadius: size / 2 };
   const uri = normalizePhotoUri(photoUri);
   const failed = !!uri && failedUri === uri;
+  // A remote `http(s)://` uri is never loaded here: offline it stalls/retries
+  // before the initials fallback, which is the airplane-mode slowdown. Render
+  // initials immediately; the background backfill localizes it to a `file://`
+  // copy, and this then renders that on-disk image on the next pass.
+  const remote = !!uri && /^https?:\/\//i.test(uri);
 
-  if (uri && !failed) {
+  if (uri && !remote && !failed) {
     return (
       <Image
         source={{ uri }}

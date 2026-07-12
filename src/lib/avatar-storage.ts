@@ -46,6 +46,16 @@ export function isEphemeralContactPhotoUri(uri: string | null | undefined): bool
   );
 }
 
+/**
+ * True when a stored photo URI is a remote `http(s)://` URL — i.e. not yet
+ * localized to a `file://` copy. Gates the remote-avatar localize backfill and
+ * lets the Avatar render initials for it instead of a stalling network load.
+ */
+export function isRemoteContactPhotoUri(uri: string | null | undefined): boolean {
+  if (!uri) return false;
+  return /^https?:\/\//i.test(uri.trim());
+}
+
 /** Mime + extension + base64 payload from a `data:image/...;base64,...` URI. */
 export function parseDataImageUri(
   uri: string,
@@ -77,13 +87,39 @@ function ensureAvatarsDir(): Directory {
   return dir;
 }
 
+/** Bound a remote avatar download so an offline/slow host never stalls import. */
+const REMOTE_PHOTO_TIMEOUT_MS = 8_000;
+
+/**
+ * Download a remote avatar into `dest`, bounded by {@link REMOTE_PHOTO_TIMEOUT_MS}
+ * via an `AbortController`. Returns the local `file://` uri on success, or
+ * `undefined` on timeout/network failure so the row falls back to initials
+ * (and a later backfill pass retries) — never throws, never hangs.
+ */
+async function downloadRemoteContactPhoto(url: string, dest: File): Promise<string | undefined> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), REMOTE_PHOTO_TIMEOUT_MS);
+  try {
+    const file = await File.downloadFileAsync(url, dest, {
+      idempotent: true,
+      signal: controller.signal,
+    });
+    return file.uri;
+  } catch {
+    return undefined;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 /**
  * Copy or decode a contact photo into the persistent document `contact-avatars/`
  * folder and return a stable `file://` uri. Never throws — returns `undefined`
  * on empty input or I/O failure so imports are never blocked.
  *
  * - Already under `contact-avatars/` → returned unchanged.
- * - `https://` → returned unchanged (no download in this path).
+ * - `http(s)://` → downloaded into the document dir (bounded timeout); returns
+ *   the local `file://` uri, or `undefined` if the download fails/times out.
  * - `data:image/...;base64,...` → decoded and written.
  * - Bare path / `file://` → copied into the document dir.
  */
@@ -97,10 +133,14 @@ export async function persistContactPhoto(
   try {
     if (isPersistedContactPhotoUri(trimmed)) return trimmed;
 
-    if (/^https?:\/\//i.test(trimmed)) return trimmed;
-
     const safeId = sanitizePersonId(personId);
     const dir = ensureAvatarsDir();
+
+    if (isRemoteContactPhotoUri(trimmed)) {
+      const ext = extensionFromPhotoUri(trimmed);
+      const dest = new File(dir, `${safeId}.${ext}`);
+      return await downloadRemoteContactPhoto(trimmed, dest);
+    }
 
     const data = parseDataImageUri(trimmed);
     if (data) {

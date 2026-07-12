@@ -1,12 +1,41 @@
 /// <reference types="jest" />
+import { File } from 'expo-file-system';
+
 import {
   CONTACT_AVATARS_DIR,
   extensionFromPhotoUri,
   isEphemeralContactPhotoUri,
   isPersistedContactPhotoUri,
+  isRemoteContactPhotoUri,
   parseDataImageUri,
+  persistContactPhoto,
   sanitizePersonId,
 } from './avatar-storage';
+
+// Fake the new expo-file-system API surface `persistContactPhoto` touches so the
+// remote-download path can run without a native binding. Only the remote branch
+// is exercised below, so `Directory.create` / `File.downloadFileAsync` is all we
+// need — the constructed `File` uri stands in for the on-disk destination.
+jest.mock('expo-file-system', () => {
+  class Directory {
+    uri: string;
+    constructor(base: { uri: string } | string, sub?: string) {
+      const root = typeof base === 'string' ? base : base.uri;
+      this.uri = sub ? `${root}/${sub}` : root;
+    }
+    create(): void {}
+  }
+  class File {
+    static downloadFileAsync = jest.fn(async (_url: string, dest: { uri: string }) => ({
+      uri: dest.uri,
+    }));
+    uri: string;
+    constructor(dir: { uri: string }, name: string) {
+      this.uri = `${dir.uri}/${name}`;
+    }
+  }
+  return { Directory, File, Paths: { document: 'file:///documents' } };
+});
 
 describe('sanitizePersonId', () => {
   it('should keep alphanumeric, dash, and underscore characters', () => {
@@ -85,6 +114,52 @@ describe('isEphemeralContactPhotoUri', () => {
 
     expect(empty).toBe(false);
     expect(https).toBe(false);
+  });
+});
+
+describe('isRemoteContactPhotoUri', () => {
+  it('should detect http and https uris', () => {
+    const http = isRemoteContactPhotoUri('http://cdn.example/a.png');
+    const https = isRemoteContactPhotoUri('  https://cdn.example/a.png ');
+
+    expect(http).toBe(true);
+    expect(https).toBe(true);
+  });
+
+  it('should reject local, data, and empty uris', () => {
+    const file = isRemoteContactPhotoUri('file:///Documents/contact-avatars/p1.png');
+    const data = isRemoteContactPhotoUri('data:image/png;base64,QUJD');
+    const empty = isRemoteContactPhotoUri(undefined);
+
+    expect(file).toBe(false);
+    expect(data).toBe(false);
+    expect(empty).toBe(false);
+  });
+});
+
+describe('persistContactPhoto (remote)', () => {
+  beforeEach(() => {
+    (File.downloadFileAsync as jest.Mock).mockClear();
+    (File.downloadFileAsync as jest.Mock).mockResolvedValue({ uri: '' });
+  });
+
+  it('should download a remote photo into contact-avatars/ and return the local file:// uri', async () => {
+    (File.downloadFileAsync as jest.Mock).mockImplementationOnce(
+      async (_url: string, dest: { uri: string }) => ({ uri: dest.uri }),
+    );
+
+    const uri = await persistContactPhoto('https://cdn.example/a.png', 'p1');
+
+    expect(uri).toBe(`file:///documents/${CONTACT_AVATARS_DIR}/p1.png`);
+    expect(File.downloadFileAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it('should return undefined when the remote download fails', async () => {
+    (File.downloadFileAsync as jest.Mock).mockRejectedValueOnce(new Error('offline'));
+
+    const uri = await persistContactPhoto('https://cdn.example/a.png', 'p2');
+
+    expect(uri).toBeUndefined();
   });
 });
 

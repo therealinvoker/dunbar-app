@@ -1,4 +1,5 @@
 import { type EmailCorrespondent, importEmailFrequency } from '@/data/repository';
+import { fetchWithTimeout } from '@/lib/fetch-timeout';
 
 /** iOS OAuth client (native clients carry no secret — safe to ship). */
 export const GOOGLE_IOS_CLIENT_ID =
@@ -68,7 +69,7 @@ const CONCURRENCY = 12;
 type Json = Record<string, any>;
 
 async function authedGet(url: string, token: string): Promise<Json> {
-  const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+  const res = await fetchWithTimeout(url, { headers: { Authorization: `Bearer ${token}` } });
   if (!res.ok) throw new Error(`Gmail API ${res.status}`);
   return (await res.json()) as Json;
 }

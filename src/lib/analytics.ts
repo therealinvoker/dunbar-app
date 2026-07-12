@@ -1,4 +1,5 @@
 import { getSetting, setSetting } from '@/data/repository';
+import { fetchWithTimeout } from '@/lib/fetch-timeout';
 
 /**
  * Minimal PostHog analytics over the plain HTTP capture API via `fetch` — no
@@ -32,7 +33,7 @@ export async function captureEvent(
   if (!POSTHOG_API_KEY) return;
   try {
     const distinctId = await getOrCreateAnonId();
-    await fetch(`${POSTHOG_HOST}/i/v0/e/`, {
+    await fetchWithTimeout(`${POSTHOG_HOST}/i/v0/e/`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
