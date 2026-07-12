@@ -195,6 +195,26 @@ export async function deleteCircle(key: string, reassignToKey: string): Promise<
   bumpVersion();
 }
 
+/**
+ * Rename a circle: store the new label and a derived `shortLabel` (the compact
+ * form pickers/segments use), then refresh the cache and bump the store so every
+ * list, picker, header, and diagram re-renders with the new name. Works for
+ * built-in and user circles alike — the label lives on the row, not the key, so
+ * `people.circle` links stay intact. No-ops on web/no-db or an empty label.
+ */
+export async function renameCircle(key: string, label: string): Promise<void> {
+  if (!db) return;
+  const trimmed = label.trim();
+  if (!trimmed) return;
+  const shortLabel = trimmed.length > 12 ? trimmed.slice(0, 12) : trimmed;
+  db.update(schema.circles)
+    .set({ label: trimmed, shortLabel })
+    .where(eq(schema.circles.key, key))
+    .run();
+  refresh();
+  bumpVersion();
+}
+
 /** Persist a new days-between-reach-outs value for one circle (0 = never). */
 export async function setCircleCadenceDays(key: string, days: number): Promise<void> {
   if (!db) return;

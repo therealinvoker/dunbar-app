@@ -5,6 +5,7 @@ import {
   addCircle,
   getCirclesSync,
   listCircles,
+  renameCircle,
   seedCirclesIfNeeded,
   setCircleCadenceDays,
 } from './circles';
@@ -38,5 +39,13 @@ describe('circle registry (no-db fallback)', () => {
 
   it('should no-op a cadence write without a database', async () => {
     await expect(setCircleCadenceDays('inner', 14)).resolves.toBeUndefined();
+  });
+
+  it('should no-op a rename without a database', async () => {
+    await expect(renameCircle('inner', 'Besties')).resolves.toBeUndefined();
+  });
+
+  it('should not rename to an empty label', async () => {
+    await expect(renameCircle('inner', '   ')).resolves.toBeUndefined();
   });
 });

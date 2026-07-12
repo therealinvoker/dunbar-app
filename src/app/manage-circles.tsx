@@ -12,10 +12,11 @@ import Animated, {
 } from 'react-native-reanimated';
 
 import { Grabber } from '@/components/Grabber';
+import { InputDialog } from '@/components/InputDialog';
 import { Screen } from '@/components/Screen';
 import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
-import { deleteCircle, reorderCircles } from '@/data/repository';
+import { deleteCircle, renameCircle, reorderCircles } from '@/data/repository';
 import { usePeople } from '@/hooks/use-dunbar-data';
 import { type CircleView, useCircles, useColors, useThemedStyles } from '@/hooks/use-theme';
 
@@ -39,6 +40,7 @@ function DragRow({
   count,
   onDrop,
   onDelete,
+  onRename,
 }: {
   view: CircleView;
   positions: SharedValue<Record<string, number>>;
@@ -46,6 +48,7 @@ function DragRow({
   count: number;
   onDrop: (orderedKeys: string[]) => void;
   onDelete: (view: CircleView) => void;
+  onRename: (view: CircleView) => void;
 }) {
   const styles = useThemedStyles(makeStyles);
   const key = view.key;
@@ -137,6 +140,14 @@ function DragRow({
             {view.label}
           </Title>
           <Pressable
+            onPress={() => onRename(view)}
+            hitSlop={8}
+            style={styles.editBtn}
+            accessibilityRole="button"
+            accessibilityLabel={`Rename ${view.label}`}>
+            <Text style={styles.editGlyph}>✎</Text>
+          </Pressable>
+          <Pressable
             onPress={() => onDelete(view)}
             hitSlop={8}
             style={styles.deleteBtn}
@@ -179,6 +190,13 @@ export default function ManageCircles() {
   }, [people]);
   // The circle pending deletion (its confirm/reassign sheet is open).
   const [deleting, setDeleting] = useState<CircleView | null>(null);
+  // The circle being renamed (its input dialog is open).
+  const [renaming, setRenaming] = useState<CircleView | null>(null);
+
+  const confirmRename = (label: string) => {
+    if (renaming) void renameCircle(renaming.key, label);
+    setRenaming(null);
+  };
   const deletingCount = deleting ? (counts[deleting.key] ?? 0) : 0;
   const reassignTargets = deleting ? circles.filter((v) => v.key !== deleting.key) : [];
 
@@ -218,8 +236,8 @@ export default function ManageCircles() {
           Your <DisplayEm>circles</DisplayEm>.
         </Display>
         <Muted style={styles.subhead}>
-          Press and hold a circle, then drag to reorder it — closest to the center at the top,
-          most distant at the bottom. Network always sits last.
+          Tap ✎ to rename a circle. Press and hold, then drag to reorder — closest to the center
+          at the top, most distant at the bottom. Network always sits last.
         </Muted>
 
         <View style={[styles.list, { height: rings.length * ROW_HEIGHT }]}>
@@ -232,6 +250,7 @@ export default function ManageCircles() {
               count={rings.length}
               onDrop={persistOrder}
               onDelete={setDeleting}
+              onRename={setRenaming}
             />
           ))}
         </View>
@@ -242,6 +261,14 @@ export default function ManageCircles() {
             <Title style={styles.rowTitle} numberOfLines={1}>
               {terminal.label}
             </Title>
+            <Pressable
+              onPress={() => setRenaming(terminal)}
+              hitSlop={8}
+              style={styles.editBtn}
+              accessibilityRole="button"
+              accessibilityLabel={`Rename ${terminal.label}`}>
+              <Text style={styles.editGlyph}>✎</Text>
+            </Pressable>
             <View style={styles.pinnedTag}>
               <Text style={styles.pinnedTagText}>Pinned</Text>
             </View>
@@ -259,6 +286,17 @@ export default function ManageCircles() {
           <Body style={[styles.doneText, { color: c.muted }]}>Done</Body>
         </Pressable>
       </Screen>
+
+      <InputDialog
+        visible={renaming !== null}
+        title="Rename circle"
+        placeholder="Circle name"
+        initialValue={renaming?.label ?? ''}
+        submitLabel="Save"
+        autoCapitalize="words"
+        onCancel={() => setRenaming(null)}
+        onSubmit={confirmRename}
+      />
 
       <Modal
         visible={deleting !== null}
@@ -360,6 +398,15 @@ const makeStyles = (c: Palette) =>
     rowTitle: {
       flex: 1,
       fontSize: 15,
+    },
+    editBtn: {
+      paddingHorizontal: 6,
+      paddingVertical: 4,
+    },
+    editGlyph: {
+      fontSize: 16,
+      color: c.faint,
+      fontWeight: '600',
     },
     deleteBtn: {
       paddingHorizontal: 6,

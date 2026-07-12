@@ -142,6 +142,14 @@ export default function Review() {
         <Body style={styles.body}>
           We sorted everyone by how often you actually talk. Move anyone who feels off.
         </Body>
+        <Pressable
+          onPress={() => router.push('/manage-circles')}
+          style={styles.editCircles}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel="Add or edit circles">
+          <Text style={styles.editCirclesText}>＋ Add or edit circles</Text>
+        </Pressable>
         <View style={styles.search}>
           <Text style={styles.searchIcon}>⌕</Text>
           <TextInput
@@ -311,6 +319,15 @@ const makeStyles = (c: Palette) =>
     },
     body: {
       marginBottom: 2,
+    },
+    editCircles: {
+      alignSelf: 'flex-start',
+      paddingVertical: 6,
+    },
+    editCirclesText: {
+      fontSize: 14,
+      fontWeight: '700',
+      color: c.accent,
     },
     moreNote: {
       fontSize: 12.5,
