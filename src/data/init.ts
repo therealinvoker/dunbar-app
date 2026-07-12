@@ -1,4 +1,4 @@
-import { loadCirclesSync, seedCirclesIfNeeded } from '@/data/circles';
+import { ensureIntakeCircle, loadCirclesSync, seedCirclesIfNeeded } from '@/data/circles';
 import { createSchema, dropAllTables } from '@/data/db';
 import {
   backfillCalendarDottedNames,
@@ -22,6 +22,9 @@ export function initDatabaseSync(): void {
   // installs get the built-in five (carrying over any legacy per-circle
   // cadence) so their stored `people.circle` keys keep resolving.
   seedCirclesIfNeeded();
+  // Non-destructive: add the special intake ("New") circle if it's missing, so
+  // both fresh and upgrading installs have it before any people are read.
+  ensureIntakeCircle();
   loadCirclesSync();
   seedIfNeeded();
   // Recover emails that older imports left buried in the name field. Idempotent
@@ -56,6 +59,7 @@ export function resetDatabaseSync(): void {
   dropAllTables();
   createSchema();
   seedCirclesIfNeeded();
+  ensureIntakeCircle();
   loadCirclesSync();
   seedIfNeeded();
   loadThemePrefSync();

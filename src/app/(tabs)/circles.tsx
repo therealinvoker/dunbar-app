@@ -71,7 +71,7 @@ import {
   useIsDark,
   useThemedStyles,
 } from '@/hooks/use-theme';
-import { farSwipeSteps, withAlpha } from '@/lib/circles';
+import { farSwipeSteps, INTAKE_CIRCLE_KEY, visibleCircleOrder, withAlpha } from '@/lib/circles';
 import { cadenceLabel, formatPhonePretty, relativeDayLabel } from '@/lib/format';
 import { edgeSwipeWidth, pageFromOffset } from '@/lib/pager';
 import {
@@ -266,9 +266,22 @@ export default function Circles() {
   // (e.g. "Every 14 days") instead of a fixed per-circle word.
   const cadenceDays = useCadenceDays();
   const { width: W } = useWindowDimensions();
-  /** Page order, left → right = closest → most distant (registry order). */
-  const ORDER = useMemo(() => circles.map((v) => v.key), [circles]);
-  const N = ORDER.length;
+  /**
+   * Every registry key in axis order (intake "New" first, terminal "Network"
+   * last). Drives bucketing/counts below; the visible page `ORDER` is derived
+   * from it once we know whether the intake circle has any members.
+   */
+  const allKeys = useMemo(() => circles.map((v) => v.key), [circles]);
+  /**
+   * The circles drawn as concentric closeness rings in the header diagram — the
+   * full registry MINUS the intake circle, which is a transient triage inbox,
+   * not a closeness ring. Keeps the diagram identical whether or not "New" is
+   * currently showing.
+   */
+  const diagramCircles = useMemo(
+    () => circles.filter((v) => v.key !== INTAKE_CIRCLE_KEY),
+    [circles],
+  );
   // Invisible left/right hit zones for paging; cards inset by the same amount
   // so edge swipes never land on a contact drag.
   const edgeWidth = edgeSwipeWidth(W);
@@ -427,15 +440,17 @@ export default function Circles() {
   const { byCircle, counts } = useMemo(() => {
     // Bucket by circle key from the live registry order. People whose stored
     // circle isn't in the registry fall into the terminal (unsorted) group.
-    const terminalKey = ORDER[ORDER.length - 1];
+    // Built over EVERY registry key (including the intake "New" circle) so its
+    // count is known before we decide whether to show it as a page.
+    const terminalKey = allKeys[allKeys.length - 1];
     const map: Record<string, Person[]> = {};
-    for (const k of ORDER) map[k] = [];
+    for (const k of allKeys) map[k] = [];
     const byId = new Map(visiblePeople.map((p) => [p.id, p]));
     for (const p of visiblePeople) {
       (map[p.circle] ?? (terminalKey ? map[terminalKey] : undefined))?.push(p);
     }
     const counts: Record<string, number> = {};
-    for (const k of ORDER) counts[k] = 0;
+    for (const k of allKeys) counts[k] = 0;
     for (const p of visiblePeople) {
       const k = map[p.circle] ? p.circle : terminalKey;
       if (k) counts[k] = (counts[k] ?? 0) + 1;
@@ -445,7 +460,7 @@ export default function Circles() {
     // setCircle lands) is not left at an alphabetical slot while the strip
     // expects `fromIndex`.
     const moves = [...pendingMoves.values()].sort((a, b) => a.fromIndex - b.fromIndex);
-    for (const k of ORDER) {
+    for (const k of allKeys) {
       const pendingHere = moves.filter((m) => m.from === k);
       const pendingIds = new Set(pendingHere.map((m) => m.id));
       const rest = map[k].filter((p) => !pendingIds.has(p.id));
@@ -484,7 +499,15 @@ export default function Circles() {
       map[k] = list;
     }
     return { byCircle: map, counts };
-  }, [visiblePeople, displayName, pendingMoves, ORDER]);
+  }, [visiblePeople, displayName, pendingMoves, allKeys]);
+
+  /**
+   * Visible page order, left → right = closest → most distant. The intake
+   * ("New") circle only appears — pinned FIRST — while it has members; when the
+   * last new contact is triaged out it disappears from the pager entirely.
+   */
+  const ORDER = useMemo(() => visibleCircleOrder(allKeys, counts), [allKeys, counts]);
+  const N = ORDER.length;
 
   // Sectioned (A-Z speed scroller) model per over-threshold circle, keyed by
   // circle key; null for circles at/under the threshold (they stay flat lists).
@@ -910,19 +933,24 @@ export default function Circles() {
   // title). Built from EVERY circle including the terminal/unsorted Network, so
   // Network gets its own outermost ring (and any new circle adds a ring).
   const rings = useMemo(() => {
-    const count = circles.length;
-    return circles
+    const count = diagramCircles.length;
+    return diagramCircles
       .map((v, i) => ({ label: '', r: ringRadius(i, count), color: v.color }))
       .reverse();
-  }, [circles]);
+  }, [diagramCircles]);
   // Map the live carousel page → the matching ring index (outermost-first) on
-  // the UI thread. `circles`/`ORDER` are innermost-first, so page `p` maps to
-  // outermost-first index `count - 1 - p` (Network, the last page, lights the
-  // outermost ring). Tracks the swipe on the UI thread with no re-render.
-  const ringIndexByPage = useMemo(
-    () => ORDER.map((_key, p) => circles.length - 1 - p),
-    [ORDER, circles.length],
-  );
+  // the UI thread. Diagram rings are innermost-first, so a page maps to
+  // outermost-first index `count - 1 - diagramIndex` (Network, the last ring
+  // page, lights the outermost ring). The intake ("New") page has no ring, so it
+  // maps to -1 (nothing highlighted). Tracks the swipe with no re-render.
+  const ringIndexByPage = useMemo(() => {
+    const count = diagramCircles.length;
+    return ORDER.map((key) => {
+      if (key === INTAKE_CIRCLE_KEY) return -1;
+      const di = diagramCircles.findIndex((v) => v.key === key);
+      return di === -1 ? -1 : count - 1 - di;
+    });
+  }, [ORDER, diagramCircles]);
   const activeRingSV = useDerivedValue(() => {
     const idx = ringIndexByPage[reportedPage.value];
     return idx === undefined ? -1 : idx;
@@ -938,6 +966,22 @@ export default function Circles() {
       if (cur !== prev) runOnJS(setActivePageIdx)(cur);
     },
   );
+
+  // When the visible page count shrinks — e.g. the intake ("New") circle empties
+  // and drops out of ORDER — keep the pager within bounds so it never rests on
+  // blank space past the last page. Only corrects an offset scrolled past the
+  // new end; a growing N (New reappearing at the front) leaves the offset alone.
+  useEffect(() => {
+    const min = -(N - 1) * W;
+    if (tx.value < min) {
+      // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
+      tx.value = withTiming(min, { duration: 200 });
+      // Nudge the shared page index into bounds; the useAnimatedReaction above
+      // mirrors it back into `activePageIdx` (no direct setState in this effect).
+      // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
+      reportedPage.value = N - 1;
+    }
+  }, [N, W, tx, reportedPage]);
 
   // True only while a contact card is mid-swipe-reveal (finger down and dragging,
   // before it either commits to a pending strip or springs back). A card drives

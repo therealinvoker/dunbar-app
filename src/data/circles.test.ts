@@ -3,6 +3,7 @@ import { BUILTIN_CIRCLES, orderedKeys } from '@/lib/circles';
 
 import {
   addCircle,
+  ensureIntakeCircle,
   getCirclesSync,
   listCircles,
   renameCircle,
@@ -29,6 +30,10 @@ describe('circle registry (no-db fallback)', () => {
 
   it('should no-op seeding without a database', () => {
     expect(() => seedCirclesIfNeeded()).not.toThrow();
+  });
+
+  it('should no-op the intake-circle migration without a database', () => {
+    expect(() => ensureIntakeCircle()).not.toThrow();
   });
 
   it('should not create a circle without a database', async () => {

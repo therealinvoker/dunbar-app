@@ -17,6 +17,7 @@ import { Screen } from '@/components/Screen';
 import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
 import { deleteCircle, renameCircle, reorderCircles } from '@/data/repository';
+import { INTAKE_CIRCLE_KEY } from '@/lib/circles';
 import { usePeople } from '@/hooks/use-dunbar-data';
 import { type CircleView, useCircles, useColors, useThemedStyles } from '@/hooks/use-theme';
 
@@ -180,7 +181,13 @@ export default function ManageCircles() {
   const circles = useCircles();
   const people = usePeople();
 
-  const rings = useMemo(() => circles.filter((v) => !v.isTerminal), [circles]);
+  // The special intake ("New") circle is never manageable here — not
+  // reorderable, renamable, or deletable — so it's excluded from the draggable
+  // rings (and from the terminal row, which it isn't).
+  const rings = useMemo(
+    () => circles.filter((v) => !v.isTerminal && v.key !== INTAKE_CIRCLE_KEY),
+    [circles],
+  );
   const terminal = useMemo(() => circles.find((v) => v.isTerminal), [circles]);
   // Members per circle, so a delete can tell the user how many contacts move.
   const counts = useMemo(() => {
@@ -198,7 +205,11 @@ export default function ManageCircles() {
     setRenaming(null);
   };
   const deletingCount = deleting ? (counts[deleting.key] ?? 0) : 0;
-  const reassignTargets = deleting ? circles.filter((v) => v.key !== deleting.key) : [];
+  // Never offer the intake ("New") circle as a reassignment target — deleted
+  // circles' members shouldn't be dumped back into the triage inbox.
+  const reassignTargets = deleting
+    ? circles.filter((v) => v.key !== deleting.key && v.key !== INTAKE_CIRCLE_KEY)
+    : [];
 
   const confirmDelete = (reassignToKey: string) => {
     if (deleting) void deleteCircle(deleting.key, reassignToKey);

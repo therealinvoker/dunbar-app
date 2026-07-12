@@ -8,7 +8,7 @@ import { Stack } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useRef, useState } from 'react';
-import { AppState } from 'react-native';
+import { AppState, InteractionManager } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
@@ -20,6 +20,7 @@ import { useIncomingContact } from '@/hooks/use-incoming-contact';
 import { useNotificationRouting } from '@/hooks/use-notification-routing';
 import { useColors, useIsDark } from '@/hooks/use-theme';
 import { resumeCalendarImport } from '@/lib/calendar-sync';
+import { syncNewContacts } from '@/lib/contact-snapshot';
 import { syncDailyNudgeFromSettings } from '@/lib/notifications';
 import { autoSyncContacts, backfillEphemeralContactPhotos } from '@/lib/scoring';
 
@@ -59,27 +60,31 @@ export default function RootLayout() {
   }, [ready]);
 
   // Silently look for newly-added contacts on launch and whenever the app comes
-  // back to the foreground. Throttled to once a day inside autoSyncContacts.
-  // Also re-schedule the daily nudge so its name-dropped title reflects who is
-  // due today — the due-today set drifts day to day, so refreshing on foreground
-  // keeps the notification's names current. Guarded by the same
-  // background→active transition so it can't reschedule in a tight loop.
+  // back to the foreground. Deferred off the first paint via InteractionManager
+  // so it never blocks launch/UI. The snapshot diff (`syncNewContacts`) runs
+  // FIRST and files brand-new contacts into the intake ("New") circle; only then
+  // does the once-a-day full re-sync (`autoSyncContacts`, self-throttled) run, so
+  // it can't claim a new contact into Network before the diff routes it to New.
   // One-shot photo backfill heals stale cache-path avatars when daily sync is
-  // throttled (fire-and-forget; no-ops once photos live in the document dir).
+  // throttled. The daily reach-out nudge is also re-scheduled so its name-dropped
+  // title reflects who is due today (the due-today set drifts day to day).
   const appState = useRef(AppState.currentState);
   useEffect(() => {
     if (!ready) return;
-    autoSyncContacts();
-    backfillEphemeralContactPhotos();
-    void syncDailyNudgeFromSettings();
+    const foregroundSync = () => {
+      InteractionManager.runAfterInteractions(() => {
+        void syncNewContacts().finally(() => {
+          autoSyncContacts();
+          backfillEphemeralContactPhotos();
+        });
+        void syncDailyNudgeFromSettings();
+      });
+    };
+    foregroundSync();
     const sub = AppState.addEventListener('change', (next) => {
       const came = appState.current.match(/inactive|background/) && next === 'active';
       appState.current = next;
-      if (came) {
-        autoSyncContacts();
-        backfillEphemeralContactPhotos();
-        void syncDailyNudgeFromSettings();
-      }
+      if (came) foregroundSync();
     });
     return () => sub.remove();
   }, [ready]);

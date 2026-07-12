@@ -8,6 +8,8 @@ import {
   BUILTIN_CIRCLES,
   type CircleDef,
   deriveTint,
+  INTAKE_CIRCLE,
+  INTAKE_CIRCLE_KEY,
   insertCircle,
   makeCircleKey,
   resequence,
@@ -116,6 +118,28 @@ export function seedCirclesIfNeeded(): void {
 }
 
 /**
+ * Ensure the special intake ("New") circle exists. Non-destructive and
+ * idempotent: inserts the `'new'` built-in row only when it's missing, so fresh
+ * installs (which just seeded the built-in five) and existing installs alike
+ * gain the intake circle without touching any other row. Runs after
+ * `seedCirclesIfNeeded` at startup. No-ops on web/no-db.
+ */
+export function ensureIntakeCircle(): void {
+  if (!db || !expoDb) return;
+  const existing = db
+    .select({ key: schema.circles.key })
+    .from(schema.circles)
+    .where(eq(schema.circles.key, INTAKE_CIRCLE_KEY))
+    .get();
+  if (existing) {
+    refresh();
+    return;
+  }
+  db.insert(schema.circles).values(defToInsert(INTAKE_CIRCLE, Date.now())).run();
+  refresh();
+}
+
+/**
  * Read the legacy per-circle cadence override the app stored as a JSON blob in
  * `settings['cadence_days']` before the registry existed, so the migration can
  * preserve it. Read directly (not via the repository) to keep this module free
@@ -172,7 +196,18 @@ export async function deleteCircle(key: string, reassignToKey: string): Promise<
   const defs = getCirclesSync();
   const victim = defs.find((d) => d.key === key);
   const target = defs.find((d) => d.key === reassignToKey);
-  if (!victim || victim.isTerminal || !target || key === reassignToKey) return;
+  // Never delete the terminal (Network) or intake (New) special circles, and
+  // never reassign a deleted circle's members INTO the intake inbox.
+  if (
+    !victim ||
+    victim.isTerminal ||
+    victim.key === INTAKE_CIRCLE_KEY ||
+    !target ||
+    key === reassignToKey ||
+    reassignToKey === INTAKE_CIRCLE_KEY
+  ) {
+    return;
+  }
 
   const database = db;
   const remaining = resequence(defs.filter((d) => d.key !== key));

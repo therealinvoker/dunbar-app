@@ -1,8 +1,11 @@
 import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
 
-import { getSetting, listDrifting, setSetting } from '@/data/repository';
+import { countPeopleInCircle, getSetting, listDrifting, setSetting } from '@/data/repository';
 import { firstNameOf } from '@/lib/broadcast';
+import { INTAKE_CIRCLE_KEY } from '@/lib/circles';
+import { buildNewContactsNotification } from '@/lib/new-contacts-copy';
+import { WEEKLY_NEW_CONTACTS_ID } from '@/lib/notification-routing';
 import { buildNudgeTitle, NUDGE_BODY, NUDGE_FALLBACK_TITLE } from '@/lib/nudge-copy';
 
 const isNative = Platform.OS === 'ios' || Platform.OS === 'android';
@@ -114,4 +117,67 @@ export async function syncDailyNudgeFromSettings(): Promise<boolean> {
   const paused = (await getSetting('paused')) === '1';
   const hour = Number((await getSetting('daily_reachout_hour')) ?? '9');
   return syncDailyNudge({ enabled: true, paused, hour });
+}
+
+// ── Weekly "new contacts to sort" notification ──────────────────────────────
+// A repeating local notification every Sunday at 10:00 summarizing how many
+// newly-added contacts are waiting in the intake ("New") circle. Because Dunbar
+// only diffs contacts on foreground (no true background execution), the content
+// reflects the latest KNOWN count: each foreground diff re-schedules it with the
+// current count, and cancels it entirely at zero so it never fires "0 new".
+
+/** Cancel any previously-scheduled weekly new-contacts notification. */
+export async function cancelWeeklyNewContacts(): Promise<void> {
+  if (!isNative) return;
+  try {
+    await Notifications.cancelScheduledNotificationAsync(WEEKLY_NEW_CONTACTS_ID);
+  } catch {
+    // nothing scheduled
+  }
+}
+
+/**
+ * (Re)schedule the weekly Sunday-10:00 new-contacts notification for `count`
+ * waiting contacts. A non-positive count cancels it (never fires "0 new"). Uses
+ * the existing notification permission flow; no-ops gracefully without
+ * permission / on web. Re-scheduling replaces the previous one.
+ */
+export async function scheduleWeeklyNewContacts(count: number): Promise<boolean> {
+  if (!isNative) return false;
+  const content = buildNewContactsNotification(count);
+  if (!content) {
+    await cancelWeeklyNewContacts();
+    return false;
+  }
+  try {
+    const granted = await requestNotificationPermission();
+    if (!granted) return false;
+
+    await cancelWeeklyNewContacts();
+    await Notifications.scheduleNotificationAsync({
+      identifier: WEEKLY_NEW_CONTACTS_ID,
+      content: {
+        title: content.title,
+        body: content.body,
+      },
+      trigger: {
+        type: Notifications.SchedulableTriggerInputTypes.WEEKLY,
+        weekday: 1, // 1 = Sunday
+        hour: 10,
+        minute: 0,
+      },
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Sync the weekly new-contacts notification to the live intake-circle count:
+ * schedule/update it when there are contacts to sort, cancel it when there are
+ * none. Called on each foreground diff (see `syncNewContacts`).
+ */
+export async function syncWeeklyNewContacts(): Promise<boolean> {
+  return scheduleWeeklyNewContacts(countPeopleInCircle(INTAKE_CIRCLE_KEY));
 }

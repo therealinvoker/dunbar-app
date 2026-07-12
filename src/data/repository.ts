@@ -230,6 +230,16 @@ export async function listNewPeople(): Promise<Person[]> {
   return rows.map((r) => rowToPerson(r, now, cadenceDays));
 }
 
+/** Count the non-hidden people currently filed in `circle` (synchronous). */
+export function countPeopleInCircle(circle: CircleKey): number {
+  if (!db) return 0;
+  return db
+    .select({ id: schema.people.id })
+    .from(schema.people)
+    .where(and(eq(schema.people.circle, circle), eq(schema.people.hidden, 0)))
+    .all().length;
+}
+
 export async function getPerson(id: string): Promise<Person | undefined> {
   if (!db) {
     const p = PEOPLE.find((x) => x.id === id);
@@ -921,7 +931,14 @@ const IMPORT_TX_CHUNK = 250;
  */
 const PHOTO_PERSIST_CONCURRENCY = 12;
 
-/** Bulk add imported contacts as Network people (skips ids that already exist). */
+/**
+ * Bulk add imported contacts (skips ids that already exist). New rows land in
+ * `circle` (default `'network'`, the unsorted inbox); the foreground new-contact
+ * detector passes the intake `'new'` circle so freshly-added device contacts
+ * surface there for triage. Existing rows are never re-circled — only their
+ * photo/note are refreshed — so this never resurrects or moves a contact the
+ * user already filed.
+ */
 export async function bulkAddPeople(
   entries: {
     id: string;
@@ -934,6 +951,7 @@ export async function bulkAddPeople(
     lastContactAt?: number;
   }[],
   onProgress?: (fraction: number) => void,
+  circle: CircleKey = 'network',
 ): Promise<number> {
   const database = db;
   const rawDb = expoDb;
@@ -1009,8 +1027,8 @@ export async function bulkAddPeople(
                 id: e.id,
                 name: e.name,
                 initials: initialsFromName(e.name),
-                circle: 'network',
-                cadence: cadenceWordFor('network'),
+                circle,
+                cadence: cadenceWordFor(circle),
                 channelLabel: 'from Contacts',
                 phone: e.phone ? toE164(e.phone) : null,
                 email,

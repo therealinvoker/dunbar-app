@@ -6,6 +6,8 @@ import {
   circleRank,
   deriveTint,
   farSwipeSteps,
+  INTAKE_CIRCLE,
+  INTAKE_CIRCLE_KEY,
   insertCircle,
   neighborKey,
   orderedKeys,
@@ -13,6 +15,7 @@ import {
   ringCircles,
   setRingOrder,
   sortCircles,
+  visibleCircleOrder,
 } from './circles';
 
 const custom = (over: Partial<CircleDef>): CircleDef => ({
@@ -62,6 +65,69 @@ describe('ringCircles', () => {
     const rings = ringCircles(BUILTIN_CIRCLES).map((d) => d.key);
 
     expect(rings).toEqual(['inner', 'close', 'friends', 'acquaintances']);
+  });
+});
+
+describe('intake circle (New)', () => {
+  const withIntake: CircleDef[] = [...BUILTIN_CIRCLES, INTAKE_CIRCLE];
+
+  it('should define a non-terminal built-in keyed "new" with no cadence', () => {
+    expect(INTAKE_CIRCLE_KEY).toBe('new');
+    expect(INTAKE_CIRCLE.isBuiltin).toBe(true);
+    expect(INTAKE_CIRCLE.isTerminal).toBe(false);
+    expect(INTAKE_CIRCLE.cadenceDays).toBe(0);
+  });
+
+  it('should pin the intake circle first and the terminal circle last', () => {
+    const keys = orderedKeys(withIntake);
+
+    expect(keys).toEqual(['new', 'inner', 'close', 'friends', 'acquaintances', 'network']);
+  });
+
+  it('should force intake first even with a stale/high stored position', () => {
+    const defs = [
+      custom({ key: 'network', position: 0, isTerminal: true }),
+      custom({ key: 'new', position: 99 }),
+      custom({ key: 'inner', position: 1 }),
+    ];
+
+    const keys = sortCircles(defs).map((d) => d.key);
+
+    expect(keys).toEqual(['new', 'inner', 'network']);
+  });
+
+  it('should exclude the intake circle from the reorderable rings', () => {
+    const rings = ringCircles(withIntake).map((d) => d.key);
+
+    expect(rings).toEqual(['inner', 'close', 'friends', 'acquaintances']);
+  });
+});
+
+describe('visibleCircleOrder', () => {
+  const order = ['new', 'inner', 'close', 'friends', 'acquaintances', 'network'];
+
+  it('should hide the intake circle when it has no members', () => {
+    const visible = visibleCircleOrder(order, { new: 0, inner: 3, network: 10 });
+
+    expect(visible).toEqual(['inner', 'close', 'friends', 'acquaintances', 'network']);
+  });
+
+  it('should show the intake circle first when it has members', () => {
+    const visible = visibleCircleOrder(order, { new: 2, inner: 3 });
+
+    expect(visible).toEqual(['new', 'inner', 'close', 'friends', 'acquaintances', 'network']);
+  });
+
+  it('should treat a missing intake count as empty (hidden)', () => {
+    const visible = visibleCircleOrder(order, {});
+
+    expect(visible).toEqual(['inner', 'close', 'friends', 'acquaintances', 'network']);
+  });
+
+  it('should always keep every non-intake circle regardless of count', () => {
+    const visible = visibleCircleOrder(['inner', 'network'], { inner: 0, network: 0 });
+
+    expect(visible).toEqual(['inner', 'network']);
   });
 });
 

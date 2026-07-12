@@ -2,6 +2,7 @@ import * as Calendar from 'expo-calendar/legacy';
 import * as Contacts from 'expo-contacts/legacy';
 import { Platform } from 'react-native';
 
+import type { CircleKey } from '@/constants/theme';
 import { bulkAddPeople, type CalendarMeeting } from '@/data/repository';
 import {
   classifyContactsPermission,
@@ -255,4 +256,69 @@ export async function importContacts(
     // Permission succeeded; fetch/persist failed — do not mislabel as permission.
     return { granted: true, count: 0, importFailed: true };
   }
+}
+
+/**
+ * Cheaply page through the address book collecting ONLY contact identifiers —
+ * `fields: []` fetches no names/phones/emails/images, so this stays fast and
+ * memory-light even on very large (19k+) books. Used by the foreground
+ * snapshot diff to detect newly-added contacts without the expensive full
+ * import. Returns [] on web / when the fetch throws.
+ */
+export async function fetchDeviceContactIds(): Promise<string[]> {
+  if (!isNative) return [];
+  try {
+    const ids: string[] = [];
+    const pageSize = 1000;
+    let pageOffset = 0;
+    for (;;) {
+      const { data, hasNextPage } = await Contacts.getContactsAsync({
+        fields: [],
+        pageSize,
+        pageOffset,
+      });
+      for (const c of data) {
+        if (c?.id) ids.push(c.id);
+      }
+      if (data.length === 0 || !hasNextPage) break;
+      pageOffset += data.length;
+    }
+    return ids;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Import just the given device contact `osIds` (raw OS identifiers, WITHOUT the
+ * `contact_` prefix) through the hardened bulk path, filing the new rows into
+ * `circle`. Fetches full fields for only this small subset (fast), maps each via
+ * `deviceContactToImportEntry`, and defers to `bulkAddPeople` — so dedupe,
+ * re-hide of suppressed identities, and photo persistence all apply. Throws on a
+ * fetch/persist failure so the caller can leave the snapshot unadvanced and
+ * retry next foreground; returns the number of new people created otherwise.
+ */
+export async function importContactsByIds(
+  osIds: string[],
+  circle: CircleKey,
+): Promise<number> {
+  if (!isNative || osIds.length === 0) return 0;
+  const fields = [
+    Contacts.Fields.Name,
+    Contacts.Fields.PhoneNumbers,
+    Contacts.Fields.Emails,
+    Contacts.Fields.Image,
+  ];
+  const entries: DeviceContactEntry[] = [];
+  // Chunk the id filter so a large batch stays well under any query limit.
+  const CHUNK = 500;
+  for (let i = 0; i < osIds.length; i += CHUNK) {
+    const slice = osIds.slice(i, i + CHUNK);
+    const { data } = await Contacts.getContactsAsync({ id: slice, fields });
+    for (const c of data) {
+      const entry = deviceContactToImportEntry(c);
+      if (entry) entries.push(entry);
+    }
+  }
+  return bulkAddPeople(entries, undefined, circle);
 }

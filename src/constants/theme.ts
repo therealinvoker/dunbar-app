@@ -124,6 +124,10 @@ export type Palette = { readonly [K in keyof typeof LightColors]: string };
  * active named theme (Earthtone / Bright).
  */
 export const CircleColors = {
+  // The intake holding group: newly-added device contacts land here for triage
+  // until the user files them into a ring. Pinned first; only shown when it has
+  // members (see the Circles pager).
+  new: { key: 'new', label: 'New', shortLabel: 'New', limit: 1500 },
   inner: { key: 'inner', label: 'Inner', shortLabel: 'Inner', limit: 5 },
   close: { key: 'close', label: 'Close', shortLabel: 'Close', limit: 15 },
   friends: { key: 'friends', label: 'Friends', shortLabel: 'Friends', limit: 50 },
@@ -157,6 +161,7 @@ export type CircleTheme = 'earthtone' | 'bright';
  * leads with the terracotta accent and the rings cool gently toward sage/stone.
  */
 export const EarthtoneCircleColors: CirclePalette = {
+  new: { color: '#6E8FB0', tint: '#D8E2EC' },
   inner: { color: '#C0714B', tint: '#E7C9B6' },
   close: { color: '#C98E62', tint: '#EAD3BF' },
   friends: { color: '#A89373', tint: '#E2D6C2' },
@@ -171,6 +176,7 @@ export const EarthtoneCircleColors: CirclePalette = {
  * distinctly and keeps strong contrast (saturated `color` on its pale `tint`).
  */
 export const BrightCircleColors: CirclePalette = {
+  new: { color: '#6E56C8', tint: '#E0D9F5' },
   inner: { color: '#E23B3B', tint: '#F8D9D9' },
   close: { color: '#E8842B', tint: '#FBE3CC' },
   friends: { color: '#3E9B54', tint: '#D4ECD6' },

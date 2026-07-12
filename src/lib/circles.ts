@@ -60,14 +60,38 @@ export const BUILTIN_CIRCLES: readonly CircleDef[] = [
 /** The special terminal (unsorted) circle key. */
 export const TERMINAL_CIRCLE_KEY = 'network';
 
+/** The special intake circle key — newly-added device contacts land here. */
+export const INTAKE_CIRCLE_KEY = 'new';
+
 /**
- * Sort circles on the closest → most-distant axis: by `position`, with any
- * terminal circle forced last so the unsorted inbox always anchors the end even
- * if a stored position is stale. Returns a new array; input is not mutated.
+ * The intake ("New") circle: a special built-in that holds newly-added device
+ * contacts until the user files them into a ring. Pinned FIRST (leftmost) and,
+ * like the terminal group, kept out of the reorderable rings. Seeded via
+ * `ensureIntakeCircle` (see `@/data/circles`) — not the initial built-in seed —
+ * so existing installs pick it up non-destructively on upgrade.
+ */
+export const INTAKE_CIRCLE: CircleDef = {
+  key: INTAKE_CIRCLE_KEY,
+  label: 'New',
+  shortLabel: 'New',
+  position: -1,
+  cadenceDays: 0,
+  isBuiltin: true,
+  isTerminal: false,
+};
+
+/**
+ * Sort circles on the closest → most-distant axis: by `position`, with the
+ * intake ("New") circle forced first and any terminal ("Network") circle forced
+ * last so the intake inbox always anchors the front and the unsorted inbox the
+ * end, even if a stored position is stale. Returns a new array; input is not
+ * mutated.
  */
 export function sortCircles(defs: readonly CircleDef[]): CircleDef[] {
   return [...defs].sort((a, b) => {
-    if (a.isTerminal !== b.isTerminal) return a.isTerminal ? 1 : -1;
+    const ra = a.key === INTAKE_CIRCLE_KEY ? -1 : a.isTerminal ? 1 : 0;
+    const rb = b.key === INTAKE_CIRCLE_KEY ? -1 : b.isTerminal ? 1 : 0;
+    if (ra !== rb) return ra - rb;
     if (a.position !== b.position) return a.position - b.position;
     return a.key.localeCompare(b.key);
   });
@@ -78,9 +102,26 @@ export function orderedKeys(defs: readonly CircleDef[]): string[] {
   return sortCircles(defs).map((d) => d.key);
 }
 
-/** The non-terminal ring circles (everything the user can be "filed" into as a ring). */
+/**
+ * Filter an ordered key list down to the circles that should be VISIBLE as
+ * pages. The intake ("New") circle is only shown while it has ≥1 member; every
+ * other circle is always visible. Order is otherwise preserved, so intake — when
+ * shown — stays pinned first. Pure so the pager's show/hide rule is unit-tested.
+ */
+export function visibleCircleOrder(
+  orderedKeys: readonly string[],
+  counts: Record<string, number>,
+): string[] {
+  return orderedKeys.filter((k) => k !== INTAKE_CIRCLE_KEY || (counts[k] ?? 0) > 0);
+}
+
+/**
+ * The non-terminal ring circles (everything the user can be "filed" into as a
+ * ring). Excludes both the terminal ("Network") group and the intake ("New")
+ * circle, so add/reorder/insert logic only ever sees the true rings.
+ */
 export function ringCircles(defs: readonly CircleDef[]): CircleDef[] {
-  return sortCircles(defs).filter((d) => !d.isTerminal);
+  return sortCircles(defs).filter((d) => !d.isTerminal && d.key !== INTAKE_CIRCLE_KEY);
 }
 
 /**
