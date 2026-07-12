@@ -168,10 +168,10 @@ const SEARCH_ROW_HEIGHT = 62;
 const COMMIT_THRESHOLD = 10;
 /**
  * Extra travel for EACH circle beyond the first in a multi-part far-swipe: the
- * first circle commits at 10px, then +15px per further circle (2 at 25px, 3 at
- * 40px, …). The live reveal label names the exact target as you drag.
+ * first circle commits at 10px, then +30px per further circle (2 at 40px, 3 at
+ * 70px, …). The live reveal label names the exact target as you drag.
  */
-const FAR_SWIPE_BAND = 15;
+const FAR_SWIPE_BAND = 30;
 /**
  * Rubber-band factor applied to drag past the first/last circle: only this
  * fraction of the overscroll distance is honoured, so the carousel resists the
