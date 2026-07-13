@@ -26,4 +26,4 @@ npx expo export --platform ios --output-dir /tmp/dunbar-export
 ```
 
 ## Stubs (DO NOT ATTEMPT TO FIX)
-- **Gmail / Apple Authentication:** These are intentionally stubbed. Do not attempt to implement these unless explicitly asked by the user with provided credentials.
+- **Apple Authentication:** Intentionally stubbed. Do not attempt to implement unless explicitly asked by the user with provided credentials. (Gmail was removed — the app is Google Calendar + contacts only; do not re-add Gmail.)

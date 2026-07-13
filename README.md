@@ -121,7 +121,6 @@ from `0.5`.
 | Contacts      | ✅ Live      | Imported as Network people (`expo-contacts`)                 |
 | Calendar      | ✅ Live      | Recent events matched to people → "Met up" touchpoints       |
 | Quick log     | ✅ Live      | Text/Call/Plan buttons record touchpoints                    |
-| Gmail         | ⏳ Stub      | No OAuth credentials; shows "Soon"                           |
 | Apple sign-in | ⏳ Stub      | Backup/sync placeholder                                      |
 
 > iOS cannot read iMessage/SMS or WhatsApp content, so rhythm is built from Contacts,
@@ -139,7 +138,7 @@ npx expo export --platform ios   # validate the production bundle
 
 ## Roadmap
 
-- Replace the Gmail/Apple stubs with real OAuth + encrypted cloud backup
+- Replace the Apple sign-in stub with real OAuth + encrypted cloud backup
 - Smarter rhythm inference (per-person learned cadence)
 - Richer Insights and streaks
 - Tests for `lib/rhythm.ts`
