@@ -13,7 +13,7 @@ import Animated, {
 import Svg, { Circle } from 'react-native-svg';
 
 import { Radius } from '@/constants/theme';
-import { useColors } from '@/hooks/use-theme';
+import { useColors, useIsDark } from '@/hooks/use-theme';
 
 /** One full sweep-and-reset cycle of the hint, in ms. */
 const LOOP_MS = 1500;
@@ -41,7 +41,12 @@ type Props = {
  */
 export function GestureHint({ direction, distance = 116, size = 46, color, style }: Props) {
   const colors = useColors();
-  const tint = color ?? colors.accent;
+  const isDark = useIsDark();
+  // Read the hint as a light pill in dark mode (a dark fingerprint on a light
+  // chip) and the reverse in light mode, so it stays high-contrast against
+  // either background instead of sinking into the dark surface.
+  const chipBg = isDark ? colors.ink : colors.surface;
+  const tint = color ?? (isDark ? colors.bg : colors.ink);
   const sign = direction === 'left' ? -1 : 1;
 
   const progress = useSharedValue(0);
@@ -89,7 +94,7 @@ export function GestureHint({ direction, distance = 116, size = 46, color, style
             width: chip,
             height: chip,
             borderRadius: Radius.pill,
-            backgroundColor: colors.surface,
+            backgroundColor: chipBg,
             borderColor: colors.borderStrong,
           },
           animStyle,
