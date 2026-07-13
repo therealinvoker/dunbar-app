@@ -2,8 +2,8 @@
  * Pure model for the Network circle's connector filter row.
  *
  * The user can multi-select connector chips (Contacts / Calendar / Messages) to
- * narrow the Network circle to people who have a signal from ANY selected
- * connector (union), ranked by connection frequency. Frequency is the unified
+ * narrow the Network circle to people who have a signal from EVERY selected
+ * connector (intersection), ranked by connection frequency. Frequency is the unified
  * closeness `score` (it already blends messages + calendar meetings + contacts),
  * tie-broken by most-recent contact then name. No selection = the default A-Z
  * view, so this module is only consulted when at least one chip is active.
@@ -41,9 +41,10 @@ export function personHasConnector(person: ConnectorFlags, connector: Connector)
 }
 
 /**
- * Union membership: with no chips selected everyone matches (the caller should
- * keep the default view in that case); otherwise a person matches when they have
- * a signal from at least one selected connector.
+ * Intersection membership: with no chips selected everyone matches (the caller
+ * should keep the default view in that case); otherwise a person matches only
+ * when they have a signal from every selected connector, so selecting more chips
+ * can only shrink (or hold) the result set.
  */
 export function matchesConnectorFilter(
   person: ConnectorFlags,
@@ -51,9 +52,9 @@ export function matchesConnectorFilter(
 ): boolean {
   if (selected.size === 0) return true;
   for (const connector of selected) {
-    if (personHasConnector(person, connector)) return true;
+    if (!personHasConnector(person, connector)) return false;
   }
-  return false;
+  return true;
 }
 
 /**

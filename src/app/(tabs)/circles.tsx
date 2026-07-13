@@ -552,9 +552,10 @@ export default function Circles() {
         : null,
     [networkFilterActive, byCircle, connectorFilter],
   );
-  // Labels of the selected connectors (display order) for the filtered empty state.
+  // Labels of the selected connectors (display order) joined with "+" for the
+  // filtered empty state, reflecting the AND (intersection) match semantics.
   const filterEmptyLabel = useMemo(
-    () => selectedConnectorLabels(connectorFilter).join(', '),
+    () => selectedConnectorLabels(connectorFilter).join(' + '),
     [connectorFilter],
   );
 
@@ -1341,7 +1342,7 @@ export default function Circles() {
                     (filteredMembers ?? []).length === 0 ? (
                       <View style={[styles.empty, { paddingHorizontal: edgeWidth }]}>
                         <Muted style={styles.emptyText}>
-                          No one from {filterEmptyLabel} yet.
+                          No one connected on {filterEmptyLabel} yet.
                         </Muted>
                       </View>
                     ) : (

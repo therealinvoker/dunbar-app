@@ -70,12 +70,20 @@ describe('matchesConnectorFilter', () => {
     expect(result).toBe(true);
   });
 
-  it('should match when the person has a signal from any selected connector (union)', () => {
-    const person = makePerson({ inContacts: false, hasMeetings: true, hasMessages: false });
+  it('should match only when the person has every selected connector (intersection)', () => {
+    const person = makePerson({ inContacts: true, hasMeetings: true, hasMessages: false });
 
     const result = matchesConnectorFilter(person, new Set<Connector>(['contacts', 'calendar']));
 
     expect(result).toBe(true);
+  });
+
+  it('should not match when the person is missing any one selected connector', () => {
+    const person = makePerson({ inContacts: true, hasMeetings: false, hasMessages: false });
+
+    const result = matchesConnectorFilter(person, new Set<Connector>(['contacts', 'calendar']));
+
+    expect(result).toBe(false);
   });
 
   it('should not match when the person has none of the selected connectors', () => {
@@ -84,6 +92,18 @@ describe('matchesConnectorFilter', () => {
     const result = matchesConnectorFilter(person, new Set<Connector>(['contacts', 'calendar']));
 
     expect(result).toBe(false);
+  });
+
+  it('should require all three connectors when all three chips are selected', () => {
+    const onAll = makePerson({ inContacts: true, hasMeetings: true, hasMessages: true });
+    const missingOne = makePerson({ inContacts: true, hasMeetings: true, hasMessages: false });
+    const selected = new Set<Connector>(['contacts', 'calendar', 'messages']);
+
+    const onAllResult = matchesConnectorFilter(onAll, selected);
+    const missingOneResult = matchesConnectorFilter(missingOne, selected);
+
+    expect(onAllResult).toBe(true);
+    expect(missingOneResult).toBe(false);
   });
 });
 
@@ -130,7 +150,24 @@ describe('filterAndRankByConnector', () => {
   const calendarOnly = makePerson({ id: 'calendar', name: 'Cal', hasMeetings: true, score: 80 });
   const messagesOnly = makePerson({ id: 'messages', name: 'Max', hasMessages: true, score: 50 });
   const noSignal = makePerson({ id: 'none', name: 'Nora', score: 99 });
-  const people = [contactsOnly, calendarOnly, messagesOnly, noSignal];
+  // Present on contacts + calendar (but not messages) — the intersection pivot.
+  const contactsAndCalendar = makePerson({
+    id: 'contacts+calendar',
+    name: 'Cody',
+    inContacts: true,
+    hasMeetings: true,
+    score: 70,
+  });
+  // Present on all three connectors — survives every selection.
+  const onAll = makePerson({
+    id: 'all',
+    name: 'Alex',
+    inContacts: true,
+    hasMeetings: true,
+    hasMessages: true,
+    score: 60,
+  });
+  const people = [contactsOnly, calendarOnly, messagesOnly, noSignal, contactsAndCalendar, onAll];
 
   it('should return a copy of everyone (unfiltered) when no connectors are selected', () => {
     const result = filterAndRankByConnector(people, new Set());
@@ -139,22 +176,38 @@ describe('filterAndRankByConnector', () => {
     expect(result).not.toBe(people);
   });
 
-  it('should keep only union members and sort them by score descending', () => {
-    const result = filterAndRankByConnector(people, new Set<Connector>(['calendar', 'messages']));
+  it('should keep only the intersection members and sort them by score descending', () => {
+    const result = filterAndRankByConnector(people, new Set<Connector>(['contacts', 'calendar']));
 
-    expect(result.map((p) => p.id)).toEqual(['calendar', 'messages']);
+    expect(result.map((p) => p.id)).toEqual(['contacts+calendar', 'all']);
   });
 
-  it('should exclude people with no signal from a selected connector even if their score is high', () => {
+  it('should exclude people missing any selected connector even if their score is high', () => {
     const result = filterAndRankByConnector(people, new Set<Connector>(['contacts']));
 
-    expect(result.map((p) => p.id)).toEqual(['contacts']);
+    expect(result.map((p) => p.id)).toEqual(['contacts+calendar', 'all', 'contacts']);
+  });
+
+  it('should monotonically shrink (or hold) the result as more connectors are selected', () => {
+    const contacts = filterAndRankByConnector(people, new Set<Connector>(['contacts']));
+    const contactsCalendar = filterAndRankByConnector(
+      people,
+      new Set<Connector>(['contacts', 'calendar']),
+    );
+    const contactsCalendarMessages = filterAndRankByConnector(
+      people,
+      new Set<Connector>(['contacts', 'calendar', 'messages']),
+    );
+
+    expect(contactsCalendar.length).toBeLessThanOrEqual(contacts.length);
+    expect(contactsCalendarMessages.length).toBeLessThanOrEqual(contactsCalendar.length);
+    expect(contactsCalendarMessages.map((p) => p.id)).toEqual(['all']);
   });
 
   it('should not mutate the input array', () => {
     const input = [...people];
 
-    filterAndRankByConnector(input, new Set<Connector>(['calendar', 'messages']));
+    filterAndRankByConnector(input, new Set<Connector>(['contacts', 'calendar']));
 
     expect(input).toEqual(people);
   });
