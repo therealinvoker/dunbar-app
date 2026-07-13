@@ -1,11 +1,12 @@
 import { useRouter } from 'expo-router';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
 
 import { Card } from '@/components/Card';
+import { ConnectionVenn } from '@/components/ConnectionVenn';
 import { Screen } from '@/components/Screen';
 import { Body, Display, DisplayEm, Eyebrow, Muted } from '@/components/Text';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
-import { useInsights } from '@/hooks/use-dunbar-data';
+import { useConnectionOverlap, useInsights } from '@/hooks/use-dunbar-data';
 import { useCircleColors, useColors, useThemedStyles } from '@/hooks/use-theme';
 
 type Stat = {
@@ -22,7 +23,13 @@ export default function Insights() {
   const circleColors = useCircleColors();
   const router = useRouter();
   const insights = useInsights();
+  const overlap = useConnectionOverlap();
+  const { width } = useWindowDimensions();
   const total = insights.split.reduce((s, x) => s + x.count, 0) || 1;
+
+  const hasConnectorSignal =
+    overlap.contactsTotal + overlap.calendarTotal + overlap.messagesTotal > 0;
+  const vennSize = Math.min(300, width - Spacing.xl * 2);
 
   const stats: Stat[] = [
     { value: String(insights.reachOutsThisWeek), label: 'reach-outs', sub: 'this week', accent: true },
@@ -92,6 +99,15 @@ export default function Insights() {
           </View>
         ))}
       </View>
+
+      <Eyebrow style={styles.splitLabel}>Where your people come from</Eyebrow>
+      {hasConnectorSignal ? (
+        <ConnectionVenn overlap={overlap} size={vennSize} />
+      ) : (
+        <Muted style={styles.connectionsEmpty}>
+          Import contacts, calendars, or messages to see how your people connect.
+        </Muted>
+      )}
     </Screen>
   );
 }
@@ -159,5 +175,8 @@ const makeStyles = (c: Palette) =>
   },
   legendText: {
     fontSize: 12.5,
+  },
+  connectionsEmpty: {
+    marginTop: 4,
   },
   });

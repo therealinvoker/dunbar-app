@@ -18,8 +18,10 @@ import {
   type InsightsData,
   type TodayData,
 } from '@/data/repository';
+import { getConnectionOverlap } from '@/data/connection-insights';
 import { getVersion, subscribe } from '@/data/store';
 import type { NewFriend, Person } from '@/data/types';
+import { type ConnectionOverlap, EMPTY_OVERLAP } from '@/lib/connection-overlap';
 
 /**
  * Run an async repository loader and re-run it whenever the database changes,
@@ -112,6 +114,11 @@ const EMPTY_INSIGHTS: InsightsData = {
 };
 export function useInsights(): InsightsData {
   return useDbValue(getInsights, EMPTY_INSIGHTS);
+}
+
+/** The connection-type breakdown (Contacts/Calendar/Messages + overlaps) for Insights. */
+export function useConnectionOverlap(): ConnectionOverlap {
+  return useDbValue(getConnectionOverlap, EMPTY_OVERLAP);
 }
 
 const NO_DRIFTING: Person[] = [];
