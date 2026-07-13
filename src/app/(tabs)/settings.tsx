@@ -339,7 +339,7 @@ export default function Settings() {
   const paused = (useSetting('paused') ?? '0') === '1';
   const hour = Number(useSetting('daily_reachout_hour') ?? '9');
 
-  const gmailInterest = Number(useSetting('interest_gmail') ?? '0');
+  const microsoftInterest = Number(useSetting('interest_microsoft') ?? '0');
   const instagramInterest = Number(useSetting('interest_instagram') ?? '0');
 
   const duplicateClusters = useDuplicateCandidates().clusters.length;
@@ -540,7 +540,7 @@ export default function Settings() {
               rows={[
                 {
                   title: 'Connection interest (this device)',
-                  sub: `Gmail/Outlook ${gmailInterest} · Instagram ${instagramInterest} — global counts live in PostHog`,
+                  sub: `Microsoft/Outlook ${microsoftInterest} · Instagram ${instagramInterest} — global counts live in PostHog`,
                 },
                 {
                   title: 'Reset app & start over',

@@ -3,7 +3,7 @@ import { captureEvent } from '@/lib/analytics';
 
 /**
  * Lightweight "waitlist interest" tracking for sources that aren't built yet
- * (Gmail, Instagram). Each tap bumps an on-device counter (visible in
+ * (Instagram, Outlook). Each tap bumps an on-device counter (visible in
  * Settings → Developer) and fires a best-effort PostHog event so clicks can be
  * counted across all users from the PostHog dashboard.
  *
@@ -11,7 +11,7 @@ import { captureEvent } from '@/lib/analytics';
  * decides when to fire the `connection_interest` event.
  */
 
-export type InterestSource = 'gmail' | 'instagram' | 'microsoft' | 'x' | 'messenger' | 'whatsapp';
+export type InterestSource = 'instagram' | 'microsoft' | 'x' | 'messenger' | 'whatsapp';
 
 const EVENT_NAME = 'connection_interest';
 

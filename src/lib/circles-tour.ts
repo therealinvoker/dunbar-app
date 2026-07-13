@@ -141,7 +141,7 @@ export const SETTINGS_TOUR_STEPS: readonly SettingsTourStep[] = [
     key: 'intro',
     anchor: null,
     title: 'Your circles, sorted',
-    body: "We've already sorted your people into circles based on who you're closest to — connecting more sources like Gmail, Calendar, or Messages sharpens the guesses. Here's everything you can tune.",
+    body: "We've already sorted your people into circles based on who you're closest to — connecting more sources like Calendar or Messages sharpens the guesses. Here's everything you can tune.",
   },
   {
     key: 'invite',

@@ -15,12 +15,7 @@ import { useSetting } from '@/hooks/use-dunbar-data';
 import { showSuccessToast } from '@/hooks/use-success-toast';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { startCalendarImport, useCalendarSync } from '@/lib/calendar-sync';
-import {
-  GOOGLE_CALENDAR_CLIENT,
-  GOOGLE_DISCOVERY,
-  GOOGLE_MAIL_CLIENT,
-  importGmail,
-} from '@/lib/gmail';
+import { GOOGLE_CALENDAR_CLIENT, GOOGLE_DISCOVERY } from '@/lib/gmail';
 import { importGoogleCalendar } from '@/lib/google-calendar';
 import { importFromFile } from '@/lib/import-file';
 import { recordInterest } from '@/lib/interest';
@@ -36,17 +31,13 @@ import {
 // Required so the in-app browser closes itself after the OAuth redirect.
 WebBrowser.maybeCompleteAuthSession();
 
-// Persisted "connected" markers for the OAuth sources, so the row keeps showing
-// Connected when the screen is reopened (e.g. from Settings) or after relaunch.
-// We store the success summary string so the message survives too.
-const MAIL_GMAIL_KEY = 'connected_mail_gmail';
+// Persisted "connected" marker for the Calendar OAuth source, so the row keeps
+// showing Connected when the screen is reopened (e.g. from Settings) or after
+// relaunch. We store the success summary string so the message survives too.
 const CAL_GOOGLE_KEY = 'connected_cal_google';
 
-// Mail and Calendar are separate OAuth clients, each with its own redirect
-// scheme (the reversed client id), so consent screens stay scope-specific.
-const MAIL_REDIRECT_URI = AuthSession.makeRedirectUri({
-  native: `${GOOGLE_MAIL_CLIENT.reversedClientId}:/oauthredirect`,
-});
+// The Calendar OAuth client has its own redirect scheme (the reversed client
+// id), so the consent screen stays scope-specific.
 const CALENDAR_REDIRECT_URI = AuthSession.makeRedirectUri({
   native: `${GOOGLE_CALENDAR_CLIENT.reversedClientId}:/oauthredirect`,
 });
@@ -60,7 +51,6 @@ type Status = 'idle' | 'connecting' | 'connected' | 'unavailable' | 'soon' | 'in
 type ConnectKey =
   | 'contacts'
   | 'spreadsheet'
-  | 'mail_gmail'
   | 'mail_ms'
   | 'cal_iphone'
   | 'cal_gmail'
@@ -105,7 +95,6 @@ const MAIL: Group = {
   glyph: '✉',
   color: '#B5635A',
   providers: [
-    { key: 'mail_gmail', name: 'Gmail', desc: 'Header metadata only — never message content' },
     { key: 'mail_ms', name: 'Microsoft 365 / Outlook', desc: 'Coming soon — tap to register interest' },
   ],
 };
@@ -193,7 +182,7 @@ export default function Connect() {
   };
 
   // Social (Instagram, X, Messenger, WhatsApp) + Microsoft are interest-only;
-  // Gmail / Google Calendar / Messages (Mac CSV export) are real import paths.
+  // Google Calendar / Messages (Mac CSV export) are real import paths.
   const instagramInterested = (useSetting('interest_instagram') ?? '0') !== '0';
   const xInterested = (useSetting('interest_x') ?? '0') !== '0';
   const messengerInterested = (useSetting('interest_messenger') ?? '0') !== '0';
@@ -207,58 +196,6 @@ export default function Connect() {
     if ((key === 'mail_ms' || key === 'cal_ms') && microsoftInterested) return 'interested';
     return undefined;
   };
-
-  // --- Mail OAuth: Gmail header metadata only (separate scope-specific client) ---
-  const [mailRequest, mailResponse, mailPrompt] = AuthSession.useAuthRequest(
-    {
-      clientId: GOOGLE_MAIL_CLIENT.clientId,
-      scopes: GOOGLE_MAIL_CLIENT.scopes,
-      redirectUri: MAIL_REDIRECT_URI,
-      usePKCE: true,
-    },
-    GOOGLE_DISCOVERY,
-  );
-
-  useEffect(() => {
-    if (!mailResponse) return;
-    if (mailResponse.type !== 'success') {
-      // eslint-disable-next-line react-hooks/set-state-in-effect -- reset the auth tile in response to an external OAuth redirect result
-      setOne('mail_gmail', 'idle');
-      return;
-    }
-    const code = mailResponse.params.code;
-    if (!code || !mailRequest) {
-      setOne('mail_gmail', 'idle', "Couldn't connect — tap to retry");
-      return;
-    }
-    (async () => {
-      try {
-        const token = await AuthSession.exchangeCodeAsync(
-          {
-            clientId: GOOGLE_MAIL_CLIENT.clientId,
-            code,
-            redirectUri: MAIL_REDIRECT_URI,
-            extraParams: { code_verifier: mailRequest.codeVerifier ?? '' },
-          },
-          GOOGLE_DISCOVERY,
-        );
-        const mail = await importGmail(token.accessToken, (f) =>
-          setOne('mail_gmail', 'connecting', `Reading your email… ${Math.round(f * 100)}%`),
-        );
-        const sorted = mail.created + mail.promoted;
-        const msg =
-          sorted > 0
-            ? `Sorted ${sorted} people from ${mail.account}`
-            : `Connected ${mail.account} — no frequent contacts yet`;
-        setOne('mail_gmail', 'connected', msg);
-        void setSetting(MAIL_GMAIL_KEY, msg);
-        rescoreInBackground();
-      } catch {
-        setOne('mail_gmail', 'idle', "Couldn't read your mail — tap to retry");
-      }
-    })();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mailResponse]);
 
   // --- Calendar OAuth: read-only Google Calendar (separate scope-specific client) ---
   const [calRequest, calResponse, calPrompt] = AuthSession.useAuthRequest(
@@ -371,10 +308,9 @@ export default function Connect() {
             ? 'Connected — tap to refresh'
             : undefined;
 
-  // Google Mail / Calendar connections persist across navigation + relaunch via
+  // Google Calendar connection persists across navigation + relaunch via
   // settings (the in-memory status resets each mount). The live session status
   // wins while connecting/connected; otherwise we fall back to the saved marker.
-  const gmailSaved = useSetting(MAIL_GMAIL_KEY);
   const calGoogleSaved = useSetting(CAL_GOOGLE_KEY);
   const googleStatus = (key: ConnectKey, saved?: string): Status => {
     const s = status[key];
@@ -389,29 +325,20 @@ export default function Connect() {
       ? calStatus
       : key === 'contacts'
         ? contactsStatus
-        : key === 'mail_gmail'
-          ? googleStatus('mail_gmail', gmailSaved)
-          : key === 'cal_gmail'
-            ? googleStatus('cal_gmail', calGoogleSaved)
-            : interestStatus(key) ?? status[key];
+        : key === 'cal_gmail'
+          ? googleStatus('cal_gmail', calGoogleSaved)
+          : interestStatus(key) ?? status[key];
   const messageFor = (key: ConnectKey): string | undefined =>
     key === 'cal_iphone'
       ? calMessage
       : key === 'contacts'
         ? contactsMessage
-        : key === 'mail_gmail'
-          ? googleMessage('mail_gmail', gmailSaved)
-          : key === 'cal_gmail'
-            ? googleMessage('cal_gmail', calGoogleSaved)
-            : messages[key];
+        : key === 'cal_gmail'
+          ? googleMessage('cal_gmail', calGoogleSaved)
+          : messages[key];
 
   const handlePress = async (key: ConnectKey) => {
     switch (key) {
-      case 'mail_gmail':
-        if (!mailRequest) return;
-        setOne('mail_gmail', 'connecting', 'Opening Google…');
-        void mailPrompt();
-        return;
       case 'cal_gmail':
         if (!calRequest) return;
         setOne('cal_gmail', 'connecting', 'Opening Google…');
@@ -501,7 +428,7 @@ export default function Connect() {
   const renderGroup = (g: Group) => {
     const isOpen = open[g.key];
     // Surface a connected provider on the collapsed header so a real connection
-    // (e.g. Gmail) isn't hidden behind a generic "Connect" pill.
+    // (e.g. Google Calendar) isn't hidden behind a generic "Connect" pill.
     const anyConnected = g.providers.some((p) => statusFor(p.key) === 'connected');
     return (
       <Card key={g.key} style={styles.group}>

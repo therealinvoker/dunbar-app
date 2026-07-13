@@ -14,7 +14,7 @@ export const people = sqliteTable('people', {
   phone: text('phone'),
   /** local uri of the contact's assigned photo, when available */
   photoUri: text('photo_uri'),
-  /** # of recent emails exchanged (Gmail signal) */
+  /** legacy email-frequency signal — retained for back-compat, no longer populated */
   emailCount: integer('email_count').notNull().default(0),
   /** total messages exchanged over the lookback window (companion export signal) */
   messageCount: integer('message_count').notNull().default(0),

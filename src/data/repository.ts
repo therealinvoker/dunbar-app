@@ -574,7 +574,7 @@ export function isSuppressed(keys: string[]): boolean {
 /**
  * Permanently remove a person: hide them from every list AND remember their
  * identity keys so the same person never resurfaces if re-imported from any
- * source (contacts / calendar / gmail / spreadsheet / messages).
+ * source (contacts / calendar / spreadsheet / messages).
  */
 export async function hideContact(id: string): Promise<void> {
   if (!db) return;
@@ -1360,97 +1360,6 @@ export async function importSpreadsheetPeople(
   return { added, updated };
 }
 
-export type EmailCorrespondent = { email: string; name?: string; count: number };
-
-/** Map email correspondence volume (over the scanned window) to a circle. */
-function circleFromEmailCount(count: number): CircleKey {
-  if (count >= 20) return 'close';
-  if (count >= 8) return 'friends';
-  if (count >= 3) return 'acquaintances';
-  return 'network';
-}
-
-/**
- * Fold Gmail correspondence frequency into the graph. We only act on people you
- * email enough to clear the acquaintance bar (≥3) — Gmail's job is to surface
- * who you actually talk to, not to dump every address you've ever cc'd.
- *
- * - Unknown frequent emailers → created as new people in the suggested circle.
- * - Existing people still in the unsorted Network inbox → promoted inward.
- * We never demote or override a circle the user already curated.
- */
-export async function importEmailFrequency(
-  rows: EmailCorrespondent[],
-): Promise<{ created: number; promoted: number }> {
-  if (!db || rows.length === 0) return { created: 0, promoted: 0 };
-  const database = db;
-  const now = Date.now();
-  const suppressed = suppressedKeySet();
-
-  const existing = database.select().from(schema.people).all();
-  const byEmail = new Map<string, (typeof existing)[number]>();
-  for (const p of existing) {
-    if (p.email) byEmail.set(p.email.toLowerCase(), p);
-  }
-
-  let created = 0;
-  let promoted = 0;
-  for (const r of rows) {
-    // Gmail headers arrive as `Display Name <addr@domain>` / bare `<addr>` — keep
-    // only the sanitized address; skip rows without a usable one.
-    const email = normalizeEmail(r.email);
-    if (!email) continue;
-    const circle = circleFromEmailCount(r.count);
-    if (circle === 'network') continue; // not frequent enough to matter
-
-    const found = byEmail.get(email);
-    if (found) {
-      // Record the email-frequency signal on the existing person; the unified
-      // scoring pass decides their circle from this plus other signals.
-      database
-        .update(schema.people)
-        .set({ emailCount: Math.max(found.emailCount ?? 0, r.count) })
-        .where(eq(schema.people.id, found.id))
-        .run();
-      if (found.circle === 'network') promoted += 1;
-      continue;
-    }
-
-    const display = (r.name && r.name.trim()) || email.split('@')[0];
-    const result = database
-      .insert(schema.people)
-      .values({
-        id: `gmail_${email}`,
-        name: display,
-        initials: initialsFromName(display),
-        circle,
-        cadence: cadenceWordFor(circle),
-        channelLabel: 'from Gmail',
-        email,
-        emailCount: r.count,
-        lastContactAt: now,
-        source: 'gmail',
-        createdAt: now,
-      })
-      .onConflictDoNothing()
-      .run();
-    if (result.changes > 0) {
-      created += 1;
-      // Re-hide a permanently-removed person the moment they're re-imported —
-      // only on a strong phone/email match, never a bare shared name.
-      if (anyStrongKeySuppressed(suppressed, { name: display, email })) {
-        database
-          .update(schema.people)
-          .set({ hidden: 1 })
-          .where(eq(schema.people.id, `gmail_${email}`))
-          .run();
-      }
-    }
-  }
-
-  return { created, promoted };
-}
-
 const YEAR_MS = 365 * DAY_MS;
 
 /** A single calendar meet-up with one attendee, keyed by their email. */
@@ -1604,28 +1513,23 @@ function circleFromScore(score: number): CircleKey {
 }
 
 /**
- * Weighted closeness score. Messages, email frequency, and meeting cadence each
- * contribute up to 60 points — messages are weighted to count at least as much
- * as email (they reach the cap from a real back-and-forth history). Being a
- * saved contact (with a photo) adds a small base. A multi-source reinforcement
- * multiplier rewards agreement across signals — the same person found in
- * messages AND contacts AND email AND calendar scores far higher than any
- * single signal alone.
+ * Weighted closeness score. Messages and meeting cadence each contribute up to
+ * 60 points. Being a saved contact (with a photo) adds a small base. A
+ * multi-source reinforcement multiplier rewards agreement across signals — the
+ * same person found in messages AND contacts AND calendar scores far higher
+ * than any single signal alone.
  */
 function closenessScore(s: {
-  emailCount: number;
   messageCount: number;
   meetingsRecent: number;
   inContacts: boolean;
   hasPhoto: boolean;
 }): number {
-  const emailPts = Math.min(60, s.emailCount * 3);
   const messagePts = Math.min(60, s.messageCount * 1.5);
   const meetingPts = Math.min(60, s.meetingsRecent * 4);
   const contactPts = (s.inContacts ? 10 : 0) + (s.hasPhoto ? 5 : 0);
-  const base = emailPts + messagePts + meetingPts + contactPts;
+  const base = messagePts + meetingPts + contactPts;
   const sources =
-    (s.emailCount > 0 ? 1 : 0) +
     (s.messageCount > 0 ? 1 : 0) +
     (s.meetingsRecent > 0 ? 1 : 0) +
     (s.inContacts ? 1 : 0);
@@ -1820,7 +1724,7 @@ export type ScoreProgress = (fraction: number) => void;
  *    person — their touchpoints are re-pointed and the strongest signals carried
  *    over — so a phone-only contact you also message (iMessage handles are
  *    phone-based) becomes a single, reinforced person instead of separate rows.
- * 2. Each person is rescored from email frequency + recent meetings + contact
+ * 2. Each person is rescored from message frequency + recent meetings + contact
  *    presence and assigned a circle, except user-locked circles and the inner
  *    ring, which stays reserved for explicit choice.
  *
@@ -2029,7 +1933,6 @@ export async function recomputeAllScores(onProgress?: ScoreProgress): Promise<vo
     rawDb.withTransactionSync(() => {
       for (const p of chunk) {
         const score = closenessScore({
-          emailCount: p.emailCount,
           messageCount: p.messageCount,
           meetingsRecent: meetingsByPerson.get(p.id) ?? 0,
           inContacts: !!p.inContacts,
@@ -2644,7 +2547,7 @@ function mergePeopleTx(ids: string[], preloadedRows?: PersonRow[]): MergeTxResul
     }
 
     // Remember the absorbed identities so a later background re-import (calendar
-    // / contacts / gmail / spreadsheet / messages) folds them back out of view
+    // / contacts / spreadsheet / messages) folds them back out of view
     // instead of resurrecting a merged-away contact as a fresh visible row.
     // We record phone/email keys precisely, and the absorbed NAME key ONLY when
     // it differs from the survivor's final name — suppressing a name the

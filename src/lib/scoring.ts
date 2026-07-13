@@ -26,7 +26,7 @@ const AUTO_SYNC_THROTTLE_MS = 24 * 60 * 60 * 1000;
  * Large address books (thousands of contacts) are imported and scored off the
  * press handler so the UI never freezes: work runs in the JS background with
  * progress published through this store, and `recomputeAllScores` yields
- * between chunks. Other connectors (Gmail, Calendar, Spreadsheet) reuse
+ * between chunks. Other connectors (Calendar, Spreadsheet) reuse
  * `rescoreInBackground` to fold their new signals into the unified score.
  *
  * Overall fraction bands (see `contactsImportOverallFraction`):
@@ -145,7 +145,7 @@ export function contactsSettingsOpened(): void {
   patch({ needsSettings: false });
 }
 
-/** Fire-and-forget rescore after Gmail / Calendar / Spreadsheet imports. */
+/** Fire-and-forget rescore after Calendar / Spreadsheet imports. */
 export function rescoreInBackground(): void {
   void recomputeAllScores().catch(() => undefined);
 }
