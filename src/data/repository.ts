@@ -2864,9 +2864,10 @@ export function planCalendarPeopleRemoval(
  *
  * When `removeMeetings` is true, it additionally, in one transaction:
  *  - deletes every `source='calendar'` touchpoint;
- *  - soft-removes (hides, matching how the app removes people elsewhere) each
- *    calendar-only person left with nothing — no other connector signal and no
- *    remaining touchpoint;
+ *  - hard-deletes each calendar-only person left with nothing — no other
+ *    connector signal and no remaining touchpoint. These rows are purely
+ *    calendar-derived (no user curation) and write no suppression key, so a
+ *    later reconnect re-creates them fresh for a full restore;
  *  - keeps people reinforced by another signal (e.g. a calendar meeting merged
  *    into a contacts row) but re-derives their in-person reps + last-contact
  *    from what's LEFT now that the calendar meetings are gone;
@@ -2943,15 +2944,14 @@ export async function disconnectCalendar({
       })),
     );
 
-    // Soft-remove calendar-only people with nothing left — the app's hide
-    // convention (never a hard delete), so every list drops them at once.
+    // Hard-delete calendar-only people with nothing left. These rows are purely
+    // calendar-derived with no user curation, and their calendar touchpoints
+    // were already deleted above, so no orphans remain. No suppression key is
+    // written (unlike a user-initiated hideContact), so a later reconnect
+    // re-creates them fresh via recordCalendarMeetings for a full restore.
     for (let i = 0; i < plan.remove.length; i += 500) {
       const chunk = plan.remove.slice(i, i + 500);
-      database
-        .update(schema.people)
-        .set({ hidden: 1 })
-        .where(inArray(schema.people.id, chunk))
-        .run();
+      database.delete(schema.people).where(inArray(schema.people.id, chunk)).run();
     }
     summary.peopleRemoved = plan.remove.length;
 

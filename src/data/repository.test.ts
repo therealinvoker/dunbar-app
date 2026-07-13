@@ -134,6 +134,8 @@ describe('isSkipTouchpoint', () => {
 });
 
 describe('planCalendarPeopleRemoval', () => {
+  // `plan.remove` ids are hard-deleted by disconnectCalendar (not hidden), so a
+  // later reconnect re-creates calendar-only people fresh for a full restore.
   // Convenience builder so each case only spells out the fields under test.
   const person = (
     id: string,
@@ -152,7 +154,7 @@ describe('planCalendarPeopleRemoval', () => {
     ...over,
   });
 
-  it('should remove a calendar-only person left with no touchpoints', () => {
+  it('should delete a calendar-only person left with no touchpoints', () => {
     const plan = planCalendarPeopleRemoval([person('cal_a')]);
 
     expect(plan.remove).toEqual(['cal_a']);
@@ -180,7 +182,7 @@ describe('planCalendarPeopleRemoval', () => {
     expect(plan.remove).toEqual([]);
   });
 
-  it('should split a mixed batch by signal', () => {
+  it('should split a mixed batch by signal (delete calendar-only, keep the rest)', () => {
     const plan = planCalendarPeopleRemoval([
       person('cal_only'),
       person('merged', { source: 'contacts', inContacts: true }),
