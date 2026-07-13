@@ -22,7 +22,7 @@ export const RING_CONFETTI_COLORS = [
   '#2F6FE0',
 ] as const;
 
-const PIECE_COUNT = 32;
+const PIECE_COUNT = 60;
 const MIN_DURATION_MS = 1500;
 const MAX_DURATION_MS = 2500;
 const MAX_STAGGER_MS = 420;
