@@ -61,6 +61,16 @@ export type Person = {
   reps: { texts: number; calls: number; inPerson: number };
   /** unified cross-source closeness score (used to rank the triage inbox) */
   score?: number;
+  /** true when this person was found in the device address book (contacts connector) */
+  inContacts?: boolean;
+  /** true when this person has any imported message volume (messages connector) */
+  hasMessages?: boolean;
+  /**
+   * true when this person has ≥1 calendar-sourced touchpoint (calendar connector).
+   * Populated by the list query (`listPeople`) via a single grouped scan; other
+   * `rowToPerson` callers leave it undefined since only the Circles list filters on it.
+   */
+  hasMeetings?: boolean;
   /** true when the user permanently removed this person (defaults to false) */
   hidden?: boolean;
 };

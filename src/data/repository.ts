@@ -121,11 +121,17 @@ function hashUnit(id: string): number {
   return (h >>> 0) / 4294967296;
 }
 
-/** Map a stored row to the UI `Person` shape, computing live rhythm fields. */
+/**
+ * Map a stored row to the UI `Person` shape, computing live rhythm fields.
+ * `hasMeetings` (the calendar connector flag) can't be read from the person row
+ * alone — it lives in `touchpoints` — so callers that filter on it (the Circles
+ * list) pass it in from a single grouped scan; everyone else leaves it false.
+ */
 export function rowToPerson(
   row: PersonRow,
   now: number = Date.now(),
   cadenceDays: CadenceDays = getCadenceDaysSync(),
+  hasMeetings = false,
 ): Person {
   const lastContactDays = daysSince(row.lastContactAt, now);
   const intervalDays = cadenceDays[row.circle];
@@ -165,6 +171,9 @@ export function rowToPerson(
     touchpoints: [],
     reps: { texts: row.repsTexts, calls: row.repsCalls, inPerson: row.repsInPerson },
     score: row.score,
+    inContacts: row.inContacts === 1,
+    hasMessages: row.messageCount > 0,
+    hasMeetings,
     hidden: row.hidden === 1,
   };
   // Attach the stagger phase for the nudge selectors without widening the public
@@ -194,7 +203,16 @@ async function queryPeople(): Promise<Person[]> {
   // Permanently-removed people are excluded from every list this feeds
   // (Today, Circles, cross-circle search, Insights).
   const rows = db.select().from(schema.people).where(eq(schema.people.hidden, 0)).all();
-  return rows.map((r) => rowToPerson(r, now, cadenceDays));
+  // One grouped scan of calendar-sourced touchpoints → the set of people who
+  // have ≥1 calendar meeting, folded into `hasMeetings` below. A single query
+  // (not per-person) keeps this O(touchpoints) and safe for thousands of people.
+  const meetingRows = db
+    .select({ personId: schema.touchpoints.personId })
+    .from(schema.touchpoints)
+    .where(eq(schema.touchpoints.source, 'calendar'))
+    .all();
+  const meetingIds = new Set(meetingRows.map((r) => r.personId));
+  return rows.map((r) => rowToPerson(r, now, cadenceDays, meetingIds.has(r.id)));
 }
 
 /**

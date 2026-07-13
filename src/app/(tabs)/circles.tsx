@@ -72,11 +72,18 @@ import {
   FAR_SWIPE_BAND,
   farSwipeSteps,
   INTAKE_CIRCLE_KEY,
+  TERMINAL_CIRCLE_KEY,
   visibleCircleOrder,
   withAlpha,
 } from '@/lib/circles';
 import { CIRCLES_TOUR_FLAG_KEY, shouldRunCirclesTour } from '@/lib/circles-tour';
 import { cadenceLabel, formatPhonePretty, relativeDayLabel } from '@/lib/format';
+import {
+  CONNECTORS,
+  filterAndRankByConnector,
+  selectedConnectorLabels,
+  type Connector,
+} from '@/lib/network-filter';
 import { edgeSwipeWidth, pageFromOffset } from '@/lib/pager';
 import {
   circleListKey,
@@ -166,6 +173,12 @@ const SECTION_THRESHOLD = 200;
  * Matches pageHeader content (~28) + paddingBottom (Spacing.md = 12).
  */
 const PAGE_HEADER_CLEARANCE = 40;
+/**
+ * Height of the Network connector filter chip row (chips + vertical padding).
+ * Added to `PAGE_HEADER_CLEARANCE` for the edge paging strips while the Network
+ * page is active so an edge swipe starts below the row, not over its chips.
+ */
+const FILTER_ROW_HEIGHT = 44;
 /** Fixed search-result row height for getItemLayout (thousands of contacts). */
 const SEARCH_ROW_HEIGHT = 62;
 /**
@@ -305,6 +318,19 @@ export default function Circles() {
   // The circle whose reach-out rhythm popup is open (tapped from a page's
   // "Every X days" label). Null when closed.
   const [rhythmKey, setRhythmKey] = useState<CircleKey | null>(null);
+
+  // Multi-select connector filter for the Network circle only. Empty = today's
+  // default A-Z view; one or more chips = show Network people with a signal from
+  // ANY selected connector, ranked by connection frequency (closeness score).
+  const [connectorFilter, setConnectorFilter] = useState<Set<Connector>>(() => new Set());
+  const toggleConnector = useCallback((connector: Connector) => {
+    setConnectorFilter((prev) => {
+      const next = new Set(prev);
+      if (next.has(connector)) next.delete(connector);
+      else next.add(connector);
+      return next;
+    });
+  }, []);
 
   // Cross-circle search. Defer the heavy filter so each keystroke stays snappy.
   const [query, setQuery] = useState('');
@@ -510,6 +536,27 @@ export default function Circles() {
     }
     return out;
   }, [sectionedByKey, ORDER]);
+
+  // Network connector filter active? (any chip selected). When active the
+  // Network page abandons the A-Z / sectioned path for a flat, frequency-ranked,
+  // filtered list; when empty everything below stays on the default path.
+  const networkFilterActive = connectorFilter.size > 0;
+  // The Network circle's filtered + frequency-ranked members for the active chip
+  // selection. Null while no chip is selected (the default A-Z view stands).
+  // Derived from the already-bucketed Network list so pending move/delete ghosts
+  // still flow through; `filterAndRankByConnector` returns a fresh array.
+  const networkFiltered = useMemo(
+    () =>
+      networkFilterActive
+        ? filterAndRankByConnector(byCircle[TERMINAL_CIRCLE_KEY] ?? [], connectorFilter)
+        : null,
+    [networkFilterActive, byCircle, connectorFilter],
+  );
+  // Labels of the selected connectors (display order) for the filtered empty state.
+  const filterEmptyLabel = useMemo(
+    () => selectedConnectorLabels(connectorFilter).join(', '),
+    [connectorFilter],
+  );
 
   // Once the deferred hide lands and the person genuinely leaves `people`, forget
   // their id — the row stays gone because the source list no longer contains it,
@@ -1115,6 +1162,19 @@ export default function Circles() {
   // The active page's sectioned model (if it's an over-threshold circle). Drives
   // whether the right-edge paging strip yields the edge to the A-Z index bar.
   const activeSectioned = sectionedByKey[activeKey] ?? null;
+  // The Network filter row occupies space under the page header, so when Network
+  // is the active page (and it has members, i.e. the row is showing) the edge
+  // paging strips must start below the row rather than over its chips.
+  const activeShowsFilterRow =
+    activeKey === TERMINAL_CIRCLE_KEY && (counts[TERMINAL_CIRCLE_KEY] ?? 0) > 0;
+  const edgeStripTop = activeShowsFilterRow
+    ? PAGE_HEADER_CLEARANCE + FILTER_ROW_HEIGHT
+    : PAGE_HEADER_CLEARANCE;
+  // The A-Z index bar owns the right edge only on a sectioned page that ISN'T
+  // showing the flat filtered Network view (the filter hides the bar), so the
+  // right paging strip yields the edge only then.
+  const activeIndexBarShowing =
+    !!activeSectioned && !(activeKey === TERMINAL_CIRCLE_KEY && networkFilterActive);
   // A pending move/delete strip or the undo snackbar means a full-bleed strip is
   // showing; it must read on top of the right-edge A-Z band rather than being
   // clipped by it. The band and the strips live in separate stacking contexts
@@ -1236,6 +1296,12 @@ export default function Circles() {
               const label = view?.label ?? key;
               const members = byCircle[key] ?? [];
               const sectioned = sectionedByKey[key];
+              // The Network circle gets a connector filter row; when a chip is
+              // selected it renders a flat, frequency-ranked, filtered list in
+              // place of the A-Z (sectioned / index-bar) view.
+              const isNetwork = key === TERMINAL_CIRCLE_KEY;
+              const showFilteredNetwork = isNetwork && networkFilterActive;
+              const filteredMembers = showFilteredNetwork ? (networkFiltered ?? []) : null;
               return (
                 <View key={key} style={[styles.page, { width: W }]}>
                   <View style={styles.pageHeader}>
@@ -1263,7 +1329,51 @@ export default function Circles() {
                     ) : null}
                   </View>
 
-                  {members.length === 0 ? (
+                  {isNetwork && counts[key] > 0 ? (
+                    <ConnectorFilterRow
+                      selected={connectorFilter}
+                      onToggle={toggleConnector}
+                      accent={circleColors[key]?.color ?? activeColor}
+                    />
+                  ) : null}
+
+                  {showFilteredNetwork ? (
+                    (filteredMembers ?? []).length === 0 ? (
+                      <View style={[styles.empty, { paddingHorizontal: edgeWidth }]}>
+                        <Muted style={styles.emptyText}>
+                          No one from {filterEmptyLabel} yet.
+                        </Muted>
+                      </View>
+                    ) : (
+                      <FlatList
+                        ref={(r) => {
+                          listRefs.current[key] = r;
+                        }}
+                        data={filteredMembers ?? []}
+                        extraData={
+                          selectionMode || pendingMoves.size > 0 || pendingDeletes.size > 0
+                            ? { selected, pendingMoves, pendingDeletes }
+                            : null
+                        }
+                        keyExtractor={(p) =>
+                          pendingDeletes.has(p.id) ? `del:${p.id}` : circleListKey(p.id, key, pendingMoves)
+                        }
+                        renderItem={circleRenderers[index]}
+                        // Flat, fixed-height rows (ROW_HEIGHT) so the ranked list
+                        // keeps O(1) layout like the default flat list.
+                        getItemLayout={getItemLayout}
+                        initialNumToRender={10}
+                        maxToRenderPerBatch={10}
+                        windowSize={7}
+                        removeClippedSubviews={false}
+                        showsVerticalScrollIndicator={false}
+                        contentContainerStyle={{
+                          paddingHorizontal: edgeWidth,
+                          paddingBottom: Spacing.xl,
+                        }}
+                      />
+                    )
+                  ) : members.length === 0 ? (
                     <View style={[styles.empty, { paddingHorizontal: edgeWidth }]}>
                       <Muted style={styles.emptyText}>
                         No one in {label.toLowerCase()} yet. Drag a card here from a
@@ -1372,12 +1482,12 @@ export default function Circles() {
           <>
             <GestureDetector gesture={edgePanLeft}>
               <View
-                style={[
+                  style={[
                   styles.edgeStrip,
                   {
                     width: edgeWidth,
                     left: 0,
-                    top: PAGE_HEADER_CLEARANCE,
+                    top: edgeStripTop,
                     bottom: SNACKBAR_CLEARANCE + TAB_BAR_CLEARANCE,
                   },
                 ]}
@@ -1386,8 +1496,9 @@ export default function Circles() {
               />
             </GestureDetector>
             {/* The A-Z index bar owns the right edge on sectioned pages, so drop
-                the right paging strip there (left-edge + body swipes still page). */}
-            {activeSectioned ? null : (
+                the right paging strip there (left-edge + body swipes still page).
+                The filtered Network view hides the bar, so the strip returns. */}
+            {activeIndexBarShowing ? null : (
               <GestureDetector gesture={edgePanRight}>
                 <View
                   style={[
@@ -1395,7 +1506,7 @@ export default function Circles() {
                     {
                       width: edgeWidth,
                       right: 0,
-                      top: PAGE_HEADER_CLEARANCE,
+                      top: edgeStripTop,
                       bottom: SNACKBAR_CLEARANCE + TAB_BAR_CLEARANCE,
                     },
                   ]}
@@ -1495,6 +1606,44 @@ const SectionHeader = memo(function SectionHeader({ letter }: { letter: string }
   return (
     <View style={styles.sectionHeader}>
       <Text style={styles.sectionHeaderText}>{letter}</Text>
+    </View>
+  );
+});
+
+/**
+ * The Network connector filter chip row. Multi-select chips (Contacts /
+ * Calendar / Messages); an active chip fills with the circle accent. Tapping an
+ * active chip off deselects it, and clearing every chip restores the default
+ * A-Z view. Rendered only on the Network page, under the page header.
+ */
+const ConnectorFilterRow = memo(function ConnectorFilterRow({
+  selected,
+  onToggle,
+  accent,
+}: {
+  selected: ReadonlySet<Connector>;
+  onToggle: (connector: Connector) => void;
+  accent: string;
+}) {
+  const styles = useThemedStyles(makeStyles);
+  const c = useColors();
+  return (
+    <View style={styles.filterRow}>
+      {CONNECTORS.map(({ key, label }) => {
+        const active = selected.has(key);
+        return (
+          <Pressable
+            key={key}
+            onPress={() => onToggle(key)}
+            hitSlop={6}
+            accessibilityRole="button"
+            accessibilityState={{ selected: active }}
+            accessibilityLabel={`Filter Network by ${label}`}
+            style={[styles.filterChip, active && { backgroundColor: accent, borderColor: accent }]}>
+            <Body style={[styles.filterChipText, active && { color: c.white }]}>{label}</Body>
+          </Pressable>
+        );
+      })}
     </View>
   );
 });
@@ -2437,6 +2586,27 @@ const makeStyles = (c: Palette) =>
       fontSize: 12.5,
       fontWeight: '600',
       color: c.accent,
+    },
+    // Network-only connector filter chip row, under the page header. Aligns with
+    // the header's horizontal padding; height ~= FILTER_ROW_HEIGHT.
+    filterRow: {
+      flexDirection: 'row',
+      gap: 8,
+      paddingHorizontal: Spacing.xl,
+      paddingBottom: Spacing.md,
+    },
+    filterChip: {
+      paddingVertical: 6,
+      paddingHorizontal: 12,
+      borderRadius: Radius.pill,
+      borderWidth: 1,
+      borderColor: c.borderStrong,
+      backgroundColor: c.surface,
+    },
+    filterChipText: {
+      fontSize: 13,
+      fontWeight: '600',
+      color: c.inkSecondary,
     },
     // Invisible; width/left|right/top/bottom set inline (header + snackbar clearance).
     edgeStrip: {
