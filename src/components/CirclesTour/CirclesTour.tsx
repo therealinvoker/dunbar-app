@@ -7,6 +7,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { Confetti } from '@/components/Confetti';
 import { GestureHint } from '@/components/GestureHint';
 import { Body, Eyebrow, Title } from '@/components/Text';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
@@ -93,6 +94,10 @@ export function CirclesTour({
   const styles = useThemedStyles(makeStyles);
   const circleMap = useCircleMap();
   const insets = useSafeAreaInsets();
+
+  // Theme-resolved ring colors for the finale confetti; stable identity so the
+  // burst isn't re-randomized on unrelated re-renders.
+  const confettiColors = useMemo(() => Object.values(circleMap).map((v) => v.color), [circleMap]);
 
   const steps = useMemo(
     () => (closing ? buildClosingTourSteps(order) : buildTourSteps(order)),
@@ -252,6 +257,8 @@ export function CirclesTour({
           importantForAccessibility="no-hide-descendants"
         />
       ) : null}
+
+      {step.kind === 'closing' ? <Confetti colors={confettiColors} /> : null}
 
       {step.kind === 'demo' ? (
         <View
