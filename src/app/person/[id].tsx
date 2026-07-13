@@ -347,7 +347,15 @@ export default function PersonDetail() {
             <View key={t.id} style={[styles.tpRow, i > 0 && styles.divider]}>
               <View style={[styles.tpDot, { backgroundColor: circle.color }]} />
               <Body style={styles.tpKind}>{t.kind}</Body>
-              <Muted style={styles.tpDetail}>· {t.detail}</Muted>
+              <View style={styles.tpMiddle}>
+                {t.source === 'calendar' ? (
+                  <View style={styles.tpTag}>
+                    <Body style={styles.tpTagText}>Calendar</Body>
+                  </View>
+                ) : (
+                  <Muted numberOfLines={1}>· {t.detail}</Muted>
+                )}
+              </View>
               <Muted style={styles.tpWhen}>{t.whenLabel}</Muted>
             </View>
           ))
@@ -608,8 +616,25 @@ const makeStyles = (c: Palette) =>
     fontSize: 14,
     fontWeight: '500',
   },
+  tpMiddle: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
   tpDetail: {
     flex: 1,
+  },
+  tpTag: {
+    alignSelf: 'flex-start',
+    backgroundColor: c.surfaceAlt,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: Radius.pill,
+  },
+  tpTagText: {
+    color: c.sageInk,
+    fontSize: 11.5,
+    fontWeight: '600',
   },
   tpWhen: {
     color: c.faint,

@@ -1,7 +1,7 @@
 import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 
 import type { CircleKey } from '@/constants/theme';
-import type { Cadence, Channel, Touchpoint } from '@/data/types';
+import type { Cadence, Channel, Touchpoint, TouchpointSource } from '@/data/types';
 
 export const people = sqliteTable('people', {
   id: text('id').primaryKey(),
@@ -68,8 +68,8 @@ export const touchpoints = sqliteTable('touchpoints', {
   detail: text('detail').notNull().default(''),
   /** epoch ms the touchpoint happened */
   occurredAt: integer('occurred_at').notNull(),
-  /** seed | manual | calendar */
-  source: text('source').notNull().default('manual'),
+  /** seed | manual | calendar | skip */
+  source: text('source').$type<TouchpointSource>().notNull().default('manual'),
 });
 
 /**

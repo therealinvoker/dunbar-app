@@ -164,3 +164,43 @@ describe('PersonDetail circle picker', () => {
     expect(mockSetCircle).not.toHaveBeenCalled();
   });
 });
+
+// Any node whose direct children include a substring — used to assert what text
+// the touchpoint rows render (the "Calendar" tag vs. the raw detail).
+const hasText = (tree: TestRenderer.ReactTestRenderer, needle: string): boolean =>
+  tree.root.findAll(
+    (n) => n.children.some((child) => typeof child === 'string' && child.includes(needle)),
+  ).length > 0;
+
+describe('PersonDetail touchpoints', () => {
+  beforeEach(() => {
+    jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    mockPerson.touchpoints = [];
+  });
+
+  it('should tag a calendar-sourced met-up as Calendar instead of its raw detail', () => {
+    mockPerson.touchpoints = [
+      { id: 'tc', kind: 'Met up', detail: 'met up', daysAgo: 2, whenLabel: '2d ago', source: 'calendar' },
+    ];
+
+    const tree = render();
+
+    expect(hasText(tree, 'Calendar')).toBe(true);
+    expect(hasText(tree, 'met up')).toBe(false);
+  });
+
+  it('should render a manually-logged met-up with its own detail and no Calendar tag', () => {
+    mockPerson.touchpoints = [
+      { id: 'tm', kind: 'Met up', detail: 'coffee downtown', daysAgo: 5, whenLabel: '5d ago', source: 'manual' },
+    ];
+
+    const tree = render();
+
+    expect(hasText(tree, 'coffee downtown')).toBe(true);
+    expect(hasText(tree, 'Calendar')).toBe(false);
+  });
+});

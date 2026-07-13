@@ -4,6 +4,9 @@ export type Cadence = 'Weekly' | 'Monthly' | 'Quarterly' | 'Yearly';
 
 export type Channel = 'text' | 'call' | 'email' | 'plan' | 'voice';
 
+/** Origin of a touchpoint row (mirrors the `touchpoints.source` column). */
+export type TouchpointSource = 'seed' | 'manual' | 'calendar' | 'skip';
+
 export type Touchpoint = {
   id: string;
   /**
@@ -17,6 +20,8 @@ export type Touchpoint = {
   /** Days ago since last contact, for display + sorting */
   daysAgo: number;
   whenLabel: string;
+  /** where this touchpoint came from; drives source-aware labelling (e.g. Calendar meet-ups) */
+  source?: TouchpointSource;
 };
 
 export type Person = {

@@ -188,6 +188,7 @@ function rowToTouchpoint(row: TouchpointRow, now: number = Date.now()): Touchpoi
     detail: row.detail,
     daysAgo: daysSince(row.occurredAt, now),
     whenLabel: formatRelative(row.occurredAt, now),
+    source: row.source,
   };
 }
 
