@@ -14,18 +14,25 @@ type Props = {
    * screen uses it to scroll the relevant section into view and highlight it.
    */
   onStep: (step: SettingsTourStep) => void;
-  /** Complete the walkthrough: persist the completion flag and dismiss. */
-  onFinish: () => void;
+  /**
+   * Fired when the walkthrough reaches its last step ("Done"). Hands off to the
+   * Circles finale — it does NOT persist the completion flag; the finale card
+   * does that on its own dismissal.
+   */
+  onComplete: () => void;
+  /** Skip the whole tour now: persist the completion flag and dismiss. */
+  onSkip: () => void;
 };
 
 /**
  * The second half of the first-run guided tour, running on the Settings screen.
  * Steps through every setting one-by-one (title + one-line description) with a
  * bottom narration card; the Settings screen scrolls to and highlights the
- * matching section on each step. Skippable, with Back/Next. On finish it sets the
- * shared completion flag so the whole tour is done.
+ * matching section on each step. Skippable, with Back/Next. Reaching the last
+ * step hands off to the Circles finale (`onComplete`); Skip completes the tour
+ * outright (`onSkip`).
  */
-export function SettingsTour({ onStep, onFinish }: Props) {
+export function SettingsTour({ onStep, onComplete, onSkip }: Props) {
   const styles = useThemedStyles(makeStyles);
   const insets = useSafeAreaInsets();
 
@@ -45,11 +52,11 @@ export function SettingsTour({ onStep, onFinish }: Props) {
 
   const goNext = useCallback(() => {
     if (stepIdx >= steps.length - 1) {
-      onFinish();
+      onComplete();
       return;
     }
     setStepIdx((i) => nextTourIndex(i, steps.length));
-  }, [stepIdx, steps.length, onFinish]);
+  }, [stepIdx, steps.length, onComplete]);
 
   const goBack = useCallback(() => {
     setStepIdx((i) => Math.max(0, i - 1));
@@ -61,7 +68,7 @@ export function SettingsTour({ onStep, onFinish }: Props) {
   return (
     <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
       <Pressable
-        onPress={onFinish}
+        onPress={onSkip}
         hitSlop={10}
         accessibilityRole="button"
         accessibilityLabel="Skip the tour"

@@ -57,6 +57,9 @@ export const BUILTIN_CIRCLES: readonly CircleDef[] = [
   { key: 'network', label: 'Network', shortLabel: 'Network', position: 4, cadenceDays: 0, softLimit: 1500, isBuiltin: true, isTerminal: true },
 ];
 
+/** The innermost circle key — the closest ring. */
+export const INNER_CIRCLE_KEY = 'inner';
+
 /** The special terminal (unsorted) circle key. */
 export const TERMINAL_CIRCLE_KEY = 'network';
 

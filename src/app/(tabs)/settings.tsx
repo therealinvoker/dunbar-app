@@ -23,7 +23,7 @@ import { listPeople, setCadenceDaysForCircle, setSetting } from '@/data/reposito
 import { useCadenceDays, useDuplicateCandidates, useSetting } from '@/hooks/use-dunbar-data';
 import { resetAppRunCount } from '@/hooks/use-onboarding-hints';
 import { showSuccessToast } from '@/hooks/use-success-toast';
-import { resetTourPhase, useTourPhase } from '@/hooks/use-circles-tour-phase';
+import { advanceTourToClosing, resetTourPhase, useTourPhase } from '@/hooks/use-circles-tour-phase';
 import { captureEvent } from '@/lib/analytics';
 import { CIRCLES_TOUR_FLAG_KEY, type SettingsTourStep } from '@/lib/circles-tour';
 import {
@@ -317,7 +317,18 @@ export default function Settings() {
     }
   }, []);
 
-  const finishSettingsTour = useCallback(() => {
+  // Reaching the end of the Settings walkthrough hands off to the Circles
+  // finale: switch the shared phase to `'closing'` and navigate back to Circles.
+  // The completion flag is intentionally NOT set here — the finale card sets it
+  // on dismissal.
+  const enterClosing = useCallback(() => {
+    setActiveAnchor(null);
+    advanceTourToClosing();
+    router.navigate('/(tabs)/circles');
+  }, [router]);
+
+  // Skip completes the whole tour outright: persist the flag and reset the phase.
+  const skipTour = useCallback(() => {
     void setSetting(CIRCLES_TOUR_FLAG_KEY, '1');
     setActiveAnchor(null);
     resetTourPhase();
@@ -558,7 +569,9 @@ export default function Settings() {
         <InvitePicker visible={inviteOpen} onClose={() => setInviteOpen(false)} />
       </Screen>
 
-      {tourRunning ? <SettingsTour onStep={handleTourStep} onFinish={finishSettingsTour} /> : null}
+      {tourRunning ? (
+        <SettingsTour onStep={handleTourStep} onComplete={enterClosing} onSkip={skipTour} />
+      ) : null}
     </View>
   );
 }

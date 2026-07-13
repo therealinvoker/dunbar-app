@@ -1,5 +1,6 @@
 /// <reference types="jest" />
 import {
+  buildClosingTourSteps,
   buildTourSteps,
   circleTourPageIndex,
   nextTourIndex,
@@ -110,15 +111,43 @@ describe('buildTourSteps', () => {
   });
 });
 
+describe('buildClosingTourSteps', () => {
+  it('should return a single closing step framing the Inner ring', () => {
+    const steps = buildClosingTourSteps(FULL_ORDER);
+
+    expect(steps).toEqual([{ kind: 'closing', key: 'inner' }]);
+  });
+
+  it('should locate Inner by key regardless of the transient intake page', () => {
+    const steps = buildClosingTourSteps(['new', ...FULL_ORDER]);
+
+    expect(steps).toEqual([{ kind: 'closing', key: 'inner' }]);
+  });
+
+  it('should fall back to the first visible page when Inner is not present', () => {
+    const steps = buildClosingTourSteps(['close', 'friends', 'network']);
+
+    expect(steps).toEqual([{ kind: 'closing', key: 'close' }]);
+  });
+
+  it('should still produce a closing step for an empty order', () => {
+    const steps = buildClosingTourSteps([]);
+
+    expect(steps).toEqual([{ kind: 'closing', key: 'inner' }]);
+  });
+});
+
 describe('stepShowsSwipeHint', () => {
   it('should show the fingerprint hint only on the manual-swipe step', () => {
     const awaitHint = stepShowsSwipeHint({ kind: 'await-page', key: 'network' });
     const demoHint = stepShowsSwipeHint({ kind: 'demo', key: 'network' });
     const autoHint = stepShowsSwipeHint({ kind: 'auto', key: 'inner' });
+    const closingHint = stepShowsSwipeHint({ kind: 'closing', key: 'inner' });
 
     expect(awaitHint).toBe(true);
     expect(demoHint).toBe(false);
     expect(autoHint).toBe(false);
+    expect(closingHint).toBe(false);
   });
 
   it('should be false for an undefined step', () => {

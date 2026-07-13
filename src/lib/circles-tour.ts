@@ -5,7 +5,7 @@
  * in isolation.
  */
 
-import { INTAKE_CIRCLE_KEY } from '@/lib/circles';
+import { INNER_CIRCLE_KEY, INTAKE_CIRCLE_KEY } from '@/lib/circles';
 
 /** Settings key: one-time flag marking the guided tour as done ('1'). */
 export const CIRCLES_TOUR_FLAG_KEY = 'circles_tour_completed';
@@ -20,13 +20,16 @@ export const CIRCLES_TOUR_FLAG_KEY = 'circles_tour_completed';
  *   reverse-swipe delete with a live Undo), then a "Let me try" hand-off.
  * - `practice`: wait for the USER to perform a real move/delete on `key`.
  * - `handoff`: closing card that hands off into the Settings walkthrough.
+ * - `closing`: the finale, shown after the Settings walkthrough finishes. Frames
+ *   `key` (the Inner ring) and shows a single wrap-up card that ends the tour.
  */
 export type TourStep =
   | { kind: 'auto'; key: string }
   | { kind: 'await-page'; key: string }
   | { kind: 'demo'; key: string }
   | { kind: 'practice'; key: string }
-  | { kind: 'handoff' };
+  | { kind: 'handoff' }
+  | { kind: 'closing'; key: string };
 
 /**
  * The zero-based page index of a circle `key` in the live visible page order, or
@@ -78,6 +81,18 @@ export function buildTourSteps(order: readonly string[]): TourStep[] {
   steps.push({ kind: 'practice', key: lastKey });
   steps.push({ kind: 'handoff' });
   return steps;
+}
+
+/**
+ * Build the single-step finale that runs after the Settings walkthrough. It
+ * frames the Inner ring — located by key in the live order, falling back to the
+ * first page when Inner isn't currently visible — and shows one closing card.
+ * Intentionally NOT the full `buildTourSteps` sequence: returning to Circles for
+ * the finale must never replay the whole tour, only this closing step.
+ */
+export function buildClosingTourSteps(order: readonly string[]): TourStep[] {
+  const key = order.includes(INNER_CIRCLE_KEY) ? INNER_CIRCLE_KEY : (order[0] ?? INNER_CIRCLE_KEY);
+  return [{ kind: 'closing', key }];
 }
 
 /**

@@ -12,6 +12,7 @@ import { Body, Eyebrow, Title } from '@/components/Text';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
 import { useCircleMap, useThemedStyles } from '@/hooks/use-theme';
 import {
+  buildClosingTourSteps,
   buildTourSteps,
   circleTourPageIndex,
   nextTourIndex,
@@ -25,6 +26,12 @@ import { TourDemoCard } from './TourDemoCard';
 const FIRST_DWELL_MS = 1600;
 /** Dwell (ms) on each subsequent auto stop as the pager glides outward. */
 const AUTO_DWELL_MS = 1200;
+/**
+ * Vertical offset (px, below the safe-area top) that centers the swipe hint over
+ * the Circles header — the title/bullseye region where circle-paging is taught —
+ * rather than over a contact card in the pager body (which implied a card swipe).
+ */
+const HINT_HEADER_TOP = 92;
 
 type Props = {
   /** Live visible page order (closest → most distant), located by key. */
@@ -41,6 +48,13 @@ type Props = {
   onFinish: () => void;
   /** Hand off from the Circles portion into the Settings walkthrough. */
   onEnterSettings: () => void;
+  /**
+   * When true, render ONLY the finale: animate back to the Inner ring and show a
+   * single closing card whose primary action completes the tour. Set once the
+   * Settings walkthrough finishes and the user is returned to Circles — it never
+   * replays the full Circles tour.
+   */
+  closing: boolean;
   /**
    * Toggle "keep the Undo strip alive" in the parent. Set while the tour waits on
    * the user's own Undo (the practice step) so a real pending move/delete doesn't
@@ -74,12 +88,16 @@ export function CirclesTour({
   onFinish,
   onEnterSettings,
   onHoldUndoChange,
+  closing,
 }: Props) {
   const styles = useThemedStyles(makeStyles);
   const circleMap = useCircleMap();
   const insets = useSafeAreaInsets();
 
-  const steps = useMemo(() => buildTourSteps(order), [order]);
+  const steps = useMemo(
+    () => (closing ? buildClosingTourSteps(order) : buildTourSteps(order)),
+    [closing, order],
+  );
   const [stepIdx, setStepIdx] = useState(0);
   const step: TourStep | undefined = steps[stepIdx];
 
@@ -118,6 +136,13 @@ export function CirclesTour({
       return;
     }
 
+    if (step.kind === 'closing') {
+      // The finale frames the Inner ring before the wrap-up card.
+      const idx = circleTourPageIndex(order, step.key);
+      if (idx >= 0) animateToPage(idx);
+      return;
+    }
+
     if (step.kind === 'practice') {
       // eslint-disable-next-line react-hooks/set-state-in-effect -- capture the move/undo baselines at the moment the practice step begins
       setPracticeBaseline({ move: moveCount, undo: undoCount });
@@ -151,7 +176,11 @@ export function CirclesTour({
 
   if (!step) return null;
 
-  const blocking = step.kind === 'auto' || step.kind === 'demo' || step.kind === 'handoff';
+  const blocking =
+    step.kind === 'auto' ||
+    step.kind === 'demo' ||
+    step.kind === 'handoff' ||
+    step.kind === 'closing';
   const labelFor = (key: string) => circleMap[key]?.label ?? key;
   const showSwipeHint = stepShowsSwipeHint(step);
 
@@ -200,6 +229,14 @@ export function CirclesTour({
       primaryLabel = 'Show me Settings';
       onPrimary = onEnterSettings;
       break;
+    case 'closing':
+      eyebrow = "That's the tour";
+      title = 'You did it';
+      body =
+        "Take a moment to touch up your connections so everyone's in the right circle. After that, we'll let you know whenever someone needs a reach-out.";
+      primaryLabel = 'Got it';
+      onPrimary = onFinish;
+      break;
   }
 
   return (
@@ -225,7 +262,7 @@ export function CirclesTour({
       ) : null}
 
       {showSwipeHint ? (
-        <View style={[styles.hintSlot, { top: insets.top + 210 }]} pointerEvents="none">
+        <View style={[styles.hintSlot, { top: insets.top + HINT_HEADER_TOP }]} pointerEvents="none">
           <GestureHint direction="left" />
         </View>
       ) : null}

@@ -1463,7 +1463,7 @@ export default function Circles() {
         onClose={() => setRhythmKey(null)}
       />
 
-      {tourActive && !searching && tourPhase === 'circles' ? (
+      {tourActive && !searching && (tourPhase === 'circles' || tourPhase === 'closing') ? (
         <CirclesTour
           order={ORDER}
           animateToPage={animateToPage}
@@ -1473,6 +1473,7 @@ export default function Circles() {
           onFinish={finishTour}
           onEnterSettings={enterSettings}
           onHoldUndoChange={setHoldUndoOpen}
+          closing={tourPhase === 'closing'}
         />
       ) : null}
     </View>
