@@ -7,10 +7,11 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
+import { DisconnectCalendarDialog } from '@/components/DisconnectCalendarDialog';
 import { Screen } from '@/components/Screen';
 import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
-import { setSetting } from '@/data/repository';
+import { CAL_CONNECTED_SETTING_KEY, disconnectCalendar, setSetting } from '@/data/repository';
 import { useSetting } from '@/hooks/use-dunbar-data';
 import { showSuccessToast } from '@/hooks/use-success-toast';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
@@ -34,7 +35,8 @@ WebBrowser.maybeCompleteAuthSession();
 // Persisted "connected" marker for the Calendar OAuth source, so the row keeps
 // showing Connected when the screen is reopened (e.g. from Settings) or after
 // relaunch. We store the success summary string so the message survives too.
-const CAL_GOOGLE_KEY = 'connected_cal_google';
+// Shared with the repository so connect + disconnect write/clear the same key.
+const CAL_GOOGLE_KEY = CAL_CONNECTED_SETTING_KEY;
 
 // The Calendar OAuth client has its own redirect scheme (the reversed client
 // id), so the consent screen stays scope-specific.
@@ -175,6 +177,7 @@ export default function Connect() {
     calendar: false,
     social: false,
   });
+  const [showCalDisconnect, setShowCalDisconnect] = useState(false);
 
   const setOne = (key: ConnectKey, s: Status, msg?: string) => {
     setStatus((prev) => ({ ...prev, [key]: s }));
@@ -337,9 +340,27 @@ export default function Connect() {
           ? googleMessage('cal_gmail', calGoogleSaved)
           : messages[key];
 
+  // Disconnect is local-only: the Calendar OAuth token was used once and never
+  // stored, so there's nothing server-side to revoke. Clearing the marker (and
+  // optionally the imported meetings) reverts the row to a connectable state.
+  const handleDisconnectCalendar = (removeMeetings: boolean) => {
+    setShowCalDisconnect(false);
+    setStatus((prev) => ({ ...prev, cal_gmail: 'idle' }));
+    setMessages((prev) => ({ ...prev, cal_gmail: undefined }));
+    void disconnectCalendar({ removeMeetings });
+    showSuccessToast(
+      removeMeetings ? 'Calendar disconnected · meetings removed' : 'Calendar disconnected',
+    );
+  };
+
   const handlePress = async (key: ConnectKey) => {
     switch (key) {
       case 'cal_gmail':
+        // A connected row taps into disconnect; otherwise start the OAuth flow.
+        if (statusFor('cal_gmail') === 'connected') {
+          setShowCalDisconnect(true);
+          return;
+        }
         if (!calRequest) return;
         setOne('cal_gmail', 'connecting', 'Opening Google…');
         void calPrompt();
@@ -512,6 +533,12 @@ export default function Connect() {
           }}
         />
       </View>
+
+      <DisconnectCalendarDialog
+        visible={showCalDisconnect}
+        onDisconnect={handleDisconnectCalendar}
+        onCancel={() => setShowCalDisconnect(false)}
+      />
     </View>
   );
 }

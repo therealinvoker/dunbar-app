@@ -4,8 +4,10 @@ import type { Person } from '@/data/types';
 import {
   contactReimportUpdates,
   deriveToday,
+  disconnectCalendar,
   isSkipTouchpoint,
   newSuppressionKeys,
+  planCalendarPeopleRemoval,
   SKIP_TOUCHPOINT_SOURCE,
 } from './repository';
 
@@ -128,6 +130,80 @@ describe('isSkipTouchpoint', () => {
     expect(manual).toBe(false);
     expect(calendar).toBe(false);
     expect(seed).toBe(false);
+  });
+});
+
+describe('planCalendarPeopleRemoval', () => {
+  // Convenience builder so each case only spells out the fields under test.
+  const person = (
+    id: string,
+    over: Partial<{
+      source: string;
+      inContacts: boolean;
+      messageCount: number;
+      remainingTouchpoints: number;
+    }> = {},
+  ) => ({
+    id,
+    source: 'calendar',
+    inContacts: false,
+    messageCount: 0,
+    remainingTouchpoints: 0,
+    ...over,
+  });
+
+  it('should remove a calendar-only person left with no touchpoints', () => {
+    const plan = planCalendarPeopleRemoval([person('cal_a')]);
+
+    expect(plan.remove).toEqual(['cal_a']);
+    expect(plan.keep).toEqual([]);
+  });
+
+  it('should keep a person merged into a contacts row (inContacts wins)', () => {
+    const plan = planCalendarPeopleRemoval([person('c_1', { source: 'contacts', inContacts: true })]);
+
+    expect(plan.remove).toEqual([]);
+    expect(plan.keep).toEqual(['c_1']);
+  });
+
+  it('should keep a calendar person who is also messaged', () => {
+    const plan = planCalendarPeopleRemoval([person('cal_b', { messageCount: 12 })]);
+
+    expect(plan.keep).toEqual(['cal_b']);
+    expect(plan.remove).toEqual([]);
+  });
+
+  it('should keep a calendar person who still has a non-calendar touchpoint', () => {
+    const plan = planCalendarPeopleRemoval([person('cal_c', { remainingTouchpoints: 1 })]);
+
+    expect(plan.keep).toEqual(['cal_c']);
+    expect(plan.remove).toEqual([]);
+  });
+
+  it('should split a mixed batch by signal', () => {
+    const plan = planCalendarPeopleRemoval([
+      person('cal_only'),
+      person('merged', { source: 'contacts', inContacts: true }),
+      person('messaged', { messageCount: 3 }),
+      person('has_manual_tp', { remainingTouchpoints: 2 }),
+    ]);
+
+    expect(plan.remove).toEqual(['cal_only']);
+    expect(plan.keep).toEqual(['merged', 'messaged', 'has_manual_tp']);
+  });
+});
+
+describe('disconnectCalendar (no-db path)', () => {
+  it('should resolve to an empty summary and never throw when keeping meetings', async () => {
+    const summary = await disconnectCalendar({ removeMeetings: false });
+
+    expect(summary).toEqual({ meetingsRemoved: 0, peopleRemoved: 0, peopleKept: 0 });
+  });
+
+  it('should resolve to an empty summary and never throw when removing meetings', async () => {
+    const summary = await disconnectCalendar({ removeMeetings: true });
+
+    expect(summary).toEqual({ meetingsRemoved: 0, peopleRemoved: 0, peopleKept: 0 });
   });
 });
 

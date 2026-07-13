@@ -2811,6 +2811,192 @@ export async function countCalendarPeople(): Promise<number> {
   return row?.c ?? 0;
 }
 
+/**
+ * Settings key marking Google Calendar as connected. It stores the success
+ * summary string ("Sorted N people from your meetings") so the connector row
+ * keeps showing Connected across navigation + relaunch. Shared with the Connect
+ * screen so the connect/disconnect paths write and clear the same marker.
+ */
+export const CAL_CONNECTED_SETTING_KEY = 'connected_cal_google';
+
+/** What a calendar disconnect removed, for an optional confirmation summary. */
+export type CalendarDisconnectSummary = {
+  meetingsRemoved: number;
+  peopleRemoved: number;
+  peopleKept: number;
+};
+
+/**
+ * Pure decision for `disconnectCalendar`: given the people who had a calendar
+ * touchpoint (captured BEFORE deletion) plus how many touchpoints each has LEFT
+ * once the calendar ones are gone, split them into those to remove and those to
+ * keep-and-recompute. A person is removed only when they are calendar-only
+ * (came from the calendar, not in the address book, never messaged) AND have no
+ * touchpoint left — anyone reinforced by a contacts/messages signal, or with a
+ * non-calendar touchpoint still on file, is kept. Pure so the classification is
+ * unit-testable without a database.
+ */
+export function planCalendarPeopleRemoval(
+  affected: {
+    id: string;
+    source: string;
+    inContacts: boolean;
+    messageCount: number;
+    remainingTouchpoints: number;
+  }[],
+): { remove: string[]; keep: string[] } {
+  const remove: string[] = [];
+  const keep: string[] = [];
+  for (const p of affected) {
+    const calendarOnly = p.source === 'calendar' && !p.inContacts && p.messageCount === 0;
+    if (calendarOnly && p.remainingTouchpoints === 0) remove.push(p.id);
+    else keep.push(p.id);
+  }
+  return { remove, keep };
+}
+
+/**
+ * Disconnect Google Calendar. The OAuth token was used once and discarded, so
+ * "disconnect" is purely LOCAL — there is nothing server-side to revoke.
+ *
+ * ALWAYS clears the connected marker so the connector row reverts to a
+ * connectable "Connect" state (and can be reconnected later).
+ *
+ * When `removeMeetings` is true, it additionally, in one transaction:
+ *  - deletes every `source='calendar'` touchpoint;
+ *  - soft-removes (hides, matching how the app removes people elsewhere) each
+ *    calendar-only person left with nothing — no other connector signal and no
+ *    remaining touchpoint;
+ *  - keeps people reinforced by another signal (e.g. a calendar meeting merged
+ *    into a contacts row) but re-derives their in-person reps + last-contact
+ *    from what's LEFT now that the calendar meetings are gone;
+ * then rescores so no circle placement still reflects a calendar meeting.
+ * Non-calendar data is never touched. Returns a small summary of what changed.
+ */
+export async function disconnectCalendar({
+  removeMeetings,
+}: {
+  removeMeetings: boolean;
+}): Promise<CalendarDisconnectSummary> {
+  const summary: CalendarDisconnectSummary = {
+    meetingsRemoved: 0,
+    peopleRemoved: 0,
+    peopleKept: 0,
+  };
+  if (!db || !expoDb) {
+    await deleteSetting(CAL_CONNECTED_SETTING_KEY);
+    return summary;
+  }
+  const database = db;
+  const rawDb = expoDb;
+
+  // ALWAYS revert the connector row to "Connect" so it can be reconnected.
+  // Bump right away so the row flips back before any (possibly slow) data
+  // removal + rescore below.
+  database.delete(schema.settings).where(eq(schema.settings.key, CAL_CONNECTED_SETTING_KEY)).run();
+  bumpVersion();
+
+  if (!removeMeetings) return summary;
+
+  // Capture who has a calendar meeting BEFORE anything is deleted, so we can
+  // decide each person's fate once their calendar touchpoints are gone.
+  const affectedIds = database
+    .selectDistinct({ personId: schema.touchpoints.personId })
+    .from(schema.touchpoints)
+    .where(eq(schema.touchpoints.source, 'calendar'))
+    .all()
+    .map((r) => r.personId);
+
+  rawDb.withTransactionSync(() => {
+    const affectedRows =
+      affectedIds.length > 0
+        ? database.select().from(schema.people).where(inArray(schema.people.id, affectedIds)).all()
+        : [];
+
+    summary.meetingsRemoved =
+      database
+        .select({ c: count() })
+        .from(schema.touchpoints)
+        .where(eq(schema.touchpoints.source, 'calendar'))
+        .get()?.c ?? 0;
+
+    database.delete(schema.touchpoints).where(eq(schema.touchpoints.source, 'calendar')).run();
+
+    const remaining =
+      affectedIds.length > 0
+        ? database
+            .select({ personId: schema.touchpoints.personId, c: count() })
+            .from(schema.touchpoints)
+            .where(inArray(schema.touchpoints.personId, affectedIds))
+            .groupBy(schema.touchpoints.personId)
+            .all()
+        : [];
+    const remainingByPerson = new Map(remaining.map((r) => [r.personId, r.c]));
+
+    const plan = planCalendarPeopleRemoval(
+      affectedRows.map((p) => ({
+        id: p.id,
+        source: p.source,
+        inContacts: p.inContacts === 1,
+        messageCount: p.messageCount,
+        remainingTouchpoints: remainingByPerson.get(p.id) ?? 0,
+      })),
+    );
+
+    // Soft-remove calendar-only people with nothing left — the app's hide
+    // convention (never a hard delete), so every list drops them at once.
+    for (let i = 0; i < plan.remove.length; i += 500) {
+      const chunk = plan.remove.slice(i, i + 500);
+      database
+        .update(schema.people)
+        .set({ hidden: 1 })
+        .where(inArray(schema.people.id, chunk))
+        .run();
+    }
+    summary.peopleRemoved = plan.remove.length;
+
+    // Keep people reinforced by another signal, but re-derive their in-person
+    // reps + last-contact from what's LEFT (calendar meetings are gone).
+    const rowById = new Map(affectedRows.map((p) => [p.id, p]));
+    for (const id of plan.keep) {
+      const row = rowById.get(id);
+      if (!row) continue;
+      const reps =
+        database
+          .select({ c: count() })
+          .from(schema.touchpoints)
+          .where(and(eq(schema.touchpoints.personId, id), eq(schema.touchpoints.kind, 'Met up')))
+          .get()?.c ?? 0;
+      const last =
+        database
+          .select({ last: max(schema.touchpoints.occurredAt) })
+          .from(schema.touchpoints)
+          .where(
+            and(
+              eq(schema.touchpoints.personId, id),
+              ne(schema.touchpoints.source, SKIP_TOUCHPOINT_SOURCE),
+            ),
+          )
+          .get()?.last ?? null;
+      database
+        .update(schema.people)
+        .set({
+          repsInPerson: reps,
+          lastContactAt: last !== null ? Number(last) : row.createdAt,
+          contactAnchorReal: last !== null ? 1 : 0,
+        })
+        .where(eq(schema.people.id, id))
+        .run();
+    }
+    summary.peopleKept = plan.keep.length;
+  });
+
+  // Circle placements must no longer reflect calendar meetings.
+  await recomputeAllScores();
+  bumpVersion();
+  return summary;
+}
+
 /** Serialize all on-device data to a JSON string (for the export/share stub). */
 export async function exportData(): Promise<string> {
   const payload = {
@@ -2844,6 +3030,12 @@ export async function setSetting(key: string, value: string): Promise<void> {
     .values({ key, value })
     .onConflictDoUpdate({ target: schema.settings.key, set: { value } })
     .run();
+}
+
+/** Remove a persisted setting so a reactive `useSetting` reader reverts to undefined. */
+export async function deleteSetting(key: string): Promise<void> {
+  if (!db) return;
+  db.delete(schema.settings).where(eq(schema.settings.key, key)).run();
 }
 
 /** Settings key holding the running count of invites the user has sent. */
