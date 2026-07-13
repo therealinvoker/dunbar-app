@@ -1,12 +1,13 @@
 import Constants from 'expo-constants';
 import { useRouter } from 'expo-router';
-import { useEffect, useState } from 'react';
-import { Alert, Platform, Pressable, Share, StyleSheet, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Alert, Platform, Pressable, type ScrollView, Share, StyleSheet, View } from 'react-native';
 
 import { Card } from '@/components/Card';
 import { InputDialog } from '@/components/InputDialog';
 import { InvitePicker } from '@/components/InvitePicker';
 import { Screen } from '@/components/Screen';
+import { SettingsTour } from '@/components/SettingsTour';
 import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
 import {
   type CircleKey,
@@ -22,8 +23,9 @@ import { listPeople, setCadenceDaysForCircle, setSetting } from '@/data/reposito
 import { useCadenceDays, useDuplicateCandidates, useSetting } from '@/hooks/use-dunbar-data';
 import { resetAppRunCount } from '@/hooks/use-onboarding-hints';
 import { showSuccessToast } from '@/hooks/use-success-toast';
+import { resetTourPhase, useTourPhase } from '@/hooks/use-circles-tour-phase';
 import { captureEvent } from '@/lib/analytics';
-import { CIRCLES_TOUR_FLAG_KEY } from '@/lib/circles-tour';
+import { CIRCLES_TOUR_FLAG_KEY, type SettingsTourStep } from '@/lib/circles-tour';
 import {
   setCircleTheme,
   setThemePref,
@@ -238,6 +240,33 @@ type Row = {
   onPress?: () => void;
 };
 
+/**
+ * Wraps a settings section so the guided Settings walkthrough can scroll it into
+ * view (via its reported content-relative offset) and draw a highlight ring
+ * around it while it's the active step. A constant transparent border keeps the
+ * layout stable whether or not it's highlighted.
+ */
+function TourAnchor({
+  id,
+  active,
+  onMeasure,
+  children,
+}: {
+  id: string;
+  active: boolean;
+  onMeasure: (id: string, y: number) => void;
+  children: React.ReactNode;
+}) {
+  const styles = useThemedStyles(makeStyles);
+  return (
+    <View
+      onLayout={(e) => onMeasure(id, e.nativeEvent.layout.y)}
+      style={[styles.anchor, active && styles.anchorActive]}>
+      {children}
+    </View>
+  );
+}
+
 function SettingsGroup({ rows }: { rows: Row[] }) {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
@@ -263,6 +292,38 @@ function SettingsGroup({ rows }: { rows: Row[] }) {
 export default function Settings() {
   const styles = useThemedStyles(makeStyles);
   const router = useRouter();
+
+  // Guided Settings walkthrough (second half of the first-run tour). The shared
+  // tour phase (set when the Circles portion hands off) drives whether it runs;
+  // the active step scrolls its section into view and highlights it.
+  const tourPhase = useTourPhase();
+  const scrollRef = useRef<ScrollView>(null);
+  const anchorOffsets = useRef<Record<string, number>>({});
+  const [activeAnchor, setActiveAnchor] = useState<string | null>(null);
+
+  const measureAnchor = useCallback((id: string, y: number) => {
+    anchorOffsets.current[id] = y;
+  }, []);
+
+  const handleTourStep = useCallback((step: SettingsTourStep) => {
+    setActiveAnchor(step.anchor);
+    if (!step.anchor) {
+      scrollRef.current?.scrollTo({ y: 0, animated: true });
+      return;
+    }
+    const y = anchorOffsets.current[step.anchor];
+    if (y !== undefined) {
+      scrollRef.current?.scrollTo({ y: Math.max(0, y - 120), animated: true });
+    }
+  }, []);
+
+  const finishSettingsTour = useCallback(() => {
+    void setSetting(CIRCLES_TOUR_FLAG_KEY, '1');
+    setActiveAnchor(null);
+    resetTourPhase();
+  }, []);
+
+  const tourRunning = tourPhase === 'settings';
 
   const paused = (useSetting('paused') ?? '0') === '1';
   const hour = Number(useSetting('daily_reachout_hour') ?? '9');
@@ -343,151 +404,186 @@ export default function Settings() {
     );
 
   return (
-    <Screen tabBarPadding contentStyle={styles.content}>
-      <Eyebrow>Dunbar</Eyebrow>
-      <Display style={styles.headline}>Settings</Display>
+    <View style={styles.root}>
+      <Screen tabBarPadding contentStyle={styles.content} scrollRef={scrollRef}>
+        <Eyebrow>Dunbar</Eyebrow>
+        <Display style={styles.headline}>Settings</Display>
 
-      <Pressable
-        onPress={() => setInviteOpen(true)}
-        accessibilityRole="button"
-        accessibilityLabel="Invite a friend">
-        <Card style={styles.inviteCard}>
-          <View style={styles.inviteIcon}>
-            <Body style={styles.inviteIconGlyph}>＋</Body>
-          </View>
-          <View style={styles.inviteText}>
-            <Title style={styles.inviteTitle}>Invite a friend</Title>
-            <Muted style={styles.inviteSub}>
-              {invitesSent > 0
-                ? `You've invited ${invitesSent} ${invitesSent === 1 ? 'friend' : 'friends'}`
-                : 'Share Dunbar with someone you care about'}
-            </Muted>
-          </View>
-          <Body style={styles.inviteChevron}>›</Body>
-        </Card>
-      </Pressable>
+        <TourAnchor id="invite" active={tourRunning && activeAnchor === 'invite'} onMeasure={measureAnchor}>
+          <Pressable
+            onPress={() => setInviteOpen(true)}
+            accessibilityRole="button"
+            accessibilityLabel="Invite a friend">
+            <Card style={styles.inviteCard}>
+              <View style={styles.inviteIcon}>
+                <Body style={styles.inviteIconGlyph}>＋</Body>
+              </View>
+              <View style={styles.inviteText}>
+                <Title style={styles.inviteTitle}>Invite a friend</Title>
+                <Muted style={styles.inviteSub}>
+                  {invitesSent > 0
+                    ? `You've invited ${invitesSent} ${invitesSent === 1 ? 'friend' : 'friends'}`
+                    : 'Share Dunbar with someone you care about'}
+                </Muted>
+              </View>
+              <Body style={styles.inviteChevron}>›</Body>
+            </Card>
+          </Pressable>
+        </TourAnchor>
 
-      <Eyebrow style={styles.sectionLabel}>Your data</Eyebrow>
-      <SettingsGroup
-        rows={[
-          {
-            title: 'Connections',
-            sub: 'Contacts · Calendar · Spreadsheet',
-            onPress: () =>
-              router.push({ pathname: '/onboarding/connect', params: { entry: 'settings' } }),
-          },
-          {
-            title: 'Review your circles',
-            sub: 'Re-sort and adjust who sits where',
-            onPress: () => router.push('/onboarding/review'),
-          },
-          {
-            title: 'Clean up contacts',
-            sub: 'Tidy names and numbers, merge duplicates',
-            value: duplicateClusters > 0 ? String(duplicateClusters) : undefined,
-            onPress: () => router.push('/duplicates'),
-          },
-        ]}
-      />
-
-      <Eyebrow style={styles.sectionLabel}>Circles</Eyebrow>
-      <SettingsGroup
-        rows={[
-          {
-            title: 'Manage circles',
-            sub: 'Drag to reorder, or add a new circle',
-            onPress: () => router.push('/manage-circles'),
-          },
-        ]}
-      />
-
-      <Eyebrow style={styles.sectionLabel}>Rhythm</Eyebrow>
-      <RhythmEditor />
-      <SettingsGroup
-        rows={[
-          {
-            title: 'Pause for a while',
-            value: paused ? 'On' : 'Off',
-            onPress: togglePaused,
-          },
-        ]}
-      />
-
-      <Eyebrow style={styles.sectionLabel}>Appearance</Eyebrow>
-      <ThemeSelector />
-
-      <Eyebrow style={styles.sectionLabel}>Privacy</Eyebrow>
-      <SettingsGroup
-        rows={[
-          { title: 'On-device data', sub: 'Everything stays on your iPhone' },
-          {
-            title: 'Backup & sync',
-            sub: 'Sign in with Apple to enable',
-            accent: true,
-            onPress: comingSoon,
-          },
-          { title: 'Export my data', value: 'Share', onPress: exportData },
-        ]}
-      />
-
-      <Eyebrow style={styles.sectionLabel}>Support</Eyebrow>
-      <SettingsGroup
-        rows={[
-          {
-            title: 'Replay tips',
-            sub: 'Show the intro and swipe & tap hints again',
-            onPress: replayTips,
-          },
-          {
-            title: 'Request a feature',
-            sub: 'Tell us what you’d like Dunbar to do',
-            onPress: () => setFeatureRequestOpen(true),
-          },
-        ]}
-      />
-
-      {__DEV__ ? (
-        <>
-          <Eyebrow style={styles.sectionLabel}>Developer</Eyebrow>
+        <TourAnchor id="data" active={tourRunning && activeAnchor === 'data'} onMeasure={measureAnchor}>
+          <Eyebrow style={styles.sectionLabel}>Your data</Eyebrow>
           <SettingsGroup
             rows={[
               {
-                title: 'Connection interest (this device)',
-                sub: `Gmail/Outlook ${gmailInterest} · Instagram ${instagramInterest} — global counts live in PostHog`,
+                title: 'Connections',
+                sub: 'Contacts · Calendar · Spreadsheet',
+                onPress: () =>
+                  router.push({ pathname: '/onboarding/connect', params: { entry: 'settings' } }),
               },
               {
-                title: 'Reset app & start over',
-                sub: 'Wipe data and replay first-run onboarding',
-                onPress: resetApp,
+                title: 'Clean up contacts',
+                sub: 'Tidy names and numbers, merge duplicates',
+                value: duplicateClusters > 0 ? String(duplicateClusters) : undefined,
+                onPress: () => router.push('/duplicates'),
               },
             ]}
           />
-        </>
-      ) : null}
+        </TourAnchor>
 
-      <Muted style={styles.footer}>Dunbar v1.0 · made for slow, steady friendship</Muted>
+        <TourAnchor id="circles" active={tourRunning && activeAnchor === 'circles'} onMeasure={measureAnchor}>
+          <Eyebrow style={styles.sectionLabel}>Circles</Eyebrow>
+          <SettingsGroup
+            rows={[
+              {
+                title: 'Manage circles',
+                sub: 'Drag to reorder, or add a new circle',
+                onPress: () => router.push('/manage-circles'),
+              },
+            ]}
+          />
+        </TourAnchor>
 
-      <InputDialog
-        visible={featureRequestOpen}
-        title="Request a feature"
-        message="What would make Dunbar better for you?"
-        placeholder="Tell us what you’d like to see…"
-        submitLabel="Send"
-        autoCapitalize="sentences"
-        multiline
-        onCancel={() => setFeatureRequestOpen(false)}
-        onSubmit={submitFeatureRequest}
-      />
+        <TourAnchor id="rhythm" active={tourRunning && activeAnchor === 'rhythm'} onMeasure={measureAnchor}>
+          <Eyebrow style={styles.sectionLabel}>Rhythm</Eyebrow>
+          <RhythmEditor />
+        </TourAnchor>
+        <TourAnchor id="pause" active={tourRunning && activeAnchor === 'pause'} onMeasure={measureAnchor}>
+          <SettingsGroup
+            rows={[
+              {
+                title: 'Pause for a while',
+                value: paused ? 'On' : 'Off',
+                onPress: togglePaused,
+              },
+            ]}
+          />
+        </TourAnchor>
 
-      <InvitePicker visible={inviteOpen} onClose={() => setInviteOpen(false)} />
-    </Screen>
+        <TourAnchor
+          id="appearance"
+          active={tourRunning && activeAnchor === 'appearance'}
+          onMeasure={measureAnchor}>
+          <Eyebrow style={styles.sectionLabel}>Appearance</Eyebrow>
+          <ThemeSelector />
+        </TourAnchor>
+
+        <TourAnchor id="privacy" active={tourRunning && activeAnchor === 'privacy'} onMeasure={measureAnchor}>
+          <Eyebrow style={styles.sectionLabel}>Privacy</Eyebrow>
+          <SettingsGroup
+            rows={[
+              { title: 'On-device data', sub: 'Everything stays on your iPhone' },
+              {
+                title: 'Backup & sync',
+                sub: 'Sign in with Apple to enable',
+                accent: true,
+                onPress: comingSoon,
+              },
+              { title: 'Export my data', value: 'Share', onPress: exportData },
+            ]}
+          />
+        </TourAnchor>
+
+        <TourAnchor id="support" active={tourRunning && activeAnchor === 'support'} onMeasure={measureAnchor}>
+          <Eyebrow style={styles.sectionLabel}>Support</Eyebrow>
+          <SettingsGroup
+            rows={[
+              {
+                title: 'Replay tips',
+                sub: 'Show the intro and swipe & tap hints again',
+                onPress: replayTips,
+              },
+              {
+                title: 'Request a feature',
+                sub: 'Tell us what you’d like Dunbar to do',
+                onPress: () => setFeatureRequestOpen(true),
+              },
+            ]}
+          />
+        </TourAnchor>
+
+        {__DEV__ ? (
+          <>
+            <Eyebrow style={styles.sectionLabel}>Developer</Eyebrow>
+            <SettingsGroup
+              rows={[
+                {
+                  title: 'Connection interest (this device)',
+                  sub: `Gmail/Outlook ${gmailInterest} · Instagram ${instagramInterest} — global counts live in PostHog`,
+                },
+                {
+                  title: 'Reset app & start over',
+                  sub: 'Wipe data and replay first-run onboarding',
+                  onPress: resetApp,
+                },
+              ]}
+            />
+          </>
+        ) : null}
+
+        <Muted style={styles.footer}>Dunbar v1.0 · made for slow, steady friendship</Muted>
+
+        <InputDialog
+          visible={featureRequestOpen}
+          title="Request a feature"
+          message="What would make Dunbar better for you?"
+          placeholder="Tell us what you’d like to see…"
+          submitLabel="Send"
+          autoCapitalize="sentences"
+          multiline
+          onCancel={() => setFeatureRequestOpen(false)}
+          onSubmit={submitFeatureRequest}
+        />
+
+        <InvitePicker visible={inviteOpen} onClose={() => setInviteOpen(false)} />
+      </Screen>
+
+      {tourRunning ? <SettingsTour onStep={handleTourStep} onFinish={finishSettingsTour} /> : null}
+    </View>
   );
 }
 
 const makeStyles = (c: Palette) =>
   StyleSheet.create({
+  root: {
+    flex: 1,
+    backgroundColor: c.bg,
+  },
   content: {
     gap: 0,
+  },
+  // A constant transparent border keeps layout stable; the highlight adds only
+  // color + wash while a section is the active walkthrough step.
+  anchor: {
+    borderRadius: Radius.lg,
+    borderWidth: 2,
+    borderColor: 'transparent',
+    paddingHorizontal: 6,
+    marginHorizontal: -6,
+  },
+  anchorActive: {
+    borderColor: c.accent,
+    backgroundColor: c.accentWash,
   },
   headline: {
     marginTop: Spacing.xs,

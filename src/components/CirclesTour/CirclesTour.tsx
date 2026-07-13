@@ -1,15 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import Animated, {
-  Easing,
   useAnimatedStyle,
   useSharedValue,
-  withRepeat,
-  withSequence,
   withTiming,
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { GestureHint } from '@/components/GestureHint';
 import { Body, Eyebrow, Title } from '@/components/Text';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
 import { useCircleMap, useThemedStyles } from '@/hooks/use-theme';
@@ -17,8 +15,11 @@ import {
   buildTourSteps,
   circleTourPageIndex,
   nextTourIndex,
+  stepShowsSwipeHint,
   type TourStep,
 } from '@/lib/circles-tour';
+
+import { TourDemoCard } from './TourDemoCard';
 
 /** Dwell (ms) on the very first auto stop — a beat longer so Inner reads. */
 const FIRST_DWELL_MS = 1600;
@@ -36,8 +37,16 @@ type Props = {
   moveCount: number;
   /** Monotonic counter bumped on each Undo of a move/delete. */
   undoCount: number;
-  /** Mark the tour done (persist the flag) and dismiss the overlay. */
+  /** Complete the whole tour (persist the flag) and dismiss — used on Skip / finish. */
   onFinish: () => void;
+  /** Hand off from the Circles portion into the Settings walkthrough. */
+  onEnterSettings: () => void;
+  /**
+   * Toggle "keep the Undo strip alive" in the parent. Set while the tour waits on
+   * the user's own Undo (the practice step) so a real pending move/delete doesn't
+   * auto-dismiss out from under them; cleared once the tour advances.
+   */
+  onHoldUndoChange: (hold: boolean) => void;
 };
 
 const AUTO_COPY: Record<string, string> = {
@@ -49,10 +58,12 @@ const AUTO_COPY: Record<string, string> = {
 
 /**
  * First-run guided tour overlaid on the Circles screen. Auto-animates the pager
- * out through the closeness rings, hands off the final swipe to the user, then
- * teaches the contact-card gestures on the (populated) Network circle with a
- * real, undoable move. Skippable at every step. Rendered as an in-tree absolute
- * layer (not a Modal) so interactive steps let touches reach the pager/cards.
+ * out through the closeness rings, then hands off the final swipe to the user
+ * with an animated fingerprint hint, plays an animated card-swipe demo on the
+ * (populated) Network circle, and lets the user practice a real, undoable move
+ * before handing off into the Settings walkthrough. Skippable at every step.
+ * Rendered as an in-tree absolute layer (not a Modal) so interactive steps let
+ * touches reach the pager/cards.
  */
 export function CirclesTour({
   order,
@@ -61,6 +72,8 @@ export function CirclesTour({
   moveCount,
   undoCount,
   onFinish,
+  onEnterSettings,
+  onHoldUndoChange,
 }: Props) {
   const styles = useThemedStyles(makeStyles);
   const circleMap = useCircleMap();
@@ -83,8 +96,6 @@ export function CirclesTour({
 
   // Entrance fade for the narration card, replayed on each step change.
   const cardOpacity = useSharedValue(0);
-  // Gentle horizontal nudge for the demo coach-mark arrow.
-  const arrowShift = useSharedValue(0);
 
   // Step-entry side effects: frame the right page, arm auto-advance, and capture
   // practice baselines. Keyed on the step index so it runs once per step.
@@ -104,14 +115,6 @@ export function CirclesTour({
       // Guarantee we're framing the terminal page before teaching gestures.
       const idx = circleTourPageIndex(order, step.key);
       if (idx >= 0) animateToPage(idx);
-      arrowShift.value = withRepeat(
-        withSequence(
-          withTiming(10, { duration: 520, easing: Easing.inOut(Easing.quad) }),
-          withTiming(-10, { duration: 520, easing: Easing.inOut(Easing.quad) }),
-        ),
-        -1,
-        true,
-      );
       return;
     }
 
@@ -123,6 +126,14 @@ export function CirclesTour({
     // moveCount / undoCount are intentionally read only at entry (baselines).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stepIdx]);
+
+  // Keep the parent's Undo strips alive while the tour waits on the user's own
+  // Undo (the practice step); restore normal auto-dismiss timing otherwise and
+  // on unmount.
+  useEffect(() => {
+    onHoldUndoChange(step?.kind === 'practice');
+    return () => onHoldUndoChange(false);
+  }, [step?.kind, onHoldUndoChange]);
 
   // Manual swipe detection: advance once the user reaches the awaited page.
   useEffect(() => {
@@ -137,12 +148,12 @@ export function CirclesTour({
     step?.kind === 'practice' && practiceBaseline !== null && undoCount > practiceBaseline.undo;
 
   const cardStyle = useAnimatedStyle(() => ({ opacity: cardOpacity.value }));
-  const arrowStyle = useAnimatedStyle(() => ({ transform: [{ translateX: arrowShift.value }] }));
 
   if (!step) return null;
 
-  const blocking = step.kind === 'auto' || step.kind === 'demo' || step.kind === 'wrapup';
+  const blocking = step.kind === 'auto' || step.kind === 'demo' || step.kind === 'handoff';
   const labelFor = (key: string) => circleMap[key]?.label ?? key;
+  const showSwipeHint = stepShowsSwipeHint(step);
 
   let eyebrow = 'Guided tour';
   let title = '';
@@ -163,7 +174,7 @@ export function CirclesTour({
     case 'demo':
       title = 'Sort with a swipe';
       body =
-        'Swipe a card left to move someone one circle closer, or right to move them one farther. Here on Network, swiping right removes a contact. Either way an Undo appears — tap it or swipe it away.';
+        'Watch: swiping a card left moves someone one circle closer — each stop shows where they land. On Network, swiping right removes a contact, and an Undo always appears so nothing is lost.';
       primaryLabel = 'Let me try';
       onPrimary = advance;
       break;
@@ -173,7 +184,7 @@ export function CirclesTour({
         title = undoneDuringPractice ? 'Nicely undone' : 'That worked';
         body = undoneDuringPractice
           ? "You moved someone and put them right back — that's the whole loop."
-          : 'That was a real move. Tap Undo on the strip to put them back, or keep going.';
+          : 'That was a real move. The Undo strip stays put until you tap it — put them back, or keep going.';
         primaryLabel = 'Continue';
         onPrimary = advance;
       } else {
@@ -181,20 +192,20 @@ export function CirclesTour({
         body = 'Swipe any card left or right. Nothing is permanent — an Undo always appears.';
       }
       break;
-    case 'wrapup':
+    case 'handoff':
       eyebrow = "You're set";
-      title = 'Your circles, sorted';
+      title = 'Nicely done';
       body =
-        "We've already sorted your people into circles based on who you're closest to. Connecting more sources — Gmail, Google Calendar, Messages — sharpens the guesses. Anytime, you can customize circles in Settings → Manage circles, and tidy contacts in Settings → Clean up contacts.";
-      primaryLabel = 'Got it';
-      onPrimary = onFinish;
+        "That's the heart of it. Now here's a quick tour of everything you can tune in Settings.";
+      primaryLabel = 'Show me Settings';
+      onPrimary = onEnterSettings;
       break;
   }
 
   return (
     <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
       {blocking ? (
-        // Swallow stray taps during auto / demo / wrap-up so the user can't
+        // Swallow stray taps during auto / demo / handoff so the user can't
         // desync the pager mid-animation. Interactive steps skip the scrim so
         // touches reach the pager and cards below.
         <Pressable
@@ -206,10 +217,16 @@ export function CirclesTour({
       ) : null}
 
       {step.kind === 'demo' ? (
-        <View style={[styles.coachMark, { top: insets.top + 120 }]} pointerEvents="none">
-          <Animated.View style={[styles.coachArrow, arrowStyle]}>
-            <Body style={styles.coachArrowText}>{'\u2194'}</Body>
-          </Animated.View>
+        <View
+          style={[styles.demoSlot, { top: insets.top + 148 }]}
+          pointerEvents="none">
+          <TourDemoCard order={order} />
+        </View>
+      ) : null}
+
+      {showSwipeHint ? (
+        <View style={[styles.hintSlot, { top: insets.top + 210 }]} pointerEvents="none">
+          <GestureHint direction="left" />
         </View>
       ) : null}
 
@@ -265,29 +282,16 @@ const makeStyles = (c: Palette) =>
       fontWeight: '600',
       color: c.muted,
     },
-    coachMark: {
+    demoSlot: {
+      position: 'absolute',
+      left: Spacing.xl,
+      right: Spacing.xl,
+    },
+    hintSlot: {
       position: 'absolute',
       left: 0,
       right: 0,
       alignItems: 'center',
-    },
-    coachArrow: {
-      width: 44,
-      height: 44,
-      borderRadius: Radius.pill,
-      alignItems: 'center',
-      justifyContent: 'center',
-      backgroundColor: c.accent,
-      shadowColor: '#000',
-      shadowOpacity: 0.18,
-      shadowRadius: 8,
-      shadowOffset: { width: 0, height: 3 },
-    },
-    coachArrowText: {
-      color: c.white,
-      fontSize: 22,
-      fontWeight: '700',
-      lineHeight: 26,
     },
     card: {
       position: 'absolute',

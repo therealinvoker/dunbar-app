@@ -158,6 +158,20 @@ export function circleAtDistance(
 }
 
 /**
+ * Horizontal travel (px) before a card-swipe release commits a move — the first
+ * circle step. Shared by the live contact-card gesture and the guided-tour demo
+ * card so both use the exact same commit geometry.
+ */
+export const COMMIT_THRESHOLD = 10;
+
+/**
+ * Extra travel (px) for EACH circle beyond the first in a multi-part far-swipe:
+ * the first circle commits at `COMMIT_THRESHOLD`, then +`FAR_SWIPE_BAND` per
+ * further circle. Shared by the live gesture and the tour demo card.
+ */
+export const FAR_SWIPE_BAND = 30;
+
+/**
  * How many circle steps a horizontal drag of `absDx` px selects for the
  * multi-part far-swipe. The FIRST step costs `firstPx` (a deliberate commit
  * threshold so a small nudge doesn't move anyone); each ADDITIONAL step costs

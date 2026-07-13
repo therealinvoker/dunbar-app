@@ -3,7 +3,9 @@ import {
   buildTourSteps,
   circleTourPageIndex,
   nextTourIndex,
+  SETTINGS_TOUR_STEPS,
   shouldRunCirclesTour,
+  stepShowsSwipeHint,
 } from './circles-tour';
 
 const FULL_ORDER = ['inner', 'close', 'friends', 'acquaintances', 'network'];
@@ -70,7 +72,7 @@ describe('buildTourSteps', () => {
       { kind: 'await-page', key: 'network' },
       { kind: 'demo', key: 'network' },
       { kind: 'practice', key: 'network' },
-      { kind: 'wrapup' },
+      { kind: 'handoff' },
     ]);
   });
 
@@ -91,20 +93,87 @@ describe('buildTourSteps', () => {
     expect(practice).toEqual({ kind: 'practice', key: 'network' });
   });
 
-  it('should degrade to demo/practice/wrapup with no auto stops or manual swipe on a single page', () => {
+  it('should degrade to demo/practice/handoff with no auto stops or manual swipe on a single page', () => {
     const steps = buildTourSteps(['network']);
 
     expect(steps).toEqual([
       { kind: 'demo', key: 'network' },
       { kind: 'practice', key: 'network' },
-      { kind: 'wrapup' },
+      { kind: 'handoff' },
     ]);
   });
 
-  it('should return only the wrap-up for an empty order', () => {
+  it('should return only the handoff for an empty order', () => {
     const steps = buildTourSteps([]);
 
-    expect(steps).toEqual([{ kind: 'wrapup' }]);
+    expect(steps).toEqual([{ kind: 'handoff' }]);
+  });
+});
+
+describe('stepShowsSwipeHint', () => {
+  it('should show the fingerprint hint only on the manual-swipe step', () => {
+    const awaitHint = stepShowsSwipeHint({ kind: 'await-page', key: 'network' });
+    const demoHint = stepShowsSwipeHint({ kind: 'demo', key: 'network' });
+    const autoHint = stepShowsSwipeHint({ kind: 'auto', key: 'inner' });
+
+    expect(awaitHint).toBe(true);
+    expect(demoHint).toBe(false);
+    expect(autoHint).toBe(false);
+  });
+
+  it('should be false for an undefined step', () => {
+    const hint = stepShowsSwipeHint(undefined);
+
+    expect(hint).toBe(false);
+  });
+});
+
+describe('SETTINGS_TOUR_STEPS', () => {
+  it('should open with the intro (no anchor) folding in the wrap-up messaging', () => {
+    const intro = SETTINGS_TOUR_STEPS[0];
+
+    expect(intro.key).toBe('intro');
+    expect(intro.anchor).toBeNull();
+    expect(intro.body).toMatch(/sorted your people/i);
+  });
+
+  it('should walk every settings row in top-to-bottom order', () => {
+    const keys = SETTINGS_TOUR_STEPS.map((s) => s.key);
+
+    expect(keys).toEqual([
+      'intro',
+      'invite',
+      'connections',
+      'cleanup',
+      'manage',
+      'rhythm',
+      'pause',
+      'appearance',
+      'privacy',
+      'backup',
+      'export',
+      'replay',
+      'request',
+    ]);
+  });
+
+  it('should not include the removed "Review your circles" row', () => {
+    const hasReview = SETTINGS_TOUR_STEPS.some(
+      (s) => s.key === 'review' || /review your circles/i.test(s.title),
+    );
+
+    expect(hasReview).toBe(false);
+  });
+
+  it('should give every non-intro step a one-line description and a known anchor', () => {
+    const anchors = new Set(['invite', 'data', 'circles', 'rhythm', 'pause', 'appearance', 'privacy', 'support']);
+    const nonIntro = SETTINGS_TOUR_STEPS.filter((s) => s.key !== 'intro');
+
+    const allDescribed = nonIntro.every((s) => s.body.trim().length > 0);
+    const allAnchored = nonIntro.every((s) => s.anchor !== null && anchors.has(s.anchor));
+
+    expect(allDescribed).toBe(true);
+    expect(allAnchored).toBe(true);
   });
 });
 

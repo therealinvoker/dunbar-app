@@ -11,19 +11,22 @@ import { INTAKE_CIRCLE_KEY } from '@/lib/circles';
 export const CIRCLES_TOUR_FLAG_KEY = 'circles_tour_completed';
 
 /**
- * A single stage of the tour, resolved against the live page order:
+ * A single stage of the Circles portion of the tour, resolved against the live
+ * page order:
  * - `auto`: animate the pager to `key` and auto-advance after a dwell.
- * - `await-page`: wait for the USER to swipe to `key`, then advance.
- * - `demo`: coach-mark teaching the contact-card gestures on `key`.
+ * - `await-page`: wait for the USER to swipe to `key`, then advance. Shows an
+ *   animated fingerprint swipe hint pointing the way (see `stepShowsSwipeHint`).
+ * - `demo`: an animated contact-card demo on `key` (multi-stop move + a
+ *   reverse-swipe delete with a live Undo), then a "Let me try" hand-off.
  * - `practice`: wait for the USER to perform a real move/delete on `key`.
- * - `wrapup`: closing card with a "Got it" button.
+ * - `handoff`: closing card that hands off into the Settings walkthrough.
  */
 export type TourStep =
   | { kind: 'auto'; key: string }
   | { kind: 'await-page'; key: string }
   | { kind: 'demo'; key: string }
   | { kind: 'practice'; key: string }
-  | { kind: 'wrapup' };
+  | { kind: 'handoff' };
 
 /**
  * The zero-based page index of a circle `key` in the live visible page order, or
@@ -62,7 +65,7 @@ export function shouldRunCirclesTour(
 export function buildTourSteps(order: readonly string[]): TourStep[] {
   const steps: TourStep[] = [];
   if (order.length === 0) {
-    steps.push({ kind: 'wrapup' });
+    steps.push({ kind: 'handoff' });
     return steps;
   }
   const lastKey = order[order.length - 1]!;
@@ -73,15 +76,128 @@ export function buildTourSteps(order: readonly string[]): TourStep[] {
   if (autoKeys.length > 0) steps.push({ kind: 'await-page', key: lastKey });
   steps.push({ kind: 'demo', key: lastKey });
   steps.push({ kind: 'practice', key: lastKey });
-  steps.push({ kind: 'wrapup' });
+  steps.push({ kind: 'handoff' });
   return steps;
 }
 
 /**
+ * Whether a step should render the animated fingerprint swipe hint. Only the
+ * manual-swipe (`await-page`) step does — it nudges the user to page outward to
+ * the terminal circle by dragging a finger along the swipe path.
+ */
+export function stepShowsSwipeHint(step: TourStep | undefined): boolean {
+  return step?.kind === 'await-page';
+}
+
+/**
  * The next step index, clamped to the final step. `total` is the step count
- * (`steps.length`). Kept pure so the advance rule is trivially testable.
+ * (`steps.length`). Kept pure so the advance rule is trivially testable. Shared
+ * by both the Circles portion and the Settings walkthrough.
  */
 export function nextTourIndex(index: number, total: number): number {
   if (total <= 0) return 0;
   return Math.min(index + 1, total - 1);
 }
+
+/**
+ * A single stage of the Settings walkthrough — the second half of the guided
+ * tour, running on the Settings screen after the Circles portion hands off. Each
+ * step names one setting with a one-line description; `anchor` is the Settings
+ * section id to scroll into view and highlight (null for the intro, which just
+ * frames the walkthrough).
+ */
+export type SettingsTourStep = {
+  key: string;
+  title: string;
+  body: string;
+  anchor: string | null;
+};
+
+/**
+ * The Settings walkthrough, in top-to-bottom screen order. Kept as data (not
+ * derived) so it's trivially unit-testable and stays in lockstep with the rows
+ * enumerated on the Settings screen. The intro folds in the old Circles wrap-up
+ * messaging (we've guessed your circles; connect more sources; you can tune
+ * everything here). The removed "Review your circles" row is intentionally
+ * absent.
+ */
+export const SETTINGS_TOUR_STEPS: readonly SettingsTourStep[] = [
+  {
+    key: 'intro',
+    anchor: null,
+    title: 'Your circles, sorted',
+    body: "We've already sorted your people into circles based on who you're closest to — connecting more sources like Gmail, Calendar, or Messages sharpens the guesses. Here's everything you can tune.",
+  },
+  {
+    key: 'invite',
+    anchor: 'invite',
+    title: 'Invite a friend',
+    body: 'Share Dunbar with someone you want to keep close.',
+  },
+  {
+    key: 'connections',
+    anchor: 'data',
+    title: 'Connections',
+    body: 'Add contacts, a calendar, or a spreadsheet — more sources sharpen your circles.',
+  },
+  {
+    key: 'cleanup',
+    anchor: 'data',
+    title: 'Clean up contacts',
+    body: 'Tidy names and numbers, and merge duplicate contacts.',
+  },
+  {
+    key: 'manage',
+    anchor: 'circles',
+    title: 'Manage circles',
+    body: 'Reorder your circles, or add a new one of your own.',
+  },
+  {
+    key: 'rhythm',
+    anchor: 'rhythm',
+    title: 'Reach-out rhythm',
+    body: 'Set how often you want to reach out to each circle.',
+  },
+  {
+    key: 'pause',
+    anchor: 'pause',
+    title: 'Pause for a while',
+    body: 'Mute nudges when life gets busy, then pick things back up anytime.',
+  },
+  {
+    key: 'appearance',
+    anchor: 'appearance',
+    title: 'Appearance',
+    body: 'Switch between light and dark, and choose your circle colors.',
+  },
+  {
+    key: 'privacy',
+    anchor: 'privacy',
+    title: 'On-device data',
+    body: 'Everything stays on your phone — your data never leaves the device.',
+  },
+  {
+    key: 'backup',
+    anchor: 'privacy',
+    title: 'Backup & sync',
+    body: 'Encrypted backup with Sign in with Apple is coming soon.',
+  },
+  {
+    key: 'export',
+    anchor: 'privacy',
+    title: 'Export my data',
+    body: 'Share a full copy of your data whenever you like.',
+  },
+  {
+    key: 'replay',
+    anchor: 'support',
+    title: 'Replay tips',
+    body: 'Run this guided tour and the swipe hints again from here anytime.',
+  },
+  {
+    key: 'request',
+    anchor: 'support',
+    title: 'Request a feature',
+    body: 'Tell us what would make Dunbar better for you.',
+  },
+];

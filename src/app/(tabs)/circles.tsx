@@ -56,6 +56,7 @@ import {
   undoMerge,
 } from '@/data/repository';
 import { bumpVersionSoon } from '@/data/store';
+import { advanceTourToSettings, resetTourPhase, useTourPhase } from '@/hooks/use-circles-tour-phase';
 import { useCadenceDays, usePeople } from '@/hooks/use-dunbar-data';
 import { useDisplayName } from '@/hooks/use-name-order';
 import {
@@ -66,7 +67,14 @@ import {
   useIsDark,
   useThemedStyles,
 } from '@/hooks/use-theme';
-import { farSwipeSteps, INTAKE_CIRCLE_KEY, visibleCircleOrder, withAlpha } from '@/lib/circles';
+import {
+  COMMIT_THRESHOLD,
+  FAR_SWIPE_BAND,
+  farSwipeSteps,
+  INTAKE_CIRCLE_KEY,
+  visibleCircleOrder,
+  withAlpha,
+} from '@/lib/circles';
 import { CIRCLES_TOUR_FLAG_KEY, shouldRunCirclesTour } from '@/lib/circles-tour';
 import { cadenceLabel, formatPhonePretty, relativeDayLabel } from '@/lib/format';
 import { edgeSwipeWidth, pageFromOffset } from '@/lib/pager';
@@ -160,14 +168,6 @@ const SECTION_THRESHOLD = 200;
 const PAGE_HEADER_CLEARANCE = 40;
 /** Fixed search-result row height for getItemLayout (thousands of contacts). */
 const SEARCH_ROW_HEIGHT = 62;
-/** Horizontal travel before a release commits a move (the first circle step). */
-const COMMIT_THRESHOLD = 10;
-/**
- * Extra travel for EACH circle beyond the first in a multi-part far-swipe: the
- * first circle commits at 10px, then +30px per further circle (2 at 40px, 3 at
- * 70px, …). The live reveal label names the exact target as you drag.
- */
-const FAR_SWIPE_BAND = 30;
 /**
  * Rubber-band factor applied to drag past the first/last circle: only this
  * fraction of the overscroll distance is honoured, so the carousel resists the
@@ -338,12 +338,26 @@ export default function Circles() {
     }, []),
   );
   const tourActive = shouldRunCirclesTour(onboardingComplete ? '1' : undefined, tourFlag);
+  const tourPhase = useTourPhase();
   const [tourMoveCount, setTourMoveCount] = useState(0);
   const [tourUndoCount, setTourUndoCount] = useState(0);
+  // Suspend pending move/delete auto-dismiss while the tour waits on the user's
+  // own Undo (the practice step), so a real strip stays live until they tap it.
+  // Restored to normal timing the moment the tour advances / completes.
+  const [holdUndoOpen, setHoldUndoOpen] = useState(false);
   const finishTour = useCallback(() => {
     void setSetting(CIRCLES_TOUR_FLAG_KEY, '1');
     setTourFlag('1');
+    resetTourPhase();
+    setHoldUndoOpen(false);
   }, []);
+  // Hand off from the Circles portion into the Settings walkthrough: flip the
+  // shared tour phase (so the Settings screen picks it up) and switch tabs.
+  const enterSettings = useCallback(() => {
+    setHoldUndoOpen(false);
+    advanceTourToSettings();
+    router.navigate('/(tabs)/settings');
+  }, [router]);
 
   // The pager's horizontal offset. A single shared value drives both the swipe
   // gesture and the tappable page dots.
@@ -587,16 +601,21 @@ export default function Circles() {
   const dismissTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   useEffect(() => {
     const timers = dismissTimersRef.current;
-    for (const [id, move] of pendingMoves) {
-      if (timers.has(id)) continue;
-      const delay = pendingHoldRemaining(move.committedAt, PENDING_MOVE_HOLD_MS) + PENDING_MOVE_FADE_MS;
-      timers.set(
-        id,
-        setTimeout(() => {
-          timers.delete(id);
-          clearPendingStrip(id);
-        }, delay),
-      );
+    // While the tour holds Undo open, suspend auto-dismiss so the strip survives
+    // until the user acts. Flipping `holdUndoOpen` false re-runs this effect and
+    // schedules the (by-then elapsed) dismiss, restoring normal behavior.
+    if (!holdUndoOpen) {
+      for (const [id, move] of pendingMoves) {
+        if (timers.has(id)) continue;
+        const delay = pendingHoldRemaining(move.committedAt, PENDING_MOVE_HOLD_MS) + PENDING_MOVE_FADE_MS;
+        timers.set(
+          id,
+          setTimeout(() => {
+            timers.delete(id);
+            clearPendingStrip(id);
+          }, delay),
+        );
+      }
     }
     for (const id of [...timers.keys()]) {
       if (!pendingMoves.has(id)) {
@@ -604,7 +623,7 @@ export default function Circles() {
         timers.delete(id);
       }
     }
-  }, [pendingMoves, clearPendingStrip]);
+  }, [pendingMoves, clearPendingStrip, holdUndoOpen]);
 
   useEffect(() => {
     const timers = dismissTimersRef.current;
@@ -715,16 +734,21 @@ export default function Circles() {
   // cancel timers for ids that were undone / already committed.
   useEffect(() => {
     const timers = deleteTimersRef.current;
-    for (const [id, del] of pendingDeletes) {
-      if (timers.has(id)) continue;
-      const delay = pendingHoldRemaining(del.committedAt, PENDING_DELETE_HOLD_MS) + PENDING_MOVE_FADE_MS;
-      timers.set(
-        id,
-        setTimeout(() => {
-          timers.delete(id);
-          commitPendingDelete(id);
-        }, delay),
-      );
+    // Suspend the deferred hide while the tour holds Undo open (practice step),
+    // so a swipe-delete strip stays live until the user undoes it. Normal timing
+    // resumes when `holdUndoOpen` flips back false.
+    if (!holdUndoOpen) {
+      for (const [id, del] of pendingDeletes) {
+        if (timers.has(id)) continue;
+        const delay = pendingHoldRemaining(del.committedAt, PENDING_DELETE_HOLD_MS) + PENDING_MOVE_FADE_MS;
+        timers.set(
+          id,
+          setTimeout(() => {
+            timers.delete(id);
+            commitPendingDelete(id);
+          }, delay),
+        );
+      }
     }
     for (const id of [...timers.keys()]) {
       if (!pendingDeletes.has(id)) {
@@ -732,7 +756,7 @@ export default function Circles() {
         timers.delete(id);
       }
     }
-  }, [pendingDeletes, commitPendingDelete]);
+  }, [pendingDeletes, commitPendingDelete, holdUndoOpen]);
 
   useEffect(() => {
     const timers = deleteTimersRef.current;
@@ -972,6 +996,7 @@ export default function Circles() {
             edgeInset={edgeWidth}
             pagerRef={pagerRef}
             onUndo={cancelDelete}
+            holdOpen={holdUndoOpen}
           />
         );
       }
@@ -985,6 +1010,7 @@ export default function Circles() {
             edgeInset={edgeWidth}
             pagerRef={pagerRef}
             onUndo={cancelPendingMove}
+            holdOpen={holdUndoOpen}
           />
         );
       }
@@ -1026,6 +1052,7 @@ export default function Circles() {
       cancelPendingMove,
       pendingDeletes,
       cancelDelete,
+      holdUndoOpen,
     ],
   );
 
@@ -1436,7 +1463,7 @@ export default function Circles() {
         onClose={() => setRhythmKey(null)}
       />
 
-      {tourActive && !searching ? (
+      {tourActive && !searching && tourPhase === 'circles' ? (
         <CirclesTour
           order={ORDER}
           animateToPage={animateToPage}
@@ -1444,6 +1471,8 @@ export default function Circles() {
           moveCount={tourMoveCount}
           undoCount={tourUndoCount}
           onFinish={finishTour}
+          onEnterSettings={enterSettings}
+          onHoldUndoChange={setHoldUndoOpen}
         />
       ) : null}
     </View>
@@ -1660,11 +1689,14 @@ const PendingDeleteRow = memo(function PendingDeleteRow({
   edgeInset,
   pagerRef,
   onUndo,
+  holdOpen,
 }: {
   del: PendingDelete;
   edgeInset: number;
   pagerRef: React.MutableRefObject<GestureType | undefined>;
   onUndo: (id: string) => void;
+  /** Keep the strip fully visible (no fade) while the tour waits on an Undo. */
+  holdOpen: boolean;
 }) {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
@@ -1672,6 +1704,10 @@ const PendingDeleteRow = memo(function PendingDeleteRow({
   const opacity = useSharedValue(1);
 
   useEffect(() => {
+    if (holdOpen) {
+      opacity.value = withTiming(1, { duration: 120 });
+      return;
+    }
     const remaining = pendingHoldRemaining(del.committedAt, PENDING_DELETE_HOLD_MS);
     const fade = () => {
       opacity.value = withTiming(0, { duration: PENDING_MOVE_FADE_MS });
@@ -1682,7 +1718,7 @@ const PendingDeleteRow = memo(function PendingDeleteRow({
     }
     const hold = setTimeout(fade, remaining);
     return () => clearTimeout(hold);
-  }, [del.id, del.committedAt, opacity]);
+  }, [del.id, del.committedAt, opacity, holdOpen]);
 
   // Swipe the strip either way to Undo, as an alternative to the Undo button.
   // Blocks the pager (like the card drag) so a horizontal swipe here undoes
@@ -1732,6 +1768,7 @@ const PendingMoveRow = memo(function PendingMoveRow({
   edgeInset,
   pagerRef,
   onUndo,
+  holdOpen,
 }: {
   move: PendingMove;
   /** true once Undo was tapped — shows a loader until the revert lands */
@@ -1740,6 +1777,8 @@ const PendingMoveRow = memo(function PendingMoveRow({
   edgeInset: number;
   pagerRef: React.MutableRefObject<GestureType | undefined>;
   onUndo: (id: string) => void;
+  /** Keep the strip fully visible (no fade) while the tour waits on an Undo. */
+  holdOpen: boolean;
 }) {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
@@ -1761,6 +1800,10 @@ const PendingMoveRow = memo(function PendingMoveRow({
   // strip must stay solid under the loader). Removal is owned by the parent.
   useEffect(() => {
     if (undoing) return;
+    if (holdOpen) {
+      opacity.value = withTiming(1, { duration: 120 });
+      return;
+    }
     const remaining = pendingHoldRemaining(move.committedAt, PENDING_MOVE_HOLD_MS);
     const fade = () => {
       opacity.value = withTiming(0, { duration: PENDING_MOVE_FADE_MS });
@@ -1771,7 +1814,7 @@ const PendingMoveRow = memo(function PendingMoveRow({
     }
     const hold = setTimeout(fade, remaining);
     return () => clearTimeout(hold);
-  }, [move.id, move.committedAt, opacity, undoing]);
+  }, [move.id, move.committedAt, opacity, undoing, holdOpen]);
 
   const wrapStyle = useAnimatedStyle(() => ({
     opacity: opacity.value,
