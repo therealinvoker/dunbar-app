@@ -1,7 +1,6 @@
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AccessibilityInfo,
   ActivityIndicator,
   FlatList,
   type FlatListProps,
@@ -21,18 +20,14 @@ import {
   type GestureType,
 } from 'react-native-gesture-handler';
 import Animated, {
-  Easing,
   Extrapolation,
   interpolate,
   LinearTransition,
   runOnJS,
-  type SharedValue,
   useAnimatedReaction,
   useAnimatedStyle,
   useDerivedValue,
   useSharedValue,
-  withDelay,
-  withSequence,
   withSpring,
   withTiming,
 } from 'react-native-reanimated';
@@ -40,6 +35,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AlphabetIndexBar } from '@/components/AlphabetIndexBar';
 import { Avatar } from '@/components/Avatar';
+import { CirclesTour } from '@/components/CirclesTour';
 import { RhythmPicker } from '@/components/RhythmPicker';
 import { CirclesDiagram } from '@/components/CirclesDiagram';
 import { CirclesWatermark } from '@/components/CirclesWatermark';
@@ -62,7 +58,6 @@ import {
 import { bumpVersionSoon } from '@/data/store';
 import { useCadenceDays, usePeople } from '@/hooks/use-dunbar-data';
 import { useDisplayName } from '@/hooks/use-name-order';
-import { useFirstRunHints } from '@/hooks/use-onboarding-hints';
 import {
   useCircleColors,
   useCircleMap,
@@ -72,6 +67,7 @@ import {
   useThemedStyles,
 } from '@/hooks/use-theme';
 import { farSwipeSteps, INTAKE_CIRCLE_KEY, visibleCircleOrder, withAlpha } from '@/lib/circles';
+import { CIRCLES_TOUR_FLAG_KEY, shouldRunCirclesTour } from '@/lib/circles-tour';
 import { cadenceLabel, formatPhonePretty, relativeDayLabel } from '@/lib/format';
 import { edgeSwipeWidth, pageFromOffset } from '@/lib/pager';
 import {
@@ -184,52 +180,6 @@ const OVERSCROLL_RESISTANCE = 0.22;
  * Undo button calls. Below it the strip springs back.
  */
 const UNDO_SWIPE_THRESHOLD = 56;
-
-/**
- * First-run friend-card "swipe" hint wiggle: a few damped right→left nudges on
- * `translateX`, leading and dominating rightward to match the swipe direction
- * users make on a contact card. Driven entirely on the UI thread via an additive
- * shared value so it never causes a React re-render and never touches the real
- * gesture's own offset. ~430ms; a couple of px of travel — a hint, not a bounce.
- */
-const CARD_HINT_AMP = 14;
-/** Gap between the carousel peek and the friend-card wiggle so nothing moves two things at once. */
-const HINT_STAGGER_MS = 520;
-
-/**
- * First-run carousel "peek-reveal": slide the whole pager row a sliver to the
- * LEFT (negative `translateX`) so a slice of the next circle (Close) shows to
- * the right of Inner, briefly hold, then spring back to rest. The peek travel is
- * 15% of the page width. Additive on the UI thread via a shared value, so it
- * composes with paging / edge-bounce without fighting them and never causes a
- * React re-render. One-shot; only meaningful from the Inner page (see effect).
- */
-const CIRCLE_PEEK_FRACTION = 0.15;
-/** Ease-out slide out to the peek, then the beat we hold before springing back. */
-const CIRCLE_PEEK_OUT_MS = 420;
-const CIRCLE_PEEK_HOLD_MS = 220;
-
-function playWiggle(sv: SharedValue<number>, amp: number, delayMs: number): void {
-  sv.value = withDelay(
-    delayMs,
-    withSequence(
-      withTiming(amp, { duration: 90 }),
-      withTiming(-amp * 0.72, { duration: 110 }),
-      withTiming(amp * 0.4, { duration: 100 }),
-      withTiming(0, { duration: 130 }),
-    ),
-  );
-}
-
-function playPeek(sv: SharedValue<number>, peek: number, delayMs: number): void {
-  sv.value = withDelay(
-    delayMs,
-    withSequence(
-      withTiming(-peek, { duration: CIRCLE_PEEK_OUT_MS, easing: Easing.out(Easing.cubic) }),
-      withDelay(CIRCLE_PEEK_HOLD_MS, withSpring(0, { damping: 16, stiffness: 140 })),
-    ),
-  );
-}
 
 /** Which surface started the current multi-select: the search results or a circle list. */
 type SelectionSource = 'search' | 'circle';
@@ -374,15 +324,25 @@ export default function Circles() {
     setSelected(new Set());
   }, []);
 
-  // First-run, dismissible drag/swipe instruction. Shown while within the
-  // first-run window and until the user dismisses it (persisted), replacing the
-  // old always-on tagline.
-  const [dragTipDismissed, setDragTipDismissed] = useState(
-    () => getSettingSync('drag_tip_dismissed') === '1',
+  // First-run guided tour trigger. Onboarding is completed synchronously before
+  // this screen mounts, and the one-time completion flag is read synchronously so
+  // returning users never flash the tour. `useFocusEffect` re-reads the flag when
+  // the tab regains focus so the Settings "Replay tips" reset re-arms the tour
+  // even though this tab stays mounted. `tourMoveCount` / `tourUndoCount` let the
+  // tour detect a REAL contact move/delete + Undo during its practice step.
+  const [onboardingComplete] = useState(() => getSettingSync('onboarding_complete') === '1');
+  const [tourFlag, setTourFlag] = useState(() => getSettingSync(CIRCLES_TOUR_FLAG_KEY));
+  useFocusEffect(
+    useCallback(() => {
+      setTourFlag(getSettingSync(CIRCLES_TOUR_FLAG_KEY));
+    }, []),
   );
-  const dismissDragTip = useCallback(() => {
-    setDragTipDismissed(true);
-    void setSetting('drag_tip_dismissed', '1');
+  const tourActive = shouldRunCirclesTour(onboardingComplete ? '1' : undefined, tourFlag);
+  const [tourMoveCount, setTourMoveCount] = useState(0);
+  const [tourUndoCount, setTourUndoCount] = useState(0);
+  const finishTour = useCallback(() => {
+    void setSetting(CIRCLES_TOUR_FLAG_KEY, '1');
+    setTourFlag('1');
   }, []);
 
   // The pager's horizontal offset. A single shared value drives both the swipe
@@ -408,21 +368,18 @@ export default function Circles() {
   const settleSV = useSharedValue(0);
   const settleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // First-run hint offsets. Additive nudges composed onto the real transforms on
-  // the UI thread: `circlesHintTx` peek-reveals the whole pager row (a one-shot
-  // slide left that exposes the neighbouring Close card, teaching horizontal
-  // paging); `friendHintTx` wiggles only the top contact card (teaching the card
-  // swipe). Both rest at 0, so they never interfere with paging / card drags —
-  // they just add a one-shot motion on first visit.
-  const circlesHintTx = useSharedValue(0);
-  const friendHintTx = useSharedValue(0);
-  // Whether we're still within the first-run window (first 10 launches). The
-  // hints replay once per run while this holds, then stop for good.
-  const firstRunHints = useFirstRunHints();
-  // Guard so the hint fires at most once per app run even as `people` streams in
-  // and this heavy screen re-renders; a fresh mount on the next launch resets it,
-  // and the run-count gate stops the replay after the first-run window closes.
-  const hintStartedRef = useRef(false);
+  // Drive the pager to a page index for the guided tour, mirroring the Today tab
+  // precedent. Kept here (where the pager shared values are owned) so the tour
+  // overlay never mutates shared values it doesn't own.
+  const animateToPage = useCallback(
+    (idx: number) => {
+      // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
+      reportedPage.value = idx;
+      // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
+      tx.value = withTiming(-idx * W, { duration: 280 });
+    },
+    [reportedPage, tx, W],
+  );
 
   // Everyone still on screen: `people` minus the ids optimistically removed by a
   // Network swipe-delete that the DB hide hasn't dropped yet. Every downstream
@@ -663,6 +620,7 @@ export default function Circles() {
   const cancelPendingMove = useCallback((id: string) => {
     const move = pendingMovesRef.current.get(id);
     if (!move) return;
+    setTourUndoCount((n) => n + 1);
     const timers = dismissTimersRef.current;
     const existing = timers.get(id);
     if (existing) clearTimeout(existing);
@@ -693,6 +651,7 @@ export default function Circles() {
   // the new circle. The strip self-dissolves after a short hold.
   const onMoveCommit = useCallback(
     (id: string, from: CircleKey, name: string, target: CircleKey, fromIndex: number) => {
+      setTourMoveCount((n) => n + 1);
       setPendingMoves((prev) =>
         upsertPendingMove(prev, {
           id,
@@ -789,6 +748,7 @@ export default function Circles() {
   // `committedAt` anchor is all this does; the reconciling timer above owns the
   // per-id dissolve/commit. Mirrors the pending-move confirm strip.
   const onDelete = useCallback((p: Person) => {
+    setTourMoveCount((n) => n + 1);
     const committedAt = Date.now();
     setPendingDeletes((prev) => {
       const next = new Map(prev);
@@ -800,6 +760,7 @@ export default function Circles() {
   // Undo a pending delete before it dissolves: cancel the hide timer and drop
   // the strip. The contact was never removed, so it just reappears as a card.
   const cancelDelete = useCallback((id: string) => {
+    setTourUndoCount((n) => n + 1);
     const timers = deleteTimersRef.current;
     const t = timers.get(id);
     if (t) clearTimeout(t);
@@ -993,7 +954,7 @@ export default function Circles() {
   const [cardRevealActive, setCardRevealActive] = useState(false);
 
   const rowStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: tx.value + circlesHintTx.value }],
+    transform: [{ translateX: tx.value }],
   }));
 
   const renderCard = useCallback(
@@ -1002,7 +963,6 @@ export default function Circles() {
       circleKey: CircleKey,
       closerKey: CircleKey | null,
       distantKey: CircleKey | null,
-      hintTx?: SharedValue<number>,
     ) => {
       const pendingDel = pendingDeletes.get(info.item.id);
       if (pendingDel) {
@@ -1042,7 +1002,6 @@ export default function Circles() {
           onMove={onMoveCommit}
           onDelete={onDelete}
           onRevealActiveChange={setCardRevealActive}
-          hintTx={hintTx}
           selectionMode={selectionMode && selectionSource === 'circle'}
           selected={selected.has(info.item.id)}
           onToggle={toggleSelect}
@@ -1079,19 +1038,10 @@ export default function Circles() {
       ORDER.map((circleKey, index) => {
         const closerKey = index > 0 ? ORDER[index - 1] : null;
         const distantKey = index < N - 1 ? ORDER[index + 1] : null;
-        // Only the first card of the first (initially visible) circle carries the
-        // one-shot friend-card swipe hint. `friendHintTx` is a stable shared-value
-        // ref, so this stays referentially stable across DB bumps.
         return (info: ListRenderItemInfo<Person>) =>
-          renderCard(
-            info,
-            circleKey,
-            closerKey,
-            distantKey,
-            index === 0 && info.index === 0 ? friendHintTx : undefined,
-          );
+          renderCard(info, circleKey, closerKey, distantKey);
       }),
-    [renderCard, N, ORDER, friendHintTx],
+    [renderCard, N, ORDER],
   );
 
   // A sectioned-list row: a sticky letter header, or a person row delegating to
@@ -1129,35 +1079,6 @@ export default function Circles() {
       }),
     [renderSectionRow, N, ORDER],
   );
-
-  // Visit to the Circles tab during the first-run window: play a gentle one-shot
-  // onboarding hint. Replays once per launch for the first 10 runs (gated by
-  // `firstRunHints`), then stops. Fires at most once per run (`hintStartedRef`),
-  // only when the carousel view is showing and there's actual content to swipe
-  // (never on an empty state), and skips the motion entirely when the OS "reduce
-  // motion" setting is on. The carousel peek-reveal (slide left to expose the
-  // Close card) leads; the friend-card wiggle is staggered after it so nothing
-  // moves two things at once. The peek only makes sense from the Inner page (it
-  // reveals the neighbour to its right), so it's gated on `reportedPage` being 0.
-  useEffect(() => {
-    if (hintStartedRef.current || searching || !firstRunHints) return;
-    const wantCircles = reportedPage.value === 0 && visiblePeople.length > 0;
-    const wantFriend = (byCircle[ORDER[0]!]?.length ?? 0) > 0;
-    if (!wantCircles && !wantFriend) return;
-    hintStartedRef.current = true;
-
-    let cancelled = false;
-    void AccessibilityInfo.isReduceMotionEnabled().then((reduced) => {
-      if (cancelled || reduced) return;
-      if (wantCircles) playPeek(circlesHintTx, W * CIRCLE_PEEK_FRACTION, 0);
-      if (wantFriend) {
-        playWiggle(friendHintTx, CARD_HINT_AMP, wantCircles ? HINT_STAGGER_MS : 0);
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [searching, firstRunHints, visiblePeople.length, byCircle, ORDER, circlesHintTx, friendHintTx, reportedPage, W]);
 
   // The circle the header title names, tracking the active page (replaces the
   // old page dots).
@@ -1270,23 +1191,6 @@ export default function Circles() {
               activeIndexSV={activeRingSV}
             />
           </View>
-
-          {firstRunHints && !dragTipDismissed ? (
-            <View style={styles.dragTip}>
-              <Text style={styles.dragTipGrip}>↔</Text>
-              <Body style={styles.dragTipText}>
-                Drag a card: left = closer, right = farther · hold to pick a circle · swipe
-                anywhere to flip circles
-              </Body>
-              <Pressable
-                onPress={dismissDragTip}
-                hitSlop={10}
-                accessibilityRole="button"
-                accessibilityLabel="Dismiss tip">
-                <Text style={styles.dragTipClose}>✕</Text>
-              </Pressable>
-            </View>
-          ) : null}
 
           <View style={styles.headerTitleWrap}>
             <Display style={[styles.headerTitle, { color: activeColor }]}>{activeLabel}</Display>
@@ -1531,6 +1435,17 @@ export default function Circles() {
         currentDays={rhythmKey ? (cadenceDays[rhythmKey] ?? 0) : 0}
         onClose={() => setRhythmKey(null)}
       />
+
+      {tourActive && !searching ? (
+        <CirclesTour
+          order={ORDER}
+          animateToPage={animateToPage}
+          activePageIdx={activePageIdx}
+          moveCount={tourMoveCount}
+          undoCount={tourUndoCount}
+          onFinish={finishTour}
+        />
+      ) : null}
     </View>
   );
 }
@@ -1956,13 +1871,6 @@ type CardProps = {
    * free of per-pixel JS work.
    */
   onRevealActiveChange: (active: boolean) => void;
-  /**
-   * Optional additive first-run "swipe me" hint offset (px). Only the first card
-   * of the initially visible circle receives this; it composes onto the card's
-   * own drag `translateX` on the UI thread and rests at 0, so it never interferes
-   * with the real drag gesture. Undefined for every other card.
-   */
-  hintTx?: SharedValue<number>;
   /** Multi-select is active on the circle lists: tap toggles instead of opening, and the drag gesture is suspended. */
   selectionMode: boolean;
   /** Whether this card is part of the current selection. */
@@ -1991,7 +1899,6 @@ const CircleContactCard = memo(function CircleContactCard({
   onMove,
   onDelete,
   onRevealActiveChange,
-  hintTx,
   selectionMode,
   selected,
   onToggle,
@@ -2159,7 +2066,7 @@ const CircleContactCard = memo(function CircleContactCard({
   const closerRevealKey = reveal?.dir === -1 ? reveal.key : closerKey;
 
   const cardStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: tx.value + (hintTx ? hintTx.value : 0) }],
+    transform: [{ translateX: tx.value }],
   }));
   const distantHintStyle = useAnimatedStyle(() => ({
     opacity: interpolate(tx.value, [0, COMMIT_THRESHOLD], [0, 1], Extrapolation.CLAMP),
@@ -2288,7 +2195,6 @@ const CircleContactCard = memo(function CircleContactCard({
   a.onDelete === b.onDelete &&
   a.onRevealActiveChange === b.onRevealActiveChange &&
   a.pagerRef === b.pagerRef &&
-  a.hintTx === b.hintTx &&
   a.selectionMode === b.selectionMode &&
   a.selected === b.selected &&
   a.onToggle === b.onToggle &&
@@ -2432,31 +2338,6 @@ const makeStyles = (c: Palette) =>
       position: 'absolute',
       left: -BULLSEYE_SIZE / 2,
       bottom: -BULLSEYE_SIZE / 2,
-    },
-    dragTip: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 8,
-      backgroundColor: c.surfaceAlt,
-      borderRadius: Radius.md,
-      paddingVertical: 8,
-      paddingHorizontal: 12,
-      marginBottom: Spacing.sm,
-    },
-    dragTipGrip: {
-      color: c.accent,
-      fontWeight: '700',
-      fontSize: 13,
-    },
-    dragTipText: {
-      flex: 1,
-      fontSize: 12,
-      color: c.inkSecondary,
-    },
-    dragTipClose: {
-      color: c.muted,
-      fontSize: 14,
-      paddingHorizontal: 2,
     },
     // The active circle's title (replaces the old page dots), centered in the
     // header as a pale circle-tinted pill.

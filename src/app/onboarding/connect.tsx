@@ -24,6 +24,7 @@ import {
 import { importGoogleCalendar } from '@/lib/google-calendar';
 import { importFromFile } from '@/lib/import-file';
 import { recordInterest } from '@/lib/interest';
+import { syncDailyNudgeFromSettings } from '@/lib/notifications';
 import {
   CONTACTS_IMPORTED_KEY,
   contactsSettingsOpened,
@@ -540,6 +541,15 @@ export default function Connect() {
     );
   };
 
+  // First-run CTA: complete onboarding and land directly in Circles, where an
+  // animated guided tour runs (replacing the old "review your circles" step and
+  // its Inner≥5 gate). The Settings entry keeps its plain "Done" (`router.back`).
+  const finishOnboarding = async () => {
+    await setSetting('onboarding_complete', '1');
+    void syncDailyNudgeFromSettings();
+    router.replace('/(tabs)/circles');
+  };
+
   return (
     <View style={styles.root}>
       <Screen contentStyle={styles.content}>
@@ -568,8 +578,11 @@ export default function Connect() {
 
       <View style={[styles.footer, { paddingBottom: insets.bottom + Spacing.md }]}>
         <Button
-          label={fromSettings ? 'Done' : 'Start mapping my circles'}
-          onPress={() => (fromSettings ? router.back() : router.push('/onboarding/review'))}
+          label={fromSettings ? 'Done' : 'See my circles'}
+          onPress={() => {
+            if (fromSettings) router.back();
+            else void finishOnboarding();
+          }}
         />
       </View>
     </View>

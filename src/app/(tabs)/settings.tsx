@@ -23,6 +23,7 @@ import { useCadenceDays, useDuplicateCandidates, useSetting } from '@/hooks/use-
 import { resetAppRunCount } from '@/hooks/use-onboarding-hints';
 import { showSuccessToast } from '@/hooks/use-success-toast';
 import { captureEvent } from '@/lib/analytics';
+import { CIRCLES_TOUR_FLAG_KEY } from '@/lib/circles-tour';
 import {
   setCircleTheme,
   setThemePref,
@@ -315,11 +316,13 @@ export default function Settings() {
     Alert.alert('Backup & sync', 'Sign in with Apple for encrypted backup is coming soon.');
 
   const replayTips = () => {
-    // Reset the first-run hint window (swipe/tap cues replay) and show the app
-    // intro again, entering as a replay so it returns here when done.
+    // Reset the first-run hint window (swipe/tap cues on other screens replay)
+    // and re-arm the Circles guided tour by clearing its one-time flag, then land
+    // in Circles so the tour plays again from the top.
     resetAppRunCount();
+    void setSetting(CIRCLES_TOUR_FLAG_KEY, '0');
     showSuccessToast('Tips will replay');
-    router.push({ pathname: '/onboarding/welcome', params: { entry: 'settings' } });
+    router.navigate('/(tabs)/circles');
   };
 
   const resetApp = () =>
