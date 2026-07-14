@@ -196,8 +196,9 @@ function WhereMapInner({
   // We deliberately do NOT use the patched `systemImage` path — in build 16 the SF
   // Symbol rendered WITHOUT its tint (every pin came out white), so we drive color
   // purely through `backgroundColor`/`textColor`, which the shipped binary honors.
-  // Base pin = a muted filled dot; focused = a larger red inner-circle glyph on a
-  // white background (white reads as a ring). All pins stay visible; nothing hidden.
+  // Base pin = a clean muted dot (transparent fill + tinted `●` glyph, so no grey
+  // square); focused = a red inner-circle glyph on a white background (white reads
+  // as a ring). All pins stay visible; nothing hidden.
   // No programmatic selection → genuine taps are the only source of onAnnotationClick,
   // so there is no synthetic echo to pollute the search field.
   const { base: baseMarkers, focused: focusedMarkers } = useMemo(
@@ -208,19 +209,25 @@ function WhereMapInner({
   if (Platform.OS === 'ios' && expoMaps?.AppleMaps?.View) {
     const AppleMapsView = expoMaps.AppleMaps.View;
     const colorScheme = expoMaps.AppleMaps.MapColorScheme?.AUTOMATIC;
+    // Fully-transparent fill (all channels 0 → clear regardless of channel order)
+    // so the base pin shows ONLY its glyph, not the build-16 grey RoundedRectangle.
+    const CLEAR = '#00000000';
     const appleAnnotations = [
       ...baseMarkers.map((m) => ({
         id: m.location,
         title: m.location,
         coordinates: { latitude: m.lat, longitude: m.lng },
-        // Muted filled dot: the fill IS the pin color (reliable `.fill` path).
-        backgroundColor: m.color,
+        // Clean muted DOT (not a grey square): transparent fill + a `●` text glyph
+        // tinted via `textColor` (the reliable colored path on the build-16 binary;
+        // `●` is a text glyph so it honors the tint, unlike an SF Symbol/emoji).
+        backgroundColor: CLEAR,
         text: '●',
         textColor: m.color,
         focused: false,
       })),
-      // Focused pin LAST → the native renderer draws it on top of overlaps. It's the
-      // enlarged red inner-circle glyph on a white background (white reads as a ring).
+      // Focused pin LAST → the native renderer draws it on top of overlaps. Kept as
+      // the enlarged red inner-circle glyph on a white background (white reads as a
+      // ring), so it clearly stands out as THE active pin above the muted dots.
       ...focusedMarkers.map((m) => ({
         id: m.location,
         title: m.location,
