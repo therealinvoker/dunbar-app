@@ -23,12 +23,12 @@ import Svg, { Circle, Line } from 'react-native-svg';
 
 import { Avatar } from '@/components/Avatar';
 import { Card } from '@/components/Card';
-import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
+import { Body, Display, DisplayEm, Eyebrow, Muted } from '@/components/Text';
 import { isWhereMapAvailable, WhereMap, whereMapWrapStyle } from '@/components/WhereMap/WhereMap';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
 import { CAL_CONNECTED_SETTING_KEY } from '@/data/repository';
 import { useCalendarMeetups, usePlaceCoords, useSetting } from '@/hooks/use-dunbar-data';
-import { useColors, useThemedStyles } from '@/hooks/use-theme';
+import { useColors, useIsDark, useThemedStyles } from '@/hooks/use-theme';
 import { requestGeocode } from '@/lib/geocode-places';
 import { buildPlaceMarkers, markersCamera } from '@/lib/place-markers';
 import {
@@ -59,6 +59,8 @@ function formatWhen(ms: number): string {
 export default function Where() {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
+  const isDark = useIsDark();
+  const mapText = isDark ? styles.textShadowDark : styles.textShadowLight;
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
@@ -180,18 +182,20 @@ export default function Where() {
 
       {total > 0 ? (
         <View style={styles.searchWrap}>
-          <View style={styles.search}>
-            <Text style={styles.searchIcon}>⌕</Text>
+          <View style={[styles.search, isDark && styles.searchDark]}>
+            <Text style={[styles.searchIcon, isDark && styles.searchIconDark]}>⌕</Text>
             <TextInput
               value={searchQuery}
               onChangeText={setSearchQuery}
               placeholder="Search by person, place, or date"
-              placeholderTextColor={styles.searchPlaceholder.color}
+              placeholderTextColor={
+                isDark ? styles.searchPlaceholderDark.color : styles.searchPlaceholder.color
+              }
               autoCapitalize="none"
               autoCorrect={false}
               returnKeyType="search"
               onSubmitEditing={() => Keyboard.dismiss()}
-              style={styles.searchInput}
+              style={[styles.searchInput, isDark && styles.searchInputDark]}
             />
             {searchQuery.length > 0 ? (
               <Pressable
@@ -202,7 +206,7 @@ export default function Where() {
                 hitSlop={10}
                 accessibilityRole="button"
                 accessibilityLabel="Clear search">
-                <Text style={styles.searchClear}>✕</Text>
+                <Text style={[styles.searchClear, isDark && styles.searchClearDark]}>✕</Text>
               </Pressable>
             ) : null}
           </View>
@@ -230,23 +234,35 @@ export default function Where() {
               />
             ) : null}
 
-            <View style={styles.cardDock}>
+            <View style={[styles.cardDock, showMap && styles.cardDockOverlay]}>
               <Card style={styles.card}>
                 <ScrollView
                   style={styles.cardScroll}
                   contentContainerStyle={styles.cardScrollContent}
                   showsVerticalScrollIndicator={false}
                   bounces={false}>
-                  <Eyebrow style={styles.cardWhen}>{formatWhen(focused.when)}</Eyebrow>
-                  {focused.location ? (
-                    <>
-                      <Title style={styles.place}>{focused.location}</Title>
-                      {focused.titles.length > 0 ? (
-                        <Body style={styles.eventTitle}>{focused.titles.join(' · ')}</Body>
-                      ) : null}
-                    </>
-                  ) : null}
-                  <Muted style={styles.withLabel}>
+                  <Eyebrow style={[styles.cardWhen, mapText]}>{formatWhen(focused.when)}</Eyebrow>
+                  <Body
+                    style={[
+                      styles.cardLine,
+                      focused.titles.length > 0 ? styles.eventTitle : styles.cardPlaceholder,
+                      mapText,
+                    ]}
+                    numberOfLines={1}
+                    ellipsizeMode="tail">
+                    {focused.titles.length > 0 ? focused.titles.join(' · ') : '—'}
+                  </Body>
+                  <Body
+                    style={[
+                      styles.cardLine,
+                      focused.location ? styles.place : styles.cardPlaceholder,
+                      mapText,
+                    ]}
+                    numberOfLines={1}
+                    ellipsizeMode="tail">
+                    {focused.location ?? '—'}
+                  </Body>
+                  <Muted style={[styles.withLabel, mapText]}>
                     {focused.people.length === 1 ? 'With' : `With ${focused.people.length} people`}
                   </Muted>
                   <View style={styles.people}>
@@ -258,7 +274,7 @@ export default function Where() {
                         accessibilityRole="button"
                         accessibilityLabel={`Open ${p.name}`}>
                         <Avatar id={p.id} initials={p.initials} size={36} />
-                        <Body style={styles.personName}>{p.name}</Body>
+                        <Body style={[styles.personName, mapText]}>{p.name}</Body>
                       </Pressable>
                     ))}
                   </View>
@@ -268,6 +284,12 @@ export default function Where() {
           </View>
 
           <View style={styles.scrubWrap}>
+            {n > 1 ? (
+              <View style={[styles.axis, { width: trackWidth }]}>
+                <Muted>{formatMeetupSliderDate(meetups[0].when)}</Muted>
+                <Muted>{formatMeetupSliderDate(meetups[n - 1].when)}</Muted>
+              </View>
+            ) : null}
             <GestureDetector gesture={pan}>
               <View style={[styles.track, { width: trackWidth, height: scrubHeight }]}>
                 <Animated.View
@@ -314,12 +336,6 @@ export default function Where() {
                 />
               </View>
             </GestureDetector>
-            {n > 1 ? (
-              <View style={[styles.axis, { width: trackWidth }]}>
-                <Muted>{formatMeetupSliderDate(meetups[0].when)}</Muted>
-                <Muted>{formatMeetupSliderDate(meetups[n - 1].when)}</Muted>
-              </View>
-            ) : null}
           </View>
         </>
       ) : (
@@ -355,6 +371,7 @@ const makeStyles = (c: Palette) =>
     searchWrap: {
       paddingHorizontal: Spacing.xl,
       marginTop: Spacing.md,
+      marginBottom: Spacing.md,
     },
     search: {
       flexDirection: 'row',
@@ -366,12 +383,22 @@ const makeStyles = (c: Palette) =>
       borderColor: c.borderStrong,
       backgroundColor: c.surface,
     },
+    searchDark: {
+      backgroundColor: '#E2E2E2',
+      borderColor: 'rgba(0,0,0,0.12)',
+    },
     searchIcon: {
       fontSize: 17,
       color: c.faint,
     },
+    searchIconDark: {
+      color: '#5A5A5A',
+    },
     searchPlaceholder: {
       color: c.faintest,
+    },
+    searchPlaceholderDark: {
+      color: '#6E6E6E',
     },
     searchInput: {
       flex: 1,
@@ -379,11 +406,17 @@ const makeStyles = (c: Palette) =>
       fontSize: 15,
       color: c.ink,
     },
+    searchInputDark: {
+      color: '#1D1D1D',
+    },
     searchClear: {
       fontSize: 14,
       fontWeight: '700',
       color: c.faint,
       paddingHorizontal: 2,
+    },
+    searchClearDark: {
+      color: '#5A5A5A',
     },
     main: {
       flex: 1,
@@ -396,9 +429,17 @@ const makeStyles = (c: Palette) =>
       paddingTop: Spacing.sm,
       paddingBottom: Spacing.xs,
     },
+    cardDockOverlay: {
+      position: 'absolute',
+      left: 0,
+      right: 0,
+      bottom: 0,
+    },
     card: {
       maxHeight: CARD_MAX_HEIGHT,
       gap: 0,
+      backgroundColor: 'transparent',
+      borderWidth: 0,
     },
     cardScroll: {
       maxHeight: CARD_MAX_HEIGHT - Spacing.md,
@@ -410,13 +451,30 @@ const makeStyles = (c: Palette) =>
     cardWhen: {
       color: c.accent,
     },
-    place: {
-      fontSize: 20,
+    cardLine: {
+      fontSize: 12,
+      lineHeight: 16,
       marginTop: 2,
     },
     eventTitle: {
-      marginTop: 2,
+      color: c.ink,
+      fontWeight: '600',
+    },
+    place: {
       color: c.inkSecondary,
+    },
+    cardPlaceholder: {
+      color: c.faint,
+    },
+    textShadowLight: {
+      textShadowColor: 'rgba(255,255,255,0.85)',
+      textShadowOffset: { width: 0, height: 1 },
+      textShadowRadius: 3,
+    },
+    textShadowDark: {
+      textShadowColor: 'rgba(0,0,0,0.55)',
+      textShadowOffset: { width: 0, height: 1 },
+      textShadowRadius: 3,
     },
     withLabel: {
       marginTop: 6,
@@ -459,7 +517,7 @@ const makeStyles = (c: Palette) =>
     axis: {
       flexDirection: 'row',
       justifyContent: 'space-between',
-      marginTop: 2,
+      marginBottom: Spacing.xs,
     },
     empty: {
       flex: 1,
