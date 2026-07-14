@@ -65,6 +65,12 @@ existing Google meet-ups backfill only on **reconnect**.
   landscape-responsive in JS; enabling it requires unlocking landscape
   orientation on the Where screen (likely `expo-screen-orientation` for
   per-screen control), which is a native config change → rebuild.
+- **"Where" tab — map of actual locations.** Plot meet-up places on a map. Needs
+  a native map library (`react-native-maps` or `expo-maps`) → rebuild, plus
+  geocoding the free-text calendar `location` strings into coordinates (native
+  `expo-location.geocodeAsync` or a geocoding API + key). The OTA-shipped
+  "place indicator that filters meetups by place" is the non-map stand-in until
+  then.
 
 ## Later / nice-to-have
 
