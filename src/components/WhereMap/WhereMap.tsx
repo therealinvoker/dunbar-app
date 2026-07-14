@@ -61,8 +61,8 @@ class MapErrorBoundary extends Component<MapErrorBoundaryProps, MapErrorBoundary
 }
 
 /** Trailing debounce so scrubbing settles on one index before the camera moves. */
-const CAMERA_DEBOUNCE_MS = 160;
-/** Android animated-move duration; iOS animates via `selectMarker` (no duration param). */
+const CAMERA_DEBOUNCE_MS = 140;
+/** Android animated-move duration; iOS `setCameraPosition` repositions instantly. */
 const CAMERA_ANIMATION_MS = 350;
 
 type CameraTarget = {
@@ -109,8 +109,8 @@ function WhereMapInner({
     const handle = setTimeout(() => {
       if (Platform.OS === 'ios') {
         const ref = appleMapRef.current;
-        if (ref?.selectMarker) ref.selectMarker(place, { zoom: followZoom });
-        else ref?.setCameraPosition?.(target);
+        ref?.setCameraPosition?.(target);
+        ref?.selectMarker?.(place, { zoom: followZoom, moveCamera: false });
       } else if (Platform.OS === 'android') {
         googleMapRef.current?.setCameraPosition?.({ ...target, duration: CAMERA_ANIMATION_MS });
       }

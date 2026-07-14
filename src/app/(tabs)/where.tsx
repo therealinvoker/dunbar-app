@@ -29,7 +29,7 @@ import { type Palette, Radius, Spacing } from '@/constants/theme';
 import { CAL_CONNECTED_SETTING_KEY } from '@/data/repository';
 import { useCalendarMeetups, usePlaceCoords, useSetting } from '@/hooks/use-dunbar-data';
 import { useCircleColors, useColors, useIsDark, useThemedStyles } from '@/hooks/use-theme';
-import { INNER_CIRCLE_KEY } from '@/lib/circles';
+import { INNER_CIRCLE_KEY, withAlpha } from '@/lib/circles';
 import { requestGeocode } from '@/lib/geocode-places';
 import { buildPlaceMarkers, markersCamera } from '@/lib/place-markers';
 import {
@@ -448,7 +448,8 @@ const makeStyles = (c: Palette) =>
     card: {
       maxHeight: CARD_MAX_HEIGHT,
       gap: 0,
-      backgroundColor: 'transparent',
+      backgroundColor: withAlpha(c.surface, 0.72),
+      borderRadius: Radius.xl,
       borderWidth: 0,
     },
     cardScroll: {
