@@ -2,7 +2,7 @@ import { Component, type ErrorInfo, type ReactNode, useEffect, useMemo, useRef }
 import { Platform, StyleSheet, View, type ViewStyle } from 'react-native';
 
 import { type Palette } from '@/constants/theme';
-import { isUsableCoord, type PlaceMarker } from '@/lib/place-markers';
+import { isUsableCoord, normalizePlaceKey, type PlaceMarker } from '@/lib/place-markers';
 
 type ExpoMapsModule = {
   AppleMaps?: {
@@ -105,6 +105,10 @@ function WhereMapInner({
   const googleMapRef = useRef<GoogleMapHandle>(null);
   const lastMoveAtRef = useRef(0);
   const trailingRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Normalized key of the place we last selected in code. A ref (not render
+  // state/closure) so the echo handler always reads the current value even when
+  // the native view invokes a marker-click callback captured at an older commit.
+  const selectedKeyRef = useRef<string>('');
 
   useEffect(() => {
     if (!followMarker) return;
@@ -124,6 +128,9 @@ function WhereMapInner({
       if (Platform.OS === 'ios') {
         const ref = appleMapRef.current;
         ref?.setCameraPosition?.(target);
+        // Record what we're about to select so its echoed onMarkerClick is dropped
+        // (see handleMarkerClick) — set immediately before, and never time-bound.
+        selectedKeyRef.current = normalizePlaceKey(place);
         ref?.selectMarker?.(place, { zoom: followZoom, moveCamera: false });
       } else if (Platform.OS === 'android') {
         googleMapRef.current?.setCameraPosition?.({ ...target, duration: CAMERA_ANIMATION_MS });
@@ -152,15 +159,19 @@ function WhereMapInner({
   }, [followMarker, followZoom]);
 
   // Route native marker clicks through here. Scrubbing highlights the focused
-  // meet-up via a programmatic selectMarker, and Apple Maps emits onMarkerClick
-  // for that selection — an echo that can arrive at any time (notably after the
-  // camera settles on release). Rather than race it with a timer, we drop any
-  // click whose place is already the focused meet-up: a "tap" on the marker the
-  // scrubber is sitting on is an echo, never a new filter intent. Taps on a
-  // DIFFERENT marker still reach the caller to set the place filter.
+  // meet-up via a programmatic selectMarker, and Apple Maps emits an onMarkerClick
+  // echo for that selection which can arrive at any time (notably after the camera
+  // settles on release) and via a stale callback closure. We drop the echo by
+  // matching the click against the normalized key of what we last selected in code
+  // (a ref, so it's always current and immune to entity/case/whitespace diffs).
+  // The focused place is also treated as an echo. A tap on a DIFFERENT marker
+  // has a different key and still reaches the caller to set the place filter.
   const handleMarkerClick = (place: string): void => {
     if (!place) return;
-    if (place === followMarker?.location) return;
+    const key = normalizePlaceKey(place);
+    if (!key) return;
+    if (key === selectedKeyRef.current) return;
+    if (key === normalizePlaceKey(followMarker?.location)) return;
     onMarkerClick(place);
   };
 

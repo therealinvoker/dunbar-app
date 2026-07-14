@@ -4,6 +4,7 @@ import {
   isPlaceholderLocation,
   isUsableCoord,
   markersCamera,
+  normalizePlaceKey,
   placesNeedingGeocode,
   RETRY_FAILED_AFTER_MS,
   type CachedPlaceCoord,
@@ -58,6 +59,35 @@ describe('isUsableCoord', () => {
     expect(isUsableCoord(37.77, -122.41)).toBe(true);
     expect(isUsableCoord(0, -122.41)).toBe(true);
     expect(isUsableCoord(51.5, 0)).toBe(true);
+  });
+});
+
+describe('normalizePlaceKey', () => {
+  it('should return an empty string for blank/nullish input', () => {
+    expect(normalizePlaceKey(undefined)).toBe('');
+    expect(normalizePlaceKey(null)).toBe('');
+    expect(normalizePlaceKey('   ')).toBe('');
+  });
+
+  it('should trim, collapse whitespace, and lowercase', () => {
+    const result = normalizePlaceKey('  Teppan   Village,  Kihei  ');
+
+    expect(result).toBe('teppan village, kihei');
+  });
+
+  it('should HTML-decode so encoded and decoded forms match', () => {
+    const encoded = normalizePlaceKey('Joe&#39;s &amp; Sons');
+    const decoded = normalizePlaceKey("Joe's & Sons");
+
+    expect(encoded).toBe("joe's & sons");
+    expect(encoded).toBe(decoded);
+  });
+
+  it('should treat case and whitespace variants of the same place as equal', () => {
+    const a = normalizePlaceKey('Teppan Village, 4293 Mountain Square #301');
+    const b = normalizePlaceKey('teppan village,  4293 mountain square #301 ');
+
+    expect(a).toBe(b);
   });
 });
 

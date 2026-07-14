@@ -5,6 +5,8 @@
  * Framework-agnostic and side-effect-free — no expo-location, no database.
  */
 
+import { decodeHtmlEntities } from './html-entities';
+
 /** A cached geocode entry, mirroring `PlaceCoordRow` so no mapping is needed. */
 export type CachedPlaceCoord = {
   location: string;
@@ -54,6 +56,17 @@ const PLACEHOLDER_LOCATIONS = new Set(['tbd', 'tba', 'na', 'n/a', 'unknown', '-'
 
 /** Coordinates within this many degrees of 0,0 are treated as the Null Island bug. */
 const NULL_ISLAND_EPS = 1e-4;
+
+/**
+ * Canonical comparison key for a place string: HTML-decoded, whitespace-collapsed,
+ * trimmed, and lowercased. Used to match a marker-click payload against the place
+ * we programmatically selected, so the comparison is immune to entity-encoding,
+ * casing, and whitespace differences between the two sources.
+ */
+export function normalizePlaceKey(location: string | null | undefined): string {
+  if (!location) return '';
+  return decodeHtmlEntities(location).replace(/\s+/g, ' ').trim().toLowerCase();
+}
 
 /**
  * True when a location string is a placeholder / "no real place" value: blank,
