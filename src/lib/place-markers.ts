@@ -100,12 +100,16 @@ export function isUsableCoord(
   );
 }
 
-const MIN_ZOOM = 2;
-const MAX_ZOOM = 16;
-/** Zoom used for a single (or coincident) marker where there's no span to fit. */
-const SINGLE_MARKER_ZOOM = 14;
-/** Pad the fitted span so pins aren't flush against the map edge. */
-const SPAN_PADDING = 1.4;
+/** City-ish zoom for an initial camera centered on a single place. */
+export const INITIAL_PLACE_ZOOM = 12;
+
+/**
+ * Neutral fallback camera used ONLY when no meet-up has usable coordinates yet
+ * (e.g. first paint before geocoding resolves). Roughly the continental-US
+ * centroid at a wide zoom — a sane, deterministic, non-(0,0) default. The camera
+ * re-centers on the most-common place as soon as markers geocode. Never Null Island.
+ */
+export const DEFAULT_CAMERA: MapCamera = { latitude: 39.5, longitude: -98.35, zoom: 3 };
 
 function cacheByLocation(cached: readonly CachedPlaceCoord[]): Map<string, CachedPlaceCoord> {
   const map = new Map<string, CachedPlaceCoord>();
@@ -194,30 +198,34 @@ export function buildPlaceMarkers(
 }
 
 /**
- * A camera target that frames the given markers: centered on their bounding-box
- * midpoint with a zoom that fits their span (padded). Returns `null` when there
- * are no markers, and a close default zoom for a single/coincident cluster.
+ * The initial map camera, centered on the user's most-common meet-up place so the
+ * map opens somewhere meaningful instead of Null Island. Fallback chain (never
+ * yields (0,0)):
+ *   1. `preferredPlace` (e.g. the most-frequent located place) if it has a
+ *      geocoded marker with usable coords.
+ *   2. Otherwise the first marker with usable coords (markers are already
+ *      usable-filtered, so this is markers[0] when any exist).
+ *   3. Otherwise `DEFAULT_CAMERA` — a neutral, non-(0,0) region for the brief
+ *      window before any geocode resolves.
+ * Matching is normalized (decode/case/whitespace) so `preferredPlace` lines up
+ * with its marker regardless of source formatting.
  */
-export function markersCamera(markers: readonly PlaceMarker[]): MapCamera | null {
-  if (markers.length === 0) return null;
-
-  let minLat = markers[0].lat;
-  let maxLat = markers[0].lat;
-  let minLng = markers[0].lng;
-  let maxLng = markers[0].lng;
-  for (const m of markers) {
-    if (m.lat < minLat) minLat = m.lat;
-    if (m.lat > maxLat) maxLat = m.lat;
-    if (m.lng < minLng) minLng = m.lng;
-    if (m.lng > maxLng) maxLng = m.lng;
+export function initialCameraTarget(
+  preferredPlace: string | null | undefined,
+  markers: readonly PlaceMarker[],
+): MapCamera {
+  if (preferredPlace) {
+    const key = normalizePlaceKey(preferredPlace);
+    const match = markers.find(
+      (m) => normalizePlaceKey(m.location) === key && isUsableCoord(m.lat, m.lng),
+    );
+    if (match) return { latitude: match.lat, longitude: match.lng, zoom: INITIAL_PLACE_ZOOM };
   }
 
-  const latitude = (minLat + maxLat) / 2;
-  const longitude = (minLng + maxLng) / 2;
-  const span = Math.max(maxLat - minLat, maxLng - minLng) * SPAN_PADDING;
+  const firstUsable = markers.find((m) => isUsableCoord(m.lat, m.lng));
+  if (firstUsable) {
+    return { latitude: firstUsable.lat, longitude: firstUsable.lng, zoom: INITIAL_PLACE_ZOOM };
+  }
 
-  if (span <= 0) return { latitude, longitude, zoom: SINGLE_MARKER_ZOOM };
-
-  const zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.floor(Math.log2(360 / span))));
-  return { latitude, longitude, zoom };
+  return DEFAULT_CAMERA;
 }

@@ -31,11 +31,12 @@ import { useCalendarMeetups, usePlaceCoords, useSetting } from '@/hooks/use-dunb
 import { useCircleColors, useColors, useIsDark, useThemedStyles } from '@/hooks/use-theme';
 import { INNER_CIRCLE_KEY, withAlpha } from '@/lib/circles';
 import { requestGeocode } from '@/lib/geocode-places';
-import { buildPlaceMarkers, markersCamera } from '@/lib/place-markers';
+import { buildPlaceMarkers, initialCameraTarget } from '@/lib/place-markers';
 import {
   filterMeetups,
   formatMeetupSliderDate,
   locatedPlaces,
+  mostFrequentLocatedPlace,
   whereEmptyState,
 } from '@/lib/where-timeline';
 
@@ -93,12 +94,15 @@ export default function Where() {
     if (places.length > 0) requestGeocode(places);
   }, [places]);
 
+  // Open the map on the user's most-common meet-up place (never Null Island).
+  // Uses all meet-ups for frequency so the initial view is stable regardless of
+  // any active place filter; falls back to the first geocoded marker, then a
+  // neutral non-(0,0) default before geocoding resolves.
   const initialCamera = useMemo(() => {
-    const cam = markersCamera(markers);
-    return cam
-      ? { coordinates: { latitude: cam.latitude, longitude: cam.longitude }, zoom: cam.zoom }
-      : undefined;
-  }, [markers]);
+    const preferred = mostFrequentLocatedPlace(allMeetups);
+    const cam = initialCameraTarget(preferred, markers);
+    return { coordinates: { latitude: cam.latitude, longitude: cam.longitude }, zoom: cam.zoom };
+  }, [allMeetups, markers]);
 
   const calConnectedSetting = useSetting(CAL_CONNECTED_SETTING_KEY) !== undefined;
   const connected = calConnectedSetting || total > 0;

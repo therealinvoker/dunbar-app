@@ -1,9 +1,11 @@
 /// <reference types="jest" />
 import {
   buildPlaceMarkers,
+  DEFAULT_CAMERA,
+  initialCameraTarget,
+  INITIAL_PLACE_ZOOM,
   isPlaceholderLocation,
   isUsableCoord,
-  markersCamera,
   normalizePlaceKey,
   placesNeedingGeocode,
   RETRY_FAILED_AFTER_MS,
@@ -245,50 +247,50 @@ describe('buildPlaceMarkers', () => {
   });
 });
 
-describe('markersCamera', () => {
-  it('should return null for no markers', () => {
-    const result = markersCamera([]);
+describe('initialCameraTarget', () => {
+  const markers = [
+    { location: 'Teppan Village, Kihei', lat: 20.72, lng: -156.45 },
+    { location: 'Blue Bottle, SF', lat: 37.77, lng: -122.41 },
+  ];
 
-    expect(result).toBeNull();
+  it('should center on the preferred place when it has a usable marker', () => {
+    const result = initialCameraTarget('Blue Bottle, SF', markers);
+
+    expect(result).toMatchObject({ latitude: 37.77, longitude: -122.41 });
+    expect(result.zoom).toBe(INITIAL_PLACE_ZOOM);
   });
 
-  it('should center on the single marker', () => {
-    const result = markersCamera([{ location: 'A', lat: 40, lng: -70 }]);
+  it('should match the preferred place ignoring case/entity/whitespace differences', () => {
+    const result = initialCameraTarget('  teppan   village,  kihei ', markers);
+
+    expect(result).toMatchObject({ latitude: 20.72, longitude: -156.45 });
+  });
+
+  it('should fall back to the first usable marker when the preferred place has no marker', () => {
+    const result = initialCameraTarget('Somewhere Ungeocoded', markers);
+
+    expect(result).toMatchObject({ latitude: 20.72, longitude: -156.45 });
+  });
+
+  it('should fall back to the first usable marker when no preferred place is given', () => {
+    const result = initialCameraTarget(undefined, markers);
+
+    expect(result).toMatchObject({ latitude: 20.72, longitude: -156.45 });
+  });
+
+  it('should fall back to the neutral default (never 0,0) when there are no markers', () => {
+    const result = initialCameraTarget('Teppan Village, Kihei', []);
+
+    expect(result).toEqual(DEFAULT_CAMERA);
+    expect(isUsableCoord(result.latitude, result.longitude)).toBe(true);
+  });
+
+  it('should skip a preferred/first marker sitting on Null Island', () => {
+    const result = initialCameraTarget('Bad Place', [
+      { location: 'Bad Place', lat: 0, lng: 0 },
+      { location: 'Good Place', lat: 40, lng: -70 },
+    ]);
 
     expect(result).toMatchObject({ latitude: 40, longitude: -70 });
-  });
-
-  it('should center on the bounding-box midpoint of several markers', () => {
-    const result = markersCamera([
-      { location: 'A', lat: 10, lng: 20 },
-      { location: 'B', lat: 30, lng: 40 },
-    ]);
-
-    expect(result?.latitude).toBe(20);
-    expect(result?.longitude).toBe(30);
-  });
-
-  it('should keep zoom within bounds', () => {
-    const result = markersCamera([
-      { location: 'A', lat: -80, lng: -170 },
-      { location: 'B', lat: 80, lng: 170 },
-    ]);
-    const zoom = result?.zoom ?? 0;
-
-    expect(zoom).toBeGreaterThanOrEqual(2);
-    expect(zoom).toBeLessThanOrEqual(16);
-  });
-
-  it('should zoom in closer for a tight cluster than a wide spread', () => {
-    const tight = markersCamera([
-      { location: 'A', lat: 37.77, lng: -122.41 },
-      { location: 'B', lat: 37.78, lng: -122.42 },
-    ]);
-    const wide = markersCamera([
-      { location: 'A', lat: 10, lng: 10 },
-      { location: 'B', lat: 50, lng: 50 },
-    ]);
-
-    expect(tight?.zoom ?? 0).toBeGreaterThan(wide?.zoom ?? 0);
   });
 });

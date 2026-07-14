@@ -6,7 +6,7 @@
  */
 
 import { decodeHtmlEntities } from './html-entities';
-import { isPlaceholderLocation } from './place-markers';
+import { isPlaceholderLocation, normalizePlaceKey } from './place-markers';
 
 export type MeetupPerson = {
   id: string;
@@ -134,6 +134,44 @@ export function locatedPlaces(meetups: readonly Pick<Meetup, 'location'>[]): str
     if (m.location && !isPlaceholderLocation(m.location)) seen.add(m.location);
   }
   return [...seen].sort((a, z) => a.localeCompare(z));
+}
+
+/**
+ * The user's most-common real meet-up place: the location with the most meet-ups,
+ * ties broken by the most recent meet-up (then deterministically by name). Skips
+ * placeholder / non-location values (TBD, N/A, …). Returns the original (display)
+ * place string, or `undefined` when no meet-up carries a real location. Used to
+ * center the map's initial camera on where the user meets people most often.
+ */
+export function mostFrequentLocatedPlace(
+  meetups: readonly Pick<Meetup, 'location' | 'when'>[],
+): string | undefined {
+  const stats = new Map<string, { place: string; count: number; latest: number }>();
+  for (const m of meetups) {
+    if (!m.location || isPlaceholderLocation(m.location)) continue;
+    const key = normalizePlaceKey(m.location);
+    if (!key) continue;
+    const existing = stats.get(key);
+    if (existing) {
+      existing.count += 1;
+      if (m.when > existing.latest) existing.latest = m.when;
+    } else {
+      stats.set(key, { place: m.location, count: 1, latest: m.when });
+    }
+  }
+
+  let best: { place: string; count: number; latest: number } | undefined;
+  for (const s of stats.values()) {
+    if (
+      !best ||
+      s.count > best.count ||
+      (s.count === best.count && s.latest > best.latest) ||
+      (s.count === best.count && s.latest === best.latest && s.place.localeCompare(best.place) < 0)
+    ) {
+      best = s;
+    }
+  }
+  return best?.place;
 }
 
 /** Stable local-calendar-day bucket for an epoch-ms timestamp. */

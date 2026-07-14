@@ -4,6 +4,7 @@ import {
   filterMeetups,
   formatMeetupSliderDate,
   locatedPlaces,
+  mostFrequentLocatedPlace,
   placeLabel,
   UNKNOWN_PLACE_LABEL,
   whereEmptyState,
@@ -292,6 +293,56 @@ describe('locatedPlaces', () => {
     ]);
 
     expect(result).toEqual(['Cafe']);
+  });
+});
+
+describe('mostFrequentLocatedPlace', () => {
+  it('should return undefined when there are no located meet-ups', () => {
+    const result = mostFrequentLocatedPlace([
+      { location: undefined, when: JAN_2_10AM },
+      { location: 'TBD', when: JAN_5_9AM },
+    ]);
+
+    expect(result).toBeUndefined();
+  });
+
+  it('should return the place with the most meet-ups', () => {
+    const result = mostFrequentLocatedPlace([
+      { location: 'Blue Bottle', when: JAN_2_10AM },
+      { location: 'Park', when: JAN_2_11AM },
+      { location: 'Blue Bottle', when: JAN_5_9AM },
+    ]);
+
+    expect(result).toBe('Blue Bottle');
+  });
+
+  it('should count case/whitespace variants as the same place', () => {
+    const result = mostFrequentLocatedPlace([
+      { location: 'Blue Bottle', when: JAN_2_10AM },
+      { location: '  blue   bottle ', when: JAN_2_11AM },
+      { location: 'Park', when: JAN_5_9AM },
+    ]);
+
+    expect(result).toBe('Blue Bottle');
+  });
+
+  it('should break count ties by the most recent meet-up', () => {
+    const result = mostFrequentLocatedPlace([
+      { location: 'Old Cafe', when: JAN_2_10AM },
+      { location: 'New Cafe', when: JAN_5_9AM },
+    ]);
+
+    expect(result).toBe('New Cafe');
+  });
+
+  it('should skip placeholder locations when counting', () => {
+    const result = mostFrequentLocatedPlace([
+      { location: 'TBD', when: JAN_2_10AM },
+      { location: 'TBD', when: JAN_2_11AM },
+      { location: 'Cafe', when: JAN_5_9AM },
+    ]);
+
+    expect(result).toBe('Cafe');
   });
 });
 
