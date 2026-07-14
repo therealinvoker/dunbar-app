@@ -5,7 +5,7 @@
  * and everyone you saw there. Framework-agnostic and side-effect-free.
  */
 
-import { decodeHtmlEntities } from './html-entities';
+import { htmlToInlineText, htmlToPlainText } from './html-entities';
 import { isPlaceholderLocation, normalizePlaceKey } from './place-markers';
 
 export type MeetupPerson = {
@@ -113,25 +113,30 @@ export function whereEmptyState(args: {
   return args.connected ? 'no-meetups' : 'not-connected';
 }
 
-/** Trim + HTML-decode a raw location and collapse empties to undefined. */
+/** Strip HTML tags + decode entities for a single-line location; empty → undefined. */
 function cleanLocation(location?: string | null): string | undefined {
   if (!location) return undefined;
-  const trimmed = decodeHtmlEntities(location).trim();
-  return trimmed ? trimmed : undefined;
+  const clean = htmlToInlineText(location);
+  return clean ? clean : undefined;
 }
 
-/** Trim + HTML-decode a raw event title and collapse empties to undefined. */
+/** Strip HTML tags + decode entities for a single-line title; empty → undefined. */
 function cleanTitle(title?: string | null): string | undefined {
   if (!title) return undefined;
-  const trimmed = decodeHtmlEntities(title).trim();
-  return trimmed ? trimmed : undefined;
+  const clean = htmlToInlineText(title);
+  return clean ? clean : undefined;
 }
 
-/** Trim + HTML-decode a raw event description/notes and collapse empties to undefined. */
+/**
+ * Convert a raw event description/notes to readable plain text — strips HTML tags
+ * (`<b>`, `<br>`, `<p>`, `<a>`, …) and decodes entities while KEEPING line breaks,
+ * so the expanded card view reads naturally. The one-row preview collapses these
+ * newlines to spaces at render time. Empty → undefined.
+ */
 function cleanDescription(description?: string | null): string | undefined {
   if (!description) return undefined;
-  const trimmed = decodeHtmlEntities(description).trim();
-  return trimmed ? trimmed : undefined;
+  const clean = htmlToPlainText(description);
+  return clean ? clean : undefined;
 }
 
 /**

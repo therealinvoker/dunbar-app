@@ -260,6 +260,25 @@ describe('buildMeetups', () => {
     expect(result[0].titles).toEqual(["Tom's birthday"]);
     expect(result[0].descriptions).toEqual(["Vancouver's newest restaurant & bar"]);
   });
+
+  it('should strip HTML tags from the description while keeping line breaks', () => {
+    const rows: MeetupTouchpoint[] = [
+      {
+        occurredAt: JAN_2_10AM,
+        location: 'Cafe',
+        title: '<b>Team sync</b>',
+        description: '<b>Booked by</b>\nGary Amaral\n<br><b>Agenda</b>\nResolutAI',
+        person: ana,
+      },
+    ];
+
+    const result = buildMeetups(rows);
+
+    expect(result[0].titles).toEqual(['Team sync']);
+    expect(result[0].descriptions).toEqual([
+      'Booked by\nGary Amaral\n\nAgenda\nResolutAI',
+    ]);
+  });
 });
 
 describe('locatedPlaces', () => {

@@ -1,5 +1,5 @@
 /// <reference types="jest" />
-import { decodeHtmlEntities } from './html-entities';
+import { decodeHtmlEntities, htmlToInlineText, htmlToPlainText } from './html-entities';
 
 describe('decodeHtmlEntities', () => {
   it('should decode the numeric decimal apostrophe entity', () => {
@@ -73,5 +73,84 @@ describe('decodeHtmlEntities', () => {
     const result = decodeHtmlEntities('smile &#128512;');
 
     expect(result).toBe('smile \u{1F600}');
+  });
+});
+
+describe('htmlToPlainText', () => {
+  it('should strip inline tags like <b> keeping the text', () => {
+    const result = htmlToPlainText('<b>Booked by</b> Gary');
+
+    expect(result).toBe('Booked by Gary');
+  });
+
+  it('should convert <br> and <br/> to line breaks', () => {
+    const result = htmlToPlainText('one<br>two<br/>three<br />four');
+
+    expect(result).toBe('one\ntwo\nthree\nfour');
+  });
+
+  it('should turn block-close tags into line breaks', () => {
+    const result = htmlToPlainText('<p>Para one</p><p>Para two</p>');
+
+    expect(result).toBe('Para one\nPara two');
+  });
+
+  it('should keep the link text and drop <a href> tags', () => {
+    const result = htmlToPlainText('Email <a href="mailto:gary@resolutai.com">Gary</a>');
+
+    expect(result).toBe('Email Gary');
+  });
+
+  it('should handle nested tags', () => {
+    const result = htmlToPlainText('<div><b><i>Deeply</i> nested</b></div>');
+
+    expect(result).toBe('Deeply nested');
+  });
+
+  it('should flatten <ul>/<li> lists to lines', () => {
+    const result = htmlToPlainText('<ul><li>First</li><li>Second</li></ul>');
+
+    expect(result).toBe('First\nSecond');
+  });
+
+  it('should decode entities AFTER stripping so a decoded angle bracket is not treated as a tag', () => {
+    const result = htmlToPlainText('a &lt;b&gt; c &amp; d');
+
+    expect(result).toBe('a <b> c & d');
+  });
+
+  it('should collapse excessive blank lines to a single blank line', () => {
+    const result = htmlToPlainText('top<br><br><br><br>bottom');
+
+    expect(result).toBe('top\n\nbottom');
+  });
+
+  it('should render the screenshot description as readable plain text', () => {
+    const input =
+      '<b>Booked by</b>\nGary Amaral\ngary@resolutai.com\n<br><b>Agenda</b>\nResolutAI';
+    const result = htmlToPlainText(input);
+
+    expect(result).toBe('Booked by\nGary Amaral\ngary@resolutai.com\n\nAgenda\nResolutAI');
+  });
+
+  it('should return empty/blank input unchanged-ish', () => {
+    expect(htmlToPlainText('')).toBe('');
+    expect(htmlToPlainText('   ')).toBe('');
+  });
+});
+
+describe('htmlToInlineText', () => {
+  it('should flatten line breaks to single spaces', () => {
+    const input =
+      '<b>Booked by</b>\nGary Amaral\ngary@resolutai.com\n<br><b>Agenda</b>\nResolutAI';
+    const result = htmlToInlineText(input);
+
+    expect(result).toBe('Booked by Gary Amaral gary@resolutai.com Agenda ResolutAI');
+  });
+
+  it('should leave clean single-line text unchanged', () => {
+    const result = htmlToInlineText('Teppan Village, Kihei');
+
+    expect(result).toBe('Teppan Village, Kihei');
   });
 });

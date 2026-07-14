@@ -47,3 +47,45 @@ export function decodeHtmlEntities(input: string): string {
     return decoded ?? match;
   });
 }
+
+/**
+ * `<br>` (any spacing/self-closing form) plus the CLOSE of common block elements —
+ * these imply a visual line break in the source markup.
+ */
+const BLOCK_BREAK_RE =
+  /<\s*br\s*\/?\s*>|<\s*\/\s*(?:p|div|li|ul|ol|tr|table|h[1-6]|blockquote|section|article|header|footer)\s*>/gi;
+/** Any remaining HTML tag (opening, closing, self-closing, with attributes). */
+const TAG_RE = /<[^>]*>/g;
+
+/**
+ * Convert calendar-sourced HTML to readable plain text, preserving structural line
+ * breaks. Google Calendar descriptions contain real tags (`<b>`, `<br>`, `<p>`,
+ * `<a href>`, `<ul>/<li>`) that would otherwise render literally.
+ *
+ * Order matters: convert breaks → strip remaining tags → decode entities. Decoding
+ * last means an encoded `&lt;b&gt;` can't turn into a live tag that we then fail to
+ * strip. Finally collapse runs of spaces and blank lines. Line breaks are KEPT so
+ * the expanded view reads naturally; use {@link htmlToInlineText} for a one-line form.
+ */
+export function htmlToPlainText(input: string): string {
+  if (!input) return input;
+  const withBreaks = input.replace(BLOCK_BREAK_RE, '\n');
+  const stripped = withBreaks.replace(TAG_RE, '');
+  const decoded = decodeHtmlEntities(stripped);
+  return decoded
+    .replace(/[^\S\n]+/g, ' ') // collapse horizontal whitespace, keep newlines
+    .replace(/ *\n */g, '\n') // trim spaces around newlines
+    .replace(/\n{3,}/g, '\n\n') // at most one blank line between blocks
+    .trim();
+}
+
+/**
+ * Like {@link htmlToPlainText} but flattened to a single line (newlines → spaces) —
+ * for one-row contexts like the card preview, title, and location.
+ */
+export function htmlToInlineText(input: string): string {
+  if (!input) return input;
+  return htmlToPlainText(input)
+    .replace(/\s+/g, ' ')
+    .trim();
+}

@@ -17,6 +17,7 @@ import Animated, {
   runOnJS,
   useAnimatedStyle,
   useSharedValue,
+  withSpring,
   withTiming,
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -79,6 +80,9 @@ export default function Where() {
 
   const [searchQuery, setSearchQuery] = useState('');
   const [expanded, setExpanded] = useState(false);
+  // Bottom edge (screen-Y) of the search container, so the expanded panel can
+  // anchor its top just below it and never cover the search box.
+  const [searchBottom, setSearchBottom] = useState(0);
   const meetups = useMemo(
     () => filterMeetups(allMeetups, searchQuery),
     [allMeetups, searchQuery],
@@ -169,6 +173,53 @@ export default function Where() {
     transform: [{ translateX: thumbX.value - THUMB_LABEL_WIDTH / 2 }],
   }));
 
+  // Expanded meeting-detail panel: slides up from below, drags down to dismiss.
+  const panelY = useSharedValue(0);
+  const panelStyle = useAnimatedStyle(() => ({
+    transform: [{ translateY: panelY.value }],
+  }));
+
+  const openExpanded = (): void => {
+    // Start off-screen (below) then settle up so it reads as an upward reveal.
+    // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
+    panelY.value = height;
+    panelY.value = withTiming(0, { duration: 260 });
+    setExpanded(true);
+  };
+
+  const dismissExpanded = (): void => {
+    // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
+    panelY.value = withTiming(height, { duration: 200 }, (finished) => {
+      if (finished) runOnJS(setExpanded)(false);
+    });
+  };
+
+  const grabberGesture = useMemo(() => {
+    const drag = Gesture.Pan()
+      .onUpdate((e) => {
+        // Follow the finger downward only; never pull the panel above its docked top.
+        // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
+        panelY.value = Math.max(0, e.translationY);
+      })
+      .onEnd((e) => {
+        if (e.translationY > 90 || e.velocityY > 700) {
+          // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
+          panelY.value = withTiming(height, { duration: 200 }, (finished) => {
+            if (finished) runOnJS(setExpanded)(false);
+          });
+        } else {
+          panelY.value = withSpring(0, { damping: 20, stiffness: 200 });
+        }
+      });
+    const tap = Gesture.Tap().onEnd(() => {
+      // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
+      panelY.value = withTiming(height, { duration: 200 }, (finished) => {
+        if (finished) runOnJS(setExpanded)(false);
+      });
+    });
+    return Gesture.Race(drag, tap);
+  }, [height, panelY]);
+
   const idx = Math.min(focusedIndex, Math.max(0, n - 1));
   const focused = n > 0 ? meetups[idx] : undefined;
 
@@ -203,7 +254,9 @@ export default function Where() {
       </View>
 
       {total > 0 ? (
-        <View style={styles.searchWrap}>
+        <View
+          style={styles.searchWrap}
+          onLayout={(e) => setSearchBottom(e.nativeEvent.layout.y + e.nativeEvent.layout.height)}>
           <View style={[styles.search, isDark && styles.searchDark]}>
             <Text style={[styles.searchIcon, isDark && styles.searchIconDark]}>⌕</Text>
             <TextInput
@@ -255,7 +308,7 @@ export default function Where() {
 
             <View style={[styles.cardDock, showMap && styles.cardDockOverlay]}>
               <Pressable
-                onPress={() => setExpanded(true)}
+                onPress={openExpanded}
                 accessibilityRole="button"
                 accessibilityLabel="Show full meeting details">
                 <Card style={styles.card}>
@@ -284,7 +337,9 @@ export default function Where() {
                       ]}
                       numberOfLines={1}
                       ellipsizeMode="tail">
-                      {focused.descriptions.length > 0 ? focused.descriptions.join(' · ') : ' '}
+                      {focused.descriptions.length > 0
+                        ? focused.descriptions.join(' · ').replace(/\s+/g, ' ').trim()
+                        : ' '}
                     </Body>
                     <Body
                       style={[
@@ -379,55 +434,67 @@ export default function Where() {
           <Modal
             visible={expanded}
             transparent
-            animationType="fade"
-            onRequestClose={() => setExpanded(false)}>
-            <Pressable style={styles.modalBackdrop} onPress={() => setExpanded(false)}>
-              <View style={[styles.modalSheetWrap, { paddingBottom: insets.bottom + Spacing.md }]}>
-                <Pressable style={styles.modalSheet} onPress={() => {}}>
-                  <Eyebrow style={styles.modalDate}>{formatWhen(focused.when)}</Eyebrow>
-                  <Title style={styles.modalTitle}>
-                    {focused.titles.length > 0 ? focused.titles.join(' · ') : 'Meeting'}
-                  </Title>
-                  <Muted style={styles.modalLocation}>{placeLabel(focused)}</Muted>
+            animationType="none"
+            onRequestClose={dismissExpanded}>
+            {/* Transparent tap-to-dismiss layer; kept clear so the search box above
+                the panel stays visible and uncovered. */}
+            <Pressable
+              style={styles.expandBackdrop}
+              onPress={dismissExpanded}
+              accessibilityRole="button"
+              accessibilityLabel="Dismiss meeting details"
+            />
+            {/* Panel opens upward and docks with its top just below the search box. */}
+            <Animated.View
+              style={[
+                styles.expandPanel,
+                { top: (searchBottom > 0 ? searchBottom : insets.top + 120) + Spacing.sm },
+                panelStyle,
+              ]}>
+              <GestureDetector gesture={grabberGesture}>
+                <View
+                  style={styles.grabberZone}
+                  accessibilityRole="button"
+                  accessibilityLabel="Dismiss meeting details"
+                  accessibilityHint="Tap or drag down to close">
+                  <View style={styles.grabber} />
+                </View>
+              </GestureDetector>
 
-                  <ScrollView
-                    style={styles.modalScroll}
-                    contentContainerStyle={styles.modalScrollContent}
-                    showsVerticalScrollIndicator={false}>
-                    {focused.descriptions.length > 0 ? (
-                      <Body style={styles.modalDescription}>
-                        {focused.descriptions.join('\n\n')}
-                      </Body>
-                    ) : null}
+              <Eyebrow style={styles.modalDate}>{formatWhen(focused.when)}</Eyebrow>
+              <Title style={styles.modalTitle}>
+                {focused.titles.length > 0 ? focused.titles.join(' · ') : 'Meeting'}
+              </Title>
+              <Muted style={styles.modalLocation}>{placeLabel(focused)}</Muted>
 
-                    <Muted style={styles.modalSectionLabel}>Who you were with</Muted>
-                    {focused.people.map((p) => (
-                      <Pressable
-                        key={p.id}
-                        style={styles.modalPersonRow}
-                        onPress={() => {
-                          setExpanded(false);
-                          router.push(`/person/${p.id}`);
-                        }}
-                        accessibilityRole="button"
-                        accessibilityLabel={`Open ${p.name}`}>
-                        <Avatar id={p.id} initials={p.initials} size={36} />
-                        <Body style={styles.modalPersonName}>{p.name}</Body>
-                      </Pressable>
-                    ))}
-                  </ScrollView>
+              <ScrollView
+                style={styles.modalScroll}
+                contentContainerStyle={[
+                  styles.modalScrollContent,
+                  { paddingBottom: insets.bottom + Spacing.lg },
+                ]}
+                showsVerticalScrollIndicator={false}>
+                {focused.descriptions.length > 0 ? (
+                  <Body style={styles.modalDescription}>{focused.descriptions.join('\n\n')}</Body>
+                ) : null}
 
+                <Muted style={styles.modalSectionLabel}>Who you were with</Muted>
+                {focused.people.map((p) => (
                   <Pressable
-                    onPress={() => setExpanded(false)}
-                    style={styles.modalClose}
-                    hitSlop={6}
+                    key={p.id}
+                    style={styles.modalPersonRow}
+                    onPress={() => {
+                      setExpanded(false);
+                      router.push(`/person/${p.id}`);
+                    }}
                     accessibilityRole="button"
-                    accessibilityLabel="Close">
-                    <Body style={styles.modalCloseText}>Done</Body>
+                    accessibilityLabel={`Open ${p.name}`}>
+                    <Avatar id={p.id} initials={p.initials} size={36} />
+                    <Body style={styles.modalPersonName}>{p.name}</Body>
                   </Pressable>
-                </Pressable>
-              </View>
-            </Pressable>
+                ))}
+              </ScrollView>
+            </Animated.View>
           </Modal>
         </>
       ) : (
@@ -632,20 +699,37 @@ const makeStyles = (c: Palette) =>
       fontSize: 14,
       lineHeight: 20,
     },
-    modalBackdrop: {
-      flex: 1,
-      backgroundColor: 'rgba(0,0,0,0.4)',
-      justifyContent: 'flex-end',
+    expandBackdrop: {
+      position: 'absolute',
+      top: 0,
+      left: 0,
+      right: 0,
+      bottom: 0,
     },
-    modalSheetWrap: {
-      padding: Spacing.md,
-    },
-    modalSheet: {
+    expandPanel: {
+      position: 'absolute',
+      left: 0,
+      right: 0,
+      bottom: 0,
       backgroundColor: c.surface,
-      borderRadius: Radius.lg,
-      padding: Spacing.lg,
-      gap: 6,
-      maxHeight: '80%',
+      borderTopLeftRadius: Radius.xl,
+      borderTopRightRadius: Radius.xl,
+      paddingHorizontal: Spacing.xl,
+      shadowColor: '#000',
+      shadowOpacity: 0.18,
+      shadowRadius: 12,
+      shadowOffset: { width: 0, height: -3 },
+      elevation: 12,
+    },
+    grabberZone: {
+      alignItems: 'center',
+      paddingVertical: Spacing.sm,
+    },
+    grabber: {
+      width: 40,
+      height: 5,
+      borderRadius: 3,
+      backgroundColor: c.border,
     },
     modalDate: {
       color: c.inkSecondary,
@@ -657,6 +741,7 @@ const makeStyles = (c: Palette) =>
       fontSize: 13,
     },
     modalScroll: {
+      flex: 1,
       marginTop: Spacing.sm,
     },
     modalScrollContent: {
@@ -679,17 +764,6 @@ const makeStyles = (c: Palette) =>
     },
     modalPersonName: {
       color: c.ink,
-      fontWeight: '600',
-    },
-    modalClose: {
-      alignItems: 'center',
-      paddingVertical: 10,
-      marginTop: Spacing.sm,
-      borderTopWidth: 1,
-      borderTopColor: c.border,
-    },
-    modalCloseText: {
-      color: c.accent,
       fontWeight: '600',
     },
   });
