@@ -103,6 +103,31 @@ export function isUsableCoord(
 /** City-ish zoom for an initial camera centered on a single place. */
 export const INITIAL_PLACE_ZOOM = 12;
 
+/** zIndex for the focused pin on Google Maps (Android) so it always draws above the rest. */
+export const FOCUSED_MARKER_ZINDEX = 1000;
+
+/**
+ * Split markers into the focused pin(s) and the rest, preserving order within each
+ * group. Apple Maps exposes no per-marker z-order prop, so the focused pin must be
+ * rendered in a SEPARATE `annotations` layer (which SwiftUI composites above the
+ * `markers` layer) to reliably paint on top — MapKit otherwise reorders/declutters
+ * overlapping `Marker`s by priority/latitude, ignoring array position. Android
+ * instead keeps a single markers layer and lifts the focused pin via
+ * `FOCUSED_MARKER_ZINDEX`.
+ */
+export function partitionFocusedMarkers(markers: readonly PlaceMarker[]): {
+  base: PlaceMarker[];
+  focused: PlaceMarker[];
+} {
+  const base: PlaceMarker[] = [];
+  const focused: PlaceMarker[] = [];
+  for (const m of markers) {
+    if (m.focused) focused.push(m);
+    else base.push(m);
+  }
+  return { base, focused };
+}
+
 /**
  * Neutral fallback camera used ONLY when no meet-up has usable coordinates yet
  * (e.g. first paint before geocoding resolves). Roughly the continental-US

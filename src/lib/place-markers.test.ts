@@ -7,6 +7,7 @@ import {
   isPlaceholderLocation,
   isUsableCoord,
   normalizePlaceKey,
+  partitionFocusedMarkers,
   placesNeedingGeocode,
   RETRY_FAILED_AFTER_MS,
   type CachedPlaceCoord,
@@ -244,6 +245,36 @@ describe('buildPlaceMarkers', () => {
       { location: 'A', lat: 1, lng: 1 },
       { location: 'B', lat: 2, lng: 2 },
     ]);
+  });
+});
+
+describe('partitionFocusedMarkers', () => {
+  it('should split the focused pin from the rest, preserving order', () => {
+    const { base, focused } = partitionFocusedMarkers([
+      { location: 'A', lat: 1, lng: 1 },
+      { location: 'B', lat: 2, lng: 2, focused: true },
+      { location: 'C', lat: 3, lng: 3 },
+    ]);
+
+    expect(base.map((m) => m.location)).toEqual(['A', 'C']);
+    expect(focused.map((m) => m.location)).toEqual(['B']);
+  });
+
+  it('should return an empty focused group when nothing is focused', () => {
+    const { base, focused } = partitionFocusedMarkers([
+      { location: 'A', lat: 1, lng: 1 },
+      { location: 'B', lat: 2, lng: 2 },
+    ]);
+
+    expect(base).toHaveLength(2);
+    expect(focused).toEqual([]);
+  });
+
+  it('should return empty groups for no markers', () => {
+    const { base, focused } = partitionFocusedMarkers([]);
+
+    expect(base).toEqual([]);
+    expect(focused).toEqual([]);
   });
 });
 

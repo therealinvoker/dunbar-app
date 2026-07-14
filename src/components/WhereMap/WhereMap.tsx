@@ -2,7 +2,12 @@ import { Component, type ErrorInfo, type ReactNode, useEffect, useMemo, useRef }
 import { Platform, StyleSheet, View, type ViewStyle } from 'react-native';
 
 import { type Palette } from '@/constants/theme';
-import { isUsableCoord, type PlaceMarker } from '@/lib/place-markers';
+import {
+  FOCUSED_MARKER_ZINDEX,
+  isUsableCoord,
+  partitionFocusedMarkers,
+  type PlaceMarker,
+} from '@/lib/place-markers';
 
 type ExpoMapsModule = {
   AppleMaps?: {
@@ -158,15 +163,12 @@ function WhereMapInner({
     onMarkerClick(place);
   };
 
-  const markerPayload = useMemo(
-    () =>
-      markers.map((m) => ({
-        id: m.location,
-        title: m.location,
-        coordinates: { latitude: m.lat, longitude: m.lng },
-        tintColor: m.color,
-        focused: m.focused ?? false,
-      })),
+  // Apple Maps has no per-marker z-order prop, so the focused pin is rendered in a
+  // SEPARATE annotations layer (SwiftUI composites it above the markers layer) to
+  // guarantee it paints on top; the rest are plain markers. Android keeps one
+  // markers layer and lifts the focused pin via zIndex.
+  const { base: baseMarkers, focused: focusedMarkers } = useMemo(
+    () => partitionFocusedMarkers(markers),
     [markers],
   );
 
@@ -185,14 +187,28 @@ function WhereMapInner({
           compassEnabled: false,
           scaleBarEnabled: false,
         }}
-        markers={markerPayload.map((m) => ({
-          id: m.id,
-          title: m.title,
-          coordinates: m.coordinates,
-          tintColor: m.tintColor,
+        markers={baseMarkers.map((m) => ({
+          id: m.location,
+          title: m.location,
+          coordinates: { latitude: m.lat, longitude: m.lng },
+          tintColor: m.color,
           systemImage: 'mappin.circle.fill',
         }))}
+        annotations={focusedMarkers.map((m) => ({
+          id: m.location,
+          title: m.location,
+          coordinates: { latitude: m.lat, longitude: m.lng },
+          // No SF Symbol on annotations; render a solid dot in the focused color
+          // (same inner-circle hue as before). It lives in the annotations layer so
+          // it always paints above the muted base pins.
+          backgroundColor: m.color,
+          text: '●',
+          textColor: m.color,
+        }))}
         onMarkerClick={(e: { id?: string; title?: string }) =>
+          handleMarkerClick(e.id ?? e.title ?? '')
+        }
+        onAnnotationClick={(e: { id?: string; title?: string }) =>
           handleMarkerClick(e.id ?? e.title ?? '')
         }
       />
@@ -210,11 +226,11 @@ function WhereMapInner({
         colorScheme={colorScheme}
         properties={{ isMyLocationEnabled: false }}
         uiSettings={{ myLocationButtonEnabled: false }}
-        markers={markerPayload.map((m) => ({
-          id: m.id,
-          title: m.title,
-          coordinates: m.coordinates,
-          zIndex: m.focused ? 1 : 0,
+        markers={markers.map((m) => ({
+          id: m.location,
+          title: m.location,
+          coordinates: { latitude: m.lat, longitude: m.lng },
+          zIndex: m.focused ? FOCUSED_MARKER_ZINDEX : 0,
         }))}
         onMarkerClick={(e: { id?: string; title?: string }) =>
           handleMarkerClick(e.id ?? e.title ?? '')
