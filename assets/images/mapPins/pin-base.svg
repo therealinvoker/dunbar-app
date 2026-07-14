@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">
+  <!-- Base map pin: muted neutral (theme `c.faint` = #9AA0AA). Scaled down ~18%
+       around the canvas centre so it reads visibly SMALLER than the focused pin
+       (both icons are framed at the same fixed 50x50 by expo-maps). -->
+  <g transform="translate(12 12) scale(0.82) translate(-12 -12)">
+    <path
+      d="M12 1.4c-3.98 0-7.2 3.22-7.2 7.2 0 5.4 7.2 13.9 7.2 13.9s7.2-8.5 7.2-13.9c0-3.98-3.22-7.2-7.2-7.2z"
+      fill="#9AA0AA" stroke="#6E727B" stroke-width="0.5" stroke-linejoin="round" />
+    <circle cx="12" cy="8.6" r="2.7" fill="#FFFFFF" />
+  </g>
+</svg>

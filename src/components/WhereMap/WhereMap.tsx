@@ -1,3 +1,4 @@
+import { useImage } from 'expo-image';
 import { Component, type ErrorInfo, type ReactNode, useEffect, useMemo, useRef } from 'react';
 import { Platform, StyleSheet, View, type ViewStyle } from 'react-native';
 
@@ -117,6 +118,12 @@ function WhereMapInner({
   const lastMoveAtRef = useRef(0);
   const trailingRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // Real map-pin PNGs for the iOS `icon` prop. Loaded via expo-image's useImage so
+  // expo-maps receives the SharedRef<'image'> it expects. Bundled assets, so these
+  // resolve almost immediately (null only on the very first frame).
+  const basePinIcon = useImage(require('@/assets/images/mapPins/pin-base.png'));
+  const focusedPinIcon = useImage(require('@/assets/images/mapPins/pin-focused.png'));
+
   useEffect(() => {
     // Prefer following the focused located pin; otherwise fall back to a region
     // framing the nearest pins (when the focused meet-up has no usable place).
@@ -176,26 +183,17 @@ function WhereMapInner({
     onMarkerClick(place);
   };
 
-  // Focused-pin-on-top (Apple Maps). SwiftUI `Map` exposes NO z-order prop and
-  // ignores `.zIndex()`, but it DOES draw same-type annotations in array order —
-  // the LAST one composites on top of overlapping neighbors. Our earlier attempts
-  // failed only because base pins were `Marker`s (a different MapKit layer that
-  // paints above custom `Annotation`s). The native patch (patches/expo-maps+*.patch)
-  // draws `focused` annotations LAST, so here we put EVERY iOS pin in the single
-  // `annotations` layer with the focused one last → it reliably paints on top.
+  // Real map-pin SHAPES via the stock expo-maps `icon` prop, which renders a PNG
+  // through `Image(uiImage:).resizable().frame(50,50)` inside the PREBUILT ExpoMaps
+  // XCFramework. This needs NO native patch — patching node_modules Swift is a no-op
+  // because expo-maps ships as a prebuilt binary framework — so it's fully OTA-safe.
   //
-  // Color/shape comes from the annotation's `text` GLYPH tinted via `textColor` over a
-  // TRANSPARENT `backgroundColor` (expo-maps' shape branch: `RoundedRectangle().fill(
-  // backgroundColor)` + `Text(textColor)`). We deliberately do NOT use the patched
-  // `systemImage`/SF-Symbol path: on build 16 it rendered white (no tint) and on build
-  // 17 (patched with `.symbolRenderingMode`/`.foregroundStyle`) it rendered NOTHING at
-  // all on-device — an `Image(systemName:)` inside a MapKit `Annotation` produced an
-  // empty view. A tinted text glyph is the only path the shipped binaries reliably draw.
-  // Base pin = a clean muted dot (transparent fill + tinted `●` glyph, so no grey/white
-  // box); focused = a LARGER red `⬤` glyph, also transparent fill → PIN ONLY, no white
-  // box; it stands out by color + size and is drawn last so it sits on top.
-  // All pins stay visible. No programmatic selection → genuine taps are the only source
-  // of onAnnotationClick.
+  // Base markers use a muted pin; the focused marker uses a larger red pin and is
+  // placed LAST so SwiftUI Map's array-order compositing draws it on top of
+  // overlapping neighbors (there is no z-order prop). expo-maps frames every icon at
+  // a fixed 50x50, so the size difference is baked into the PNGs: the focused art
+  // fills its canvas, the base art is scaled down. No programmatic selection →
+  // genuine taps are the only source of onAnnotationClick.
   const { base: baseMarkers, focused: focusedMarkers } = useMemo(
     () => partitionFocusedMarkers(markers),
     [markers],
@@ -204,34 +202,28 @@ function WhereMapInner({
   if (Platform.OS === 'ios' && expoMaps?.AppleMaps?.View) {
     const AppleMapsView = expoMaps.AppleMaps.View;
     const colorScheme = expoMaps.AppleMaps.MapColorScheme?.AUTOMATIC;
-    // Fully-transparent fill (all channels 0 → clear regardless of channel order) so a
-    // pin shows ONLY its glyph — no white/grey RoundedRectangle box behind it.
-    const CLEAR = '#00000000';
-    const appleAnnotations = [
-      ...baseMarkers.map((m) => ({
-        id: m.location,
-        title: m.location,
-        coordinates: { latitude: m.lat, longitude: m.lng },
-        // Clean muted DOT: transparent fill + a `●` text glyph tinted via `textColor`
-        // (a text glyph honors the tint on-device, unlike the SF-Symbol branch).
-        backgroundColor: CLEAR,
-        text: '●',
-        textColor: m.color,
-        focused: false,
-      })),
-      // Focused pin LAST → the native renderer draws it on top of overlaps. A LARGER red
-      // `⬤` glyph on a transparent fill: PIN ONLY (no white box), standing out by color
-      // + size so it clearly reads as THE active pin above the muted dots.
-      ...focusedMarkers.map((m) => ({
-        id: m.location,
-        title: m.location,
-        coordinates: { latitude: m.lat, longitude: m.lng },
-        backgroundColor: CLEAR,
-        text: '⬤',
-        textColor: m.color,
-        focused: true,
-      })),
-    ];
+    // Icons load async on the first frame; until BOTH are ready render no pins (the
+    // map still shows) so a marker never falls back to a default box even briefly.
+    const pinsReady = Boolean(basePinIcon) && Boolean(focusedPinIcon);
+    const appleAnnotations = pinsReady
+      ? [
+          ...baseMarkers.map((m) => ({
+            id: m.location,
+            title: m.location,
+            coordinates: { latitude: m.lat, longitude: m.lng },
+            icon: basePinIcon,
+            focused: false,
+          })),
+          // Focused pin LAST → composites above overlapping neighbors.
+          ...focusedMarkers.map((m) => ({
+            id: m.location,
+            title: m.location,
+            coordinates: { latitude: m.lat, longitude: m.lng },
+            icon: focusedPinIcon,
+            focused: true,
+          })),
+        ]
+      : [];
     return (
       <AppleMapsView
         ref={appleMapRef}
