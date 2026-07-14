@@ -73,7 +73,7 @@ export const TodayConnectCard = memo(function TodayConnectCard({
     tint: '#E3DDD2',
     label: person.circle,
   };
-  const { reachOut, dialog } = useReachOut(person, onReached);
+  const { reachOut, reachOutCompose, dialog } = useReachOut(person, onReached);
   const [pickerVisible, setPickerVisible] = useState(false);
   // First-run "tap me" nudge on the circle pill — hints it opens the picker.
   const circleWiggle = useFirstRunWiggle();
@@ -184,6 +184,7 @@ export const TodayConnectCard = memo(function TodayConnectCard({
               variant="outline"
               style={styles.action}
               onPress={() => reachOut('text')}
+              onLongPress={() => reachOutCompose('text')}
             />
             <Button
               label="Call"

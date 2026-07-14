@@ -9,6 +9,13 @@ import type { Person } from '@/data/types';
 /** Channels that hand off to a native composer (Messages / dialer / Mail). */
 export type ReachChannel = 'text' | 'call' | 'email';
 
+/**
+ * How a reach-out was invoked. `native` hands text off to the OS Messages app
+ * (like call/email); `compose` opens the in-app text+image composer instead.
+ * Only `text` distinguishes the two — call/email are always `native`.
+ */
+type ReachMode = 'native' | 'compose';
+
 const urlFor = (channel: ReachChannel, value: string) =>
   channel === 'text' ? `sms:${value}` : channel === 'call' ? `tel:${value}` : `mailto:${value}`;
 
@@ -30,8 +37,9 @@ export function useReachOut(
 ) {
   const router = useRouter();
   // When a reach-out is missing the needed detail, we open this dialog to
-  // capture it (works on iOS + Android, unlike Alert.prompt).
-  const [prompt, setPrompt] = useState<{ channel: ReachChannel } | null>(null);
+  // capture it (works on iOS + Android, unlike Alert.prompt). We remember the
+  // requested `mode` so saving resumes to the same path (native vs composer).
+  const [prompt, setPrompt] = useState<{ channel: ReachChannel; mode: ReachMode } | null>(null);
 
   const logTouchpoint = (channel: ReachChannel) => {
     if (!person) return;
@@ -56,38 +64,46 @@ export function useReachOut(
     if (opened) logTouchpoint(channel);
   };
 
-  // Text opens the in-app "pre-text" compose sheet (`/message-person`) instead
-  // of the empty native SMS composer, so the user can write a message and
-  // PRE-attach a photo before iOS presents the Messages sheet. That screen owns
-  // the send + touchpoint logging; we only route to it here (the caller has
-  // already ensured a phone number exists, mirroring call/email).
+  // The `compose` path opens the in-app "pre-text" compose sheet
+  // (`/message-person`) instead of the empty native SMS composer, so the user
+  // can write a message and PRE-attach a photo before iOS presents the Messages
+  // sheet. That screen owns the send + touchpoint logging; we only route to it
+  // here (the caller has already ensured a phone number exists).
   const openTextComposer = () => {
     if (!person) return;
     router.push({ pathname: '/message-person', params: { id: person.id } });
   };
 
-  const openAndLog = (channel: ReachChannel, value: string) =>
-    channel === 'text' ? openTextComposer() : void openViaLinking(channel, value);
+  const openAndLog = (channel: ReachChannel, value: string, mode: ReachMode) =>
+    channel === 'text' && mode === 'compose'
+      ? openTextComposer()
+      : void openViaLinking(channel, value);
 
-  // Open the right native composer using the person's saved contact detail,
-  // then log the touchpoint so the rhythm updates. If we don't have a
-  // number/email on file, prompt the user to add it.
-  const reachOut = (channel: ReachChannel) => {
+  // Hand off using the person's saved contact detail (native SMS/dialer/Mail,
+  // or the in-app composer for `compose`), logging the touchpoint on a
+  // successful launch. If we don't have a number/email on file, prompt the user
+  // to add it and resume the same mode once saved.
+  const reach = (channel: ReachChannel, mode: ReachMode) => {
     if (!person) return;
     const existing = channel === 'email' ? person.email : person.phone;
     if (existing) {
-      void openAndLog(channel, existing);
+      void openAndLog(channel, existing, mode);
       return;
     }
-    setPrompt({ channel });
+    setPrompt({ channel, mode });
   };
+
+  // Tap: text goes straight to the native Messages app, matching call/email.
+  const reachOut = (channel: ReachChannel) => reach(channel, 'native');
+  // Long-press: text opens the in-app text+image composer instead.
+  const reachOutCompose = (channel: ReachChannel) => reach(channel, 'compose');
 
   const savePromptValue = (value: string) => {
     if (!prompt || !person) return;
-    const { channel } = prompt;
+    const { channel, mode } = prompt;
     const field = channel === 'email' ? 'email' : 'phone';
     setPrompt(null);
-    void setContactDetail(person.id, field, value).then(() => openAndLog(channel, value));
+    void setContactDetail(person.id, field, value).then(() => openAndLog(channel, value, mode));
   };
 
   const promptIsEmail = prompt?.channel === 'email';
@@ -106,5 +122,5 @@ export function useReachOut(
     />
   );
 
-  return { reachOut, dialog };
+  return { reachOut, reachOutCompose, dialog };
 }

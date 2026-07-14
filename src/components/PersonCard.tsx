@@ -30,7 +30,7 @@ export function PersonCard({ person, reachedOut = false, onReachOut }: Props) {
 
   // Text/Call launch the native composer (with add-a-number-on-the-fly) and
   // only log + mark "reached out" when the launch actually succeeds.
-  const { reachOut, dialog } = useReachOut(person, onReachOut);
+  const { reachOut, reachOutCompose, dialog } = useReachOut(person, onReachOut);
 
   // Plan isn't a native channel — keep the existing "log a plan" behavior and
   // keep the card visible via onReachOut, matching the previous Today flow.
@@ -70,6 +70,7 @@ export function PersonCard({ person, reachedOut = false, onReachOut }: Props) {
           variant="outline"
           style={styles.action}
           onPress={() => reachOut('text')}
+          onLongPress={() => reachOutCompose('text')}
         />
         <Button
           label="Call"

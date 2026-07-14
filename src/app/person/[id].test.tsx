@@ -46,7 +46,7 @@ jest.mock('@/data/repository', () => ({
 
 // Reach-out is exercised in its own hook test; here it's inert.
 jest.mock('@/hooks/use-reach-out', () => ({
-  useReachOut: () => ({ reachOut: jest.fn(), dialog: null }),
+  useReachOut: () => ({ reachOut: jest.fn(), reachOutCompose: jest.fn(), dialog: null }),
 }));
 
 const mockPerson: Person = {

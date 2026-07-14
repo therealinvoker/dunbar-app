@@ -38,7 +38,7 @@ export default function PersonDetail() {
   const router = useRouter();
   const person = usePerson(id);
   const displayName = useDisplayName();
-  const { reachOut, dialog } = useReachOut(person);
+  const { reachOut, reachOutCompose, dialog } = useReachOut(person);
   // First-run "tap me" nudge on the circle badge under the name — hints it opens
   // the picker.
   const circleWiggle = useFirstRunWiggle();
@@ -315,6 +315,7 @@ export default function PersonDetail() {
           variant="outline"
           style={styles.action}
           onPress={() => reachOut('text')}
+          onLongPress={() => reachOutCompose('text')}
         />
         <Button
           label="Call"
