@@ -1,4 +1,4 @@
-import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { integer, real, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 
 import type { CircleKey } from '@/constants/theme';
 import type { Cadence, Channel, Touchpoint, TouchpointSource } from '@/data/types';
@@ -105,6 +105,23 @@ export const settings = sqliteTable('settings', {
 });
 
 /**
+ * On-device geocoding cache for calendar meet-up places. Each DISTINCT free-text
+ * `location` string is forward-geocoded ONCE (via `Location.geocodeAsync`) and
+ * its result stored here so the Where map never re-geocodes a place needlessly
+ * and stays inside Apple's geocoder rate limits. `status` records whether the
+ * lookup succeeded (`ok`, with lat/lng) or produced no result (`failed`, coords
+ * NULL) so failures can be retried only rarely. Keyed by the exact place string.
+ */
+export const placeCoords = sqliteTable('place_coords', {
+  location: text('location').primaryKey(),
+  lat: real('lat'),
+  lng: real('lng'),
+  status: text('status').$type<'ok' | 'failed'>().notNull(),
+  /** epoch ms the geocode attempt resolved — drives rare retry of failures */
+  geocodedAt: integer('geocoded_at').notNull(),
+});
+
+/**
  * The dynamic circle registry — the single source of truth for which circles
  * exist, their labels/colors/order, per-circle cadence, and optional soft
  * limit. Seeded with the built-in five (see `@/lib/circles`) and extended with
@@ -141,3 +158,5 @@ export type SuppressedIdentityRow = typeof suppressedIdentities.$inferSelect;
 export type SuppressedIdentityInsert = typeof suppressedIdentities.$inferInsert;
 export type DailySkipRow = typeof dailySkips.$inferSelect;
 export type DailySkipInsert = typeof dailySkips.$inferInsert;
+export type PlaceCoordRow = typeof placeCoords.$inferSelect;
+export type PlaceCoordInsert = typeof placeCoords.$inferInsert;

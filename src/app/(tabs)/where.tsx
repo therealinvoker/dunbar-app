@@ -1,6 +1,7 @@
+import { AppleMaps, GoogleMaps } from 'expo-maps';
 import { useRouter } from 'expo-router';
-import { useEffect, useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Platform, Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
   clamp,
@@ -17,9 +18,16 @@ import { Card } from '@/components/Card';
 import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
 import { CAL_CONNECTED_SETTING_KEY } from '@/data/repository';
-import { useCalendarMeetups, useSetting } from '@/hooks/use-dunbar-data';
+import { useCalendarMeetups, usePlaceCoords, useSetting } from '@/hooks/use-dunbar-data';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
+import { requestGeocode } from '@/lib/geocode-places';
+import { buildPlaceMarkers, markersCamera } from '@/lib/place-markers';
 import { locatedPlaces, placeLabel, whereEmptyState } from '@/lib/where-timeline';
+
+/** Fixed height for the map section above the timeline scrubber. */
+const MAP_HEIGHT = 200;
+/** Zoom used when the camera follows a single selected place. */
+const SELECTED_PLACE_ZOOM = 15;
 
 /** Horizontal inset so edge nodes and the thumb never clip the track bounds. */
 const TRACK_INSET = 18;
@@ -62,6 +70,53 @@ export default function Where() {
     [allMeetups, activePlace],
   );
   const n = meetups.length;
+
+  // Map: drop a pin for every place that has cached coordinates. Places that
+  // failed to geocode (or aren't geocoded yet) get no pin but still appear in
+  // the filter/timeline. Reuses the SAME place-filter state as the chips, so
+  // tapping a marker and tapping a chip drive one selection.
+  const placeCoords = usePlaceCoords();
+  const markers = useMemo(() => buildPlaceMarkers(places, placeCoords), [places, placeCoords]);
+  const selectPlace = (place?: string): void => {
+    if (!place) return;
+    setPlaceFilter(place === activePlace ? null : place);
+  };
+
+  // Lazily geocode any located places we don't have coordinates for yet, once
+  // the screen has its places. Fire-and-forget; the cache write bumps the store
+  // so `placeCoords` (and the markers) refresh as pins resolve.
+  useEffect(() => {
+    if (places.length > 0) requestGeocode(places);
+  }, [places]);
+
+  // Initial camera frames all pins; recomputed only for the first mount with
+  // markers (native cameraPosition is initial-only — selection uses the ref).
+  const initialCamera = useMemo(() => {
+    const cam = markersCamera(markers);
+    return cam
+      ? { coordinates: { latitude: cam.latitude, longitude: cam.longitude }, zoom: cam.zoom }
+      : undefined;
+  }, [markers]);
+
+  const selectedMarker = useMemo(
+    () => (activePlace ? markers.find((m) => m.location === activePlace) : undefined),
+    [activePlace, markers],
+  );
+
+  // Keep the map coherent with the scrubber: when a place is selected (via chip
+  // OR marker), pan/zoom the map to it. iOS 18+ (`setCameraPosition`); on Google
+  // Maps the same ref API applies once the Android build ships.
+  const appleMapRef = useRef<AppleMaps.MapView>(null);
+  const googleMapRef = useRef<GoogleMaps.MapView>(null);
+  useEffect(() => {
+    if (!selectedMarker) return;
+    const target = {
+      coordinates: { latitude: selectedMarker.lat, longitude: selectedMarker.lng },
+      zoom: SELECTED_PLACE_ZOOM,
+    };
+    if (Platform.OS === 'ios') appleMapRef.current?.setCameraPosition(target);
+    else if (Platform.OS === 'android') googleMapRef.current?.setCameraPosition(target);
+  }, [selectedMarker]);
 
   // Connected when the persisted connect marker is set OR any calendar meet-up
   // already exists (a returning user with pre-location touchpoints).
@@ -171,6 +226,48 @@ export default function Where() {
 
       {focused ? (
         <>
+          {markers.length > 0 ? (
+            <View style={styles.mapWrap}>
+              {Platform.OS === 'ios' ? (
+                <AppleMaps.View
+                  ref={appleMapRef}
+                  style={styles.map}
+                  cameraPosition={initialCamera}
+                  colorScheme={AppleMaps.MapColorScheme.AUTOMATIC}
+                  properties={{ isMyLocationEnabled: false, selectionEnabled: true }}
+                  uiSettings={{
+                    myLocationButtonEnabled: false,
+                    compassEnabled: false,
+                    scaleBarEnabled: false,
+                  }}
+                  markers={markers.map((m) => ({
+                    id: m.location,
+                    title: m.location,
+                    coordinates: { latitude: m.lat, longitude: m.lng },
+                    tintColor: m.location === activePlace ? c.accent : c.faint,
+                    systemImage: 'mappin.circle.fill',
+                  }))}
+                  onMarkerClick={(e) => selectPlace(e.id ?? e.title)}
+                />
+              ) : Platform.OS === 'android' ? (
+                <GoogleMaps.View
+                  ref={googleMapRef}
+                  style={styles.map}
+                  cameraPosition={initialCamera}
+                  colorScheme={GoogleMaps.MapColorScheme.FOLLOW_SYSTEM}
+                  properties={{ isMyLocationEnabled: false }}
+                  uiSettings={{ myLocationButtonEnabled: false }}
+                  markers={markers.map((m) => ({
+                    id: m.location,
+                    title: m.location,
+                    coordinates: { latitude: m.lat, longitude: m.lng },
+                  }))}
+                  onMarkerClick={(e) => selectPlace(e.id ?? e.title)}
+                />
+              ) : null}
+            </View>
+          ) : null}
+
           <View style={styles.focus}>
             <Card style={styles.card}>
               <Eyebrow style={styles.cardWhen}>{formatWhen(focused.when)}</Eyebrow>
@@ -275,6 +372,19 @@ const makeStyles = (c: Palette) =>
     subhead: {
       marginTop: 8,
       fontSize: 13,
+    },
+    mapWrap: {
+      height: MAP_HEIGHT,
+      marginTop: Spacing.md,
+      marginHorizontal: Spacing.xl,
+      borderRadius: Radius.lg,
+      borderWidth: 1,
+      borderColor: c.border,
+      overflow: 'hidden',
+      backgroundColor: c.surfaceAlt,
+    },
+    map: {
+      flex: 1,
     },
     focus: {
       flex: 1,

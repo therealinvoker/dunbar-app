@@ -14,6 +14,7 @@ import {
   listNewFriends,
   listNewPeople,
   listPeople,
+  listPlaceCoords,
   type CadenceDays,
   type DuplicateCluster,
   type InsightsData,
@@ -21,6 +22,7 @@ import {
 } from '@/data/repository';
 import { getConnectionOverlap } from '@/data/connection-insights';
 import { getVersion, subscribe } from '@/data/store';
+import type { PlaceCoordRow } from '@/data/schema';
 import type { NewFriend, Person } from '@/data/types';
 import { type ConnectionOverlap, EMPTY_OVERLAP } from '@/lib/connection-overlap';
 import { buildMeetups, type Meetup } from '@/lib/where-timeline';
@@ -187,4 +189,14 @@ const NO_MEETUPS: Meetup[] = [];
  */
 export function useCalendarMeetups(): Meetup[] {
   return useDbValue(async () => buildMeetups(await listCalendarMeetups()), NO_MEETUPS);
+}
+
+const NO_PLACE_COORDS: PlaceCoordRow[] = [];
+/**
+ * Cached on-device geocode results for meet-up places, reactive to imports and
+ * to the background geocoder writing new coordinates. Feeds the Where map's
+ * markers; the pure `buildPlaceMarkers` helper turns these into pins.
+ */
+export function usePlaceCoords(): PlaceCoordRow[] {
+  return useDbValue(listPlaceCoords, NO_PLACE_COORDS);
 }

@@ -99,6 +99,14 @@ CREATE TABLE IF NOT EXISTS settings (
   value TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS place_coords (
+  location TEXT PRIMARY KEY NOT NULL,
+  lat REAL,
+  lng REAL,
+  status TEXT NOT NULL,
+  geocoded_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS circles (
   key TEXT PRIMARY KEY NOT NULL,
   label TEXT NOT NULL,
@@ -163,5 +171,6 @@ DROP TABLE IF EXISTS settings;
 DROP TABLE IF EXISTS suppressed_identities;
 DROP TABLE IF EXISTS daily_skips;
 DROP TABLE IF EXISTS circles;
+DROP TABLE IF EXISTS place_coords;
 `);
 }

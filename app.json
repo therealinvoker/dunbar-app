@@ -57,6 +57,11 @@
     },
     "android": {
       "package": "com.dunbarapp.mobile",
+      "config": {
+        "googleMaps": {
+          "apiKey": "ANDROID_GOOGLE_MAPS_API_KEY_PLACEHOLDER__SET_BEFORE_ANDROID_BUILD"
+        }
+      },
       "adaptiveIcon": {
         "backgroundColor": "#F4EEE3",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
@@ -82,6 +87,9 @@
         {
           "android": {
             "usesCleartextTraffic": true
+          },
+          "ios": {
+            "deploymentTarget": "16.4"
           }
         }
       ],
@@ -118,7 +126,8 @@
           "photosPermission": "Dunbar attaches a photo you choose to the message you're sending your circle. Photos never leave your device except in the message you send."
         }
       ],
-      "expo-build-properties"
+      "expo-build-properties",
+      "expo-maps"
     ],
     "experiments": {
       "typedRoutes": true,

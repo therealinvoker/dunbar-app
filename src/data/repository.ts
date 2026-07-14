@@ -39,7 +39,7 @@ import {
 } from '@/lib/rhythm';
 import { BUILTIN_CIRCLES, orderedKeys } from '@/lib/circles';
 import type { MeetupTouchpoint } from '@/lib/where-timeline';
-import type { PersonRow, TouchpointRow } from '@/data/schema';
+import type { PersonRow, PlaceCoordRow, TouchpointRow } from '@/data/schema';
 
 /**
  * The categorical Cadence WORD for a number of days between reach-outs. Stored
@@ -3113,6 +3113,46 @@ export async function setSetting(key: string, value: string): Promise<void> {
 export async function deleteSetting(key: string): Promise<void> {
   if (!db) return;
   db.delete(schema.settings).where(eq(schema.settings.key, key)).run();
+}
+
+// --- Place geocoding cache -------------------------------------------------
+
+/**
+ * Every cached geocode result for calendar meet-up places (`ok` rows carry
+ * coordinates, `failed` rows don't). Empty on web / no-database. The Where map
+ * reads this to place markers and to decide which places still need geocoding.
+ */
+export async function listPlaceCoords(): Promise<PlaceCoordRow[]> {
+  if (!db) return [];
+  return db.select().from(schema.placeCoords).all();
+}
+
+/**
+ * Record the outcome of geocoding one place, keyed by its exact location string.
+ * Pass coordinates for a hit (`ok`) or `null` for a miss (`failed`); either way
+ * we stamp `geocodedAt` so a failed place is retried only rarely. Idempotent
+ * upsert — re-geocoding the same place overwrites the prior row. The write fires
+ * the SQLite change listener, so reactive readers (the map) refresh on their own.
+ */
+export async function savePlaceCoord(
+  location: string,
+  coords: { lat: number; lng: number } | null,
+): Promise<void> {
+  if (!db) return;
+  const row = {
+    location,
+    lat: coords?.lat ?? null,
+    lng: coords?.lng ?? null,
+    status: (coords ? 'ok' : 'failed') as 'ok' | 'failed',
+    geocodedAt: Date.now(),
+  };
+  db.insert(schema.placeCoords)
+    .values(row)
+    .onConflictDoUpdate({
+      target: schema.placeCoords.location,
+      set: { lat: row.lat, lng: row.lng, status: row.status, geocodedAt: row.geocodedAt },
+    })
+    .run();
 }
 
 /** Settings key holding the running count of invites the user has sent. */
