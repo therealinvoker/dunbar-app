@@ -86,6 +86,17 @@ describe('isVirtualLocation', () => {
     expect(isVirtualLocation('Detroit, MI 48226, USA')).toBe(false);
   });
 
+  it('should NOT flag a real address that merely CONTAINS a generic word', () => {
+    // These would be a regression that removes a real focused pin (its RED dot).
+    // Generic labels only count when they are essentially the whole location.
+    expect(isVirtualLocation('Remote Coffee, 12 Main St')).toBe(false);
+    expect(isVirtualLocation('Zoom Room Cafe, 400 Elm Ave')).toBe(false);
+    expect(isVirtualLocation('Phone Booth Bar, 55 King St W')).toBe(false);
+    expect(isVirtualLocation('Meet Fresh, 4600 No 3 Rd, Richmond')).toBe(false);
+    expect(isVirtualLocation('The Online Store, 88 Market St')).toBe(false);
+    expect(isGeocodableLocation('Remote Coffee, 12 Main St')).toBe(true);
+  });
+
   it('should be false for blank/nullish input', () => {
     expect(isVirtualLocation(undefined)).toBe(false);
     expect(isVirtualLocation(null)).toBe(false);

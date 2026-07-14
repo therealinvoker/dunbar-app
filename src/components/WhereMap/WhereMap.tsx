@@ -101,6 +101,11 @@ export type WhereMapProps = {
    * nearest located pins, so the map zooms out instead of sitting still.
    */
   followFallback?: CameraTarget;
+  /**
+   * Contrast color for the glyph inside the focused (red) annotation badge — the
+   * theme's white token, so the badge reads as a crisp filled RED dot on top.
+   */
+  focusedGlyphColor?: string;
 };
 
 function WhereMapInner({
@@ -111,6 +116,7 @@ function WhereMapInner({
   followMarker,
   followZoom,
   followFallback,
+  focusedGlyphColor = '#FFFFFF',
 }: WhereMapProps): React.ReactNode {
   const appleMapRef = useRef<AppleMapHandle>(null);
   const googleMapRef = useRef<GoogleMapHandle>(null);
@@ -211,12 +217,13 @@ function WhereMapInner({
           id: m.location,
           title: m.location,
           coordinates: { latitude: m.lat, longitude: m.lng },
-          // No SF Symbol on annotations; render a solid dot in the focused color
-          // (same inner-circle hue as before). It lives in the annotations layer so
-          // it always paints above the muted base pins.
+          // Annotations honor `backgroundColor` (the RoundedRectangle fill) — NOT
+          // `tintColor` — so the RED inner-circle hue must ride on backgroundColor.
+          // A contrasting white glyph makes the red badge unmistakable. It lives in
+          // the annotations layer, so it always paints above the muted base pins.
           backgroundColor: m.color,
           text: '●',
-          textColor: m.color,
+          textColor: focusedGlyphColor,
         }))}
         onMarkerClick={(e: { id?: string; title?: string }) =>
           handleMarkerClick(e.id ?? e.title ?? '')

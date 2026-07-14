@@ -348,6 +348,7 @@ export default function Where() {
                 followMarker={followMarker}
                 followZoom={SELECTED_PLACE_ZOOM}
                 followFallback={followFallback}
+                focusedGlyphColor={c.white}
               />
             ) : null}
 

@@ -83,47 +83,68 @@ export function isPlaceholderLocation(location: string | null | undefined): bool
 }
 
 /**
- * Conferencing hosts / product names that mark a location as a VIRTUAL meeting.
- * Matched case-insensitively as substrings of the (decoded) location text.
+ * Conferencing DOMAINS — unambiguous host tokens (they contain a dot / product
+ * host), so they're safe to match anywhere in the (decoded) location text.
  */
-const VIRTUAL_HOSTS = [
+const VIRTUAL_DOMAINS = [
   'zoom.us',
-  'zoom',
   'meet.google.com',
-  'google meet',
-  'hangouts',
   'teams.microsoft',
-  'microsoft teams',
-  'teams meeting',
-  'webex',
-  'gotomeeting',
-  'gotomeet',
-  'bluejeans',
-  'whereby',
-  'chime',
-  'skype',
+  'teams.live.com',
+  'webex.com',
+  'gotomeeting.com',
+  'gotomeet.me',
+  'bluejeans.com',
+  'whereby.com',
+  'meet.jit.si',
+  'chime.aws',
+  'skype.com',
 ];
 
 /**
- * Generic "not a physical place" keywords. Kept specific (e.g. "video call",
- * "conference call") rather than bare words like "call" to avoid matching real
- * street/venue names.
+ * Multi-word conferencing / "not a physical place" PHRASES. Specific enough that
+ * finding them anywhere in the text reliably means a virtual meeting (they won't
+ * appear inside a real street or venue name).
  */
-const VIRTUAL_KEYWORDS = [
-  'online',
-  'virtual',
-  'remote',
+const VIRTUAL_PHRASES = [
+  'google meet',
+  'microsoft teams',
+  'teams meeting',
   'video call',
-  'videocall',
   'video conference',
-  'phone',
+  'conference call',
   'dial-in',
   'dial in',
-  'dialin',
-  'conference call',
   'call-in',
   'webinar',
 ];
+
+/**
+ * Generic single-word labels / product names that mark a virtual meeting ONLY
+ * when they make up essentially the WHOLE location (e.g. "Online", "Zoom",
+ * "Remote"). We deliberately do NOT substring-match these: a real address that
+ * merely contains such a word (e.g. "Remote Coffee, 12 Main St", a venue named
+ * "Zoom Room") must keep its pin. Compared against the letters-only compaction
+ * of the location, so "Dial-in" / "video-call" style single tokens still match.
+ */
+const VIRTUAL_WHOLE_WORDS = new Set([
+  'online',
+  'virtual',
+  'remote',
+  'phone',
+  'dialin',
+  'videocall',
+  'webinar',
+  'zoom',
+  'webex',
+  'skype',
+  'hangouts',
+  'gotomeeting',
+  'bluejeans',
+  'whereby',
+  'meet',
+  'teams',
+]);
 
 /** True when the string is essentially a phone / dial-in number (no letters, ≥7 digits). */
 function isPhoneNumberLike(raw: string): boolean {
@@ -139,6 +160,11 @@ function isPhoneNumberLike(raw: string): boolean {
  * remote" label, or a pure phone/dial-in number. Such values must never be sent
  * to the geocoder (an arbitrary string can resolve to a bogus physical hit, e.g.
  * a Zoom URL landing in "Detroit, MI") and must never produce a map pin.
+ *
+ * Matching is deliberately conservative for GENERIC words: a real address that
+ * merely contains "phone"/"remote"/"meet"/etc. stays geocodable (and thus can
+ * still be the focused RED pin) — only URLs, conferencing domains, specific
+ * phrases, phone numbers, or a whole-location generic label count as virtual.
  */
 export function isVirtualLocation(location: string | null | undefined): boolean {
   if (!location) return false;
@@ -149,9 +175,14 @@ export function isVirtualLocation(location: string | null | undefined): boolean 
   if (/https?:\/\//i.test(lower)) return true;
   if (/\bwww\.[a-z0-9-]+\.[a-z]{2,}/i.test(lower)) return true;
   if (/[a-z0-9-]+\.[a-z]{2,}\/\S*/i.test(lower)) return true;
-  if (VIRTUAL_HOSTS.some((h) => lower.includes(h))) return true;
-  if (VIRTUAL_KEYWORDS.some((k) => lower.includes(k))) return true;
+  // Unambiguous conferencing domains + multi-word phrases can match anywhere.
+  if (VIRTUAL_DOMAINS.some((d) => lower.includes(d))) return true;
+  if (VIRTUAL_PHRASES.some((p) => lower.includes(p))) return true;
+  // Pure phone / dial-in number.
   if (isPhoneNumberLike(raw)) return true;
+  // Generic single-word labels only when they ARE the whole location.
+  const compact = lower.replace(/[^a-z]/g, '');
+  if (VIRTUAL_WHOLE_WORDS.has(compact)) return true;
   return false;
 }
 
