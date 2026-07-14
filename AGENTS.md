@@ -25,5 +25,8 @@ npx tsc --noEmit
 npx expo export --platform ios --output-dir /tmp/dunbar-export
 ```
 
+## Publishing / OTA
+- **iOS only for now.** When publishing OTA updates (`eas update`), publish to iOS only. Do **not** run Android OTA publishes until this note is removed.
+
 ## Stubs (DO NOT ATTEMPT TO FIX)
 - **Apple Authentication:** Intentionally stubbed. Do not attempt to implement unless explicitly asked by the user with provided credentials. (Gmail was removed — the app is Google Calendar + contacts only; do not re-add Gmail.)
