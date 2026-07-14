@@ -280,7 +280,7 @@ export default function Where() {
                   {focused.descriptions.length > 0 ? (
                     <Body
                       style={[styles.cardLine, styles.description, mapText]}
-                      numberOfLines={2}
+                      numberOfLines={1}
                       ellipsizeMode="tail">
                       {focused.descriptions.join(' · ')}
                     </Body>
