@@ -28,6 +28,29 @@ export type Meetup = {
   people: MeetupPerson[];
 };
 
+/** Shown in place of a real location for meet-ups whose event had no place. */
+export const UNKNOWN_PLACE_LABEL = 'Place not set';
+
+/** The place to show for a meet-up, falling back to a placeholder when unset. */
+export function placeLabel(meetup: Pick<Meetup, 'location'>): string {
+  return meetup.location ?? UNKNOWN_PLACE_LABEL;
+}
+
+/**
+ * Which empty state (if any) the Where screen should show. A connected user
+ * with meet-ups always sees the timeline (`null`), even before any locations
+ * backfill. Only a genuinely-not-connected user gets the "connect" CTA.
+ */
+export type WhereEmptyState = 'not-connected' | 'no-meetups';
+
+export function whereEmptyState(args: {
+  connected: boolean;
+  meetupCount: number;
+}): WhereEmptyState | null {
+  if (args.meetupCount > 0) return null;
+  return args.connected ? 'no-meetups' : 'not-connected';
+}
+
 /** Trim a raw location and collapse empties to undefined. */
 function cleanLocation(location?: string | null): string | undefined {
   const trimmed = location?.trim();

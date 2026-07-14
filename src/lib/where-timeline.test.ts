@@ -1,5 +1,11 @@
 /// <reference types="jest" />
-import { buildMeetups, type MeetupTouchpoint } from './where-timeline';
+import {
+  buildMeetups,
+  placeLabel,
+  UNKNOWN_PLACE_LABEL,
+  whereEmptyState,
+  type MeetupTouchpoint,
+} from './where-timeline';
 
 const ana = { id: 'p1', name: 'Ana Reyes', initials: 'AR' };
 const ben = { id: 'p2', name: 'Ben Ortiz', initials: 'BO' };
@@ -133,5 +139,56 @@ describe('buildMeetups', () => {
 
     expect(rows).toEqual(snapshot);
     expect(rows).toHaveLength(1);
+  });
+
+  it('should still include a location-less meet-up in the timeline', () => {
+    const rows: MeetupTouchpoint[] = [
+      { occurredAt: JAN_2_10AM, location: undefined, person: ana },
+    ];
+
+    const result = buildMeetups(rows);
+
+    expect(result).toHaveLength(1);
+    expect(result[0].location).toBeUndefined();
+  });
+});
+
+describe('placeLabel', () => {
+  it('should return the real location when set', () => {
+    const label = placeLabel({ location: 'Blue Bottle' });
+
+    expect(label).toBe('Blue Bottle');
+  });
+
+  it('should return the placeholder for a location-less meet-up', () => {
+    const label = placeLabel({ location: undefined });
+
+    expect(label).toBe(UNKNOWN_PLACE_LABEL);
+  });
+});
+
+describe('whereEmptyState', () => {
+  it('should show no empty state when there are meet-ups, even without locations', () => {
+    const state = whereEmptyState({ connected: true, meetupCount: 3 });
+
+    expect(state).toBeNull();
+  });
+
+  it('should show the connect CTA only when not connected and no meet-ups', () => {
+    const state = whereEmptyState({ connected: false, meetupCount: 0 });
+
+    expect(state).toBe('not-connected');
+  });
+
+  it('should show the no-meet-ups message when connected but empty', () => {
+    const state = whereEmptyState({ connected: true, meetupCount: 0 });
+
+    expect(state).toBe('no-meetups');
+  });
+
+  it('should never show the connect CTA once meet-ups exist', () => {
+    const state = whereEmptyState({ connected: false, meetupCount: 2 });
+
+    expect(state).toBeNull();
   });
 });

@@ -16,9 +16,10 @@ import { Avatar } from '@/components/Avatar';
 import { Card } from '@/components/Card';
 import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
 import { type Palette, Spacing } from '@/constants/theme';
-import { useCalendarMeetups } from '@/hooks/use-dunbar-data';
+import { CAL_CONNECTED_SETTING_KEY } from '@/data/repository';
+import { useCalendarMeetups, useSetting } from '@/hooks/use-dunbar-data';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
-import type { Meetup } from '@/lib/where-timeline';
+import { placeLabel, whereEmptyState } from '@/lib/where-timeline';
 
 /** Horizontal inset so edge nodes and the thumb never clip the track bounds. */
 const TRACK_INSET = 18;
@@ -43,11 +44,19 @@ export default function Where() {
   const insets = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
 
-  // Only meet-ups with a known place feed the "where you were" timeline; the
-  // rest have no point to put on the map of your movements.
+  // Every calendar meet-up feeds the timeline — including ones whose place isn't
+  // known yet (locations backfill on the next calendar re-sync). A connected
+  // user therefore sees their timeline immediately instead of a false "connect"
+  // prompt; unlocated meet-ups just render a placeholder place label.
   const meetups = useCalendarMeetups();
-  const located = useMemo<Meetup[]>(() => meetups.filter((m) => !!m.location), [meetups]);
-  const n = located.length;
+  const n = meetups.length;
+  const hasUnlocated = useMemo(() => meetups.some((m) => !m.location), [meetups]);
+
+  // Connected when the persisted connect marker is set OR any calendar meet-up
+  // already exists (a returning user with pre-location touchpoints).
+  const calConnectedSetting = useSetting(CAL_CONNECTED_SETTING_KEY) !== undefined;
+  const connected = calConnectedSetting || n > 0;
+  const emptyState = whereEmptyState({ connected, meetupCount: n });
 
   // The same JS renders a longer, taller scrubber in landscape; the app is
   // portrait-locked today, so this only takes effect once a future native build
@@ -108,7 +117,7 @@ export default function Where() {
   }));
 
   const idx = Math.min(focusedIndex, Math.max(0, n - 1));
-  const focused = n > 0 ? located[idx] : undefined;
+  const focused = n > 0 ? meetups[idx] : undefined;
 
   return (
     <View style={[styles.root, { paddingTop: insets.top + Spacing.lg }]}>
@@ -127,7 +136,9 @@ export default function Where() {
           <View style={styles.focus}>
             <Card style={styles.card}>
               <Eyebrow style={styles.cardWhen}>{formatWhen(focused.when)}</Eyebrow>
-              <Title style={styles.place}>{focused.location}</Title>
+              <Title style={[styles.place, !focused.location && styles.placeUnknown]}>
+                {placeLabel(focused)}
+              </Title>
               <Muted style={styles.withLabel}>
                 {focused.people.length === 1 ? 'With' : `With ${focused.people.length} people`}
               </Muted>
@@ -160,9 +171,9 @@ export default function Where() {
                     strokeWidth={2}
                     strokeLinecap="round"
                   />
-                  {located.map((m, i) => (
+                  {meetups.map((m, i) => (
                     <Circle
-                      key={`${m.when}-${m.location}`}
+                      key={`${m.when}-${m.location ?? 'none'}`}
                       cx={posX(i)}
                       cy={scrubHeight / 2}
                       r={nodeRadius}
@@ -188,16 +199,21 @@ export default function Where() {
             </GestureDetector>
             {n > 1 ? (
               <View style={[styles.axis, { width: trackWidth }]}>
-                <Muted>{formatShort(located[0].when)}</Muted>
-                <Muted>{formatShort(located[n - 1].when)}</Muted>
+                <Muted>{formatShort(meetups[0].when)}</Muted>
+                <Muted>{formatShort(meetups[n - 1].when)}</Muted>
               </View>
+            ) : null}
+            {hasUnlocated ? (
+              <Muted style={styles.syncNote}>Places fill in as your calendar re-syncs.</Muted>
             ) : null}
           </View>
         </>
       ) : (
         <View style={styles.empty}>
           <Muted style={styles.emptyText}>
-            Connect Google Calendar to see where you&apos;ve met people.
+            {emptyState === 'no-meetups'
+              ? "No meet-ups yet — once you share calendar events with people, they'll show up here."
+              : 'Connect Google Calendar to see where you\u2019ve met people.'}
           </Muted>
         </View>
       )}
@@ -237,6 +253,10 @@ const makeStyles = (c: Palette) =>
       fontSize: 20,
       marginTop: 2,
     },
+    placeUnknown: {
+      color: c.faint,
+      fontStyle: 'italic',
+    },
     withLabel: {
       marginTop: 6,
     },
@@ -269,6 +289,11 @@ const makeStyles = (c: Palette) =>
       flexDirection: 'row',
       justifyContent: 'space-between',
       marginTop: 2,
+    },
+    syncNote: {
+      marginTop: Spacing.sm,
+      textAlign: 'center',
+      fontSize: 11.5,
     },
     empty: {
       flex: 1,
