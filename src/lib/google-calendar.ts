@@ -92,7 +92,7 @@ function meetingsFromEvents(events: Json[], self: string): CalendarMeeting[] {
 
 export type GoogleCalendarProgress = (fraction: number) => void;
 
-export type GoogleCalendarResult = { newMeetings: number; people: number };
+export type GoogleCalendarResult = { newMeetings: number; people: number; email: string };
 
 /** Pull Google Calendar meetings and fold attendees into the graph. */
 export async function importGoogleCalendar(
@@ -115,5 +115,5 @@ export async function importGoogleCalendar(
 
   const { newMeetings, affectedEmails } = await recordCalendarMeetings(meetings);
   await recomputeCalendarPeople(affectedEmails);
-  return { newMeetings, people: affectedEmails.length };
+  return { newMeetings, people: affectedEmails.length, email: self };
 }

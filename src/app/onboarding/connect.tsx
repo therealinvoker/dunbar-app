@@ -6,15 +6,27 @@ import { ActivityIndicator, Linking, Pressable, StyleSheet, Text, View } from 'r
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Button } from '@/components/Button';
+import { CalendarConnectedMenu } from '@/components/CalendarConnectedMenu';
 import { Card } from '@/components/Card';
 import { DisconnectCalendarDialog } from '@/components/DisconnectCalendarDialog';
 import { Screen } from '@/components/Screen';
 import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
-import { CAL_CONNECTED_SETTING_KEY, disconnectCalendar, setSetting } from '@/data/repository';
+import {
+  CAL_CONNECTED_SETTING_KEY,
+  disconnectCalendar,
+  getSetting,
+  setSetting,
+} from '@/data/repository';
 import { useSetting } from '@/hooks/use-dunbar-data';
 import { showSuccessToast } from '@/hooks/use-success-toast';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
+import {
+  addOrUpdateCalendarAccount,
+  calendarAccountsSubtitle,
+  parseCalendarAccounts,
+  serializeCalendarAccounts,
+} from '@/lib/calendar-accounts';
 import { startCalendarImport, useCalendarSync } from '@/lib/calendar-sync';
 import { GOOGLE_CALENDAR_CLIENT, GOOGLE_DISCOVERY } from '@/lib/gmail';
 import { importGoogleCalendar } from '@/lib/google-calendar';
@@ -178,6 +190,7 @@ export default function Connect() {
     social: false,
   });
   const [showCalDisconnect, setShowCalDisconnect] = useState(false);
+  const [showCalMenu, setShowCalMenu] = useState(false);
 
   const setOne = (key: ConnectKey, s: Status, msg?: string) => {
     setStatus((prev) => ({ ...prev, [key]: s }));
@@ -207,6 +220,10 @@ export default function Connect() {
       scopes: GOOGLE_CALENDAR_CLIENT.scopes,
       redirectUri: CALENDAR_REDIRECT_URI,
       usePKCE: true,
+      // Always show the account picker so a different account can be chosen for
+      // "Add another" / "Refresh" (Google otherwise silently reuses the last
+      // account). First connect just picks the single account — still works.
+      extraParams: { prompt: 'select_account' },
     },
     GOOGLE_DISCOVERY,
   );
@@ -241,8 +258,13 @@ export default function Connect() {
           result.people > 0
             ? `Sorted ${result.people} people from your meetings`
             : 'Connected — no frequent meeting contacts yet';
-        setOne('cal_gmail', 'connected', msg);
-        void setSetting(CAL_GOOGLE_KEY, msg);
+        // Add-or-update this account in the connected list (read fresh so a
+        // sequential "Add another" sees the just-persisted account), then show
+        // a subtitle that reflects every connected account.
+        const existing = parseCalendarAccounts(await getSetting(CAL_GOOGLE_KEY));
+        const accounts = addOrUpdateCalendarAccount(existing, { email: result.email, message: msg });
+        void setSetting(CAL_GOOGLE_KEY, serializeCalendarAccounts(accounts));
+        setOne('cal_gmail', 'connected', calendarAccountsSubtitle(accounts) ?? msg);
         rescoreInBackground();
       } catch {
         setOne('cal_gmail', 'idle', "Couldn't read your calendar — tap to retry");
@@ -315,13 +337,14 @@ export default function Connect() {
   // settings (the in-memory status resets each mount). The live session status
   // wins while connecting/connected; otherwise we fall back to the saved marker.
   const calGoogleSaved = useSetting(CAL_GOOGLE_KEY);
-  const googleStatus = (key: ConnectKey, saved?: string): Status => {
+  const calAccounts = parseCalendarAccounts(calGoogleSaved);
+  const googleStatus = (key: ConnectKey): Status => {
     const s = status[key];
     if (s === 'connecting' || s === 'connected') return s;
-    return saved ? 'connected' : s;
+    return calAccounts.length > 0 ? 'connected' : s;
   };
-  const googleMessage = (key: ConnectKey, saved?: string): string | undefined =>
-    messages[key] ?? saved;
+  const googleMessage = (key: ConnectKey): string | undefined =>
+    messages[key] ?? calendarAccountsSubtitle(calAccounts);
 
   const statusFor = (key: ConnectKey): Status =>
     key === 'cal_iphone'
@@ -329,7 +352,7 @@ export default function Connect() {
       : key === 'contacts'
         ? contactsStatus
         : key === 'cal_gmail'
-          ? googleStatus('cal_gmail', calGoogleSaved)
+          ? googleStatus('cal_gmail')
           : interestStatus(key) ?? status[key];
   const messageFor = (key: ConnectKey): string | undefined =>
     key === 'cal_iphone'
@@ -337,7 +360,7 @@ export default function Connect() {
       : key === 'contacts'
         ? contactsMessage
         : key === 'cal_gmail'
-          ? googleMessage('cal_gmail', calGoogleSaved)
+          ? googleMessage('cal_gmail')
           : messages[key];
 
   // Disconnect is local-only: the Calendar OAuth token was used once and never
@@ -353,17 +376,25 @@ export default function Connect() {
     );
   };
 
+  // Kick off the Calendar OAuth (shared by first-connect, "Add another", and
+  // "Refresh"). Success is handled by the calResponse effect above, which
+  // imports and records the account into the connected list.
+  const startCalendarOAuth = () => {
+    if (!calRequest) return;
+    setOne('cal_gmail', 'connecting', 'Opening Google…');
+    void calPrompt();
+  };
+
   const handlePress = async (key: ConnectKey) => {
     switch (key) {
       case 'cal_gmail':
-        // A connected row taps into disconnect; otherwise start the OAuth flow.
+        // A connected row opens the account menu (Add another / Refresh /
+        // Disconnect); otherwise start the first-connect OAuth flow.
         if (statusFor('cal_gmail') === 'connected') {
-          setShowCalDisconnect(true);
+          setShowCalMenu(true);
           return;
         }
-        if (!calRequest) return;
-        setOne('cal_gmail', 'connecting', 'Opening Google…');
-        void calPrompt();
+        startCalendarOAuth();
         return;
       case 'cal_iphone':
         // Durable + non-blocking: continues in the background if the app closes.
@@ -533,6 +564,23 @@ export default function Connect() {
           }}
         />
       </View>
+
+      <CalendarConnectedMenu
+        visible={showCalMenu}
+        onAddAnother={() => {
+          setShowCalMenu(false);
+          startCalendarOAuth();
+        }}
+        onRefresh={() => {
+          setShowCalMenu(false);
+          startCalendarOAuth();
+        }}
+        onDisconnect={() => {
+          setShowCalMenu(false);
+          setShowCalDisconnect(true);
+        }}
+        onCancel={() => setShowCalMenu(false)}
+      />
 
       <DisconnectCalendarDialog
         visible={showCalDisconnect}
