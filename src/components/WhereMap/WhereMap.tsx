@@ -183,10 +183,17 @@ function WhereMapInner({
     onMarkerClick(place);
   };
 
-  // Apple Maps has no per-marker z-order prop, so the focused pin is rendered in a
-  // SEPARATE annotations layer (SwiftUI composites it above the markers layer) to
-  // guarantee it paints on top; the rest are plain markers. Android keeps one
-  // markers layer and lifts the focused pin via zIndex.
+  // Apple Maps (this expo-maps version) exposes NO z-order prop for markers OR
+  // annotations (only Google markers have `zIndex`), and MapKit reorders overlapping
+  // views by its own heuristics — so the focused pin CANNOT be forced above an
+  // overlapping neighbor from JS/OTA. We keep every pin visible (no hide/offset) and
+  // render the focused one red + enlarged in a separate annotations layer as the best
+  // available distinction. Guaranteed on-top needs a NATIVE change (next native build):
+  // expose `displayPriority`/`zPriority` on the Apple annotation (via a UIKit MKMapView
+  // representable setting `MKAnnotationView.zPriority = .max` / `displayPriority = .required`
+  // for the focused pin), or programmatically SELECT the focused annotation natively
+  // (MapKit draws the selected annotation above overlaps) WITHOUT emitting the JS
+  // onAnnotationClick echo that would re-pollute the search field.
   const { base: baseMarkers, focused: focusedMarkers } = useMemo(
     () => partitionFocusedMarkers(markers),
     [markers],
@@ -219,11 +226,11 @@ function WhereMapInner({
           title: m.location,
           // The native annotation view is a RoundedRectangle(fill: backgroundColor)
           // sized to its glyph, with the glyph drawn in textColor on top. There is
-          // no z-order/displayPriority prop, and MapKit can still reorder OVERLAPPING
-          // views — so to guarantee the focused pin reads as on top we (a) drop any
-          // muted base pin sharing this coord (see partitionFocusedMarkers) and (b)
-          // make this badge dominate: a LARGE red (inner-circle) circle glyph on a
-          // white background, so the white shows as a ring/halo around the red fill.
+          // no z-order/displayPriority prop and MapKit can reorder OVERLAPPING views,
+          // so we can't force this above a neighbor from JS — we make it DOMINATE
+          // instead: a LARGE red (inner-circle) circle glyph on a white background,
+          // so the white reads as a ring/halo around the red fill and it's clearly
+          // bigger than the muted mappin pins. (All neighbor pins stay visible.)
           coordinates: { latitude: m.lat, longitude: m.lng },
           backgroundColor: focusedRingColor,
           text: '⬤',
