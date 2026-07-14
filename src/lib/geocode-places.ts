@@ -13,7 +13,7 @@ import * as Location from 'expo-location';
 
 import { listPlaceCoords, savePlaceCoord } from '@/data/repository';
 import { mapWithConcurrency } from '@/lib/async-pool';
-import { placesNeedingGeocode, RETRY_FAILED_AFTER_MS } from '@/lib/place-markers';
+import { isUsableCoord, placesNeedingGeocode, RETRY_FAILED_AFTER_MS } from '@/lib/place-markers';
 
 /**
  * Apple's CLGeocoder expects requests one at a time and throttles bursts, so we
@@ -31,9 +31,9 @@ function delay(ms: number): Promise<void> {
 async function geocodeOne(location: string): Promise<void> {
   try {
     const results = await Location.geocodeAsync(location);
-    const hit = results.find(
-      (r) => Number.isFinite(r.latitude) && Number.isFinite(r.longitude),
-    );
+    // Reject non-finite and Null-Island (0,0) results — the geocoder returns the
+    // latter for unresolved/placeholder queries, which would drop a bogus pin.
+    const hit = results.find((r) => isUsableCoord(r.latitude, r.longitude));
     if (hit) {
       await savePlaceCoord(location, { lat: hit.latitude, lng: hit.longitude });
     } else {

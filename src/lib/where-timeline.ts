@@ -6,6 +6,7 @@
  */
 
 import { decodeHtmlEntities } from './html-entities';
+import { isPlaceholderLocation } from './place-markers';
 
 export type MeetupPerson = {
   id: string;
@@ -129,7 +130,8 @@ function cleanDescription(description?: string | null): string | undefined {
 export function locatedPlaces(meetups: readonly Pick<Meetup, 'location'>[]): string[] {
   const seen = new Set<string>();
   for (const m of meetups) {
-    if (m.location) seen.add(m.location);
+    // Placeholder / non-location values (TBD, N/A, …) never become map places.
+    if (m.location && !isPlaceholderLocation(m.location)) seen.add(m.location);
   }
   return [...seen].sort((a, z) => a.localeCompare(z));
 }

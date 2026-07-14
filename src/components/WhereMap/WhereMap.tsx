@@ -2,7 +2,7 @@ import { Component, type ErrorInfo, type ReactNode, useEffect, useMemo, useRef }
 import { Platform, StyleSheet, View, type ViewStyle } from 'react-native';
 
 import { type Palette } from '@/constants/theme';
-import { type PlaceMarker } from '@/lib/place-markers';
+import { isUsableCoord, type PlaceMarker } from '@/lib/place-markers';
 
 type ExpoMapsModule = {
   AppleMaps?: {
@@ -108,6 +108,8 @@ function WhereMapInner({
 
   useEffect(() => {
     if (!followMarker) return;
+    // Never animate the camera to a non-finite / Null-Island (0,0) target.
+    if (!isUsableCoord(followMarker.lat, followMarker.lng)) return;
     const target: CameraTarget = {
       coordinates: { latitude: followMarker.lat, longitude: followMarker.lng },
       zoom: followZoom,

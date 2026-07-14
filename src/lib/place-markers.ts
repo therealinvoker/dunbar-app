@@ -44,6 +44,49 @@ export type MapCamera = {
 /** Default window before a `failed` geocode is worth retrying (7 days). */
 export const RETRY_FAILED_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 
+/**
+ * Placeholder / non-location tokens (normalized: lowercased, dots + spaces
+ * stripped) that must never be geocoded or pinned — e.g. "TBD", "T.B.D.", "TBA",
+ * "N/A", "unknown", "-". A meet-up with one of these still shows in the timeline,
+ * it just has no map pin and the camera won't jump to it.
+ */
+const PLACEHOLDER_LOCATIONS = new Set(['tbd', 'tba', 'na', 'n/a', 'unknown', '-']);
+
+/** Coordinates within this many degrees of 0,0 are treated as the Null Island bug. */
+const NULL_ISLAND_EPS = 1e-4;
+
+/**
+ * True when a location string is a placeholder / "no real place" value: blank,
+ * whitespace-only, or a known token (TBD/TBA/N/A/unknown/-). Such values must not
+ * be geocoded and must not produce a marker.
+ */
+export function isPlaceholderLocation(location: string | null | undefined): boolean {
+  if (!location) return true;
+  const normalized = location.trim().toLowerCase();
+  if (normalized === '') return true;
+  const compact = normalized.replace(/[.\s]/g, '');
+  if (compact === '') return true;
+  return PLACEHOLDER_LOCATIONS.has(compact) || PLACEHOLDER_LOCATIONS.has(normalized);
+}
+
+/**
+ * True when a coordinate pair is safe to pin/follow: both finite numbers and not
+ * effectively (0, 0). Guards against geocoders that resolve an unknown place to
+ * Null Island and against already-cached bad (0,0) rows in `place_coords`.
+ */
+export function isUsableCoord(
+  lat: number | null | undefined,
+  lng: number | null | undefined,
+): boolean {
+  return (
+    typeof lat === 'number' &&
+    typeof lng === 'number' &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    !(Math.abs(lat) < NULL_ISLAND_EPS && Math.abs(lng) < NULL_ISLAND_EPS)
+  );
+}
+
 const MIN_ZOOM = 2;
 const MAX_ZOOM = 16;
 /** Zoom used for a single (or coincident) marker where there's no span to fit. */
@@ -77,6 +120,8 @@ export function placesNeedingGeocode(
   for (const place of places) {
     if (seen.has(place)) continue;
     seen.add(place);
+    // Never send placeholder / non-location strings (TBD, N/A, …) to the geocoder.
+    if (isPlaceholderLocation(place)) continue;
     const entry = byLocation.get(place);
     if (!entry) {
       out.push(place);
@@ -108,14 +153,16 @@ export function buildPlaceMarkers(
   for (const place of places) {
     if (seen.has(place)) continue;
     seen.add(place);
+    // Placeholder / non-location strings never get a pin.
+    if (isPlaceholderLocation(place)) continue;
     const entry = byLocation.get(place);
     if (
       entry &&
       entry.status === 'ok' &&
       typeof entry.lat === 'number' &&
       typeof entry.lng === 'number' &&
-      Number.isFinite(entry.lat) &&
-      Number.isFinite(entry.lng)
+      // Reject non-finite and Null-Island (0,0) coords, including bad cached rows.
+      isUsableCoord(entry.lat, entry.lng)
     ) {
       const marker: PlaceMarker = { location: place, lat: entry.lat, lng: entry.lng };
       if (focus) {

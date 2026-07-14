@@ -230,6 +230,17 @@ describe('buildMeetups', () => {
     expect(result[0].descriptions).toEqual([]);
   });
 
+  it('should keep a meet-up whose location is a placeholder (still scrubbable)', () => {
+    const rows: MeetupTouchpoint[] = [
+      { occurredAt: JAN_2_10AM, location: 'TBD', title: 'Coffee', person: ana },
+    ];
+
+    const result = buildMeetups(rows);
+
+    expect(result).toHaveLength(1);
+    expect(result[0].location).toBe('TBD');
+  });
+
   it('should HTML-decode entities in location, title, and description', () => {
     const rows: MeetupTouchpoint[] = [
       {
@@ -268,6 +279,17 @@ describe('locatedPlaces', () => {
 
   it('should ignore location-less meet-ups', () => {
     const result = locatedPlaces([{ location: 'Cafe' }, { location: undefined }]);
+
+    expect(result).toEqual(['Cafe']);
+  });
+
+  it('should exclude placeholder locations like TBD / N/A / -', () => {
+    const result = locatedPlaces([
+      { location: 'Cafe' },
+      { location: 'TBD' },
+      { location: 'N/A' },
+      { location: '-' },
+    ]);
 
     expect(result).toEqual(['Cafe']);
   });

@@ -1,6 +1,8 @@
 /// <reference types="jest" />
 import {
   buildPlaceMarkers,
+  isPlaceholderLocation,
+  isUsableCoord,
   markersCamera,
   placesNeedingGeocode,
   RETRY_FAILED_AFTER_MS,
@@ -16,6 +18,48 @@ function ok(location: string, lat: number, lng: number, geocodedAt = NOW): Cache
 function failed(location: string, geocodedAt = NOW): CachedPlaceCoord {
   return { location, lat: null, lng: null, status: 'failed', geocodedAt };
 }
+
+describe('isPlaceholderLocation', () => {
+  it('should treat blank and whitespace-only values as placeholders', () => {
+    expect(isPlaceholderLocation(undefined)).toBe(true);
+    expect(isPlaceholderLocation(null)).toBe(true);
+    expect(isPlaceholderLocation('')).toBe(true);
+    expect(isPlaceholderLocation('   ')).toBe(true);
+  });
+
+  it('should treat known placeholder tokens as placeholders, case/format-insensitively', () => {
+    const tokens = ['TBD', 'tbd', 'T.B.D.', 'N/A', 'n/a', 'TBA', 'unknown', '-'];
+
+    for (const token of tokens) {
+      expect(isPlaceholderLocation(token)).toBe(true);
+    }
+  });
+
+  it('should treat a real place as geocodable', () => {
+    expect(isPlaceholderLocation('Blue Bottle Coffee')).toBe(false);
+    expect(isPlaceholderLocation('123 Main St, Vancouver')).toBe(false);
+  });
+});
+
+describe('isUsableCoord', () => {
+  it('should reject null, undefined, and non-finite coordinates', () => {
+    expect(isUsableCoord(null, null)).toBe(false);
+    expect(isUsableCoord(undefined, undefined)).toBe(false);
+    expect(isUsableCoord(Number.NaN, 5)).toBe(false);
+    expect(isUsableCoord(5, Number.POSITIVE_INFINITY)).toBe(false);
+  });
+
+  it('should reject Null-Island (0,0) and near-zero coordinates', () => {
+    expect(isUsableCoord(0, 0)).toBe(false);
+    expect(isUsableCoord(0.00001, -0.00002)).toBe(false);
+  });
+
+  it('should accept a real coordinate, including ones with a zero on one axis', () => {
+    expect(isUsableCoord(37.77, -122.41)).toBe(true);
+    expect(isUsableCoord(0, -122.41)).toBe(true);
+    expect(isUsableCoord(51.5, 0)).toBe(true);
+  });
+});
 
 describe('placesNeedingGeocode', () => {
   it('should return all places when nothing is cached', () => {
@@ -56,6 +100,12 @@ describe('placesNeedingGeocode', () => {
     const result = placesNeedingGeocode(['Zoo', 'Aquarium'], [], { now: NOW });
 
     expect(result).toEqual(['Zoo', 'Aquarium']);
+  });
+
+  it('should never queue placeholder locations for geocoding', () => {
+    const result = placesNeedingGeocode(['TBD', 'N/A', '-', 'Park'], [], { now: NOW });
+
+    expect(result).toEqual(['Park']);
   });
 });
 
@@ -100,6 +150,18 @@ describe('buildPlaceMarkers', () => {
     const result = buildPlaceMarkers(['Bad'], cached);
 
     expect(result).toEqual([]);
+  });
+
+  it('should skip an ok row cached at Null Island (0,0)', () => {
+    const result = buildPlaceMarkers(['TBD'], [ok('TBD', 0, 0)]);
+
+    expect(result).toEqual([]);
+  });
+
+  it('should never pin a placeholder location even if it has cached coords', () => {
+    const result = buildPlaceMarkers(['TBD', 'Park'], [ok('TBD', 4.5, 5.5), ok('Park', 1, 2)]);
+
+    expect(result).toEqual([{ location: 'Park', lat: 1, lng: 2 }]);
   });
 
   it('should tint the focused place with the focused color and others muted', () => {
