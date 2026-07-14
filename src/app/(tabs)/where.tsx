@@ -494,7 +494,7 @@ export default function Where() {
             <Animated.View
               style={[
                 styles.expandPanel,
-                { top: (searchBottom > 0 ? searchBottom : insets.top + 120) + Spacing.sm },
+                { top: (searchBottom > 0 ? searchBottom : insets.top + 120) + Spacing.lg },
                 panelStyle,
               ]}>
               <GestureDetector gesture={grabberGesture}>
