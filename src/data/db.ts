@@ -70,7 +70,8 @@ CREATE TABLE IF NOT EXISTS touchpoints (
   channel TEXT,
   detail TEXT NOT NULL DEFAULT '',
   occurred_at INTEGER NOT NULL,
-  source TEXT NOT NULL DEFAULT 'manual'
+  source TEXT NOT NULL DEFAULT 'manual',
+  location TEXT
 );
 
 CREATE INDEX IF NOT EXISTS touchpoints_person_idx ON touchpoints (person_id);
@@ -142,6 +143,9 @@ export function createSchema(): void {
   // nothing writes/reads this. Kept so the ADD COLUMN stays a valid no-op on
   // installs that already have it, and never dropped on installs that don't.
   ensureColumn('people', 'snoozed_until', 'INTEGER');
+  // Calendar meet-up place (nullable). Older installs get the column added here;
+  // rows created before it stay location-less until the next calendar re-scan.
+  ensureColumn('touchpoints', 'location', 'TEXT');
 }
 
 /** Drop every table so the next schema + seed pass behaves like a fresh install. */

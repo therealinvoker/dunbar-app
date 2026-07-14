@@ -70,6 +70,8 @@ export const touchpoints = sqliteTable('touchpoints', {
   occurredAt: integer('occurred_at').notNull(),
   /** seed | manual | calendar | skip */
   source: text('source').$type<TouchpointSource>().notNull().default('manual'),
+  /** free-text place for calendar meet-ups (event `location`); null when unknown */
+  location: text('location'),
 });
 
 /**

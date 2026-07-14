@@ -69,6 +69,12 @@ function meetingsFromEvents(events: Json[], self: string): CalendarMeeting[] {
     const attendees = (e.attendees as Json[]) ?? [];
     if (attendees.length > MAX_ATTENDEES) continue;
 
+    // `location` is a free-text place string already returned under
+    // `calendar.readonly` (the events list isn't field-filtered), shared by
+    // every attendee of the event.
+    const rawLocation = typeof e.location === 'string' ? e.location.trim() : '';
+    const location = rawLocation || undefined;
+
     const participants: Json[] = [...attendees];
     if (e.organizer?.email) participants.push(e.organizer);
 
@@ -78,7 +84,7 @@ function meetingsFromEvents(events: Json[], self: string): CalendarMeeting[] {
       const email = String(a.email).toLowerCase();
       if (!email || email === self || seen.has(email)) continue;
       seen.add(email);
-      out.push({ email, name: a.displayName || email.split('@')[0], occurredAt });
+      out.push({ email, name: a.displayName || email.split('@')[0], occurredAt, location });
     }
   }
   return out;

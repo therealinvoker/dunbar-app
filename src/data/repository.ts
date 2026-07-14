@@ -1,4 +1,4 @@
-import { and, count, desc, eq, gte, inArray, like, max, ne, notLike, or, sql } from 'drizzle-orm';
+import { and, count, desc, eq, gte, inArray, isNull, like, max, ne, notLike, or, sql } from 'drizzle-orm';
 
 import type { CircleKey } from '@/constants/theme';
 import { getCirclesSync, setCircleCadenceDays } from '@/data/circles';
@@ -38,6 +38,7 @@ import {
   selectNudges,
 } from '@/lib/rhythm';
 import { BUILTIN_CIRCLES, orderedKeys } from '@/lib/circles';
+import type { MeetupTouchpoint } from '@/lib/where-timeline';
 import type { PersonRow, TouchpointRow } from '@/data/schema';
 
 /**
@@ -189,6 +190,7 @@ function rowToTouchpoint(row: TouchpointRow, now: number = Date.now()): Touchpoi
     daysAgo: daysSince(row.occurredAt, now),
     whenLabel: formatRelative(row.occurredAt, now),
     source: row.source,
+    location: row.location ?? undefined,
   };
 }
 
@@ -1387,6 +1389,8 @@ export type CalendarMeeting = {
   email: string;
   name: string;
   occurredAt: number;
+  /** free-text place from the event's `location`, when set */
+  location?: string;
 };
 
 /**
@@ -1462,21 +1466,34 @@ export async function recordCalendarMeetings(
   for (const m of meetings) {
     const email = normalizeEmail(m.email);
     if (!email) continue;
+    const id = `cal_${email}_${m.occurredAt}`;
+    const location = m.location?.trim() || null;
     const result = database
       .insert(schema.touchpoints)
       .values({
-        id: `cal_${email}_${m.occurredAt}`,
+        id,
         personId: `cal_${email}`,
         kind: 'Met up',
         detail: 'met up',
         occurredAt: m.occurredAt,
         source: 'calendar',
+        location,
       })
       .onConflictDoNothing()
       .run();
     if (result.changes > 0) {
       newMeetings += 1;
       affected.add(email);
+    } else if (location) {
+      // Re-scan backfill: a meet-up recorded before the location column existed
+      // (or before the event had a place) gets its place filled in now. Only
+      // touches rows still missing one, so it never overwrites and doesn't
+      // inflate the new-meeting count.
+      database
+        .update(schema.touchpoints)
+        .set({ location })
+        .where(and(eq(schema.touchpoints.id, id), isNull(schema.touchpoints.location)))
+        .run();
     }
   }
 
@@ -1516,6 +1533,50 @@ export async function recomputeCalendarPeople(emails: string[]): Promise<void> {
       .where(and(eq(schema.people.id, id), eq(schema.people.source, 'calendar')))
       .run();
   }
+}
+
+/**
+ * Every calendar-sourced meeting row paired with its (non-hidden) person, for
+ * the Where timeline. Returns the raw per-attendee touchpoints; grouping into
+ * meet-ups by day + place is the pure `buildMeetups` helper's job. Empty on web
+ * / no-database. Mirrors `queryPeople`'s two-scan + JS-join style (the repo
+ * doesn't use SQL joins).
+ */
+export async function listCalendarMeetups(): Promise<MeetupTouchpoint[]> {
+  if (!db) return [];
+  const rows = db
+    .select({
+      personId: schema.touchpoints.personId,
+      occurredAt: schema.touchpoints.occurredAt,
+      location: schema.touchpoints.location,
+    })
+    .from(schema.touchpoints)
+    .where(eq(schema.touchpoints.source, 'calendar'))
+    .all();
+  if (rows.length === 0) return [];
+
+  const peopleRows = db
+    .select({
+      id: schema.people.id,
+      name: schema.people.name,
+      initials: schema.people.initials,
+    })
+    .from(schema.people)
+    .where(eq(schema.people.hidden, 0))
+    .all();
+  const byId = new Map(peopleRows.map((p) => [p.id, p]));
+
+  const out: MeetupTouchpoint[] = [];
+  for (const r of rows) {
+    const person = byId.get(r.personId);
+    if (!person) continue;
+    out.push({
+      occurredAt: r.occurredAt,
+      location: r.location,
+      person: { id: person.id, name: person.name, initials: person.initials },
+    });
+  }
+  return out;
 }
 
 // --- Unified cross-source scoring ----------------------------------------

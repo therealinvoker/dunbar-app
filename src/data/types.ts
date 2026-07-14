@@ -22,6 +22,8 @@ export type Touchpoint = {
   whenLabel: string;
   /** where this touchpoint came from; drives source-aware labelling (e.g. Calendar meet-ups) */
   source?: TouchpointSource;
+  /** free-text place for a calendar meet-up (event `location`), when known */
+  location?: string;
 };
 
 export type Person = {

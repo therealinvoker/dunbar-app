@@ -9,6 +9,7 @@ import {
   getPerson,
   getSetting,
   getTodayData,
+  listCalendarMeetups,
   listDrifting,
   listNewFriends,
   listNewPeople,
@@ -22,6 +23,7 @@ import { getConnectionOverlap } from '@/data/connection-insights';
 import { getVersion, subscribe } from '@/data/store';
 import type { NewFriend, Person } from '@/data/types';
 import { type ConnectionOverlap, EMPTY_OVERLAP } from '@/lib/connection-overlap';
+import { buildMeetups, type Meetup } from '@/lib/where-timeline';
 
 /**
  * Run an async repository loader and re-run it whenever the database changes,
@@ -175,4 +177,14 @@ export function useDuplicateCandidates(): { clusters: DuplicateCluster[]; loadin
 /** Per-circle reach-out interval days, reactive to settings changes. */
 export function useCadenceDays(): CadenceDays {
   return useDbValue(getCadenceDays, DEFAULT_CADENCE_DAYS);
+}
+
+const NO_MEETUPS: Meetup[] = [];
+/**
+ * Calendar meet-ups grouped by day + place for the Where timeline, most-recent
+ * ordering handled downstream. Reactive to imports so a fresh calendar re-scan
+ * surfaces new places without a manual refresh.
+ */
+export function useCalendarMeetups(): Meetup[] {
+  return useDbValue(async () => buildMeetups(await listCalendarMeetups()), NO_MEETUPS);
 }

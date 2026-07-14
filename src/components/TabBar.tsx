@@ -2,7 +2,7 @@ import type { BottomTabBarProps } from 'expo-router/js-tabs';
 import { StyleSheet, Text, View } from 'react-native';
 import { Pressable } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import Svg, { Circle, Line, Rect } from 'react-native-svg';
+import Svg, { Circle, Line, Polygon, Rect } from 'react-native-svg';
 
 import { type Palette } from '@/constants/theme';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
@@ -10,6 +10,7 @@ import { useColors, useThemedStyles } from '@/hooks/use-theme';
 const ICONS: Record<string, (active: boolean, c: Palette) => React.ReactNode> = {
   today: (a, c) => <TodayIcon active={a} c={c} />,
   circles: (a, c) => <CirclesIcon active={a} c={c} />,
+  where: (a, c) => <CompassIcon active={a} c={c} />,
   insights: (a, c) => <InsightsIcon active={a} c={c} />,
   settings: (a, c) => <SettingsIcon active={a} c={c} />,
 };
@@ -17,6 +18,7 @@ const ICONS: Record<string, (active: boolean, c: Palette) => React.ReactNode> = 
 const LABELS: Record<string, string> = {
   today: 'Today',
   circles: 'Circles',
+  where: 'Where',
   insights: 'Insights',
   settings: 'Settings',
 };
@@ -78,6 +80,16 @@ function CirclesIcon({ active, c }: { active: boolean; c: Palette }) {
     <Svg width={20} height={20} viewBox="0 0 20 20">
       <Circle cx={10} cy={10} r={8} stroke={fg} strokeWidth={1.6} fill="none" />
       <Circle cx={10} cy={10} r={3.5} stroke={fg} strokeWidth={1.6} fill="none" />
+    </Svg>
+  );
+}
+
+function CompassIcon({ active, c }: { active: boolean; c: Palette }) {
+  const fg = active ? c.accent : c.faintest;
+  return (
+    <Svg width={20} height={20} viewBox="0 0 20 20">
+      <Circle cx={10} cy={10} r={8} stroke={fg} strokeWidth={1.6} fill="none" />
+      <Polygon points="10,4 12,10 10,16 8,10" fill={fg} />
     </Svg>
   );
 }

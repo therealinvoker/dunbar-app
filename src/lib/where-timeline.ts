@@ -1,0 +1,81 @@
+/**
+ * Pure grouping for the Where timeline. Turns per-attendee calendar touchpoints
+ * into distinct MEET-UPS keyed by (calendar day + place), so the several
+ * attendees of one event collapse into a single meet-up that names the place
+ * and everyone you saw there. Framework-agnostic and side-effect-free.
+ */
+
+export type MeetupPerson = {
+  id: string;
+  name: string;
+  initials: string;
+};
+
+/** One calendar-sourced meeting row: a single attendee at a moment/place. */
+export type MeetupTouchpoint = {
+  occurredAt: number;
+  location?: string | null;
+  person: MeetupPerson;
+};
+
+/** A grouped meet-up: when it happened, where, and who you were with. */
+export type Meetup = {
+  /** earliest occurredAt in the group — the moment the meet-up is pinned to */
+  when: number;
+  /** the place, when the event carried one; undefined for location-less meet-ups */
+  location?: string;
+  /** everyone (deduped) you met at this place that day, sorted by name */
+  people: MeetupPerson[];
+};
+
+/** Trim a raw location and collapse empties to undefined. */
+function cleanLocation(location?: string | null): string | undefined {
+  const trimmed = location?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+/** Stable local-calendar-day bucket for an epoch-ms timestamp. */
+function dayBucket(occurredAt: number): string {
+  const d = new Date(occurredAt);
+  return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+}
+
+type Bucket = {
+  when: number;
+  location?: string;
+  people: Map<string, MeetupPerson>;
+};
+
+/**
+ * Group calendar touchpoints into chronologically-sorted meet-ups. Attendees of
+ * the same event (same day + place) fold into one meet-up; a person seen twice
+ * at the same place that day is listed once. Location-less rows group by day
+ * alone and carry an undefined `location`. Never mutates its input.
+ */
+export function buildMeetups(touchpoints: readonly MeetupTouchpoint[]): Meetup[] {
+  const buckets = new Map<string, Bucket>();
+
+  for (const tp of touchpoints) {
+    const location = cleanLocation(tp.location);
+    const key = `${dayBucket(tp.occurredAt)}|${location ?? ''}`;
+    const existing = buckets.get(key);
+    if (existing) {
+      if (tp.occurredAt < existing.when) existing.when = tp.occurredAt;
+      existing.people.set(tp.person.id, tp.person);
+    } else {
+      buckets.set(key, {
+        when: tp.occurredAt,
+        location,
+        people: new Map([[tp.person.id, tp.person]]),
+      });
+    }
+  }
+
+  return [...buckets.values()]
+    .map((b) => ({
+      when: b.when,
+      location: b.location,
+      people: [...b.people.values()].sort((a, z) => a.name.localeCompare(z.name)),
+    }))
+    .sort((a, z) => a.when - z.when);
+}
