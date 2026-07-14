@@ -60,16 +60,29 @@ class MapErrorBoundary extends Component<MapErrorBoundaryProps, MapErrorBoundary
   }
 }
 
+/** Trailing debounce so scrubbing settles on one index before the camera moves. */
+const CAMERA_DEBOUNCE_MS = 160;
+/** Android animated-move duration; iOS animates via `selectMarker` (no duration param). */
+const CAMERA_ANIMATION_MS = 350;
+
+type CameraTarget = {
+  coordinates: { latitude: number; longitude: number };
+  zoom: number;
+};
+
+type AppleMapHandle = {
+  setCameraPosition?: (config?: CameraTarget) => void;
+  selectMarker?: (id?: string, options?: { zoom?: number; moveCamera?: boolean }) => void;
+};
+
+type GoogleMapHandle = {
+  setCameraPosition?: (config?: CameraTarget & { duration?: number }) => void;
+};
+
 export type WhereMapProps = {
   style?: ViewStyle;
   markers: readonly PlaceMarker[];
-  initialCamera?: {
-    coordinates: { latitude: number; longitude: number };
-    zoom: number;
-  };
-  selectedPlace?: string;
-  accentColor: string;
-  faintColor: string;
+  initialCamera?: CameraTarget;
   onMarkerClick: (place: string) => void;
   followMarker?: PlaceMarker;
   followZoom: number;
@@ -79,24 +92,30 @@ function WhereMapInner({
   style,
   markers,
   initialCamera,
-  selectedPlace,
-  accentColor,
-  faintColor,
   onMarkerClick,
   followMarker,
   followZoom,
 }: WhereMapProps): React.ReactNode {
-  const appleMapRef = useRef<{ setCameraPosition?: (target: unknown) => void }>(null);
-  const googleMapRef = useRef<{ setCameraPosition?: (target: unknown) => void }>(null);
+  const appleMapRef = useRef<AppleMapHandle>(null);
+  const googleMapRef = useRef<GoogleMapHandle>(null);
 
   useEffect(() => {
     if (!followMarker) return;
-    const target = {
+    const target: CameraTarget = {
       coordinates: { latitude: followMarker.lat, longitude: followMarker.lng },
       zoom: followZoom,
     };
-    if (Platform.OS === 'ios') appleMapRef.current?.setCameraPosition?.(target);
-    else if (Platform.OS === 'android') googleMapRef.current?.setCameraPosition?.(target);
+    const place = followMarker.location;
+    const handle = setTimeout(() => {
+      if (Platform.OS === 'ios') {
+        const ref = appleMapRef.current;
+        if (ref?.selectMarker) ref.selectMarker(place, { zoom: followZoom });
+        else ref?.setCameraPosition?.(target);
+      } else if (Platform.OS === 'android') {
+        googleMapRef.current?.setCameraPosition?.({ ...target, duration: CAMERA_ANIMATION_MS });
+      }
+    }, CAMERA_DEBOUNCE_MS);
+    return () => clearTimeout(handle);
   }, [followMarker, followZoom]);
 
   const markerPayload = useMemo(
@@ -105,6 +124,8 @@ function WhereMapInner({
         id: m.location,
         title: m.location,
         coordinates: { latitude: m.lat, longitude: m.lng },
+        tintColor: m.color,
+        focused: m.focused ?? false,
       })),
     [markers],
   );
@@ -125,8 +146,10 @@ function WhereMapInner({
           scaleBarEnabled: false,
         }}
         markers={markerPayload.map((m) => ({
-          ...m,
-          tintColor: m.id === selectedPlace ? accentColor : faintColor,
+          id: m.id,
+          title: m.title,
+          coordinates: m.coordinates,
+          tintColor: m.tintColor,
           systemImage: 'mappin.circle.fill',
         }))}
         onMarkerClick={(e: { id?: string; title?: string }) =>
@@ -147,7 +170,12 @@ function WhereMapInner({
         colorScheme={colorScheme}
         properties={{ isMyLocationEnabled: false }}
         uiSettings={{ myLocationButtonEnabled: false }}
-        markers={markerPayload}
+        markers={markerPayload.map((m) => ({
+          id: m.id,
+          title: m.title,
+          coordinates: m.coordinates,
+          zIndex: m.focused ? 1 : 0,
+        }))}
         onMarkerClick={(e: { id?: string; title?: string }) =>
           onMarkerClick(e.id ?? e.title ?? '')
         }

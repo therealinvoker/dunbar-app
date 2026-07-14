@@ -20,6 +20,17 @@ export type PlaceMarker = {
   location: string;
   lat: number;
   lng: number;
+  /** Tint applied to the pin; the focused pin uses the accent, others a muted hue. */
+  color?: string;
+  /** True for the currently-focused meet-up's pin (highlighted + drawn on top). */
+  focused?: boolean;
+};
+
+/** Focus + tint inputs threaded through to color and order the pins. */
+export type PlaceMarkerFocus = {
+  focusedPlace?: string;
+  focusedColor?: string;
+  mutedColor?: string;
 };
 
 /** Where the map camera should sit to frame a set of markers. */
@@ -81,10 +92,15 @@ export function placesNeedingGeocode(
  * rows with finite lat/lng). Places that failed or aren't geocoded yet get no
  * pin — they still appear in the place filter/timeline. Markers follow the order
  * of `places`, and stale cache rows for places no longer present are ignored.
+ *
+ * When `focus` is supplied, each pin is tinted (`focusedColor` for the focused
+ * place, `mutedColor` otherwise) and the focused pin is moved to the end so it
+ * draws on top of the rest where the map has no explicit z-order.
  */
 export function buildPlaceMarkers(
   places: readonly string[],
   cached: readonly CachedPlaceCoord[],
+  focus?: PlaceMarkerFocus,
 ): PlaceMarker[] {
   const byLocation = cacheByLocation(cached);
   const out: PlaceMarker[] = [];
@@ -101,8 +117,18 @@ export function buildPlaceMarkers(
       Number.isFinite(entry.lat) &&
       Number.isFinite(entry.lng)
     ) {
-      out.push({ location: place, lat: entry.lat, lng: entry.lng });
+      const marker: PlaceMarker = { location: place, lat: entry.lat, lng: entry.lng };
+      if (focus) {
+        const isFocused = focus.focusedPlace === place;
+        marker.focused = isFocused;
+        const color = isFocused ? focus.focusedColor : focus.mutedColor;
+        if (color) marker.color = color;
+      }
+      out.push(marker);
     }
+  }
+  if (focus?.focusedPlace) {
+    out.sort((a, b) => Number(a.focused ?? false) - Number(b.focused ?? false));
   }
   return out;
 }

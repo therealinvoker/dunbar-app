@@ -28,7 +28,8 @@ import { isWhereMapAvailable, WhereMap, whereMapWrapStyle } from '@/components/W
 import { type Palette, Radius, Spacing } from '@/constants/theme';
 import { CAL_CONNECTED_SETTING_KEY } from '@/data/repository';
 import { useCalendarMeetups, usePlaceCoords, useSetting } from '@/hooks/use-dunbar-data';
-import { useColors, useIsDark, useThemedStyles } from '@/hooks/use-theme';
+import { useCircleColors, useColors, useIsDark, useThemedStyles } from '@/hooks/use-theme';
+import { INNER_CIRCLE_KEY } from '@/lib/circles';
 import { requestGeocode } from '@/lib/geocode-places';
 import { buildPlaceMarkers, markersCamera } from '@/lib/place-markers';
 import {
@@ -59,6 +60,8 @@ function formatWhen(ms: number): string {
 export default function Where() {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
+  const circleColors = useCircleColors();
+  const innerColor = circleColors[INNER_CIRCLE_KEY]?.color ?? c.accent;
   const isDark = useIsDark();
   const mapText = isDark ? styles.textShadowDark : styles.textShadowLight;
   const router = useRouter();
@@ -165,6 +168,16 @@ export default function Where() {
     return markers.find((m) => m.location === focused.location);
   }, [focused, markers]);
 
+  const displayMarkers = useMemo(
+    () =>
+      buildPlaceMarkers(places, placeCoords, {
+        focusedPlace: focused?.location,
+        focusedColor: innerColor,
+        mutedColor: c.faint,
+      }),
+    [places, placeCoords, focused?.location, innerColor, c.faint],
+  );
+
   const showMap = mapAvailable && markers.length > 0;
   const filteredEmpty = total > 0 && n === 0;
 
@@ -223,11 +236,8 @@ export default function Where() {
             {showMap ? (
               <WhereMap
                 style={whereMapWrapStyle(c)}
-                markers={markers}
+                markers={displayMarkers}
                 initialCamera={initialCamera}
-                selectedPlace={focused.location}
-                accentColor={c.accent}
-                faintColor={c.faint}
                 onMarkerClick={onMarkerClick}
                 followMarker={followMarker}
                 followZoom={SELECTED_PLACE_ZOOM}

@@ -101,6 +101,56 @@ describe('buildPlaceMarkers', () => {
 
     expect(result).toEqual([]);
   });
+
+  it('should tint the focused place with the focused color and others muted', () => {
+    const cached = [ok('Park', 1, 1), ok('Cafe', 2, 2)];
+
+    const result = buildPlaceMarkers(['Park', 'Cafe'], cached, {
+      focusedPlace: 'Park',
+      focusedColor: '#FOCUS',
+      mutedColor: '#MUTED',
+    });
+    const park = result.find((m) => m.location === 'Park');
+    const cafe = result.find((m) => m.location === 'Cafe');
+
+    expect(park).toMatchObject({ focused: true, color: '#FOCUS' });
+    expect(cafe).toMatchObject({ focused: false, color: '#MUTED' });
+  });
+
+  it('should order the focused marker last so it draws on top', () => {
+    const cached = [ok('A', 1, 1), ok('B', 2, 2), ok('C', 3, 3)];
+
+    const result = buildPlaceMarkers(['A', 'B', 'C'], cached, {
+      focusedPlace: 'A',
+      focusedColor: '#FOCUS',
+      mutedColor: '#MUTED',
+    });
+
+    expect(result.map((m) => m.location)).toEqual(['B', 'C', 'A']);
+  });
+
+  it('should preserve place order among non-focused markers', () => {
+    const cached = [ok('A', 1, 1), ok('B', 2, 2), ok('C', 3, 3)];
+
+    const result = buildPlaceMarkers(['A', 'B', 'C'], cached, {
+      focusedPlace: 'B',
+      focusedColor: '#FOCUS',
+      mutedColor: '#MUTED',
+    });
+
+    expect(result.map((m) => m.location)).toEqual(['A', 'C', 'B']);
+  });
+
+  it('should leave markers untinted and unordered without a focus', () => {
+    const cached = [ok('A', 1, 1), ok('B', 2, 2)];
+
+    const result = buildPlaceMarkers(['A', 'B'], cached);
+
+    expect(result).toEqual([
+      { location: 'A', lat: 1, lng: 1 },
+      { location: 'B', lat: 2, lng: 2 },
+    ]);
+  });
 });
 
 describe('markersCamera', () => {
