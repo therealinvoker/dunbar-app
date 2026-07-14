@@ -1,0 +1,128 @@
+diff --git a/node_modules/expo-maps/build/apple/AppleMaps.types.d.ts b/node_modules/expo-maps/build/apple/AppleMaps.types.d.ts
+index 542c6da..3d40a47 100644
+--- a/node_modules/expo-maps/build/apple/AppleMaps.types.d.ts
++++ b/node_modules/expo-maps/build/apple/AppleMaps.types.d.ts
+@@ -291,6 +291,11 @@ export type AppleMapsAnnotation = {
+      * The custom icon to display in the annotation.
+      */
+     icon?: SharedRefType<'image'>;
++    /**
++     * Dunbar patch: when true, this annotation is drawn LAST so it composites above
++     * overlapping neighbors (SwiftUI Map has no z-order prop; array order wins).
++     */
++    focused?: boolean;
+ } & AppleMapsMarker;
+ /**
+  * @platform ios
+diff --git a/node_modules/expo-maps/ios/AppleMapsViewiOS17.swift b/node_modules/expo-maps/ios/AppleMapsViewiOS17.swift
+index 7484170..deed8e3 100644
+--- a/node_modules/expo-maps/ios/AppleMapsViewiOS17.swift
++++ b/node_modules/expo-maps/ios/AppleMapsViewiOS17.swift
+@@ -75,7 +75,10 @@ struct AppleMapsViewiOS17: View, AppleMapsViewProtocol {
+           renderCircle(circle)
+         }
+ 
+-        ForEach(props.annotations) { annotation in
++        // Dunbar patch: draw non-focused annotations first, focused last, so the
++        // focused pin composites ABOVE overlapping neighbors (SwiftUI Map honors
++        // array/declaration order for same-type annotations; there is no z-order prop).
++        ForEach(props.annotations.filter { !$0.focused } + props.annotations.filter { $0.focused }) { annotation in
+           Annotation(
+             annotation.title,
+             coordinate: annotation.clLocationCoordinate2D
+@@ -85,13 +88,19 @@ struct AppleMapsViewiOS17: View, AppleMapsViewProtocol {
+                 Image(uiImage: icon.ref)
+                   .resizable()
+                   .frame(width: 50, height: 50)
++              } else if !annotation.systemImage.isEmpty {
++                // Base pin rendered as an SF Symbol so it keeps the mappin look while
++                // living in the annotations layer alongside the focused pin.
++                Image(systemName: annotation.systemImage)
++                  .font(.system(size: 28))
++                  .foregroundStyle(annotation.tintColor)
+               } else {
+                 RoundedRectangle(cornerRadius: 5)
+                   .fill(annotation.backgroundColor)
++                Text(annotation.text)
++                  .foregroundStyle(annotation.textColor)
++                  .padding(5)
+               }
+-              Text(annotation.text)
+-                .foregroundStyle(annotation.textColor)
+-                .padding(5)
+             }
+           }
+         }
+diff --git a/node_modules/expo-maps/ios/AppleMapsViewiOS18.swift b/node_modules/expo-maps/ios/AppleMapsViewiOS18.swift
+index 7be247b..bd347bf 100644
+--- a/node_modules/expo-maps/ios/AppleMapsViewiOS18.swift
++++ b/node_modules/expo-maps/ios/AppleMapsViewiOS18.swift
+@@ -129,7 +129,10 @@ struct AppleMapsViewiOS18: View, AppleMapsViewProtocol {
+           renderCircle(circle)
+         }
+ 
+-        ForEach(props.annotations) { annotation in
++        // Dunbar patch: draw non-focused annotations first, focused last, so the
++        // focused pin composites ABOVE overlapping neighbors (SwiftUI Map honors
++        // array/declaration order for same-type annotations; there is no z-order prop).
++        ForEach(props.annotations.filter { !$0.focused } + props.annotations.filter { $0.focused }) { annotation in
+           Annotation(
+             annotation.title,
+             coordinate: annotation.clLocationCoordinate2D
+@@ -139,13 +142,19 @@ struct AppleMapsViewiOS18: View, AppleMapsViewProtocol {
+                 Image(uiImage: icon.ref)
+                   .resizable()
+                   .frame(width: 50, height: 50)
++              } else if !annotation.systemImage.isEmpty {
++                // Base pin rendered as an SF Symbol so it keeps the mappin look while
++                // living in the annotations layer alongside the focused pin.
++                Image(systemName: annotation.systemImage)
++                  .font(.system(size: 28))
++                  .foregroundStyle(annotation.tintColor)
+               } else {
+                 RoundedRectangle(cornerRadius: 5)
+                   .fill(annotation.backgroundColor)
++                Text(annotation.text)
++                  .foregroundStyle(annotation.textColor)
++                  .padding(5)
+               }
+-              Text(annotation.text)
+-                .foregroundStyle(annotation.textColor)
+-                .padding(5)
+             }
+           }
+           .tag(MapSelection(annotation.mapItem))
+diff --git a/node_modules/expo-maps/ios/MapRecords.swift b/node_modules/expo-maps/ios/MapRecords.swift
+index 7cab766..837828b 100644
+--- a/node_modules/expo-maps/ios/MapRecords.swift
++++ b/node_modules/expo-maps/ios/MapRecords.swift
+@@ -68,6 +68,13 @@ struct MapAnnotation: Record, Identifiable {
+   @Field var textColor: Color = .black
+   @Field var text: String = ""
+   @Field var icon: SharedRef<UIImage>?
++  // Dunbar patch: allow an annotation to render an SF Symbol (so base map pins can
++  // live in the SAME annotations layer as the focused pin), and flag the focused
++  // one so the renderer can draw it LAST — SwiftUI Map draws same-type annotations
++  // in array order, so "last" reliably composites on top of overlapping neighbors.
++  @Field var systemImage: String = ""
++  @Field var tintColor: Color = .red
++  @Field var focused: Bool = false
+ 
+   var clLocationCoordinate2D: CLLocationCoordinate2D {
+     CLLocationCoordinate2D(
+diff --git a/node_modules/expo-maps/src/apple/AppleMaps.types.ts b/node_modules/expo-maps/src/apple/AppleMaps.types.ts
+index b10df3b..f7f6aab 100644
+--- a/node_modules/expo-maps/src/apple/AppleMaps.types.ts
++++ b/node_modules/expo-maps/src/apple/AppleMaps.types.ts
+@@ -340,6 +340,11 @@ export type AppleMapsAnnotation = {
+    * The custom icon to display in the annotation.
+    */
+   icon?: SharedRefType<'image'>;
++  /**
++   * Dunbar patch: when true, this annotation is drawn LAST so it composites above
++   * overlapping neighbors (SwiftUI Map has no z-order prop; array order wins).
++   */
++  focused?: boolean;
+ } & AppleMapsMarker;
+ 
+ /**

@@ -183,17 +183,19 @@ function WhereMapInner({
     onMarkerClick(place);
   };
 
-  // Apple Maps (this expo-maps version) exposes NO z-order prop for markers OR
-  // annotations (only Google markers have `zIndex`), and MapKit reorders overlapping
-  // views by its own heuristics — so the focused pin CANNOT be forced above an
-  // overlapping neighbor from JS/OTA. We keep every pin visible (no hide/offset) and
-  // render the focused one red + enlarged in a separate annotations layer as the best
-  // available distinction. Guaranteed on-top needs a NATIVE change (next native build):
-  // expose `displayPriority`/`zPriority` on the Apple annotation (via a UIKit MKMapView
-  // representable setting `MKAnnotationView.zPriority = .max` / `displayPriority = .required`
-  // for the focused pin), or programmatically SELECT the focused annotation natively
-  // (MapKit draws the selected annotation above overlaps) WITHOUT emitting the JS
-  // onAnnotationClick echo that would re-pollute the search field.
+  // Focused-pin-on-top (Apple Maps). SwiftUI `Map` exposes NO z-order prop and
+  // ignores `.zIndex()`, but it DOES draw same-type annotations in array order —
+  // the LAST one composites on top of overlapping neighbors. Our earlier attempts
+  // failed only because base pins were `Marker`s (a different MapKit layer that
+  // paints above custom `Annotation`s). The native patch (patches/expo-maps+*.patch)
+  // lets an annotation render an SF Symbol and draws `focused` annotations LAST, so
+  // here we put EVERY iOS pin in the single `annotations` layer: base pins as muted
+  // mappin symbols and the focused pin (last, `focused: true`) as the enlarged red
+  // inner-circle with a white ring. All pins stay visible; nothing is hidden/offset.
+  // No programmatic selection is used, so genuine taps are the only source of
+  // onAnnotationClick — there is no synthetic echo to pollute the search field.
+  // Older (pre-patch) installs are isolated by runtimeVersion and keep the previous
+  // red-ring JS, so this change never degrades them.
   const { base: baseMarkers, focused: focusedMarkers } = useMemo(
     () => partitionFocusedMarkers(markers),
     [markers],
@@ -202,6 +204,27 @@ function WhereMapInner({
   if (Platform.OS === 'ios' && expoMaps?.AppleMaps?.View) {
     const AppleMapsView = expoMaps.AppleMaps.View;
     const colorScheme = expoMaps.AppleMaps.MapColorScheme?.AUTOMATIC;
+    const appleAnnotations = [
+      ...baseMarkers.map((m) => ({
+        id: m.location,
+        title: m.location,
+        coordinates: { latitude: m.lat, longitude: m.lng },
+        systemImage: 'mappin.circle.fill',
+        tintColor: m.color,
+        focused: false,
+      })),
+      // Focused pin LAST → the native renderer draws it on top of overlaps. It's the
+      // enlarged red inner-circle glyph on a white background (white reads as a ring).
+      ...focusedMarkers.map((m) => ({
+        id: m.location,
+        title: m.location,
+        coordinates: { latitude: m.lat, longitude: m.lng },
+        backgroundColor: focusedRingColor,
+        text: '⬤',
+        textColor: m.color,
+        focused: true,
+      })),
+    ];
     return (
       <AppleMapsView
         ref={appleMapRef}
@@ -214,31 +237,8 @@ function WhereMapInner({
           compassEnabled: false,
           scaleBarEnabled: false,
         }}
-        markers={baseMarkers.map((m) => ({
-          id: m.location,
-          title: m.location,
-          coordinates: { latitude: m.lat, longitude: m.lng },
-          tintColor: m.color,
-          systemImage: 'mappin.circle.fill',
-        }))}
-        annotations={focusedMarkers.map((m) => ({
-          id: m.location,
-          title: m.location,
-          // The native annotation view is a RoundedRectangle(fill: backgroundColor)
-          // sized to its glyph, with the glyph drawn in textColor on top. There is
-          // no z-order/displayPriority prop and MapKit can reorder OVERLAPPING views,
-          // so we can't force this above a neighbor from JS — we make it DOMINATE
-          // instead: a LARGE red (inner-circle) circle glyph on a white background,
-          // so the white reads as a ring/halo around the red fill and it's clearly
-          // bigger than the muted mappin pins. (All neighbor pins stay visible.)
-          coordinates: { latitude: m.lat, longitude: m.lng },
-          backgroundColor: focusedRingColor,
-          text: '⬤',
-          textColor: m.color,
-        }))}
-        onMarkerClick={(e: { id?: string; title?: string }) =>
-          handleMarkerClick(e.id ?? e.title ?? '')
-        }
+        markers={[]}
+        annotations={appleAnnotations}
         onAnnotationClick={(e: { id?: string; title?: string }) =>
           handleMarkerClick(e.id ?? e.title ?? '')
         }

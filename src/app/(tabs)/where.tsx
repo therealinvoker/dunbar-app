@@ -1,5 +1,6 @@
-import { useRouter } from 'expo-router';
-import { useEffect, useMemo, useState } from 'react';
+import { useFocusEffect, useRouter } from 'expo-router';
+import * as ScreenOrientation from 'expo-screen-orientation';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Keyboard,
   Modal,
@@ -106,6 +107,20 @@ export default function Where() {
   useEffect(() => {
     if (places.length > 0) requestGeocode(places);
   }, [places]);
+
+  // Landscape is unlocked ONLY while the Where screen is focused, so tilting the
+  // device reveals the timeline in landscape. The rest of the app stays portrait:
+  // the default orientation mask is PORTRAIT (app.json plugin), and we re-lock
+  // portrait on blur. Best-effort/optional-chained so a build without the native
+  // module (or web) never crashes.
+  useFocusEffect(
+    useCallback(() => {
+      void ScreenOrientation.lockAsync?.(ScreenOrientation.OrientationLock.ALL);
+      return () => {
+        void ScreenOrientation.lockAsync?.(ScreenOrientation.OrientationLock.PORTRAIT_UP);
+      };
+    }, []),
+  );
 
   // Open the map on the user's most-common meet-up place (never Null Island).
   // Uses all meet-ups for frequency so the initial view is stable regardless of
