@@ -188,14 +188,18 @@ function WhereMapInner({
   // the LAST one composites on top of overlapping neighbors. Our earlier attempts
   // failed only because base pins were `Marker`s (a different MapKit layer that
   // paints above custom `Annotation`s). The native patch (patches/expo-maps+*.patch)
-  // lets an annotation render an SF Symbol and draws `focused` annotations LAST, so
-  // here we put EVERY iOS pin in the single `annotations` layer: base pins as muted
-  // mappin symbols and the focused pin (last, `focused: true`) as the enlarged red
-  // inner-circle with a white ring. All pins stay visible; nothing is hidden/offset.
-  // No programmatic selection is used, so genuine taps are the only source of
-  // onAnnotationClick — there is no synthetic echo to pollute the search field.
-  // Older (pre-patch) installs are isolated by runtimeVersion and keep the previous
-  // red-ring JS, so this change never degrades them.
+  // draws `focused` annotations LAST, so here we put EVERY iOS pin in the single
+  // `annotations` layer with the focused one last → it reliably paints on top.
+  //
+  // Color comes from the annotation's `backgroundColor` FILL (expo-maps' original,
+  // reliable path: `RoundedRectangle().fill(backgroundColor)` + `Text(textColor)`).
+  // We deliberately do NOT use the patched `systemImage` path — in build 16 the SF
+  // Symbol rendered WITHOUT its tint (every pin came out white), so we drive color
+  // purely through `backgroundColor`/`textColor`, which the shipped binary honors.
+  // Base pin = a muted filled dot; focused = a larger red inner-circle glyph on a
+  // white background (white reads as a ring). All pins stay visible; nothing hidden.
+  // No programmatic selection → genuine taps are the only source of onAnnotationClick,
+  // so there is no synthetic echo to pollute the search field.
   const { base: baseMarkers, focused: focusedMarkers } = useMemo(
     () => partitionFocusedMarkers(markers),
     [markers],
@@ -209,8 +213,10 @@ function WhereMapInner({
         id: m.location,
         title: m.location,
         coordinates: { latitude: m.lat, longitude: m.lng },
-        systemImage: 'mappin.circle.fill',
-        tintColor: m.color,
+        // Muted filled dot: the fill IS the pin color (reliable `.fill` path).
+        backgroundColor: m.color,
+        text: '●',
+        textColor: m.color,
         focused: false,
       })),
       // Focused pin LAST → the native renderer draws it on top of overlaps. It's the
