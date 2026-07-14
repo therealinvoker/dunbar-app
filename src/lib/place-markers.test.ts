@@ -370,6 +370,38 @@ describe('partitionFocusedMarkers', () => {
     expect(base).toEqual([]);
     expect(focused).toEqual([]);
   });
+
+  it('should drop a muted base pin sitting on the focused coordinate', () => {
+    const { base, focused } = partitionFocusedMarkers([
+      { location: 'A', lat: 49.24, lng: -123.09 },
+      { location: 'Focused Place', lat: 49.25, lng: -123.1, focused: true },
+      // Different place string, but geocoded to (essentially) the focused coord.
+      { location: 'Neighbour Suite', lat: 49.25001, lng: -123.09999 },
+    ]);
+
+    expect(base.map((m) => m.location)).toEqual(['A']);
+    expect(focused.map((m) => m.location)).toEqual(['Focused Place']);
+  });
+
+  it('should drop a muted base pin sharing the focused place (normalized)', () => {
+    const { base, focused } = partitionFocusedMarkers([
+      { location: '  focused   PLACE ', lat: 10, lng: 10 },
+      { location: 'Focused Place', lat: 50, lng: 50, focused: true },
+    ]);
+
+    expect(base).toEqual([]);
+    expect(focused.map((m) => m.location)).toEqual(['Focused Place']);
+  });
+
+  it('should keep base pins that are near but not on the focused coord', () => {
+    const { base } = partitionFocusedMarkers([
+      { location: 'Focused Place', lat: 49.25, lng: -123.1, focused: true },
+      // ~1km away — a genuinely distinct nearby pin that should still render.
+      { location: 'Down The Block', lat: 49.26, lng: -123.11 },
+    ]);
+
+    expect(base.map((m) => m.location)).toEqual(['Down The Block']);
+  });
 });
 
 describe('initialCameraTarget', () => {

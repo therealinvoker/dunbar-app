@@ -221,23 +221,52 @@ export const INITIAL_PLACE_ZOOM = 12;
 export const FOCUSED_MARKER_ZINDEX = 1000;
 
 /**
+ * Max degrees two coordinates may differ and still be treated as "the same spot"
+ * (~11 m at the equator). Used to drop a muted base pin that sits directly on the
+ * focused pin so it can't paint over the red focused annotation in dense clusters.
+ */
+export const COINCIDENT_COORD_EPSILON = 1e-4;
+
+function sameSpot(
+  a: Pick<PlaceMarker, 'lat' | 'lng'>,
+  b: Pick<PlaceMarker, 'lat' | 'lng'>,
+): boolean {
+  return (
+    Math.abs(a.lat - b.lat) <= COINCIDENT_COORD_EPSILON &&
+    Math.abs(a.lng - b.lng) <= COINCIDENT_COORD_EPSILON
+  );
+}
+
+/**
  * Split markers into the focused pin(s) and the rest, preserving order within each
- * group. Apple Maps exposes no per-marker z-order prop, so the focused pin must be
- * rendered in a SEPARATE `annotations` layer (which SwiftUI composites above the
- * `markers` layer) to reliably paint on top — MapKit otherwise reorders/declutters
- * overlapping `Marker`s by priority/latitude, ignoring array position. Android
- * instead keeps a single markers layer and lifts the focused pin via
- * `FOCUSED_MARKER_ZINDEX`.
+ * group. Apple Maps exposes no per-marker z-order prop, so the focused pin is
+ * rendered in a SEPARATE `annotations` layer. SwiftUI composites that layer above
+ * the `markers` layer, but MapKit still reorders/declutters OVERLAPPING views by
+ * its own heuristics (selection/priority/latitude), so a muted base pin sitting on
+ * the SAME spot as the focused pin can paint over the red annotation. To guarantee
+ * the focused spot is occupied only by the red pin, any base marker that shares the
+ * focused marker's normalized place OR coordinate (within `COINCIDENT_COORD_EPSILON`)
+ * is dropped from the base layer while focused. Those meet-ups still appear in the
+ * timeline/card — only their redundant muted pin at the focused spot is hidden.
+ * Android keeps a single markers layer and lifts the focused pin via `FOCUSED_MARKER_ZINDEX`.
  */
 export function partitionFocusedMarkers(markers: readonly PlaceMarker[]): {
   base: PlaceMarker[];
   focused: PlaceMarker[];
 } {
-  const base: PlaceMarker[] = [];
   const focused: PlaceMarker[] = [];
   for (const m of markers) {
     if (m.focused) focused.push(m);
-    else base.push(m);
+  }
+  const focusedKeys = new Set(focused.map((m) => normalizePlaceKey(m.location)));
+
+  const base: PlaceMarker[] = [];
+  for (const m of markers) {
+    if (m.focused) continue;
+    // Hide a muted pin that coincides with the focused pin so only the red one shows there.
+    if (focusedKeys.has(normalizePlaceKey(m.location))) continue;
+    if (focused.some((f) => sameSpot(m, f))) continue;
+    base.push(m);
   }
   return { base, focused };
 }

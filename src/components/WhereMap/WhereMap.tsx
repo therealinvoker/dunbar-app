@@ -102,10 +102,11 @@ export type WhereMapProps = {
    */
   followFallback?: CameraTarget;
   /**
-   * Contrast color for the glyph inside the focused (red) annotation badge — the
-   * theme's white token, so the badge reads as a crisp filled RED dot on top.
+   * Ring/halo color drawn around the focused (red) annotation — the theme's white
+   * token — so the enlarged red pin has a crisp white outline and clearly reads as
+   * the active pin on top of a dense muted cluster.
    */
-  focusedGlyphColor?: string;
+  focusedRingColor?: string;
 };
 
 function WhereMapInner({
@@ -116,7 +117,7 @@ function WhereMapInner({
   followMarker,
   followZoom,
   followFallback,
-  focusedGlyphColor = '#FFFFFF',
+  focusedRingColor = '#FFFFFF',
 }: WhereMapProps): React.ReactNode {
   const appleMapRef = useRef<AppleMapHandle>(null);
   const googleMapRef = useRef<GoogleMapHandle>(null);
@@ -216,14 +217,17 @@ function WhereMapInner({
         annotations={focusedMarkers.map((m) => ({
           id: m.location,
           title: m.location,
+          // The native annotation view is a RoundedRectangle(fill: backgroundColor)
+          // sized to its glyph, with the glyph drawn in textColor on top. There is
+          // no z-order/displayPriority prop, and MapKit can still reorder OVERLAPPING
+          // views — so to guarantee the focused pin reads as on top we (a) drop any
+          // muted base pin sharing this coord (see partitionFocusedMarkers) and (b)
+          // make this badge dominate: a LARGE red (inner-circle) circle glyph on a
+          // white background, so the white shows as a ring/halo around the red fill.
           coordinates: { latitude: m.lat, longitude: m.lng },
-          // Annotations honor `backgroundColor` (the RoundedRectangle fill) — NOT
-          // `tintColor` — so the RED inner-circle hue must ride on backgroundColor.
-          // A contrasting white glyph makes the red badge unmistakable. It lives in
-          // the annotations layer, so it always paints above the muted base pins.
-          backgroundColor: m.color,
-          text: '●',
-          textColor: focusedGlyphColor,
+          backgroundColor: focusedRingColor,
+          text: '⬤',
+          textColor: m.color,
         }))}
         onMarkerClick={(e: { id?: string; title?: string }) =>
           handleMarkerClick(e.id ?? e.title ?? '')
