@@ -71,7 +71,8 @@ CREATE TABLE IF NOT EXISTS touchpoints (
   detail TEXT NOT NULL DEFAULT '',
   occurred_at INTEGER NOT NULL,
   source TEXT NOT NULL DEFAULT 'manual',
-  location TEXT
+  location TEXT,
+  title TEXT
 );
 
 CREATE INDEX IF NOT EXISTS touchpoints_person_idx ON touchpoints (person_id);
@@ -146,6 +147,9 @@ export function createSchema(): void {
   // Calendar meet-up place (nullable). Older installs get the column added here;
   // rows created before it stay location-less until the next calendar re-scan.
   ensureColumn('touchpoints', 'location', 'TEXT');
+  // Calendar meet-up event title (nullable). Same backfill story as location:
+  // pre-existing rows gain a title on the next calendar re-scan.
+  ensureColumn('touchpoints', 'title', 'TEXT');
 }
 
 /** Drop every table so the next schema + seed pass behaves like a fresh install. */

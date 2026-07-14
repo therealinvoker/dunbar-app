@@ -75,6 +75,10 @@ function meetingsFromEvents(events: Json[], self: string): CalendarMeeting[] {
     const rawLocation = typeof e.location === 'string' ? e.location.trim() : '';
     const location = rawLocation || undefined;
 
+    // The event title, shared by every attendee of the event.
+    const rawTitle = typeof e.summary === 'string' ? e.summary.trim() : '';
+    const title = rawTitle || undefined;
+
     const participants: Json[] = [...attendees];
     if (e.organizer?.email) participants.push(e.organizer);
 
@@ -84,7 +88,7 @@ function meetingsFromEvents(events: Json[], self: string): CalendarMeeting[] {
       const email = String(a.email).toLowerCase();
       if (!email || email === self || seen.has(email)) continue;
       seen.add(email);
-      out.push({ email, name: a.displayName || email.split('@')[0], occurredAt, location });
+      out.push({ email, name: a.displayName || email.split('@')[0], occurredAt, location, title });
     }
   }
   return out;

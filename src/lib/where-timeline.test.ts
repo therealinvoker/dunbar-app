@@ -1,6 +1,7 @@
 /// <reference types="jest" />
 import {
   buildMeetups,
+  locatedPlaces,
   placeLabel,
   UNKNOWN_PLACE_LABEL,
   whereEmptyState,
@@ -150,6 +151,64 @@ describe('buildMeetups', () => {
 
     expect(result).toHaveLength(1);
     expect(result[0].location).toBeUndefined();
+  });
+
+  it('should carry the event title onto a meet-up', () => {
+    const rows: MeetupTouchpoint[] = [
+      { occurredAt: JAN_2_10AM, location: 'Cafe', title: 'Coffee chat', person: ana },
+    ];
+
+    const result = buildMeetups(rows);
+
+    expect(result[0].titles).toEqual(['Coffee chat']);
+  });
+
+  it('should collect distinct sorted titles for events at the same day and place', () => {
+    const rows: MeetupTouchpoint[] = [
+      { occurredAt: JAN_2_11AM, location: 'Cafe', title: 'Lunch', person: ben },
+      { occurredAt: JAN_2_10AM, location: 'Cafe', title: 'Coffee chat', person: ana },
+      { occurredAt: JAN_2_10AM, location: 'Cafe', title: 'Coffee chat', person: cara },
+    ];
+
+    const result = buildMeetups(rows);
+
+    expect(result).toHaveLength(1);
+    expect(result[0].titles).toEqual(['Coffee chat', 'Lunch']);
+  });
+
+  it('should default to an empty titles list when no title is known', () => {
+    const rows: MeetupTouchpoint[] = [
+      { occurredAt: JAN_2_10AM, location: 'Cafe', title: '  ', person: ana },
+      { occurredAt: JAN_2_11AM, location: 'Cafe', person: ben },
+    ];
+
+    const result = buildMeetups(rows);
+
+    expect(result[0].titles).toEqual([]);
+  });
+});
+
+describe('locatedPlaces', () => {
+  it('should return an empty list when there are no meet-ups', () => {
+    const result = locatedPlaces([]);
+
+    expect(result).toEqual([]);
+  });
+
+  it('should return distinct located places sorted alphabetically', () => {
+    const result = locatedPlaces([
+      { location: 'Park' },
+      { location: 'Blue Bottle' },
+      { location: 'Park' },
+    ]);
+
+    expect(result).toEqual(['Blue Bottle', 'Park']);
+  });
+
+  it('should ignore location-less meet-ups', () => {
+    const result = locatedPlaces([{ location: 'Cafe' }, { location: undefined }]);
+
+    expect(result).toEqual(['Cafe']);
   });
 });
 

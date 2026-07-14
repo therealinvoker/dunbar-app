@@ -15,6 +15,7 @@ export type MeetupPerson = {
 export type MeetupTouchpoint = {
   occurredAt: number;
   location?: string | null;
+  title?: string | null;
   person: MeetupPerson;
 };
 
@@ -24,6 +25,8 @@ export type Meetup = {
   when: number;
   /** the place, when the event carried one; undefined for location-less meet-ups */
   location?: string;
+  /** distinct event titles seen at this place that day, sorted; empty when none known */
+  titles: string[];
   /** everyone (deduped) you met at this place that day, sorted by name */
   people: MeetupPerson[];
 };
@@ -57,6 +60,24 @@ function cleanLocation(location?: string | null): string | undefined {
   return trimmed ? trimmed : undefined;
 }
 
+/** Trim a raw event title and collapse empties to undefined. */
+function cleanTitle(title?: string | null): string | undefined {
+  const trimmed = title?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+/**
+ * The distinct, sorted places (real locations only) across a set of meet-ups —
+ * the options a place filter offers. Location-less meet-ups contribute nothing.
+ */
+export function locatedPlaces(meetups: readonly Pick<Meetup, 'location'>[]): string[] {
+  const seen = new Set<string>();
+  for (const m of meetups) {
+    if (m.location) seen.add(m.location);
+  }
+  return [...seen].sort((a, z) => a.localeCompare(z));
+}
+
 /** Stable local-calendar-day bucket for an epoch-ms timestamp. */
 function dayBucket(occurredAt: number): string {
   const d = new Date(occurredAt);
@@ -66,6 +87,7 @@ function dayBucket(occurredAt: number): string {
 type Bucket = {
   when: number;
   location?: string;
+  titles: Set<string>;
   people: Map<string, MeetupPerson>;
 };
 
@@ -80,15 +102,18 @@ export function buildMeetups(touchpoints: readonly MeetupTouchpoint[]): Meetup[]
 
   for (const tp of touchpoints) {
     const location = cleanLocation(tp.location);
+    const title = cleanTitle(tp.title);
     const key = `${dayBucket(tp.occurredAt)}|${location ?? ''}`;
     const existing = buckets.get(key);
     if (existing) {
       if (tp.occurredAt < existing.when) existing.when = tp.occurredAt;
       existing.people.set(tp.person.id, tp.person);
+      if (title) existing.titles.add(title);
     } else {
       buckets.set(key, {
         when: tp.occurredAt,
         location,
+        titles: new Set(title ? [title] : []),
         people: new Map([[tp.person.id, tp.person]]),
       });
     }
@@ -98,6 +123,7 @@ export function buildMeetups(touchpoints: readonly MeetupTouchpoint[]): Meetup[]
     .map((b) => ({
       when: b.when,
       location: b.location,
+      titles: [...b.titles].sort((a, z) => a.localeCompare(z)),
       people: [...b.people.values()].sort((a, z) => a.name.localeCompare(z.name)),
     }))
     .sort((a, z) => a.when - z.when);

@@ -1,6 +1,6 @@
 import { useRouter } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
-import { Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
   clamp,
@@ -15,11 +15,11 @@ import Svg, { Circle, Line } from 'react-native-svg';
 import { Avatar } from '@/components/Avatar';
 import { Card } from '@/components/Card';
 import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
-import { type Palette, Spacing } from '@/constants/theme';
+import { type Palette, Radius, Spacing } from '@/constants/theme';
 import { CAL_CONNECTED_SETTING_KEY } from '@/data/repository';
 import { useCalendarMeetups, useSetting } from '@/hooks/use-dunbar-data';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
-import { placeLabel, whereEmptyState } from '@/lib/where-timeline';
+import { locatedPlaces, placeLabel, whereEmptyState } from '@/lib/where-timeline';
 
 /** Horizontal inset so edge nodes and the thumb never clip the track bounds. */
 const TRACK_INSET = 18;
@@ -48,15 +48,26 @@ export default function Where() {
   // known yet (locations backfill on the next calendar re-sync). A connected
   // user therefore sees their timeline immediately instead of a false "connect"
   // prompt; unlocated meet-ups just render a placeholder place label.
-  const meetups = useCalendarMeetups();
+  const allMeetups = useCalendarMeetups();
+  const total = allMeetups.length;
+
+  // Optional place filter: selecting a place narrows the timeline/scrubber to
+  // meet-ups at that place; clearing (tapping the active chip) returns to all.
+  const places = useMemo(() => locatedPlaces(allMeetups), [allMeetups]);
+  const [placeFilter, setPlaceFilter] = useState<string | null>(null);
+  // Ignore a stale filter whose place no longer exists after a re-sync.
+  const activePlace = placeFilter && places.includes(placeFilter) ? placeFilter : null;
+  const meetups = useMemo(
+    () => (activePlace ? allMeetups.filter((m) => m.location === activePlace) : allMeetups),
+    [allMeetups, activePlace],
+  );
   const n = meetups.length;
-  const hasUnlocated = useMemo(() => meetups.some((m) => !m.location), [meetups]);
 
   // Connected when the persisted connect marker is set OR any calendar meet-up
   // already exists (a returning user with pre-location touchpoints).
   const calConnectedSetting = useSetting(CAL_CONNECTED_SETTING_KEY) !== undefined;
-  const connected = calConnectedSetting || n > 0;
-  const emptyState = whereEmptyState({ connected, meetupCount: n });
+  const connected = calConnectedSetting || total > 0;
+  const emptyState = whereEmptyState({ connected, meetupCount: total });
 
   // The same JS renders a longer, taller scrubber in landscape; the app is
   // portrait-locked today, so this only takes effect once a future native build
@@ -124,12 +135,39 @@ export default function Where() {
       <View style={styles.header}>
         <Eyebrow>Where</Eyebrow>
         <Display style={styles.headline}>
-          Places you&apos;ve <DisplayEm>been</DisplayEm>
+          Where and <DisplayEm>When</DisplayEm>
         </Display>
         <Muted style={styles.subhead}>
           Scrub the timeline to revisit where you met people and who was there.
         </Muted>
       </View>
+
+      {places.length > 1 ? (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          style={styles.placeFilter}
+          contentContainerStyle={styles.placeFilterContent}>
+          {places.map((place) => {
+            const active = place === activePlace;
+            return (
+              <Pressable
+                key={place}
+                onPress={() => setPlaceFilter(active ? null : place)}
+                hitSlop={6}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+                accessibilityLabel={`Filter meet-ups by ${place}`}
+                style={[
+                  styles.placeChip,
+                  active && { backgroundColor: c.accent, borderColor: c.accent },
+                ]}>
+                <Body style={[styles.placeChipText, active && { color: c.white }]}>{place}</Body>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+      ) : null}
 
       {focused ? (
         <>
@@ -139,6 +177,9 @@ export default function Where() {
               <Title style={[styles.place, !focused.location && styles.placeUnknown]}>
                 {placeLabel(focused)}
               </Title>
+              {focused.titles.length > 0 ? (
+                <Body style={styles.eventTitle}>{focused.titles.join(' · ')}</Body>
+              ) : null}
               <Muted style={styles.withLabel}>
                 {focused.people.length === 1 ? 'With' : `With ${focused.people.length} people`}
               </Muted>
@@ -203,9 +244,6 @@ export default function Where() {
                 <Muted>{formatShort(meetups[n - 1].when)}</Muted>
               </View>
             ) : null}
-            {hasUnlocated ? (
-              <Muted style={styles.syncNote}>Places fill in as your calendar re-syncs.</Muted>
-            ) : null}
           </View>
         </>
       ) : (
@@ -257,6 +295,31 @@ const makeStyles = (c: Palette) =>
       color: c.faint,
       fontStyle: 'italic',
     },
+    eventTitle: {
+      marginTop: 2,
+      color: c.inkSecondary,
+    },
+    placeFilter: {
+      marginTop: Spacing.md,
+      flexGrow: 0,
+    },
+    placeFilterContent: {
+      paddingHorizontal: Spacing.xl,
+      gap: 8,
+    },
+    placeChip: {
+      paddingVertical: 6,
+      paddingHorizontal: 12,
+      borderRadius: Radius.pill,
+      borderWidth: 1,
+      borderColor: c.borderStrong,
+      backgroundColor: c.surface,
+    },
+    placeChipText: {
+      fontSize: 13,
+      fontWeight: '600',
+      color: c.inkSecondary,
+    },
     withLabel: {
       marginTop: 6,
     },
@@ -289,11 +352,6 @@ const makeStyles = (c: Palette) =>
       flexDirection: 'row',
       justifyContent: 'space-between',
       marginTop: 2,
-    },
-    syncNote: {
-      marginTop: Spacing.sm,
-      textAlign: 'center',
-      fontSize: 11.5,
     },
     empty: {
       flex: 1,
