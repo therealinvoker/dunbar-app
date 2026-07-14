@@ -1,10 +1,13 @@
 /// <reference types="jest" />
 import {
   buildMeetups,
+  filterMeetups,
+  formatMeetupSliderDate,
   locatedPlaces,
   placeLabel,
   UNKNOWN_PLACE_LABEL,
   whereEmptyState,
+  type Meetup,
   type MeetupTouchpoint,
 } from './where-timeline';
 
@@ -223,6 +226,76 @@ describe('placeLabel', () => {
     const label = placeLabel({ location: undefined });
 
     expect(label).toBe(UNKNOWN_PLACE_LABEL);
+  });
+});
+
+describe('formatMeetupSliderDate', () => {
+  it('should include month, day, and year', () => {
+    const ms = new Date(2026, 6, 10, 12, 0, 0).getTime();
+    const formatted = formatMeetupSliderDate(ms);
+
+    expect(formatted).toBe('Jul 10, 2026');
+  });
+
+  it('should format early-year dates with a four-digit year', () => {
+    const ms = new Date(2026, 1, 8, 9, 0, 0).getTime();
+    const formatted = formatMeetupSliderDate(ms);
+
+    expect(formatted).toBe('Feb 8, 2026');
+  });
+});
+
+describe('filterMeetups', () => {
+  const meetups: Meetup[] = [
+    {
+      when: new Date(2026, 6, 10, 10, 0, 0).getTime(),
+      location: 'Blue Bottle',
+      titles: ['Coffee'],
+      people: [ana, ben],
+    },
+    {
+      when: new Date(2026, 1, 8, 9, 0, 0).getTime(),
+      location: undefined,
+      titles: [],
+      people: [cara],
+    },
+  ];
+
+  it('should return all meet-ups when the query is empty', () => {
+    const result = filterMeetups(meetups, '');
+
+    expect(result).toEqual(meetups);
+  });
+
+  it('should match person names case-insensitively', () => {
+    const result = filterMeetups(meetups, 'ana');
+
+    expect(result).toHaveLength(1);
+    expect(result[0].location).toBe('Blue Bottle');
+  });
+
+  it('should match place text case-insensitively', () => {
+    const result = filterMeetups(meetups, 'blue');
+
+    expect(result).toHaveLength(1);
+    expect(result[0].location).toBe('Blue Bottle');
+  });
+
+  it('should match formatted month and year substrings', () => {
+    const byMonth = filterMeetups(meetups, 'jul');
+    const byYear = filterMeetups(meetups, '2026');
+    const byDay = filterMeetups(meetups, 'july 10');
+
+    expect(byMonth).toHaveLength(1);
+    expect(byYear).toHaveLength(2);
+    expect(byDay).toHaveLength(1);
+    expect(byDay[0].when).toBe(meetups[0].when);
+  });
+
+  it('should return an empty list when nothing matches', () => {
+    const result = filterMeetups(meetups, 'zzzzz');
+
+    expect(result).toEqual([]);
   });
 });
 

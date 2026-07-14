@@ -39,6 +39,48 @@ export function placeLabel(meetup: Pick<Meetup, 'location'>): string {
   return meetup.location ?? UNKNOWN_PLACE_LABEL;
 }
 
+/** Slider end-label and thumb date, e.g. "Feb 8, 2026". */
+export function formatMeetupSliderDate(ms: number): string {
+  return new Date(ms).toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+}
+
+/** Lowercase strings derived from a meet-up timestamp for search matching. */
+function meetupDateSearchText(when: number): string {
+  const d = new Date(when);
+  const parts = [
+    d.toLocaleDateString('en-US', { weekday: 'long' }),
+    d.toLocaleDateString('en-US', { month: 'long' }),
+    d.toLocaleDateString('en-US', { month: 'short' }),
+    d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
+    d.toLocaleDateString('en-US', { month: 'long', day: 'numeric' }),
+    d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
+    d.toLocaleDateString('en-US', { year: 'numeric' }),
+    String(d.getDate()),
+    String(d.getFullYear()),
+  ];
+  return parts.join(' ').toLowerCase();
+}
+
+/**
+ * Case-insensitive substring filter over person names, place text, and formatted
+ * date/month/year tokens. An empty query returns every meet-up unchanged.
+ */
+export function filterMeetups(meetups: readonly Meetup[], query: string): Meetup[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [...meetups];
+
+  return meetups.filter((m) => {
+    if (m.people.some((p) => p.name.toLowerCase().includes(q))) return true;
+    if (m.location?.toLowerCase().includes(q)) return true;
+    if (meetupDateSearchText(m.when).includes(q)) return true;
+    return false;
+  });
+}
+
 /**
  * Which empty state (if any) the Where screen should show. A connected user
  * with meet-ups always sees the timeline (`null`), even before any locations
