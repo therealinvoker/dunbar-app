@@ -13,7 +13,12 @@ import * as Location from 'expo-location';
 
 import { listPlaceCoords, savePlaceCoord } from '@/data/repository';
 import { mapWithConcurrency } from '@/lib/async-pool';
-import { isUsableCoord, placesNeedingGeocode, RETRY_FAILED_AFTER_MS } from '@/lib/place-markers';
+import {
+  isGeocodableLocation,
+  isUsableCoord,
+  placesNeedingGeocode,
+  RETRY_FAILED_AFTER_MS,
+} from '@/lib/place-markers';
 
 /**
  * Apple's CLGeocoder expects requests one at a time and throttles bursts, so we
@@ -29,6 +34,13 @@ function delay(ms: number): Promise<void> {
 }
 
 async function geocodeOne(location: string): Promise<void> {
+  // Defense in depth: never geocode a placeholder or virtual (Zoom/URL/online/
+  // phone) location. Mark it failed so a previously-cached bogus physical hit
+  // (e.g. a Zoom link that resolved to "Detroit, MI") is neutralized if re-scanned.
+  if (!isGeocodableLocation(location)) {
+    await savePlaceCoord(location, null);
+    return;
+  }
   try {
     const results = await Location.geocodeAsync(location);
     // Reject non-finite and Null-Island (0,0) results — the geocoder returns the

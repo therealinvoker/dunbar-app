@@ -4,13 +4,17 @@ import {
   DEFAULT_CAMERA,
   initialCameraTarget,
   INITIAL_PLACE_ZOOM,
+  isGeocodableLocation,
   isPlaceholderLocation,
   isUsableCoord,
+  isVirtualLocation,
+  nearestMarkersRegion,
   normalizePlaceKey,
   partitionFocusedMarkers,
   placesNeedingGeocode,
   RETRY_FAILED_AFTER_MS,
   type CachedPlaceCoord,
+  type PlaceMarker,
 } from './place-markers';
 
 const NOW = new Date(2024, 5, 1, 12, 0, 0).getTime();
@@ -42,6 +46,65 @@ describe('isPlaceholderLocation', () => {
   it('should treat a real place as geocodable', () => {
     expect(isPlaceholderLocation('Blue Bottle Coffee')).toBe(false);
     expect(isPlaceholderLocation('123 Main St, Vancouver')).toBe(false);
+  });
+});
+
+describe('isVirtualLocation', () => {
+  it('should treat conferencing URLs as virtual', () => {
+    expect(isVirtualLocation('https://zoom.us/j/1234567890')).toBe(true);
+    expect(isVirtualLocation('https://us02web.zoom.us/j/999?pwd=abc')).toBe(true);
+    expect(isVirtualLocation('https://meet.google.com/abc-defg-hij')).toBe(true);
+    expect(isVirtualLocation('https://teams.microsoft.com/l/meetup-join/xyz')).toBe(true);
+    expect(isVirtualLocation('https://acme.webex.com/meet/room')).toBe(true);
+  });
+
+  it('should treat a bare domain/host or product name as virtual', () => {
+    expect(isVirtualLocation('zoom.us/j/1234')).toBe(true);
+    expect(isVirtualLocation('www.gotomeeting.com/join/123')).toBe(true);
+    expect(isVirtualLocation('Zoom')).toBe(true);
+    expect(isVirtualLocation('Google Meet')).toBe(true);
+    expect(isVirtualLocation('Microsoft Teams')).toBe(true);
+    expect(isVirtualLocation('Webex')).toBe(true);
+  });
+
+  it('should treat generic online/virtual/remote labels as virtual', () => {
+    expect(isVirtualLocation('Online')).toBe(true);
+    expect(isVirtualLocation('Virtual')).toBe(true);
+    expect(isVirtualLocation('Remote')).toBe(true);
+    expect(isVirtualLocation('Video call')).toBe(true);
+  });
+
+  it('should treat a pure phone / dial-in number as virtual', () => {
+    expect(isVirtualLocation('+1 (415) 555-1234')).toBe(true);
+    expect(isVirtualLocation('1-800-555-0199')).toBe(true);
+  });
+
+  it('should NOT treat a real physical address as virtual', () => {
+    expect(isVirtualLocation('Blue Bottle Coffee')).toBe(false);
+    expect(isVirtualLocation('123 Main St, Vancouver, BC')).toBe(false);
+    expect(isVirtualLocation('Teppan Village, 4293 Mountain Square #301, Kihei, HI')).toBe(false);
+    expect(isVirtualLocation('Detroit, MI 48226, USA')).toBe(false);
+  });
+
+  it('should be false for blank/nullish input', () => {
+    expect(isVirtualLocation(undefined)).toBe(false);
+    expect(isVirtualLocation(null)).toBe(false);
+    expect(isVirtualLocation('   ')).toBe(false);
+  });
+});
+
+describe('isGeocodableLocation', () => {
+  it('should be true only for a real physical place', () => {
+    expect(isGeocodableLocation('123 Main St, Vancouver')).toBe(true);
+    expect(isGeocodableLocation('Blue Bottle Coffee')).toBe(true);
+  });
+
+  it('should be false for placeholders and virtual locations', () => {
+    expect(isGeocodableLocation('TBD')).toBe(false);
+    expect(isGeocodableLocation('')).toBe(false);
+    expect(isGeocodableLocation('https://zoom.us/j/1')).toBe(false);
+    expect(isGeocodableLocation('Online')).toBe(false);
+    expect(isGeocodableLocation('+1 (415) 555-1234')).toBe(false);
   });
 });
 
@@ -140,6 +203,16 @@ describe('placesNeedingGeocode', () => {
 
     expect(result).toEqual(['Park']);
   });
+
+  it('should never queue virtual-meeting locations for geocoding', () => {
+    const result = placesNeedingGeocode(
+      ['https://zoom.us/j/1', 'Online', '+1 (415) 555-1234', 'Park'],
+      [],
+      { now: NOW },
+    );
+
+    expect(result).toEqual(['Park']);
+  });
 });
 
 describe('buildPlaceMarkers', () => {
@@ -193,6 +266,16 @@ describe('buildPlaceMarkers', () => {
 
   it('should never pin a placeholder location even if it has cached coords', () => {
     const result = buildPlaceMarkers(['TBD', 'Park'], [ok('TBD', 4.5, 5.5), ok('Park', 1, 2)]);
+
+    expect(result).toEqual([{ location: 'Park', lat: 1, lng: 2 }]);
+  });
+
+  it('should never pin a virtual location even if it has a (bogus) cached coord', () => {
+    // Mirrors the Detroit bug: a Zoom link that CLGeocoder resolved to a physical hit.
+    const result = buildPlaceMarkers(
+      ['https://zoom.us/j/1', 'Park'],
+      [ok('https://zoom.us/j/1', 42.33, -83.05), ok('Park', 1, 2)],
+    );
 
     expect(result).toEqual([{ location: 'Park', lat: 1, lng: 2 }]);
   });
@@ -323,5 +406,54 @@ describe('initialCameraTarget', () => {
     ]);
 
     expect(result).toMatchObject({ latitude: 40, longitude: -70 });
+  });
+});
+
+describe('nearestMarkersRegion', () => {
+  const sf: PlaceMarker = { location: 'SF', lat: 37.77, lng: -122.41 };
+  const oakland: PlaceMarker = { location: 'Oakland', lat: 37.8, lng: -122.27 };
+  const berkeley: PlaceMarker = { location: 'Berkeley', lat: 37.87, lng: -122.27 };
+  const nyc: PlaceMarker = { location: 'NYC', lat: 40.71, lng: -74.0 };
+
+  it('should return undefined when there are no usable markers', () => {
+    expect(nearestMarkersRegion([], { latitude: 37.77, longitude: -122.41 })).toBeUndefined();
+    const nullIsland: PlaceMarker = { location: 'Bad', lat: 0, lng: 0 };
+    expect(nearestMarkersRegion([nullIsland], { latitude: 1, longitude: 1 })).toBeUndefined();
+  });
+
+  it('should frame the N nearest markers to the origin and center between them', () => {
+    const region = nearestMarkersRegion([sf, oakland, berkeley, nyc], {
+      latitude: 37.77,
+      longitude: -122.41,
+    });
+
+    // NYC is far away, so it is excluded from the 3 nearest Bay Area pins.
+    expect(region).toBeDefined();
+    expect(region!.latitude).toBeGreaterThan(37.7);
+    expect(region!.latitude).toBeLessThan(37.9);
+    expect(region!.longitude).toBeGreaterThan(-122.5);
+    expect(region!.longitude).toBeLessThan(-122.2);
+  });
+
+  it('should zoom out further when the nearest pins span a larger area', () => {
+    const tight = nearestMarkersRegion([sf, oakland], { latitude: 37.77, longitude: -122.41 }, 2);
+    const wide = nearestMarkersRegion([sf, nyc], { latitude: 37.77, longitude: -122.41 }, 2);
+
+    expect(tight).toBeDefined();
+    expect(wide).toBeDefined();
+    expect(wide!.zoom).toBeLessThan(tight!.zoom);
+  });
+
+  it('should frame a single pin at a city-ish zoom when only one exists', () => {
+    const region = nearestMarkersRegion([sf], { latitude: 40, longitude: -70 });
+
+    expect(region).toMatchObject({ latitude: 37.77, longitude: -122.41, zoom: INITIAL_PLACE_ZOOM });
+  });
+
+  it('should default the origin to the first usable marker when none is given', () => {
+    const region = nearestMarkersRegion([sf, oakland, berkeley], null, 3);
+
+    expect(region).toBeDefined();
+    expect(region!.zoom).toBeLessThanOrEqual(INITIAL_PLACE_ZOOM);
   });
 });

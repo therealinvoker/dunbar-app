@@ -95,6 +95,12 @@ export type WhereMapProps = {
   onMarkerClick: (place: string) => void;
   followMarker?: PlaceMarker;
   followZoom: number;
+  /**
+   * Where to move the camera when there is NO located pin to follow (the focused
+   * meet-up is virtual / placeholder / not-yet-geocoded) — a region framing the
+   * nearest located pins, so the map zooms out instead of sitting still.
+   */
+  followFallback?: CameraTarget;
 };
 
 function WhereMapInner({
@@ -104,6 +110,7 @@ function WhereMapInner({
   onMarkerClick,
   followMarker,
   followZoom,
+  followFallback,
 }: WhereMapProps): React.ReactNode {
   const appleMapRef = useRef<AppleMapHandle>(null);
   const googleMapRef = useRef<GoogleMapHandle>(null);
@@ -111,13 +118,19 @@ function WhereMapInner({
   const trailingRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    if (!followMarker) return;
-    // Never animate the camera to a non-finite / Null-Island (0,0) target.
-    if (!isUsableCoord(followMarker.lat, followMarker.lng)) return;
-    const target: CameraTarget = {
-      coordinates: { latitude: followMarker.lat, longitude: followMarker.lng },
-      zoom: followZoom,
-    };
+    // Prefer following the focused located pin; otherwise fall back to a region
+    // framing the nearest pins (when the focused meet-up has no usable place).
+    let target: CameraTarget | undefined;
+    if (followMarker && isUsableCoord(followMarker.lat, followMarker.lng)) {
+      target = {
+        coordinates: { latitude: followMarker.lat, longitude: followMarker.lng },
+        zoom: followZoom,
+      };
+    } else if (followFallback) {
+      target = followFallback;
+    }
+    if (!target) return;
+    const cam: CameraTarget = target;
 
     // Authoritative camera move only. We deliberately do NOT call selectMarker to
     // highlight the focused pin: that native call emits a synthetic onMarkerClick
@@ -128,9 +141,9 @@ function WhereMapInner({
     const move = (): void => {
       lastMoveAtRef.current = Date.now();
       if (Platform.OS === 'ios') {
-        appleMapRef.current?.setCameraPosition?.(target);
+        appleMapRef.current?.setCameraPosition?.(cam);
       } else if (Platform.OS === 'android') {
-        googleMapRef.current?.setCameraPosition?.({ ...target, duration: CAMERA_ANIMATION_MS });
+        googleMapRef.current?.setCameraPosition?.({ ...cam, duration: CAMERA_ANIMATION_MS });
       }
     };
 
@@ -153,7 +166,7 @@ function WhereMapInner({
         trailingRef.current = null;
       }
     };
-  }, [followMarker, followZoom]);
+  }, [followMarker, followZoom, followFallback]);
 
   // Every native marker click is now a genuine user tap: we no longer call
   // selectMarker for follow/highlight, so there is no synthetic echo to suppress.

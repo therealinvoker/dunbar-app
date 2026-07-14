@@ -33,7 +33,12 @@ import { useCalendarMeetups, usePlaceCoords, useSetting } from '@/hooks/use-dunb
 import { useCircleColors, useColors, useIsDark, useThemedStyles } from '@/hooks/use-theme';
 import { INNER_CIRCLE_KEY, withAlpha } from '@/lib/circles';
 import { requestGeocode } from '@/lib/geocode-places';
-import { buildPlaceMarkers, initialCameraTarget } from '@/lib/place-markers';
+import {
+  buildPlaceMarkers,
+  initialCameraTarget,
+  isUsableCoord,
+  nearestMarkersRegion,
+} from '@/lib/place-markers';
 import {
   filterMeetups,
   formatMeetupSliderDate,
@@ -223,10 +228,49 @@ export default function Where() {
   const idx = Math.min(focusedIndex, Math.max(0, n - 1));
   const focused = n > 0 ? meetups[idx] : undefined;
 
-  const followMarker = useMemo(() => {
+  // The focused meet-up's pin, if its place is geocoded with usable coords.
+  const focusedMarker = useMemo(() => {
     if (!focused?.location) return undefined;
     return markers.find((m) => m.location === focused.location);
   }, [focused, markers]);
+  const focusedUsable = !!focusedMarker && isUsableCoord(focusedMarker.lat, focusedMarker.lng);
+  const followMarker = focusedUsable ? focusedMarker : undefined;
+
+  // When the focused meet-up has no usable place (virtual / TBD / not geocoded),
+  // zoom OUT to frame the ~3 nearest located pins instead of sitting still. The
+  // "origin" we measure nearness from is the located meet-up closest in the
+  // timeline to the focused one (where the user physically was around then),
+  // falling back to the initial camera center before any pin is known.
+  const followFallback = useMemo(() => {
+    if (!focused || focusedUsable) return undefined;
+
+    let origin: { latitude: number; longitude: number } | undefined;
+    for (let d = 1; d < meetups.length && !origin; d += 1) {
+      for (const j of [idx - d, idx + d]) {
+        if (j < 0 || j >= meetups.length) continue;
+        const loc = meetups[j].location;
+        if (!loc) continue;
+        const mk = markers.find((m) => m.location === loc && isUsableCoord(m.lat, m.lng));
+        if (mk) {
+          origin = { latitude: mk.lat, longitude: mk.lng };
+          break;
+        }
+      }
+    }
+
+    const region = nearestMarkersRegion(
+      markers,
+      origin ?? {
+        latitude: initialCamera.coordinates.latitude,
+        longitude: initialCamera.coordinates.longitude,
+      },
+    );
+    if (!region) return undefined;
+    return {
+      coordinates: { latitude: region.latitude, longitude: region.longitude },
+      zoom: region.zoom,
+    };
+  }, [focused, focusedUsable, idx, meetups, markers, initialCamera]);
 
   const displayMarkers = useMemo(
     () =>
@@ -303,6 +347,7 @@ export default function Where() {
                 onMarkerClick={onMarkerClick}
                 followMarker={followMarker}
                 followZoom={SELECTED_PLACE_ZOOM}
+                followFallback={followFallback}
               />
             ) : null}
 
@@ -711,7 +756,9 @@ const makeStyles = (c: Palette) =>
       left: 0,
       right: 0,
       bottom: 0,
-      backgroundColor: c.surface,
+      // Match the condensed card's translucent surface so the expanded view reads
+      // as the same material lifting off the map.
+      backgroundColor: withAlpha(c.surface, 0.72),
       borderTopLeftRadius: Radius.xl,
       borderTopRightRadius: Radius.xl,
       paddingHorizontal: Spacing.xl,

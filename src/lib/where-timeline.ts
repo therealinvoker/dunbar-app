@@ -6,7 +6,7 @@
  */
 
 import { htmlToInlineText, htmlToPlainText } from './html-entities';
-import { isPlaceholderLocation, normalizePlaceKey } from './place-markers';
+import { isGeocodableLocation, normalizePlaceKey } from './place-markers';
 
 export type MeetupPerson = {
   id: string;
@@ -146,8 +146,9 @@ function cleanDescription(description?: string | null): string | undefined {
 export function locatedPlaces(meetups: readonly Pick<Meetup, 'location'>[]): string[] {
   const seen = new Set<string>();
   for (const m of meetups) {
-    // Placeholder / non-location values (TBD, N/A, …) never become map places.
-    if (m.location && !isPlaceholderLocation(m.location)) seen.add(m.location);
+    // Only real physical places become map places — placeholders (TBD, N/A, …)
+    // and virtual locations (Zoom/URL/online/phone) are excluded.
+    if (isGeocodableLocation(m.location)) seen.add(m.location as string);
   }
   return [...seen].sort((a, z) => a.localeCompare(z));
 }
@@ -164,15 +165,16 @@ export function mostFrequentLocatedPlace(
 ): string | undefined {
   const stats = new Map<string, { place: string; count: number; latest: number }>();
   for (const m of meetups) {
-    if (!m.location || isPlaceholderLocation(m.location)) continue;
-    const key = normalizePlaceKey(m.location);
+    const location = m.location;
+    if (!isGeocodableLocation(location)) continue;
+    const key = normalizePlaceKey(location);
     if (!key) continue;
     const existing = stats.get(key);
     if (existing) {
       existing.count += 1;
       if (m.when > existing.latest) existing.latest = m.when;
     } else {
-      stats.set(key, { place: m.location, count: 1, latest: m.when });
+      stats.set(key, { place: location as string, count: 1, latest: m.when });
     }
   }
 

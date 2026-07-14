@@ -83,6 +83,89 @@ export function isPlaceholderLocation(location: string | null | undefined): bool
 }
 
 /**
+ * Conferencing hosts / product names that mark a location as a VIRTUAL meeting.
+ * Matched case-insensitively as substrings of the (decoded) location text.
+ */
+const VIRTUAL_HOSTS = [
+  'zoom.us',
+  'zoom',
+  'meet.google.com',
+  'google meet',
+  'hangouts',
+  'teams.microsoft',
+  'microsoft teams',
+  'teams meeting',
+  'webex',
+  'gotomeeting',
+  'gotomeet',
+  'bluejeans',
+  'whereby',
+  'chime',
+  'skype',
+];
+
+/**
+ * Generic "not a physical place" keywords. Kept specific (e.g. "video call",
+ * "conference call") rather than bare words like "call" to avoid matching real
+ * street/venue names.
+ */
+const VIRTUAL_KEYWORDS = [
+  'online',
+  'virtual',
+  'remote',
+  'video call',
+  'videocall',
+  'video conference',
+  'phone',
+  'dial-in',
+  'dial in',
+  'dialin',
+  'conference call',
+  'call-in',
+  'webinar',
+];
+
+/** True when the string is essentially a phone / dial-in number (no letters, ≥7 digits). */
+function isPhoneNumberLike(raw: string): boolean {
+  const digits = raw.replace(/\D/g, '');
+  if (digits.length < 7 || digits.length > 15) return false;
+  // Only phone punctuation may remain once digits are removed — no letters/words.
+  return raw.replace(/[\d\s()+.\-]/g, '') === '';
+}
+
+/**
+ * True when a location denotes a VIRTUAL meeting rather than a physical place —
+ * a Zoom/Meet/Teams/etc. link, a bare URL/domain, a generic "online/virtual/
+ * remote" label, or a pure phone/dial-in number. Such values must never be sent
+ * to the geocoder (an arbitrary string can resolve to a bogus physical hit, e.g.
+ * a Zoom URL landing in "Detroit, MI") and must never produce a map pin.
+ */
+export function isVirtualLocation(location: string | null | undefined): boolean {
+  if (!location) return false;
+  const raw = decodeHtmlEntities(location).trim();
+  if (!raw) return false;
+  const lower = raw.toLowerCase();
+  // Any explicit URL, `www.` host, or `domain.tld/path` token.
+  if (/https?:\/\//i.test(lower)) return true;
+  if (/\bwww\.[a-z0-9-]+\.[a-z]{2,}/i.test(lower)) return true;
+  if (/[a-z0-9-]+\.[a-z]{2,}\/\S*/i.test(lower)) return true;
+  if (VIRTUAL_HOSTS.some((h) => lower.includes(h))) return true;
+  if (VIRTUAL_KEYWORDS.some((k) => lower.includes(k))) return true;
+  if (isPhoneNumberLike(raw)) return true;
+  return false;
+}
+
+/**
+ * True when a location is a real, geocodable physical place — i.e. neither a
+ * placeholder (TBD/N/A/blank) nor a virtual-meeting location (URL/Zoom/online/
+ * phone). This is the single gate used everywhere geocoding, marker building, and
+ * camera decisions are made, so all three stay consistent.
+ */
+export function isGeocodableLocation(location: string | null | undefined): boolean {
+  return !isPlaceholderLocation(location) && !isVirtualLocation(location);
+}
+
+/**
  * True when a coordinate pair is safe to pin/follow: both finite numbers and not
  * effectively (0, 0). Guards against geocoders that resolve an unknown place to
  * Null Island and against already-cached bad (0,0) rows in `place_coords`.
@@ -162,8 +245,9 @@ export function placesNeedingGeocode(
   for (const place of places) {
     if (seen.has(place)) continue;
     seen.add(place);
-    // Never send placeholder / non-location strings (TBD, N/A, …) to the geocoder.
-    if (isPlaceholderLocation(place)) continue;
+    // Never send placeholder (TBD, N/A, …) or virtual (Zoom/URL/online/phone)
+    // strings to the geocoder — they resolve to bogus physical hits.
+    if (!isGeocodableLocation(place)) continue;
     const entry = byLocation.get(place);
     if (!entry) {
       out.push(place);
@@ -195,8 +279,9 @@ export function buildPlaceMarkers(
   for (const place of places) {
     if (seen.has(place)) continue;
     seen.add(place);
-    // Placeholder / non-location strings never get a pin.
-    if (isPlaceholderLocation(place)) continue;
+    // Placeholder and virtual (Zoom/URL/online/phone) strings never get a pin —
+    // this also neutralizes any already-cached bogus coord for such a place.
+    if (!isGeocodableLocation(place)) continue;
     const entry = byLocation.get(place);
     if (
       entry &&
@@ -253,4 +338,69 @@ export function initialCameraTarget(
   }
 
   return DEFAULT_CAMERA;
+}
+
+/** How many nearby located pins to frame when the focused meet-up has no place. */
+export const NO_LOCATION_FRAME_COUNT = 3;
+/** Don't zoom out past this (keeps the map from flying to a whole-world view). */
+const MIN_FRAME_ZOOM = 2;
+/** Extra zoom-out step so framed pins have breathing room from the edges. */
+const FRAME_ZOOM_PADDING = 1;
+
+/** Squared distance with a cos(lat) correction on longitude — good enough for ranking. */
+function distanceSquared(
+  m: Pick<PlaceMarker, 'lat' | 'lng'>,
+  ref: { latitude: number; longitude: number },
+): number {
+  const cosLat = Math.cos((ref.latitude * Math.PI) / 180);
+  const dLat = m.lat - ref.latitude;
+  const dLng = (m.lng - ref.longitude) * cosLat;
+  return dLat * dLat + dLng * dLng;
+}
+
+/** Pick an expo-maps zoom that frames a lat/lng span, padded and clamped. */
+function zoomForSpan(latSpan: number, lngSpan: number): number {
+  const span = Math.max(latSpan, lngSpan);
+  if (!(span > 0)) return INITIAL_PLACE_ZOOM;
+  const raw = Math.log2(360 / span) - FRAME_ZOOM_PADDING;
+  if (!Number.isFinite(raw)) return INITIAL_PLACE_ZOOM;
+  return Math.max(MIN_FRAME_ZOOM, Math.min(INITIAL_PLACE_ZOOM, Math.round(raw)));
+}
+
+/**
+ * A camera that frames roughly the `count` located pins NEAREST to `origin` — used
+ * when the focused meet-up has no usable location, so the map zooms out to show
+ * nearby context instead of sitting still. Returns `undefined` when no usable
+ * markers exist (caller keeps its current/neutral camera — never Null Island).
+ * Fewer than `count` usable pins simply frames whatever exists (1–2).
+ */
+export function nearestMarkersRegion(
+  markers: readonly PlaceMarker[],
+  origin: { latitude: number; longitude: number } | null | undefined,
+  count: number = NO_LOCATION_FRAME_COUNT,
+): MapCamera | undefined {
+  const usable = markers.filter((m) => isUsableCoord(m.lat, m.lng));
+  if (usable.length === 0) return undefined;
+
+  const ref = origin ?? { latitude: usable[0].lat, longitude: usable[0].lng };
+  const nearest = [...usable]
+    .sort((a, b) => distanceSquared(a, ref) - distanceSquared(b, ref))
+    .slice(0, Math.max(1, count));
+
+  let minLat = Infinity;
+  let maxLat = -Infinity;
+  let minLng = Infinity;
+  let maxLng = -Infinity;
+  for (const m of nearest) {
+    if (m.lat < minLat) minLat = m.lat;
+    if (m.lat > maxLat) maxLat = m.lat;
+    if (m.lng < minLng) minLng = m.lng;
+    if (m.lng > maxLng) maxLng = m.lng;
+  }
+
+  return {
+    latitude: (minLat + maxLat) / 2,
+    longitude: (minLng + maxLng) / 2,
+    zoom: zoomForSpan(maxLat - minLat, maxLng - minLng),
+  };
 }
