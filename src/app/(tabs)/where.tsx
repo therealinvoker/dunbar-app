@@ -43,8 +43,9 @@ import {
 const SELECTED_PLACE_ZOOM = 15;
 /** Horizontal inset so edge nodes and the thumb never clip the track bounds. */
 const TRACK_INSET = 18;
-/** Meet-up card stays above the slider; scroll when content overflows. */
-const CARD_MAX_HEIGHT = 168;
+/** Meet-up card stays above the slider; scroll when content overflows. One row
+ * taller than before to give the imported meeting description room to breathe. */
+const CARD_MAX_HEIGHT = 190;
 /** Width used to center the thumb date label under the scrubber thumb. */
 const THUMB_LABEL_WIDTH = 108;
 
@@ -272,9 +273,14 @@ export default function Where() {
                     ellipsizeMode="tail">
                     {focused.location ?? '—'}
                   </Body>
-                  <Muted style={[styles.withLabel, mapText]}>
-                    {focused.people.length === 1 ? 'With' : `With ${focused.people.length} people`}
-                  </Muted>
+                  {focused.descriptions.length > 0 ? (
+                    <Body
+                      style={[styles.cardLine, styles.description, mapText]}
+                      numberOfLines={2}
+                      ellipsizeMode="tail">
+                      {focused.descriptions.join(' · ')}
+                    </Body>
+                  ) : null}
                   <View style={styles.people}>
                     {focused.people.map((p) => (
                       <Pressable
@@ -474,6 +480,9 @@ const makeStyles = (c: Palette) =>
     place: {
       color: c.inkSecondary,
     },
+    description: {
+      color: c.inkSecondary,
+    },
     cardPlaceholder: {
       color: c.faint,
     },
@@ -486,9 +495,6 @@ const makeStyles = (c: Palette) =>
       textShadowColor: 'rgba(0,0,0,0.55)',
       textShadowOffset: { width: 0, height: 1 },
       textShadowRadius: 3,
-    },
-    withLabel: {
-      marginTop: 6,
     },
     people: {
       marginTop: Spacing.sm,

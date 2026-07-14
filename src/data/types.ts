@@ -26,6 +26,8 @@ export type Touchpoint = {
   location?: string;
   /** event title for a calendar meet-up (event `summary`), when known */
   title?: string;
+  /** event description/notes for a calendar meet-up (event `description`), when known */
+  description?: string;
 };
 
 export type Person = {

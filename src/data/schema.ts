@@ -74,6 +74,8 @@ export const touchpoints = sqliteTable('touchpoints', {
   location: text('location'),
   /** event title for calendar meet-ups (event `summary`); null when unknown */
   title: text('title'),
+  /** event description/notes for calendar meet-ups (event `description`); null when unknown */
+  description: text('description'),
 });
 
 /**

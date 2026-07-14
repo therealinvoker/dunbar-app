@@ -60,8 +60,13 @@ class MapErrorBoundary extends Component<MapErrorBoundaryProps, MapErrorBoundary
   }
 }
 
-/** Trailing debounce so scrubbing settles on one index before the camera moves. */
-const CAMERA_DEBOUNCE_MS = 140;
+/**
+ * Leading+trailing throttle so the camera keeps panning DURING a continuous
+ * scrub (moves right away, then at most once per interval) instead of a pure
+ * trailing debounce that only fired after motion stopped. A final trailing move
+ * settles the camera on the last focused meet-up when the drag ends.
+ */
+const CAMERA_THROTTLE_MS = 80;
 /** Android animated-move duration; iOS `setCameraPosition` repositions instantly. */
 const CAMERA_ANIMATION_MS = 350;
 
@@ -98,6 +103,8 @@ function WhereMapInner({
 }: WhereMapProps): React.ReactNode {
   const appleMapRef = useRef<AppleMapHandle>(null);
   const googleMapRef = useRef<GoogleMapHandle>(null);
+  const lastMoveAtRef = useRef(0);
+  const trailingRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     if (!followMarker) return;
@@ -106,7 +113,12 @@ function WhereMapInner({
       zoom: followZoom,
     };
     const place = followMarker.location;
-    const handle = setTimeout(() => {
+
+    // Authoritative move: iOS repositions instantly via setCameraPosition, then
+    // selectMarker only highlights (moveCamera:false). All expo-maps calls are
+    // optional-chained so a build without the native module stays crash-safe.
+    const move = (): void => {
+      lastMoveAtRef.current = Date.now();
       if (Platform.OS === 'ios') {
         const ref = appleMapRef.current;
         ref?.setCameraPosition?.(target);
@@ -114,8 +126,27 @@ function WhereMapInner({
       } else if (Platform.OS === 'android') {
         googleMapRef.current?.setCameraPosition?.({ ...target, duration: CAMERA_ANIMATION_MS });
       }
-    }, CAMERA_DEBOUNCE_MS);
-    return () => clearTimeout(handle);
+    };
+
+    // Throttle: move on the leading edge, then coalesce rapid follow changes to
+    // one move per interval, so the camera tracks the thumb live during a drag.
+    if (trailingRef.current) {
+      clearTimeout(trailingRef.current);
+      trailingRef.current = null;
+    }
+    const elapsed = Date.now() - lastMoveAtRef.current;
+    if (elapsed >= CAMERA_THROTTLE_MS) {
+      move();
+    } else {
+      trailingRef.current = setTimeout(move, CAMERA_THROTTLE_MS - elapsed);
+    }
+
+    return () => {
+      if (trailingRef.current) {
+        clearTimeout(trailingRef.current);
+        trailingRef.current = null;
+      }
+    };
   }, [followMarker, followZoom]);
 
   const markerPayload = useMemo(

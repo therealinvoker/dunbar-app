@@ -16,6 +16,7 @@ export type MeetupTouchpoint = {
   occurredAt: number;
   location?: string | null;
   title?: string | null;
+  description?: string | null;
   person: MeetupPerson;
 };
 
@@ -27,6 +28,8 @@ export type Meetup = {
   location?: string;
   /** distinct event titles seen at this place that day, sorted; empty when none known */
   titles: string[];
+  /** distinct event descriptions/notes seen at this place that day, sorted; empty when none known */
+  descriptions: string[];
   /** everyone (deduped) you met at this place that day, sorted by name */
   people: MeetupPerson[];
 };
@@ -108,6 +111,12 @@ function cleanTitle(title?: string | null): string | undefined {
   return trimmed ? trimmed : undefined;
 }
 
+/** Trim a raw event description/notes and collapse empties to undefined. */
+function cleanDescription(description?: string | null): string | undefined {
+  const trimmed = description?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
 /**
  * The distinct, sorted places (real locations only) across a set of meet-ups —
  * the options a place filter offers. Location-less meet-ups contribute nothing.
@@ -130,6 +139,7 @@ type Bucket = {
   when: number;
   location?: string;
   titles: Set<string>;
+  descriptions: Set<string>;
   people: Map<string, MeetupPerson>;
 };
 
@@ -145,17 +155,20 @@ export function buildMeetups(touchpoints: readonly MeetupTouchpoint[]): Meetup[]
   for (const tp of touchpoints) {
     const location = cleanLocation(tp.location);
     const title = cleanTitle(tp.title);
+    const description = cleanDescription(tp.description);
     const key = `${dayBucket(tp.occurredAt)}|${location ?? ''}`;
     const existing = buckets.get(key);
     if (existing) {
       if (tp.occurredAt < existing.when) existing.when = tp.occurredAt;
       existing.people.set(tp.person.id, tp.person);
       if (title) existing.titles.add(title);
+      if (description) existing.descriptions.add(description);
     } else {
       buckets.set(key, {
         when: tp.occurredAt,
         location,
         titles: new Set(title ? [title] : []),
+        descriptions: new Set(description ? [description] : []),
         people: new Map([[tp.person.id, tp.person]]),
       });
     }
@@ -166,6 +179,7 @@ export function buildMeetups(touchpoints: readonly MeetupTouchpoint[]): Meetup[]
       when: b.when,
       location: b.location,
       titles: [...b.titles].sort((a, z) => a.localeCompare(z)),
+      descriptions: [...b.descriptions].sort((a, z) => a.localeCompare(z)),
       people: [...b.people.values()].sort((a, z) => a.name.localeCompare(z.name)),
     }))
     .sort((a, z) => a.when - z.when);

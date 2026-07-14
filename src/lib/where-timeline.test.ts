@@ -189,6 +189,46 @@ describe('buildMeetups', () => {
 
     expect(result[0].titles).toEqual([]);
   });
+
+  it('should carry the event description onto a meet-up', () => {
+    const rows: MeetupTouchpoint[] = [
+      {
+        occurredAt: JAN_2_10AM,
+        location: 'Cafe',
+        title: 'Coffee chat',
+        description: 'Catch up on the roadmap',
+        person: ana,
+      },
+    ];
+
+    const result = buildMeetups(rows);
+
+    expect(result[0].descriptions).toEqual(['Catch up on the roadmap']);
+  });
+
+  it('should collect distinct sorted descriptions for events at the same day and place', () => {
+    const rows: MeetupTouchpoint[] = [
+      { occurredAt: JAN_2_11AM, location: 'Cafe', description: 'Lunch plans', person: ben },
+      { occurredAt: JAN_2_10AM, location: 'Cafe', description: 'Agenda notes', person: ana },
+      { occurredAt: JAN_2_10AM, location: 'Cafe', description: 'Agenda notes', person: cara },
+    ];
+
+    const result = buildMeetups(rows);
+
+    expect(result).toHaveLength(1);
+    expect(result[0].descriptions).toEqual(['Agenda notes', 'Lunch plans']);
+  });
+
+  it('should default to an empty descriptions list when no description is known', () => {
+    const rows: MeetupTouchpoint[] = [
+      { occurredAt: JAN_2_10AM, location: 'Cafe', description: '   ', person: ana },
+      { occurredAt: JAN_2_11AM, location: 'Cafe', person: ben },
+    ];
+
+    const result = buildMeetups(rows);
+
+    expect(result[0].descriptions).toEqual([]);
+  });
 });
 
 describe('locatedPlaces', () => {
@@ -251,12 +291,14 @@ describe('filterMeetups', () => {
       when: new Date(2026, 6, 10, 10, 0, 0).getTime(),
       location: 'Blue Bottle',
       titles: ['Coffee'],
+      descriptions: [],
       people: [ana, ben],
     },
     {
       when: new Date(2026, 1, 8, 9, 0, 0).getTime(),
       location: undefined,
       titles: [],
+      descriptions: [],
       people: [cara],
     },
   ];

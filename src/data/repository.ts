@@ -192,6 +192,7 @@ function rowToTouchpoint(row: TouchpointRow, now: number = Date.now()): Touchpoi
     source: row.source,
     location: row.location ?? undefined,
     title: row.title ?? undefined,
+    description: row.description ?? undefined,
   };
 }
 
@@ -1394,6 +1395,8 @@ export type CalendarMeeting = {
   location?: string;
   /** event title from the event's `summary`, when set */
   title?: string;
+  /** event description/notes from the event's `description`, when set */
+  description?: string;
 };
 
 /**
@@ -1472,6 +1475,7 @@ export async function recordCalendarMeetings(
     const id = `cal_${email}_${m.occurredAt}`;
     const location = m.location?.trim() || null;
     const title = m.title?.trim() || null;
+    const description = m.description?.trim() || null;
     const result = database
       .insert(schema.touchpoints)
       .values({
@@ -1483,6 +1487,7 @@ export async function recordCalendarMeetings(
         source: 'calendar',
         location,
         title,
+        description,
       })
       .onConflictDoNothing()
       .run();
@@ -1490,10 +1495,10 @@ export async function recordCalendarMeetings(
       newMeetings += 1;
       affected.add(email);
     } else {
-      // Re-scan backfill: a meet-up recorded before the location/title columns
-      // existed (or before the event carried them) gets them filled in now. Only
-      // touches rows still missing the value, so it never overwrites and doesn't
-      // inflate the new-meeting count.
+      // Re-scan backfill: a meet-up recorded before the location/title/description
+      // columns existed (or before the event carried them) gets them filled in
+      // now. Only touches rows still missing the value, so it never overwrites
+      // and doesn't inflate the new-meeting count.
       if (location) {
         database
           .update(schema.touchpoints)
@@ -1506,6 +1511,13 @@ export async function recordCalendarMeetings(
           .update(schema.touchpoints)
           .set({ title })
           .where(and(eq(schema.touchpoints.id, id), isNull(schema.touchpoints.title)))
+          .run();
+      }
+      if (description) {
+        database
+          .update(schema.touchpoints)
+          .set({ description })
+          .where(and(eq(schema.touchpoints.id, id), isNull(schema.touchpoints.description)))
           .run();
       }
     }
@@ -1564,6 +1576,7 @@ export async function listCalendarMeetups(): Promise<MeetupTouchpoint[]> {
       occurredAt: schema.touchpoints.occurredAt,
       location: schema.touchpoints.location,
       title: schema.touchpoints.title,
+      description: schema.touchpoints.description,
     })
     .from(schema.touchpoints)
     .where(eq(schema.touchpoints.source, 'calendar'))
@@ -1589,6 +1602,7 @@ export async function listCalendarMeetups(): Promise<MeetupTouchpoint[]> {
       occurredAt: r.occurredAt,
       location: r.location,
       title: r.title,
+      description: r.description,
       person: { id: person.id, name: person.name, initials: person.initials },
     });
   }
