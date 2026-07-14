@@ -453,8 +453,8 @@ const makeStyles = (c: Palette) =>
       position: 'absolute',
       left: 0,
       right: 0,
-      // Lift the card off the bottom edge so it never touches the scrubber below.
-      bottom: Spacing.md,
+      // Lift the card off the bottom edge so there's a clear gap to the scrubber below.
+      bottom: Spacing.xl,
     },
     card: {
       maxHeight: CARD_MAX_HEIGHT,
@@ -463,7 +463,7 @@ const makeStyles = (c: Palette) =>
       borderRadius: Radius.xl,
       borderWidth: 0,
       // Keep the card from sitting flush against the content below it.
-      marginBottom: Spacing.sm,
+      marginBottom: Spacing.lg,
     },
     cardScroll: {
       maxHeight: CARD_MAX_HEIGHT - Spacing.md,
