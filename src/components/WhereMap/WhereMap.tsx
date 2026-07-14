@@ -181,18 +181,21 @@ function WhereMapInner({
   // the LAST one composites on top of overlapping neighbors. Our earlier attempts
   // failed only because base pins were `Marker`s (a different MapKit layer that
   // paints above custom `Annotation`s). The native patch (patches/expo-maps+*.patch)
-  // draws `focused` annotations LAST and renders them LARGER, so here we put EVERY
-  // iOS pin in the single `annotations` layer with the focused one last → it reliably
-  // paints on top and reads bigger.
+  // draws `focused` annotations LAST, so here we put EVERY iOS pin in the single
+  // `annotations` layer with the focused one last → it reliably paints on top.
   //
-  // Pins are real tinted `mappin.circle.fill` SF Symbols. The build-16 binary rendered
-  // this symbol WITHOUT its tint (all pins came out white) because it lacked
-  // `.symbolRenderingMode(.monochrome)`; the patch now adds it so `tintColor` applies.
-  // No `backgroundColor` → NO white box behind the pin (the focused pin is PIN ONLY,
-  // just larger + red). Base pin = muted `mappin.circle.fill`; focused = red one.
-  // (This JS requires the fixed patch — it ships on runtime 1.0.2 / build ≥17, isolated
-  // from build 16's unfixed binary.) All pins stay visible; nothing hidden.
-  // No programmatic selection → genuine taps are the only source of onAnnotationClick.
+  // Color/shape comes from the annotation's `text` GLYPH tinted via `textColor` over a
+  // TRANSPARENT `backgroundColor` (expo-maps' shape branch: `RoundedRectangle().fill(
+  // backgroundColor)` + `Text(textColor)`). We deliberately do NOT use the patched
+  // `systemImage`/SF-Symbol path: on build 16 it rendered white (no tint) and on build
+  // 17 (patched with `.symbolRenderingMode`/`.foregroundStyle`) it rendered NOTHING at
+  // all on-device — an `Image(systemName:)` inside a MapKit `Annotation` produced an
+  // empty view. A tinted text glyph is the only path the shipped binaries reliably draw.
+  // Base pin = a clean muted dot (transparent fill + tinted `●` glyph, so no grey/white
+  // box); focused = a LARGER red `⬤` glyph, also transparent fill → PIN ONLY, no white
+  // box; it stands out by color + size and is drawn last so it sits on top.
+  // All pins stay visible. No programmatic selection → genuine taps are the only source
+  // of onAnnotationClick.
   const { base: baseMarkers, focused: focusedMarkers } = useMemo(
     () => partitionFocusedMarkers(markers),
     [markers],
@@ -201,31 +204,31 @@ function WhereMapInner({
   if (Platform.OS === 'ios' && expoMaps?.AppleMaps?.View) {
     const AppleMapsView = expoMaps.AppleMaps.View;
     const colorScheme = expoMaps.AppleMaps.MapColorScheme?.AUTOMATIC;
-    // Fully-transparent fill (all channels 0 → clear regardless of channel order) as a
-    // harmless safety: the shipped binary takes the tinted `systemImage` branch, but if
-    // any runtime fell to the shape branch this guarantees NO white/grey box.
+    // Fully-transparent fill (all channels 0 → clear regardless of channel order) so a
+    // pin shows ONLY its glyph — no white/grey RoundedRectangle box behind it.
     const CLEAR = '#00000000';
-    const PIN_SYMBOL = 'mappin.circle.fill';
     const appleAnnotations = [
       ...baseMarkers.map((m) => ({
         id: m.location,
         title: m.location,
         coordinates: { latitude: m.lat, longitude: m.lng },
-        // Muted, real mappin pin (native systemImage branch, patched to honor tint).
-        systemImage: PIN_SYMBOL,
-        tintColor: m.color,
+        // Clean muted DOT: transparent fill + a `●` text glyph tinted via `textColor`
+        // (a text glyph honors the tint on-device, unlike the SF-Symbol branch).
         backgroundColor: CLEAR,
+        text: '●',
+        textColor: m.color,
         focused: false,
       })),
-      // Focused pin LAST → the native renderer draws it on top of overlaps AND larger
-      // (via `focused`). Red inner-circle mappin, PIN ONLY (no white box behind it).
+      // Focused pin LAST → the native renderer draws it on top of overlaps. A LARGER red
+      // `⬤` glyph on a transparent fill: PIN ONLY (no white box), standing out by color
+      // + size so it clearly reads as THE active pin above the muted dots.
       ...focusedMarkers.map((m) => ({
         id: m.location,
         title: m.location,
         coordinates: { latitude: m.lat, longitude: m.lng },
-        systemImage: PIN_SYMBOL,
-        tintColor: m.color,
         backgroundColor: CLEAR,
+        text: '⬤',
+        textColor: m.color,
         focused: true,
       })),
     ];
