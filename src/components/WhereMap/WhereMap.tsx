@@ -69,6 +69,14 @@ class MapErrorBoundary extends Component<MapErrorBoundaryProps, MapErrorBoundary
 const CAMERA_THROTTLE_MS = 80;
 /** Android animated-move duration; iOS `setCameraPosition` repositions instantly. */
 const CAMERA_ANIMATION_MS = 350;
+/**
+ * How long after a programmatic `selectMarker` (follow highlight) to ignore the
+ * native marker-click echo it emits. Apple Maps fires `onMarkerClick` when a
+ * marker is selected in code, which would otherwise be mistaken for a user tap
+ * and pollute the caller's place filter while scrubbing. Comfortably longer than
+ * one throttle interval so continuous drags stay suppressed.
+ */
+const MARKER_SELECT_ECHO_MS = 500;
 
 type CameraTarget = {
   coordinates: { latitude: number; longitude: number };
@@ -105,6 +113,9 @@ function WhereMapInner({
   const googleMapRef = useRef<GoogleMapHandle>(null);
   const lastMoveAtRef = useRef(0);
   const trailingRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Tracks the marker we just selected in code + when to stop ignoring its echo,
+  // so the follow highlight never masquerades as a user tap (see handleMarkerClick).
+  const selectEchoRef = useRef<{ place?: string; until: number }>({ until: 0 });
 
   useEffect(() => {
     if (!followMarker) return;
@@ -122,6 +133,9 @@ function WhereMapInner({
       if (Platform.OS === 'ios') {
         const ref = appleMapRef.current;
         ref?.setCameraPosition?.(target);
+        // Selecting a marker in code makes Apple Maps emit onMarkerClick; mark it
+        // so the echo is dropped instead of filling the caller's place filter.
+        selectEchoRef.current = { place, until: Date.now() + MARKER_SELECT_ECHO_MS };
         ref?.selectMarker?.(place, { zoom: followZoom, moveCamera: false });
       } else if (Platform.OS === 'android') {
         googleMapRef.current?.setCameraPosition?.({ ...target, duration: CAMERA_ANIMATION_MS });
@@ -148,6 +162,16 @@ function WhereMapInner({
       }
     };
   }, [followMarker, followZoom]);
+
+  // Route native marker clicks through here so a programmatic follow-selection
+  // echo (same place, within the suppression window) is ignored, while genuine
+  // user taps still reach the caller to drive the place filter.
+  const handleMarkerClick = (place: string): void => {
+    if (!place) return;
+    const echo = selectEchoRef.current;
+    if (place === echo.place && Date.now() < echo.until) return;
+    onMarkerClick(place);
+  };
 
   const markerPayload = useMemo(
     () =>
@@ -184,7 +208,7 @@ function WhereMapInner({
           systemImage: 'mappin.circle.fill',
         }))}
         onMarkerClick={(e: { id?: string; title?: string }) =>
-          onMarkerClick(e.id ?? e.title ?? '')
+          handleMarkerClick(e.id ?? e.title ?? '')
         }
       />
     );
@@ -208,7 +232,7 @@ function WhereMapInner({
           zIndex: m.focused ? 1 : 0,
         }))}
         onMarkerClick={(e: { id?: string; title?: string }) =>
-          onMarkerClick(e.id ?? e.title ?? '')
+          handleMarkerClick(e.id ?? e.title ?? '')
         }
       />
     );

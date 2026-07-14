@@ -449,7 +449,8 @@ const makeStyles = (c: Palette) =>
       position: 'absolute',
       left: 0,
       right: 0,
-      bottom: 0,
+      // Lift the card off the bottom edge so it never touches the scrubber below.
+      bottom: Spacing.md,
     },
     card: {
       maxHeight: CARD_MAX_HEIGHT,
@@ -512,6 +513,8 @@ const makeStyles = (c: Palette) =>
     scrubWrap: {
       flexShrink: 0,
       paddingHorizontal: Spacing.xl,
+      // Symmetric vertical breathing room above and below the scrubber.
+      paddingTop: Spacing.xl,
       paddingBottom: Spacing.xl,
     },
     track: {
