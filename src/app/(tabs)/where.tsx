@@ -136,10 +136,15 @@ export default function Where() {
   const connected = calConnectedSetting || total > 0;
   const emptyState = whereEmptyState({ connected, meetupCount: total });
 
+  // Live orientation: `useWindowDimensions` re-renders on rotate, so this (and the
+  // trackWidth / positions below) reflow immediately. On a phone in landscape the
+  // usable HEIGHT is scarce, so we reclaim it — hide the tall header, tighten the
+  // paddings, and use a COMPACT scrubber (shorter than portrait, not taller) — so
+  // the map gets the room instead of being crushed under a stretched portrait layout.
   const landscape = width > height;
-  const scrubHeight = landscape ? 104 : 76;
-  const nodeRadius = landscape ? 7 : 5;
-  const thumbSize = landscape ? 26 : 22;
+  const scrubHeight = landscape ? 60 : 76;
+  const nodeRadius = landscape ? 6 : 5;
+  const thumbSize = landscape ? 24 : 22;
 
   const trackWidth = width - Spacing.xl * 2;
   const span = Math.max(0, trackWidth - TRACK_INSET * 2);
@@ -301,20 +306,24 @@ export default function Where() {
   const filteredEmpty = total > 0 && n === 0;
 
   return (
-    <View style={[styles.root, { paddingTop: insets.top + Spacing.lg }]}>
-      <View style={styles.header}>
-        <Eyebrow>Where</Eyebrow>
-        <Display style={styles.headline}>
-          Where and <DisplayEm>When</DisplayEm>
-        </Display>
-        <Muted style={styles.subhead}>
-          Scrub the timeline to revisit where you met people and who was there.
-        </Muted>
-      </View>
+    <View style={[styles.root, { paddingTop: insets.top + (landscape ? Spacing.xs : Spacing.lg) }]}>
+      {/* Hide the tall title/subhead in landscape to give the map + timeline the
+          scarce vertical space (tilt-to-reveal). Portrait keeps the full header. */}
+      {landscape ? null : (
+        <View style={styles.header}>
+          <Eyebrow>Where</Eyebrow>
+          <Display style={styles.headline}>
+            Where and <DisplayEm>When</DisplayEm>
+          </Display>
+          <Muted style={styles.subhead}>
+            Scrub the timeline to revisit where you met people and who was there.
+          </Muted>
+        </View>
+      )}
 
       {total > 0 ? (
         <View
-          style={styles.searchWrap}
+          style={[styles.searchWrap, landscape && styles.searchWrapLandscape]}
           onLayout={(e) => setSearchBottom(e.nativeEvent.layout.y + e.nativeEvent.layout.height)}>
           <View style={[styles.search, isDark && styles.searchDark]}>
             <Text style={[styles.searchIcon, isDark && styles.searchIconDark]}>⌕</Text>
@@ -437,7 +446,7 @@ export default function Where() {
             </View>
           </View>
 
-          <View style={styles.scrubWrap}>
+          <View style={[styles.scrubWrap, landscape && styles.scrubWrapLandscape]}>
             {n > 1 ? (
               <View style={[styles.axis, { width: trackWidth }]}>
                 <Muted>{formatMeetupSliderDate(meetups[0].when)}</Muted>
@@ -593,6 +602,10 @@ const makeStyles = (c: Palette) =>
       marginTop: Spacing.md,
       marginBottom: Spacing.md,
     },
+    searchWrapLandscape: {
+      marginTop: Spacing.sm,
+      marginBottom: Spacing.sm,
+    },
     search: {
       flexDirection: 'row',
       alignItems: 'center',
@@ -726,6 +739,11 @@ const makeStyles = (c: Palette) =>
       // the space below it so the scrubber sits closer to the bottom edge.
       paddingTop: Spacing.xl,
       paddingBottom: Spacing.sm,
+    },
+    scrubWrapLandscape: {
+      // Reclaim vertical space in landscape so the map isn't crushed.
+      paddingTop: Spacing.sm,
+      paddingBottom: Spacing.xs,
     },
     track: {
       justifyContent: 'center',
