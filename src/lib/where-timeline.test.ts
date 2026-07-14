@@ -229,6 +229,24 @@ describe('buildMeetups', () => {
 
     expect(result[0].descriptions).toEqual([]);
   });
+
+  it('should HTML-decode entities in location, title, and description', () => {
+    const rows: MeetupTouchpoint[] = [
+      {
+        occurredAt: JAN_2_10AM,
+        location: 'Joe &amp; Sons',
+        title: 'Tom&#39;s birthday',
+        description: 'Vancouver&#39;s newest restaurant &amp; bar',
+        person: ana,
+      },
+    ];
+
+    const result = buildMeetups(rows);
+
+    expect(result[0].location).toBe('Joe & Sons');
+    expect(result[0].titles).toEqual(["Tom's birthday"]);
+    expect(result[0].descriptions).toEqual(["Vancouver's newest restaurant & bar"]);
+  });
 });
 
 describe('locatedPlaces', () => {

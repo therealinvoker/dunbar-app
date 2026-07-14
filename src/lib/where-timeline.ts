@@ -5,6 +5,8 @@
  * and everyone you saw there. Framework-agnostic and side-effect-free.
  */
 
+import { decodeHtmlEntities } from './html-entities';
+
 export type MeetupPerson = {
   id: string;
   name: string;
@@ -99,21 +101,24 @@ export function whereEmptyState(args: {
   return args.connected ? 'no-meetups' : 'not-connected';
 }
 
-/** Trim a raw location and collapse empties to undefined. */
+/** Trim + HTML-decode a raw location and collapse empties to undefined. */
 function cleanLocation(location?: string | null): string | undefined {
-  const trimmed = location?.trim();
+  if (!location) return undefined;
+  const trimmed = decodeHtmlEntities(location).trim();
   return trimmed ? trimmed : undefined;
 }
 
-/** Trim a raw event title and collapse empties to undefined. */
+/** Trim + HTML-decode a raw event title and collapse empties to undefined. */
 function cleanTitle(title?: string | null): string | undefined {
-  const trimmed = title?.trim();
+  if (!title) return undefined;
+  const trimmed = decodeHtmlEntities(title).trim();
   return trimmed ? trimmed : undefined;
 }
 
-/** Trim a raw event description/notes and collapse empties to undefined. */
+/** Trim + HTML-decode a raw event description/notes and collapse empties to undefined. */
 function cleanDescription(description?: string | null): string | undefined {
-  const trimmed = description?.trim();
+  if (!description) return undefined;
+  const trimmed = decodeHtmlEntities(description).trim();
   return trimmed ? trimmed : undefined;
 }
 

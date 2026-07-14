@@ -458,6 +458,8 @@ const makeStyles = (c: Palette) =>
       backgroundColor: withAlpha(c.surface, 0.72),
       borderRadius: Radius.xl,
       borderWidth: 0,
+      // Keep the card from sitting flush against the content below it.
+      marginBottom: Spacing.sm,
     },
     cardScroll: {
       maxHeight: CARD_MAX_HEIGHT - Spacing.md,
@@ -467,7 +469,8 @@ const makeStyles = (c: Palette) =>
       paddingBottom: Spacing.xs,
     },
     cardWhen: {
-      color: c.accent,
+      // Match the rest of the card's text rather than standing out in accent.
+      color: c.inkSecondary,
     },
     cardLine: {
       fontSize: 12,
@@ -513,9 +516,10 @@ const makeStyles = (c: Palette) =>
     scrubWrap: {
       flexShrink: 0,
       paddingHorizontal: Spacing.xl,
-      // Symmetric vertical breathing room above and below the scrubber.
+      // Keep the gap above the scrubber (separating it from the card) but trim
+      // the space below it so the scrubber sits closer to the bottom edge.
       paddingTop: Spacing.xl,
-      paddingBottom: Spacing.xl,
+      paddingBottom: Spacing.sm,
     },
     track: {
       justifyContent: 'center',

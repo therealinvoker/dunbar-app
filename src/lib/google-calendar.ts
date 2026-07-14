@@ -4,6 +4,7 @@ import {
   recordCalendarMeetings,
 } from '@/data/repository';
 import { fetchWithTimeout } from '@/lib/fetch-timeout';
+import { decodeHtmlEntities } from '@/lib/html-entities';
 
 const CAL_API = 'https://www.googleapis.com/calendar/v3';
 // Ten years of history to match the on-device calendar scan; the circle
@@ -71,17 +72,19 @@ function meetingsFromEvents(events: Json[], self: string): CalendarMeeting[] {
 
     // `location` is a free-text place string already returned under
     // `calendar.readonly` (the events list isn't field-filtered), shared by
-    // every attendee of the event.
-    const rawLocation = typeof e.location === 'string' ? e.location.trim() : '';
+    // every attendee of the event. Decode HTML entities so stored text is clean.
+    const rawLocation = typeof e.location === 'string' ? decodeHtmlEntities(e.location).trim() : '';
     const location = rawLocation || undefined;
 
     // The event title, shared by every attendee of the event.
-    const rawTitle = typeof e.summary === 'string' ? e.summary.trim() : '';
+    const rawTitle = typeof e.summary === 'string' ? decodeHtmlEntities(e.summary).trim() : '';
     const title = rawTitle || undefined;
 
     // The event description/notes, shared by every attendee of the event. Also
     // returned under `calendar.readonly` since the events list isn't field-filtered.
-    const rawDescription = typeof e.description === 'string' ? e.description.trim() : '';
+    // Calendar descriptions commonly carry HTML entities (e.g. `&#39;`) — decode them.
+    const rawDescription =
+      typeof e.description === 'string' ? decodeHtmlEntities(e.description).trim() : '';
     const description = rawDescription || undefined;
 
     const participants: Json[] = [...attendees];
