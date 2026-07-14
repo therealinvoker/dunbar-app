@@ -101,12 +101,6 @@ export type WhereMapProps = {
    * nearest located pins, so the map zooms out instead of sitting still.
    */
   followFallback?: CameraTarget;
-  /**
-   * Ring/halo color drawn around the focused (red) annotation — the theme's white
-   * token — so the enlarged red pin has a crisp white outline and clearly reads as
-   * the active pin on top of a dense muted cluster.
-   */
-  focusedRingColor?: string;
 };
 
 function WhereMapInner({
@@ -117,7 +111,6 @@ function WhereMapInner({
   followMarker,
   followZoom,
   followFallback,
-  focusedRingColor = '#FFFFFF',
 }: WhereMapProps): React.ReactNode {
   const appleMapRef = useRef<AppleMapHandle>(null);
   const googleMapRef = useRef<GoogleMapHandle>(null);
@@ -188,19 +181,18 @@ function WhereMapInner({
   // the LAST one composites on top of overlapping neighbors. Our earlier attempts
   // failed only because base pins were `Marker`s (a different MapKit layer that
   // paints above custom `Annotation`s). The native patch (patches/expo-maps+*.patch)
-  // draws `focused` annotations LAST, so here we put EVERY iOS pin in the single
-  // `annotations` layer with the focused one last → it reliably paints on top.
+  // draws `focused` annotations LAST and renders them LARGER, so here we put EVERY
+  // iOS pin in the single `annotations` layer with the focused one last → it reliably
+  // paints on top and reads bigger.
   //
-  // Color comes from the annotation's `backgroundColor` FILL (expo-maps' original,
-  // reliable path: `RoundedRectangle().fill(backgroundColor)` + `Text(textColor)`).
-  // We deliberately do NOT use the patched `systemImage` path — in build 16 the SF
-  // Symbol rendered WITHOUT its tint (every pin came out white), so we drive color
-  // purely through `backgroundColor`/`textColor`, which the shipped binary honors.
-  // Base pin = a clean muted dot (transparent fill + tinted `●` glyph, so no grey
-  // square); focused = a red inner-circle glyph on a white background (white reads
-  // as a ring). All pins stay visible; nothing hidden.
-  // No programmatic selection → genuine taps are the only source of onAnnotationClick,
-  // so there is no synthetic echo to pollute the search field.
+  // Pins are real tinted `mappin.circle.fill` SF Symbols. The build-16 binary rendered
+  // this symbol WITHOUT its tint (all pins came out white) because it lacked
+  // `.symbolRenderingMode(.monochrome)`; the patch now adds it so `tintColor` applies.
+  // No `backgroundColor` → NO white box behind the pin (the focused pin is PIN ONLY,
+  // just larger + red). Base pin = muted `mappin.circle.fill`; focused = red one.
+  // (This JS requires the fixed patch — it ships on runtime 1.0.2 / build ≥17, isolated
+  // from build 16's unfixed binary.) All pins stay visible; nothing hidden.
+  // No programmatic selection → genuine taps are the only source of onAnnotationClick.
   const { base: baseMarkers, focused: focusedMarkers } = useMemo(
     () => partitionFocusedMarkers(markers),
     [markers],
@@ -209,32 +201,31 @@ function WhereMapInner({
   if (Platform.OS === 'ios' && expoMaps?.AppleMaps?.View) {
     const AppleMapsView = expoMaps.AppleMaps.View;
     const colorScheme = expoMaps.AppleMaps.MapColorScheme?.AUTOMATIC;
-    // Fully-transparent fill (all channels 0 → clear regardless of channel order)
-    // so the base pin shows ONLY its glyph, not the build-16 grey RoundedRectangle.
+    // Fully-transparent fill (all channels 0 → clear regardless of channel order) as a
+    // harmless safety: the shipped binary takes the tinted `systemImage` branch, but if
+    // any runtime fell to the shape branch this guarantees NO white/grey box.
     const CLEAR = '#00000000';
+    const PIN_SYMBOL = 'mappin.circle.fill';
     const appleAnnotations = [
       ...baseMarkers.map((m) => ({
         id: m.location,
         title: m.location,
         coordinates: { latitude: m.lat, longitude: m.lng },
-        // Clean muted DOT (not a grey square): transparent fill + a `●` text glyph
-        // tinted via `textColor` (the reliable colored path on the build-16 binary;
-        // `●` is a text glyph so it honors the tint, unlike an SF Symbol/emoji).
+        // Muted, real mappin pin (native systemImage branch, patched to honor tint).
+        systemImage: PIN_SYMBOL,
+        tintColor: m.color,
         backgroundColor: CLEAR,
-        text: '●',
-        textColor: m.color,
         focused: false,
       })),
-      // Focused pin LAST → the native renderer draws it on top of overlaps. Kept as
-      // the enlarged red inner-circle glyph on a white background (white reads as a
-      // ring), so it clearly stands out as THE active pin above the muted dots.
+      // Focused pin LAST → the native renderer draws it on top of overlaps AND larger
+      // (via `focused`). Red inner-circle mappin, PIN ONLY (no white box behind it).
       ...focusedMarkers.map((m) => ({
         id: m.location,
         title: m.location,
         coordinates: { latitude: m.lat, longitude: m.lng },
-        backgroundColor: focusedRingColor,
-        text: '⬤',
-        textColor: m.color,
+        systemImage: PIN_SYMBOL,
+        tintColor: m.color,
+        backgroundColor: CLEAR,
         focused: true,
       })),
     ];

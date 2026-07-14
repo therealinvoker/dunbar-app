@@ -192,6 +192,26 @@ export function mostFrequentLocatedPlace(
   return best?.place;
 }
 
+/**
+ * Index of the meet-up to focus when a map pin for `place` is tapped: the MOST
+ * RECENT meet-up at that place. `buildMeetups` returns meet-ups ascending by
+ * `when`, so the latest match is the highest matching index. Comparison is
+ * normalized (decode/case/whitespace via `normalizePlaceKey`) so a pin id lines
+ * up with the meet-up's location regardless of formatting. Returns -1 when no
+ * meet-up matches (or `place` is empty/placeholder), so callers can no-op.
+ */
+export function focusIndexForPlace(
+  meetups: readonly Pick<Meetup, 'location'>[],
+  place: string | null | undefined,
+): number {
+  const key = normalizePlaceKey(place);
+  if (!key) return -1;
+  for (let i = meetups.length - 1; i >= 0; i -= 1) {
+    if (normalizePlaceKey(meetups[i].location) === key) return i;
+  }
+  return -1;
+}
+
 /** Stable local-calendar-day bucket for an epoch-ms timestamp. */
 function dayBucket(occurredAt: number): string {
   const d = new Date(occurredAt);

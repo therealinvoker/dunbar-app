@@ -15,7 +15,7 @@ index 542c6da..3d40a47 100644
  /**
   * @platform ios
 diff --git a/node_modules/expo-maps/ios/AppleMapsViewiOS17.swift b/node_modules/expo-maps/ios/AppleMapsViewiOS17.swift
-index 7484170..deed8e3 100644
+index 7484170..8699136 100644
 --- a/node_modules/expo-maps/ios/AppleMapsViewiOS17.swift
 +++ b/node_modules/expo-maps/ios/AppleMapsViewiOS17.swift
 @@ -75,7 +75,10 @@ struct AppleMapsViewiOS17: View, AppleMapsViewProtocol {
@@ -30,16 +30,21 @@ index 7484170..deed8e3 100644
            Annotation(
              annotation.title,
              coordinate: annotation.clLocationCoordinate2D
-@@ -85,13 +88,19 @@ struct AppleMapsViewiOS17: View, AppleMapsViewProtocol {
+@@ -85,13 +88,24 @@ struct AppleMapsViewiOS17: View, AppleMapsViewProtocol {
                  Image(uiImage: icon.ref)
                    .resizable()
                    .frame(width: 50, height: 50)
 +              } else if !annotation.systemImage.isEmpty {
-+                // Base pin rendered as an SF Symbol so it keeps the mappin look while
-+                // living in the annotations layer alongside the focused pin.
++                // Tinted SF Symbol pin (keeps the mappin look while living in the
++                // annotations layer alongside the focused pin). `.symbolRenderingMode(
++                // .monochrome)` is REQUIRED so the symbol honors `foregroundStyle` —
++                // without it MapKit renders the symbol in its default (untinted/white)
++                // style. Focused pins draw larger so they stand out (and are drawn last).
 +                Image(systemName: annotation.systemImage)
-+                  .font(.system(size: 28))
++                  .symbolRenderingMode(.monochrome)
++                  .font(.system(size: annotation.focused ? 40 : 28))
 +                  .foregroundStyle(annotation.tintColor)
++                  .tint(annotation.tintColor)
                } else {
                  RoundedRectangle(cornerRadius: 5)
                    .fill(annotation.backgroundColor)
@@ -54,7 +59,7 @@ index 7484170..deed8e3 100644
            }
          }
 diff --git a/node_modules/expo-maps/ios/AppleMapsViewiOS18.swift b/node_modules/expo-maps/ios/AppleMapsViewiOS18.swift
-index 7be247b..bd347bf 100644
+index 7be247b..960cc56 100644
 --- a/node_modules/expo-maps/ios/AppleMapsViewiOS18.swift
 +++ b/node_modules/expo-maps/ios/AppleMapsViewiOS18.swift
 @@ -129,7 +129,10 @@ struct AppleMapsViewiOS18: View, AppleMapsViewProtocol {
@@ -69,16 +74,21 @@ index 7be247b..bd347bf 100644
            Annotation(
              annotation.title,
              coordinate: annotation.clLocationCoordinate2D
-@@ -139,13 +142,19 @@ struct AppleMapsViewiOS18: View, AppleMapsViewProtocol {
+@@ -139,13 +142,24 @@ struct AppleMapsViewiOS18: View, AppleMapsViewProtocol {
                  Image(uiImage: icon.ref)
                    .resizable()
                    .frame(width: 50, height: 50)
 +              } else if !annotation.systemImage.isEmpty {
-+                // Base pin rendered as an SF Symbol so it keeps the mappin look while
-+                // living in the annotations layer alongside the focused pin.
++                // Tinted SF Symbol pin (keeps the mappin look while living in the
++                // annotations layer alongside the focused pin). `.symbolRenderingMode(
++                // .monochrome)` is REQUIRED so the symbol honors `foregroundStyle` —
++                // without it MapKit renders the symbol in its default (untinted/white)
++                // style. Focused pins draw larger so they stand out (and are drawn last).
 +                Image(systemName: annotation.systemImage)
-+                  .font(.system(size: 28))
++                  .symbolRenderingMode(.monochrome)
++                  .font(.system(size: annotation.focused ? 40 : 28))
 +                  .foregroundStyle(annotation.tintColor)
++                  .tint(annotation.tintColor)
                } else {
                  RoundedRectangle(cornerRadius: 5)
                    .fill(annotation.backgroundColor)

@@ -2,6 +2,7 @@
 import {
   buildMeetups,
   filterMeetups,
+  focusIndexForPlace,
   formatMeetupSliderDate,
   locatedPlaces,
   moreAttendeesLabel,
@@ -375,6 +376,41 @@ describe('mostFrequentLocatedPlace', () => {
     ]);
 
     expect(result).toBe('Cafe');
+  });
+});
+
+describe('focusIndexForPlace', () => {
+  const meetups: Pick<Meetup, 'location'>[] = [
+    { location: 'Blue Bottle' },
+    { location: 'Nammos Estiatorio' },
+    { location: 'Blue Bottle' },
+    { location: undefined },
+  ];
+
+  it('should return the most-recent (highest) matching index', () => {
+    const index = focusIndexForPlace(meetups, 'Blue Bottle');
+
+    expect(index).toBe(2);
+  });
+
+  it('should match regardless of case and surrounding whitespace', () => {
+    const index = focusIndexForPlace(meetups, '  nammos   ESTIATORIO ');
+
+    expect(index).toBe(1);
+  });
+
+  it('should return -1 for a place no meet-up carries', () => {
+    const index = focusIndexForPlace(meetups, 'Somewhere Else');
+
+    expect(index).toBe(-1);
+  });
+
+  it('should return -1 for an empty or nullish place', () => {
+    const empty = focusIndexForPlace(meetups, '');
+    const nullish = focusIndexForPlace(meetups, null);
+
+    expect(empty).toBe(-1);
+    expect(nullish).toBe(-1);
   });
 });
 

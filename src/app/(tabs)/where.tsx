@@ -42,6 +42,7 @@ import {
 } from '@/lib/place-markers';
 import {
   filterMeetups,
+  focusIndexForPlace,
   formatMeetupSliderDate,
   locatedPlaces,
   moreAttendeesLabel,
@@ -98,11 +99,6 @@ export default function Where() {
   const places = useMemo(() => locatedPlaces(meetups), [meetups]);
   const placeCoords = usePlaceCoords();
   const markers = useMemo(() => buildPlaceMarkers(places, placeCoords), [places, placeCoords]);
-
-  const onMarkerClick = (place: string): void => {
-    if (!place) return;
-    setSearchQuery(place);
-  };
 
   useEffect(() => {
     if (places.length > 0) requestGeocode(places);
@@ -163,6 +159,25 @@ export default function Where() {
     reportedIndex.value = last;
     thumbX.value = TRACK_INSET + (n === 1 ? span / 2 : last * step);
   }, [n, span, step, reportedIndex, thumbX]);
+
+  // Tapping a map pin SCRUBS to that place's most-recent meet-up (moves the thumb +
+  // focus, shows its card, and lets the camera-follow center it). It deliberately
+  // does NOT touch the search field — the search box is user-typing-only, so the
+  // scrubber never gets locked by a filtered list. Unknown places are a no-op.
+  const onMarkerClick = useCallback(
+    (place: string): void => {
+      const targetIdx = focusIndexForPlace(meetups, place);
+      if (targetIdx < 0) return;
+      setFocusedIndex(targetIdx);
+      // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
+      reportedIndex.value = targetIdx;
+      // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
+      thumbX.value = withTiming(TRACK_INSET + (n === 1 ? span / 2 : targetIdx * step), {
+        duration: 200,
+      });
+    },
+    [meetups, n, span, step, reportedIndex, thumbX],
+  );
 
   const pan = useMemo(
     () =>
@@ -372,7 +387,6 @@ export default function Where() {
                 followMarker={followMarker}
                 followZoom={SELECTED_PLACE_ZOOM}
                 followFallback={followFallback}
-                focusedRingColor={c.white}
               />
             ) : null}
 
