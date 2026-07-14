@@ -45,6 +45,17 @@ export function placeLabel(meetup: Pick<Meetup, 'location'>): string {
   return meetup.location ?? UNKNOWN_PLACE_LABEL;
 }
 
+/**
+ * Suffix shown after the first attendee on the Where card when a meet-up has more
+ * than one person, e.g. "… and 3 more". Returns null for 0–1 people (nothing to
+ * append — a single-attendee meet-up shows just the one row).
+ */
+export function moreAttendeesLabel(peopleCount: number): string | null {
+  const remaining = peopleCount - 1;
+  if (remaining <= 0) return null;
+  return `… and ${remaining} more`;
+}
+
 /** Slider end-label and thumb date, e.g. "Feb 8, 2026". */
 export function formatMeetupSliderDate(ms: number): string {
   return new Date(ms).toLocaleDateString('en-US', {

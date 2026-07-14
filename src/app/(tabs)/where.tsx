@@ -2,6 +2,7 @@ import { useRouter } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
 import {
   Keyboard,
+  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -23,7 +24,7 @@ import Svg, { Circle, Line } from 'react-native-svg';
 
 import { Avatar } from '@/components/Avatar';
 import { Card } from '@/components/Card';
-import { Body, Display, DisplayEm, Eyebrow, Muted } from '@/components/Text';
+import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
 import { isWhereMapAvailable, WhereMap, whereMapWrapStyle } from '@/components/WhereMap/WhereMap';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
 import { CAL_CONNECTED_SETTING_KEY } from '@/data/repository';
@@ -36,7 +37,9 @@ import {
   filterMeetups,
   formatMeetupSliderDate,
   locatedPlaces,
+  moreAttendeesLabel,
   mostFrequentLocatedPlace,
+  placeLabel,
   whereEmptyState,
 } from '@/lib/where-timeline';
 
@@ -75,6 +78,7 @@ export default function Where() {
   const total = allMeetups.length;
 
   const [searchQuery, setSearchQuery] = useState('');
+  const [expanded, setExpanded] = useState(false);
   const meetups = useMemo(
     () => filterMeetups(allMeetups, searchQuery),
     [allMeetups, searchQuery],
@@ -250,56 +254,70 @@ export default function Where() {
             ) : null}
 
             <View style={[styles.cardDock, showMap && styles.cardDockOverlay]}>
-              <Card style={styles.card}>
-                <ScrollView
-                  style={styles.cardScroll}
-                  contentContainerStyle={styles.cardScrollContent}
-                  showsVerticalScrollIndicator={false}
-                  bounces={false}>
-                  <Eyebrow style={[styles.cardWhen, mapText]}>{formatWhen(focused.when)}</Eyebrow>
-                  <Body
-                    style={[
-                      styles.cardLine,
-                      focused.titles.length > 0 ? styles.eventTitle : styles.cardPlaceholder,
-                      mapText,
-                    ]}
-                    numberOfLines={1}
-                    ellipsizeMode="tail">
-                    {focused.titles.length > 0 ? focused.titles.join(' · ') : '—'}
-                  </Body>
-                  <Body
-                    style={[
-                      styles.cardLine,
-                      focused.location ? styles.place : styles.cardPlaceholder,
-                      mapText,
-                    ]}
-                    numberOfLines={1}
-                    ellipsizeMode="tail">
-                    {focused.location ?? '—'}
-                  </Body>
-                  {focused.descriptions.length > 0 ? (
+              <Pressable
+                onPress={() => setExpanded(true)}
+                accessibilityRole="button"
+                accessibilityLabel="Show full meeting details">
+                <Card style={styles.card}>
+                  {/* Fixed four single-row slots (date / title / description /
+                      location) so the card never reflows; empty slots hold a blank
+                      spacer row of the same height. Tap opens the expanded view. */}
+                  <View style={styles.cardBody}>
+                    <Eyebrow style={[styles.cardWhen, mapText]} numberOfLines={1}>
+                      {formatWhen(focused.when)}
+                    </Eyebrow>
                     <Body
-                      style={[styles.cardLine, styles.description, mapText]}
+                      style={[
+                        styles.cardLine,
+                        focused.titles.length > 0 ? styles.eventTitle : styles.cardPlaceholder,
+                        mapText,
+                      ]}
                       numberOfLines={1}
                       ellipsizeMode="tail">
-                      {focused.descriptions.join(' · ')}
+                      {focused.titles.length > 0 ? focused.titles.join(' · ') : '—'}
                     </Body>
-                  ) : null}
-                  <View style={styles.people}>
-                    {focused.people.map((p) => (
-                      <Pressable
-                        key={p.id}
-                        style={styles.personRow}
-                        onPress={() => router.push(`/person/${p.id}`)}
-                        accessibilityRole="button"
-                        accessibilityLabel={`Open ${p.name}`}>
-                        <Avatar id={p.id} initials={p.initials} size={36} />
-                        <Body style={[styles.personName, mapText]}>{p.name}</Body>
-                      </Pressable>
-                    ))}
+                    <Body
+                      style={[
+                        styles.cardLine,
+                        focused.descriptions.length > 0 ? styles.description : styles.cardPlaceholder,
+                        mapText,
+                      ]}
+                      numberOfLines={1}
+                      ellipsizeMode="tail">
+                      {focused.descriptions.length > 0 ? focused.descriptions.join(' · ') : ' '}
+                    </Body>
+                    <Body
+                      style={[
+                        styles.cardLine,
+                        focused.location ? styles.place : styles.cardPlaceholder,
+                        mapText,
+                      ]}
+                      numberOfLines={1}
+                      ellipsizeMode="tail">
+                      {focused.location ?? ' '}
+                    </Body>
+                    {focused.people.length > 0 ? (
+                      <View style={styles.people}>
+                        <View style={styles.personRow}>
+                          <Avatar
+                            id={focused.people[0].id}
+                            initials={focused.people[0].initials}
+                            size={36}
+                          />
+                          <Body style={[styles.personName, mapText]} numberOfLines={1}>
+                            {focused.people[0].name}
+                          </Body>
+                          {moreAttendeesLabel(focused.people.length) ? (
+                            <Muted style={styles.morePeople} numberOfLines={1}>
+                              {moreAttendeesLabel(focused.people.length)}
+                            </Muted>
+                          ) : null}
+                        </View>
+                      </View>
+                    ) : null}
                   </View>
-                </ScrollView>
-              </Card>
+                </Card>
+              </Pressable>
             </View>
           </View>
 
@@ -357,6 +375,60 @@ export default function Where() {
               </View>
             </GestureDetector>
           </View>
+
+          <Modal
+            visible={expanded}
+            transparent
+            animationType="fade"
+            onRequestClose={() => setExpanded(false)}>
+            <Pressable style={styles.modalBackdrop} onPress={() => setExpanded(false)}>
+              <View style={[styles.modalSheetWrap, { paddingBottom: insets.bottom + Spacing.md }]}>
+                <Pressable style={styles.modalSheet} onPress={() => {}}>
+                  <Eyebrow style={styles.modalDate}>{formatWhen(focused.when)}</Eyebrow>
+                  <Title style={styles.modalTitle}>
+                    {focused.titles.length > 0 ? focused.titles.join(' · ') : 'Meeting'}
+                  </Title>
+                  <Muted style={styles.modalLocation}>{placeLabel(focused)}</Muted>
+
+                  <ScrollView
+                    style={styles.modalScroll}
+                    contentContainerStyle={styles.modalScrollContent}
+                    showsVerticalScrollIndicator={false}>
+                    {focused.descriptions.length > 0 ? (
+                      <Body style={styles.modalDescription}>
+                        {focused.descriptions.join('\n\n')}
+                      </Body>
+                    ) : null}
+
+                    <Muted style={styles.modalSectionLabel}>Who you were with</Muted>
+                    {focused.people.map((p) => (
+                      <Pressable
+                        key={p.id}
+                        style={styles.modalPersonRow}
+                        onPress={() => {
+                          setExpanded(false);
+                          router.push(`/person/${p.id}`);
+                        }}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Open ${p.name}`}>
+                        <Avatar id={p.id} initials={p.initials} size={36} />
+                        <Body style={styles.modalPersonName}>{p.name}</Body>
+                      </Pressable>
+                    ))}
+                  </ScrollView>
+
+                  <Pressable
+                    onPress={() => setExpanded(false)}
+                    style={styles.modalClose}
+                    hitSlop={6}
+                    accessibilityRole="button"
+                    accessibilityLabel="Close">
+                    <Body style={styles.modalCloseText}>Done</Body>
+                  </Pressable>
+                </Pressable>
+              </View>
+            </Pressable>
+          </Modal>
         </>
       ) : (
         <View style={styles.empty}>
@@ -453,8 +525,9 @@ const makeStyles = (c: Palette) =>
       position: 'absolute',
       left: 0,
       right: 0,
-      // Lift the card off the bottom edge so there's a clear gap to the scrubber below.
-      bottom: Spacing.xl,
+      // Lift the card off the bottom edge so there's a clear gap to the scrubber
+      // below. Reduced ~1/3 from Spacing.xl for a tighter gap (see card.marginBottom).
+      bottom: Spacing.md,
     },
     card: {
       maxHeight: CARD_MAX_HEIGHT,
@@ -462,15 +535,11 @@ const makeStyles = (c: Palette) =>
       backgroundColor: withAlpha(c.surface, 0.72),
       borderRadius: Radius.xl,
       borderWidth: 0,
-      // Keep the card from sitting flush against the content below it.
-      marginBottom: Spacing.lg,
+      // Keep the card from sitting flush against the content below it (reduced ~1/3).
+      marginBottom: Spacing.md,
     },
-    cardScroll: {
-      maxHeight: CARD_MAX_HEIGHT - Spacing.md,
-    },
-    cardScrollContent: {
+    cardBody: {
       gap: 6,
-      paddingBottom: Spacing.xs,
     },
     cardWhen: {
       // Match the rest of the card's text rather than standing out in accent.
@@ -516,6 +585,11 @@ const makeStyles = (c: Palette) =>
     personName: {
       color: c.ink,
       fontWeight: '600',
+      flexShrink: 1,
+    },
+    morePeople: {
+      fontSize: 12,
+      flexShrink: 0,
     },
     scrubWrap: {
       flexShrink: 0,
@@ -557,5 +631,65 @@ const makeStyles = (c: Palette) =>
       textAlign: 'center',
       fontSize: 14,
       lineHeight: 20,
+    },
+    modalBackdrop: {
+      flex: 1,
+      backgroundColor: 'rgba(0,0,0,0.4)',
+      justifyContent: 'flex-end',
+    },
+    modalSheetWrap: {
+      padding: Spacing.md,
+    },
+    modalSheet: {
+      backgroundColor: c.surface,
+      borderRadius: Radius.lg,
+      padding: Spacing.lg,
+      gap: 6,
+      maxHeight: '80%',
+    },
+    modalDate: {
+      color: c.inkSecondary,
+    },
+    modalTitle: {
+      fontSize: 18,
+    },
+    modalLocation: {
+      fontSize: 13,
+    },
+    modalScroll: {
+      marginTop: Spacing.sm,
+    },
+    modalScrollContent: {
+      gap: Spacing.sm,
+      paddingBottom: Spacing.xs,
+    },
+    modalDescription: {
+      color: c.ink,
+      fontSize: 14,
+      lineHeight: 20,
+    },
+    modalSectionLabel: {
+      fontSize: 12,
+      marginTop: Spacing.sm,
+    },
+    modalPersonRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: Spacing.md,
+    },
+    modalPersonName: {
+      color: c.ink,
+      fontWeight: '600',
+    },
+    modalClose: {
+      alignItems: 'center',
+      paddingVertical: 10,
+      marginTop: Spacing.sm,
+      borderTopWidth: 1,
+      borderTopColor: c.border,
+    },
+    modalCloseText: {
+      color: c.accent,
+      fontWeight: '600',
     },
   });

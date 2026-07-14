@@ -4,6 +4,7 @@ import {
   filterMeetups,
   formatMeetupSliderDate,
   locatedPlaces,
+  moreAttendeesLabel,
   mostFrequentLocatedPlace,
   placeLabel,
   UNKNOWN_PLACE_LABEL,
@@ -293,6 +294,18 @@ describe('locatedPlaces', () => {
     ]);
 
     expect(result).toEqual(['Cafe']);
+  });
+});
+
+describe('moreAttendeesLabel', () => {
+  it('should return null for zero or one attendee', () => {
+    expect(moreAttendeesLabel(0)).toBeNull();
+    expect(moreAttendeesLabel(1)).toBeNull();
+  });
+
+  it('should count the remaining attendees after the first', () => {
+    expect(moreAttendeesLabel(2)).toBe('… and 1 more');
+    expect(moreAttendeesLabel(5)).toBe('… and 4 more');
   });
 });
 
