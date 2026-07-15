@@ -333,9 +333,10 @@ export default function Circles() {
   const q = deferredQuery.trim().toLowerCase();
   const searching = q.length > 0;
   const searchInputRef = useRef<TextInput>(null);
-  // Focus state drives a subtle lighter-grey fill on the field WHILE focused —
-  // dark mode only (see `styles.searchFocusedDark`). Toggling a style prop on
-  // the always-mounted field doesn't remount it, so keyboard focus is kept.
+  // Tracks whether the search field holds focus (keyboard up). Used only to gate
+  // the root's tap-to-dismiss responder so it intercepts taps on blank screen
+  // areas ONLY while the keyboard is showing. When the keyboard is down the root
+  // never claims a touch, leaving the pager/header pan gestures fully untouched.
   const [searchFocused, setSearchFocused] = useState(false);
 
   // Clear the query, blur the field, and drop the keyboard together — otherwise
@@ -1214,7 +1215,21 @@ export default function Circles() {
   const headerTint = withAlpha(activeColor, isDark ? 0.1 : 0.14);
 
   return (
-    <View style={[styles.root, { paddingTop: insets.top + Spacing.lg }]}>
+    <View
+      style={[styles.root, { paddingTop: insets.top + Spacing.lg }]}
+      // Tap-to-dismiss: while the search field is focused, a tap that lands on a
+      // blank (non-interactive) area bubbles up to the root and drops the
+      // keyboard. Only blank taps reach here — buttons / cards / the text input
+      // claim their own touch, and the lists dismiss their own taps via
+      // `keyboardShouldPersistTaps="handled"`. Gated on focus so paging / header
+      // pans are never intercepted while the keyboard is down; even while up, an
+      // RNGH pan still wins mid-gesture via the default responder-termination
+      // handoff (a stationary tap stays with the root and dismisses on release).
+      onStartShouldSetResponder={() => searchFocused}
+      onResponderRelease={() => {
+        searchInputRef.current?.blur();
+        Keyboard.dismiss();
+      }}>
       {/* Browsing-only top matter: the circle title/bullseye and the active
           circle's cadence + Message-all row. Hidden while searching so the
           results view stays clean. Rendered ABOVE the (always-mounted) search
@@ -1279,7 +1294,7 @@ export default function Circles() {
           browsing and searching views (a stable sibling), so typing (which flips
           `searching`) never remounts the field or drops keyboard focus. */}
       <View style={styles.searchWrap}>
-        <View style={[styles.search, isDark && searchFocused ? styles.searchFocusedDark : null]}>
+        <View style={[styles.search, isDark ? styles.searchDark : null]}>
           <Text style={styles.searchIcon}>⌕</Text>
           <TextInput
             ref={searchInputRef}
@@ -2465,15 +2480,15 @@ const makeStyles = (c: Palette) =>
       borderColor: c.borderStrong,
       backgroundColor: c.surface,
     },
-    // Focused fill for dark mode only: `surfaceAlt` was too subtle, so lift the
-    // field to a clearly-lighter mid-dark grey while focused — a visible step up
-    // from the resting `surface`, palette-tinted (warm for Earthtone-dark, cool
-    // for Bright-dark) and still well short of white so the light ink / faint
-    // placeholder / faint ⌕ icon all keep good contrast. Only ever applied when
-    // `isDark` (see the render), so light / Bright-light palettes are unchanged.
-    //   Earthtone-dark: surface #252422, surfaceAlt #2C2B29 → focused #413D37
-    //   Bright-dark:    surface #171B22, surfaceAlt #1F242D → focused #343B45
-    searchFocusedDark: {
+    // Dark-mode fill for the search field, applied at ALL times (resting AND
+    // focused): a clearly-lighter mid-dark grey than the surrounding `surface`,
+    // palette-tinted (warm for Earthtone-dark, cool for Bright-dark) and still
+    // well short of white so the light ink / faint placeholder / faint ⌕ icon
+    // all keep good contrast. Only applied when `isDark` (see the render), so
+    // the light / Bright-light palettes are unchanged.
+    //   Earthtone-dark: surface #252422 → field #413D37
+    //   Bright-dark:    surface #171B22 → field #343B45
+    searchDark: {
       backgroundColor: c === BrightDarkColors ? '#343B45' : '#413D37',
     },
     addBtn: {
