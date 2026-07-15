@@ -3,7 +3,6 @@ import * as Clipboard from 'expo-clipboard';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
-import { showSuccessToast } from '@/hooks/use-success-toast';
 import { getOrCreateAnonId } from '@/lib/analytics';
 import { buildInviteUrl } from '@/lib/invite';
 
@@ -20,9 +19,6 @@ jest.mock('@/lib/analytics', () => ({
   getOrCreateAnonId: jest.fn(() => Promise.resolve('anon-123')),
   captureEvent: jest.fn(),
 }));
-
-// Assert the success feedback fires without rendering the root-mounted toast.
-jest.mock('@/hooks/use-success-toast', () => ({ showSuccessToast: jest.fn() }));
 
 // The theme hook reaches through the repository to the SQLite-backed db, which
 // has no native binding under Jest. Stub it to the no-db path.
@@ -52,11 +48,14 @@ function render(): TestRenderer.ReactTestRenderer {
   return tree;
 }
 
+// Matches the copy action in either its idle or its transient "copied" state so
+// the same handle works before and after a tap.
 const copyButton = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
   tree.root.find(
     (n) =>
       n.props.accessibilityRole === 'button' &&
-      n.props.accessibilityLabel === 'Copy invite link',
+      (n.props.accessibilityLabel === 'Copy invite link' ||
+        n.props.accessibilityLabel === 'Invite link copied'),
   );
 
 describe('InvitePicker copy invite link', () => {
@@ -64,7 +63,7 @@ describe('InvitePicker copy invite link', () => {
     jest.clearAllMocks();
   });
 
-  it('should render a labelled copy button', () => {
+  it('should render a labelled copy button in its idle state', () => {
     const tree = render();
 
     const button = copyButton(tree);
@@ -73,7 +72,7 @@ describe('InvitePicker copy invite link', () => {
     expect(button.props.accessibilityLabel).toBe('Copy invite link');
   });
 
-  it('should copy the invite link and show success feedback when tapped', async () => {
+  it('should copy the invite link and flip to the copied state when tapped', async () => {
     const tree = render();
 
     const button = copyButton(tree);
@@ -83,6 +82,44 @@ describe('InvitePicker copy invite link', () => {
 
     expect(getOrCreateAnonId).toHaveBeenCalledTimes(1);
     expect(setStringAsync).toHaveBeenCalledWith(buildInviteUrl('anon-123'));
-    expect(showSuccessToast).toHaveBeenCalledWith('Invite link copied');
+
+    const copied = copyButton(tree);
+    const copiedText = tree.root.findAll(
+      (n) => typeof n.props.children === 'string' && n.props.children.includes('Copied ✓'),
+    );
+
+    expect(copied.props.accessibilityLabel).toBe('Invite link copied');
+    expect(copiedText.length).toBeGreaterThan(0);
+  });
+
+  it('should revert to the idle label after the confirmation window elapses', async () => {
+    jest.useFakeTimers();
+    try {
+      const tree = render();
+
+      const button = copyButton(tree);
+      await act(async () => {
+        await button.props.onPress();
+      });
+
+      expect(copyButton(tree).props.accessibilityLabel).toBe('Invite link copied');
+
+      act(() => {
+        jest.advanceTimersByTime(1500);
+      });
+
+      expect(copyButton(tree).props.accessibilityLabel).toBe('Copy invite link');
+
+      // Tear the tree down while timers are still faked so no VirtualizedList
+      // timer survives into environment teardown.
+      act(() => {
+        tree.unmount();
+      });
+      act(() => {
+        jest.runOnlyPendingTimers();
+      });
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

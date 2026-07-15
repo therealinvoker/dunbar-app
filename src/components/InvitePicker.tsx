@@ -1,6 +1,6 @@
 import * as Clipboard from 'expo-clipboard';
 import Constants from 'expo-constants';
-import { memo, useCallback, useDeferredValue, useMemo, useState } from 'react';
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   FlatList,
@@ -23,7 +23,6 @@ import { recordInviteSent } from '@/data/repository';
 import type { Person } from '@/data/types';
 import { usePeople } from '@/hooks/use-dunbar-data';
 import { useDisplayName } from '@/hooks/use-name-order';
-import { showSuccessToast } from '@/hooks/use-success-toast';
 import { useThemedStyles } from '@/hooks/use-theme';
 import { captureEvent, getOrCreateAnonId } from '@/lib/analytics';
 import { formatPhonePretty } from '@/lib/format';
@@ -70,6 +69,17 @@ export function InvitePicker({ visible, onClose }: Props) {
   const [query, setQuery] = useState('');
   // Set when the tapped friend has BOTH a phone and an email — we ask which.
   const [choosing, setChoosing] = useState<Person | null>(null);
+  // Drives the transient "Copied ✓" confirmation on the copy-link action.
+  const [copied, setCopied] = useState(false);
+  const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Clear a pending revert timer on unmount so it can never setState afterward.
+  useEffect(
+    () => () => {
+      if (copiedTimer.current) clearTimeout(copiedTimer.current);
+    },
+    [],
+  );
 
   // Defer the heavy filter so each keystroke stays responsive on big lists.
   const deferredQuery = useDeferredValue(query);
@@ -92,12 +102,15 @@ export function InvitePicker({ visible, onClose }: Props) {
   }, [onClose]);
 
   // Copy the referral-tagged invite link (same source of truth as the Text/Email
-  // launches above) to the clipboard, then raise the app-wide success toast.
-  // OTA-safe: `expo-clipboard` is already part of the shipped native build.
+  // launches above) to the clipboard. OTA-safe: `expo-clipboard` is already part
+  // of the shipped native build. Confirmation is the inline "Copied ✓" label flip
+  // (reverting after a short window), so we deliberately don't raise a toast too.
   const copyInviteLink = useCallback(async () => {
     const ref = await getOrCreateAnonId();
     await Clipboard.setStringAsync(buildInviteUrl(ref));
-    showSuccessToast('Invite link copied');
+    setCopied(true);
+    if (copiedTimer.current) clearTimeout(copiedTimer.current);
+    copiedTimer.current = setTimeout(() => setCopied(false), 1500);
   }, []);
 
   // Open the native composer with a prefilled invite. Counts the invite (persist
@@ -221,11 +234,13 @@ export function InvitePicker({ visible, onClose }: Props) {
         <Pressable
           onPress={copyInviteLink}
           accessibilityRole="button"
-          accessibilityLabel="Copy invite link"
+          accessibilityLabel={copied ? 'Invite link copied' : 'Copy invite link'}
           style={styles.copyLink}>
           <Text style={styles.copyLinkIcon}>⧉</Text>
           <View style={styles.copyLinkText}>
-            <Title style={styles.copyLinkTitle}>Copy invite link</Title>
+            <Title style={styles.copyLinkTitle}>
+              {copied ? 'Copied ✓' : 'Copy invite link'}
+            </Title>
             <Muted style={styles.copyLinkSub}>Paste it anywhere to share Dunbar</Muted>
           </View>
         </Pressable>
