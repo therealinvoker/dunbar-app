@@ -32,6 +32,7 @@ import { GOOGLE_CALENDAR_CLIENT, GOOGLE_DISCOVERY } from '@/lib/gmail';
 import { importGoogleCalendar } from '@/lib/google-calendar';
 import { importFromFile } from '@/lib/import-file';
 import { recordInterest } from '@/lib/interest';
+import { useMetaImport, type MetaTarget } from '@/lib/meta-import';
 import { syncDailyNudgeFromSettings } from '@/lib/notifications';
 import {
   CONTACTS_IMPORTED_KEY,
@@ -138,9 +139,17 @@ const SOCIAL: Group = {
       name: 'Messages',
       desc: 'Export from your Mac — frequency only, never message text',
     },
-    { key: 'social_messenger', name: 'Messenger', desc: 'Coming soon — tap to register interest' },
+    {
+      key: 'social_instagram',
+      name: 'Instagram',
+      desc: 'Import your data export — message frequency only',
+    },
+    {
+      key: 'social_messenger',
+      name: 'Messenger & Facebook',
+      desc: 'Import your data export — messages and friends',
+    },
     { key: 'social_whatsapp', name: 'WhatsApp', desc: 'Coming soon — tap to register interest' },
-    { key: 'social_instagram', name: 'Instagram', desc: 'Coming soon — tap to register interest' },
     { key: 'social_x', name: 'X', desc: 'Coming soon — tap to register interest' },
   ],
 };
@@ -197,19 +206,50 @@ export default function Connect() {
     if (msg !== undefined) setMessages((prev) => ({ ...prev, [key]: msg }));
   };
 
-  // Social (Instagram, X, Messenger, WhatsApp) + Microsoft are interest-only;
-  // Google Calendar / Messages (Mac CSV export) are real import paths.
-  const instagramInterested = (useSetting('interest_instagram') ?? '0') !== '0';
+  // X + WhatsApp + Microsoft are interest-only; Google Calendar / Messages (Mac
+  // CSV export) / Instagram + Messenger (Meta data export) are real import paths.
   const xInterested = (useSetting('interest_x') ?? '0') !== '0';
-  const messengerInterested = (useSetting('interest_messenger') ?? '0') !== '0';
   const whatsappInterested = (useSetting('interest_whatsapp') ?? '0') !== '0';
   const microsoftInterested = (useSetting('interest_microsoft') ?? '0') !== '0';
   const interestStatus = (key: ConnectKey): Status | undefined => {
-    if (key === 'social_instagram' && instagramInterested) return 'interested';
     if (key === 'social_x' && xInterested) return 'interested';
-    if (key === 'social_messenger' && messengerInterested) return 'interested';
     if (key === 'social_whatsapp' && whatsappInterested) return 'interested';
     if ((key === 'mail_ms' || key === 'cal_ms') && microsoftInterested) return 'interested';
+    return undefined;
+  };
+
+  // Meta (Instagram / Messenger+Facebook) archive import runs off the press
+  // handler with progress published through a shared store; reflect it on the
+  // matching row. The picker + instructions live on the meta-helper screen.
+  const meta = useMetaImport();
+  const prevMetaStatus = useRef(meta.status);
+  useEffect(() => {
+    const prev = prevMetaStatus.current;
+    prevMetaStatus.current = meta.status;
+    if (prev === 'running' && meta.status === 'done') {
+      const total = meta.imported + meta.updated;
+      showSuccessToast(total > 0 ? `Sorted ${total} people from your messages` : 'Import complete');
+    }
+  }, [meta.status, meta.imported, meta.updated]);
+  const metaTargetFor = (key: ConnectKey): MetaTarget | undefined =>
+    key === 'social_instagram' ? 'instagram' : key === 'social_messenger' ? 'facebook' : undefined;
+  const metaStatusFor = (key: ConnectKey): Status | undefined => {
+    const target = metaTargetFor(key);
+    if (!target || meta.target !== target) return undefined;
+    if (meta.status === 'running') return 'connecting';
+    if (meta.status === 'done') return 'connected';
+    if (meta.status === 'error') return 'idle';
+    return undefined;
+  };
+  const metaMessageFor = (key: ConnectKey): string | undefined => {
+    const target = metaTargetFor(key);
+    if (!target || meta.target !== target) return undefined;
+    if (meta.status === 'running') return `Reading your messages… ${Math.round(meta.fraction * 100)}%`;
+    if (meta.status === 'done') {
+      const total = meta.imported + meta.updated;
+      return total > 0 ? `Sorted ${total} people from your messages` : 'No new people in that file';
+    }
+    if (meta.status === 'error') return meta.error;
     return undefined;
   };
 
@@ -353,7 +393,7 @@ export default function Connect() {
         ? contactsStatus
         : key === 'cal_gmail'
           ? googleStatus('cal_gmail')
-          : interestStatus(key) ?? status[key];
+          : metaStatusFor(key) ?? interestStatus(key) ?? status[key];
   const messageFor = (key: ConnectKey): string | undefined =>
     key === 'cal_iphone'
       ? calMessage
@@ -361,7 +401,7 @@ export default function Connect() {
         ? contactsMessage
         : key === 'cal_gmail'
           ? googleMessage('cal_gmail')
-          : messages[key];
+          : metaMessageFor(key) ?? messages[key];
 
   // Disconnect is local-only: the Calendar OAuth token was used once and never
   // stored, so there's nothing server-side to revoke. Clearing the marker (and
@@ -410,17 +450,17 @@ export default function Connect() {
         // a CSV that the user then imports via the Spreadsheet connector. No interest call.
         router.push('/onboarding/messages-helper');
         return;
+      case 'social_instagram':
+        // Real import path: the Meta "Download Your Information" JSON archive is
+        // unzipped + parsed on-device. Show the how-to + picker screen first.
+        router.push({ pathname: '/onboarding/meta-helper', params: { target: 'instagram' } });
+        return;
       case 'social_messenger':
-        void recordInterest('messenger');
-        router.push({ pathname: '/onboarding/interest', params: { source: 'messenger' } });
+        router.push({ pathname: '/onboarding/meta-helper', params: { target: 'facebook' } });
         return;
       case 'social_whatsapp':
         void recordInterest('whatsapp');
         router.push({ pathname: '/onboarding/interest', params: { source: 'whatsapp' } });
-        return;
-      case 'social_instagram':
-        void recordInterest('instagram');
-        router.push({ pathname: '/onboarding/interest', params: { source: 'instagram' } });
         return;
       case 'social_x':
         void recordInterest('x');
