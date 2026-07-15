@@ -41,6 +41,7 @@ import { CirclesDiagram } from '@/components/CirclesDiagram';
 import { CirclesWatermark } from '@/components/CirclesWatermark';
 import { Body, Display, Muted, Title } from '@/components/Text';
 import {
+  BrightDarkColors,
   type CircleKey,
   type Palette,
   Radius,
@@ -2440,12 +2441,16 @@ const makeStyles = (c: Palette) =>
       borderColor: c.borderStrong,
       backgroundColor: c.surface,
     },
-    // Focused fill for dark mode only: lift the resting `surface` to the
-    // elevated `surfaceAlt` grey so a focused field reads a touch lighter.
-    // Light palettes keep the resting `surface` (this is only applied when
-    // `isDark`), so light mode is unchanged.
+    // Focused fill for dark mode only: `surfaceAlt` was too subtle, so lift the
+    // field to a clearly-lighter mid-dark grey while focused — a visible step up
+    // from the resting `surface`, palette-tinted (warm for Earthtone-dark, cool
+    // for Bright-dark) and still well short of white so the light ink / faint
+    // placeholder / faint ⌕ icon all keep good contrast. Only ever applied when
+    // `isDark` (see the render), so light / Bright-light palettes are unchanged.
+    //   Earthtone-dark: surface #252422, surfaceAlt #2C2B29 → focused #413D37
+    //   Bright-dark:    surface #171B22, surfaceAlt #1F242D → focused #343B45
     searchFocusedDark: {
-      backgroundColor: c.surfaceAlt,
+      backgroundColor: c === BrightDarkColors ? '#343B45' : '#413D37',
     },
     addBtn: {
       width: 42,
