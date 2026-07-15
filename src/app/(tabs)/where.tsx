@@ -28,8 +28,9 @@ import { Avatar } from '@/components/Avatar';
 import { Card } from '@/components/Card';
 import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
 import { isWhereMapAvailable, WhereMap, whereMapWrapStyle } from '@/components/WhereMap/WhereMap';
+import { WhereSliderHint } from '@/components/WhereSliderHint';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
-import { CAL_CONNECTED_SETTING_KEY } from '@/data/repository';
+import { CAL_CONNECTED_SETTING_KEY, getSettingSync, setSetting } from '@/data/repository';
 import { useCalendarMeetups, usePlaceCoords, useSetting } from '@/hooks/use-dunbar-data';
 import { useCircleColors, useColors, useIsDark, useThemedStyles } from '@/hooks/use-theme';
 import { INNER_CIRCLE_KEY, withAlpha } from '@/lib/circles';
@@ -50,6 +51,10 @@ import {
   placeLabel,
   whereEmptyState,
 } from '@/lib/where-timeline';
+import {
+  shouldShowWhereSliderHint,
+  WHERE_SLIDER_HINT_FLAG_KEY,
+} from '@/lib/where-slider-hint';
 
 /** Zoom used when the camera follows the focused meet-up's place. */
 const SELECTED_PLACE_ZOOM = 15;
@@ -152,6 +157,23 @@ export default function Where() {
   const startX = useSharedValue(0);
   const reportedIndex = useSharedValue(0);
 
+  // First-run "scrub the timeline" hint. Mounted only until the one-time seen
+  // flag is set, persisted the SAME way as the Circles guided tour
+  // (`getSettingSync` / `setSetting`). `hintMounted` gates rendering; `hintVisible`
+  // drives the fade-out; the ref guards against persisting/dismissing twice.
+  const [hintMounted, setHintMounted] = useState(() =>
+    shouldShowWhereSliderHint(getSettingSync(WHERE_SLIDER_HINT_FLAG_KEY)),
+  );
+  const [hintVisible, setHintVisible] = useState(true);
+  // Guard lives on the UI thread (a shared value, not a ref) so the scrubber's
+  // gesture worklets can check-and-set it without touching React state during a
+  // gesture, and the flag is only persisted / faded out once.
+  const hintDismissed = useSharedValue(false);
+  const dismissHint = useCallback(() => {
+    void setSetting(WHERE_SLIDER_HINT_FLAG_KEY, '1');
+    setHintVisible(false);
+  }, []);
+
   useEffect(() => {
     const last = Math.max(0, n - 1);
     // eslint-disable-next-line react-hooks/set-state-in-effect -- focus the newest meet-up once data/layout settles
@@ -183,6 +205,12 @@ export default function Where() {
     () =>
       Gesture.Pan()
         .onStart(() => {
+          // The user is actually scrubbing now — retire the first-run hint once.
+          if (!hintDismissed.value) {
+            // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
+            hintDismissed.value = true;
+            runOnJS(dismissHint)();
+          }
           // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
           startX.value = thumbX.value;
         })
@@ -202,8 +230,22 @@ export default function Where() {
           // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
           thumbX.value = withTiming(target, { duration: 160 });
         }),
-    [n, span, step, thumbX, startX, reportedIndex],
+    [n, span, step, thumbX, startX, reportedIndex, hintDismissed, dismissHint],
   );
+
+  // Scrubber gesture: the drag (which also scrubs) races a bare tap so that a
+  // simple tap on the track dismisses the first-run hint too. The tap has no
+  // other effect, so it's a no-op once the hint is gone.
+  const scrubberGesture = useMemo(() => {
+    const tap = Gesture.Tap().onEnd(() => {
+      if (!hintDismissed.value) {
+        // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
+        hintDismissed.value = true;
+        runOnJS(dismissHint)();
+      }
+    });
+    return Gesture.Race(pan, tap);
+  }, [pan, hintDismissed, dismissHint]);
 
   const thumbStyle = useAnimatedStyle(() => ({
     transform: [{ translateX: thumbX.value - thumbSize / 2 }],
@@ -467,52 +509,67 @@ export default function Where() {
                 <Muted>{formatMeetupSliderDate(meetups[n - 1].when)}</Muted>
               </View>
             ) : null}
-            <GestureDetector gesture={pan}>
-              <View style={[styles.track, { width: trackWidth, height: scrubHeight }]}>
-                <Animated.View
-                  style={[
-                    styles.thumbLabelWrap,
-                    { width: THUMB_LABEL_WIDTH, top: 0 },
-                    thumbLabelStyle,
-                  ]}>
-                  <Muted style={styles.thumbLabel}>{formatMeetupSliderDate(focused.when)}</Muted>
-                </Animated.View>
-                <Svg width={trackWidth} height={scrubHeight}>
-                  <Line
-                    x1={TRACK_INSET}
-                    y1={scrubHeight / 2}
-                    x2={trackWidth - TRACK_INSET}
-                    y2={scrubHeight / 2}
-                    stroke={c.border}
-                    strokeWidth={2}
-                    strokeLinecap="round"
-                  />
-                  {meetups.map((m, i) => (
-                    <Circle
-                      key={`${m.when}-${m.location ?? 'none'}`}
-                      cx={posX(i)}
-                      cy={scrubHeight / 2}
-                      r={nodeRadius}
-                      fill={i === idx ? c.accent : c.faintest}
+            <View style={styles.trackWrap}>
+              <GestureDetector gesture={scrubberGesture}>
+                <View style={[styles.track, { width: trackWidth, height: scrubHeight }]}>
+                  <Animated.View
+                    style={[
+                      styles.thumbLabelWrap,
+                      { width: THUMB_LABEL_WIDTH, top: 0 },
+                      thumbLabelStyle,
+                    ]}>
+                    <Muted style={styles.thumbLabel}>{formatMeetupSliderDate(focused.when)}</Muted>
+                  </Animated.View>
+                  <Svg width={trackWidth} height={scrubHeight}>
+                    <Line
+                      x1={TRACK_INSET}
+                      y1={scrubHeight / 2}
+                      x2={trackWidth - TRACK_INSET}
+                      y2={scrubHeight / 2}
+                      stroke={c.border}
+                      strokeWidth={2}
+                      strokeLinecap="round"
                     />
-                  ))}
-                </Svg>
-                <Animated.View
-                  style={[
-                    styles.thumb,
-                    {
-                      width: thumbSize,
-                      height: thumbSize,
-                      borderRadius: thumbSize / 2,
-                      top: (scrubHeight - thumbSize) / 2,
-                      backgroundColor: c.accent,
-                      borderColor: c.surface,
-                    },
-                    thumbStyle,
-                  ]}
+                    {meetups.map((m, i) => (
+                      <Circle
+                        key={`${m.when}-${m.location ?? 'none'}`}
+                        cx={posX(i)}
+                        cy={scrubHeight / 2}
+                        r={nodeRadius}
+                        fill={i === idx ? c.accent : c.faintest}
+                      />
+                    ))}
+                  </Svg>
+                  <Animated.View
+                    style={[
+                      styles.thumb,
+                      {
+                        width: thumbSize,
+                        height: thumbSize,
+                        borderRadius: thumbSize / 2,
+                        top: (scrubHeight - thumbSize) / 2,
+                        backgroundColor: c.accent,
+                        borderColor: c.surface,
+                      },
+                      thumbStyle,
+                    ]}
+                  />
+                </View>
+              </GestureDetector>
+              {/* First-run hint overlays the real track (same width/inset/height),
+                  so the demo handle traces the actual thumb path. Only while there
+                  is a range to scrub (n > 1). Fully pointer-transparent, so it
+                  never intercepts the drag. */}
+              {hintMounted && n > 1 ? (
+                <WhereSliderHint
+                  visible={hintVisible}
+                  onHidden={() => setHintMounted(false)}
+                  trackWidth={trackWidth}
+                  trackInset={TRACK_INSET}
+                  trackHeight={scrubHeight}
                 />
-              </View>
-            </GestureDetector>
+              ) : null}
+            </View>
           </View>
 
           <Modal
@@ -758,6 +815,11 @@ const makeStyles = (c: Palette) =>
       // Reclaim vertical space in landscape so the map isn't crushed.
       paddingTop: Spacing.sm,
       paddingBottom: Spacing.xs,
+    },
+    trackWrap: {
+      // Wraps the track so the first-run hint can overlay it with a shared
+      // top-left origin (the hint is absolutely positioned within this box).
+      alignSelf: 'flex-start',
     },
     track: {
       justifyContent: 'center',
