@@ -362,6 +362,18 @@ export default function Circles() {
       setTourFlag(getSettingSync(CIRCLES_TOUR_FLAG_KEY));
     }, []),
   );
+  // Leaving the Circles tab must drop the keyboard. The search field is always
+  // mounted and the tabs stay mounted, so a field left focused would otherwise
+  // keep the keyboard up over the next tab. Blur + dismiss on screen blur (the
+  // effect cleanup); nothing runs on focus, so typing is never interrupted.
+  useFocusEffect(
+    useCallback(() => {
+      return () => {
+        searchInputRef.current?.blur();
+        Keyboard.dismiss();
+      };
+    }, []),
+  );
   const tourActive = shouldRunCirclesTour(onboardingComplete ? '1' : undefined, tourFlag);
   const tourPhase = useTourPhase();
   const [tourMoveCount, setTourMoveCount] = useState(0);
@@ -1384,6 +1396,10 @@ export default function Circles() {
                         windowSize={7}
                         removeClippedSubviews={false}
                         showsVerticalScrollIndicator={false}
+                        // Scrolling the list drops the keyboard if the search
+                        // field was left focused; taps on a card still register.
+                        keyboardDismissMode="on-drag"
+                        keyboardShouldPersistTaps="handled"
                         contentContainerStyle={{
                           paddingHorizontal: edgeWidth,
                           paddingBottom: Spacing.xl,
@@ -1435,6 +1451,10 @@ export default function Circles() {
                         windowSize={7}
                         removeClippedSubviews={false}
                         showsVerticalScrollIndicator={false}
+                        // Scrolling the list drops the keyboard if the search
+                        // field was left focused; taps on a card still register.
+                        keyboardDismissMode="on-drag"
+                        keyboardShouldPersistTaps="handled"
                         contentContainerStyle={{
                           paddingHorizontal: edgeWidth,
                           paddingBottom: Spacing.xl,
@@ -1479,6 +1499,10 @@ export default function Circles() {
                       // windowSize already bounds the mounted rows for large lists.
                       removeClippedSubviews={false}
                       showsVerticalScrollIndicator={false}
+                      // Scrolling the list drops the keyboard if the search
+                      // field was left focused; taps on a card still register.
+                      keyboardDismissMode="on-drag"
+                      keyboardShouldPersistTaps="handled"
                       contentContainerStyle={{
                         paddingHorizontal: edgeWidth,
                         paddingBottom: Spacing.xl,
