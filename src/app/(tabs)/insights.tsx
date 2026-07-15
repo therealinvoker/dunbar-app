@@ -5,8 +5,9 @@ import { Card } from '@/components/Card';
 import { ConnectionVenn } from '@/components/ConnectionVenn';
 import { Screen } from '@/components/Screen';
 import { Body, Display, DisplayEm, Eyebrow, Muted } from '@/components/Text';
+import { TopInteractions } from '@/components/TopInteractions';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
-import { useConnectionOverlap, useInsights } from '@/hooks/use-dunbar-data';
+import { useConnectionOverlap, useInsights, useTopInteractionsByYear } from '@/hooks/use-dunbar-data';
 import { useCircleColors, useColors, useThemedStyles } from '@/hooks/use-theme';
 
 type Stat = {
@@ -24,6 +25,7 @@ export default function Insights() {
   const router = useRouter();
   const insights = useInsights();
   const overlap = useConnectionOverlap();
+  const topInteractions = useTopInteractionsByYear();
   const { width } = useWindowDimensions();
   const total = insights.split.reduce((s, x) => s + x.count, 0) || 1;
 
@@ -108,6 +110,11 @@ export default function Insights() {
           Import contacts, calendars, or messages to see how your people connect.
         </Muted>
       )}
+
+      <TopInteractions
+        years={topInteractions}
+        onSelectFriend={(id) => router.push(`/person/${id}`)}
+      />
     </Screen>
   );
 }

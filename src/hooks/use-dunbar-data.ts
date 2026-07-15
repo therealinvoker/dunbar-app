@@ -11,6 +11,7 @@ import {
   getTodayData,
   listCalendarMeetups,
   listDrifting,
+  listInteractionsByYearData,
   listNewFriends,
   listNewPeople,
   listPeople,
@@ -25,6 +26,7 @@ import { getVersion, subscribe } from '@/data/store';
 import type { PlaceCoordRow } from '@/data/schema';
 import type { NewFriend, Person } from '@/data/types';
 import { type ConnectionOverlap, EMPTY_OVERLAP } from '@/lib/connection-overlap';
+import { computeTopInteractionsByYear, type YearInteractions } from '@/lib/top-interactions';
 import { buildMeetups, type Meetup } from '@/lib/where-timeline';
 
 /**
@@ -123,6 +125,23 @@ export function useInsights(): InsightsData {
 /** The connection-type breakdown (Contacts/Calendar/Messages + overlaps) for Insights. */
 export function useConnectionOverlap(): ConnectionOverlap {
   return useDbValue(getConnectionOverlap, EMPTY_OVERLAP);
+}
+
+const NO_TOP_INTERACTIONS: YearInteractions[] = [];
+/**
+ * The Insights "Top 10 friend interactions by year" data: for each calendar
+ * year with interaction data, the top-ranked friends by interaction count
+ * (most recent year first). Reactive to imports/quick-logs so a new touchpoint
+ * updates the ranking without a manual refresh.
+ */
+export function useTopInteractionsByYear(): YearInteractions[] {
+  return useDbValue(
+    async () => {
+      const { rows, people } = await listInteractionsByYearData();
+      return computeTopInteractionsByYear(rows, people);
+    },
+    NO_TOP_INTERACTIONS,
+  );
 }
 
 const NO_DRIFTING: Person[] = [];

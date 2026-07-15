@@ -38,6 +38,7 @@ import {
   selectNudges,
 } from '@/lib/rhythm';
 import { BUILTIN_CIRCLES, orderedKeys } from '@/lib/circles';
+import type { InteractionPerson, InteractionRow } from '@/lib/top-interactions';
 import type { MeetupTouchpoint } from '@/lib/where-timeline';
 import type { PersonRow, PlaceCoordRow, TouchpointRow } from '@/data/schema';
 
@@ -855,6 +856,50 @@ export async function getInsights(): Promise<InsightsData> {
     inPersonMeetings: meetings?.c ?? 0,
     split,
   };
+}
+
+/**
+ * The raw rows the "Top 10 friend interactions by year" helper needs: every
+ * real interaction touchpoint (person + when) plus the metadata to render a
+ * ranked row. The neutral `Skipped` touchpoint resets the rhythm anchor but is
+ * NOT an interaction, so the `skip` source is excluded here (matching every
+ * other engagement query); all other sources (seed, manual, calendar) count.
+ * Only non-hidden people are returned, so hidden/deleted contacts drop out of
+ * the ranking. Aggregation (bucket by year, count, rank, top-10) lives in the
+ * pure `computeTopInteractionsByYear` helper — this only fetches.
+ */
+export type InteractionYearData = {
+  rows: InteractionRow[];
+  people: InteractionPerson[];
+};
+
+export async function listInteractionsByYearData(): Promise<InteractionYearData> {
+  if (!db) return { rows: [], people: [] };
+  const rows = db
+    .select({
+      personId: schema.touchpoints.personId,
+      occurredAt: schema.touchpoints.occurredAt,
+    })
+    .from(schema.touchpoints)
+    .where(ne(schema.touchpoints.source, SKIP_TOUCHPOINT_SOURCE))
+    .all();
+  const peopleRows = db
+    .select({
+      id: schema.people.id,
+      name: schema.people.name,
+      initials: schema.people.initials,
+      photoUri: schema.people.photoUri,
+    })
+    .from(schema.people)
+    .where(eq(schema.people.hidden, 0))
+    .all();
+  const people: InteractionPerson[] = peopleRows.map((p) => ({
+    id: p.id,
+    name: p.name,
+    initials: p.initials,
+    photoUri: p.photoUri ?? undefined,
+  }));
+  return { rows, people };
 }
 
 export async function listNewFriends(): Promise<NewFriend[]> {
