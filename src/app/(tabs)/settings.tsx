@@ -4,7 +4,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Platform, Pressable, type ScrollView, Share, StyleSheet, View } from 'react-native';
 
 import { Card } from '@/components/Card';
-import { CopyInviteLink } from '@/components/CopyInviteLink';
 import { InputDialog } from '@/components/InputDialog';
 import { InvitePicker } from '@/components/InvitePicker';
 import { Screen } from '@/components/Screen';
@@ -425,7 +424,6 @@ export default function Settings() {
         <Display style={styles.headline}>Settings</Display>
 
         <TourAnchor id="invite" active={tourRunning && activeAnchor === 'invite'} onMeasure={measureAnchor}>
-          <CopyInviteLink />
           <Pressable
             onPress={() => setInviteOpen(true)}
             accessibilityRole="button"

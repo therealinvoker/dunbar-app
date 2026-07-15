@@ -1,3 +1,4 @@
+import * as Clipboard from 'expo-clipboard';
 import Constants from 'expo-constants';
 import { memo, useCallback, useDeferredValue, useMemo, useState } from 'react';
 import {
@@ -22,6 +23,7 @@ import { recordInviteSent } from '@/data/repository';
 import type { Person } from '@/data/types';
 import { usePeople } from '@/hooks/use-dunbar-data';
 import { useDisplayName } from '@/hooks/use-name-order';
+import { showSuccessToast } from '@/hooks/use-success-toast';
 import { useThemedStyles } from '@/hooks/use-theme';
 import { captureEvent, getOrCreateAnonId } from '@/lib/analytics';
 import { formatPhonePretty } from '@/lib/format';
@@ -88,6 +90,15 @@ export function InvitePicker({ visible, onClose }: Props) {
     setChoosing(null);
     onClose();
   }, [onClose]);
+
+  // Copy the referral-tagged invite link (same source of truth as the Text/Email
+  // launches above) to the clipboard, then raise the app-wide success toast.
+  // OTA-safe: `expo-clipboard` is already part of the shipped native build.
+  const copyInviteLink = useCallback(async () => {
+    const ref = await getOrCreateAnonId();
+    await Clipboard.setStringAsync(buildInviteUrl(ref));
+    showSuccessToast('Invite link copied');
+  }, []);
 
   // Open the native composer with a prefilled invite. Counts the invite (persist
   // + analytics) ONLY when the composer actually launches.
@@ -206,6 +217,18 @@ export function InvitePicker({ visible, onClose }: Props) {
             ) : null}
           </View>
         </View>
+
+        <Pressable
+          onPress={copyInviteLink}
+          accessibilityRole="button"
+          accessibilityLabel="Copy invite link"
+          style={styles.copyLink}>
+          <Text style={styles.copyLinkIcon}>⧉</Text>
+          <View style={styles.copyLinkText}>
+            <Title style={styles.copyLinkTitle}>Copy invite link</Title>
+            <Muted style={styles.copyLinkSub}>Paste it anywhere to share Dunbar</Muted>
+          </View>
+        </Pressable>
 
         <FlatList
           data={results}
@@ -377,6 +400,35 @@ const makeStyles = (c: Palette) =>
       fontWeight: '700',
       color: c.faint,
       paddingHorizontal: 2,
+    },
+    copyLink: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+      marginHorizontal: Spacing.xl,
+      marginBottom: Spacing.md,
+      paddingHorizontal: 12,
+      paddingVertical: 11,
+      borderRadius: Radius.md,
+      borderWidth: 1,
+      borderColor: c.borderStrong,
+      backgroundColor: c.surface,
+    },
+    copyLinkIcon: {
+      fontSize: 17,
+      color: c.accent,
+    },
+    copyLinkText: {
+      flex: 1,
+      gap: 2,
+    },
+    copyLinkTitle: {
+      fontSize: 15,
+      color: c.accent,
+    },
+    copyLinkSub: {
+      fontSize: 12,
+      color: c.muted,
     },
     listContent: {
       paddingHorizontal: Spacing.xl,
