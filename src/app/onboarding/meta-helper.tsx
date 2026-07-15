@@ -3,6 +3,7 @@ import { StyleSheet, View } from 'react-native';
 
 import { Button } from '@/components/Button';
 import { Screen } from '@/components/Screen';
+import { SheetHeader } from '@/components/SheetHeader';
 import { Body, Display, DisplayEm, Eyebrow, Muted } from '@/components/Text';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
 import { useThemedStyles } from '@/hooks/use-theme';
@@ -44,6 +45,7 @@ export default function MetaHelper() {
 
   return (
     <Screen contentStyle={styles.content}>
+      <SheetHeader onClose={() => router.back()} />
       <View style={styles.top}>
         <Eyebrow>Messaging and Social</Eyebrow>
         <Display style={styles.headline}>
@@ -86,7 +88,8 @@ const makeStyles = (c: Palette) =>
     content: {
       flexGrow: 1,
       justifyContent: 'space-between',
-      paddingVertical: Spacing.xl,
+      paddingTop: Spacing.sm,
+      paddingBottom: Spacing.xl,
     },
     top: {
       gap: Spacing.md,

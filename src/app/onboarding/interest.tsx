@@ -4,6 +4,7 @@ import Animated, { FadeInDown, ZoomIn } from 'react-native-reanimated';
 
 import { Button } from '@/components/Button';
 import { Screen } from '@/components/Screen';
+import { SheetHeader } from '@/components/SheetHeader';
 import { Body, Display, DisplayEm, Eyebrow } from '@/components/Text';
 import { type Palette, Spacing } from '@/constants/theme';
 import { useThemedStyles } from '@/hooks/use-theme';
@@ -25,6 +26,7 @@ export default function Interest() {
 
   return (
     <Screen scroll={false} contentStyle={styles.content}>
+      <SheetHeader onClose={() => router.back()} />
       <View style={styles.top}>
         <Animated.View entering={ZoomIn.duration(420)} style={styles.check}>
           <Display style={styles.checkMark}>✓</Display>
@@ -51,7 +53,8 @@ const makeStyles = (c: Palette) =>
     content: {
       flexGrow: 1,
       justifyContent: 'space-between',
-      paddingVertical: Spacing.xxl,
+      paddingTop: Spacing.sm,
+      paddingBottom: Spacing.xxl,
     },
     top: {
       flex: 1,

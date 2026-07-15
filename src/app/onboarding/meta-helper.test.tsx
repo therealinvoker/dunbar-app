@@ -85,6 +85,21 @@ describe('MetaHelper', () => {
     expect(button.props.accessibilityState).toEqual({ disabled: false });
   });
 
+  it('should expose an accessible Close affordance that dismisses the sheet', () => {
+    const tree = render(<MetaHelper />);
+
+    const close = tree.root.find(
+      (node) =>
+        node.props.accessibilityRole === 'button' && node.props.accessibilityLabel === 'Close',
+    );
+    act(() => {
+      close.props.onPress();
+    });
+
+    expect(close.props.accessibilityLabel).toBe('Close');
+    expect(mockBack).toHaveBeenCalledTimes(1);
+  });
+
   it('should start the import for the current target and navigate back when the file button is pressed', () => {
     const tree = render(<MetaHelper />);
     const button = findButton(tree, 'Choose your file');
