@@ -160,7 +160,7 @@ export default function Where() {
   // First-run "scrub the timeline" hint. Mounted only until the one-time seen
   // flag is set, persisted the SAME way as the Circles guided tour
   // (`getSettingSync` / `setSetting`). `hintMounted` gates rendering; `hintVisible`
-  // drives the fade-out; the ref guards against persisting/dismissing twice.
+  // drives the fade-out; `hintDismissed` (below) guards persisting/dismissing twice.
   const [hintMounted, setHintMounted] = useState(() =>
     shouldShowWhereSliderHint(getSettingSync(WHERE_SLIDER_HINT_FLAG_KEY)),
   );
@@ -173,6 +173,24 @@ export default function Where() {
     void setSetting(WHERE_SLIDER_HINT_FLAG_KEY, '1');
     setHintVisible(false);
   }, []);
+
+  // Re-read the seen flag whenever the tab regains focus (mirrors the Circles
+  // tour). The tabs stay mounted, so Settings → "Replay tips" clears the flag
+  // while this screen is alive; re-evaluating on focus is what makes the hint
+  // reappear on the next visit. Re-arm the gesture guard and fade so a replayed
+  // hint animates and dismisses just like a first run.
+  useFocusEffect(
+    useCallback(() => {
+      if (shouldShowWhereSliderHint(getSettingSync(WHERE_SLIDER_HINT_FLAG_KEY))) {
+        // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
+        hintDismissed.value = false;
+        setHintVisible(true);
+        setHintMounted(true);
+      } else {
+        setHintMounted(false);
+      }
+    }, [hintDismissed]),
+  );
 
   useEffect(() => {
     const last = Math.max(0, n - 1);

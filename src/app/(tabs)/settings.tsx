@@ -27,6 +27,7 @@ import { showSuccessToast } from '@/hooks/use-success-toast';
 import { advanceTourToClosing, resetTourPhase, useTourPhase } from '@/hooks/use-circles-tour-phase';
 import { captureEvent } from '@/lib/analytics';
 import { CIRCLES_TOUR_FLAG_KEY, type SettingsTourStep } from '@/lib/circles-tour';
+import { REPLAY_TIPS_FLAG_RESETS } from '@/lib/replay-tips';
 import {
   setCircleTheme,
   setThemePref,
@@ -390,10 +391,12 @@ export default function Settings() {
 
   const replayTips = () => {
     // Reset the first-run hint window (swipe/tap cues on other screens replay)
-    // and re-arm the Circles guided tour by clearing its one-time flag, then land
-    // in Circles so the tour plays again from the top.
+    // and re-arm every one-time tour/hint flag (Circles tour, Where slider hint,
+    // …) from the single REPLAY_TIPS_FLAG_RESETS source, then land in Circles so
+    // the tour plays again from the top. The Where hint reappears on the next
+    // visit to that tab (it re-reads its flag on focus).
     resetAppRunCount();
-    void setSetting(CIRCLES_TOUR_FLAG_KEY, '0');
+    for (const { key, value } of REPLAY_TIPS_FLAG_RESETS) void setSetting(key, value);
     showSuccessToast('Tips will replay');
     router.navigate('/(tabs)/circles');
   };
