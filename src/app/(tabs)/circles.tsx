@@ -332,6 +332,10 @@ export default function Circles() {
   const q = deferredQuery.trim().toLowerCase();
   const searching = q.length > 0;
   const searchInputRef = useRef<TextInput>(null);
+  // Focus state drives a subtle lighter-grey fill on the field WHILE focused —
+  // dark mode only (see `styles.searchFocusedDark`). Toggling a style prop on
+  // the always-mounted field doesn't remount it, so keyboard focus is kept.
+  const [searchFocused, setSearchFocused] = useState(false);
 
   // Clear the query, blur the field, and drop the keyboard together — otherwise
   // clearing collapses the results while the input keeps focus and the keyboard
@@ -1262,12 +1266,14 @@ export default function Circles() {
           browsing and searching views (a stable sibling), so typing (which flips
           `searching`) never remounts the field or drops keyboard focus. */}
       <View style={styles.searchWrap}>
-        <View style={styles.search}>
+        <View style={[styles.search, isDark && searchFocused ? styles.searchFocusedDark : null]}>
           <Text style={styles.searchIcon}>⌕</Text>
           <TextInput
             ref={searchInputRef}
             value={query}
             onChangeText={setQuery}
+            onFocus={() => setSearchFocused(true)}
+            onBlur={() => setSearchFocused(false)}
             placeholder="Search all circles"
             placeholderTextColor={styles.searchPlaceholder.color}
             autoCapitalize="none"
@@ -2434,6 +2440,13 @@ const makeStyles = (c: Palette) =>
       borderColor: c.borderStrong,
       backgroundColor: c.surface,
     },
+    // Focused fill for dark mode only: lift the resting `surface` to the
+    // elevated `surfaceAlt` grey so a focused field reads a touch lighter.
+    // Light palettes keep the resting `surface` (this is only applied when
+    // `isDark`), so light mode is unchanged.
+    searchFocusedDark: {
+      backgroundColor: c.surfaceAlt,
+    },
     addBtn: {
       width: 42,
       height: 42,
@@ -2449,7 +2462,8 @@ const makeStyles = (c: Palette) =>
       fontWeight: '600',
     },
     searchIcon: {
-      fontSize: 17,
+      fontSize: 22,
+      lineHeight: 24,
       color: c.faint,
     },
     searchPlaceholder: {
