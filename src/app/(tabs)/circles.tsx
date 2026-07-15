@@ -168,15 +168,9 @@ const ROW_HEIGHT = CARD_HEIGHT + CARD_GAP;
  */
 const SECTION_THRESHOLD = 200;
 /**
- * Top inset for the pager-level edge strips so they cover the contact list
- * (and empty state) but leave the per-page header (name + Message all) free.
- * Matches pageHeader content (~28) + paddingBottom (Spacing.md = 12).
- */
-const PAGE_HEADER_CLEARANCE = 40;
-/**
  * Height of the Network connector filter chip row (chips + vertical padding).
- * Added to `PAGE_HEADER_CLEARANCE` for the edge paging strips while the Network
- * page is active so an edge swipe starts below the row, not over its chips.
+ * Used as the edge paging strips' top inset while the Network page is active so
+ * an edge swipe starts below the row, not over its chips.
  */
 const FILTER_ROW_HEIGHT = 44;
 /** Fixed search-result row height for getItemLayout (thousands of contacts). */
@@ -1163,14 +1157,14 @@ export default function Circles() {
   // The active page's sectioned model (if it's an over-threshold circle). Drives
   // whether the right-edge paging strip yields the edge to the A-Z index bar.
   const activeSectioned = sectionedByKey[activeKey] ?? null;
-  // The Network filter row occupies space under the page header, so when Network
-  // is the active page (and it has members, i.e. the row is showing) the edge
-  // paging strips must start below the row rather than over its chips.
+  // The cadence/Message-all header now lives above the pager (a single global
+  // row), so a page's list starts at the top of the pager and the edge strips
+  // start there too. The Network filter row is still the first in-page element,
+  // so when Network is the active page (and it has members, i.e. the row is
+  // showing) the strips must start below the row rather than over its chips.
   const activeShowsFilterRow =
     activeKey === TERMINAL_CIRCLE_KEY && (counts[TERMINAL_CIRCLE_KEY] ?? 0) > 0;
-  const edgeStripTop = activeShowsFilterRow
-    ? PAGE_HEADER_CLEARANCE + FILTER_ROW_HEIGHT
-    : PAGE_HEADER_CLEARANCE;
+  const edgeStripTop = activeShowsFilterRow ? FILTER_ROW_HEIGHT : 0;
   // The A-Z index bar owns the right edge only on a sectioned page that ISN'T
   // showing the flat filtered Network view (the filter hides the bar), so the
   // right paging strip yields the edge only then.
@@ -1204,6 +1198,69 @@ export default function Circles() {
 
   return (
     <View style={[styles.root, { paddingTop: insets.top + Spacing.lg }]}>
+      {/* Browsing-only top matter: the circle title/bullseye and the active
+          circle's cadence + Message-all row. Hidden while searching so the
+          results view stays clean. Rendered ABOVE the (always-mounted) search
+          field so the search bar sits directly below the cadence row and above
+          the contact list. */}
+      {!searching ? (
+        <>
+          <GestureDetector gesture={headerPan}>
+            <View style={[styles.header, { backgroundColor: headerTint }]}>
+              {/* Decorative bullseye anchored to the header's bottom-left corner
+                  so only its top-right quarter is revealed; faint and
+                  non-interactive behind the controls. */}
+              <View style={styles.bullseye} pointerEvents="none">
+                <CirclesDiagram
+                  rings={rings}
+                  size={BULLSEYE_SIZE}
+                  edgePadding={4}
+                  centerRadiusFactor={0.12}
+                  centerLabel=""
+                  activeIndexSV={activeRingSV}
+                />
+              </View>
+
+              <View style={styles.headerTitleWrap}>
+                <Display style={[styles.headerTitle, { color: activeColor }]}>{activeLabel}</Display>
+              </View>
+            </View>
+          </GestureDetector>
+
+          {/* Active circle's cadence + Message-all, lifted out of the pager so it
+              stays put while pages slide and sits directly above the search
+              field. Driven by the active page (`activeKey`) so it stays a single
+              row, never duplicated per pager page. */}
+          <View style={styles.pageHeader}>
+            <Pressable
+              onPress={() => setRhythmKey(activeKey)}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={`Change reach-out rhythm for ${activeLabel}`}
+              style={styles.pageCadenceBtn}>
+              <Muted style={styles.pageCadence}>
+                {(cadenceDays[activeKey] ?? 0) > 0 ? cadenceLabel(cadenceDays[activeKey]) : 'No Rhythm'}
+              </Muted>
+            </Pressable>
+            {(counts[activeKey] ?? 0) > 0 ? (
+              <Pressable
+                onPress={() =>
+                  router.push({ pathname: '/message-circle', params: { circle: activeKey } })
+                }
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel={`Message everyone in ${activeLabel}`}
+                style={styles.messageAllBtn}>
+                <Text style={styles.messageAllText}>Message all</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        </>
+      ) : null}
+
+      {/* Cross-circle search — a SINGLE global control kept mounted in both the
+          browsing and searching views (a stable sibling), so typing (which flips
+          `searching`) never remounts the field or drops keyboard focus. */}
       <View style={styles.searchWrap}>
         <View style={styles.search}>
           <Text style={styles.searchIcon}>⌕</Text>
@@ -1263,29 +1320,6 @@ export default function Circles() {
           }
         />
       ) : (
-        <>
-      <GestureDetector gesture={headerPan}>
-        <View style={[styles.header, { backgroundColor: headerTint }]}>
-          {/* Decorative bullseye anchored to the header's bottom-left corner so
-              only its top-right quarter is revealed; faint and non-interactive
-              behind the controls. */}
-          <View style={styles.bullseye} pointerEvents="none">
-            <CirclesDiagram
-              rings={rings}
-              size={BULLSEYE_SIZE}
-              edgePadding={4}
-              centerRadiusFactor={0.12}
-              centerLabel=""
-              activeIndexSV={activeRingSV}
-            />
-          </View>
-
-          <View style={styles.headerTitleWrap}>
-            <Display style={[styles.headerTitle, { color: activeColor }]}>{activeLabel}</Display>
-          </View>
-        </View>
-      </GestureDetector>
-
       <View style={styles.pagerContainer}>
         <View style={styles.watermark} pointerEvents="none">
           <CirclesWatermark />
@@ -1305,31 +1339,6 @@ export default function Circles() {
               const filteredMembers = showFilteredNetwork ? (networkFiltered ?? []) : null;
               return (
                 <View key={key} style={[styles.page, { width: W }]}>
-                  <View style={styles.pageHeader}>
-                    <Pressable
-                      onPress={() => setRhythmKey(key)}
-                      hitSlop={8}
-                      accessibilityRole="button"
-                      accessibilityLabel={`Change reach-out rhythm for ${label}`}
-                      style={styles.pageCadenceBtn}>
-                      <Muted style={styles.pageCadence}>
-                        {(cadenceDays[key] ?? 0) > 0 ? cadenceLabel(cadenceDays[key]) : 'No Rhythm'}
-                      </Muted>
-                    </Pressable>
-                    {counts[key] > 0 ? (
-                      <Pressable
-                        onPress={() =>
-                          router.push({ pathname: '/message-circle', params: { circle: key } })
-                        }
-                        hitSlop={8}
-                        accessibilityRole="button"
-                        accessibilityLabel={`Message everyone in ${label}`}
-                        style={styles.messageAllBtn}>
-                        <Text style={styles.messageAllText}>Message all</Text>
-                      </Pressable>
-                    ) : null}
-                  </View>
-
                   {isNetwork && counts[key] > 0 ? (
                     <ConnectorFilterRow
                       selected={connectorFilter}
@@ -1519,7 +1528,6 @@ export default function Circles() {
           </>
         ) : null}
       </View>
-        </>
       )}
 
       {selectionMode &&
