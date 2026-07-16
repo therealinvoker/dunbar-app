@@ -8,8 +8,10 @@ import Constants from 'expo-constants';
  * The web round-trip (mint / poll / purge) is DORMANT until `MINT_API_SECRET` is
  * a non-empty string. While it's empty the app still composes + sends the
  * friend-update link and tracks the request locally — it simply never calls the
- * server. Flip it on by setting `expo.extra.mintApiSecret` (and, if the host
- * ever changes, `expo.extra.friendUpdateBaseUrl`) and shipping an OTA update.
+ * server. In production the value now flows from the EAS environment variable
+ * `MINT_API_SECRET`, which `app.config.js` injects into `expo.extra.mintApiSecret`
+ * at update time; ship an OTA update (with `--environment production`) to activate
+ * the round-trip. (If the host ever changes, set `expo.extra.friendUpdateBaseUrl`.)
  */
 const extra = (Constants.expoConfig?.extra ?? {}) as Record<string, unknown>;
 
