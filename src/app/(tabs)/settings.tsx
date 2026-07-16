@@ -134,8 +134,19 @@ function rhythmSummary(days: number): string {
   return `every ${days} days`;
 }
 
-/** Collapsible editor for per-circle days between reach-outs (incl. Never/Custom). */
-function RhythmEditor() {
+/**
+ * The single consolidated Notifications card for Settings: the Birthdays
+ * deep-link row on top, then the collapsible per-circle reach-out rhythm editor
+ * (Never/preset/Custom days) with the Rhythm Nudge toggle — all inside ONE
+ * bordered card, matching the single-card styling used elsewhere in Settings.
+ */
+function NotificationsCard({
+  birthdayEnabled,
+  onOpenBirthdays,
+}: {
+  birthdayEnabled: boolean;
+  onOpenBirthdays: () => void;
+}) {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
   const circles = useCircles();
@@ -161,12 +172,24 @@ function RhythmEditor() {
   };
 
   return (
-    <Card padded={false} style={[styles.group, styles.rhythmCard]}>
+    <Card padded={false} style={styles.group}>
+      <Pressable
+        onPress={onOpenBirthdays}
+        accessibilityRole="button"
+        accessibilityLabel="Birthdays"
+        style={styles.row}>
+        <View style={styles.rowText}>
+          <Title style={styles.rowTitle}>Birthdays</Title>
+          <Muted style={styles.rowSub}>A morning nudge on a friend&apos;s birthday</Muted>
+        </View>
+        <Muted style={styles.rowValue}>{birthdayEnabled ? 'On' : 'Off'}</Muted>
+        <Body style={styles.chevron}>›</Body>
+      </Pressable>
       <Pressable
         onPress={() => setOpen((o) => !o)}
         accessibilityRole="button"
         accessibilityLabel="Reach-out rhythm"
-        style={styles.row}>
+        style={[styles.row, styles.divider]}>
         <View style={styles.rowText}>
           <Title style={styles.rowTitle}>Reach-out rhythm</Title>
           <Muted style={styles.rowSub}>Days between reach-outs for each circle</Muted>
@@ -508,23 +531,14 @@ export default function Settings() {
         </TourAnchor>
 
         <TourAnchor
-          id="notifications"
-          active={tourRunning && activeAnchor === 'notifications'}
+          id="rhythm"
+          active={tourRunning && activeAnchor === 'rhythm'}
           onMeasure={measureAnchor}>
           <Eyebrow style={styles.sectionLabel}>Notifications</Eyebrow>
-          <SettingsGroup
-            rows={[
-              {
-                title: 'Birthdays',
-                sub: 'A morning nudge on a friend’s birthday',
-                value: birthdayRemindersEnabled ? 'On' : 'Off',
-                onPress: () => router.push('/notification-birthdays'),
-              },
-            ]}
+          <NotificationsCard
+            birthdayEnabled={birthdayRemindersEnabled}
+            onOpenBirthdays={() => router.push('/notification-birthdays')}
           />
-        </TourAnchor>
-        <TourAnchor id="rhythm" active={tourRunning && activeAnchor === 'rhythm'} onMeasure={measureAnchor}>
-          <RhythmEditor />
         </TourAnchor>
 
         <TourAnchor
@@ -782,9 +796,6 @@ const makeStyles = (c: Palette) =>
   },
   chevronOpen: {
     transform: [{ rotate: '90deg' }],
-  },
-  rhythmCard: {
-    marginTop: 10,
   },
   rhythmRow: {
     paddingHorizontal: 15,
