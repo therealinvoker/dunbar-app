@@ -9,6 +9,7 @@ import { InvitePicker } from '@/components/InvitePicker';
 import { Screen } from '@/components/Screen';
 import { SettingsTour } from '@/components/SettingsTour';
 import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
+import { Toggle } from '@/components/Toggle';
 import {
   type CircleKey,
   circlePaletteFor,
@@ -40,6 +41,7 @@ import {
 } from '@/hooks/use-theme';
 import { isBirthdayEnabled } from '@/lib/birthdays';
 import { syncDailyNudge } from '@/lib/notifications';
+import { isRhythmNudgeOn, pausedValueForRhythmNudge, RHYTHM_NUDGE_SETTING } from '@/lib/rhythm-nudge';
 
 const THEME_OPTIONS: { key: ThemePref; label: string }[] = [
   { key: 'system', label: 'System' },
@@ -142,6 +144,14 @@ function RhythmEditor() {
   const [customKey, setCustomKey] = useState<CircleKey | null>(null);
   const cadenceDays = useCadenceDays();
 
+  // "Rhythm Nudge" is the inverse framing of the stored `paused` flag: ON means
+  // nudges are active (not paused). Reading/writing goes through the shared
+  // helper so the stored value keeps its original "paused" meaning.
+  const nudgeOn = isRhythmNudgeOn(useSetting(RHYTHM_NUDGE_SETTING));
+
+  const setNudgeOn = (next: boolean) =>
+    void setSetting(RHYTHM_NUDGE_SETTING, pausedValueForRhythmNudge(next));
+
   const submitCustom = (value: string) => {
     const key = customKey;
     setCustomKey(null);
@@ -152,13 +162,25 @@ function RhythmEditor() {
 
   return (
     <Card padded={false} style={[styles.group, styles.rhythmCard]}>
-      <Pressable onPress={() => setOpen((o) => !o)} style={styles.row}>
+      <Pressable
+        onPress={() => setOpen((o) => !o)}
+        accessibilityRole="button"
+        accessibilityLabel="Reach-out rhythm"
+        style={styles.row}>
         <View style={styles.rowText}>
           <Title style={styles.rowTitle}>Reach-out rhythm</Title>
           <Muted style={styles.rowSub}>Days between reach-outs for each circle</Muted>
         </View>
+        <Muted style={styles.rowValue}>{nudgeOn ? 'On' : 'Off'}</Muted>
         <Body style={[styles.chevron, open && styles.chevronOpen]}>›</Body>
       </Pressable>
+      <View style={[styles.row, styles.divider]}>
+        <View style={styles.rowText}>
+          <Title style={styles.rowTitle}>Rhythm Nudge</Title>
+          <Muted style={styles.rowSub}>A daily nudge when someone&apos;s due — mute it anytime</Muted>
+        </View>
+        <Toggle value={nudgeOn} onValueChange={setNudgeOn} accessibilityLabel="Rhythm Nudge" />
+      </View>
       {open
         ? circles.map((circle) => {
             const key = circle.key;
@@ -358,11 +380,11 @@ export default function Settings() {
   const [inviteOpen, setInviteOpen] = useState(false);
 
   // Cadence is governed by the per-circle rhythm now; nudges run unless paused.
+  // The "Rhythm Nudge" toggle (inside the Reach-out rhythm card) writes this
+  // same `paused` flag, so the scheduler keeps respecting it exactly as before.
   useEffect(() => {
     syncDailyNudge({ enabled: true, paused, hour });
   }, [paused, hour]);
-
-  const togglePaused = () => setSetting('paused', paused ? '0' : '1');
 
   const exportData = async () => {
     const people = await listPeople();
@@ -503,17 +525,6 @@ export default function Settings() {
         </TourAnchor>
         <TourAnchor id="rhythm" active={tourRunning && activeAnchor === 'rhythm'} onMeasure={measureAnchor}>
           <RhythmEditor />
-        </TourAnchor>
-        <TourAnchor id="pause" active={tourRunning && activeAnchor === 'pause'} onMeasure={measureAnchor}>
-          <SettingsGroup
-            rows={[
-              {
-                title: 'Pause for a while',
-                value: paused ? 'On' : 'Off',
-                onPress: togglePaused,
-              },
-            ]}
-          />
         </TourAnchor>
 
         <TourAnchor

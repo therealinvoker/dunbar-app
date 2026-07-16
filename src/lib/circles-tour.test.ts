@@ -176,7 +176,7 @@ describe('SETTINGS_TOUR_STEPS', () => {
       'cleanup',
       'manage',
       'rhythm',
-      'pause',
+      'rhythm-nudge',
       'appearance',
       'privacy',
       'backup',
@@ -195,7 +195,7 @@ describe('SETTINGS_TOUR_STEPS', () => {
   });
 
   it('should give every non-intro step a one-line description and a known anchor', () => {
-    const anchors = new Set(['invite', 'data', 'circles', 'rhythm', 'pause', 'appearance', 'privacy', 'support']);
+    const anchors = new Set(['invite', 'data', 'circles', 'rhythm', 'appearance', 'privacy', 'support']);
     const nonIntro = SETTINGS_TOUR_STEPS.filter((s) => s.key !== 'intro');
 
     const allDescribed = nonIntro.every((s) => s.body.trim().length > 0);

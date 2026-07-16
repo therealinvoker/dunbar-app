@@ -174,10 +174,10 @@ export const SETTINGS_TOUR_STEPS: readonly SettingsTourStep[] = [
     body: 'Set how often you want to reach out to each circle.',
   },
   {
-    key: 'pause',
-    anchor: 'pause',
-    title: 'Pause for a while',
-    body: 'Mute nudges when life gets busy, then pick things back up anytime.',
+    key: 'rhythm-nudge',
+    anchor: 'rhythm',
+    title: 'Rhythm Nudge',
+    body: 'Keep your daily rhythm nudge on, or mute it here when life gets busy.',
   },
   {
     key: 'appearance',

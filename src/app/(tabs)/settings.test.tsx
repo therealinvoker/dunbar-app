@@ -21,6 +21,14 @@ jest.mock('@/hooks/use-dunbar-data', () => ({
   useDuplicateCandidates: () => ({ clusters: [], loading: false }),
 }));
 
+// Persisting settings is I/O; capture the writes so we can assert the Rhythm
+// Nudge toggle maps ON/OFF back to the stored `paused` flag.
+const mockSetSetting = jest.fn();
+jest.mock('@/data/repository', () => ({
+  ...jest.requireActual('@/data/repository'),
+  setSetting: (...args: unknown[]) => mockSetSetting(...args),
+}));
+
 // The guided walkthrough is inert for these assertions (phase stays idle), so the
 // tour overlay never mounts.
 jest.mock('@/hooks/use-circles-tour-phase', () => ({
@@ -61,9 +69,15 @@ const buttonByLabel = (tree: TestRenderer.ReactTestRenderer, label: string): Rea
     (n) => n.props.accessibilityRole === 'button' && n.props.accessibilityLabel === label,
   );
 
+const switchByLabel = (tree: TestRenderer.ReactTestRenderer, label: string): ReactTestInstance =>
+  tree.root.find(
+    (n) => n.props.accessibilityRole === 'switch' && n.props.accessibilityLabel === label,
+  );
+
 describe('Settings ▸ Notifications section', () => {
   beforeEach(() => {
     mockPush.mockClear();
+    mockSetSetting.mockClear();
     for (const key of Object.keys(mockSettingsMap)) delete mockSettingsMap[key];
   });
 
@@ -112,11 +126,47 @@ describe('Settings ▸ Notifications section', () => {
     expect(heading.length).toBeGreaterThan(0);
   });
 
-  it('should relocate the Pause toggle into the section as an accessible row', () => {
+  it('should fold the Rhythm Nudge toggle into the rhythm control as an accessible switch', () => {
     const tree = render();
 
-    const pause = buttonByLabel(tree, 'Pause for a while');
+    const nudge = switchByLabel(tree, 'Rhythm Nudge');
 
-    expect(pause.props.accessibilityRole).toBe('button');
+    expect(nudge.props.accessibilityRole).toBe('switch');
+  });
+
+  it('should default Rhythm Nudge to On (checked) for a fresh install with no stored paused flag', () => {
+    const tree = render();
+
+    const nudge = switchByLabel(tree, 'Rhythm Nudge');
+
+    expect(nudge.props.accessibilityState.checked).toBe(true);
+  });
+
+  it('should keep an existing paused user as Rhythm Nudge Off (unchecked)', () => {
+    mockSettingsMap.paused = '1';
+    const tree = render();
+
+    const nudge = switchByLabel(tree, 'Rhythm Nudge');
+
+    expect(nudge.props.accessibilityState.checked).toBe(false);
+  });
+
+  it('should summarize the Rhythm Nudge state as On in the collapsed rhythm row', () => {
+    const tree = render();
+
+    const rhythmRow = buttonByLabel(tree, 'Reach-out rhythm');
+    const onLabel = rhythmRow.findAll((n) => n.props.children === 'On');
+
+    expect(onLabel.length).toBeGreaterThan(0);
+  });
+
+  it('should turn the nudge off by writing the paused flag when toggled on', () => {
+    const tree = render();
+
+    act(() => {
+      switchByLabel(tree, 'Rhythm Nudge').props.onPress();
+    });
+
+    expect(mockSetSetting).toHaveBeenCalledWith('paused', '1');
   });
 });
