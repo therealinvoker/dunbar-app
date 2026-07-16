@@ -1,0 +1,216 @@
+import * as MailComposer from 'expo-mail-composer';
+import { Linking } from 'react-native';
+
+import { getSetting, getSettingSync, setSetting } from '@/data/repository';
+import { bumpVersion } from '@/data/store';
+import { buildMailtoUrl } from '@/lib/invite';
+
+/**
+ * Settings key holding the user's chosen email app (an {@link EmailClientId}).
+ * Absent ⇒ "not yet chosen", which is what fires the one-time first-run picker
+ * the very first time the app sends an email. Kept here (not in repository.ts)
+ * to match the app's pattern of co-locating a setting key with the feature that
+ * owns it (e.g. `RHYTHM_NUDGE_SETTING`, `ASSISTANT_INTRO_FLAG_KEY`).
+ */
+export const EMAIL_CLIENT_SETTING_KEY = 'preferred_email_client';
+
+/** The email apps Dunbar can hand a compose off to. `apple` is the default. */
+export type EmailClientId = 'apple' | 'gmail' | 'outlook' | 'spark' | 'yahoo' | 'proton';
+
+/** Recipient + prefilled content for a single outgoing email. */
+export type EmailComposeParams = {
+  to: string;
+  subject?: string;
+  body?: string;
+  /**
+   * File URIs to attach. Honored ONLY on the Apple Mail / system composer path
+   * (expo-mail-composer); custom-scheme deep links cannot carry attachments, so
+   * they silently drop them (the message text still goes through).
+   */
+  attachments?: string[];
+};
+
+/**
+ * How an email send resolved:
+ *  - `sent` / `saved` — the Apple Mail composer reported a real send/draft.
+ *  - `opened`         — a deep link / `mailto:` handoff launched successfully.
+ *                       Third-party clients can't report a send, so a launched
+ *                       handoff is the strongest signal we get (treated as a
+ *                       reach-out, mirroring the existing `mailto:` tap path).
+ *  - `cancelled`      — the composer opened and the user backed out.
+ *  - `unavailable`    — nothing on the device could handle the email.
+ */
+export type EmailSendOutcome = 'sent' | 'saved' | 'opened' | 'cancelled' | 'unavailable';
+
+export type EmailSendResult = { outcome: EmailSendOutcome; client: EmailClientId };
+
+export type EmailClient = {
+  id: EmailClientId;
+  /** Display name shown in the picker. */
+  name: string;
+  /** One-line hint under the name in the picker. */
+  hint: string;
+  /**
+   * Build the client's compose deep link, or `null` for Apple Mail which uses
+   * the system composer (expo-mail-composer) and the standard `mailto:` handler
+   * instead of a custom scheme.
+   */
+  buildUrl: ((params: EmailComposeParams) => string) | null;
+};
+
+const enc = encodeURIComponent;
+
+/** `?to=&subject=&body=` (shared by Gmail / Outlook / Yahoo, which all use `to`). */
+function toQuery({ to, subject = '', body = '' }: EmailComposeParams): string {
+  return `to=${enc(to)}&subject=${enc(subject)}&body=${enc(body)}`;
+}
+
+/**
+ * The curated client list, in picker order (Apple Mail first / default). Each
+ * non-Apple entry maps to its verified iOS compose deep link. We deliberately do
+ * NOT gate this list on `canOpenURL`: none of these schemes are declared in
+ * `LSApplicationQueriesSchemes` (declaring them is a native change), so
+ * `canOpenURL` would report `false` for every one. We present them all and rely
+ * on `Linking.openURL` (which does NOT require the whitelist), catching a reject
+ * to fall back to `mailto:` / the system composer.
+ */
+export const EMAIL_CLIENTS: readonly EmailClient[] = [
+  {
+    id: 'apple',
+    name: 'Apple Mail',
+    hint: 'The built-in iOS Mail composer',
+    buildUrl: null,
+  },
+  {
+    id: 'gmail',
+    name: 'Gmail',
+    hint: 'Open Gmail to compose',
+    buildUrl: (p) => `googlegmail://co?${toQuery(p)}`,
+  },
+  {
+    id: 'outlook',
+    name: 'Outlook',
+    hint: 'Open Microsoft Outlook to compose',
+    buildUrl: (p) => `ms-outlook://compose?${toQuery(p)}`,
+  },
+  {
+    id: 'spark',
+    name: 'Spark',
+    hint: 'Open Readdle Spark to compose',
+    // Spark renames `to` → `recipient`.
+    buildUrl: ({ to, subject = '', body = '' }) =>
+      `readdle-spark://compose?recipient=${enc(to)}&subject=${enc(subject)}&body=${enc(body)}`,
+  },
+  {
+    id: 'yahoo',
+    name: 'Yahoo Mail',
+    hint: 'Open Yahoo Mail to compose',
+    // Yahoo inserts an extra `mail` path segment before `compose`.
+    buildUrl: (p) => `ymail://mail/compose?${toQuery(p)}`,
+  },
+  {
+    id: 'proton',
+    name: 'Proton Mail',
+    hint: 'Open Proton Mail to compose',
+    // Proton takes the recipient in a `mailto:` sub-path. Prefill of subject/body
+    // is unreliable across Proton versions (per ProtonMail/ios-mail#27), but this
+    // reliably routes to the Proton app; an openURL reject falls back to mailto:.
+    buildUrl: ({ to, subject = '', body = '' }) =>
+      `protonmail://mailto:${enc(to)}?subject=${enc(subject)}&body=${enc(body)}`,
+  },
+];
+
+const CLIENT_IDS = new Set<EmailClientId>(EMAIL_CLIENTS.map((c) => c.id));
+
+/** Narrow a stored/raw string to a valid {@link EmailClientId}, else undefined. */
+export function parseEmailClientId(value: string | undefined | null): EmailClientId | undefined {
+  return value != null && CLIENT_IDS.has(value as EmailClientId)
+    ? (value as EmailClientId)
+    : undefined;
+}
+
+/** Look up a client's registry entry (defaults to Apple Mail for unknown ids). */
+export function emailClientById(id: EmailClientId | undefined): EmailClient {
+  return EMAIL_CLIENTS.find((c) => c.id === id) ?? EMAIL_CLIENTS[0];
+}
+
+/** Async read of the chosen client (undefined ⇒ not yet chosen). */
+export async function getPreferredEmailClient(): Promise<EmailClientId | undefined> {
+  return parseEmailClientId(await getSetting(EMAIL_CLIENT_SETTING_KEY));
+}
+
+/**
+ * Synchronous read of the chosen client — used on the send path so the "already
+ * chosen?" check can't go stale between the members of a batch send (a closed-
+ * over reactive value would still read `undefined` for later members).
+ */
+export function getPreferredEmailClientSync(): EmailClientId | undefined {
+  return parseEmailClientId(getSettingSync(EMAIL_CLIENT_SETTING_KEY));
+}
+
+/** Persist the chosen client and nudge reactive readers (Settings row, gating). */
+export async function setPreferredEmailClient(id: EmailClientId): Promise<void> {
+  await setSetting(EMAIL_CLIENT_SETTING_KEY, id);
+  bumpVersion();
+}
+
+/** Whether an outcome should log a reach-out touchpoint / count as "sent". */
+export function emailOutcomeCountsAsSent(outcome: EmailSendOutcome): boolean {
+  return outcome === 'sent' || outcome === 'saved' || outcome === 'opened';
+}
+
+/**
+ * Compose through Apple Mail / the system: prefer expo-mail-composer (already in
+ * the native build, gives a real SENT/SAVED status + attachment support), and
+ * degrade to a `mailto:` handoff when the composer isn't available (Simulator /
+ * web). If the user has set a different default mail handler in iOS Settings,
+ * `mailto:` opens that instead — which is fine.
+ */
+async function composeViaSystem(params: EmailComposeParams): Promise<EmailSendResult> {
+  const available = await MailComposer.isAvailableAsync().catch(() => false);
+  if (available) {
+    const { status } = await MailComposer.composeAsync({
+      recipients: params.to ? [params.to] : [],
+      subject: params.subject,
+      body: params.body,
+      attachments: params.attachments,
+    }).catch(() => ({ status: MailComposer.MailComposerStatus.CANCELLED }));
+    if (status === MailComposer.MailComposerStatus.SENT) return { outcome: 'sent', client: 'apple' };
+    if (status === MailComposer.MailComposerStatus.SAVED) return { outcome: 'saved', client: 'apple' };
+    return { outcome: 'cancelled', client: 'apple' };
+  }
+  const url = buildMailtoUrl(params.to, params.subject ?? '', params.body ?? '');
+  const opened = await Linking.openURL(url)
+    .then(() => true)
+    .catch(() => false);
+  return { outcome: opened ? 'opened' : 'unavailable', client: 'apple' };
+}
+
+/**
+ * Send an email through the user's chosen client.
+ *
+ * Apple Mail (default) goes through {@link composeViaSystem}. Every other client
+ * is a custom-scheme deep link opened with `Linking.openURL`; if that rejects
+ * (app not installed / scheme unhandled) we fall back to the system `mailto:`
+ * composer so email ALWAYS works. `options.client` lets a caller pass an already-
+ * resolved choice (e.g. right after the first-run pick); otherwise the stored
+ * preference is read synchronously, defaulting to Apple Mail.
+ */
+export async function sendEmailViaPreferredClient(
+  params: EmailComposeParams,
+  options: { client?: EmailClientId } = {},
+): Promise<EmailSendResult> {
+  const id = options.client ?? getPreferredEmailClientSync() ?? 'apple';
+  const client = emailClientById(id);
+
+  if (!client.buildUrl) return composeViaSystem(params);
+
+  const url = client.buildUrl(params);
+  const opened = await Linking.openURL(url)
+    .then(() => true)
+    .catch(() => false);
+  if (opened) return { outcome: 'opened', client: client.id };
+
+  // Chosen client isn't installed / couldn't open — never leave the user stuck.
+  return composeViaSystem(params);
+}

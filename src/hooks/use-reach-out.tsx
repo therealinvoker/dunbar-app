@@ -1,4 +1,3 @@
-import * as MailComposer from 'expo-mail-composer';
 import { useRouter } from 'expo-router';
 import * as SMS from 'expo-sms';
 import { useRef, useState } from 'react';
@@ -10,8 +9,10 @@ import { ReachOutMenu } from '@/components/ReachOutMenu';
 import { addTouchpoint, setContactDetail } from '@/data/repository';
 import type { Person } from '@/data/types';
 import { useAssistant } from '@/hooks/use-assistant';
+import { useEmailComposer } from '@/hooks/use-email-composer';
 import { smsResultCountsAsSent } from '@/lib/composer-result';
 import { personalizeStarter } from '@/lib/conversation-starters';
+import { emailOutcomeCountsAsSent } from '@/lib/email-client';
 
 /** Channels that hand off to a native composer (Messages / dialer / Mail). */
 export type ReachChannel = 'text' | 'call' | 'email';
@@ -28,8 +29,10 @@ type StarterChannel = 'text' | 'email';
  */
 type ReachMode = 'native' | 'compose' | 'starter';
 
-const urlFor = (channel: ReachChannel, value: string) =>
-  channel === 'text' ? `sms:${value}` : channel === 'call' ? `tel:${value}` : `mailto:${value}`;
+/** Native URL scheme for the direct (non-email) hand-off channels. Email is
+ * routed through the chosen email app instead (see `openEmail`). */
+const urlFor = (channel: 'text' | 'call', value: string) =>
+  channel === 'text' ? `sms:${value}` : `tel:${value}`;
 
 /**
  * Shared reach-out behavior used by both the person detail view and the Today
@@ -51,6 +54,9 @@ export function useReachOut(
   // The Assistant launcher, so the "Add phone/email" prompt can offer a Request
   // button that asks the friend to share that specific missing field instead.
   const { startAssistant, dialog: assistantDialog } = useAssistant();
+  // Routes every email hand-off through the user's chosen email app (prompting
+  // for it on the very first email send), with a mailto:/system fallback.
+  const { composeEmail, picker: emailClientPicker } = useEmailComposer();
   // When a reach-out is missing the needed detail, we open this dialog to
   // capture it (works on iOS + Android, unlike Alert.prompt). We remember the
   // requested `mode` so saving resumes to the same path (native vs composer).
@@ -72,16 +78,17 @@ export function useReachOut(
     onSuccess?.(channel);
   };
 
-  // Call / email still hand off via the OS URL scheme.
-  const openViaLinking = async (channel: ReachChannel, value: string) => {
+  // Text / call hand off via the OS URL scheme. (Email routes through the chosen
+  // email app in `openEmail` instead.)
+  const openViaLinking = async (channel: 'text' | 'call', value: string) => {
     if (!person) return;
     const url = urlFor(channel, value);
     const ok = await Linking.canOpenURL(url).catch(() => false);
     // Only log the touchpoint if we can actually hand off to the native app.
-    // On the iOS Simulator there's no Phone/Messages/Mail app, so we surface a
-    // clear message instead of silently logging a reach-out that never happened.
+    // On the iOS Simulator there's no Phone/Messages app, so we surface a clear
+    // message instead of silently logging a reach-out that never happened.
     if (!ok) {
-      const verb = channel === 'call' ? 'Calling' : channel === 'text' ? 'Texting' : 'Email';
+      const verb = channel === 'call' ? 'Calling' : 'Texting';
       Alert.alert(`${verb} isn't available here`, 'Try this on a real device.');
       return;
     }
@@ -89,39 +96,37 @@ export function useReachOut(
     if (opened) logTouchpoint(channel);
   };
 
-  // Open the native composer PREFILLED with a starter body. Uses expo-sms /
-  // expo-mail-composer (already in the native build) so the body reliably lands
-  // in the composer; logs the touchpoint only on a real send. Degrades to the
-  // sms:/mailto handoff when the composer isn't available (e.g. Simulator),
-  // warning the user rather than silently failing.
-  const openComposerWithBody = async (channel: StarterChannel, value: string, body: string) => {
+  // Email always goes through the user's chosen email app (the first-run picker
+  // fires here on the very first email send). Logs the touchpoint when the
+  // client actually launches / reports a send; warns only when nothing on the
+  // device can handle email at all. A dismissed first-run picker is a no-op.
+  const openEmail = async (value: string, body?: string) => {
     if (!person) return;
-    if (channel === 'text') {
-      const available = await SMS.isAvailableAsync().catch(() => false);
-      if (!available) {
-        void openViaLinking('text', value);
-        return;
-      }
-      const { result } = await SMS.sendSMSAsync([value], body).catch(() => ({
-        result: 'error' as const,
-      }));
-      if (smsResultCountsAsSent(result)) logTouchpoint('text');
-      return;
-    }
-    const available = await MailComposer.isAvailableAsync().catch(() => false);
-    if (!available) {
+    const result = await composeEmail({ to: value, body });
+    if (!result) return;
+    if (result.outcome === 'unavailable') {
       Alert.alert("Email isn't available here", 'Try this on a real device.');
       return;
     }
-    const { status } = await MailComposer.composeAsync({ recipients: [value], body }).catch(() => ({
-      status: MailComposer.MailComposerStatus.CANCELLED,
-    }));
-    if (
-      status === MailComposer.MailComposerStatus.SENT ||
-      status === MailComposer.MailComposerStatus.SAVED
-    ) {
-      logTouchpoint('email');
+    if (emailOutcomeCountsAsSent(result.outcome)) logTouchpoint('email');
+  };
+
+  // Open the native TEXT composer PREFILLED with a starter body via expo-sms
+  // (already in the native build) so the body reliably lands in the composer;
+  // logs the touchpoint only on a real send. Degrades to the sms: handoff when
+  // the composer isn't available (e.g. Simulator). The email starter path goes
+  // through `openEmail` (the chosen email app) instead.
+  const openComposerWithBody = async (value: string, body: string) => {
+    if (!person) return;
+    const available = await SMS.isAvailableAsync().catch(() => false);
+    if (!available) {
+      void openViaLinking('text', value);
+      return;
     }
+    const { result } = await SMS.sendSMSAsync([value], body).catch(() => ({
+      result: 'error' as const,
+    }));
+    if (smsResultCountsAsSent(result)) logTouchpoint('text');
   };
 
   // The `compose` path opens the in-app "pre-text" compose sheet
@@ -135,8 +140,12 @@ export function useReachOut(
   };
 
   const openAndLog = (channel: ReachChannel, value: string, mode: ReachMode) => {
-    if (mode === 'starter' && (channel === 'text' || channel === 'email')) {
-      void openComposerWithBody(channel, value, starterBodyRef.current);
+    if (channel === 'email') {
+      void openEmail(value, mode === 'starter' ? starterBodyRef.current : undefined);
+      return;
+    }
+    if (mode === 'starter' && channel === 'text') {
+      void openComposerWithBody(value, starterBodyRef.current);
       return;
     }
     if (channel === 'text' && mode === 'compose') {
@@ -209,7 +218,8 @@ export function useReachOut(
     const body = personalizeStarter(template, person.name);
     const value = channel === 'email' ? person.email : person.phone;
     if (value) {
-      void openComposerWithBody(channel, value, body);
+      if (channel === 'email') void openEmail(value, body);
+      else void openComposerWithBody(value, body);
       return;
     }
     starterBodyRef.current = body;
@@ -266,6 +276,7 @@ export function useReachOut(
         onCancel={() => setStarterChannel(null)}
       />
       {assistantDialog}
+      {emailClientPicker}
     </>
   );
 

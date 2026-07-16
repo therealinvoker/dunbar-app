@@ -1,4 +1,3 @@
-import * as MailComposer from 'expo-mail-composer';
 import { useFocusEffect, useRouter } from 'expo-router';
 import * as SMS from 'expo-sms';
 import { useCallback, useEffect, useState } from 'react';
@@ -22,6 +21,7 @@ import {
   refreshLinkedContactName,
   useLinkedContact,
 } from '@/hooks/use-linked-contact';
+import { useEmailComposer } from '@/hooks/use-email-composer';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { useUserDisplayName } from '@/hooks/use-user-display-name';
 import {
@@ -105,6 +105,10 @@ export default function Profile() {
 
   const [linking, setLinking] = useState(false);
   const [testing, setTesting] = useState(false);
+
+  // Routes the self-test email through the user's chosen email app (opening the
+  // first-run picker if they haven't chosen one yet), with a system fallback.
+  const { composeEmail, picker: emailClientPicker } = useEmailComposer();
 
   // Re-sync the editable drafts whenever the stored values change out from under
   // them: the initial load, a contact link populating every field at once, and
@@ -275,27 +279,16 @@ export default function Profile() {
         if (available) await SMS.sendSMSAsync([phone], body).catch(() => {});
         else await openViaScheme('sms', phone, body);
       } else if (email) {
-        const available = await MailComposer.isAvailableAsync().catch(() => false);
-        if (available)
-          await MailComposer.composeAsync({
-            recipients: [email],
-            subject: infoRequestSubject(name),
-            body,
-          }).catch(() => {});
-        else await openViaScheme('mailto', email, body);
+        // Email goes through the chosen email app (first-run picker fires here).
+        await composeEmail({ to: email, subject: infoRequestSubject(name), body });
       } else {
         // No self contact detail on file — open a composer with no recipient so
-        // the user can type one in, preferring SMS then email.
+        // the user can type one in, preferring SMS then the chosen email app.
         const smsAvailable = await SMS.isAvailableAsync().catch(() => false);
         if (smsAvailable) {
           await SMS.sendSMSAsync([], body).catch(() => {});
         } else {
-          const mailAvailable = await MailComposer.isAvailableAsync().catch(() => false);
-          if (mailAvailable)
-            await MailComposer.composeAsync({ subject: infoRequestSubject(name), body }).catch(
-              () => {},
-            );
-          else await openViaScheme('sms', '', body);
+          await composeEmail({ to: '', subject: infoRequestSubject(name), body });
         }
       }
 
@@ -468,6 +461,7 @@ export default function Profile() {
             : 'Add your name first so the assistant can sign the request.'}
         </Muted>
       </Screen>
+      {emailClientPicker}
     </View>
   );
 }

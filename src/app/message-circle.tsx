@@ -1,5 +1,4 @@
 import * as ImagePicker from 'expo-image-picker';
-import * as MailComposer from 'expo-mail-composer';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as SMS from 'expo-sms';
 import { useMemo, useRef, useState } from 'react';
@@ -19,8 +18,10 @@ import { addTouchpoint } from '@/data/repository';
 import { bumpVersion } from '@/data/store';
 import type { Person } from '@/data/types';
 import { usePeople } from '@/hooks/use-dunbar-data';
+import { useEmailComposer } from '@/hooks/use-email-composer';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useCircles, useColors, useThemedStyles } from '@/hooks/use-theme';
+import { emailOutcomeCountsAsSent } from '@/lib/email-client';
 import { getOrCreateAnonId } from '@/lib/analytics';
 import { prepareImageAttachment, resolveAttachmentNaming } from '@/lib/attachment';
 import { SMS_ATTACHMENTS_SUPPORTED, smsResultCountsAsSent } from '@/lib/composer-result';
@@ -63,6 +64,9 @@ export default function MessageCircle() {
   const people = usePeople();
 
   const circles = useCircles();
+  // Routes email sends through the user's chosen email app (first-run picker
+  // fires on the first email in the run), with a system/mailto: fallback.
+  const { composeEmail, picker: emailClientPicker } = useEmailComposer();
   const params = useLocalSearchParams<{ circle?: string }>();
   // Fall back to the unsorted Network group if an unknown key ever arrives.
   const circleKey: CircleKey = circles.some((cir) => cir.key === params.circle)
@@ -143,10 +147,10 @@ export default function MessageCircle() {
     setResult(null);
     setPhase('running');
 
-    // Probe both composers once up front; on the Simulator these are false and
-    // every send is treated as skipped rather than silently logged.
+    // Probe the SMS composer once up front; on the Simulator it's false and
+    // every text is treated as skipped rather than silently logged. Email
+    // availability is handled per-send by the chosen-client helper.
     const smsAvailable = await SMS.isAvailableAsync().catch(() => false);
-    const mailAvailable = await MailComposer.isAvailableAsync().catch(() => false);
 
     let textSent = 0;
     let emailSent = 0;
@@ -195,26 +199,26 @@ export default function MessageCircle() {
           textSent += 1;
         }
       } else {
-        if (!mailAvailable || !person.email) {
+        if (!person.email) {
           skipped += 1;
           continue;
         }
-        const { status } = await MailComposer.composeAsync({
-          recipients: [person.email],
+        // The chosen email app opens per person (Apple Mail via the composer,
+        // others via their compose deep link). A launched deep link can't report
+        // a real send, so a successful hand-off ('opened') counts as a reach-out
+        // — the same bias the SMS branch applies. Attachments ride along only on
+        // the Apple/system composer path (deep links can't carry them).
+        const result = await composeEmail({
+          to: person.email,
           subject: subject.trim() || undefined,
           body,
           attachments: image ? [image.uri] : undefined,
-        }).catch(() => ({ status: MailComposer.MailComposerStatus.CANCELLED }));
-        // Android's mail chooser reports SENT whenever it returns (even on a
-        // back-out), so this is effectively "presumed sent" there — the same
-        // policy the SMS branch applies, biased toward logging a reach-out the
-        // user explicitly launched. iOS statuses are faithful.
-        if (
-          status === MailComposer.MailComposerStatus.SENT ||
-          status === MailComposer.MailComposerStatus.SAVED
-        ) {
+        });
+        if (result && emailOutcomeCountsAsSent(result.outcome)) {
           await addTouchpoint(person.id, 'email');
           emailSent += 1;
+        } else if (!result || result.outcome === 'unavailable') {
+          skipped += 1;
         }
       }
     }
@@ -406,6 +410,8 @@ export default function MessageCircle() {
         onSelect={applyStarter}
         onCancel={() => setStarterVisible(false)}
       />
+
+      {emailClientPicker}
     </View>
   );
 }

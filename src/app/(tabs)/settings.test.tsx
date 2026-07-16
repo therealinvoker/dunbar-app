@@ -2,6 +2,8 @@
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
+import { EMAIL_CLIENT_SETTING_KEY } from '@/lib/email-client';
+
 import Settings from './settings';
 
 // Theme + repository reach through to the SQLite-backed db, which has no native
@@ -47,6 +49,16 @@ jest.mock('@/lib/notifications', () => ({ syncDailyNudge: jest.fn() }));
 jest.mock('@/components/SettingsTour', () => ({ SettingsTour: () => null }));
 jest.mock('@/components/InvitePicker', () => ({ InvitePicker: () => null }));
 jest.mock('@/components/InputDialog', () => ({ InputDialog: () => null }));
+
+// Capture the email-app picker's props so the Connections ▸ Email tests can drive
+// a selection without rendering the real, theme-backed sheet.
+const mockEmailPicker = { props: null as Record<string, any> | null };
+jest.mock('@/components/EmailClientPicker', () => ({
+  EmailClientPicker: (props: Record<string, any>) => {
+    mockEmailPicker.props = props;
+    return null;
+  },
+}));
 
 const metrics: Metrics = {
   frame: { x: 0, y: 0, width: 390, height: 844 },
@@ -203,5 +215,67 @@ describe('Settings ▸ Profile', () => {
     );
 
     expect(link).toHaveLength(0);
+  });
+});
+
+describe('Settings ▸ Connections ▸ Email', () => {
+  beforeEach(() => {
+    mockPush.mockClear();
+    mockSetSetting.mockClear();
+    mockEmailPicker.props = null;
+    for (const key of Object.keys(mockSettingsMap)) delete mockSettingsMap[key];
+  });
+
+  it('should surface the Email row as an accessible button', () => {
+    const tree = render();
+
+    const email = buttonByLabel(tree, 'Choose your email app');
+
+    expect(email.props.accessibilityRole).toBe('button');
+  });
+
+  it('should show Choose as the value when no email app has been picked yet', () => {
+    const tree = render();
+
+    const email = buttonByLabel(tree, 'Choose your email app');
+    const chooseLabel = email.findAll((n) => n.props.children === 'Choose');
+
+    expect(chooseLabel.length).toBeGreaterThan(0);
+  });
+
+  it('should show the stored client name as the value once one is chosen', () => {
+    mockSettingsMap[EMAIL_CLIENT_SETTING_KEY] = 'gmail';
+    const tree = render();
+
+    const email = buttonByLabel(tree, 'Choose your email app');
+    const nameLabel = email.findAll((n) => n.props.children === 'Gmail');
+
+    expect(nameLabel.length).toBeGreaterThan(0);
+  });
+
+  it('should open the email-app picker when the row is tapped', () => {
+    const tree = render();
+
+    expect(mockEmailPicker.props?.visible).toBe(false);
+
+    act(() => {
+      buttonByLabel(tree, 'Choose your email app').props.onPress();
+    });
+
+    expect(mockEmailPicker.props?.visible).toBe(true);
+  });
+
+  it('should persist the chosen email app when a client is selected', () => {
+    const tree = render();
+
+    act(() => {
+      buttonByLabel(tree, 'Choose your email app').props.onPress();
+    });
+    act(() => {
+      mockEmailPicker.props?.onSelect('gmail');
+    });
+
+    expect(mockSetSetting).toHaveBeenCalledWith(EMAIL_CLIENT_SETTING_KEY, 'gmail');
+    expect(mockEmailPicker.props?.visible).toBe(false);
   });
 });

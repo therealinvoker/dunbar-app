@@ -1,12 +1,12 @@
 /// <reference types="jest" />
 import { Linking } from 'react-native';
-import * as MailComposer from 'expo-mail-composer';
 import * as SMS from 'expo-sms';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
 import { addTouchpoint, setCircleQuiet } from '@/data/repository';
 import type { CircleKey } from '@/constants/theme';
 import type { UpcomingBirthdayContact } from '@/lib/birthdays';
+import { BIRTHDAY_WISH_SUBJECT } from '@/lib/birthday-copy';
 import { serializeScope } from '@/lib/circle-scope';
 
 import { INSIGHTS_BIRTHDAY_FILTER_SCOPE_SETTING, UpcomingBirthdays, type InsightsSelection } from './UpcomingBirthdays';
@@ -48,15 +48,20 @@ jest.mock('@/hooks/use-assistant', () => ({
   useAssistant: () => ({ startAssistant: mockStartAssistant, dialog: null }),
 }));
 
-// expo-sms / expo-mail-composer are native; stub to the "available + sent" path.
+// Email sends route through the shared email-client composer; capture its calls
+// and resolve to a launched ('opened') hand-off so the touchpoint logs. Its own
+// first-run picker + client routing are covered by dedicated tests.
+const mockComposeEmail = jest.fn((_params: { to: string; subject?: string; body?: string }) =>
+  Promise.resolve({ outcome: 'opened' as const, client: 'apple' as const }),
+);
+jest.mock('@/hooks/use-email-composer', () => ({
+  useEmailComposer: () => ({ composeEmail: mockComposeEmail, picker: null }),
+}));
+
+// expo-sms is native; stub to the "available + sent" path.
 jest.mock('expo-sms', () => ({
   isAvailableAsync: jest.fn(() => Promise.resolve(true)),
   sendSMSAsync: jest.fn(() => Promise.resolve({ result: 'sent' })),
-}));
-jest.mock('expo-mail-composer', () => ({
-  isAvailableAsync: jest.fn(() => Promise.resolve(true)),
-  composeAsync: jest.fn(() => Promise.resolve({ status: 'sent' })),
-  MailComposerStatus: { SENT: 'sent', SAVED: 'saved', CANCELLED: 'cancelled' },
 }));
 
 // Reanimated / gesture-handler have no worklets or native module under Jest.
@@ -106,7 +111,6 @@ jest.mock('@/hooks/use-circle-swipe-move', () => ({
 const mockedSetCircleQuiet = setCircleQuiet as jest.MockedFunction<typeof setCircleQuiet>;
 const mockedAddTouchpoint = addTouchpoint as jest.MockedFunction<typeof addTouchpoint>;
 const mockedSendSMS = SMS.sendSMSAsync as jest.MockedFunction<typeof SMS.sendSMSAsync>;
-const mockedCompose = MailComposer.composeAsync as jest.MockedFunction<typeof MailComposer.composeAsync>;
 
 const birthday = (over: Partial<UpcomingBirthdayContact> = {}): UpcomingBirthdayContact => ({
   id: 'p1',
@@ -186,7 +190,7 @@ describe('UpcomingBirthdays', () => {
     mockedSetCircleQuiet.mockClear();
     mockedAddTouchpoint.mockClear();
     mockedSendSMS.mockClear();
-    mockedCompose.mockClear();
+    mockComposeEmail.mockClear();
     mockStartAssistant.mockClear();
   });
 
@@ -370,7 +374,7 @@ describe('UpcomingBirthdays', () => {
     expect(decodeURIComponent(url)).toContain('Happy birthday, Alice!');
   });
 
-  it('should fall back to a mailto wish when the contact has only an email', async () => {
+  it('should send an email wish through the chosen email app when the contact has only an email', async () => {
     mockPeople = [{ id: 'a', name: 'Alice Adams', email: 'alice@example.com' }];
     const tree = render(
       <UpcomingBirthdays birthdays={[birthday({ id: 'a', name: 'Alice Adams' })]} />,
@@ -380,11 +384,12 @@ describe('UpcomingBirthdays', () => {
       pressableByLabel(tree, 'Send birthday wishes to Alice Adams').props.onPress();
     });
 
-    const calls = (Linking.openURL as jest.Mock).mock.calls;
-    const url = calls[calls.length - 1][0] as string;
+    const emailArgs = mockComposeEmail.mock.calls[0][0];
 
-    expect(url.startsWith('mailto:')).toBe(true);
-    expect(url).toContain('alice@example.com');
+    expect(emailArgs.to).toBe('alice@example.com');
+    expect(emailArgs.subject).toBe(BIRTHDAY_WISH_SUBJECT);
+    expect(emailArgs.body).toContain('Happy birthday, Alice!');
+    expect(mockedAddTouchpoint).toHaveBeenCalledWith('a', 'email');
   });
 
   it('should not show a Send wishes action for a contact with no phone or email', () => {

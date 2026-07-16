@@ -1,4 +1,3 @@
-import * as MailComposer from 'expo-mail-composer';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as SMS from 'expo-sms';
 import { useMemo, useRef, useState } from 'react';
@@ -11,10 +10,12 @@ import { type CircleKey, type Palette, Radius, Spacing } from '@/constants/theme
 import { createInfoRequest } from '@/data/repository';
 import type { InfoField, Person } from '@/data/types';
 import { usePeople } from '@/hooks/use-dunbar-data';
+import { useEmailComposer } from '@/hooks/use-email-composer';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useCircles, useColors, useThemedStyles } from '@/hooks/use-theme';
 import { useUserDisplayName } from '@/hooks/use-user-display-name';
 import { getOrCreateAnonId } from '@/lib/analytics';
+import { emailOutcomeCountsAsSent } from '@/lib/email-client';
 import {
   describeReach,
   firstNameOf,
@@ -75,6 +76,9 @@ export default function RequestInfo() {
   const people = usePeople();
   const circles = useCircles();
   const { name: userName, setName: setUserName } = useUserDisplayName();
+  // Routes each info-request email through the user's chosen email app (first-run
+  // picker fires on the first email in the run), with a system/mailto: fallback.
+  const { composeEmail, picker: emailClientPicker } = useEmailComposer();
 
   // Optional route params (expo-router) select the mode:
   //  - `personId`     → single-contact mode: the pool is exactly that person,
@@ -165,10 +169,10 @@ export default function RequestInfo() {
     setResult(null);
     setPhase('running');
 
-    // Probe both composers once up front; on the Simulator these are false and
-    // every send is treated as skipped rather than silently recorded.
+    // Probe the SMS composer once up front; on the Simulator it's false and
+    // every text is treated as skipped rather than silently recorded. Email
+    // availability is handled per-send by the chosen-client helper.
     const smsAvailable = await SMS.isAvailableAsync().catch(() => false);
-    const mailAvailable = await MailComposer.isAvailableAsync().catch(() => false);
     const ownerRef = await getOrCreateAnonId().catch(() => '');
 
     // Order the requested fields consistently for the message body.
@@ -227,20 +231,22 @@ export default function RequestInfo() {
           sent += 1;
         }
       } else {
-        if (!mailAvailable || !person.email) {
+        if (!person.email) {
           skipped += 1;
           continue;
         }
-        const { status } = await MailComposer.composeAsync({
-          recipients: [person.email],
+        // The chosen email app opens per person (Apple Mail via the composer,
+        // others via their compose deep link). A launched deep link can't report
+        // a real send, so a successful hand-off ('opened') counts as asked.
+        const result = await composeEmail({
+          to: person.email,
           subject: infoRequestSubject(userName),
           body,
-        }).catch(() => ({ status: MailComposer.MailComposerStatus.CANCELLED }));
-        if (
-          status === MailComposer.MailComposerStatus.SENT ||
-          status === MailComposer.MailComposerStatus.SAVED
-        ) {
+        });
+        if (result && emailOutcomeCountsAsSent(result.outcome)) {
           sent += 1;
+        } else if (!result || result.outcome === 'unavailable') {
+          skipped += 1;
         }
       }
     }
@@ -445,6 +451,7 @@ export default function RequestInfo() {
           </>
         ) : null}
       </Screen>
+      {emailClientPicker}
     </View>
   );
 }

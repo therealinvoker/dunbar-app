@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Platform, Pressable, type ScrollView, Share, StyleSheet, View } from 'react-native';
 
 import { Card } from '@/components/Card';
+import { EmailClientPicker } from '@/components/EmailClientPicker';
 import { InputDialog } from '@/components/InputDialog';
 import { InvitePicker } from '@/components/InvitePicker';
 import { Screen } from '@/components/Screen';
@@ -27,6 +28,13 @@ import { showSuccessToast } from '@/hooks/use-success-toast';
 import { advanceTourToClosing, resetTourPhase, useTourPhase } from '@/hooks/use-circles-tour-phase';
 import { captureEvent } from '@/lib/analytics';
 import { CIRCLES_TOUR_FLAG_KEY, type SettingsTourStep } from '@/lib/circles-tour';
+import {
+  EMAIL_CLIENT_SETTING_KEY,
+  emailClientById,
+  type EmailClientId,
+  parseEmailClientId,
+  setPreferredEmailClient,
+} from '@/lib/email-client';
 import { REPLAY_TIPS_FLAG_RESETS } from '@/lib/replay-tips';
 import {
   setCircleTheme,
@@ -402,6 +410,17 @@ export default function Settings() {
 
   const [featureRequestOpen, setFeatureRequestOpen] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
+  const [emailClientOpen, setEmailClientOpen] = useState(false);
+
+  // The chosen email app (undefined until picked); drives the Connections ▸ Email
+  // row value and the pre-selected item when reopening the picker to change it.
+  const chosenEmailClient = parseEmailClientId(useSetting(EMAIL_CLIENT_SETTING_KEY));
+
+  const chooseEmailClient = (id: EmailClientId) => {
+    setEmailClientOpen(false);
+    void setPreferredEmailClient(id);
+    showSuccessToast(`Email opens ${emailClientById(id).name}`);
+  };
 
   // The user's own display name, used to sign the "information assistant"
   // outreach templates and shown as the Profile row's value. Empty until set.
@@ -544,6 +563,13 @@ export default function Settings() {
                   router.push({ pathname: '/onboarding/connect', params: { entry: 'settings' } }),
               },
               {
+                title: 'Email',
+                sub: 'Choose which app Dunbar opens to send email',
+                value: chosenEmailClient ? emailClientById(chosenEmailClient).name : 'Choose',
+                onPress: () => setEmailClientOpen(true),
+                accessibilityLabel: 'Choose your email app',
+              },
+              {
                 title: 'Clean up contacts',
                 sub: 'Tidy names and numbers, merge duplicates',
                 value: duplicateClusters > 0 ? String(duplicateClusters) : undefined,
@@ -653,6 +679,13 @@ export default function Settings() {
         />
 
         <InvitePicker visible={inviteOpen} onClose={() => setInviteOpen(false)} />
+
+        <EmailClientPicker
+          visible={emailClientOpen}
+          selectedId={chosenEmailClient}
+          onSelect={chooseEmailClient}
+          onCancel={() => setEmailClientOpen(false)}
+        />
       </Screen>
 
       {tourRunning ? (

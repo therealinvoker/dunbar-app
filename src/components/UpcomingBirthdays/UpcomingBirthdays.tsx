@@ -1,4 +1,3 @@
-import * as MailComposer from 'expo-mail-composer';
 import * as SMS from 'expo-sms';
 import { memo, useCallback, useMemo, useRef, useState } from 'react';
 import {
@@ -22,6 +21,7 @@ import { type CircleKey, type Palette, Radius, Spacing } from '@/constants/theme
 import { addTouchpoint } from '@/data/repository';
 import { bumpVersion } from '@/data/store';
 import { useAssistant } from '@/hooks/use-assistant';
+import { useEmailComposer } from '@/hooks/use-email-composer';
 import { useCircleSwipeMove } from '@/hooks/use-circle-swipe-move';
 import { type PendingDelete } from '@/hooks/use-contact-selection';
 import { usePeople, useSetting } from '@/hooks/use-dunbar-data';
@@ -31,6 +31,7 @@ import { useCircleColors, useCircles, useColors, useThemedStyles } from '@/hooks
 import { BIRTHDAY_WISH_SUBJECT, buildBirthdayWish } from '@/lib/birthday-copy';
 import type { UpcomingBirthdayContact } from '@/lib/birthdays';
 import { resolveChannel } from '@/lib/broadcast';
+import { emailOutcomeCountsAsSent } from '@/lib/email-client';
 import { isCircleIncluded, parseScope } from '@/lib/circle-scope';
 import {
   INSIGHTS_COMMIT_THRESHOLD,
@@ -40,7 +41,7 @@ import {
 } from '@/lib/circles';
 import { smsResultCountsAsSent } from '@/lib/composer-result';
 import { initialsFromName } from '@/lib/format';
-import { buildSmsUrl, buildMailtoUrl } from '@/lib/invite';
+import { buildSmsUrl } from '@/lib/invite';
 import { pendingMoveLabel, type PendingMove } from '@/lib/pending-move';
 
 /**
@@ -118,6 +119,9 @@ export function UpcomingBirthdays({ birthdays, onSelectFriend, selection }: Prop
   // Assistant launcher for the "find birthdays" footer: a normal (all-contacts)
   // request pre-focused on birthday, so the pool is everyone missing a birthday.
   const { startAssistant, dialog: assistantDialog } = useAssistant();
+  // Routes birthday-wish emails through the user's chosen email app (first-run
+  // picker fires on the first email), with a system/mailto: fallback.
+  const { composeEmail, picker: emailClientPicker } = useEmailComposer();
 
   // The ordered circle keys a swipe walks (closest → most distant), minus the
   // intake ("New") inbox — birthdays move between real rings + Network.
@@ -179,7 +183,8 @@ export function UpcomingBirthdays({ birthdays, onSelectFriend, selection }: Prop
     [filtered, reachOf],
   );
 
-  // ── Single-row "Send wishes": hand off to the native composer via a URL. ──
+  // ── Single-row "Send wishes": hand off to the composer. Text opens via the
+  // sms: scheme; email routes through the user's chosen email app. ──
   const sendWishes = useCallback(
     async (id: string, name: string) => {
       const person = contactById.get(id);
@@ -189,19 +194,27 @@ export function UpcomingBirthdays({ birthdays, onSelectFriend, selection }: Prop
         return;
       }
       const body = buildBirthdayWish(name);
-      const url =
-        channel === 'text'
-          ? buildSmsUrl(person!.phone!, body)
-          : buildMailtoUrl(person!.email!, BIRTHDAY_WISH_SUBJECT, body);
+      if (channel === 'email') {
+        const result = await composeEmail({
+          to: person!.email!,
+          subject: BIRTHDAY_WISH_SUBJECT,
+          body,
+        });
+        if (result && emailOutcomeCountsAsSent(result.outcome)) void addTouchpoint(id, 'email');
+        else if (result?.outcome === 'unavailable')
+          Alert.alert("Messaging isn't available here", 'Try this on a real device.');
+        return;
+      }
+      const url = buildSmsUrl(person!.phone!, body);
       const ok = await Linking.canOpenURL(url).catch(() => false);
       if (!ok) {
         Alert.alert("Messaging isn't available here", 'Try this on a real device.');
         return;
       }
       const opened = await Linking.openURL(url).then(() => true).catch(() => false);
-      if (opened) void addTouchpoint(id, channel);
+      if (opened) void addTouchpoint(id, 'text');
     },
-    [contactById],
+    [contactById, composeEmail],
   );
 
   // ── "Wish all": cycle one native composer per filtered, reachable person. ──
@@ -222,10 +235,10 @@ export function UpcomingBirthdays({ birthdays, onSelectFriend, selection }: Prop
     setWishTotal(targets.length);
     setWishPhase('running');
 
-    // Probe once up front; on the Simulator both are false and every send is
-    // treated as skipped rather than silently logged (mirrors message-circle).
+    // Probe the SMS composer once up front; on the Simulator it's false and
+    // every text is treated as skipped rather than silently logged (mirrors
+    // message-circle). Email availability is handled by the chosen-client helper.
     const smsAvailable = await SMS.isAvailableAsync().catch(() => false);
-    const mailAvailable = await MailComposer.isAvailableAsync().catch(() => false);
 
     let sent = 0;
     let skipped = 0;
@@ -252,21 +265,20 @@ export function UpcomingBirthdays({ birthdays, onSelectFriend, selection }: Prop
           sent += 1;
         }
       } else if (channel === 'email') {
-        if (!mailAvailable || !person?.email) {
+        if (!person?.email) {
           skipped += 1;
           continue;
         }
-        const { status } = await MailComposer.composeAsync({
-          recipients: [person.email],
+        const result = await composeEmail({
+          to: person.email,
           subject: BIRTHDAY_WISH_SUBJECT,
           body,
-        }).catch(() => ({ status: MailComposer.MailComposerStatus.CANCELLED }));
-        if (
-          status === MailComposer.MailComposerStatus.SENT ||
-          status === MailComposer.MailComposerStatus.SAVED
-        ) {
+        });
+        if (result && emailOutcomeCountsAsSent(result.outcome)) {
           await addTouchpoint(b.id, 'email');
           sent += 1;
+        } else if (!result || result.outcome === 'unavailable') {
+          skipped += 1;
         }
       } else {
         skipped += 1;
@@ -276,7 +288,7 @@ export function UpcomingBirthdays({ birthdays, onSelectFriend, selection }: Prop
     bumpVersion();
     setWishResult({ sent, skipped, cancelled: wishCancelRef.current });
     setWishPhase('done');
-  }, [wishPhase, filtered, reachOf, contactById]);
+  }, [wishPhase, filtered, reachOf, contactById, composeEmail]);
 
   const cancelWishAll = useCallback(() => {
     wishCancelRef.current = true;
@@ -437,6 +449,7 @@ export function UpcomingBirthdays({ birthdays, onSelectFriend, selection }: Prop
       </Modal>
 
       {assistantDialog}
+      {emailClientPicker}
     </View>
   );
 }

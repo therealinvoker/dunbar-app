@@ -6,6 +6,11 @@ import type { Person } from '@/data/types';
 
 import { useReachOut } from './use-reach-out';
 
+// use-reach-out transitively imports the email-client registry, which loads the
+// data store + SQLite-backed db; the db has no native binding under Jest, so stub
+// it to the no-db path.
+jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
+
 // Capture the InputDialog's props so tests can drive the "add a number" prompt
 // (Save & open) without rendering the real, theme-backed modal.
 const mockDialog = { props: null as Record<string, any> | null };
@@ -58,6 +63,19 @@ jest.mock('expo-mail-composer', () => ({
 const mockPush = jest.fn();
 jest.mock('expo-router', () => ({
   useRouter: () => ({ push: (args: unknown) => mockPush(args) }),
+}));
+
+// Email now routes through the shared chosen-email-app composer. Capture its
+// calls and resolve to a launched ('sent') hand-off so the touchpoint logs; the
+// first-run picker + per-client routing are covered by dedicated tests.
+const mockComposeEmail = jest.fn((_params: Record<string, unknown>) =>
+  Promise.resolve({ outcome: 'sent' as const, client: 'apple' as const }),
+);
+jest.mock('@/hooks/use-email-composer', () => ({
+  useEmailComposer: () => ({
+    composeEmail: (params: Record<string, unknown>) => mockComposeEmail(params),
+    picker: null,
+  }),
 }));
 
 // The Assistant launcher has its own hook test; capture startAssistant so the
@@ -161,7 +179,9 @@ describe('useReachOut', () => {
     });
 
     expect(Linking.openURL).toHaveBeenCalledWith('tel:5551234567');
-    expect(Linking.openURL).toHaveBeenCalledWith('mailto:jane@example.com');
+    // Email now hands off to the user's chosen email app (no direct mailto:).
+    expect(mockComposeEmail).toHaveBeenCalledWith({ to: 'jane@example.com', body: undefined });
+    expect(mockAddTouchpoint).toHaveBeenCalledWith('p1', 'email');
   });
 
   it('should resume to native SMS after adding a missing number from a tap', async () => {
@@ -292,8 +312,8 @@ describe('useReachOut', () => {
       mockStarterPicker.props?.onSelect('Congrats {firstname}!');
     });
 
-    expect(mockComposeMail).toHaveBeenCalledWith({
-      recipients: ['jane@example.com'],
+    expect(mockComposeEmail).toHaveBeenCalledWith({
+      to: 'jane@example.com',
       body: 'Congrats Jane!',
     });
     expect(mockAddTouchpoint).toHaveBeenCalledWith('p1', 'email');
@@ -345,8 +365,8 @@ describe('useReachOut', () => {
       mockStarterPicker.props?.onSelect('Congrats {firstname}!');
     });
 
-    expect(mockComposeMail).toHaveBeenCalledWith({
-      recipients: ['jane@example.com'],
+    expect(mockComposeEmail).toHaveBeenCalledWith({
+      to: 'jane@example.com',
       body: 'Congrats Jane!',
     });
     expect(mockAddTouchpoint).toHaveBeenCalledWith('p1', 'email');

@@ -41,12 +41,12 @@ jest.mock('expo-sms', () => ({
   sendSMSAsync: (...args: unknown[]) => mockSendSMS(...args),
 }));
 
-const mockMailAvailable = jest.fn();
-const mockCompose = jest.fn();
-jest.mock('expo-mail-composer', () => ({
-  isAvailableAsync: () => mockMailAvailable(),
-  composeAsync: (...args: unknown[]) => mockCompose(...args),
-  MailComposerStatus: { SENT: 'sent', SAVED: 'saved', CANCELLED: 'cancelled' },
+// Email routes through the shared chosen-email-app composer; capture its calls
+// and resolve to a launched hand-off. The first-run picker + per-client routing
+// are covered by dedicated tests.
+const mockComposeEmail = jest.fn();
+jest.mock('@/hooks/use-email-composer', () => ({
+  useEmailComposer: () => ({ composeEmail: mockComposeEmail, picker: null }),
 }));
 
 const mockName = { value: 'Alex Rivera' };
@@ -121,8 +121,7 @@ beforeEach(() => {
   mockMint.mockClear();
   mockSmsAvailable.mockReset().mockResolvedValue(true);
   mockSendSMS.mockReset().mockResolvedValue({ result: 'sent' });
-  mockMailAvailable.mockReset().mockResolvedValue(true);
-  mockCompose.mockReset().mockResolvedValue({ status: 'sent' });
+  mockComposeEmail.mockReset().mockResolvedValue({ outcome: 'sent', client: 'apple' });
   mockDismissTo.mockReset();
   // Default: no stored test contact yet → the flow creates a fresh one.
   mockGetSetting.mockReset().mockResolvedValue(undefined);
@@ -205,7 +204,7 @@ describe('Profile modal', () => {
     expect(body).toContain('/friend-update/');
     // Personalized with the user's OWN first name — it's a self-test.
     expect(body).toContain('Hi Alex,');
-    expect(mockCompose).not.toHaveBeenCalled();
+    expect(mockComposeEmail).not.toHaveBeenCalled();
   });
 
   it('should email the assistant message to the user when only an email is on file', async () => {
@@ -216,8 +215,8 @@ describe('Profile modal', () => {
       buttonByLabel(tree, 'Test Dunbar Assistant').props.onPress();
     });
 
-    const composeArgs = mockCompose.mock.calls[0][0];
-    expect(composeArgs.recipients).toEqual(['me@example.com']);
+    const composeArgs = mockComposeEmail.mock.calls[0][0];
+    expect(composeArgs.to).toBe('me@example.com');
     expect(composeArgs.body).toContain('/friend-update/');
     expect(mockSendSMS).not.toHaveBeenCalled();
   });
