@@ -895,6 +895,20 @@ export default function Circles() {
     undoTimer.current = setTimeout(() => setSnack(null), UNDO_MS);
   }, [selected, removeId, restoreId]);
 
+  // Delete the selected contact(s) from the long-press selection. Reuses the
+  // exact per-row pending-delete + Undo strip flow as swipe-to-delete (`onDelete`
+  // → PendingDeleteRow → the deferred `hideContactWithUndo` commit), so no new
+  // delete mechanism is introduced and the inline "Deleted · Undo" affordance is
+  // preserved. Unlike Merge (which needs 2+), Delete works for any 1+ selection —
+  // so a single long-press → Delete removes just that contact.
+  const deleteSelected = useCallback(() => {
+    if (selected.size === 0) return;
+    const targets = people.filter((p) => selected.has(p.id));
+    setSelectionMode(false);
+    setSelected(new Set());
+    targets.forEach((p) => onDelete(p));
+  }, [selected, people, onDelete]);
+
   // A selection only lives on the surface that started it: a search selection is
   // meaningful only while the search view is open, and a circle selection only
   // while the carousel is showing. When the query flips the visible surface,
@@ -1589,15 +1603,26 @@ export default function Circles() {
             accessibilityLabel="Cancel selection">
             <Body style={styles.selectionCancel}>Cancel</Body>
           </Pressable>
-          <Pressable
-            onPress={mergeSelected}
-            disabled={selected.size < 2}
-            accessibilityRole="button"
-            accessibilityLabel={`Merge ${selected.size} selected contacts`}
-            accessibilityState={{ disabled: selected.size < 2 }}
-            style={[styles.mergeBtn, selected.size < 2 && styles.mergeBtnDisabled]}>
-            <Body style={styles.mergeBtnText}>Merge ({selected.size})</Body>
-          </Pressable>
+          <View style={styles.selectionActions}>
+            <Pressable
+              onPress={deleteSelected}
+              disabled={selected.size < 1}
+              accessibilityRole="button"
+              accessibilityLabel={`Delete ${selected.size} selected ${selected.size === 1 ? 'contact' : 'contacts'}`}
+              accessibilityState={{ disabled: selected.size < 1 }}
+              style={styles.deleteBtn}>
+              <Body style={styles.deleteBtnText}>Delete</Body>
+            </Pressable>
+            <Pressable
+              onPress={mergeSelected}
+              disabled={selected.size < 2}
+              accessibilityRole="button"
+              accessibilityLabel={`Merge ${selected.size} selected contacts`}
+              accessibilityState={{ disabled: selected.size < 2 }}
+              style={[styles.mergeBtn, selected.size < 2 && styles.mergeBtnDisabled]}>
+              <Body style={styles.mergeBtnText}>Merge ({selected.size})</Body>
+            </Pressable>
+          </View>
         </View>
       ) : null}
 
@@ -2642,6 +2667,14 @@ const makeStyles = (c: Palette) =>
     },
     pageCadenceBtn: {
       flex: 1,
+      // Match the "Message all" button's vertical padding so this always-present
+      // cadence label defines a STABLE row height whether or not "Message all"
+      // renders. Without it, an empty circle (no "Message all") collapses the row
+      // to the bare label height and the cadence + search block shifts up. The
+      // label's line height (18) + 2×6 padding = 30 ≥ the "Message all" button, so
+      // the row is identically 30px tall in both states (centred by the row's
+      // alignItems).
+      paddingVertical: 6,
     },
     pageCadence: {
       color: c.accent,
@@ -2837,6 +2870,24 @@ const makeStyles = (c: Palette) =>
       color: c.muted,
       paddingHorizontal: 6,
       paddingVertical: 6,
+    },
+    // Groups the destructive Delete beside the primary Merge on the right of the
+    // selection bar, so Cancel stays on the left (space-between).
+    selectionActions: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+    },
+    deleteBtn: {
+      paddingHorizontal: Spacing.md,
+      paddingVertical: 10,
+      borderRadius: Radius.sm,
+      alignItems: 'center',
+    },
+    deleteBtnText: {
+      fontSize: 14,
+      fontWeight: '700',
+      color: c.danger,
     },
     mergeBtn: {
       paddingHorizontal: Spacing.lg,

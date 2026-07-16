@@ -1,4 +1,5 @@
 /// <reference types="jest" />
+import { StyleSheet } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
@@ -220,5 +221,99 @@ describe('Circles search bar', () => {
     const inputs = searchInputs(tree);
 
     expect(inputs.length).toBeGreaterThan(0);
+  });
+});
+
+// The cadence rhythm button carries the active circle's "Monthly" / "No Rhythm"
+// label; its accessibility label is the only one that starts this way.
+const cadenceButtons = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
+  tree.root.findAll(
+    (n) =>
+      typeof n.props.accessibilityLabel === 'string' &&
+      n.props.accessibilityLabel.startsWith('Change reach-out rhythm for'),
+  );
+
+describe('Circles cadence row height', () => {
+  afterEach(() => {
+    mockPeople = [];
+    mockSettings = {};
+  });
+
+  it('should give the cadence label symmetric vertical padding so the row height stays stable with or without "Message all"', () => {
+    mockPeople = [];
+
+    const tree = render();
+    const [cadenceBtn] = cadenceButtons(tree);
+    const flat = StyleSheet.flatten(cadenceBtn.props.style);
+
+    // A fixed vertical padding keeps the always-present cadence label as tall as
+    // the optional "Message all" button, so an empty circle's row doesn't collapse
+    // and shift the cadence + search block up.
+    expect(flat.paddingVertical).toBeGreaterThan(0);
+  });
+});
+
+// A person card's non-selection tap target announces "Open <name>"; long-pressing
+// it enters merge/delete multi-select. Pick the card that also carries onLongPress.
+const cardLongPress = (
+  tree: TestRenderer.ReactTestRenderer,
+  name: string,
+): ReactTestInstance | undefined =>
+  tree.root.findAll(
+    (n) =>
+      typeof n.props.accessibilityLabel === 'string' &&
+      n.props.accessibilityLabel === `Open ${name}` &&
+      typeof n.props.onLongPress === 'function',
+  )[0];
+
+const deleteButton = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance | undefined =>
+  tree.root.findAll(
+    (n) =>
+      typeof n.props.accessibilityLabel === 'string' &&
+      n.props.accessibilityLabel.startsWith('Delete ') &&
+      n.props.accessibilityLabel.includes('selected'),
+  )[0];
+
+describe('Circles long-press delete', () => {
+  afterEach(() => {
+    mockPeople = [];
+    mockSettings = {};
+  });
+
+  it('should offer a Delete action alongside Merge once a contact is long-pressed', () => {
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
+
+    const tree = render();
+    const card = cardLongPress(tree, 'Ada Lovelace');
+
+    expect(card).toBeDefined();
+
+    act(() => {
+      card!.props.onLongPress();
+    });
+
+    const del = deleteButton(tree);
+
+    expect(del).toBeDefined();
+    expect(del!.props.accessibilityRole).toBe('button');
+    expect(del!.props.accessibilityLabel).toBe('Delete 1 selected contact');
+  });
+
+  it('should exit selection mode when the Delete action is pressed', () => {
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
+
+    const tree = render();
+    const card = cardLongPress(tree, 'Ada Lovelace');
+
+    act(() => {
+      card!.props.onLongPress();
+    });
+    act(() => {
+      deleteButton(tree)!.props.onPress();
+    });
+
+    const del = deleteButton(tree);
+
+    expect(del).toBeUndefined();
   });
 });
