@@ -1,5 +1,5 @@
 import { useRouter } from 'expo-router';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Alert, Pressable, StyleSheet, View } from 'react-native';
 
 import { Card } from '@/components/Card';
 import { Screen } from '@/components/Screen';
@@ -12,6 +12,7 @@ import { useSetting } from '@/hooks/use-dunbar-data';
 import { useCircles, useColors, useThemedStyles } from '@/hooks/use-theme';
 import { isCircleIncluded, parseScope, serializeScope } from '@/lib/circle-scope';
 import { INTAKE_CIRCLE_KEY } from '@/lib/circles';
+import { requestNotificationPermission } from '@/lib/notifications';
 
 /** Reminder-time options offered (local hour, 0-23). */
 const HOUR_OPTIONS = [8, 9, 10, 12, 18, 20] as const;
@@ -29,6 +30,16 @@ type Props = {
   headline: string;
   /** One-line description under the headline. */
   subhead: string;
+  /** Settings key holding the master enable flag for this category. */
+  enabledSetting: string;
+  /** Enable value used when nothing is stored (Birthdays default on, Rhythm off). */
+  enabledDefault: boolean;
+  /** Row title for the master toggle, e.g. "Birthday reminders". */
+  enableTitle: string;
+  /** Row subtitle for the master toggle. */
+  enableSub: string;
+  /** Human phrase used in the "notifications are off" alert, e.g. "birthday reminders". */
+  permissionLabel: string;
   /** Settings key holding the reminder hour. */
   hourSetting: string;
   /** Settings key holding the per-circle scope blob. */
@@ -51,6 +62,11 @@ export function NotificationScopeSheet({
   eyebrow,
   headline,
   subhead,
+  enabledSetting,
+  enabledDefault,
+  enableTitle,
+  enableSub,
+  permissionLabel,
   hourSetting,
   scopeSetting,
   defaultHour,
@@ -62,6 +78,8 @@ export function NotificationScopeSheet({
   const router = useRouter();
   const circles = useCircles();
 
+  const enabled = (useSetting(enabledSetting) ?? (enabledDefault ? '1' : '0')) === '1';
+
   const hourRaw = Number(useSetting(hourSetting));
   const hour = Number.isInteger(hourRaw) && hourRaw >= 0 && hourRaw <= 23 ? hourRaw : defaultHour;
   const scope = parseScope(useSetting(scopeSetting));
@@ -70,6 +88,23 @@ export function NotificationScopeSheet({
   // terminal Network group. The transient intake ("New") inbox isn't shown (it's
   // not user-managed) and is out of scope by default.
   const scopeCircles = circles.filter((v) => v.key !== INTAKE_CIRCLE_KEY);
+
+  // Master enable: turning it ON requests notification permission first (the only
+  // prompt in this flow); denial keeps the toggle off and points to iOS Settings.
+  const setEnabled = async (next: boolean) => {
+    if (next) {
+      const granted = await requestNotificationPermission();
+      if (!granted) {
+        Alert.alert(
+          'Notifications are off',
+          `Turn on notifications for Dunbar in your iPhone Settings to get ${permissionLabel}.`,
+        );
+        return;
+      }
+    }
+    await setSetting(enabledSetting, next ? '1' : '0');
+    onChange();
+  };
 
   const setHour = (next: number) => {
     void setSetting(hourSetting, String(next));
@@ -91,6 +126,16 @@ export function NotificationScopeSheet({
           <DisplayEm>{headline}</DisplayEm>.
         </Display>
         <Muted style={styles.subhead}>{subhead}</Muted>
+
+        <Card padded={false} style={[styles.group, styles.masterCard]}>
+          <View style={styles.row}>
+            <View style={styles.rowText}>
+              <Title style={styles.rowTitle}>{enableTitle}</Title>
+              <Muted style={styles.rowSub}>{enableSub}</Muted>
+            </View>
+            <Toggle value={enabled} onValueChange={setEnabled} accessibilityLabel={enableTitle} />
+          </View>
+        </Card>
 
         <Eyebrow style={styles.sectionLabel}>Reminder time</Eyebrow>
         <Card padded={false} style={styles.group}>
@@ -187,6 +232,12 @@ const makeStyles = (c: Palette) =>
     },
     rowTitle: {
       fontSize: 15,
+    },
+    rowSub: {
+      fontSize: 12.5,
+    },
+    masterCard: {
+      marginTop: Spacing.sm,
     },
     dot: {
       width: 12,

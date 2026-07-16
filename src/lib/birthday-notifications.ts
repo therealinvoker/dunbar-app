@@ -21,11 +21,16 @@ import { buildBirthdayNotification } from '@/lib/birthday-copy';
 import {
   BIRTHDAY_DEFAULT_HOUR,
   type BirthdaySettings,
+  isBirthdayEnabled,
   parseScope,
   selectUpcomingBirthdays,
 } from '@/lib/birthdays';
 import { BIRTHDAY_NOTIFICATION_PREFIX, birthdayNotificationId } from '@/lib/notification-routing';
-import { hasNotificationPermission } from '@/lib/notifications';
+import {
+  getNotificationPermissionStatus,
+  hasNotificationPermission,
+  requestNotificationPermission,
+} from '@/lib/notifications';
 
 const isNative = Platform.OS === 'ios' || Platform.OS === 'android';
 
@@ -40,7 +45,7 @@ export const BIRTHDAY_SCOPE_SETTING = 'birthday_scope';
 
 /** Read + normalise the persisted birthday-reminder settings. */
 export async function readBirthdaySettings(): Promise<BirthdaySettings> {
-  const enabled = (await getSetting(BIRTHDAY_ENABLED_SETTING)) === '1';
+  const enabled = isBirthdayEnabled(await getSetting(BIRTHDAY_ENABLED_SETTING));
   const hourRaw = Number(await getSetting(BIRTHDAY_HOUR_SETTING));
   const hour =
     Number.isInteger(hourRaw) && hourRaw >= 0 && hourRaw <= 23 ? hourRaw : BIRTHDAY_DEFAULT_HOUR;
@@ -108,6 +113,33 @@ export async function syncBirthdayNotifications(): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/**
+ * Foreground launch entry point. Because Birthday reminders now default ON for
+ * fresh/reset installs (see `isBirthdayEnabled`), the very first foreground would
+ * otherwise never schedule anything: `syncBirthdayNotifications` is deliberately
+ * silent and no-ops while OS permission is still `undetermined`. So here — and
+ * ONLY here — we request permission once, on the first foreground where the
+ * feature is enabled and permission hasn't been decided yet. iOS surfaces its
+ * system dialog a single time (the status flips to granted/denied afterwards), so
+ * every later foreground short-circuits and this is naturally non-nagging. If the
+ * user grants it we schedule; if they deny, the setting stays on and we simply
+ * schedule nothing (graceful). Reuses the existing permission + schedule path
+ * rather than duplicating it. Safe to call on every foreground.
+ */
+export async function primeBirthdayNotifications(): Promise<void> {
+  if (!isNative) return;
+  try {
+    const settings = await readBirthdaySettings();
+    if (settings.enabled && (await getNotificationPermissionStatus()) === 'undetermined') {
+      // One-time OS prompt; the result is honoured by the sync below.
+      await requestNotificationPermission();
+    }
+  } catch {
+    // Best-effort: still run the silent sync so an already-granted install schedules.
+  }
+  await syncBirthdayNotifications();
 }
 
 /**

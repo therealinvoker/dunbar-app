@@ -13,6 +13,7 @@ jest.mock('expo-router', () => ({
 }));
 
 jest.mock('@/lib/rhythm-notifications', () => ({
+  RHYTHM_ENABLED_SETTING: 'rhythm_reminders_enabled',
   RHYTHM_HOUR_SETTING: 'rhythm_reminder_hour',
   RHYTHM_SCOPE_SETTING: 'rhythm_scope',
   syncRhythmNotifications: jest.fn(() => Promise.resolve(true)),

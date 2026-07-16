@@ -1,8 +1,10 @@
 /// <reference types="jest" />
 import {
+  BIRTHDAY_ENABLED_DEFAULT,
   type BirthdayPerson,
   type BirthdaySettings,
   defaultCircleIncluded,
+  isBirthdayEnabled,
   isCircleIncluded,
   isValidBirthday,
   nextBirthdayOccurrence,
@@ -28,6 +30,23 @@ const person = (overrides: Partial<BirthdayPerson> = {}): BirthdayPerson => ({
   month: 6,
   day: 15,
   ...overrides,
+});
+
+describe('isBirthdayEnabled', () => {
+  it('should default to ON for a fresh/reset install with no stored value', () => {
+    const fresh = isBirthdayEnabled(undefined);
+
+    expect(BIRTHDAY_ENABLED_DEFAULT).toBe(true);
+    expect(fresh).toBe(true);
+  });
+
+  it('should honour an explicitly stored value over the default', () => {
+    const optedOut = isBirthdayEnabled('0');
+    const optedIn = isBirthdayEnabled('1');
+
+    expect(optedOut).toBe(false);
+    expect(optedIn).toBe(true);
+  });
 });
 
 describe('defaultCircleIncluded', () => {

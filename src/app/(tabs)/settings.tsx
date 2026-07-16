@@ -38,6 +38,7 @@ import {
   useThemedStyles,
   useThemePref,
 } from '@/hooks/use-theme';
+import { isBirthdayEnabled } from '@/lib/birthdays';
 import { syncDailyNudge } from '@/lib/notifications';
 
 const THEME_OPTIONS: { key: ThemePref; label: string }[] = [
@@ -239,6 +240,8 @@ type Row = {
   value?: string;
   accent?: boolean;
   onPress?: () => void;
+  /** Accessibility label for the row's tap target (defaults to `title`). */
+  accessibilityLabel?: string;
 };
 
 /**
@@ -277,6 +280,8 @@ function SettingsGroup({ rows }: { rows: Row[] }) {
         <Pressable
           key={r.title}
           onPress={r.onPress}
+          accessibilityRole="button"
+          accessibilityLabel={r.accessibilityLabel ?? r.title}
           style={[styles.row, i > 0 && styles.divider]}>
           <View style={styles.rowText}>
             <Title style={[styles.rowTitle, r.accent && { color: c.accent }]}>{r.title}</Title>
@@ -340,9 +345,8 @@ export default function Settings() {
   const paused = (useSetting('paused') ?? '0') === '1';
   const hour = Number(useSetting('daily_reachout_hour') ?? '9');
 
-  const birthdayRemindersEnabled = (useSetting('birthday_reminders_enabled') ?? '0') === '1';
+  const birthdayRemindersEnabled = isBirthdayEnabled(useSetting('birthday_reminders_enabled'));
   const rhythmRemindersEnabled = (useSetting('rhythm_reminders_enabled') ?? '0') === '1';
-  const remindersOn = birthdayRemindersEnabled || rhythmRemindersEnabled;
 
   const microsoftInterest = Number(useSetting('interest_microsoft') ?? '0');
   const instagramInterest = Number(useSetting('interest_instagram') ?? '0');
@@ -506,10 +510,16 @@ export default function Settings() {
           <SettingsGroup
             rows={[
               {
-                title: 'Reminders',
-                sub: 'Birthday nudges and rhythm catch-ups',
-                value: remindersOn ? 'On' : 'Off',
-                onPress: () => router.push('/notifications'),
+                title: 'Birthdays',
+                sub: 'A morning nudge on a friend’s birthday',
+                value: birthdayRemindersEnabled ? 'On' : 'Off',
+                onPress: () => router.push('/notification-birthdays'),
+              },
+              {
+                title: 'Rhythm',
+                sub: 'An evening catch-up nudge',
+                value: rhythmRemindersEnabled ? 'On' : 'Off',
+                onPress: () => router.push('/notification-rhythm'),
               },
             ]}
           />

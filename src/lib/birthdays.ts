@@ -50,6 +50,19 @@ export type BirthdaySettings = {
 /** Default reminder time: 9:00am local. */
 export const BIRTHDAY_DEFAULT_HOUR = 9;
 
+/**
+ * Birthday reminders are ON by default for fresh/reset installs (opt-out): the
+ * enable flag is absent until the user touches it, so absence resolves to
+ * enabled. An existing user who explicitly turned it off has a stored `'0'` and
+ * keeps that — only a never-set / reset install falls through to this default.
+ */
+export const BIRTHDAY_ENABLED_DEFAULT = true;
+
+/** Resolve the master birthday-enable flag from its stored value, applying the default. */
+export function isBirthdayEnabled(stored: string | undefined): boolean {
+  return stored === undefined ? BIRTHDAY_ENABLED_DEFAULT : stored === '1';
+}
+
 /** How many days ahead we schedule reminders for (rescheduled on foreground). */
 export const BIRTHDAY_WINDOW_DAYS = 60;
 

@@ -20,7 +20,7 @@ import { useIncomingContact } from '@/hooks/use-incoming-contact';
 import { useNotificationRouting } from '@/hooks/use-notification-routing';
 import { useColors, useIsDark } from '@/hooks/use-theme';
 import { runBirthdayBackfill } from '@/lib/birthday-backfill';
-import { syncBirthdayNotifications } from '@/lib/birthday-notifications';
+import { primeBirthdayNotifications } from '@/lib/birthday-notifications';
 import { resumeCalendarImport } from '@/lib/calendar-sync';
 import { syncNewContacts } from '@/lib/contact-snapshot';
 import { syncDailyNudgeFromSettings } from '@/lib/notifications';
@@ -92,8 +92,10 @@ export default function RootLayout() {
         });
         void syncDailyNudgeFromSettings();
         // Reschedule the in-scope birthday reminders each foreground so the
-        // window advances and reflects any newly-added/edited birthdays.
-        void syncBirthdayNotifications();
+        // window advances and reflects any newly-added/edited birthdays. Because
+        // birthday reminders now default ON, this also requests notification
+        // permission once on the first foreground where it's still undetermined.
+        void primeBirthdayNotifications();
         // Refresh the grouped rhythm reminder so its count/names reflect who is
         // currently drifting within the selected circles.
         void syncRhythmNotifications();

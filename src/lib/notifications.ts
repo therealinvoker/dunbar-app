@@ -68,6 +68,27 @@ export async function hasNotificationPermission(): Promise<boolean> {
   }
 }
 
+/** Coarse notification permission state, read WITHOUT prompting. */
+export type NotificationPermissionStatus = 'granted' | 'denied' | 'undetermined';
+
+/**
+ * Read the raw notification permission status without prompting. Distinguishes
+ * the never-asked (`undetermined`) case from an explicit `denied`, so callers can
+ * decide whether a first-time prompt is appropriate (see
+ * `primeBirthdayNotifications`). Treats web / any failure as `denied`.
+ */
+export async function getNotificationPermissionStatus(): Promise<NotificationPermissionStatus> {
+  if (!isNative) return 'denied';
+  try {
+    const { status } = await Notifications.getPermissionsAsync();
+    if (status === 'granted') return 'granted';
+    if (status === 'undetermined') return 'undetermined';
+    return 'denied';
+  } catch {
+    return 'denied';
+  }
+}
+
 /** Cancel any previously-scheduled daily nudge. */
 export async function cancelDailyNudge(): Promise<void> {
   if (!isNative) return;

@@ -13,6 +13,7 @@ jest.mock('expo-router', () => ({
 }));
 
 jest.mock('@/lib/birthday-notifications', () => ({
+  BIRTHDAY_ENABLED_SETTING: 'birthday_reminders_enabled',
   BIRTHDAY_HOUR_SETTING: 'birthday_reminder_hour',
   BIRTHDAY_SCOPE_SETTING: 'birthday_scope',
   syncBirthdayNotifications: jest.fn(() => Promise.resolve(true)),

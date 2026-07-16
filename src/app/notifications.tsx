@@ -11,6 +11,7 @@ import { setSetting } from '@/data/repository';
 import { useSetting } from '@/hooks/use-dunbar-data';
 import { useThemedStyles } from '@/hooks/use-theme';
 import { BIRTHDAY_ENABLED_SETTING, syncBirthdayNotifications } from '@/lib/birthday-notifications';
+import { isBirthdayEnabled } from '@/lib/birthdays';
 import { requestNotificationPermission } from '@/lib/notifications';
 import { RHYTHM_ENABLED_SETTING, syncRhythmNotifications } from '@/lib/rhythm-notifications';
 
@@ -25,7 +26,7 @@ export default function Notifications() {
   const styles = useThemedStyles(makeStyles);
   const router = useRouter();
 
-  const birthdayEnabled = (useSetting(BIRTHDAY_ENABLED_SETTING) ?? '0') === '1';
+  const birthdayEnabled = isBirthdayEnabled(useSetting(BIRTHDAY_ENABLED_SETTING));
   const rhythmEnabled = (useSetting(RHYTHM_ENABLED_SETTING) ?? '0') === '1';
 
   const setEnabled = async (

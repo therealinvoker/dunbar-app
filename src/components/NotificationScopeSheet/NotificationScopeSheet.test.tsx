@@ -13,12 +13,23 @@ jest.mock('expo-router', () => ({
   useRouter: () => ({ back: jest.fn(), push: jest.fn() }),
 }));
 
-const settingsMap: Record<string, string | undefined> = {
+const mockRequestPermission = jest.fn(() => Promise.resolve(true));
+jest.mock('@/lib/notifications', () => ({
+  requestNotificationPermission: () => mockRequestPermission(),
+}));
+
+const mockSetSetting = jest.fn((..._args: unknown[]) => Promise.resolve());
+jest.mock('@/data/repository', () => ({
+  setSetting: (...args: unknown[]) => mockSetSetting(...args),
+}));
+
+const mockSettingsMap: Record<string, string | undefined> = {
+  test_enabled: undefined,
   test_hour: '18',
   test_scope: '{}',
 };
 jest.mock('@/hooks/use-dunbar-data', () => ({
-  useSetting: (key: string) => settingsMap[key],
+  useSetting: (key: string) => mockSettingsMap[key],
 }));
 
 const metrics: Metrics = {
@@ -37,6 +48,11 @@ function render(): TestRenderer.ReactTestRenderer {
           eyebrow="Rhythm"
           headline="Rhythm reminders"
           subhead="Which circles count toward your daily catch-up nudge, and when."
+          enabledSetting="test_enabled"
+          enabledDefault={false}
+          enableTitle="Rhythm reminders"
+          enableSub="An evening nudge when people are due for a catch-up"
+          permissionLabel="rhythm reminders"
           hourSetting="test_hour"
           scopeSetting="test_scope"
           defaultHour={18}
@@ -57,8 +73,44 @@ const switchByLabel = (tree: TestRenderer.ReactTestRenderer, label: string): Rea
 describe('NotificationScopeSheet', () => {
   beforeEach(() => {
     onChange.mockClear();
-    settingsMap.test_hour = '18';
-    settingsMap.test_scope = '{}';
+    mockRequestPermission.mockClear();
+    mockRequestPermission.mockResolvedValue(true);
+    mockSetSetting.mockClear();
+    mockSettingsMap.test_enabled = undefined;
+    mockSettingsMap.test_hour = '18';
+    mockSettingsMap.test_scope = '{}';
+  });
+
+  it('should reflect the master enable state from its setting default', () => {
+    const tree = render();
+
+    const master = switchByLabel(tree, 'Rhythm reminders');
+
+    expect(master.props.accessibilityState.checked).toBe(false);
+  });
+
+  it('should request permission and persist the flag when the master is enabled', async () => {
+    const tree = render();
+
+    await act(async () => {
+      switchByLabel(tree, 'Rhythm reminders').props.onPress();
+    });
+
+    expect(mockRequestPermission).toHaveBeenCalled();
+    expect(mockSetSetting).toHaveBeenCalledWith('test_enabled', '1');
+    expect(onChange).toHaveBeenCalled();
+  });
+
+  it('should not persist the flag when permission is denied on enable', async () => {
+    mockRequestPermission.mockResolvedValue(false);
+    const tree = render();
+
+    await act(async () => {
+      switchByLabel(tree, 'Rhythm reminders').props.onPress();
+    });
+
+    expect(mockSetSetting).not.toHaveBeenCalled();
+    expect(onChange).not.toHaveBeenCalled();
   });
 
   it('should default every ring on and Network off in the scope toggles', () => {
