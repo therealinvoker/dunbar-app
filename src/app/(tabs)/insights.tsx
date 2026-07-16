@@ -40,7 +40,7 @@ export default function Insights() {
   const displayName = useDisplayName();
   const insights = useInsights();
   const overlap = useConnectionOverlap();
-  const topInteractions = useTopInteractionsByYear();
+  const { value: topInteractions, loading: topInteractionsLoading } = useTopInteractionsByYear();
   const upcomingBirthdays = useUpcomingBirthdays();
   const { width } = useWindowDimensions();
   const insets = useSafeAreaInsets();
@@ -196,6 +196,7 @@ export default function Insights() {
 
         <TopInteractions
           years={topInteractions}
+          loading={topInteractionsLoading}
           onSelectFriend={(id) => router.push(`/person/${id}`)}
           selection={selection}
         />

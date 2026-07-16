@@ -22,7 +22,7 @@ import {
   setNote,
   setPersonName,
 } from '@/data/repository';
-import { usePerson } from '@/hooks/use-dunbar-data';
+import { usePersonStatus } from '@/hooks/use-dunbar-data';
 import { useFirstRunWiggle } from '@/hooks/use-first-run-wiggle';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useReachOut } from '@/hooks/use-reach-out';
@@ -36,7 +36,7 @@ export default function PersonDetail() {
   const circleColors = useCircleColors();
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
-  const person = usePerson(id);
+  const { value: person, loading: personLoading } = usePersonStatus(id);
   const displayName = useDisplayName();
   const { reachOut, reachOutCompose, dialog } = useReachOut(person);
   // First-run "tap me" nudge on the circle badge under the name — hints it opens
@@ -60,9 +60,14 @@ export default function PersonDetail() {
   const [emailDraft, setEmailDraft] = useState('');
 
   if (!person) {
+    // Distinguish "still loading" from "genuinely missing": while the async
+    // lookup is in flight, show a neutral placeholder (just the sheet grabber)
+    // instead of flashing "Person not found." before the person resolves. Only
+    // once the query has actually resolved to nothing do we show the empty copy.
     return (
       <Screen scroll={false}>
-        <Body>Person not found.</Body>
+        <Grabber />
+        {personLoading ? null : <Body>Person not found.</Body>}
       </Screen>
     );
   }

@@ -26,6 +26,12 @@ import type { InsightsSelection } from '@/components/UpcomingBirthdays';
 type Props = {
   /** Per-year ranked friends, most-recent year first (see `computeTopInteractionsByYear`). */
   years: YearInteractions[];
+  /**
+   * True while the (heavy) year aggregation is still being computed off the first
+   * paint. Renders a lightweight card-shaped skeleton so the rest of Insights
+   * paints immediately instead of blocking on this ranking.
+   */
+  loading?: boolean;
   /** Open a person's detail page when their row is tapped. */
   onSelectFriend?: (personId: string) => void;
   /** Shared multi-select state from the host; omitted ⇒ swipe-move only. */
@@ -41,7 +47,7 @@ type Props = {
  * (Merge/Delete). Aggregation happens upstream in the pure helper; this only
  * picks a year and renders. Defaults to the most recent year (first entry).
  */
-export function TopInteractions({ years, onSelectFriend, selection }: Props) {
+export function TopInteractions({ years, loading = false, onSelectFriend, selection }: Props) {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
   const circles = useCircles();
@@ -88,7 +94,20 @@ export function TopInteractions({ years, onSelectFriend, selection }: Props) {
     <View>
       <Eyebrow style={styles.sectionLabel}>Top friends by year</Eyebrow>
 
-      {years.length === 0 ? (
+      {loading ? (
+        <View style={styles.rows} accessibilityLabel="Loading top friends">
+          {[0, 1, 2].map((i) => (
+            <Card key={i} style={[styles.row, styles.skeletonRow]}>
+              <View style={styles.skeletonRank} />
+              <View style={styles.skeletonAvatar} />
+              <View style={styles.skeletonText}>
+                <View style={[styles.skeletonBar, styles.skeletonBarWide]} />
+                <View style={[styles.skeletonBar, styles.skeletonBarNarrow]} />
+              </View>
+            </Card>
+          ))}
+        </View>
+      ) : years.length === 0 ? (
         <Muted style={styles.empty}>
           Log reach-outs or import your calendar to see who you spent the most time with each year.
         </Muted>
@@ -429,6 +448,39 @@ const makeStyles = (c: Palette) =>
       borderColor: c.accent,
       borderWidth: 1.5,
       backgroundColor: c.surfaceAlt,
+    },
+    // Lightweight placeholder rows shown while the heavy year aggregation is
+    // still computing — a muted, card-shaped stand-in matching the ranked row's
+    // layout (rank · avatar · two text lines) so the section doesn't jump.
+    skeletonRow: {
+      opacity: 0.6,
+    },
+    skeletonRank: {
+      width: 18,
+      height: 12,
+      borderRadius: Radius.sm,
+      backgroundColor: c.surfaceAlt,
+    },
+    skeletonAvatar: {
+      width: 38,
+      height: 38,
+      borderRadius: 19,
+      backgroundColor: c.surfaceAlt,
+    },
+    skeletonText: {
+      flex: 1,
+      gap: 6,
+    },
+    skeletonBar: {
+      height: 10,
+      borderRadius: Radius.sm,
+      backgroundColor: c.surfaceAlt,
+    },
+    skeletonBarWide: {
+      width: '60%',
+    },
+    skeletonBarNarrow: {
+      width: '35%',
     },
     rank: {
       width: 18,

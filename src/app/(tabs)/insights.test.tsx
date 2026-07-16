@@ -36,7 +36,7 @@ let mockInsights: InsightsData;
 jest.mock('@/hooks/use-dunbar-data', () => ({
   useInsights: () => mockInsights,
   useConnectionOverlap: () => EMPTY_OVERLAP,
-  useTopInteractionsByYear: () => [],
+  useTopInteractionsByYear: () => ({ value: [], loading: false }),
   useUpcomingBirthdays: () => [],
 }));
 

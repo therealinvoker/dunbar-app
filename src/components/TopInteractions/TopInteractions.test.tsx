@@ -192,6 +192,30 @@ describe('TopInteractions', () => {
     expect(onSelectFriend).toHaveBeenCalledWith('a');
   });
 
+  it('should show a loading placeholder while the data is still computing', () => {
+    const tree = render(<TopInteractions years={[]} loading />);
+
+    const skeleton = tree.root.findAll(
+      (n) => typeof n.type === 'string' && n.props.accessibilityLabel === 'Loading top friends',
+    );
+    const text = treeText(tree);
+
+    expect(skeleton).toHaveLength(1);
+    expect(text).not.toContain('to see who you spent the most time with');
+  });
+
+  it('should show the real content once the data resolves and loading clears', () => {
+    const tree = render(<TopInteractions years={YEARS} loading={false} />);
+
+    const skeleton = tree.root.findAll(
+      (n) => typeof n.type === 'string' && n.props.accessibilityLabel === 'Loading top friends',
+    );
+    const text = treeText(tree);
+
+    expect(skeleton).toHaveLength(0);
+    expect(text).toContain('Alice Adams');
+  });
+
   it('should show a graceful empty message when there is no dated interaction data', () => {
     const tree = render(<TopInteractions years={[]} />);
 

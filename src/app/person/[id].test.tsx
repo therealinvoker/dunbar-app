@@ -68,8 +68,13 @@ const mockPerson: Person = {
   reps: { texts: 0, calls: 0, inPerson: 0 },
 };
 
+// The screen reads the person via `usePersonStatus`, which reports both the
+// resolved value and whether the first lookup is still in flight. Default to a
+// resolved, present person; the loading / not-found cases flip these per test.
+let mockPersonValue: Person | undefined = mockPerson;
+let mockPersonLoading = false;
 jest.mock('@/hooks/use-dunbar-data', () => ({
-  usePerson: () => mockPerson,
+  usePersonStatus: () => ({ value: mockPersonValue, loading: mockPersonLoading }),
 }));
 
 const metrics: Metrics = {
@@ -202,6 +207,36 @@ describe('PersonDetail touchpoints', () => {
 
     expect(hasText(tree, 'coffee downtown')).toBe(true);
     expect(hasText(tree, 'Calendar')).toBe(false);
+  });
+});
+
+describe('PersonDetail loading vs not-found', () => {
+  beforeEach(() => {
+    jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    mockPersonValue = mockPerson;
+    mockPersonLoading = false;
+  });
+
+  it('should NOT show "Person not found." while the lookup is still in flight', () => {
+    mockPersonValue = undefined;
+    mockPersonLoading = true;
+
+    const tree = render();
+
+    expect(hasText(tree, 'Person not found.')).toBe(false);
+  });
+
+  it('should show "Person not found." once the lookup resolves to nothing', () => {
+    mockPersonValue = undefined;
+    mockPersonLoading = false;
+
+    const tree = render();
+
+    expect(hasText(tree, 'Person not found.')).toBe(true);
   });
 });
 

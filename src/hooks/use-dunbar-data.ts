@@ -110,6 +110,16 @@ export function usePerson(id: string): Person | undefined {
   return useDbValue(() => getPerson(id), undefined, [id]);
 }
 
+/**
+ * Like `usePerson`, but also reports whether the first lookup has resolved yet so
+ * a screen can tell "still loading" apart from "genuinely missing". The person
+ * detail screen uses this to show a neutral placeholder while the async lookup is
+ * in flight instead of flashing "Person not found." before the person loads.
+ */
+export function usePersonStatus(id: string): DbValueStatus<Person | undefined> {
+  return useDbValueWithStatus(() => getPerson(id), undefined, [id]);
+}
+
 const EMPTY_TODAY: TodayData = { nudges: [], alsoThisWeek: [], drifting: 0 };
 export function useTodayData(): TodayData {
   return useDbValue(getTodayData, EMPTY_TODAY);
@@ -138,9 +148,14 @@ const NO_TOP_INTERACTIONS: YearInteractions[] = [];
  * year with interaction data, the top-ranked friends by interaction count
  * (most recent year first). Reactive to imports/quick-logs so a new touchpoint
  * updates the ranking without a manual refresh.
+ *
+ * Backed by `useDbValueWithStatus`, so the heavy aggregation is deferred off the
+ * first paint (via `InteractionManager`) and a `loading` flag lets the Insights
+ * card show a lightweight skeleton until the compute lands — the rest of the
+ * screen paints immediately instead of blocking on this ranking.
  */
-export function useTopInteractionsByYear(): YearInteractions[] {
-  return useDbValue(
+export function useTopInteractionsByYear(): DbValueStatus<YearInteractions[]> {
+  return useDbValueWithStatus(
     async () => {
       const { rows, people } = await listInteractionsByYearData();
       return computeTopInteractionsByYear(rows, people);
