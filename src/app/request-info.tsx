@@ -402,9 +402,7 @@ export default function RequestInfo() {
               disabled={!canStart}
               accessibilityRole="button"
               style={[styles.startBtn, !canStart && styles.startBtnDisabled]}>
-              <Body style={styles.startBtnText}>
-                Ask {summary.reachable} {summary.reachable === 1 ? 'friend' : 'friends'}
-              </Body>
+              <Body style={styles.startBtnText}>Preview</Body>
             </Pressable>
             {fields.length === 0 ? (
               <Muted style={styles.hint}>Pick at least one thing to ask for.</Muted>
