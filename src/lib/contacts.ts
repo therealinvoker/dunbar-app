@@ -4,6 +4,7 @@ import { Platform } from 'react-native';
 
 import type { CircleKey } from '@/constants/theme';
 import { bulkAddPeople, type CalendarMeeting } from '@/data/repository';
+import type { Birthday } from '@/lib/birthdays';
 import {
   classifyContactsPermission,
   type ContactsPermissionInput,
@@ -140,7 +141,29 @@ export type DeviceContactEntry = {
   phone?: string;
   email?: string;
   photoUri?: string;
+  /** month/day (+ optional year) parsed from the device card, when present */
+  birthday?: Birthday;
 };
+
+/**
+ * PURE: convert expo-contacts' raw `Contacts.Date` birthday into the stored
+ * human-indexed shape (month 1-12, day 1-31, optional year), or `undefined`
+ * when it's missing/unusable. expo-contacts reports `month` ZERO-indexed
+ * (January = 0, matching JavaScript `Date`), so we add 1 to normalise it. Years
+ * are frequently absent on contact cards, so a missing/zero year is fine.
+ */
+export function deviceBirthdayToEntry(
+  raw: { month?: number; day?: number; year?: number } | null | undefined,
+): Birthday | undefined {
+  if (!raw) return undefined;
+  const day = raw.day;
+  const month = typeof raw.month === 'number' ? raw.month + 1 : undefined;
+  if (typeof month !== 'number' || typeof day !== 'number') return undefined;
+  if (!Number.isInteger(month) || !Number.isInteger(day)) return undefined;
+  if (month < 1 || month > 12 || day < 1 || day > 31) return undefined;
+  const year = typeof raw.year === 'number' && raw.year > 0 ? raw.year : undefined;
+  return year !== undefined ? { month, day, year } : { month, day };
+}
 
 /**
  * PURE: map ONE raw device contact to the minimal import entry, or `null` when
@@ -163,6 +186,7 @@ export function deviceContactToImportEntry(c: FetchedContact): DeviceContactEntr
       phone: normalizePhone(c.phoneNumbers?.[0]?.number ?? '') || undefined,
       email: c.emails?.[0]?.email || undefined,
       photoUri: c.imageAvailable ? c.image?.uri || undefined : undefined,
+      birthday: deviceBirthdayToEntry(c.birthday),
     };
   } catch {
     return null;
@@ -212,6 +236,7 @@ export async function importContacts(
       Contacts.Fields.PhoneNumbers,
       Contacts.Fields.Emails,
       Contacts.Fields.Image,
+      Contacts.Fields.Birthday,
     ];
 
     // Fetch occupies ~0–0.15 of import progress; persist/insert the rest.
@@ -289,6 +314,44 @@ export async function fetchDeviceContactIds(): Promise<string[]> {
   }
 }
 
+/** A device birthday keyed to the person id an imported contact would carry. */
+export type DeviceBirthdayEntry = { id: string; birthday: Birthday };
+
+/**
+ * Page through the address book collecting ONLY birthdays — `fields:
+ * [Birthday]` keeps each fetch fast and memory-light even on very large (19k+)
+ * books, and each raw page is mapped to a small `{ id, birthday }` entry and
+ * then dropped so we never retain the whole book. Every id is namespaced
+ * `contact_<osId>` to match how imported people are keyed, so the one-time
+ * backfill can join straight onto existing rows. Returns [] on web / when the
+ * fetch throws. Contacts without a usable birthday are skipped.
+ */
+export async function fetchDeviceBirthdays(): Promise<DeviceBirthdayEntry[]> {
+  if (!isNative) return [];
+  try {
+    const out: DeviceBirthdayEntry[] = [];
+    const pageSize = 1000;
+    let pageOffset = 0;
+    for (;;) {
+      const { data, hasNextPage } = await Contacts.getContactsAsync({
+        fields: [Contacts.Fields.Birthday],
+        pageSize,
+        pageOffset,
+      });
+      for (const c of data) {
+        if (!c?.id) continue;
+        const birthday = deviceBirthdayToEntry(c.birthday);
+        if (birthday) out.push({ id: `contact_${c.id}`, birthday });
+      }
+      if (data.length === 0 || !hasNextPage) break;
+      pageOffset += data.length;
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Import just the given device contact `osIds` (raw OS identifiers, WITHOUT the
  * `contact_` prefix) through the hardened bulk path, filing the new rows into
@@ -308,6 +371,7 @@ export async function importContactsByIds(
     Contacts.Fields.PhoneNumbers,
     Contacts.Fields.Emails,
     Contacts.Fields.Image,
+    Contacts.Fields.Birthday,
   ];
   const entries: DeviceContactEntry[] = [];
   // Chunk the id filter so a large batch stays well under any query limit.

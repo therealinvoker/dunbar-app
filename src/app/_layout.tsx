@@ -19,6 +19,8 @@ import { initDatabaseSync } from '@/data/init';
 import { useIncomingContact } from '@/hooks/use-incoming-contact';
 import { useNotificationRouting } from '@/hooks/use-notification-routing';
 import { useColors, useIsDark } from '@/hooks/use-theme';
+import { runBirthdayBackfill } from '@/lib/birthday-backfill';
+import { syncBirthdayNotifications } from '@/lib/birthday-notifications';
 import { resumeCalendarImport } from '@/lib/calendar-sync';
 import { syncNewContacts } from '@/lib/contact-snapshot';
 import { syncDailyNudgeFromSettings } from '@/lib/notifications';
@@ -83,8 +85,14 @@ export default function RootLayout() {
           autoSyncContacts();
           backfillEphemeralContactPhotos();
           backfillRemoteContactPhotos();
+          // One-time birthday backfill for existing contacts (permission-gated,
+          // idempotent); it (re)schedules birthday reminders when it populates.
+          void runBirthdayBackfill();
         });
         void syncDailyNudgeFromSettings();
+        // Reschedule the in-scope birthday reminders each foreground so the
+        // window advances and reflects any newly-added/edited birthdays.
+        void syncBirthdayNotifications();
       });
     };
     foregroundSync();
@@ -136,6 +144,10 @@ export default function RootLayout() {
           />
           <Stack.Screen
             name="manage-circles"
+            options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
+          />
+          <Stack.Screen
+            name="notifications"
             options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
           />
           <Stack.Screen

@@ -48,6 +48,9 @@ CREATE TABLE IF NOT EXISTS people (
   note TEXT,
   note_tone TEXT,
   contact_note TEXT,
+  birthday_month INTEGER,
+  birthday_day INTEGER,
+  birthday_year INTEGER,
   snoozed_until INTEGER,
   reps_texts INTEGER NOT NULL DEFAULT 0,
   reps_calls INTEGER NOT NULL DEFAULT 0,
@@ -148,6 +151,12 @@ export function createSchema(): void {
   ensureColumn('people', 'contact_anchor_real', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn('people', 'contact_note', 'TEXT');
   ensureColumn('people', 'hidden', 'INTEGER NOT NULL DEFAULT 0');
+  // Contact birthday (nullable). Older installs get the columns added here; rows
+  // stay birthday-less until the next contact import/sync backfills them from the
+  // device card. Month is stored 1-12 (human), day 1-31, year optional.
+  ensureColumn('people', 'birthday_month', 'INTEGER');
+  ensureColumn('people', 'birthday_day', 'INTEGER');
+  ensureColumn('people', 'birthday_year', 'INTEGER');
   // LEGACY / DORMANT snooze stamp (nullable). Skip now records a neutral
   // touchpoint that resets the rhythm anchor instead (see `recordSkip`), so
   // nothing writes/reads this. Kept so the ADD COLUMN stays a valid no-op on

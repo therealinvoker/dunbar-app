@@ -1,7 +1,9 @@
 /// <reference types="jest" />
 import {
+  birthdayNotificationId,
   NEW_CONTACTS_TAP_ROUTE,
   NUDGE_TAP_ROUTE,
+  personIdFromBirthdayNotificationId,
   routeForNotificationResponse,
   WEEKLY_NEW_CONTACTS_ID,
 } from './notification-routing';
@@ -25,11 +27,33 @@ describe('routeForNotificationResponse', () => {
     expect(route).toBe('/(tabs)/circles');
   });
 
+  it('should route a tapped birthday reminder to that person detail', () => {
+    const route = routeForNotificationResponse({
+      notification: { request: { identifier: birthdayNotificationId('contact_42') } },
+    });
+
+    expect(route).toBe('/person/contact_42');
+  });
+
   it('should return null when there is no response', () => {
     const fromNull = routeForNotificationResponse(null);
     const fromUndefined = routeForNotificationResponse(undefined);
 
     expect(fromNull).toBeNull();
     expect(fromUndefined).toBeNull();
+  });
+});
+
+describe('birthday notification id helpers', () => {
+  it('should round-trip a person id through the birthday identifier', () => {
+    const id = birthdayNotificationId('contact_7');
+
+    expect(id).toBe('dunbar-birthday-contact_7');
+    expect(personIdFromBirthdayNotificationId(id)).toBe('contact_7');
+  });
+
+  it('should return null for a non-birthday identifier', () => {
+    expect(personIdFromBirthdayNotificationId(WEEKLY_NEW_CONTACTS_ID)).toBeNull();
+    expect(personIdFromBirthdayNotificationId('dunbar-daily-nudge')).toBeNull();
   });
 });

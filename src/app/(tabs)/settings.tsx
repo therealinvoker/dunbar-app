@@ -340,6 +340,8 @@ export default function Settings() {
   const paused = (useSetting('paused') ?? '0') === '1';
   const hour = Number(useSetting('daily_reachout_hour') ?? '9');
 
+  const birthdayRemindersEnabled = (useSetting('birthday_reminders_enabled') ?? '0') === '1';
+
   const microsoftInterest = Number(useSetting('interest_microsoft') ?? '0');
   const instagramInterest = Number(useSetting('interest_instagram') ?? '0');
 
@@ -489,6 +491,23 @@ export default function Settings() {
                 title: 'Pause for a while',
                 value: paused ? 'On' : 'Off',
                 onPress: togglePaused,
+              },
+            ]}
+          />
+        </TourAnchor>
+
+        <TourAnchor
+          id="notifications"
+          active={tourRunning && activeAnchor === 'notifications'}
+          onMeasure={measureAnchor}>
+          <Eyebrow style={styles.sectionLabel}>Notifications</Eyebrow>
+          <SettingsGroup
+            rows={[
+              {
+                title: 'Birthday reminders',
+                sub: 'A morning nudge on a friend’s birthday',
+                value: birthdayRemindersEnabled ? 'On' : 'Off',
+                onPress: () => router.push('/notifications'),
               },
             ]}
           />

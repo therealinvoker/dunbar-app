@@ -72,6 +72,42 @@ describe('contactReimportUpdates', () => {
 
     expect(updates).toEqual({});
   });
+
+  it('should backfill a birthday when the existing row has none', () => {
+    const updates = contactReimportUpdates(
+      { photoUri: null, contactNote: null, birthdayMonth: null, birthdayDay: null, birthdayYear: null },
+      { birthday: { month: 3, day: 14 } },
+    );
+
+    expect(updates).toEqual({ birthdayMonth: 3, birthdayDay: 14, birthdayYear: null });
+  });
+
+  it('should update a birthday when the device provides a changed one', () => {
+    const updates = contactReimportUpdates(
+      { photoUri: null, contactNote: null, birthdayMonth: 3, birthdayDay: 14, birthdayYear: 1990 },
+      { birthday: { month: 3, day: 15, year: 1990 } },
+    );
+
+    expect(updates).toEqual({ birthdayMonth: 3, birthdayDay: 15, birthdayYear: 1990 });
+  });
+
+  it('should do nothing when the incoming birthday matches the stored one', () => {
+    const updates = contactReimportUpdates(
+      { photoUri: null, contactNote: null, birthdayMonth: 3, birthdayDay: 14, birthdayYear: null },
+      { birthday: { month: 3, day: 14 } },
+    );
+
+    expect(updates).toEqual({});
+  });
+
+  it('should not clobber a stored birthday when the device provides none', () => {
+    const updates = contactReimportUpdates(
+      { photoUri: null, contactNote: null, birthdayMonth: 3, birthdayDay: 14, birthdayYear: null },
+      { photoUri: undefined },
+    );
+
+    expect(updates).toEqual({});
+  });
 });
 
 describe('newSuppressionKeys', () => {

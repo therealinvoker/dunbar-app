@@ -1,0 +1,220 @@
+/**
+ * Pure birthday logic — no I/O, so every rule here is unit-tested in isolation.
+ *
+ * Given people (with a stored birthday + circle) plus the user's notification
+ * settings, this module decides who is IN SCOPE, when their next birthday falls
+ * (local time), which upcoming ones to actually schedule, and which stored rows
+ * a one-time device backfill should update. The runtime wrappers
+ * (`@/lib/birthday-notifications`, `@/lib/birthday-backfill`) wire these to
+ * expo-notifications, expo-contacts, and the repository.
+ */
+
+import { INTAKE_CIRCLE_KEY, TERMINAL_CIRCLE_KEY } from '@/lib/circles';
+import { DAY_MS } from '@/lib/rhythm';
+
+/** A birthday stored human-indexed: month 1-12, day 1-31, optional year. */
+export type Birthday = { month: number; day: number; year?: number };
+
+/** The minimal person shape the scheduler reasons about. */
+export type BirthdayPerson = {
+  id: string;
+  name: string;
+  circle: string;
+  /** 1-12 */
+  month: number;
+  /** 1-31 */
+  day: number;
+};
+
+/** Per-circle inclusion overrides, keyed by circle key. Absent ⇒ use the default. */
+export type BirthdayScope = Record<string, boolean>;
+
+export type BirthdaySettings = {
+  enabled: boolean;
+  /** local hour (0-23) the reminder fires on the birthday morning */
+  hour: number;
+  scope: BirthdayScope;
+};
+
+/** Default reminder time: 9:00am local. */
+export const BIRTHDAY_DEFAULT_HOUR = 9;
+
+/** How many days ahead we schedule reminders for (rescheduled on foreground). */
+export const BIRTHDAY_WINDOW_DAYS = 60;
+
+/**
+ * Cap on standing birthday notifications. iOS only keeps ~64 pending local
+ * notifications total, shared with the daily nudge + weekly summary, so we
+ * schedule the soonest in-scope birthdays and let the foreground/background
+ * reschedule advance the window over time.
+ */
+export const BIRTHDAY_SCHEDULE_CAP = 48;
+
+/**
+ * Default inclusion for a circle: everything is ON except the terminal
+ * "Network" group and the intake "New" inbox — both are unsorted holding areas
+ * the user hasn't decided are real relationships yet, so we don't spam birthday
+ * reminders for a freshly-imported address book sitting in Network.
+ */
+export function defaultCircleIncluded(circleKey: string): boolean {
+  return circleKey !== TERMINAL_CIRCLE_KEY && circleKey !== INTAKE_CIRCLE_KEY;
+}
+
+/** Whether a circle is in scope: an explicit toggle wins, else the default. */
+export function isCircleIncluded(circleKey: string, scope: BirthdayScope): boolean {
+  const override = scope[circleKey];
+  return typeof override === 'boolean' ? override : defaultCircleIncluded(circleKey);
+}
+
+/** Whether a stored month/day pair is a usable calendar date. */
+export function isValidBirthday(month: number, day: number): boolean {
+  return (
+    Number.isInteger(month) &&
+    Number.isInteger(day) &&
+    month >= 1 &&
+    month <= 12 &&
+    day >= 1 &&
+    day <= 31
+  );
+}
+
+function isLeapYear(year: number): boolean {
+  return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+}
+
+/**
+ * The day-of-month a birthday occupies in a given year. Feb 29 birthdays fall
+ * back to Feb 28 in non-leap years (documented choice: celebrate on the last
+ * day of February rather than slipping into March).
+ */
+function dayInYear(year: number, month: number, day: number): number {
+  if (month === 2 && day === 29 && !isLeapYear(year)) return 28;
+  return day;
+}
+
+/**
+ * The local-time epoch ms of the NEXT occurrence of `month`/`day` at `hour`:00,
+ * at or after `now`. Uses the local `Date` constructor so "the birthday morning"
+ * is correct in the device's timezone regardless of UTC offset.
+ */
+export function nextBirthdayOccurrence(
+  month: number,
+  day: number,
+  now: number,
+  hour: number,
+): number {
+  const year = new Date(now).getFullYear();
+  const thisYear = new Date(year, month - 1, dayInYear(year, month, day), hour, 0, 0, 0).getTime();
+  if (thisYear >= now) return thisYear;
+  return new Date(year + 1, month - 1, dayInYear(year + 1, month, day), hour, 0, 0, 0).getTime();
+}
+
+/** One selected upcoming birthday to schedule. */
+export type UpcomingBirthday = {
+  id: string;
+  name: string;
+  month: number;
+  day: number;
+  /** local epoch ms the reminder should fire */
+  occurrenceMs: number;
+};
+
+/**
+ * The in-scope birthdays worth scheduling now: valid, in an included circle,
+ * with their next occurrence within `windowDays`, de-duplicated by person id,
+ * soonest first, capped at `cap`. Returns [] when the feature is disabled.
+ */
+export function selectUpcomingBirthdays(
+  people: BirthdayPerson[],
+  settings: BirthdaySettings,
+  now: number,
+  opts: { windowDays?: number; cap?: number } = {},
+): UpcomingBirthday[] {
+  if (!settings.enabled) return [];
+  const windowMs = (opts.windowDays ?? BIRTHDAY_WINDOW_DAYS) * DAY_MS;
+  const cap = opts.cap ?? BIRTHDAY_SCHEDULE_CAP;
+
+  const seen = new Set<string>();
+  const out: UpcomingBirthday[] = [];
+  for (const p of people) {
+    if (seen.has(p.id)) continue;
+    if (!isValidBirthday(p.month, p.day)) continue;
+    if (!isCircleIncluded(p.circle, settings.scope)) continue;
+    const occurrenceMs = nextBirthdayOccurrence(p.month, p.day, now, settings.hour);
+    if (occurrenceMs - now > windowMs) continue;
+    seen.add(p.id);
+    out.push({ id: p.id, name: p.name, month: p.month, day: p.day, occurrenceMs });
+  }
+  out.sort((a, b) => a.occurrenceMs - b.occurrenceMs || a.id.localeCompare(b.id));
+  return out.slice(0, cap);
+}
+
+// ── Settings persistence helpers ────────────────────────────────────────────
+
+/** Parse the persisted scope blob into overrides (tolerant of junk). */
+export function parseScope(raw: string | undefined): BirthdayScope {
+  if (!raw) return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: BirthdayScope = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === 'boolean') out[k] = v;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+/** Serialize scope overrides for persistence. */
+export function serializeScope(scope: BirthdayScope): string {
+  return JSON.stringify(scope);
+}
+
+// ── One-time device backfill helpers ────────────────────────────────────────
+
+/** Existing stored birthday state for a person (nulls = not stored). */
+export type StoredBirthdayState = {
+  month: number | null;
+  day: number | null;
+  year: number | null;
+};
+
+/** A device birthday keyed to an already-imported person id. */
+export type BirthdayBackfillTarget = { id: string; birthday: Birthday };
+
+/**
+ * Whether the one-time backfill should run: at most once per install (guarded by
+ * `done`), but re-runnable while birthday storage is still empty — so an install
+ * whose first run found nothing (or ran before contacts were connected) still
+ * populates on a later launch once contacts exist.
+ */
+export function shouldRunBirthdayBackfill(done: boolean, storedBirthdayCount: number): boolean {
+  return !done || storedBirthdayCount === 0;
+}
+
+/**
+ * The subset of device birthdays that should be written: only ids that already
+ * exist as people (never creates new contacts), whose stored birthday is missing
+ * or differs. De-duplicated by id, preserving first-seen order.
+ */
+export function selectBirthdayBackfillUpdates(
+  existing: Map<string, StoredBirthdayState>,
+  incoming: BirthdayBackfillTarget[],
+): BirthdayBackfillTarget[] {
+  const out: BirthdayBackfillTarget[] = [];
+  const seen = new Set<string>();
+  for (const e of incoming) {
+    if (seen.has(e.id)) continue;
+    const ex = existing.get(e.id);
+    if (!ex) continue;
+    const b = e.birthday;
+    if (b.month === ex.month && b.day === ex.day && (b.year ?? null) === (ex.year ?? null)) {
+      continue;
+    }
+    seen.add(e.id);
+    out.push({ id: e.id, birthday: b });
+  }
+  return out;
+}

@@ -1,5 +1,5 @@
 /// <reference types="jest" />
-import { deviceContactToImportEntry } from './contacts';
+import { deviceBirthdayToEntry, deviceContactToImportEntry } from './contacts';
 
 // `deviceContactToImportEntry` is pure, but the module imports expo-contacts /
 // expo-calendar (no native bindings under Jest) and the repository (which opens
@@ -102,5 +102,38 @@ describe('deviceContactToImportEntry', () => {
     const entry = deviceContactToImportEntry(malformed);
 
     expect(entry).toBeNull();
+  });
+
+  it('should map a device birthday (expo month is 0-indexed) to a 1-indexed month', () => {
+    const entry = deviceContactToImportEntry(
+      contact({ birthday: { month: 5, day: 15, year: 1990 } }), // month 5 ⇒ June
+    );
+    const { birthday } = entry ?? {};
+
+    expect(birthday).toEqual({ month: 6, day: 15, year: 1990 });
+  });
+});
+
+describe('deviceBirthdayToEntry', () => {
+  it('should convert a 0-indexed device month to a 1-indexed stored month', () => {
+    expect(deviceBirthdayToEntry({ month: 0, day: 1 })).toEqual({ month: 1, day: 1 });
+    expect(deviceBirthdayToEntry({ month: 11, day: 31 })).toEqual({ month: 12, day: 31 });
+  });
+
+  it('should keep the year when present and positive, drop it otherwise', () => {
+    expect(deviceBirthdayToEntry({ month: 2, day: 10, year: 1985 })).toEqual({
+      month: 3,
+      day: 10,
+      year: 1985,
+    });
+    expect(deviceBirthdayToEntry({ month: 2, day: 10, year: 0 })).toEqual({ month: 3, day: 10 });
+  });
+
+  it('should return undefined for missing or out-of-range values', () => {
+    expect(deviceBirthdayToEntry(undefined)).toBeUndefined();
+    expect(deviceBirthdayToEntry(null)).toBeUndefined();
+    expect(deviceBirthdayToEntry({ day: 5 })).toBeUndefined(); // no month
+    expect(deviceBirthdayToEntry({ month: 3 })).toBeUndefined(); // no day
+    expect(deviceBirthdayToEntry({ month: 12, day: 32 })).toBeUndefined(); // day out of range
   });
 });

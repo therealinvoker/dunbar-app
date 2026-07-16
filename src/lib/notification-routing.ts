@@ -18,23 +18,43 @@ export const NEW_CONTACTS_TAP_ROUTE = '/(tabs)/circles' as const;
  */
 export const WEEKLY_NEW_CONTACTS_ID = 'dunbar-weekly-new-contacts';
 
+/**
+ * Identifier prefix for per-person birthday reminders. Each birthday
+ * notification is scheduled as `dunbar-birthday-<personId>` so a tap can be
+ * routed straight to that person's detail without importing expo-notifications
+ * here, and so the scheduler can find + cancel them by prefix.
+ */
+export const BIRTHDAY_NOTIFICATION_PREFIX = 'dunbar-birthday-';
+
+/** Build a birthday notification identifier for a person. */
+export function birthdayNotificationId(personId: string): string {
+  return `${BIRTHDAY_NOTIFICATION_PREFIX}${personId}`;
+}
+
+/** The person id embedded in a birthday notification id, or null if it isn't one. */
+export function personIdFromBirthdayNotificationId(identifier: string): string | null {
+  return identifier.startsWith(BIRTHDAY_NOTIFICATION_PREFIX)
+    ? identifier.slice(BIRTHDAY_NOTIFICATION_PREFIX.length)
+    : null;
+}
+
 /** The subset of an expo-notifications response this logic depends on. */
 export type TappedNotificationResponse = {
   notification: { request: { identifier: string } };
 } | null | undefined;
 
 /**
- * Resolve the route for a tapped notification: the weekly new-contacts summary
- * opens Circles (to triage the New circle), every other tap opens Today (the
- * daily reach-out nudge). Returns null when there is no response to act on
- * (e.g. an ordinary launch with no notification tap).
+ * Resolve the route for a tapped notification: a birthday reminder opens that
+ * person's detail, the weekly new-contacts summary opens Circles (to triage the
+ * New circle), and every other tap opens Today (the daily reach-out nudge).
+ * Returns null when there is no response to act on (e.g. an ordinary launch with
+ * no notification tap).
  */
-export function routeForNotificationResponse(
-  response: TappedNotificationResponse,
-): typeof NUDGE_TAP_ROUTE | typeof NEW_CONTACTS_TAP_ROUTE | null {
+export function routeForNotificationResponse(response: TappedNotificationResponse): string | null {
   if (!response) return null;
-  if (response.notification.request.identifier === WEEKLY_NEW_CONTACTS_ID) {
-    return NEW_CONTACTS_TAP_ROUTE;
-  }
+  const identifier = response.notification.request.identifier;
+  const birthdayPersonId = personIdFromBirthdayNotificationId(identifier);
+  if (birthdayPersonId) return `/person/${birthdayPersonId}`;
+  if (identifier === WEEKLY_NEW_CONTACTS_ID) return NEW_CONTACTS_TAP_ROUTE;
   return NUDGE_TAP_ROUTE;
 }

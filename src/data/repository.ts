@@ -1,4 +1,4 @@
-import { and, count, desc, eq, gte, inArray, isNull, like, max, ne, notLike, or, sql } from 'drizzle-orm';
+import { and, count, desc, eq, gte, inArray, isNotNull, isNull, like, max, ne, notLike, or, sql } from 'drizzle-orm';
 
 import type { CircleKey } from '@/constants/theme';
 import { getCirclesSync, setCircleCadenceDays } from '@/data/circles';
@@ -8,6 +8,11 @@ import { PEOPLE, NEW_FRIENDS } from '@/data/mock';
 import { bumpVersion, getVersion, runBatched } from '@/data/store';
 import type { Cadence, Channel, NewFriend, Person, Touchpoint } from '@/data/types';
 import { mapWithConcurrency } from '@/lib/async-pool';
+import {
+  type BirthdayBackfillTarget,
+  selectBirthdayBackfillUpdates,
+  type StoredBirthdayState,
+} from '@/lib/birthdays';
 import {
   isEphemeralContactPhotoUri,
   isRemoteContactPhotoUri,
@@ -266,6 +271,124 @@ export function countPeopleInCircle(circle: CircleKey): number {
     .from(schema.people)
     .where(and(eq(schema.people.circle, circle), eq(schema.people.hidden, 0)))
     .all().length;
+}
+
+/** A non-hidden person with a stored birthday, for the reminder scheduler. */
+export type BirthdayPersonRow = {
+  id: string;
+  name: string;
+  circle: CircleKey;
+  /** 1-12 */
+  month: number;
+  /** 1-31 */
+  day: number;
+};
+
+/**
+ * Every non-hidden person that has a stored birthday (month + day), for the
+ * birthday-reminder scheduler. Empty on web / no-db.
+ */
+export async function listBirthdayPeople(): Promise<BirthdayPersonRow[]> {
+  if (!db) return [];
+  const rows = db
+    .select({
+      id: schema.people.id,
+      name: schema.people.name,
+      circle: schema.people.circle,
+      month: schema.people.birthdayMonth,
+      day: schema.people.birthdayDay,
+    })
+    .from(schema.people)
+    .where(
+      and(
+        eq(schema.people.hidden, 0),
+        isNotNull(schema.people.birthdayMonth),
+        isNotNull(schema.people.birthdayDay),
+      ),
+    )
+    .all();
+  return rows.flatMap((r) =>
+    r.month != null && r.day != null
+      ? [{ id: r.id, name: r.name, circle: r.circle, month: r.month, day: r.day }]
+      : [],
+  );
+}
+
+/** How many non-hidden people currently have a stored birthday (sync). */
+export function countPeopleWithBirthday(): number {
+  if (!db) return 0;
+  return db
+    .select({ id: schema.people.id })
+    .from(schema.people)
+    .where(
+      and(
+        eq(schema.people.hidden, 0),
+        isNotNull(schema.people.birthdayMonth),
+        isNotNull(schema.people.birthdayDay),
+      ),
+    )
+    .all().length;
+}
+
+/**
+ * One-time device birthday backfill: write `incoming` birthdays onto the people
+ * that ALREADY exist (matched by id) and whose stored birthday is missing or
+ * differs. Never creates a person and never touches circle/score/photo/etc — it
+ * only fills the birthday columns — so it's safe to run against the whole
+ * address book. Hardened like the bulk import: preloads existing state in a few
+ * IN(...) queries, writes in bounded transactions with a per-row try/catch, and
+ * bumps the reactive store once when anything changed. Returns rows updated.
+ */
+export function applyBirthdayBackfill(incoming: BirthdayBackfillTarget[]): number {
+  const database = db;
+  const rawDb = expoDb;
+  if (!database || !rawDb || incoming.length === 0) return 0;
+
+  const existing = new Map<string, StoredBirthdayState>();
+  for (let i = 0; i < incoming.length; i += SQL_IN_CHUNK) {
+    const ids = incoming.slice(i, i + SQL_IN_CHUNK).map((e) => e.id);
+    const rows = database
+      .select({
+        id: schema.people.id,
+        month: schema.people.birthdayMonth,
+        day: schema.people.birthdayDay,
+        year: schema.people.birthdayYear,
+      })
+      .from(schema.people)
+      .where(inArray(schema.people.id, ids))
+      .all();
+    for (const row of rows) {
+      existing.set(row.id, { month: row.month, day: row.day, year: row.year });
+    }
+  }
+
+  const updates = selectBirthdayBackfillUpdates(existing, incoming);
+  if (updates.length === 0) return 0;
+
+  let updated = 0;
+  for (let start = 0; start < updates.length; start += IMPORT_TX_CHUNK) {
+    const chunk = updates.slice(start, start + IMPORT_TX_CHUNK);
+    rawDb.withTransactionSync(() => {
+      for (const u of chunk) {
+        try {
+          database
+            .update(schema.people)
+            .set({
+              birthdayMonth: u.birthday.month,
+              birthdayDay: u.birthday.day,
+              birthdayYear: u.birthday.year ?? null,
+            })
+            .where(eq(schema.people.id, u.id))
+            .run();
+          updated += 1;
+        } catch {
+          // Skip the offending row; continue the batch.
+        }
+      }
+    });
+  }
+  if (updated > 0) bumpVersion();
+  return updated;
 }
 
 export async function getPerson(id: string): Promise<Person | undefined> {
@@ -964,15 +1087,35 @@ export async function undoAddNewFriendToCircle(friend: NewFriend): Promise<void>
  * updates (no needless writes / re-renders).
  */
 export function contactReimportUpdates(
-  existing: Pick<PersonRow, 'photoUri' | 'contactNote'>,
-  incoming: { photoUri?: string; note?: string },
-): Partial<Pick<PersonRow, 'photoUri' | 'contactNote'>> {
-  const updates: Partial<Pick<PersonRow, 'photoUri' | 'contactNote'>> = {};
+  existing: Pick<PersonRow, 'photoUri' | 'contactNote'> & {
+    birthdayMonth?: number | null;
+    birthdayDay?: number | null;
+    birthdayYear?: number | null;
+  },
+  incoming: { photoUri?: string; note?: string; birthday?: { month: number; day: number; year?: number } },
+): Partial<Pick<PersonRow, 'photoUri' | 'contactNote' | 'birthdayMonth' | 'birthdayDay' | 'birthdayYear'>> {
+  const updates: Partial<
+    Pick<PersonRow, 'photoUri' | 'contactNote' | 'birthdayMonth' | 'birthdayDay' | 'birthdayYear'>
+  > = {};
   if (incoming.photoUri && incoming.photoUri !== existing.photoUri) {
     updates.photoUri = incoming.photoUri;
   }
   if (incoming.note && incoming.note !== existing.contactNote) {
     updates.contactNote = incoming.note;
+  }
+  // Backfill the birthday from the device card when it's newly available or has
+  // changed — non-destructive (an absent incoming birthday never clears a stored
+  // one), so existing installs populate on the next import/sync going forward.
+  const bday = incoming.birthday;
+  if (
+    bday &&
+    (bday.month !== existing.birthdayMonth ||
+      bday.day !== existing.birthdayDay ||
+      (bday.year ?? null) !== (existing.birthdayYear ?? null))
+  ) {
+    updates.birthdayMonth = bday.month;
+    updates.birthdayDay = bday.day;
+    updates.birthdayYear = bday.year ?? null;
   }
   return updates;
 }
@@ -1068,6 +1211,8 @@ export async function bulkAddPeople(
     photoUri?: string;
     /** freeform note from the device contact card, when available */
     note?: string;
+    /** birthday parsed from the device card (month 1-12, day 1-31, optional year) */
+    birthday?: { month: number; day: number; year?: number };
     lastContactAt?: number;
   }[],
   onProgress?: (fraction: number) => void,
@@ -1088,7 +1233,16 @@ export async function bulkAddPeople(
   // Preload every already-imported row's photo/note in a few IN(...) queries so
   // the loop below never does a per-row existence SELECT. Also serves as the
   // insert-vs-refresh branch: absent from the map ⇒ new person.
-  const existingById = new Map<string, { photoUri: string | null; contactNote: string | null }>();
+  const existingById = new Map<
+    string,
+    {
+      photoUri: string | null;
+      contactNote: string | null;
+      birthdayMonth: number | null;
+      birthdayDay: number | null;
+      birthdayYear: number | null;
+    }
+  >();
   for (let i = 0; i < entries.length; i += SQL_IN_CHUNK) {
     const ids = entries.slice(i, i + SQL_IN_CHUNK).map((e) => e.id);
     const rows = database
@@ -1096,12 +1250,21 @@ export async function bulkAddPeople(
         id: schema.people.id,
         photoUri: schema.people.photoUri,
         contactNote: schema.people.contactNote,
+        birthdayMonth: schema.people.birthdayMonth,
+        birthdayDay: schema.people.birthdayDay,
+        birthdayYear: schema.people.birthdayYear,
       })
       .from(schema.people)
       .where(inArray(schema.people.id, ids))
       .all();
     for (const row of rows) {
-      existingById.set(row.id, { photoUri: row.photoUri, contactNote: row.contactNote });
+      existingById.set(row.id, {
+        photoUri: row.photoUri,
+        contactNote: row.contactNote,
+        birthdayMonth: row.birthdayMonth,
+        birthdayDay: row.birthdayDay,
+        birthdayYear: row.birthdayYear,
+      });
     }
   }
 
@@ -1154,6 +1317,9 @@ export async function bulkAddPeople(
                 email,
                 photoUri: photoUri ?? null,
                 contactNote: note ?? null,
+                birthdayMonth: e.birthday?.month ?? null,
+                birthdayDay: e.birthday?.day ?? null,
+                birthdayYear: e.birthday?.year ?? null,
                 inContacts: 1,
                 lastContactAt: e.lastContactAt ?? now,
                 source: 'contacts',
@@ -1163,7 +1329,13 @@ export async function bulkAddPeople(
               .run();
             if (result.changes > 0) {
               added += 1;
-              existingById.set(e.id, { photoUri: photoUri ?? null, contactNote: note ?? null });
+              existingById.set(e.id, {
+                photoUri: photoUri ?? null,
+                contactNote: note ?? null,
+                birthdayMonth: e.birthday?.month ?? null,
+                birthdayDay: e.birthday?.day ?? null,
+                birthdayYear: e.birthday?.year ?? null,
+              });
               // Re-hide a permanently-removed person the moment they're
               // re-imported — only on a strong phone/email match, never a bare
               // shared name.
@@ -1182,12 +1354,15 @@ export async function bulkAddPeople(
             // Never clobbers a stored value with an empty import, and does
             // nothing when nothing changed (so a re-sync of an unchanged address
             // book writes nothing).
-            const updates = contactReimportUpdates(existing, { photoUri, note });
+            const updates = contactReimportUpdates(existing, { photoUri, note, birthday: e.birthday });
             if (Object.keys(updates).length > 0) {
               database.update(schema.people).set(updates).where(eq(schema.people.id, e.id)).run();
               existingById.set(e.id, {
                 photoUri: updates.photoUri ?? existing.photoUri,
                 contactNote: updates.contactNote ?? existing.contactNote,
+                birthdayMonth: updates.birthdayMonth ?? existing.birthdayMonth,
+                birthdayDay: updates.birthdayDay ?? existing.birthdayDay,
+                birthdayYear: updates.birthdayYear ?? existing.birthdayYear,
               });
               refreshed += 1;
             }

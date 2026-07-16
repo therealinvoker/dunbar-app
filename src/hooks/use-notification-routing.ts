@@ -1,5 +1,5 @@
 import * as Notifications from 'expo-notifications';
-import { useRouter } from 'expo-router';
+import { type Href, useRouter } from 'expo-router';
 import { useEffect } from 'react';
 
 import { routeForNotificationResponse } from '@/lib/notification-routing';
@@ -21,7 +21,9 @@ export function useNotificationRouting(ready: boolean): void {
     if (!ready) return;
     const sub = Notifications.addNotificationResponseReceivedListener((response) => {
       const route = routeForNotificationResponse(response);
-      if (route) router.navigate(route);
+      // The route is a validated in-app path (a tab route or `/person/<id>`),
+      // built dynamically, so cast to the typed-routes `Href` for navigation.
+      if (route) router.navigate(route as Href);
     });
     return () => sub.remove();
   }, [ready, router]);

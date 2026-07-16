@@ -1,0 +1,148 @@
+/**
+ * Runtime birthday-reminder scheduler.
+ *
+ * Mirrors the weekly "new contacts" notification: it (re)schedules a small set
+ * of upcoming, in-scope birthday reminders on app foreground — and, so the
+ * window keeps advancing even if the app isn't opened, via a lightweight
+ * registered background task (mirroring `calendar-sync`). All the decision logic
+ * (who's in scope, which occurrences to schedule) lives in the pure
+ * `@/lib/birthdays` module; this file only does the I/O: read settings, read
+ * people, and talk to expo-notifications.
+ */
+
+import * as BackgroundTask from 'expo-background-task';
+import * as Notifications from 'expo-notifications';
+import * as TaskManager from 'expo-task-manager';
+import { Platform } from 'react-native';
+
+import { initDatabaseSync } from '@/data/init';
+import { getSetting, listBirthdayPeople } from '@/data/repository';
+import { buildBirthdayNotification } from '@/lib/birthday-copy';
+import {
+  BIRTHDAY_DEFAULT_HOUR,
+  type BirthdaySettings,
+  parseScope,
+  selectUpcomingBirthdays,
+} from '@/lib/birthdays';
+import { BIRTHDAY_NOTIFICATION_PREFIX, birthdayNotificationId } from '@/lib/notification-routing';
+import { hasNotificationPermission } from '@/lib/notifications';
+
+const isNative = Platform.OS === 'ios' || Platform.OS === 'android';
+
+const TASK_NAME = 'dunbar-birthday-sync';
+/** Birthdays move slowly; waking a couple times a day to advance the window is plenty. */
+const BACKGROUND_INTERVAL_MIN = 720;
+
+/** Settings keys backing the Birthday reminders preferences. */
+export const BIRTHDAY_ENABLED_SETTING = 'birthday_reminders_enabled';
+export const BIRTHDAY_HOUR_SETTING = 'birthday_reminder_hour';
+export const BIRTHDAY_SCOPE_SETTING = 'birthday_scope';
+
+/** Read + normalise the persisted birthday-reminder settings. */
+export async function readBirthdaySettings(): Promise<BirthdaySettings> {
+  const enabled = (await getSetting(BIRTHDAY_ENABLED_SETTING)) === '1';
+  const hourRaw = Number(await getSetting(BIRTHDAY_HOUR_SETTING));
+  const hour =
+    Number.isInteger(hourRaw) && hourRaw >= 0 && hourRaw <= 23 ? hourRaw : BIRTHDAY_DEFAULT_HOUR;
+  const scope = parseScope(await getSetting(BIRTHDAY_SCOPE_SETTING));
+  return { enabled, hour, scope };
+}
+
+/** Cancel every scheduled birthday reminder (identified by our id prefix). */
+export async function cancelAllBirthdayNotifications(): Promise<void> {
+  if (!isNative) return;
+  try {
+    const scheduled = await Notifications.getAllScheduledNotificationsAsync();
+    await Promise.all(
+      scheduled
+        .filter((n) => n.identifier?.startsWith(BIRTHDAY_NOTIFICATION_PREFIX))
+        .map((n) => Notifications.cancelScheduledNotificationAsync(n.identifier)),
+    );
+  } catch {
+    // Nothing scheduled / listing failed — treat as already clear.
+  }
+}
+
+/**
+ * (Re)schedule the in-scope upcoming birthday reminders to match the current
+ * settings + data. Disabled ⇒ cancels everything (and the background task).
+ * Never prompts for permission (silent); when permission isn't granted it
+ * clears any stale reminders and no-ops. Safe to call from the foreground or the
+ * background task, and safe to repeat.
+ */
+export async function syncBirthdayNotifications(): Promise<boolean> {
+  if (!isNative) return false;
+  try {
+    const settings = await readBirthdaySettings();
+    if (!settings.enabled) {
+      await cancelAllBirthdayNotifications();
+      await unregisterBirthdaySyncTask();
+      return false;
+    }
+    if (!(await hasNotificationPermission())) {
+      await cancelAllBirthdayNotifications();
+      return false;
+    }
+
+    const people = await listBirthdayPeople();
+    const upcoming = selectUpcomingBirthdays(people, settings, Date.now());
+
+    // Replace the whole set: cancel the previous batch, then schedule the fresh
+    // window. One-shot DATE triggers (not standing yearly ones) keep us well
+    // under iOS's pending-notification cap; the window advances on each sync.
+    await cancelAllBirthdayNotifications();
+    for (const b of upcoming) {
+      const content = buildBirthdayNotification(b.name);
+      await Notifications.scheduleNotificationAsync({
+        identifier: birthdayNotificationId(b.id),
+        content: { title: content.title, body: content.body },
+        trigger: {
+          type: Notifications.SchedulableTriggerInputTypes.DATE,
+          date: new Date(b.occurrenceMs),
+        },
+      });
+    }
+
+    await registerBirthdaySyncTask();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Background task body. Runs headless when the OS wakes the app, so it must
+ * initialise the database itself and never prompt. One reschedule per wake-up.
+ */
+TaskManager.defineTask(TASK_NAME, async () => {
+  try {
+    initDatabaseSync();
+    await syncBirthdayNotifications();
+    return BackgroundTask.BackgroundTaskResult.Success;
+  } catch {
+    return BackgroundTask.BackgroundTaskResult.Failed;
+  }
+});
+
+/** Register the periodic background reschedule (idempotent; skipped where restricted). */
+export async function registerBirthdaySyncTask(): Promise<void> {
+  try {
+    const status = await BackgroundTask.getStatusAsync();
+    if (status === BackgroundTask.BackgroundTaskStatus.Restricted) return;
+    if (await TaskManager.isTaskRegisteredAsync(TASK_NAME)) return;
+    await BackgroundTask.registerTaskAsync(TASK_NAME, { minimumInterval: BACKGROUND_INTERVAL_MIN });
+  } catch {
+    // Background scheduling is best-effort; foreground rescheduling still works.
+  }
+}
+
+/** Stop the background reschedule (called when the feature is turned off). */
+export async function unregisterBirthdaySyncTask(): Promise<void> {
+  try {
+    if (await TaskManager.isTaskRegisteredAsync(TASK_NAME)) {
+      await BackgroundTask.unregisterTaskAsync(TASK_NAME);
+    }
+  } catch {
+    // ignore
+  }
+}

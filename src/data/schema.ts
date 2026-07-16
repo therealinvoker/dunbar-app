@@ -32,6 +32,12 @@ export const people = sqliteTable('people', {
   noteTone: text('note_tone').$type<'warm' | 'calm'>(),
   /** user-authored freeform note about this contact (imported from the device card or edited in-app) */
   contactNote: text('contact_note'),
+  /** birthday month (1-12, human-indexed), when known from the device contact card */
+  birthdayMonth: integer('birthday_month'),
+  /** birthday day of month (1-31), when known from the device contact card */
+  birthdayDay: integer('birthday_day'),
+  /** birthday year, when the device contact card includes one (often omitted) */
+  birthdayYear: integer('birthday_year'),
   /**
    * LEGACY / DORMANT: the old flat 14-day Skip snooze stamp. Skip now records a
    * neutral `Skipped` touchpoint that resets the rhythm anchor (see `recordSkip`),

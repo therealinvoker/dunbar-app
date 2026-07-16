@@ -53,6 +53,21 @@ export async function requestNotificationPermission(): Promise<boolean> {
   }
 }
 
+/**
+ * Read the current notification permission WITHOUT prompting — safe for silent
+ * foreground/background rescheduling (the birthday scheduler uses this so it
+ * never surfaces a permission dialog outside the explicit enable flow).
+ */
+export async function hasNotificationPermission(): Promise<boolean> {
+  if (!isNative) return false;
+  try {
+    const { status } = await Notifications.getPermissionsAsync();
+    return status === 'granted';
+  } catch {
+    return false;
+  }
+}
+
 /** Cancel any previously-scheduled daily nudge. */
 export async function cancelDailyNudge(): Promise<void> {
   if (!isNative) return;
