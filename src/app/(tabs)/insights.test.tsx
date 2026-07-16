@@ -1,0 +1,128 @@
+/// <reference types="jest" />
+import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
+import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
+
+import type { InsightsData } from '@/data/repository';
+
+import Insights from './insights';
+
+// Theme + repository reach through to the SQLite-backed db, which has no native
+// binding under Jest. Stub it to the no-db path (built-in circles/theme).
+jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
+
+const mockPush = jest.fn();
+jest.mock('expo-router', () => ({
+  useRouter: () => ({ push: mockPush, navigate: jest.fn(), replace: jest.fn(), back: jest.fn() }),
+}));
+
+// The two contact lists pull in reanimated/gesture-handler; they're covered by
+// their own co-located tests, so render nothing here to keep this focused on the
+// "new friends" stat card's interactivity.
+jest.mock('@/components/UpcomingBirthdays', () => ({ UpcomingBirthdays: () => null }));
+jest.mock('@/components/TopInteractions', () => ({ TopInteractions: () => null }));
+jest.mock('@/components/ConnectionVenn', () => ({ ConnectionVenn: () => null }));
+
+const EMPTY_OVERLAP = {
+  contactsTotal: 0,
+  calendarTotal: 0,
+  messagesTotal: 0,
+  contactsCalendar: 0,
+  contactsMessages: 0,
+  calendarMessages: 0,
+  all: 0,
+};
+
+let mockInsights: InsightsData;
+jest.mock('@/hooks/use-dunbar-data', () => ({
+  useInsights: () => mockInsights,
+  useConnectionOverlap: () => EMPTY_OVERLAP,
+  useTopInteractionsByYear: () => [],
+  useUpcomingBirthdays: () => [],
+}));
+
+const baseInsights = (newFriendsCurrent: number): InsightsData => ({
+  total: 20,
+  reachOutsThisWeek: 3,
+  drifting: 2,
+  newFriendsGoal: { current: newFriendsCurrent, target: 5 },
+  inPersonMeetings: 4,
+  split: [],
+});
+
+const metrics: Metrics = {
+  frame: { x: 0, y: 0, width: 390, height: 844 },
+  insets: { top: 47, left: 0, right: 0, bottom: 34 },
+};
+
+function render(): TestRenderer.ReactTestRenderer {
+  let tree!: TestRenderer.ReactTestRenderer;
+  act(() => {
+    tree = TestRenderer.create(
+      <SafeAreaProvider initialMetrics={metrics}>
+        <Insights />
+      </SafeAreaProvider>,
+    );
+  });
+  return tree;
+}
+
+const buttonsMatching = (
+  tree: TestRenderer.ReactTestRenderer,
+  predicate: (label: string) => boolean,
+): ReactTestInstance[] =>
+  tree.root.findAll(
+    (n) =>
+      n.props.accessibilityRole === 'button' &&
+      typeof n.props.accessibilityLabel === 'string' &&
+      predicate(n.props.accessibilityLabel),
+  );
+
+const treeText = (tree: TestRenderer.ReactTestRenderer): string => JSON.stringify(tree.toJSON());
+
+describe('Insights ▸ new friends card', () => {
+  afterEach(() => {
+    mockPush.mockClear();
+  });
+
+  it('should render the new-friends card as a tap-to-sort button when people are waiting', () => {
+    mockInsights = baseInsights(2);
+
+    const tree = render();
+    const [card] = buttonsMatching(tree, (l) => l.includes('new friends'));
+
+    expect(card).toBeDefined();
+    expect(card.props.accessibilityLabel).toContain('tap to sort');
+
+    act(() => {
+      card.props.onPress();
+    });
+
+    expect(mockPush).toHaveBeenCalledWith('/new-friends');
+  });
+
+  it('should render the new-friends card as static, non-interactive text when the count is zero', () => {
+    mockInsights = baseInsights(0);
+
+    const tree = render();
+    const cards = buttonsMatching(tree, (l) => l.includes('new friends'));
+    const text = treeText(tree);
+
+    expect(cards).toHaveLength(0);
+    expect(text).toContain('all sorted');
+    expect(mockPush).not.toHaveBeenCalled();
+  });
+
+  it('should label every interactive element for assistive technologies', () => {
+    mockInsights = baseInsights(2);
+
+    const tree = render();
+
+    const buttons = tree.root.findAll((n) => n.props.accessibilityRole === 'button');
+    const unlabeled = buttons.filter(
+      (b) => !b.props.accessibilityLabel || String(b.props.accessibilityLabel).length === 0,
+    );
+
+    expect(buttons.length).toBeGreaterThan(0);
+    expect(unlabeled).toEqual([]);
+  });
+});

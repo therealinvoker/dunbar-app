@@ -1,20 +1,28 @@
 import { useRouter } from 'expo-router';
+import { useEffect, useMemo } from 'react';
 import { Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Card } from '@/components/Card';
 import { ConnectionVenn } from '@/components/ConnectionVenn';
+import { ContactSelectionBar } from '@/components/ContactSelectionBar';
 import { Screen } from '@/components/Screen';
 import { Body, Display, DisplayEm, Eyebrow, Muted } from '@/components/Text';
 import { TopInteractions } from '@/components/TopInteractions';
 import { UpcomingBirthdays } from '@/components/UpcomingBirthdays';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
+import { useContactSelection, type DeletableContact } from '@/hooks/use-contact-selection';
 import {
   useConnectionOverlap,
   useInsights,
   useTopInteractionsByYear,
   useUpcomingBirthdays,
 } from '@/hooks/use-dunbar-data';
+import { useDisplayName } from '@/hooks/use-name-order';
 import { useCircleColors, useColors, useThemedStyles } from '@/hooks/use-theme';
+
+/** Small clearance above the in-flow tab bar for the anchored selection bar / snackbar. */
+const BOTTOM_CLEARANCE = Spacing.md;
 
 type Stat = {
   value: string;
@@ -29,110 +37,203 @@ export default function Insights() {
   const c = useColors();
   const circleColors = useCircleColors();
   const router = useRouter();
+  const displayName = useDisplayName();
   const insights = useInsights();
   const overlap = useConnectionOverlap();
   const topInteractions = useTopInteractionsByYear();
   const upcomingBirthdays = useUpcomingBirthdays();
   const { width } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
   const total = insights.split.reduce((s, x) => s + x.count, 0) || 1;
+
+  // Long-press → multi-select Merge/Delete + Undo, shared by BOTH Insights
+  // contact lists (Birthdays + Top friends) via one `useContactSelection`
+  // instance so a single bottom action bar / snackbar drives both surfaces. The
+  // per-list swipe-to-move (with its own inline Undo strip) stays inside each
+  // list; only these multi-select overlays need to anchor at the screen root.
+  const {
+    selectionMode,
+    selected,
+    removedIds,
+    pendingDeletes,
+    snack,
+    enterSelection,
+    toggleSelect,
+    exitSelection,
+    cancelDelete,
+    deleteSelected,
+    mergeSelected,
+    handleUndo,
+    reconcileRemovedIds,
+  } = useContactSelection();
+
+  // Union of everyone shown across both lists — the delete candidate pool and
+  // the present-id set the shared removed-ids reconciler prunes against.
+  const selectableContacts = useMemo<DeletableContact[]>(() => {
+    const map = new Map<string, DeletableContact>();
+    for (const b of upcomingBirthdays) map.set(b.id, { id: b.id, name: b.name });
+    for (const y of topInteractions) {
+      for (const f of y.friends) map.set(f.person.id, { id: f.person.id, name: f.person.name });
+    }
+    return [...map.values()];
+  }, [upcomingBirthdays, topInteractions]);
+
+  useEffect(() => {
+    reconcileRemovedIds(new Set(selectableContacts.map((p) => p.id)));
+  }, [selectableContacts, reconcileRemovedIds]);
+
+  const selection = useMemo(
+    () => ({
+      selectionMode,
+      selected,
+      removedIds,
+      pendingDeletes,
+      onEnterSelection: enterSelection,
+      onToggleSelect: toggleSelect,
+      onCancelDelete: cancelDelete,
+    }),
+    [selectionMode, selected, removedIds, pendingDeletes, enterSelection, toggleSelect, cancelDelete],
+  );
 
   const hasConnectorSignal =
     overlap.contactsTotal + overlap.calendarTotal + overlap.messagesTotal > 0;
   const vennSize = Math.min(300, width - Spacing.xl * 2);
+  const bottom = insets.bottom + BOTTOM_CLEARANCE;
 
+  // "New friends" is only tappable-to-sort while there is at least one new
+  // person waiting to be sorted; at zero it renders as static, non-interactive
+  // text (no navigation, no pressable affordance).
+  const newFriendsCount = insights.newFriendsGoal.current;
   const stats: Stat[] = [
     { value: String(insights.reachOutsThisWeek), label: 'reach-outs', sub: 'this week', accent: true },
     { value: String(insights.drifting), label: 'drifting', sub: 'tap to view', href: '/drifting' },
     {
       value: `${insights.newFriendsGoal.current} / ${insights.newFriendsGoal.target}`,
       label: 'new friends',
-      sub: 'tap to sort',
-      href: '/new-friends',
+      sub: newFriendsCount > 0 ? 'tap to sort' : 'all sorted',
+      href: newFriendsCount > 0 ? '/new-friends' : undefined,
     },
     { value: String(insights.inPersonMeetings), label: 'in-person meetings', sub: 'this year' },
   ];
 
   return (
-    <Screen tabBarPadding contentStyle={styles.content}>
-      <Eyebrow>This season</Eyebrow>
-      <Display style={styles.headline}>
-        You showed up{' '}
-        <DisplayEm>
-          {insights.reachOutsThisWeek} {insights.reachOutsThisWeek === 1 ? 'time' : 'times'}
-        </DisplayEm>{' '}
-        this week.
-      </Display>
+    <View style={styles.root}>
+      <Screen tabBarPadding contentStyle={styles.content}>
+        <Eyebrow>This season</Eyebrow>
+        <Display style={styles.headline}>
+          You showed up{' '}
+          <DisplayEm>
+            {insights.reachOutsThisWeek} {insights.reachOutsThisWeek === 1 ? 'time' : 'times'}
+          </DisplayEm>{' '}
+          this week.
+        </Display>
 
-      <View style={styles.grid}>
-        {stats.map((s) => {
-          const inner = (
-            <Card style={styles.statCard}>
-              <Display style={[styles.statValue, s.accent && { color: c.accent }]}>
-                {s.value}
-              </Display>
-              <Body style={styles.statLabel}>{s.label}</Body>
-              <Muted style={[styles.statSub, s.href && { color: c.accent }]}>{s.sub}</Muted>
-            </Card>
-          );
-          return s.href ? (
-            <Pressable key={s.label} style={styles.statPressable} onPress={() => router.push(s.href!)}>
-              {inner}
-            </Pressable>
-          ) : (
-            <View key={s.label} style={styles.statPressable}>
-              {inner}
+        <View style={styles.grid}>
+          {stats.map((s) => {
+            const inner = (
+              <Card style={styles.statCard}>
+                <Display style={[styles.statValue, s.accent && { color: c.accent }]}>
+                  {s.value}
+                </Display>
+                <Body style={styles.statLabel}>{s.label}</Body>
+                <Muted style={[styles.statSub, s.href && { color: c.accent }]}>{s.sub}</Muted>
+              </Card>
+            );
+            return s.href ? (
+              <Pressable
+                key={s.label}
+                style={styles.statPressable}
+                onPress={() => router.push(s.href!)}
+                accessibilityRole="button"
+                accessibilityLabel={`${s.value} ${s.label}, ${s.sub}`}>
+                {inner}
+              </Pressable>
+            ) : (
+              <View key={s.label} style={styles.statPressable}>
+                {inner}
+              </View>
+            );
+          })}
+        </View>
+
+        <Eyebrow style={styles.splitLabel}>How your circles split</Eyebrow>
+        <View style={styles.splitBar}>
+          {insights.split.map((seg) => (
+            <View
+              key={seg.key}
+              style={{
+                flex: seg.count / total,
+                backgroundColor: circleColors[seg.key].color,
+              }}
+            />
+          ))}
+        </View>
+        <View style={styles.legend}>
+          {insights.split.map((seg) => (
+            <View key={seg.key} style={styles.legendItem}>
+              <View style={[styles.legendDot, { backgroundColor: circleColors[seg.key].color }]} />
+              <Muted style={styles.legendText}>
+                {seg.label} · {seg.count}
+              </Muted>
             </View>
-          );
-        })}
-      </View>
+          ))}
+        </View>
 
-      <Eyebrow style={styles.splitLabel}>How your circles split</Eyebrow>
-      <View style={styles.splitBar}>
-        {insights.split.map((seg) => (
-          <View
-            key={seg.key}
-            style={{
-              flex: seg.count / total,
-              backgroundColor: circleColors[seg.key].color,
-            }}
-          />
-        ))}
-      </View>
-      <View style={styles.legend}>
-        {insights.split.map((seg) => (
-          <View key={seg.key} style={styles.legendItem}>
-            <View style={[styles.legendDot, { backgroundColor: circleColors[seg.key].color }]} />
-            <Muted style={styles.legendText}>
-              {seg.label} · {seg.count}
-            </Muted>
+        <Eyebrow style={styles.splitLabel}>Where your people come from</Eyebrow>
+        {hasConnectorSignal ? (
+          <ConnectionVenn overlap={overlap} size={vennSize} />
+        ) : (
+          <Muted style={styles.connectionsEmpty}>
+            Import contacts, calendars, or messages to see how your people connect.
+          </Muted>
+        )}
+
+        <UpcomingBirthdays
+          birthdays={upcomingBirthdays}
+          onSelectFriend={(id) => router.push(`/person/${id}`)}
+          selection={selection}
+        />
+
+        <TopInteractions
+          years={topInteractions}
+          onSelectFriend={(id) => router.push(`/person/${id}`)}
+          selection={selection}
+        />
+      </Screen>
+
+      {selectionMode ? (
+        <ContactSelectionBar
+          count={selected.size}
+          onCancel={exitSelection}
+          onDelete={() => deleteSelected(selectableContacts)}
+          onMerge={mergeSelected}
+          bottom={bottom}
+        />
+      ) : null}
+
+      {snack ? (
+        <View style={[styles.snackbarWrap, { bottom }]} pointerEvents="box-none">
+          <View style={styles.snackbar} pointerEvents="auto">
+            <Body style={styles.snackbarText} numberOfLines={1}>
+              {snack.kind === 'delete'
+                ? `Removed ${displayName(snack.name)}`
+                : `Merged ${snack.count} contacts`}
+            </Body>
+            <Pressable onPress={handleUndo} hitSlop={8} accessibilityRole="button">
+              <Body style={styles.snackbarAction}>Undo</Body>
+            </Pressable>
           </View>
-        ))}
-      </View>
-
-      <Eyebrow style={styles.splitLabel}>Where your people come from</Eyebrow>
-      {hasConnectorSignal ? (
-        <ConnectionVenn overlap={overlap} size={vennSize} />
-      ) : (
-        <Muted style={styles.connectionsEmpty}>
-          Import contacts, calendars, or messages to see how your people connect.
-        </Muted>
-      )}
-
-      <UpcomingBirthdays
-        birthdays={upcomingBirthdays}
-        onSelectFriend={(id) => router.push(`/person/${id}`)}
-      />
-
-      <TopInteractions
-        years={topInteractions}
-        onSelectFriend={(id) => router.push(`/person/${id}`)}
-      />
-    </Screen>
+        </View>
+      ) : null}
+    </View>
   );
 }
 
 const makeStyles = (c: Palette) =>
   StyleSheet.create({
+  root: {
+    flex: 1,
+  },
   content: {
     gap: 0,
   },
@@ -197,5 +298,37 @@ const makeStyles = (c: Palette) =>
   },
   connectionsEmpty: {
     marginTop: 4,
+  },
+  snackbarWrap: {
+    position: 'absolute',
+    left: Spacing.lg,
+    right: Spacing.lg,
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  snackbar: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    borderRadius: Radius.lg,
+    backgroundColor: c.ink,
+    shadowColor: '#000',
+    shadowOpacity: 0.18,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 6,
+  },
+  snackbarText: {
+    flex: 1,
+    color: c.bg,
+    fontSize: 13.5,
+  },
+  snackbarAction: {
+    color: c.accentSoft,
+    fontSize: 14,
+    fontWeight: '700',
   },
   });
