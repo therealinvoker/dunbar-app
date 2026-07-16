@@ -33,6 +33,7 @@ import {
   INFO_REQUEST_TTL_MS,
   infoRequestSubject,
   isMissingAnyField,
+  parseLockParam,
   parsePresetFields,
 } from '@/lib/info-request';
 import { mintInfoRequest } from '@/lib/info-request-sync';
@@ -78,14 +79,23 @@ export default function RequestInfo() {
   // Optional route params (expo-router) select the mode:
   //  - `personId`     → single-contact mode: the pool is exactly that person,
   //                     and the circle picker is hidden.
-  //  - `presetFields` → focused mode: those fields are pre-selected and the
-  //                     field picker collapses to a read-only summary.
+  //  - `presetFields` → those fields start pre-selected. On its own the FULL
+  //                     field picker stays editable (seed-but-editable); paired
+  //                     with a truthy `lockFields` it collapses to a read-only
+  //                     "Requesting" summary locked to exactly those fields.
   // No params → the default circle-scoped Assistant (Settings entry point).
-  const params = useLocalSearchParams<{ personId?: string; presetFields?: string }>();
+  const params = useLocalSearchParams<{
+    personId?: string;
+    presetFields?: string;
+    lockFields?: string;
+  }>();
   const personId = typeof params.personId === 'string' ? params.personId : undefined;
   const presetFields = useMemo(() => parsePresetFields(params.presetFields), [params.presetFields]);
   const singleMode = personId !== undefined;
-  const focused = presetFields.length > 0;
+  // `locked` is the old collapse-to-read-only behavior: only when preset fields
+  // are supplied AND the caller asked to lock them. Preset fields without a lock
+  // seed the selection but leave the full picker editable.
+  const locked = presetFields.length > 0 && parseLockParam(params.lockFields);
 
   // A real `CircleKey`, or the `ALL_CIRCLES_KEY` sentinel for "everyone".
   const [circleKey, setCircleKey] = useState<string>(
@@ -335,19 +345,19 @@ export default function RequestInfo() {
             )}
 
             <View style={styles.field}>
-              <Eyebrow style={styles.label}>{focused ? 'Requesting' : 'Ask for'}</Eyebrow>
+              <Eyebrow style={styles.label}>{locked ? 'Requesting' : 'Ask for'}</Eyebrow>
               <View style={styles.chipWrap}>
-                {(focused ? fields : FIELD_OPTIONS).map((field) => {
+                {(locked ? fields : FIELD_OPTIONS).map((field) => {
                   const active = fields.includes(field);
-                  // In focused mode the fields are fixed (read-only summary); in
-                  // the default flow every field is a toggle.
+                  // When locked the fields are fixed (read-only summary); otherwise
+                  // every field is a toggle — even if some started pre-selected.
                   return (
                     <Pressable
                       key={field}
-                      onPress={focused ? undefined : () => toggleField(field)}
-                      disabled={focused}
+                      onPress={locked ? undefined : () => toggleField(field)}
+                      disabled={locked}
                       accessibilityRole="button"
-                      accessibilityState={{ selected: active, disabled: focused }}
+                      accessibilityState={{ selected: active, disabled: locked }}
                       style={[styles.chip, active && styles.chipActive]}>
                       <Body style={[styles.chipText, active && styles.chipTextActive]}>
                         {FIELD_CHIP_LABELS[field]}

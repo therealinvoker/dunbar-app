@@ -15,6 +15,7 @@ import {
   hasInfoField,
   infoRequestSubject,
   isMissingAnyField,
+  parseLockParam,
   parsePresetFields,
 } from './info-request';
 
@@ -71,6 +72,30 @@ describe('parsePresetFields', () => {
     expect(undef).toEqual([]);
     expect(arr).toEqual([]);
     expect(blank).toEqual([]);
+  });
+});
+
+describe('parseLockParam', () => {
+  it('should treat "1" and "true" (any case, trimmed) as locked', () => {
+    const one = parseLockParam('1');
+    const trueLower = parseLockParam('true');
+    const trueUpper = parseLockParam('  TRUE ');
+
+    expect(one).toBe(true);
+    expect(trueLower).toBe(true);
+    expect(trueUpper).toBe(true);
+  });
+
+  it('should default to editable (false) for undefined, an array, or other strings', () => {
+    const undef = parseLockParam(undefined);
+    const arr = parseLockParam(['1']);
+    const zero = parseLockParam('0');
+    const other = parseLockParam('false');
+
+    expect(undef).toBe(false);
+    expect(arr).toBe(false);
+    expect(zero).toBe(false);
+    expect(other).toBe(false);
   });
 });
 

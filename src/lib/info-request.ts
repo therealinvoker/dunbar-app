@@ -85,6 +85,22 @@ export function parsePresetFields(raw: string | string[] | undefined): InfoField
 }
 
 /**
+ * Parse the boolean `lockFields` route param that decides how a seeded
+ * `presetFields` selection behaves in the request composer:
+ *  - falsy → the preset fields are merely PRE-SELECTED in the full, editable
+ *    picker (the friend-details flow can still toggle the other fields on/off).
+ *  - truthy → the picker LOCKS to the preset field(s) as a read-only
+ *    "Requesting" summary (the Add-phone/email prompt asks for that one field).
+ * Accepts `'1'` / `'true'` (case-insensitive) as true; anything else — including
+ * `undefined` or an array — is false, so the default is the editable picker.
+ */
+export function parseLockParam(raw: string | string[] | undefined): boolean {
+  if (typeof raw !== 'string') return false;
+  const v = raw.trim().toLowerCase();
+  return v === '1' || v === 'true';
+}
+
+/**
  * The minimal person shape the "already have this on file?" check needs —
  * decoupled from the full `Person` so it stays pure and trivially testable.
  */

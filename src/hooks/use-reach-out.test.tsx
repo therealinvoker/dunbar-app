@@ -175,7 +175,11 @@ describe('useReachOut', () => {
       mockDialog.props?.onSecondary();
     });
 
-    expect(mockStartAssistant).toHaveBeenCalledWith({ personId: 'p1', presetFields: ['phone'] });
+    expect(mockStartAssistant).toHaveBeenCalledWith({
+      personId: 'p1',
+      presetFields: ['phone'],
+      lockFields: true,
+    });
     expect(mockSetContactDetail).not.toHaveBeenCalled();
   });
 
@@ -192,6 +196,10 @@ describe('useReachOut', () => {
       mockDialog.props?.onSecondary();
     });
 
-    expect(mockStartAssistant).toHaveBeenCalledWith({ personId: 'p1', presetFields: ['email'] });
+    expect(mockStartAssistant).toHaveBeenCalledWith({
+      personId: 'p1',
+      presetFields: ['email'],
+      lockFields: true,
+    });
   });
 });

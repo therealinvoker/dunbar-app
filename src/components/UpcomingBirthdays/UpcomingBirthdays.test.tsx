@@ -40,9 +40,12 @@ jest.mock('@/hooks/use-dunbar-data', () => ({
   useSetting: (key: string) => mockSettings[key],
 }));
 
-// The Assistant launcher has its own hook test; keep it inert here.
+// The Assistant launcher has its own hook test; capture startAssistant here so
+// we can assert the "find birthdays" footer opens it editable (birthday
+// pre-selected, NOT locked).
+const mockStartAssistant = jest.fn();
 jest.mock('@/hooks/use-assistant', () => ({
-  useAssistant: () => ({ startAssistant: jest.fn(), dialog: null }),
+  useAssistant: () => ({ startAssistant: mockStartAssistant, dialog: null }),
 }));
 
 // expo-sms / expo-mail-composer are native; stub to the "available + sent" path.
@@ -184,6 +187,7 @@ describe('UpcomingBirthdays', () => {
     mockedAddTouchpoint.mockClear();
     mockedSendSMS.mockClear();
     mockedCompose.mockClear();
+    mockStartAssistant.mockClear();
   });
 
   it('should title the card "Birthdays" (not "Birthdays coming up")', () => {
@@ -415,6 +419,16 @@ describe('UpcomingBirthdays', () => {
     expect(mockedSendSMS).toHaveBeenCalledTimes(2);
     expect(mockedAddTouchpoint).toHaveBeenCalledWith('a', 'text');
     expect(mockedAddTouchpoint).toHaveBeenCalledWith('b', 'text');
+  });
+
+  it('should open the Assistant with birthday pre-selected but editable (no lock) from the footer', () => {
+    const tree = render(<UpcomingBirthdays birthdays={[birthday()]} />);
+
+    act(() => {
+      pressableByLabel(tree, "Find your friends' birthdays with the assistant").props.onPress();
+    });
+
+    expect(mockStartAssistant).toHaveBeenCalledWith({ presetFields: ['birthday'] });
   });
 
   it('should label every interactive element for assistive technologies', () => {

@@ -98,6 +98,42 @@ describe('useAssistant startAssistant', () => {
     });
   });
 
+  it('should seed presetFields WITHOUT a lock flag so the picker stays editable', () => {
+    const { start } = render();
+
+    act(() => {
+      start({ presetFields: ['birthday'] });
+    });
+
+    expect(mockPush).toHaveBeenCalledWith({
+      pathname: '/request-info',
+      params: { presetFields: 'birthday' },
+    });
+  });
+
+  it('should pass lockFields="1" when the caller locks the preset selection', () => {
+    const { start } = render();
+
+    act(() => {
+      start({ personId: 'p1', presetFields: ['phone'], lockFields: true });
+    });
+
+    expect(mockPush).toHaveBeenCalledWith({
+      pathname: '/request-info',
+      params: { personId: 'p1', presetFields: 'phone', lockFields: '1' },
+    });
+  });
+
+  it('should ignore a lock flag when there are no preset fields to lock', () => {
+    const { start } = render();
+
+    act(() => {
+      start({ lockFields: true });
+    });
+
+    expect(mockPush).toHaveBeenCalledWith({ pathname: '/request-info', params: {} });
+  });
+
   it('should open /request-info with no params in normal (circle) mode', () => {
     const { start } = render();
 

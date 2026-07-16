@@ -114,12 +114,13 @@ export function useReachOut(
   const promptWhat = promptIsEmail ? 'email address' : 'phone number';
 
   // "Request" hands off to the Assistant to ask the friend for the exact field
-  // that's missing (email vs phone) instead of typing it in ourselves.
+  // that's missing (email vs phone) instead of typing it in ourselves. This
+  // context is about the ONE missing field, so lock the picker to it.
   const requestMissingField = () => {
     if (!person) return;
     const field = promptIsEmail ? 'email' : 'phone';
     setPrompt(null);
-    startAssistant({ personId: person.id, presetFields: [field] });
+    startAssistant({ personId: person.id, presetFields: [field], lockFields: true });
   };
 
   const dialog = (

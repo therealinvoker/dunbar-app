@@ -25,6 +25,15 @@ export type StartAssistantOptions = {
   /** Pre-selected fields for a focused request (e.g. `['birthday']`). */
   presetFields?: InfoField[];
   /**
+   * Whether the `presetFields` LOCK the picker to exactly those fields (a
+   * read-only "Requesting" summary) versus merely pre-selecting them in the
+   * full, editable picker. Only meaningful alongside `presetFields`. Defaults
+   * to false — seed-but-editable — so e.g. the Insights ▸ Birthdays entry
+   * pre-checks birthday yet still lets the user add address/email/phone, while
+   * the Add-phone/email prompt passes `true` to lock to the one missing field.
+   */
+  lockFields?: boolean;
+  /**
    * Skip the first-run intro sheet (still records it as seen). Used by the
    * Today card, which already shows the explanation as its own body.
    */
@@ -32,7 +41,7 @@ export type StartAssistantOptions = {
 };
 
 /** What the Assistant will open with once intro + name gating clears. */
-type Target = { personId?: string; presetFields?: InfoField[] };
+type Target = { personId?: string; presetFields?: InfoField[]; lockFields?: boolean };
 
 /** Which gating step is currently on screen (idle = nothing showing). */
 type Phase = 'idle' | 'intro' | 'name';
@@ -71,7 +80,12 @@ export function useAssistant(): {
   const openRequestInfo = (t: Target) => {
     const params: Record<string, string> = {};
     if (t.personId) params.personId = t.personId;
-    if (t.presetFields && t.presetFields.length > 0) params.presetFields = t.presetFields.join(',');
+    if (t.presetFields && t.presetFields.length > 0) {
+      params.presetFields = t.presetFields.join(',');
+      // Only carry the lock flag when there's something to lock; a bare
+      // `lockFields` with no presets would have nothing to fix the picker to.
+      if (t.lockFields) params.lockFields = '1';
+    }
     router.push({ pathname: '/request-info', params });
   };
 
@@ -88,7 +102,11 @@ export function useAssistant(): {
   };
 
   const startAssistant = (opts: StartAssistantOptions = {}) => {
-    const t: Target = { personId: opts.personId, presetFields: opts.presetFields };
+    const t: Target = {
+      personId: opts.personId,
+      presetFields: opts.presetFields,
+      lockFields: opts.lockFields,
+    };
     if (!opts.skipIntro && shouldShowAssistantIntro(introFlag)) {
       setTarget(t);
       setPhase('intro');
