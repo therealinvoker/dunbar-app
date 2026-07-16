@@ -8,6 +8,7 @@ import {
   getUserContactId,
   linkMyContact,
   loadUserContactIdSync,
+  refreshLinkedContactCard,
   refreshLinkedContactName,
   setUserContactId,
   useLinkedContact,
@@ -28,6 +29,10 @@ jest.mock('expo-contacts/legacy', () => ({
     Nickname: 'nickname',
     PhoneNumbers: 'phoneNumbers',
     Emails: 'emails',
+    Addresses: 'addresses',
+    Birthday: 'birthday',
+    Image: 'image',
+    RawImage: 'rawImage',
   },
   requestPermissionsAsync: () => mockRequestPermissions(),
   presentContactPickerAsync: () => mockPresent(),
@@ -115,6 +120,40 @@ describe('linkMyContact', () => {
     expect(mockSetDisplayName).toHaveBeenCalledWith('Grace Hopper');
   });
 
+  it('should re-fetch the full contact by id (with the photo) and return it', async () => {
+    mockRequestPermissions.mockResolvedValue({ status: 'granted' });
+    // The picker returns a TRIMMED contact without image data...
+    mockPresent.mockResolvedValue(contact({ id: 'OS-99', name: 'Grace Hopper' }));
+    // ...so linkMyContact re-fetches the full contact, which carries the photo.
+    const full = contact({
+      id: 'OS-99',
+      name: 'Grace Hopper',
+      imageAvailable: true,
+      image: { uri: 'file:///caches/grace.jpg' },
+    });
+    mockGetById.mockResolvedValue(full);
+
+    const result = await linkMyContact();
+
+    expect(mockGetById).toHaveBeenCalledWith('OS-99', expect.arrayContaining(['image', 'rawImage']));
+    expect(result).toEqual({ status: 'linked', name: 'Grace Hopper', contact: full });
+  });
+
+  it('should fall back to the picked contact when the by-id re-fetch fails', async () => {
+    mockRequestPermissions.mockResolvedValue({ status: 'granted' });
+    mockPresent.mockResolvedValue(contact({ id: 'OS-99', name: 'Grace Hopper' }));
+    mockGetById.mockRejectedValue(new Error('read failed'));
+
+    const result = await linkMyContact();
+
+    expect(result).toEqual({
+      status: 'linked',
+      name: 'Grace Hopper',
+      contact: { id: 'OS-99', contactType: 'person', name: 'Grace Hopper' },
+    });
+    expect(getUserContactId()).toBe('OS-99');
+  });
+
   it('should report denied (with needsSettings) when permission is permanently denied', async () => {
     mockRequestPermissions.mockResolvedValue({ status: 'denied', canAskAgain: false });
 
@@ -185,6 +224,44 @@ describe('refreshLinkedContactName', () => {
     await refreshLinkedContactName();
 
     expect(mockSetDisplayName).not.toHaveBeenCalled();
+  });
+});
+
+describe('refreshLinkedContactCard', () => {
+  it('should return null and not read when no card is linked', async () => {
+    const result = await refreshLinkedContactCard();
+
+    expect(result).toBeNull();
+    expect(mockGetById).not.toHaveBeenCalled();
+  });
+
+  it('should re-fetch the full contact (with the photo) and return it', async () => {
+    setUserContactId('OS-42');
+    mockName.value = 'Grace Hopper';
+    const full = contact({
+      id: 'OS-42',
+      name: 'Grace Hopper',
+      imageAvailable: true,
+      image: { uri: 'file:///caches/grace.jpg' },
+    });
+    mockGetById.mockResolvedValue(full);
+
+    const result = await refreshLinkedContactCard();
+
+    expect(mockGetById).toHaveBeenCalledWith('OS-42', expect.arrayContaining(['image', 'rawImage']));
+    expect(result).toEqual(full);
+  });
+
+  it('should return null (keeping the name) when the contact is gone', async () => {
+    setUserContactId('OS-42');
+    mockName.value = 'Grace Hopper';
+    mockGetById.mockResolvedValue(undefined);
+
+    const result = await refreshLinkedContactCard();
+
+    expect(result).toBeNull();
+    expect(mockSetDisplayName).not.toHaveBeenCalled();
+    expect(getUserContactId()).toBe('OS-42');
   });
 });
 

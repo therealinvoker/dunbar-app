@@ -93,6 +93,27 @@ const REFRESH_FIELDS = [
   Contacts.Fields.Emails,
 ];
 
+// The FULL field set for populating the user's own profile from their card:
+// identity fields (for name assembly) plus every field the profile mirrors —
+// address, birthday, and the photo. The native picker returns a TRIMMED contact
+// without image data, so linking/refreshing must re-fetch the contact by id with
+// Image + RawImage explicitly requested to get the photo (mirrors the contact
+// importer, which fetches Fields.Image). Still omits Note (no entitlement).
+export const LINK_FIELDS = [
+  Contacts.Fields.Name,
+  Contacts.Fields.FirstName,
+  Contacts.Fields.MiddleName,
+  Contacts.Fields.LastName,
+  Contacts.Fields.Company,
+  Contacts.Fields.Nickname,
+  Contacts.Fields.PhoneNumbers,
+  Contacts.Fields.Emails,
+  Contacts.Fields.Addresses,
+  Contacts.Fields.Birthday,
+  Contacts.Fields.Image,
+  Contacts.Fields.RawImage,
+];
+
 /**
  * Re-read the linked contact by id and update the stored display name if it
  * changed. Best-effort and never throws: a missing/deleted contact (or a failed
@@ -117,6 +138,35 @@ export async function refreshLinkedContactName(): Promise<void> {
     emit();
   }
   if (changed) setUserDisplayName(name);
+}
+
+/**
+ * Re-read the linked contact by id with the FULL field set (including the photo)
+ * and keep the display name + `notFound` flag in sync exactly like
+ * {@link refreshLinkedContactName}, then hand the freshly-fetched contact back so
+ * the caller (the Profile modal's "Refresh from contact") can also re-apply the
+ * profile fields — phone/email/address/birthday/photo — from it. Best-effort and
+ * never throws: a missing/deleted contact returns `null` and raises `notFound`
+ * without clearing anything. No-ops (returns `null`) when no card is linked.
+ */
+export async function refreshLinkedContactCard(): Promise<Contacts.ExistingContact | null> {
+  const id = userContactId;
+  if (!id) return null;
+
+  let contact: Contacts.ExistingContact | undefined;
+  try {
+    contact = await Contacts.getContactByIdAsync(id, LINK_FIELDS);
+  } catch {
+    contact = undefined;
+  }
+
+  const { name, changed, notFound } = resolveLinkedName(contact ?? null, getUserDisplayName());
+  if (notFound !== contactNotFound) {
+    contactNotFound = notFound;
+    emit();
+  }
+  if (changed) setUserDisplayName(name);
+  return contact ?? null;
 }
 
 export type LinkContactResult =
@@ -162,10 +212,22 @@ export async function linkMyContact(): Promise<LinkContactResult> {
   }
   if (!contact) return { status: 'cancelled' };
 
-  const name = assembleContactName(contact);
-  setUserContactId(contact.id);
+  // The picker returns a TRIMMED contact without image data (and often without
+  // addresses/birthday), so re-fetch the full contact by id — explicitly
+  // requesting Image + RawImage — to get the photo the profile needs. Fall back
+  // to the picked contact if the by-id read fails, so linking still succeeds.
+  let full: Contacts.ExistingContact | undefined;
+  try {
+    full = await Contacts.getContactByIdAsync(contact.id, LINK_FIELDS);
+  } catch {
+    full = undefined;
+  }
+  const resolved = full ?? contact;
+
+  const name = assembleContactName(resolved);
+  setUserContactId(resolved.id);
   if (name) setUserDisplayName(name);
-  return { status: 'linked', name, contact };
+  return { status: 'linked', name, contact: resolved };
 }
 
 /**

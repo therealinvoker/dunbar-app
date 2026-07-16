@@ -5,7 +5,12 @@ import { getSettingSync, setSetting } from '@/data/repository';
 import { persistContactPhoto } from '@/lib/avatar-storage';
 import { contactToProfileFields } from '@/lib/incoming-contact';
 
-import { clearUserContactId, linkMyContact, type LinkContactResult } from './use-linked-contact';
+import {
+  clearUserContactId,
+  linkMyContact,
+  refreshLinkedContactCard,
+  type LinkContactResult,
+} from './use-linked-contact';
 
 /**
  * The user's own contact details, editable in the Settings ▸ Profile modal and
@@ -123,6 +128,18 @@ export async function linkMyContactCard(): Promise<LinkContactResult> {
     await applyContactToProfile(result.contact);
   }
   return result;
+}
+
+/**
+ * Refresh the linked contact card: re-read the linked contact by id with the
+ * full field set (including the photo) and re-apply every field it carries to
+ * the profile — phone/email/address/birthday and the localized photo — while the
+ * shared `refreshLinkedContactCard` keeps the display name + not-found flag in
+ * sync. No-ops when nothing is linked. Never throws.
+ */
+export async function refreshMyContactCard(): Promise<void> {
+  const contact = await refreshLinkedContactCard();
+  if (contact) await applyContactToProfile(contact);
 }
 
 /**

@@ -264,7 +264,13 @@ export function contactToProfileFields(contact: ExistingContact): ContactProfile
     contact.addresses?.find((a) => !!formatContactAddress(a)),
   );
   const birthday = contactBirthdayToInput(contact.birthday);
-  const photoUri = contact.imageAvailable ? contact.image?.uri?.trim() || undefined : undefined;
+  // Prefer the full-resolution rawImage (requested alongside Image on the by-id
+  // re-fetch), falling back to the thumbnail; `persistContactPhoto` localizes
+  // whichever we get. `imageAvailable` gates both — it's the flag iOS sets when
+  // the contact actually has a photo.
+  const photoUri = contact.imageAvailable
+    ? contact.rawImage?.uri?.trim() || contact.image?.uri?.trim() || undefined
+    : undefined;
   return { phone, email, mailingAddress, birthday, photoUri };
 }
 

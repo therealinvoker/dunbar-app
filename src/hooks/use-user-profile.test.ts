@@ -6,6 +6,7 @@ import {
   getUserProfile,
   linkMyContactCard,
   loadUserProfileSync,
+  refreshMyContactCard,
   setUserPhone,
   unlinkMyContactCard,
 } from './use-user-profile';
@@ -35,9 +36,11 @@ jest.mock('@/lib/avatar-storage', () => ({
 // them directly so this suite stays focused on the extended profile fields.
 const mockLinkMyContact = jest.fn();
 const mockClearUserContactId = jest.fn();
+const mockRefreshLinkedContactCard = jest.fn();
 jest.mock('./use-linked-contact', () => ({
   linkMyContact: (...args: unknown[]) => mockLinkMyContact(...args),
   clearUserContactId: (...args: unknown[]) => mockClearUserContactId(...args),
+  refreshLinkedContactCard: (...args: unknown[]) => mockRefreshLinkedContactCard(...args),
 }));
 
 const contact = (overrides: Partial<ExistingContact> = {}): ExistingContact =>
@@ -49,6 +52,7 @@ beforeEach(() => {
   mockPersist.mockReset();
   mockLinkMyContact.mockReset();
   mockClearUserContactId.mockReset();
+  mockRefreshLinkedContactCard.mockReset();
 });
 
 describe('user-profile store', () => {
@@ -136,6 +140,36 @@ describe('linkMyContactCard', () => {
 
     expect(result).toEqual({ status: 'cancelled' });
     expect(getUserProfile().email).toBe('');
+  });
+});
+
+describe('refreshMyContactCard', () => {
+  it('should re-apply the re-fetched contact (incl. the localized photo) to the profile', async () => {
+    mockPersist.mockResolvedValue('file:///contact-avatars/user.jpg');
+    mockRefreshLinkedContactCard.mockResolvedValue(
+      contact({
+        phoneNumbers: [{ number: '+1 604 555 0100', label: 'mobile' }],
+        imageAvailable: true,
+        rawImage: { uri: 'file:///raw-full.jpg' },
+      }),
+    );
+
+    await refreshMyContactCard();
+
+    const { phone, image } = getUserProfile();
+
+    expect(phone).toBe('+1 604 555 0100');
+    expect(mockPersist).toHaveBeenCalledWith('file:///raw-full.jpg', 'user');
+    expect(image).toBe('file:///contact-avatars/user.jpg');
+  });
+
+  it('should no-op when nothing is linked (no contact returned)', async () => {
+    mockRefreshLinkedContactCard.mockResolvedValue(null);
+
+    await refreshMyContactCard();
+
+    expect(mockPersist).not.toHaveBeenCalled();
+    expect(getUserProfile().phone).toBe('');
   });
 });
 

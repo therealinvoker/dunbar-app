@@ -1,7 +1,8 @@
-import * as Linking from 'expo-linking';
+import * as MailComposer from 'expo-mail-composer';
 import { useFocusEffect } from 'expo-router';
+import * as SMS from 'expo-sms';
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { Alert, Linking, Pressable, StyleSheet, TextInput, View } from 'react-native';
 
 import { Avatar } from '@/components/Avatar';
 import { Grabber } from '@/components/Grabber';
@@ -18,19 +19,22 @@ import { useUserDisplayName } from '@/hooks/use-user-display-name';
 import {
   getUserProfile,
   linkMyContactCard,
+  refreshMyContactCard,
   unlinkMyContactCard,
   useUserProfile,
 } from '@/hooks/use-user-profile';
 import { showSuccessToast } from '@/hooks/use-success-toast';
 import { getOrCreateAnonId } from '@/lib/analytics';
 import { formatBirthdayInput, parseBirthdayInput } from '@/lib/birthday-input';
-import { firstNameOf } from '@/lib/broadcast';
+import { firstNameOf, personalize } from '@/lib/broadcast';
 import { initialsFromName } from '@/lib/format';
 import {
   buildFriendUpdateUrl,
+  buildInfoRequestMessage,
   generateFriendUpdateToken,
   INFO_FIELD_ORDER,
   INFO_REQUEST_TTL_MS,
+  infoRequestSubject,
 } from '@/lib/info-request';
 import { mintInfoRequest } from '@/lib/info-request-sync';
 
@@ -39,9 +43,10 @@ import { mintInfoRequest } from '@/lib/info-request-sync';
  * `request-info` and the connection screens). Shows the user's own details —
  * avatar, name, phone, email, mailing address, birthday — all editable and
  * persisted. Linking the user's contact card auto-fills every field (including
- * the photo) and keeps the display name in sync; the "Test Update Information
- * Assistant" action mints a real friend-update request for every requestable
- * field and opens the resulting link so the user can preview the form.
+ * the photo) and keeps the display name in sync; the "Test Dunbar Assistant"
+ * action mints a real friend-update request and opens the native SMS/mail
+ * composer prefilled with the actual assistant message — addressed to the user
+ * themselves — so they receive exactly what their friends would.
  */
 export default function Profile() {
   const styles = useThemedStyles(makeStyles);
@@ -136,8 +141,11 @@ export default function Profile() {
   };
 
   const refreshContactCard = async () => {
-    await refreshLinkedContactName();
-    showSuccessToast('Name refreshed from contact');
+    // Re-fetch the full contact (including the photo) and re-apply every field
+    // to the profile — the on-change effects above pull the refreshed values
+    // into the editable drafts.
+    await refreshMyContactCard();
+    showSuccessToast('Refreshed from contact');
   };
 
   const unlinkContactCard = () => {
@@ -148,27 +156,89 @@ export default function Profile() {
 
   const hasName = name.trim().length > 0;
 
-  // Mint a REAL friend-update request for every requestable field, then open the
-  // resulting link so the user can preview/fill the form themselves. The mint is
-  // best-effort (a no-op while the backend is dormant) and never blocks the open.
+  // Best-effort degrade for the Simulator (no Messages/Mail app): open the
+  // sms:/mailto: scheme with the body/subject baked into the query, matching how
+  // use-reach-out falls back off expo-sms/expo-mail-composer. Warns rather than
+  // silently failing when nothing can handle the scheme.
+  const openViaScheme = async (scheme: 'sms' | 'mailto', value: string, body: string) => {
+    const query =
+      scheme === 'mailto'
+        ? `?subject=${encodeURIComponent(infoRequestSubject(name))}&body=${encodeURIComponent(body)}`
+        : `?body=${encodeURIComponent(body)}`;
+    const url = `${scheme}:${value}${query}`;
+    const ok = await Linking.canOpenURL(url).catch(() => false);
+    if (!ok) {
+      Alert.alert("Messaging isn't available here", 'Try this on a real device.');
+      return;
+    }
+    await Linking.openURL(url).catch(() => {});
+  };
+
+  // Compose a REAL assistant information-request — the same templated message a
+  // friend receives, personalized with the user's own first name and carrying a
+  // freshly-minted request link — and open the native composer prefilled with it,
+  // addressed to the user's OWN phone/email so it's a self-test they actually
+  // receive. Prefers SMS (expo-sms) when a phone is on file, else email
+  // (expo-mail-composer); with neither, opens a composer with no recipient so the
+  // user can enter one. The mint is best-effort (a no-op while the backend is
+  // dormant) and never blocks the composer.
   const runTestAssistant = async () => {
     if (testing) return;
     setTesting(true);
-    const token = generateFriendUpdateToken();
-    const expiresAt = Date.now() + INFO_REQUEST_TTL_MS;
-    const link = buildFriendUpdateUrl(token);
-    const ownerRef = await getOrCreateAnonId().catch(() => '');
-    await mintInfoRequest({
-      token,
-      ownerRef,
-      requesterName: name,
-      firstName: firstNameOf(name),
-      knownName: name,
-      fields: INFO_FIELD_ORDER,
-      expiresAt,
-    }).catch(() => {});
-    await Linking.openURL(link).catch(() => {});
-    setTesting(false);
+    try {
+      const token = generateFriendUpdateToken();
+      const expiresAt = Date.now() + INFO_REQUEST_TTL_MS;
+      const link = buildFriendUpdateUrl(token);
+      const ownerRef = await getOrCreateAnonId().catch(() => '');
+      await mintInfoRequest({
+        token,
+        ownerRef,
+        requesterName: name,
+        firstName: firstNameOf(name),
+        knownName: name,
+        fields: INFO_FIELD_ORDER,
+        expiresAt,
+      }).catch(() => {});
+
+      const body = personalize(
+        buildInfoRequestMessage({ userName: name, fields: INFO_FIELD_ORDER, link }),
+        name,
+      );
+
+      const phone = profile.phone.trim();
+      const email = profile.email.trim();
+
+      if (phone) {
+        const available = await SMS.isAvailableAsync().catch(() => false);
+        if (available) await SMS.sendSMSAsync([phone], body).catch(() => {});
+        else await openViaScheme('sms', phone, body);
+      } else if (email) {
+        const available = await MailComposer.isAvailableAsync().catch(() => false);
+        if (available)
+          await MailComposer.composeAsync({
+            recipients: [email],
+            subject: infoRequestSubject(name),
+            body,
+          }).catch(() => {});
+        else await openViaScheme('mailto', email, body);
+      } else {
+        // No self contact detail on file — open a composer with no recipient so
+        // the user can type one in, preferring SMS then email.
+        const smsAvailable = await SMS.isAvailableAsync().catch(() => false);
+        if (smsAvailable) {
+          await SMS.sendSMSAsync([], body).catch(() => {});
+        } else {
+          const mailAvailable = await MailComposer.isAvailableAsync().catch(() => false);
+          if (mailAvailable)
+            await MailComposer.composeAsync({ subject: infoRequestSubject(name), body }).catch(
+              () => {},
+            );
+          else await openViaScheme('sms', '', body);
+        }
+      }
+    } finally {
+      setTesting(false);
+    }
   };
 
   return (
@@ -316,15 +386,13 @@ export default function Profile() {
           onPress={runTestAssistant}
           disabled={!hasName || testing}
           accessibilityRole="button"
-          accessibilityLabel="Test Update Information Assistant"
+          accessibilityLabel="Test Dunbar Assistant"
           style={[styles.testBtn, (!hasName || testing) && styles.testBtnDisabled]}>
-          <Body style={styles.testBtnText}>
-            {testing ? 'Opening…' : 'Test Update Information Assistant'}
-          </Body>
+          <Body style={styles.testBtnText}>{testing ? 'Opening…' : 'Test Dunbar Assistant'}</Body>
         </Pressable>
         <Muted style={styles.testHint}>
           {hasName
-            ? 'Opens a live friend-update form for every field so you can preview what your friends see.'
+            ? 'Sends the real assistant message — with a live update link — to yourself, so you can see exactly what your friends receive.'
             : 'Add your name first so the assistant can sign the request.'}
         </Muted>
       </Screen>

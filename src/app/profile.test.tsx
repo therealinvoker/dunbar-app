@@ -1,5 +1,4 @@
 /// <reference types="jest" />
-import * as Linking from 'expo-linking';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
@@ -14,7 +13,22 @@ jest.mock('expo-router', () => ({
   useFocusEffect: () => {},
 }));
 
-jest.mock('expo-linking', () => ({ openURL: jest.fn().mockResolvedValue(true) }));
+// The Test button now opens a native composer (SMS preferred, else Mail) instead
+// of a browser link, so drive those directly.
+const mockSmsAvailable = jest.fn();
+const mockSendSMS = jest.fn();
+jest.mock('expo-sms', () => ({
+  isAvailableAsync: () => mockSmsAvailable(),
+  sendSMSAsync: (...args: unknown[]) => mockSendSMS(...args),
+}));
+
+const mockMailAvailable = jest.fn();
+const mockCompose = jest.fn();
+jest.mock('expo-mail-composer', () => ({
+  isAvailableAsync: () => mockMailAvailable(),
+  composeAsync: (...args: unknown[]) => mockCompose(...args),
+  MailComposerStatus: { SENT: 'sent', SAVED: 'saved', CANCELLED: 'cancelled' },
+}));
 
 const mockName = { value: 'Alex Rivera' };
 jest.mock('@/hooks/use-user-display-name', () => ({
@@ -86,7 +100,10 @@ beforeEach(() => {
   mockLinkMyContactCard.mockReset();
   mockUnlinkMyContactCard.mockReset();
   mockMint.mockClear();
-  (Linking.openURL as jest.Mock).mockClear();
+  mockSmsAvailable.mockReset().mockResolvedValue(true);
+  mockSendSMS.mockReset().mockResolvedValue({ result: 'sent' });
+  mockMailAvailable.mockReset().mockResolvedValue(true);
+  mockCompose.mockReset().mockResolvedValue({ status: 'sent' });
 });
 
 describe('Profile modal', () => {
@@ -140,25 +157,58 @@ describe('Profile modal', () => {
     expect(mockUnlinkMyContactCard).toHaveBeenCalledTimes(1);
   });
 
-  it('should mint a request for every field and open the friend-update link on Test', async () => {
+  it('should mint a request and text the assistant message to the user on Test', async () => {
+    mockProfile.phone = '+1 604 555 0100';
     const tree = render();
 
     await act(async () => {
-      buttonByLabel(tree, 'Test Update Information Assistant').props.onPress();
+      buttonByLabel(tree, 'Test Dunbar Assistant').props.onPress();
     });
 
     const mintArgs = mockMint.mock.calls[0][0];
     expect(mintArgs.fields).toEqual(['mailing_address', 'birthday', 'email', 'phone']);
     expect(mintArgs.requesterName).toBe('Alex Rivera');
     expect(mintArgs.knownName).toBe('Alex Rivera');
-    expect(Linking.openURL).toHaveBeenCalledWith(expect.stringContaining('/friend-update/'));
+
+    const [recipients, body] = mockSendSMS.mock.calls[0];
+    expect(recipients).toEqual(['+1 604 555 0100']);
+    expect(body).toContain("assistant Dunbar");
+    expect(body).toContain('/friend-update/');
+    // Personalized with the user's OWN first name — it's a self-test.
+    expect(body).toContain('Hi Alex,');
+    expect(mockCompose).not.toHaveBeenCalled();
+  });
+
+  it('should email the assistant message to the user when only an email is on file', async () => {
+    mockProfile.email = 'me@example.com';
+    const tree = render();
+
+    await act(async () => {
+      buttonByLabel(tree, 'Test Dunbar Assistant').props.onPress();
+    });
+
+    const composeArgs = mockCompose.mock.calls[0][0];
+    expect(composeArgs.recipients).toEqual(['me@example.com']);
+    expect(composeArgs.body).toContain('/friend-update/');
+    expect(mockSendSMS).not.toHaveBeenCalled();
+  });
+
+  it('should open a composer with no recipient when the user has no phone or email', async () => {
+    const tree = render();
+
+    await act(async () => {
+      buttonByLabel(tree, 'Test Dunbar Assistant').props.onPress();
+    });
+
+    const [recipients] = mockSendSMS.mock.calls[0];
+    expect(recipients).toEqual([]);
   });
 
   it('should disable the Test action until a name is set', () => {
     mockName.value = '';
     const tree = render();
 
-    const test = buttonByLabel(tree, 'Test Update Information Assistant');
+    const test = buttonByLabel(tree, 'Test Dunbar Assistant');
 
     expect(test.props.disabled).toBe(true);
   });
