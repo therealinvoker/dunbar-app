@@ -16,6 +16,35 @@ jest.mock('@/components/InputDialog', () => ({
   },
 }));
 
+// Capture the conversation-starter picker's props so tests can drive a starter
+// selection without rendering the real, theme-backed sheet.
+const mockStarterPicker = { props: null as Record<string, any> | null };
+jest.mock('@/components/ConversationStarterPicker', () => ({
+  ConversationStarterPicker: (props: Record<string, any>) => {
+    mockStarterPicker.props = props;
+    return null;
+  },
+}));
+
+// Native composers used by the starter path — stubbed to a successful send so
+// the touchpoint-logging + prefilled-body assertions are deterministic.
+const mockSendSMS = jest.fn((_recipients: string[], _body: string) =>
+  Promise.resolve({ result: 'sent' as const }),
+);
+jest.mock('expo-sms', () => ({
+  isAvailableAsync: jest.fn(() => Promise.resolve(true)),
+  sendSMSAsync: (recipients: string[], body: string) => mockSendSMS(recipients, body),
+}));
+
+const mockComposeMail = jest.fn((_opts: Record<string, unknown>) =>
+  Promise.resolve({ status: 'sent' }),
+);
+jest.mock('expo-mail-composer', () => ({
+  isAvailableAsync: jest.fn(() => Promise.resolve(true)),
+  composeAsync: (opts: Record<string, unknown>) => mockComposeMail(opts),
+  MailComposerStatus: { SENT: 'sent', SAVED: 'saved', CANCELLED: 'cancelled' },
+}));
+
 const mockPush = jest.fn();
 jest.mock('expo-router', () => ({
   useRouter: () => ({ push: (args: unknown) => mockPush(args) }),
@@ -75,6 +104,7 @@ function mountHook(person: Person | undefined): { api: () => Api } {
 describe('useReachOut', () => {
   beforeEach(() => {
     mockDialog.props = null;
+    mockStarterPicker.props = null;
     // jest-expo's Linking mock persists its call log across tests, so clear all
     // mock state before re-establishing the spies for a clean slate.
     jest.clearAllMocks();
@@ -181,6 +211,65 @@ describe('useReachOut', () => {
       lockFields: true,
     });
     expect(mockSetContactDetail).not.toHaveBeenCalled();
+  });
+
+  it('should open the starter picker and text a personalized starter on selection', async () => {
+    const { api } = mountHook(basePerson);
+
+    act(() => {
+      api().reachOutStarter('text');
+    });
+
+    expect(mockStarterPicker.props?.visible).toBe(true);
+
+    await act(async () => {
+      mockStarterPicker.props?.onSelect('Hey {firstname}, thinking of you…');
+    });
+
+    expect(mockSendSMS).toHaveBeenCalledWith(['5551234567'], 'Hey Jane, thinking of you…');
+    expect(mockAddTouchpoint).toHaveBeenCalledWith('p1', 'text');
+    expect(mockStarterPicker.props?.visible).toBe(false);
+  });
+
+  it('should email a personalized starter when the starter channel is email', async () => {
+    const withEmail: Person = { ...basePerson, email: 'jane@example.com' };
+    const { api } = mountHook(withEmail);
+
+    act(() => {
+      api().reachOutStarter('email');
+    });
+
+    await act(async () => {
+      mockStarterPicker.props?.onSelect('Congrats {firstname}!');
+    });
+
+    expect(mockComposeMail).toHaveBeenCalledWith({
+      recipients: ['jane@example.com'],
+      body: 'Congrats Jane!',
+    });
+    expect(mockAddTouchpoint).toHaveBeenCalledWith('p1', 'email');
+  });
+
+  it('should prompt for a missing number then text the chosen starter once saved', async () => {
+    const { api } = mountHook({ ...basePerson, phone: undefined });
+
+    act(() => {
+      api().reachOutStarter('text');
+    });
+
+    await act(async () => {
+      mockStarterPicker.props?.onSelect('Long time no talk…');
+    });
+
+    expect(mockDialog.props?.visible).toBe(true);
+    expect(mockSendSMS).not.toHaveBeenCalled();
+
+    await act(async () => {
+      mockDialog.props?.onSubmit('5559998888');
+    });
+
+    expect(mockSetContactDetail).toHaveBeenCalledWith('p1', 'phone', '5559998888');
+    expect(mockSendSMS).toHaveBeenCalledWith(['5559998888'], 'Long time no talk…');
   });
 
   it('should ask the Assistant for a missing email when Request is tapped from an email prompt', () => {

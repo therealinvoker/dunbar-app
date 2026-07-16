@@ -48,7 +48,12 @@ jest.mock('@/data/repository', () => ({
 
 // Reach-out is exercised in its own hook test; here it's inert.
 jest.mock('@/hooks/use-reach-out', () => ({
-  useReachOut: () => ({ reachOut: jest.fn(), reachOutCompose: jest.fn(), dialog: null }),
+  useReachOut: () => ({
+    reachOut: jest.fn(),
+    reachOutCompose: jest.fn(),
+    reachOutStarter: jest.fn(),
+    dialog: null,
+  }),
 }));
 
 // The Assistant launcher has its own hook test; keep it inert here.

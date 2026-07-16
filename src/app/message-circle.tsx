@@ -5,6 +5,7 @@ import * as SMS from 'expo-sms';
 import { useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Image, Pressable, StyleSheet, TextInput, View } from 'react-native';
 
+import { ConversationStarterPicker } from '@/components/ConversationStarterPicker';
 import { Grabber } from '@/components/Grabber';
 import { Screen } from '@/components/Screen';
 import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
@@ -79,6 +80,7 @@ export default function MessageCircle() {
   const [message, setMessage] = useState('');
   const [subject, setSubject] = useState('');
   const [image, setImage] = useState<PhotoAsset | null>(null);
+  const [starterVisible, setStarterVisible] = useState(false);
 
   const [phase, setPhase] = useState<Phase>('compose');
   const [progress, setProgress] = useState(0);
@@ -95,6 +97,15 @@ export default function MessageCircle() {
   const insertFirstName = () => {
     // Append the literal token; personalize() swaps every occurrence per member.
     setMessage((m) => (m.length === 0 || m.endsWith(' ') ? m : `${m} `) + FIRST_NAME_TOKEN);
+  };
+
+  // A picked starter becomes the message body. The RAW template is kept (its
+  // `{firstname}` token intact) so each member is personalized at send time via
+  // personalize(), exactly like a hand-typed token. Appends when the user has
+  // already started typing rather than clobbering their draft.
+  const applyStarter = (template: string) => {
+    setStarterVisible(false);
+    setMessage((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${template}` : template));
   };
 
   // Append the referral-tagged invite link + blurb (shared across every member;
@@ -266,6 +277,13 @@ export default function MessageCircle() {
                 <Eyebrow style={styles.label}>Message</Eyebrow>
                 <View style={styles.chipRow}>
                   <Pressable
+                    onPress={() => setStarterVisible(true)}
+                    accessibilityRole="button"
+                    accessibilityLabel="Pick a conversation starter"
+                    style={styles.chip}>
+                    <Body style={styles.chipText}>✦ Starter</Body>
+                  </Pressable>
+                  <Pressable
                     onPress={insertFirstName}
                     accessibilityRole="button"
                     accessibilityLabel="Insert first name token"
@@ -382,6 +400,12 @@ export default function MessageCircle() {
           </>
         ) : null}
       </Screen>
+
+      <ConversationStarterPicker
+        visible={starterVisible}
+        onSelect={applyStarter}
+        onCancel={() => setStarterVisible(false)}
+      />
     </View>
   );
 }

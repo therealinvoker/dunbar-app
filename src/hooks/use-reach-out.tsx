@@ -1,21 +1,31 @@
+import * as MailComposer from 'expo-mail-composer';
 import { useRouter } from 'expo-router';
-import { useState } from 'react';
+import * as SMS from 'expo-sms';
+import { useRef, useState } from 'react';
 import { Alert, Linking } from 'react-native';
 
+import { ConversationStarterPicker } from '@/components/ConversationStarterPicker';
 import { InputDialog } from '@/components/InputDialog';
 import { addTouchpoint, setContactDetail } from '@/data/repository';
 import type { Person } from '@/data/types';
 import { useAssistant } from '@/hooks/use-assistant';
+import { smsResultCountsAsSent } from '@/lib/composer-result';
+import { personalizeStarter } from '@/lib/conversation-starters';
 
 /** Channels that hand off to a native composer (Messages / dialer / Mail). */
 export type ReachChannel = 'text' | 'call' | 'email';
 
+/** The two channels a conversation starter can be sent through. */
+type StarterChannel = 'text' | 'email';
+
 /**
  * How a reach-out was invoked. `native` hands text off to the OS Messages app
- * (like call/email); `compose` opens the in-app text+image composer instead.
- * Only `text` distinguishes the two — call/email are always `native`.
+ * (like call/email); `compose` opens the in-app text+image composer instead;
+ * `starter` opens the native composer prefilled with a chosen conversation
+ * starter. Only `text` distinguishes native vs compose — call/email are always
+ * `native` — while `starter` applies to text + email.
  */
-type ReachMode = 'native' | 'compose';
+type ReachMode = 'native' | 'compose' | 'starter';
 
 const urlFor = (channel: ReachChannel, value: string) =>
   channel === 'text' ? `sms:${value}` : channel === 'call' ? `tel:${value}` : `mailto:${value}`;
@@ -44,6 +54,12 @@ export function useReachOut(
   // capture it (works on iOS + Android, unlike Alert.prompt). We remember the
   // requested `mode` so saving resumes to the same path (native vs composer).
   const [prompt, setPrompt] = useState<{ channel: ReachChannel; mode: ReachMode } | null>(null);
+  // Which channel a picked conversation starter should open (drives the picker's
+  // visibility); null when the picker is closed.
+  const [starterChannel, setStarterChannel] = useState<StarterChannel | null>(null);
+  // Holds the personalized starter body across the "add a missing number/email"
+  // prompt, so saving the detail can resume straight into the prefilled composer.
+  const starterBodyRef = useRef('');
 
   const logTouchpoint = (channel: ReachChannel) => {
     if (!person) return;
@@ -68,6 +84,41 @@ export function useReachOut(
     if (opened) logTouchpoint(channel);
   };
 
+  // Open the native composer PREFILLED with a starter body. Uses expo-sms /
+  // expo-mail-composer (already in the native build) so the body reliably lands
+  // in the composer; logs the touchpoint only on a real send. Degrades to the
+  // sms:/mailto handoff when the composer isn't available (e.g. Simulator),
+  // warning the user rather than silently failing.
+  const openComposerWithBody = async (channel: StarterChannel, value: string, body: string) => {
+    if (!person) return;
+    if (channel === 'text') {
+      const available = await SMS.isAvailableAsync().catch(() => false);
+      if (!available) {
+        void openViaLinking('text', value);
+        return;
+      }
+      const { result } = await SMS.sendSMSAsync([value], body).catch(() => ({
+        result: 'error' as const,
+      }));
+      if (smsResultCountsAsSent(result)) logTouchpoint('text');
+      return;
+    }
+    const available = await MailComposer.isAvailableAsync().catch(() => false);
+    if (!available) {
+      Alert.alert("Email isn't available here", 'Try this on a real device.');
+      return;
+    }
+    const { status } = await MailComposer.composeAsync({ recipients: [value], body }).catch(() => ({
+      status: MailComposer.MailComposerStatus.CANCELLED,
+    }));
+    if (
+      status === MailComposer.MailComposerStatus.SENT ||
+      status === MailComposer.MailComposerStatus.SAVED
+    ) {
+      logTouchpoint('email');
+    }
+  };
+
   // The `compose` path opens the in-app "pre-text" compose sheet
   // (`/message-person`) instead of the empty native SMS composer, so the user
   // can write a message and PRE-attach a photo before iOS presents the Messages
@@ -78,10 +129,17 @@ export function useReachOut(
     router.push({ pathname: '/message-person', params: { id: person.id } });
   };
 
-  const openAndLog = (channel: ReachChannel, value: string, mode: ReachMode) =>
-    channel === 'text' && mode === 'compose'
-      ? openTextComposer()
-      : void openViaLinking(channel, value);
+  const openAndLog = (channel: ReachChannel, value: string, mode: ReachMode) => {
+    if (mode === 'starter' && (channel === 'text' || channel === 'email')) {
+      void openComposerWithBody(channel, value, starterBodyRef.current);
+      return;
+    }
+    if (channel === 'text' && mode === 'compose') {
+      openTextComposer();
+      return;
+    }
+    void openViaLinking(channel, value);
+  };
 
   // Hand off using the person's saved contact detail (native SMS/dialer/Mail,
   // or the in-app composer for `compose`), logging the touchpoint on a
@@ -101,6 +159,32 @@ export function useReachOut(
   const reachOut = (channel: ReachChannel) => reach(channel, 'native');
   // Long-press: text opens the in-app text+image composer instead.
   const reachOutCompose = (channel: ReachChannel) => reach(channel, 'compose');
+
+  // Open the conversation-starter picker. The channel defaults to text when the
+  // person has a phone, else email — so a single entry point works for both.
+  const reachOutStarter = (channel?: StarterChannel) => {
+    if (!person) return;
+    const resolved = channel ?? (person.phone ? 'text' : person.email ? 'email' : 'text');
+    setStarterChannel(resolved);
+  };
+
+  // A starter was chosen: personalize it for this person and open the matching
+  // native composer prefilled with it (prompting for a missing number/email
+  // first, then resuming). Message-all handles its own token substitution, so
+  // this single-contact path resolves `{firstname}` up front.
+  const handleStarterSelect = (template: string) => {
+    const channel = starterChannel;
+    setStarterChannel(null);
+    if (!channel || !person) return;
+    const body = personalizeStarter(template, person.name);
+    const value = channel === 'email' ? person.email : person.phone;
+    if (value) {
+      void openComposerWithBody(channel, value, body);
+      return;
+    }
+    starterBodyRef.current = body;
+    setPrompt({ channel, mode: 'starter' });
+  };
 
   const savePromptValue = (value: string) => {
     if (!prompt || !person) return;
@@ -137,9 +221,14 @@ export function useReachOut(
         onCancel={() => setPrompt(null)}
         onSubmit={savePromptValue}
       />
+      <ConversationStarterPicker
+        visible={starterChannel !== null}
+        onSelect={handleStarterSelect}
+        onCancel={() => setStarterChannel(null)}
+      />
       {assistantDialog}
     </>
   );
 
-  return { reachOut, reachOutCompose, dialog };
+  return { reachOut, reachOutCompose, reachOutStarter, dialog };
 }
