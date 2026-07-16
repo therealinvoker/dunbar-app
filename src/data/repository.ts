@@ -105,10 +105,11 @@ const CHANNEL_MAP: Record<Channel, ChannelMeta> = {
 /**
  * The neutral touchpoint a Today-deck Skip records. It resets the rhythm anchor
  * (so the person de-stales and resurfaces on their own cadence) but is NOT a
- * reach-out: every engagement query filters it out by `source` so it never
- * counts toward reach-outs, in-person meetings, reps, closeness score, or the
- * visible history/timeline. `kind: 'Skipped'` (never `'Met up'`) also keeps it
- * out of the in-person meeting count on its own.
+ * reach-out: every engagement/stat query filters it out by `source` so it never
+ * counts toward reach-outs, in-person meetings, reps, or closeness score. It IS
+ * shown in the person's own timeline (a muted "Skipped · rhythm reset" row) so
+ * the reset is visible. `kind: 'Skipped'` (never `'Met up'`) also keeps it out
+ * of the in-person meeting count on its own.
  */
 export const SKIP_TOUCHPOINT_KIND = 'Skipped' as const;
 export const SKIP_TOUCHPOINT_SOURCE = 'skip' as const;
@@ -144,9 +145,11 @@ export function rowToPerson(
   const intervalDays = cadenceDays[row.circle];
   // Placeholder anchors (importer stamped `now` with no real contact date) get a
   // deterministic phase so same-day batches fan out across the interval instead
-  // of clustering. Real anchors keep phase 0. Computed at read time so it
-  // re-spreads automatically when the circle/interval later changes.
-  const phase = row.contactAnchorReal ? 0 : hashUnit(row.id);
+  // of clustering. A clean-reset anchor (real contact OR a neutral Skip) keeps
+  // phase 0. Keyed off `anchorPhaseZero` — NOT `contactAnchorReal` — so a Skip
+  // resets the rhythm cleanly without counting as a real contact. Computed at
+  // read time so it re-spreads automatically when the circle/interval changes.
+  const phase = row.anchorPhaseZero ? 0 : hashUnit(row.id);
   const rhythmInput = {
     circle: row.circle,
     cadence: row.cadence,
@@ -168,6 +171,9 @@ export function rowToPerson(
     photoUri: row.photoUri ?? undefined,
     lastContactDays,
     lastContactAt: row.lastContactAt,
+    // The true add date — drives the "Added Nd ago" label so a Skip bumping
+    // `lastContactAt` forward can never masquerade as a recent add.
+    createdAt: row.createdAt,
     // Placeholder import stamps (contactAnchorReal = 0) drive the "Added Nd ago"
     // display; a real logged/calendar contact keeps the literal "Last contact".
     hasRealContact: !!row.contactAnchorReal,
@@ -399,17 +405,14 @@ export async function getPerson(id: string): Promise<Person | undefined> {
   const now = Date.now();
   const row = db.select().from(schema.people).where(eq(schema.people.id, id)).get();
   if (!row) return undefined;
-  // Neutral Skip touchpoints reset the clock but are NOT real contacts, so they
-  // never appear in the visible history/timeline.
+  // The person's OWN timeline shows everything, including neutral Skip
+  // touchpoints — surfacing the "Skipped · rhythm reset" makes the reset visible
+  // instead of a silent, invisible clock bump. Skips remain excluded from every
+  // stat/rep/scoring query (see `recordSkip`); only this per-person view shows them.
   const tps = db
     .select()
     .from(schema.touchpoints)
-    .where(
-      and(
-        eq(schema.touchpoints.personId, id),
-        ne(schema.touchpoints.source, SKIP_TOUCHPOINT_SOURCE),
-      ),
-    )
+    .where(eq(schema.touchpoints.personId, id))
     .orderBy(desc(schema.touchpoints.occurredAt))
     .all();
   return { ...rowToPerson(row, now), touchpoints: tps.map((t) => rowToTouchpoint(t, now)) };
@@ -449,19 +452,23 @@ export async function listDrifting(): Promise<Person[]> {
 /**
  * Record a Today-deck "Skip" as a NEUTRAL touchpoint that resets the person's
  * rhythm clock without counting as engagement. It writes a `Skipped` touchpoint
- * (source `skip`) dated now and re-anchors the person to now (a real, deliberate
- * anchor — `contactAnchorReal = 1` — so their rhythm phase stays 0 and progress
- * resets cleanly to 0), clearing the stale status note. Result: the person
- * de-stales (their card reads "today"), drops out of the Today nudges / drifting
- * / daily notification, and resurfaces naturally once their OWN per-circle
- * cadence interval elapses — NOT a flat 14 days, and never permanently hidden.
+ * (source `skip`) dated now and re-anchors the person to now with
+ * `anchorPhaseZero = 1` (so their rhythm phase stays 0 and progress resets
+ * cleanly to 0) while keeping `contactAnchorReal = 0` — a Skip is NOT a real
+ * contact, so the person keeps the "Added …" label (dated from `createdAt`, not
+ * the bumped anchor) instead of a false "Last connected …". The stale status
+ * note is cleared. Result: the person de-stales (progress 0), drops out of the
+ * Today nudges / drifting / daily notification, and resurfaces naturally once
+ * their OWN per-circle cadence interval elapses — NOT a flat 14 days, and never
+ * permanently hidden.
  *
  * A Skip is explicitly NOT a reach-out: it bumps no rep counter, and every
- * engagement query filters the `skip` source out (reach-out count, in-person
- * meetings, closeness score, visible history), so it changes nothing but the
- * clock. It also does NOT drive the Today "Reached out ✓" celebrate — the deck
- * retires a skipped card via its `actioned`/baseline path, never the success
- * state (which is only for real reach-outs).
+ * engagement/stat query filters the `skip` source out (reach-out count,
+ * in-person meetings, closeness score, top-interaction ranking), so it changes
+ * nothing but the clock. It IS surfaced in the person's own timeline (as a muted
+ * "Skipped · rhythm reset" row) so the reset is visible. It also does NOT drive
+ * the Today "Reached out ✓" celebrate — the deck retires a skipped card via its
+ * `actioned`/baseline path, never the success state (only for real reach-outs).
  */
 export async function recordSkip(personId: string): Promise<void> {
   if (!db) return;
@@ -480,10 +487,13 @@ export async function recordSkip(personId: string): Promise<void> {
   db.update(schema.people)
     .set({
       lastContactAt: now,
-      // A Skip is a deliberate anchor reset at a known time, not a placeholder
-      // import stamp — so mark it real to keep the rhythm phase at 0 (clean
-      // reset). It bumps NO rep counter and logs a non-engagement touchpoint.
-      contactAnchorReal: 1,
+      // A Skip is a deliberate rhythm reset, so pin the phase to 0
+      // (`anchorPhaseZero = 1`) — but it is NOT a real contact, so keep
+      // `contactAnchorReal = 0`. That resets progress to 0 while preserving the
+      // "Added …" label (a Skip must never read as "Last connected …"). It bumps
+      // NO rep counter and logs a non-engagement touchpoint.
+      contactAnchorReal: 0,
+      anchorPhaseZero: 1,
       note: null,
       noteTone: null,
     })
@@ -884,8 +894,10 @@ export async function addTouchpoint(personId: string, channel: Channel): Promise
   db.update(schema.people)
     .set({
       lastContactAt: now,
-      // A logged reach-out is a real contact date, not a placeholder import stamp.
+      // A logged reach-out is a real contact date, not a placeholder import
+      // stamp — mark it real AND pin the phase to 0 (clean reset).
       contactAnchorReal: 1,
+      anchorPhaseZero: 1,
       note: null,
       noteTone: null,
       repsTexts:
@@ -1543,6 +1555,9 @@ export async function importSpreadsheetPeople(
                 messageCount: nextMessageCount,
                 lastContactAt: nextLastContact,
                 contactAnchorReal: nextAnchorReal,
+                // Keep the phase anchor in lock-step with the real-contact flag
+                // so real-dated imports keep phase 0, placeholders stay staggered.
+                anchorPhaseZero: nextAnchorReal,
                 email: nextEmail,
                 phone: nextPhone,
               })
@@ -1578,6 +1593,8 @@ export async function importSpreadsheetPeople(
             inContacts: 1,
             lastContactAt: insertLastContact,
             contactAnchorReal: insertAnchorReal,
+            // Real-dated imports keep phase 0; placeholder stamps stay staggered.
+            anchorPhaseZero: insertAnchorReal,
             source: 'import',
             createdAt: now,
           })
@@ -1774,7 +1791,9 @@ export async function recomputeCalendarPeople(emails: string[]): Promise<void> {
       .set({
         repsInPerson: total,
         lastContactAt: Number(agg?.last ?? Date.now()),
+        // A real meeting is a real contact — mark it real AND pin phase to 0.
         contactAnchorReal: 1,
+        anchorPhaseZero: 1,
       })
       .where(and(eq(schema.people.id, id), eq(schema.people.source, 'calendar')))
       .run();
@@ -1985,6 +2004,8 @@ function mergedFields(canon: PersonRow, p: PersonRow): Partial<PersonRow> {
     messageCount: Math.max(canon.messageCount, p.messageCount),
     lastContactAt: Math.max(canon.lastContactAt, p.lastContactAt),
     contactAnchorReal: canon.contactAnchorReal || p.contactAnchorReal ? 1 : 0,
+    // A clean-reset anchor on either side survives the merge (phase 0 wins).
+    anchorPhaseZero: canon.anchorPhaseZero || p.anchorPhaseZero ? 1 : 0,
     inContacts: canon.inContacts || p.inContacts ? 1 : 0,
     circleLocked: canon.circleLocked || p.circleLocked ? 1 : 0,
     // A merge must never resurface a permanently-removed person: if either
@@ -3111,6 +3132,98 @@ export function deleteNumericOnlyNamePeople(): number {
   return ids.length;
 }
 
+/**
+ * One-time correction for installs where a Skip masqueraded as a real contact.
+ * Before the anchor decoupling, `recordSkip` set `contact_anchor_real = 1`, so a
+ * person who was skipped but never REALLY contacted rendered a false "Last
+ * connected …" while the Skip itself was hidden. Flip those rows to the new
+ * model: `contact_anchor_real = 0` (a Skip is not a real contact) and
+ * `anchor_phase_zero = 1` (rhythm still resets cleanly). `lastContactAt` is left
+ * untouched — it IS the rhythm anchor.
+ *
+ * Targets ONLY people who have a `skip` touchpoint, NO non-skip touchpoint, and
+ * are still flagged real — so legitimately-contacted people are never touched.
+ * Idempotent: the update is guarded on `contact_anchor_real = 1`, so once a row
+ * is flipped it no longer matches and re-runs on every launch are cheap no-ops.
+ * Returns the number of rows corrected.
+ */
+/**
+ * Pure decision for `correctSkipMasqueradeAnchors`: the person ids to correct —
+ * those with a skip touchpoint, NO non-skip touchpoint, and STILL flagged as a
+ * real contact. De-duplicated, first-seen order. Idempotent by construction:
+ * pass the CURRENT still-real set, so once a row is flipped to
+ * `contactAnchorReal = 0` it drops out of `stillRealIds` and is never returned
+ * on a later launch.
+ */
+export function selectSkipMasqueradeCorrectionIds(
+  skipPersonIds: readonly string[],
+  nonSkipPersonIds: readonly string[],
+  stillRealIds: readonly string[],
+): string[] {
+  const hasReal = new Set(nonSkipPersonIds);
+  const stillReal = new Set(stillRealIds);
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const id of skipPersonIds) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    if (hasReal.has(id)) continue; // has a real (non-skip) touchpoint → leave alone
+    if (!stillReal.has(id)) continue; // already corrected (or never real) → no-op
+    out.push(id);
+  }
+  return out;
+}
+
+export function correctSkipMasqueradeAnchors(): number {
+  if (!db) return 0;
+  const database = db;
+
+  // People with ≥1 skip touchpoint, and the set with ≥1 real (non-skip) one.
+  const skipIds = database
+    .select({ personId: schema.touchpoints.personId })
+    .from(schema.touchpoints)
+    .where(eq(schema.touchpoints.source, SKIP_TOUCHPOINT_SOURCE))
+    .all()
+    .map((r) => r.personId);
+  if (skipIds.length === 0) return 0;
+  const nonSkipIds = database
+    .select({ personId: schema.touchpoints.personId })
+    .from(schema.touchpoints)
+    .where(ne(schema.touchpoints.source, SKIP_TOUCHPOINT_SOURCE))
+    .all()
+    .map((r) => r.personId);
+
+  // Skip-only candidates, then the subset STILL flagged real (idempotency gate).
+  const hasReal = new Set(nonSkipIds);
+  const skipOnlyIds = [...new Set(skipIds)].filter((id) => !hasReal.has(id));
+  if (skipOnlyIds.length === 0) return 0;
+  const stillRealIds: string[] = [];
+  for (let i = 0; i < skipOnlyIds.length; i += SQL_IN_CHUNK) {
+    const chunk = skipOnlyIds.slice(i, i + SQL_IN_CHUNK);
+    const stale = database
+      .select({ id: schema.people.id })
+      .from(schema.people)
+      .where(and(inArray(schema.people.id, chunk), eq(schema.people.contactAnchorReal, 1)))
+      .all();
+    for (const r of stale) stillRealIds.push(r.id);
+  }
+
+  const toFix = selectSkipMasqueradeCorrectionIds(skipIds, nonSkipIds, stillRealIds);
+  if (toFix.length === 0) return 0;
+
+  for (let i = 0; i < toFix.length; i += SQL_IN_CHUNK) {
+    const chunk = toFix.slice(i, i + SQL_IN_CHUNK);
+    database
+      .update(schema.people)
+      .set({ contactAnchorReal: 0, anchorPhaseZero: 1 })
+      .where(inArray(schema.people.id, chunk))
+      .run();
+  }
+  console.log(`[dunbar] corrected ${toFix.length} skip-masquerade anchors`);
+  bumpVersion();
+  return toFix.length;
+}
+
 /** How many people currently originate from the calendar import. */
 export async function countCalendarPeople(): Promise<number> {
   if (!db) return 0;
@@ -3294,7 +3407,10 @@ export async function disconnectCalendar({
         .set({
           repsInPerson: reps,
           lastContactAt: last !== null ? Number(last) : row.createdAt,
+          // A surviving real (non-skip) touchpoint keeps the anchor real + phase
+          // 0; otherwise fall back to the placeholder add-date anchor (staggered).
           contactAnchorReal: last !== null ? 1 : 0,
+          anchorPhaseZero: last !== null ? 1 : 0,
         })
         .where(eq(schema.people.id, id))
         .run();

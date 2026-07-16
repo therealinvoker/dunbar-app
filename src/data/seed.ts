@@ -63,6 +63,7 @@ export function seedIfNeeded(): void {
           lastContactAt,
           // Seeded dates are deliberate (real), so don't stagger them.
           contactAnchorReal: 1,
+          anchorPhaseZero: 1,
           note: p.note ?? null,
           noteTone: p.noteTone ?? null,
           repsTexts: p.reps.texts,

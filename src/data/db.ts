@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS people (
   circle_locked INTEGER NOT NULL DEFAULT 0,
   last_contact_at INTEGER NOT NULL,
   contact_anchor_real INTEGER NOT NULL DEFAULT 0,
+  anchor_phase_zero INTEGER NOT NULL DEFAULT 0,
   note TEXT,
   note_tone TEXT,
   contact_note TEXT,
@@ -149,6 +150,19 @@ export function createSchema(): void {
   ensureColumn('people', 'score', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn('people', 'circle_locked', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn('people', 'contact_anchor_real', 'INTEGER NOT NULL DEFAULT 0');
+  // Phase-zero anchor, decoupled from "real contact". Brand-new column defaults
+  // to 0, so on the migration launch (only) backfill it to preserve today's
+  // phase behavior: every row that currently reads as a real contact keeps its
+  // clean phase-0 rhythm. Guarded to run ONCE (right after the column is added),
+  // so later launches never clobber values written by the app or the skip
+  // correction migration (`correctSkipMasqueradeAnchors`).
+  const peopleHadPhaseZero = expoDb
+    .getAllSync<{ name: string }>(`PRAGMA table_info(people)`)
+    .some((col) => col.name === 'anchor_phase_zero');
+  ensureColumn('people', 'anchor_phase_zero', 'INTEGER NOT NULL DEFAULT 0');
+  if (!peopleHadPhaseZero) {
+    expoDb.execSync('UPDATE people SET anchor_phase_zero = 1 WHERE contact_anchor_real = 1');
+  }
   ensureColumn('people', 'contact_note', 'TEXT');
   ensureColumn('people', 'hidden', 'INTEGER NOT NULL DEFAULT 0');
   // Contact birthday (nullable). Older installs get the columns added here; rows

@@ -306,7 +306,7 @@ export default function PersonDetail() {
         <Muted style={styles.rhythmSub}>
           {person.hasRealContact
             ? `Last connected ${relativeDayLabel(person.lastContactAt)}.`
-            : `Added ${relativeDayLabel(person.lastContactAt)}.`}
+            : `Added ${relativeDayLabel(person.createdAt ?? person.lastContactAt)}.`}
         </Muted>
       </Card>
 
@@ -353,22 +353,29 @@ export default function PersonDetail() {
             <Muted style={styles.tpDetail}>No touchpoints yet — log one above.</Muted>
           </View>
         ) : (
-          person.touchpoints.map((t, i) => (
-            <View key={t.id} style={[styles.tpRow, i > 0 && styles.divider]}>
-              <View style={[styles.tpDot, { backgroundColor: circle.color }]} />
-              <Body style={styles.tpKind}>{t.kind}</Body>
-              <View style={styles.tpMiddle}>
-                {t.source === 'calendar' ? (
-                  <View style={styles.tpTag}>
-                    <Body style={styles.tpTagText}>Calendar</Body>
-                  </View>
-                ) : (
-                  <Muted numberOfLines={1}>· {t.detail}</Muted>
-                )}
+          person.touchpoints.map((t, i) => {
+            const isSkip = t.kind === 'Skipped';
+            return (
+              <View key={t.id} style={[styles.tpRow, i > 0 && styles.divider]}>
+                <View
+                  style={[styles.tpDot, { backgroundColor: isSkip ? c.faint : circle.color }]}
+                />
+                <Body style={[styles.tpKind, isSkip && styles.tpKindMuted]}>{t.kind}</Body>
+                <View style={styles.tpMiddle}>
+                  {t.source === 'calendar' ? (
+                    <View style={styles.tpTag}>
+                      <Body style={styles.tpTagText}>Calendar</Body>
+                    </View>
+                  ) : isSkip ? (
+                    <Muted numberOfLines={1}>· rhythm reset</Muted>
+                  ) : (
+                    <Muted numberOfLines={1}>· {t.detail}</Muted>
+                  )}
+                </View>
+                <Muted style={styles.tpWhen}>{t.whenLabel}</Muted>
               </View>
-              <Muted style={styles.tpWhen}>{t.whenLabel}</Muted>
-            </View>
-          ))
+            );
+          })
         )}
       </Card>
 
@@ -625,6 +632,10 @@ const makeStyles = (c: Palette) =>
     color: c.ink,
     fontSize: 14,
     fontWeight: '500',
+  },
+  tpKindMuted: {
+    color: c.faint,
+    fontWeight: '400',
   },
   tpMiddle: {
     flex: 1,

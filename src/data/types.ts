@@ -60,6 +60,13 @@ export type Person = {
    * "Last contact Nd ago" vs "Added Nd ago".
    */
   hasRealContact: boolean;
+  /**
+   * Raw ms timestamp the person was added (mirrors `people.createdAt`). Drives
+   * the "Added …" label for placeholder anchors — the true add date, NOT the
+   * rhythm anchor, which a neutral Skip can bump forward. Optional so lightweight
+   * mock/ghost Person literals don't have to supply it; the DB path always does.
+   */
+  createdAt?: number;
   /** progress toward the next reach-out, 0..1 (1 = overdue) */
   rhythmProgress: number;
   /** short status note shown as a pill on Today */

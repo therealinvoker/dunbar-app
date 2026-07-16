@@ -28,6 +28,13 @@ export const people = sqliteTable('people', {
   lastContactAt: integer('last_contact_at').notNull(),
   /** 1 when lastContactAt is a real contact date, 0 when it's a placeholder import stamp */
   contactAnchorReal: integer('contact_anchor_real').notNull().default(0),
+  /**
+   * 1 when the rhythm phase should be pinned to 0 (a clean reset). Set by every
+   * real-contact path AND by a neutral Skip. Decoupled from `contactAnchorReal`
+   * so a Skip can reset the rhythm clock WITHOUT masquerading as a real contact
+   * (which would drive a wrong "Last connected …" label). See `recordSkip`.
+   */
+  anchorPhaseZero: integer('anchor_phase_zero').notNull().default(0),
   note: text('note'),
   noteTone: text('note_tone').$type<'warm' | 'calm'>(),
   /** user-authored freeform note about this contact (imported from the device card or edited in-app) */

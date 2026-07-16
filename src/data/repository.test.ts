@@ -3,13 +3,17 @@ import type { Person } from '@/data/types';
 
 import {
   contactReimportUpdates,
+  DEFAULT_CADENCE_DAYS,
   deriveToday,
   disconnectCalendar,
   isSkipTouchpoint,
   newSuppressionKeys,
   planCalendarPeopleRemoval,
+  rowToPerson,
+  selectSkipMasqueradeCorrectionIds,
   SKIP_TOUCHPOINT_SOURCE,
 } from './repository';
+import type { PersonRow } from '@/data/schema';
 
 // The repository module imports the SQLite-backed db at load time, which has no
 // native binding under Jest. `contactReimportUpdates` is pure and never touches
@@ -280,5 +284,113 @@ describe('deriveToday', () => {
     const { nudges } = deriveToday([person('lin', 10, 10)]);
 
     expect(nudges.map((p) => p.id)).toEqual(['lin']);
+  });
+});
+
+describe('rowToPerson (skip / anchor decoupling)', () => {
+  const NOW = 1_700_000_000_000;
+  const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+  const phaseOf = (p: Person): number => (p as unknown as { phase: number }).phase;
+
+  const makeRow = (over: Partial<PersonRow> = {}): PersonRow => ({
+    id: 'p1',
+    name: 'Test Person',
+    initials: 'TP',
+    circle: 'inner',
+    cadence: 'Weekly',
+    channelLabel: '',
+    email: null,
+    phone: null,
+    photoUri: null,
+    emailCount: 0,
+    messageCount: 0,
+    inContacts: 0,
+    score: 0,
+    circleLocked: 0,
+    lastContactAt: NOW,
+    contactAnchorReal: 0,
+    anchorPhaseZero: 0,
+    note: null,
+    noteTone: null,
+    contactNote: null,
+    birthdayMonth: null,
+    birthdayDay: null,
+    birthdayYear: null,
+    snoozedUntil: null,
+    repsTexts: 0,
+    repsCalls: 0,
+    repsInPerson: 0,
+    source: 'manual',
+    hidden: 0,
+    createdAt: NOW - WEEK_MS,
+    ...over,
+  });
+
+  it('should expose the true createdAt, distinct from the rhythm anchor', () => {
+    const created = NOW - 30 * 24 * 60 * 60 * 1000;
+
+    const person = rowToPerson(makeRow({ createdAt: created, lastContactAt: NOW }), NOW, DEFAULT_CADENCE_DAYS);
+
+    expect(person.createdAt).toBe(created);
+    expect(person.lastContactAt).toBe(NOW);
+  });
+
+  it('should treat a skipped person as NOT a real contact yet still reset the rhythm (phase 0, progress 0)', () => {
+    // recordSkip end-state: anchor bumped to now, contactAnchorReal=0, anchorPhaseZero=1.
+    const row = makeRow({ lastContactAt: NOW, contactAnchorReal: 0, anchorPhaseZero: 1 });
+
+    const person = rowToPerson(row, NOW, DEFAULT_CADENCE_DAYS);
+
+    expect(person.hasRealContact).toBe(false);
+    expect(phaseOf(person)).toBe(0);
+    expect(person.rhythmProgress).toBe(0);
+  });
+
+  it('should stagger a placeholder anchor (no clean reset) with a deterministic non-zero phase', () => {
+    const row = makeRow({ contactAnchorReal: 0, anchorPhaseZero: 0 });
+
+    const person = rowToPerson(row, NOW, DEFAULT_CADENCE_DAYS);
+
+    expect(person.hasRealContact).toBe(false);
+    expect(phaseOf(person)).toBeGreaterThan(0);
+  });
+
+  it('should mark a real contact and pin the phase to 0', () => {
+    const row = makeRow({ contactAnchorReal: 1, anchorPhaseZero: 1 });
+
+    const person = rowToPerson(row, NOW, DEFAULT_CADENCE_DAYS);
+
+    expect(person.hasRealContact).toBe(true);
+    expect(phaseOf(person)).toBe(0);
+  });
+});
+
+describe('selectSkipMasqueradeCorrectionIds (one-time skip correction)', () => {
+  it('should flip a skip-only person still flagged as a real contact', () => {
+    const toFix = selectSkipMasqueradeCorrectionIds(['a'], [], ['a']);
+
+    expect(toFix).toEqual(['a']);
+  });
+
+  it('should never touch a person who also has a real (non-skip) touchpoint', () => {
+    const toFix = selectSkipMasqueradeCorrectionIds(['a', 'b'], ['b'], ['a', 'b']);
+
+    expect(toFix).toEqual(['a']);
+  });
+
+  it('should be idempotent: once corrected (no longer flagged real) it returns nothing', () => {
+    const firstPass = selectSkipMasqueradeCorrectionIds(['a'], [], ['a']);
+    // After the first pass flips `contact_anchor_real` to 0, `a` drops out of the
+    // still-real set — a re-run on the SAME skip touchpoints is a no-op.
+    const secondPass = selectSkipMasqueradeCorrectionIds(['a'], [], []);
+
+    expect(firstPass).toEqual(['a']);
+    expect(secondPass).toEqual([]);
+  });
+
+  it('should de-duplicate repeated skip person ids', () => {
+    const toFix = selectSkipMasqueradeCorrectionIds(['a', 'a', 'a'], [], ['a']);
+
+    expect(toFix).toEqual(['a']);
   });
 });

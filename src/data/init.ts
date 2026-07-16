@@ -4,6 +4,7 @@ import {
   backfillCalendarDottedNames,
   backfillEmailBrackets,
   backfillEmbeddedEmails,
+  correctSkipMasqueradeAnchors,
   deleteNumericOnlyNamePeople,
 } from '@/data/repository';
 import { seedIfNeeded } from '@/data/seed';
@@ -41,6 +42,10 @@ export function initDatabaseSync(): void {
   // import-time filter existed. Idempotent — once cleaned, later launches find
   // none (a `NOT GLOB '*[A-Za-z]*'` prefilter keeps the scan cheap).
   deleteNumericOnlyNamePeople();
+  // Fix installs where a pre-decoupling Skip left a person flagged as a real
+  // contact (masquerading as "Last connected …"). Idempotent — once corrected,
+  // matching rows drop out, so later launches are cheap no-ops.
+  correctSkipMasqueradeAnchors();
   loadThemePrefSync();
   loadCircleThemeSync();
   loadNameOrderSync();
