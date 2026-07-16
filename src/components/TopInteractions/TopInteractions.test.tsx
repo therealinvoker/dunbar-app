@@ -1,7 +1,11 @@
 /// <reference types="jest" />
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
+import type { CircleKey } from '@/constants/theme';
+import { setCircleQuiet } from '@/data/repository';
 import type { YearInteractions } from '@/lib/top-interactions';
+
+import type { InsightsSelection } from '@/components/UpcomingBirthdays';
 
 import { TopInteractions } from './TopInteractions';
 
@@ -10,10 +14,69 @@ import { TopInteractions } from './TopInteractions';
 // component renders in isolation. `jest.mock` is hoisted above the imports.
 jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
 
-const person = (id: string, name: string) => ({
+// The move lifecycle writes the new circle through the repository + bumps the
+// reactive store; assert on the writer and keep the store bump inert. Spread the
+// real modules so the theme/circle-registry hooks keep their other exports.
+jest.mock('@/data/repository', () => ({
+  ...jest.requireActual('@/data/repository'),
+  setCircleQuiet: jest.fn(() => Promise.resolve()),
+}));
+jest.mock('@/data/store', () => ({
+  ...jest.requireActual('@/data/store'),
+  bumpVersionSoon: jest.fn(),
+}));
+
+// Reanimated / gesture-handler have no worklets or native module under Jest.
+// Animated.View is a transparent passthrough; GestureDetector just renders its
+// child so the row (and its Pressable) stays in the tree.
+jest.mock('react-native-reanimated', () => {
+  const React = require('react');
+  const RN = require('react-native');
+  return {
+    __esModule: true,
+    default: {
+      View: ({ children, ...props }: Record<string, unknown>) =>
+        React.createElement(RN.View, props, children as React.ReactNode),
+    },
+  };
+});
+jest.mock('react-native-gesture-handler', () => ({
+  GestureDetector: ({ children }: { children: React.ReactNode }) => children,
+}));
+
+// Stub the shared swipe-move gesture so the test can drive a "move committed"
+// deterministically (the real worklet gesture can't fire under Jest). The real
+// hook is covered by its own co-located test; here we verify the wiring: a swipe
+// commit writes the destination circle and swaps in the inline Undo strip, and
+// Undo reverses it. Capture the row's `onMove` so a test can invoke it.
+let capturedOnMove: ((id: string, from: CircleKey, name: string, target: CircleKey) => void) | null =
+  null;
+jest.mock('@/hooks/use-circle-swipe-move', () => ({
+  useCircleSwipeMove: (params: {
+    onMove: (id: string, from: CircleKey, name: string, target: CircleKey) => void;
+    closerKey: CircleKey | null;
+    distantKey: CircleKey | null;
+  }) => {
+    capturedOnMove = params.onMove;
+    return {
+      pan: {},
+      isTerminal: false,
+      distantRevealKey: params.distantKey,
+      closerRevealKey: params.closerKey,
+      cardStyle: {},
+      distantHintStyle: {},
+      closerHintStyle: {},
+    };
+  },
+}));
+
+const mockedSetCircleQuiet = setCircleQuiet as jest.MockedFunction<typeof setCircleQuiet>;
+
+const person = (id: string, name: string, circle = 'friends') => ({
   id,
   name,
   initials: name.slice(0, 2).toUpperCase(),
+  circle,
 });
 
 const YEARS: YearInteractions[] = [
@@ -30,13 +93,38 @@ const YEARS: YearInteractions[] = [
   },
 ];
 
+let trees: TestRenderer.ReactTestRenderer[] = [];
+
 function render(element: React.ReactElement): TestRenderer.ReactTestRenderer {
   let tree!: TestRenderer.ReactTestRenderer;
   act(() => {
     tree = TestRenderer.create(element);
   });
+  trees.push(tree);
   return tree;
 }
+
+const makeSelection = (over: Partial<InsightsSelection> = {}): InsightsSelection => ({
+  selectionMode: false,
+  selected: new Set<string>(),
+  removedIds: new Set<string>(),
+  pendingDeletes: new Map(),
+  onEnterSelection: jest.fn(),
+  onToggleSelect: jest.fn(),
+  onCancelDelete: jest.fn(),
+  ...over,
+});
+
+const findButton = (
+  tree: TestRenderer.ReactTestRenderer,
+  predicate: (label: string) => boolean,
+): ReactTestInstance | undefined =>
+  tree.root.findAll(
+    (n) =>
+      n.props.accessibilityRole === 'button' &&
+      typeof n.props.accessibilityLabel === 'string' &&
+      predicate(n.props.accessibilityLabel),
+  )[0];
 
 const pressableByLabel = (
   tree: TestRenderer.ReactTestRenderer,
@@ -122,5 +210,92 @@ describe('TopInteractions', () => {
 
     expect(buttons.length).toBeGreaterThan(0);
     expect(unlabeled).toEqual([]);
+  });
+
+  it('should enter multi-select when a row is long-pressed', () => {
+    const onEnterSelection = jest.fn();
+    const tree = render(
+      <TopInteractions years={YEARS} selection={makeSelection({ onEnterSelection })} />,
+    );
+
+    act(() => {
+      pressableByLabel(tree, 'Alice Adams, 12 interactions in 2024').props.onLongPress();
+    });
+
+    expect(onEnterSelection).toHaveBeenCalledWith('a');
+  });
+
+  it('should render rows as selectable checkboxes while multi-select is active', () => {
+    const tree = render(
+      <TopInteractions
+        years={YEARS}
+        selection={makeSelection({ selectionMode: true, selected: new Set(['a']) })}
+      />,
+    );
+
+    const selectedRow = tree.root.find(
+      (n) => n.props.accessibilityRole === 'checkbox' && n.props.accessibilityLabel === 'Deselect Alice Adams',
+    );
+
+    expect(selectedRow.props.accessibilityState).toEqual({ selected: true });
+  });
+});
+
+describe('TopInteractions swipe-to-move', () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+  });
+
+  afterEach(() => {
+    // Unmount so the move lifecycle's dissolve/spinner timers are cleared before
+    // they fire outside `act`, then restore real timers.
+    act(() => {
+      for (const tree of trees) tree.unmount();
+    });
+    trees = [];
+    jest.clearAllTimers();
+    jest.useRealTimers();
+    capturedOnMove = null;
+    mockedSetCircleQuiet.mockClear();
+  });
+
+  it('should commit a circle move on the swipe gesture, writing the destination circle and swapping in an Undo strip', () => {
+    const tree = render(
+      <TopInteractions
+        years={[
+          { year: 2024, friends: [{ person: person('a', 'Alice Adams', 'close'), count: 12 }] },
+        ]}
+      />,
+    );
+
+    act(() => {
+      capturedOnMove?.('a', 'close', 'Alice Adams', 'friends');
+    });
+
+    const undo = findButton(tree, (l) => l.startsWith('Undo move to'));
+
+    expect(mockedSetCircleQuiet).toHaveBeenCalledWith('a', 'friends');
+    expect(undo).toBeDefined();
+  });
+
+  it('should reverse the move when Undo is tapped, writing the original circle back', () => {
+    const tree = render(
+      <TopInteractions
+        years={[
+          { year: 2024, friends: [{ person: person('a', 'Alice Adams', 'close'), count: 12 }] },
+        ]}
+      />,
+    );
+
+    act(() => {
+      capturedOnMove?.('a', 'close', 'Alice Adams', 'friends');
+    });
+    mockedSetCircleQuiet.mockClear();
+
+    act(() => {
+      findButton(tree, (l) => l.startsWith('Undo move to'))!.props.onPress();
+    });
+
+    expect(mockedSetCircleQuiet).toHaveBeenCalledWith('a', 'close');
   });
 });

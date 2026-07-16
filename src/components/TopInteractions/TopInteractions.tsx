@@ -1,31 +1,51 @@
-import { useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { memo, useCallback, useMemo, useState } from 'react';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { GestureDetector } from 'react-native-gesture-handler';
+import Animated from 'react-native-reanimated';
 
 import { Avatar } from '@/components/Avatar';
 import { Card } from '@/components/Card';
 import { Body, Eyebrow, Muted, Title } from '@/components/Text';
-import { type Palette, Radius, Spacing } from '@/constants/theme';
+import { type CircleKey, type Palette, Radius, Spacing } from '@/constants/theme';
+import { useCircleSwipeMove } from '@/hooks/use-circle-swipe-move';
+import { type PendingDelete } from '@/hooks/use-contact-selection';
+import { usePendingCircleMoves } from '@/hooks/use-pending-circle-moves';
 import { useDisplayName } from '@/hooks/use-name-order';
-import { useColors, useThemedStyles } from '@/hooks/use-theme';
-import type { YearInteractions } from '@/lib/top-interactions';
+import { useCircleColors, useCircles, useColors, useThemedStyles } from '@/hooks/use-theme';
+import {
+  INSIGHTS_COMMIT_THRESHOLD,
+  INSIGHTS_FAR_SWIPE_BAND,
+  INTAKE_CIRCLE_KEY,
+  neighborKey,
+} from '@/lib/circles';
+import { pendingMoveLabel, type PendingMove } from '@/lib/pending-move';
+import type { FriendYearCount, YearInteractions } from '@/lib/top-interactions';
+
+import type { InsightsSelection } from '@/components/UpcomingBirthdays';
 
 type Props = {
   /** Per-year ranked friends, most-recent year first (see `computeTopInteractionsByYear`). */
   years: YearInteractions[];
   /** Open a person's detail page when their row is tapped. */
   onSelectFriend?: (personId: string) => void;
+  /** Shared multi-select state from the host; omitted ⇒ swipe-move only. */
+  selection?: InsightsSelection;
 };
 
 /**
  * Insights "Top 10 friend interactions by year": a horizontal year selector and
- * the selected year's top friends, ranked by interaction count. Presentational
- * — all aggregation happens upstream in the pure helper; this only picks a year
- * and renders. Defaults to the most recent year (first entry) selected.
+ * the selected year's top friends, ranked by interaction count. Every ranked row
+ * supports BOTH the Circles-style horizontal swipe-to-move between circles
+ * (shared `useCircleSwipeMove` gesture + `usePendingCircleMoves` Undo strip) AND,
+ * when a `selection` is supplied by the host, long-press multi-select
+ * (Merge/Delete). Aggregation happens upstream in the pure helper; this only
+ * picks a year and renders. Defaults to the most recent year (first entry).
  */
-export function TopInteractions({ years, onSelectFriend }: Props) {
+export function TopInteractions({ years, onSelectFriend, selection }: Props) {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
-  const displayName = useDisplayName();
+  const circles = useCircles();
+  const { width } = useWindowDimensions();
 
   const availableYears = useMemo(() => years.map((y) => y.year), [years]);
   const [selectedYear, setSelectedYear] = useState<number | null>(null);
@@ -37,6 +57,32 @@ export function TopInteractions({ years, onSelectFriend }: Props) {
       : (availableYears[0] ?? null);
 
   const active = years.find((y) => y.year === activeYear);
+
+  // The ordered circle keys a swipe walks (closest → most distant), minus the
+  // intake ("New") inbox — top friends move between real rings + Network.
+  const orderKeys = useMemo(
+    () => circles.map((v) => v.key).filter((k) => k !== INTAKE_CIRCLE_KEY),
+    [circles],
+  );
+
+  const { pendingMoves, undoingIds, commitMove, undoMove } = usePendingCircleMoves();
+  const handleMove = useCallback(
+    (id: string, from: CircleKey, name: string, target: CircleKey) => {
+      commitMove({ id, from, to: target, name });
+    },
+    [commitMove],
+  );
+
+  const selectionMode = selection?.selectionMode ?? false;
+  const removedIds = selection?.removedIds;
+  const pendingDeletes = selection?.pendingDeletes;
+
+  const visibleFriends = useMemo(() => {
+    const friends = active?.friends ?? [];
+    return removedIds && removedIds.size
+      ? friends.filter((f) => !removedIds.has(f.person.id))
+      : friends;
+  }, [active, removedIds]);
 
   return (
     <View>
@@ -76,41 +122,269 @@ export function TopInteractions({ years, onSelectFriend }: Props) {
           </ScrollView>
 
           <View style={styles.rows}>
-            {active?.friends.map((f, i) => (
-              <Pressable
-                key={f.person.id}
-                onPress={() => onSelectFriend?.(f.person.id)}
-                accessibilityRole="button"
-                accessibilityLabel={`${displayName(f.person.name)}, ${f.count} ${
-                  f.count === 1 ? 'interaction' : 'interactions'
-                } in ${active.year}`}
-              >
-                <Card style={styles.row}>
-                  <Muted style={styles.rank}>{i + 1}</Muted>
-                  <Avatar
-                    id={f.person.id}
-                    initials={f.person.initials}
-                    photoUri={f.person.photoUri}
-                    size={38}
+            {visibleFriends.map((f, i) => {
+              const pendingDel = pendingDeletes?.get(f.person.id);
+              if (pendingDel) {
+                return (
+                  <PendingDeleteStrip
+                    key={f.person.id}
+                    del={pendingDel}
+                    onUndo={selection!.onCancelDelete}
                   />
-                  <View style={styles.rowText}>
-                    <Title style={styles.name} numberOfLines={1}>
-                      {displayName(f.person.name)}
-                    </Title>
-                    <Muted style={styles.rowMeta} numberOfLines={1}>
-                      {f.count} {f.count === 1 ? 'interaction' : 'interactions'}
-                    </Muted>
-                  </View>
-                  <Body style={[styles.count, { color: c.accent }]}>{f.count}</Body>
-                </Card>
-              </Pressable>
-            ))}
+                );
+              }
+              const pending = pendingMoves.get(f.person.id);
+              if (pending) {
+                return (
+                  <FriendMoveStrip
+                    key={f.person.id}
+                    move={pending}
+                    undoing={undoingIds.has(f.person.id)}
+                    onUndo={undoMove}
+                  />
+                );
+              }
+              return (
+                <FriendRow
+                  key={f.person.id}
+                  friend={f}
+                  rank={i + 1}
+                  year={active!.year}
+                  orderKeys={orderKeys}
+                  width={width}
+                  onOpen={onSelectFriend}
+                  onMove={handleMove}
+                  selectionMode={selectionMode}
+                  selected={selection?.selected.has(f.person.id) ?? false}
+                  onToggle={selection?.onToggleSelect}
+                  onLongPress={selection?.onEnterSelection}
+                />
+              );
+            })}
           </View>
         </>
       )}
     </View>
   );
 }
+
+type RowProps = {
+  friend: FriendYearCount;
+  rank: number;
+  year: number;
+  orderKeys: readonly CircleKey[];
+  width: number;
+  onOpen?: (personId: string) => void;
+  onMove: (id: string, from: CircleKey, name: string, target: CircleKey) => void;
+  selectionMode: boolean;
+  selected: boolean;
+  onToggle?: (id: string) => void;
+  onLongPress?: (id: string) => void;
+};
+
+/**
+ * A single ranked friend row: tap opens the person (or toggles it while
+ * multi-select is active), press-and-hold enters multi-select, and a horizontal
+ * swipe moves them between circles via the shared `useCircleSwipeMove` gesture
+ * (suspended in selection mode so it can't fight the tap-to-toggle).
+ */
+const FriendRow = memo(function FriendRow({
+  friend,
+  rank,
+  year,
+  orderKeys,
+  width,
+  onOpen,
+  onMove,
+  selectionMode,
+  selected,
+  onToggle,
+  onLongPress,
+}: RowProps) {
+  const styles = useThemedStyles(makeStyles);
+  const c = useColors();
+  const circleColors = useCircleColors();
+  const displayName = useDisplayName();
+
+  const { person, count } = friend;
+  const name = displayName(person.name);
+  const closerKey = neighborKey(orderKeys, person.circle, 'closer');
+  const distantKey = neighborKey(orderKeys, person.circle, 'distant');
+
+  const { pan, distantRevealKey, closerRevealKey, cardStyle, distantHintStyle, closerHintStyle } =
+    useCircleSwipeMove({
+      id: person.id,
+      name: person.name,
+      fromCircle: person.circle,
+      orderKeys,
+      closerKey,
+      distantKey,
+      width,
+      listIndex: 0,
+      enabled: !selectionMode,
+      commitThreshold: INSIGHTS_COMMIT_THRESHOLD,
+      farSwipeBand: INSIGHTS_FAR_SWIPE_BAND,
+      onMove,
+    });
+
+  return (
+    <View style={styles.rowWrap}>
+      {distantRevealKey ? (
+        <Animated.View
+          style={[
+            styles.hint,
+            styles.hintRight,
+            { backgroundColor: circleColors[distantRevealKey]?.tint ?? c.surfaceAlt },
+            distantHintStyle,
+          ]}>
+          <Body style={[styles.hintText, { color: circleColors[distantRevealKey]?.color ?? c.ink }]}>
+            {`→  ${circleColors[distantRevealKey]?.label ?? distantRevealKey}`}
+          </Body>
+        </Animated.View>
+      ) : null}
+      {closerRevealKey ? (
+        <Animated.View
+          style={[
+            styles.hint,
+            styles.hintLeft,
+            { backgroundColor: circleColors[closerRevealKey]?.tint ?? c.surfaceAlt },
+            closerHintStyle,
+          ]}>
+          <Body style={[styles.hintText, { color: circleColors[closerRevealKey]?.color ?? c.ink }]}>
+            {`${circleColors[closerRevealKey]?.label ?? closerRevealKey}  ←`}
+          </Body>
+        </Animated.View>
+      ) : null}
+
+      <GestureDetector gesture={pan}>
+        <Animated.View style={cardStyle}>
+          <Pressable
+            onPress={() => (selectionMode ? onToggle?.(person.id) : onOpen?.(person.id))}
+            onLongPress={() => onLongPress?.(person.id)}
+            accessibilityRole={selectionMode ? 'checkbox' : 'button'}
+            accessibilityState={selectionMode ? { selected } : undefined}
+            accessibilityLabel={
+              selectionMode
+                ? `${selected ? 'Deselect' : 'Select'} ${name}`
+                : `${name}, ${count} ${count === 1 ? 'interaction' : 'interactions'} in ${year}`
+            }
+            accessibilityHint={
+              selectionMode
+                ? undefined
+                : 'Swipe to move between circles, or press and hold to select'
+            }>
+            <Card style={[styles.row, selectionMode && selected && styles.rowSelected]}>
+              {selectionMode ? (
+                <View style={[styles.selectDot, selected && styles.selectDotOn]}>
+                  {selected ? <Body style={styles.selectMark}>✓</Body> : null}
+                </View>
+              ) : (
+                <Muted style={styles.rank}>{rank}</Muted>
+              )}
+              <Avatar
+                id={person.id}
+                initials={person.initials}
+                photoUri={person.photoUri}
+                size={38}
+              />
+              <View style={styles.rowText}>
+                <Title style={styles.name} numberOfLines={1}>
+                  {name}
+                </Title>
+                <Muted style={styles.rowMeta} numberOfLines={1}>
+                  {count} {count === 1 ? 'interaction' : 'interactions'}
+                </Muted>
+              </View>
+              <Body style={[styles.count, { color: c.accent }]}>{count}</Body>
+            </Card>
+          </Pressable>
+        </Animated.View>
+      </GestureDetector>
+    </View>
+  );
+});
+
+/**
+ * Inline confirm strip shown in place of a ranked row while a move's Undo is
+ * still available: the destination label + an Undo control, matching the
+ * Birthdays / Drifting strips. Shows an "Undoing…" loader while reverting.
+ */
+const FriendMoveStrip = memo(function FriendMoveStrip({
+  move,
+  undoing,
+  onUndo,
+}: {
+  move: PendingMove;
+  undoing: boolean;
+  onUndo: (id: string) => void;
+}) {
+  const styles = useThemedStyles(makeStyles);
+  const c = useColors();
+  const circleColors = useCircleColors();
+  const circles = useCircles();
+  const order = useMemo(() => circles.map((v) => v.key), [circles]);
+  const view = circleColors[move.to] ?? { color: c.faint, tint: c.surfaceAlt, label: move.to };
+  const label = pendingMoveLabel(move.from, move.to, view.label, order);
+
+  if (undoing) {
+    return (
+      <View style={[styles.strip, { backgroundColor: view.tint }]} accessibilityLabel="Undoing move">
+        <ActivityIndicator size="small" color={view.color} />
+        <Body style={[styles.stripLabel, { color: view.color }]}>Undoing…</Body>
+      </View>
+    );
+  }
+
+  return (
+    <View
+      style={[styles.strip, { backgroundColor: view.tint }]}
+      accessibilityLabel={`Moving to ${view.label}. Tap Undo to reverse.`}>
+      <Body style={[styles.stripLabel, { color: view.color }]} numberOfLines={1}>
+        {label}
+      </Body>
+      <Pressable
+        onPress={() => onUndo(move.id)}
+        hitSlop={12}
+        accessibilityRole="button"
+        accessibilityLabel={`Undo move to ${view.label}`}>
+        <Body style={[styles.stripUndo, { color: view.color }]}>Undo</Body>
+      </Pressable>
+    </View>
+  );
+});
+
+/**
+ * Inline confirm strip shown in place of a ranked row after a multi-select
+ * delete commits: a red "Deleted <name>" band with Undo. The shared selection
+ * hook defers the real hide until this dissolves, so tapping Undo restores it.
+ */
+const PendingDeleteStrip = memo(function PendingDeleteStrip({
+  del,
+  onUndo,
+}: {
+  del: PendingDelete;
+  onUndo: (id: string) => void;
+}) {
+  const styles = useThemedStyles(makeStyles);
+  const c = useColors();
+  const displayName = useDisplayName();
+  return (
+    <View
+      style={[styles.strip, { backgroundColor: c.dangerWash }]}
+      accessibilityLabel={`Deleted ${del.name}. Tap Undo to restore.`}>
+      <Body style={[styles.stripLabel, { color: c.danger }]} numberOfLines={1}>
+        Deleted {displayName(del.name)}
+      </Body>
+      <Pressable
+        onPress={() => onUndo(del.id)}
+        hitSlop={12}
+        accessibilityRole="button"
+        accessibilityLabel="Undo delete">
+        <Body style={[styles.stripUndo, { color: c.danger }]}>Undo</Body>
+      </Pressable>
+    </View>
+  );
+});
 
 const makeStyles = (c: Palette) =>
   StyleSheet.create({
@@ -140,6 +414,10 @@ const makeStyles = (c: Palette) =>
       gap: 10,
       marginTop: Spacing.lg,
     },
+    rowWrap: {
+      borderRadius: Radius.xl,
+      overflow: 'hidden',
+    },
     row: {
       flexDirection: 'row',
       alignItems: 'center',
@@ -147,12 +425,37 @@ const makeStyles = (c: Palette) =>
       paddingVertical: 11,
       paddingHorizontal: 13,
     },
+    rowSelected: {
+      borderColor: c.accent,
+      borderWidth: 1.5,
+      backgroundColor: c.surfaceAlt,
+    },
     rank: {
       width: 18,
       fontSize: 13,
       fontWeight: '700',
       textAlign: 'center',
       color: c.faint,
+    },
+    selectDot: {
+      width: 22,
+      height: 22,
+      borderRadius: 11,
+      borderWidth: 1.5,
+      borderColor: c.borderStrong,
+      backgroundColor: c.surface,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    selectDotOn: {
+      backgroundColor: c.accent,
+      borderColor: c.accent,
+    },
+    selectMark: {
+      color: c.white,
+      fontSize: 13,
+      lineHeight: 16,
+      fontWeight: '700',
     },
     rowText: {
       flex: 1,
@@ -166,6 +469,45 @@ const makeStyles = (c: Palette) =>
     },
     count: {
       fontSize: 16,
+      fontWeight: '700',
+    },
+    hint: {
+      position: 'absolute',
+      top: 0,
+      left: 0,
+      right: 0,
+      bottom: 0,
+      flexDirection: 'row',
+      alignItems: 'center',
+      paddingHorizontal: Spacing.md,
+      borderRadius: Radius.xl,
+    },
+    hintRight: {
+      justifyContent: 'flex-start',
+    },
+    hintLeft: {
+      justifyContent: 'flex-end',
+    },
+    hintText: {
+      fontSize: 13,
+      fontWeight: '700',
+    },
+    strip: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 12,
+      paddingVertical: 16,
+      paddingHorizontal: 15,
+      borderRadius: Radius.xl,
+    },
+    stripLabel: {
+      flex: 1,
+      fontSize: 13.5,
+      fontWeight: '600',
+    },
+    stripUndo: {
+      fontSize: 14,
       fontWeight: '700',
     },
   });

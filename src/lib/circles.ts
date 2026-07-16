@@ -175,6 +175,17 @@ export const COMMIT_THRESHOLD = 10;
 export const FAR_SWIPE_BAND = 30;
 
 /**
+ * Larger swipe-band geometry for the Insights sliders (Birthdays, Top friends,
+ * Drifting). Those flat rows aren't packed into the tightly-tuned Circles pager,
+ * so the tiny Circles thresholds (10 / 30) crossed circles far too easily there.
+ * These make each circle step take a clearly longer, more deliberate drag while
+ * leaving the Circles tab's own carefully-tuned values untouched — the Insights
+ * surfaces pass these into `useCircleSwipeMove`; Circles passes nothing.
+ */
+export const INSIGHTS_COMMIT_THRESHOLD = 48;
+export const INSIGHTS_FAR_SWIPE_BAND = 84;
+
+/**
  * How many circle steps a horizontal drag of `absDx` px selects for the
  * multi-part far-swipe. The FIRST step costs `firstPx` (a deliberate commit
  * threshold so a small nudge doesn't move anyone); each ADDITIONAL step costs

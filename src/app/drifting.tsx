@@ -1,6 +1,8 @@
 import { useRouter } from 'expo-router';
 import { memo, useCallback, useEffect, useMemo } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { GestureDetector } from 'react-native-gesture-handler';
+import Animated from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Avatar } from '@/components/Avatar';
@@ -9,12 +11,21 @@ import { ContactSelectionBar } from '@/components/ContactSelectionBar';
 import { Grabber } from '@/components/Grabber';
 import { Screen } from '@/components/Screen';
 import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
-import { type Palette, Radius, Spacing } from '@/constants/theme';
+import { type CircleKey, type Palette, Radius, Spacing } from '@/constants/theme';
 import type { Person } from '@/data/types';
 import { useDrifting } from '@/hooks/use-dunbar-data';
+import { useCircleSwipeMove } from '@/hooks/use-circle-swipe-move';
 import { useContactSelection, type PendingDelete } from '@/hooks/use-contact-selection';
+import { usePendingCircleMoves } from '@/hooks/use-pending-circle-moves';
 import { useDisplayName } from '@/hooks/use-name-order';
-import { useCircleMap, useColors, useThemedStyles } from '@/hooks/use-theme';
+import { useCircleColors, useCircleMap, useCircles, useColors, useThemedStyles } from '@/hooks/use-theme';
+import {
+  INSIGHTS_COMMIT_THRESHOLD,
+  INSIGHTS_FAR_SWIPE_BAND,
+  INTAKE_CIRCLE_KEY,
+  neighborKey,
+} from '@/lib/circles';
+import { pendingMoveLabel, type PendingMove } from '@/lib/pending-move';
 import { daysOverdue } from '@/lib/rhythm';
 
 /** Breathing room above the bottom safe area for the anchored bar / snackbar. */
@@ -26,6 +37,26 @@ export default function Drifting() {
   const insets = useSafeAreaInsets();
   const displayName = useDisplayName();
   const people = useDrifting();
+  const circles = useCircles();
+  const { width } = useWindowDimensions();
+
+  // The ordered circle keys a swipe walks (closest → most distant), minus the
+  // intake ("New") inbox — drifting people move between real rings + Network.
+  const orderKeys = useMemo(
+    () => circles.map((v) => v.key).filter((k) => k !== INTAKE_CIRCLE_KEY),
+    [circles],
+  );
+
+  // Swipe-to-move between circles (with its own inline Undo strip), sharing the
+  // exact gesture + move/Undo lifecycle with Circles and the other Insights
+  // lists via `useCircleSwipeMove` + `usePendingCircleMoves`.
+  const { pendingMoves, undoingIds, commitMove, undoMove } = usePendingCircleMoves();
+  const handleMove = useCallback(
+    (id: string, from: CircleKey, name: string, target: CircleKey) => {
+      commitMove({ id, from, to: target, name });
+    },
+    [commitMove],
+  );
 
   // Long-press → multi-select Merge/Delete + Undo, sharing the exact
   // merge/delete + pending-delete Undo lifecycle with the Circles tab via the
@@ -101,15 +132,29 @@ export default function Drifting() {
               if (pendingDel) {
                 return <PendingDeleteStrip key={p.id} del={pendingDel} onUndo={cancelDelete} />;
               }
+              const pending = pendingMoves.get(p.id);
+              if (pending) {
+                return (
+                  <DriftingMoveStrip
+                    key={p.id}
+                    move={pending}
+                    undoing={undoingIds.has(p.id)}
+                    onUndo={undoMove}
+                  />
+                );
+              }
               return (
                 <DriftingRow
                   key={p.id}
                   person={p}
+                  orderKeys={orderKeys}
+                  width={width}
                   selectionMode={selectionMode}
                   selected={selected.has(p.id)}
                   onOpen={openPerson}
                   onToggle={toggleSelect}
                   onLongPress={enterSelection}
+                  onMove={handleMove}
                 />
               );
             })}
@@ -147,25 +192,38 @@ export default function Drifting() {
 
 type RowProps = {
   person: Person;
+  orderKeys: readonly CircleKey[];
+  width: number;
   selectionMode: boolean;
   selected: boolean;
   onOpen: (id: string) => void;
   onToggle: (id: string) => void;
   onLongPress: (id: string) => void;
+  onMove: (id: string, from: CircleKey, name: string, target: CircleKey) => void;
 };
 
+/**
+ * A single drifting row: tap opens the person (or toggles it while multi-select
+ * is active), press-and-hold enters multi-select, and a horizontal swipe moves
+ * them between circles via the shared `useCircleSwipeMove` gesture (suspended in
+ * selection mode so it can't fight the tap-to-toggle).
+ */
 const DriftingRow = memo(function DriftingRow({
   person,
+  orderKeys,
+  width,
   selectionMode,
   selected,
   onOpen,
   onToggle,
   onLongPress,
+  onMove,
 }: RowProps) {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
   const displayName = useDisplayName();
   const circleMap = useCircleMap();
+  const circleColors = useCircleColors();
   const overdue = daysOverdue({
     circle: person.circle,
     cadence: person.cadence,
@@ -174,33 +232,139 @@ const DriftingRow = memo(function DriftingRow({
   });
   const overdueLabel = overdue > 0 ? `${overdue}d overdue` : 'Due now';
 
+  const closerKey = neighborKey(orderKeys, person.circle, 'closer');
+  const distantKey = neighborKey(orderKeys, person.circle, 'distant');
+
+  const { pan, distantRevealKey, closerRevealKey, cardStyle, distantHintStyle, closerHintStyle } =
+    useCircleSwipeMove({
+      id: person.id,
+      name: person.name,
+      fromCircle: person.circle,
+      orderKeys,
+      closerKey,
+      distantKey,
+      width,
+      listIndex: 0,
+      enabled: !selectionMode,
+      commitThreshold: INSIGHTS_COMMIT_THRESHOLD,
+      farSwipeBand: INSIGHTS_FAR_SWIPE_BAND,
+      onMove,
+    });
+
   return (
-    <Card style={[styles.row, selectionMode && selected && styles.rowSelected]}>
+    <View style={styles.rowWrap}>
+      {distantRevealKey ? (
+        <Animated.View
+          style={[
+            styles.hint,
+            styles.hintRight,
+            { backgroundColor: circleColors[distantRevealKey]?.tint ?? c.surfaceAlt },
+            distantHintStyle,
+          ]}>
+          <Body style={[styles.hintText, { color: circleColors[distantRevealKey]?.color ?? c.ink }]}>
+            {`→  ${circleColors[distantRevealKey]?.label ?? distantRevealKey}`}
+          </Body>
+        </Animated.View>
+      ) : null}
+      {closerRevealKey ? (
+        <Animated.View
+          style={[
+            styles.hint,
+            styles.hintLeft,
+            { backgroundColor: circleColors[closerRevealKey]?.tint ?? c.surfaceAlt },
+            closerHintStyle,
+          ]}>
+          <Body style={[styles.hintText, { color: circleColors[closerRevealKey]?.color ?? c.ink }]}>
+            {`${circleColors[closerRevealKey]?.label ?? closerRevealKey}  ←`}
+          </Body>
+        </Animated.View>
+      ) : null}
+
+      <GestureDetector gesture={pan}>
+        <Animated.View style={cardStyle}>
+          <Card style={[styles.row, selectionMode && selected && styles.rowSelected]}>
+            <Pressable
+              style={styles.headerRow}
+              onPress={() => (selectionMode ? onToggle(person.id) : onOpen(person.id))}
+              onLongPress={() => onLongPress(person.id)}
+              accessibilityRole={selectionMode ? 'checkbox' : 'button'}
+              accessibilityState={selectionMode ? { selected } : undefined}
+              accessibilityLabel={
+                selectionMode ? `${selected ? 'Deselect' : 'Select'} ${person.name}` : `Open ${person.name}`
+              }
+              accessibilityHint={
+                selectionMode
+                  ? undefined
+                  : 'Swipe to move between circles, or press and hold to select and merge or delete contacts'
+              }>
+              {selectionMode ? (
+                <View style={[styles.selectDot, selected && styles.selectDotOn]}>
+                  {selected ? <Body style={styles.selectMark}>✓</Body> : null}
+                </View>
+              ) : null}
+              <Avatar id={person.id} initials={person.initials} photoUri={person.photoUri} size={38} />
+              <View style={styles.headerText}>
+                <Title style={styles.name}>{displayName(person.name)}</Title>
+                <Muted style={styles.meta} numberOfLines={1}>
+                  {circleMap[person.circle]?.label ?? person.circle} · {person.cadence}
+                </Muted>
+              </View>
+              <Body style={[styles.overdue, { color: c.accent }]}>{overdueLabel}</Body>
+            </Pressable>
+          </Card>
+        </Animated.View>
+      </GestureDetector>
+    </View>
+  );
+});
+
+/**
+ * Inline confirm strip shown in place of a drifting row while a swipe move's
+ * Undo is still available: the destination label + an Undo control. Shows an
+ * "Undoing…" loader while the revert is in flight. Mirrors the Birthdays /
+ * Top-friends move strips.
+ */
+const DriftingMoveStrip = memo(function DriftingMoveStrip({
+  move,
+  undoing,
+  onUndo,
+}: {
+  move: PendingMove;
+  undoing: boolean;
+  onUndo: (id: string) => void;
+}) {
+  const styles = useThemedStyles(makeStyles);
+  const c = useColors();
+  const circleColors = useCircleColors();
+  const circles = useCircles();
+  const order = useMemo(() => circles.map((v) => v.key), [circles]);
+  const view = circleColors[move.to] ?? { color: c.faint, tint: c.surfaceAlt, label: move.to };
+  const label = pendingMoveLabel(move.from, move.to, view.label, order);
+
+  if (undoing) {
+    return (
+      <View style={[styles.moveStrip, { backgroundColor: view.tint }]} accessibilityLabel="Undoing move">
+        <ActivityIndicator size="small" color={view.color} />
+        <Body style={[styles.pendingLabel, { color: view.color }]}>Undoing…</Body>
+      </View>
+    );
+  }
+
+  return (
+    <View
+      style={[styles.moveStrip, { backgroundColor: view.tint }]}
+      accessibilityLabel={`Moving to ${view.label}. Tap Undo to reverse.`}>
+      <Body style={[styles.pendingLabel, { color: view.color }]} numberOfLines={1}>
+        {label}
+      </Body>
       <Pressable
-        style={styles.headerRow}
-        onPress={() => (selectionMode ? onToggle(person.id) : onOpen(person.id))}
-        onLongPress={() => onLongPress(person.id)}
-        accessibilityRole={selectionMode ? 'checkbox' : 'button'}
-        accessibilityState={selectionMode ? { selected } : undefined}
-        accessibilityLabel={
-          selectionMode ? `${selected ? 'Deselect' : 'Select'} ${person.name}` : `Open ${person.name}`
-        }
-        accessibilityHint={selectionMode ? undefined : 'Press and hold to select and merge or delete contacts'}>
-        {selectionMode ? (
-          <View style={[styles.selectDot, selected && styles.selectDotOn]}>
-            {selected ? <Body style={styles.selectMark}>✓</Body> : null}
-          </View>
-        ) : null}
-        <Avatar id={person.id} initials={person.initials} photoUri={person.photoUri} size={38} />
-        <View style={styles.headerText}>
-          <Title style={styles.name}>{displayName(person.name)}</Title>
-          <Muted style={styles.meta} numberOfLines={1}>
-            {circleMap[person.circle]?.label ?? person.circle} · {person.cadence}
-          </Muted>
-        </View>
-        <Body style={[styles.overdue, { color: c.accent }]}>{overdueLabel}</Body>
+        onPress={() => onUndo(move.id)}
+        hitSlop={12}
+        accessibilityRole="button"
+        accessibilityLabel={`Undo move to ${view.label}`}>
+        <Body style={[styles.pendingUndo, { color: view.color }]}>Undo</Body>
       </Pressable>
-    </Card>
+    </View>
   );
 });
 
@@ -268,9 +432,43 @@ const makeStyles = (c: Palette) =>
     cards: {
       gap: 12,
     },
+    rowWrap: {
+      borderRadius: Radius.lg,
+      overflow: 'hidden',
+    },
     row: {
       paddingVertical: 13,
       paddingHorizontal: 13,
+    },
+    hint: {
+      position: 'absolute',
+      top: 0,
+      left: 0,
+      right: 0,
+      bottom: 0,
+      flexDirection: 'row',
+      alignItems: 'center',
+      paddingHorizontal: Spacing.md,
+      borderRadius: Radius.lg,
+    },
+    hintRight: {
+      justifyContent: 'flex-start',
+    },
+    hintLeft: {
+      justifyContent: 'flex-end',
+    },
+    hintText: {
+      fontSize: 13,
+      fontWeight: '700',
+    },
+    moveStrip: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 12,
+      paddingVertical: 16,
+      paddingHorizontal: 15,
+      borderRadius: Radius.lg,
     },
     rowSelected: {
       borderColor: c.accent,

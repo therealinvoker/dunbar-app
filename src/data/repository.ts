@@ -1024,6 +1024,7 @@ export async function listInteractionsByYearData(): Promise<InteractionYearData>
       name: schema.people.name,
       initials: schema.people.initials,
       photoUri: schema.people.photoUri,
+      circle: schema.people.circle,
     })
     .from(schema.people)
     .where(eq(schema.people.hidden, 0))
@@ -1033,6 +1034,7 @@ export async function listInteractionsByYearData(): Promise<InteractionYearData>
     name: p.name,
     initials: p.initials,
     photoUri: p.photoUri ?? undefined,
+    circle: p.circle,
   }));
   return { rows, people };
 }

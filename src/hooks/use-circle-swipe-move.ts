@@ -34,6 +34,17 @@ export type CircleSwipeMoveParams = {
   /** disables the drag (e.g. while multi-select is active); paging still works */
   enabled: boolean;
   /**
+   * Horizontal travel (px) before the FIRST circle step commits. Defaults to the
+   * Circles tab's tuned `COMMIT_THRESHOLD`; the Insights sliders pass a larger
+   * value so crossing a circle there takes a clearly longer drag.
+   */
+  commitThreshold?: number;
+  /**
+   * Extra travel (px) per additional circle in a far-swipe. Defaults to the
+   * Circles tab's tuned `FAR_SWIPE_BAND`; the Insights sliders pass a larger one.
+   */
+  farSwipeBand?: number;
+  /**
    * When present, the drag blocks this external gesture (the Circles pager) so a
    * horizontal swipe never flips the page. Surfaces without a pager omit it.
    */
@@ -79,6 +90,8 @@ export function useCircleSwipeMove({
   width,
   listIndex,
   enabled,
+  commitThreshold = COMMIT_THRESHOLD,
+  farSwipeBand = FAR_SWIPE_BAND,
   pagerRef,
   allowTerminalDelete = false,
   onMove,
@@ -157,7 +170,7 @@ export function useCircleSwipeMove({
           tx.value = x;
           // Which band the finger is in → how many circles away the release
           // would land, clamped to however many circles exist on that side.
-          const bands = farSwipeSteps(Math.abs(x), COMMIT_THRESHOLD, FAR_SWIPE_BAND);
+          const bands = farSwipeSteps(Math.abs(x), commitThreshold, farSwipeBand);
           const signed = x > 0 ? bands : x < 0 ? -bands : 0;
           if (signed !== lastStepsSV.value) {
             // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
@@ -175,8 +188,8 @@ export function useCircleSwipeMove({
         })
         .onEnd((e) => {
           const raw = e.translationX;
-          const bands = farSwipeSteps(Math.abs(raw), COMMIT_THRESHOLD, FAR_SWIPE_BAND);
-          if (raw > COMMIT_THRESHOLD && hasRight && rightTargets.length > 0) {
+          const bands = farSwipeSteps(Math.abs(raw), commitThreshold, farSwipeBand);
+          if (raw > commitThreshold && hasRight && rightTargets.length > 0) {
             // Commit to the circle `bands` steps out (clamped to the last one),
             // then slide the row fully off. The reveal beneath already names it.
             const target = rightTargets[Math.min(bands, rightTargets.length) - 1]!;
@@ -185,14 +198,14 @@ export function useCircleSwipeMove({
             runOnJS(onMove)(id, fromCircle, name, target, listIndex);
             // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
             tx.value = withTiming(width, { duration: 160 });
-          } else if (raw < -COMMIT_THRESHOLD && hasLeft && leftTargets.length > 0) {
+          } else if (raw < -commitThreshold && hasLeft && leftTargets.length > 0) {
             const target = leftTargets[Math.min(bands, leftTargets.length) - 1]!;
              
             committed.value = 1;
             runOnJS(onMove)(id, fromCircle, name, target, listIndex);
              
             tx.value = withTiming(-width, { duration: 160 });
-          } else if (raw > COMMIT_THRESHOLD && isTerminal) {
+          } else if (raw > commitThreshold && isTerminal) {
             // Terminal-circle right-swipe = delete: register the inline strip,
             // then slide the row off so the strip swaps in (mirrors a move).
              
@@ -221,6 +234,8 @@ export function useCircleSwipeMove({
     },
     [
       enabled,
+      commitThreshold,
+      farSwipeBand,
       hasLeft,
       hasRight,
       rightTargets,
@@ -252,10 +267,10 @@ export function useCircleSwipeMove({
     transform: [{ translateX: tx.value }],
   }));
   const distantHintStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(tx.value, [0, COMMIT_THRESHOLD], [0, 1], Extrapolation.CLAMP),
+    opacity: interpolate(tx.value, [0, commitThreshold], [0, 1], Extrapolation.CLAMP),
   }));
   const closerHintStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(tx.value, [-COMMIT_THRESHOLD, 0], [1, 0], Extrapolation.CLAMP),
+    opacity: interpolate(tx.value, [-commitThreshold, 0], [1, 0], Extrapolation.CLAMP),
   }));
 
   return {

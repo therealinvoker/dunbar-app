@@ -21,6 +21,8 @@ export type InteractionPerson = {
   name: string;
   initials: string;
   photoUri?: string;
+  /** circle key the person currently sits in — drives the row's swipe-to-move. */
+  circle: string;
 };
 
 /** A single ranked friend within a year, with their interaction count. */

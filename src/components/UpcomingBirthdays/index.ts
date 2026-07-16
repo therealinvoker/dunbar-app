@@ -1,1 +1,1 @@
-export { UpcomingBirthdays } from './UpcomingBirthdays';
+export { UpcomingBirthdays, type InsightsSelection } from './UpcomingBirthdays';

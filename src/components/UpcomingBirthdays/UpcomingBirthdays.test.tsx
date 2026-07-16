@@ -5,7 +5,7 @@ import { setCircleQuiet } from '@/data/repository';
 import type { CircleKey } from '@/constants/theme';
 import type { UpcomingBirthdayContact } from '@/lib/birthdays';
 
-import { UpcomingBirthdays } from './UpcomingBirthdays';
+import { UpcomingBirthdays, type InsightsSelection } from './UpcomingBirthdays';
 
 // The theme + name-order hooks reach through the repository to the SQLite-backed
 // db, which has no native binding under Jest. Stub it to the no-db path so the
@@ -112,6 +112,17 @@ const findButton = (
   )[0];
 
 const treeText = (tree: TestRenderer.ReactTestRenderer): string => JSON.stringify(tree.toJSON());
+
+const makeSelection = (over: Partial<InsightsSelection> = {}): InsightsSelection => ({
+  selectionMode: false,
+  selected: new Set<string>(),
+  removedIds: new Set<string>(),
+  pendingDeletes: new Map(),
+  onEnterSelection: jest.fn(),
+  onToggleSelect: jest.fn(),
+  onCancelDelete: jest.fn(),
+  ...over,
+});
 
 describe('UpcomingBirthdays', () => {
   beforeEach(() => {
@@ -221,6 +232,39 @@ describe('UpcomingBirthdays', () => {
     });
 
     expect(mockedSetCircleQuiet).toHaveBeenCalledWith('a', 'close');
+  });
+
+  it('should enter multi-select when a row is long-pressed', () => {
+    const onEnterSelection = jest.fn();
+    const tree = render(
+      <UpcomingBirthdays
+        birthdays={[birthday({ id: 'a', name: 'Alice Adams', daysUntil: 5 })]}
+        selection={makeSelection({ onEnterSelection })}
+      />,
+    );
+
+    act(() => {
+      pressableByLabel(tree, "Alice Adams's birthday in 5 days, Mar 5").props.onLongPress();
+    });
+
+    expect(onEnterSelection).toHaveBeenCalledWith('a');
+  });
+
+  it('should render rows as selectable checkboxes while multi-select is active', () => {
+    const tree = render(
+      <UpcomingBirthdays
+        birthdays={[birthday({ id: 'a', name: 'Alice Adams', daysUntil: 5 })]}
+        selection={makeSelection({ selectionMode: true, selected: new Set(['a']) })}
+      />,
+    );
+
+    const selectedRow = tree.root.find(
+      (n) =>
+        n.props.accessibilityRole === 'checkbox' &&
+        n.props.accessibilityLabel === 'Deselect Alice Adams',
+    );
+
+    expect(selectedRow.props.accessibilityState).toEqual({ selected: true });
   });
 
   it('should show a graceful empty state when nobody has an upcoming birthday', () => {

@@ -14,6 +14,7 @@ const person = (id: string, name: string): InteractionPerson => ({
   id,
   name,
   initials: name.slice(0, 2).toUpperCase(),
+  circle: 'friends',
 });
 
 const PEOPLE: InteractionPerson[] = [
