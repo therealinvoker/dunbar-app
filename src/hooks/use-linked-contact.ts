@@ -120,7 +120,7 @@ export async function refreshLinkedContactName(): Promise<void> {
 }
 
 export type LinkContactResult =
-  | { status: 'linked'; name: string }
+  | { status: 'linked'; name: string; contact: Contacts.ExistingContact }
   | { status: 'cancelled' }
   | { status: 'denied'; needsSettings: boolean }
   | { status: 'unavailable' };
@@ -129,8 +129,11 @@ export type LinkContactResult =
  * Link the user's own contact card: request contacts permission (so the later
  * by-id re-read can keep the name in sync), then present the native picker. On
  * a chosen contact, store its id and set the display name from the same
- * name-assembly fallbacks the importer uses. Returns a discriminated result so
- * the caller can surface a permission prompt / no-op on cancel. Never throws.
+ * name-assembly fallbacks the importer uses. The chosen `contact` is returned in
+ * the `linked` result so a caller (e.g. the Profile modal) can also populate the
+ * user's other fields (phone/email/address/birthday/photo) from the same pick.
+ * Returns a discriminated result so the caller can surface a permission prompt /
+ * no-op on cancel. Never throws.
  */
 export async function linkMyContact(): Promise<LinkContactResult> {
   if (!isNative) return { status: 'unavailable' };
@@ -162,7 +165,7 @@ export async function linkMyContact(): Promise<LinkContactResult> {
   const name = assembleContactName(contact);
   setUserContactId(contact.id);
   if (name) setUserDisplayName(name);
-  return { status: 'linked', name };
+  return { status: 'linked', name, contact };
 }
 
 /**

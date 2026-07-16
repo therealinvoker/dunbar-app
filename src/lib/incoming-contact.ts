@@ -4,6 +4,7 @@ import { Platform } from 'react-native';
 
 import { bulkAddPeople, findPersonIdByContact, recomputeAllScores } from '@/data/repository';
 import { captureEvent } from '@/lib/analytics';
+import { formatBirthdayInput } from '@/lib/birthday-input';
 import { parseVCards, type ParsedVCard } from '@/lib/vcard';
 
 /** A create-contact entry in the exact shape `bulkAddPeople` consumes. */
@@ -186,6 +187,85 @@ export function resolveLinkedName(
   const name = assembleContactName(contact);
   if (!name) return { name: currentName, changed: false, notFound: false };
   return { name, changed: name !== currentName, notFound: false };
+}
+
+/**
+ * The user's OWN profile fields as read off a picked contact card, for the
+ * Settings ▸ Profile "Link my contact card" flow. Every field is optional — a
+ * contact may carry only some of them — and the caller only overwrites the ones
+ * that are present. `photoUri` is the RAW contact image uri (pre-persist); the
+ * caller localizes it via `persistContactPhoto` before storing.
+ */
+export type ContactProfileFields = {
+  phone?: string;
+  email?: string;
+  mailingAddress?: string;
+  /** canonical `M/D` or `M/D/Y` string for the editable birthday field */
+  birthday?: string;
+  photoUri?: string;
+};
+
+/**
+ * PURE: join a contact `Address` into a single multi-line mailing string
+ * ("street\ncity, region postal\ncountry"), dropping empty parts. Returns
+ * `undefined` when the address has nothing usable.
+ */
+export function formatContactAddress(
+  address:
+    | {
+        street?: string;
+        city?: string;
+        region?: string;
+        postalCode?: string;
+        country?: string;
+      }
+    | null
+    | undefined,
+): string | undefined {
+  if (!address) return undefined;
+  const cityRegion = [address.city?.trim(), address.region?.trim()].filter(Boolean).join(', ');
+  const cityRegionZip = [cityRegion, address.postalCode?.trim()].filter(Boolean).join(' ').trim();
+  const lines = [address.street?.trim(), cityRegionZip, address.country?.trim()]
+    .map((part) => part?.trim())
+    .filter((part): part is string => !!part);
+  return lines.length > 0 ? lines.join('\n') : undefined;
+}
+
+/**
+ * PURE: convert expo-contacts' raw birthday (`month` ZERO-indexed, matching
+ * JavaScript `Date`) into the canonical editable `M/D` or `M/D/Y` string. Returns
+ * `undefined` when the birthday is missing/unusable so the caller leaves the
+ * stored value untouched.
+ */
+export function contactBirthdayToInput(
+  raw: { month?: number; day?: number; year?: number } | null | undefined,
+): string | undefined {
+  if (!raw) return undefined;
+  const day = raw.day;
+  const month = typeof raw.month === 'number' ? raw.month + 1 : undefined;
+  if (typeof month !== 'number' || typeof day !== 'number') return undefined;
+  if (!Number.isInteger(month) || !Number.isInteger(day)) return undefined;
+  if (month < 1 || month > 12 || day < 1 || day > 31) return undefined;
+  const year = typeof raw.year === 'number' && raw.year > 0 ? raw.year : null;
+  return formatBirthdayInput({ month, day, year });
+}
+
+/**
+ * PURE: map a picked contact into the user's own profile fields (phone, email,
+ * mailing address, birthday, raw photo uri). Takes the FIRST non-empty
+ * phone/email/address, consistent with the contact importers. Every field is
+ * omitted when the contact carries nothing usable for it, so the caller only
+ * overwrites what the card actually provides.
+ */
+export function contactToProfileFields(contact: ExistingContact): ContactProfileFields {
+  const phone = contact.phoneNumbers?.map((p) => p.number?.trim()).find((n) => !!n) || undefined;
+  const email = contact.emails?.map((e) => e.email?.trim()).find((e) => !!e) || undefined;
+  const mailingAddress = formatContactAddress(
+    contact.addresses?.find((a) => !!formatContactAddress(a)),
+  );
+  const birthday = contactBirthdayToInput(contact.birthday);
+  const photoUri = contact.imageAvailable ? contact.image?.uri?.trim() || undefined : undefined;
+  return { phone, email, mailingAddress, birthday, photoUri };
 }
 
 export function pickedContactToEntry(contact: ExistingContact): SharedContactEntry | null {

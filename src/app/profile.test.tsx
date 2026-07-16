@@ -1,0 +1,165 @@
+/// <reference types="jest" />
+import * as Linking from 'expo-linking';
+import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
+import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
+
+import Profile from './profile';
+
+// Theme + repository reach through to the SQLite-backed db, which has no native
+// binding under Jest. Stub it to the no-db path (built-in theme/colors).
+jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
+
+jest.mock('expo-router', () => ({
+  // The modal re-reads the linked contact on focus; keep it inert.
+  useFocusEffect: () => {},
+}));
+
+jest.mock('expo-linking', () => ({ openURL: jest.fn().mockResolvedValue(true) }));
+
+const mockName = { value: 'Alex Rivera' };
+jest.mock('@/hooks/use-user-display-name', () => ({
+  useUserDisplayName: () => ({ name: mockName.value, setName: jest.fn() }),
+}));
+
+const mockProfile = { phone: '', email: '', mailingAddress: '', birthday: '', image: '' };
+const mockLinkMyContactCard = jest.fn();
+const mockUnlinkMyContactCard = jest.fn();
+jest.mock('@/hooks/use-user-profile', () => ({
+  useUserProfile: () => ({
+    profile: mockProfile,
+    setPhone: jest.fn(),
+    setEmail: jest.fn(),
+    setMailingAddress: jest.fn(),
+    setBirthday: jest.fn(),
+    setImage: jest.fn(),
+  }),
+  getUserProfile: () => mockProfile,
+  linkMyContactCard: (...args: unknown[]) => mockLinkMyContactCard(...args),
+  unlinkMyContactCard: (...args: unknown[]) => mockUnlinkMyContactCard(...args),
+}));
+
+const mockLinked = { contactId: '', notFound: false };
+jest.mock('@/hooks/use-linked-contact', () => ({
+  useLinkedContact: () => mockLinked,
+  clearUserContactId: jest.fn(),
+  refreshLinkedContactName: jest.fn().mockResolvedValue(undefined),
+}));
+
+jest.mock('@/hooks/use-success-toast', () => ({ showSuccessToast: jest.fn() }));
+
+const mockMint = jest.fn().mockResolvedValue(undefined);
+jest.mock('@/lib/info-request-sync', () => ({ mintInfoRequest: (...args: unknown[]) => mockMint(...args) }));
+
+jest.mock('@/lib/analytics', () => ({ getOrCreateAnonId: jest.fn().mockResolvedValue('anon-1') }));
+
+const metrics: Metrics = {
+  frame: { x: 0, y: 0, width: 390, height: 844 },
+  insets: { top: 47, left: 0, right: 0, bottom: 34 },
+};
+
+function render(): TestRenderer.ReactTestRenderer {
+  let tree!: TestRenderer.ReactTestRenderer;
+  act(() => {
+    tree = TestRenderer.create(
+      <SafeAreaProvider initialMetrics={metrics}>
+        <Profile />
+      </SafeAreaProvider>,
+    );
+  });
+  return tree;
+}
+
+const buttonByLabel = (tree: TestRenderer.ReactTestRenderer, label: string): ReactTestInstance =>
+  tree.root.find(
+    (n) => n.props.accessibilityRole === 'button' && n.props.accessibilityLabel === label,
+  );
+
+beforeEach(() => {
+  mockName.value = 'Alex Rivera';
+  mockProfile.phone = '';
+  mockProfile.email = '';
+  mockProfile.mailingAddress = '';
+  mockProfile.birthday = '';
+  mockProfile.image = '';
+  mockLinked.contactId = '';
+  mockLinked.notFound = false;
+  mockLinkMyContactCard.mockReset();
+  mockUnlinkMyContactCard.mockReset();
+  mockMint.mockClear();
+  (Linking.openURL as jest.Mock).mockClear();
+});
+
+describe('Profile modal', () => {
+  it('should render editable name/phone/email/address/birthday fields', () => {
+    const tree = render();
+
+    for (const label of ['Name', 'Phone', 'Email', 'Mailing address', 'Birthday']) {
+      const field = tree.root.findAll((n) => n.props.accessibilityLabel === label);
+      expect(field.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('should offer the Link row when nothing is linked', () => {
+    const tree = render();
+
+    const link = buttonByLabel(tree, 'Link my contact card');
+
+    expect(link.props.accessibilityRole).toBe('button');
+  });
+
+  it('should call the profile-aware link flow when the Link row is tapped', async () => {
+    mockLinkMyContactCard.mockResolvedValue({ status: 'cancelled' });
+    const tree = render();
+
+    await act(async () => {
+      buttonByLabel(tree, 'Link my contact card').props.onPress();
+    });
+
+    expect(mockLinkMyContactCard).toHaveBeenCalledTimes(1);
+  });
+
+  it('should offer Refresh and Unlink actions once a card is linked', () => {
+    mockLinked.contactId = 'OS-42';
+    const tree = render();
+
+    const refresh = buttonByLabel(tree, 'Refresh from contact');
+    const unlink = buttonByLabel(tree, 'Unlink contact card');
+
+    expect(refresh.props.accessibilityRole).toBe('button');
+    expect(unlink.props.accessibilityRole).toBe('button');
+  });
+
+  it('should clear the link (keeping fields) when Unlink is tapped', () => {
+    mockLinked.contactId = 'OS-42';
+    const tree = render();
+
+    act(() => {
+      buttonByLabel(tree, 'Unlink contact card').props.onPress();
+    });
+
+    expect(mockUnlinkMyContactCard).toHaveBeenCalledTimes(1);
+  });
+
+  it('should mint a request for every field and open the friend-update link on Test', async () => {
+    const tree = render();
+
+    await act(async () => {
+      buttonByLabel(tree, 'Test Update Information Assistant').props.onPress();
+    });
+
+    const mintArgs = mockMint.mock.calls[0][0];
+    expect(mintArgs.fields).toEqual(['mailing_address', 'birthday', 'email', 'phone']);
+    expect(mintArgs.requesterName).toBe('Alex Rivera');
+    expect(mintArgs.knownName).toBe('Alex Rivera');
+    expect(Linking.openURL).toHaveBeenCalledWith(expect.stringContaining('/friend-update/'));
+  });
+
+  it('should disable the Test action until a name is set', () => {
+    mockName.value = '';
+    const tree = render();
+
+    const test = buttonByLabel(tree, 'Test Update Information Assistant');
+
+    expect(test.props.disabled).toBe(true);
+  });
+});

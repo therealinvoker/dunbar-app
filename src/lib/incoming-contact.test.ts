@@ -3,6 +3,9 @@ import type { ExistingContact } from 'expo-contacts/legacy';
 
 import {
   assembleContactName,
+  contactBirthdayToInput,
+  contactToProfileFields,
+  formatContactAddress,
   pickedContactToEntry,
   resolveLinkedName,
   vCardToEntry,
@@ -197,6 +200,83 @@ describe('assembleContactName', () => {
     const name = assembleContactName(pickedContact({ name: '', jobTitle: 'Engineer' }));
 
     expect(name).toBe('');
+  });
+});
+
+describe('formatContactAddress', () => {
+  it('should join street, city/region/postal, and country across lines', () => {
+    const formatted = formatContactAddress({
+      street: '1 Main St',
+      city: 'Vancouver',
+      region: 'BC',
+      postalCode: 'V6A 1A1',
+      country: 'Canada',
+    });
+
+    expect(formatted).toBe('1 Main St\nVancouver, BC V6A 1A1\nCanada');
+  });
+
+  it('should drop empty parts and return undefined when nothing is usable', () => {
+    const partial = formatContactAddress({ city: 'Vancouver' });
+    const empty = formatContactAddress({ street: '  ' });
+    const missing = formatContactAddress(undefined);
+
+    expect(partial).toBe('Vancouver');
+    expect(empty).toBeUndefined();
+    expect(missing).toBeUndefined();
+  });
+});
+
+describe('contactBirthdayToInput', () => {
+  it('should convert a zero-indexed contact month into a 1-indexed M/D/Y string', () => {
+    const withYear = contactBirthdayToInput({ month: 2, day: 14, year: 1990 });
+    const noYear = contactBirthdayToInput({ month: 0, day: 3 });
+
+    expect(withYear).toBe('3/14/1990');
+    expect(noYear).toBe('1/3');
+  });
+
+  it('should return undefined for missing or out-of-range values', () => {
+    expect(contactBirthdayToInput(undefined)).toBeUndefined();
+    expect(contactBirthdayToInput({ day: 5 })).toBeUndefined();
+    expect(contactBirthdayToInput({ month: 12, day: 40 })).toBeUndefined();
+  });
+});
+
+describe('contactToProfileFields', () => {
+  it('should map first phone/email/address, birthday, and available photo', () => {
+    const fields = contactToProfileFields(
+      pickedContact({
+        phoneNumbers: [{ number: '  ', label: 'x' }, { number: '+1 604 555 0198', label: 'mobile' }],
+        emails: [{ email: 'me@example.com', label: 'home' }],
+        addresses: [{ street: '1 Main St', city: 'Vancouver', region: 'BC', label: 'home' }],
+        birthday: { month: 2, day: 14, year: 1990 },
+        imageAvailable: true,
+        image: { uri: 'file:///me.jpg' },
+      }),
+    );
+
+    expect(fields).toEqual({
+      phone: '+1 604 555 0198',
+      email: 'me@example.com',
+      mailingAddress: '1 Main St\nVancouver, BC',
+      birthday: '3/14/1990',
+      photoUri: 'file:///me.jpg',
+    });
+  });
+
+  it('should omit fields the card does not carry and ignore an unavailable image', () => {
+    const fields = contactToProfileFields(
+      pickedContact({ name: 'No Details', imageAvailable: false, image: { uri: 'file:///stale.jpg' } }),
+    );
+
+    expect(fields).toEqual({
+      phone: undefined,
+      email: undefined,
+      mailingAddress: undefined,
+      birthday: undefined,
+      photoUri: undefined,
+    });
   });
 });
 

@@ -184,6 +184,10 @@ export default function RootLayout() {
             name="request-info"
             options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
           />
+          <Stack.Screen
+            name="profile"
+            options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
+          />
         </Stack>
         <ImportBanner />
         <NewPeopleToast />

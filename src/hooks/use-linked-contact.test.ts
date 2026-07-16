@@ -106,7 +106,11 @@ describe('linkMyContact', () => {
 
     const result = await linkMyContact();
 
-    expect(result).toEqual({ status: 'linked', name: 'Grace Hopper' });
+    expect(result).toEqual({
+      status: 'linked',
+      name: 'Grace Hopper',
+      contact: { id: 'OS-99', contactType: 'person', name: 'Grace Hopper' },
+    });
     expect(getUserContactId()).toBe('OS-99');
     expect(mockSetDisplayName).toHaveBeenCalledWith('Grace Hopper');
   });
