@@ -9,8 +9,19 @@
  * expo-notifications, expo-contacts, and the repository.
  */
 
-import { INTAKE_CIRCLE_KEY, TERMINAL_CIRCLE_KEY } from '@/lib/circles';
+import {
+  type CircleScope,
+  defaultCircleIncluded,
+  isCircleIncluded,
+  parseScope,
+  serializeScope,
+} from '@/lib/circle-scope';
 import { DAY_MS } from '@/lib/rhythm';
+
+// The per-circle inclusion model is shared with Rhythm reminders (see
+// `@/lib/circle-scope`). Re-exported here so existing birthday callers/tests keep
+// importing it from this module.
+export { defaultCircleIncluded, isCircleIncluded, parseScope, serializeScope };
 
 /** A birthday stored human-indexed: month 1-12, day 1-31, optional year. */
 export type Birthday = { month: number; day: number; year?: number };
@@ -27,7 +38,7 @@ export type BirthdayPerson = {
 };
 
 /** Per-circle inclusion overrides, keyed by circle key. Absent ⇒ use the default. */
-export type BirthdayScope = Record<string, boolean>;
+export type BirthdayScope = CircleScope;
 
 export type BirthdaySettings = {
   enabled: boolean;
@@ -49,22 +60,6 @@ export const BIRTHDAY_WINDOW_DAYS = 60;
  * reschedule advance the window over time.
  */
 export const BIRTHDAY_SCHEDULE_CAP = 48;
-
-/**
- * Default inclusion for a circle: everything is ON except the terminal
- * "Network" group and the intake "New" inbox — both are unsorted holding areas
- * the user hasn't decided are real relationships yet, so we don't spam birthday
- * reminders for a freshly-imported address book sitting in Network.
- */
-export function defaultCircleIncluded(circleKey: string): boolean {
-  return circleKey !== TERMINAL_CIRCLE_KEY && circleKey !== INTAKE_CIRCLE_KEY;
-}
-
-/** Whether a circle is in scope: an explicit toggle wins, else the default. */
-export function isCircleIncluded(circleKey: string, scope: BirthdayScope): boolean {
-  const override = scope[circleKey];
-  return typeof override === 'boolean' ? override : defaultCircleIncluded(circleKey);
-}
 
 /** Whether a stored month/day pair is a usable calendar date. */
 export function isValidBirthday(month: number, day: number): boolean {
@@ -147,29 +142,6 @@ export function selectUpcomingBirthdays(
   }
   out.sort((a, b) => a.occurrenceMs - b.occurrenceMs || a.id.localeCompare(b.id));
   return out.slice(0, cap);
-}
-
-// ── Settings persistence helpers ────────────────────────────────────────────
-
-/** Parse the persisted scope blob into overrides (tolerant of junk). */
-export function parseScope(raw: string | undefined): BirthdayScope {
-  if (!raw) return {};
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-    const out: BirthdayScope = {};
-    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-      if (typeof v === 'boolean') out[k] = v;
-    }
-    return out;
-  } catch {
-    return {};
-  }
-}
-
-/** Serialize scope overrides for persistence. */
-export function serializeScope(scope: BirthdayScope): string {
-  return JSON.stringify(scope);
 }
 
 // ── One-time device backfill helpers ────────────────────────────────────────
