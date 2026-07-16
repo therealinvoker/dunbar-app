@@ -79,6 +79,11 @@ describe('intake circle (New)', () => {
     expect(INTAKE_CIRCLE.cadenceDays).toBe(0);
   });
 
+  it('should title the intake circle "New and Updated" while keeping the key "new"', () => {
+    expect(INTAKE_CIRCLE.key).toBe('new');
+    expect(INTAKE_CIRCLE.label).toBe('New and Updated');
+  });
+
   it('should pin the intake circle first and the terminal circle last', () => {
     const keys = orderedKeys(withIntake);
 

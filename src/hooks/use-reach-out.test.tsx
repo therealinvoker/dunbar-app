@@ -21,6 +21,13 @@ jest.mock('expo-router', () => ({
   useRouter: () => ({ push: (args: unknown) => mockPush(args) }),
 }));
 
+// The Assistant launcher has its own hook test; capture startAssistant so the
+// "Request" action can be asserted, and keep its dialog inert.
+const mockStartAssistant = jest.fn();
+jest.mock('@/hooks/use-assistant', () => ({
+  useAssistant: () => ({ startAssistant: mockStartAssistant, dialog: null }),
+}));
+
 const mockAddTouchpoint = jest.fn((_id: string, _channel: string) => undefined);
 const mockSetContactDetail = jest.fn((_id: string, _field: string, _value: string) =>
   Promise.resolve(),
@@ -153,5 +160,38 @@ describe('useReachOut', () => {
       params: { id: 'p1' },
     });
     expect(Linking.openURL).not.toHaveBeenCalled();
+  });
+
+  it('should ask the Assistant for a missing phone when Request is tapped from a text prompt', () => {
+    const { api } = mountHook({ ...basePerson, phone: undefined });
+
+    act(() => {
+      api().reachOut('text');
+    });
+
+    expect(mockDialog.props?.visible).toBe(true);
+
+    act(() => {
+      mockDialog.props?.onSecondary();
+    });
+
+    expect(mockStartAssistant).toHaveBeenCalledWith({ personId: 'p1', presetFields: ['phone'] });
+    expect(mockSetContactDetail).not.toHaveBeenCalled();
+  });
+
+  it('should ask the Assistant for a missing email when Request is tapped from an email prompt', () => {
+    const { api } = mountHook({ ...basePerson, phone: undefined, email: undefined });
+
+    act(() => {
+      api().reachOut('email');
+    });
+
+    expect(mockDialog.props?.visible).toBe(true);
+
+    act(() => {
+      mockDialog.props?.onSecondary();
+    });
+
+    expect(mockStartAssistant).toHaveBeenCalledWith({ personId: 'p1', presetFields: ['email'] });
   });
 });

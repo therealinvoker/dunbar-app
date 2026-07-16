@@ -1,0 +1,181 @@
+/// <reference types="jest" />
+import { Modal } from 'react-native';
+import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
+
+import { useAssistant, type StartAssistantOptions } from './use-assistant';
+
+// Capture the name InputDialog's props so a test can drive "save my name"
+// without rendering the real, theme-backed modal.
+const mockDialog = { props: null as Record<string, any> | null };
+jest.mock('@/components/InputDialog', () => ({
+  InputDialog: (props: Record<string, any>) => {
+    mockDialog.props = props;
+    return null;
+  },
+}));
+
+// Card / Text are theme-backed; render them as transparent passthroughs so the
+// hook's dialog tree mounts without reaching the (native) SQLite theme store.
+jest.mock('@/components/Card', () => ({
+  Card: ({ children }: { children?: React.ReactNode }) => children,
+}));
+jest.mock('@/components/Text', () => ({
+  Body: ({ children }: { children?: React.ReactNode }) => children,
+  Eyebrow: ({ children }: { children?: React.ReactNode }) => children,
+  Muted: ({ children }: { children?: React.ReactNode }) => children,
+  Title: ({ children }: { children?: React.ReactNode }) => children,
+}));
+jest.mock('@/hooks/use-theme', () => ({
+  useThemedStyles: () => ({}),
+}));
+
+const mockPush = jest.fn();
+jest.mock('expo-router', () => ({
+  useRouter: () => ({ push: (args: unknown) => mockPush(args) }),
+}));
+
+const mockSetSetting = jest.fn((_key: string, _value: string) => Promise.resolve());
+jest.mock('@/data/repository', () => ({
+  setSetting: (key: string, value: string) => mockSetSetting(key, value),
+}));
+
+let mockIntroFlag: string | undefined;
+jest.mock('@/hooks/use-dunbar-data', () => ({
+  useSetting: () => mockIntroFlag,
+}));
+
+let mockName = '';
+const mockSetName = jest.fn((name: string) => {
+  mockName = name;
+});
+jest.mock('@/hooks/use-user-display-name', () => ({
+  useUserDisplayName: () => ({ name: mockName, setName: mockSetName }),
+}));
+
+// Render the hook inside a throwaway host, exposing `startAssistant` via a
+// closure-local ref (mirrors `use-reach-out.test`) and rendering the hook's
+// gating dialog so the intro Modal + name InputDialog register in the tree.
+function render(): {
+  tree: TestRenderer.ReactTestRenderer;
+  start: (opts?: StartAssistantOptions) => void;
+} {
+  const ref: { current: ((opts?: StartAssistantOptions) => void) | null } = { current: null };
+  function Host() {
+    const { startAssistant, dialog } = useAssistant();
+    ref.current = startAssistant;
+    return dialog;
+  }
+  let tree!: TestRenderer.ReactTestRenderer;
+  act(() => {
+    tree = TestRenderer.create(<Host />);
+  });
+  return { tree, start: (opts?: StartAssistantOptions) => ref.current?.(opts) };
+}
+
+const introModal = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
+  tree.root.findByType(Modal);
+
+beforeEach(() => {
+  mockPush.mockClear();
+  mockSetSetting.mockClear();
+  mockSetName.mockClear();
+  mockDialog.props = null;
+  mockIntroFlag = '1';
+  mockName = 'Alex';
+});
+
+describe('useAssistant startAssistant', () => {
+  it('should open /request-info immediately when intro is seen and a name is set', () => {
+    const { start } = render();
+
+    act(() => {
+      start({ personId: 'p1', presetFields: ['phone'] });
+    });
+
+    expect(mockPush).toHaveBeenCalledWith({
+      pathname: '/request-info',
+      params: { personId: 'p1', presetFields: 'phone' },
+    });
+  });
+
+  it('should open /request-info with no params in normal (circle) mode', () => {
+    const { start } = render();
+
+    act(() => {
+      start();
+    });
+
+    expect(mockPush).toHaveBeenCalledWith({ pathname: '/request-info', params: {} });
+  });
+
+  it('should prompt for a name first when it is unset, then open after saving', () => {
+    mockName = '';
+    const { start } = render();
+
+    act(() => {
+      start({ presetFields: ['birthday'] });
+    });
+
+    const dialogProps = mockDialog.props;
+
+    expect(dialogProps?.visible).toBe(true);
+    expect(mockPush).not.toHaveBeenCalled();
+
+    act(() => {
+      mockDialog.props?.onSubmit('Jordan');
+    });
+
+    expect(mockSetName).toHaveBeenCalledWith('Jordan');
+    expect(mockPush).toHaveBeenCalledWith({
+      pathname: '/request-info',
+      params: { presetFields: 'birthday' },
+    });
+  });
+
+  it('should show the first-run intro before opening when the flag is unset', () => {
+    mockIntroFlag = undefined;
+    const { tree, start } = render();
+
+    act(() => {
+      start({ personId: 'p2' });
+    });
+
+    const modal = introModal(tree);
+
+    expect(modal.props.visible).toBe(true);
+    expect(mockPush).not.toHaveBeenCalled();
+  });
+
+  it('should mark the intro seen and open when the intro is continued', () => {
+    mockIntroFlag = undefined;
+    const { tree, start } = render();
+
+    act(() => {
+      start({ personId: 'p2' });
+    });
+    const continueBtn = tree.root.find(
+      (n) => n.props.accessibilityLabel === 'Continue to the assistant',
+    );
+    act(() => {
+      continueBtn.props.onPress();
+    });
+
+    expect(mockSetSetting).toHaveBeenCalledWith('assistant_intro_seen', '1');
+    expect(mockPush).toHaveBeenCalledWith({ pathname: '/request-info', params: { personId: 'p2' } });
+  });
+
+  it('should skip the intro sheet but still record it as seen when skipIntro is set', () => {
+    mockIntroFlag = undefined;
+    const { tree, start } = render();
+
+    act(() => {
+      start({ skipIntro: true });
+    });
+
+    const modal = introModal(tree);
+
+    expect(modal.props.visible).toBe(false);
+    expect(mockSetSetting).toHaveBeenCalledWith('assistant_intro_seen', '1');
+    expect(mockPush).toHaveBeenCalledWith({ pathname: '/request-info', params: {} });
+  });
+});

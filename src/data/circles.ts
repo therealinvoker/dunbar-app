@@ -127,11 +127,20 @@ export function seedCirclesIfNeeded(): void {
 export function ensureIntakeCircle(): void {
   if (!db || !expoDb) return;
   const existing = db
-    .select({ key: schema.circles.key })
+    .select({ key: schema.circles.key, label: schema.circles.label, shortLabel: schema.circles.shortLabel })
     .from(schema.circles)
     .where(eq(schema.circles.key, INTAKE_CIRCLE_KEY))
     .get();
   if (existing) {
+    // Reconcile the canonical title on upgrade: installs that seeded the intake
+    // circle under the old "New" label are retitled to "New and Updated" without
+    // touching any other column. Idempotent — only writes when it differs.
+    if (existing.label !== INTAKE_CIRCLE.label || existing.shortLabel !== INTAKE_CIRCLE.shortLabel) {
+      db.update(schema.circles)
+        .set({ label: INTAKE_CIRCLE.label, shortLabel: INTAKE_CIRCLE.shortLabel })
+        .where(eq(schema.circles.key, INTAKE_CIRCLE_KEY))
+        .run();
+    }
     refresh();
     return;
   }

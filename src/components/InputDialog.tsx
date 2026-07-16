@@ -25,6 +25,13 @@ type Props = {
   autoCapitalize?: 'none' | 'sentences' | 'words' | 'characters';
   /** Render a taller, multi-line input (e.g. for free-form text). */
   multiline?: boolean;
+  /**
+   * Optional tertiary action shown left of Cancel/Save (e.g. "Request"). Only
+   * rendered when both `secondaryLabel` and `onSecondary` are provided; it's
+   * independent of the input value, so it works even when the field is empty.
+   */
+  secondaryLabel?: string;
+  onSecondary?: () => void;
   onCancel: () => void;
   onSubmit: (value: string) => void;
 };
@@ -44,6 +51,8 @@ export function InputDialog({
   keyboardType = 'default',
   autoCapitalize = 'none',
   multiline = false,
+  secondaryLabel,
+  onSecondary,
   onCancel,
   onSubmit,
 }: Props) {
@@ -91,6 +100,14 @@ export function InputDialog({
             />
 
             <View style={styles.actions}>
+              {secondaryLabel && onSecondary ? (
+                <Pressable
+                  onPress={onSecondary}
+                  style={[styles.btn, styles.secondary]}
+                  hitSlop={6}>
+                  <Body style={styles.secondaryText}>{secondaryLabel}</Body>
+                </Pressable>
+              ) : null}
               <Pressable onPress={onCancel} style={[styles.btn, styles.cancel]} hitSlop={6}>
                 <Body style={styles.cancelText}>Cancel</Body>
               </Pressable>
@@ -156,6 +173,15 @@ const makeStyles = (c: Palette) =>
       paddingVertical: 9,
       paddingHorizontal: 16,
       borderRadius: Radius.md,
+    },
+    secondary: {
+      backgroundColor: 'transparent',
+      // Push the tertiary action to the far left, away from Cancel/Save.
+      marginRight: 'auto',
+    },
+    secondaryText: {
+      color: c.accent,
+      fontWeight: '600',
     },
     cancel: {
       backgroundColor: 'transparent',

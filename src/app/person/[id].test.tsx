@@ -51,6 +51,11 @@ jest.mock('@/hooks/use-reach-out', () => ({
   useReachOut: () => ({ reachOut: jest.fn(), reachOutCompose: jest.fn(), dialog: null }),
 }));
 
+// The Assistant launcher has its own hook test; keep it inert here.
+jest.mock('@/hooks/use-assistant', () => ({
+  useAssistant: () => ({ startAssistant: jest.fn(), dialog: null }),
+}));
+
 const mockPerson: Person = {
   id: 'p1',
   name: 'Jane Doe',

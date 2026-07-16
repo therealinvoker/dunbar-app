@@ -40,6 +40,11 @@ jest.mock('@/hooks/use-dunbar-data', () => ({
   useSetting: (key: string) => mockSettings[key],
 }));
 
+// The Assistant launcher has its own hook test; keep it inert here.
+jest.mock('@/hooks/use-assistant', () => ({
+  useAssistant: () => ({ startAssistant: jest.fn(), dialog: null }),
+}));
+
 // expo-sms / expo-mail-composer are native; stub to the "available + sent" path.
 jest.mock('expo-sms', () => ({
   isAvailableAsync: jest.fn(() => Promise.resolve(true)),

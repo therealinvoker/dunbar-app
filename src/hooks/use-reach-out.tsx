@@ -5,6 +5,7 @@ import { Alert, Linking } from 'react-native';
 import { InputDialog } from '@/components/InputDialog';
 import { addTouchpoint, setContactDetail } from '@/data/repository';
 import type { Person } from '@/data/types';
+import { useAssistant } from '@/hooks/use-assistant';
 
 /** Channels that hand off to a native composer (Messages / dialer / Mail). */
 export type ReachChannel = 'text' | 'call' | 'email';
@@ -36,6 +37,9 @@ export function useReachOut(
   onSuccess?: (channel: ReachChannel) => void,
 ) {
   const router = useRouter();
+  // The Assistant launcher, so the "Add phone/email" prompt can offer a Request
+  // button that asks the friend to share that specific missing field instead.
+  const { startAssistant, dialog: assistantDialog } = useAssistant();
   // When a reach-out is missing the needed detail, we open this dialog to
   // capture it (works on iOS + Android, unlike Alert.prompt). We remember the
   // requested `mode` so saving resumes to the same path (native vs composer).
@@ -109,17 +113,31 @@ export function useReachOut(
   const promptIsEmail = prompt?.channel === 'email';
   const promptWhat = promptIsEmail ? 'email address' : 'phone number';
 
+  // "Request" hands off to the Assistant to ask the friend for the exact field
+  // that's missing (email vs phone) instead of typing it in ourselves.
+  const requestMissingField = () => {
+    if (!person) return;
+    const field = promptIsEmail ? 'email' : 'phone';
+    setPrompt(null);
+    startAssistant({ personId: person.id, presetFields: [field] });
+  };
+
   const dialog = (
-    <InputDialog
-      visible={prompt !== null}
-      title={`Add ${promptWhat}`}
-      message={`We don't have ${promptIsEmail ? 'an' : 'a'} ${promptWhat} for ${person?.name ?? 'them'}. Add one to reach out — we'll save it for next time.`}
-      placeholder={promptIsEmail ? 'name@example.com' : 'Phone number'}
-      submitLabel="Save & open"
-      keyboardType={promptIsEmail ? 'email-address' : 'phone-pad'}
-      onCancel={() => setPrompt(null)}
-      onSubmit={savePromptValue}
-    />
+    <>
+      <InputDialog
+        visible={prompt !== null}
+        title={`Add ${promptWhat}`}
+        message={`We don't have ${promptIsEmail ? 'an' : 'a'} ${promptWhat} for ${person?.name ?? 'them'}. Add one to reach out — we'll save it for next time.`}
+        placeholder={promptIsEmail ? 'name@example.com' : 'Phone number'}
+        submitLabel="Save & open"
+        keyboardType={promptIsEmail ? 'email-address' : 'phone-pad'}
+        secondaryLabel="Request"
+        onSecondary={requestMissingField}
+        onCancel={() => setPrompt(null)}
+        onSubmit={savePromptValue}
+      />
+      {assistantDialog}
+    </>
   );
 
   return { reachOut, reachOutCompose, dialog };

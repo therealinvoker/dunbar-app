@@ -1,5 +1,5 @@
 import * as MailComposer from 'expo-mail-composer';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as SMS from 'expo-sms';
 import { useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, TextInput, View } from 'react-native';
@@ -29,9 +29,11 @@ import {
   buildInfoRequestMessage,
   FIELD_CHIP_LABELS,
   generateFriendUpdateToken,
+  INFO_FIELD_ORDER,
   INFO_REQUEST_TTL_MS,
   infoRequestSubject,
   isMissingAnyField,
+  parsePresetFields,
 } from '@/lib/info-request';
 import { mintInfoRequest } from '@/lib/info-request-sync';
 
@@ -53,7 +55,10 @@ const MEDIUM_OPTIONS: { key: SendMode; label: string }[] = [
 const ALL_CIRCLES_KEY = 'all';
 
 /** The fields the assistant can ask a friend to share, in chip order. */
-const FIELD_OPTIONS: InfoField[] = ['mailing_address', 'birthday', 'email', 'phone'];
+const FIELD_OPTIONS: InfoField[] = INFO_FIELD_ORDER;
+
+/** Default fields pre-selected when no focused entry point supplies its own. */
+const DEFAULT_FIELDS: InfoField[] = ['mailing_address', 'birthday'];
 
 /** Where the screen is in the send lifecycle. */
 type Phase = 'compose' | 'running' | 'done';
@@ -70,13 +75,36 @@ export default function RequestInfo() {
   const circles = useCircles();
   const { name: userName, setName: setUserName } = useUserDisplayName();
 
+  // Optional route params (expo-router) select the mode:
+  //  - `personId`     → single-contact mode: the pool is exactly that person,
+  //                     and the circle picker is hidden.
+  //  - `presetFields` → focused mode: those fields are pre-selected and the
+  //                     field picker collapses to a read-only summary.
+  // No params → the default circle-scoped Assistant (Settings entry point).
+  const params = useLocalSearchParams<{ personId?: string; presetFields?: string }>();
+  const personId = typeof params.personId === 'string' ? params.personId : undefined;
+  const presetFields = useMemo(() => parsePresetFields(params.presetFields), [params.presetFields]);
+  const singleMode = personId !== undefined;
+  const focused = presetFields.length > 0;
+
   // A real `CircleKey`, or the `ALL_CIRCLES_KEY` sentinel for "everyone".
   const [circleKey, setCircleKey] = useState<string>(
     () => (circles[0]?.key as CircleKey) ?? 'inner',
   );
-  const [fields, setFields] = useState<InfoField[]>(['mailing_address', 'birthday']);
-  const [medium, setMedium] = useState<SendMode>('text');
+  const [fields, setFields] = useState<InfoField[]>(() =>
+    presetFields.length > 0 ? presetFields : DEFAULT_FIELDS,
+  );
+  // Single-contact requests default to "Available" so the medium resolves per
+  // the existing logic (text if a phone exists, else email); the circle-scoped
+  // flow keeps its Text default.
+  const [medium, setMedium] = useState<SendMode>(() => (singleMode ? 'both' : 'text'));
   const [nameDraft, setNameDraft] = useState('');
+
+  // The single contact in `personId` mode (looked up in the live people list).
+  const singlePerson = useMemo(
+    () => (singleMode ? people.find((p) => p.id === personId) : undefined),
+    [singleMode, people, personId],
+  );
 
   const [phase, setPhase] = useState<Phase>('compose');
   const [progress, setProgress] = useState(0);
@@ -86,10 +114,16 @@ export default function RequestInfo() {
   // synchronously between members without waiting for a re-render.
   const cancelRef = useRef(false);
 
-  // Everyone in scope: all people for the "All" sentinel, else the chosen circle.
+  // Everyone in scope: just the one contact in single mode; otherwise all people
+  // for the "All" sentinel, else the chosen circle.
   const scopeMembers = useMemo(
-    () => (circleKey === ALL_CIRCLES_KEY ? people : people.filter((p) => p.circle === circleKey)),
-    [people, circleKey],
+    () =>
+      singleMode
+        ? people.filter((p) => p.id === personId)
+        : circleKey === ALL_CIRCLES_KEY
+          ? people
+          : people.filter((p) => p.circle === circleKey),
+    [singleMode, people, personId, circleKey],
   );
   // The candidate pool: only friends MISSING at least one requested field, so we
   // never ask for info we already have. The reach summary + send loop both run
@@ -210,8 +244,13 @@ export default function RequestInfo() {
     cancelRef.current = true;
   };
 
-  const scopeLabel =
-    circleKey === ALL_CIRCLES_KEY ? 'All' : (circles.find((cir) => cir.key === circleKey)?.label ?? 'Circle');
+  const scopeLabel = singleMode
+    ? singlePerson
+      ? displayName(singlePerson.name)
+      : 'Contact'
+    : circleKey === ALL_CIRCLES_KEY
+      ? 'All'
+      : (circles.find((cir) => cir.key === circleKey)?.label ?? 'Circle');
 
   return (
     <View style={styles.root}>
@@ -220,11 +259,20 @@ export default function RequestInfo() {
 
         <Eyebrow>Information assistant</Eyebrow>
         <Display style={styles.headline}>
-          Ask a <DisplayEm>circle</DisplayEm> for details.
+          {singleMode ? (
+            <>
+              Ask <DisplayEm>{scopeLabel}</DisplayEm> for details.
+            </>
+          ) : (
+            <>
+              Ask a <DisplayEm>circle</DisplayEm> for details.
+            </>
+          )}
         </Display>
         <Muted style={styles.subhead}>
-          Dunbar opens a message per friend, prefilled and signed from you, with a private link
-          they can use to fill in what you ask for. You tap send on each.
+          Dunbar opens a message {singleMode ? 'to this friend' : 'per friend'}, prefilled and
+          signed from you, with a private link they can use to fill in what you ask for. You tap
+          send{singleMode ? '' : ' on each'}.
         </Muted>
 
         {phase === 'compose' ? (
@@ -255,38 +303,50 @@ export default function RequestInfo() {
               </View>
             ) : null}
 
-            <View style={styles.field}>
-              <Eyebrow style={styles.label}>Circle</Eyebrow>
-              <View style={styles.chipWrap}>
-                {[{ key: ALL_CIRCLES_KEY, label: 'All' }, ...circles].map((cir) => {
-                  const active = cir.key === circleKey;
-                  return (
-                    <Pressable
-                      key={cir.key}
-                      onPress={() => setCircleKey(cir.key)}
-                      accessibilityRole="button"
-                      accessibilityState={{ selected: active }}
-                      style={[styles.chip, active && styles.chipActive]}>
-                      <Body style={[styles.chipText, active && styles.chipTextActive]}>
-                        {cir.label}
-                      </Body>
-                    </Pressable>
-                  );
-                })}
+            {singleMode ? (
+              <View style={styles.field}>
+                <Eyebrow style={styles.label}>Contact</Eyebrow>
+                <View style={styles.summaryCard}>
+                  <Muted style={styles.summaryText}>{scopeLabel}</Muted>
+                </View>
               </View>
-            </View>
+            ) : (
+              <View style={styles.field}>
+                <Eyebrow style={styles.label}>Circle</Eyebrow>
+                <View style={styles.chipWrap}>
+                  {[{ key: ALL_CIRCLES_KEY, label: 'All' }, ...circles].map((cir) => {
+                    const active = cir.key === circleKey;
+                    return (
+                      <Pressable
+                        key={cir.key}
+                        onPress={() => setCircleKey(cir.key)}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: active }}
+                        style={[styles.chip, active && styles.chipActive]}>
+                        <Body style={[styles.chipText, active && styles.chipTextActive]}>
+                          {cir.label}
+                        </Body>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+            )}
 
             <View style={styles.field}>
-              <Eyebrow style={styles.label}>Ask for</Eyebrow>
+              <Eyebrow style={styles.label}>{focused ? 'Requesting' : 'Ask for'}</Eyebrow>
               <View style={styles.chipWrap}>
-                {FIELD_OPTIONS.map((field) => {
+                {(focused ? fields : FIELD_OPTIONS).map((field) => {
                   const active = fields.includes(field);
+                  // In focused mode the fields are fixed (read-only summary); in
+                  // the default flow every field is a toggle.
                   return (
                     <Pressable
                       key={field}
-                      onPress={() => toggleField(field)}
+                      onPress={focused ? undefined : () => toggleField(field)}
+                      disabled={focused}
                       accessibilityRole="button"
-                      accessibilityState={{ selected: active }}
+                      accessibilityState={{ selected: active, disabled: focused }}
                       style={[styles.chip, active && styles.chipActive]}>
                       <Body style={[styles.chipText, active && styles.chipTextActive]}>
                         {FIELD_CHIP_LABELS[field]}

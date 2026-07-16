@@ -21,6 +21,7 @@ import { Body, Eyebrow, Muted, Title } from '@/components/Text';
 import { type CircleKey, type Palette, Radius, Spacing } from '@/constants/theme';
 import { addTouchpoint } from '@/data/repository';
 import { bumpVersion } from '@/data/store';
+import { useAssistant } from '@/hooks/use-assistant';
 import { useCircleSwipeMove } from '@/hooks/use-circle-swipe-move';
 import { type PendingDelete } from '@/hooks/use-contact-selection';
 import { usePeople, useSetting } from '@/hooks/use-dunbar-data';
@@ -114,6 +115,9 @@ export function UpcomingBirthdays({ birthdays, onSelectFriend, selection }: Prop
   const circles = useCircles();
   const displayName = useDisplayName();
   const people = usePeople();
+  // Assistant launcher for the "find birthdays" footer: a normal (all-contacts)
+  // request pre-focused on birthday, so the pool is everyone missing a birthday.
+  const { startAssistant, dialog: assistantDialog } = useAssistant();
 
   // The ordered circle keys a swipe walks (closest → most distant), minus the
   // intake ("New") inbox — birthdays move between real rings + Network.
@@ -357,6 +361,16 @@ export function UpcomingBirthdays({ birthdays, onSelectFriend, selection }: Prop
         </View>
       )}
 
+      {showActions ? (
+        <Pressable
+          onPress={() => startAssistant({ presetFields: ['birthday'] })}
+          accessibilityRole="button"
+          accessibilityLabel="Find your friends' birthdays with the assistant"
+          style={styles.assistantFooter}>
+          <Body style={styles.assistantFooterText}>🎂 Find your friends&apos; birthdays with Assistant</Body>
+        </Pressable>
+      ) : null}
+
       <Modal
         visible={filterOpen}
         animationType="slide"
@@ -421,6 +435,8 @@ export function UpcomingBirthdays({ birthdays, onSelectFriend, selection }: Prop
           </Card>
         </View>
       </Modal>
+
+      {assistantDialog}
     </View>
   );
 }
@@ -688,6 +704,20 @@ const makeStyles = (c: Palette) =>
     },
     empty: {
       marginTop: 4,
+    },
+    assistantFooter: {
+      alignItems: 'center',
+      marginTop: Spacing.md,
+      paddingVertical: 11,
+      borderRadius: Radius.md,
+      borderWidth: 1,
+      borderColor: c.borderStrong,
+      backgroundColor: c.surface,
+    },
+    assistantFooterText: {
+      fontSize: 12.5,
+      fontWeight: '600',
+      color: c.accent,
     },
     rowTrailing: {
       alignItems: 'flex-end',

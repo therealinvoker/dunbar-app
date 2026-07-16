@@ -25,6 +25,7 @@ import {
   setNote,
   setPersonName,
 } from '@/data/repository';
+import { useAssistant } from '@/hooks/use-assistant';
 import { useInfoRequestsForPerson, usePersonStatus } from '@/hooks/use-dunbar-data';
 import { useFirstRunWiggle } from '@/hooks/use-first-run-wiggle';
 import { useDisplayName } from '@/hooks/use-name-order';
@@ -45,6 +46,10 @@ export default function PersonDetail() {
   const pendingRequests = useInfoRequestsForPerson(id).filter((r) => r.status === 'pending');
   const displayName = useDisplayName();
   const { reachOut, reachOutCompose, dialog } = useReachOut(person);
+  // The Assistant launcher: single-contact request for this person (the user
+  // picks which fields to ask for). Handles the first-run explanation + the
+  // name prompt before opening `/request-info`.
+  const { startAssistant, dialog: assistantDialog } = useAssistant();
   // First-run "tap me" nudge on the circle badge under the name — hints it opens
   // the picker.
   const circleWiggle = useFirstRunWiggle();
@@ -328,6 +333,14 @@ export default function PersonDetail() {
         </View>
       ) : null}
 
+      <Pressable
+        onPress={() => startAssistant({ personId: person.id })}
+        accessibilityRole="button"
+        accessibilityLabel={`Request updated information from ${displayName(person.name)}`}
+        style={styles.requestInfoBtn}>
+        <Body style={styles.requestInfoText}>Request updated information</Body>
+      </Pressable>
+
       <Card style={styles.notesCard}>
         <View style={styles.notesHeader}>
           <Eyebrow>Notes</Eyebrow>
@@ -500,6 +513,7 @@ export default function PersonDetail() {
       />
 
       {dialog}
+      {assistantDialog}
     </Screen>
   );
 }
@@ -571,6 +585,20 @@ const makeStyles = (c: Palette) =>
     flex: 1,
     fontSize: 12.5,
     color: c.muted,
+  },
+  requestInfoBtn: {
+    alignItems: 'center',
+    marginTop: Spacing.lg,
+    paddingVertical: 13,
+    borderRadius: Radius.md,
+    borderWidth: 1,
+    borderColor: c.accentSoft,
+    backgroundColor: c.accentWash,
+  },
+  requestInfoText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: c.accent,
   },
   contactRow: {
     flexDirection: 'row',

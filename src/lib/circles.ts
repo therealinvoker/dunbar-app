@@ -67,15 +67,18 @@ export const TERMINAL_CIRCLE_KEY = 'network';
 export const INTAKE_CIRCLE_KEY = 'new';
 
 /**
- * The intake ("New") circle: a special built-in that holds newly-added device
- * contacts until the user files them into a ring. Pinned FIRST (leftmost) and,
+ * The intake ("New and Updated") circle: a special built-in that holds
+ * newly-added device contacts — and contacts who've just submitted an info
+ * update — until the user files them into a ring. Pinned FIRST (leftmost) and,
  * like the terminal group, kept out of the reorderable rings. Seeded via
  * `ensureIntakeCircle` (see `@/data/circles`) — not the initial built-in seed —
- * so existing installs pick it up non-destructively on upgrade.
+ * so existing installs pick it up (and get the label reconciled)
+ * non-destructively on upgrade. The KEY stays `'new'`; only the human-readable
+ * title changed. The compact `shortLabel` stays "New" for space-constrained UI.
  */
 export const INTAKE_CIRCLE: CircleDef = {
   key: INTAKE_CIRCLE_KEY,
-  label: 'New',
+  label: 'New and Updated',
   shortLabel: 'New',
   position: -1,
   cadenceDays: 0,

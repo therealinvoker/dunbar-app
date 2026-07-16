@@ -6,6 +6,7 @@ import {
   DEFAULT_CADENCE_DAYS,
   deriveToday,
   disconnectCalendar,
+  infoAnswerIntakePatch,
   infoAnswerUpdates,
   isSkipTouchpoint,
   isSocialSource,
@@ -488,5 +489,26 @@ describe('infoAnswerUpdates', () => {
     const { updates } = infoAnswerUpdates({ email: '  Test@Example.COM ' });
 
     expect(updates.email).toBe('test@example.com');
+  });
+});
+
+describe('infoAnswerIntakePatch', () => {
+  it('should move an updated contact into the New intake circle', () => {
+    const patch = infoAnswerIntakePatch(1_000);
+
+    expect(patch.circle).toBe('new');
+    expect(patch.enteredNewAt).toBe(1_000);
+  });
+
+  it('should leave the row unlocked so it can be re-scored after ageing out', () => {
+    const patch = infoAnswerIntakePatch(1_000);
+
+    expect(patch.circleLocked).toBe(0);
+  });
+
+  it('should stamp a cadence word for the intake circle', () => {
+    const patch = infoAnswerIntakePatch(1_000);
+
+    expect(typeof patch.cadence).toBe('string');
   });
 });

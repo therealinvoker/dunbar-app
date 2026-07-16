@@ -774,6 +774,25 @@ export function infoAnswerUpdates(answers: Partial<Record<InfoField, unknown>>):
   return { updates, birthdayApplied };
 }
 
+/**
+ * PURE: the people-row patch that moves a contact who just submitted an update
+ * into the intake ("New and Updated") circle. Mirrors a brand-new import: land
+ * in `'new'`, stamp `enteredNewAt` so the 7-day age-out measures time-in-'new',
+ * and leave the row UNLOCKED (`circleLocked: 0`) so — once it ages out to
+ * Network — the normal score pipeline can file it like any other contact. Kept
+ * separate from `infoAnswerUpdates` so the answer fields and the resurfacing
+ * placement are applied together without one clobbering the other.
+ */
+export function infoAnswerIntakePatch(now: number = Date.now()): {
+  circle: CircleKey;
+  cadence: Cadence;
+  circleLocked: number;
+  enteredNewAt: number;
+} {
+  const circle = INTAKE_CIRCLE_KEY as CircleKey;
+  return { circle, cadence: cadenceWordFor(circle), circleLocked: 0, enteredNewAt: now };
+}
+
 /** Decode a stored info-request row into the app-facing {@link InfoRequest}. */
 function rowToInfoRequest(row: schema.InfoRequestRow): InfoRequest {
   let fields: InfoField[] = [];
@@ -897,6 +916,10 @@ export async function applyInfoRequestAnswer(
 
   const { updates, birthdayApplied } = infoAnswerUpdates(answers);
   const now = Date.now();
+  // Resurface the updated contact in the New intake flow: apply their answers
+  // AND move them into the 'new' circle (same 7-day age-out as a fresh import)
+  // in one non-destructive patch. Idempotent — re-applying just re-stamps 'new'.
+  const peopleUpdate = { ...updates, ...infoAnswerIntakePatch(now) };
 
   runBatched(() => {
     database
@@ -904,9 +927,7 @@ export async function applyInfoRequestAnswer(
       .set({ status: 'received', receivedAt: now, answerJson: JSON.stringify(answers) })
       .where(eq(schema.infoRequests.id, requestId))
       .run();
-    if (Object.keys(updates).length > 0) {
-      database.update(schema.people).set(updates).where(eq(schema.people.id, req.personId)).run();
-    }
+    database.update(schema.people).set(peopleUpdate).where(eq(schema.people.id, req.personId)).run();
     bumpVersion();
   });
 

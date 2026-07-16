@@ -22,8 +22,10 @@ import {
 import { type Palette, Spacing } from '@/constants/theme';
 import { recordSkip } from '@/data/repository';
 import type { Person } from '@/data/types';
+import { useAssistant } from '@/hooks/use-assistant';
 import { usePeople, useTodayData } from '@/hooks/use-dunbar-data';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
+import { ASSISTANT_INTRO_BODY, ASSISTANT_INTRO_TITLE } from '@/lib/assistant-intro';
 import { isReachedOutToday } from '@/lib/format';
 import { rhythmIntervalDays, selectReconnectFeed } from '@/lib/rhythm';
 
@@ -55,6 +57,7 @@ function dayKey(): string {
 
 type DeckItem =
   | { key: string; kind: 'person'; person: Person }
+  | { key: 'assistant'; kind: 'assistant' }
   | { key: 'caught-up'; kind: 'caughtUp' }
   | { key: 'all-done'; kind: 'end' };
 
@@ -99,6 +102,10 @@ export default function Today() {
   const { width: W } = useWindowDimensions();
   const { nudges } = useTodayData();
   const allPeople = usePeople();
+  // The Assistant launcher for the Today "Get started" card. The card body IS
+  // the explanation, so open in normal (circle) mode and skip the intro sheet
+  // (it still records the intro as seen for the other surfaces).
+  const { startAssistant, dialog: assistantDialog } = useAssistant();
 
   // Live lookup by id so a card always renders current data — e.g. a circle
   // reassignment shows immediately — even though the deck's membership and order
@@ -339,12 +346,16 @@ export default function Today() {
   // contact list).
   const deck: DeckItem[] = [
     ...remainingDaily.map((person): DeckItem => ({ key: person.id, kind: 'person', person })),
+    // The Assistant "Get started" card sits immediately before the caught-up
+    // card, so it's the last slide of the bounded daily run.
+    { key: 'assistant', kind: 'assistant' },
     { key: 'caught-up', kind: 'caughtUp' },
     ...feedVisible.map((person): DeckItem => ({ key: person.id, kind: 'person', person })),
   ];
   if (feedExhausted) deck.push({ key: 'all-done', kind: 'end' });
   const N = deck.length;
-  const caughtUpIndex = remainingDaily.length;
+  // The Assistant card occupies `remainingDaily.length`; caught-up follows it.
+  const caughtUpIndex = remainingDaily.length + 1;
 
   const [page, setPage] = useState(0);
   const tx = useSharedValue(0);
@@ -388,7 +399,9 @@ export default function Today() {
   // the end, so the deck extends smoothly without ever building the whole list.
   useEffect(() => {
     if (feedExhausted) return;
-    const lastFeedPage = remainingDaily.length + feedVisible.length;
+    // Feed cards start just after the caught-up card (which sits at
+    // remainingDaily.length + 1, one past the Assistant card).
+    const lastFeedPage = remainingDaily.length + 1 + feedVisible.length;
     if (page >= lastFeedPage - FEED_LOOKAHEAD) {
       // eslint-disable-next-line react-hooks/set-state-in-effect -- grow the lazily-hydrated feed window as the user pages toward the end
       setFeedCount((c) => Math.min(feedEligibleIds.length, c + FEED_BATCH));
@@ -456,7 +469,9 @@ export default function Today() {
       return { day: today, ids: kept };
     });
     setFeedCount(FEED_BATCH);
-    const firstFeedPage = remainingDaily.length + 1;
+    // First reconnect-feed card sits two past the daily run (Assistant card +
+    // caught-up card precede it).
+    const firstFeedPage = remainingDaily.length + 2;
     setPage(firstFeedPage);
     // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
     reportedPage.value = firstFeedPage;
@@ -493,6 +508,16 @@ export default function Today() {
                       onReached={() => startCelebration(item.person.id)}
                       onSkip={() => skipPerson(item.person.id)}
                     />
+                  ) : item.kind === 'assistant' ? (
+                    <Card style={styles.messageCard}>
+                      <Display style={styles.messageTitle}>{ASSISTANT_INTRO_TITLE}</Display>
+                      <Muted style={styles.messageHint}>{ASSISTANT_INTRO_BODY}</Muted>
+                      <Button
+                        label="Get started"
+                        onPress={() => startAssistant({ skipIntro: true })}
+                        style={styles.restartBtn}
+                      />
+                    </Card>
                   ) : item.kind === 'caughtUp' ? (
                     <Card style={styles.messageCard}>
                       <Display style={styles.messageTitle}>
@@ -538,6 +563,8 @@ export default function Today() {
           />
         ))}
       </View>
+
+      {assistantDialog}
     </View>
   );
 }

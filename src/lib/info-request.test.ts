@@ -15,6 +15,7 @@ import {
   hasInfoField,
   infoRequestSubject,
   isMissingAnyField,
+  parsePresetFields,
 } from './info-request';
 
 describe('fieldList', () => {
@@ -40,6 +41,36 @@ describe('fieldList', () => {
     const list = fieldList([]);
 
     expect(list).toBe('');
+  });
+});
+
+describe('parsePresetFields', () => {
+  it('should parse a single field', () => {
+    const fields = parsePresetFields('birthday');
+
+    expect(fields).toEqual(['birthday']);
+  });
+
+  it('should parse, de-duplicate, and canonically order multiple fields', () => {
+    const fields = parsePresetFields('phone,email,phone');
+
+    expect(fields).toEqual(['email', 'phone']);
+  });
+
+  it('should drop unknown tokens and trim whitespace', () => {
+    const fields = parsePresetFields(' birthday , nickname , phone ');
+
+    expect(fields).toEqual(['birthday', 'phone']);
+  });
+
+  it('should return an empty list for undefined, an array, or a blank string', () => {
+    const undef = parsePresetFields(undefined);
+    const arr = parsePresetFields(['birthday']);
+    const blank = parsePresetFields('   ');
+
+    expect(undef).toEqual([]);
+    expect(arr).toEqual([]);
+    expect(blank).toEqual([]);
   });
 });
 

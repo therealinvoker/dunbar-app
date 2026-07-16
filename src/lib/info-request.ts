@@ -65,6 +65,26 @@ export const FIELD_CHIP_LABELS: Record<InfoField, string> = {
 };
 
 /**
+ * The canonical field order for chips, message bodies, and preset parsing, so
+ * every surface presents the requestable fields consistently regardless of the
+ * order a caller supplies them in.
+ */
+export const INFO_FIELD_ORDER: InfoField[] = ['mailing_address', 'birthday', 'email', 'phone'];
+
+/**
+ * Parse a comma-separated `presetFields` route param (e.g. `"birthday"` or
+ * `"phone,email"`) into a validated, de-duplicated, canonically-ordered
+ * `InfoField[]`. Unknown tokens are dropped and anything non-string yields an
+ * empty list, so a focused entry point can pass its intent through the router
+ * without the receiving screen having to trust the raw string.
+ */
+export function parsePresetFields(raw: string | string[] | undefined): InfoField[] {
+  if (typeof raw !== 'string' || !raw.trim()) return [];
+  const wanted = new Set(raw.split(',').map((s) => s.trim()).filter(Boolean));
+  return INFO_FIELD_ORDER.filter((f) => wanted.has(f));
+}
+
+/**
  * The minimal person shape the "already have this on file?" check needs —
  * decoupled from the full `Person` so it stays pure and trivially testable.
  */
