@@ -1293,7 +1293,7 @@ export default function Circles() {
       {/* Cross-circle search — a SINGLE global control kept mounted in both the
           browsing and searching views (a stable sibling), so typing (which flips
           `searching`) never remounts the field or drops keyboard focus. */}
-      <View style={styles.searchWrap}>
+      <View style={[styles.searchWrap, { paddingHorizontal: edgeWidth }]}>
         <View style={[styles.search, isDark ? styles.searchDark : null]}>
           <Text style={styles.searchIcon}>⌕</Text>
           <TextInput
@@ -2466,7 +2466,9 @@ const makeStyles = (c: Palette) =>
       flexDirection: 'row',
       alignItems: 'center',
       gap: 8,
-      paddingHorizontal: Spacing.xl,
+      // Horizontal inset applied inline as `edgeWidth` so the search bar +
+      // button span exactly the same width as the contact cards (which the
+      // list insets by `edgeWidth`), not the narrower `Spacing.xl` gutter.
       marginBottom: Spacing.md,
     },
     search: {
