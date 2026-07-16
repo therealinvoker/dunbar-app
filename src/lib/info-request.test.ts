@@ -131,6 +131,42 @@ describe('buildInfoRequestMessage', () => {
 
     expect(message).toContain('{firstname}');
   });
+
+  it('should drop the "reply to this message" clause entirely', () => {
+    const message = buildInfoRequestMessage({
+      userName: 'Ryan',
+      fields,
+      link: 'https://thedunbar.app/friend-update/tok',
+    });
+
+    expect(message).not.toContain('reply to this message');
+    expect(message).not.toContain("update it on our side");
+  });
+
+  it('should lay out four blank-line-separated paragraphs with the link on its own line', () => {
+    const link = 'https://thedunbar.app/friend-update/tok';
+    const message = buildInfoRequestMessage({ userName: 'Ryan', fields, link });
+
+    const expected = [
+      'Hi {firstname}, this is Ryan\'s assistant Dunbar.',
+      "Ryan asked me to reach out so I can help them keep in better touch with you. They were hoping to get your birthday and mailing address.",
+      `If you'd be so kind, you can enter it here:\n${link}`,
+      'Thank you, on behalf of Ryan.',
+    ].join('\n\n');
+
+    expect(message).toBe(expected);
+  });
+
+  it('should end the fields sentence cleanly with a period before the new paragraph', () => {
+    const message = buildInfoRequestMessage({
+      userName: 'Ryan',
+      fields,
+      link: 'https://thedunbar.app/friend-update/tok',
+    });
+
+    expect(message).toContain('birthday and mailing address.\n\nIf you\'d be so kind');
+    expect(message).not.toContain(' — ');
+  });
 });
 
 describe('infoRequestSubject', () => {

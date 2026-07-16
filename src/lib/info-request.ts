@@ -158,7 +158,9 @@ export function fieldList(fields: InfoField[]): string {
  * requested `fields`, and the friend-update `link` are baked in here; the
  * `{firstname}` token is left in place so the per-member send loop can
  * `personalize()` it with each friend's first name (mirroring the broadcast
- * flow). Kept as one sincere, first-person-assistant note.
+ * flow). A sincere, first-person-assistant note laid out as four short
+ * paragraphs (blank-line separated) with the link on its own line, so it reads
+ * cleanly in both a text thread and an email body.
  */
 export function buildInfoRequestMessage(opts: {
   userName: string;
@@ -168,10 +170,11 @@ export function buildInfoRequestMessage(opts: {
   const { userName, fields, link } = opts;
   const list = fieldList(fields);
   return (
-    `Hi ${FIRST_NAME_TOKEN}, this is ${userName}'s assistant Dunbar. ${userName} asked me to ` +
-    `reach out so I can help them keep in better touch with you. They were hoping to get your ` +
-    `${list} — if you'd be so kind, you can enter it here: ${link}, or just reply to this ` +
-    `message and we'll update it on our side. Thank you, on behalf of ${userName}.`
+    `Hi ${FIRST_NAME_TOKEN}, this is ${userName}'s assistant Dunbar.\n\n` +
+    `${userName} asked me to reach out so I can help them keep in better touch with you. ` +
+    `They were hoping to get your ${list}.\n\n` +
+    `If you'd be so kind, you can enter it here:\n${link}\n\n` +
+    `Thank you, on behalf of ${userName}.`
   );
 }
 
