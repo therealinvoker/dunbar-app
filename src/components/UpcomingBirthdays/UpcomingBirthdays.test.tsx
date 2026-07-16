@@ -1,11 +1,15 @@
 /// <reference types="jest" />
+import { Linking } from 'react-native';
+import * as MailComposer from 'expo-mail-composer';
+import * as SMS from 'expo-sms';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
-import { setCircleQuiet } from '@/data/repository';
+import { addTouchpoint, setCircleQuiet } from '@/data/repository';
 import type { CircleKey } from '@/constants/theme';
 import type { UpcomingBirthdayContact } from '@/lib/birthdays';
+import { serializeScope } from '@/lib/circle-scope';
 
-import { UpcomingBirthdays, type InsightsSelection } from './UpcomingBirthdays';
+import { INSIGHTS_BIRTHDAY_FILTER_SCOPE_SETTING, UpcomingBirthdays, type InsightsSelection } from './UpcomingBirthdays';
 
 // The theme + name-order hooks reach through the repository to the SQLite-backed
 // db, which has no native binding under Jest. Stub it to the no-db path so the
@@ -13,15 +17,38 @@ import { UpcomingBirthdays, type InsightsSelection } from './UpcomingBirthdays';
 jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
 
 // The move lifecycle writes the new circle through the repository + bumps the
-// reactive store; assert on the writer and keep the store bump inert. Spread the
+// reactive store; assert on the writers and keep the store bump inert. Spread the
 // real modules so the theme/circle-registry hooks keep their other exports.
 jest.mock('@/data/repository', () => ({
   ...jest.requireActual('@/data/repository'),
   setCircleQuiet: jest.fn(() => Promise.resolve()),
+  addTouchpoint: jest.fn(() => Promise.resolve()),
 }));
 jest.mock('@/data/store', () => ({
   ...jest.requireActual('@/data/store'),
   bumpVersionSoon: jest.fn(),
+  bumpVersion: jest.fn(),
+}));
+
+// The card resolves reach details (phone/email) + the circle filter through the
+// reactive data hooks; drive them from mutable fixtures so a test can inject
+// contactable people and a persisted filter scope.
+let mockPeople: { id: string; name: string; phone?: string; email?: string }[] = [];
+let mockSettings: Record<string, string | undefined> = {};
+jest.mock('@/hooks/use-dunbar-data', () => ({
+  usePeople: () => mockPeople,
+  useSetting: (key: string) => mockSettings[key],
+}));
+
+// expo-sms / expo-mail-composer are native; stub to the "available + sent" path.
+jest.mock('expo-sms', () => ({
+  isAvailableAsync: jest.fn(() => Promise.resolve(true)),
+  sendSMSAsync: jest.fn(() => Promise.resolve({ result: 'sent' })),
+}));
+jest.mock('expo-mail-composer', () => ({
+  isAvailableAsync: jest.fn(() => Promise.resolve(true)),
+  composeAsync: jest.fn(() => Promise.resolve({ status: 'sent' })),
+  MailComposerStatus: { SENT: 'sent', SAVED: 'saved', CANCELLED: 'cancelled' },
 }));
 
 // Reanimated / gesture-handler have no worklets or native module under Jest.
@@ -69,6 +96,9 @@ jest.mock('@/hooks/use-circle-swipe-move', () => ({
 }));
 
 const mockedSetCircleQuiet = setCircleQuiet as jest.MockedFunction<typeof setCircleQuiet>;
+const mockedAddTouchpoint = addTouchpoint as jest.MockedFunction<typeof addTouchpoint>;
+const mockedSendSMS = SMS.sendSMSAsync as jest.MockedFunction<typeof SMS.sendSMSAsync>;
+const mockedCompose = MailComposer.composeAsync as jest.MockedFunction<typeof MailComposer.composeAsync>;
 
 const birthday = (over: Partial<UpcomingBirthdayContact> = {}): UpcomingBirthdayContact => ({
   id: 'p1',
@@ -127,6 +157,11 @@ const makeSelection = (over: Partial<InsightsSelection> = {}): InsightsSelection
 describe('UpcomingBirthdays', () => {
   beforeEach(() => {
     jest.useFakeTimers();
+    mockPeople = [];
+    mockSettings = {};
+    jest.spyOn(Linking, 'canOpenURL').mockResolvedValue(true);
+    jest.spyOn(Linking, 'openURL').mockResolvedValue(true as never);
+    (Linking.openURL as jest.Mock).mockClear();
   });
 
   afterEach(() => {
@@ -138,8 +173,21 @@ describe('UpcomingBirthdays', () => {
     trees = [];
     jest.clearAllTimers();
     jest.useRealTimers();
+    jest.restoreAllMocks();
     capturedOnMove = null;
     mockedSetCircleQuiet.mockClear();
+    mockedAddTouchpoint.mockClear();
+    mockedSendSMS.mockClear();
+    mockedCompose.mockClear();
+  });
+
+  it('should title the card "Birthdays" (not "Birthdays coming up")', () => {
+    const tree = render(<UpcomingBirthdays birthdays={[birthday()]} />);
+
+    const text = treeText(tree);
+
+    expect(text).toContain('Birthdays');
+    expect(text).not.toContain('Birthdays coming up');
   });
 
   it('should render a labelled, tappable row for each upcoming birthday', () => {
@@ -157,7 +205,7 @@ describe('UpcomingBirthdays', () => {
         typeof n.type === 'string' &&
         n.props.accessibilityRole === 'button' &&
         typeof n.props.accessibilityLabel === 'string' &&
-        n.props.accessibilityLabel.includes('birthday'),
+        n.props.accessibilityLabel.includes("'s birthday"),
     );
 
     expect(rows).toHaveLength(2);
@@ -273,6 +321,95 @@ describe('UpcomingBirthdays', () => {
     const text = treeText(tree);
 
     expect(text).toContain('No birthdays in the next month');
+  });
+
+  it('should hide birthdays whose circle is filtered out and explain why', () => {
+    mockSettings[INSIGHTS_BIRTHDAY_FILTER_SCOPE_SETTING] = serializeScope({ friends: false });
+
+    const tree = render(
+      <UpcomingBirthdays birthdays={[birthday({ id: 'a', name: 'Alice Adams', circle: 'friends' })]} />,
+    );
+
+    const text = treeText(tree);
+
+    expect(text).not.toContain("Alice Adams's birthday");
+    expect(text).toContain('No birthdays in the circles');
+  });
+
+  it('should offer a Filter affordance', () => {
+    const tree = render(<UpcomingBirthdays birthdays={[birthday()]} />);
+
+    const filter = pressableByLabel(tree, 'Filter birthdays by circle');
+
+    expect(filter).toBeDefined();
+  });
+
+  it('should open a prefilled SMS wish when a reachable contact taps Send wishes', async () => {
+    mockPeople = [{ id: 'a', name: 'Alice Adams', phone: '+15551234567' }];
+    const tree = render(
+      <UpcomingBirthdays birthdays={[birthday({ id: 'a', name: 'Alice Adams' })]} />,
+    );
+
+    await act(async () => {
+      pressableByLabel(tree, 'Send birthday wishes to Alice Adams').props.onPress();
+    });
+
+    const calls = (Linking.openURL as jest.Mock).mock.calls;
+    const url = calls[calls.length - 1][0] as string;
+
+    expect(url.startsWith('sms:')).toBe(true);
+    expect(decodeURIComponent(url)).toContain('Happy birthday, Alice!');
+  });
+
+  it('should fall back to a mailto wish when the contact has only an email', async () => {
+    mockPeople = [{ id: 'a', name: 'Alice Adams', email: 'alice@example.com' }];
+    const tree = render(
+      <UpcomingBirthdays birthdays={[birthday({ id: 'a', name: 'Alice Adams' })]} />,
+    );
+
+    await act(async () => {
+      pressableByLabel(tree, 'Send birthday wishes to Alice Adams').props.onPress();
+    });
+
+    const calls = (Linking.openURL as jest.Mock).mock.calls;
+    const url = calls[calls.length - 1][0] as string;
+
+    expect(url.startsWith('mailto:')).toBe(true);
+    expect(url).toContain('alice@example.com');
+  });
+
+  it('should not show a Send wishes action for a contact with no phone or email', () => {
+    mockPeople = [{ id: 'a', name: 'Alice Adams' }];
+    const tree = render(
+      <UpcomingBirthdays birthdays={[birthday({ id: 'a', name: 'Alice Adams' })]} />,
+    );
+
+    const wish = findButton(tree, (l) => l.startsWith('Send birthday wishes'));
+
+    expect(wish).toBeUndefined();
+  });
+
+  it('should cycle a native composer per reachable contact when Wish all is tapped', async () => {
+    mockPeople = [
+      { id: 'a', name: 'Alice Adams', phone: '+15551234567' },
+      { id: 'b', name: 'Bob Brown', phone: '+15557654321' },
+    ];
+    const tree = render(
+      <UpcomingBirthdays
+        birthdays={[
+          birthday({ id: 'a', name: 'Alice Adams', daysUntil: 2 }),
+          birthday({ id: 'b', name: 'Bob Brown', daysUntil: 4 }),
+        ]}
+      />,
+    );
+
+    await act(async () => {
+      findButton(tree, (l) => l.startsWith('Wish all'))!.props.onPress();
+    });
+
+    expect(mockedSendSMS).toHaveBeenCalledTimes(2);
+    expect(mockedAddTouchpoint).toHaveBeenCalledWith('a', 'text');
+    expect(mockedAddTouchpoint).toHaveBeenCalledWith('b', 'text');
   });
 
   it('should label every interactive element for assistive technologies', () => {

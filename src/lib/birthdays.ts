@@ -157,6 +157,65 @@ export function selectUpcomingBirthdays(
   return out.slice(0, cap);
 }
 
+// ── Coalesced (one-per-day) birthday notifications ──────────────────────────
+
+/** One birthday DAY worth of reminders, coalesced into a single notification. */
+export type BirthdayDayGroup = {
+  /** local 'YYYY-MM-DD' key of the occurrence day (stable notification id source) */
+  dateKey: string;
+  /** local epoch ms the day's reminder should fire (the shared reminder hour) */
+  occurrenceMs: number;
+  /** every in-scope person celebrating that day, soonest-selection order */
+  names: string[];
+  ids: string[];
+};
+
+/** The local 'YYYY-MM-DD' calendar key for an epoch ms (device timezone). */
+export function localDateKey(ms: number): string {
+  const d = new Date(ms);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+/**
+ * The in-scope upcoming birthdays (same enable/scope/window/hour rules as
+ * `selectUpcomingBirthdays`) collapsed to ONE entry per local occurrence DAY:
+ * every person sharing a date is coalesced into a single group so the scheduler
+ * fires a single notification for that morning instead of one-per-person.
+ * Soonest day first; the number of DAYS is capped (reusing
+ * `BIRTHDAY_SCHEDULE_CAP` — now a cap on standing notifications, which are
+ * one-per-day). Pure. Returns [] when the feature is disabled.
+ */
+export function groupUpcomingBirthdaysByDay(
+  people: BirthdayPerson[],
+  settings: BirthdaySettings,
+  now: number,
+  opts: { windowDays?: number; cap?: number } = {},
+): BirthdayDayGroup[] {
+  const cap = opts.cap ?? BIRTHDAY_SCHEDULE_CAP;
+  // Pull every in-scope, in-window birthday ungrouped (high per-person cap so a
+  // busy day isn't truncated mid-group); the DAY cap is applied after grouping.
+  const upcoming = selectUpcomingBirthdays(people, settings, now, {
+    windowDays: opts.windowDays,
+    cap: Number.POSITIVE_INFINITY,
+  });
+  const byDay = new Map<string, BirthdayDayGroup>();
+  for (const b of upcoming) {
+    const dateKey = localDateKey(b.occurrenceMs);
+    const group = byDay.get(dateKey);
+    if (group) {
+      group.names.push(b.name);
+      group.ids.push(b.id);
+    } else {
+      byDay.set(dateKey, { dateKey, occurrenceMs: b.occurrenceMs, names: [b.name], ids: [b.id] });
+    }
+  }
+  // `upcoming` is already soonest-first, so Map insertion order is day order.
+  return [...byDay.values()].slice(0, cap);
+}
+
 // ── Upcoming-birthday list (Insights card) ──────────────────────────────────
 
 /** One upcoming birthday for the Insights "Birthdays coming up" card. */

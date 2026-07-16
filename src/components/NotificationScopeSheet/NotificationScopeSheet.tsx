@@ -30,34 +30,47 @@ type Props = {
   headline: string;
   /** One-line description under the headline. */
   subhead: string;
-  /** Settings key holding the master enable flag for this category. */
-  enabledSetting: string;
+  /**
+   * Settings key holding the master enable flag. Omit to hide the master
+   * toggle entirely — e.g. the Insights ▸ Birthdays circle FILTER, which only
+   * needs the per-circle scope, not an enable flag or reminder time.
+   */
+  enabledSetting?: string;
   /** Enable value used when nothing is stored (Birthdays default on). */
-  enabledDefault: boolean;
+  enabledDefault?: boolean;
   /** Row title for the master toggle, e.g. "Birthday reminders". */
-  enableTitle: string;
+  enableTitle?: string;
   /** Row subtitle for the master toggle. */
-  enableSub: string;
+  enableSub?: string;
   /** Human phrase used in the "notifications are off" alert, e.g. "birthday reminders". */
-  permissionLabel: string;
-  /** Settings key holding the reminder hour. */
-  hourSetting: string;
+  permissionLabel?: string;
+  /** Settings key holding the reminder hour. Omit to hide the reminder-time chips. */
+  hourSetting?: string;
   /** Settings key holding the per-circle scope blob. */
   scopeSetting: string;
   /** Default hour used when nothing valid is stored. */
-  defaultHour: number;
+  defaultHour?: number;
   /** Prefix for each circle toggle's accessibility label, e.g. "Birthday reminders". */
   scopeLabelPrefix: string;
+  /** Hint under the "Which circles" label; falls back to the default reminder copy. */
+  scopeHint?: string;
   /** Called after any setting write so the caller can reschedule. */
   onChange: () => void;
+  /**
+   * Dismiss handler. When provided (e.g. rendered inside a `Modal`), the Close
+   * control calls this; otherwise it falls back to `router.back()` for the
+   * route-based bottom-sheet usage.
+   */
+  onClose?: () => void;
 };
 
 /**
  * Shared bottom-sheet body for a reminder category's per-circle selection: the
- * reminder-time chips plus the per-circle scope toggles. The Birthday sub-screen
- * renders this with its own settings keys; kept generic so any future reminder
- * category can reuse it. Dismissible via the shared `SheetHeader` (grabber +
- * Close).
+ * (optional) master enable + reminder-time chips plus the per-circle scope
+ * toggles. The Birthday notification sub-screen renders it with all three; the
+ * Insights ▸ Birthdays FILTER renders it scope-only (no `enabledSetting` /
+ * `hourSetting`). Kept generic so any future reminder category can reuse it.
+ * Dismissible via the shared `SheetHeader` (grabber + Close).
  */
 export function NotificationScopeSheet({
   eyebrow,
@@ -70,18 +83,25 @@ export function NotificationScopeSheet({
   permissionLabel,
   hourSetting,
   scopeSetting,
-  defaultHour,
+  defaultHour = 9,
   scopeLabelPrefix,
+  scopeHint,
   onChange,
+  onClose,
 }: Props) {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
   const router = useRouter();
   const circles = useCircles();
 
-  const enabled = (useSetting(enabledSetting) ?? (enabledDefault ? '1' : '0')) === '1';
+  const showEnable = enabledSetting != null;
+  const showHour = hourSetting != null;
 
-  const hourRaw = Number(useSetting(hourSetting));
+  // Hooks run unconditionally (empty key ⇒ getSetting resolves undefined); the
+  // resulting values are only consumed when their section is shown.
+  const enabled = (useSetting(enabledSetting ?? '') ?? (enabledDefault ? '1' : '0')) === '1';
+
+  const hourRaw = Number(useSetting(hourSetting ?? ''));
   const hour = Number.isInteger(hourRaw) && hourRaw >= 0 && hourRaw <= 23 ? hourRaw : defaultHour;
   const scope = parseScope(useSetting(scopeSetting));
 
@@ -93,12 +113,13 @@ export function NotificationScopeSheet({
   // Master enable: turning it ON requests notification permission first (the only
   // prompt in this flow); denial keeps the toggle off and points to iOS Settings.
   const setEnabled = async (next: boolean) => {
+    if (!enabledSetting) return;
     if (next) {
       const granted = await requestNotificationPermission();
       if (!granted) {
         Alert.alert(
           'Notifications are off',
-          `Turn on notifications for Dunbar in your iPhone Settings to get ${permissionLabel}.`,
+          `Turn on notifications for Dunbar in your iPhone Settings to get ${permissionLabel ?? 'these reminders'}.`,
         );
         return;
       }
@@ -108,6 +129,7 @@ export function NotificationScopeSheet({
   };
 
   const setHour = (next: number) => {
+    if (!hourSetting) return;
     void setSetting(hourSetting, String(next));
     onChange();
   };
@@ -120,7 +142,7 @@ export function NotificationScopeSheet({
   return (
     <View style={styles.root}>
       <Screen contentStyle={styles.content}>
-        <SheetHeader onClose={() => router.back()} style={styles.header} />
+        <SheetHeader onClose={onClose ?? (() => router.back())} style={styles.header} />
 
         <Eyebrow>{eyebrow}</Eyebrow>
         <Display style={styles.headline}>
@@ -128,39 +150,45 @@ export function NotificationScopeSheet({
         </Display>
         <Muted style={styles.subhead}>{subhead}</Muted>
 
-        <Card padded={false} style={[styles.group, styles.masterCard]}>
-          <View style={styles.row}>
-            <View style={styles.rowText}>
-              <Title style={styles.rowTitle}>{enableTitle}</Title>
-              <Muted style={styles.rowSub}>{enableSub}</Muted>
+        {showEnable ? (
+          <Card padded={false} style={[styles.group, styles.masterCard]}>
+            <View style={styles.row}>
+              <View style={styles.rowText}>
+                <Title style={styles.rowTitle}>{enableTitle}</Title>
+                <Muted style={styles.rowSub}>{enableSub}</Muted>
+              </View>
+              <Toggle value={enabled} onValueChange={setEnabled} accessibilityLabel={enableTitle ?? ''} />
             </View>
-            <Toggle value={enabled} onValueChange={setEnabled} accessibilityLabel={enableTitle} />
-          </View>
-        </Card>
+          </Card>
+        ) : null}
 
-        <Eyebrow style={styles.sectionLabel}>Reminder time</Eyebrow>
-        <Card padded={false} style={styles.group}>
-          <View style={styles.timeRow}>
-            {HOUR_OPTIONS.map((h) => {
-              const active = hour === h;
-              return (
-                <Pressable
-                  key={h}
-                  onPress={() => setHour(h)}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: active }}
-                  accessibilityLabel={`Remind at ${formatHour(h)}`}
-                  style={[styles.chip, active && { backgroundColor: c.accent, borderColor: c.accent }]}>
-                  <Body style={[styles.chipText, active && { color: c.white }]}>{formatHour(h)}</Body>
-                </Pressable>
-              );
-            })}
-          </View>
-        </Card>
+        {showHour ? (
+          <>
+            <Eyebrow style={styles.sectionLabel}>Reminder time</Eyebrow>
+            <Card padded={false} style={styles.group}>
+              <View style={styles.timeRow}>
+                {HOUR_OPTIONS.map((h) => {
+                  const active = hour === h;
+                  return (
+                    <Pressable
+                      key={h}
+                      onPress={() => setHour(h)}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
+                      accessibilityLabel={`Remind at ${formatHour(h)}`}
+                      style={[styles.chip, active && { backgroundColor: c.accent, borderColor: c.accent }]}>
+                      <Body style={[styles.chipText, active && { color: c.white }]}>{formatHour(h)}</Body>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </Card>
+          </>
+        ) : null}
 
         <Eyebrow style={styles.sectionLabel}>Which circles</Eyebrow>
         <Muted style={styles.scopeHint}>
-          On for every circle except Network by default. New circles start on.
+          {scopeHint ?? 'On for every circle except Network by default. New circles start on.'}
         </Muted>
         <Card padded={false} style={styles.group}>
           {scopeCircles.map((circle, i) => {

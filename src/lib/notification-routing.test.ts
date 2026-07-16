@@ -1,9 +1,11 @@
 /// <reference types="jest" />
 import {
+  BIRTHDAYS_TAP_ROUTE,
   birthdayNotificationId,
+  groupedBirthdayNotificationId,
+  isBirthdayNotificationId,
   NEW_CONTACTS_TAP_ROUTE,
   NUDGE_TAP_ROUTE,
-  personIdFromBirthdayNotificationId,
   routeForNotificationResponse,
   WEEKLY_NEW_CONTACTS_ID,
 } from './notification-routing';
@@ -27,12 +29,21 @@ describe('routeForNotificationResponse', () => {
     expect(route).toBe('/(tabs)/circles');
   });
 
-  it('should route a tapped birthday reminder to that person detail', () => {
+  it('should route a tapped grouped birthday reminder to Insights ▸ Birthdays', () => {
+    const route = routeForNotificationResponse({
+      notification: { request: { identifier: groupedBirthdayNotificationId('2026-03-05') } },
+    });
+
+    expect(route).toBe(BIRTHDAYS_TAP_ROUTE);
+    expect(route).toBe('/(tabs)/insights');
+  });
+
+  it('should route a legacy per-person birthday reminder to Insights ▸ Birthdays too', () => {
     const route = routeForNotificationResponse({
       notification: { request: { identifier: birthdayNotificationId('contact_42') } },
     });
 
-    expect(route).toBe('/person/contact_42');
+    expect(route).toBe(BIRTHDAYS_TAP_ROUTE);
   });
 
   it('should return null when there is no response', () => {
@@ -44,16 +55,24 @@ describe('routeForNotificationResponse', () => {
   });
 });
 
-describe('birthday notification id helpers', () => {
-  it('should round-trip a person id through the birthday identifier', () => {
-    const id = birthdayNotificationId('contact_7');
-
-    expect(id).toBe('dunbar-birthday-contact_7');
-    expect(personIdFromBirthdayNotificationId(id)).toBe('contact_7');
+describe('isBirthdayNotificationId', () => {
+  it('should match both the grouped and legacy per-person id shapes', () => {
+    expect(isBirthdayNotificationId(groupedBirthdayNotificationId('2026-03-05'))).toBe(true);
+    expect(isBirthdayNotificationId(birthdayNotificationId('contact_7'))).toBe(true);
   });
 
-  it('should return null for a non-birthday identifier', () => {
-    expect(personIdFromBirthdayNotificationId(WEEKLY_NEW_CONTACTS_ID)).toBeNull();
-    expect(personIdFromBirthdayNotificationId('dunbar-daily-nudge')).toBeNull();
+  it('should not match unrelated notification ids', () => {
+    expect(isBirthdayNotificationId(WEEKLY_NEW_CONTACTS_ID)).toBe(false);
+    expect(isBirthdayNotificationId('dunbar-daily-nudge')).toBe(false);
+  });
+});
+
+describe('birthday notification id builders', () => {
+  it('should build a stable grouped id from a local date key', () => {
+    expect(groupedBirthdayNotificationId('2026-03-05')).toBe('dunbar-birthdays-2026-03-05');
+  });
+
+  it('should build the legacy per-person id', () => {
+    expect(birthdayNotificationId('contact_7')).toBe('dunbar-birthday-contact_7');
   });
 });

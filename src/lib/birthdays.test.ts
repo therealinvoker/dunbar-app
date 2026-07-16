@@ -4,9 +4,11 @@ import {
   type BirthdayPerson,
   type BirthdaySettings,
   defaultCircleIncluded,
+  groupUpcomingBirthdaysByDay,
   isBirthdayEnabled,
   isCircleIncluded,
   isValidBirthday,
+  localDateKey,
   nextBirthdayOccurrence,
   parseScope,
   selectBirthdayBackfillUpdates,
@@ -199,6 +201,65 @@ describe('selectUpcomingBirthdays', () => {
     const result = selectUpcomingBirthdays(people, settings(), now, { cap: 3 });
 
     expect(result).toHaveLength(3);
+  });
+});
+
+describe('groupUpcomingBirthdaysByDay', () => {
+  const now = new Date(2026, 0, 1, 8, 0, 0).getTime(); // Jan 1, 2026, 8am
+
+  it('should coalesce people sharing a day into one group', () => {
+    const people = [
+      person({ id: 'a', name: 'Alice', month: 1, day: 10 }),
+      person({ id: 'b', name: 'Bob', month: 1, day: 10 }),
+    ];
+
+    const groups = groupUpcomingBirthdaysByDay(people, settings(), now);
+
+    expect(groups).toHaveLength(1);
+    expect(groups[0].dateKey).toBe('2026-01-10');
+    expect(groups[0].names).toEqual(['Alice', 'Bob']);
+    expect(groups[0].ids).toEqual(['a', 'b']);
+  });
+
+  it('should return one group per distinct day, soonest first', () => {
+    const people = [
+      person({ id: 'later', name: 'Lena', month: 1, day: 20 }),
+      person({ id: 'soon', name: 'Sam', month: 1, day: 5 }),
+    ];
+
+    const groups = groupUpcomingBirthdaysByDay(people, settings(), now);
+
+    expect(groups.map((g) => g.dateKey)).toEqual(['2026-01-05', '2026-01-20']);
+  });
+
+  it('should honour enable/scope like selectUpcomingBirthdays', () => {
+    const disabled = groupUpcomingBirthdaysByDay([person({ month: 1, day: 5 })], settings({ enabled: false }), now);
+    const outOfScope = groupUpcomingBirthdaysByDay(
+      [person({ id: 'n', circle: 'network', month: 1, day: 5 })],
+      settings(),
+      now,
+    );
+
+    expect(disabled).toEqual([]);
+    expect(outOfScope).toEqual([]);
+  });
+
+  it('should cap the number of DAYS', () => {
+    const people = Array.from({ length: 10 }, (_, i) =>
+      person({ id: `p${i}`, month: 1, day: 2 + i }),
+    );
+
+    const groups = groupUpcomingBirthdaysByDay(people, settings(), now, { cap: 3 });
+
+    expect(groups).toHaveLength(3);
+  });
+});
+
+describe('localDateKey', () => {
+  it('should format a local date as YYYY-MM-DD with zero padding', () => {
+    const key = localDateKey(new Date(2026, 2, 5, 9, 0, 0).getTime()); // Mar 5, 2026
+
+    expect(key).toBe('2026-03-05');
   });
 });
 

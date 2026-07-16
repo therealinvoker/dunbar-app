@@ -1,26 +1,54 @@
-import { memo, useCallback, useMemo } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
+import * as MailComposer from 'expo-mail-composer';
+import * as SMS from 'expo-sms';
+import { memo, useCallback, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  Linking,
+  Modal,
+  Pressable,
+  StyleSheet,
+  useWindowDimensions,
+  View,
+} from 'react-native';
 import { GestureDetector } from 'react-native-gesture-handler';
 import Animated from 'react-native-reanimated';
 
 import { Avatar } from '@/components/Avatar';
 import { Card } from '@/components/Card';
+import { NotificationScopeSheet } from '@/components/NotificationScopeSheet';
 import { Body, Eyebrow, Muted, Title } from '@/components/Text';
 import { type CircleKey, type Palette, Radius, Spacing } from '@/constants/theme';
+import { addTouchpoint } from '@/data/repository';
+import { bumpVersion } from '@/data/store';
 import { useCircleSwipeMove } from '@/hooks/use-circle-swipe-move';
 import { type PendingDelete } from '@/hooks/use-contact-selection';
+import { usePeople, useSetting } from '@/hooks/use-dunbar-data';
 import { usePendingCircleMoves } from '@/hooks/use-pending-circle-moves';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useCircleColors, useCircles, useColors, useThemedStyles } from '@/hooks/use-theme';
+import { BIRTHDAY_WISH_SUBJECT, buildBirthdayWish } from '@/lib/birthday-copy';
 import type { UpcomingBirthdayContact } from '@/lib/birthdays';
+import { resolveChannel } from '@/lib/broadcast';
+import { isCircleIncluded, parseScope } from '@/lib/circle-scope';
 import {
   INSIGHTS_COMMIT_THRESHOLD,
   INSIGHTS_FAR_SWIPE_BAND,
   INTAKE_CIRCLE_KEY,
   neighborKey,
 } from '@/lib/circles';
+import { smsResultCountsAsSent } from '@/lib/composer-result';
 import { initialsFromName } from '@/lib/format';
+import { buildSmsUrl, buildMailtoUrl } from '@/lib/invite';
 import { pendingMoveLabel, type PendingMove } from '@/lib/pending-move';
+
+/**
+ * Setting key backing the Insights ▸ Birthdays circle FILTER. Persists a
+ * per-circle inclusion blob (see `@/lib/circle-scope`) so the card can be scoped
+ * independently of the birthday-notification scope. Absent ⇒ the shared default
+ * (every circle on except Network / the intake New inbox).
+ */
+export const INSIGHTS_BIRTHDAY_FILTER_SCOPE_SETTING = 'insights_birthday_filter_scope';
 
 /**
  * The shared contact multi-select state a host (the Insights screen) threads into
@@ -74,9 +102,18 @@ export function birthdayCountdownLabel(daysUntil: number): string {
  * the two never fight, and tap-to-open is preserved. The swipe uses the larger
  * Insights band geometry so crossing a circle takes a longer, deliberate drag.
  */
+/** Where the "Wish all" run is in its lifecycle. */
+type WishPhase = 'idle' | 'running' | 'done';
+
+/** Tally of what a "Wish all" run produced. */
+type WishResult = { sent: number; skipped: number; cancelled: boolean };
+
 export function UpcomingBirthdays({ birthdays, onSelectFriend, selection }: Props) {
   const styles = useThemedStyles(makeStyles);
+  const c = useColors();
   const circles = useCircles();
+  const displayName = useDisplayName();
+  const people = usePeople();
 
   // The ordered circle keys a swipe walks (closest → most distant), minus the
   // intake ("New") inbox — birthdays move between real rings + Network.
@@ -95,23 +132,190 @@ export function UpcomingBirthdays({ birthdays, onSelectFriend, selection }: Prop
     [commitMove],
   );
 
+  // Per-id contact details (phone/email) for the "Send wishes" / "Wish all"
+  // handoff — the birthday rows only carry name + circle, so resolve reach
+  // details from the reactive people list.
+  const contactById = useMemo(() => new Map(people.map((p) => [p.id, p])), [people]);
+
+  // Circle FILTER: a per-circle inclusion blob persisted under our own setting
+  // key and read reactively so toggling in the sheet updates the list live.
+  // Default (absent) ⇒ every circle on except Network / the intake inbox.
+  const filterScope = parseScope(useSetting(INSIGHTS_BIRTHDAY_FILTER_SCOPE_SETTING));
+  const [filterOpen, setFilterOpen] = useState(false);
+
   const selectionMode = selection?.selectionMode ?? false;
   const removedIds = selection?.removedIds;
   const pendingDeletes = selection?.pendingDeletes;
+
+  // The displayed list = upcoming birthdays kept in-scope by the circle filter.
+  const filtered = useMemo(
+    () => birthdays.filter((b) => isCircleIncluded(b.circle, filterScope)),
+    [birthdays, filterScope],
+  );
+
+  // Whether a contact can be reached for a birthday wish (text preferred, email
+  // fallback) — mirrors `resolveChannel(..., 'both')`.
+  const reachOf = useCallback(
+    (id: string, name: string) => {
+      const person = contactById.get(id);
+      return resolveChannel({ name, phone: person?.phone, email: person?.email }, 'both');
+    },
+    [contactById],
+  );
+
   // Hide rows optimistically dropped by a merge/delete until the reactive list
   // reload drops them for real.
   const visible = useMemo(
-    () => (removedIds && removedIds.size ? birthdays.filter((b) => !removedIds.has(b.id)) : birthdays),
-    [birthdays, removedIds],
+    () => (removedIds && removedIds.size ? filtered.filter((b) => !removedIds.has(b.id)) : filtered),
+    [filtered, removedIds],
   );
+
+  const wishableCount = useMemo(
+    () => filtered.filter((b) => reachOf(b.id, b.name) != null).length,
+    [filtered, reachOf],
+  );
+
+  // ── Single-row "Send wishes": hand off to the native composer via a URL. ──
+  const sendWishes = useCallback(
+    async (id: string, name: string) => {
+      const person = contactById.get(id);
+      const channel = resolveChannel({ name, phone: person?.phone, email: person?.email }, 'both');
+      if (!channel) {
+        Alert.alert('No contact info', `Add a phone or email for ${name} to send birthday wishes.`);
+        return;
+      }
+      const body = buildBirthdayWish(name);
+      const url =
+        channel === 'text'
+          ? buildSmsUrl(person!.phone!, body)
+          : buildMailtoUrl(person!.email!, BIRTHDAY_WISH_SUBJECT, body);
+      const ok = await Linking.canOpenURL(url).catch(() => false);
+      if (!ok) {
+        Alert.alert("Messaging isn't available here", 'Try this on a real device.');
+        return;
+      }
+      const opened = await Linking.openURL(url).then(() => true).catch(() => false);
+      if (opened) void addTouchpoint(id, channel);
+    },
+    [contactById],
+  );
+
+  // ── "Wish all": cycle one native composer per filtered, reachable person. ──
+  const [wishPhase, setWishPhase] = useState<WishPhase>('idle');
+  const [wishProgress, setWishProgress] = useState(0);
+  const [wishName, setWishName] = useState('');
+  const [wishTotal, setWishTotal] = useState(0);
+  const [wishResult, setWishResult] = useState<WishResult | null>(null);
+  const wishCancelRef = useRef(false);
+
+  const startWishAll = useCallback(async () => {
+    if (wishPhase === 'running') return;
+    const targets = filtered.filter((b) => reachOf(b.id, b.name) != null);
+    if (targets.length === 0) return;
+
+    wishCancelRef.current = false;
+    setWishResult(null);
+    setWishTotal(targets.length);
+    setWishPhase('running');
+
+    // Probe once up front; on the Simulator both are false and every send is
+    // treated as skipped rather than silently logged (mirrors message-circle).
+    const smsAvailable = await SMS.isAvailableAsync().catch(() => false);
+    const mailAvailable = await MailComposer.isAvailableAsync().catch(() => false);
+
+    let sent = 0;
+    let skipped = 0;
+    for (let i = 0; i < targets.length; i += 1) {
+      if (wishCancelRef.current) break;
+      const b = targets[i];
+      setWishProgress(i + 1);
+      setWishName(b.name);
+
+      const person = contactById.get(b.id);
+      const channel = resolveChannel({ name: b.name, phone: person?.phone, email: person?.email }, 'both');
+      const body = buildBirthdayWish(b.name);
+
+      if (channel === 'text') {
+        if (!smsAvailable || !person?.phone) {
+          skipped += 1;
+          continue;
+        }
+        const { result } = await SMS.sendSMSAsync([person.phone], body).catch(() => ({
+          result: 'error' as const,
+        }));
+        if (smsResultCountsAsSent(result)) {
+          await addTouchpoint(b.id, 'text');
+          sent += 1;
+        }
+      } else if (channel === 'email') {
+        if (!mailAvailable || !person?.email) {
+          skipped += 1;
+          continue;
+        }
+        const { status } = await MailComposer.composeAsync({
+          recipients: [person.email],
+          subject: BIRTHDAY_WISH_SUBJECT,
+          body,
+        }).catch(() => ({ status: MailComposer.MailComposerStatus.CANCELLED }));
+        if (
+          status === MailComposer.MailComposerStatus.SENT ||
+          status === MailComposer.MailComposerStatus.SAVED
+        ) {
+          await addTouchpoint(b.id, 'email');
+          sent += 1;
+        }
+      } else {
+        skipped += 1;
+      }
+    }
+
+    bumpVersion();
+    setWishResult({ sent, skipped, cancelled: wishCancelRef.current });
+    setWishPhase('done');
+  }, [wishPhase, filtered, reachOf, contactById]);
+
+  const cancelWishAll = useCallback(() => {
+    wishCancelRef.current = true;
+  }, []);
+
+  const closeWishAll = useCallback(() => {
+    setWishPhase('idle');
+    setWishResult(null);
+  }, []);
+
+  const showActions = !selectionMode;
 
   return (
     <View>
-      <Eyebrow style={styles.sectionLabel}>Birthdays coming up</Eyebrow>
+      <View style={styles.headerRow}>
+        <Eyebrow style={styles.sectionLabel}>Birthdays</Eyebrow>
+        {showActions ? (
+          <View style={styles.headerActions}>
+            {wishableCount > 0 ? (
+              <Pressable
+                onPress={startWishAll}
+                accessibilityRole="button"
+                accessibilityLabel={`Wish all ${wishableCount} upcoming birthdays`}
+                style={styles.action}>
+                <Body style={styles.actionText}>🎉 Wish all</Body>
+              </Pressable>
+            ) : null}
+            <Pressable
+              onPress={() => setFilterOpen(true)}
+              accessibilityRole="button"
+              accessibilityLabel="Filter birthdays by circle"
+              style={styles.action}>
+              <Body style={styles.actionText}>Filter</Body>
+            </Pressable>
+          </View>
+        ) : null}
+      </View>
 
-      {birthdays.length === 0 ? (
+      {filtered.length === 0 ? (
         <Muted style={styles.empty}>
-          No birthdays in the next month. Birthdays appear here once your contacts sync brings them in.
+          {birthdays.length === 0
+            ? 'No birthdays in the next month. Birthdays appear here once your contacts sync brings them in.'
+            : 'No birthdays in the circles you\u2019ve selected. Tap Filter to include more circles.'}
         </Muted>
       ) : (
         <View style={styles.rows}>
@@ -145,11 +349,78 @@ export function UpcomingBirthdays({ birthdays, onSelectFriend, selection }: Prop
                 selected={selection?.selected.has(b.id) ?? false}
                 onToggle={selection?.onToggleSelect}
                 onLongPress={selection?.onEnterSelection}
+                canWish={reachOf(b.id, b.name) != null}
+                onSendWishes={sendWishes}
               />
             );
           })}
         </View>
       )}
+
+      <Modal
+        visible={filterOpen}
+        animationType="slide"
+        presentationStyle="pageSheet"
+        onRequestClose={() => setFilterOpen(false)}>
+        {filterOpen ? (
+          <NotificationScopeSheet
+            eyebrow="Birthdays"
+            headline="Filter by circle"
+            subhead="Choose which circles appear in your upcoming birthdays."
+            scopeSetting={INSIGHTS_BIRTHDAY_FILTER_SCOPE_SETTING}
+            scopeLabelPrefix="Show birthdays"
+            scopeHint="On for every circle except Network by default. New circles start on."
+            onChange={() => {}}
+            onClose={() => setFilterOpen(false)}
+          />
+        ) : null}
+      </Modal>
+
+      <Modal
+        visible={wishPhase !== 'idle'}
+        transparent
+        animationType="fade"
+        onRequestClose={wishPhase === 'running' ? cancelWishAll : closeWishAll}>
+        <View style={styles.modalBackdrop}>
+          <Card style={styles.wishCard}>
+            {wishPhase === 'running' ? (
+              <>
+                <ActivityIndicator color={c.accent} />
+                <Title style={styles.wishCount}>
+                  Wishing {wishProgress} of {wishTotal}
+                </Title>
+                <Muted style={styles.wishName} numberOfLines={1}>
+                  {displayName(wishName)}
+                </Muted>
+                <Pressable
+                  onPress={cancelWishAll}
+                  accessibilityRole="button"
+                  accessibilityLabel="Cancel wishing"
+                  style={styles.wishCancel}>
+                  <Body style={styles.wishCancelText}>Cancel</Body>
+                </Pressable>
+              </>
+            ) : (
+              <>
+                <Title style={styles.wishCount}>
+                  {wishResult?.cancelled ? 'Stopped early' : 'All done'}
+                </Title>
+                <Muted style={styles.wishName}>
+                  {wishResult && wishResult.sent > 0 ? `${wishResult.sent} wished` : 'Nothing sent'}
+                  {wishResult && wishResult.skipped > 0 ? ` · ${wishResult.skipped} skipped` : ''}
+                </Muted>
+                <Pressable
+                  onPress={closeWishAll}
+                  accessibilityRole="button"
+                  accessibilityLabel="Done wishing"
+                  style={styles.wishDone}>
+                  <Body style={styles.wishDoneText}>Done</Body>
+                </Pressable>
+              </>
+            )}
+          </Card>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -164,6 +435,10 @@ type RowProps = {
   selected: boolean;
   onToggle?: (id: string) => void;
   onLongPress?: (id: string) => void;
+  /** Whether the contact can be reached for a birthday wish (has phone or email). */
+  canWish?: boolean;
+  /** Open a prefilled birthday-wish composer for the contact. */
+  onSendWishes?: (id: string, name: string) => void;
 };
 
 /**
@@ -182,6 +457,8 @@ const BirthdayRow = memo(function BirthdayRow({
   selected,
   onToggle,
   onLongPress,
+  canWish,
+  onSendWishes,
 }: RowProps) {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
@@ -272,7 +549,19 @@ const BirthdayRow = memo(function BirthdayRow({
                   {date}
                 </Muted>
               </View>
-              <Body style={[styles.countdown, { color: c.accent }]}>{countdown}</Body>
+              <View style={styles.rowTrailing}>
+                <Body style={[styles.countdown, { color: c.accent }]}>{countdown}</Body>
+                {!selectionMode && canWish && onSendWishes ? (
+                  <Pressable
+                    onPress={() => onSendWishes(contact.id, contact.name)}
+                    hitSlop={8}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Send birthday wishes to ${name}`}
+                    style={styles.wishChip}>
+                    <Body style={styles.wishChipText}>Send wishes</Body>
+                  </Pressable>
+                ) : null}
+              </View>
             </Card>
           </Pressable>
         </Animated.View>
@@ -368,12 +657,99 @@ const PendingDeleteStrip = memo(function PendingDeleteStrip({
 
 const makeStyles = (c: Palette) =>
   StyleSheet.create({
+    headerRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+    },
+    headerActions: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      marginTop: Spacing.xxl,
+      marginBottom: 10,
+    },
+    action: {
+      paddingHorizontal: 11,
+      paddingVertical: 5,
+      borderRadius: Radius.pill,
+      borderWidth: 1,
+      borderColor: c.borderStrong,
+      backgroundColor: c.surface,
+    },
+    actionText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: c.accent,
+    },
     sectionLabel: {
       marginTop: Spacing.xxl,
       marginBottom: 10,
     },
     empty: {
       marginTop: 4,
+    },
+    rowTrailing: {
+      alignItems: 'flex-end',
+      gap: 6,
+    },
+    wishChip: {
+      paddingHorizontal: 10,
+      paddingVertical: 4,
+      borderRadius: Radius.pill,
+      backgroundColor: c.surfaceAlt,
+    },
+    wishChipText: {
+      fontSize: 11.5,
+      fontWeight: '600',
+      color: c.accent,
+    },
+    modalBackdrop: {
+      flex: 1,
+      alignItems: 'center',
+      justifyContent: 'center',
+      padding: Spacing.xl,
+      backgroundColor: 'rgba(0,0,0,0.35)',
+    },
+    wishCard: {
+      alignSelf: 'stretch',
+      alignItems: 'center',
+      gap: Spacing.md,
+      paddingVertical: Spacing.xl,
+    },
+    wishCount: {
+      fontSize: 18,
+    },
+    wishName: {
+      fontSize: 14,
+      color: c.inkSecondary,
+      textAlign: 'center',
+    },
+    wishCancel: {
+      marginTop: Spacing.sm,
+      paddingVertical: 10,
+      paddingHorizontal: 24,
+      borderRadius: Radius.sm,
+      borderWidth: 1,
+      borderColor: c.borderStrong,
+      backgroundColor: c.surface,
+    },
+    wishCancelText: {
+      fontSize: 13,
+      fontWeight: '600',
+      color: c.ink,
+    },
+    wishDone: {
+      marginTop: Spacing.sm,
+      paddingVertical: 12,
+      paddingHorizontal: 28,
+      borderRadius: Radius.sm,
+      backgroundColor: c.accent,
+    },
+    wishDoneText: {
+      fontSize: 14,
+      fontWeight: '700',
+      color: c.white,
     },
     rows: {
       gap: 10,

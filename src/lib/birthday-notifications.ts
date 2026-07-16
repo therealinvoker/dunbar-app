@@ -17,15 +17,18 @@ import { Platform } from 'react-native';
 
 import { initDatabaseSync } from '@/data/init';
 import { getSetting, listBirthdayPeople } from '@/data/repository';
-import { buildBirthdayNotification } from '@/lib/birthday-copy';
+import { buildBirthdaysNotification } from '@/lib/birthday-copy';
 import {
   BIRTHDAY_DEFAULT_HOUR,
   type BirthdaySettings,
+  groupUpcomingBirthdaysByDay,
   isBirthdayEnabled,
   parseScope,
-  selectUpcomingBirthdays,
 } from '@/lib/birthdays';
-import { BIRTHDAY_NOTIFICATION_PREFIX, birthdayNotificationId } from '@/lib/notification-routing';
+import {
+  BIRTHDAY_NOTIFICATION_STEM,
+  groupedBirthdayNotificationId,
+} from '@/lib/notification-routing';
 import {
   getNotificationPermissionStatus,
   hasNotificationPermission,
@@ -53,14 +56,20 @@ export async function readBirthdaySettings(): Promise<BirthdaySettings> {
   return { enabled, hour, scope };
 }
 
-/** Cancel every scheduled birthday reminder (identified by our id prefix). */
+/**
+ * Cancel every scheduled birthday reminder. Filters on the shared
+ * `dunbar-birthday` STEM so it clears BOTH the current coalesced one-per-day
+ * reminders (`dunbar-birthdays-<date>`) AND any stale legacy per-person
+ * reminders (`dunbar-birthday-<id>`) left by a prior install — both get swept
+ * on the next sync.
+ */
 export async function cancelAllBirthdayNotifications(): Promise<void> {
   if (!isNative) return;
   try {
     const scheduled = await Notifications.getAllScheduledNotificationsAsync();
     await Promise.all(
       scheduled
-        .filter((n) => n.identifier?.startsWith(BIRTHDAY_NOTIFICATION_PREFIX))
+        .filter((n) => n.identifier?.startsWith(BIRTHDAY_NOTIFICATION_STEM))
         .map((n) => Notifications.cancelScheduledNotificationAsync(n.identifier)),
     );
   } catch {
@@ -90,20 +99,22 @@ export async function syncBirthdayNotifications(): Promise<boolean> {
     }
 
     const people = await listBirthdayPeople();
-    const upcoming = selectUpcomingBirthdays(people, settings, Date.now());
+    const groups = groupUpcomingBirthdaysByDay(people, settings, Date.now());
 
     // Replace the whole set: cancel the previous batch, then schedule the fresh
-    // window. One-shot DATE triggers (not standing yearly ones) keep us well
-    // under iOS's pending-notification cap; the window advances on each sync.
+    // window. Birthdays are coalesced to ONE notification per day (all the
+    // people sharing that morning), each a one-shot DATE trigger (not a standing
+    // yearly one) so we stay well under iOS's pending-notification cap; the
+    // window advances on each sync.
     await cancelAllBirthdayNotifications();
-    for (const b of upcoming) {
-      const content = buildBirthdayNotification(b.name);
+    for (const group of groups) {
+      const content = buildBirthdaysNotification(group.names);
       await Notifications.scheduleNotificationAsync({
-        identifier: birthdayNotificationId(b.id),
+        identifier: groupedBirthdayNotificationId(group.dateKey),
         content: { title: content.title, body: content.body },
         trigger: {
           type: Notifications.SchedulableTriggerInputTypes.DATE,
-          date: new Date(b.occurrenceMs),
+          date: new Date(group.occurrenceMs),
         },
       });
     }
