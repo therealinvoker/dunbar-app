@@ -36,6 +36,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AlphabetIndexBar } from '@/components/AlphabetIndexBar';
 import { Avatar } from '@/components/Avatar';
 import { CirclesTour } from '@/components/CirclesTour';
+import { ContactSelectionBar } from '@/components/ContactSelectionBar';
 import { RhythmPicker } from '@/components/RhythmPicker';
 import { CirclesDiagram } from '@/components/CirclesDiagram';
 import { CirclesWatermark } from '@/components/CirclesWatermark';
@@ -47,17 +48,14 @@ import {
   Radius,
   Spacing,
 } from '@/constants/theme';
-import {
-  getSettingSync,
-  hideContactWithUndo,
-  mergePeopleWithUndo,
-  setCircleQuiet,
-  setSetting,
-  undoHide,
-  undoMerge,
-} from '@/data/repository';
+import { getSettingSync, setCircleQuiet, setSetting } from '@/data/repository';
 import { bumpVersionSoon } from '@/data/store';
 import { advanceTourToSettings, resetTourPhase, useTourPhase } from '@/hooks/use-circles-tour-phase';
+import {
+  CONTACT_DELETE_HOLD_MS,
+  useContactSelection,
+  type PendingDelete,
+} from '@/hooks/use-contact-selection';
 import { useCadenceDays, usePeople } from '@/hooks/use-dunbar-data';
 import { useDisplayName } from '@/hooks/use-name-order';
 import {
@@ -102,21 +100,12 @@ import {
   type SectionedModel,
   type SectionRow,
 } from '@/lib/section-index';
-import { addSelection, toggleSelection } from '@/lib/selection';
-import type { HideUndo, MergeUndo } from '@/data/repository';
 import type { Person } from '@/data/types';
 
-const UNDO_MS = 4000;
 /** How long the source-circle confirm strip stays fully visible before dissolving. */
 const PENDING_MOVE_HOLD_MS = 1400;
 /** Fade + height collapse duration for the pending-move confirm strip. */
 const PENDING_MOVE_FADE_MS = 350;
-/**
- * How long the delete confirm strip stays fully visible before dissolving.
- * Longer than the move hold so there's comfortable time to tap Undo on a
- * destructive action.
- */
-const PENDING_DELETE_HOLD_MS = 5000;
 /**
  * How long the confirm strip shows an "Undoing…" loader after Undo is tapped —
  * covers the coalesced circle re-write + list reload so the strip only swaps
@@ -192,19 +181,6 @@ const UNDO_SWIPE_THRESHOLD = 56;
 /** Which surface started the current multi-select: the search results or a circle list. */
 type SelectionSource = 'search' | 'circle';
 
-/**
- * The single undo snackbar's payload. Circle moves commit immediately and use
- * an inline confirm strip (`pendingMoves`) instead of this toast. `merge`
- * reverses a multi-select merge (from search or a circle list); `delete`
- * reverses a Network right-swipe removal — both via a repository-captured snapshot.
- */
-type Snack =
-  | { kind: 'merge'; undo: MergeUndo; count: number }
-  // `undo` is null for the instant window between the optimistic slide-off and
-  // the deferred DB hide resolving; the payload is attached once it does (like
-  // the merge toast). `id` lets Undo revert the optimistic removal directly.
-  | { kind: 'delete'; id: string; undo: HideUndo | null; name: string };
-
 export default function Circles() {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
@@ -244,11 +220,43 @@ export default function Circles() {
   // so edge swipes never land on a contact drag.
   const edgeWidth = edgeSwipeWidth(W);
 
-  // One reusable undo snackbar for merge + Network delete. Circle moves commit
-  // immediately via `setCircle` and show an inline confirm strip (`pendingMoves`);
-  // strip state is registered before the circle write so the first paint includes Undo.
-  const [snack, setSnack] = useState<Snack | null>(null);
-  const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Guided-tour practice counters + Undo hold. Declared before the selection
+  // hook so its deferred pending-delete commit can honor the tour's "hold Undo
+  // open" and count real merge/delete + Undo actions during the practice step.
+  const [tourMoveCount, setTourMoveCount] = useState(0);
+  const [tourUndoCount, setTourUndoCount] = useState(0);
+  // Suspend pending move/delete auto-dismiss while the tour waits on the user's
+  // own Undo (the practice step), so a real strip stays live until they tap it.
+  // Restored to normal timing the moment the tour advances / completes.
+  const [holdUndoOpen, setHoldUndoOpen] = useState(false);
+
+  // Contact multi-select (long-press → Merge (2+) / Delete (1+) + Undo). Shared
+  // verbatim with the Insights ▸ Drifting list via `useContactSelection`, so the
+  // merge/delete + pending-delete Undo behavior stays identical on both surfaces.
+  // The tour counters ride along as mutate/undo callbacks and `holdUndoOpen`
+  // keeps a pending-delete strip live through the practice step. `removedIds`
+  // (from the hook) optimistically hides merged/deleted rows; `snack` is the
+  // shared merge Undo toast.
+  const {
+    selectionMode,
+    selected,
+    removedIds,
+    pendingDeletes,
+    snack,
+    enterSelection: enterContactSelection,
+    toggleSelect,
+    exitSelection,
+    onDelete,
+    cancelDelete,
+    deleteSelected: deleteSelectedContacts,
+    mergeSelected,
+    handleUndo,
+    reconcileRemovedIds,
+  } = useContactSelection({
+    holdOpen: holdUndoOpen,
+    onMutate: () => setTourMoveCount((n) => n + 1),
+    onUndo: () => setTourUndoCount((n) => n + 1),
+  });
 
   // Swiped circle moves with an inline Undo strip still visible. Keyed by person
   // id so several can be pending at once; `setCircle` already ran on swipe commit.
@@ -266,49 +274,11 @@ export default function Circles() {
   // to the real card.
   const [undoingIds, setUndoingIds] = useState<Set<string>>(() => new Set());
 
-  // Network right-swipe deletes, keyed by person id, showing an inline
-  // "Deleted · Undo" strip in the row's place. The actual DB hide is deferred
-  // until the strip dissolves, so Undo (before then) just drops the strip and
-  // the contact stays. Mirrors the pending-move confirm strip.
-  const [pendingDeletes, setPendingDeletes] = useState<Map<string, PendingDelete>>(
-    () => new Map(),
-  );
-  const deleteTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
-
-  // Ids optimistically dropped from the visible lists the instant a Network
-  // right-swipe commits, so the card leaves and its siblings glide up without
-  // waiting on the deferred DB hide (and its re-fetch of every person). Mirrors
-  // the optimistic `removedKeys` merge pattern in `duplicates.tsx`. Reconciled
-  // below once the hide lands (the person drops out of `people`), and cleared on
-  // Undo / a no-op hide so the card can reappear.
-  const [removedIds, setRemovedIds] = useState<Set<string>>(() => new Set());
-
-  const removeId = useCallback((id: string) => {
-    setRemovedIds((prev) => {
-      if (prev.has(id)) return prev;
-      const next = new Set(prev);
-      next.add(id);
-      return next;
-    });
-  }, []);
-
-  const restoreId = useCallback((id: string) => {
-    setRemovedIds((prev) => {
-      if (!prev.has(id)) return prev;
-      const next = new Set(prev);
-      next.delete(id);
-      return next;
-    });
-  }, []);
-
-  // Multi-select merge shared by two surfaces: long-press a search result OR a
-  // friend card in a circle list to enter selection mode, tap to toggle, then
-  // merge 2+ into one contact. `selectionSource` records which surface started
-  // it so the reset effect only tears the selection down when THAT surface
-  // closes (search → when the query clears; circle → when a search opens).
-  const [selectionMode, setSelectionMode] = useState(false);
+  // `selectionSource` records which surface (cross-circle search vs a circle
+  // list) started the selection, so the reset effect only tears it down when
+  // THAT surface closes (search → when the query clears; circle → when a search
+  // opens). The selection state itself lives in the shared hook above.
   const [selectionSource, setSelectionSource] = useState<SelectionSource>('search');
-  const [selected, setSelected] = useState<Set<string>>(() => new Set());
 
   // The circle whose reach-out rhythm popup is open (tapped from a page's
   // "Every X days" label). Null when closed.
@@ -346,9 +316,8 @@ export default function Circles() {
     setQuery('');
     searchInputRef.current?.blur();
     Keyboard.dismiss();
-    setSelectionMode(false);
-    setSelected(new Set());
-  }, []);
+    exitSelection();
+  }, [exitSelection]);
 
   // First-run guided tour trigger. Onboarding is completed synchronously before
   // this screen mounts, and the one-time completion flag is read synchronously so
@@ -377,12 +346,6 @@ export default function Circles() {
   );
   const tourActive = shouldRunCirclesTour(onboardingComplete ? '1' : undefined, tourFlag);
   const tourPhase = useTourPhase();
-  const [tourMoveCount, setTourMoveCount] = useState(0);
-  const [tourUndoCount, setTourUndoCount] = useState(0);
-  // Suspend pending move/delete auto-dismiss while the tour waits on the user's
-  // own Undo (the practice step), so a real strip stays live until they tap it.
-  // Restored to normal timing the moment the tour advances / completes.
-  const [holdUndoOpen, setHoldUndoOpen] = useState(false);
   const finishTour = useCallback(() => {
     void setSetting(CIRCLES_TOUR_FLAG_KEY, '1');
     setTourFlag('1');
@@ -576,19 +539,8 @@ export default function Circles() {
   // so there's no flicker or re-add. Keys still present in `people` are kept
   // (bridging until the hide resolves); Undo / a no-op hide clears them directly.
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- prune the optimistic removed-ids set to stay in lockstep with the reactive people list
-    setRemovedIds((prev) => {
-      if (prev.size === 0) return prev;
-      const present = new Set(people.map((p) => p.id));
-      let changed = false;
-      const next = new Set<string>();
-      for (const id of prev) {
-        if (present.has(id)) next.add(id);
-        else changed = true;
-      }
-      return changed ? next : prev;
-    });
-  }, [people]);
+    reconcileRemovedIds(new Set(people.map((p) => p.id)));
+  }, [people, reconcileRemovedIds]);
 
   // Matches across every circle on name, note, email, or phone (case-insensitive).
   const results = useMemo(() => {
@@ -610,28 +562,23 @@ export default function Circles() {
     [router],
   );
 
-  const exitSelection = useCallback(() => {
-    setSelectionMode(false);
-    setSelected(new Set());
-  }, []);
-
   // Long-press: enter selection mode (if not already) and select the pressed row.
-  // Drop the keyboard so it can't cover the "Merge (N)" selection bar at the bottom.
-  const enterSelection = useCallback((p: Person, source: SelectionSource) => {
-    Keyboard.dismiss();
-    setSelectionSource(source);
-    setSelectionMode(true);
-    setSelected((prev) => addSelection(prev, p.id));
-  }, []);
+  // Drop the keyboard so it can't cover the "Merge (N)" selection bar at the
+  // bottom, and record which surface started the selection. The selection state
+  // itself is owned by the shared hook.
+  const enterSelection = useCallback(
+    (p: Person, source: SelectionSource) => {
+      Keyboard.dismiss();
+      setSelectionSource(source);
+      enterContactSelection(p.id);
+    },
+    [enterContactSelection],
+  );
   const enterSearchSelection = useCallback((p: Person) => enterSelection(p, 'search'), [enterSelection]);
   // Circle-card long-press: enter merge multi-select on the circle surface.
   // Moving a person to another circle stays available via swipe-to-move and the
   // person detail screen, so long-press is reserved for selecting + merging.
   const enterCircleSelection = useCallback((p: Person) => enterSelection(p, 'circle'), [enterSelection]);
-
-  const toggleSelect = useCallback((id: string) => {
-    setSelected((prev) => toggleSelection(prev, id));
-  }, []);
 
   const renderResult = useCallback(
     (info: ListRenderItemInfo<Person>) => (
@@ -764,151 +711,6 @@ export default function Circles() {
     [],
   );
 
-  // Finish a pending delete: drop the confirm strip and run the deferred DB
-  // hide, reverting the optimistic removal if nothing was hidden. Fired from the
-  // parent's authoritative per-id timer (below), never the row.
-  const commitPendingDelete = useCallback(
-    (id: string) => {
-      setPendingDeletes((prev) => {
-        if (!prev.has(id)) return prev;
-        const next = new Map(prev);
-        next.delete(id);
-        return next;
-      });
-      removeId(id);
-      void hideContactWithUndo(id).then((undo) => {
-        if (!undo) restoreId(id);
-      });
-    },
-    [removeId, restoreId],
-  );
-
-  // Authoritative dissolve+commit timers, keyed by person id and held in a ref
-  // so they survive re-renders / FlatList row remounts. Mirrors the move strips'
-  // `dismissTimersRef`: the PendingDeleteRow only runs its fade, while the PARENT
-  // owns the deferred hide — each hide is anchored to that delete's `committedAt`
-  // (the same clock the fade resumes from), so a burst of rapid deletes each
-  // dissolves and commits independently on its own ~5s schedule instead of
-  // sharing a wall-clock timer that desyncs from the strip and leaves it stuck.
-  // Reconciled on every change: schedule a hide for each newly-pending id, and
-  // cancel timers for ids that were undone / already committed.
-  useEffect(() => {
-    const timers = deleteTimersRef.current;
-    // Suspend the deferred hide while the tour holds Undo open (practice step),
-    // so a swipe-delete strip stays live until the user undoes it. Normal timing
-    // resumes when `holdUndoOpen` flips back false.
-    if (!holdUndoOpen) {
-      for (const [id, del] of pendingDeletes) {
-        if (timers.has(id)) continue;
-        const delay = pendingHoldRemaining(del.committedAt, PENDING_DELETE_HOLD_MS) + PENDING_MOVE_FADE_MS;
-        timers.set(
-          id,
-          setTimeout(() => {
-            timers.delete(id);
-            commitPendingDelete(id);
-          }, delay),
-        );
-      }
-    }
-    for (const id of [...timers.keys()]) {
-      if (!pendingDeletes.has(id)) {
-        clearTimeout(timers.get(id));
-        timers.delete(id);
-      }
-    }
-  }, [pendingDeletes, commitPendingDelete, holdUndoOpen]);
-
-  useEffect(() => {
-    const timers = deleteTimersRef.current;
-    return () => {
-      for (const t of timers.values()) clearTimeout(t);
-      timers.clear();
-    };
-  }, []);
-
-  // Network right-swipe: swap the card for an inline "Deleted · Undo" strip and
-  // DEFER the real hide until it dissolves — so Undo (tapped before then) just
-  // drops the strip and the contact stays put. Registering the strip with a
-  // `committedAt` anchor is all this does; the reconciling timer above owns the
-  // per-id dissolve/commit. Mirrors the pending-move confirm strip.
-  const onDelete = useCallback((p: Person) => {
-    setTourMoveCount((n) => n + 1);
-    const committedAt = Date.now();
-    setPendingDeletes((prev) => {
-      const next = new Map(prev);
-      next.set(p.id, { id: p.id, name: p.name, committedAt });
-      return next;
-    });
-  }, []);
-
-  // Undo a pending delete before it dissolves: cancel the hide timer and drop
-  // the strip. The contact was never removed, so it just reappears as a card.
-  const cancelDelete = useCallback((id: string) => {
-    setTourUndoCount((n) => n + 1);
-    const timers = deleteTimersRef.current;
-    const t = timers.get(id);
-    if (t) clearTimeout(t);
-    timers.delete(id);
-    setPendingDeletes((prev) => {
-      if (!prev.has(id)) return prev;
-      const next = new Map(prev);
-      next.delete(id);
-      return next;
-    });
-  }, []);
-
-  const handleUndo = useCallback(() => {
-    if (snack?.kind === 'merge') void undoMerge(snack.undo);
-    else if (snack?.kind === 'delete') {
-      // Bring the optimistically-removed card back first, then reverse the DB
-      // hide if it already landed (undo payload attached). If the hide is still
-      // in flight, restoring the id is enough — the reconcile keeps it visible.
-      restoreId(snack.id);
-      if (snack.undo) void undoHide(snack.undo);
-    }
-    if (undoTimer.current) clearTimeout(undoTimer.current);
-    setSnack(null);
-  }, [snack, restoreId]);
-
-  // Merge the selected contacts immediately (no confirm) and offer Undo. The
-  // survivor is chosen by the repository's most-complete-record precedence, so
-  // merging across circles is fine — the survivor keeps its own circle (matching
-  // duplicates.tsx). Optimistically drop every selected card the instant Merge is
-  // tapped (reusing the Network-delete removal set) so the cards collapse away via
-  // the cards' `LinearTransition` without waiting on the DB + re-fetch; the
-  // survivor is un-removed once the merge resolves and the reactive store refresh
-  // brings it back in place. Reverts the optimistic removal if nothing merged.
-  const mergeSelected = useCallback(async () => {
-    if (selected.size < 2) return;
-    const ids = [...selected];
-    setSelectionMode(false);
-    setSelected(new Set());
-    ids.forEach(removeId);
-    const result = await mergePeopleWithUndo(ids);
-    if (!result) {
-      ids.forEach(restoreId);
-      return;
-    }
-    restoreId(result.survivorId);
-    setSnack({ kind: 'merge', undo: result.undo, count: ids.length });
-    if (undoTimer.current) clearTimeout(undoTimer.current);
-    undoTimer.current = setTimeout(() => setSnack(null), UNDO_MS);
-  }, [selected, removeId, restoreId]);
-
-  // Delete the selected contact(s) from the long-press selection. Reuses the
-  // exact per-row pending-delete + Undo strip flow as swipe-to-delete (`onDelete`
-  // → PendingDeleteRow → the deferred `hideContactWithUndo` commit), so no new
-  // delete mechanism is introduced and the inline "Deleted · Undo" affordance is
-  // preserved. Unlike Merge (which needs 2+), Delete works for any 1+ selection —
-  // so a single long-press → Delete removes just that contact.
-  const deleteSelected = useCallback(() => {
-    if (selected.size === 0) return;
-    const targets = people.filter((p) => selected.has(p.id));
-    setSelectionMode(false);
-    setSelected(new Set());
-    targets.forEach((p) => onDelete(p));
-  }, [selected, people, onDelete]);
-
   // A selection only lives on the surface that started it: a search selection is
   // meaningful only while the search view is open, and a circle selection only
   // while the carousel is showing. When the query flips the visible surface,
@@ -919,10 +721,8 @@ export default function Circles() {
       (selectionSource === 'search' && !searching) ||
       (selectionSource === 'circle' && searching);
     if (!stale) return;
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- reset selection when its originating surface closes
-    setSelectionMode(false);
-    setSelected(new Set());
-  }, [searching, selectionMode, selectionSource]);
+    exitSelection();
+  }, [searching, selectionMode, selectionSource, exitSelection]);
 
   // Builds the carousel pan handlers. Reused for the pager row, the header, and
   // the left/right edge strips over each list (so paging wins near the screen
@@ -1593,37 +1393,13 @@ export default function Circles() {
       {selectionMode &&
       ((selectionSource === 'search' && searching) ||
         (selectionSource === 'circle' && !searching)) ? (
-        <View
-          style={[styles.selectionBar, { bottom: TAB_BAR_CLEARANCE }]}
-          pointerEvents="box-none">
-          <Pressable
-            onPress={exitSelection}
-            hitSlop={8}
-            accessibilityRole="button"
-            accessibilityLabel="Cancel selection">
-            <Body style={styles.selectionCancel}>Cancel</Body>
-          </Pressable>
-          <View style={styles.selectionActions}>
-            <Pressable
-              onPress={deleteSelected}
-              disabled={selected.size < 1}
-              accessibilityRole="button"
-              accessibilityLabel={`Delete ${selected.size} selected ${selected.size === 1 ? 'contact' : 'contacts'}`}
-              accessibilityState={{ disabled: selected.size < 1 }}
-              style={styles.deleteBtn}>
-              <Body style={styles.deleteBtnText}>Delete</Body>
-            </Pressable>
-            <Pressable
-              onPress={mergeSelected}
-              disabled={selected.size < 2}
-              accessibilityRole="button"
-              accessibilityLabel={`Merge ${selected.size} selected contacts`}
-              accessibilityState={{ disabled: selected.size < 2 }}
-              style={[styles.mergeBtn, selected.size < 2 && styles.mergeBtnDisabled]}>
-              <Body style={styles.mergeBtnText}>Merge ({selected.size})</Body>
-            </Pressable>
-          </View>
-        </View>
+        <ContactSelectionBar
+          count={selected.size}
+          onCancel={exitSelection}
+          onDelete={() => deleteSelectedContacts(people)}
+          onMerge={mergeSelected}
+          bottom={TAB_BAR_CLEARANCE}
+        />
       ) : null}
 
       {snack ? (
@@ -1905,9 +1681,6 @@ const UndoGrip = memo(function UndoGrip({ color }: { color: string }) {
   );
 });
 
-/** A pending Network delete showing an inline "Deleted · Undo" strip. */
-type PendingDelete = { id: string; name: string; committedAt: number };
-
 /**
  * Inline confirm strip shown in place of a card after a Network delete commits:
  * a red "Deleted <name>" band with Undo. The parent defers the real hide until
@@ -1938,7 +1711,7 @@ const PendingDeleteRow = memo(function PendingDeleteRow({
       opacity.value = withTiming(1, { duration: 120 });
       return;
     }
-    const remaining = pendingHoldRemaining(del.committedAt, PENDING_DELETE_HOLD_MS);
+    const remaining = pendingHoldRemaining(del.committedAt, CONTACT_DELETE_HOLD_MS);
     const fade = () => {
       opacity.value = withTiming(0, { duration: PENDING_MOVE_FADE_MS });
     };
@@ -2844,66 +2617,6 @@ const makeStyles = (c: Palette) =>
       height: 3,
       borderRadius: 1.5,
       backgroundColor: c.faint,
-    },
-    selectionBar: {
-      position: 'absolute',
-      left: Spacing.lg,
-      right: Spacing.lg,
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      gap: 12,
-      paddingVertical: 10,
-      paddingHorizontal: 14,
-      borderRadius: Radius.lg,
-      borderWidth: 1,
-      borderColor: c.borderStrong,
-      backgroundColor: c.surface,
-      shadowColor: '#000',
-      shadowOpacity: 0.18,
-      shadowRadius: 12,
-      shadowOffset: { width: 0, height: 4 },
-      elevation: 6,
-    },
-    selectionCancel: {
-      fontSize: 14,
-      fontWeight: '600',
-      color: c.muted,
-      paddingHorizontal: 6,
-      paddingVertical: 6,
-    },
-    // Groups the destructive Delete beside the primary Merge on the right of the
-    // selection bar, so Cancel stays on the left (space-between).
-    selectionActions: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 8,
-    },
-    deleteBtn: {
-      paddingHorizontal: Spacing.md,
-      paddingVertical: 10,
-      borderRadius: Radius.sm,
-      alignItems: 'center',
-    },
-    deleteBtnText: {
-      fontSize: 14,
-      fontWeight: '700',
-      color: c.danger,
-    },
-    mergeBtn: {
-      paddingHorizontal: Spacing.lg,
-      paddingVertical: 10,
-      borderRadius: Radius.sm,
-      backgroundColor: c.accent,
-      alignItems: 'center',
-    },
-    mergeBtnDisabled: {
-      opacity: 0.45,
-    },
-    mergeBtnText: {
-      fontSize: 14,
-      fontWeight: '700',
-      color: c.white,
     },
     // Transparent positioning layer above edge strips; passes taps outside the pill.
     snackbarWrap: {

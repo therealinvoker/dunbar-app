@@ -1,0 +1,1 @@
+export { ContactSelectionBar } from './ContactSelectionBar';
