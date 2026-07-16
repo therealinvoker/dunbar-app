@@ -8,9 +8,28 @@ import Profile from './profile';
 // binding under Jest. Stub it to the no-db path (built-in theme/colors).
 jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
 
+const mockDismissTo = jest.fn();
 jest.mock('expo-router', () => ({
   // The modal re-reads the linked contact on focus; keep it inert.
   useFocusEffect: () => {},
+  useRouter: () => ({ dismissTo: mockDismissTo }),
+}));
+
+// The Test flow now creates/reuses a local "Dunbar Test" contact + info request
+// through the repository; drive those directly (the real module reaches SQLite).
+const mockGetSetting = jest.fn();
+const mockSetSetting = jest.fn();
+const mockGetPerson = jest.fn();
+const mockCreateManualPerson = jest.fn();
+const mockSetCircle = jest.fn();
+const mockCreateInfoRequest = jest.fn();
+jest.mock('@/data/repository', () => ({
+  getSetting: (...args: unknown[]) => mockGetSetting(...args),
+  setSetting: (...args: unknown[]) => mockSetSetting(...args),
+  getPerson: (...args: unknown[]) => mockGetPerson(...args),
+  createManualPerson: (...args: unknown[]) => mockCreateManualPerson(...args),
+  setCircle: (...args: unknown[]) => mockSetCircle(...args),
+  createInfoRequest: (...args: unknown[]) => mockCreateInfoRequest(...args),
 }));
 
 // The Test button now opens a native composer (SMS preferred, else Mail) instead
@@ -104,6 +123,14 @@ beforeEach(() => {
   mockSendSMS.mockReset().mockResolvedValue({ result: 'sent' });
   mockMailAvailable.mockReset().mockResolvedValue(true);
   mockCompose.mockReset().mockResolvedValue({ status: 'sent' });
+  mockDismissTo.mockReset();
+  // Default: no stored test contact yet → the flow creates a fresh one.
+  mockGetSetting.mockReset().mockResolvedValue(undefined);
+  mockSetSetting.mockReset().mockResolvedValue(undefined);
+  mockGetPerson.mockReset().mockResolvedValue(undefined);
+  mockCreateManualPerson.mockReset().mockResolvedValue('test-person-1');
+  mockSetCircle.mockReset().mockResolvedValue(undefined);
+  mockCreateInfoRequest.mockReset().mockResolvedValue(undefined);
 });
 
 describe('Profile modal', () => {
@@ -169,6 +196,8 @@ describe('Profile modal', () => {
     expect(mintArgs.fields).toEqual(['mailing_address', 'birthday', 'email', 'phone']);
     expect(mintArgs.requesterName).toBe('Alex Rivera');
     expect(mintArgs.knownName).toBe('Alex Rivera');
+    // The backend copy is flagged as a self-test.
+    expect(mintArgs.test).toBe(true);
 
     const [recipients, body] = mockSendSMS.mock.calls[0];
     expect(recipients).toEqual(['+1 604 555 0100']);
@@ -211,5 +240,71 @@ describe('Profile modal', () => {
     const test = buttonByLabel(tree, 'Test Dunbar Assistant');
 
     expect(test.props.disabled).toBe(true);
+  });
+
+  it('should create a fresh "Dunbar Test" contact in New & Updated with a local info request on Test', async () => {
+    mockProfile.phone = '+1 604 555 0100';
+    const tree = render();
+
+    await act(async () => {
+      buttonByLabel(tree, 'Test Dunbar Assistant').props.onPress();
+    });
+
+    // A fresh test contact is created in the intake ("new") circle and remembered.
+    expect(mockCreateManualPerson).toHaveBeenCalledWith({ name: 'Dunbar Test', circle: 'new' });
+    expect(mockSetCircle).toHaveBeenCalledWith('test-person-1', 'new');
+    expect(mockSetSetting).toHaveBeenCalledWith('test_contact_id', 'test-person-1');
+
+    // A local info request is tracked against that contact (text, since a phone is on file).
+    const reqArgs = mockCreateInfoRequest.mock.calls[0][0];
+    expect(reqArgs.personId).toBe('test-person-1');
+    expect(reqArgs.medium).toBe('text');
+    expect(reqArgs.fields).toEqual(['mailing_address', 'birthday', 'email', 'phone']);
+    expect(typeof reqArgs.token).toBe('string');
+
+    // The same token is minted on the backend as a test.
+    expect(mockMint.mock.calls[0][0].token).toBe(reqArgs.token);
+
+    // The user is taken to the New & Updated circle to see the contact.
+    expect(mockDismissTo).toHaveBeenCalledWith({
+      pathname: '/(tabs)/circles',
+      params: { focus: 'new' },
+    });
+  });
+
+  it('should reuse the existing "Dunbar Test" contact instead of creating a duplicate', async () => {
+    mockProfile.phone = '+1 604 555 0100';
+    mockGetSetting.mockResolvedValue('test-person-existing');
+    mockGetPerson.mockResolvedValue({ id: 'test-person-existing', hidden: false });
+    const tree = render();
+
+    await act(async () => {
+      buttonByLabel(tree, 'Test Dunbar Assistant').props.onPress();
+    });
+
+    expect(mockCreateManualPerson).not.toHaveBeenCalled();
+    const reqArgs = mockCreateInfoRequest.mock.calls[0][0];
+    expect(reqArgs.personId).toBe('test-person-existing');
+    expect(mockDismissTo).toHaveBeenCalledWith({
+      pathname: '/(tabs)/circles',
+      params: { focus: 'new' },
+    });
+  });
+
+  it('should create a fresh contact when the stored test contact was deleted', async () => {
+    mockGetSetting.mockResolvedValue('test-person-stale');
+    // A deleted contact is soft-hidden.
+    mockGetPerson.mockResolvedValue({ id: 'test-person-stale', hidden: true });
+    const tree = render();
+
+    await act(async () => {
+      buttonByLabel(tree, 'Test Dunbar Assistant').props.onPress();
+    });
+
+    expect(mockCreateManualPerson).toHaveBeenCalledWith({ name: 'Dunbar Test', circle: 'new' });
+    const reqArgs = mockCreateInfoRequest.mock.calls[0][0];
+    expect(reqArgs.personId).toBe('test-person-1');
+    // No phone/email on file → the local request falls back to email.
+    expect(reqArgs.medium).toBe('email');
   });
 });

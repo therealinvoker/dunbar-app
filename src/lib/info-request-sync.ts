@@ -58,6 +58,13 @@ export type MintInfoRequestParams = {
   knownName?: string;
   fields: InfoField[];
   expiresAt: number;
+  /**
+   * Marks a self-test request minted from the "Test Dunbar Assistant" flow. The
+   * website accepts (and can special-case) it; an extra field is harmless if the
+   * server ignores it. Omitted from the POST body when unset (JSON.stringify
+   * drops `undefined`), so real requests are byte-for-byte unchanged.
+   */
+  test?: boolean;
 };
 
 /**

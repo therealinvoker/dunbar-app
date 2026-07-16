@@ -1,4 +1,4 @@
-import { useFocusEffect, useRouter } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -189,6 +189,9 @@ export default function Circles() {
   const circleMap = useCircleMap();
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  // Deep-link target page: callers (e.g. the Profile "Test Dunbar Assistant"
+  // flow) pass `?focus=new` to land on the intake ("New & Updated") page.
+  const { focus } = useLocalSearchParams<{ focus?: string }>();
   const displayName = useDisplayName();
   const people = usePeople();
   // Per-circle effective reach-out interval (days), reactive to Settings changes.
@@ -477,6 +480,19 @@ export default function Circles() {
    */
   const ORDER = useMemo(() => visibleCircleOrder(allKeys, counts), [allKeys, counts]);
   const N = ORDER.length;
+
+  // Honour a `?focus=new` deep link by animating to the intake ("New & Updated")
+  // page. Wait until the intake page actually exists in ORDER — it only appears
+  // once it has ≥1 member, and a caller that just created a contact races the
+  // reactive count update — then animate once and clear the param so a later
+  // manual swipe away isn't yanked back.
+  useEffect(() => {
+    if (focus !== INTAKE_CIRCLE_KEY) return;
+    const idx = ORDER.indexOf(INTAKE_CIRCLE_KEY);
+    if (idx < 0) return;
+    animateToPage(idx);
+    router.setParams({ focus: undefined });
+  }, [focus, ORDER, animateToPage, router]);
 
   // Sectioned (A-Z speed scroller) model per over-threshold circle, keyed by
   // circle key; null for circles at/under the threshold (they stay flat lists).

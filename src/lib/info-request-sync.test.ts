@@ -122,4 +122,35 @@ describe('mintInfoRequest payload (backend configured)', () => {
 
     expect('knownName' in body).toBe(false);
   });
+
+  it('should POST the test flag when a self-test request is minted', async () => {
+    await mintInfoRequest({
+      token: 'tok123456789012345678',
+      ownerRef: 'anon',
+      requesterName: 'Ryan',
+      fields: ['phone'],
+      expiresAt: Date.now() + 1000,
+      test: true,
+    });
+
+    const [, init] = mockFetch.mock.calls[0] as [string, RequestInit];
+    const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+
+    expect(body.test).toBe(true);
+  });
+
+  it('should omit the test flag for an ordinary request', async () => {
+    await mintInfoRequest({
+      token: 'tok123456789012345678',
+      ownerRef: 'anon',
+      requesterName: 'Ryan',
+      fields: ['phone'],
+      expiresAt: Date.now() + 1000,
+    });
+
+    const [, init] = mockFetch.mock.calls[0] as [string, RequestInit];
+    const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+
+    expect('test' in body).toBe(false);
+  });
 });

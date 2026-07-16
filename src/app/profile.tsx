@@ -1,5 +1,5 @@
 import * as MailComposer from 'expo-mail-composer';
-import { useFocusEffect } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import * as SMS from 'expo-sms';
 import { useCallback, useEffect, useState } from 'react';
 import { Alert, Linking, Pressable, StyleSheet, TextInput, View } from 'react-native';
@@ -9,6 +9,14 @@ import { Grabber } from '@/components/Grabber';
 import { Screen } from '@/components/Screen';
 import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
+import {
+  createInfoRequest,
+  createManualPerson,
+  getPerson,
+  getSetting,
+  setCircle,
+  setSetting,
+} from '@/data/repository';
 import {
   clearUserContactId,
   refreshLinkedContactName,
@@ -27,6 +35,7 @@ import { showSuccessToast } from '@/hooks/use-success-toast';
 import { getOrCreateAnonId } from '@/lib/analytics';
 import { formatBirthdayInput, parseBirthdayInput } from '@/lib/birthday-input';
 import { firstNameOf, personalize } from '@/lib/broadcast';
+import { INTAKE_CIRCLE_KEY } from '@/lib/circles';
 import { initialsFromName } from '@/lib/format';
 import {
   buildFriendUpdateUrl,
@@ -48,9 +57,40 @@ import { mintInfoRequest } from '@/lib/info-request-sync';
  * composer prefilled with the actual assistant message — addressed to the user
  * themselves — so they receive exactly what their friends would.
  */
+/** Settings key holding the id of the reusable "Dunbar Test" round-trip contact. */
+const TEST_CONTACT_ID_KEY = 'test_contact_id';
+
+/** The literal, obviously-a-test display name for the round-trip contact. */
+const TEST_CONTACT_NAME = 'Dunbar Test';
+
+/**
+ * Ensure the single, reusable "Dunbar Test" contact exists and lives in the
+ * intake ("New and Updated") circle so a self-test lands somewhere visible.
+ * Reuses the contact across taps via `test_contact_id` — creating a fresh one
+ * only when the stored id is missing or the user has deleted it (`hidden`) — so
+ * repeated taps never pile up duplicates. Stamps `enteredNewAt` (via `setCircle`)
+ * so the intake age-out clock + New-circle placement match a fresh arrival.
+ * Best-effort: returns undefined on web/no-db (the caller no-ops the round-trip).
+ */
+async function ensureTestContact(): Promise<string | undefined> {
+  const storedId = await getSetting(TEST_CONTACT_ID_KEY);
+  if (storedId) {
+    const existing = await getPerson(storedId);
+    // A deleted test contact is soft-hidden (`hideContact`), so treat a missing
+    // OR hidden row as stale and mint a fresh one.
+    if (existing && !existing.hidden) return storedId;
+  }
+  const id = await createManualPerson({ name: TEST_CONTACT_NAME, circle: INTAKE_CIRCLE_KEY });
+  if (!id) return undefined;
+  await setCircle(id, INTAKE_CIRCLE_KEY);
+  await setSetting(TEST_CONTACT_ID_KEY, id);
+  return id;
+}
+
 export default function Profile() {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
+  const router = useRouter();
 
   const { name, setName } = useUserDisplayName();
   const { profile, setPhone, setEmail, setMailingAddress, setBirthday } = useUserProfile();
@@ -190,6 +230,29 @@ export default function Profile() {
       const expiresAt = Date.now() + INFO_REQUEST_TTL_MS;
       const link = buildFriendUpdateUrl(token);
       const ownerRef = await getOrCreateAnonId().catch(() => '');
+
+      const phone = profile.phone.trim();
+      const email = profile.email.trim();
+
+      // Make the self-test a REAL, visible round-trip: ensure the reusable
+      // "Dunbar Test" contact exists in the New & Updated circle and open a LOCAL
+      // info request against it, tracked exactly like a real request so the
+      // foreground poller (`pullInfoRequestAnswers`) applies the friend's answer
+      // to it. Each tap mints a fresh token/request row against the same contact.
+      // Medium follows the channel the assistant message goes out on: text when a
+      // phone is on file, else email. Best-effort — a DB hiccup (or web/no-db)
+      // must never block the composer, so failures are swallowed.
+      const testContactId = await ensureTestContact().catch(() => undefined);
+      if (testContactId) {
+        await createInfoRequest({
+          personId: testContactId,
+          token,
+          fields: INFO_FIELD_ORDER,
+          medium: phone ? 'text' : 'email',
+          expiresAt,
+        }).catch(() => {});
+      }
+
       await mintInfoRequest({
         token,
         ownerRef,
@@ -198,15 +261,14 @@ export default function Profile() {
         knownName: name,
         fields: INFO_FIELD_ORDER,
         expiresAt,
+        // Flag the backend copy as a self-test so the website can special-case it.
+        test: true,
       }).catch(() => {});
 
       const body = personalize(
         buildInfoRequestMessage({ userName: name, fields: INFO_FIELD_ORDER, link }),
         name,
       );
-
-      const phone = profile.phone.trim();
-      const email = profile.email.trim();
 
       if (phone) {
         const available = await SMS.isAvailableAsync().catch(() => false);
@@ -235,6 +297,16 @@ export default function Profile() {
             );
           else await openViaScheme('sms', '', body);
         }
+      }
+
+      // Send the user to where the test landed: dismiss this Profile modal back
+      // onto the Circles tab, focused on the intake ("New & Updated") page so the
+      // freshly-created "Dunbar Test" contact is immediately visible (the Circles
+      // screen reads the `focus` param and animates to that page). Once the user
+      // submits the friend-update form and reopens the app, the existing poll →
+      // `applyInfoRequestAnswer` path fills the contact's fields in place.
+      if (testContactId) {
+        router.dismissTo({ pathname: '/(tabs)/circles', params: { focus: INTAKE_CIRCLE_KEY } });
       }
     } finally {
       setTesting(false);
