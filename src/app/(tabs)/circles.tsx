@@ -2443,7 +2443,7 @@ const CircleContactCard = memo(function CircleContactCard({
               <Muted style={styles.cardMeta} numberOfLines={1}>
                 {person.hasRealContact
                   ? relativeDayLabel(person.lastContactAt)
-                  : `Added ${relativeDayLabel(person.lastContactAt)}`}
+                  : `Added ${relativeDayLabel(person.createdAt ?? person.lastContactAt)}`}
               </Muted>
             </View>
           </Pressable>
@@ -2508,15 +2508,16 @@ const makeStyles = (c: Palette) =>
       backgroundColor: c.surface,
     },
     // Dark-mode fill for the search field, applied at ALL times (resting AND
-    // focused): a clearly-lighter mid-dark grey than the surrounding `surface`,
-    // palette-tinted (warm for Earthtone-dark, cool for Bright-dark) and still
-    // well short of white so the light ink / faint placeholder / faint ⌕ icon
-    // all keep good contrast. Only applied when `isDark` (see the render), so
-    // the light / Bright-light palettes are unchanged.
-    //   Earthtone-dark: surface #252422 → field #413D37
-    //   Bright-dark:    surface #171B22 → field #343B45
+    // focused): a deep, palette-tinted grey — pulled back toward the surrounding
+    // `surface` (much darker than the old lighter fill) but still a step lighter
+    // than the page background so the field stays visibly distinct, warm for
+    // Earthtone-dark / cool for Bright-dark. Still well short of white so the
+    // light ink / faint placeholder / faint ⌕ icon all keep good contrast. Only
+    // applied when `isDark` (see the render), so the light palettes are unchanged.
+    //   Earthtone-dark: surface #252422 → field #33302C (was #413D37)
+    //   Bright-dark:    surface #171B22 → field #242B35 (was #343B45)
     searchDark: {
-      backgroundColor: c === BrightDarkColors ? '#343B45' : '#413D37',
+      backgroundColor: c === BrightDarkColors ? '#242B35' : '#33302C',
     },
     addBtn: {
       width: 42,
