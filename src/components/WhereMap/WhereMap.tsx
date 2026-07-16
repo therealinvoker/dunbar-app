@@ -201,12 +201,12 @@ function WhereMapInner({
   // XCFramework. This needs NO native patch — patching node_modules Swift is a no-op
   // because expo-maps ships as a prebuilt binary framework — so it's fully OTA-safe.
   //
-  // Base markers use a muted pin; the focused marker uses a larger red pin and is
-  // placed LAST so SwiftUI Map's array-order compositing draws it on top of
-  // overlapping neighbors (there is no z-order prop). expo-maps frames every icon at
-  // a fixed 50x50, so the size difference is baked into the PNGs: the focused art
-  // fills its canvas, the base art is scaled down. No programmatic selection →
-  // genuine taps are the only source of onAnnotationClick.
+  // Non-active (base) markers use a WHITE pin with a blue center dot; the focused
+  // marker uses a larger red pin and is placed LAST so SwiftUI Map's array-order
+  // compositing draws it on top of overlapping neighbors (there is no z-order prop).
+  // expo-maps frames every icon at a fixed 50x50, so the size difference is baked
+  // into the PNGs: the focused art fills its canvas, the base art is scaled down.
+  // No programmatic selection → genuine taps are the only source of onAnnotationClick.
   const { base: baseMarkers, focused: focusedMarkers } = useMemo(
     () => partitionFocusedMarkers(markers),
     [markers],
@@ -299,6 +299,11 @@ function WhereMapInner({
         properties={{ isMyLocationEnabled: false }}
         uiSettings={{ myLocationButtonEnabled: false }}
         markers={[
+          // Non-active pins are restyled (white pin, blue dot) via the iOS `icon`
+          // PNG only; Android keeps the stock GoogleMaps markers here (differentiated
+          // by zIndex). OTA ships iOS-only, and matching the white/blue look on
+          // Android would mean threading the base/focused `icon` PNGs through this
+          // path — deferred as out of scope for this iOS-targeted change.
           ...markers.map((m) => ({
             id: m.location,
             title: m.location,

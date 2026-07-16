@@ -1,9 +1,20 @@
 /// <reference types="jest" />
 import TestRenderer, { act } from 'react-test-renderer';
 
+import { BrightColors } from '@/constants/theme';
 import { type PlaceMarker } from '@/lib/place-markers';
 
 import { LAST_KNOWN_MARKER_ID, WhereMap, type WhereMapProps } from './WhereMap';
+
+// Read the pin SVG sources at test time to assert their styling. This project has
+// no @types/node, so `fs`/`path` come in via require (any-typed) and __dirname is
+// declared locally; jest provides both at runtime.
+declare const __dirname: string;
+const { readFileSync } = require('fs');
+const { join } = require('path');
+
+const MAP_PINS_DIR = join(__dirname, '..', '..', '..', 'assets', 'images', 'mapPins');
+const readPinSvg = (name: string): string => readFileSync(join(MAP_PINS_DIR, name), 'utf8');
 
 // Known red so the fallback pin's tint is deterministic regardless of the active
 // palette; WhereMap only reads `danger` from the theme for the last-known pin.
@@ -118,5 +129,29 @@ describe('WhereMap fallback (last-known) pin', () => {
     expect(located).toHaveLength(MARKERS.length);
     expect(located.every((a) => a.icon !== undefined)).toBe(true);
     expect(located.every((a) => a.tintColor === undefined)).toBe(true);
+  });
+});
+
+describe('WhereMap non-active pin styling', () => {
+  it('should style the non-active base pin as a white body with a blue center dot', () => {
+    const svg = readPinSvg('pin-base.svg');
+
+    const whiteBody = /<path[^>]*\bfill="#FFFFFF"/i.test(svg);
+    const blueDot = svg.includes(`<circle`) && svg.includes(`fill="${BrightColors.accent}"`);
+
+    expect(whiteBody).toBe(true);
+    expect(blueDot).toBe(true);
+    // The old muted-grey body must be gone.
+    expect(svg).not.toContain('#9AA0AA');
+  });
+
+  it('should leave the focused pin red (unchanged)', () => {
+    const svg = readPinSvg('pin-focused.svg');
+
+    const redBody = /<path[^>]*\bfill="#E23B3B"/i.test(svg);
+
+    expect(redBody).toBe(true);
+    // Focused pin is not restyled to the base white/blue look.
+    expect(svg).not.toContain(`fill="#FFFFFF" stroke`);
   });
 });
