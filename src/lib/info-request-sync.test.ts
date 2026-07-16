@@ -7,6 +7,14 @@ jest.mock('@/lib/fetch-timeout', () => ({
 // load time, which has no native binding under Jest. Stub it like the
 // repository tests do; the dormant-backend paths never touch it anyway.
 jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
+// Mock config so we can toggle the backend gate per-test: dormant (default)
+// exercises the safe no-op path, configured exercises the real POST payload.
+let mockBackendConfigured = false;
+jest.mock('@/lib/config', () => ({
+  FRIEND_UPDATE_BASE_URL: 'https://thedunbar.app',
+  MINT_API_SECRET: 'test-secret',
+  isFriendUpdateBackendConfigured: () => mockBackendConfigured,
+}));
 
 import {
   INFO_REQUESTS_PULL_THROTTLE_MS,
@@ -43,8 +51,9 @@ describe('shouldPullInfoRequests', () => {
   });
 });
 
-describe('backend calls while dormant (no MINT_API_SECRET)', () => {
+describe('backend calls while dormant (backend not configured)', () => {
   beforeEach(() => {
+    mockBackendConfigured = false;
     mockFetch.mockClear();
   });
 
@@ -64,5 +73,53 @@ describe('backend calls while dormant (no MINT_API_SECRET)', () => {
     await pullInfoRequestAnswers();
 
     expect(mockFetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('mintInfoRequest payload (backend configured)', () => {
+  beforeEach(() => {
+    mockBackendConfigured = true;
+    mockFetch.mockReset();
+    mockFetch.mockResolvedValue({ ok: true });
+  });
+
+  afterAll(() => {
+    mockBackendConfigured = false;
+  });
+
+  it('should POST the friend known name as knownName alongside the fields', async () => {
+    const expiresAt = Date.now() + 1000;
+
+    await mintInfoRequest({
+      token: 'tok123456789012345678',
+      ownerRef: 'anon',
+      requesterName: 'Ryan',
+      firstName: 'Sam',
+      knownName: 'Sam Rivera',
+      fields: ['birthday', 'email'],
+      expiresAt,
+    });
+
+    const [url, init] = mockFetch.mock.calls[0] as [string, RequestInit];
+    const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+
+    expect(url).toBe('https://thedunbar.app/api/friend-update/mint');
+    expect(body.knownName).toBe('Sam Rivera');
+    expect(body.fields).toEqual(['birthday', 'email']);
+  });
+
+  it('should omit knownName from the payload when it was not supplied', async () => {
+    await mintInfoRequest({
+      token: 'tok123456789012345678',
+      ownerRef: 'anon',
+      requesterName: 'Ryan',
+      fields: ['phone'],
+      expiresAt: Date.now() + 1000,
+    });
+
+    const [, init] = mockFetch.mock.calls[0] as [string, RequestInit];
+    const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+
+    expect('knownName' in body).toBe(false);
   });
 });

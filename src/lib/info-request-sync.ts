@@ -16,7 +16,7 @@ import {
   listInfoRequests,
   setSetting,
 } from '@/data/repository';
-import type { InfoField } from '@/data/types';
+import type { InfoAnswers, InfoField } from '@/data/types';
 import {
   FRIEND_UPDATE_BASE_URL,
   MINT_API_SECRET,
@@ -54,6 +54,8 @@ export type MintInfoRequestParams = {
   ownerRef: string;
   requesterName: string;
   firstName?: string;
+  /** The friend's current known display name, pre-filled + editable on the form. */
+  knownName?: string;
   fields: InfoField[];
   expiresAt: number;
 };
@@ -119,7 +121,7 @@ export async function pullInfoRequestAnswers(): Promise<void> {
         );
         if (!res.ok) continue;
         const data: unknown = await res.json();
-        const payload = data as { status?: string; answers?: Partial<Record<InfoField, unknown>> };
+        const payload = data as { status?: string; answers?: InfoAnswers };
         if (payload?.status === 'received') {
           await applyInfoRequestAnswer(req.id, payload.answers ?? {});
           await purgeInfoRequest(req.token);

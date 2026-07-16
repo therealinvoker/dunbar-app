@@ -10,6 +10,7 @@ import type {
   BirthdayValue,
   Cadence,
   Channel,
+  InfoAnswers,
   InfoField,
   InfoRequest,
   NewFriend,
@@ -721,7 +722,7 @@ async function rescheduleBirthdayNotifications(): Promise<void> {
  * wipe data the user already has. Phones are stored canonically (E.164) and
  * emails normalised, matching `setContactDetail`.
  */
-export function infoAnswerUpdates(answers: Partial<Record<InfoField, unknown>>): {
+export function infoAnswerUpdates(answers: InfoAnswers): {
   updates: Partial<
     Pick<
       PersonRow,
@@ -775,6 +776,26 @@ export function infoAnswerUpdates(answers: Partial<Record<InfoField, unknown>>):
 }
 
 /**
+ * PURE: decide whether a friend's submitted `name` should rename the person.
+ * The friend's own display name rides back as an always-allowed `name` extra
+ * (never an `InfoField`). Returns the people-row patch (trimmed `name` +
+ * refreshed avatar `initials`) only when the submitted name is a non-empty
+ * string that DIFFERS from the current name; otherwise `null`. Trimming +
+ * the differs-check make re-applying the same answer idempotent, and an
+ * empty/whitespace-only submission is ignored so it never wipes the name.
+ */
+export function infoAnswerNameUpdate(
+  answers: InfoAnswers,
+  currentName: string,
+): { name: string; initials: string } | null {
+  const raw = answers.name;
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === currentName.trim()) return null;
+  return { name: trimmed, initials: initialsFromName(trimmed) };
+}
+
+/**
  * PURE: the people-row patch that moves a contact who just submitted an update
  * into the intake ("New and Updated") circle. Mirrors a brand-new import: land
  * in `'new'`, stamp `enteredNewAt` so the 7-day age-out measures time-in-'new',
@@ -802,12 +823,12 @@ function rowToInfoRequest(row: schema.InfoRequestRow): InfoRequest {
   } catch {
     fields = [];
   }
-  let answers: Partial<Record<InfoField, unknown>> | undefined;
+  let answers: InfoAnswers | undefined;
   if (row.answerJson) {
     try {
       const parsed: unknown = JSON.parse(row.answerJson);
       if (parsed && typeof parsed === 'object') {
-        answers = parsed as Partial<Record<InfoField, unknown>>;
+        answers = parsed as InfoAnswers;
       }
     } catch {
       answers = undefined;
@@ -883,7 +904,7 @@ export async function listInfoRequests(
  */
 export async function markInfoRequestReceived(
   requestId: string,
-  answers: Partial<Record<InfoField, unknown>>,
+  answers: InfoAnswers,
   submittedAt: number = Date.now(),
 ): Promise<void> {
   if (!db) return;
@@ -903,7 +924,7 @@ export async function markInfoRequestReceived(
  */
 export async function applyInfoRequestAnswer(
   requestId: string,
-  answers: Partial<Record<InfoField, unknown>>,
+  answers: InfoAnswers,
 ): Promise<void> {
   const database = db;
   if (!database) return;
@@ -916,10 +937,20 @@ export async function applyInfoRequestAnswer(
 
   const { updates, birthdayApplied } = infoAnswerUpdates(answers);
   const now = Date.now();
+  // The friend may have corrected their own name on the form: if the returned
+  // `name` is non-empty and differs from what we have on file, rename the
+  // person (bumping the reactive version via the shared batch below) alongside
+  // the field updates. Non-destructive + idempotent (see `infoAnswerNameUpdate`).
+  const person = database
+    .select({ name: schema.people.name })
+    .from(schema.people)
+    .where(eq(schema.people.id, req.personId))
+    .get();
+  const nameUpdate = person ? infoAnswerNameUpdate(answers, person.name) : null;
   // Resurface the updated contact in the New intake flow: apply their answers
   // AND move them into the 'new' circle (same 7-day age-out as a fresh import)
   // in one non-destructive patch. Idempotent — re-applying just re-stamps 'new'.
-  const peopleUpdate = { ...updates, ...infoAnswerIntakePatch(now) };
+  const peopleUpdate = { ...updates, ...(nameUpdate ?? {}), ...infoAnswerIntakePatch(now) };
 
   runBatched(() => {
     database

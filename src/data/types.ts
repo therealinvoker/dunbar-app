@@ -13,6 +13,16 @@ export type InfoField = 'mailing_address' | 'birthday' | 'email' | 'phone';
 /** Birthday value shape shared with the backend: month 1-12, day 1-31, year optional. */
 export type BirthdayValue = { month: number; day: number; year: number | null };
 
+/**
+ * A friend's submitted answers as they travel back from the backend: the
+ * canonical requested `InfoField`s plus an always-allowed `name` extra (the
+ * friend's own display name, editable on the form). `name` is deliberately NOT
+ * an `InfoField` — it is never a "requested field" and must not affect the
+ * missing-fields candidate logic; it only flows through to update the person's
+ * name on apply.
+ */
+export type InfoAnswers = Partial<Record<InfoField, unknown>> & { name?: unknown };
+
 /** An outbound info request (mirrors the `info_requests` row, decoded for app use). */
 export type InfoRequest = {
   id: string;
@@ -24,8 +34,8 @@ export type InfoRequest = {
   sentAt: number;
   expiresAt: number;
   receivedAt?: number;
-  /** the friend's submitted answers, keyed by canonical field key, once received */
-  answers?: Partial<Record<InfoField, unknown>>;
+  /** the friend's submitted answers (canonical field keys + optional `name`), once received */
+  answers?: InfoAnswers;
 };
 
 export type Channel = 'text' | 'call' | 'email' | 'plan' | 'voice';

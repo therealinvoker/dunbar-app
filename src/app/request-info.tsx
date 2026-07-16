@@ -200,6 +200,7 @@ export default function RequestInfo() {
         ownerRef,
         requesterName: userName,
         firstName: firstNameOf(person.name),
+        knownName: person.name,
         fields: orderedFields,
         expiresAt,
       });

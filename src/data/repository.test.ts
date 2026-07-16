@@ -7,6 +7,7 @@ import {
   deriveToday,
   disconnectCalendar,
   infoAnswerIntakePatch,
+  infoAnswerNameUpdate,
   infoAnswerUpdates,
   isSkipTouchpoint,
   isSocialSource,
@@ -17,6 +18,7 @@ import {
   SKIP_TOUCHPOINT_SOURCE,
 } from './repository';
 import type { PersonRow } from '@/data/schema';
+import { initialsFromName } from '@/lib/format';
 
 // The repository module imports the SQLite-backed db at load time, which has no
 // native binding under Jest. `contactReimportUpdates` is pure and never touches
@@ -489,6 +491,47 @@ describe('infoAnswerUpdates', () => {
     const { updates } = infoAnswerUpdates({ email: '  Test@Example.COM ' });
 
     expect(updates.email).toBe('test@example.com');
+  });
+
+  it('should ignore an always-allowed name extra (name is not a requested field)', () => {
+    const { updates, birthdayApplied } = infoAnswerUpdates({ name: 'Sam Rivera' });
+
+    expect(updates).toEqual({});
+    expect(birthdayApplied).toBe(false);
+  });
+});
+
+describe('infoAnswerNameUpdate', () => {
+  it('should return a rename patch when the submitted name differs', () => {
+    const patch = infoAnswerNameUpdate({ name: 'Samuel Rivera' }, 'Sam Rivera');
+
+    expect(patch).toEqual({ name: 'Samuel Rivera', initials: initialsFromName('Samuel Rivera') });
+  });
+
+  it('should trim the submitted name before comparing and storing', () => {
+    const patch = infoAnswerNameUpdate({ name: '  Samuel Rivera  ' }, 'Sam Rivera');
+
+    expect(patch?.name).toBe('Samuel Rivera');
+  });
+
+  it('should return null when the name is unchanged (idempotent re-apply)', () => {
+    const patch = infoAnswerNameUpdate({ name: '  Sam Rivera ' }, 'Sam Rivera');
+
+    expect(patch).toBeNull();
+  });
+
+  it('should return null for an empty or whitespace-only submitted name', () => {
+    const blank = infoAnswerNameUpdate({ name: '   ' }, 'Sam Rivera');
+    const missing = infoAnswerNameUpdate({}, 'Sam Rivera');
+
+    expect(blank).toBeNull();
+    expect(missing).toBeNull();
+  });
+
+  it('should return null when the submitted name is not a string', () => {
+    const patch = infoAnswerNameUpdate({ name: 42 }, 'Sam Rivera');
+
+    expect(patch).toBeNull();
   });
 });
 
