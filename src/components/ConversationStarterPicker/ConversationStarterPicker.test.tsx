@@ -1,7 +1,12 @@
 /// <reference types="jest" />
+import { ScrollView } from 'react-native';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
-import { CONVERSATION_STARTER_CATEGORIES } from '@/lib/conversation-starters';
+import { FIRST_NAME_TOKEN } from '@/lib/broadcast';
+import {
+  CONVERSATION_STARTER_CATEGORIES,
+  personalizeStarter,
+} from '@/lib/conversation-starters';
 
 import { ConversationStarterPicker } from './ConversationStarterPicker';
 
@@ -20,6 +25,7 @@ function render(
         visible
         onSelect={props.onSelect ?? jest.fn()}
         onCancel={props.onCancel ?? jest.fn()}
+        previewName={props.previewName}
       />,
     );
   });
@@ -49,6 +55,12 @@ const uniqueLabelsWithPrefix = (
       .map((n) => n.props.accessibilityLabel as string),
   );
 
+// The first starter that carries the {firstname} token, so preview assertions
+// exercise real substitution rather than a token-free line.
+const TOKENED_STARTER = CONVERSATION_STARTER_CATEGORIES[0].starters.find((s) =>
+  s.includes(FIRST_NAME_TOKEN),
+) as string;
+
 describe('ConversationStarterPicker', () => {
   it('should render a tab for every category', () => {
     const tree = render();
@@ -57,6 +69,23 @@ describe('ConversationStarterPicker', () => {
       const tab = byLabel(tree, `${category.label} starters`);
 
       expect(tab).toBeDefined();
+    });
+  });
+
+  it('should place the category tabs in a horizontal ScrollView so every category is reachable', () => {
+    const tree = render();
+
+    const horizontalScrollers = tree.root
+      .findAllByType(ScrollView)
+      .filter((n) => n.props.horizontal);
+    const tabButtons = uniqueLabelsWithPrefix(tree, '').size;
+
+    // A single horizontal scroller holds the category pills so none are clipped.
+    expect(horizontalScrollers).toHaveLength(1);
+    expect(tabButtons).toBeGreaterThan(0);
+    // Every category tab is present and reachable inside the scroller.
+    CONVERSATION_STARTER_CATEGORIES.forEach((category) => {
+      expect(byLabel(tree, `${category.label} starters`)).toBeDefined();
     });
   });
 
@@ -69,17 +98,44 @@ describe('ConversationStarterPicker', () => {
     expect(starterLabels.size).toBe(firstCategory.starters.length);
   });
 
-  it('should return the raw starter template when a starter is tapped', () => {
+  it('should render the preview with the fallback name, never the literal token', () => {
+    const tree = render();
+
+    const fallbackPreview = personalizeStarter(TOKENED_STARTER, '');
+    const starterButton = byLabel(tree, `Use starter: ${fallbackPreview}`);
+    const anyLiteralToken = tree.root.findAll(
+      (n) =>
+        typeof n.props.accessibilityLabel === 'string' &&
+        n.props.accessibilityLabel.includes(FIRST_NAME_TOKEN),
+    );
+
+    expect(starterButton).toBeDefined();
+    expect(fallbackPreview).not.toContain(FIRST_NAME_TOKEN);
+    expect(anyLiteralToken).toHaveLength(0);
+  });
+
+  it('should resolve the preview with a provided previewName', () => {
+    const tree = render({ previewName: 'Jane Doe' });
+
+    const namedPreview = personalizeStarter(TOKENED_STARTER, 'Jane Doe');
+    const starterButton = byLabel(tree, `Use starter: ${namedPreview}`);
+
+    expect(namedPreview).toContain('Jane');
+    expect(starterButton).toBeDefined();
+  });
+
+  it('should return the RAW starter template (token intact) when a starter is tapped', () => {
     const onSelect = jest.fn();
     const tree = render({ onSelect });
 
-    const firstStarter = CONVERSATION_STARTER_CATEGORIES[0].starters[0];
-    const starterButton = byLabel(tree, `Use starter: ${firstStarter}`);
+    const preview = personalizeStarter(TOKENED_STARTER, '');
+    const starterButton = byLabel(tree, `Use starter: ${preview}`);
     act(() => {
       starterButton!.props.onPress();
     });
 
-    expect(onSelect).toHaveBeenCalledWith(firstStarter);
+    expect(onSelect).toHaveBeenCalledWith(TOKENED_STARTER);
+    expect(TOKENED_STARTER).toContain(FIRST_NAME_TOKEN);
   });
 
   it('should swap the visible starters when another category is selected', () => {
@@ -92,7 +148,8 @@ describe('ConversationStarterPicker', () => {
     });
 
     const secondStarter = secondCategory.starters[0];
-    const starterButton = byLabel(tree, `Use starter: ${secondStarter}`);
+    const preview = personalizeStarter(secondStarter, '');
+    const starterButton = byLabel(tree, `Use starter: ${preview}`);
 
     expect(starterButton).toBeDefined();
   });

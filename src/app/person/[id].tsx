@@ -45,7 +45,7 @@ export default function PersonDetail() {
   const { value: person, loading: personLoading } = usePersonStatus(id);
   const pendingRequests = useInfoRequestsForPerson(id).filter((r) => r.status === 'pending');
   const displayName = useDisplayName();
-  const { reachOut, reachOutCompose, reachOutStarter, dialog } = useReachOut(person);
+  const { reachOut, reachOutStarter, reachOutMenu, dialog } = useReachOut(person);
   // The Assistant launcher: single-contact request for this person (the user
   // picks which fields to ask for). Handles the first-run explanation + the
   // name prompt before opening `/request-info`.
@@ -414,7 +414,7 @@ export default function PersonDetail() {
           variant="outline"
           style={styles.action}
           onPress={() => reachOut('text')}
-          onLongPress={() => reachOutCompose('text')}
+          onLongPress={() => reachOutMenu('text')}
         />
         <Button
           label="Call"
@@ -427,6 +427,7 @@ export default function PersonDetail() {
           variant="outline"
           style={styles.action}
           onPress={() => reachOut('email')}
+          onLongPress={() => reachOutMenu('email')}
         />
         <Button
           label="Meeting"

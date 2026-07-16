@@ -6,6 +6,7 @@ import { Alert, Linking } from 'react-native';
 
 import { ConversationStarterPicker } from '@/components/ConversationStarterPicker';
 import { InputDialog } from '@/components/InputDialog';
+import { ReachOutMenu } from '@/components/ReachOutMenu';
 import { addTouchpoint, setContactDetail } from '@/data/repository';
 import type { Person } from '@/data/types';
 import { useAssistant } from '@/hooks/use-assistant';
@@ -57,6 +58,10 @@ export function useReachOut(
   // Which channel a picked conversation starter should open (drives the picker's
   // visibility); null when the picker is closed.
   const [starterChannel, setStarterChannel] = useState<StarterChannel | null>(null);
+  // Which channel's long-press options sheet is open (Text / Email); null when
+  // the sheet is closed. Surfaces "Conversation starter" alongside the direct
+  // send + (for text) the in-app photo composer.
+  const [menuChannel, setMenuChannel] = useState<StarterChannel | null>(null);
   // Holds the personalized starter body across the "add a missing number/email"
   // prompt, so saving the detail can resume straight into the prefilled composer.
   const starterBodyRef = useRef('');
@@ -168,6 +173,31 @@ export function useReachOut(
     setStarterChannel(resolved);
   };
 
+  // Long-press: open the reach-out options sheet for a channel (Text / Email).
+  // From there the user can pick a conversation starter, start a plain message,
+  // or (text only) open the in-app photo composer.
+  const reachOutMenu = (channel: StarterChannel) => {
+    if (!person) return;
+    setMenuChannel(channel);
+  };
+
+  // A menu action was chosen: close the sheet, then run it. Reads `menuChannel`
+  // before clearing it so the follow-on flow targets the right channel.
+  const menuStarter = () => {
+    const channel = menuChannel;
+    setMenuChannel(null);
+    if (channel) reachOutStarter(channel);
+  };
+  const menuSend = () => {
+    const channel = menuChannel;
+    setMenuChannel(null);
+    if (channel) reach(channel, 'native');
+  };
+  const menuCompose = () => {
+    setMenuChannel(null);
+    reach('text', 'compose');
+  };
+
   // A starter was chosen: personalize it for this person and open the matching
   // native composer prefilled with it (prompting for a missing number/email
   // first, then resuming). Message-all handles its own token substitution, so
@@ -221,8 +251,17 @@ export function useReachOut(
         onCancel={() => setPrompt(null)}
         onSubmit={savePromptValue}
       />
+      <ReachOutMenu
+        channel={menuChannel}
+        name={person?.name ?? 'them'}
+        onStarter={menuStarter}
+        onSend={menuSend}
+        onCompose={menuChannel === 'text' ? menuCompose : undefined}
+        onCancel={() => setMenuChannel(null)}
+      />
       <ConversationStarterPicker
         visible={starterChannel !== null}
+        previewName={person?.name}
         onSelect={handleStarterSelect}
         onCancel={() => setStarterChannel(null)}
       />
@@ -230,5 +269,5 @@ export function useReachOut(
     </>
   );
 
-  return { reachOut, reachOutCompose, reachOutStarter, dialog };
+  return { reachOut, reachOutCompose, reachOutStarter, reachOutMenu, dialog };
 }

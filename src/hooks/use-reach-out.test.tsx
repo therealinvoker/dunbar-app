@@ -26,6 +26,16 @@ jest.mock('@/components/ConversationStarterPicker', () => ({
   },
 }));
 
+// Capture the long-press reach-out options sheet's props so tests can drive its
+// actions (Conversation starter / Send / Compose) without rendering the sheet.
+const mockReachOutMenu = { props: null as Record<string, any> | null };
+jest.mock('@/components/ReachOutMenu', () => ({
+  ReachOutMenu: (props: Record<string, any>) => {
+    mockReachOutMenu.props = props;
+    return null;
+  },
+}));
+
 // Native composers used by the starter path — stubbed to a successful send so
 // the touchpoint-logging + prefilled-body assertions are deterministic.
 const mockSendSMS = jest.fn((_recipients: string[], _body: string) =>
@@ -105,6 +115,7 @@ describe('useReachOut', () => {
   beforeEach(() => {
     mockDialog.props = null;
     mockStarterPicker.props = null;
+    mockReachOutMenu.props = null;
     // jest-expo's Linking mock persists its call log across tests, so clear all
     // mock state before re-establishing the spies for a clean slate.
     jest.clearAllMocks();
@@ -221,6 +232,9 @@ describe('useReachOut', () => {
     });
 
     expect(mockStarterPicker.props?.visible).toBe(true);
+    // The picker gets the person's name so it can render a natural preview; the
+    // value returned by onSelect stays raw (asserted below via the token swap).
+    expect(mockStarterPicker.props?.previewName).toBe('Jane Doe');
 
     await act(async () => {
       mockStarterPicker.props?.onSelect('Hey {firstname}, thinking of you…');
@@ -229,6 +243,94 @@ describe('useReachOut', () => {
     expect(mockSendSMS).toHaveBeenCalledWith(['5551234567'], 'Hey Jane, thinking of you…');
     expect(mockAddTouchpoint).toHaveBeenCalledWith('p1', 'text');
     expect(mockStarterPicker.props?.visible).toBe(false);
+  });
+
+  it('should open the reach-out menu on a text long-press and reach the starter picker from it', async () => {
+    const { api } = mountHook(basePerson);
+
+    act(() => {
+      api().reachOutMenu('text');
+    });
+
+    // The sheet opens for the text channel and offers the in-app composer.
+    expect(mockReachOutMenu.props?.channel).toBe('text');
+    expect(mockReachOutMenu.props?.onCompose).toBeInstanceOf(Function);
+
+    act(() => {
+      mockReachOutMenu.props?.onStarter();
+    });
+
+    // Choosing "Conversation starter" closes the sheet and opens the picker.
+    expect(mockReachOutMenu.props?.channel).toBe(null);
+    expect(mockStarterPicker.props?.visible).toBe(true);
+
+    await act(async () => {
+      mockStarterPicker.props?.onSelect('Long time no talk {firstname}…');
+    });
+
+    expect(mockSendSMS).toHaveBeenCalledWith(['5551234567'], 'Long time no talk Jane…');
+    expect(mockAddTouchpoint).toHaveBeenCalledWith('p1', 'text');
+  });
+
+  it('should open the reach-out menu on an email long-press and route the starter to email', async () => {
+    const withEmail: Person = { ...basePerson, email: 'jane@example.com' };
+    const { api } = mountHook(withEmail);
+
+    act(() => {
+      api().reachOutMenu('email');
+    });
+
+    // Email has no in-app composer, so the sheet omits that action.
+    expect(mockReachOutMenu.props?.channel).toBe('email');
+    expect(mockReachOutMenu.props?.onCompose).toBeUndefined();
+
+    act(() => {
+      mockReachOutMenu.props?.onStarter();
+    });
+
+    await act(async () => {
+      mockStarterPicker.props?.onSelect('Congrats {firstname}!');
+    });
+
+    expect(mockComposeMail).toHaveBeenCalledWith({
+      recipients: ['jane@example.com'],
+      body: 'Congrats Jane!',
+    });
+    expect(mockAddTouchpoint).toHaveBeenCalledWith('p1', 'email');
+  });
+
+  it('should start a native text from the menu Send action', async () => {
+    const { api } = mountHook(basePerson);
+
+    act(() => {
+      api().reachOutMenu('text');
+    });
+
+    await act(async () => {
+      mockReachOutMenu.props?.onSend();
+    });
+
+    expect(mockReachOutMenu.props?.channel).toBe(null);
+    expect(Linking.openURL).toHaveBeenCalledWith('sms:5551234567');
+    expect(mockAddTouchpoint).toHaveBeenCalledWith('p1', 'text');
+  });
+
+  it('should open the in-app composer from the menu Compose action', () => {
+    const { api } = mountHook(basePerson);
+
+    act(() => {
+      api().reachOutMenu('text');
+    });
+
+    act(() => {
+      mockReachOutMenu.props?.onCompose();
+    });
+
+    expect(mockReachOutMenu.props?.channel).toBe(null);
+    expect(mockPush).toHaveBeenCalledWith({
+      pathname: '/message-person',
+      params: { id: 'p1' },
+    });
   });
 
   it('should email a personalized starter when the starter channel is email', async () => {

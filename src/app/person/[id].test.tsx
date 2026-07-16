@@ -3,6 +3,7 @@ import { AccessibilityInfo } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
+import { Button } from '@/components/Button';
 import { CirclePicker } from '@/components/CirclePicker';
 import type { Person } from '@/data/types';
 
@@ -46,12 +47,17 @@ jest.mock('@/data/repository', () => ({
   setSetting: jest.fn(),
 }));
 
-// Reach-out is exercised in its own hook test; here it's inert.
+// Reach-out is exercised in its own hook test; here it's inert except for the
+// handlers whose wiring the screen owns (long-press → the channel options sheet).
+const mockReachOut = jest.fn();
+const mockReachOutStarter = jest.fn();
+const mockReachOutMenu = jest.fn();
 jest.mock('@/hooks/use-reach-out', () => ({
   useReachOut: () => ({
-    reachOut: jest.fn(),
+    reachOut: mockReachOut,
     reachOutCompose: jest.fn(),
-    reachOutStarter: jest.fn(),
+    reachOutStarter: mockReachOutStarter,
+    reachOutMenu: mockReachOutMenu,
     dialog: null,
   }),
 }));
@@ -250,6 +256,63 @@ describe('PersonDetail loading vs not-found', () => {
     const tree = render();
 
     expect(hasText(tree, 'Person not found.')).toBe(true);
+  });
+});
+
+const actionButton = (
+  tree: TestRenderer.ReactTestRenderer,
+  label: string,
+): ReactTestInstance | undefined =>
+  tree.root.findAllByType(Button).find((b) => b.props.label === label);
+
+describe('PersonDetail reach-out long-press', () => {
+  beforeEach(() => {
+    mockReachOut.mockClear();
+    mockReachOutStarter.mockClear();
+    mockReachOutMenu.mockClear();
+    jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('should open the reach-out options sheet when the Text action is long-pressed', () => {
+    const tree = render();
+
+    const textButton = actionButton(tree, 'Text');
+    act(() => {
+      textButton!.props.onLongPress();
+    });
+
+    expect(mockReachOutMenu).toHaveBeenCalledWith('text');
+    expect(mockReachOut).not.toHaveBeenCalled();
+  });
+
+  it('should open the reach-out options sheet when the Email action is long-pressed', () => {
+    const tree = render();
+
+    const emailButton = actionButton(tree, 'Email');
+    act(() => {
+      emailButton!.props.onLongPress();
+    });
+
+    expect(mockReachOutMenu).toHaveBeenCalledWith('email');
+  });
+
+  it('should keep the standalone Conversation starter button wired to reachOutStarter', () => {
+    const tree = render();
+
+    const starter = tree.root.findAll(
+      (n) =>
+        typeof n.props.accessibilityLabel === 'string' &&
+        n.props.accessibilityLabel.startsWith('Pick a conversation starter for'),
+    )[0];
+    act(() => {
+      starter.props.onPress();
+    });
+
+    expect(mockReachOutStarter).toHaveBeenCalledTimes(1);
   });
 });
 

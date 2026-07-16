@@ -6,6 +6,7 @@ import { Body, Eyebrow, Muted, Title } from '@/components/Text';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
 import {
   CONVERSATION_STARTER_CATEGORIES,
+  personalizeStarter,
   type StarterCategoryKey,
 } from '@/lib/conversation-starters';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
@@ -18,6 +19,15 @@ type Props = {
    * keeps the token so it personalizes per recipient at send time.
    */
   onSelect: (template: string) => void;
+  /**
+   * Recipient name used ONLY to render the preview naturally — each starter is
+   * shown through `personalizeStarter` so `{firstname}` never appears literally.
+   * When known (single reach-out) the person's name resolves to their first
+   * name; when omitted (Message-all, which has many recipients) the shared
+   * no-name fallback ("there") is used. This never affects the value returned by
+   * `onSelect`, which is always the raw template.
+   */
+  previewName?: string;
   onCancel: () => void;
 };
 
@@ -37,7 +47,7 @@ const FIRST_CATEGORY_KEY = CONVERSATION_STARTER_CATEGORIES[0].key;
  * the active category listed below — the cleanest of the app's existing picker
  * patterns for a shallow, browsable set (no nested navigation to back out of).
  */
-export function ConversationStarterPicker({ visible, onSelect, onCancel }: Props) {
+export function ConversationStarterPicker({ visible, onSelect, previewName, onCancel }: Props) {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
   const [activeKey, setActiveKey] = useState<StarterCategoryKey>(FIRST_CATEGORY_KEY);
@@ -96,16 +106,22 @@ export function ConversationStarterPicker({ visible, onSelect, onCancel }: Props
             style={styles.list}
             contentContainerStyle={styles.listContent}
             showsVerticalScrollIndicator={false}>
-            {activeCategory.starters.map((starter) => (
-              <Pressable
-                key={starter}
-                onPress={() => onSelect(starter)}
-                accessibilityRole="button"
-                accessibilityLabel={`Use starter: ${starter}`}
-                style={styles.starter}>
-                <Body style={styles.starterText}>{starter}</Body>
-              </Pressable>
-            ))}
+            {activeCategory.starters.map((starter) => {
+              // Preview only: resolve `{firstname}` so the list never shows the
+              // literal token. `onSelect` still hands back the RAW `starter` so
+              // per-recipient personalization at send time is unchanged.
+              const preview = personalizeStarter(starter, previewName ?? '');
+              return (
+                <Pressable
+                  key={starter}
+                  onPress={() => onSelect(starter)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Use starter: ${preview}`}
+                  style={styles.starter}>
+                  <Body style={styles.starterText}>{preview}</Body>
+                </Pressable>
+              );
+            })}
           </ScrollView>
 
           <Pressable
