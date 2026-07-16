@@ -180,10 +180,12 @@ export const FAR_SWIPE_BAND = 30;
  * so the tiny Circles thresholds (10 / 30) crossed circles far too easily there.
  * These make each circle step take a clearly longer, more deliberate drag while
  * leaving the Circles tab's own carefully-tuned values untouched — the Insights
- * surfaces pass these into `useCircleSwipeMove`; Circles passes nothing.
+ * surfaces pass these into `useCircleSwipeMove`; Circles passes nothing. Tuned to
+ * roughly the midpoint between the Circles values and the original (48 / 84)
+ * Insights band, which users found reached too far.
  */
-export const INSIGHTS_COMMIT_THRESHOLD = 48;
-export const INSIGHTS_FAR_SWIPE_BAND = 84;
+export const INSIGHTS_COMMIT_THRESHOLD = 28;
+export const INSIGHTS_FAR_SWIPE_BAND = 56;
 
 /**
  * How many circle steps a horizontal drag of `absDx` px selects for the
