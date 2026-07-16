@@ -3,36 +3,36 @@ import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
 import { syncBirthdayNotifications } from '@/lib/birthday-notifications';
+import { syncRhythmNotifications } from '@/lib/rhythm-notifications';
 
 import Notifications from './notifications';
 
 // Theme + circle hooks reach through the repository to the SQLite-backed db,
-// which has no native binding under Jest. Stub it to the no-db path (built-in
-// circles, no stored settings). `jest.mock` is hoisted above the imports.
+// which has no native binding under Jest. Stub it to the no-db path.
 jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
 
+const mockPush = jest.fn();
 jest.mock('expo-router', () => ({
-  useRouter: () => ({ back: jest.fn(), push: jest.fn() }),
+  useRouter: () => ({ back: jest.fn(), push: mockPush }),
 }));
 
-// The scheduler pulls in expo-notifications / background-task at load; mock it to
-// plain constants + a spy so the screen renders and we can assert it reschedules.
 jest.mock('@/lib/birthday-notifications', () => ({
   BIRTHDAY_ENABLED_SETTING: 'birthday_reminders_enabled',
-  BIRTHDAY_HOUR_SETTING: 'birthday_reminder_hour',
-  BIRTHDAY_SCOPE_SETTING: 'birthday_scope',
   syncBirthdayNotifications: jest.fn(() => Promise.resolve(true)),
+}));
+
+jest.mock('@/lib/rhythm-notifications', () => ({
+  RHYTHM_ENABLED_SETTING: 'rhythm_reminders_enabled',
+  syncRhythmNotifications: jest.fn(() => Promise.resolve(true)),
 }));
 
 jest.mock('@/lib/notifications', () => ({
   requestNotificationPermission: jest.fn(() => Promise.resolve(true)),
 }));
 
-// Drive the reactive settings reads directly so we can render the enabled state.
 const settingsMap: Record<string, string | undefined> = {
   birthday_reminders_enabled: '1',
-  birthday_reminder_hour: '9',
-  birthday_scope: '{}',
+  rhythm_reminders_enabled: '0',
 };
 jest.mock('@/hooks/use-dunbar-data', () => ({
   useSetting: (key: string) => settingsMap[key],
@@ -55,72 +55,85 @@ function render(): TestRenderer.ReactTestRenderer {
   return tree;
 }
 
-const switchByLabel = (
-  tree: TestRenderer.ReactTestRenderer,
-  label: string,
-): ReactTestInstance =>
+const switchByLabel = (tree: TestRenderer.ReactTestRenderer, label: string): ReactTestInstance =>
   tree.root.find(
     (n) => n.props.accessibilityRole === 'switch' && n.props.accessibilityLabel === label,
   );
 
-describe('Notifications screen', () => {
+const buttonByLabel = (
+  tree: TestRenderer.ReactTestRenderer,
+  label: string,
+): ReactTestInstance[] =>
+  tree.root.findAll(
+    (n) => n.props.accessibilityRole === 'button' && n.props.accessibilityLabel === label,
+  );
+
+describe('Notifications hub screen', () => {
   beforeEach(() => {
     (syncBirthdayNotifications as jest.Mock).mockClear();
+    (syncRhythmNotifications as jest.Mock).mockClear();
+    mockPush.mockClear();
     settingsMap.birthday_reminders_enabled = '1';
-    settingsMap.birthday_reminder_hour = '9';
-    settingsMap.birthday_scope = '{}';
+    settingsMap.rhythm_reminders_enabled = '0';
   });
 
-  it('should render the master Birthday reminders switch reflecting the enabled state', () => {
+  it('should render both category master switches reflecting their enabled state', () => {
     const tree = render();
 
-    const master = switchByLabel(tree, 'Birthday reminders');
+    const birthday = switchByLabel(tree, 'Birthday reminders');
+    const rhythm = switchByLabel(tree, 'Rhythm reminders');
 
-    expect(master.props.accessibilityState).toEqual({ checked: true, disabled: false });
+    expect(birthday.props.accessibilityState).toEqual({ checked: true, disabled: false });
+    expect(rhythm.props.accessibilityState).toEqual({ checked: false, disabled: false });
   });
 
-  it('should default every ring on and Network off in the scope toggles', () => {
+  it('should show the birthday disclosure button only while birthdays are enabled', () => {
     const tree = render();
 
-    const inner = switchByLabel(tree, 'Birthday reminders for Inner');
-    const network = switchByLabel(tree, 'Birthday reminders for Network');
+    const disclosure = buttonByLabel(tree, 'Choose birthday circles and time');
 
-    expect(inner.props.accessibilityState.checked).toBe(true);
-    expect(network.props.accessibilityState.checked).toBe(false);
+    expect(disclosure.length).toBeGreaterThan(0);
   });
 
-  it('should reschedule reminders when a circle scope is toggled', () => {
+  it('should hide the rhythm disclosure button while rhythm reminders are off', () => {
+    const tree = render();
+
+    const disclosure = buttonByLabel(tree, 'Choose rhythm circles and time');
+
+    expect(disclosure).toHaveLength(0);
+  });
+
+  it('should open the birthday sub-screen when its disclosure is tapped', () => {
     const tree = render();
 
     act(() => {
-      switchByLabel(tree, 'Birthday reminders for Network').props.onPress();
+      buttonByLabel(tree, 'Choose birthday circles and time')[0]!.props.onPress();
     });
 
-    expect(syncBirthdayNotifications).toHaveBeenCalled();
+    expect(mockPush).toHaveBeenCalledWith('/notification-birthdays');
   });
 
-  it('should expose the selected reminder time as an accessible button', () => {
-    const tree = render();
-
-    const nineAm = tree.root.find(
-      (n) => n.props.accessibilityRole === 'button' && n.props.accessibilityLabel === 'Remind at 9am',
-    );
-
-    expect(nineAm.props.accessibilityState).toEqual({ selected: true });
-  });
-
-  it('should hide the scope + time sections when reminders are disabled', () => {
-    settingsMap.birthday_reminders_enabled = '0';
+  it('should open the rhythm sub-screen when its disclosure is tapped', () => {
+    settingsMap.rhythm_reminders_enabled = '1';
 
     const tree = render();
 
-    const scopeToggles = tree.root.findAll(
-      (n) =>
-        n.props.accessibilityRole === 'switch' &&
-        typeof n.props.accessibilityLabel === 'string' &&
-        n.props.accessibilityLabel.startsWith('Birthday reminders for'),
-    );
+    act(() => {
+      buttonByLabel(tree, 'Choose rhythm circles and time')[0]!.props.onPress();
+    });
 
-    expect(scopeToggles).toHaveLength(0);
+    expect(mockPush).toHaveBeenCalledWith('/notification-rhythm');
+  });
+
+  it('should reschedule rhythm reminders when the rhythm master is enabled', async () => {
+    settingsMap.rhythm_reminders_enabled = '0';
+
+    const tree = render();
+
+    await act(async () => {
+      switchByLabel(tree, 'Rhythm reminders').props.onPress();
+    });
+
+    expect(syncRhythmNotifications).toHaveBeenCalled();
   });
 });

@@ -6,69 +6,46 @@ import { Screen } from '@/components/Screen';
 import { SheetHeader } from '@/components/SheetHeader';
 import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
 import { Toggle } from '@/components/Toggle';
-import { type Palette, Radius, Spacing } from '@/constants/theme';
+import { type Palette, Spacing } from '@/constants/theme';
 import { setSetting } from '@/data/repository';
 import { useSetting } from '@/hooks/use-dunbar-data';
-import { useCircles, useColors, useThemedStyles } from '@/hooks/use-theme';
-import {
-  BIRTHDAY_ENABLED_SETTING,
-  BIRTHDAY_HOUR_SETTING,
-  BIRTHDAY_SCOPE_SETTING,
-  syncBirthdayNotifications,
-} from '@/lib/birthday-notifications';
-import { BIRTHDAY_DEFAULT_HOUR, isCircleIncluded, parseScope, serializeScope } from '@/lib/birthdays';
-import { INTAKE_CIRCLE_KEY } from '@/lib/circles';
+import { useThemedStyles } from '@/hooks/use-theme';
+import { BIRTHDAY_ENABLED_SETTING, syncBirthdayNotifications } from '@/lib/birthday-notifications';
 import { requestNotificationPermission } from '@/lib/notifications';
+import { RHYTHM_ENABLED_SETTING, syncRhythmNotifications } from '@/lib/rhythm-notifications';
 
-/** Reminder-time options offered for birthday reminders (local hour, 0-23). */
-const HOUR_OPTIONS = [8, 9, 10, 12, 18, 20] as const;
-
-function formatHour(hour: number): string {
-  const period = hour < 12 ? 'am' : 'pm';
-  const h12 = hour % 12 === 0 ? 12 : hour % 12;
-  return `${h12}${period}`;
-}
-
+/**
+ * Notifications hub. Each category (Birthdays, Rhythm) is a single card with its
+ * master enable toggle and — when on — a disclosure button into a dedicated
+ * per-circle selection sub-screen (a bottom-sheet modal). Enabling a category
+ * requests notification permission; the per-circle scope + reminder time live in
+ * the sub-screens and reschedule on change.
+ */
 export default function Notifications() {
   const styles = useThemedStyles(makeStyles);
-  const c = useColors();
   const router = useRouter();
-  const circles = useCircles();
 
-  const enabled = (useSetting(BIRTHDAY_ENABLED_SETTING) ?? '0') === '1';
-  const hourRaw = Number(useSetting(BIRTHDAY_HOUR_SETTING));
-  const hour =
-    Number.isInteger(hourRaw) && hourRaw >= 0 && hourRaw <= 23 ? hourRaw : BIRTHDAY_DEFAULT_HOUR;
-  const scope = parseScope(useSetting(BIRTHDAY_SCOPE_SETTING));
+  const birthdayEnabled = (useSetting(BIRTHDAY_ENABLED_SETTING) ?? '0') === '1';
+  const rhythmEnabled = (useSetting(RHYTHM_ENABLED_SETTING) ?? '0') === '1';
 
-  // Scope toggles cover the real circles the user manages: the rings plus the
-  // terminal Network group. The transient intake ("New") inbox isn't shown (it's
-  // not user-managed) and is out of scope by default.
-  const scopeCircles = circles.filter((v) => v.key !== INTAKE_CIRCLE_KEY);
-
-  const setEnabled = async (next: boolean) => {
+  const setEnabled = async (
+    setting: string,
+    next: boolean,
+    sync: () => void,
+    label: string,
+  ) => {
     if (next) {
       const granted = await requestNotificationPermission();
       if (!granted) {
         Alert.alert(
           'Notifications are off',
-          'Turn on notifications for Dunbar in your iPhone Settings to get birthday reminders.',
+          `Turn on notifications for Dunbar in your iPhone Settings to get ${label}.`,
         );
         return;
       }
     }
-    await setSetting(BIRTHDAY_ENABLED_SETTING, next ? '1' : '0');
-    void syncBirthdayNotifications();
-  };
-
-  const setHour = (next: number) => {
-    void setSetting(BIRTHDAY_HOUR_SETTING, String(next));
-    void syncBirthdayNotifications();
-  };
-
-  const toggleCircle = (key: string, currentlyIncluded: boolean) => {
-    void setSetting(BIRTHDAY_SCOPE_SETTING, serializeScope({ ...scope, [key]: !currentlyIncluded }));
-    void syncBirthdayNotifications();
+    await setSetting(setting, next ? '1' : '0');
+    sync();
   };
 
   return (
@@ -92,64 +69,57 @@ export default function Notifications() {
               <Muted style={styles.rowSub}>A morning nudge on a friend&apos;s birthday</Muted>
             </View>
             <Toggle
-              value={enabled}
-              onValueChange={setEnabled}
+              value={birthdayEnabled}
+              onValueChange={(next) =>
+                setEnabled(BIRTHDAY_ENABLED_SETTING, next, syncBirthdayNotifications, 'birthday reminders')
+              }
               accessibilityLabel="Birthday reminders"
             />
           </View>
+          {birthdayEnabled ? (
+            <Pressable
+              onPress={() => router.push('/notification-birthdays')}
+              accessibilityRole="button"
+              accessibilityLabel="Choose birthday circles and time"
+              style={[styles.row, styles.divider]}>
+              <View style={styles.rowText}>
+                <Title style={styles.rowTitle}>Circles &amp; time</Title>
+                <Muted style={styles.rowSub}>Pick which circles, and when</Muted>
+              </View>
+              <Body style={styles.chevron}>›</Body>
+            </Pressable>
+          ) : null}
         </Card>
 
-        {enabled ? (
-          <>
-            <Eyebrow style={styles.sectionLabel}>Reminder time</Eyebrow>
-            <Card padded={false} style={styles.group}>
-              <View style={styles.timeRow}>
-                {HOUR_OPTIONS.map((h) => {
-                  const active = hour === h;
-                  return (
-                    <Pressable
-                      key={h}
-                      onPress={() => setHour(h)}
-                      accessibilityRole="button"
-                      accessibilityState={{ selected: active }}
-                      accessibilityLabel={`Remind at ${formatHour(h)}`}
-                      style={[
-                        styles.chip,
-                        active && { backgroundColor: c.accent, borderColor: c.accent },
-                      ]}>
-                      <Body style={[styles.chipText, active && { color: c.white }]}>
-                        {formatHour(h)}
-                      </Body>
-                    </Pressable>
-                  );
-                })}
+        <Eyebrow style={styles.sectionLabel}>Rhythm</Eyebrow>
+        <Card padded={false} style={styles.group}>
+          <View style={styles.row}>
+            <View style={styles.rowText}>
+              <Title style={styles.rowTitle}>Rhythm reminders</Title>
+              <Muted style={styles.rowSub}>An evening nudge when people are due for a catch-up</Muted>
+            </View>
+            <Toggle
+              value={rhythmEnabled}
+              onValueChange={(next) =>
+                setEnabled(RHYTHM_ENABLED_SETTING, next, syncRhythmNotifications, 'rhythm reminders')
+              }
+              accessibilityLabel="Rhythm reminders"
+            />
+          </View>
+          {rhythmEnabled ? (
+            <Pressable
+              onPress={() => router.push('/notification-rhythm')}
+              accessibilityRole="button"
+              accessibilityLabel="Choose rhythm circles and time"
+              style={[styles.row, styles.divider]}>
+              <View style={styles.rowText}>
+                <Title style={styles.rowTitle}>Circles &amp; time</Title>
+                <Muted style={styles.rowSub}>Pick which circles, and when</Muted>
               </View>
-            </Card>
-
-            <Eyebrow style={styles.sectionLabel}>Which circles</Eyebrow>
-            <Muted style={styles.scopeHint}>
-              On for every circle except Network by default. New circles start on.
-            </Muted>
-            <Card padded={false} style={styles.group}>
-              {scopeCircles.map((circle, i) => {
-                const included = isCircleIncluded(circle.key, scope);
-                return (
-                  <View key={circle.key} style={[styles.row, i > 0 && styles.divider]}>
-                    <View style={[styles.dot, { backgroundColor: circle.color }]} />
-                    <View style={styles.rowText}>
-                      <Title style={styles.rowTitle}>{circle.label}</Title>
-                    </View>
-                    <Toggle
-                      value={included}
-                      onValueChange={() => toggleCircle(circle.key, included)}
-                      accessibilityLabel={`Birthday reminders for ${circle.label}`}
-                    />
-                  </View>
-                );
-              })}
-            </Card>
-          </>
-        ) : null}
+              <Body style={styles.chevron}>›</Body>
+            </Pressable>
+          ) : null}
+        </Card>
       </Screen>
     </View>
   );
@@ -179,10 +149,6 @@ const makeStyles = (c: Palette) =>
       marginTop: Spacing.xl,
       marginBottom: 10,
     },
-    scopeHint: {
-      fontSize: 12.5,
-      marginBottom: 10,
-    },
     group: {
       overflow: 'hidden',
     },
@@ -207,30 +173,9 @@ const makeStyles = (c: Palette) =>
     rowSub: {
       fontSize: 12.5,
     },
-    dot: {
-      width: 12,
-      height: 12,
-      borderRadius: Radius.pill,
-    },
-    timeRow: {
-      flexDirection: 'row',
-      flexWrap: 'wrap',
-      gap: 8,
-      padding: 15,
-    },
-    chip: {
-      minWidth: 52,
-      alignItems: 'center',
-      paddingVertical: 8,
-      paddingHorizontal: 13,
-      borderRadius: Radius.pill,
-      borderWidth: 1,
-      borderColor: c.borderStrong,
-      backgroundColor: c.surface,
-    },
-    chipText: {
-      fontSize: 13,
-      fontWeight: '600',
-      color: c.inkSecondary,
+    chevron: {
+      color: c.faintest,
+      fontSize: 22,
+      marginTop: -2,
     },
   });

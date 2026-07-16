@@ -341,6 +341,8 @@ export default function Settings() {
   const hour = Number(useSetting('daily_reachout_hour') ?? '9');
 
   const birthdayRemindersEnabled = (useSetting('birthday_reminders_enabled') ?? '0') === '1';
+  const rhythmRemindersEnabled = (useSetting('rhythm_reminders_enabled') ?? '0') === '1';
+  const remindersOn = birthdayRemindersEnabled || rhythmRemindersEnabled;
 
   const microsoftInterest = Number(useSetting('interest_microsoft') ?? '0');
   const instagramInterest = Number(useSetting('interest_instagram') ?? '0');
@@ -504,9 +506,9 @@ export default function Settings() {
           <SettingsGroup
             rows={[
               {
-                title: 'Birthday reminders',
-                sub: 'A morning nudge on a friend’s birthday',
-                value: birthdayRemindersEnabled ? 'On' : 'Off',
+                title: 'Reminders',
+                sub: 'Birthday nudges and rhythm catch-ups',
+                value: remindersOn ? 'On' : 'Off',
                 onPress: () => router.push('/notifications'),
               },
             ]}
