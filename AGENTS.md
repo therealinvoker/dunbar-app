@@ -28,5 +28,14 @@ npx expo export --platform ios --output-dir /tmp/dunbar-export
 ## Publishing / OTA
 - **iOS only for now.** When publishing OTA updates (`eas update`), publish to iOS only. Do **not** run Android OTA publishes until this note is removed.
 
+## Cloudflare / D1 (dunbar-website)
+- **npm 403 is a red herring.** `npx wrangler ...` fails only because the corp registry (`artifactory.hootops.com`) blocks *downloading* wrangler. Wrangler `4.111.0` is already cached, so prefix with `--offline` to skip the download — it still reaches the Cloudflare API normally.
+- **Apply D1 migrations from the CLI** (no dashboard needed) from `dunbar-website/`:
+  ```bash
+  npx --offline wrangler d1 execute dunbar-friend-updates --remote --yes \
+    --command "ALTER TABLE requests ADD COLUMN <col> <type>;"
+  ```
+  Use `--remote` to hit production D1 (`24960688-6b2e-436e-aca4-802f583a0bba`); omit it for the local dev DB. Verify with `PRAGMA table_info(requests);`. Auth uses the existing wrangler OAuth login (`~/Library/Preferences/.wrangler/config/default.toml`).
+
 ## Stubs (DO NOT ATTEMPT TO FIX)
 - **Apple Authentication:** Intentionally stubbed. Do not attempt to implement unless explicitly asked by the user with provided credentials. (Gmail was removed — the app is Google Calendar + contacts only; do not re-add Gmail.)
