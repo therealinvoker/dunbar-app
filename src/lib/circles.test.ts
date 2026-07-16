@@ -6,6 +6,7 @@ import {
   circleRank,
   deriveTint,
   farSwipeSteps,
+  farSwipeTargets,
   INTAKE_CIRCLE,
   INTAKE_CIRCLE_KEY,
   insertCircle,
@@ -219,6 +220,38 @@ describe('farSwipeSteps', () => {
     const steps = farSwipeSteps(200, 92, 0);
 
     expect(steps).toBe(1);
+  });
+});
+
+describe('farSwipeTargets', () => {
+  const keys = ['inner', 'close', 'friends', 'acquaintances', 'network'];
+
+  it('should list outward circles (closest-first) as right targets and inward circles as left targets', () => {
+    const { rightTargets, leftTargets } = farSwipeTargets(keys, 'friends');
+
+    expect(rightTargets).toEqual(['acquaintances', 'network']);
+    expect(leftTargets).toEqual(['close', 'inner']);
+  });
+
+  it('should have no right targets in the outermost circle', () => {
+    const { rightTargets, leftTargets } = farSwipeTargets(keys, 'network');
+
+    expect(rightTargets).toEqual([]);
+    expect(leftTargets).toEqual(['acquaintances', 'friends', 'close', 'inner']);
+  });
+
+  it('should have no left targets in the innermost circle', () => {
+    const { rightTargets, leftTargets } = farSwipeTargets(keys, 'inner');
+
+    expect(leftTargets).toEqual([]);
+    expect(rightTargets).toEqual(['close', 'friends', 'acquaintances', 'network']);
+  });
+
+  it('should return empty sides when the source key is absent', () => {
+    const { rightTargets, leftTargets } = farSwipeTargets(keys, 'missing');
+
+    expect(rightTargets).toEqual([]);
+    expect(leftTargets).toEqual([]);
   });
 });
 

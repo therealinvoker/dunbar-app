@@ -163,6 +163,8 @@ export function selectUpcomingBirthdays(
 export type UpcomingBirthdayContact = {
   id: string;
   name: string;
+  /** circle key the person currently sits in — drives the row's swipe-to-move. */
+  circle: string;
   /** 1-12 */
   month: number;
   /** 1-31 */
@@ -228,7 +230,15 @@ export function selectUpcomingBirthdayContacts(
     const { occurrenceMs, daysUntil } = nextBirthdayCalendarDay(p.month, p.day, now);
     if (daysUntil > withinDays) continue;
     seen.add(p.id);
-    out.push({ id: p.id, name: p.name, month: p.month, day: p.day, occurrenceMs, daysUntil });
+    out.push({
+      id: p.id,
+      name: p.name,
+      circle: p.circle,
+      month: p.month,
+      day: p.day,
+      occurrenceMs,
+      daysUntil,
+    });
   }
   out.sort((a, b) => a.occurrenceMs - b.occurrenceMs || a.id.localeCompare(b.id));
   return limit != null ? out.slice(0, limit) : out;

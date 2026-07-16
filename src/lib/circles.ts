@@ -189,6 +189,27 @@ export function farSwipeSteps(absDx: number, firstPx: number, stepPx: number): n
   return 1 + Math.floor((absDx - firstPx) / stepPx);
 }
 
+/**
+ * The progressive far-swipe targets for a card in `fromKey`, split by direction:
+ * `rightTargets[k]` is the circle k+1 steps MORE DISTANT (outward), and
+ * `leftTargets[k]` the circle k+1 steps CLOSER (inward). A longer horizontal
+ * drag selects a deeper index, so a single swipe can reach circles beyond the
+ * immediate neighbour. Empty on the side with no room (or when `fromKey` isn't
+ * in the list). Pure so both the Circles card and the birthdays row derive the
+ * exact same reachable targets from one implementation.
+ */
+export function farSwipeTargets<K extends string>(
+  orderKeys: readonly K[],
+  fromKey: K,
+): { rightTargets: K[]; leftTargets: K[] } {
+  const i = orderKeys.indexOf(fromKey);
+  if (i === -1) return { rightTargets: [], leftTargets: [] };
+  return {
+    rightTargets: orderKeys.slice(i + 1),
+    leftTargets: orderKeys.slice(0, i).reverse(),
+  };
+}
+
 /** A key → order-index rank map (closest = 0), for urgency/diversity ordering. */
 export function circleRank(keys: readonly string[]): Record<string, number> {
   const rank: Record<string, number> = {};

@@ -217,6 +217,17 @@ describe('selectUpcomingBirthdayContacts', () => {
     expect(result.map((b) => b.daysUntil)).toEqual([4, 19]);
   });
 
+  it('should carry each contact\u2019s current circle so the row can swipe-to-move', () => {
+    const people = [
+      person({ id: 'a', circle: 'close', month: 1, day: 5 }),
+      person({ id: 'b', circle: 'network', month: 1, day: 6 }),
+    ];
+
+    const result = selectUpcomingBirthdayContacts(people, now, 30);
+
+    expect(result.map((b) => b.circle)).toEqual(['close', 'network']);
+  });
+
   it('should report a same-day birthday as Today (daysUntil 0) regardless of the time', () => {
     const result = selectUpcomingBirthdayContacts([person({ id: 'today', month: 1, day: 1 })], now, 30);
 

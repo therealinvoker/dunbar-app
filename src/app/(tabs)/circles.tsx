@@ -20,8 +20,6 @@ import {
   type GestureType,
 } from 'react-native-gesture-handler';
 import Animated, {
-  Extrapolation,
-  interpolate,
   LinearTransition,
   runOnJS,
   useAnimatedReaction,
@@ -50,6 +48,7 @@ import {
 } from '@/constants/theme';
 import { getSettingSync, setCircleQuiet, setSetting } from '@/data/repository';
 import { bumpVersionSoon } from '@/data/store';
+import { useCircleSwipeMove } from '@/hooks/use-circle-swipe-move';
 import { advanceTourToSettings, resetTourPhase, useTourPhase } from '@/hooks/use-circles-tour-phase';
 import {
   CONTACT_DELETE_HOLD_MS,
@@ -67,9 +66,6 @@ import {
   useThemedStyles,
 } from '@/hooks/use-theme';
 import {
-  COMMIT_THRESHOLD,
-  FAR_SWIPE_BAND,
-  farSwipeSteps,
   INTAKE_CIRCLE_KEY,
   TERMINAL_CIRCLE_KEY,
   visibleCircleOrder,
@@ -1954,172 +1950,39 @@ const CircleContactCard = memo(function CircleContactCard({
   const c = useColors();
   const circleColors = useCircleColors();
   const displayName = useDisplayName();
-  const tx = useSharedValue(0);
-  /** True once a move/delete commit starts so onFinalize won't spring back over the slide-off. */
-  const committed = useSharedValue(0);
-  // The signed drag-band count last reported to JS, so the reveal state only
-  // updates when the finger crosses into a new band (not every frame).
-  const lastStepsSV = useSharedValue(0);
+  // Bind this card's delete to the shared gesture's surface-agnostic callback.
+  // Memoised on the same inputs the old inline gesture closed over, so the pan
+  // rebuilds exactly when it used to (person identity / handler changes).
+  const handleCardDelete = useCallback(() => onDelete(person), [onDelete, person]);
 
-  const hasLeft = closerKey !== null;
-  const hasRight = distantKey !== null;
-  const pid = person.id;
-  const pname = person.name;
-  const pfrom = person.circle;
-  // Network is the outermost circle (no farther circle), so a right-swipe there
-  // has no promote target — repurpose it to delete the contact immediately.
-  const isNetwork = distantKey === null && pfrom === orderKeys[orderKeys.length - 1];
-
-  // Progressive far-swipe targets: successive circles to the right (more
-  // distant) and left (closer) of this card, so drag distance selects how far.
-  // `rightTargets[k]` is the circle k+1 steps out; `leftTargets[k]` k+1 in.
-  const { rightTargets, leftTargets } = useMemo(() => {
-    const i = orderKeys.indexOf(pfrom);
-    const right: CircleKey[] = i === -1 ? [] : orderKeys.slice(i + 1);
-    const left: CircleKey[] = i === -1 ? [] : orderKeys.slice(0, i).reverse();
-    return { rightTargets: right, leftTargets: left };
-  }, [orderKeys, pfrom]);
-
-  // The circle a release would commit to right now (drives the live reveal
-  // label). `dir` is +1 (more distant) / -1 (closer); null means "no move yet".
-  const [reveal, setReveal] = useState<{ dir: 1 | -1; key: CircleKey } | null>(null);
-  const applyReveal = useCallback((dir: 1 | -1 | 0, key: CircleKey | null) => {
-    setReveal(dir === 0 || key === null ? null : { dir, key });
-  }, []);
-
-  const pan = useMemo(
-    () =>
-      Gesture.Pan()
-        // Card drag wins over the pager: the pager can't activate until this
-        // gesture fails (i.e. unless the drag is vertical / not on a card).
-        .blocksExternalGesture(pagerRef)
-        // Suspend swipe-to-move / swipe-to-delete while multi-selecting so a drag
-        // can't fight the tap-to-toggle; paging still works (the pager takes over).
-        .enabled(!selectionMode)
-        // Small horizontal dead-zone so the card claims the drag quickly (and
-        // uniformly across circles — at the leftmost/Inner page the old 14px
-        // zone read as extra resistance against the pager's edge rubber-band).
-        .activeOffsetX([-8, 8])
-        .failOffsetY([-14, 14])
-        .onBegin(() => {
-          // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
-          committed.value = 0;
-          // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
-          lastStepsSV.value = 0;
-        })
-        // Fires once when the drag activates (crosses the horizontal offset) — the
-        // moment the reveal starts showing. Yield the A-Z band for the whole
-        // reveal. Single runOnJS hop, not per frame.
-        .onStart(() => {
-          runOnJS(onRevealActiveChange)(true);
-        })
-        .onUpdate((e) => {
-          let x = e.translationX;
-          // Rubber-band when there's no target on that side. In the terminal
-          // (Network) circle a right drag IS a target (delete), so let it slide
-          // freely to reveal the Delete background.
-          if (x > 0 && !hasRight && !isNetwork) x = x * 0.22;
-          if (x < 0 && !hasLeft) x = x * 0.22;
-          // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
-          tx.value = x;
-          // Which band the finger is in → how many circles away the release
-          // would land, clamped to however many circles exist on that side.
-          const bands = farSwipeSteps(Math.abs(x), COMMIT_THRESHOLD, FAR_SWIPE_BAND);
-          const signed = x > 0 ? bands : x < 0 ? -bands : 0;
-          if (signed !== lastStepsSV.value) {
-            // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
-            lastStepsSV.value = signed;
-            if (signed > 0 && rightTargets.length > 0) {
-              const idx = Math.min(bands, rightTargets.length) - 1;
-              runOnJS(applyReveal)(1, rightTargets[idx] ?? null);
-            } else if (signed < 0 && leftTargets.length > 0) {
-              const idx = Math.min(bands, leftTargets.length) - 1;
-              runOnJS(applyReveal)(-1, leftTargets[idx] ?? null);
-            } else {
-              runOnJS(applyReveal)(0, null);
-            }
-          }
-        })
-        .onEnd((e) => {
-          const raw = e.translationX;
-          const bands = farSwipeSteps(Math.abs(raw), COMMIT_THRESHOLD, FAR_SWIPE_BAND);
-          if (raw > COMMIT_THRESHOLD && hasRight && rightTargets.length > 0) {
-            // Commit to the circle `bands` steps out (clamped to the last one),
-            // then slide the card fully off. The reveal beneath already names it.
-            const target = rightTargets[Math.min(bands, rightTargets.length) - 1]!;
-            // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
-            committed.value = 1;
-            runOnJS(onMove)(pid, pfrom, pname, target, listIndex);
-            // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
-            tx.value = withTiming(width, { duration: 160 });
-          } else if (raw < -COMMIT_THRESHOLD && hasLeft && leftTargets.length > 0) {
-            const target = leftTargets[Math.min(bands, leftTargets.length) - 1]!;
-            committed.value = 1;
-            runOnJS(onMove)(pid, pfrom, pname, target, listIndex);
-            tx.value = withTiming(-width, { duration: 160 });
-          } else if (raw > COMMIT_THRESHOLD && isNetwork) {
-            // Terminal-group right-swipe = delete: register the inline
-            // "Deleted · Undo" strip immediately, then slide the card off so the
-            // strip swaps in (mirrors a move commit).
-            committed.value = 1;
-            runOnJS(onDelete)(person);
-            tx.value = withTiming(width, { duration: 160 });
-          } else {
-            tx.value = withSpring(0, { damping: 18, stiffness: 220 });
-            runOnJS(applyReveal)(0, null);
-          }
-        })
-        .onFinalize((_e, success) => {
-          // Always release the A-Z band at settle (single runOnJS hop). On a
-          // committed move/delete the pending strip's own overlay keeps the band
-          // hidden, so it never flashes back before the reload lands.
-          runOnJS(onRevealActiveChange)(false);
-          // Interrupted / cancelled pans must not leave a mid-drag card.
-          if (!success && committed.value === 0) {
-            // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
-            tx.value = withSpring(0, { damping: 18, stiffness: 220 });
-            runOnJS(applyReveal)(0, null);
-          }
-        }),
-    [
-      hasLeft,
-      hasRight,
-      rightTargets,
-      leftTargets,
-      applyReveal,
-      onRevealActiveChange,
-      pid,
-      pname,
-      pfrom,
-      isNetwork,
-      onMove,
-      onDelete,
-      person,
-      pagerRef,
-      width,
-      tx,
-      committed,
-      lastStepsSV,
-      selectionMode,
-      listIndex,
-    ],
-  );
-
-  // The circle each reveal names: the live far-swipe target when dragging that
-  // way, else the immediate neighbour (so the label is right the instant the
-  // reveal fades in, before the first band boundary).
-  const distantRevealKey = reveal?.dir === 1 ? reveal.key : distantKey;
-  const closerRevealKey = reveal?.dir === -1 ? reveal.key : closerKey;
-
-  const cardStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: tx.value }],
-  }));
-  const distantHintStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(tx.value, [0, COMMIT_THRESHOLD], [0, 1], Extrapolation.CLAMP),
-  }));
-  const closerHintStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(tx.value, [-COMMIT_THRESHOLD, 0], [1, 0], Extrapolation.CLAMP),
-  }));
+  // The horizontal swipe-to-move gesture, reveal targets, and animated styles all
+  // come from the shared `useCircleSwipeMove` hook (also driving the Insights
+  // birthdays rows) so both surfaces share ONE gesture implementation. Circles
+  // opts into the terminal-circle delete and blocks the pager while dragging.
+  const {
+    pan,
+    isTerminal: isNetwork,
+    distantRevealKey,
+    closerRevealKey,
+    cardStyle,
+    distantHintStyle,
+    closerHintStyle,
+  } = useCircleSwipeMove({
+    id: person.id,
+    name: person.name,
+    fromCircle: person.circle,
+    orderKeys,
+    closerKey,
+    distantKey,
+    width,
+    listIndex,
+    enabled: !selectionMode,
+    pagerRef,
+    allowTerminalDelete: true,
+    onMove,
+    onDelete: handleCardDelete,
+    onRevealActiveChange,
+  });
 
   return (
     // `layout` glides this row's siblings up to fill the void when a card is
