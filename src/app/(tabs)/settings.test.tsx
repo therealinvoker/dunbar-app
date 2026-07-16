@@ -12,6 +12,20 @@ jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
 const mockPush = jest.fn();
 jest.mock('expo-router', () => ({
   useRouter: () => ({ push: mockPush, navigate: jest.fn(), replace: jest.fn(), back: jest.fn() }),
+  // The Profile section re-reads the linked contact on focus; keep it inert.
+  useFocusEffect: () => {},
+}));
+
+// Drive the linked-contact-card state without touching expo-contacts.
+const mockLinkedState = { contactId: '', notFound: false };
+const mockLinkMyContact = jest.fn();
+const mockClearUserContactId = jest.fn();
+const mockRefreshLinkedContactName = jest.fn();
+jest.mock('@/hooks/use-linked-contact', () => ({
+  useLinkedContact: () => mockLinkedState,
+  linkMyContact: (...args: unknown[]) => mockLinkMyContact(...args),
+  clearUserContactId: (...args: unknown[]) => mockClearUserContactId(...args),
+  refreshLinkedContactName: (...args: unknown[]) => mockRefreshLinkedContactName(...args),
 }));
 
 const mockSettingsMap: Record<string, string | undefined> = {};
@@ -168,5 +182,70 @@ describe('Settings ▸ Notifications section', () => {
     });
 
     expect(mockSetSetting).toHaveBeenCalledWith('paused', '1');
+  });
+});
+
+describe('Settings ▸ Profile ▸ Link my contact card', () => {
+  beforeEach(() => {
+    mockLinkedState.contactId = '';
+    mockLinkedState.notFound = false;
+    mockLinkMyContact.mockReset();
+    mockClearUserContactId.mockReset();
+    mockRefreshLinkedContactName.mockReset();
+  });
+
+  it('should surface a "Link my contact card" row when nothing is linked', () => {
+    const tree = render();
+
+    const link = buttonByLabel(tree, 'Link my contact card');
+
+    expect(link.props.accessibilityRole).toBe('button');
+  });
+
+  it('should present the native picker when the link row is tapped', async () => {
+    mockLinkMyContact.mockResolvedValue({ status: 'cancelled' });
+    const tree = render();
+
+    await act(async () => {
+      buttonByLabel(tree, 'Link my contact card').props.onPress();
+    });
+
+    expect(mockLinkMyContact).toHaveBeenCalledTimes(1);
+  });
+
+  it('should offer Refresh and Unlink actions once a card is linked', () => {
+    mockLinkedState.contactId = 'OS-42';
+    const tree = render();
+
+    const refresh = buttonByLabel(tree, 'Refresh from contact');
+    const unlink = buttonByLabel(tree, 'Unlink contact card');
+
+    expect(refresh.props.accessibilityRole).toBe('button');
+    expect(unlink.props.accessibilityRole).toBe('button');
+  });
+
+  it('should clear the linked id (keeping the name) when Unlink is tapped', () => {
+    mockLinkedState.contactId = 'OS-42';
+    const tree = render();
+
+    act(() => {
+      buttonByLabel(tree, 'Unlink contact card').props.onPress();
+    });
+
+    expect(mockClearUserContactId).toHaveBeenCalledTimes(1);
+  });
+
+  it('should show a subtle "no longer found" note when the linked contact is missing', () => {
+    mockLinkedState.contactId = 'OS-42';
+    mockLinkedState.notFound = true;
+    const tree = render();
+
+    const note = tree.root.findAll(
+      (n) =>
+        typeof n.props.children === 'string' &&
+        n.props.children.includes('Contact no longer found'),
+    );
+
+    expect(note.length).toBeGreaterThan(0);
   });
 });

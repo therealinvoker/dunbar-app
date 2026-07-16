@@ -1,7 +1,13 @@
 /// <reference types="jest" />
 import type { ExistingContact } from 'expo-contacts/legacy';
 
-import { pickedContactToEntry, vCardToEntry, vCardsToEntries } from './incoming-contact';
+import {
+  assembleContactName,
+  pickedContactToEntry,
+  resolveLinkedName,
+  vCardToEntry,
+  vCardsToEntries,
+} from './incoming-contact';
 import type { ParsedVCard } from './vcard';
 
 // `vCardToEntry` / `vCardsToEntries` are pure, but the module imports the
@@ -159,5 +165,65 @@ describe('pickedContactToEntry', () => {
     const entry = pickedContactToEntry(pickedContact({ name: '', jobTitle: 'Engineer' }));
 
     expect(entry).toBeNull();
+  });
+});
+
+describe('assembleContactName', () => {
+  it('should prefer the pre-joined name over the assembled first/middle/last', () => {
+    const name = assembleContactName(
+      pickedContact({ name: 'Grace Hopper', firstName: 'Grace', lastName: 'Hopper' }),
+    );
+
+    expect(name).toBe('Grace Hopper');
+  });
+
+  it('should fall back through assembled name, company, email local-part, then phone', () => {
+    const assembled = assembleContactName(pickedContact({ name: '', firstName: 'Ada', lastName: 'Lovelace' }));
+    const byCompany = assembleContactName(pickedContact({ name: '', company: 'Acme Inc' }));
+    const byEmail = assembleContactName(
+      pickedContact({ name: '', emails: [{ email: 'taylor@example.com', label: 'home' }] }),
+    );
+    const byPhone = assembleContactName(
+      pickedContact({ name: '', phoneNumbers: [{ number: '5551234567', label: 'mobile' }] }),
+    );
+
+    expect(assembled).toBe('Ada Lovelace');
+    expect(byCompany).toBe('Acme Inc');
+    expect(byEmail).toBe('taylor');
+    expect(byPhone).toBe('5551234567');
+  });
+
+  it('should return an empty string when nothing usable is present', () => {
+    const name = assembleContactName(pickedContact({ name: '', jobTitle: 'Engineer' }));
+
+    expect(name).toBe('');
+  });
+});
+
+describe('resolveLinkedName', () => {
+  it('should report a changed name when the contact now assembles to a different name', () => {
+    const result = resolveLinkedName(pickedContact({ name: 'Grace B. Hopper' }), 'Grace Hopper');
+
+    expect(result).toEqual({ name: 'Grace B. Hopper', changed: true, notFound: false });
+  });
+
+  it('should report no change when the contact still assembles to the stored name', () => {
+    const result = resolveLinkedName(pickedContact({ name: 'Grace Hopper' }), 'Grace Hopper');
+
+    expect(result).toEqual({ name: 'Grace Hopper', changed: false, notFound: false });
+  });
+
+  it('should keep the stored name and flag notFound when the contact no longer resolves', () => {
+    const fromNull = resolveLinkedName(null, 'Grace Hopper');
+    const fromUndefined = resolveLinkedName(undefined, 'Grace Hopper');
+
+    expect(fromNull).toEqual({ name: 'Grace Hopper', changed: false, notFound: true });
+    expect(fromUndefined).toEqual({ name: 'Grace Hopper', changed: false, notFound: true });
+  });
+
+  it('should keep the stored name (no change, not missing) when the contact has no usable name', () => {
+    const result = resolveLinkedName(pickedContact({ name: '', jobTitle: 'Engineer' }), 'Grace Hopper');
+
+    expect(result).toEqual({ name: 'Grace Hopper', changed: false, notFound: false });
   });
 });

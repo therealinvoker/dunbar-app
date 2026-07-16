@@ -10,6 +10,7 @@ import {
 import { seedIfNeeded } from '@/data/seed';
 import { loadNameOrderSync } from '@/hooks/use-name-order';
 import { incrementAppRunCount, loadAppRunCountSync } from '@/hooks/use-onboarding-hints';
+import { loadUserContactIdSync } from '@/hooks/use-linked-contact';
 import { loadCircleThemeSync, loadThemePrefSync } from '@/hooks/use-theme';
 import { loadUserDisplayNameSync } from '@/hooks/use-user-display-name';
 
@@ -51,6 +52,9 @@ export function initDatabaseSync(): void {
   loadCircleThemeSync();
   loadNameOrderSync();
   loadUserDisplayNameSync();
+  // The linked contact-card id lives beside the display name; load it here so
+  // the Profile row reflects the link on the first render.
+  loadUserContactIdSync();
   // Cold start: bump the persisted launch counter exactly once. Guarded by
   // `initialized` above, so a re-entrant init (e.g. from calendar-sync) can't
   // double-count. First-run hints replay while this stays within the window.
@@ -73,6 +77,7 @@ export function resetDatabaseSync(): void {
   loadCircleThemeSync();
   loadNameOrderSync();
   loadUserDisplayNameSync();
+  loadUserContactIdSync();
   // Reset returns the app to its first-run state: the settings table (and thus
   // the run counter) was just dropped, so reload the now-zero count WITHOUT
   // incrementing — this isn't a fresh cold start, and incrementing here would

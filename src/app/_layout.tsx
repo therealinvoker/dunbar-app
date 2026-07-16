@@ -18,6 +18,7 @@ import { SuccessToast } from '@/components/SuccessToast';
 import { ageOutNewPeople } from '@/data/repository';
 import { initDatabaseSync } from '@/data/init';
 import { useIncomingContact } from '@/hooks/use-incoming-contact';
+import { refreshLinkedContactName } from '@/hooks/use-linked-contact';
 import { useNotificationRouting } from '@/hooks/use-notification-routing';
 import { useColors, useIsDark } from '@/hooks/use-theme';
 import { runBirthdayBackfill } from '@/lib/birthday-backfill';
@@ -106,6 +107,10 @@ export default function RootLayout() {
         // birthday reminders now default ON, this also requests notification
         // permission once on the first foreground where it's still undetermined.
         void primeBirthdayNotifications();
+        // If the user linked their own contact card, re-read it by id and sync
+        // the display name when it changed. Best-effort + no-ops when nothing is
+        // linked; guards a deleted contact without clearing the saved name.
+        void refreshLinkedContactName();
       });
     };
     foregroundSync();

@@ -141,22 +141,58 @@ export async function importSharedContactFile(uri: string): Promise<SharedContac
  * collides on that exact id (insert-or-ignore) instead of creating a duplicate.
  * Returns null when the contact carries no usable name, phone, or email.
  */
-export function pickedContactToEntry(contact: ExistingContact): SharedContactEntry | null {
+/**
+ * PURE: assemble a human display name from a picked/read contact using the
+ * standard fallback chain — the picker's pre-joined `name`, then a manually
+ * joined first/middle/last, then company → nickname → email local-part → first
+ * phone. Returns `''` when the contact carries nothing usable. Shared by
+ * `pickedContactToEntry` (contact import) and the linked-contact-card sync so
+ * both derive the exact same name from the same contact.
+ */
+export function assembleContactName(contact: ExistingContact): string {
   const phone = contact.phoneNumbers?.map((p) => p.number?.trim()).find((n) => !!n) || undefined;
   const email = contact.emails?.map((e) => e.email?.trim()).find((e) => !!e) || undefined;
-
   const assembled = [contact.firstName, contact.middleName, contact.lastName]
     .map((part) => part?.trim())
     .filter(Boolean)
     .join(' ');
-  const rawName =
+  return (
     contact.name?.trim() ||
     assembled ||
     contact.company?.trim() ||
     contact.nickname?.trim() ||
     email?.split('@')[0] ||
     phone ||
-    '';
+    ''
+  );
+}
+
+/**
+ * PURE decision for the linked-contact-card sync: given the contact freshly read
+ * by id (or `null`/`undefined` when the id no longer resolves — deleted contact
+ * or revoked permission) and the currently stored display name, decide the name
+ * to keep and whether the source contact is gone.
+ * - Missing contact → keep the current name, flag `notFound` (so the UI can show
+ *   a subtle "contact no longer found" affordance) — never blanks the name.
+ * - Contact with no usable name → keep the current name, not missing.
+ * - Otherwise → the freshly assembled name, flagging `changed` when it differs
+ *   from what's stored (so the caller only writes on a real change).
+ */
+export function resolveLinkedName(
+  contact: ExistingContact | null | undefined,
+  currentName: string,
+): { name: string; changed: boolean; notFound: boolean } {
+  if (!contact) return { name: currentName, changed: false, notFound: true };
+  const name = assembleContactName(contact);
+  if (!name) return { name: currentName, changed: false, notFound: false };
+  return { name, changed: name !== currentName, notFound: false };
+}
+
+export function pickedContactToEntry(contact: ExistingContact): SharedContactEntry | null {
+  const phone = contact.phoneNumbers?.map((p) => p.number?.trim()).find((n) => !!n) || undefined;
+  const email = contact.emails?.map((e) => e.email?.trim()).find((e) => !!e) || undefined;
+
+  const rawName = assembleContactName(contact);
   if (!rawName && !phone && !email) return null;
 
   const photoUri = contact.imageAvailable ? contact.image?.uri?.trim() || undefined : undefined;

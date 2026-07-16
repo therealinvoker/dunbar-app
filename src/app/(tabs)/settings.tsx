@@ -1,5 +1,5 @@
 import Constants from 'expo-constants';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Platform, Pressable, type ScrollView, Share, StyleSheet, View } from 'react-native';
 
@@ -39,6 +39,12 @@ import {
   useThemedStyles,
   useThemePref,
 } from '@/hooks/use-theme';
+import {
+  clearUserContactId,
+  linkMyContact,
+  refreshLinkedContactName,
+  useLinkedContact,
+} from '@/hooks/use-linked-contact';
 import { useUserDisplayName } from '@/hooks/use-user-display-name';
 import { isBirthdayEnabled } from '@/lib/birthdays';
 import { syncDailyNudge } from '@/lib/notifications';
@@ -408,6 +414,51 @@ export default function Settings() {
   // outreach templates. Empty until they set it.
   const { name: userDisplayName, setName: setUserDisplayName } = useUserDisplayName();
 
+  // The optional linked iPhone contact card. When linked, the display name
+  // auto-fills from that contact and re-syncs on foreground/focus; `notFound` is
+  // raised when the linked id no longer resolves (deleted contact / revoked
+  // access), so we can show a subtle affordance while keeping the saved name.
+  const { contactId: linkedContactId, notFound: linkedContactMissing } = useLinkedContact();
+  const contactLinked = linkedContactId !== '';
+  const [linking, setLinking] = useState(false);
+
+  // Re-read the linked contact when the Settings tab regains focus so an edit
+  // made in the Contacts app shows up here without waiting for a cold start.
+  // No-ops when nothing is linked.
+  useFocusEffect(
+    useCallback(() => {
+      void refreshLinkedContactName();
+    }, []),
+  );
+
+  const linkContactCard = async () => {
+    if (linking) return;
+    setLinking(true);
+    const result = await linkMyContact();
+    setLinking(false);
+    if (result.status === 'linked') {
+      showSuccessToast('Contact card linked');
+    } else if (result.status === 'denied') {
+      Alert.alert(
+        'Contacts access needed',
+        result.needsSettings
+          ? 'Enable Contacts access for Dunbar in iOS Settings to link your card.'
+          : 'Dunbar needs access to your contacts to link your card.',
+      );
+    }
+  };
+
+  const refreshContactCard = async () => {
+    await refreshLinkedContactName();
+    showSuccessToast('Name refreshed from contact');
+  };
+
+  const unlinkContactCard = () => {
+    // Unlink keeps the current display name; it just stops auto-syncing.
+    clearUserContactId();
+    showSuccessToast('Contact card unlinked');
+  };
+
   // Cadence is governed by the per-circle rhythm now; nudges run unless paused.
   // The "Rhythm Nudge" toggle (inside the Reach-out rhythm card) writes this
   // same `paused` flag, so the scheduler keeps respecting it exactly as before.
@@ -445,6 +496,10 @@ export default function Settings() {
 
   const submitProfileName = (text: string) => {
     setProfileOpen(false);
+    // A manual edit is an explicit override: unlink the contact card so the sync
+    // can't later stomp the name the user just typed. Keeps the two paths from
+    // fighting — linked auto-fills, manual wins and detaches.
+    if (contactLinked) clearUserContactId();
     setUserDisplayName(text);
   };
 
@@ -509,17 +564,63 @@ export default function Settings() {
         </TourAnchor>
 
         <Eyebrow style={styles.sectionLabel}>Profile</Eyebrow>
-        <SettingsGroup
-          rows={[
-            {
-              title: 'Your name',
-              sub: 'Used when Dunbar reaches out to your friends for you',
-              value: userDisplayName || 'Add',
-              onPress: () => setProfileOpen(true),
-              accessibilityLabel: 'Edit your name',
-            },
-          ]}
-        />
+        <Card padded={false} style={styles.group}>
+          <Pressable
+            onPress={() => setProfileOpen(true)}
+            accessibilityRole="button"
+            accessibilityLabel="Edit your name"
+            style={styles.row}>
+            <View style={styles.rowText}>
+              <Title style={styles.rowTitle}>Your name</Title>
+              <Muted style={styles.rowSub}>
+                Used when Dunbar reaches out to your friends for you
+              </Muted>
+            </View>
+            <Muted style={styles.rowValue}>{userDisplayName || 'Add'}</Muted>
+            <Body style={styles.chevron}>›</Body>
+          </Pressable>
+          <Pressable
+            onPress={linkContactCard}
+            disabled={linking || contactLinked}
+            accessibilityRole="button"
+            accessibilityLabel="Link my contact card"
+            style={[styles.row, styles.divider]}>
+            <View style={styles.rowText}>
+              <Title style={styles.rowTitle}>Link my contact card</Title>
+              <Muted style={styles.rowSub}>
+                {contactLinked
+                  ? linkedContactMissing
+                    ? 'Contact no longer found — keeping your saved name'
+                    : `Auto-filling your name from ${userDisplayName || 'your contact'}`
+                  : 'Pick your own contact to auto-fill and keep your name in sync'}
+              </Muted>
+            </View>
+            {contactLinked ? (
+              <Muted style={styles.rowValue}>{linking ? 'Linking…' : 'Linked'}</Muted>
+            ) : (
+              <Muted style={styles.rowValue}>{linking ? 'Linking…' : 'Link'}</Muted>
+            )}
+            {contactLinked ? null : <Body style={styles.chevron}>›</Body>}
+          </Pressable>
+          {contactLinked ? (
+            <View style={[styles.row, styles.divider, styles.linkActions]}>
+              <Pressable
+                onPress={refreshContactCard}
+                accessibilityRole="button"
+                accessibilityLabel="Refresh from contact"
+                style={styles.linkAction}>
+                <Body style={styles.linkActionText}>Refresh from contact</Body>
+              </Pressable>
+              <Pressable
+                onPress={unlinkContactCard}
+                accessibilityRole="button"
+                accessibilityLabel="Unlink contact card"
+                style={styles.linkAction}>
+                <Body style={[styles.linkActionText, styles.linkActionDanger]}>Unlink</Body>
+              </Pressable>
+            </View>
+          ) : null}
+        </Card>
 
         <Eyebrow style={styles.sectionLabel}>Assistant</Eyebrow>
         <SettingsGroup
@@ -767,6 +868,20 @@ const makeStyles = (c: Palette) =>
   rowValue: {
     color: c.muted,
     fontSize: 13,
+  },
+  linkActions: {
+    gap: 24,
+  },
+  linkAction: {
+    paddingVertical: 2,
+  },
+  linkActionText: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: c.accent,
+  },
+  linkActionDanger: {
+    color: c.danger,
   },
   themeHeader: {
     paddingHorizontal: 15,
