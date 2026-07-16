@@ -157,6 +157,83 @@ export function selectUpcomingBirthdays(
   return out.slice(0, cap);
 }
 
+// ── Upcoming-birthday list (Insights card) ──────────────────────────────────
+
+/** One upcoming birthday for the Insights "Birthdays coming up" card. */
+export type UpcomingBirthdayContact = {
+  id: string;
+  name: string;
+  /** 1-12 */
+  month: number;
+  /** 1-31 */
+  day: number;
+  /** local epoch ms of the next occurrence (device-local midnight) */
+  occurrenceMs: number;
+  /** whole LOCAL calendar days from `now` until the birthday; 0 = today */
+  daysUntil: number;
+};
+
+/** Local-midnight epoch ms for the day containing `ms`. */
+function startOfLocalDay(ms: number): number {
+  const d = new Date(ms);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+}
+
+/**
+ * The next occurrence of `month`/`day` as a LOCAL calendar date (midnight), at or
+ * after `now`'s calendar day — plus the whole-calendar-day countdown. Unlike
+ * `nextBirthdayOccurrence` (which anchors on a reminder HOUR and so rolls a
+ * same-day birthday to next year once that hour passes), a birthday landing on
+ * today's date reads as `daysUntil = 0` ("Today") regardless of the time of day.
+ * Feb 29 falls back to Feb 28 in non-leap years (see `dayInYear`).
+ */
+function nextBirthdayCalendarDay(
+  month: number,
+  day: number,
+  now: number,
+): { occurrenceMs: number; daysUntil: number } {
+  const today = startOfLocalDay(now);
+  const year = new Date(now).getFullYear();
+  let occurrenceMs = startOfLocalDay(
+    new Date(year, month - 1, dayInYear(year, month, day)).getTime(),
+  );
+  if (occurrenceMs < today) {
+    const y2 = year + 1;
+    occurrenceMs = startOfLocalDay(new Date(y2, month - 1, dayInYear(y2, month, day)).getTime());
+  }
+  const daysUntil = Math.round((occurrenceMs - today) / DAY_MS);
+  return { occurrenceMs, daysUntil };
+}
+
+/**
+ * The contacts whose birthday falls within the next `withinDays` LOCAL calendar
+ * days (inclusive; today = 0), soonest first, de-duplicated by id, optionally
+ * capped at `limit`. Unlike `selectUpcomingBirthdays` (the notification
+ * scheduler) this ignores enable/scope settings — the Insights card lists every
+ * contact with a stored birthday. Ties (same date) break by id for stable order.
+ * Invalid/missing birthdays are skipped.
+ */
+export function selectUpcomingBirthdayContacts(
+  people: BirthdayPerson[],
+  now: number,
+  withinDays = 30,
+  limit?: number,
+): UpcomingBirthdayContact[] {
+  const seen = new Set<string>();
+  const out: UpcomingBirthdayContact[] = [];
+  for (const p of people) {
+    if (seen.has(p.id)) continue;
+    if (!isValidBirthday(p.month, p.day)) continue;
+    const { occurrenceMs, daysUntil } = nextBirthdayCalendarDay(p.month, p.day, now);
+    if (daysUntil > withinDays) continue;
+    seen.add(p.id);
+    out.push({ id: p.id, name: p.name, month: p.month, day: p.day, occurrenceMs, daysUntil });
+  }
+  out.sort((a, b) => a.occurrenceMs - b.occurrenceMs || a.id.localeCompare(b.id));
+  return limit != null ? out.slice(0, limit) : out;
+}
+
 // ── One-time device backfill helpers ────────────────────────────────────────
 
 /** Existing stored birthday state for a person (nulls = not stored). */

@@ -1,0 +1,1 @@
+export { UpcomingBirthdays } from './UpcomingBirthdays';

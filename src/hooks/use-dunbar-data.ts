@@ -9,6 +9,7 @@ import {
   getPerson,
   getSetting,
   getTodayData,
+  listBirthdayPeople,
   listCalendarMeetups,
   listDrifting,
   listInteractionsByYearData,
@@ -25,6 +26,10 @@ import { getConnectionOverlap } from '@/data/connection-insights';
 import { getVersion, subscribe } from '@/data/store';
 import type { PlaceCoordRow } from '@/data/schema';
 import type { NewFriend, Person } from '@/data/types';
+import {
+  selectUpcomingBirthdayContacts,
+  type UpcomingBirthdayContact,
+} from '@/lib/birthdays';
 import { type ConnectionOverlap, EMPTY_OVERLAP } from '@/lib/connection-overlap';
 import { computeTopInteractionsByYear, type YearInteractions } from '@/lib/top-interactions';
 import { buildMeetups, type Meetup } from '@/lib/where-timeline';
@@ -198,6 +203,23 @@ export function useDuplicateCandidates(): { clusters: DuplicateCluster[]; loadin
 /** Per-circle reach-out interval days, reactive to settings changes. */
 export function useCadenceDays(): CadenceDays {
   return useDbValue(getCadenceDays, DEFAULT_CADENCE_DAYS);
+}
+
+const NO_UPCOMING_BIRTHDAYS: UpcomingBirthdayContact[] = [];
+/**
+ * Contacts with a birthday in the next `withinDays` calendar days, soonest
+ * first, for the Insights "Birthdays coming up" card. Reactive to imports /
+ * backfills so a fresh contact sync surfaces birthdays without a manual refresh.
+ * Only contacts with a stored birthday are considered (populated once the
+ * birthday backfill/import has run).
+ */
+export function useUpcomingBirthdays(withinDays = 30, limit = 8): UpcomingBirthdayContact[] {
+  return useDbValue(
+    async () =>
+      selectUpcomingBirthdayContacts(await listBirthdayPeople(), Date.now(), withinDays, limit),
+    NO_UPCOMING_BIRTHDAYS,
+    [withinDays, limit],
+  );
 }
 
 const NO_MEETUPS: Meetup[] = [];

@@ -10,6 +10,7 @@ import {
   nextBirthdayOccurrence,
   parseScope,
   selectBirthdayBackfillUpdates,
+  selectUpcomingBirthdayContacts,
   selectUpcomingBirthdays,
   serializeScope,
   shouldRunBirthdayBackfill,
@@ -198,6 +199,85 @@ describe('selectUpcomingBirthdays', () => {
     const result = selectUpcomingBirthdays(people, settings(), now, { cap: 3 });
 
     expect(result).toHaveLength(3);
+  });
+});
+
+describe('selectUpcomingBirthdayContacts', () => {
+  const now = new Date(2026, 0, 1, 18, 0, 0).getTime(); // Jan 1, 2026, 6pm
+
+  it('should order by soonest first and report a calendar-day countdown', () => {
+    const people = [
+      person({ id: 'sooner', month: 1, day: 5 }), // 4 days away
+      person({ id: 'soon', month: 1, day: 20 }), // 19 days away
+    ];
+
+    const result = selectUpcomingBirthdayContacts(people, now, 30);
+
+    expect(result.map((b) => b.id)).toEqual(['sooner', 'soon']);
+    expect(result.map((b) => b.daysUntil)).toEqual([4, 19]);
+  });
+
+  it('should report a same-day birthday as Today (daysUntil 0) regardless of the time', () => {
+    const result = selectUpcomingBirthdayContacts([person({ id: 'today', month: 1, day: 1 })], now, 30);
+
+    expect(result).toHaveLength(1);
+    expect(result[0].daysUntil).toBe(0);
+  });
+
+  it('should exclude birthdays beyond the window', () => {
+    const people = [
+      person({ id: 'far', month: 6, day: 15 }), // ~5.5 months away
+      person({ id: 'near', month: 1, day: 10 }), // 9 days away
+    ];
+
+    const result = selectUpcomingBirthdayContacts(people, now, 30);
+
+    expect(result.map((b) => b.id)).toEqual(['near']);
+  });
+
+  it('should break same-date ties by id for a stable order', () => {
+    const people = [
+      person({ id: 'zeb', month: 1, day: 10 }),
+      person({ id: 'ada', month: 1, day: 10 }),
+    ];
+
+    const result = selectUpcomingBirthdayContacts(people, now, 30);
+
+    expect(result.map((b) => b.id)).toEqual(['ada', 'zeb']);
+  });
+
+  it('should skip invalid / missing birthdays', () => {
+    const result = selectUpcomingBirthdayContacts([person({ id: 'bad', month: 0, day: 0 })], now, 30);
+
+    expect(result).toEqual([]);
+  });
+
+  it('should de-duplicate by person id', () => {
+    const people = [
+      person({ id: 'dup', month: 1, day: 10 }),
+      person({ id: 'dup', month: 1, day: 10 }),
+    ];
+
+    const result = selectUpcomingBirthdayContacts(people, now, 30);
+
+    expect(result).toHaveLength(1);
+  });
+
+  it('should apply the limit after sorting', () => {
+    const people = Array.from({ length: 5 }, (_, i) => person({ id: `p${i}`, month: 1, day: 2 + i }));
+
+    const result = selectUpcomingBirthdayContacts(people, now, 30, 2);
+
+    expect(result.map((b) => b.id)).toEqual(['p0', 'p1']);
+  });
+
+  it('should fall back Feb 29 to Feb 28 in a non-leap year within the window', () => {
+    const feb = new Date(2027, 1, 1, 9, 0, 0).getTime(); // Feb 1, 2027 (non-leap)
+
+    const result = selectUpcomingBirthdayContacts([person({ id: 'leap', month: 2, day: 29 })], feb, 30);
+
+    expect(result).toHaveLength(1);
+    expect(result[0].daysUntil).toBe(27); // Feb 1 → Feb 28
   });
 });
 
