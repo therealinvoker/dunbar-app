@@ -42,7 +42,8 @@ import {
   selectDrifting,
   selectNudges,
 } from '@/lib/rhythm';
-import { BUILTIN_CIRCLES, orderedKeys } from '@/lib/circles';
+import { BUILTIN_CIRCLES, INTAKE_CIRCLE_KEY, orderedKeys, TERMINAL_CIRCLE_KEY } from '@/lib/circles';
+import { selectAgedOutNewPeople } from '@/lib/new-circle-ageout';
 import type { InteractionPerson, InteractionRow } from '@/lib/top-interactions';
 import type { MeetupTouchpoint } from '@/lib/where-timeline';
 import type { PersonRow, PlaceCoordRow, TouchpointRow } from '@/data/schema';
@@ -252,9 +253,11 @@ export async function listPeople(): Promise<Person[]> {
 }
 
 /**
- * The unsorted "Network" triage inbox — everyone imported/discovered but not
- * yet placed in a ring. Ranked by closeness score (best candidates first), then
- * most recently added, so the people worth sorting surface at the top.
+ * The intake ("New") circle triage list — brand-new device contacts discovered
+ * on import/sync that the user hasn't filed into a ring yet. Ranked by closeness
+ * score (best candidates first), then most recently added, so the people worth
+ * sorting surface at the top. People age out of this list into the unsorted
+ * "Network" group after 7 days (see `ageOutNewPeople`).
  */
 export async function listNewPeople(): Promise<Person[]> {
   if (!db) return [];
@@ -263,10 +266,60 @@ export async function listNewPeople(): Promise<Person[]> {
   const rows = db
     .select()
     .from(schema.people)
-    .where(and(eq(schema.people.circle, 'network'), eq(schema.people.hidden, 0)))
+    .where(and(eq(schema.people.circle, INTAKE_CIRCLE_KEY), eq(schema.people.hidden, 0)))
     .orderBy(desc(schema.people.score), desc(schema.people.createdAt))
     .all();
   return rows.map((r) => rowToPerson(r, now, cadenceDays));
+}
+
+/**
+ * Move everyone who has sat in the intake ("New") circle for more than 7 days
+ * into the unsorted "Network" group, so a neglected intake list drains itself
+ * instead of piling up forever. Best-effort and idempotent: safe to call every
+ * foreground — it no-ops when nothing is old enough and swallows any error so it
+ * never surfaces to the UI. The age basis is `enteredNewAt` (when the person
+ * entered 'new'), falling back to `createdAt` for rows imported before that
+ * column existed. Returns the number of people moved. The pure "who's too old"
+ * decision lives in `selectAgedOutNewPeople`.
+ */
+export async function ageOutNewPeople(now: number = Date.now()): Promise<number> {
+  const database = db;
+  if (!database) return 0;
+  try {
+    const rows = database
+      .select({
+        id: schema.people.id,
+        enteredNewAt: schema.people.enteredNewAt,
+        createdAt: schema.people.createdAt,
+      })
+      .from(schema.people)
+      .where(and(eq(schema.people.circle, INTAKE_CIRCLE_KEY), eq(schema.people.hidden, 0)))
+      .all();
+    if (rows.length === 0) return 0;
+
+    const agedIds = selectAgedOutNewPeople(
+      rows.map((r) => ({ id: r.id, enteredAt: r.enteredNewAt ?? r.createdAt })),
+      now,
+    );
+    if (agedIds.length === 0) return 0;
+
+    // INSERT-only-safe: this only ever touches rows currently in 'new', so no
+    // existing ring/network placement is disturbed. Left unlocked so the normal
+    // score pipeline can sort them from Network like any other contact.
+    for (let i = 0; i < agedIds.length; i += SQL_IN_CHUNK) {
+      const ids = agedIds.slice(i, i + SQL_IN_CHUNK);
+      database
+        .update(schema.people)
+        .set({ circle: TERMINAL_CIRCLE_KEY, cadence: cadenceWordFor(TERMINAL_CIRCLE_KEY) })
+        .where(inArray(schema.people.id, ids))
+        .run();
+    }
+    bumpVersion();
+    return agedIds.length;
+  } catch {
+    // Best-effort background maintenance — never surface an error here.
+    return 0;
+  }
 }
 
 /** Count the non-hidden people currently filed in `circle` (synchronous). */
@@ -504,9 +557,16 @@ export async function recordSkip(personId: string): Promise<void> {
 
 export async function setCircle(id: string, circle: CircleKey): Promise<void> {
   if (!db) return;
-  // A manual choice locks the circle so auto-scoring never overrides it.
+  // A manual choice locks the circle so auto-scoring never overrides it. Stamp
+  // the intake-entry time when moving INTO 'new' so the 7-day age-out clock
+  // measures time-in-'new', not the original import date.
   db.update(schema.people)
-    .set({ circle, cadence: cadenceWordFor(circle), circleLocked: 1 })
+    .set({
+      circle,
+      cadence: cadenceWordFor(circle),
+      circleLocked: 1,
+      ...(circle === INTAKE_CIRCLE_KEY ? { enteredNewAt: Date.now() } : {}),
+    })
     .where(eq(schema.people.id, id))
     .run();
   // Match recordSkip / addTouchpoint: don't rely solely on the native SQLite
@@ -523,7 +583,12 @@ export async function setCircle(id: string, circle: CircleKey): Promise<void> {
 export async function setCircleQuiet(id: string, circle: CircleKey): Promise<void> {
   if (!db) return;
   db.update(schema.people)
-    .set({ circle, cadence: cadenceWordFor(circle), circleLocked: 1 })
+    .set({
+      circle,
+      cadence: cadenceWordFor(circle),
+      circleLocked: 1,
+      ...(circle === INTAKE_CIRCLE_KEY ? { enteredNewAt: Date.now() } : {}),
+    })
     .where(eq(schema.people.id, id))
     .run();
 }
@@ -942,7 +1007,10 @@ export async function getInsights(): Promise<InsightsData> {
       total: PEOPLE.length,
       reachOutsThisWeek: 0,
       drifting: driftingOf(PEOPLE),
-      newFriendsGoal: { current: NEW_FRIENDS.length, target: 5 },
+      newFriendsGoal: {
+        current: PEOPLE.filter((p) => p.circle === INTAKE_CIRCLE_KEY).length,
+        target: 5,
+      },
       inPersonMeetings: 0,
       split: circleSplit(PEOPLE),
     };
@@ -978,7 +1046,10 @@ export async function getInsights(): Promise<InsightsData> {
     )
     .get();
 
-  const newFriendsCount = db.select({ c: count() }).from(schema.newFriends).get();
+  // "New friends" = people still sitting in the intake ("New") circle awaiting
+  // triage (they age out to Network after 7 days). Counted straight off the
+  // shared people list so it stays consistent with the /new-friends triage list.
+  const newFriendsCount = people.filter((p) => p.circle === INTAKE_CIRCLE_KEY).length;
   const target = Number((await getSetting('new_friends_target')) ?? '5');
 
   const split = circleSplit(people);
@@ -987,7 +1058,7 @@ export async function getInsights(): Promise<InsightsData> {
     total: people.length,
     reachOutsThisWeek: reachOuts?.c ?? 0,
     drifting: driftingOf(people),
-    newFriendsGoal: { current: newFriendsCount?.c ?? 0, target },
+    newFriendsGoal: { current: newFriendsCount, target },
     inPersonMeetings: meetings?.c ?? 0,
     split,
   };
@@ -1338,6 +1409,10 @@ export async function bulkAddPeople(
                 lastContactAt: e.lastContactAt ?? now,
                 source: 'contacts',
                 createdAt: now,
+                // Track when a person entered the intake ("New") circle so the
+                // 7-day age-out measures time-in-'new'. Only relevant when this
+                // import routes into 'new'; other circles leave it null.
+                enteredNewAt: circle === INTAKE_CIRCLE_KEY ? now : null,
               })
               .onConflictDoNothing()
               .run();
@@ -2292,11 +2367,15 @@ export async function recomputeAllScores(onProgress?: ScoreProgress): Promise<vo
           hasPhoto: !!p.photoUri,
         });
 
-        // Respect manual choices and never auto-place into the inner ring.
+        // Respect manual choices and never auto-place into the inner ring. Also
+        // leave the intake ("New") circle untouched: brand-new contacts sit there
+        // (unlocked) awaiting triage and must not be swept into a scored ring —
+        // the user files them, or the 7-day age-out moves them to Network.
         // Re-check lock at write time via WHERE: a concurrent `setCircle`
         // during a yield can lock the row after we read `p`, and must not be
         // overwritten.
-        const locked = p.circleLocked === 1 || p.circle === 'inner';
+        const locked =
+          p.circleLocked === 1 || p.circle === 'inner' || p.circle === INTAKE_CIRCLE_KEY;
         const nextCircle = circleFromScore(score);
         const nextCadence = cadenceWordFor(nextCircle);
         // Skip no-op writes: an import that changes nothing must not rewrite

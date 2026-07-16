@@ -18,6 +18,7 @@ import type { Person } from '@/data/types';
 import { useNewPeople } from '@/hooks/use-dunbar-data';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useCircleMap, useCircles, useThemedStyles } from '@/hooks/use-theme';
+import { INTAKE_CIRCLE_KEY } from '@/lib/circles';
 import { formatPhonePretty } from '@/lib/format';
 
 const MAX_VISIBLE = 50;
@@ -44,7 +45,9 @@ export default function NewPeople() {
   };
 
   const handleUndo = () => {
-    if (undo) void setCircle(undo.person.id, 'network');
+    // Return them to the intake ("New") circle they were triaged from, so Undo
+    // restores the exact pre-assignment state (this list reads 'new').
+    if (undo) void setCircle(undo.person.id, INTAKE_CIRCLE_KEY);
     if (undoTimer.current) clearTimeout(undoTimer.current);
     setUndo(null);
   };
@@ -104,7 +107,11 @@ export default function NewPeople() {
             Added {displayName(undo.person.name)} to{' '}
             {circleMap[undo.circle]?.label ?? undo.circle}
           </Body>
-          <Pressable onPress={handleUndo} hitSlop={8}>
+          <Pressable
+            onPress={handleUndo}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel="Undo">
             <Body style={styles.snackbarAction}>Undo</Body>
           </Pressable>
         </View>
@@ -122,14 +129,22 @@ type CardProps = {
 const NewPersonCard = memo(function NewPersonCard({ person, onAssign, onOpen }: CardProps) {
   const styles = useThemedStyles(makeStyles);
   const displayName = useDisplayName();
-  // Quick-assignable rings — every circle but the unsorted terminal (Network).
-  const rings = useCircles().filter((cir) => !cir.isTerminal);
+  // Quick-assignable rings — every circle but the unsorted terminal (Network)
+  // and the intake ("New") circle itself (this list already IS 'new', so
+  // assigning must file them into a real ring and drop them from the list).
+  const rings = useCircles().filter(
+    (cir) => !cir.isTerminal && cir.key !== INTAKE_CIRCLE_KEY,
+  );
   const detail =
     person.email || (person.phone ? formatPhonePretty(person.phone) : '') || person.channelLabel;
 
   return (
     <Card style={styles.row}>
-      <Pressable style={styles.headerRow} onPress={onOpen}>
+      <Pressable
+        style={styles.headerRow}
+        onPress={onOpen}
+        accessibilityRole="button"
+        accessibilityLabel={`Open ${displayName(person.name)}`}>
         <Avatar id={person.id} initials={person.initials} photoUri={person.photoUri} size={38} />
         <View style={styles.headerText}>
           <Title style={styles.name}>{displayName(person.name)}</Title>
@@ -143,7 +158,12 @@ const NewPersonCard = memo(function NewPersonCard({ person, onAssign, onOpen }: 
       <Muted style={styles.addLabel}>Add to a circle</Muted>
       <View style={styles.circlePicker}>
         {rings.map((cir) => (
-          <Pressable key={cir.key} onPress={() => onAssign(person, cir.key)} style={styles.circleBtn}>
+          <Pressable
+            key={cir.key}
+            onPress={() => onAssign(person, cir.key)}
+            style={styles.circleBtn}
+            accessibilityRole="button"
+            accessibilityLabel={`Add ${displayName(person.name)} to ${cir.shortLabel}`}>
             <Body numberOfLines={1} style={styles.circleBtnText}>
               {cir.shortLabel}
             </Body>

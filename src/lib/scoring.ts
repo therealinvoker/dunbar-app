@@ -8,6 +8,7 @@ import {
   recomputeAllScores,
   setSetting,
 } from '@/data/repository';
+import { INTAKE_CIRCLE_KEY } from '@/lib/circles';
 import { getContactsAccess, importContacts } from '@/lib/contacts';
 import { contactsImportOverallFraction } from '@/lib/contacts-import-progress';
 
@@ -198,7 +199,10 @@ export function useNewPeopleNotice(): NewPeopleNotice | null {
  *     user hasn't opted into), and
  *   • permission is still granted (checked without prompting), and
  *   • it hasn't already synced within the throttle window.
- * When new people are found it rescores and raises the new-people notice.
+ * When new people are found it rescores and raises the new-people notice. New
+ * rows are filed into the intake ("New") circle (matching `syncNewContacts`);
+ * `importContacts` only assigns the circle on INSERT, so existing people keep
+ * whatever circle they're already in.
  */
 export function autoSyncContacts(): void {
   if (state.status === 'running') return;
@@ -214,7 +218,7 @@ export function autoSyncContacts(): void {
       const last = lastStr ? Number(lastStr) : 0;
       if (Number.isFinite(last) && Date.now() - last < AUTO_SYNC_THROTTLE_MS) return;
 
-      const res = await importContacts();
+      const res = await importContacts(undefined, undefined, INTAKE_CIRCLE_KEY);
       if (!res.granted) return;
       await setSetting(CONTACTS_LAST_SYNC_KEY, String(Date.now()));
 

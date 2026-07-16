@@ -58,7 +58,8 @@ CREATE TABLE IF NOT EXISTS people (
   reps_in_person INTEGER NOT NULL DEFAULT 0,
   source TEXT NOT NULL DEFAULT 'seed',
   hidden INTEGER NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  entered_new_at INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS suppressed_identities (
@@ -176,6 +177,11 @@ export function createSchema(): void {
   // nothing writes/reads this. Kept so the ADD COLUMN stays a valid no-op on
   // installs that already have it, and never dropped on installs that don't.
   ensureColumn('people', 'snoozed_until', 'INTEGER');
+  // Intake ("New") circle entry stamp (nullable). Older installs get the column
+  // added here; rows stay NULL until the next time someone is placed into 'new'
+  // (import/sync or a manual move). The 7-day age-out falls back to `created_at`
+  // for any legacy 'new' row that predates this column.
+  ensureColumn('people', 'entered_new_at', 'INTEGER');
   // Calendar meet-up place (nullable). Older installs get the column added here;
   // rows created before it stay location-less until the next calendar re-scan.
   ensureColumn('touchpoints', 'location', 'TEXT');

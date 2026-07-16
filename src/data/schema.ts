@@ -60,6 +60,14 @@ export const people = sqliteTable('people', {
   /** 1 when the user permanently removed this person — hidden from every list and never resurfaced on re-import */
   hidden: integer('hidden').notNull().default(0),
   createdAt: integer('created_at').notNull(),
+  /**
+   * Epoch ms the person entered the intake ("New") circle, when known. Drives
+   * the 7-day age-out clock so time-in-'new' is measured from actual entry (not
+   * the original import date). NULL for anyone not currently placed in 'new', or
+   * for legacy 'new' rows imported before this column existed (age-out falls back
+   * to `createdAt` for those).
+   */
+  enteredNewAt: integer('entered_new_at'),
 });
 
 /**

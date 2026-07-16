@@ -159,7 +159,7 @@ export function useNewFriends(): NewFriend[] {
   return useDbValue(listNewFriends, []);
 }
 
-/** Unsorted Network inbox, ranked by closeness — the New people triage list. */
+/** Intake ("New") circle, ranked by closeness — the New people triage list. */
 export function useNewPeople(): Person[] {
   return useDbValue(listNewPeople, []);
 }

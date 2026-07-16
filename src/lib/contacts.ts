@@ -202,10 +202,15 @@ export function deviceContactToImportEntry(c: FetchedContact): DeviceContactEntr
  *   take (default: all).
  * @param onProgress optional 0..1 across fetch pages (~0–0.15) then
  *   photo-persist + insert (~0.15–1). Callers map this into overall UI %.
+ * @param circle target circle for NEWLY-created rows only (default 'network').
+ *   `bulkAddPeople` assigns the circle on INSERT — existing people keep whatever
+ *   circle they're already in — so the daily re-sync can route freshly-found
+ *   contacts into the intake ("New") circle without touching anyone else.
  */
 export async function importContacts(
   limit?: number,
   onProgress?: (fraction: number) => void,
+  circle: CircleKey = 'network',
 ): Promise<ImportResult> {
   if (!isNative) return { granted: false, count: 0, unavailable: true };
 
@@ -272,8 +277,10 @@ export async function importContacts(
     }
     onProgress?.(FETCH_END);
 
-    const count = await bulkAddPeople(entries, (f) =>
-      onProgress?.(FETCH_END + f * (1 - FETCH_END)),
+    const count = await bulkAddPeople(
+      entries,
+      (f) => onProgress?.(FETCH_END + f * (1 - FETCH_END)),
+      circle,
     );
     onProgress?.(1);
     return { granted: true, count };

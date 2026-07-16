@@ -15,6 +15,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { ImportBanner } from '@/components/ImportBanner';
 import { NewPeopleToast } from '@/components/NewPeopleToast';
 import { SuccessToast } from '@/components/SuccessToast';
+import { ageOutNewPeople } from '@/data/repository';
 import { initDatabaseSync } from '@/data/init';
 import { useIncomingContact } from '@/hooks/use-incoming-contact';
 import { useNotificationRouting } from '@/hooks/use-notification-routing';
@@ -81,6 +82,10 @@ export default function RootLayout() {
     if (!ready) return;
     const foregroundSync = () => {
       InteractionManager.runAfterInteractions(() => {
+        // Drain the intake ("New") circle of anyone left un-triaged for >7 days
+        // into Network. Pure DB maintenance (no contacts permission needed),
+        // idempotent, and best-effort — runs independently of the contacts sync.
+        void ageOutNewPeople();
         void syncNewContacts().finally(() => {
           autoSyncContacts();
           backfillEphemeralContactPhotos();
