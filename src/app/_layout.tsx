@@ -24,7 +24,6 @@ import { primeBirthdayNotifications } from '@/lib/birthday-notifications';
 import { resumeCalendarImport } from '@/lib/calendar-sync';
 import { syncNewContacts } from '@/lib/contact-snapshot';
 import { syncDailyNudgeFromSettings } from '@/lib/notifications';
-import { syncRhythmNotifications } from '@/lib/rhythm-notifications';
 import {
   autoSyncContacts,
   backfillEphemeralContactPhotos,
@@ -96,9 +95,6 @@ export default function RootLayout() {
         // birthday reminders now default ON, this also requests notification
         // permission once on the first foreground where it's still undetermined.
         void primeBirthdayNotifications();
-        // Refresh the grouped rhythm reminder so its count/names reflect who is
-        // currently drifting within the selected circles.
-        void syncRhythmNotifications();
       });
     };
     foregroundSync();
@@ -158,10 +154,6 @@ export default function RootLayout() {
           />
           <Stack.Screen
             name="notification-birthdays"
-            options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
-          />
-          <Stack.Screen
-            name="notification-rhythm"
             options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
           />
           <Stack.Screen

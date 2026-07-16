@@ -18,9 +18,9 @@ import {
 } from '@/lib/circle-scope';
 import { DAY_MS } from '@/lib/rhythm';
 
-// The per-circle inclusion model is shared with Rhythm reminders (see
-// `@/lib/circle-scope`). Re-exported here so existing birthday callers/tests keep
-// importing it from this module.
+// The per-circle inclusion model lives in the shared `@/lib/circle-scope` helper.
+// Re-exported here so existing birthday callers/tests keep importing it from this
+// module.
 export { defaultCircleIncluded, isCircleIncluded, parseScope, serializeScope };
 
 /** A birthday stored human-indexed: month 1-12, day 1-31, optional year. */

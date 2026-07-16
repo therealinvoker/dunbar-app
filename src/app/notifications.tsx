@@ -13,21 +13,19 @@ import { useThemedStyles } from '@/hooks/use-theme';
 import { BIRTHDAY_ENABLED_SETTING, syncBirthdayNotifications } from '@/lib/birthday-notifications';
 import { isBirthdayEnabled } from '@/lib/birthdays';
 import { requestNotificationPermission } from '@/lib/notifications';
-import { RHYTHM_ENABLED_SETTING, syncRhythmNotifications } from '@/lib/rhythm-notifications';
 
 /**
- * Notifications hub. Each category (Birthdays, Rhythm) is a single card with its
- * master enable toggle and — when on — a disclosure button into a dedicated
- * per-circle selection sub-screen (a bottom-sheet modal). Enabling a category
- * requests notification permission; the per-circle scope + reminder time live in
- * the sub-screens and reschedule on change.
+ * Notifications hub. The Birthdays category is a single card with its master
+ * enable toggle and — when on — a disclosure button into a dedicated per-circle
+ * selection sub-screen (a bottom-sheet modal). Enabling it requests notification
+ * permission; the per-circle scope + reminder time live in the sub-screen and
+ * reschedule on change.
  */
 export default function Notifications() {
   const styles = useThemedStyles(makeStyles);
   const router = useRouter();
 
   const birthdayEnabled = isBirthdayEnabled(useSetting(BIRTHDAY_ENABLED_SETTING));
-  const rhythmEnabled = (useSetting(RHYTHM_ENABLED_SETTING) ?? '0') === '1';
 
   const setEnabled = async (
     setting: string,
@@ -82,36 +80,6 @@ export default function Notifications() {
               onPress={() => router.push('/notification-birthdays')}
               accessibilityRole="button"
               accessibilityLabel="Choose birthday circles and time"
-              style={[styles.row, styles.divider]}>
-              <View style={styles.rowText}>
-                <Title style={styles.rowTitle}>Circles &amp; time</Title>
-                <Muted style={styles.rowSub}>Pick which circles, and when</Muted>
-              </View>
-              <Body style={styles.chevron}>›</Body>
-            </Pressable>
-          ) : null}
-        </Card>
-
-        <Eyebrow style={styles.sectionLabel}>Rhythm</Eyebrow>
-        <Card padded={false} style={styles.group}>
-          <View style={styles.row}>
-            <View style={styles.rowText}>
-              <Title style={styles.rowTitle}>Rhythm reminders</Title>
-              <Muted style={styles.rowSub}>An evening nudge when people are due for a catch-up</Muted>
-            </View>
-            <Toggle
-              value={rhythmEnabled}
-              onValueChange={(next) =>
-                setEnabled(RHYTHM_ENABLED_SETTING, next, syncRhythmNotifications, 'rhythm reminders')
-              }
-              accessibilityLabel="Rhythm reminders"
-            />
-          </View>
-          {rhythmEnabled ? (
-            <Pressable
-              onPress={() => router.push('/notification-rhythm')}
-              accessibilityRole="button"
-              accessibilityLabel="Choose rhythm circles and time"
               style={[styles.row, styles.divider]}>
               <View style={styles.rowText}>
                 <Title style={styles.rowTitle}>Circles &amp; time</Title>

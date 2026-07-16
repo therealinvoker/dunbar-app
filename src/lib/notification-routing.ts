@@ -11,15 +11,6 @@ export const NUDGE_TAP_ROUTE = '/(tabs)/today' as const;
 export const NEW_CONTACTS_TAP_ROUTE = '/(tabs)/circles' as const;
 
 /**
- * Identifier of the grouped daily "rhythm" reminder ("N people are due for a
- * catch-up"). A single repeating notification (not per-person), so it needs only
- * one stable id. Tapping it opens Today — the reconnect surface — which is also
- * the default route, but it is matched explicitly here so the intent is tested
- * and can't silently drift.
- */
-export const RHYTHM_REMINDER_ID = 'dunbar-rhythm-reminder';
-
-/**
  * Identifier of the repeating weekly "new contacts to sort" notification. Lives
  * here (not in `notifications.ts`) so this pure routing module can recognise the
  * tap without importing expo-notifications, and so the scheduler reuses the
@@ -65,6 +56,5 @@ export function routeForNotificationResponse(response: TappedNotificationRespons
   const birthdayPersonId = personIdFromBirthdayNotificationId(identifier);
   if (birthdayPersonId) return `/person/${birthdayPersonId}`;
   if (identifier === WEEKLY_NEW_CONTACTS_ID) return NEW_CONTACTS_TAP_ROUTE;
-  if (identifier === RHYTHM_REMINDER_ID) return NUDGE_TAP_ROUTE;
   return NUDGE_TAP_ROUTE;
 }

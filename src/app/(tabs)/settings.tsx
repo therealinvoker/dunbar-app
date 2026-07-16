@@ -346,7 +346,6 @@ export default function Settings() {
   const hour = Number(useSetting('daily_reachout_hour') ?? '9');
 
   const birthdayRemindersEnabled = isBirthdayEnabled(useSetting('birthday_reminders_enabled'));
-  const rhythmRemindersEnabled = (useSetting('rhythm_reminders_enabled') ?? '0') === '1';
 
   const microsoftInterest = Number(useSetting('interest_microsoft') ?? '0');
   const instagramInterest = Number(useSetting('interest_instagram') ?? '0');
@@ -486,22 +485,6 @@ export default function Settings() {
           />
         </TourAnchor>
 
-        <TourAnchor id="rhythm" active={tourRunning && activeAnchor === 'rhythm'} onMeasure={measureAnchor}>
-          <Eyebrow style={styles.sectionLabel}>Rhythm</Eyebrow>
-          <RhythmEditor />
-        </TourAnchor>
-        <TourAnchor id="pause" active={tourRunning && activeAnchor === 'pause'} onMeasure={measureAnchor}>
-          <SettingsGroup
-            rows={[
-              {
-                title: 'Pause for a while',
-                value: paused ? 'On' : 'Off',
-                onPress: togglePaused,
-              },
-            ]}
-          />
-        </TourAnchor>
-
         <TourAnchor
           id="notifications"
           active={tourRunning && activeAnchor === 'notifications'}
@@ -515,11 +498,19 @@ export default function Settings() {
                 value: birthdayRemindersEnabled ? 'On' : 'Off',
                 onPress: () => router.push('/notification-birthdays'),
               },
+            ]}
+          />
+        </TourAnchor>
+        <TourAnchor id="rhythm" active={tourRunning && activeAnchor === 'rhythm'} onMeasure={measureAnchor}>
+          <RhythmEditor />
+        </TourAnchor>
+        <TourAnchor id="pause" active={tourRunning && activeAnchor === 'pause'} onMeasure={measureAnchor}>
+          <SettingsGroup
+            rows={[
               {
-                title: 'Rhythm',
-                sub: 'An evening catch-up nudge',
-                value: rhythmRemindersEnabled ? 'On' : 'Off',
-                onPress: () => router.push('/notification-rhythm'),
+                title: 'Pause for a while',
+                value: paused ? 'On' : 'Off',
+                onPress: togglePaused,
               },
             ]}
           />

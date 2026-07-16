@@ -1,7 +1,7 @@
 /**
  * Per-circle inclusion scope — the shared "which circles is this feature on for"
- * model, factored out so the Birthday and Rhythm reminder features stay in
- * lock-step. Pure (no I/O): every rule here is unit-tested in isolation.
+ * model, used by the Birthday reminder feature. Pure (no I/O): every rule here
+ * is unit-tested in isolation.
  *
  * The single source of truth for the "default ON for every circle except the
  * terminal Network group and the intake New inbox" rule, plus tolerant

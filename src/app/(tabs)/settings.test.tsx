@@ -67,14 +67,12 @@ describe('Settings ▸ Notifications section', () => {
     for (const key of Object.keys(mockSettingsMap)) delete mockSettingsMap[key];
   });
 
-  it('should surface Birthdays and Rhythm as distinct accessible rows', () => {
+  it('should surface the Birthdays deep-link row as an accessible button', () => {
     const tree = render();
 
     const birthdays = buttonByLabel(tree, 'Birthdays');
-    const rhythm = buttonByLabel(tree, 'Rhythm');
 
     expect(birthdays.props.accessibilityRole).toBe('button');
-    expect(rhythm.props.accessibilityRole).toBe('button');
   });
 
   it('should deep-link the Birthdays row straight into the birthday sub-screen', () => {
@@ -87,16 +85,6 @@ describe('Settings ▸ Notifications section', () => {
     expect(mockPush).toHaveBeenCalledWith('/notification-birthdays');
   });
 
-  it('should deep-link the Rhythm row straight into the rhythm sub-screen', () => {
-    const tree = render();
-
-    act(() => {
-      buttonByLabel(tree, 'Rhythm').props.onPress();
-    });
-
-    expect(mockPush).toHaveBeenCalledWith('/notification-rhythm');
-  });
-
   it('should default the Birthdays row to On for a fresh install (no stored value)', () => {
     const tree = render();
 
@@ -104,5 +92,31 @@ describe('Settings ▸ Notifications section', () => {
     const onLabel = birthdays.findAll((n) => n.props.children === 'On');
 
     expect(onLabel.length).toBeGreaterThan(0);
+  });
+
+  it('should no longer surface a standalone Rhythm notification row', () => {
+    const tree = render();
+
+    const rhythmRows = tree.root.findAll(
+      (n) => n.props.accessibilityRole === 'button' && n.props.accessibilityLabel === 'Rhythm',
+    );
+
+    expect(rhythmRows).toHaveLength(0);
+  });
+
+  it('should relocate the Reach-out rhythm editor into the section', () => {
+    const tree = render();
+
+    const heading = tree.root.findAll((n) => n.props.children === 'Reach-out rhythm');
+
+    expect(heading.length).toBeGreaterThan(0);
+  });
+
+  it('should relocate the Pause toggle into the section as an accessible row', () => {
+    const tree = render();
+
+    const pause = buttonByLabel(tree, 'Pause for a while');
+
+    expect(pause.props.accessibilityRole).toBe('button');
   });
 });

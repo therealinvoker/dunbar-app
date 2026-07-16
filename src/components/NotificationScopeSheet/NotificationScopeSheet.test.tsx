@@ -45,18 +45,18 @@ function render(): TestRenderer.ReactTestRenderer {
     tree = TestRenderer.create(
       <SafeAreaProvider initialMetrics={metrics}>
         <NotificationScopeSheet
-          eyebrow="Rhythm"
-          headline="Rhythm reminders"
-          subhead="Which circles count toward your daily catch-up nudge, and when."
+          eyebrow="Birthdays"
+          headline="Birthday reminders"
+          subhead="A morning nudge on a friend's birthday — which circles, and when."
           enabledSetting="test_enabled"
           enabledDefault={false}
-          enableTitle="Rhythm reminders"
-          enableSub="An evening nudge when people are due for a catch-up"
-          permissionLabel="rhythm reminders"
+          enableTitle="Birthday reminders"
+          enableSub="A morning nudge on a friend's birthday"
+          permissionLabel="birthday reminders"
           hourSetting="test_hour"
           scopeSetting="test_scope"
           defaultHour={18}
-          scopeLabelPrefix="Rhythm reminders"
+          scopeLabelPrefix="Birthday reminders"
           onChange={onChange}
         />
       </SafeAreaProvider>,
@@ -84,7 +84,7 @@ describe('NotificationScopeSheet', () => {
   it('should reflect the master enable state from its setting default', () => {
     const tree = render();
 
-    const master = switchByLabel(tree, 'Rhythm reminders');
+    const master = switchByLabel(tree, 'Birthday reminders');
 
     expect(master.props.accessibilityState.checked).toBe(false);
   });
@@ -93,7 +93,7 @@ describe('NotificationScopeSheet', () => {
     const tree = render();
 
     await act(async () => {
-      switchByLabel(tree, 'Rhythm reminders').props.onPress();
+      switchByLabel(tree, 'Birthday reminders').props.onPress();
     });
 
     expect(mockRequestPermission).toHaveBeenCalled();
@@ -106,7 +106,7 @@ describe('NotificationScopeSheet', () => {
     const tree = render();
 
     await act(async () => {
-      switchByLabel(tree, 'Rhythm reminders').props.onPress();
+      switchByLabel(tree, 'Birthday reminders').props.onPress();
     });
 
     expect(mockSetSetting).not.toHaveBeenCalled();
@@ -116,8 +116,8 @@ describe('NotificationScopeSheet', () => {
   it('should default every ring on and Network off in the scope toggles', () => {
     const tree = render();
 
-    const inner = switchByLabel(tree, 'Rhythm reminders for Inner');
-    const network = switchByLabel(tree, 'Rhythm reminders for Network');
+    const inner = switchByLabel(tree, 'Birthday reminders for Inner');
+    const network = switchByLabel(tree, 'Birthday reminders for Network');
 
     expect(inner.props.accessibilityState.checked).toBe(true);
     expect(network.props.accessibilityState.checked).toBe(false);
@@ -137,7 +137,7 @@ describe('NotificationScopeSheet', () => {
     const tree = render();
 
     act(() => {
-      switchByLabel(tree, 'Rhythm reminders for Network').props.onPress();
+      switchByLabel(tree, 'Birthday reminders for Network').props.onPress();
     });
 
     expect(onChange).toHaveBeenCalled();

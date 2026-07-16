@@ -32,7 +32,7 @@ type Props = {
   subhead: string;
   /** Settings key holding the master enable flag for this category. */
   enabledSetting: string;
-  /** Enable value used when nothing is stored (Birthdays default on, Rhythm off). */
+  /** Enable value used when nothing is stored (Birthdays default on). */
   enabledDefault: boolean;
   /** Row title for the master toggle, e.g. "Birthday reminders". */
   enableTitle: string;
@@ -54,9 +54,10 @@ type Props = {
 
 /**
  * Shared bottom-sheet body for a reminder category's per-circle selection: the
- * reminder-time chips plus the per-circle scope toggles. Both the Birthday and
- * Rhythm sub-screens render this with their own settings keys so the two stay in
- * lock-step. Dismissible via the shared `SheetHeader` (grabber + Close).
+ * reminder-time chips plus the per-circle scope toggles. The Birthday sub-screen
+ * renders this with its own settings keys; kept generic so any future reminder
+ * category can reuse it. Dismissible via the shared `SheetHeader` (grabber +
+ * Close).
  */
 export function NotificationScopeSheet({
   eyebrow,

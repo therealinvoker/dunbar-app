@@ -4,7 +4,6 @@ import {
   NEW_CONTACTS_TAP_ROUTE,
   NUDGE_TAP_ROUTE,
   personIdFromBirthdayNotificationId,
-  RHYTHM_REMINDER_ID,
   routeForNotificationResponse,
   WEEKLY_NEW_CONTACTS_ID,
 } from './notification-routing';
@@ -34,15 +33,6 @@ describe('routeForNotificationResponse', () => {
     });
 
     expect(route).toBe('/person/contact_42');
-  });
-
-  it('should route the grouped rhythm reminder to the Today tab', () => {
-    const route = routeForNotificationResponse({
-      notification: { request: { identifier: RHYTHM_REMINDER_ID } },
-    });
-
-    expect(route).toBe(NUDGE_TAP_ROUTE);
-    expect(route).toBe('/(tabs)/today');
   });
 
   it('should return null when there is no response', () => {

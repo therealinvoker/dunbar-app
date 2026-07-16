@@ -3,7 +3,6 @@ import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
 import { syncBirthdayNotifications } from '@/lib/birthday-notifications';
-import { syncRhythmNotifications } from '@/lib/rhythm-notifications';
 
 import Notifications from './notifications';
 
@@ -21,18 +20,12 @@ jest.mock('@/lib/birthday-notifications', () => ({
   syncBirthdayNotifications: jest.fn(() => Promise.resolve(true)),
 }));
 
-jest.mock('@/lib/rhythm-notifications', () => ({
-  RHYTHM_ENABLED_SETTING: 'rhythm_reminders_enabled',
-  syncRhythmNotifications: jest.fn(() => Promise.resolve(true)),
-}));
-
 jest.mock('@/lib/notifications', () => ({
   requestNotificationPermission: jest.fn(() => Promise.resolve(true)),
 }));
 
 const settingsMap: Record<string, string | undefined> = {
   birthday_reminders_enabled: '1',
-  rhythm_reminders_enabled: '0',
 };
 jest.mock('@/hooks/use-dunbar-data', () => ({
   useSetting: (key: string) => settingsMap[key],
@@ -71,20 +64,16 @@ const buttonByLabel = (
 describe('Notifications hub screen', () => {
   beforeEach(() => {
     (syncBirthdayNotifications as jest.Mock).mockClear();
-    (syncRhythmNotifications as jest.Mock).mockClear();
     mockPush.mockClear();
     settingsMap.birthday_reminders_enabled = '1';
-    settingsMap.rhythm_reminders_enabled = '0';
   });
 
-  it('should render both category master switches reflecting their enabled state', () => {
+  it('should render the birthday category master switch reflecting its enabled state', () => {
     const tree = render();
 
     const birthday = switchByLabel(tree, 'Birthday reminders');
-    const rhythm = switchByLabel(tree, 'Rhythm reminders');
 
     expect(birthday.props.accessibilityState).toEqual({ checked: true, disabled: false });
-    expect(rhythm.props.accessibilityState).toEqual({ checked: false, disabled: false });
   });
 
   it('should show the birthday disclosure button only while birthdays are enabled', () => {
@@ -93,14 +82,6 @@ describe('Notifications hub screen', () => {
     const disclosure = buttonByLabel(tree, 'Choose birthday circles and time');
 
     expect(disclosure.length).toBeGreaterThan(0);
-  });
-
-  it('should hide the rhythm disclosure button while rhythm reminders are off', () => {
-    const tree = render();
-
-    const disclosure = buttonByLabel(tree, 'Choose rhythm circles and time');
-
-    expect(disclosure).toHaveLength(0);
   });
 
   it('should open the birthday sub-screen when its disclosure is tapped', () => {
@@ -113,27 +94,15 @@ describe('Notifications hub screen', () => {
     expect(mockPush).toHaveBeenCalledWith('/notification-birthdays');
   });
 
-  it('should open the rhythm sub-screen when its disclosure is tapped', () => {
-    settingsMap.rhythm_reminders_enabled = '1';
-
-    const tree = render();
-
-    act(() => {
-      buttonByLabel(tree, 'Choose rhythm circles and time')[0]!.props.onPress();
-    });
-
-    expect(mockPush).toHaveBeenCalledWith('/notification-rhythm');
-  });
-
-  it('should reschedule rhythm reminders when the rhythm master is enabled', async () => {
-    settingsMap.rhythm_reminders_enabled = '0';
+  it('should reschedule birthday reminders when the birthday master is toggled', async () => {
+    settingsMap.birthday_reminders_enabled = '0';
 
     const tree = render();
 
     await act(async () => {
-      switchByLabel(tree, 'Rhythm reminders').props.onPress();
+      switchByLabel(tree, 'Birthday reminders').props.onPress();
     });
 
-    expect(syncRhythmNotifications).toHaveBeenCalled();
+    expect(syncBirthdayNotifications).toHaveBeenCalled();
   });
 });
