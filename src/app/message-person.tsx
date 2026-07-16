@@ -290,10 +290,10 @@ export default function MessagePerson() {
           onPress={send}
           disabled={!canSend}
           accessibilityRole="button"
-          accessibilityLabel={isEmail ? 'Send email' : 'Send message'}
+          accessibilityLabel={isEmail ? 'Preview email' : 'Preview message'}
           accessibilityState={{ disabled: !canSend }}
           style={[styles.sendBtn, !canSend && styles.sendBtnDisabled]}>
-          <Body style={styles.sendBtnText}>Send</Body>
+          <Body style={styles.sendBtnText}>Preview</Body>
         </Pressable>
       </Screen>
 

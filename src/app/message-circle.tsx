@@ -363,9 +363,7 @@ export default function MessageCircle() {
               disabled={!canStart}
               accessibilityRole="button"
               style={[styles.startBtn, !canStart && styles.startBtnDisabled]}>
-              <Body style={styles.startBtnText}>
-                Start · {summary.reachable} {summary.reachable === 1 ? 'message' : 'messages'}
-              </Body>
+              <Body style={styles.startBtnText}>Preview</Body>
             </Pressable>
           </>
         ) : phase === 'running' ? (

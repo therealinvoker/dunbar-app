@@ -143,10 +143,10 @@ describe('MessagePerson', () => {
     expect(mockStarterPicker.props?.visible).toBe(false);
   });
 
-  it('should text the composed message via SMS when Send is tapped', async () => {
+  it('should text the composed message via SMS when Preview is tapped', async () => {
     const tree = render();
 
-    const send = byLabel(tree, 'Send message');
+    const send = byLabel(tree, 'Preview message');
     await act(async () => {
       send!.props.onPress();
     });
@@ -166,7 +166,7 @@ describe('MessagePerson', () => {
       subject.props.onChangeText('Hello');
     });
 
-    const send = byLabel(tree, 'Send email');
+    const send = byLabel(tree, 'Preview email');
     await act(async () => {
       send!.props.onPress();
     });
