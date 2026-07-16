@@ -45,7 +45,7 @@ export default function PersonDetail() {
   const { value: person, loading: personLoading } = usePersonStatus(id);
   const pendingRequests = useInfoRequestsForPerson(id).filter((r) => r.status === 'pending');
   const displayName = useDisplayName();
-  const { reachOut, reachOutStarter, reachOutMenu, dialog } = useReachOut(person);
+  const { reachOut, reachOutCompose, dialog } = useReachOut(person);
   // The Assistant launcher: single-contact request for this person (the user
   // picks which fields to ask for). Handles the first-run explanation + the
   // name prompt before opening `/request-info`.
@@ -414,7 +414,7 @@ export default function PersonDetail() {
           variant="outline"
           style={styles.action}
           onPress={() => reachOut('text')}
-          onLongPress={() => reachOutMenu('text')}
+          onLongPress={() => reachOutCompose('text')}
         />
         <Button
           label="Call"
@@ -427,7 +427,7 @@ export default function PersonDetail() {
           variant="outline"
           style={styles.action}
           onPress={() => reachOut('email')}
-          onLongPress={() => reachOutMenu('email')}
+          onLongPress={() => reachOutCompose('email')}
         />
         <Button
           label="Meeting"
@@ -436,14 +436,6 @@ export default function PersonDetail() {
           onPress={() => addTouchpoint(person.id, 'plan')}
         />
       </View>
-
-      <Pressable
-        onPress={() => reachOutStarter()}
-        accessibilityRole="button"
-        accessibilityLabel={`Pick a conversation starter for ${displayName(person.name)}`}
-        style={styles.starterBtn}>
-        <Body style={styles.starterBtnText}>Conversation starter</Body>
-      </Pressable>
 
       <Eyebrow style={styles.sectionLabel}>Recent touchpoints</Eyebrow>
       <Card padded={false}>
@@ -812,20 +804,6 @@ const makeStyles = (c: Palette) =>
   action: {
     flex: 1,
     paddingVertical: 12,
-  },
-  starterBtn: {
-    alignItems: 'center',
-    marginTop: Spacing.md,
-    paddingVertical: 13,
-    borderRadius: Radius.md,
-    borderWidth: 1,
-    borderColor: c.accentSoft,
-    backgroundColor: c.accentWash,
-  },
-  starterBtnText: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: c.accent,
   },
   removeBtn: {
     alignItems: 'center',

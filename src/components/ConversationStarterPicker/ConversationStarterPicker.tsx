@@ -170,11 +170,17 @@ const makeStyles = (c: Palette) =>
       flexGrow: 0,
     },
     tabs: {
+      // Center the pills on the cross axis and give the row real vertical
+      // breathing room so the tallest (selected) pill is never clipped top or
+      // bottom as the row scrolls horizontally.
+      alignItems: 'center',
       gap: 8,
-      paddingVertical: 4,
+      paddingVertical: 8,
       paddingRight: Spacing.lg,
     },
     tab: {
+      justifyContent: 'center',
+      minHeight: 36,
       paddingHorizontal: 14,
       paddingVertical: 8,
       borderRadius: Radius.pill,
@@ -188,6 +194,9 @@ const makeStyles = (c: Palette) =>
     },
     tabText: {
       fontSize: 13,
+      // Constrain the line box to the label so the inherited Body line-height
+      // (22) can't push the glyphs past the pill's padding.
+      lineHeight: 18,
       fontWeight: '600',
       color: c.muted,
     },

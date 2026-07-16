@@ -5,46 +5,76 @@ import { useState } from 'react';
 import { Alert, Image, Linking, Pressable, StyleSheet, TextInput, View } from 'react-native';
 
 import { Avatar } from '@/components/Avatar';
+import { ConversationStarterPicker } from '@/components/ConversationStarterPicker';
 import { Grabber } from '@/components/Grabber';
 import { Screen } from '@/components/Screen';
 import { Body, Eyebrow, Muted, Title } from '@/components/Text';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
 import { addTouchpoint } from '@/data/repository';
 import { usePerson } from '@/hooks/use-dunbar-data';
+import { useEmailComposer } from '@/hooks/use-email-composer';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { getOrCreateAnonId } from '@/lib/analytics';
 import { prepareImageAttachment, resolveAttachmentNaming, toSmsAttachments } from '@/lib/attachment';
 import { SMS_ATTACHMENTS_SUPPORTED, smsResultCountsAsSent } from '@/lib/composer-result';
+import { personalizeStarter } from '@/lib/conversation-starters';
+import { emailOutcomeCountsAsSent } from '@/lib/email-client';
 import { buildInviteUrl, inviteMessage } from '@/lib/invite';
+import { defaultReachOutMessage } from '@/lib/reach-out-message';
+
+/** The channels this single-recipient composer can send through. */
+type ComposeChannel = 'text' | 'email';
 
 /**
- * A photo chosen for the message, already prepared for the SMS attachment API:
- * `uri` is a stable, readable `file://` copy and `mimeType` / `filename` are
- * guaranteed consistent. `displayName` is the original picker name, kept only
+ * A photo chosen for the message, already prepared for the SMS / Mail attachment
+ * APIs: `uri` is a stable, readable `file://` copy and `mimeType` / `filename`
+ * are guaranteed consistent. `displayName` is the original picker name, kept only
  * for the on-screen label. Mirrors the "Message all" composer's PhotoAsset.
  */
 type PhotoAsset = { uri: string; mimeType: string; filename: string; displayName?: string | null };
 
 /**
- * Single-contact "pre-text" compose sheet: write a message and optionally
- * PRE-attach a photo, then hand off to the native iOS Messages sheet already
- * filled with that body + attachment. This exists because the native SMS sheet
- * disables the "+" button, so an attachment can only be pre-filled by the app.
- * Reached from the "Text" reach-out action once a phone number is on file.
+ * Single-contact in-app compose sheet — the individual mirror of the "Message
+ * all" composer. Opened from a Text OR Email reach-out long-press (and the Today
+ * card compose), it pre-fills the standard reach-out message (editable), offers
+ * an inline conversation-starter chip and an Invite chip, and optionally
+ * PRE-attaches a photo before handing off to the native composer.
+ *
+ * Text sends through the iOS Messages sheet (via expo-sms, which can carry a
+ * pre-attached photo the native sheet's disabled "+" can't). Email routes
+ * through the user's chosen email app (`composeEmail`), preserving the shared
+ * first-run email-client picker. This screen owns the send + touchpoint logging.
  */
 export default function MessagePerson() {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
   const router = useRouter();
   const displayName = useDisplayName();
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, channel: channelParam } = useLocalSearchParams<{ id: string; channel?: string }>();
   const person = usePerson(id);
+  // Routes email sends through the user's chosen email app (first-run picker
+  // fires on the first send), with a system/mailto: fallback.
+  const { composeEmail, picker: emailClientPicker } = useEmailComposer();
+
+  // Default to text (matches the Today-card compose, which passes no channel).
+  const channel: ComposeChannel = channelParam === 'email' ? 'email' : 'text';
+  const isEmail = channel === 'email';
 
   const [message, setMessage] = useState('');
+  const [subject, setSubject] = useState('');
   const [image, setImage] = useState<PhotoAsset | null>(null);
+  const [starterVisible, setStarterVisible] = useState(false);
   // Guards against double-taps while the availability probe / composer resolves.
   const [sending, setSending] = useState(false);
+  // Pre-fill the standard reach-out message once the person resolves. Done at
+  // render time (guarded by a one-shot flag) rather than in an effect, matching
+  // the app's pattern and avoiding a setState-in-effect cascade.
+  const [hydrated, setHydrated] = useState(false);
+  if (person && !hydrated) {
+    setHydrated(true);
+    setMessage(defaultReachOutMessage(person.name));
+  }
 
   // Drop the referral-tagged invite link + blurb into the message, ready to
   // send (append if they've already typed something).
@@ -54,9 +84,18 @@ export default function MessagePerson() {
     setMessage((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${invite}` : invite));
   };
 
+  // A picked starter becomes the message body (personalized to this person's
+  // first name). The compose sheet is for a single recipient, so we resolve the
+  // token up front rather than keeping it for per-recipient send like Message-all.
+  const applyStarter = (template: string) => {
+    setStarterVisible(false);
+    if (person) setMessage(personalizeStarter(template, person.name));
+  };
+
   if (!person) {
     return (
       <Screen scroll={false}>
+        <Grabber />
         <Body>Person not found.</Body>
       </Screen>
     );
@@ -83,16 +122,41 @@ export default function MessagePerson() {
     }
   };
 
-  // A real Send logs the touchpoint (matching the reach-out hook) and dismisses.
+  // A real Send / launched hand-off logs the touchpoint (matching the reach-out
+  // hook) and dismisses.
   const finishSent = () => {
-    void addTouchpoint(person.id, 'text');
+    void addTouchpoint(person.id, channel);
     router.back();
   };
 
-  const send = async () => {
-    if (!person.phone || sending) return;
-    setSending(true);
+  const sendEmail = async () => {
+    if (!person.email) return;
+    // The chosen email app opens (Apple Mail via the composer, others via their
+    // compose deep link). A launched deep link can't report a real send, so a
+    // successful hand-off ('opened') counts as a reach-out. Attachments ride
+    // along only on the Apple/system composer path.
+    const result = await composeEmail({
+      to: person.email,
+      subject: subject.trim() || undefined,
+      body: message,
+      attachments: image ? [image.uri] : undefined,
+    });
+    // A dismissed first-run picker resolves null — leave the sheet open.
+    if (!result) {
+      setSending(false);
+      return;
+    }
+    if (result.outcome === 'unavailable') {
+      Alert.alert("Email isn't available here", 'Try this on a real device.');
+      setSending(false);
+      return;
+    }
+    if (emailOutcomeCountsAsSent(result.outcome)) finishSent();
+    else setSending(false);
+  };
 
+  const sendText = async () => {
+    if (!person.phone) return;
     const available = await SMS.isAvailableAsync().catch(() => false);
     // Where the composer isn't available (e.g. the iOS Simulator), degrade
     // gracefully to the sms: URL scheme, mirroring the reach-out hook. The URL
@@ -122,7 +186,20 @@ export default function MessagePerson() {
     else setSending(false);
   };
 
-  const canSend = !!person.phone && !sending;
+  const send = async () => {
+    if (sending) return;
+    if (isEmail ? !person.email : !person.phone) return;
+    setSending(true);
+    if (isEmail) await sendEmail();
+    else await sendText();
+  };
+
+  // SMS attachments are iOS-only (see composer-result.ts); Mail attachments work
+  // on every platform. Offer the photo field whenever the active channel can
+  // actually carry it.
+  const showPhoto = isEmail || SMS_ATTACHMENTS_SUPPORTED;
+  const hasDetail = isEmail ? !!person.email : !!person.phone;
+  const canSend = hasDetail && message.trim().length > 0 && !sending;
 
   return (
     <View style={styles.root}>
@@ -132,7 +209,7 @@ export default function MessagePerson() {
         <View style={styles.header}>
           <Avatar id={person.id} initials={person.initials} photoUri={person.photoUri} size={44} />
           <View style={styles.headerText}>
-            <Eyebrow>Message</Eyebrow>
+            <Eyebrow>{isEmail ? 'Email' : 'Message'}</Eyebrow>
             <Title style={styles.name} numberOfLines={1}>
               {displayName(person.name)}
             </Title>
@@ -141,14 +218,23 @@ export default function MessagePerson() {
 
         <View style={styles.field}>
           <View style={styles.labelRow}>
-            <Eyebrow style={styles.label}>Message</Eyebrow>
-            <Pressable
-              onPress={insertInvite}
-              hitSlop={8}
-              accessibilityRole="button"
-              accessibilityLabel="Insert an invite to Dunbar">
-              <Body style={styles.inviteLink}>＋ Invite</Body>
-            </Pressable>
+            <Eyebrow style={styles.label}>{isEmail ? 'Email' : 'Message'}</Eyebrow>
+            <View style={styles.chipRow}>
+              <Pressable
+                onPress={() => setStarterVisible(true)}
+                accessibilityRole="button"
+                accessibilityLabel="Pick a conversation starter"
+                style={styles.chip}>
+                <Body style={styles.chipText}>✦ Starter</Body>
+              </Pressable>
+              <Pressable
+                onPress={insertInvite}
+                accessibilityRole="button"
+                accessibilityLabel="Insert an invite to Dunbar"
+                style={styles.chip}>
+                <Body style={styles.chipText}>＋ Invite</Body>
+              </Pressable>
+            </View>
           </View>
           <TextInput
             value={message}
@@ -161,42 +247,64 @@ export default function MessagePerson() {
           />
         </View>
 
-        {/* SMS attachments are iOS-only (see composer-result.ts); omit the
-            field entirely rather than offer a photo that can't be sent. */}
-        {SMS_ATTACHMENTS_SUPPORTED && (
-        <View style={styles.field}>
-          <Eyebrow style={styles.label}>Photo</Eyebrow>
-          {image ? (
-            <View style={styles.photoRow}>
-              <Image source={{ uri: image.uri }} style={styles.thumb} />
-              <Muted style={styles.photoName} numberOfLines={1}>
-                {image.displayName ?? image.filename}
-              </Muted>
-              <Pressable
-                onPress={() => setImage(null)}
-                hitSlop={8}
-                accessibilityRole="button"
-                accessibilityLabel="Remove photo"
-                style={styles.removePhoto}>
-                <Body style={styles.removePhotoText}>✕</Body>
+        {isEmail ? (
+          <View style={styles.field}>
+            <Eyebrow style={styles.label}>Subject</Eyebrow>
+            <TextInput
+              value={subject}
+              onChangeText={setSubject}
+              placeholder="Optional email subject"
+              placeholderTextColor={c.faintest}
+              style={styles.input}
+            />
+          </View>
+        ) : null}
+
+        {showPhoto ? (
+          <View style={styles.field}>
+            <Eyebrow style={styles.label}>Photo</Eyebrow>
+            {image ? (
+              <View style={styles.photoRow}>
+                <Image source={{ uri: image.uri }} style={styles.thumb} />
+                <Muted style={styles.photoName} numberOfLines={1}>
+                  {image.displayName ?? image.filename}
+                </Muted>
+                <Pressable
+                  onPress={() => setImage(null)}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel="Remove photo"
+                  style={styles.removePhoto}>
+                  <Body style={styles.removePhotoText}>✕</Body>
+                </Pressable>
+              </View>
+            ) : (
+              <Pressable onPress={pickPhoto} style={styles.photoBtn} accessibilityRole="button">
+                <Body style={styles.photoBtnText}>Add photo</Body>
               </Pressable>
-            </View>
-          ) : (
-            <Pressable onPress={pickPhoto} style={styles.photoBtn} accessibilityRole="button">
-              <Body style={styles.photoBtnText}>Add photo</Body>
-            </Pressable>
-          )}
-        </View>
-        )}
+            )}
+          </View>
+        ) : null}
 
         <Pressable
           onPress={send}
           disabled={!canSend}
           accessibilityRole="button"
+          accessibilityLabel={isEmail ? 'Send email' : 'Send message'}
+          accessibilityState={{ disabled: !canSend }}
           style={[styles.sendBtn, !canSend && styles.sendBtnDisabled]}>
           <Body style={styles.sendBtnText}>Send</Body>
         </Pressable>
       </Screen>
+
+      <ConversationStarterPicker
+        visible={starterVisible}
+        previewName={person.name}
+        onSelect={applyStarter}
+        onCancel={() => setStarterVisible(false)}
+      />
+
+      {emailClientPicker}
     </View>
   );
 }
@@ -235,9 +343,22 @@ const makeStyles = (c: Palette) =>
     label: {
       fontSize: 11,
     },
-    inviteLink: {
-      fontSize: 12.5,
-      fontWeight: '700',
+    chipRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+    },
+    chip: {
+      paddingHorizontal: 11,
+      paddingVertical: 5,
+      borderRadius: Radius.pill,
+      borderWidth: 1,
+      borderColor: c.borderStrong,
+      backgroundColor: c.surface,
+    },
+    chipText: {
+      fontSize: 12,
+      fontWeight: '600',
       color: c.accent,
     },
     input: {

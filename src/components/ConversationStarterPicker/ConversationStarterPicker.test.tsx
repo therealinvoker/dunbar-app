@@ -1,5 +1,5 @@
 /// <reference types="jest" />
-import { ScrollView } from 'react-native';
+import { ScrollView, StyleSheet } from 'react-native';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
 import { FIRST_NAME_TOKEN } from '@/lib/broadcast';
@@ -87,6 +87,18 @@ describe('ConversationStarterPicker', () => {
     CONVERSATION_STARTER_CATEGORIES.forEach((category) => {
       expect(byLabel(tree, `${category.label} starters`)).toBeDefined();
     });
+  });
+
+  it('should give the horizontal category row vertical breathing room so pills are not clipped', () => {
+    const tree = render();
+
+    const horizontal = tree.root.findAllByType(ScrollView).filter((n) => n.props.horizontal)[0];
+    const contentStyle = StyleSheet.flatten(horizontal.props.contentContainerStyle);
+
+    // Pills are centered on the cross axis with real vertical padding, so the
+    // tallest (selected) pill renders fully rather than being cut off.
+    expect(contentStyle.alignItems).toBe('center');
+    expect(contentStyle.paddingVertical).toBeGreaterThanOrEqual(6);
   });
 
   it('should list the first category’s starters by default', () => {

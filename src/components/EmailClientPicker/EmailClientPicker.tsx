@@ -22,8 +22,7 @@ type Props = {
  * when it sends an email. Shown once the very first time an email send is
  * triggered (then remembered), and reopened from Settings ▸ Connections ▸ Email
  * to change the default. Mirrors the app's sheet chrome (`Grabber`, tap-outside
- * / Cancel to dismiss, slide-from-bottom) exactly like `ConversationStarterPicker`
- * / `ReachOutMenu`.
+ * / Cancel to dismiss, slide-from-bottom) exactly like `ConversationStarterPicker`.
  *
  * The full curated list is always shown: none of these mail schemes are declared
  * in `LSApplicationQueriesSchemes` (declaring them is a native change we avoid),

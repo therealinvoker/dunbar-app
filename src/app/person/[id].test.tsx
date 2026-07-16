@@ -48,16 +48,13 @@ jest.mock('@/data/repository', () => ({
 }));
 
 // Reach-out is exercised in its own hook test; here it's inert except for the
-// handlers whose wiring the screen owns (long-press → the channel options sheet).
+// handlers whose wiring the screen owns (long-press → the in-app compose sheet).
 const mockReachOut = jest.fn();
-const mockReachOutStarter = jest.fn();
-const mockReachOutMenu = jest.fn();
+const mockReachOutCompose = jest.fn();
 jest.mock('@/hooks/use-reach-out', () => ({
   useReachOut: () => ({
     reachOut: mockReachOut,
-    reachOutCompose: jest.fn(),
-    reachOutStarter: mockReachOutStarter,
-    reachOutMenu: mockReachOutMenu,
+    reachOutCompose: mockReachOutCompose,
     dialog: null,
   }),
 }));
@@ -268,8 +265,7 @@ const actionButton = (
 describe('PersonDetail reach-out long-press', () => {
   beforeEach(() => {
     mockReachOut.mockClear();
-    mockReachOutStarter.mockClear();
-    mockReachOutMenu.mockClear();
+    mockReachOutCompose.mockClear();
     jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
   });
 
@@ -277,7 +273,7 @@ describe('PersonDetail reach-out long-press', () => {
     jest.restoreAllMocks();
   });
 
-  it('should open the reach-out options sheet when the Text action is long-pressed', () => {
+  it('should open the in-app text composer when the Text action is long-pressed', () => {
     const tree = render();
 
     const textButton = actionButton(tree, 'Text');
@@ -285,11 +281,11 @@ describe('PersonDetail reach-out long-press', () => {
       textButton!.props.onLongPress();
     });
 
-    expect(mockReachOutMenu).toHaveBeenCalledWith('text');
+    expect(mockReachOutCompose).toHaveBeenCalledWith('text');
     expect(mockReachOut).not.toHaveBeenCalled();
   });
 
-  it('should open the reach-out options sheet when the Email action is long-pressed', () => {
+  it('should open the in-app email composer when the Email action is long-pressed', () => {
     const tree = render();
 
     const emailButton = actionButton(tree, 'Email');
@@ -297,22 +293,19 @@ describe('PersonDetail reach-out long-press', () => {
       emailButton!.props.onLongPress();
     });
 
-    expect(mockReachOutMenu).toHaveBeenCalledWith('email');
+    expect(mockReachOutCompose).toHaveBeenCalledWith('email');
   });
 
-  it('should keep the standalone Conversation starter button wired to reachOutStarter', () => {
+  it('should no longer render a standalone Conversation starter button', () => {
     const tree = render();
 
     const starter = tree.root.findAll(
       (n) =>
         typeof n.props.accessibilityLabel === 'string' &&
         n.props.accessibilityLabel.startsWith('Pick a conversation starter for'),
-    )[0];
-    act(() => {
-      starter.props.onPress();
-    });
+    );
 
-    expect(mockReachOutStarter).toHaveBeenCalledTimes(1);
+    expect(starter).toHaveLength(0);
   });
 });
 
