@@ -3,6 +3,7 @@ import { Component, type ErrorInfo, type ReactNode, useEffect, useMemo, useRef }
 import { Platform, StyleSheet, View, type ViewStyle } from 'react-native';
 
 import { type Palette } from '@/constants/theme';
+import { useColors } from '@/hooks/use-theme';
 import {
   FOCUSED_MARKER_ZINDEX,
   isUsableCoord,
@@ -76,6 +77,17 @@ const CAMERA_THROTTLE_MS = 80;
 /** Android animated-move duration; iOS `setCameraPosition` repositions instantly. */
 const CAMERA_ANIMATION_MS = 350;
 
+/**
+ * Marker id for the fallback (last-known / approximate) pin. Deliberately not a
+ * real place string, so a tap on it resolves to no meet-up (`focusIndexForPlace`
+ * returns -1) and is a safe no-op instead of scrubbing the timeline.
+ */
+export const LAST_KNOWN_MARKER_ID = '__dunbar_last_known__';
+/** Callout title for the fallback pin, marking it as approximate rather than live. */
+const LAST_KNOWN_MARKER_TITLE = 'Approximate location';
+/** SF Symbol used for the fallback pin (rendered + tinted by the patched expo-maps). */
+const LAST_KNOWN_SYSTEM_IMAGE = 'mappin.circle.fill';
+
 type CameraTarget = {
   coordinates: { latitude: number; longitude: number };
   zoom: number;
@@ -113,6 +125,7 @@ function WhereMapInner({
   followZoom,
   followFallback,
 }: WhereMapProps): React.ReactNode {
+  const c = useColors();
   const appleMapRef = useRef<AppleMapHandle>(null);
   const googleMapRef = useRef<GoogleMapHandle>(null);
   const lastMoveAtRef = useRef(0);
@@ -199,31 +212,60 @@ function WhereMapInner({
     [markers],
   );
 
+  // Fallback (last-known / approximate) pin. When the focused meet-up has no
+  // located pin to FOLLOW (virtual / TBD / not-yet-geocoded), the camera falls
+  // back to `followFallback` — mirror that exact branch here so we drop a pin at
+  // the same point the map recenters on. This is what keeps the map from being
+  // pin-less in the fallback case; it is tinted RED (via the danger token) so it
+  // reads as an approximate last-known location, not a live meet-up place.
+  const followingLocated = !!followMarker && isUsableCoord(followMarker.lat, followMarker.lng);
+  const fallbackPin =
+    !followingLocated && followFallback ? followFallback.coordinates : undefined;
+
   if (Platform.OS === 'ios' && expoMaps?.AppleMaps?.View) {
     const AppleMapsView = expoMaps.AppleMaps.View;
     const colorScheme = expoMaps.AppleMaps.MapColorScheme?.AUTOMATIC;
-    // Icons load async on the first frame; until BOTH are ready render no pins (the
-    // map still shows) so a marker never falls back to a default box even briefly.
+    // Icons load async on the first frame; until BOTH are ready render no PNG pins
+    // (the map still shows) so a marker never falls back to a default box even
+    // briefly. The fallback red pin uses an SF Symbol (no PNG), so it is added
+    // independently of `pinsReady` and always shows in the fallback case.
     const pinsReady = Boolean(basePinIcon) && Boolean(focusedPinIcon);
-    const appleAnnotations = pinsReady
-      ? [
-          ...baseMarkers.map((m) => ({
-            id: m.location,
-            title: m.location,
-            coordinates: { latitude: m.lat, longitude: m.lng },
-            icon: basePinIcon,
-            focused: false,
-          })),
-          // Focused pin LAST → composites above overlapping neighbors.
-          ...focusedMarkers.map((m) => ({
-            id: m.location,
-            title: m.location,
-            coordinates: { latitude: m.lat, longitude: m.lng },
-            icon: focusedPinIcon,
-            focused: true,
-          })),
-        ]
-      : [];
+    const appleAnnotations = [
+      ...(pinsReady
+        ? [
+            ...baseMarkers.map((m) => ({
+              id: m.location,
+              title: m.location,
+              coordinates: { latitude: m.lat, longitude: m.lng },
+              icon: basePinIcon,
+              focused: false,
+            })),
+            // Focused pin LAST → composites above overlapping neighbors.
+            ...focusedMarkers.map((m) => ({
+              id: m.location,
+              title: m.location,
+              coordinates: { latitude: m.lat, longitude: m.lng },
+              icon: focusedPinIcon,
+              focused: true,
+            })),
+          ]
+        : []),
+      // Red last-known pin, rendered via the patched expo-maps `systemImage` +
+      // `tintColor` annotation API (no `icon` → the Swift draws the tinted SF
+      // Symbol). `focused: true` draws it last so it sits above the base pins.
+      ...(fallbackPin
+        ? [
+            {
+              id: LAST_KNOWN_MARKER_ID,
+              title: LAST_KNOWN_MARKER_TITLE,
+              coordinates: fallbackPin,
+              systemImage: LAST_KNOWN_SYSTEM_IMAGE,
+              tintColor: c.danger,
+              focused: true,
+            },
+          ]
+        : []),
+    ];
     return (
       <AppleMapsView
         ref={appleMapRef}
@@ -256,12 +298,29 @@ function WhereMapInner({
         colorScheme={colorScheme}
         properties={{ isMyLocationEnabled: false }}
         uiSettings={{ myLocationButtonEnabled: false }}
-        markers={markers.map((m) => ({
-          id: m.location,
-          title: m.location,
-          coordinates: { latitude: m.lat, longitude: m.lng },
-          zIndex: m.focused ? FOCUSED_MARKER_ZINDEX : 0,
-        }))}
+        markers={[
+          ...markers.map((m) => ({
+            id: m.location,
+            title: m.location,
+            coordinates: { latitude: m.lat, longitude: m.lng },
+            zIndex: m.focused ? FOCUSED_MARKER_ZINDEX : 0,
+          })),
+          // Fallback (last-known) pin so the map isn't pin-less in the fallback
+          // case. GoogleMapsMarker exposes no JS color/tint prop (its stock marker
+          // is already red; a custom red tint would need a native/custom-icon
+          // change, out of OTA scope), so this matches the iOS red pin as closely
+          // as the current API allows. Lifted above the rest via the focused zIndex.
+          ...(fallbackPin
+            ? [
+                {
+                  id: LAST_KNOWN_MARKER_ID,
+                  title: LAST_KNOWN_MARKER_TITLE,
+                  coordinates: fallbackPin,
+                  zIndex: FOCUSED_MARKER_ZINDEX,
+                },
+              ]
+            : []),
+        ]}
         onMarkerClick={(e: { id?: string; title?: string }) =>
           handleMarkerClick(e.id ?? e.title ?? '')
         }
