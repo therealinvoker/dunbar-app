@@ -11,6 +11,7 @@ import { seedIfNeeded } from '@/data/seed';
 import { loadNameOrderSync } from '@/hooks/use-name-order';
 import { incrementAppRunCount, loadAppRunCountSync } from '@/hooks/use-onboarding-hints';
 import { loadCircleThemeSync, loadThemePrefSync } from '@/hooks/use-theme';
+import { loadUserDisplayNameSync } from '@/hooks/use-user-display-name';
 
 let initialized = false;
 
@@ -49,6 +50,7 @@ export function initDatabaseSync(): void {
   loadThemePrefSync();
   loadCircleThemeSync();
   loadNameOrderSync();
+  loadUserDisplayNameSync();
   // Cold start: bump the persisted launch counter exactly once. Guarded by
   // `initialized` above, so a re-entrant init (e.g. from calendar-sync) can't
   // double-count. First-run hints replay while this stays within the window.
@@ -70,6 +72,7 @@ export function resetDatabaseSync(): void {
   loadThemePrefSync();
   loadCircleThemeSync();
   loadNameOrderSync();
+  loadUserDisplayNameSync();
   // Reset returns the app to its first-run state: the settings table (and thus
   // the run counter) was just dropped, so reload the now-zero count WITHOUT
   // incrementing — this isn't a fresh cold start, and incrementing here would

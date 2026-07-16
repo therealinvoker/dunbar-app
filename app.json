@@ -143,7 +143,10 @@
       "router": {},
       "eas": {
         "projectId": "ac60ac08-22f5-4dce-bcd1-db4be6d31408"
-      }
+      },
+      "friendUpdateBaseUrl": "https://thedunbar.app",
+      "mintApiSecret": "",
+      "friendUpdateNote": "Information-assistant backend config. mintApiSecret stays an EMPTY STRING until the Cloudflare backend is live; while empty the app composes+sends friend-update links and tracks requests locally but makes NO server calls (mint/poll/purge are dormant). Set mintApiSecret (and, if the host changes, friendUpdateBaseUrl) then ship an OTA update to activate the round-trip."
     }
   }
 }

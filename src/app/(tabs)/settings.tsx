@@ -39,6 +39,7 @@ import {
   useThemedStyles,
   useThemePref,
 } from '@/hooks/use-theme';
+import { useUserDisplayName } from '@/hooks/use-user-display-name';
 import { isBirthdayEnabled } from '@/lib/birthdays';
 import { syncDailyNudge } from '@/lib/notifications';
 import { isRhythmNudgeOn, pausedValueForRhythmNudge, RHYTHM_NUDGE_SETTING } from '@/lib/rhythm-nudge';
@@ -401,6 +402,11 @@ export default function Settings() {
 
   const [featureRequestOpen, setFeatureRequestOpen] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
+
+  // The user's own display name, used to sign the "information assistant"
+  // outreach templates. Empty until they set it.
+  const { name: userDisplayName, setName: setUserDisplayName } = useUserDisplayName();
 
   // Cadence is governed by the per-circle rhythm now; nudges run unless paused.
   // The "Rhythm Nudge" toggle (inside the Reach-out rhythm card) writes this
@@ -435,6 +441,11 @@ export default function Settings() {
       app_version: Constants.expoConfig?.version,
     });
     Alert.alert('Thanks!', 'Thanks — your request was sent.');
+  };
+
+  const submitProfileName = (text: string) => {
+    setProfileOpen(false);
+    setUserDisplayName(text);
   };
 
   const comingSoon = () =>
@@ -496,6 +507,30 @@ export default function Settings() {
             </Card>
           </Pressable>
         </TourAnchor>
+
+        <Eyebrow style={styles.sectionLabel}>Profile</Eyebrow>
+        <SettingsGroup
+          rows={[
+            {
+              title: 'Your name',
+              sub: 'Used when Dunbar reaches out to your friends for you',
+              value: userDisplayName || 'Add',
+              onPress: () => setProfileOpen(true),
+              accessibilityLabel: 'Edit your name',
+            },
+          ]}
+        />
+
+        <Eyebrow style={styles.sectionLabel}>Tools</Eyebrow>
+        <SettingsGroup
+          rows={[
+            {
+              title: 'Request info from a circle',
+              sub: 'Ask a circle to share their address, birthday, email or phone',
+              onPress: () => router.push('/request-info'),
+            },
+          ]}
+        />
 
         <TourAnchor id="data" active={tourRunning && activeAnchor === 'data'} onMeasure={measureAnchor}>
           <Eyebrow style={styles.sectionLabel}>Your data</Eyebrow>
@@ -614,6 +649,18 @@ export default function Settings() {
           multiline
           onCancel={() => setFeatureRequestOpen(false)}
           onSubmit={submitFeatureRequest}
+        />
+
+        <InputDialog
+          visible={profileOpen}
+          title="Your name"
+          message="This is how Dunbar signs the messages it sends your friends on your behalf."
+          placeholder="e.g. Alex Rivera"
+          initialValue={userDisplayName}
+          submitLabel="Save"
+          autoCapitalize="words"
+          onCancel={() => setProfileOpen(false)}
+          onSubmit={submitProfileName}
         />
 
         <InvitePicker visible={inviteOpen} onClose={() => setInviteOpen(false)} />

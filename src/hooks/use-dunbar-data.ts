@@ -12,6 +12,7 @@ import {
   listBirthdayPeople,
   listCalendarMeetups,
   listDrifting,
+  listInfoRequests,
   listInteractionsByYearData,
   listNewFriends,
   listNewPeople,
@@ -25,7 +26,7 @@ import {
 import { getConnectionOverlap } from '@/data/connection-insights';
 import { getVersion, subscribe } from '@/data/store';
 import type { PlaceCoordRow } from '@/data/schema';
-import type { NewFriend, Person } from '@/data/types';
+import type { InfoRequest, NewFriend, Person } from '@/data/types';
 import {
   selectUpcomingBirthdayContacts,
   type UpcomingBirthdayContact,
@@ -181,6 +182,28 @@ export function useNewPeople(): Person[] {
 
 export function useSetting(key: string): string | undefined {
   return useDbValue(() => getSetting(key), undefined, [key]);
+}
+
+const NO_INFO_REQUESTS: InfoRequest[] = [];
+/**
+ * Pending "information assistant" requests, optionally scoped to one person.
+ * Reactive to the foreground pull applying answers so a request drops off the
+ * pending list once the friend responds. Newest first.
+ */
+export function usePendingInfoRequests(personId?: string): InfoRequest[] {
+  return useDbValue(
+    () => listInfoRequests({ personId, status: 'pending' }),
+    NO_INFO_REQUESTS,
+    [personId],
+  );
+}
+
+/**
+ * Every info request (pending + received) for one person, newest first — drives
+ * the small pending-request status line on the person detail screen.
+ */
+export function useInfoRequestsForPerson(personId: string): InfoRequest[] {
+  return useDbValue(() => listInfoRequests({ personId }), NO_INFO_REQUESTS, [personId]);
 }
 
 /**

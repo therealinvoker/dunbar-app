@@ -39,6 +39,8 @@ export const people = sqliteTable('people', {
   noteTone: text('note_tone').$type<'warm' | 'calm'>(),
   /** user-authored freeform note about this contact (imported from the device card or edited in-app) */
   contactNote: text('contact_note'),
+  /** postal/mailing address (net-new, user-editable on the person detail screen); null when unknown */
+  mailingAddress: text('mailing_address'),
   /** birthday month (1-12, human-indexed), when known from the device contact card */
   birthdayMonth: integer('birthday_month'),
   /** birthday day of month (1-31), when known from the device contact card */
@@ -169,6 +171,36 @@ export const circles = sqliteTable('circles', {
   createdAt: integer('created_at').notNull(),
 });
 
+/**
+ * Outbound "information assistant" requests: one row per friend we've asked to
+ * share/confirm a field (mailing address, birthday, email, phone). The token is
+ * the app-generated, single-use, URL-safe id embedded in the friend-update link
+ * (`https://thedunbar.app/friend-update/<token>`) and is the server-side key for
+ * minting the request, polling for an answer, and purging the server copy once
+ * the app has applied it. `fieldsJson` is a JSON `string[]` of canonical field
+ * keys; `answerJson` holds the friend's submitted values once `status` flips to
+ * `received`.
+ */
+export const infoRequests = sqliteTable('info_requests', {
+  id: text('id').primaryKey(),
+  personId: text('person_id').notNull(),
+  /** app-generated, URL-safe, single-use token embedded in the friend-update link */
+  token: text('token').notNull().unique(),
+  /** JSON-encoded array of canonical field keys requested (mailing_address | birthday | email | phone) */
+  fieldsJson: text('fields_json').notNull(),
+  /** which composer the request was sent through */
+  medium: text('medium').$type<'text' | 'email'>().notNull(),
+  status: text('status').$type<'pending' | 'received'>().notNull().default('pending'),
+  /** epoch ms the request was created / the composer was opened */
+  sentAt: integer('sent_at').notNull(),
+  /** epoch ms the link/token stops being valid (~60 days out) */
+  expiresAt: integer('expires_at').notNull(),
+  /** epoch ms the friend's answer landed, once received; null while pending */
+  receivedAt: integer('received_at'),
+  /** JSON-encoded map of the friend's submitted answers, once received; null while pending */
+  answerJson: text('answer_json'),
+});
+
 export type PersonRow = typeof people.$inferSelect;
 export type PersonInsert = typeof people.$inferInsert;
 export type TouchpointRow = typeof touchpoints.$inferSelect;
@@ -183,3 +215,5 @@ export type DailySkipRow = typeof dailySkips.$inferSelect;
 export type DailySkipInsert = typeof dailySkips.$inferInsert;
 export type PlaceCoordRow = typeof placeCoords.$inferSelect;
 export type PlaceCoordInsert = typeof placeCoords.$inferInsert;
+export type InfoRequestRow = typeof infoRequests.$inferSelect;
+export type InfoRequestInsert = typeof infoRequests.$inferInsert;

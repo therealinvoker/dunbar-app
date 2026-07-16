@@ -2,6 +2,32 @@ import type { CircleKey } from '@/constants/theme';
 
 export type Cadence = 'Weekly' | 'Monthly' | 'Quarterly' | 'Yearly';
 
+/**
+ * Canonical field keys shared with the website backend for the "information
+ * assistant" flow. These exact strings travel in the friend-update link
+ * payload, the mint request, and the friend's submitted answers, so they must
+ * never drift from the backend spec.
+ */
+export type InfoField = 'mailing_address' | 'birthday' | 'email' | 'phone';
+
+/** Birthday value shape shared with the backend: month 1-12, day 1-31, year optional. */
+export type BirthdayValue = { month: number; day: number; year: number | null };
+
+/** An outbound info request (mirrors the `info_requests` row, decoded for app use). */
+export type InfoRequest = {
+  id: string;
+  personId: string;
+  token: string;
+  fields: InfoField[];
+  medium: 'text' | 'email';
+  status: 'pending' | 'received';
+  sentAt: number;
+  expiresAt: number;
+  receivedAt?: number;
+  /** the friend's submitted answers, keyed by canonical field key, once received */
+  answers?: Partial<Record<InfoField, unknown>>;
+};
+
 export type Channel = 'text' | 'call' | 'email' | 'plan' | 'voice';
 
 /** Origin of a touchpoint row (mirrors the `touchpoints.source` column). */
@@ -75,6 +101,10 @@ export type Person = {
   noteTone?: 'warm' | 'calm';
   /** user-authored freeform note (imported from the contact card / edited in the detail view) */
   contactNote?: string;
+  /** postal/mailing address, when known (net-new, editable on the detail view) */
+  mailingAddress?: string;
+  /** birthday, when known (month 1-12, day 1-31, year optional) — surfaced + editable on the detail view */
+  birthday?: BirthdayValue;
   touchpoints: Touchpoint[];
   reps: { texts: number; calls: number; inPerson: number };
   /** unified cross-source closeness score (used to rank the triage inbox) */

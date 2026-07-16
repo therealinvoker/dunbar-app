@@ -9,6 +9,7 @@ import { Card } from '@/components/Card';
 import { CirclePicker } from '@/components/CirclePicker';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Grabber } from '@/components/Grabber';
+import { InputDialog } from '@/components/InputDialog';
 import { Pill } from '@/components/Pill';
 import { type CircleKey, Fonts, type Palette, Radius, Spacing } from '@/constants/theme';
 import { RhythmBar } from '@/components/RhythmBar';
@@ -17,16 +18,20 @@ import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
 import {
   addTouchpoint,
   hideContact,
+  setBirthday,
   setCircle,
   setContactDetail,
+  setMailingAddress,
   setNote,
   setPersonName,
 } from '@/data/repository';
-import { usePersonStatus } from '@/hooks/use-dunbar-data';
+import { useInfoRequestsForPerson, usePersonStatus } from '@/hooks/use-dunbar-data';
 import { useFirstRunWiggle } from '@/hooks/use-first-run-wiggle';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useReachOut } from '@/hooks/use-reach-out';
 import { useCircleColors, useColors, useThemedStyles } from '@/hooks/use-theme';
+import { formatBirthday, formatBirthdayInput, parseBirthdayInput } from '@/lib/birthday-input';
+import { FIELD_CHIP_LABELS } from '@/lib/info-request';
 import { formatPhonePretty, relativeDayLabel } from '@/lib/format';
 import { daysOverdue, hashUnit, isOverdue } from '@/lib/rhythm';
 
@@ -37,6 +42,7 @@ export default function PersonDetail() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
   const { value: person, loading: personLoading } = usePersonStatus(id);
+  const pendingRequests = useInfoRequestsForPerson(id).filter((r) => r.status === 'pending');
   const displayName = useDisplayName();
   const { reachOut, reachOutCompose, dialog } = useReachOut(person);
   // First-run "tap me" nudge on the circle badge under the name — hints it opens
@@ -51,13 +57,15 @@ export default function PersonDetail() {
   // can drop the override the moment a new store value arrives (see below).
   const [pendingCircle, setPendingCircle] = useState<CircleKey | null>(null);
   const [lastCircle, setLastCircle] = useState<CircleKey | undefined>(person?.circle);
-  const [editingField, setEditingField] = useState<'phone' | 'email' | null>(null);
+  const [editingField, setEditingField] = useState<'phone' | 'email' | 'mailing' | null>(null);
   const [editingName, setEditingName] = useState(false);
   const [editingNote, setEditingNote] = useState(false);
+  const [birthdayOpen, setBirthdayOpen] = useState(false);
   const [noteDraft, setNoteDraft] = useState('');
   const [nameDraft, setNameDraft] = useState('');
   const [phoneDraft, setPhoneDraft] = useState('');
   const [emailDraft, setEmailDraft] = useState('');
+  const [mailingDraft, setMailingDraft] = useState('');
 
   if (!person) {
     // Distinguish "still loading" from "genuinely missing": while the async
@@ -134,15 +142,26 @@ export default function PersonDetail() {
     setEditingName(false);
   };
 
-  const startEditField = (field: 'phone' | 'email') => {
+  const startEditField = (field: 'phone' | 'email' | 'mailing') => {
     if (editingField === field) return;
     if (field === 'phone') setPhoneDraft(person.phone ?? '');
-    else setEmailDraft(person.email ?? '');
+    else if (field === 'email') setEmailDraft(person.email ?? '');
+    else setMailingDraft(person.mailingAddress ?? '');
     setEditingField(field);
   };
-  const saveField = (field: 'phone' | 'email') => {
-    void setContactDetail(person.id, field, field === 'phone' ? phoneDraft : emailDraft);
+  const saveField = (field: 'phone' | 'email' | 'mailing') => {
+    if (field === 'mailing') void setMailingAddress(person.id, mailingDraft);
+    else void setContactDetail(person.id, field, field === 'phone' ? phoneDraft : emailDraft);
     setEditingField((current) => (current === field ? null : current));
+  };
+
+  // Birthday is structured, so it's edited through a small text dialog
+  // (M/D or M/D/Y) rather than an inline field. An empty submit clears it.
+  const saveBirthday = (value: string) => {
+    setBirthdayOpen(false);
+    const parsed = parseBirthdayInput(value);
+    // Ignore unparseable input rather than clobbering a stored birthday with null.
+    if (parsed) void setBirthday(person.id, parsed);
   };
 
   return (
@@ -254,7 +273,60 @@ export default function PersonDetail() {
             <Body style={styles.contactPlaceholder}>Add email</Body>
           )}
         </Pressable>
+        <Pressable
+          style={[styles.contactRow, styles.contactDivider]}
+          onPress={() => startEditField('mailing')}
+          accessibilityRole="button"
+          accessibilityLabel={person.mailingAddress ? 'Edit mailing address' : 'Add mailing address'}>
+          <Muted style={styles.contactLabel}>Address</Muted>
+          {editingField === 'mailing' ? (
+            <TextInput
+              value={mailingDraft}
+              onChangeText={setMailingDraft}
+              onBlur={() => saveField('mailing')}
+              onSubmitEditing={() => saveField('mailing')}
+              blurOnSubmit
+              autoFocus
+              autoCapitalize="words"
+              placeholder="Add mailing address"
+              placeholderTextColor={c.faintest}
+              accessibilityLabel="Mailing address"
+              style={styles.contactInput}
+            />
+          ) : person.mailingAddress ? (
+            <Body style={styles.contactValue} numberOfLines={2}>
+              {person.mailingAddress}
+            </Body>
+          ) : (
+            <Body style={styles.contactPlaceholder}>Add mailing address</Body>
+          )}
+        </Pressable>
+        <Pressable
+          style={[styles.contactRow, styles.contactDivider]}
+          onPress={() => setBirthdayOpen(true)}
+          accessibilityRole="button"
+          accessibilityLabel={person.birthday ? 'Edit birthday' : 'Add birthday'}>
+          <Muted style={styles.contactLabel}>Birthday</Muted>
+          {person.birthday ? (
+            <Body style={styles.contactValue} numberOfLines={1}>
+              {formatBirthday(person.birthday)}
+            </Body>
+          ) : (
+            <Body style={styles.contactPlaceholder}>Add birthday</Body>
+          )}
+        </Pressable>
       </Card>
+
+      {pendingRequests.length > 0 ? (
+        <View style={styles.pendingRow}>
+          <View style={styles.pendingDot} />
+          <Muted style={styles.pendingText}>
+            {`Waiting on ${pendingRequests[0].fields
+              .map((f) => FIELD_CHIP_LABELS[f].toLowerCase())
+              .join(', ')} — request sent`}
+          </Muted>
+        </View>
+      ) : null}
 
       <Card style={styles.notesCard}>
         <View style={styles.notesHeader}>
@@ -415,6 +487,18 @@ export default function PersonDetail() {
         onCancel={() => setPickerVisible(false)}
       />
 
+      <InputDialog
+        visible={birthdayOpen}
+        title="Birthday"
+        message="Enter as M/D or M/D/Y (year optional)."
+        placeholder="e.g. 3/14 or 3/14/1990"
+        initialValue={person.birthday ? formatBirthdayInput(person.birthday) : ''}
+        submitLabel="Save"
+        keyboardType="numbers-and-punctuation"
+        onCancel={() => setBirthdayOpen(false)}
+        onSubmit={saveBirthday}
+      />
+
       {dialog}
     </Screen>
   );
@@ -469,6 +553,24 @@ const makeStyles = (c: Palette) =>
   },
   contactCard: {
     marginTop: Spacing.xl,
+  },
+  pendingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: Spacing.md,
+    paddingHorizontal: 4,
+  },
+  pendingDot: {
+    width: 7,
+    height: 7,
+    borderRadius: Radius.pill,
+    backgroundColor: c.accent,
+  },
+  pendingText: {
+    flex: 1,
+    fontSize: 12.5,
+    color: c.muted,
   },
   contactRow: {
     flexDirection: 'row',

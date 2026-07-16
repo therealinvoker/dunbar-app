@@ -1,0 +1,523 @@
+import * as MailComposer from 'expo-mail-composer';
+import { useRouter } from 'expo-router';
+import * as SMS from 'expo-sms';
+import { useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, Pressable, StyleSheet, TextInput, View } from 'react-native';
+
+import { Grabber } from '@/components/Grabber';
+import { Screen } from '@/components/Screen';
+import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
+import { type CircleKey, type Palette, Radius, Spacing } from '@/constants/theme';
+import { createInfoRequest } from '@/data/repository';
+import type { InfoField, Person } from '@/data/types';
+import { usePeople } from '@/hooks/use-dunbar-data';
+import { useDisplayName } from '@/hooks/use-name-order';
+import { useCircles, useColors, useThemedStyles } from '@/hooks/use-theme';
+import { useUserDisplayName } from '@/hooks/use-user-display-name';
+import { getOrCreateAnonId } from '@/lib/analytics';
+import {
+  describeReach,
+  firstNameOf,
+  personalize,
+  resolveChannel,
+  summarizeReach,
+} from '@/lib/broadcast';
+import { smsResultCountsAsSent } from '@/lib/composer-result';
+import {
+  buildFriendUpdateUrl,
+  buildInfoRequestMessage,
+  FIELD_CHIP_LABELS,
+  generateFriendUpdateToken,
+  INFO_REQUEST_TTL_MS,
+  infoRequestSubject,
+} from '@/lib/info-request';
+import { mintInfoRequest } from '@/lib/info-request-sync';
+
+/** Which composer the assistant sends through. A subset of the broadcast modes. */
+type Medium = 'text' | 'email';
+
+const MEDIUM_OPTIONS: { key: Medium; label: string }[] = [
+  { key: 'text', label: 'Text' },
+  { key: 'email', label: 'Email' },
+];
+
+/** The fields the assistant can ask a friend to share, in chip order. */
+const FIELD_OPTIONS: InfoField[] = ['mailing_address', 'birthday', 'email', 'phone'];
+
+/** Where the screen is in the send lifecycle. */
+type Phase = 'compose' | 'running' | 'done';
+
+/** Tally of what actually happened once the run finishes. */
+type RunResult = { sent: number; skipped: number; cancelled: boolean };
+
+export default function RequestInfo() {
+  const styles = useThemedStyles(makeStyles);
+  const c = useColors();
+  const router = useRouter();
+  const displayName = useDisplayName();
+  const people = usePeople();
+  const circles = useCircles();
+  const { name: userName, setName: setUserName } = useUserDisplayName();
+
+  const [circleKey, setCircleKey] = useState<CircleKey>(
+    () => (circles[0]?.key as CircleKey) ?? 'inner',
+  );
+  const [fields, setFields] = useState<InfoField[]>(['mailing_address', 'birthday']);
+  const [medium, setMedium] = useState<Medium>('text');
+  const [nameDraft, setNameDraft] = useState('');
+
+  const [phase, setPhase] = useState<Phase>('compose');
+  const [progress, setProgress] = useState(0);
+  const [currentPerson, setCurrentPerson] = useState<Person | null>(null);
+  const [result, setResult] = useState<RunResult | null>(null);
+  // A ref (not state) so the running loop reads the latest cancel intent
+  // synchronously between members without waiting for a re-render.
+  const cancelRef = useRef(false);
+
+  const members = useMemo(
+    () => people.filter((p) => p.circle === circleKey),
+    [people, circleKey],
+  );
+  const summary = useMemo(() => summarizeReach(members, medium), [members, medium]);
+
+  const hasName = userName.trim().length > 0;
+  const canStart =
+    hasName && fields.length > 0 && summary.reachable > 0 && phase === 'compose';
+
+  const toggleField = (field: InfoField) => {
+    setFields((prev) =>
+      prev.includes(field) ? prev.filter((f) => f !== field) : [...prev, field],
+    );
+  };
+
+  const saveName = () => {
+    const trimmed = nameDraft.trim();
+    if (trimmed) setUserName(trimmed);
+  };
+
+  const start = async () => {
+    if (!canStart) return;
+    cancelRef.current = false;
+    setResult(null);
+    setPhase('running');
+
+    // Probe both composers once up front; on the Simulator these are false and
+    // every send is treated as skipped rather than silently recorded.
+    const smsAvailable = await SMS.isAvailableAsync().catch(() => false);
+    const mailAvailable = await MailComposer.isAvailableAsync().catch(() => false);
+    const ownerRef = await getOrCreateAnonId().catch(() => '');
+
+    // Order the requested fields consistently for the message body.
+    const orderedFields = FIELD_OPTIONS.filter((f) => fields.includes(f));
+
+    let sent = 0;
+    let skipped = 0;
+
+    for (let i = 0; i < members.length; i += 1) {
+      if (cancelRef.current) break;
+      const person = members[i];
+      setProgress(i + 1);
+      setCurrentPerson(person);
+
+      const channel = resolveChannel(person, medium);
+      if (!channel) {
+        skipped += 1;
+        continue;
+      }
+
+      // One token per friend — the link, the local tracking row, and the
+      // backend mint all key off it.
+      const token = generateFriendUpdateToken();
+      const expiresAt = Date.now() + INFO_REQUEST_TTL_MS;
+      const link = buildFriendUpdateUrl(token);
+      const body = personalize(
+        buildInfoRequestMessage({ userName, fields: orderedFields, link }),
+        person.name,
+      );
+
+      // Track locally first (works whether or not the web round-trip is live),
+      // then best-effort mint (a no-op while the backend is dormant). Neither
+      // must block the composer.
+      await createInfoRequest({ personId: person.id, token, fields: orderedFields, medium, expiresAt });
+      await mintInfoRequest({
+        token,
+        ownerRef,
+        requesterName: userName,
+        firstName: firstNameOf(person.name),
+        fields: orderedFields,
+        expiresAt,
+      });
+
+      if (channel === 'text') {
+        if (!smsAvailable || !person.phone) {
+          skipped += 1;
+          continue;
+        }
+        const { result: smsResult } = await SMS.sendSMSAsync([person.phone], body).catch(() => ({
+          result: 'error' as const,
+        }));
+        if (smsResultCountsAsSent(smsResult)) {
+          sent += 1;
+        }
+      } else {
+        if (!mailAvailable || !person.email) {
+          skipped += 1;
+          continue;
+        }
+        const { status } = await MailComposer.composeAsync({
+          recipients: [person.email],
+          subject: infoRequestSubject(userName),
+          body,
+        }).catch(() => ({ status: MailComposer.MailComposerStatus.CANCELLED }));
+        if (
+          status === MailComposer.MailComposerStatus.SENT ||
+          status === MailComposer.MailComposerStatus.SAVED
+        ) {
+          sent += 1;
+        }
+      }
+    }
+
+    setResult({ sent, skipped, cancelled: cancelRef.current });
+    setPhase('done');
+  };
+
+  const cancel = () => {
+    // Stops the loop before the next member; the composer already open for the
+    // current person still resolves normally.
+    cancelRef.current = true;
+  };
+
+  const circleMeta = circles.find((cir) => cir.key === circleKey);
+
+  return (
+    <View style={styles.root}>
+      <Screen contentStyle={styles.content}>
+        <Grabber />
+
+        <Eyebrow>Information assistant</Eyebrow>
+        <Display style={styles.headline}>
+          Ask a <DisplayEm>circle</DisplayEm> for details.
+        </Display>
+        <Muted style={styles.subhead}>
+          Dunbar opens a message per friend, prefilled and signed from you, with a private link
+          they can use to fill in what you ask for. You tap send on each.
+        </Muted>
+
+        {phase === 'compose' ? (
+          <>
+            {!hasName ? (
+              <View style={styles.field}>
+                <Eyebrow style={styles.label}>Your name</Eyebrow>
+                <Muted style={styles.hint}>
+                  Add your name so friends know who the assistant is reaching out for.
+                </Muted>
+                <View style={styles.nameRow}>
+                  <TextInput
+                    value={nameDraft}
+                    onChangeText={setNameDraft}
+                    placeholder="Your first name"
+                    placeholderTextColor={c.faintest}
+                    autoCapitalize="words"
+                    style={[styles.input, styles.nameInput]}
+                  />
+                  <Pressable
+                    onPress={saveName}
+                    disabled={!nameDraft.trim()}
+                    accessibilityRole="button"
+                    style={[styles.saveNameBtn, !nameDraft.trim() && styles.startBtnDisabled]}>
+                    <Body style={styles.saveNameText}>Save</Body>
+                  </Pressable>
+                </View>
+              </View>
+            ) : null}
+
+            <View style={styles.field}>
+              <Eyebrow style={styles.label}>Circle</Eyebrow>
+              <View style={styles.chipWrap}>
+                {circles.map((cir) => {
+                  const active = cir.key === circleKey;
+                  return (
+                    <Pressable
+                      key={cir.key}
+                      onPress={() => setCircleKey(cir.key as CircleKey)}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
+                      style={[styles.chip, active && styles.chipActive]}>
+                      <Body style={[styles.chipText, active && styles.chipTextActive]}>
+                        {cir.label}
+                      </Body>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+
+            <View style={styles.field}>
+              <Eyebrow style={styles.label}>Ask for</Eyebrow>
+              <View style={styles.chipWrap}>
+                {FIELD_OPTIONS.map((field) => {
+                  const active = fields.includes(field);
+                  return (
+                    <Pressable
+                      key={field}
+                      onPress={() => toggleField(field)}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
+                      style={[styles.chip, active && styles.chipActive]}>
+                      <Body style={[styles.chipText, active && styles.chipTextActive]}>
+                        {FIELD_CHIP_LABELS[field]}
+                      </Body>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+
+            <View style={styles.field}>
+              <Eyebrow style={styles.label}>Send by</Eyebrow>
+              <View style={styles.segments}>
+                {MEDIUM_OPTIONS.map((opt) => {
+                  const active = medium === opt.key;
+                  return (
+                    <Pressable
+                      key={opt.key}
+                      onPress={() => setMedium(opt.key)}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
+                      style={[styles.segment, active && styles.segmentActive]}>
+                      <Body
+                        numberOfLines={1}
+                        style={[styles.segmentText, active && styles.segmentTextActive]}>
+                        {opt.label}
+                      </Body>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+
+            <View style={styles.summaryCard}>
+              <Muted style={styles.summaryText}>
+                {circleMeta?.label ?? 'Circle'} · {describeReach(summary, medium)}
+              </Muted>
+            </View>
+
+            <Pressable
+              onPress={start}
+              disabled={!canStart}
+              accessibilityRole="button"
+              style={[styles.startBtn, !canStart && styles.startBtnDisabled]}>
+              <Body style={styles.startBtnText}>
+                Ask {summary.reachable} {summary.reachable === 1 ? 'friend' : 'friends'}
+              </Body>
+            </Pressable>
+            {fields.length === 0 ? (
+              <Muted style={styles.hint}>Pick at least one thing to ask for.</Muted>
+            ) : null}
+          </>
+        ) : phase === 'running' ? (
+          <View style={styles.runningCard}>
+            <ActivityIndicator color={c.accent} />
+            <Title style={styles.runningCount}>
+              {progress} of {members.length}
+            </Title>
+            <Muted style={styles.runningName}>
+              {currentPerson ? displayName(currentPerson.name) : ''}
+            </Muted>
+            <Pressable onPress={cancel} accessibilityRole="button" style={styles.cancelBtn}>
+              <Body style={styles.cancelBtnText}>Cancel</Body>
+            </Pressable>
+          </View>
+        ) : result ? (
+          <>
+            <View style={styles.summaryCard}>
+              <Title style={styles.doneTitle}>
+                {result.cancelled ? 'Stopped early' : 'All done'}
+              </Title>
+              <Muted style={styles.summaryText}>
+                {result.sent > 0 ? `${result.sent} asked` : 'Nothing sent'}
+                {result.skipped > 0 ? ` · ${result.skipped} skipped` : ''}
+              </Muted>
+              <Muted style={styles.hint}>
+                Answers land back here automatically once the backend is live; until then, update
+                anyone who replies from their profile.
+              </Muted>
+            </View>
+            <Pressable
+              onPress={() => router.back()}
+              accessibilityRole="button"
+              style={styles.startBtn}>
+              <Body style={styles.startBtnText}>Done</Body>
+            </Pressable>
+          </>
+        ) : null}
+      </Screen>
+    </View>
+  );
+}
+
+const makeStyles = (c: Palette) =>
+  StyleSheet.create({
+    root: {
+      flex: 1,
+    },
+    content: {
+      gap: 0,
+      paddingTop: Spacing.sm,
+    },
+    headline: {
+      marginTop: 4,
+    },
+    subhead: {
+      marginTop: 10,
+      marginBottom: Spacing.lg,
+    },
+    field: {
+      gap: 8,
+      marginTop: Spacing.lg,
+    },
+    label: {
+      fontSize: 11,
+    },
+    hint: {
+      fontSize: 12,
+      color: c.faint,
+      marginTop: 6,
+    },
+    nameRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+    },
+    nameInput: {
+      flex: 1,
+    },
+    saveNameBtn: {
+      paddingHorizontal: 18,
+      paddingVertical: 12,
+      borderRadius: Radius.sm,
+      backgroundColor: c.accent,
+    },
+    saveNameText: {
+      fontSize: 13,
+      fontWeight: '700',
+      color: c.white,
+    },
+    chipWrap: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 8,
+    },
+    chip: {
+      paddingHorizontal: 13,
+      paddingVertical: 8,
+      borderRadius: Radius.pill,
+      borderWidth: 1,
+      borderColor: c.borderStrong,
+      backgroundColor: c.surface,
+    },
+    chipActive: {
+      backgroundColor: c.accent,
+      borderColor: c.accent,
+    },
+    chipText: {
+      fontSize: 13,
+      fontWeight: '600',
+      color: c.muted,
+    },
+    chipTextActive: {
+      color: c.white,
+    },
+    segments: {
+      flexDirection: 'row',
+      gap: 6,
+    },
+    segment: {
+      flex: 1,
+      alignItems: 'center',
+      paddingVertical: 9,
+      borderRadius: Radius.sm,
+      borderWidth: 1,
+      borderColor: c.borderStrong,
+      backgroundColor: c.surface,
+    },
+    segmentActive: {
+      backgroundColor: c.accent,
+      borderColor: c.accent,
+    },
+    segmentText: {
+      fontSize: 12.5,
+      fontWeight: '600',
+      color: c.muted,
+    },
+    segmentTextActive: {
+      color: c.white,
+    },
+    input: {
+      borderWidth: 1,
+      borderColor: c.borderStrong,
+      borderRadius: Radius.md,
+      paddingHorizontal: 13,
+      paddingVertical: 12,
+      fontSize: 16,
+      color: c.ink,
+      backgroundColor: c.surface,
+    },
+    summaryCard: {
+      marginTop: Spacing.xl,
+      padding: 14,
+      borderRadius: Radius.md,
+      backgroundColor: c.surfaceAlt,
+      gap: 6,
+    },
+    summaryText: {
+      fontSize: 13.5,
+      lineHeight: 20,
+    },
+    startBtn: {
+      alignItems: 'center',
+      marginTop: Spacing.lg,
+      paddingVertical: 14,
+      borderRadius: Radius.sm,
+      backgroundColor: c.accent,
+    },
+    startBtnDisabled: {
+      opacity: 0.45,
+    },
+    startBtnText: {
+      fontSize: 14,
+      fontWeight: '700',
+      color: c.white,
+    },
+    runningCard: {
+      marginTop: Spacing.xxl,
+      alignItems: 'center',
+      gap: Spacing.md,
+      padding: Spacing.xl,
+    },
+    runningCount: {
+      fontSize: 20,
+    },
+    runningName: {
+      fontSize: 15,
+      color: c.inkSecondary,
+    },
+    cancelBtn: {
+      marginTop: Spacing.md,
+      paddingVertical: 11,
+      paddingHorizontal: 28,
+      borderRadius: Radius.sm,
+      borderWidth: 1,
+      borderColor: c.borderStrong,
+      backgroundColor: c.surface,
+    },
+    cancelBtnText: {
+      fontSize: 13,
+      fontWeight: '600',
+      color: c.ink,
+    },
+    doneTitle: {
+      fontSize: 16,
+    },
+  });

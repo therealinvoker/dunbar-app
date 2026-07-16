@@ -6,6 +6,7 @@ import {
   DEFAULT_CADENCE_DAYS,
   deriveToday,
   disconnectCalendar,
+  infoAnswerUpdates,
   isSkipTouchpoint,
   isSocialSource,
   newSuppressionKeys,
@@ -338,6 +339,7 @@ describe('rowToPerson (skip / anchor decoupling)', () => {
     note: null,
     noteTone: null,
     contactNote: null,
+    mailingAddress: null,
     birthdayMonth: null,
     birthdayDay: null,
     birthdayYear: null,
@@ -432,5 +434,59 @@ describe('selectSkipMasqueradeCorrectionIds (one-time skip correction)', () => {
     const toFix = selectSkipMasqueradeCorrectionIds(['a', 'a', 'a'], [], ['a']);
 
     expect(toFix).toEqual(['a']);
+  });
+});
+
+describe('infoAnswerUpdates', () => {
+  it('should map a well-formed birthday object and flag it as applied', () => {
+    const { updates, birthdayApplied } = infoAnswerUpdates({
+      birthday: { month: 3, day: 14, year: 1990 },
+    });
+
+    expect(birthdayApplied).toBe(true);
+    expect(updates.birthdayMonth).toBe(3);
+    expect(updates.birthdayDay).toBe(14);
+    expect(updates.birthdayYear).toBe(1990);
+  });
+
+  it('should accept a birthday with a null year', () => {
+    const { updates, birthdayApplied } = infoAnswerUpdates({
+      birthday: { month: 7, day: 4, year: null },
+    });
+
+    expect(birthdayApplied).toBe(true);
+    expect(updates.birthdayYear).toBeNull();
+  });
+
+  it('should ignore a malformed birthday rather than storing garbage', () => {
+    const { updates, birthdayApplied } = infoAnswerUpdates({
+      birthday: { month: 13, day: 99 },
+    });
+
+    expect(birthdayApplied).toBe(false);
+    expect(updates.birthdayMonth).toBeUndefined();
+  });
+
+  it('should trim a mailing address and set it', () => {
+    const { updates } = infoAnswerUpdates({ mailing_address: '  1 Main St  ' });
+
+    expect(updates.mailingAddress).toBe('1 Main St');
+  });
+
+  it('should skip blank and non-string answers', () => {
+    const { updates, birthdayApplied } = infoAnswerUpdates({
+      mailing_address: '   ',
+      email: 42,
+      phone: '',
+    });
+
+    expect(updates).toEqual({});
+    expect(birthdayApplied).toBe(false);
+  });
+
+  it('should normalize an email answer', () => {
+    const { updates } = infoAnswerUpdates({ email: '  Test@Example.COM ' });
+
+    expect(updates.email).toBe('test@example.com');
   });
 });

@@ -40,6 +40,8 @@ jest.mock('@/data/repository', () => ({
   setContactDetail: jest.fn(),
   setNote: jest.fn(),
   setPersonName: jest.fn(),
+  setBirthday: jest.fn(),
+  setMailingAddress: jest.fn(),
   getSettingSync: () => undefined,
   setSetting: jest.fn(),
 }));
@@ -75,6 +77,7 @@ let mockPersonValue: Person | undefined = mockPerson;
 let mockPersonLoading = false;
 jest.mock('@/hooks/use-dunbar-data', () => ({
   usePersonStatus: () => ({ value: mockPersonValue, loading: mockPersonLoading }),
+  useInfoRequestsForPerson: () => [],
 }));
 
 const metrics: Metrics = {

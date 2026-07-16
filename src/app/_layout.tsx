@@ -24,6 +24,7 @@ import { runBirthdayBackfill } from '@/lib/birthday-backfill';
 import { primeBirthdayNotifications } from '@/lib/birthday-notifications';
 import { resumeCalendarImport } from '@/lib/calendar-sync';
 import { syncNewContacts } from '@/lib/contact-snapshot';
+import { pullInfoRequestAnswers } from '@/lib/info-request-sync';
 import { syncDailyNudgeFromSettings } from '@/lib/notifications';
 import {
   autoSyncContacts,
@@ -95,6 +96,11 @@ export default function RootLayout() {
           void runBirthdayBackfill();
         });
         void syncDailyNudgeFromSettings();
+        // Poll the friend-update backend for any answered info requests, apply
+        // them, and purge the server copy. Best-effort + self-throttled, and a
+        // silent no-op until the backend secret is configured (feature ships
+        // dormant); swallow errors like the contacts sync above.
+        void pullInfoRequestAnswers();
         // Reschedule the in-scope birthday reminders each foreground so the
         // window advances and reflects any newly-added/edited birthdays. Because
         // birthday reminders now default ON, this also requests notification
@@ -167,6 +173,10 @@ export default function RootLayout() {
           />
           <Stack.Screen
             name="message-person"
+            options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
+          />
+          <Stack.Screen
+            name="request-info"
             options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
           />
         </Stack>

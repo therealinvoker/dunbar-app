@@ -126,6 +126,22 @@ CREATE TABLE IF NOT EXISTS circles (
   is_terminal INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS info_requests (
+  id TEXT PRIMARY KEY NOT NULL,
+  person_id TEXT NOT NULL,
+  token TEXT NOT NULL UNIQUE,
+  fields_json TEXT NOT NULL,
+  medium TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  sent_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  received_at INTEGER,
+  answer_json TEXT
+);
+
+CREATE INDEX IF NOT EXISTS info_requests_person_idx ON info_requests (person_id);
+CREATE INDEX IF NOT EXISTS info_requests_status_idx ON info_requests (status);
 `;
 
 /** Add a column to an existing table only if it isn't already present. */
@@ -165,6 +181,11 @@ export function createSchema(): void {
     expoDb.execSync('UPDATE people SET anchor_phase_zero = 1 WHERE contact_anchor_real = 1');
   }
   ensureColumn('people', 'contact_note', 'TEXT');
+  // Postal/mailing address (nullable, net-new for the "information assistant"
+  // flow). Older installs get the column added here; rows stay address-less
+  // until the user fills it in on the person detail screen or a friend submits
+  // it through a friend-update link.
+  ensureColumn('people', 'mailing_address', 'TEXT');
   ensureColumn('people', 'hidden', 'INTEGER NOT NULL DEFAULT 0');
   // Contact birthday (nullable). Older installs get the columns added here; rows
   // stay birthday-less until the next contact import/sync backfills them from the
@@ -205,5 +226,6 @@ DROP TABLE IF EXISTS suppressed_identities;
 DROP TABLE IF EXISTS daily_skips;
 DROP TABLE IF EXISTS circles;
 DROP TABLE IF EXISTS place_coords;
+DROP TABLE IF EXISTS info_requests;
 `);
 }

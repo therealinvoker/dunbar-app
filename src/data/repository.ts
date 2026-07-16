@@ -6,7 +6,16 @@ import { db, expoDb } from '@/data/db';
 import * as schema from '@/data/schema';
 import { PEOPLE, NEW_FRIENDS } from '@/data/mock';
 import { bumpVersion, getVersion, runBatched } from '@/data/store';
-import type { Cadence, Channel, NewFriend, Person, Touchpoint } from '@/data/types';
+import type {
+  BirthdayValue,
+  Cadence,
+  Channel,
+  InfoField,
+  InfoRequest,
+  NewFriend,
+  Person,
+  Touchpoint,
+} from '@/data/types';
 import { mapWithConcurrency } from '@/lib/async-pool';
 import {
   type BirthdayBackfillTarget,
@@ -196,6 +205,11 @@ export function rowToPerson(
     note: row.note ?? derived?.note,
     noteTone: row.noteTone ?? derived?.tone,
     contactNote: row.contactNote ?? undefined,
+    mailingAddress: row.mailingAddress ?? undefined,
+    birthday:
+      row.birthdayMonth != null && row.birthdayDay != null
+        ? { month: row.birthdayMonth, day: row.birthdayDay, year: row.birthdayYear ?? null }
+        : undefined,
     touchpoints: [],
     reps: { texts: row.repsTexts, calls: row.repsCalls, inPerson: row.repsInPerson },
     score: row.score,
@@ -644,6 +658,259 @@ export async function setContactDetail(
     .run();
   // Nudge reactive stores so the detail view + search reflect the edit at once.
   bumpVersion();
+}
+
+/**
+ * Save (or clear) a person's postal/mailing address. An empty/whitespace value
+ * clears it (stored as NULL). Mailing address doesn't affect scoring, so this
+ * only writes the column and bumps the reactive store.
+ */
+export async function setMailingAddress(id: string, value: string): Promise<void> {
+  if (!db) return;
+  const trimmed = value.trim();
+  db.update(schema.people)
+    .set({ mailingAddress: trimmed || null })
+    .where(eq(schema.people.id, id))
+    .run();
+  bumpVersion();
+}
+
+/**
+ * Set (or clear) a person's birthday. Pass `null` to clear it. A birthday
+ * change must (re)schedule the local birthday reminders — so, like every other
+ * birthday-applying path, this calls `syncBirthdayNotifications()` (NOT
+ * `recomputeAllScores()`; birthdays don't affect the closeness score). The
+ * reschedule is best-effort and never throws.
+ */
+export async function setBirthday(id: string, value: BirthdayValue | null): Promise<void> {
+  if (!db) return;
+  db.update(schema.people)
+    .set({
+      birthdayMonth: value?.month ?? null,
+      birthdayDay: value?.day ?? null,
+      birthdayYear: value?.year ?? null,
+    })
+    .where(eq(schema.people.id, id))
+    .run();
+  bumpVersion();
+  await rescheduleBirthdayNotifications();
+}
+
+/**
+ * Best-effort (re)schedule of the local birthday reminders after a birthday
+ * write. Loaded dynamically to avoid a static import cycle between the
+ * repository and the notification scheduler (which reads people/settings back
+ * through the repository). Any failure is swallowed — the reminders are a
+ * convenience, never a correctness requirement.
+ */
+async function rescheduleBirthdayNotifications(): Promise<void> {
+  try {
+    const { syncBirthdayNotifications } = await import('@/lib/birthday-notifications');
+    await syncBirthdayNotifications();
+  } catch {
+    // Best-effort: a scheduling failure must never break the write.
+  }
+}
+
+/**
+ * PURE: turn a friend's submitted answers (keyed by canonical field key) into a
+ * non-destructive people-row patch, plus a flag for whether a birthday was
+ * applied (so the caller can reschedule reminders). Only present, non-empty,
+ * well-formed values produce updates — a missing/blank/malformed answer leaves
+ * the corresponding column untouched, so an incomplete submission can never
+ * wipe data the user already has. Phones are stored canonically (E.164) and
+ * emails normalised, matching `setContactDetail`.
+ */
+export function infoAnswerUpdates(answers: Partial<Record<InfoField, unknown>>): {
+  updates: Partial<
+    Pick<
+      PersonRow,
+      'email' | 'phone' | 'mailingAddress' | 'birthdayMonth' | 'birthdayDay' | 'birthdayYear'
+    >
+  >;
+  birthdayApplied: boolean;
+} {
+  const updates: Partial<
+    Pick<
+      PersonRow,
+      'email' | 'phone' | 'mailingAddress' | 'birthdayMonth' | 'birthdayDay' | 'birthdayYear'
+    >
+  > = {};
+  let birthdayApplied = false;
+
+  const email = answers.email;
+  if (typeof email === 'string' && email.trim()) {
+    updates.email = normalizeEmail(email.trim()) ?? email.trim();
+  }
+
+  const phone = answers.phone;
+  if (typeof phone === 'string' && phone.trim()) {
+    updates.phone = toE164(phone.trim());
+  }
+
+  const mailing = answers.mailing_address;
+  if (typeof mailing === 'string' && mailing.trim()) {
+    updates.mailingAddress = mailing.trim();
+  }
+
+  const birthday = answers.birthday;
+  if (birthday && typeof birthday === 'object') {
+    const { month, day, year } = birthday as { month?: unknown; day?: unknown; year?: unknown };
+    if (
+      Number.isInteger(month) &&
+      (month as number) >= 1 &&
+      (month as number) <= 12 &&
+      Number.isInteger(day) &&
+      (day as number) >= 1 &&
+      (day as number) <= 31
+    ) {
+      updates.birthdayMonth = month as number;
+      updates.birthdayDay = day as number;
+      updates.birthdayYear = Number.isInteger(year) ? (year as number) : null;
+      birthdayApplied = true;
+    }
+  }
+
+  return { updates, birthdayApplied };
+}
+
+/** Decode a stored info-request row into the app-facing {@link InfoRequest}. */
+function rowToInfoRequest(row: schema.InfoRequestRow): InfoRequest {
+  let fields: InfoField[] = [];
+  try {
+    const parsed: unknown = JSON.parse(row.fieldsJson);
+    if (Array.isArray(parsed)) fields = parsed.filter((f): f is InfoField => typeof f === 'string');
+  } catch {
+    fields = [];
+  }
+  let answers: Partial<Record<InfoField, unknown>> | undefined;
+  if (row.answerJson) {
+    try {
+      const parsed: unknown = JSON.parse(row.answerJson);
+      if (parsed && typeof parsed === 'object') {
+        answers = parsed as Partial<Record<InfoField, unknown>>;
+      }
+    } catch {
+      answers = undefined;
+    }
+  }
+  return {
+    id: row.id,
+    personId: row.personId,
+    token: row.token,
+    fields,
+    medium: row.medium,
+    status: row.status,
+    sentAt: row.sentAt,
+    expiresAt: row.expiresAt,
+    receivedAt: row.receivedAt ?? undefined,
+    answers,
+  };
+}
+
+/** Input for {@link createInfoRequest}. */
+export type CreateInfoRequestInput = {
+  personId: string;
+  token: string;
+  fields: InfoField[];
+  medium: 'text' | 'email';
+  expiresAt: number;
+};
+
+/**
+ * Register a newly-minted info request locally (tracked whether or not the web
+ * round-trip is active). Bumps the reactive store so any pending-request status
+ * lines refresh immediately.
+ */
+export async function createInfoRequest(input: CreateInfoRequestInput): Promise<void> {
+  if (!db) return;
+  const now = Date.now();
+  db.insert(schema.infoRequests)
+    .values({
+      id: `ir_${now}_${Math.random().toString(36).slice(2, 8)}`,
+      personId: input.personId,
+      token: input.token,
+      fieldsJson: JSON.stringify(input.fields),
+      medium: input.medium,
+      status: 'pending',
+      sentAt: now,
+      expiresAt: input.expiresAt,
+    })
+    .run();
+  bumpVersion();
+}
+
+/** List info requests, optionally filtered by person and/or status, newest first. */
+export async function listInfoRequests(
+  filter: { personId?: string; status?: 'pending' | 'received' } = {},
+): Promise<InfoRequest[]> {
+  if (!db) return [];
+  const conditions = [];
+  if (filter.personId) conditions.push(eq(schema.infoRequests.personId, filter.personId));
+  if (filter.status) conditions.push(eq(schema.infoRequests.status, filter.status));
+  const rows = db
+    .select()
+    .from(schema.infoRequests)
+    .where(conditions.length ? and(...conditions) : undefined)
+    .orderBy(desc(schema.infoRequests.sentAt))
+    .all();
+  return rows.map(rowToInfoRequest);
+}
+
+/**
+ * Mark an info request as received, stamping the answer payload and time — a
+ * light primitive that records the server outcome WITHOUT touching the person
+ * (use {@link applyInfoRequestAnswer} to actually fill the person's fields).
+ */
+export async function markInfoRequestReceived(
+  requestId: string,
+  answers: Partial<Record<InfoField, unknown>>,
+  submittedAt: number = Date.now(),
+): Promise<void> {
+  if (!db) return;
+  db.update(schema.infoRequests)
+    .set({ status: 'received', receivedAt: submittedAt, answerJson: JSON.stringify(answers) })
+    .where(eq(schema.infoRequests.id, requestId))
+    .run();
+  bumpVersion();
+}
+
+/**
+ * Apply a friend's submitted answers: flip the request to `received` (stamping
+ * the raw payload) AND fill the person's fields non-destructively in one batch,
+ * then — only if a birthday was applied — reschedule the birthday reminders.
+ * The request + person writes are coalesced into a single reactive bump via
+ * `runBatched`; the reminder reschedule runs after so it sees the committed row.
+ */
+export async function applyInfoRequestAnswer(
+  requestId: string,
+  answers: Partial<Record<InfoField, unknown>>,
+): Promise<void> {
+  const database = db;
+  if (!database) return;
+  const req = database
+    .select()
+    .from(schema.infoRequests)
+    .where(eq(schema.infoRequests.id, requestId))
+    .get();
+  if (!req) return;
+
+  const { updates, birthdayApplied } = infoAnswerUpdates(answers);
+  const now = Date.now();
+
+  runBatched(() => {
+    database
+      .update(schema.infoRequests)
+      .set({ status: 'received', receivedAt: now, answerJson: JSON.stringify(answers) })
+      .where(eq(schema.infoRequests.id, requestId))
+      .run();
+    if (Object.keys(updates).length > 0) {
+      database.update(schema.people).set(updates).where(eq(schema.people.id, req.personId)).run();
+    }
+    bumpVersion();
+  });
+
+  if (birthdayApplied) await rescheduleBirthdayNotifications();
 }
 
 /**
