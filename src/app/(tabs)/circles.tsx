@@ -1189,6 +1189,7 @@ export default function Circles() {
                       selected={connectorFilter}
                       onToggle={toggleConnector}
                       accent={circleColors[key]?.color ?? activeColor}
+                      edgeInset={edgeWidth}
                     />
                   ) : null}
 
@@ -1465,24 +1466,30 @@ const SectionHeader = memo(function SectionHeader({ letter }: { letter: string }
 
 /**
  * The Network channel filter chip row. Multi-select chips (Email / Phone /
- * Calendar / Social); an active chip fills with the circle accent. Selecting
- * more chips narrows to people who have EVERY selected channel (intersection).
- * Tapping an active chip off deselects it, and clearing every chip restores the
- * default A-Z view. Rendered only on the Network page, under the page header.
+ * Calendar); an active chip fills with the circle accent. Selecting more chips
+ * narrows to people who have EVERY selected channel (intersection). Tapping an
+ * active chip off deselects it, and clearing every chip restores the default A-Z
+ * view. Rendered only on the Network page, under the page header.
+ *
+ * `edgeInset` is the same edge-swipe gutter (`edgeSwipeWidth(W)`) the search
+ * field and contact cards inset by, applied here as the row's horizontal padding
+ * so the chip row's LEFT edge lines up exactly with them.
  */
 const ConnectorFilterRow = memo(function ConnectorFilterRow({
   selected,
   onToggle,
   accent,
+  edgeInset,
 }: {
   selected: ReadonlySet<Connector>;
   onToggle: (connector: Connector) => void;
   accent: string;
+  edgeInset: number;
 }) {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
   return (
-    <View style={styles.filterRow}>
+    <View style={[styles.filterRow, { paddingHorizontal: edgeInset }]}>
       {CONNECTORS.map(({ key, label }) => {
         const active = selected.has(key);
         return (
@@ -2328,12 +2335,13 @@ const makeStyles = (c: Palette) =>
       fontWeight: '600',
       color: c.accent,
     },
-    // Network-only connector filter chip row, under the page header. Aligns with
-    // the header's horizontal padding; height ~= FILTER_ROW_HEIGHT.
+    // Network-only connector filter chip row, under the page header. Its
+    // horizontal padding is applied inline as `edgeInset` (the edge-swipe
+    // gutter) so the row's LEFT edge lines up exactly with the search field and
+    // the contact cards, which inset by the same width. Height ~= FILTER_ROW_HEIGHT.
     filterRow: {
       flexDirection: 'row',
       gap: 8,
-      paddingHorizontal: Spacing.xl,
       paddingBottom: Spacing.md,
     },
     filterChip: {

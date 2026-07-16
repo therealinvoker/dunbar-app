@@ -52,14 +52,6 @@ describe('personHasConnector', () => {
     expect(result).toBe(true);
   });
 
-  it('should read the social channel from hasSocial', () => {
-    const person = makePerson({ hasSocial: true });
-
-    const result = personHasConnector(person, 'social');
-
-    expect(result).toBe(true);
-  });
-
   it('should treat a blank email/phone string as no signal', () => {
     const person = makePerson({ email: '   ', phone: '' });
 
@@ -105,27 +97,25 @@ describe('matchesConnectorFilter', () => {
   });
 
   it('should not match when the person has none of the selected channels', () => {
-    const person = makePerson({ hasSocial: true });
+    const person = makePerson({ phone: '+15550001111' });
 
     const result = matchesConnectorFilter(person, new Set<Connector>(['email', 'calendar']));
 
     expect(result).toBe(false);
   });
 
-  it('should require all four channels when all four chips are selected', () => {
+  it('should require all three channels when all three chips are selected', () => {
     const onAll = makePerson({
       email: 'ada@example.com',
       phone: '+15550001111',
       hasMeetings: true,
-      hasSocial: true,
     });
     const missingOne = makePerson({
       email: 'ada@example.com',
       phone: '+15550001111',
-      hasMeetings: true,
-      hasSocial: false,
+      hasMeetings: false,
     });
-    const selected = new Set<Connector>(['email', 'phone', 'calendar', 'social']);
+    const selected = new Set<Connector>(['email', 'phone', 'calendar']);
 
     const onAllResult = matchesConnectorFilter(onAll, selected);
     const missingOneResult = matchesConnectorFilter(missingOne, selected);
@@ -244,9 +234,9 @@ describe('filterAndRankByConnector', () => {
 
 describe('selectedConnectorLabels', () => {
   it('should return labels in display order regardless of selection order', () => {
-    const result = selectedConnectorLabels(new Set<Connector>(['social', 'email']));
+    const result = selectedConnectorLabels(new Set<Connector>(['calendar', 'email']));
 
-    expect(result).toEqual(['Email', 'Social']);
+    expect(result).toEqual(['Email', 'Calendar']);
   });
 
   it('should return an empty list when nothing is selected', () => {
