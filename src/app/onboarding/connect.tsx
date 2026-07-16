@@ -30,7 +30,6 @@ import {
 import { startCalendarImport, useCalendarSync } from '@/lib/calendar-sync';
 import { GOOGLE_CALENDAR_CLIENT, GOOGLE_DISCOVERY } from '@/lib/gmail';
 import { importGoogleCalendar } from '@/lib/google-calendar';
-import { maybeAutofillDisplayNameFromGoogle } from '@/lib/google-userinfo';
 import { importFromFile } from '@/lib/import-file';
 import { recordInterest } from '@/lib/interest';
 import { useMetaImport, type MetaTarget } from '@/lib/meta-import';
@@ -307,11 +306,6 @@ export default function Connect() {
         void setSetting(CAL_GOOGLE_KEY, serializeCalendarAccounts(accounts));
         setOne('cal_gmail', 'connected', calendarAccountsSubtitle(accounts) ?? msg);
         rescoreInBackground();
-        // Best-effort, and dormant behind GOOGLE_PROFILE_AUTONAME_ENABLED: only
-        // once the profile scope is approved + the flag flipped does this fill in
-        // the user's own display name (and only when it's empty & no card linked).
-        // Fire-and-forget with its own error handling — never affects the connect.
-        void maybeAutofillDisplayNameFromGoogle(token.accessToken);
       } catch {
         setOne('cal_gmail', 'idle', "Couldn't read your calendar — tap to retry");
       }

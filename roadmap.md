@@ -59,35 +59,6 @@ changes that posture and the verification justification, so this should land
 calendar auto-syncs on foreground + via a background task. Locations for
 existing Google meet-ups backfill only on **reconnect**.
 
-### Auto-fill the user's own display name from their Google profile (OTA, flag flip only)
-
-Already **built and shipped dormant** behind an OFF flag
-(`GOOGLE_PROFILE_AUTONAME_ENABLED` in `src/lib/gmail.ts`). When a user connects
-Google Calendar, we best-effort read their OWN name from Google's userinfo
-endpoint and fill in `user_display_name` — but ONLY when it's still empty AND no
-contact card is linked (never clobbering a typed or linked-card name). The
-`fetchGoogleUserInfo` helper + the guarded set live in `src/lib/google-userinfo.ts`
-and are called from the calendar-connect success path in
-`src/app/onboarding/connect.tsx`.
-
-**Why it's dormant:** turning it on requests two extra OAuth scopes (`openid` +
-`https://www.googleapis.com/auth/userinfo.profile`). Requesting a scope that
-isn't yet on the consent screen — while we're under Google verification review —
-could break the live calendar-connect consent for ALL users. While the flag is
-`false`, the requested scope set is **byte-for-byte** calendar-only (zero
-behavior change, zero review risk), and none of the auto-name code executes.
-
-**Exact post-review steps to turn it on (no native build — OTA-only):**
-1. **After Google verification review completes**, in **Google Cloud Console**
-   add `openid` and `https://www.googleapis.com/auth/userinfo.profile` to this
-   OAuth client's **consent-screen scopes**. (Do NOT add `email` — it carries no
-   name and we already capture the address as the primary calendar id.)
-2. Flip `GOOGLE_PROFILE_AUTONAME_ENABLED` to `true` in `src/lib/gmail.ts` and
-   ship it **OTA** (iOS production). No version bump / native rebuild needed.
-3. Behavior once on: it only **auto-fills when the display name is empty**, and
-   only for users who **connect Google Calendar**. The manual entry and
-   "Link my contact card" paths remain the way everyone else sets their name.
-
 ## Also queued for the next native build
 
 - **"Where" tab Phase 2 — tilt-to-landscape reveal.** The timeline UI is already
