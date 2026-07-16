@@ -7,6 +7,7 @@ import {
   deriveToday,
   disconnectCalendar,
   isSkipTouchpoint,
+  isSocialSource,
   newSuppressionKeys,
   planCalendarPeopleRemoval,
   rowToPerson,
@@ -170,6 +171,30 @@ describe('isSkipTouchpoint', () => {
     expect(manual).toBe(false);
     expect(calendar).toBe(false);
     expect(seed).toBe(false);
+  });
+});
+
+describe('isSocialSource', () => {
+  it('should be true for every Meta import origin label', () => {
+    const instagram = isSocialSource('instagram');
+    const messenger = isSocialSource('messenger');
+    const facebook = isSocialSource('facebook');
+
+    expect(instagram).toBe(true);
+    expect(messenger).toBe(true);
+    expect(facebook).toBe(true);
+  });
+
+  it('should be false for non-social origins and empty values', () => {
+    const generic = isSocialSource('import');
+    const contacts = isSocialSource('contacts');
+    const nullish = isSocialSource(null);
+    const undefinedish = isSocialSource(undefined);
+
+    expect(generic).toBe(false);
+    expect(contacts).toBe(false);
+    expect(nullish).toBe(false);
+    expect(undefinedish).toBe(false);
   });
 });
 
@@ -363,6 +388,20 @@ describe('rowToPerson (skip / anchor decoupling)', () => {
 
     expect(person.hasRealContact).toBe(true);
     expect(phaseOf(person)).toBe(0);
+  });
+
+  it('should flag hasSocial for a Meta-sourced person', () => {
+    const person = rowToPerson(makeRow({ source: 'messenger' }), NOW, DEFAULT_CADENCE_DAYS);
+
+    expect(person.hasSocial).toBe(true);
+  });
+
+  it('should not flag hasSocial for a non-social origin', () => {
+    const contacts = rowToPerson(makeRow({ source: 'contacts' }), NOW, DEFAULT_CADENCE_DAYS);
+    const genericImport = rowToPerson(makeRow({ source: 'import' }), NOW, DEFAULT_CADENCE_DAYS);
+
+    expect(contacts.hasSocial).toBe(false);
+    expect(genericImport.hasSocial).toBe(false);
   });
 });
 

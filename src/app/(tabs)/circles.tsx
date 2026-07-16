@@ -280,9 +280,10 @@ export default function Circles() {
   // "Every X days" label). Null when closed.
   const [rhythmKey, setRhythmKey] = useState<CircleKey | null>(null);
 
-  // Multi-select connector filter for the Network circle only. Empty = today's
-  // default A-Z view; one or more chips = show Network people with a signal from
-  // ANY selected connector, ranked by connection frequency (closeness score).
+  // Multi-select channel filter for the Network circle only. Empty = today's
+  // default A-Z view; one or more chips = show Network people who have EVERY
+  // selected channel (intersection), ranked by connection frequency (closeness
+  // score).
   const [connectorFilter, setConnectorFilter] = useState<Set<Connector>>(() => new Set());
   const toggleConnector = useCallback((connector: Connector) => {
     setConnectorFilter((prev) => {
@@ -1463,10 +1464,11 @@ const SectionHeader = memo(function SectionHeader({ letter }: { letter: string }
 });
 
 /**
- * The Network connector filter chip row. Multi-select chips (Contacts /
- * Calendar / Messages); an active chip fills with the circle accent. Tapping an
- * active chip off deselects it, and clearing every chip restores the default
- * A-Z view. Rendered only on the Network page, under the page header.
+ * The Network channel filter chip row. Multi-select chips (Email / Phone /
+ * Calendar / Social); an active chip fills with the circle accent. Selecting
+ * more chips narrows to people who have EVERY selected channel (intersection).
+ * Tapping an active chip off deselects it, and clearing every chip restores the
+ * default A-Z view. Rendered only on the Network page, under the page header.
  */
 const ConnectorFilterRow = memo(function ConnectorFilterRow({
   selected,

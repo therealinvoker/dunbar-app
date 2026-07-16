@@ -89,6 +89,13 @@ export type Person = {
    * `rowToPerson` callers leave it undefined since only the Circles list filters on it.
    */
   hasMeetings?: boolean;
+  /**
+   * true when this person was connected via a social network (social connector) —
+   * i.e. their `people.source` is a Meta import label (instagram / messenger /
+   * facebook). Derived from the person row alone, so every `rowToPerson` caller
+   * populates it.
+   */
+  hasSocial?: boolean;
   /** true when the user permanently removed this person (defaults to false) */
   hidden?: boolean;
 };

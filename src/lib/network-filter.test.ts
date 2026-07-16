@@ -28,34 +28,52 @@ function makePerson(overrides: Partial<Person> = {}): Person {
 }
 
 describe('personHasConnector', () => {
-  it('should read the contacts connector from inContacts', () => {
-    const person = makePerson({ inContacts: true, hasMeetings: false, hasMessages: false });
+  it('should read the email channel from a non-empty email', () => {
+    const person = makePerson({ email: 'ada@example.com' });
 
-    const result = personHasConnector(person, 'contacts');
+    const result = personHasConnector(person, 'email');
 
     expect(result).toBe(true);
   });
 
-  it('should read the calendar connector from hasMeetings', () => {
-    const person = makePerson({ inContacts: false, hasMeetings: true, hasMessages: false });
+  it('should read the phone channel from a non-empty phone', () => {
+    const person = makePerson({ phone: '+15550001111' });
+
+    const result = personHasConnector(person, 'phone');
+
+    expect(result).toBe(true);
+  });
+
+  it('should read the calendar channel from hasMeetings', () => {
+    const person = makePerson({ hasMeetings: true });
 
     const result = personHasConnector(person, 'calendar');
 
     expect(result).toBe(true);
   });
 
-  it('should read the messages connector from hasMessages', () => {
-    const person = makePerson({ inContacts: false, hasMeetings: false, hasMessages: true });
+  it('should read the social channel from hasSocial', () => {
+    const person = makePerson({ hasSocial: true });
 
-    const result = personHasConnector(person, 'messages');
+    const result = personHasConnector(person, 'social');
 
     expect(result).toBe(true);
+  });
+
+  it('should treat a blank email/phone string as no signal', () => {
+    const person = makePerson({ email: '   ', phone: '' });
+
+    const emailResult = personHasConnector(person, 'email');
+    const phoneResult = personHasConnector(person, 'phone');
+
+    expect(emailResult).toBe(false);
+    expect(phoneResult).toBe(false);
   });
 
   it('should treat undefined flags as no signal', () => {
     const person = makePerson();
 
-    const result = personHasConnector(person, 'contacts');
+    const result = personHasConnector(person, 'email');
 
     expect(result).toBe(false);
   });
@@ -70,34 +88,44 @@ describe('matchesConnectorFilter', () => {
     expect(result).toBe(true);
   });
 
-  it('should match only when the person has every selected connector (intersection)', () => {
-    const person = makePerson({ inContacts: true, hasMeetings: true, hasMessages: false });
+  it('should match only when the person has every selected channel (intersection)', () => {
+    const person = makePerson({ email: 'ada@example.com', hasMeetings: true });
 
-    const result = matchesConnectorFilter(person, new Set<Connector>(['contacts', 'calendar']));
+    const result = matchesConnectorFilter(person, new Set<Connector>(['email', 'calendar']));
 
     expect(result).toBe(true);
   });
 
-  it('should not match when the person is missing any one selected connector', () => {
-    const person = makePerson({ inContacts: true, hasMeetings: false, hasMessages: false });
+  it('should not match when the person is missing any one selected channel', () => {
+    const person = makePerson({ email: 'ada@example.com', hasMeetings: false });
 
-    const result = matchesConnectorFilter(person, new Set<Connector>(['contacts', 'calendar']));
-
-    expect(result).toBe(false);
-  });
-
-  it('should not match when the person has none of the selected connectors', () => {
-    const person = makePerson({ inContacts: false, hasMeetings: false, hasMessages: true });
-
-    const result = matchesConnectorFilter(person, new Set<Connector>(['contacts', 'calendar']));
+    const result = matchesConnectorFilter(person, new Set<Connector>(['email', 'calendar']));
 
     expect(result).toBe(false);
   });
 
-  it('should require all three connectors when all three chips are selected', () => {
-    const onAll = makePerson({ inContacts: true, hasMeetings: true, hasMessages: true });
-    const missingOne = makePerson({ inContacts: true, hasMeetings: true, hasMessages: false });
-    const selected = new Set<Connector>(['contacts', 'calendar', 'messages']);
+  it('should not match when the person has none of the selected channels', () => {
+    const person = makePerson({ hasSocial: true });
+
+    const result = matchesConnectorFilter(person, new Set<Connector>(['email', 'calendar']));
+
+    expect(result).toBe(false);
+  });
+
+  it('should require all four channels when all four chips are selected', () => {
+    const onAll = makePerson({
+      email: 'ada@example.com',
+      phone: '+15550001111',
+      hasMeetings: true,
+      hasSocial: true,
+    });
+    const missingOne = makePerson({
+      email: 'ada@example.com',
+      phone: '+15550001111',
+      hasMeetings: true,
+      hasSocial: false,
+    });
+    const selected = new Set<Connector>(['email', 'phone', 'calendar', 'social']);
 
     const onAllResult = matchesConnectorFilter(onAll, selected);
     const missingOneResult = matchesConnectorFilter(missingOne, selected);
@@ -146,30 +174,31 @@ describe('compareByFrequency', () => {
 });
 
 describe('filterAndRankByConnector', () => {
-  const contactsOnly = makePerson({ id: 'contacts', name: 'Cara', inContacts: true, score: 20 });
+  const emailOnly = makePerson({ id: 'email', name: 'Cara', email: 'cara@x.com', score: 20 });
   const calendarOnly = makePerson({ id: 'calendar', name: 'Cal', hasMeetings: true, score: 80 });
-  const messagesOnly = makePerson({ id: 'messages', name: 'Max', hasMessages: true, score: 50 });
+  const socialOnly = makePerson({ id: 'social', name: 'Max', hasSocial: true, score: 50 });
   const noSignal = makePerson({ id: 'none', name: 'Nora', score: 99 });
-  // Present on contacts + calendar (but not messages) — the intersection pivot.
-  const contactsAndCalendar = makePerson({
-    id: 'contacts+calendar',
+  // Present on email + calendar (but not phone/social) — the intersection pivot.
+  const emailAndCalendar = makePerson({
+    id: 'email+calendar',
     name: 'Cody',
-    inContacts: true,
+    email: 'cody@x.com',
     hasMeetings: true,
     score: 70,
   });
-  // Present on all three connectors — survives every selection.
+  // Present on all four channels — survives every selection.
   const onAll = makePerson({
     id: 'all',
     name: 'Alex',
-    inContacts: true,
+    email: 'alex@x.com',
+    phone: '+15550002222',
     hasMeetings: true,
-    hasMessages: true,
+    hasSocial: true,
     score: 60,
   });
-  const people = [contactsOnly, calendarOnly, messagesOnly, noSignal, contactsAndCalendar, onAll];
+  const people = [emailOnly, calendarOnly, socialOnly, noSignal, emailAndCalendar, onAll];
 
-  it('should return a copy of everyone (unfiltered) when no connectors are selected', () => {
+  it('should return a copy of everyone (unfiltered) when no channels are selected', () => {
     const result = filterAndRankByConnector(people, new Set());
 
     expect(result).toEqual(people);
@@ -177,37 +206,37 @@ describe('filterAndRankByConnector', () => {
   });
 
   it('should keep only the intersection members and sort them by score descending', () => {
-    const result = filterAndRankByConnector(people, new Set<Connector>(['contacts', 'calendar']));
+    const result = filterAndRankByConnector(people, new Set<Connector>(['email', 'calendar']));
 
-    expect(result.map((p) => p.id)).toEqual(['contacts+calendar', 'all']);
+    expect(result.map((p) => p.id)).toEqual(['email+calendar', 'all']);
   });
 
-  it('should exclude people missing any selected connector even if their score is high', () => {
-    const result = filterAndRankByConnector(people, new Set<Connector>(['contacts']));
+  it('should exclude people missing any selected channel even if their score is high', () => {
+    const result = filterAndRankByConnector(people, new Set<Connector>(['email']));
 
-    expect(result.map((p) => p.id)).toEqual(['contacts+calendar', 'all', 'contacts']);
+    expect(result.map((p) => p.id)).toEqual(['email+calendar', 'all', 'email']);
   });
 
-  it('should monotonically shrink (or hold) the result as more connectors are selected', () => {
-    const contacts = filterAndRankByConnector(people, new Set<Connector>(['contacts']));
-    const contactsCalendar = filterAndRankByConnector(
+  it('should monotonically shrink (or hold) the result as more channels are selected', () => {
+    const email = filterAndRankByConnector(people, new Set<Connector>(['email']));
+    const emailCalendar = filterAndRankByConnector(
       people,
-      new Set<Connector>(['contacts', 'calendar']),
+      new Set<Connector>(['email', 'calendar']),
     );
-    const contactsCalendarMessages = filterAndRankByConnector(
+    const emailCalendarPhone = filterAndRankByConnector(
       people,
-      new Set<Connector>(['contacts', 'calendar', 'messages']),
+      new Set<Connector>(['email', 'calendar', 'phone']),
     );
 
-    expect(contactsCalendar.length).toBeLessThanOrEqual(contacts.length);
-    expect(contactsCalendarMessages.length).toBeLessThanOrEqual(contactsCalendar.length);
-    expect(contactsCalendarMessages.map((p) => p.id)).toEqual(['all']);
+    expect(emailCalendar.length).toBeLessThanOrEqual(email.length);
+    expect(emailCalendarPhone.length).toBeLessThanOrEqual(emailCalendar.length);
+    expect(emailCalendarPhone.map((p) => p.id)).toEqual(['all']);
   });
 
   it('should not mutate the input array', () => {
     const input = [...people];
 
-    filterAndRankByConnector(input, new Set<Connector>(['contacts', 'calendar']));
+    filterAndRankByConnector(input, new Set<Connector>(['email', 'calendar']));
 
     expect(input).toEqual(people);
   });
@@ -215,9 +244,9 @@ describe('filterAndRankByConnector', () => {
 
 describe('selectedConnectorLabels', () => {
   it('should return labels in display order regardless of selection order', () => {
-    const result = selectedConnectorLabels(new Set<Connector>(['messages', 'contacts']));
+    const result = selectedConnectorLabels(new Set<Connector>(['social', 'email']));
 
-    expect(result).toEqual(['Contacts', 'Messages']);
+    expect(result).toEqual(['Email', 'Social']);
   });
 
   it('should return an empty list when nothing is selected', () => {

@@ -1,40 +1,56 @@
 /**
  * Pure model for the Network circle's connector filter row.
  *
- * The user can multi-select connector chips (Contacts / Calendar / Messages) to
- * narrow the Network circle to people who have a signal from EVERY selected
- * connector (intersection), ranked by connection frequency. Frequency is the unified
- * closeness `score` (it already blends messages + calendar meetings + contacts),
- * tie-broken by most-recent contact then name. No selection = the default A-Z
- * view, so this module is only consulted when at least one chip is active.
+ * The user can multi-select channel chips (Email / Phone / Calendar / Social) to
+ * narrow the Network circle to people who HAVE every selected channel
+ * (presence-based intersection / AND), ranked by connection frequency. Frequency
+ * is the unified closeness `score` (it already blends messages + calendar meetings
+ * + contacts), tie-broken by most-recent contact then name. No selection = the
+ * default A-Z view, so this module is only consulted when at least one chip is
+ * active.
+ *
+ * Channel = "has this channel on file / from this source":
+ *   - Email    → the person has an email address (`people.email`).
+ *   - Phone    → the person has a phone number (`people.phone`).
+ *   - Calendar → the person has calendar-sourced meet-ups (`Person.hasMeetings`).
+ *   - Social   → the person was imported from a social source (`Person.hasSocial`,
+ *                i.e. a Meta `people.source`: instagram / messenger / facebook).
  *
  * Kept side-effect-free and framework-agnostic so the membership + ranking rules
  * are unit-tested in isolation.
  */
 import type { Person } from '@/data/types';
 
-/** A single connector the Network filter can key off. */
-export type Connector = 'contacts' | 'calendar' | 'messages';
+/** A single channel the Network filter can key off. */
+export type Connector = 'email' | 'phone' | 'calendar' | 'social';
 
-/** The connectors offered as chips, in display order. */
+/** The channels offered as chips, in display order. */
 export const CONNECTORS: readonly { key: Connector; label: string }[] = [
-  { key: 'contacts', label: 'Contacts' },
+  { key: 'email', label: 'Email' },
+  { key: 'phone', label: 'Phone' },
   { key: 'calendar', label: 'Calendar' },
-  { key: 'messages', label: 'Messages' },
+  { key: 'social', label: 'Social' },
 ];
 
-/** The per-person connector flags this module reads (a slice of `Person`). */
-export type ConnectorFlags = Pick<Person, 'inContacts' | 'hasMeetings' | 'hasMessages'>;
+/** The per-person channel signals this module reads (a slice of `Person`). */
+export type ConnectorFlags = Pick<Person, 'email' | 'phone' | 'hasMeetings' | 'hasSocial'>;
 
-/** Whether a person has a signal from a single connector. */
+/** True when a contact-detail string is present and non-blank. */
+function hasText(value: string | undefined): boolean {
+  return !!value && value.trim() !== '';
+}
+
+/** Whether a person has a signal for a single channel (presence-based). */
 export function personHasConnector(person: ConnectorFlags, connector: Connector): boolean {
   switch (connector) {
-    case 'contacts':
-      return !!person.inContacts;
+    case 'email':
+      return hasText(person.email);
+    case 'phone':
+      return hasText(person.phone);
     case 'calendar':
       return !!person.hasMeetings;
-    case 'messages':
-      return !!person.hasMessages;
+    case 'social':
+      return !!person.hasSocial;
     default:
       return false;
   }

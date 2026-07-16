@@ -120,6 +120,20 @@ export function isSkipTouchpoint(source: string): boolean {
   return source === SKIP_TOUCHPOINT_SOURCE;
 }
 
+/**
+ * The `people.source` labels that mark a person as connected via a social
+ * network (Meta "Download Your Information" imports — Instagram DMs, Messenger
+ * DMs, or the Facebook friends list). Mirrors `MetaSource` in `@/lib/meta-import`
+ * (kept in sync here to avoid a repository → meta-import import cycle). Drives the
+ * Network "Social" filter chip via `Person.hasSocial`.
+ */
+export const SOCIAL_SOURCES: ReadonlySet<string> = new Set(['instagram', 'messenger', 'facebook']);
+
+/** True when a `people.source` label indicates a social-network origin. */
+export function isSocialSource(source: string | null | undefined): boolean {
+  return !!source && SOCIAL_SOURCES.has(source);
+}
+
 /** Stable string hash → [0,1). Deterministic per id; used to spread rhythms. */
 function hashUnit(id: string): number {
   let h = 2166136261; // FNV-1a
@@ -188,6 +202,10 @@ export function rowToPerson(
     inContacts: row.inContacts === 1,
     hasMessages: row.messageCount > 0,
     hasMeetings,
+    // Social connector: derived straight from the stored origin label (no
+    // touchpoint scan needed, unlike `hasMeetings`), so every `rowToPerson`
+    // caller gets it for free.
+    hasSocial: isSocialSource(row.source),
     hidden: row.hidden === 1,
   };
   // Attach the stagger phase for the nudge selectors without widening the public
@@ -1524,6 +1542,8 @@ export async function importSpreadsheetPeople(
     phone?: string;
     messageCount: number;
     lastContactAt?: number;
+    /** social-network origin label to persist (instagram/messenger/facebook), when the row is a Meta import */
+    socialSource?: string;
   };
   const prepared: Prepared[] = [];
   for (const r of rows) {
@@ -1553,6 +1573,10 @@ export async function importSpreadsheetPeople(
       messageCount: r.messageCount && r.messageCount > 0 ? Math.round(r.messageCount) : 0,
       lastContactAt:
         typeof r.lastContactAt === 'number' && r.lastContactAt > 0 ? r.lastContactAt : undefined,
+      // Persist a social origin (Meta import) so the Network "Social" chip can
+      // key off it; plain spreadsheet/CSV/iMessage rows carry no social source
+      // and keep the generic 'import' label below.
+      socialSource: isSocialSource(r.source) ? r.source : undefined,
     });
   }
 
@@ -1566,6 +1590,7 @@ export async function importSpreadsheetPeople(
     contactAnchorReal: number;
     email: string | null;
     phone: string | null;
+    source: string;
   };
   const existingById = new Map<string, ExistingSignals>();
   const uniqueIds = [...new Set(prepared.map((p) => p.id))];
@@ -1579,6 +1604,7 @@ export async function importSpreadsheetPeople(
         contactAnchorReal: schema.people.contactAnchorReal,
         email: schema.people.email,
         phone: schema.people.phone,
+        source: schema.people.source,
       })
       .from(schema.people)
       .where(inArray(schema.people.id, ids))
@@ -1590,6 +1616,7 @@ export async function importSpreadsheetPeople(
         contactAnchorReal: row.contactAnchorReal,
         email: row.email,
         phone: row.phone,
+        source: row.source,
       });
     }
   }
@@ -1619,10 +1646,17 @@ export async function importSpreadsheetPeople(
               : 0;
           const nextEmail = existing.email ?? p.email ?? null;
           const nextPhone = existing.phone ?? p.phone ?? null;
+          // Upgrade a generic 'import' row to its social label on re-import so a
+          // previously-imported Meta person starts matching the Social chip.
+          // Only ever upgrades from 'import' — never clobbers a 'contacts' /
+          // 'calendar' / 'seed' origin (those carry scoring/labelling meaning).
+          const nextSource =
+            p.socialSource && existing.source === 'import' ? p.socialSource : existing.source;
           const changed =
             nextMessageCount !== existing.messageCount ||
             nextLastContact !== existing.lastContactAt ||
             nextAnchorReal !== existing.contactAnchorReal ||
+            nextSource !== existing.source ||
             (!existing.email && !!p.email) ||
             (!existing.phone && !!p.phone);
           if (changed) {
@@ -1637,6 +1671,7 @@ export async function importSpreadsheetPeople(
                 anchorPhaseZero: nextAnchorReal,
                 email: nextEmail,
                 phone: nextPhone,
+                source: nextSource,
               })
               .where(eq(schema.people.id, p.id))
               .run();
@@ -1646,6 +1681,7 @@ export async function importSpreadsheetPeople(
               contactAnchorReal: nextAnchorReal,
               email: nextEmail,
               phone: nextPhone,
+              source: nextSource,
             });
             updated += 1;
           }
@@ -1672,7 +1708,10 @@ export async function importSpreadsheetPeople(
             contactAnchorReal: insertAnchorReal,
             // Real-dated imports keep phase 0; placeholder stamps stay staggered.
             anchorPhaseZero: insertAnchorReal,
-            source: 'import',
+            // Persist the social origin (Meta import) so this person matches the
+            // Network "Social" chip; plain spreadsheet/iMessage rows fall back to
+            // the generic 'import' label.
+            source: p.socialSource ?? 'import',
             createdAt: now,
           })
           .run();
@@ -1683,6 +1722,7 @@ export async function importSpreadsheetPeople(
           contactAnchorReal: insertAnchorReal,
           email: p.email ?? null,
           phone: p.phone ?? null,
+          source: p.socialSource ?? 'import',
         });
         // Re-hide a permanently-removed person the moment they're re-imported —
         // only on a strong phone/email match, never a bare shared name.
