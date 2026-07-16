@@ -65,6 +65,46 @@ export const FIELD_CHIP_LABELS: Record<InfoField, string> = {
 };
 
 /**
+ * The minimal person shape the "already have this on file?" check needs —
+ * decoupled from the full `Person` so it stays pure and trivially testable.
+ */
+export type InfoFieldSource = {
+  email?: string | null;
+  phone?: string | null;
+  mailingAddress?: string | null;
+  birthday?: unknown;
+};
+
+/**
+ * Whether a person ALREADY has the given requested field on file. Used to skip
+ * asking for details we already know. "Has" per field:
+ *  - `email` / `phone` / `mailing_address` → a non-empty string
+ *  - `birthday` → any present (non-null) value
+ */
+export function hasInfoField(person: InfoFieldSource, field: InfoField): boolean {
+  switch (field) {
+    case 'email':
+      return !!person.email && person.email.trim().length > 0;
+    case 'phone':
+      return !!person.phone && person.phone.trim().length > 0;
+    case 'mailing_address':
+      return !!person.mailingAddress && person.mailingAddress.trim().length > 0;
+    case 'birthday':
+      return person.birthday != null;
+  }
+}
+
+/**
+ * Whether a person is MISSING at least one of the requested fields — i.e. worth
+ * asking. Drives the candidate pool + reach count so people who already have
+ * every requested field on file are dropped from both the summary and the send
+ * loop. With no requested fields there is nothing to ask, so this is `false`.
+ */
+export function isMissingAnyField(person: InfoFieldSource, fields: InfoField[]): boolean {
+  return fields.some((field) => !hasInfoField(person, field));
+}
+
+/**
  * Natural-language join of the requested fields, using their human labels:
  * one → "birthday"; two → "birthday and mailing address"; three+ → an
  * Oxford-comma list ("birthday, mailing address, and email address").

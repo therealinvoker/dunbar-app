@@ -20,6 +20,7 @@ import {
   firstNameOf,
   personalize,
   resolveChannel,
+  type SendMode,
   summarizeReach,
 } from '@/lib/broadcast';
 import { smsResultCountsAsSent } from '@/lib/composer-result';
@@ -30,16 +31,26 @@ import {
   generateFriendUpdateToken,
   INFO_REQUEST_TTL_MS,
   infoRequestSubject,
+  isMissingAnyField,
 } from '@/lib/info-request';
 import { mintInfoRequest } from '@/lib/info-request-sync';
 
-/** Which composer the assistant sends through. A subset of the broadcast modes. */
-type Medium = 'text' | 'email';
-
-const MEDIUM_OPTIONS: { key: Medium; label: string }[] = [
+/**
+ * Which composer the assistant sends through — the full broadcast set. `both`
+ * ("Available") texts a friend when they have a phone and falls back to email.
+ */
+const MEDIUM_OPTIONS: { key: SendMode; label: string }[] = [
   { key: 'text', label: 'Text' },
   { key: 'email', label: 'Email' },
+  { key: 'both', label: 'Available' },
 ];
+
+/**
+ * Sentinel circle selection meaning "everyone" (all circles). Deliberately NOT a
+ * real `CircleKey` — when it's active the member pool is all people rather than a
+ * single circle. Hidden people are already excluded upstream by `usePeople`.
+ */
+const ALL_CIRCLES_KEY = 'all';
 
 /** The fields the assistant can ask a friend to share, in chip order. */
 const FIELD_OPTIONS: InfoField[] = ['mailing_address', 'birthday', 'email', 'phone'];
@@ -59,11 +70,12 @@ export default function RequestInfo() {
   const circles = useCircles();
   const { name: userName, setName: setUserName } = useUserDisplayName();
 
-  const [circleKey, setCircleKey] = useState<CircleKey>(
+  // A real `CircleKey`, or the `ALL_CIRCLES_KEY` sentinel for "everyone".
+  const [circleKey, setCircleKey] = useState<string>(
     () => (circles[0]?.key as CircleKey) ?? 'inner',
   );
   const [fields, setFields] = useState<InfoField[]>(['mailing_address', 'birthday']);
-  const [medium, setMedium] = useState<Medium>('text');
+  const [medium, setMedium] = useState<SendMode>('text');
   const [nameDraft, setNameDraft] = useState('');
 
   const [phase, setPhase] = useState<Phase>('compose');
@@ -74,9 +86,17 @@ export default function RequestInfo() {
   // synchronously between members without waiting for a re-render.
   const cancelRef = useRef(false);
 
-  const members = useMemo(
-    () => people.filter((p) => p.circle === circleKey),
+  // Everyone in scope: all people for the "All" sentinel, else the chosen circle.
+  const scopeMembers = useMemo(
+    () => (circleKey === ALL_CIRCLES_KEY ? people : people.filter((p) => p.circle === circleKey)),
     [people, circleKey],
+  );
+  // The candidate pool: only friends MISSING at least one requested field, so we
+  // never ask for info we already have. The reach summary + send loop both run
+  // over this pool, so the count can never disagree with what actually sends.
+  const members = useMemo(
+    () => scopeMembers.filter((p) => isMissingAnyField(p, fields)),
+    [scopeMembers, fields],
   );
   const summary = useMemo(() => summarizeReach(members, medium), [members, medium]);
 
@@ -138,7 +158,9 @@ export default function RequestInfo() {
       // Track locally first (works whether or not the web round-trip is live),
       // then best-effort mint (a no-op while the backend is dormant). Neither
       // must block the composer.
-      await createInfoRequest({ personId: person.id, token, fields: orderedFields, medium, expiresAt });
+      // The `info_requests.medium` column is 'text' | 'email' only, so persist
+      // the RESOLVED per-person channel — never the 'both' ("Available") mode.
+      await createInfoRequest({ personId: person.id, token, fields: orderedFields, medium: channel, expiresAt });
       await mintInfoRequest({
         token,
         ownerRef,
@@ -188,7 +210,8 @@ export default function RequestInfo() {
     cancelRef.current = true;
   };
 
-  const circleMeta = circles.find((cir) => cir.key === circleKey);
+  const scopeLabel =
+    circleKey === ALL_CIRCLES_KEY ? 'All' : (circles.find((cir) => cir.key === circleKey)?.label ?? 'Circle');
 
   return (
     <View style={styles.root}>
@@ -235,12 +258,12 @@ export default function RequestInfo() {
             <View style={styles.field}>
               <Eyebrow style={styles.label}>Circle</Eyebrow>
               <View style={styles.chipWrap}>
-                {circles.map((cir) => {
+                {[{ key: ALL_CIRCLES_KEY, label: 'All' }, ...circles].map((cir) => {
                   const active = cir.key === circleKey;
                   return (
                     <Pressable
                       key={cir.key}
-                      onPress={() => setCircleKey(cir.key as CircleKey)}
+                      onPress={() => setCircleKey(cir.key)}
                       accessibilityRole="button"
                       accessibilityState={{ selected: active }}
                       style={[styles.chip, active && styles.chipActive]}>
@@ -299,7 +322,7 @@ export default function RequestInfo() {
 
             <View style={styles.summaryCard}>
               <Muted style={styles.summaryText}>
-                {circleMeta?.label ?? 'Circle'} · {describeReach(summary, medium)}
+                {scopeLabel} · {describeReach(summary, medium)}
               </Muted>
             </View>
 

@@ -12,7 +12,9 @@ import {
   buildInfoRequestMessage,
   fieldList,
   generateFriendUpdateToken,
+  hasInfoField,
   infoRequestSubject,
+  isMissingAnyField,
 } from './info-request';
 
 describe('fieldList', () => {
@@ -80,6 +82,74 @@ describe('infoRequestSubject', () => {
     const subject = infoRequestSubject('Ryan');
 
     expect(subject).toContain('Ryan');
+  });
+});
+
+describe('hasInfoField', () => {
+  it('should report email present only for a non-empty string', () => {
+    const present = hasInfoField({ email: 'a@b.com' }, 'email');
+    const empty = hasInfoField({ email: '' }, 'email');
+    const blank = hasInfoField({ email: '   ' }, 'email');
+    const missing = hasInfoField({}, 'email');
+
+    expect(present).toBe(true);
+    expect(empty).toBe(false);
+    expect(blank).toBe(false);
+    expect(missing).toBe(false);
+  });
+
+  it('should report phone present only for a non-empty string', () => {
+    const present = hasInfoField({ phone: '+15551234567' }, 'phone');
+    const empty = hasInfoField({ phone: '' }, 'phone');
+    const missing = hasInfoField({}, 'phone');
+
+    expect(present).toBe(true);
+    expect(empty).toBe(false);
+    expect(missing).toBe(false);
+  });
+
+  it('should report mailing_address present only for a non-empty string', () => {
+    const present = hasInfoField({ mailingAddress: '1 Main St' }, 'mailing_address');
+    const empty = hasInfoField({ mailingAddress: '' }, 'mailing_address');
+    const missing = hasInfoField({}, 'mailing_address');
+
+    expect(present).toBe(true);
+    expect(empty).toBe(false);
+    expect(missing).toBe(false);
+  });
+
+  it('should report birthday present for any non-null value', () => {
+    const present = hasInfoField({ birthday: { month: 3, day: 14, year: null } }, 'birthday');
+    const missing = hasInfoField({}, 'birthday');
+
+    expect(present).toBe(true);
+    expect(missing).toBe(false);
+  });
+});
+
+describe('isMissingAnyField', () => {
+  it('should be false when the person already has every requested field', () => {
+    const person = { email: 'a@b.com', phone: '5551234567' };
+
+    const missing = isMissingAnyField(person, ['email', 'phone']);
+
+    expect(missing).toBe(false);
+  });
+
+  it('should be true when at least one requested field is absent', () => {
+    const person = { email: 'a@b.com' };
+
+    const missing = isMissingAnyField(person, ['email', 'phone']);
+
+    expect(missing).toBe(true);
+  });
+
+  it('should be false when no fields are requested (nothing to ask)', () => {
+    const person = { email: 'a@b.com' };
+
+    const missing = isMissingAnyField(person, []);
+
+    expect(missing).toBe(false);
   });
 });
 

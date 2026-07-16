@@ -521,7 +521,7 @@ export default function Settings() {
           ]}
         />
 
-        <Eyebrow style={styles.sectionLabel}>Tools</Eyebrow>
+        <Eyebrow style={styles.sectionLabel}>Assistant</Eyebrow>
         <SettingsGroup
           rows={[
             {
