@@ -204,3 +204,38 @@ describe('PersonDetail touchpoints', () => {
     expect(hasText(tree, 'Calendar')).toBe(false);
   });
 });
+
+describe('PersonDetail rhythm sub-line', () => {
+  beforeEach(() => {
+    jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    mockPerson.hasRealContact = true;
+  });
+
+  it('should read "Last connected …" when the person has a real contact anchor', () => {
+    mockPerson.hasRealContact = true;
+
+    const tree = render();
+
+    const hasLastConnected = hasText(tree, 'Last connected');
+    const hasAdded = hasText(tree, 'Added ');
+
+    expect(hasLastConnected).toBe(true);
+    expect(hasAdded).toBe(false);
+  });
+
+  it('should read "Added …" when the person has a placeholder anchor (no real contact)', () => {
+    mockPerson.hasRealContact = false;
+
+    const tree = render();
+
+    const hasAdded = hasText(tree, 'Added ');
+    const hasLastConnected = hasText(tree, 'Last connected');
+
+    expect(hasAdded).toBe(true);
+    expect(hasLastConnected).toBe(false);
+  });
+});

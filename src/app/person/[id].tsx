@@ -27,8 +27,8 @@ import { useFirstRunWiggle } from '@/hooks/use-first-run-wiggle';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useReachOut } from '@/hooks/use-reach-out';
 import { useCircleColors, useColors, useThemedStyles } from '@/hooks/use-theme';
-import { formatPhonePretty } from '@/lib/format';
-import { daysOverdue, isOverdue } from '@/lib/rhythm';
+import { formatPhonePretty, relativeDayLabel } from '@/lib/format';
+import { daysOverdue, hashUnit, isOverdue } from '@/lib/rhythm';
 
 export default function PersonDetail() {
   const styles = useThemedStyles(makeStyles);
@@ -82,11 +82,18 @@ export default function PersonDetail() {
   // otherwise the real stored circle.
   const selectedCircle = pendingCircle ?? person.circle;
   const selectedMeta = circleColors[selectedCircle] ?? { label: selectedCircle };
+  // Mirror `rowToPerson`'s stagger phase so the detail screen's overdue/in-rhythm
+  // status matches the list screens for placeholder-anchor rows: a real anchor is
+  // phase 0, a placeholder import stamp fans out by a deterministic id hash. The
+  // list path applies this via `rowToPerson`; recomputed here from the same inputs
+  // (`hasRealContact` ↔ `contactAnchorReal`, `id`) rather than widening `Person`.
+  const phase = person.hasRealContact ? 0 : hashUnit(person.id);
   const rhythmInput = {
     circle: person.circle,
     cadence: person.cadence,
     lastContactDays: person.lastContactDays,
     intervalDays: person.intervalDays,
+    phase,
   };
   const overdue = isOverdue(rhythmInput);
   const overdueDays = daysOverdue(rhythmInput);
@@ -297,7 +304,9 @@ export default function PersonDetail() {
         </View>
         <RhythmBar progress={person.rhythmProgress} color={circle.color} />
         <Muted style={styles.rhythmSub}>
-          Last connected {person.lastContactDays} days ago.
+          {person.hasRealContact
+            ? `Last connected ${relativeDayLabel(person.lastContactAt)}.`
+            : `Added ${relativeDayLabel(person.lastContactAt)}.`}
         </Muted>
       </Card>
 
