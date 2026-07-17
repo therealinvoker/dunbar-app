@@ -61,20 +61,15 @@ export default function MessagePerson() {
   const channel: ComposeChannel = channelParam === 'email' ? 'email' : 'text';
   const isEmail = channel === 'email';
 
+  // Starts empty: the standard reach-out greeting is shown only as a placeholder
+  // tip (see the message TextInput), so a plain send carries exactly what the
+  // user typed rather than the boilerplate greeting.
   const [message, setMessage] = useState('');
   const [subject, setSubject] = useState('');
   const [image, setImage] = useState<PhotoAsset | null>(null);
   const [starterVisible, setStarterVisible] = useState(false);
   // Guards against double-taps while the availability probe / composer resolves.
   const [sending, setSending] = useState(false);
-  // Pre-fill the standard reach-out message once the person resolves. Done at
-  // render time (guarded by a one-shot flag) rather than in an effect, matching
-  // the app's pattern and avoiding a setState-in-effect cascade.
-  const [hydrated, setHydrated] = useState(false);
-  if (person && !hydrated) {
-    setHydrated(true);
-    setMessage(defaultReachOutMessage(person.name));
-  }
 
   // Drop the referral-tagged invite link + blurb into the message, ready to
   // send (append if they've already typed something).
@@ -239,7 +234,7 @@ export default function MessagePerson() {
           <TextInput
             value={message}
             onChangeText={setMessage}
-            placeholder="Write a message…"
+            placeholder={defaultReachOutMessage(person.name)}
             placeholderTextColor={c.faintest}
             multiline
             autoCapitalize="sentences"

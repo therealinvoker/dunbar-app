@@ -61,6 +61,12 @@ jest.mock('@/data/repository', () => ({
   addTouchpoint: (id: string, channel: string) => mockAddTouchpoint(id, channel),
 }));
 
+// The Invite chip resolves a stable anon id to tag the referral link; pin it so
+// the inserted invite text is deterministic.
+jest.mock('@/lib/analytics', () => ({
+  getOrCreateAnonId: () => Promise.resolve('ref123'),
+}));
+
 const person: Person = {
   id: 'p1',
   name: 'Jane Doe',
@@ -103,8 +109,11 @@ const byLabel = (
 ): ReactTestInstance | undefined =>
   tree.root.findAll((n) => n.props.accessibilityLabel === label)[0];
 
+// The message field is the only multiline TextInput on the sheet (the subject
+// field is single-line), so `multiline` uniquely identifies it now that its
+// placeholder is the personalized greeting rather than a fixed string.
 const messageInput = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
-  tree.root.find((n) => n.props.placeholder === 'Write a message…');
+  tree.root.find((n) => n.props.multiline === true);
 
 describe('MessagePerson', () => {
   beforeEach(() => {
@@ -114,12 +123,13 @@ describe('MessagePerson', () => {
     jest.clearAllMocks();
   });
 
-  it('should pre-fill the standard reach-out message personalized to the recipient', () => {
+  it('should start empty and show the personalized reach-out greeting as a placeholder tip', () => {
     const tree = render();
 
     const input = messageInput(tree);
 
-    expect(input.props.value).toBe('Hi Jane, thinking of you…');
+    expect(input.props.value).toBe('');
+    expect(input.props.placeholder).toBe('Hi Jane, thinking of you…');
   });
 
   it('should render the recipient name and an Add photo control for a text compose', () => {
@@ -143,15 +153,32 @@ describe('MessagePerson', () => {
     expect(mockStarterPicker.props?.visible).toBe(false);
   });
 
-  it('should text the composed message via SMS when Preview is tapped', async () => {
+  it('should insert the invite blurb as the real message value when the Invite chip is tapped', async () => {
     const tree = render();
+
+    const invite = byLabel(tree, 'Insert an invite to Dunbar');
+    await act(async () => {
+      await invite!.props.onPress();
+    });
+
+    const input = messageInput(tree);
+
+    expect(input.props.value).toContain('https://testflight.apple.com/join/URJj1Fem?ref=ref123');
+  });
+
+  it('should text exactly what the user typed via SMS when Preview is tapped', async () => {
+    const tree = render();
+
+    act(() => {
+      messageInput(tree).props.onChangeText('See you Friday!');
+    });
 
     const send = byLabel(tree, 'Preview message');
     await act(async () => {
       send!.props.onPress();
     });
 
-    expect(mockSendSMS).toHaveBeenCalledWith(['5551234567'], 'Hi Jane, thinking of you…');
+    expect(mockSendSMS).toHaveBeenCalledWith(['5551234567'], 'See you Friday!');
     expect(mockAddTouchpoint).toHaveBeenCalledWith('p1', 'text');
     expect(mockBack).toHaveBeenCalled();
   });
@@ -164,6 +191,7 @@ describe('MessagePerson', () => {
     const subject = tree.root.find((n) => n.props.placeholder === 'Optional email subject');
     act(() => {
       subject.props.onChangeText('Hello');
+      messageInput(tree).props.onChangeText('Hope you are well.');
     });
 
     const send = byLabel(tree, 'Preview email');
@@ -174,7 +202,7 @@ describe('MessagePerson', () => {
     expect(mockComposeEmail).toHaveBeenCalledWith({
       to: 'jane@example.com',
       subject: 'Hello',
-      body: 'Hi Jane, thinking of you…',
+      body: 'Hope you are well.',
       attachments: undefined,
     });
     expect(mockAddTouchpoint).toHaveBeenCalledWith('p1', 'email');
