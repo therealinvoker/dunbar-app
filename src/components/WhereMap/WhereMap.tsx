@@ -3,7 +3,6 @@ import { Component, type ErrorInfo, type ReactNode, useEffect, useMemo, useRef }
 import { Platform, StyleSheet, View, type ViewStyle } from 'react-native';
 
 import { type Palette } from '@/constants/theme';
-import { useColors } from '@/hooks/use-theme';
 import {
   FOCUSED_MARKER_ZINDEX,
   isUsableCoord,
@@ -85,8 +84,6 @@ const CAMERA_ANIMATION_MS = 350;
 export const LAST_KNOWN_MARKER_ID = '__dunbar_last_known__';
 /** Callout title for the fallback pin, marking it as approximate rather than live. */
 const LAST_KNOWN_MARKER_TITLE = 'Approximate location';
-/** SF Symbol used for the fallback pin (rendered + tinted by the patched expo-maps). */
-const LAST_KNOWN_SYSTEM_IMAGE = 'mappin.circle.fill';
 
 type CameraTarget = {
   coordinates: { latitude: number; longitude: number };
@@ -125,7 +122,6 @@ function WhereMapInner({
   followZoom,
   followFallback,
 }: WhereMapProps): React.ReactNode {
-  const c = useColors();
   const appleMapRef = useRef<AppleMapHandle>(null);
   const googleMapRef = useRef<GoogleMapHandle>(null);
   const lastMoveAtRef = useRef(0);
@@ -136,6 +132,10 @@ function WhereMapInner({
   // resolve almost immediately (null only on the very first frame).
   const basePinIcon = useImage(require('@/assets/images/mapPins/pin-base.png'));
   const focusedPinIcon = useImage(require('@/assets/images/mapPins/pin-focused.png'));
+  // Red PNG for the fallback (last-known) pin. Uses the SAME stock `icon` path as
+  // the base/focused pins — NOT `systemImage`, which needs the patched native
+  // annotation renderer and renders blank on the installed (OTA'd) binary.
+  const fallbackPinIcon = useImage(require('@/assets/images/mapPins/pin-fallback.png'));
 
   useEffect(() => {
     // Prefer following the focused located pin; otherwise fall back to a region
@@ -250,17 +250,18 @@ function WhereMapInner({
             })),
           ]
         : []),
-      // Red last-known pin, rendered via the patched expo-maps `systemImage` +
-      // `tintColor` annotation API (no `icon` → the Swift draws the tinted SF
-      // Symbol). `focused: true` draws it last so it sits above the base pins.
-      ...(fallbackPin
+      // Red last-known pin, rendered with a real red PNG via the STOCK `icon` path
+      // (the same one the visible base/focused pins use). The previous
+      // `systemImage`+`tintColor` approach only renders on binaries built with the
+      // expo-maps patch, so over OTA it drew a blank annotation — the pin looked
+      // "missing". Appended LAST (and `focused: true`) so it draws on top.
+      ...(fallbackPin && fallbackPinIcon
         ? [
             {
               id: LAST_KNOWN_MARKER_ID,
               title: LAST_KNOWN_MARKER_TITLE,
               coordinates: fallbackPin,
-              systemImage: LAST_KNOWN_SYSTEM_IMAGE,
-              tintColor: c.danger,
+              icon: fallbackPinIcon,
               focused: true,
             },
           ]

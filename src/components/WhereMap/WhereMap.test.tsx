@@ -16,15 +16,9 @@ const { join } = require('path');
 const MAP_PINS_DIR = join(__dirname, '..', '..', '..', 'assets', 'images', 'mapPins');
 const readPinSvg = (name: string): string => readFileSync(join(MAP_PINS_DIR, name), 'utf8');
 
-// Known red so the fallback pin's tint is deterministic regardless of the active
-// palette; WhereMap only reads `danger` from the theme for the last-known pin.
-const DANGER = '#DD0000';
-jest.mock('@/hooks/use-theme', () => ({
-  useColors: () => ({ danger: DANGER }),
-}));
-
 // Bundled pin PNGs resolve async via expo-image's `useImage`; return a truthy ref
-// so `pinsReady` is true and the base annotations render (mirrors a settled frame).
+// so `pinsReady` is true and the base + fallback icon annotations render (mirrors a
+// settled frame).
 jest.mock('expo-image', () => ({
   useImage: () => ({ __mockImage: true }),
 }));
@@ -87,24 +81,35 @@ describe('WhereMap fallback (last-known) pin', () => {
     mockAppleView.props = null;
   });
 
-  it('should render a red pin at the fallback location when there is no located marker to follow', () => {
+  it('should render a red icon pin at the fallback location when there is no located marker to follow', () => {
     render({ followMarker: undefined, followFallback: FALLBACK });
 
     const fallback = annotations().find((a) => a.id === LAST_KNOWN_MARKER_ID);
 
     expect(fallback).toBeDefined();
     expect(fallback?.coordinates).toEqual(FALLBACK.coordinates);
-    expect(fallback?.tintColor).toBe(DANGER);
   });
 
-  it('should draw the fallback pin as a tinted SF Symbol (no PNG icon) on top', () => {
+  it('should draw the fallback pin via the stock icon path (no systemImage/tint)', () => {
+    // Regression: the pin previously used systemImage + tintColor, which renders
+    // blank on binaries built before the expo-maps patch — so over OTA it "vanished".
     render({ followMarker: undefined, followFallback: FALLBACK });
 
     const fallback = annotations().find((a) => a.id === LAST_KNOWN_MARKER_ID);
 
-    expect(fallback?.systemImage).toBeTruthy();
-    expect(fallback?.icon).toBeUndefined();
-    expect(fallback?.focused).toBe(true);
+    expect(fallback?.icon).toBeDefined();
+    expect(fallback?.systemImage).toBeUndefined();
+    expect(fallback?.tintColor).toBeUndefined();
+  });
+
+  it('should order the fallback pin last and focused so it sits on top', () => {
+    render({ followMarker: undefined, followFallback: FALLBACK });
+
+    const list = annotations();
+    const last = list[list.length - 1];
+
+    expect(last?.id).toBe(LAST_KNOWN_MARKER_ID);
+    expect(last?.focused).toBe(true);
   });
 
   it('should NOT render the fallback pin when a located marker is being followed', () => {
@@ -113,10 +118,8 @@ describe('WhereMap fallback (last-known) pin', () => {
     render({ followMarker, followFallback: FALLBACK });
 
     const fallback = annotations().find((a) => a.id === LAST_KNOWN_MARKER_ID);
-    const tinted = annotations().filter((a) => a.tintColor === DANGER);
 
     expect(fallback).toBeUndefined();
-    expect(tinted).toHaveLength(0);
   });
 
   it('should keep the normal located pins as icon annotations, untinted', () => {
@@ -153,5 +156,13 @@ describe('WhereMap non-active pin styling', () => {
     expect(redBody).toBe(true);
     // Focused pin is not restyled to the base white/blue look.
     expect(svg).not.toContain(`fill="#FFFFFF" stroke`);
+  });
+
+  it('should provide a red teardrop asset for the fallback (last-known) pin', () => {
+    const svg = readPinSvg('pin-fallback.svg');
+
+    const redBody = /<path[^>]*\bfill="#C0392B"/i.test(svg);
+
+    expect(redBody).toBe(true);
   });
 });
