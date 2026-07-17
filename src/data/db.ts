@@ -59,7 +59,8 @@ CREATE TABLE IF NOT EXISTS people (
   source TEXT NOT NULL DEFAULT 'seed',
   hidden INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
-  entered_new_at INTEGER
+  entered_new_at INTEGER,
+  info_updated_at INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS suppressed_identities (
@@ -203,6 +204,11 @@ export function createSchema(): void {
   // (import/sync or a manual move). The 7-day age-out falls back to `created_at`
   // for any legacy 'new' row that predates this column.
   ensureColumn('people', 'entered_new_at', 'INTEGER');
+  // Assistant info-update stamp (nullable). Older installs get the column added
+  // here; rows stay NULL until the next time a contact completes an info request
+  // (see `applyInfoRequestAnswer`). Drives the 7-day "New and Updated" recency
+  // window without ever moving the contact out of their home circle.
+  ensureColumn('people', 'info_updated_at', 'INTEGER');
   // Calendar meet-up place (nullable). Older installs get the column added here;
   // rows created before it stay location-less until the next calendar re-scan.
   ensureColumn('touchpoints', 'location', 'TEXT');

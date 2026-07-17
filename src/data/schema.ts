@@ -70,6 +70,14 @@ export const people = sqliteTable('people', {
    * to `createdAt` for those).
    */
   enteredNewAt: integer('entered_new_at'),
+  /**
+   * Epoch ms the contact last completed an Assistant info request (submitted
+   * updated fields via a friend-update link). Surfaces them in the "New and
+   * Updated" view for a 7-day recency window WITHOUT moving them out of their
+   * home circle. NULL for anyone who has never submitted an update, and for
+   * legacy rows imported before this column existed.
+   */
+  infoUpdatedAt: integer('info_updated_at'),
 });
 
 /**

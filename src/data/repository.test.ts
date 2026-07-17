@@ -8,6 +8,8 @@ import {
   disconnectCalendar,
   infoAnswerIntakePatch,
   infoAnswerNameUpdate,
+  infoAnswerPlacementPatch,
+  infoAnswerUpdatedPatch,
   infoAnswerUpdates,
   isSkipTouchpoint,
   isSocialSource,
@@ -354,6 +356,7 @@ describe('rowToPerson (skip / anchor decoupling)', () => {
     hidden: 0,
     createdAt: NOW - WEEK_MS,
     enteredNewAt: null,
+    infoUpdatedAt: null,
     ...over,
   });
 
@@ -553,5 +556,46 @@ describe('infoAnswerIntakePatch', () => {
     const patch = infoAnswerIntakePatch(1_000);
 
     expect(typeof patch.cadence).toBe('string');
+  });
+});
+
+describe('infoAnswerUpdatedPatch', () => {
+  it('should stamp only infoUpdatedAt for an in-place update', () => {
+    const patch = infoAnswerUpdatedPatch(1_000);
+
+    expect(patch).toEqual({ infoUpdatedAt: 1_000 });
+  });
+});
+
+describe('infoAnswerPlacementPatch', () => {
+  it('should resurface an intake (new) contact: re-stamp new + enteredNewAt AND set infoUpdatedAt', () => {
+    const patch = infoAnswerPlacementPatch('new', 1_000);
+
+    expect(patch).toEqual({ ...infoAnswerIntakePatch(1_000), infoUpdatedAt: 1_000 });
+    expect(patch).toMatchObject({ circle: 'new', enteredNewAt: 1_000, circleLocked: 0 });
+  });
+
+  it('should keep an already-sorted contact in place: only set infoUpdatedAt', () => {
+    const patch = infoAnswerPlacementPatch('inner', 1_000);
+
+    expect(patch).toEqual({ infoUpdatedAt: 1_000 });
+    expect(patch).not.toHaveProperty('circle');
+    expect(patch).not.toHaveProperty('cadence');
+    expect(patch).not.toHaveProperty('circleLocked');
+    expect(patch).not.toHaveProperty('enteredNewAt');
+  });
+
+  it('should not touch the circle for a Network contact (only infoUpdatedAt)', () => {
+    const patch = infoAnswerPlacementPatch('network', 1_000);
+
+    expect(patch).toEqual({ infoUpdatedAt: 1_000 });
+  });
+
+  it('should treat an unknown/missing circle as sorted (in-place, no resurface)', () => {
+    const missing = infoAnswerPlacementPatch(undefined, 1_000);
+    const empty = infoAnswerPlacementPatch(null, 1_000);
+
+    expect(missing).toEqual({ infoUpdatedAt: 1_000 });
+    expect(empty).toEqual({ infoUpdatedAt: 1_000 });
   });
 });

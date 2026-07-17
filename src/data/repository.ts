@@ -53,6 +53,7 @@ import {
   selectNudges,
 } from '@/lib/rhythm';
 import { BUILTIN_CIRCLES, INTAKE_CIRCLE_KEY, orderedKeys, TERMINAL_CIRCLE_KEY } from '@/lib/circles';
+import { isRecentlyUpdated, selectNewAndUpdatedMembers } from '@/lib/new-and-updated';
 import { selectAgedOutNewPeople } from '@/lib/new-circle-ageout';
 import type { InteractionPerson, InteractionRow } from '@/lib/top-interactions';
 import type { MeetupTouchpoint } from '@/lib/where-timeline';
@@ -222,6 +223,10 @@ export function rowToPerson(
     // caller gets it for free.
     hasSocial: isSocialSource(row.source),
     hidden: row.hidden === 1,
+    // Recency flag derived at query time (mirrors how lastContactDays etc. are
+    // computed) so the "New and Updated" view can surface a recently-updated
+    // contact WITHOUT the render doing an impure time read.
+    recentlyUpdated: isRecentlyUpdated(row.infoUpdatedAt, now),
   };
   // Attach the stagger phase for the nudge selectors without widening the public
   // Person type (display fields stay the real "days ago").
@@ -286,11 +291,15 @@ export async function listPeople(): Promise<Person[]> {
 }
 
 /**
- * The intake ("New") circle triage list — brand-new device contacts discovered
- * on import/sync that the user hasn't filed into a ring yet. Ranked by closeness
- * score (best candidates first), then most recently added, so the people worth
- * sorting surface at the top. People age out of this list into the unsorted
- * "Network" group after 7 days (see `ageOutNewPeople`).
+ * The intake ("New and Updated") triage list — brand-new device contacts the
+ * user hasn't filed into a ring yet, UNIONed with already-sorted contacts who
+ * completed an Assistant info request within the last 7 days (those stay in
+ * their home ring; only their `infoUpdatedAt` stamp surfaces them here). Ranked
+ * by closeness score (best candidates first), then most recently added. Intake
+ * ('new') members age out into "Network" after 7 days (see `ageOutNewPeople`);
+ * updated-in-place members silently drop out of this list after 7 days while
+ * keeping their real circle. The pure union + dedupe lives in
+ * `selectNewAndUpdatedMembers`.
  */
 export async function listNewPeople(): Promise<Person[]> {
   if (!db) return [];
@@ -299,10 +308,11 @@ export async function listNewPeople(): Promise<Person[]> {
   const rows = db
     .select()
     .from(schema.people)
-    .where(and(eq(schema.people.circle, INTAKE_CIRCLE_KEY), eq(schema.people.hidden, 0)))
+    .where(eq(schema.people.hidden, 0))
     .orderBy(desc(schema.people.score), desc(schema.people.createdAt))
     .all();
-  return rows.map((r) => rowToPerson(r, now, cadenceDays));
+  const members = selectNewAndUpdatedMembers(rows, now);
+  return members.map((r) => rowToPerson(r, now, cadenceDays));
 }
 
 /**
@@ -814,6 +824,36 @@ export function infoAnswerIntakePatch(now: number = Date.now()): {
   return { circle, cadence: cadenceWordFor(circle), circleLocked: 0, enteredNewAt: now };
 }
 
+/**
+ * PURE: the people-row patch for a contact who submitted an info update but is
+ * kept IN PLACE (they already live in a real ring). Only stamps `infoUpdatedAt`
+ * so they surface in the "New and Updated" view for the recency window WITHOUT
+ * touching their home `circle`, `cadence`, `circleLocked`, or `enteredNewAt`.
+ */
+export function infoAnswerUpdatedPatch(now: number = Date.now()): { infoUpdatedAt: number } {
+  return { infoUpdatedAt: now };
+}
+
+/**
+ * PURE: choose the people-row placement patch for an applied info answer from
+ * the contact's CURRENT circle. Intake ('new') contacts keep the resurface
+ * behavior (re-stamp 'new' + `enteredNewAt`, unlocked) so the 7-day age-out
+ * keeps working — plus an `infoUpdatedAt` stamp. Contacts already sorted into
+ * ANY other circle keep their home ring untouched and only get `infoUpdatedAt`,
+ * so they surface in "New and Updated" without losing their placement. An
+ * unknown/missing circle is treated as "sorted" (in-place) — the update path
+ * never resurfaces someone we can't confirm is in intake.
+ */
+export function infoAnswerPlacementPatch(
+  currentCircle: string | undefined | null,
+  now: number = Date.now(),
+): { infoUpdatedAt: number } | (ReturnType<typeof infoAnswerIntakePatch> & { infoUpdatedAt: number }) {
+  if (currentCircle === INTAKE_CIRCLE_KEY) {
+    return { ...infoAnswerIntakePatch(now), ...infoAnswerUpdatedPatch(now) };
+  }
+  return infoAnswerUpdatedPatch(now);
+}
+
 /** Decode a stored info-request row into the app-facing {@link InfoRequest}. */
 function rowToInfoRequest(row: schema.InfoRequestRow): InfoRequest {
   let fields: InfoField[] = [];
@@ -942,15 +982,22 @@ export async function applyInfoRequestAnswer(
   // person (bumping the reactive version via the shared batch below) alongside
   // the field updates. Non-destructive + idempotent (see `infoAnswerNameUpdate`).
   const person = database
-    .select({ name: schema.people.name })
+    .select({ name: schema.people.name, circle: schema.people.circle })
     .from(schema.people)
     .where(eq(schema.people.id, req.personId))
     .get();
   const nameUpdate = person ? infoAnswerNameUpdate(answers, person.name) : null;
-  // Resurface the updated contact in the New intake flow: apply their answers
-  // AND move them into the 'new' circle (same 7-day age-out as a fresh import)
-  // in one non-destructive patch. Idempotent — re-applying just re-stamps 'new'.
-  const peopleUpdate = { ...updates, ...(nameUpdate ?? {}), ...infoAnswerIntakePatch(now) };
+  // Surface the updated contact in "New and Updated" without losing their home
+  // ring. Placement depends on where they currently live (see
+  // `infoAnswerPlacementPatch`): an intake ('new') contact keeps the resurface
+  // behavior (re-stamp 'new' + `enteredNewAt`) so the 7-day age-out keeps
+  // working, while an already-sorted contact keeps their circle and only gets a
+  // fresh `infoUpdatedAt` stamp. Idempotent — re-applying just re-stamps.
+  const peopleUpdate = {
+    ...updates,
+    ...(nameUpdate ?? {}),
+    ...infoAnswerPlacementPatch(person?.circle, now),
+  };
 
   runBatched(() => {
     database

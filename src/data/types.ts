@@ -138,6 +138,14 @@ export type Person = {
   hasSocial?: boolean;
   /** true when the user permanently removed this person (defaults to false) */
   hidden?: boolean;
+  /**
+   * true when the contact completed an Assistant info request within the last
+   * 7 days (derived from `people.infoUpdatedAt` at query time, same as the other
+   * time-based fields). Drives their appearance in the "New and Updated" view
+   * WITHOUT moving their stored `circle`. Undefined for `rowToPerson` callers
+   * that don't need it.
+   */
+  recentlyUpdated?: boolean;
 };
 
 export type NewFriend = {

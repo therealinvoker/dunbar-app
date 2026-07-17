@@ -427,6 +427,21 @@ export default function Circles() {
       const k = map[p.circle] ? p.circle : terminalKey;
       if (k) counts[k] = (counts[k] ?? 0) + 1;
     }
+    // "New and Updated" also surfaces already-sorted contacts who submitted an
+    // Assistant info update within the last 7 days — WITHOUT moving their stored
+    // circle. Union them into the intake bucket (and its count) so they appear
+    // on the New & Updated page while staying on their home ring's page too.
+    // Their stored `circle` is never touched; this is a display-only union. See
+    // `selectRecentlyUpdatedMembers`.
+    const intakeBucket = map[INTAKE_CIRCLE_KEY];
+    if (intakeBucket) {
+      const intakeIds = new Set(intakeBucket.map((p) => p.id));
+      const updatedExtras = visiblePeople.filter(
+        (p) => p.recentlyUpdated && p.circle !== INTAKE_CIRCLE_KEY && !intakeIds.has(p.id),
+      );
+      for (const p of updatedExtras) intakeBucket.push(p);
+      counts[INTAKE_CIRCLE_KEY] = (counts[INTAKE_CIRCLE_KEY] ?? 0) + updatedExtras.length;
+    }
     // Sort real members, then pin each confirm strip at the index captured on
     // swipe. Pull pending ids out first so a person still in `from` (before
     // setCircle lands) is not left at an alphabetical slot while the strip
