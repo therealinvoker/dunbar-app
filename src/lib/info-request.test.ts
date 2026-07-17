@@ -15,6 +15,7 @@ import {
   hasInfoField,
   infoRequestSubject,
   isMissingAnyField,
+  parseFriendUpdateToken,
   parseLockParam,
   parsePresetFields,
 } from './info-request';
@@ -104,6 +105,59 @@ describe('buildFriendUpdateUrl', () => {
     const url = buildFriendUpdateUrl('abc123');
 
     expect(url).toBe('https://thedunbar.app/friend-update/abc123');
+  });
+});
+
+describe('parseFriendUpdateToken', () => {
+  // A representative 24-char base62 token (what generateFriendUpdateToken emits).
+  const token = 'Ab3Cd4Ef5Gh6Ij7Kl8Mn9Op';
+
+  it('should extract the token from a universal link', () => {
+    const parsed = parseFriendUpdateToken(`https://thedunbar.app/friend-update/${token}`);
+
+    expect(parsed).toBe(token);
+  });
+
+  it('should extract the token from the custom-scheme deep links', () => {
+    const appScheme = parseFriendUpdateToken(`dunbarapp://friend-update/${token}`);
+    const shortScheme = parseFriendUpdateToken(`dunbar://friend-update/${token}`);
+
+    expect(appScheme).toBe(token);
+    expect(shortScheme).toBe(token);
+  });
+
+  it('should extract the token from a bare in-app path', () => {
+    const parsed = parseFriendUpdateToken(`/friend-update/${token}`);
+
+    expect(parsed).toBe(token);
+  });
+
+  it('should tolerate a trailing slash, query string, and hash', () => {
+    const trailing = parseFriendUpdateToken(`https://thedunbar.app/friend-update/${token}/`);
+    const query = parseFriendUpdateToken(`https://thedunbar.app/friend-update/${token}?ref=sms`);
+    const hash = parseFriendUpdateToken(`https://thedunbar.app/friend-update/${token}#top`);
+
+    expect(trailing).toBe(token);
+    expect(query).toBe(token);
+    expect(hash).toBe(token);
+  });
+
+  it('should return null for a share-intent or unrelated deep link', () => {
+    const share = parseFriendUpdateToken('dunbarapp://dataUrl=dunbarappShareKey?nonce=abc');
+    const person = parseFriendUpdateToken('dunbarapp://person/42');
+
+    expect(share).toBeNull();
+    expect(person).toBeNull();
+  });
+
+  it('should return null when the token is missing or malformed', () => {
+    const missing = parseFriendUpdateToken('https://thedunbar.app/friend-update/');
+    const tooShort = parseFriendUpdateToken('https://thedunbar.app/friend-update/short');
+    const empty = parseFriendUpdateToken('');
+
+    expect(missing).toBeNull();
+    expect(tooShort).toBeNull();
+    expect(empty).toBeNull();
   });
 });
 

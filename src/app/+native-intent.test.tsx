@@ -25,6 +25,36 @@ describe('redirectSystemPath', () => {
     expect(result).toBe('dunbarapp://person/42');
   });
 
+  it('should normalise a friend-update universal link to the in-app respond route', () => {
+    const token = 'Ab3Cd4Ef5Gh6Ij7Kl8Mn9Op';
+
+    const result = redirectSystemPath({
+      path: `https://thedunbar.app/friend-update/${token}`,
+      initial: true,
+    });
+
+    expect(result).toBe(`/friend-update/${token}`);
+  });
+
+  it('should normalise the custom-scheme friend-update link too', () => {
+    const token = 'Ab3Cd4Ef5Gh6Ij7Kl8Mn9Op';
+
+    const result = redirectSystemPath({
+      path: `dunbarapp://friend-update/${token}`,
+      initial: false,
+    });
+
+    expect(result).toBe(`/friend-update/${token}`);
+  });
+
+  it('should leave a malformed friend-update link (bad token) unchanged', () => {
+    const path = 'https://thedunbar.app/friend-update/short';
+
+    const result = redirectSystemPath({ path, initial: false });
+
+    expect(result).toBe('https://thedunbar.app/friend-update/short');
+  });
+
   it('should return the original path when key lookup throws', () => {
     const { getShareExtensionKey } = jest.requireMock('expo-share-intent');
     getShareExtensionKey.mockImplementationOnce(() => {

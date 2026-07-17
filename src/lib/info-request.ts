@@ -48,6 +48,45 @@ export function buildFriendUpdateUrl(token: string): string {
   return `${FRIEND_UPDATE_BASE_URL}/friend-update/${token}`;
 }
 
+/**
+ * The URL path segment the responder screen lives under, mirrored by the public
+ * web link (`/friend-update/<token>`) so a universal link maps straight to the
+ * in-app route.
+ */
+export const FRIEND_UPDATE_PATH_PREFIX = 'friend-update';
+
+/** Token shape the backend accepts — base62-ish, 16–256 chars (see the Worker). */
+const FRIEND_UPDATE_TOKEN_RE = /^[A-Za-z0-9_-]{16,256}$/;
+
+/**
+ * PURE: extract a friend-update token from an incoming deep-link / universal-link
+ * path. Handles the universal link (`https://thedunbar.app/friend-update/<token>`),
+ * the custom-scheme equivalents (`dunbarapp://friend-update/<token>`,
+ * `dunbar://friend-update/<token>`), and a bare in-app path
+ * (`/friend-update/<token>`), tolerating a trailing slash, query string, or hash.
+ * Returns the token when the path is a friend-update link AND the token matches
+ * the backend's shape, else `null` — so `+native-intent` can route a real link to
+ * the responder screen without mis-catching unrelated deep links.
+ */
+export function parseFriendUpdateToken(path: string): string | null {
+  if (typeof path !== 'string' || !path) return null;
+  // Strip a scheme prefix (`https://`, `dunbarapp://`, …) and any query/hash,
+  // then walk the `/`-separated segments. A universal link keeps its host
+  // (`thedunbar.app`) as the first segment — harmless, since it never equals the
+  // `friend-update` marker we look for — and the custom-scheme + bare-path forms
+  // have no host, so a single segment scan handles all three shapes.
+  const withoutScheme = path.replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, '');
+  const segments = withoutScheme
+    .split(/[?#]/)[0]
+    .split('/')
+    .filter(Boolean);
+  const idx = segments.indexOf(FRIEND_UPDATE_PATH_PREFIX);
+  if (idx === -1) return null;
+  const token = segments[idx + 1];
+  if (!token) return null;
+  return FRIEND_UPDATE_TOKEN_RE.test(token) ? token : null;
+}
+
 /** Human-readable label for a requested field, used inside the message body. */
 export const FIELD_LABELS: Record<InfoField, string> = {
   mailing_address: 'mailing address',

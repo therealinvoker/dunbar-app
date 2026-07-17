@@ -20,6 +20,9 @@
     "backgroundColor": "#F4EEE3",
     "ios": {
       "bundleIdentifier": "com.dunbarapp.mobile",
+      "associatedDomains": [
+        "applinks:thedunbar.app"
+      ],
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
         "NSContactsUsageDescription": "Dunbar uses your contacts to map the people in your circles. Your contacts never leave your device.",

@@ -1,5 +1,7 @@
 import { getShareExtensionKey } from 'expo-share-intent';
 
+import { parseFriendUpdateToken } from '@/lib/info-request';
+
 /**
  * Expo Router's deep-link interception hook. It runs BEFORE the router tries to
  * match an incoming URL against the file-based routes, so it's the only place
@@ -7,28 +9,43 @@ import { getShareExtensionKey } from 'expo-share-intent';
  * (`dunbarapp://dataUrl=dunbarappShareKey?nonce=...`) before it falls through to
  * `+not-found` ("Unmatched Route").
  *
- * When the URL carries the share-intent key we redirect to the app root (`/`)
- * rather than `/share`. The shared payload is NOT read from this URL — it lives
- * in the native module and is delivered to `/share` by `useShareIntentRouting`
- * (`useShareIntent`), which handles BOTH a warm share and a cold launch and is
- * the SOLE navigator to the `/share` modal (carrying the image/text/url as
- * params). Redirecting the deep link here to `/share` too would stack a SECOND,
- * param-less modal on cold launch, so we only need to steer the raw share URL
- * away from `+not-found` ("Unmatched Route") by resolving it to the app root —
- * the hook then opens `/share` exactly once with the payload.
+ * It handles two special incoming URLs; everything else is returned unchanged:
  *
- * The detection follows the library's documented check:
- * `path.includes(`dataUrl=${getShareExtensionKey()}`)`. `getShareExtensionKey()`
- * derives the key from the app scheme (`dunbarapp` → `dunbarappShareKey`).
+ * 1. **Share-intent deep link.** When the URL carries the share-intent key we
+ *    redirect to the app root (`/`) rather than `/share`. The shared payload is
+ *    NOT read from this URL — it lives in the native module and is delivered to
+ *    `/share` by `useShareIntentRouting` (`useShareIntent`), which handles BOTH a
+ *    warm share and a cold launch and is the SOLE navigator to the `/share` modal
+ *    (carrying the image/text/url as params). Redirecting the deep link here to
+ *    `/share` too would stack a SECOND, param-less modal on cold launch, so we
+ *    only steer the raw share URL away from `+not-found` by resolving it to the
+ *    app root — the hook then opens `/share` exactly once with the payload. The
+ *    detection follows the library's documented check
+ *    (`path.includes(`dataUrl=${getShareExtensionKey()}`)`);
+ *    `getShareExtensionKey()` derives the key from the app scheme
+ *    (`dunbarapp` → `dunbarappShareKey`).
  *
- * Everything is wrapped in try/catch and any non-share path is returned
- * unchanged, so ordinary deep links keep working and a lookup failure can never
- * break normal routing.
+ * 2. **Friend-update universal link.** `https://thedunbar.app/friend-update/<token>`
+ *    (and its custom-scheme equivalents) is normalised to the in-app route
+ *    `/friend-update/<token>` so the responder screen opens with the token param —
+ *    stripping the host so Expo Router matches the local route regardless of how
+ *    iOS hands us the URL. Only a well-formed token routes here (see
+ *    `parseFriendUpdateToken`), so unrelated deep links (and the requester's own
+ *    links) pass straight through.
+ *
+ * The share-intent branch is checked FIRST and independently, so friend-update
+ * routing can never interfere with it. Everything is wrapped in try/catch and any
+ * unrelated path is returned unchanged, so ordinary deep links keep working and a
+ * lookup failure can never break normal routing.
  */
 export function redirectSystemPath({ path }: { path: string; initial: boolean }): string {
   try {
     if (path.includes(`dataUrl=${getShareExtensionKey()}`)) {
       return '/';
+    }
+    const friendUpdateToken = parseFriendUpdateToken(path);
+    if (friendUpdateToken) {
+      return `/friend-update/${friendUpdateToken}`;
     }
     return path;
   } catch {

@@ -198,6 +198,10 @@ export default function RootLayout() {
             name="profile"
             options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
           />
+          <Stack.Screen
+            name="friend-update/[token]"
+            options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
+          />
         </Stack>
         <ImportBanner />
         <NewPeopleToast />
