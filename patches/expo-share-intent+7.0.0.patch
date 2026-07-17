@@ -1,0 +1,26 @@
+diff --git a/node_modules/expo-share-intent/plugin/build/withCompatibilityChecker.js b/node_modules/expo-share-intent/plugin/build/withCompatibilityChecker.js
+index 7c366a7..aacfe40 100644
+--- a/node_modules/expo-share-intent/plugin/build/withCompatibilityChecker.js
++++ b/node_modules/expo-share-intent/plugin/build/withCompatibilityChecker.js
+@@ -21,9 +21,18 @@ const withCompatibilityChecker = (config, params) => {
+         if (!config.scheme) {
+             throw new Error(`[${package_json_1.default.name}] Incompatibility found, you must configure a scheme into you app.json file ! (see https://docs.expo.dev/guides/linking/#linking-to-your-app)`);
+         }
+-        const CFBundleURLSchemes = config.ios?.infoPlist?.CFBundleURLTypes?.find((type) => type.CFBundleURLSchemes)?.CFBundleURLSchemes;
+-        if (CFBundleURLSchemes && !CFBundleURLSchemes.includes(config.scheme)) {
+-            throw new Error(`[${package_json_1.default.name}] Incompatibility found, when you override CFBundleURLSchemes you have to manually add the application scheme ! (ios.infoPlist.CFBundleURLTypes.CFBundleURLSchemes: ${JSON.stringify([...CFBundleURLSchemes, config.scheme])})`);
++        // Gather EVERY registered URL scheme across ALL CFBundleURLTypes entries
++        // (not just the first) and accept an app `scheme` that is either a string
++        // or an array — the extension generator itself falls back to scheme[0].
++        // The upstream check only inspected the first entry and assumed a string
++        // scheme, which false-positives for apps that register their scheme in a
++        // later URL type (e.g. after a Google OAuth reversed-client-id entry) or
++        // declare multiple schemes.
++        const allCFBundleURLSchemes = (config.ios?.infoPlist?.CFBundleURLTypes ?? [])
++            .flatMap((type) => type.CFBundleURLSchemes ?? []);
++        const appSchemes = Array.isArray(config.scheme) ? config.scheme : [config.scheme];
++        if (allCFBundleURLSchemes.length && !appSchemes.some((scheme) => allCFBundleURLSchemes.includes(scheme))) {
++            throw new Error(`[${package_json_1.default.name}] Incompatibility found, when you override CFBundleURLSchemes you have to manually add the application scheme ! (ios.infoPlist.CFBundleURLTypes.CFBundleURLSchemes: ${JSON.stringify([...allCFBundleURLSchemes, ...appSchemes])})`);
+         }
+         const extraAppExtension = config.extra?.eas?.build?.experimental?.ios?.appExtensions?.filter((appExtension) => appExtension.targetName === (0, constants_1.getShareExtensionName)(params));
+         if (extraAppExtension && extraAppExtension.length > 1) {

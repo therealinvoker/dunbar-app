@@ -1,7 +1,7 @@
 import * as ImagePicker from 'expo-image-picker';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as SMS from 'expo-sms';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Image, Pressable, StyleSheet, TextInput, View } from 'react-native';
 
 import { ConversationStarterPicker } from '@/components/ConversationStarterPicker';
@@ -34,6 +34,7 @@ import {
   summarizeReach,
 } from '@/lib/broadcast';
 import { buildInviteUrl, inviteMessage } from '@/lib/invite';
+import { firstParam } from '@/lib/share-intent';
 
 /** The three send modes, in segmented-control order. */
 const MODE_OPTIONS: { key: SendMode; label: string }[] = [
@@ -67,7 +68,13 @@ export default function MessageCircle() {
   // Routes email sends through the user's chosen email app (first-run picker
   // fires on the first email in the run), with a system/mailto: fallback.
   const { composeEmail, picker: emailClientPicker } = useEmailComposer();
-  const params = useLocalSearchParams<{ circle?: string }>();
+  const params = useLocalSearchParams<{ circle?: string; body?: string; imageUri?: string }>();
+  // Content shared into Dunbar via the iOS share sheet (see `/share`): the
+  // text/url seeds the body and the image becomes the compose photo. Both are
+  // undefined when the composer is opened normally, so existing behavior — an
+  // empty draft and no photo — is unchanged.
+  const sharedBody = firstParam(params.body);
+  const sharedImageUri = firstParam(params.imageUri);
   // Fall back to the unsorted Network group if an unknown key ever arrives.
   const circleKey: CircleKey = circles.some((cir) => cir.key === params.circle)
     ? (params.circle as CircleKey)
@@ -81,7 +88,8 @@ export default function MessageCircle() {
   );
 
   const [mode, setMode] = useState<SendMode>('text');
-  const [message, setMessage] = useState('');
+  // Seed the body from a shared text/url once at mount (kept editable after).
+  const [message, setMessage] = useState(() => sharedBody ?? '');
   const [subject, setSubject] = useState('');
   const [image, setImage] = useState<PhotoAsset | null>(null);
   const [starterVisible, setStarterVisible] = useState(false);
@@ -93,6 +101,23 @@ export default function MessageCircle() {
   // A ref (not state) so the running loop reads the latest cancel intent
   // synchronously between members without waiting for a re-render.
   const cancelRef = useRef(false);
+
+  // Attach a shared image (iOS share sheet → `/share`) as the compose photo,
+  // once on mount. Copy it into the persistent attachment dir so the native
+  // composer can read it on every member of the run, falling back to the raw
+  // uri if the copy fails — exactly mirroring `pickPhoto`.
+  const sharedImageLoaded = useRef(false);
+  useEffect(() => {
+    if (!sharedImageUri || sharedImageLoaded.current) return;
+    sharedImageLoaded.current = true;
+    const picked = { uri: sharedImageUri };
+    void prepareImageAttachment(picked)
+      .then((prepared) => setImage({ ...prepared, displayName: null }))
+      .catch(() => {
+        const { mimeType, filename } = resolveAttachmentNaming(picked);
+        setImage({ uri: sharedImageUri, mimeType, filename, displayName: null });
+      });
+  }, [sharedImageUri]);
 
   const showSubject = mode !== 'text';
   const summary = useMemo(() => summarizeReach(members, mode), [members, mode]);

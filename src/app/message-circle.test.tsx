@@ -8,10 +8,22 @@ import MessageCircle from './message-circle';
 // which has no native binding under Jest. Stub it to the no-db path.
 jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
 
-// Control the route param (which circle) without a router root.
+// Control the route params (circle + optional shared body/image) without a
+// router root. `mock`-prefixed names are allowed inside a jest.mock factory.
+let mockParams: { circle?: string; body?: string; imageUri?: string } = { circle: 'inner' };
 jest.mock('expo-router', () => ({
-  useLocalSearchParams: () => ({ circle: 'inner' }),
+  useLocalSearchParams: () => mockParams,
   useRouter: () => ({ back: jest.fn(), push: jest.fn() }),
+}));
+
+// The attachment helpers touch the filesystem (no native fs under Jest); stub
+// them so the shared-image prefill effect resolves deterministically.
+const mockPrepare = jest.fn(() =>
+  Promise.resolve({ uri: 'file:///prepared.jpg', mimeType: 'image/jpeg', filename: 'photo.jpg' }),
+);
+jest.mock('@/lib/attachment', () => ({
+  prepareImageAttachment: (input: { uri: string }) => mockPrepare(input),
+  resolveAttachmentNaming: () => ({ mimeType: 'image/jpeg', extension: 'jpg', filename: 'photo.jpg' }),
 }));
 
 // The composer lists a circle's members; an empty pool keeps the render focused
@@ -55,9 +67,18 @@ const byLabel = (
 const messageInput = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
   tree.root.find((n) => n.props.placeholder === 'Hi {firstname}, thinking of you…');
 
+const flush = async () => {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+};
+
 describe('MessageCircle conversation starter', () => {
   beforeEach(() => {
+    mockParams = { circle: 'inner' };
     mockStarterPicker.props = null;
+    mockPrepare.mockClear();
   });
 
   it('should open the starter picker when the Starter chip is tapped', () => {
@@ -101,5 +122,46 @@ describe('MessageCircle conversation starter', () => {
     const updated = messageInput(tree);
 
     expect(updated.props.value).toBe('Already typing\n\nLong time no talk…');
+  });
+});
+
+describe('MessageCircle shared-content prefill', () => {
+  beforeEach(() => {
+    mockParams = { circle: 'inner' };
+    mockStarterPicker.props = null;
+    mockPrepare.mockClear();
+  });
+
+  it('should seed the message body from a shared body param', () => {
+    mockParams = { circle: 'inner', body: 'Read this: https://example.com' };
+
+    const tree = render();
+    const input = messageInput(tree);
+
+    expect(input.props.value).toBe('Read this: https://example.com');
+  });
+
+  it('should attach a shared image as the compose photo', async () => {
+    mockParams = { circle: 'inner', imageUri: 'file:///shared.jpg' };
+
+    const tree = render();
+    await flush();
+
+    const remove = byLabel(tree, 'Remove photo');
+
+    expect(mockPrepare).toHaveBeenCalledWith({ uri: 'file:///shared.jpg' });
+    expect(remove).toBeDefined();
+  });
+
+  it('should be unchanged (empty body, no photo) when opened without shared params', async () => {
+    const tree = render();
+    await flush();
+
+    const input = messageInput(tree);
+    const remove = byLabel(tree, 'Remove photo');
+
+    expect(input.props.value).toBe('');
+    expect(remove).toBeUndefined();
+    expect(mockPrepare).not.toHaveBeenCalled();
   });
 });

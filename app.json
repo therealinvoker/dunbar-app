@@ -83,6 +83,19 @@
     "plugins": [
       "expo-router",
       [
+        "expo-share-intent",
+        {
+          "iosActivationRules": {
+            "NSExtensionActivationSupportsText": true,
+            "NSExtensionActivationSupportsWebURLWithMaxCount": 1,
+            "NSExtensionActivationSupportsWebPageWithMaxCount": 1,
+            "NSExtensionActivationSupportsImageWithMaxCount": 1
+          },
+          "iosShareExtensionName": "Dunbar",
+          "iosAppGroupIdentifier": "group.com.dunbarapp.mobile"
+        }
+      ],
+      [
         "expo-build-properties",
         {
           "android": {

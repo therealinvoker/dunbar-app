@@ -20,6 +20,7 @@ import { initDatabaseSync } from '@/data/init';
 import { useIncomingContact } from '@/hooks/use-incoming-contact';
 import { refreshLinkedContactName } from '@/hooks/use-linked-contact';
 import { useNotificationRouting } from '@/hooks/use-notification-routing';
+import { useShareIntentRouting } from '@/hooks/use-share-intent-routing';
 import { useColors, useIsDark } from '@/hooks/use-theme';
 import { runBirthdayBackfill } from '@/lib/birthday-backfill';
 import { primeBirthdayNotifications } from '@/lib/birthday-notifications';
@@ -57,6 +58,11 @@ export default function RootLayout() {
   // Route notification taps: a reach-out nudge opens Today (the app otherwise
   // opens to Circles). Gated on `ready` so the router is mounted first.
   useNotificationRouting(ready);
+
+  // Route content shared into Dunbar from the iOS share sheet to the /share
+  // circle picker (handles both cold-launch and warm shares). Gated on `ready`
+  // so the router is mounted first.
+  useShareIntentRouting(ready);
 
   useEffect(() => {
     if (ready) SplashScreen.hideAsync();
@@ -170,6 +176,10 @@ export default function RootLayout() {
           />
           <Stack.Screen
             name="notification-birthdays"
+            options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
+          />
+          <Stack.Screen
+            name="share"
             options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
           />
           <Stack.Screen
