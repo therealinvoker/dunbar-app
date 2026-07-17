@@ -1,7 +1,7 @@
 import * as ImagePicker from 'expo-image-picker';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as SMS from 'expo-sms';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Alert, Image, Linking, Pressable, StyleSheet, TextInput, View } from 'react-native';
 
 import { Avatar } from '@/components/Avatar';
@@ -22,6 +22,7 @@ import { personalizeStarter } from '@/lib/conversation-starters';
 import { emailOutcomeCountsAsSent } from '@/lib/email-client';
 import { buildInviteUrl, inviteMessage } from '@/lib/invite';
 import { defaultReachOutMessage } from '@/lib/reach-out-message';
+import { firstParam } from '@/lib/share-intent';
 
 /** The channels this single-recipient composer can send through. */
 type ComposeChannel = 'text' | 'email';
@@ -51,8 +52,25 @@ export default function MessagePerson() {
   const c = useColors();
   const router = useRouter();
   const displayName = useDisplayName();
-  const { id, channel: channelParam } = useLocalSearchParams<{ id: string; channel?: string }>();
+  const {
+    id,
+    channel: channelParam,
+    body: bodyParam,
+    imageUri: imageUriParam,
+  } = useLocalSearchParams<{
+    id: string;
+    channel?: string;
+    body?: string;
+    imageUri?: string;
+  }>();
   const person = usePerson(id);
+  // Content shared into Dunbar via the iOS share sheet (see `/share`): the
+  // text/url seeds the body and the image becomes the compose photo, exactly
+  // mirroring the Message-all composer. Both are undefined when the sheet is
+  // opened normally, so the existing behavior — an empty draft, no photo — is
+  // unchanged.
+  const sharedBody = firstParam(bodyParam);
+  const sharedImageUri = firstParam(imageUriParam);
   // Routes email sends through the user's chosen email app (first-run picker
   // fires on the first send), with a system/mailto: fallback.
   const { composeEmail, picker: emailClientPicker } = useEmailComposer();
@@ -61,15 +79,33 @@ export default function MessagePerson() {
   const channel: ComposeChannel = channelParam === 'email' ? 'email' : 'text';
   const isEmail = channel === 'email';
 
-  // Starts empty: the standard reach-out greeting is shown only as a placeholder
-  // tip (see the message TextInput), so a plain send carries exactly what the
-  // user typed rather than the boilerplate greeting.
-  const [message, setMessage] = useState('');
+  // Starts empty unless content was shared in: the standard reach-out greeting
+  // is otherwise shown only as a placeholder tip (see the message TextInput), so
+  // a plain send carries exactly what the user typed rather than the boilerplate
+  // greeting. A shared text/url seeds the body once at mount (kept editable).
+  const [message, setMessage] = useState(() => sharedBody ?? '');
   const [subject, setSubject] = useState('');
   const [image, setImage] = useState<PhotoAsset | null>(null);
   const [starterVisible, setStarterVisible] = useState(false);
   // Guards against double-taps while the availability probe / composer resolves.
   const [sending, setSending] = useState(false);
+
+  // Attach a shared image (iOS share sheet → `/share`) as the compose photo,
+  // once on mount. Copy it into the persistent attachment dir so the native
+  // composer can read it at send time, falling back to the raw uri if the copy
+  // fails — exactly mirroring `pickPhoto` and the Message-all composer.
+  const sharedImageLoaded = useRef(false);
+  useEffect(() => {
+    if (!sharedImageUri || sharedImageLoaded.current) return;
+    sharedImageLoaded.current = true;
+    const picked = { uri: sharedImageUri };
+    void prepareImageAttachment(picked)
+      .then((prepared) => setImage({ ...prepared, displayName: null }))
+      .catch(() => {
+        const { mimeType, filename } = resolveAttachmentNaming(picked);
+        setImage({ uri: sharedImageUri, mimeType, filename, displayName: null });
+      });
+  }, [sharedImageUri]);
 
   // Drop the referral-tagged invite link + blurb into the message, ready to
   // send (append if they've already typed something).

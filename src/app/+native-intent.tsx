@@ -7,11 +7,15 @@ import { getShareExtensionKey } from 'expo-share-intent';
  * (`dunbarapp://dataUrl=dunbarappShareKey?nonce=...`) before it falls through to
  * `+not-found` ("Unmatched Route").
  *
- * When the URL carries the share-intent key we redirect to the `/share` modal
- * (the circle picker). The shared payload itself is NOT read from this URL — it
- * lives in the native module and is delivered to `/share` by
- * `useShareIntentRouting` (`useShareIntent`), which forwards the image/text/url
- * as params. So a plain redirect to `/share` is all that's needed here.
+ * When the URL carries the share-intent key we redirect to the app root (`/`)
+ * rather than `/share`. The shared payload is NOT read from this URL — it lives
+ * in the native module and is delivered to `/share` by `useShareIntentRouting`
+ * (`useShareIntent`), which handles BOTH a warm share and a cold launch and is
+ * the SOLE navigator to the `/share` modal (carrying the image/text/url as
+ * params). Redirecting the deep link here to `/share` too would stack a SECOND,
+ * param-less modal on cold launch, so we only need to steer the raw share URL
+ * away from `+not-found` ("Unmatched Route") by resolving it to the app root —
+ * the hook then opens `/share` exactly once with the payload.
  *
  * The detection follows the library's documented check:
  * `path.includes(`dataUrl=${getShareExtensionKey()}`)`. `getShareExtensionKey()`
@@ -24,7 +28,7 @@ import { getShareExtensionKey } from 'expo-share-intent';
 export function redirectSystemPath({ path }: { path: string; initial: boolean }): string {
   try {
     if (path.includes(`dataUrl=${getShareExtensionKey()}`)) {
-      return '/share';
+      return '/';
     }
     return path;
   } catch {

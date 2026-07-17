@@ -8,13 +8,13 @@ jest.mock('expo-share-intent', () => ({
 }));
 
 describe('redirectSystemPath', () => {
-  it('should redirect a share-intent deep link to /share', () => {
+  it('should redirect a share-intent deep link to the app root so the hook owns /share', () => {
     const path =
       'dunbarapp://dataUrl=dunbarappShareKey?nonce=5B7790F3-4B1D-499A-B116-F524D0748FDA';
 
     const result = redirectSystemPath({ path, initial: true });
 
-    expect(result).toBe('/share');
+    expect(result).toBe('/');
   });
 
   it('should return an unrelated deep link unchanged', () => {

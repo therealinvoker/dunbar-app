@@ -11,12 +11,25 @@ import MessagePerson from './message-person';
 // the screen can render in isolation. `jest.mock` is hoisted above the imports.
 jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
 
-// Control the route params (id + channel) without a router root.
-let mockParams: { id: string; channel?: string } = { id: 'p1' };
+// Control the route params (id + channel + shared content) without a router
+// root.
+let mockParams: { id: string; channel?: string; body?: string; imageUri?: string } = { id: 'p1' };
 const mockBack = jest.fn();
 jest.mock('expo-router', () => ({
   useLocalSearchParams: () => mockParams,
   useRouter: () => ({ back: mockBack, push: jest.fn() }),
+}));
+
+// The attachment helpers touch the filesystem (no native fs under Jest); stub
+// them so the shared-image prefill effect resolves deterministically.
+const mockPrepare = jest.fn((_input: { uri: string }) =>
+  Promise.resolve({ uri: 'file:///prepared.jpg', mimeType: 'image/jpeg', filename: 'photo.jpg' }),
+);
+jest.mock('@/lib/attachment', () => ({
+  prepareImageAttachment: (input: { uri: string }) => mockPrepare(input),
+  resolveAttachmentNaming: () => ({ mimeType: 'image/jpeg', extension: 'jpg', filename: 'photo.jpg' }),
+  toSmsAttachments: (image: { uri: string; mimeType: string; filename: string } | null) =>
+    image ? { attachments: [image] } : undefined,
 }));
 
 // `mock`-prefixed names are allowed inside a jest.mock factory; drive the person
@@ -114,6 +127,13 @@ const byLabel = (
 // placeholder is the personalized greeting rather than a fixed string.
 const messageInput = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
   tree.root.find((n) => n.props.multiline === true);
+
+const flush = async () => {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+};
 
 describe('MessagePerson', () => {
   beforeEach(() => {
@@ -215,5 +235,27 @@ describe('MessagePerson', () => {
     const json = JSON.stringify(tree.toJSON());
 
     expect(json).toContain('Person not found.');
+  });
+
+  it('should seed the message body from a shared body param', () => {
+    mockParams = { id: 'p1', body: 'Read this: https://example.com' };
+
+    const tree = render();
+
+    const input = messageInput(tree);
+
+    expect(input.props.value).toBe('Read this: https://example.com');
+  });
+
+  it('should attach a shared image as the compose photo', async () => {
+    mockParams = { id: 'p1', imageUri: 'file:///shared.jpg' };
+
+    const tree = render();
+    await flush();
+
+    const remove = byLabel(tree, 'Remove photo');
+
+    expect(mockPrepare).toHaveBeenCalledWith({ uri: 'file:///shared.jpg' });
+    expect(remove).toBeDefined();
   });
 });
