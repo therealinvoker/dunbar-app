@@ -149,7 +149,11 @@ const SOCIAL: Group = {
       name: 'Messenger & Facebook',
       desc: 'Import your data export — messages and friends',
     },
-    { key: 'social_whatsapp', name: 'WhatsApp', desc: 'Coming soon — tap to register interest' },
+    {
+      key: 'social_whatsapp',
+      name: 'WhatsApp',
+      desc: 'Export a chat — message frequency only, one conversation at a time',
+    },
     { key: 'social_x', name: 'X', desc: 'Coming soon — tap to register interest' },
   ],
 };
@@ -206,14 +210,13 @@ export default function Connect() {
     if (msg !== undefined) setMessages((prev) => ({ ...prev, [key]: msg }));
   };
 
-  // X + WhatsApp + Microsoft are interest-only; Google Calendar / Messages (Mac
-  // CSV export) / Instagram + Messenger (Meta data export) are real import paths.
+  // X + Microsoft are interest-only; Google Calendar / Messages (Mac CSV export)
+  // / Instagram + Messenger (Meta data export) / WhatsApp (chat export) are real
+  // import paths.
   const xInterested = (useSetting('interest_x') ?? '0') !== '0';
-  const whatsappInterested = (useSetting('interest_whatsapp') ?? '0') !== '0';
   const microsoftInterested = (useSetting('interest_microsoft') ?? '0') !== '0';
   const interestStatus = (key: ConnectKey): Status | undefined => {
     if (key === 'social_x' && xInterested) return 'interested';
-    if (key === 'social_whatsapp' && whatsappInterested) return 'interested';
     if ((key === 'mail_ms' || key === 'cal_ms') && microsoftInterested) return 'interested';
     return undefined;
   };
@@ -459,8 +462,10 @@ export default function Connect() {
         router.push({ pathname: '/onboarding/meta-helper', params: { target: 'facebook' } });
         return;
       case 'social_whatsapp':
-        void recordInterest('whatsapp');
-        router.push({ pathname: '/onboarding/interest', params: { source: 'whatsapp' } });
+        // Real import path: the user exports a single WhatsApp chat (Export Chat
+        // → Without Media) and picks the .zip; it's unzipped + parsed on-device.
+        // Show the how-to + picker screen first.
+        router.push('/onboarding/whatsapp-helper');
         return;
       case 'social_x':
         void recordInterest('x');

@@ -18,7 +18,7 @@ jest.mock('expo-router', () => ({
 
 // The attachment helpers touch the filesystem (no native fs under Jest); stub
 // them so the shared-image prefill effect resolves deterministically.
-const mockPrepare = jest.fn(() =>
+const mockPrepare = jest.fn((_input: { uri: string }) =>
   Promise.resolve({ uri: 'file:///prepared.jpg', mimeType: 'image/jpeg', filename: 'photo.jpg' }),
 );
 jest.mock('@/lib/attachment', () => ({

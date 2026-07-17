@@ -191,6 +191,12 @@ describe('isSocialSource', () => {
     expect(facebook).toBe(true);
   });
 
+  it('should be true for the WhatsApp import origin label', () => {
+    const whatsapp = isSocialSource('whatsapp');
+
+    expect(whatsapp).toBe(true);
+  });
+
   it('should be false for non-social origins and empty values', () => {
     const generic = isSocialSource('import');
     const contacts = isSocialSource('contacts');

@@ -138,7 +138,12 @@ export function isSkipTouchpoint(source: string): boolean {
  * (kept in sync here to avoid a repository → meta-import import cycle). Drives the
  * Network "Social" filter chip via `Person.hasSocial`.
  */
-export const SOCIAL_SOURCES: ReadonlySet<string> = new Set(['instagram', 'messenger', 'facebook']);
+export const SOCIAL_SOURCES: ReadonlySet<string> = new Set([
+  'instagram',
+  'messenger',
+  'facebook',
+  'whatsapp',
+]);
 
 /** True when a `people.source` label indicates a social-network origin. */
 export function isSocialSource(source: string | null | undefined): boolean {

@@ -18,6 +18,7 @@ export default function OnboardingLayout() {
         animation: 'slide_from_right',
       }}>
       <Stack.Screen name="meta-helper" options={SHEET_MODAL} />
+      <Stack.Screen name="whatsapp-helper" options={SHEET_MODAL} />
       <Stack.Screen name="interest" options={SHEET_MODAL} />
       <Stack.Screen name="messages-helper" options={SHEET_MODAL} />
     </Stack>
