@@ -315,4 +315,36 @@ describe('NewContact', () => {
     expect(mockImportPicked).not.toHaveBeenCalled();
     expect(nameInput(tree).props.value).toBe('');
   });
+
+  it('should render every circle as a row in the vertical picker', () => {
+    const tree = render();
+
+    const segments = circleSegments(tree);
+
+    // The built-in five (Inner … Network) with no db seeded under Jest.
+    expect(segments).toHaveLength(5);
+  });
+
+  it('should default the circle selection to Network', () => {
+    const tree = render();
+
+    const segments = circleSegments(tree);
+    const selectedStates = segments.map((s) => s.props.accessibilityState.selected);
+
+    // Network is the last row; nothing else starts selected.
+    expect(selectedStates).toEqual([false, false, false, false, true]);
+  });
+
+  it('should move the selection to the tapped circle', () => {
+    const tree = render();
+
+    act(() => {
+      circleSegments(tree)[0].props.onPress();
+    });
+
+    const selectedStates = circleSegments(tree).map((s) => s.props.accessibilityState.selected);
+
+    // Tapping Inner (index 0) selects it and clears Network.
+    expect(selectedStates).toEqual([true, false, false, false, false]);
+  });
 });

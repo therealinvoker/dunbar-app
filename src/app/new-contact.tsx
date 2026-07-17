@@ -2,6 +2,7 @@ import { useRouter } from 'expo-router';
 import { useRef, useState } from 'react';
 import { Keyboard, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
 
+import { CircleList } from '@/components/CircleList';
 import { Grabber } from '@/components/Grabber';
 import { Screen } from '@/components/Screen';
 import { Body, Display, DisplayEm, Eyebrow, Muted } from '@/components/Text';
@@ -14,7 +15,7 @@ import {
 import { createManualPerson, setCircle as setPersonCircle } from '@/data/repository';
 import { useContactPicker } from '@/hooks/use-contact-picker';
 import { showSuccessToast } from '@/hooks/use-success-toast';
-import { useCircles, useColors, useThemedStyles } from '@/hooks/use-theme';
+import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { importPickedContact, type SharedContactEntry } from '@/lib/incoming-contact';
 
 const canPickContacts = Platform.OS === 'ios' || Platform.OS === 'android';
@@ -22,7 +23,6 @@ const canPickContacts = Platform.OS === 'ios' || Platform.OS === 'android';
 export default function NewContact() {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
-  const circles = useCircles();
   const router = useRouter();
   const { pickContact, picking } = useContactPicker();
 
@@ -207,25 +207,7 @@ export default function NewContact() {
 
         <View style={styles.field}>
           <Eyebrow style={styles.label}>Circle</Eyebrow>
-          <View style={styles.selector}>
-            {circles.map((cir) => {
-              const active = cir.key === circle;
-              return (
-                <Pressable
-                  key={cir.key}
-                  onPress={() => setCircle(cir.key)}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: active }}
-                  style={[styles.segment, active && { backgroundColor: cir.color }]}>
-                  <Body
-                    numberOfLines={1}
-                    style={[styles.segmentText, active && styles.segmentTextActive]}>
-                    {cir.shortLabel}
-                  </Body>
-                </Pressable>
-              );
-            })}
-          </View>
+          <CircleList selected={circle} onSelect={setCircle} style={styles.circleList} />
         </View>
 
         <Pressable
@@ -289,26 +271,12 @@ const makeStyles = (c: Palette) =>
       color: c.ink,
       backgroundColor: c.surface,
     },
-    selector: {
-      flexDirection: 'row',
-      gap: 6,
-    },
-    segment: {
-      flex: 1,
-      alignItems: 'center',
-      paddingVertical: 9,
-      borderRadius: Radius.sm,
+    circleList: {
       borderWidth: 1,
       borderColor: c.borderStrong,
+      borderRadius: Radius.md,
+      padding: 4,
       backgroundColor: c.surface,
-    },
-    segmentText: {
-      fontSize: 11.5,
-      fontWeight: '600',
-      color: c.muted,
-    },
-    segmentTextActive: {
-      color: c.white,
     },
     saveBtn: {
       alignItems: 'center',
