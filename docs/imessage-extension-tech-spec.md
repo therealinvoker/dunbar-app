@@ -1,8 +1,39 @@
 # iMessage App Extension — Technical Spec (Friend-Update Link)
 
-**Status:** Draft for review · **Target release:** native `1.2.0` (current app is `1.1.0`) · **Not OTA-able** (new native target).
+**Status:** Rev 3 — v1 SHIPPED as a Conversation-Starter-only extension (identity-free). Friend-update
+design below is retained as a documented FUTURE enhancement. · **Target release:** native `1.2.0`
+(current app is `1.1.0`) · **Not OTA-able** (new native target).
 
-> **Changelog / revision note**
+> **Rev 3 — what actually shipped in `1.2.0` (SUPERSEDES the mint architecture below for v1):**
+> The `1.2.0` iMessage extension is an **identity-free Conversation Starter picker**, NOT the
+> friend-update mint flow. It appears in the Messages "+" drawer as **"Dunbar"** and its ONLY feature
+> is to insert a **conversation starter** (from `src/lib/conversation-starters.ts`) into the compose
+> field via `activeConversation.insertText(_:)` as plain, editable text (the user edits, then taps
+> Send — never auto-sent). It does **not** know the recipient, does **not** mint links, does **not**
+> call the friend-update / info-request / mint backend, and needs **no contact snapshot and no App
+> Group data at runtime**.
+>
+> - **Starter data path (chosen):** build-time generated JSON resource. A pure builder
+>   (`src/lib/imessage-starters.ts`) mirrors the starter library; `scripts/generate-imessage-starters.mjs`
+>   bundles it with esbuild and writes `targets/imessage/ConversationStarters.json`, which Xcode's
+>   file-system-synchronized target group bundles into the extension. The starter text/categories
+>   therefore trace to `conversation-starters.ts` with no hand-retyped copy (a co-located unit test
+>   enforces sync). No App Group is needed for starters.
+> - **`{firstname}` handling:** identity-free ⇒ the token resolves to the shared no-name fallback
+>   `"there"` (`FALLBACK_FIRST_NAME`), exactly like `personalizeStarter(template, "")`. The Swift side
+>   does the same literal, case-insensitive swap, so inserted text never contains a literal
+>   `{firstname}`.
+> - **Native pieces:** `@bacons/apple-targets` config plugin; `/targets/imessage/expo-target.config.js`
+>   (`type: "imessage"`, target `DunbarMessages`, display "Dunbar", bundle `com.dunbarapp.mobile.imessage`,
+>   App Group `group.com.dunbarapp.mobile`, `deploymentTarget "16.4"`); a committed `Info.plist`
+>   (principal class `MessagesViewController`, no sticker default); and Swift
+>   (`MessagesViewController` + SwiftUI `ConversationStartersView` + `StarterLibrary`).
+> - **The App Group entitlement is still declared** (matching the app + Share extension, and leaving
+>   the door open for the friend-update flow) but v1 reads nothing from it.
+> - **Everything below (§2, §5–§8, mint/contact-snapshot/unattached-link architecture) is the FUTURE
+>   friend-update enhancement, retained for reference and NOT built in v1.** Read §3, §4, and §9 for the
+>   tooling / provisioning / App-Group lessons that DID apply.
+>
 > - **Rev 2:** contact-picker (attached, pre-filled) is now the v1 flow per product feedback;
 >   unattached link demoted to fallback. The idea of storing the iMessage participant UUID at import
 >   and mapping it via Cloudflare was evaluated and is **impossible** (Apple's participant UUID is
