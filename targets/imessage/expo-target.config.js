@@ -23,10 +23,19 @@
  * special NON-SQUARE (4:3) set, but `@bacons/apple-targets`' `icon:` field only
  * generates a square `AppIcon.appiconset`, which fails App Store validation
  * ("Missing App Icon … must be 134x100 …"). Instead the full 4:3 Messages icon
- * set is committed at `Assets.xcassets/iMessage App Icon.appiconset` — the plugin
- * unconditionally sets `ASSETCATALOG_COMPILER_APPICON_NAME = "iMessage App Icon"`
- * for imessage targets and syncs this folder into the target (file-system group),
- * so the catalog is compiled and picked up automatically.
+ * set is committed at `Assets.xcassets/iMessage App Icon.stickersiconset` — the
+ * plugin unconditionally sets `ASSETCATALOG_COMPILER_APPICON_NAME = "iMessage App
+ * Icon"` for imessage targets and syncs this folder into the target (file-system
+ * group), so the catalog is compiled and picked up automatically.
+ *
+ * The catalog MUST use the `.stickersiconset` extension, NOT `.appiconset`. Per
+ * Apple's "Messages Extension Icon Type" asset-catalog reference, a Messages
+ * app icon lives in a `.stickersiconset`. With `.appiconset`, `actool` treats it
+ * as a regular iOS app icon set (demanding 60x60/76x76/1024x1024 square icons),
+ * ignores the 4:3 Messages sizes as "unassigned children", and never injects the
+ * `MSMessagesExtensionStoreIconName` key — which is exactly the App Store
+ * validation failure this set fixes. Verified with `xcrun actool … --app-icon
+ * "iMessage App Icon"`: `.stickersiconset` compiles clean and emits the key.
  */
 module.exports = {
   type: 'imessage',
