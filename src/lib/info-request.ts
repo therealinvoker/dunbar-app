@@ -1,7 +1,7 @@
 import * as Crypto from 'expo-crypto';
 
 import type { InfoField } from '@/data/types';
-import { FIRST_NAME_TOKEN } from '@/lib/broadcast';
+import { FIRST_NAME_TOKEN, firstNameOf } from '@/lib/broadcast';
 import { FRIEND_UPDATE_BASE_URL } from '@/lib/config';
 import { DAY_MS } from '@/lib/rhythm';
 
@@ -161,6 +161,12 @@ export function fieldList(fields: InfoField[]): string {
  * flow). A sincere, first-person-assistant note laid out as four short
  * paragraphs (blank-line separated) with the link on its own line, so it reads
  * cleanly in both a text thread and an email body.
+ *
+ * The opening keeps the user's FULL display name in the possessive ("this is
+ * {userName}'s assistant Dunbar."); every later mention uses just their first
+ * name (via the shared `firstNameOf`) so the note doesn't repeat the surname.
+ * An empty/whitespace `userName` keeps the prior behavior of interpolating the
+ * (empty) name verbatim rather than the `firstNameOf` "there" fallback.
  */
 export function buildInfoRequestMessage(opts: {
   userName: string;
@@ -169,12 +175,13 @@ export function buildInfoRequestMessage(opts: {
 }): string {
   const { userName, fields, link } = opts;
   const list = fieldList(fields);
+  const firstName = userName.trim() ? firstNameOf(userName) : userName;
   return (
     `Hi ${FIRST_NAME_TOKEN}, this is ${userName}'s assistant Dunbar.\n\n` +
-    `${userName} asked me to reach out so I can help them keep in better touch with you. ` +
+    `${firstName} asked me to reach out so I can help them keep in better touch with you. ` +
     `They were hoping to get your ${list}.\n\n` +
     `If you'd be so kind, you can enter it here:\n${link}\n\n` +
-    `Thank you, on behalf of ${userName}.`
+    `Thank you, on behalf of ${firstName}.`
   );
 }
 

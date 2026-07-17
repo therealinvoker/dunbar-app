@@ -122,6 +122,34 @@ describe('buildInfoRequestMessage', () => {
     expect(message).toContain('https://thedunbar.app/friend-update/tok');
   });
 
+  it('should use the full name only in the opening and the first name everywhere after', () => {
+    const message = buildInfoRequestMessage({
+      userName: 'Ryan Holmes',
+      fields,
+      link: 'https://thedunbar.app/friend-update/tok',
+    });
+    const splitIdx = message.indexOf('\n\n');
+    const opening = message.slice(0, splitIdx);
+    const afterOpening = message.slice(splitIdx);
+
+    expect(opening).toContain("this is Ryan Holmes's assistant Dunbar");
+    expect(message).toContain('Ryan asked me to reach out');
+    expect(message).toContain('Thank you, on behalf of Ryan.');
+    expect(afterOpening).not.toContain('Holmes');
+  });
+
+  it('should treat a single-word name as both full and first with no regression', () => {
+    const message = buildInfoRequestMessage({
+      userName: 'Ryan',
+      fields,
+      link: 'https://thedunbar.app/friend-update/tok',
+    });
+
+    expect(message).toContain("this is Ryan's assistant Dunbar");
+    expect(message).toContain('Ryan asked me to reach out');
+    expect(message).toContain('Thank you, on behalf of Ryan.');
+  });
+
   it('should keep the {firstname} token for per-friend personalization', () => {
     const message = buildInfoRequestMessage({
       userName: 'Ryan',
