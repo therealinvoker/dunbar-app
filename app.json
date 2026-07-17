@@ -91,7 +91,7 @@
             "NSExtensionActivationSupportsWebPageWithMaxCount": 1,
             "NSExtensionActivationSupportsImageWithMaxCount": 1
           },
-          "iosShareExtensionName": "Dunbar",
+          "iosShareExtensionName": "Dunbar Share",
           "iosAppGroupIdentifier": "group.com.dunbarapp.mobile"
         }
       ],
