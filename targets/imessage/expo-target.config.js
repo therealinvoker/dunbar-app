@@ -8,9 +8,12 @@
  * bundled as a build-time JSON resource (`ConversationStarters.json`, generated
  * from `src/lib/conversation-starters.ts`).
  *
- * The App Group entitlement is still declared to match the app + Share extension
- * and to leave the door open for the future friend-update flow (see the tech
- * spec), but v1 reads nothing from it.
+ * No App Group entitlement: v1 reads only the bundled JSON, so it needs no
+ * shared container. Declaring `group.com.dunbarapp.mobile` here would force the
+ * `com.dunbarapp.mobile.imessage` App ID through the same manual App-Group
+ * provisioning step that stalled the Share-extension builds, for zero v1 benefit.
+ * Re-add it here (and assign the group to this App ID in the developer portal)
+ * only when the future friend-update contact-snapshot picker is built.
  *
  * NOTE: the Xcode target name is `DunbarMessages` (NOT `Dunbar`) — a target named
  * the same as the app caused the Share-extension provisioning collision
@@ -24,7 +27,4 @@ module.exports = {
   frameworks: ['Messages', 'SwiftUI'],
   // Match the app's expo-build-properties ios.deploymentTarget (app.json).
   deploymentTarget: '16.4',
-  entitlements: {
-    'com.apple.security.application-groups': ['group.com.dunbarapp.mobile'],
-  },
 };
