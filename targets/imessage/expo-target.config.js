@@ -18,6 +18,15 @@
  * NOTE: the Xcode target name is `DunbarMessages` (NOT `Dunbar`) — a target named
  * the same as the app caused the Share-extension provisioning collision
  * (commit 26ee0c1). The drawer label ("Dunbar") comes from `displayName`.
+ *
+ * App icon: there is intentionally NO `icon` field. iMessage app icons are a
+ * special NON-SQUARE (4:3) set, but `@bacons/apple-targets`' `icon:` field only
+ * generates a square `AppIcon.appiconset`, which fails App Store validation
+ * ("Missing App Icon … must be 134x100 …"). Instead the full 4:3 Messages icon
+ * set is committed at `Assets.xcassets/iMessage App Icon.appiconset` — the plugin
+ * unconditionally sets `ASSETCATALOG_COMPILER_APPICON_NAME = "iMessage App Icon"`
+ * for imessage targets and syncs this folder into the target (file-system group),
+ * so the catalog is compiled and picked up automatically.
  */
 module.exports = {
   type: 'imessage',
