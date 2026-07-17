@@ -17,7 +17,7 @@
       "dunbar"
     ],
     "userInterfaceStyle": "automatic",
-    "backgroundColor": "#F4EEE3",
+    "backgroundColor": "#FCFCFC",
     "ios": {
       "bundleIdentifier": "com.dunbarapp.mobile",
       "associatedDomains": [
@@ -66,7 +66,7 @@
         }
       },
       "adaptiveIcon": {
-        "backgroundColor": "#F4EEE3",
+        "backgroundColor": "#FCFCFC",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
         "backgroundImage": "./assets/images/android-icon-background.png",
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
@@ -113,7 +113,7 @@
       [
         "expo-splash-screen",
         {
-          "backgroundColor": "#F4EEE3",
+          "backgroundColor": "#FCFCFC",
           "android": {
             "image": "./assets/images/splash-icon.png",
             "imageWidth": 76
