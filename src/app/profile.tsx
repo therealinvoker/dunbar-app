@@ -65,7 +65,7 @@ const TEST_CONTACT_NAME = 'Dunbar Test';
 
 /**
  * Ensure the single, reusable "Dunbar Test" contact exists and lives in the
- * intake ("New and Updated") circle so a self-test lands somewhere visible.
+ * intake ("New Friends") circle so a self-test lands somewhere visible.
  * Reuses the contact across taps via `test_contact_id` — creating a fresh one
  * only when the stored id is missing or the user has deleted it (`hidden`) — so
  * repeated taps never pile up duplicates. Stamps `enteredNewAt` (via `setCircle`)
@@ -239,7 +239,7 @@ export default function Profile() {
       const email = profile.email.trim();
 
       // Make the self-test a REAL, visible round-trip: ensure the reusable
-      // "Dunbar Test" contact exists in the New & Updated circle and open a LOCAL
+      // "Dunbar Test" contact exists in the New Friends circle and open a LOCAL
       // info request against it, tracked exactly like a real request so the
       // foreground poller (`pullInfoRequestAnswers`) applies the friend's answer
       // to it. Each tap mints a fresh token/request row against the same contact.
@@ -293,7 +293,7 @@ export default function Profile() {
       }
 
       // Send the user to where the test landed: dismiss this Profile modal back
-      // onto the Circles tab, focused on the intake ("New & Updated") page so the
+      // onto the Circles tab, focused on the intake ("New Friends") page so the
       // freshly-created "Dunbar Test" contact is immediately visible (the Circles
       // screen reads the `focus` param and animates to that page). Once the user
       // submits the friend-update form and reopens the app, the existing poll →

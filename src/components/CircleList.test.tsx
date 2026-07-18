@@ -80,7 +80,7 @@ describe('CircleList', () => {
 
   it('should drop any circle whose key is in excludeKeys', () => {
     const circles = [
-      viewFor({ key: 'new', label: 'New and Updated' }),
+      viewFor({ key: 'new', label: 'New Friends' }),
       viewFor({ key: 'inner', label: 'Inner' }),
       viewFor({ key: 'network', label: 'Network', isTerminal: true }),
     ];
@@ -92,12 +92,12 @@ describe('CircleList', () => {
     const labels = options.map((o) => o.props.accessibilityLabel);
 
     expect(options).toHaveLength(2);
-    expect(labels.some((label: string) => label.includes('New and Updated'))).toBe(false);
+    expect(labels.some((label: string) => label.includes('New Friends'))).toBe(false);
   });
 
   it('should keep every circle when excludeKeys is empty or omitted', () => {
     const circles = [
-      viewFor({ key: 'new', label: 'New and Updated' }),
+      viewFor({ key: 'new', label: 'New Friends' }),
       viewFor({ key: 'inner', label: 'Inner' }),
     ];
     const tree = render(<CircleList selected="inner" onSelect={jest.fn()} circles={circles} />);

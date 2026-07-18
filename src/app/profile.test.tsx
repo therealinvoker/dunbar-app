@@ -241,7 +241,7 @@ describe('Profile modal', () => {
     expect(test.props.disabled).toBe(true);
   });
 
-  it('should create a fresh "Dunbar Test" contact in New & Updated with a local info request on Test', async () => {
+  it('should create a fresh "Dunbar Test" contact in New Friends with a local info request on Test', async () => {
     mockProfile.phone = '+1 604 555 0100';
     const tree = render();
 
@@ -264,7 +264,7 @@ describe('Profile modal', () => {
     // The same token is minted on the backend as a test.
     expect(mockMint.mock.calls[0][0].token).toBe(reqArgs.token);
 
-    // The user is taken to the New & Updated circle to see the contact.
+    // The user is taken to the New Friends circle to see the contact.
     expect(mockDismissTo).toHaveBeenCalledWith({
       pathname: '/(tabs)/circles',
       params: { focus: 'new' },

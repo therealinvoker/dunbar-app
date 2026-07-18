@@ -55,7 +55,7 @@ export function CirclePicker({ visible, name, current, onSelect, onCancel }: Pro
             <ScrollView style={styles.options} showsVerticalScrollIndicator={false}>
               {/* The live registry (built-ins + user-created) drives the options
                   via CircleList's default, so a newly-added circle appears here.
-                  The intake ("New and Updated") circle is excluded — it's never a
+                  The intake ("New Friends") circle is excluded — it's never a
                   move destination. */}
               <CircleList selected={current} onSelect={onSelect} excludeKeys={MOVE_EXCLUDE_KEYS} />
             </ScrollView>

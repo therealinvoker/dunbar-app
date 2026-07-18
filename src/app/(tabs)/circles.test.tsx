@@ -31,7 +31,7 @@ jest.mock('@/data/repository', () => ({
 // native binding under Jest. Stub it to the no-db path.
 jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
 
-// Make the intake ("New and Updated") circle part of the live registry so the
+// Make the intake ("New Friends") circle part of the live registry so the
 // screen can surface it as a page (the no-db fallback otherwise omits it, as it
 // is seeded at runtime). It only shows as a page once it has ≥1 member, so the
 // existing "normal circle" assertions below are unaffected.
@@ -150,7 +150,12 @@ jest.mock('react-native-gesture-handler', () => {
   };
 });
 
-const makePerson = (id: string, name: string, circle: string): Person =>
+const makePerson = (
+  id: string,
+  name: string,
+  circle: string,
+  extra: Partial<Person> = {},
+): Person =>
   ({
     id,
     name,
@@ -172,6 +177,7 @@ const makePerson = (id: string, name: string, circle: string): Person =>
     contactNote: undefined,
     touchpoints: [],
     reps: { texts: 0, calls: 0, inPerson: 0 },
+    ...extra,
   }) as unknown as Person;
 
 const metrics: Metrics = {
@@ -348,14 +354,14 @@ const messageAllButtons = (tree: TestRenderer.ReactTestRenderer): ReactTestInsta
       n.props.accessibilityLabel.startsWith('Message everyone in'),
   );
 
-describe('Circles New and Updated (intake) screen', () => {
+describe('Circles New Friends (intake) screen', () => {
   afterEach(() => {
     mockPeople = [];
     mockSettings = {};
   });
 
   it('should hide Search, the "+" add button, the Rhythm control, and Message-all when the intake page is active', () => {
-    // A contact stored in the intake circle makes "New and Updated" the visible,
+    // A contact stored in the intake circle makes "New Friends" the visible,
     // pinned-first (and therefore active) page.
     mockPeople = [makePerson('p1', 'Ada Lovelace', 'new')];
 
@@ -400,7 +406,7 @@ describe('Circles swipe-to-move excludes the intake circle', () => {
     mockSettings = {};
   });
 
-  it('should never offer "New and Updated" as a swipe destination from a normal circle', () => {
+  it('should never offer "New Friends" as a swipe destination from a normal circle', () => {
     mockPeople = [
       makePerson('p1', 'Ada Lovelace', 'new'),
       makePerson('p2', 'Alan Turing', 'inner'),
@@ -432,5 +438,59 @@ describe('Circles swipe-to-move excludes the intake circle', () => {
     // The far-swipe order carries the intake key only as the source slot (index
     // 0); every reachable destination after it is a real circle, never 'new'.
     expect(intake!.props.orderKeys.slice(1)).not.toContain('new');
+  });
+});
+
+// Text nodes whose content matches a label — used to detect the header title
+// and the "Updated" badge.
+const textNodes = (
+  tree: TestRenderer.ReactTestRenderer,
+  text: string,
+): ReactTestInstance[] => tree.root.findAll((n) => n.props.children === text);
+
+describe('Circles Updated badge (updated contacts stay in their circle)', () => {
+  afterEach(() => {
+    mockPeople = [];
+    mockSettings = {};
+  });
+
+  it('should NOT surface a recently-updated home-circle contact on the intake page (no intake page on its own)', () => {
+    // An already-sorted contact (circle !== 'new') with a recent info update must
+    // NOT create or populate the intake page — it stays on its real circle.
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner', { recentlyUpdated: true })];
+
+    const tree = render();
+
+    // No "New Friends" title => the intake page was not made visible/active by
+    // the updated contact alone.
+    expect(textNodes(tree, 'New Friends')).toHaveLength(0);
+    // The contact still renders — in its real (Inner) circle.
+    const inner = cardFor(tree, 'inner');
+    expect(inner).toBeDefined();
+    expect(inner!.props.person.circle).toBe('inner');
+  });
+
+  it('should render an "Updated" badge on a recently-updated contact card', () => {
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner', { recentlyUpdated: true })];
+
+    const tree = render();
+
+    expect(textNodes(tree, 'Updated').length).toBeGreaterThan(0);
+  });
+
+  it('should NOT render an "Updated" badge on a contact who is not recently updated', () => {
+    mockPeople = [makePerson('p2', 'Alan Turing', 'inner', { recentlyUpdated: false })];
+
+    const tree = render();
+
+    expect(textNodes(tree, 'Updated')).toHaveLength(0);
+  });
+
+  it('should title the intake page "New Friends"', () => {
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'new')];
+
+    const tree = render();
+
+    expect(textNodes(tree, 'New Friends').length).toBeGreaterThan(0);
   });
 });

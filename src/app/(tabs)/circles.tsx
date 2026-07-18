@@ -190,7 +190,7 @@ export default function Circles() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   // Deep-link target page: callers (e.g. the Profile "Test Dunbar Assistant"
-  // flow) pass `?focus=new` to land on the intake ("New & Updated") page.
+  // flow) pass `?focus=new` to land on the intake ("New Friends") page.
   const { focus } = useLocalSearchParams<{ focus?: string }>();
   const displayName = useDisplayName();
   const people = usePeople();
@@ -427,21 +427,12 @@ export default function Circles() {
       const k = map[p.circle] ? p.circle : terminalKey;
       if (k) counts[k] = (counts[k] ?? 0) + 1;
     }
-    // "New and Updated" also surfaces already-sorted contacts who submitted an
-    // Assistant info update within the last 7 days — WITHOUT moving their stored
-    // circle. Union them into the intake bucket (and its count) so they appear
-    // on the New & Updated page while staying on their home ring's page too.
-    // Their stored `circle` is never touched; this is a display-only union. See
-    // `selectRecentlyUpdatedMembers`.
-    const intakeBucket = map[INTAKE_CIRCLE_KEY];
-    if (intakeBucket) {
-      const intakeIds = new Set(intakeBucket.map((p) => p.id));
-      const updatedExtras = visiblePeople.filter(
-        (p) => p.recentlyUpdated && p.circle !== INTAKE_CIRCLE_KEY && !intakeIds.has(p.id),
-      );
-      for (const p of updatedExtras) intakeBucket.push(p);
-      counts[INTAKE_CIRCLE_KEY] = (counts[INTAKE_CIRCLE_KEY] ?? 0) + updatedExtras.length;
-    }
+    // The intake ("New Friends") page shows ONLY true intake members
+    // (`circle === 'new'`). Recently-updated contacts who live in a real circle
+    // stay on THAT circle's page and surface an "Updated" badge there (see
+    // `person.recentlyUpdated` in `CircleContactCard`) instead of being unioned
+    // onto the intake page — so a stored `circle` is never conflated with the
+    // transient update signal.
     // Sort real members, then pin each confirm strip at the index captured on
     // swipe. Pull pending ids out first so a person still in `from` (before
     // setCircle lands) is not left at an alphabetical slot while the strip
@@ -534,7 +525,7 @@ export default function Circles() {
     [moveOrder],
   );
 
-  // Honour a `?focus=new` deep link by animating to the intake ("New & Updated")
+  // Honour a `?focus=new` deep link by animating to the intake ("New Friends")
   // page. Wait until the intake page actually exists in ORDER — it only appears
   // once it has ≥1 member, and a caller that just created a contact races the
   // reactive count update — then animate once and clear the param so a later
@@ -1054,7 +1045,7 @@ export default function Circles() {
   const activeKey = ORDER[Math.min(Math.max(activePageIdx, 0), N - 1)] ?? ORDER[0];
   const activeLabel = circleMap[activeKey]?.label ?? activeKey;
   const activeColor = circleColors[activeKey]?.color ?? c.faint;
-  // The intake ("New and Updated") circle is a transient triage inbox, not a
+  // The intake ("New Friends") circle is a transient triage inbox, not a
   // ring you file into or reach out from. When it's the active page we hide the
   // Search field, the "+" add-contact button, the reach-out Rhythm control, and
   // the Message-all action — none of them apply to an inbox — leaving just the
@@ -1184,7 +1175,7 @@ export default function Circles() {
       {/* Cross-circle search + "+" add-contact — a SINGLE global control kept
           mounted in both the browsing and searching views (a stable sibling), so
           typing (which flips `searching`) never remounts the field or drops
-          keyboard focus. Hidden on the intake ("New and Updated") page: you don't
+          keyboard focus. Hidden on the intake ("New Friends") page: you don't
           search-from or add-into an inbox, you file its contacts out. */}
       {!isIntakeActive ? (
         <View style={[styles.searchWrap, { paddingHorizontal: edgeWidth }]}>
@@ -2166,9 +2157,20 @@ const CircleContactCard = memo(function CircleContactCard({
               ink={circleColors[person.circle]?.color}
             />
             <View style={styles.cardText}>
-              <Title style={styles.cardName} numberOfLines={1}>
-                {displayName(person.name)}
-              </Title>
+              <View style={styles.cardNameRow}>
+                <Title style={styles.cardName} numberOfLines={1}>
+                  {displayName(person.name)}
+                </Title>
+                {/* Derived purely from `infoUpdatedAt` (see `recentlyUpdated`):
+                    a small pill marking a contact who just completed an info
+                    request, shown in their real circle. Clears itself once the
+                    7-day recency window lapses — no extra state. */}
+                {person.recentlyUpdated ? (
+                  <View style={styles.updatedBadge}>
+                    <Text style={styles.updatedBadgeText}>Updated</Text>
+                  </View>
+                ) : null}
+              </View>
               <Muted style={styles.cardMeta} numberOfLines={1}>
                 {person.hasRealContact
                   ? relativeDayLabel(person.lastContactAt)
@@ -2206,6 +2208,7 @@ const CircleContactCard = memo(function CircleContactCard({
   a.person.initials === b.person.initials &&
   a.person.photoUri === b.person.photoUri &&
   a.person.circle === b.person.circle &&
+  a.person.recentlyUpdated === b.person.recentlyUpdated &&
   a.person.lastContactDays === b.person.lastContactDays &&
   a.person.lastContactAt === b.person.lastContactAt &&
   a.person.hasRealContact === b.person.hasRealContact);
@@ -2555,8 +2558,29 @@ const makeStyles = (c: Palette) =>
       flex: 1,
       gap: 2,
     },
+    cardNameRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: Spacing.sm,
+    },
     cardName: {
+      flexShrink: 1,
       fontSize: 14,
+    },
+    // Small "Updated" pill on a contact who just completed an info request,
+    // shown in their home circle. Accent wash + accent ink so it reads as a
+    // gentle status marker, not an alert.
+    updatedBadge: {
+      paddingHorizontal: Spacing.sm,
+      paddingVertical: 2,
+      borderRadius: Radius.pill,
+      backgroundColor: c.accentWash,
+    },
+    updatedBadgeText: {
+      fontSize: 10.5,
+      fontWeight: '700',
+      letterSpacing: 0.3,
+      color: c.accent,
     },
     cardMeta: {
       fontSize: 12,

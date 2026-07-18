@@ -133,8 +133,9 @@ export function ensureIntakeCircle(): void {
     .get();
   if (existing) {
     // Reconcile the canonical title on upgrade: installs that seeded the intake
-    // circle under the old "New" label are retitled to "New and Updated" without
-    // touching any other column. Idempotent — only writes when it differs.
+    // circle under an older label (e.g. "New" or "New and Updated") are retitled
+    // to the current `INTAKE_CIRCLE.label` ("New Friends") without touching any
+    // other column. Idempotent — only writes when it differs.
     if (existing.label !== INTAKE_CIRCLE.label || existing.shortLabel !== INTAKE_CIRCLE.shortLabel) {
       db.update(schema.circles)
         .set({ label: INTAKE_CIRCLE.label, shortLabel: INTAKE_CIRCLE.shortLabel })

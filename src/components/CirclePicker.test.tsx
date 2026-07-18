@@ -12,7 +12,7 @@ jest.mock('expo-router', () => ({
   useRouter: () => ({ push: jest.fn() }),
 }));
 
-// Force the live registry to include the intake ("New and Updated") circle so
+// Force the live registry to include the intake ("New Friends") circle so
 // the test proves the picker actively DROPS it — not that it merely happens to
 // be absent under the no-db fallback.
 jest.mock('@/data/circles', () => {
@@ -40,14 +40,14 @@ const rows = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
   );
 
 describe('CirclePicker', () => {
-  it('should never offer the intake "New and Updated" circle as a move destination', () => {
+  it('should never offer the intake "New Friends" circle as a move destination', () => {
     const tree = render(
       <CirclePicker visible name="Ada" current="inner" onSelect={jest.fn()} onCancel={jest.fn()} />,
     );
 
     const labels = rows(tree).map((r) => r.props.accessibilityLabel as string);
 
-    expect(labels.some((label) => label.includes('New and Updated'))).toBe(false);
+    expect(labels.some((label) => label.includes('New Friends'))).toBe(false);
   });
 
   it('should still offer the real ring circles as destinations', () => {

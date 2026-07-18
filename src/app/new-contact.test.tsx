@@ -349,15 +349,14 @@ describe('NewContact', () => {
     expect(selectedStates).toEqual([true, false, false, false, false]);
   });
 
-  it('should hide the intake New and Updated circle from the picker', () => {
+  it('should hide the intake New Friends circle from the picker', () => {
     const tree = render();
 
-    // The screen filters the intake circle out of the options it offers, scoped
-    // to this screen only (the Move-to-circle sheet still lists it).
+    // The screen filters the intake circle out of the options it offers.
     const list = tree.root.findByType(CircleList);
     const segmentLabels = circleSegments(tree).map((s) => s.props.accessibilityLabel);
 
     expect(list.props.excludeKeys).toContain('new');
-    expect(segmentLabels.some((label: string) => label.includes('New and Updated'))).toBe(false);
+    expect(segmentLabels.some((label: string) => label.includes('New Friends'))).toBe(false);
   });
 });
