@@ -1169,6 +1169,12 @@ export default function Circles() {
               ) : null}
             </View>
           ) : null}
+          {/* The intake ("New Friends") page hides both the cadence/Message-all
+              row AND the search/add row, so its list would otherwise hug the
+              title. Add back a little breathing room between the header and the
+              first card — only on the intake page (the other pages get their gap
+              from the search row's marginBottom). */}
+          {isIntakeActive ? <View style={styles.intakeHeaderGap} /> : null}
         </>
       ) : null}
 
@@ -1214,7 +1220,9 @@ export default function Circles() {
             accessibilityRole="button"
             accessibilityLabel="New contact"
             style={styles.addBtn}>
-            <Text style={styles.addBtnText}>+</Text>
+            <Text style={styles.addBtnText} numberOfLines={1}>
+              + New
+            </Text>
           </Pressable>
         </View>
       ) : null}
@@ -2253,21 +2261,23 @@ const makeStyles = (c: Palette) =>
     searchDark: {
       backgroundColor: c === BrightDarkColors ? '#242B35' : '#33302C',
     },
-    // A larger, clearly-tappable add-contact button, sized to match the taller
-    // search field beside it so the pair reads as two balanced controls.
+    // A clearly-tappable "+ New" pill, the same height as the taller search
+    // field beside it so the pair reads as two balanced controls. Widened from
+    // the old square icon button to fit the "+ New" label; `gap` in `searchWrap`
+    // keeps the clear space between it and the search input.
     addBtn: {
-      width: 48,
       height: 48,
+      flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'center',
-      borderRadius: Radius.md,
+      paddingHorizontal: Spacing.lg,
+      borderRadius: Radius.pill,
       backgroundColor: c.accent,
     },
     addBtnText: {
       color: c.white,
-      fontSize: 26,
-      lineHeight: 28,
-      fontWeight: '600',
+      fontSize: 16,
+      fontWeight: '700',
     },
     searchIcon: {
       fontSize: 24,
@@ -2403,6 +2413,11 @@ const makeStyles = (c: Palette) =>
       gap: 8,
       paddingHorizontal: Spacing.xl,
       paddingBottom: Spacing.md,
+    },
+    // Header→first-card breathing room on the intake ("New Friends") page, which
+    // hides both the cadence and search rows that separate them on other pages.
+    intakeHeaderGap: {
+      height: Spacing.lg,
     },
     pageCadenceBtn: {
       flex: 1,

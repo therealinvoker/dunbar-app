@@ -373,7 +373,7 @@ describe('Circles New Friends (intake) screen', () => {
     expect(messageAllButtons(tree)).toHaveLength(0);
   });
 
-  it('should keep Search, the "+" add button, and the Rhythm control on a normal circle', () => {
+  it('should keep Search, the add button, and the Rhythm control on a normal circle', () => {
     mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
 
     const tree = render();
@@ -381,6 +381,16 @@ describe('Circles New Friends (intake) screen', () => {
     expect(searchInputs(tree).length).toBeGreaterThan(0);
     expect(addButtons(tree).length).toBeGreaterThan(0);
     expect(cadenceButtons(tree).length).toBeGreaterThan(0);
+  });
+
+  it('should label the add-contact button "+ New" while keeping its "New contact" accessibility label', () => {
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
+
+    const tree = render();
+    const addLabels = tree.root.findAll((n) => n.props.children === '+ New');
+
+    expect(addLabels.length).toBeGreaterThan(0);
+    expect(addButtons(tree).length).toBeGreaterThan(0);
   });
 });
 
