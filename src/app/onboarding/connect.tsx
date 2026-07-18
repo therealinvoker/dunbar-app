@@ -528,7 +528,7 @@ export default function Connect() {
           {messageFor(s.key) ?? s.desc}
           {s.templateUrl ? (
             <>
-              {', '}
+              {' ('}
               <Text
                 accessibilityRole="link"
                 accessibilityLabel="Get our spreadsheet template"
@@ -536,6 +536,7 @@ export default function Connect() {
                 onPress={() => void Linking.openURL(s.templateUrl as string)}>
                 template
               </Text>
+              {')'}
             </>
           ) : null}
         </Muted>
