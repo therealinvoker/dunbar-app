@@ -1878,6 +1878,12 @@ export type SpreadsheetPerson = {
   lastContactAt?: number;
   /** original export source label, e.g. "imessage" | "whatsapp" */
   source?: string;
+  /** birthday parsed from the sheet (month 1-12, day 1-31, year optional), when present */
+  birthday?: BirthdayValue;
+  /** postal/mailing address from the sheet, when present */
+  mailingAddress?: string;
+  /** freeform notes from the sheet, when present */
+  notes?: string;
 };
 
 /**
@@ -1915,6 +1921,12 @@ export async function importSpreadsheetPeople(
     lastContactAt?: number;
     /** social-network origin label to persist (instagram/messenger/facebook), when the row is a Meta import */
     socialSource?: string;
+    /** birthday parsed from the sheet, when present */
+    birthday?: BirthdayValue;
+    /** trimmed mailing address from the sheet, when present */
+    mailingAddress?: string;
+    /** trimmed notes from the sheet, when present */
+    notes?: string;
   };
   const prepared: Prepared[] = [];
   for (const r of rows) {
@@ -1948,6 +1960,9 @@ export async function importSpreadsheetPeople(
       // key off it; plain spreadsheet/CSV/iMessage rows carry no social source
       // and keep the generic 'import' label below.
       socialSource: isSocialSource(r.source) ? r.source : undefined,
+      birthday: r.birthday,
+      mailingAddress: r.mailingAddress?.trim() || undefined,
+      notes: r.notes?.trim() || undefined,
     });
   }
 
@@ -1962,6 +1977,11 @@ export async function importSpreadsheetPeople(
     email: string | null;
     phone: string | null;
     source: string;
+    mailingAddress: string | null;
+    contactNote: string | null;
+    birthdayMonth: number | null;
+    birthdayDay: number | null;
+    birthdayYear: number | null;
   };
   const existingById = new Map<string, ExistingSignals>();
   const uniqueIds = [...new Set(prepared.map((p) => p.id))];
@@ -1976,6 +1996,11 @@ export async function importSpreadsheetPeople(
         email: schema.people.email,
         phone: schema.people.phone,
         source: schema.people.source,
+        mailingAddress: schema.people.mailingAddress,
+        contactNote: schema.people.contactNote,
+        birthdayMonth: schema.people.birthdayMonth,
+        birthdayDay: schema.people.birthdayDay,
+        birthdayYear: schema.people.birthdayYear,
       })
       .from(schema.people)
       .where(inArray(schema.people.id, ids))
@@ -1988,6 +2013,11 @@ export async function importSpreadsheetPeople(
         email: row.email,
         phone: row.phone,
         source: row.source,
+        mailingAddress: row.mailingAddress,
+        contactNote: row.contactNote,
+        birthdayMonth: row.birthdayMonth,
+        birthdayDay: row.birthdayDay,
+        birthdayYear: row.birthdayYear,
       });
     }
   }
@@ -2023,13 +2053,32 @@ export async function importSpreadsheetPeople(
           // 'calendar' / 'seed' origin (those carry scoring/labelling meaning).
           const nextSource =
             p.socialSource && existing.source === 'import' ? p.socialSource : existing.source;
+          // Backfill profile fields only when the stored value is empty — never
+          // clobber a note/address/birthday the user already has (mirrors the
+          // email/phone backfill above; the sheet only fills the gaps).
+          const nextMailingAddress = existing.mailingAddress ?? p.mailingAddress ?? null;
+          const nextContactNote = existing.contactNote ?? p.notes ?? null;
+          const hasExistingBirthday =
+            existing.birthdayMonth != null && existing.birthdayDay != null;
+          const nextBirthdayMonth = hasExistingBirthday
+            ? existing.birthdayMonth
+            : (p.birthday?.month ?? null);
+          const nextBirthdayDay = hasExistingBirthday
+            ? existing.birthdayDay
+            : (p.birthday?.day ?? null);
+          const nextBirthdayYear = hasExistingBirthday
+            ? existing.birthdayYear
+            : (p.birthday?.year ?? null);
           const changed =
             nextMessageCount !== existing.messageCount ||
             nextLastContact !== existing.lastContactAt ||
             nextAnchorReal !== existing.contactAnchorReal ||
             nextSource !== existing.source ||
             (!existing.email && !!p.email) ||
-            (!existing.phone && !!p.phone);
+            (!existing.phone && !!p.phone) ||
+            (!existing.mailingAddress && !!p.mailingAddress) ||
+            (!existing.contactNote && !!p.notes) ||
+            (!hasExistingBirthday && !!p.birthday);
           if (changed) {
             database
               .update(schema.people)
@@ -2043,6 +2092,11 @@ export async function importSpreadsheetPeople(
                 email: nextEmail,
                 phone: nextPhone,
                 source: nextSource,
+                mailingAddress: nextMailingAddress,
+                contactNote: nextContactNote,
+                birthdayMonth: nextBirthdayMonth,
+                birthdayDay: nextBirthdayDay,
+                birthdayYear: nextBirthdayYear,
               })
               .where(eq(schema.people.id, p.id))
               .run();
@@ -2053,6 +2107,11 @@ export async function importSpreadsheetPeople(
               email: nextEmail,
               phone: nextPhone,
               source: nextSource,
+              mailingAddress: nextMailingAddress,
+              contactNote: nextContactNote,
+              birthdayMonth: nextBirthdayMonth,
+              birthdayDay: nextBirthdayDay,
+              birthdayYear: nextBirthdayYear,
             });
             updated += 1;
           }
@@ -2083,6 +2142,11 @@ export async function importSpreadsheetPeople(
             // Network "Social" chip; plain spreadsheet/iMessage rows fall back to
             // the generic 'import' label.
             source: p.socialSource ?? 'import',
+            mailingAddress: p.mailingAddress ?? null,
+            contactNote: p.notes ?? null,
+            birthdayMonth: p.birthday?.month ?? null,
+            birthdayDay: p.birthday?.day ?? null,
+            birthdayYear: p.birthday?.year ?? null,
             createdAt: now,
           })
           .run();
@@ -2094,6 +2158,11 @@ export async function importSpreadsheetPeople(
           email: p.email ?? null,
           phone: p.phone ?? null,
           source: p.socialSource ?? 'import',
+          mailingAddress: p.mailingAddress ?? null,
+          contactNote: p.notes ?? null,
+          birthdayMonth: p.birthday?.month ?? null,
+          birthdayDay: p.birthday?.day ?? null,
+          birthdayYear: p.birthday?.year ?? null,
         });
         // Re-hide a permanently-removed person the moment they're re-imported —
         // only on a strong phone/email match, never a bare shared name.

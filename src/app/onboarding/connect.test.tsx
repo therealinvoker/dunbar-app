@@ -1,4 +1,5 @@
 /// <reference types="jest" />
+import { Linking } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
@@ -129,6 +130,26 @@ describe('Connect (first run)', () => {
     expect(json).toContain('stays on your device');
     expect(json).toContain('Add more connections anytime in Settings');
     expect(json).not.toContain('🔒');
+  });
+
+  it('should offer a link to the spreadsheet template', () => {
+    const tree = render();
+    const json = JSON.stringify(tree.toJSON());
+
+    expect(json).toContain('Get our spreadsheet template');
+  });
+
+  it('should open the hosted template URL when the template link is tapped', () => {
+    const openURL = jest.spyOn(Linking, 'openURL').mockResolvedValue(true);
+    const tree = render();
+
+    const link = tree.root.find((node) => node.props.accessibilityRole === 'link');
+    act(() => {
+      link.props.onPress();
+    });
+
+    expect(openURL).toHaveBeenCalledWith('https://thedunbar.app/spreadsheet-template.csv');
+    openURL.mockRestore();
   });
 
   it('should complete onboarding and land in Circles when finished', async () => {

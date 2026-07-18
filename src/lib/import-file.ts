@@ -4,6 +4,7 @@ import { Platform } from 'react-native';
 import * as XLSX from 'xlsx';
 
 import { importSpreadsheetPeople, type SpreadsheetPerson } from '@/data/repository';
+import { parseBirthdayInput } from '@/lib/birthday-input';
 
 export type FileImportResult = {
   /** user dismissed the picker */
@@ -36,6 +37,23 @@ function findKey(keys: string[], match: (n: string) => boolean): string | undefi
   return keys.find((k) => match(norm(k)));
 }
 
+/**
+ * Parse a birthday cell into the shared `{ month, day, year }` shape, reusing the
+ * same `parseBirthdayInput` used by the in-app birthday editor so the format is
+ * identical everywhere. Accepts the `M/D` / `M/D/Y` forms that parser handles,
+ * plus a common ISO-ish `YYYY-MM-DD` / `YYYY/MM/DD` export order (reordered to
+ * `M/D/Y` before parsing). Returns `undefined` when the cell is empty/unparseable.
+ */
+function parseBirthdayCell(raw: string): SpreadsheetPerson['birthday'] {
+  const value = raw.trim();
+  if (!value) return undefined;
+  const iso = value.match(/^(\d{4})[/-](\d{1,2})[/-](\d{1,2})$/);
+  const parsed = iso
+    ? parseBirthdayInput(`${iso[2]}/${iso[3]}/${iso[1]}`)
+    : parseBirthdayInput(value);
+  return parsed ?? undefined;
+}
+
 function mapRows(rows: Record<string, unknown>[]): {
   people: SpreadsheetPerson[];
   skipped: number;
@@ -62,6 +80,19 @@ function mapRows(rows: Record<string, unknown>[]): {
   const messageCountKey = findKey(keys, (n) => n.includes('message') && n.includes('count'));
   const lastContactKey = findKey(keys, (n) => n.includes('last') && n.includes('contact'));
   const sourceKey = findKey(keys, (n) => n === 'source');
+  // Optional profile columns from our template: birthday, mailing address, notes.
+  // Accept common header variants (Birthday / DOB / Date of Birth; Address /
+  // Mailing Address / Postal Address; Notes / Note). Guard the address match so
+  // an "Email Address" column never gets treated as the postal address.
+  const birthdayKey = findKey(
+    keys,
+    (n) => n.includes('birthday') || n.includes('birthdate') || n === 'dob' || n === 'dateofbirth',
+  );
+  const addressKey = findKey(
+    keys,
+    (n) => !n.includes('email') && (n.includes('address') || n.includes('postal') || n === 'mailing'),
+  );
+  const notesKey = findKey(keys, (n) => n === 'note' || n === 'notes' || n.includes('note'));
 
   const cell = (row: Record<string, unknown>, key?: string) =>
     key && row[key] != null ? String(row[key]).trim() : '';
@@ -83,6 +114,9 @@ function mapRows(rows: Record<string, unknown>[]): {
     const lastRaw = cell(row, lastContactKey);
     const lastContactAt = lastRaw ? Date.parse(lastRaw) : NaN;
     const source = cell(row, sourceKey);
+    const birthday = parseBirthdayCell(cell(row, birthdayKey));
+    const mailingAddress = cell(row, addressKey);
+    const notes = cell(row, notesKey);
 
     people.push({
       name,
@@ -91,6 +125,9 @@ function mapRows(rows: Record<string, unknown>[]): {
       messageCount: Number.isFinite(messageCount) ? messageCount : undefined,
       lastContactAt: Number.isFinite(lastContactAt) ? lastContactAt : undefined,
       source: source || undefined,
+      birthday,
+      mailingAddress: mailingAddress || undefined,
+      notes: notes || undefined,
     });
   }
   return { people, skipped };
@@ -108,7 +145,10 @@ function mapRows(rows: Record<string, unknown>[]): {
  */
 export function parseCsvText(text: string): SpreadsheetPerson[] {
   if (!text.trim()) return [];
-  const workbook = XLSX.read(text, { type: 'string' });
+  // `raw: true` keeps every cell as its literal typed text. Without it SheetJS
+  // auto-coerces date-like cells (birthdays, last-contacted dates) into Excel
+  // serial numbers, which loses the user's format — and a bare `M/D` birthday.
+  const workbook = XLSX.read(text, { type: 'string', raw: true });
   const sheet = workbook.Sheets[workbook.SheetNames[0]];
   if (!sheet) return [];
   const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '' });
@@ -132,7 +172,9 @@ export async function importFromFile(): Promise<FileImportResult> {
 
     const asset = picked.assets[0];
     const base64 = await new File(asset.uri).base64();
-    const workbook = XLSX.read(base64, { type: 'base64' });
+    // `raw: true` preserves literal cell text (see `parseCsvText`) so date-like
+    // columns aren't coerced to Excel serial numbers before we map them.
+    const workbook = XLSX.read(base64, { type: 'base64', raw: true });
     const sheet = workbook.Sheets[workbook.SheetNames[0]];
     if (!sheet) return { count: 0, error: 'That file had no readable sheet' };
 

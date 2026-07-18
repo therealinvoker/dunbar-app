@@ -82,7 +82,14 @@ type Simple = {
   desc: string;
   glyph: string;
   color: string;
+  /** optional "get our template" link shown under the description */
+  templateUrl?: string;
 };
+
+// Hosted spreadsheet template (name/email/phone + birthday/mailing address/notes)
+// served as a static asset by the Dunbar website Worker. Opening it in the
+// browser downloads a CSV the user can fill in and re-import.
+const SPREADSHEET_TEMPLATE_URL = 'https://thedunbar.app/spreadsheet-template.csv';
 
 type Provider = { key: ConnectKey; name: string; desc: string };
 
@@ -161,9 +168,10 @@ const SOCIAL: Group = {
 const SPREADSHEET: Simple = {
   key: 'spreadsheet',
   name: 'Spreadsheet',
-  desc: 'Upload XLS, CSV, or Google Sheets — name, email, phone',
+  desc: 'Upload XLS, CSV, or Google Sheets — name, email, phone, birthday, address, notes',
   glyph: 'XLS',
   color: '#3F8E7D',
+  templateUrl: SPREADSHEET_TEMPLATE_URL,
 };
 
 const ALL_KEYS: ConnectKey[] = [
@@ -517,6 +525,15 @@ export default function Connect() {
       <View style={styles.rowText}>
         <Title style={styles.rowName}>{s.name}</Title>
         <Muted style={styles.rowDesc}>{messageFor(s.key) ?? s.desc}</Muted>
+        {s.templateUrl ? (
+          <Pressable
+            accessibilityRole="link"
+            accessibilityLabel="Get our spreadsheet template"
+            hitSlop={6}
+            onPress={() => void Linking.openURL(s.templateUrl as string)}>
+            <Text style={styles.templateLink}>Get our spreadsheet template</Text>
+          </Pressable>
+        ) : null}
       </View>
       <StatusControl status={statusFor(s.key)} onPress={() => handlePress(s.key)} />
     </Card>
@@ -782,6 +799,12 @@ const makeStyles = (c: Palette) =>
   },
   rowDesc: {
     fontSize: 12,
+  },
+  templateLink: {
+    color: c.accent,
+    fontSize: 12,
+    fontWeight: '600',
+    marginTop: 3,
   },
   statusPill: {
     minWidth: 86,
