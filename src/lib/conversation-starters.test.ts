@@ -59,6 +59,17 @@ describe('conversation starters data', () => {
 
     expect(blanks.length).toBeGreaterThan(allStarters.length / 2);
   });
+
+  it('should lead the "proud of lately" deep question with the "Hi" greeting so it never renders "there,"', () => {
+    const deep = CONVERSATION_STARTER_CATEGORIES.find((category) => category.key === 'deep');
+    const proudStarter = deep?.starters.find((starter) =>
+      starter.includes("proud of lately that you haven't told anyone"),
+    );
+
+    const preview = personalizeStarter(proudStarter ?? '', '');
+
+    expect(preview).toBe("Hi there, what's something you're proud of lately that you haven't told anyone…");
+  });
 });
 
 describe('isFillInTheBlank', () => {

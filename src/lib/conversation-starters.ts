@@ -141,7 +141,7 @@ export const CONVERSATION_STARTER_CATEGORIES: readonly StarterCategory[] = [
     key: 'deep',
     label: 'Deep questions',
     starters: [
-      `${FIRST_NAME_TOKEN}, what's something you're proud of lately that you haven't told anyone…`,
+      `Hi ${FIRST_NAME_TOKEN}, what's something you're proud of lately that you haven't told anyone…`,
       "What's been giving your life the most meaning these days…",
       'If nothing were holding you back, what would you be doing right now…',
       "What's something you've changed your mind about recently…",
