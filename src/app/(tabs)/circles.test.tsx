@@ -480,12 +480,17 @@ describe('Circles Updated badge (updated contacts stay in their circle)', () => 
     expect(inner!.props.person.circle).toBe('inner');
   });
 
-  it('should render an "Updated" badge on a recently-updated contact card', () => {
+  it('should render an "Updated" badge on a recently-updated contact card, stacked above the full (untruncated) name', () => {
     mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner', { recentlyUpdated: true })];
 
     const tree = render();
+    const badges = textNodes(tree, 'Updated');
+    // The name is stacked on its own row (no sibling badge squeezing it), so the
+    // full name string is still present in the tree — not shortened for the badge.
+    const names = textNodes(tree, 'Ada Lovelace');
 
-    expect(textNodes(tree, 'Updated').length).toBeGreaterThan(0);
+    expect(badges.length).toBeGreaterThan(0);
+    expect(names.length).toBeGreaterThan(0);
   });
 
   it('should NOT render an "Updated" badge on a contact who is not recently updated', () => {

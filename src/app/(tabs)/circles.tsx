@@ -2165,20 +2165,20 @@ const CircleContactCard = memo(function CircleContactCard({
               ink={circleColors[person.circle]?.color}
             />
             <View style={styles.cardText}>
-              <View style={styles.cardNameRow}>
-                <Title style={styles.cardName} numberOfLines={1}>
-                  {displayName(person.name)}
-                </Title>
-                {/* Derived purely from `infoUpdatedAt` (see `recentlyUpdated`):
-                    a small pill marking a contact who just completed an info
-                    request, shown in their real circle. Clears itself once the
-                    7-day recency window lapses — no extra state. */}
-                {person.recentlyUpdated ? (
-                  <View style={styles.updatedBadge}>
-                    <Text style={styles.updatedBadgeText}>Updated</Text>
-                  </View>
-                ) : null}
-              </View>
+              {/* Derived purely from `infoUpdatedAt` (see `recentlyUpdated`): a
+                  small pill marking a contact who just completed an info request,
+                  shown in their real circle. Stacked ABOVE the name (left-aligned,
+                  hugging its content) so it never squeezes / truncates the name.
+                  Clears itself once the 7-day recency window lapses — no extra
+                  state, and no empty row when absent. */}
+              {person.recentlyUpdated ? (
+                <View style={styles.updatedBadge}>
+                  <Text style={styles.updatedBadgeText}>Updated</Text>
+                </View>
+              ) : null}
+              <Title style={styles.cardName} numberOfLines={1}>
+                {displayName(person.name)}
+              </Title>
               <Muted style={styles.cardMeta} numberOfLines={1}>
                 {person.hasRealContact
                   ? relativeDayLabel(person.lastContactAt)
@@ -2261,17 +2261,18 @@ const makeStyles = (c: Palette) =>
     searchDark: {
       backgroundColor: c === BrightDarkColors ? '#242B35' : '#33302C',
     },
-    // A clearly-tappable "+ New" pill, the same height as the taller search
-    // field beside it so the pair reads as two balanced controls. Widened from
-    // the old square icon button to fit the "+ New" label; `gap` in `searchWrap`
-    // keeps the clear space between it and the search input.
+    // A clearly-tappable "+ New" button, the same height as the taller search
+    // field beside it so the pair reads as two balanced controls. Rectangular
+    // with the app's standard button corner radius (`Radius.md`, matching the
+    // shared `Button` component) — not a pill. `gap` in `searchWrap` keeps the
+    // clear space between it and the search input.
     addBtn: {
       height: 48,
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'center',
       paddingHorizontal: Spacing.lg,
-      borderRadius: Radius.pill,
+      borderRadius: Radius.md,
       backgroundColor: c.accent,
     },
     addBtnText: {
@@ -2573,19 +2574,16 @@ const makeStyles = (c: Palette) =>
       flex: 1,
       gap: 2,
     },
-    cardNameRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: Spacing.sm,
-    },
     cardName: {
-      flexShrink: 1,
       fontSize: 14,
     },
     // Small "Updated" pill on a contact who just completed an info request,
-    // shown in their home circle. Accent wash + accent ink so it reads as a
-    // gentle status marker, not an alert.
+    // shown in their home circle, stacked above the name. `alignSelf: flex-start`
+    // keeps the chip hugging its label (left-aligned) instead of stretching the
+    // full text-column width. Accent wash + accent ink so it reads as a gentle
+    // status marker, not an alert.
     updatedBadge: {
+      alignSelf: 'flex-start',
       paddingHorizontal: Spacing.sm,
       paddingVertical: 2,
       borderRadius: Radius.pill,
