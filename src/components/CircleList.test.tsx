@@ -77,6 +77,35 @@ describe('CircleList', () => {
 
     expect(json).toContain('weekly · up to 5');
   });
+
+  it('should drop any circle whose key is in excludeKeys', () => {
+    const circles = [
+      viewFor({ key: 'new', label: 'New and Updated' }),
+      viewFor({ key: 'inner', label: 'Inner' }),
+      viewFor({ key: 'network', label: 'Network', isTerminal: true }),
+    ];
+    const tree = render(
+      <CircleList selected="network" onSelect={jest.fn()} circles={circles} excludeKeys={['new']} />,
+    );
+
+    const options = rows(tree);
+    const labels = options.map((o) => o.props.accessibilityLabel);
+
+    expect(options).toHaveLength(2);
+    expect(labels.some((label: string) => label.includes('New and Updated'))).toBe(false);
+  });
+
+  it('should keep every circle when excludeKeys is empty or omitted', () => {
+    const circles = [
+      viewFor({ key: 'new', label: 'New and Updated' }),
+      viewFor({ key: 'inner', label: 'Inner' }),
+    ];
+    const tree = render(<CircleList selected="inner" onSelect={jest.fn()} circles={circles} />);
+
+    const options = rows(tree);
+
+    expect(options).toHaveLength(2);
+  });
 });
 
 describe('cadencePhrase', () => {

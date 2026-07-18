@@ -1,6 +1,7 @@
 import { useRouter } from 'expo-router';
 import { useRef, useState } from 'react';
-import { Keyboard, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { Keyboard, Platform, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { CircleList } from '@/components/CircleList';
 import { Grabber } from '@/components/Grabber';
@@ -16,14 +17,21 @@ import { createManualPerson, setCircle as setPersonCircle } from '@/data/reposit
 import { useContactPicker } from '@/hooks/use-contact-picker';
 import { showSuccessToast } from '@/hooks/use-success-toast';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
+import { INTAKE_CIRCLE_KEY } from '@/lib/circles';
 import { importPickedContact, type SharedContactEntry } from '@/lib/incoming-contact';
 
 const canPickContacts = Platform.OS === 'ios' || Platform.OS === 'android';
+
+// The intake ("New and Updated") circle is an auto-managed inbox, not a place a
+// user should file a brand-new contact into by hand — hide it from this picker
+// only. The Move-to-circle sheet still lists it.
+const EXCLUDED_CIRCLE_KEYS: readonly CircleKey[] = [INTAKE_CIRCLE_KEY];
 
 export default function NewContact() {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const { pickContact, picking } = useContactPicker();
 
   const [name, setName] = useState('');
@@ -140,83 +148,102 @@ export default function NewContact() {
 
   return (
     <View style={styles.root}>
-      <Screen contentStyle={styles.content}>
-        <Grabber />
+      <Screen scroll={false} contentStyle={styles.screen}>
+        {/* The vertical circle list makes the form taller than the modal
+            viewport, so this screen owns its own ScrollView (Screen's is
+            disabled above to avoid nesting two). `on-drag` lets a swipe drop the
+            auto-focused keyboard to reveal the lower circles + Add button, and
+            the safe-area bottom padding keeps them clear of the home indicator.
+            CircleList renders rows via `.map` (no FlatList), so there is no
+            nested VirtualizedList. */}
+        <ScrollView
+          style={styles.scroll}
+          contentContainerStyle={[styles.scrollContent, { paddingBottom: insets.bottom + Spacing.xl }]}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          showsVerticalScrollIndicator={false}>
+          <Grabber />
 
-        <Eyebrow>Add someone</Eyebrow>
-        <Display style={styles.headline}>
-          New <DisplayEm>contact</DisplayEm>.
-        </Display>
-        <Muted style={styles.subhead}>
-          Add a person by hand — the only required field is a name.
-        </Muted>
+          <Eyebrow>Add someone</Eyebrow>
+          <Display style={styles.headline}>
+            New <DisplayEm>contact</DisplayEm>.
+          </Display>
+          <Muted style={styles.subhead}>
+            Add a person by hand — the only required field is a name.
+          </Muted>
 
-        {canPickContacts && (
+          {canPickContacts && (
+            <Pressable
+              onPress={chooseFromContacts}
+              disabled={picking || saving}
+              accessibilityRole="button"
+              accessibilityLabel="Choose from iPhone Contacts"
+              style={[styles.pickBtn, (picking || saving) && styles.pickBtnDisabled]}>
+              <Body style={styles.pickBtnText}>
+                {picking ? 'Opening Contacts…' : 'Choose from iPhone Contacts'}
+              </Body>
+            </Pressable>
+          )}
+
+          <View style={styles.field}>
+            <Eyebrow style={styles.label}>Name</Eyebrow>
+            <TextInput
+              ref={nameRef}
+              value={name}
+              onChangeText={setName}
+              placeholder="Full name"
+              placeholderTextColor={c.faintest}
+              autoCapitalize="words"
+              autoFocus
+              returnKeyType="next"
+              style={styles.input}
+            />
+          </View>
+
+          <View style={styles.field}>
+            <Eyebrow style={styles.label}>Phone</Eyebrow>
+            <TextInput
+              value={phone}
+              onChangeText={setPhone}
+              placeholder="Add phone"
+              placeholderTextColor={c.faintest}
+              keyboardType="phone-pad"
+              style={styles.input}
+            />
+          </View>
+
+          <View style={styles.field}>
+            <Eyebrow style={styles.label}>Email</Eyebrow>
+            <TextInput
+              value={email}
+              onChangeText={setEmail}
+              placeholder="Add email"
+              placeholderTextColor={c.faintest}
+              keyboardType="email-address"
+              autoCapitalize="none"
+              autoCorrect={false}
+              style={styles.input}
+            />
+          </View>
+
+          <View style={styles.field}>
+            <Eyebrow style={styles.label}>Circle</Eyebrow>
+            <CircleList
+              selected={circle}
+              onSelect={setCircle}
+              excludeKeys={EXCLUDED_CIRCLE_KEYS}
+              style={styles.circleList}
+            />
+          </View>
+
           <Pressable
-            onPress={chooseFromContacts}
-            disabled={picking || saving}
+            onPress={save}
+            disabled={!canSave}
             accessibilityRole="button"
-            accessibilityLabel="Choose from iPhone Contacts"
-            style={[styles.pickBtn, (picking || saving) && styles.pickBtnDisabled]}>
-            <Body style={styles.pickBtnText}>
-              {picking ? 'Opening Contacts…' : 'Choose from iPhone Contacts'}
-            </Body>
+            style={[styles.saveBtn, !canSave && styles.saveBtnDisabled]}>
+            <Body style={styles.saveBtnText}>Add contact</Body>
           </Pressable>
-        )}
-
-        <View style={styles.field}>
-          <Eyebrow style={styles.label}>Name</Eyebrow>
-          <TextInput
-            ref={nameRef}
-            value={name}
-            onChangeText={setName}
-            placeholder="Full name"
-            placeholderTextColor={c.faintest}
-            autoCapitalize="words"
-            autoFocus
-            returnKeyType="next"
-            style={styles.input}
-          />
-        </View>
-
-        <View style={styles.field}>
-          <Eyebrow style={styles.label}>Phone</Eyebrow>
-          <TextInput
-            value={phone}
-            onChangeText={setPhone}
-            placeholder="Add phone"
-            placeholderTextColor={c.faintest}
-            keyboardType="phone-pad"
-            style={styles.input}
-          />
-        </View>
-
-        <View style={styles.field}>
-          <Eyebrow style={styles.label}>Email</Eyebrow>
-          <TextInput
-            value={email}
-            onChangeText={setEmail}
-            placeholder="Add email"
-            placeholderTextColor={c.faintest}
-            keyboardType="email-address"
-            autoCapitalize="none"
-            autoCorrect={false}
-            style={styles.input}
-          />
-        </View>
-
-        <View style={styles.field}>
-          <Eyebrow style={styles.label}>Circle</Eyebrow>
-          <CircleList selected={circle} onSelect={setCircle} style={styles.circleList} />
-        </View>
-
-        <Pressable
-          onPress={save}
-          disabled={!canSave}
-          accessibilityRole="button"
-          style={[styles.saveBtn, !canSave && styles.saveBtnDisabled]}>
-          <Body style={styles.saveBtnText}>Add contact</Body>
-        </Pressable>
+        </ScrollView>
       </Screen>
     </View>
   );
@@ -227,9 +254,15 @@ const makeStyles = (c: Palette) =>
     root: {
       flex: 1,
     },
-    content: {
-      gap: 0,
+    screen: {
       paddingTop: Spacing.sm,
+      paddingHorizontal: 0,
+    },
+    scroll: {
+      flex: 1,
+    },
+    scrollContent: {
+      paddingHorizontal: Spacing.xl,
     },
     headline: {
       marginTop: 4,

@@ -3,6 +3,7 @@ import { Keyboard } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
+import { CircleList } from '@/components/CircleList';
 import type { SharedContactEntry } from '@/lib/incoming-contact';
 
 import NewContact from './new-contact';
@@ -346,5 +347,17 @@ describe('NewContact', () => {
 
     // Tapping Inner (index 0) selects it and clears Network.
     expect(selectedStates).toEqual([true, false, false, false, false]);
+  });
+
+  it('should hide the intake New and Updated circle from the picker', () => {
+    const tree = render();
+
+    // The screen filters the intake circle out of the options it offers, scoped
+    // to this screen only (the Move-to-circle sheet still lists it).
+    const list = tree.root.findByType(CircleList);
+    const segmentLabels = circleSegments(tree).map((s) => s.props.accessibilityLabel);
+
+    expect(list.props.excludeKeys).toContain('new');
+    expect(segmentLabels.some((label: string) => label.includes('New and Updated'))).toBe(false);
   });
 });

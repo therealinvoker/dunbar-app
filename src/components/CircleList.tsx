@@ -10,6 +10,9 @@ type Props = {
   onSelect: (circle: CircleKey) => void;
   /** override the circle list; defaults to the live registry via `useCircles` */
   circles?: CircleView[];
+  /** circle keys to drop from the options (e.g. the intake `'new'` circle on the
+   *  New contact screen) — applied to whichever source list is in use */
+  excludeKeys?: readonly CircleKey[];
   style?: StyleProp<ViewStyle>;
 };
 
@@ -35,10 +38,14 @@ export function circleMetaLine(view: CircleView): string {
  * subtitle, with a checkmark on the selected row. Single-select; the caller
  * owns any surrounding chrome (sheet, scroll container, field label).
  */
-export function CircleList({ selected, onSelect, circles, style }: Props) {
+export function CircleList({ selected, onSelect, circles, excludeKeys, style }: Props) {
   const styles = useThemedStyles(makeStyles);
   const live = useCircles();
-  const list = circles ?? live;
+  const source = circles ?? live;
+  const list =
+    excludeKeys && excludeKeys.length > 0
+      ? source.filter((view) => !excludeKeys.includes(view.key))
+      : source;
 
   return (
     <View style={style}>
