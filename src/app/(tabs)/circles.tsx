@@ -2165,17 +2165,6 @@ const CircleContactCard = memo(function CircleContactCard({
               ink={circleColors[person.circle]?.color}
             />
             <View style={styles.cardText}>
-              {/* Derived purely from `infoUpdatedAt` (see `recentlyUpdated`): a
-                  small pill marking a contact who just completed an info request,
-                  shown in their real circle. Stacked ABOVE the name (left-aligned,
-                  hugging its content) so it never squeezes / truncates the name.
-                  Clears itself once the 7-day recency window lapses — no extra
-                  state, and no empty row when absent. */}
-              {person.recentlyUpdated ? (
-                <View style={styles.updatedBadge}>
-                  <Text style={styles.updatedBadgeText}>Updated</Text>
-                </View>
-              ) : null}
               <Title style={styles.cardName} numberOfLines={1}>
                 {displayName(person.name)}
               </Title>
@@ -2185,6 +2174,19 @@ const CircleContactCard = memo(function CircleContactCard({
                   : `Added ${relativeDayLabel(person.createdAt ?? person.lastContactAt)}`}
               </Muted>
             </View>
+            {/* Derived purely from `infoUpdatedAt` (see `recentlyUpdated`): a small
+                pill marking a contact who just completed an info request, shown in
+                their real circle. Rendered as the row's trailing item pinned to the
+                card's TOP-RIGHT (`alignSelf: flex-start`); because `cardText` keeps
+                `flex: 1`, the name reserves its own space and ellipsizes to the LEFT
+                of the badge — it can never overlap or be truncated by the badge.
+                Clears itself once the 7-day recency window lapses — no extra state,
+                and no reserved slot when absent. */}
+            {person.recentlyUpdated ? (
+              <View style={styles.updatedBadge}>
+                <Text style={styles.updatedBadgeText}>Updated</Text>
+              </View>
+            ) : null}
           </Pressable>
         </Animated.View>
       </GestureDetector>
@@ -2577,13 +2579,14 @@ const makeStyles = (c: Palette) =>
     cardName: {
       fontSize: 14,
     },
-    // Small "Updated" pill on a contact who just completed an info request,
-    // shown in their home circle, stacked above the name. `alignSelf: flex-start`
-    // keeps the chip hugging its label (left-aligned) instead of stretching the
-    // full text-column width. Accent wash + accent ink so it reads as a gentle
-    // status marker, not an alert.
+    // Small "Updated" pill on a contact who just completed an info request, shown
+    // in their home circle. Sits in the card's top-right corner as the row's
+    // trailing item: `alignSelf: flex-start` pins it to the top of the (centered)
+    // row, and `marginTop` nudges it off the top border. Accent wash + accent ink
+    // so it reads as a gentle status marker, not an alert.
     updatedBadge: {
       alignSelf: 'flex-start',
+      marginTop: 8,
       paddingHorizontal: Spacing.sm,
       paddingVertical: 2,
       borderRadius: Radius.pill,
