@@ -126,8 +126,9 @@ describe('Connect (first run)', () => {
     const tree = render();
     const json = JSON.stringify(tree.toJSON());
 
-    expect(json).toContain('stored locally on your device');
-    expect(json).toContain('add more connections anytime');
+    expect(json).toContain('stays on your device');
+    expect(json).toContain('Add more connections anytime in Settings');
+    expect(json).not.toContain('🔒');
   });
 
   it('should complete onboarding and land in Circles when finished', async () => {

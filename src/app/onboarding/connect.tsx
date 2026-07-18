@@ -597,19 +597,8 @@ export default function Connect() {
           </View>
 
           <View style={styles.notes}>
-            <View style={styles.note}>
-              <Text style={styles.noteGlyph}>🔒</Text>
-              <Muted style={styles.noteText}>
-                All your data is stored locally on your device — it&apos;s yours, and you&apos;re
-                always in control.
-              </Muted>
-            </View>
-            <View style={styles.note}>
-              <Text style={styles.noteGlyph}>＋</Text>
-              <Muted style={styles.noteText}>
-                You can come back and add more connections anytime, later in Settings.
-              </Muted>
-            </View>
+            <Muted style={styles.note}>Your data stays on your device — you&apos;re in control.</Muted>
+            <Muted style={styles.note}>Add more connections anytime in Settings.</Muted>
           </View>
         </View>
 
@@ -726,21 +715,11 @@ const makeStyles = (c: Palette) =>
     marginTop: Spacing.sm,
   },
   notes: {
-    gap: Spacing.sm,
+    gap: Spacing.xs,
     marginTop: Spacing.lg,
   },
   note: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 8,
-  },
-  noteGlyph: {
     fontSize: 13,
-    lineHeight: 18,
-    marginTop: 0.5,
-  },
-  noteText: {
-    flex: 1,
   },
   row: {
     flexDirection: 'row',
