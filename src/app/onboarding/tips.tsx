@@ -10,38 +10,45 @@ import { type Palette, Radius, Spacing } from '@/constants/theme';
 import { useIsDark, useThemedStyles } from '@/hooks/use-theme';
 
 /** The four relationship signals Dunbar cross-references. */
-type Signal = { key: string; label: string; glyph: string };
+type Signal = { key: string; label: string; glyph: string; color: string };
 
+// Reuse the connections page's service badges verbatim so the two screens read
+// as one system: same glyph + same fill (see the MAIL/CALENDAR/SOCIAL groups in
+// `connect.tsx`). Mail → '✉' #B5635A, Calendar → 'Cal' #7C8B6B, and the
+// "Messaging and Social" group → '@' #E1306C. Connect folds Messages into that
+// social group, so it has no standalone Messages badge; we add one in connect's
+// own text-label vocabulary ('Cal'/'XLS'-style abbreviation) — 'Msg' on a blue
+// fill — to keep the four sources distinct and legible here.
 const SIGNALS: readonly Signal[] = [
-  { key: 'email', label: 'Email', glyph: '✉️' },
-  { key: 'calendar', label: 'Calendar', glyph: '📅' },
-  { key: 'messages', label: 'Messages', glyph: '💬' },
-  { key: 'social', label: 'Social', glyph: '👥' },
+  { key: 'email', label: 'Email', glyph: '✉', color: '#B5635A' },
+  { key: 'calendar', label: 'Calendar', glyph: 'Cal', color: '#7C8B6B' },
+  { key: 'messages', label: 'Messages', glyph: 'Msg', color: '#5B7FA6' },
+  { key: 'social', label: 'Social', glyph: '@', color: '#E1306C' },
 ];
 
-// Distinct, on-brand hues per signal — drawn from the base palettes so the
-// converging circles stay legible in both light and dark. Semi-transparent
-// fills let the shared center read as a darker "intersection" lens.
+// Converging-circle tints, keyed to the badge colors above so the diagram and
+// the badges read as the same four sources. Light/dark variants keep the
+// translucent overlaps legible on either background.
 const LIGHT_SIGNAL_COLORS: Record<string, string> = {
   email: '#B5635A',
   calendar: '#7C8B6B',
   messages: '#5B7FA6',
-  social: '#B06A93',
+  social: '#E1306C',
 };
 const DARK_SIGNAL_COLORS: Record<string, string> = {
   email: '#E0907F',
   calendar: '#9CB38A',
   messages: '#7FA3C8',
-  social: '#CE8FB4',
+  social: '#EC6A9A',
 };
 
 /**
  * The "intersection signal" motif: four translucent circles — one per signal
  * source — converging to a shared center where the app's terracotta node sits.
  * Where the signals overlap is where Dunbar finds the people you've drifted
- * from. Real brand logos aren't bundled in the app, so each source is labelled
- * with a tasteful generic glyph badge (in the app's existing badge language)
- * arranged around the converging circles.
+ * from. Each source wears the connections page's own service badge (same glyph
+ * and fill as `connect.tsx`) so the two onboarding screens stay visually
+ * consistent, arranged around the converging circles.
  */
 function SignalIntersection() {
   const styles = useThemedStyles(makeStyles);
@@ -64,7 +71,7 @@ function SignalIntersection() {
 
   const badge = (signal: Signal) => (
     <View style={styles.badge} accessibilityRole="image" accessibilityLabel={signal.label}>
-      <View style={[styles.badgeDisc, { borderColor: colors[signal.key] }]}>
+      <View style={[styles.badgeDisc, { backgroundColor: signal.color }]}>
         <Body style={styles.badgeGlyph}>{signal.glyph}</Body>
       </View>
       <Muted style={styles.badgeLabel}>{signal.label}</Muted>
@@ -189,15 +196,15 @@ const makeStyles = (c: Palette) =>
     badgeDisc: {
       width: 46,
       height: 46,
-      borderRadius: Radius.pill,
-      borderWidth: 1.5,
+      borderRadius: Radius.md,
       alignItems: 'center',
       justifyContent: 'center',
-      backgroundColor: c.surfaceAlt,
     },
     badgeGlyph: {
-      fontSize: 22,
-      lineHeight: 28,
+      color: c.white,
+      fontWeight: '700',
+      fontSize: 16,
+      lineHeight: 22,
     },
     badgeLabel: {
       fontSize: 12,

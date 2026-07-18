@@ -79,6 +79,17 @@ describe('Tips', () => {
     expect(labels).toEqual(expect.arrayContaining(['Email', 'Calendar', 'Messages', 'Social']));
   });
 
+  it('should reuse the connections page service glyphs instead of emoji', () => {
+    const tree = render();
+    const json = JSON.stringify(tree.toJSON());
+
+    expect(json).toContain('Cal');
+    expect(json).toContain('Msg');
+    expect(json).toContain('@');
+    expect(json).not.toContain('📅');
+    expect(json).not.toContain('💬');
+  });
+
   it('should continue into the connections step when the primary action is pressed', () => {
     const tree = render();
 
