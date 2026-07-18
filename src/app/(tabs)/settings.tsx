@@ -467,17 +467,24 @@ export default function Settings() {
     Alert.alert('Backup & sync', 'Sign in with Apple for encrypted backup is coming soon.');
 
   const replayTips = () => {
-    // Reset the first-run hint window (swipe/tap cues on other screens replay)
-    // and re-arm every one-time tour/hint flag (Circles tour, Where slider hint,
-    // …) from the single REPLAY_TIPS_FLAG_RESETS source, then open the very first
-    // intro pages the user saw on launch. `entry: 'settings'` puts Welcome in
-    // replay mode — its button reads "Done" and returns here via router.back() —
-    // so first-run state (`onboarding_complete`) is never reset and the user is
-    // not dropped back into the account-setup funnel. The re-armed tour/hints
-    // then replay as the user moves through the app.
+    // Re-run the ENTIRE first-run flow, exactly as a brand-new user sees it:
+    // intro → connections → land in Circles with the guided tour. Reset the
+    // first-run hint window (swipe/tap cues replay) and re-arm every one-time
+    // tour/hint flag from REPLAY_TIPS_FLAG_RESETS, then clear `onboarding_complete`
+    // so first-run gating (`src/app/index.tsx`) treats this as a fresh start.
+    // Navigating to `/onboarding/welcome` WITHOUT `entry: 'settings'` keeps Welcome
+    // in its real first-run mode ("Next" → connect), and completing connect's
+    // "See my circles" writes `onboarding_complete` back to '1' (see
+    // `finishOnboarding` in onboarding/connect.tsx) — so a finished replay leaves
+    // the user in the normal completed state. `replace` (mirroring "Reset app &
+    // start over") drops the Settings screen from the stack so the flow can't be
+    // swiped back out of mid-way. Trade-off: if the user abandons before finishing,
+    // `onboarding_complete` stays cleared and the next launch resumes first-run
+    // until they complete it — inherent to genuinely re-running first run.
     resetAppRunCount();
     for (const { key, value } of REPLAY_TIPS_FLAG_RESETS) void setSetting(key, value);
-    router.push({ pathname: '/onboarding/welcome', params: { entry: 'settings' } });
+    void setSetting('onboarding_complete', '0');
+    router.replace('/onboarding/welcome');
   };
 
   const resetApp = () =>

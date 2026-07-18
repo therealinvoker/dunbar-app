@@ -12,8 +12,9 @@ import Settings from './settings';
 jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
 
 const mockPush = jest.fn();
+const mockReplace = jest.fn();
 jest.mock('expo-router', () => ({
-  useRouter: () => ({ push: mockPush, navigate: jest.fn(), replace: jest.fn(), back: jest.fn() }),
+  useRouter: () => ({ push: mockPush, navigate: jest.fn(), replace: mockReplace, back: jest.fn() }),
   useFocusEffect: () => {},
 }));
 
@@ -283,6 +284,7 @@ describe('Settings ▸ Connections ▸ Email', () => {
 describe('Settings ▸ Replay tips', () => {
   beforeEach(() => {
     mockPush.mockClear();
+    mockReplace.mockClear();
     mockSetSetting.mockClear();
     for (const key of Object.keys(mockSettingsMap)) delete mockSettingsMap[key];
   });
@@ -295,30 +297,37 @@ describe('Settings ▸ Replay tips', () => {
     expect(replay.props.accessibilityRole).toBe('button');
   });
 
-  it('should launch the very first intro pages in replay mode when tapped', () => {
+  it('should launch the full first-run flow (welcome in first-run mode) when tapped', () => {
     const tree = render();
 
     act(() => {
       buttonByLabel(tree, 'Replay tips').props.onPress();
     });
 
-    expect(mockPush).toHaveBeenCalledWith({
-      pathname: '/onboarding/welcome',
-      params: { entry: 'settings' },
-    });
+    expect(mockReplace).toHaveBeenCalledWith('/onboarding/welcome');
   });
 
-  it('should not destructively reset first-run onboarding state when replaying', () => {
+  it('should not use the return-to-Settings replay mode (no entry=settings param)', () => {
     const tree = render();
 
     act(() => {
       buttonByLabel(tree, 'Replay tips').props.onPress();
     });
 
-    const onboardingWrites = mockSetSetting.mock.calls.filter(
-      ([key]) => key === 'onboarding_complete',
+    const settingsEntryNav = [...mockPush.mock.calls, ...mockReplace.mock.calls].filter(
+      ([arg]) => typeof arg === 'object' && arg?.params?.entry === 'settings',
     );
 
-    expect(onboardingWrites).toHaveLength(0);
+    expect(settingsEntryNav).toHaveLength(0);
+  });
+
+  it('should reset onboarding_complete so the flow behaves like a fresh first run', () => {
+    const tree = render();
+
+    act(() => {
+      buttonByLabel(tree, 'Replay tips').props.onPress();
+    });
+
+    expect(mockSetSetting).toHaveBeenCalledWith('onboarding_complete', '0');
   });
 });
