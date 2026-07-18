@@ -469,13 +469,15 @@ export default function Settings() {
   const replayTips = () => {
     // Reset the first-run hint window (swipe/tap cues on other screens replay)
     // and re-arm every one-time tour/hint flag (Circles tour, Where slider hint,
-    // …) from the single REPLAY_TIPS_FLAG_RESETS source, then land in Circles so
-    // the tour plays again from the top. The Where hint reappears on the next
-    // visit to that tab (it re-reads its flag on focus).
+    // …) from the single REPLAY_TIPS_FLAG_RESETS source, then open the very first
+    // intro pages the user saw on launch. `entry: 'settings'` puts Welcome in
+    // replay mode — its button reads "Done" and returns here via router.back() —
+    // so first-run state (`onboarding_complete`) is never reset and the user is
+    // not dropped back into the account-setup funnel. The re-armed tour/hints
+    // then replay as the user moves through the app.
     resetAppRunCount();
     for (const { key, value } of REPLAY_TIPS_FLAG_RESETS) void setSetting(key, value);
-    showSuccessToast('Tips will replay');
-    router.navigate('/(tabs)/circles');
+    router.push({ pathname: '/onboarding/welcome', params: { entry: 'settings' } });
   };
 
   const resetApp = () =>

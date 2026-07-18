@@ -279,3 +279,46 @@ describe('Settings ▸ Connections ▸ Email', () => {
     expect(mockEmailPicker.props?.visible).toBe(false);
   });
 });
+
+describe('Settings ▸ Replay tips', () => {
+  beforeEach(() => {
+    mockPush.mockClear();
+    mockSetSetting.mockClear();
+    for (const key of Object.keys(mockSettingsMap)) delete mockSettingsMap[key];
+  });
+
+  it('should surface the Replay tips row as an accessible button', () => {
+    const tree = render();
+
+    const replay = buttonByLabel(tree, 'Replay tips');
+
+    expect(replay.props.accessibilityRole).toBe('button');
+  });
+
+  it('should launch the very first intro pages in replay mode when tapped', () => {
+    const tree = render();
+
+    act(() => {
+      buttonByLabel(tree, 'Replay tips').props.onPress();
+    });
+
+    expect(mockPush).toHaveBeenCalledWith({
+      pathname: '/onboarding/welcome',
+      params: { entry: 'settings' },
+    });
+  });
+
+  it('should not destructively reset first-run onboarding state when replaying', () => {
+    const tree = render();
+
+    act(() => {
+      buttonByLabel(tree, 'Replay tips').props.onPress();
+    });
+
+    const onboardingWrites = mockSetSetting.mock.calls.filter(
+      ([key]) => key === 'onboarding_complete',
+    );
+
+    expect(onboardingWrites).toHaveLength(0);
+  });
+});
