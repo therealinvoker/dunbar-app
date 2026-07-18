@@ -132,14 +132,17 @@ describe('Connect (first run)', () => {
     expect(json).not.toContain('🔒');
   });
 
-  it('should offer a link to the spreadsheet template', () => {
+  it('should offer an inline "template" link after the fields list', () => {
     const tree = render();
     const json = JSON.stringify(tree.toJSON());
 
-    expect(json).toContain('Get our spreadsheet template');
+    const link = tree.root.find((node) => node.props.accessibilityRole === 'link');
+
+    expect(json).toContain('birthday, address, notes');
+    expect(link.props.children).toBe('template');
   });
 
-  it('should open the hosted template URL when the template link is tapped', () => {
+  it('should open the hosted template URL when the inline template link is tapped', () => {
     const openURL = jest.spyOn(Linking, 'openURL').mockResolvedValue(true);
     const tree = render();
 

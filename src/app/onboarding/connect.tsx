@@ -524,16 +524,21 @@ export default function Connect() {
       </View>
       <View style={styles.rowText}>
         <Title style={styles.rowName}>{s.name}</Title>
-        <Muted style={styles.rowDesc}>{messageFor(s.key) ?? s.desc}</Muted>
-        {s.templateUrl ? (
-          <Pressable
-            accessibilityRole="link"
-            accessibilityLabel="Get our spreadsheet template"
-            hitSlop={6}
-            onPress={() => void Linking.openURL(s.templateUrl as string)}>
-            <Text style={styles.templateLink}>Get our spreadsheet template</Text>
-          </Pressable>
-        ) : null}
+        <Muted style={styles.rowDesc}>
+          {messageFor(s.key) ?? s.desc}
+          {s.templateUrl ? (
+            <>
+              {', '}
+              <Text
+                accessibilityRole="link"
+                accessibilityLabel="Get our spreadsheet template"
+                style={styles.templateLink}
+                onPress={() => void Linking.openURL(s.templateUrl as string)}>
+                template
+              </Text>
+            </>
+          ) : null}
+        </Muted>
       </View>
       <StatusControl status={statusFor(s.key)} onPress={() => handlePress(s.key)} />
     </Card>
@@ -802,9 +807,7 @@ const makeStyles = (c: Palette) =>
   },
   templateLink: {
     color: c.accent,
-    fontSize: 12,
     fontWeight: '600',
-    marginTop: 3,
   },
   statusPill: {
     minWidth: 86,
