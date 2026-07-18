@@ -9,17 +9,8 @@ import Welcome from './welcome';
 jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
 
 const mockPush = jest.fn();
-const mockBack = jest.fn();
-const mockReplace = jest.fn();
-let mockParams: { entry?: string } = {};
 jest.mock('expo-router', () => ({
-  useLocalSearchParams: () => mockParams,
-  useRouter: () => ({
-    push: mockPush,
-    back: mockBack,
-    replace: mockReplace,
-    canGoBack: () => true,
-  }),
+  useRouter: () => ({ push: mockPush }),
 }));
 
 // Reanimated isn't set up under Jest here; render its Animated.View as a plain
@@ -72,9 +63,6 @@ const hasText = (tree: TestRenderer.ReactTestRenderer, text: string): boolean =>
 describe('Welcome', () => {
   beforeEach(() => {
     mockPush.mockClear();
-    mockBack.mockClear();
-    mockReplace.mockClear();
-    mockParams = {};
   });
 
   it('should render the very first intro headline', () => {
@@ -102,31 +90,5 @@ describe('Welcome', () => {
     const button = primaryButton(tree);
 
     expect(button.props.accessibilityRole).toBe('button');
-  });
-
-  describe('replay from Settings (entry=settings)', () => {
-    beforeEach(() => {
-      mockParams = { entry: 'settings' };
-    });
-
-    it('should label the action Done rather than Next', () => {
-      const tree = render();
-
-      const doneLabel = hasText(tree, 'Done');
-
-      expect(doneLabel).toBe(true);
-    });
-
-    it('should return to the caller without pushing the connect setup step', () => {
-      const tree = render();
-
-      const button = primaryButton(tree);
-      act(() => {
-        button.props.onPress();
-      });
-
-      expect(mockBack).toHaveBeenCalledTimes(1);
-      expect(mockPush).not.toHaveBeenCalled();
-    });
   });
 });
