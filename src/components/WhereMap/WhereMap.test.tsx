@@ -55,6 +55,14 @@ const MARKERS: readonly PlaceMarker[] = [
   { location: 'Seattle, WA', lat: 47.61, lng: -122.33 },
 ];
 
+// Markers where the FOCUSED (active) meet-up is listed BEFORE a plain base pin, so
+// the assertions prove ordering is enforced by the component — the red pin ends up
+// last regardless of its position in the input array.
+const FOCUSED_MARKERS: readonly PlaceMarker[] = [
+  { location: 'Seattle, WA', lat: 47.61, lng: -122.33, focused: true },
+  { location: 'Portland, OR', lat: 45.52, lng: -122.68 },
+];
+
 const FALLBACK = { coordinates: { latitude: 45.9, longitude: -122.5 }, zoom: 8 };
 
 const baseProps: WhereMapProps = {
@@ -132,6 +140,61 @@ describe('WhereMap fallback (last-known) pin', () => {
     expect(located).toHaveLength(MARKERS.length);
     expect(located.every((a) => a.icon !== undefined)).toBe(true);
     expect(located.every((a) => a.tintColor === undefined)).toBe(true);
+  });
+
+  it('should order the fallback pin above EVERY base pin, never behind one', () => {
+    render({ followMarker: undefined, followFallback: FALLBACK });
+
+    const list = annotations();
+    const beforeRedPin = list.slice(0, -1);
+
+    // Only the final (red) pin is focused; every base pin precedes it, so none can
+    // composite on top of it.
+    expect(beforeRedPin.every((a) => a.focused !== true)).toBe(true);
+    expect(list[list.length - 1]?.focused).toBe(true);
+  });
+});
+
+describe('WhereMap focused (active) pin ordering', () => {
+  beforeEach(() => {
+    mockAppleView.props = null;
+  });
+
+  it('should order the focused (active) located pin last and focused so it sits on top', () => {
+    const followMarker = FOCUSED_MARKERS[0];
+
+    render({ markers: FOCUSED_MARKERS, followMarker, followFallback: undefined });
+
+    const list = annotations();
+    const last = list[list.length - 1];
+
+    expect(last?.id).toBe('Seattle, WA');
+    expect(last?.focused).toBe(true);
+  });
+
+  it('should place the focused pin after every base pin even when it is first in the markers array', () => {
+    const followMarker = FOCUSED_MARKERS[0];
+
+    render({ markers: FOCUSED_MARKERS, followMarker, followFallback: undefined });
+
+    const list = annotations();
+    const beforeRedPin = list.slice(0, -1);
+
+    expect(beforeRedPin.every((a) => a.focused !== true)).toBe(true);
+    expect(beforeRedPin.some((a) => a.id === 'Portland, OR')).toBe(true);
+    expect(list[list.length - 1]?.id).toBe('Seattle, WA');
+  });
+
+  it('should render exactly one red (focused) pin, as the topmost annotation', () => {
+    const followMarker = FOCUSED_MARKERS[0];
+
+    render({ markers: FOCUSED_MARKERS, followMarker, followFallback: undefined });
+
+    const focusedPins = annotations().filter((a) => a.focused === true);
+    const list = annotations();
+
+    expect(focusedPins).toHaveLength(1);
+    expect(list[list.length - 1]?.focused).toBe(true);
   });
 });
 

@@ -267,6 +267,23 @@ function WhereMapInner({
           ]
         : []),
     ];
+
+    // Guarantee the red/active pin ALWAYS paints on top of the white base pins.
+    // expo-maps' Apple annotation API exposes no z-order prop (no `zIndex` /
+    // `displayPriority`), so draw order is the only lever: the LAST same-type
+    // annotation composites above overlapping neighbors (MapKit's own latitude
+    // heuristic can otherwise let a more-southern base pin cover the red one, and
+    // the Dunbar native patch itself reorders `!focused` then `focused`). This
+    // stable partition moves every `focused` annotation — the active red pin OR the
+    // last-known fallback pin (only one is ever present) — to the END, making
+    // "red pin last → topmost" an explicit, refactor-proof invariant on the exact
+    // array handed to the native view, independent of how the segments above were
+    // assembled. It mirrors the native patch's reorder, so it is reliable on both
+    // the stock and patched binaries.
+    const orderedAppleAnnotations = [
+      ...appleAnnotations.filter((annotation) => !annotation.focused),
+      ...appleAnnotations.filter((annotation) => annotation.focused),
+    ];
     return (
       <AppleMapsView
         ref={appleMapRef}
@@ -280,7 +297,7 @@ function WhereMapInner({
           scaleBarEnabled: false,
         }}
         markers={[]}
-        annotations={appleAnnotations}
+        annotations={orderedAppleAnnotations}
         onAnnotationClick={(e: { id?: string; title?: string }) =>
           handleMarkerClick(e.id ?? e.title ?? '')
         }
