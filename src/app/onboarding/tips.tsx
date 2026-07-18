@@ -122,7 +122,9 @@ export default function Tips() {
     <Screen contentStyle={styles.content}>
       <View style={styles.top}>
         <Animated.View entering={FadeInDown.duration(700).delay(150)}>
-          <Eyebrow style={styles.brand}>How it works</Eyebrow>
+          <Eyebrow style={styles.brand} accessibilityRole="header">
+            Intersection
+          </Eyebrow>
         </Animated.View>
         <Animated.View entering={FadeInDown.duration(850).delay(350)}>
           <Display style={styles.headline}>

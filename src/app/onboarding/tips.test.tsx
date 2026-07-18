@@ -63,6 +63,14 @@ describe('Tips', () => {
     mockPush.mockClear();
   });
 
+  it('should title the page "Intersection" as an accessible heading', () => {
+    const tree = render();
+
+    const heading = tree.root.find((node) => node.props.accessibilityRole === 'header');
+
+    expect(heading.props.children).toBe('Intersection');
+  });
+
   it('should explain how Dunbar cross-references the relationship signals', () => {
     const tree = render();
     const json = JSON.stringify(tree.toJSON());
