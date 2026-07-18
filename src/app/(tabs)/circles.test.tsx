@@ -31,6 +31,17 @@ jest.mock('@/data/repository', () => ({
 // native binding under Jest. Stub it to the no-db path.
 jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
 
+// Make the intake ("New and Updated") circle part of the live registry so the
+// screen can surface it as a page (the no-db fallback otherwise omits it, as it
+// is seeded at runtime). It only shows as a page once it has ≥1 member, so the
+// existing "normal circle" assertions below are unaffected.
+jest.mock('@/data/circles', () => {
+  const { BUILTIN_CIRCLES, INTAKE_CIRCLE } = jest.requireActual('@/lib/circles');
+  return {
+    getCirclesSync: () => [...BUILTIN_CIRCLES, INTAKE_CIRCLE],
+  };
+});
+
 jest.mock('expo-router', () => {
   const React = require('react');
   return {
@@ -317,5 +328,109 @@ describe('Circles long-press delete', () => {
     const del = deleteButton(tree);
 
     expect(del).toBeUndefined();
+  });
+});
+
+// The "+" add-contact button carries this accessibility label; it lives beside
+// the search field.
+const addButtons = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
+  tree.root.findAll(
+    (n) =>
+      typeof n.props.accessibilityLabel === 'string' &&
+      n.props.accessibilityLabel === 'New contact',
+  );
+
+// The Message-all action, rendered per active circle when it has members.
+const messageAllButtons = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
+  tree.root.findAll(
+    (n) =>
+      typeof n.props.accessibilityLabel === 'string' &&
+      n.props.accessibilityLabel.startsWith('Message everyone in'),
+  );
+
+describe('Circles New and Updated (intake) screen', () => {
+  afterEach(() => {
+    mockPeople = [];
+    mockSettings = {};
+  });
+
+  it('should hide Search, the "+" add button, the Rhythm control, and Message-all when the intake page is active', () => {
+    // A contact stored in the intake circle makes "New and Updated" the visible,
+    // pinned-first (and therefore active) page.
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'new')];
+
+    const tree = render();
+
+    expect(searchInputs(tree)).toHaveLength(0);
+    expect(addButtons(tree)).toHaveLength(0);
+    expect(cadenceButtons(tree)).toHaveLength(0);
+    expect(messageAllButtons(tree)).toHaveLength(0);
+  });
+
+  it('should keep Search, the "+" add button, and the Rhythm control on a normal circle', () => {
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
+
+    const tree = render();
+
+    expect(searchInputs(tree).length).toBeGreaterThan(0);
+    expect(addButtons(tree).length).toBeGreaterThan(0);
+    expect(cadenceButtons(tree).length).toBeGreaterThan(0);
+  });
+});
+
+// Contact cards forward the swipe-to-move geometry as props: the ordered keys a
+// far-swipe walks plus the immediate closer/distant reveal targets.
+const contactCards = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
+  tree.root.findAll(
+    (n) =>
+      Array.isArray(n.props.orderKeys) &&
+      typeof n.props.onMove === 'function' &&
+      n.props.person != null,
+  );
+
+const cardFor = (
+  tree: TestRenderer.ReactTestRenderer,
+  circle: string,
+): ReactTestInstance | undefined =>
+  contactCards(tree).find((c) => c.props.person.circle === circle);
+
+describe('Circles swipe-to-move excludes the intake circle', () => {
+  afterEach(() => {
+    mockPeople = [];
+    mockSettings = {};
+  });
+
+  it('should never offer "New and Updated" as a swipe destination from a normal circle', () => {
+    mockPeople = [
+      makePerson('p1', 'Ada Lovelace', 'new'),
+      makePerson('p2', 'Alan Turing', 'inner'),
+    ];
+
+    const tree = render();
+    const inner = cardFor(tree, 'inner');
+
+    expect(inner).toBeDefined();
+    expect(inner!.props.orderKeys).not.toContain('new');
+    expect(inner!.props.closerKey).not.toBe('new');
+    expect(inner!.props.distantKey).not.toBe('new');
+  });
+
+  it('should still let a contact in the intake circle be filed OUT to a real circle', () => {
+    mockPeople = [
+      makePerson('p1', 'Ada Lovelace', 'new'),
+      makePerson('p2', 'Alan Turing', 'inner'),
+    ];
+
+    const tree = render();
+    const intake = cardFor(tree, 'new');
+
+    expect(intake).toBeDefined();
+    // A right-swipe moves the intake contact to the first real circle; nothing
+    // sits inward of the pinned-first intake page.
+    expect(intake!.props.closerKey).toBeNull();
+    expect(intake!.props.distantKey).toBe('inner');
+    // The far-swipe order carries the intake key only as the source slot (index
+    // 0); every reachable destination after it is a real circle, never 'new'.
+    expect(intake!.props.orderKeys.slice(1)).not.toContain('new');
   });
 });

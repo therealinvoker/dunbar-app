@@ -496,6 +496,44 @@ export default function Circles() {
   const ORDER = useMemo(() => visibleCircleOrder(allKeys, counts), [allKeys, counts]);
   const N = ORDER.length;
 
+  /**
+   * Swipe-to-move target order: the visible pages MINUS the intake ("New and
+   * Updated") circle, which is an inbox and must never be a move destination.
+   * A card in a real circle derives its closer/distant neighbours and far-swipe
+   * targets from THIS list, so no swipe can ever land a contact back in intake.
+   * Intake's own contacts are handled separately (see `swipeOrderFor`) so they
+   * can still be filed OUT to a real circle.
+   */
+  const moveOrder = useMemo(
+    () => ORDER.filter((k) => k !== INTAKE_CIRCLE_KEY),
+    [ORDER],
+  );
+  /**
+   * The swipe geometry for a page's cards: the ordered keys the far-swipe walks
+   * plus the immediate closer/distant reveal targets. The intake page is a
+   * source-only front slot (its contacts swipe OUT to the real circles; nothing
+   * lies inward), while every real circle sees only `moveOrder` — so "New and
+   * Updated" is never reachable as a destination from anywhere.
+   */
+  const swipeOrderFor = useCallback(
+    (circleKey: CircleKey) => {
+      if (circleKey === INTAKE_CIRCLE_KEY) {
+        return {
+          orderKeys: [INTAKE_CIRCLE_KEY, ...moveOrder] as CircleKey[],
+          closerKey: null as CircleKey | null,
+          distantKey: (moveOrder[0] ?? null) as CircleKey | null,
+        };
+      }
+      const i = moveOrder.indexOf(circleKey);
+      return {
+        orderKeys: moveOrder,
+        closerKey: i > 0 ? moveOrder[i - 1]! : null,
+        distantKey: i >= 0 && i < moveOrder.length - 1 ? moveOrder[i + 1]! : null,
+      };
+    },
+    [moveOrder],
+  );
+
   // Honour a `?focus=new` deep link by animating to the intake ("New & Updated")
   // page. Wait until the intake page actually exists in ORDER — it only appears
   // once it has ≥1 member, and a caller that just created a contact races the
@@ -889,6 +927,7 @@ export default function Circles() {
       circleKey: CircleKey,
       closerKey: CircleKey | null,
       distantKey: CircleKey | null,
+      orderKeys: readonly CircleKey[],
     ) => {
       const pendingDel = pendingDeletes.get(info.item.id);
       if (pendingDel) {
@@ -922,7 +961,7 @@ export default function Circles() {
           listIndex={info.index}
           closerKey={closerKey}
           distantKey={distantKey}
-          orderKeys={ORDER}
+          orderKeys={orderKeys}
           pagerRef={pagerRef}
           width={W}
           edgeInset={edgeWidth}
@@ -940,7 +979,6 @@ export default function Circles() {
     [
       W,
       edgeWidth,
-      ORDER,
       onOpen,
       onMoveCommit,
       onDelete,
@@ -958,19 +996,19 @@ export default function Circles() {
     ],
   );
 
-  // One stable renderItem per circle. The neighbour circles (closer/distant) are
-  // fixed by ORDER, so these closures never change identity across DB mutations —
+  // One stable renderItem per circle. The neighbour circles (closer/distant) and
+  // far-swipe order come from `swipeOrderFor` (which drops the intake circle as a
+  // target), so these closures never change identity across DB mutations —
   // handing each FlatList a stable renderItem so a bump doesn't force every
   // mounted cell to re-render (which is what froze the list on merge).
   const circleRenderers = useMemo(
     () =>
-      ORDER.map((circleKey, index) => {
-        const closerKey = index > 0 ? ORDER[index - 1] : null;
-        const distantKey = index < N - 1 ? ORDER[index + 1] : null;
+      ORDER.map((circleKey) => {
+        const { orderKeys, closerKey, distantKey } = swipeOrderFor(circleKey);
         return (info: ListRenderItemInfo<Person>) =>
-          renderCard(info, circleKey, closerKey, distantKey);
+          renderCard(info, circleKey, closerKey, distantKey, orderKeys);
       }),
-    [renderCard, N, ORDER],
+    [renderCard, ORDER, swipeOrderFor],
   );
 
   // A sectioned-list row: a sticky letter header, or a person row delegating to
@@ -982,6 +1020,7 @@ export default function Circles() {
       circleKey: CircleKey,
       closerKey: CircleKey | null,
       distantKey: CircleKey | null,
+      orderKeys: readonly CircleKey[],
     ) => {
       const row = info.item;
       if (row.type === 'header') return <SectionHeader letter={row.letter} />;
@@ -990,23 +1029,24 @@ export default function Circles() {
         circleKey,
         closerKey,
         distantKey,
+        orderKeys,
       );
     },
     [renderCard],
   );
 
   // One stable renderItem per circle for the SECTIONED lists, mirroring
-  // `circleRenderers` — the neighbour keys are fixed by ORDER so identity is
-  // stable across DB bumps.
+  // `circleRenderers` — the neighbour keys / far-swipe order come from
+  // `swipeOrderFor` so identity is stable across DB bumps and the intake circle
+  // is never a move target.
   const sectionedRenderers = useMemo(
     () =>
-      ORDER.map((circleKey, index) => {
-        const closerKey = index > 0 ? ORDER[index - 1] : null;
-        const distantKey = index < N - 1 ? ORDER[index + 1] : null;
+      ORDER.map((circleKey) => {
+        const { orderKeys, closerKey, distantKey } = swipeOrderFor(circleKey);
         return (info: ListRenderItemInfo<SectionRow<Person>>) =>
-          renderSectionRow(info, circleKey, closerKey, distantKey);
+          renderSectionRow(info, circleKey, closerKey, distantKey, orderKeys);
       }),
-    [renderSectionRow, N, ORDER],
+    [renderSectionRow, ORDER, swipeOrderFor],
   );
 
   // The circle the header title names, tracking the active page (replaces the
@@ -1014,6 +1054,12 @@ export default function Circles() {
   const activeKey = ORDER[Math.min(Math.max(activePageIdx, 0), N - 1)] ?? ORDER[0];
   const activeLabel = circleMap[activeKey]?.label ?? activeKey;
   const activeColor = circleColors[activeKey]?.color ?? c.faint;
+  // The intake ("New and Updated") circle is a transient triage inbox, not a
+  // ring you file into or reach out from. When it's the active page we hide the
+  // Search field, the "+" add-contact button, the reach-out Rhythm control, and
+  // the Message-all action — none of them apply to an inbox — leaving just the
+  // title + the swipe-to-file contact list.
+  const isIntakeActive = activeKey === INTAKE_CIRCLE_KEY;
   // The active page's sectioned model (if it's an over-threshold circle). Drives
   // whether the right-edge paging strip yields the edge to the A-Z index bar.
   const activeSectioned = sectionedByKey[activeKey] ?? null;
@@ -1104,76 +1150,83 @@ export default function Circles() {
           {/* Active circle's cadence + Message-all, lifted out of the pager so it
               stays put while pages slide and sits directly above the search
               field. Driven by the active page (`activeKey`) so it stays a single
-              row, never duplicated per pager page. */}
-          <View style={styles.pageHeader}>
-            <Pressable
-              onPress={() => setRhythmKey(activeKey)}
-              hitSlop={8}
-              accessibilityRole="button"
-              accessibilityLabel={`Change reach-out rhythm for ${activeLabel}`}
-              style={styles.pageCadenceBtn}>
-              <Muted style={styles.pageCadence}>
-                {(cadenceDays[activeKey] ?? 0) > 0 ? cadenceLabel(cadenceDays[activeKey]) : 'No Rhythm'}
-              </Muted>
-            </Pressable>
-            {(counts[activeKey] ?? 0) > 0 ? (
+              row, never duplicated per pager page. Hidden on the intake ("New and
+              Updated") page — an inbox has no reach-out rhythm or Message-all. */}
+          {!isIntakeActive ? (
+            <View style={styles.pageHeader}>
               <Pressable
-                onPress={() =>
-                  router.push({ pathname: '/message-circle', params: { circle: activeKey } })
-                }
+                onPress={() => setRhythmKey(activeKey)}
                 hitSlop={8}
                 accessibilityRole="button"
-                accessibilityLabel={`Message everyone in ${activeLabel}`}
-                style={styles.messageAllBtn}>
-                <Text style={styles.messageAllText}>Message all</Text>
+                accessibilityLabel={`Change reach-out rhythm for ${activeLabel}`}
+                style={styles.pageCadenceBtn}>
+                <Muted style={styles.pageCadence}>
+                  {(cadenceDays[activeKey] ?? 0) > 0 ? cadenceLabel(cadenceDays[activeKey]) : 'No Rhythm'}
+                </Muted>
               </Pressable>
-            ) : null}
-          </View>
+              {(counts[activeKey] ?? 0) > 0 ? (
+                <Pressable
+                  onPress={() =>
+                    router.push({ pathname: '/message-circle', params: { circle: activeKey } })
+                  }
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Message everyone in ${activeLabel}`}
+                  style={styles.messageAllBtn}>
+                  <Text style={styles.messageAllText}>Message all</Text>
+                </Pressable>
+              ) : null}
+            </View>
+          ) : null}
         </>
       ) : null}
 
-      {/* Cross-circle search — a SINGLE global control kept mounted in both the
-          browsing and searching views (a stable sibling), so typing (which flips
-          `searching`) never remounts the field or drops keyboard focus. */}
-      <View style={[styles.searchWrap, { paddingHorizontal: edgeWidth }]}>
-        <View style={[styles.search, isDark ? styles.searchDark : null]}>
-          <Text style={styles.searchIcon}>⌕</Text>
-          <TextInput
-            ref={searchInputRef}
-            value={query}
-            onChangeText={setQuery}
-            onFocus={() => setSearchFocused(true)}
-            onBlur={() => setSearchFocused(false)}
-            placeholder="Search all circles"
-            placeholderTextColor={styles.searchPlaceholder.color}
-            autoCapitalize="none"
-            autoCorrect={false}
-            returnKeyType="search"
-            onSubmitEditing={() => Keyboard.dismiss()}
-            style={styles.searchInput}
-          />
-          {query.length > 0 ? (
-            <Pressable
-              onPress={dismissSearch}
-              hitSlop={10}
-              accessibilityRole="button"
-              accessibilityLabel="Clear search">
-              <Text style={styles.searchClear}>✕</Text>
-            </Pressable>
-          ) : null}
+      {/* Cross-circle search + "+" add-contact — a SINGLE global control kept
+          mounted in both the browsing and searching views (a stable sibling), so
+          typing (which flips `searching`) never remounts the field or drops
+          keyboard focus. Hidden on the intake ("New and Updated") page: you don't
+          search-from or add-into an inbox, you file its contacts out. */}
+      {!isIntakeActive ? (
+        <View style={[styles.searchWrap, { paddingHorizontal: edgeWidth }]}>
+          <View style={[styles.search, isDark ? styles.searchDark : null]}>
+            <Text style={styles.searchIcon}>⌕</Text>
+            <TextInput
+              ref={searchInputRef}
+              value={query}
+              onChangeText={setQuery}
+              onFocus={() => setSearchFocused(true)}
+              onBlur={() => setSearchFocused(false)}
+              placeholder="Search all circles"
+              placeholderTextColor={styles.searchPlaceholder.color}
+              autoCapitalize="none"
+              autoCorrect={false}
+              returnKeyType="search"
+              onSubmitEditing={() => Keyboard.dismiss()}
+              style={styles.searchInput}
+            />
+            {query.length > 0 ? (
+              <Pressable
+                onPress={dismissSearch}
+                hitSlop={10}
+                accessibilityRole="button"
+                accessibilityLabel="Clear search">
+                <Text style={styles.searchClear}>✕</Text>
+              </Pressable>
+            ) : null}
+          </View>
+          <Pressable
+            onPress={() => {
+              Keyboard.dismiss();
+              router.push('/new-contact');
+            }}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel="New contact"
+            style={styles.addBtn}>
+            <Text style={styles.addBtnText}>+</Text>
+          </Pressable>
         </View>
-        <Pressable
-          onPress={() => {
-            Keyboard.dismiss();
-            router.push('/new-contact');
-          }}
-          hitSlop={8}
-          accessibilityRole="button"
-          accessibilityLabel="New contact"
-          style={styles.addBtn}>
-          <Text style={styles.addBtnText}>+</Text>
-        </Pressable>
-      </View>
+      ) : null}
 
       {searching ? (
         <FlatList
@@ -2166,7 +2219,9 @@ const makeStyles = (c: Palette) =>
     searchWrap: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 8,
+      // Clear breathing room between the search field and the "+" add button so
+      // they read as two distinct controls, not one cramped cluster.
+      gap: Spacing.md,
       // Horizontal inset applied inline as `edgeWidth` so the search bar +
       // button span exactly the same width as the contact cards (which the
       // list insets by `edgeWidth`), not the narrower `Spacing.xl` gutter.
@@ -2176,8 +2231,8 @@ const makeStyles = (c: Palette) =>
       flex: 1,
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 8,
-      paddingHorizontal: 12,
+      gap: Spacing.sm,
+      paddingHorizontal: Spacing.md,
       borderRadius: Radius.md,
       borderWidth: 1,
       borderColor: c.borderStrong,
@@ -2195,9 +2250,11 @@ const makeStyles = (c: Palette) =>
     searchDark: {
       backgroundColor: c === BrightDarkColors ? '#242B35' : '#33302C',
     },
+    // A larger, clearly-tappable add-contact button, sized to match the taller
+    // search field beside it so the pair reads as two balanced controls.
     addBtn: {
-      width: 42,
-      height: 42,
+      width: 48,
+      height: 48,
       alignItems: 'center',
       justifyContent: 'center',
       borderRadius: Radius.md,
@@ -2205,22 +2262,24 @@ const makeStyles = (c: Palette) =>
     },
     addBtnText: {
       color: c.white,
-      fontSize: 24,
-      lineHeight: 26,
+      fontSize: 26,
+      lineHeight: 28,
       fontWeight: '600',
     },
     searchIcon: {
-      fontSize: 22,
-      lineHeight: 24,
+      fontSize: 24,
+      lineHeight: 26,
       color: c.faint,
     },
     searchPlaceholder: {
       color: c.faintest,
     },
+    // Taller field with slightly larger type — a more comfortable tap target and
+    // a visual match for the enlarged add button.
     searchInput: {
       flex: 1,
-      paddingVertical: 11,
-      fontSize: 15,
+      paddingVertical: 14,
+      fontSize: 16,
       color: c.ink,
     },
     searchClear: {

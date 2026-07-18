@@ -5,6 +5,14 @@ import { CircleList } from '@/components/CircleList';
 import { Body, Title } from '@/components/Text';
 import { type CircleKey, type Palette, Radius, Spacing } from '@/constants/theme';
 import { useThemedStyles } from '@/hooks/use-theme';
+import { INTAKE_CIRCLE_KEY } from '@/lib/circles';
+
+/**
+ * Circle keys never offered as a move destination. The intake ("New and
+ * Updated") circle is a triage inbox contacts are filed OUT of — you can't move
+ * someone INTO it — so it's excluded from every move-to picker.
+ */
+const MOVE_EXCLUDE_KEYS: readonly CircleKey[] = [INTAKE_CIRCLE_KEY];
 
 type Props = {
   visible: boolean;
@@ -46,8 +54,10 @@ export function CirclePicker({ visible, name, current, onSelect, onCancel }: Pro
 
             <ScrollView style={styles.options} showsVerticalScrollIndicator={false}>
               {/* The live registry (built-ins + user-created) drives the options
-                  via CircleList's default, so a newly-added circle appears here. */}
-              <CircleList selected={current} onSelect={onSelect} />
+                  via CircleList's default, so a newly-added circle appears here.
+                  The intake ("New and Updated") circle is excluded — it's never a
+                  move destination. */}
+              <CircleList selected={current} onSelect={onSelect} excludeKeys={MOVE_EXCLUDE_KEYS} />
             </ScrollView>
 
             <Pressable onPress={onCancel} style={styles.cancel} hitSlop={6}>
