@@ -31,11 +31,29 @@
  * The catalog MUST use the `.stickersiconset` extension, NOT `.appiconset`. Per
  * Apple's "Messages Extension Icon Type" asset-catalog reference, a Messages
  * app icon lives in a `.stickersiconset`. With `.appiconset`, `actool` treats it
- * as a regular iOS app icon set (demanding 60x60/76x76/1024x1024 square icons),
- * ignores the 4:3 Messages sizes as "unassigned children", and never injects the
- * `MSMessagesExtensionStoreIconName` key — which is exactly the App Store
- * validation failure this set fixes. Verified with `xcrun actool … --app-icon
- * "iMessage App Icon"`: `.stickersiconset` compiles clean and emits the key.
+ * as a regular iOS app icon set (demanding 60x60/76x76/1024x1024 square icons)
+ * and ignores the 4:3 Messages sizes as "unassigned children".
+ *
+ * BUT the `.stickersiconset` alone is necessary, NOT sufficient. `actool` only
+ * emits the non-square Messages *device* icons (54x40, 81x60, 64x48, 96x72,
+ * 120x90, 180x135, 134x100, 148x110) — as loose PNGs in the .appex, they are
+ * never packed into Assets.car — when it is told the target is a Messages
+ * extension, i.e. when Xcode passes `--include-sticker-content
+ * --stickers-icon-role extension` (derived from PRODUCT_TYPE
+ * = com.apple.product-type.app-extension.messages). Without that it keeps ONLY
+ * the 1024x768 store icon + `MSMessagesExtensionStoreIconName`, and App Store
+ * validation fails "Missing App Icon" for every device size — even though a
+ * standalone `actool` run looks clean. That was the false positive behind three
+ * consecutive submission failures.
+ *
+ * `@bacons/apple-targets@4.0.7` hardcodes the generic
+ * `com.apple.product-type.app-extension` product type for `imessage` targets, so
+ * actool dropped the device icons. `patches/@bacons+apple-targets+4.0.7.patch`
+ * sets the created DunbarMessages target's productType to
+ * `com.apple.product-type.app-extension.messages` (leaving the .appex wrapper +
+ * embed wiring intact). Proven with `xcrun assetutil` / `actool
+ * --include-sticker-content --stickers-icon-role extension`: all 8 device icons
+ * are emitted and the store key is injected. The catalog itself is unchanged.
  */
 module.exports = {
   type: 'imessage',

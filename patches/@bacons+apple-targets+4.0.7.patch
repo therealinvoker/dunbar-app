@@ -1,0 +1,40 @@
+diff --git a/node_modules/@bacons/apple-targets/build/target.js b/node_modules/@bacons/apple-targets/build/target.js
+index bc7f3f5..ffed29a 100644
+--- a/node_modules/@bacons/apple-targets/build/target.js
++++ b/node_modules/@bacons/apple-targets/build/target.js
+@@ -718,10 +718,11 @@ function isNativeTargetOfType(target, type) {
+         hasWatchOS) {
+         return false;
+     }
+-    if (target.props.productType !== "com.apple.product-type.app-extension") {
++    if (target.props.productType !== "com.apple.product-type.app-extension" &&
++        target.props.productType !== "com.apple.product-type.app-extension.messages") {
+         return false;
+     }
+-    // Could be a Today Extension, Share Extension, etc.
++    // Could be a Today Extension, Share Extension, iMessage Extension, etc.
+     const infoPlist = target.getDefaultConfiguration().getInfoPlist();
+     if (!((_b = infoPlist.NSExtension) === null || _b === void 0 ? void 0 : _b.NSExtensionPointIdentifier)) {
+         console.error("No NSExtensionPointIdentifier found in extension Info.plist for target: " +
+diff --git a/node_modules/@bacons/apple-targets/build/with-xcode-changes.js b/node_modules/@bacons/apple-targets/build/with-xcode-changes.js
+index 343bcb9..89a359d 100644
+--- a/node_modules/@bacons/apple-targets/build/with-xcode-changes.js
++++ b/node_modules/@bacons/apple-targets/build/with-xcode-changes.js
+@@ -258,7 +258,16 @@ async function applyXcodeChanges(config, project, props) {
+             productName,
+             // @ts-expect-error
+             productReference: appExtensionBuildFile.props.fileRef /* alphaExtension.appex */,
+-            productType: productType,
++            // iMessage extensions must use the Messages product type so Xcode passes
++            // --include-sticker-content/--stickers-icon-role to actool, which emits the
++            // non-square Messages device app-icons. The generic app-extension product
++            // type makes actool keep only the store icon (App Store validation fails
++            // with "Missing App Icon" for every device size). isExtension stays derived
++            // from the generic productType above so the .appex wrapper/embed wiring is
++            // unchanged.
++            productType: props.type === "imessage"
++                ? "com.apple.product-type.app-extension.messages"
++                : productType,
+         });
+         // For watchOS extensions (like watch-widget), embed in the watchOS app target
+         // instead of the main iOS app target.
