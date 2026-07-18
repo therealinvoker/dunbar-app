@@ -73,7 +73,7 @@ describe('Welcome', () => {
     expect(headline).toBe(true);
   });
 
-  it('should advance a first-run visitor into the connect step', () => {
+  it('should advance a first-run visitor into the tips step', () => {
     const tree = render();
 
     const button = primaryButton(tree);
@@ -81,7 +81,7 @@ describe('Welcome', () => {
       button.props.onPress();
     });
 
-    expect(mockPush).toHaveBeenCalledWith('/onboarding/connect');
+    expect(mockPush).toHaveBeenCalledWith('/onboarding/tips');
   });
 
   it('should expose the primary action as an accessible button', () => {

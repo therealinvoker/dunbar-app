@@ -578,13 +578,14 @@ export default function Connect() {
     <View style={styles.root}>
       <Screen contentStyle={styles.content}>
         <View style={styles.top}>
-          <Eyebrow>{fromSettings ? 'Mail and Calendar' : 'Step one'}</Eyebrow>
+          <Eyebrow>{fromSettings ? 'Mail and Calendar' : 'Add Connections'}</Eyebrow>
           <Display style={styles.headline}>
-            Relationships are a practice, not a personality <DisplayEm>trait.</DisplayEm>
+            Connect your services and we&apos;ll help group your friendships by{' '}
+            <DisplayEm>strength.</DisplayEm>
           </Display>
           <Body>
-            Dunbar helps your <DisplayEm style={styles.inlineEm}>prioratize</DisplayEm> your
-            relationships to surface the people quietly slipping away.
+            The more you connect, the more accurately Dunbar can surface the people quietly
+            slipping away.
           </Body>
 
           <View style={styles.list}>
@@ -593,6 +594,22 @@ export default function Connect() {
             {renderGroup(CALENDAR)}
             {renderGroup(SOCIAL)}
             {renderSimple(SPREADSHEET)}
+          </View>
+
+          <View style={styles.notes}>
+            <View style={styles.note}>
+              <Text style={styles.noteGlyph}>🔒</Text>
+              <Muted style={styles.noteText}>
+                All your data is stored locally on your device — it&apos;s yours, and you&apos;re
+                always in control.
+              </Muted>
+            </View>
+            <View style={styles.note}>
+              <Text style={styles.noteGlyph}>＋</Text>
+              <Muted style={styles.noteText}>
+                You can come back and add more connections anytime, later in Settings.
+              </Muted>
+            </View>
           </View>
         </View>
 
@@ -704,12 +721,26 @@ const makeStyles = (c: Palette) =>
   headline: {
     marginTop: Spacing.xs,
   },
-  inlineEm: {
-    color: c.ink,
-  },
   list: {
     gap: 10,
     marginTop: Spacing.sm,
+  },
+  notes: {
+    gap: Spacing.sm,
+    marginTop: Spacing.lg,
+  },
+  note: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+  },
+  noteGlyph: {
+    fontSize: 13,
+    lineHeight: 18,
+    marginTop: 0.5,
+  },
+  noteText: {
+    flex: 1,
   },
   row: {
     flexDirection: 'row',

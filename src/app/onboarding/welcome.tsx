@@ -47,7 +47,7 @@ export default function Welcome() {
       </Animated.View>
 
       <Animated.View entering={FadeInDown.duration(700).delay(2050)}>
-        <Button label="Next" onPress={() => router.push('/onboarding/connect')} />
+        <Button label="Next" onPress={() => router.push('/onboarding/tips')} />
       </Animated.View>
     </Screen>
   );
