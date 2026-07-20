@@ -28,15 +28,8 @@ import type { Person } from '@/data/types';
 import { useAssistant } from '@/hooks/use-assistant';
 import { usePeople, useTodayData } from '@/hooks/use-dunbar-data';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
-import { ASSISTANT_INTRO_BODY, ASSISTANT_INTRO_TITLE } from '@/lib/assistant-intro';
 import { isReachedOutToday } from '@/lib/format';
-import {
-  isCadenceSatisfied,
-  isSignalBlendCandidate,
-  rhythmIntervalDays,
-  selectFeedEligibleIds,
-  selectReconnectFeed,
-} from '@/lib/rhythm';
+import { rhythmIntervalDays, selectFeedEligibleIds, selectReconnectFeed } from '@/lib/rhythm';
 
 /** Horizontal travel / velocity thresholds for committing a page flip. */
 const FLING_VELOCITY = 600;
@@ -64,21 +57,8 @@ function dayKey(): string {
   return new Date().toDateString();
 }
 
-/**
- * Whether a reconnect-feed person belongs to the HIGH-SIGNAL lead of the feed —
- * i.e. tiers 1-2 of `selectReconnectFeed`: needs-attention (overdue / due /
- * never-contacted) OR a high-signal "Never"-cadence blend candidate. Everything
- * else is the cadence-satisfied tail. The frozen feed order is already
- * tier-sorted, so this mirrors that split and lets the deck demote the assistant
- * promo to sit AFTER the high-signal cards when the daily deck is empty.
- */
-function isHighSignalReconnect(person: Person): boolean {
-  return isSignalBlendCandidate(person) || !isCadenceSatisfied(person);
-}
-
 type DeckItem =
   | { key: string; kind: 'person'; person: Person }
-  | { key: 'assistant'; kind: 'assistant' }
   | { key: 'caught-up'; kind: 'caughtUp' }
   | { key: 'all-done'; kind: 'end' };
 
@@ -345,20 +325,6 @@ export default function Today() {
   );
   const feedExhausted = feedCount >= feedEligibleIds.length;
 
-  // How many of the currently-visible feed cards are the high-signal lead
-  // (needs-attention + signal-blend tiers). The frozen feed order is tier-sorted
-  // (see `selectReconnectFeed`), so this is just the leading contiguous run of
-  // high-signal people — the boundary at which the assistant promo is inserted
-  // when the daily deck is empty (high-signal cards first, promo after them).
-  const highSignalFeedCount = useMemo(() => {
-    let n = 0;
-    for (const person of feedVisible) {
-      if (!isHighSignalReconnect(person)) break;
-      n++;
-    }
-    return n;
-  }, [feedVisible]);
-
   // The unified, channel-agnostic celebration trigger. Any mounted card whose
   // live anchor now reads "reached out today" but isn't celebrating yet has just
   // transitioned — synchronously for Call/Email (whose `onReached` also fires),
@@ -393,23 +359,20 @@ export default function Today() {
     for (const id of pendingCelebration) startCelebration(id);
   }, [pendingCelebration, startCelebration]);
 
-  // Deck assembly. The lazily-extending reconnect feed follows the caught-up
-  // card; the gentle end card only appears once the ENTIRE eligible database is
-  // genuinely exhausted (basically never on a real contact list).
+  // Deck assembly. The caught-up card is a MERGED "all caught up + assistant"
+  // slide carrying two CTAs — a primary one that advances the pager into the
+  // reconnect feed, and a secondary one that opens the info assistant (the exact
+  // same launcher the old standalone promo used). The lazily-extending reconnect
+  // feed follows it; the gentle end card only appears once the ENTIRE eligible
+  // database is genuinely exhausted (basically never on a real contact list).
   //
-  // The assistant "Get started" promo placement depends on whether there is a
-  // daily run:
-  //  • NON-EMPTY daily run — keep the established shape: today's remaining daily
-  //    contacts, then the assistant promo as the last bounded slide, the
+  // Placement depends on whether there is a daily run:
+  //  • NON-EMPTY daily run — today's remaining daily contacts, then the merged
   //    caught-up card, then the feed.
-  //  • EMPTY daily run ("all caught up") — the caught-up card leads (page 0) and
-  //    the pages immediately to its right are the HIGH-SIGNAL reconnect people
-  //    (needs-attention + signal-blend tiers, which lead the frozen feed order).
-  //    The assistant promo is DEMOTED to sit AFTER those high-signal cards,
-  //    before the long cadence-satisfied tail — still present and functional,
-  //    just no longer the first swipe destination.
+  //  • EMPTY daily run ("all caught up") — the merged caught-up card leads
+  //    (page 0) and the pages immediately to its right are the reconnect people,
+  //    already tier-sorted so the high-signal cards lead the feed.
   const dailyEmpty = remainingDaily.length === 0;
-  const assistantItem: DeckItem = { key: 'assistant', kind: 'assistant' };
   const caughtUpItem: DeckItem = { key: 'caught-up', kind: 'caughtUp' };
   const feedItems = feedVisible.map(
     (person): DeckItem => ({ key: person.id, kind: 'person', person }),
@@ -417,23 +380,16 @@ export default function Today() {
   let deck: DeckItem[];
   let caughtUpIndex: number;
   if (dailyEmpty) {
-    const lead = Math.min(highSignalFeedCount, feedItems.length);
-    deck = [
-      caughtUpItem,
-      ...feedItems.slice(0, lead),
-      assistantItem,
-      ...feedItems.slice(lead),
-    ];
+    deck = [caughtUpItem, ...feedItems];
     caughtUpIndex = 0;
   } else {
     deck = [
       ...remainingDaily.map((person): DeckItem => ({ key: person.id, kind: 'person', person })),
-      assistantItem,
       caughtUpItem,
       ...feedItems,
     ];
-    // The assistant card occupies `remainingDaily.length`; caught-up follows it.
-    caughtUpIndex = remainingDaily.length + 1;
+    // The merged caught-up card follows the daily run.
+    caughtUpIndex = remainingDaily.length;
   }
   if (feedExhausted) deck.push({ key: 'all-done', kind: 'end' });
   const N = deck.length;
@@ -570,17 +526,32 @@ export default function Today() {
       return { day: today, ids: kept };
     });
     setFeedCount(FEED_BATCH);
-    // First reconnect-feed card: when the daily deck is empty it sits right after
-    // the caught-up card (index 1, the assistant promo now trails the high-signal
-    // lead); otherwise it's two past the daily run (assistant + caught-up precede
-    // it).
-    const firstFeedPage = remainingDaily.length === 0 ? 1 : remainingDaily.length + 2;
+    // First reconnect-feed card: it sits directly after the merged caught-up
+    // card, so one past its index — index 1 when the daily deck is empty
+    // (caught-up leads), otherwise one past the daily run.
+    const firstFeedPage = remainingDaily.length === 0 ? 1 : remainingDaily.length + 1;
     setPage(firstFeedPage);
     // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
     reportedPage.value = firstFeedPage;
     // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
     tx.value = withTiming(-firstFeedPage * W, { duration: 240 });
   }, [dailyExclude, today, remainingDaily.length, reportedPage, tx, W]);
+
+  // Programmatically advance the pager to a target page — powers the merged
+  // caught-up card's "swipe to find more friends" CTA, which jumps the user
+  // straight into the reconnect feed (the first card just past the caught-up
+  // slide). Clamped to the deck bounds so an empty feed can't overscroll.
+  const goToPage = useCallback(
+    (target: number) => {
+      const clamped = Math.max(0, Math.min(N - 1, target));
+      setPage(clamped);
+      // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
+      reportedPage.value = clamped;
+      // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
+      tx.value = withTiming(-clamped * W, { duration: 240 });
+    },
+    [N, W, reportedPage, tx],
+  );
 
   return (
     <View style={[styles.root, { paddingTop: insets.top + Spacing.lg }]}>
@@ -618,24 +589,25 @@ export default function Today() {
                       onReached={() => startCelebration(item.person.id)}
                       onSkip={() => skipPerson(item.person.id)}
                     />
-                  ) : item.kind === 'assistant' ? (
-                    <Card style={styles.messageCard}>
-                      <Display style={styles.messageTitle}>{ASSISTANT_INTRO_TITLE}</Display>
-                      <Muted style={styles.messageHint}>{ASSISTANT_INTRO_BODY}</Muted>
-                      <Button
-                        label="Get started"
-                        onPress={() => startAssistant({ skipIntro: true })}
-                        style={styles.restartBtn}
-                      />
-                    </Card>
                   ) : item.kind === 'caughtUp' ? (
                     <Card style={styles.messageCard}>
                       <Display style={styles.messageTitle}>
-                        {"Great job, you're all caught up!"}
+                        {"Great job — you're all caught up!"}
                       </Display>
+                      <Button
+                        label="Swipe to find more friends to connect with"
+                        onPress={() => goToPage(caughtUpIndex + 1)}
+                        style={styles.mergedPrimaryBtn}
+                      />
                       <Muted style={styles.messageHint}>
-                        {'(swipe left for a new friend to connect with)'}
+                        {"Missing a friend's birthday? Use the assistant to reach out and fill in the gaps."}
                       </Muted>
+                      <Button
+                        label="Ask the assistant"
+                        variant="outline"
+                        onPress={() => startAssistant({ skipIntro: true })}
+                        style={styles.mergedSecondaryBtn}
+                      />
                     </Card>
                   ) : (
                     <Card style={styles.messageCard}>
@@ -731,6 +703,13 @@ const makeStyles = (c: Palette) =>
     },
     restartBtn: {
       marginTop: Spacing.md,
+      alignSelf: 'stretch',
+    },
+    mergedPrimaryBtn: {
+      marginTop: Spacing.md,
+      alignSelf: 'stretch',
+    },
+    mergedSecondaryBtn: {
       alignSelf: 'stretch',
     },
     dots: {

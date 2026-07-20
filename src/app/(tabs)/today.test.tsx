@@ -104,7 +104,36 @@ jest.mock('react-native-gesture-handler', () => {
   };
 });
 
-const CAUGHT_UP_TITLE = "Great job, you're all caught up!";
+const CAUGHT_UP_TITLE = "Great job — you're all caught up!";
+
+/** Primary CTA on the merged caught-up card: advances the pager into the feed. */
+const SWIPE_CTA_LABEL = 'Swipe to find more friends to connect with';
+/** Secondary CTA on the merged caught-up card: opens the info assistant. */
+const ASSISTANT_CTA_LABEL = 'Ask the assistant';
+
+/**
+ * Find the first accessible button whose rendered output contains `label`, so a
+ * test can invoke its `onPress`. Returns undefined when no such button mounts.
+ */
+function findButtonByLabel(
+  tree: TestRenderer.ReactTestRenderer,
+  label: string,
+): TestRenderer.ReactTestInstance | undefined {
+  const containsLabel = (instance: TestRenderer.ReactTestInstance): boolean => {
+    const stack: (TestRenderer.ReactTestInstance | string)[] = [...instance.children];
+    while (stack.length > 0) {
+      const node = stack.pop();
+      if (typeof node === 'string') {
+        if (node.includes(label)) return true;
+        continue;
+      }
+      if (node) stack.push(...node.children);
+    }
+    return false;
+  };
+  const buttons = tree.root.findAll((node) => node.props.accessibilityRole === 'button');
+  return buttons.find(containsLabel);
+}
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -149,17 +178,14 @@ function render(): TestRenderer.ReactTestRenderer {
   return tree;
 }
 
-type Marker =
-  | { type: 'person'; id: string }
-  | { type: 'assistant' }
-  | { type: 'caughtUp' };
+type Marker = { type: 'person'; id: string } | { type: 'caughtUp' };
 
 /**
  * Flatten the rendered tree into the ordered sequence of deck markers it
- * contains (person cards by id, the assistant "Get started" promo, and the
- * caught-up card), in render (DFS) order — so we can assert their relative
- * position in the deck. Only cards within the deck's render window are mounted,
- * which is why fixtures keep the high-signal lead short.
+ * contains (person cards by id and the merged caught-up card), in render (DFS)
+ * order — so we can assert their relative position in the deck. Only cards
+ * within the deck's render window are mounted, which is why fixtures keep the
+ * high-signal lead short.
  */
 function collectMarkers(tree: TestRenderer.ReactTestRenderer): Marker[] {
   const markers: Marker[] = [];
@@ -171,8 +197,7 @@ function collectMarkers(tree: TestRenderer.ReactTestRenderer): Marker[] {
       return;
     }
     if (typeof node === 'string') {
-      if (node === 'Get started') markers.push({ type: 'assistant' });
-      else if (node === CAUGHT_UP_TITLE) markers.push({ type: 'caughtUp' });
+      if (node === CAUGHT_UP_TITLE) markers.push({ type: 'caughtUp' });
       return;
     }
     if (typeof node === 'object') {
@@ -220,7 +245,7 @@ describe('Today ▸ deck assembly', () => {
       ];
     });
 
-    it('should lead with the caught-up card at the first page', () => {
+    it('should lead with the merged caught-up card at the first page', () => {
       const tree = render();
 
       const markers = collectMarkers(tree);
@@ -228,35 +253,45 @@ describe('Today ▸ deck assembly', () => {
       expect(markers[0]).toEqual({ type: 'caughtUp' });
     });
 
-    it('should surface the high-signal reconnect person BEFORE the assistant promo', () => {
+    it('should surface the reconnect person right after the merged caught-up card', () => {
       const tree = render();
 
       const markers = collectMarkers(tree);
+      const caughtUpIndex = markers.findIndex((m) => m.type === 'caughtUp');
       const highSignalIndex = markers.findIndex((m) => m.type === 'person' && m.id === 'high');
-      const assistantIndex = markers.findIndex((m) => m.type === 'assistant');
 
-      expect(highSignalIndex).toBeGreaterThanOrEqual(0);
-      expect(assistantIndex).toBeGreaterThanOrEqual(0);
-      expect(highSignalIndex).toBeLessThan(assistantIndex);
+      expect(caughtUpIndex).toBe(0);
+      expect(highSignalIndex).toBeGreaterThan(caughtUpIndex);
     });
 
-    it('should keep the assistant promo present (just demoted) with its "Get started" action', () => {
+    it('should render the merged card with BOTH CTAs as accessible buttons', () => {
       const tree = render();
 
-      const markers = collectMarkers(tree);
-      const assistant = markers.find((m) => m.type === 'assistant');
-      const text = JSON.stringify(tree.toJSON());
+      const swipeButton = findButtonByLabel(tree, SWIPE_CTA_LABEL);
+      const assistantButton = findButtonByLabel(tree, ASSISTANT_CTA_LABEL);
 
-      expect(assistant).toBeDefined();
-      expect(text).toContain('Get started');
+      expect(swipeButton).toBeDefined();
+      expect(assistantButton).toBeDefined();
     });
 
-    it('should still render the assistant intro title so the promo copy is intact', () => {
+    it('should trigger the assistant launcher from CTA 2, matching the old promo action', () => {
+      const tree = render();
+
+      const assistantButton = findButtonByLabel(tree, ASSISTANT_CTA_LABEL);
+      act(() => {
+        assistantButton?.props.onPress();
+      });
+
+      expect(mockStartAssistant).toHaveBeenCalledWith({ skipIntro: true });
+    });
+
+    it('should no longer render the standalone assistant promo card', () => {
       const tree = render();
 
       const text = JSON.stringify(tree.toJSON());
 
-      expect(text).toContain(ASSISTANT_INTRO_TITLE);
+      expect(text).not.toContain(ASSISTANT_INTRO_TITLE);
+      expect(text).not.toContain('Get started');
     });
   });
 
@@ -273,21 +308,31 @@ describe('Today ▸ deck assembly', () => {
       mockPeople = [nudge];
     });
 
-    it('should keep the existing shape: daily card, then assistant promo, then caught-up', () => {
+    it('should keep the daily card first, then the merged caught-up card (no separate promo)', () => {
       const tree = render();
 
       const markers = collectMarkers(tree);
       const nudgeIndex = markers.findIndex((m) => m.type === 'person' && m.id === 'nudge');
-      const assistantIndex = markers.findIndex((m) => m.type === 'assistant');
       const caughtUpIndex = markers.findIndex((m) => m.type === 'caughtUp');
+      const text = JSON.stringify(tree.toJSON());
 
       expect(nudgeIndex).toBe(0);
-      expect(nudgeIndex).toBeLessThan(assistantIndex);
-      expect(assistantIndex).toBeLessThan(caughtUpIndex);
+      expect(nudgeIndex).toBeLessThan(caughtUpIndex);
+      expect(text).not.toContain(ASSISTANT_INTRO_TITLE);
+    });
+
+    it('should carry both merged-card CTAs alongside the daily nudge', () => {
+      const tree = render();
+
+      const swipeButton = findButtonByLabel(tree, SWIPE_CTA_LABEL);
+      const assistantButton = findButtonByLabel(tree, ASSISTANT_CTA_LABEL);
+
+      expect(swipeButton).toBeDefined();
+      expect(assistantButton).toBeDefined();
     });
   });
 
-  it('should expose the assistant promo as an accessible button', () => {
+  it('should expose both merged-card CTAs as accessible buttons', () => {
     mockNudges = [];
     mockPeople = [
       makePerson('high', 'High Signal', {
@@ -301,8 +346,10 @@ describe('Today ▸ deck assembly', () => {
 
     const tree = render();
 
-    const buttons = tree.root.findAll((node) => node.props.accessibilityRole === 'button');
+    const swipeButton = findButtonByLabel(tree, SWIPE_CTA_LABEL);
+    const assistantButton = findButtonByLabel(tree, ASSISTANT_CTA_LABEL);
 
-    expect(buttons.length).toBeGreaterThan(0);
+    expect(swipeButton).toBeDefined();
+    expect(assistantButton).toBeDefined();
   });
 });
