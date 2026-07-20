@@ -1,9 +1,10 @@
+import * as ImagePicker from 'expo-image-picker';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useState } from 'react';
-import { Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { Image, Modal, Pressable, StyleSheet, TextInput, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 
-import { Avatar } from '@/components/Avatar';
+import { Avatar, normalizePhotoUri } from '@/components/Avatar';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
 import { CirclePicker } from '@/components/CirclePicker';
@@ -31,10 +32,15 @@ import { useFirstRunWiggle } from '@/hooks/use-first-run-wiggle';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useReachOut } from '@/hooks/use-reach-out';
 import { useCircleColors, useColors, useThemedStyles } from '@/hooks/use-theme';
+import { persistContactPhoto } from '@/lib/avatar-storage';
 import { formatBirthday, formatBirthdayInput, parseBirthdayInput } from '@/lib/birthday-input';
 import { FIELD_CHIP_LABELS } from '@/lib/info-request';
 import { formatPhonePretty, relativeDayLabel } from '@/lib/format';
 import { daysOverdue, hashUnit, isOverdue } from '@/lib/rhythm';
+
+/** Diameter of the placeholder avatar shown in the enlarged photo viewer when
+ *  the friend has no photo yet. */
+const ENLARGED_AVATAR_SIZE = 200;
 
 export default function PersonDetail() {
   const styles = useThemedStyles(makeStyles);
@@ -66,6 +72,12 @@ export default function PersonDetail() {
   const [editingName, setEditingName] = useState(false);
   const [editingNote, setEditingNote] = useState(false);
   const [birthdayOpen, setBirthdayOpen] = useState(false);
+  const [photoViewerOpen, setPhotoViewerOpen] = useState(false);
+  // Reflect a freshly-picked photo immediately (before any reload) by overriding
+  // the stored `photoUri` for this session. `changingPhoto` guards the picker
+  // against double taps while the system sheet is open.
+  const [photoOverride, setPhotoOverride] = useState<string | undefined>(undefined);
+  const [changingPhoto, setChangingPhoto] = useState(false);
   const [noteDraft, setNoteDraft] = useState('');
   const [nameDraft, setNameDraft] = useState('');
   const [phoneDraft, setPhoneDraft] = useState('');
@@ -169,6 +181,32 @@ export default function PersonDetail() {
     if (parsed) void setBirthday(person.id, parsed);
   };
 
+  // The photo shown in the header + enlarged viewer: an in-session pick wins
+  // over the stored value so a just-changed photo shows without a reload.
+  const displayedPhoto = photoOverride ?? person.photoUri;
+
+  // "Change photo" reuses the app's existing photo flow: the same
+  // `ImagePicker.launchImageLibraryAsync` pick used by the message composers,
+  // localized through `persistContactPhoto` (the helper the contact-import and
+  // user-profile flows use to copy an image into the persistent avatars dir).
+  const changePhoto = async () => {
+    if (changingPhoto) return;
+    setChangingPhoto(true);
+    try {
+      const res = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        quality: 0.8,
+      }).catch(() => null);
+      const asset = res && !res.canceled ? res.assets?.[0] : undefined;
+      if (asset) {
+        const persisted = await persistContactPhoto(asset.uri, person.id).catch(() => undefined);
+        setPhotoOverride(persisted ?? asset.uri);
+      }
+    } finally {
+      setChangingPhoto(false);
+    }
+  };
+
   return (
     <Screen contentStyle={styles.content}>
       {/* Swipe-down hint: the sheet is dismissed by dragging down, so show the
@@ -176,7 +214,16 @@ export default function PersonDetail() {
       <Grabber />
 
       <View style={styles.header}>
-        <Avatar id={person.id} initials={person.initials} photoUri={person.photoUri} size={56} />
+        {/* Tap the avatar to open the enlarged photo viewer (which also offers
+            "Change photo"). With no photo it still opens the viewer, where the
+            large placeholder sits above an "Add photo" action. */}
+        <Pressable
+          onPress={() => setPhotoViewerOpen(true)}
+          hitSlop={6}
+          accessibilityRole="button"
+          accessibilityLabel={displayedPhoto ? 'View photo' : 'Add photo'}>
+          <Avatar id={person.id} initials={person.initials} photoUri={displayedPhoto} size={56} />
+        </Pressable>
         <View style={styles.headerText}>
           {editingName ? (
             <TextInput
@@ -510,6 +557,59 @@ export default function PersonDetail() {
         onSubmit={saveBirthday}
       />
 
+      {/* Enlarged photo viewer: full-screen dark scrim with the photo (or the
+          large initials placeholder) centered, a Close affordance, and the
+          Change/Add photo action. Tapping the scrim or Close dismisses. */}
+      <Modal
+        visible={photoViewerOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setPhotoViewerOpen(false)}>
+        <Pressable
+          style={styles.photoViewerBackdrop}
+          onPress={() => setPhotoViewerOpen(false)}
+          accessibilityRole="button"
+          accessibilityLabel="Close photo">
+          {/* Stop taps on the photo/controls from dismissing the viewer. */}
+          <Pressable style={styles.photoViewerContent} onPress={() => {}}>
+            {displayedPhoto ? (
+              <Image
+                source={{ uri: normalizePhotoUri(displayedPhoto) }}
+                style={styles.photoViewerImage}
+                resizeMode="contain"
+                accessibilityIgnoresInvertColors
+                accessibilityLabel={`Photo of ${displayName(person.name)}`}
+              />
+            ) : (
+              <Avatar
+                id={person.id}
+                initials={person.initials}
+                size={ENLARGED_AVATAR_SIZE}
+              />
+            )}
+            <Pressable
+              onPress={changePhoto}
+              disabled={changingPhoto}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={displayedPhoto ? 'Change photo' : 'Add photo'}
+              style={[styles.changePhotoBtn, changingPhoto && styles.changePhotoBtnDisabled]}>
+              <Body style={styles.changePhotoText}>
+                {changingPhoto ? 'Opening…' : displayedPhoto ? 'Change photo' : 'Add photo'}
+              </Body>
+            </Pressable>
+          </Pressable>
+          <Pressable
+            onPress={() => setPhotoViewerOpen(false)}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel="Close photo"
+            style={styles.photoViewerClose}>
+            <Body style={styles.photoViewerCloseText}>Close</Body>
+          </Pressable>
+        </Pressable>
+      </Modal>
+
       {dialog}
       {assistantDialog}
     </Screen>
@@ -797,6 +897,51 @@ const makeStyles = (c: Palette) =>
   removeText: {
     color: c.accent,
     fontSize: 14,
+    fontWeight: '600',
+  },
+  photoViewerBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.92)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: Spacing.xl,
+    paddingHorizontal: Spacing.xl,
+  },
+  photoViewerContent: {
+    width: '100%',
+    alignItems: 'center',
+    gap: Spacing.xl,
+  },
+  photoViewerImage: {
+    width: '100%',
+    aspectRatio: 1,
+    borderRadius: Radius.xl,
+    backgroundColor: c.surfaceAlt,
+  },
+  changePhotoBtn: {
+    paddingVertical: 12,
+    paddingHorizontal: Spacing.xl,
+    borderRadius: Radius.pill,
+    backgroundColor: c.accent,
+  },
+  changePhotoBtnDisabled: {
+    opacity: 0.45,
+  },
+  changePhotoText: {
+    color: c.white,
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  photoViewerClose: {
+    position: 'absolute',
+    top: Spacing.xxxl,
+    right: Spacing.xl,
+    paddingVertical: Spacing.xs,
+    paddingHorizontal: Spacing.md,
+  },
+  photoViewerCloseText: {
+    color: c.white,
+    fontSize: 15,
     fontWeight: '600',
   },
   });

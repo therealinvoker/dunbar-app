@@ -1,5 +1,5 @@
 /// <reference types="jest" />
-import { AccessibilityInfo, StyleSheet } from 'react-native';
+import { AccessibilityInfo, Modal, StyleSheet } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
@@ -25,6 +25,19 @@ jest.mock('react-native-reanimated', () => ({
 // The theme + data hooks reach through the repository to the SQLite-backed db,
 // which has no native binding under Jest. Stub it to the no-db path.
 jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
+
+// The "Change photo" flow reuses the system image picker + the avatar-storage
+// localizer; both hit native, so stub them. `mock`-prefixed names are allowed
+// inside the hoisted factory.
+const mockLaunchImageLibrary = jest.fn();
+jest.mock('expo-image-picker', () => ({
+  launchImageLibraryAsync: (...args: unknown[]) => mockLaunchImageLibrary(...args),
+}));
+
+const mockPersistPhoto = jest.fn();
+jest.mock('@/lib/avatar-storage', () => ({
+  persistContactPhoto: (...args: unknown[]) => mockPersistPhoto(...args),
+}));
 
 jest.mock('expo-router', () => ({
   useLocalSearchParams: () => ({ id: 'p1' }),
@@ -317,6 +330,105 @@ describe('PersonDetail notes field', () => {
 
     expect(notesStyle.borderTopWidth).toBeUndefined();
     expect(birthdayStyle.borderTopWidth).toBe(1);
+  });
+});
+
+// The header avatar is a button ("View photo" with a photo, "Add photo"
+// without). The enlarged viewer is the Modal that contains the "Close photo"
+// affordance.
+const avatarButton = (tree: TestRenderer.ReactTestRenderer, label: string): ReactTestInstance =>
+  tree.root.findAll(
+    (n) => n.props.accessibilityLabel === label && typeof n.props.onPress === 'function',
+  )[0];
+
+const photoViewer = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance | undefined =>
+  tree.root
+    .findAllByType(Modal)
+    .find((m) => m.findAll((n) => n.props.accessibilityLabel === 'Close photo').length > 0);
+
+describe('PersonDetail photo viewer', () => {
+  beforeEach(() => {
+    mockLaunchImageLibrary.mockReset().mockResolvedValue({
+      canceled: false,
+      assets: [{ uri: 'file:///picked.jpg' }],
+    });
+    mockPersistPhoto.mockReset().mockResolvedValue('file:///persisted.png');
+    jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    mockPerson.photoUri = undefined;
+  });
+
+  it('should open the enlarged photo viewer when the avatar is tapped', () => {
+    mockPerson.photoUri = 'file:///jane.png';
+
+    const tree = render();
+    const before = photoViewer(tree);
+
+    expect(before).toBeUndefined();
+
+    act(() => {
+      avatarButton(tree, 'View photo').props.onPress();
+    });
+
+    const after = photoViewer(tree);
+
+    expect(after).toBeDefined();
+  });
+
+  it('should invoke the existing photo picker + persist flow when Change photo is tapped', async () => {
+    mockPerson.photoUri = 'file:///jane.png';
+
+    const tree = render();
+    act(() => {
+      avatarButton(tree, 'View photo').props.onPress();
+    });
+    const changeButton = avatarButton(tree, 'Change photo');
+    await act(async () => {
+      await changeButton.props.onPress();
+    });
+
+    expect(mockLaunchImageLibrary).toHaveBeenCalledTimes(1);
+    expect(mockPersistPhoto).toHaveBeenCalledWith('file:///picked.jpg', 'p1');
+  });
+
+  it('should dismiss the enlarged photo viewer when Close is tapped', () => {
+    mockPerson.photoUri = 'file:///jane.png';
+
+    const tree = render();
+    act(() => {
+      avatarButton(tree, 'View photo').props.onPress();
+    });
+
+    expect(photoViewer(tree)).toBeDefined();
+
+    act(() => {
+      avatarButton(tree, 'Close photo').props.onPress();
+    });
+
+    expect(photoViewer(tree)).toBeUndefined();
+  });
+
+  it('should offer Add photo (not Change photo) in the viewer when the friend has no photo', () => {
+    const tree = render();
+
+    // With no photo the header avatar is the sole "Add photo" button; tapping it
+    // opens the viewer, whose own action then also reads "Add photo".
+    act(() => {
+      avatarButton(tree, 'Add photo').props.onPress();
+    });
+
+    const viewer = photoViewer(tree);
+    const addAction = viewer!.findAll(
+      (n) => n.props.accessibilityLabel === 'Add photo' && typeof n.props.onPress === 'function',
+    );
+    const changeAction = viewer!.findAll((n) => n.props.accessibilityLabel === 'Change photo');
+
+    expect(viewer).toBeDefined();
+    expect(addAction.length).toBeGreaterThan(0);
+    expect(changeAction).toHaveLength(0);
   });
 });
 
