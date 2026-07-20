@@ -28,6 +28,7 @@ import {
   serializeCalendarAccounts,
 } from '@/lib/calendar-accounts';
 import { startCalendarImport, useCalendarSync } from '@/lib/calendar-sync';
+import { notifyImportComplete } from '@/lib/circle-resort';
 import { GOOGLE_CALENDAR_CLIENT, GOOGLE_DISCOVERY } from '@/lib/gmail';
 import { importGoogleCalendar } from '@/lib/google-calendar';
 import { importFromFile } from '@/lib/import-file';
@@ -317,6 +318,7 @@ export default function Connect() {
         void setSetting(CAL_GOOGLE_KEY, serializeCalendarAccounts(accounts));
         setOne('cal_gmail', 'connected', calendarAccountsSubtitle(accounts) ?? msg);
         rescoreInBackground();
+        void notifyImportComplete('calendar');
       } catch {
         setOne('cal_gmail', 'idle', "Couldn't read your calendar — tap to retry");
       }
@@ -500,7 +502,10 @@ export default function Connect() {
               ? `Updated ${r.updated} contacts`
               : 'No new contacts in that file',
         );
-        if (changed) rescoreInBackground();
+        if (changed) {
+          rescoreInBackground();
+          void notifyImportComplete('spreadsheet');
+        }
         return;
       }
       case 'contacts':

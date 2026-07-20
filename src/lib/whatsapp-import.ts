@@ -5,6 +5,7 @@ import { useSyncExternalStore } from 'react';
 import { Platform } from 'react-native';
 
 import { importSpreadsheetPeople, type SpreadsheetPerson } from '@/data/repository';
+import { notifyImportComplete } from '@/lib/circle-resort';
 import { isNumericOnlyName, toE164 } from '@/lib/format';
 import { rescoreInBackground } from '@/lib/scoring';
 
@@ -407,7 +408,10 @@ export function startWhatsAppImport(opts: {
       patch({ fraction: 0.8 });
       const { added, updated } = await importSpreadsheetPeople(rows);
       patch({ status: 'done', fraction: 1, imported: added, updated });
-      if (added > 0 || updated > 0) rescoreInBackground();
+      if (added > 0 || updated > 0) {
+        rescoreInBackground();
+        void notifyImportComplete('whatsapp');
+      }
     } catch {
       patch({ status: 'error', error: "Couldn't read that file" });
     }

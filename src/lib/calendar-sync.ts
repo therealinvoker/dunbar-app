@@ -12,6 +12,7 @@ import {
   recordCalendarMeetings,
   setSetting,
 } from '@/data/repository';
+import { notifyImportComplete } from '@/lib/circle-resort';
 import { getCalendarAccess, requestCalendarAccess, scanCalendarWindow } from '@/lib/contacts';
 import { DAY_MS } from '@/lib/rhythm';
 
@@ -149,7 +150,12 @@ export async function runCalendarSyncStep(): Promise<SyncStepResult> {
   await recomputeCalendarPeople(affectedEmails);
   // Fold the new meeting signal into the unified cross-source score. Only when
   // this slice actually found meetings, so empty backfill windows stay cheap.
-  if (newMeetings > 0) await recomputeAllScores();
+  if (newMeetings > 0) {
+    await recomputeAllScores();
+    // First source ever → auto-sort; a genuinely new source → re-sort prompt;
+    // an already-connected calendar re-sync is a silent no-op (deduped inside).
+    await notifyImportComplete('calendar');
+  }
 
   // Advance + persist cursors so the next step (here or in the background)
   // resumes exactly where this one stopped.

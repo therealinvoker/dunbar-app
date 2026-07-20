@@ -53,6 +53,7 @@ import {
   selectNudges,
 } from '@/lib/rhythm';
 import { BUILTIN_CIRCLES, INTAKE_CIRCLE_KEY, orderedKeys, TERMINAL_CIRCLE_KEY } from '@/lib/circles';
+import { assignCirclesByQuota } from '@/lib/circle-sort';
 import { isRecentlyUpdated, selectNewAndUpdatedMembers } from '@/lib/new-and-updated';
 import { selectAgedOutNewPeople } from '@/lib/new-circle-ageout';
 import type { InteractionPerson, InteractionRow } from '@/lib/top-interactions';
@@ -2407,17 +2408,6 @@ export async function listCalendarMeetups(): Promise<MeetupTouchpoint[]> {
 
 // --- Unified cross-source scoring ----------------------------------------
 
-const SCORE_THRESHOLDS: { min: number; circle: CircleKey }[] = [
-  { min: 80, circle: 'close' },
-  { min: 40, circle: 'friends' },
-  { min: 15, circle: 'acquaintances' },
-];
-
-function circleFromScore(score: number): CircleKey {
-  for (const t of SCORE_THRESHOLDS) if (score >= t.min) return t.circle;
-  return 'network';
-}
-
 /**
  * Weighted closeness score. Messages and meeting cadence each contribute up to
  * 60 points. Being a saved contact (with a photo) adds a small base. A
@@ -2626,15 +2616,18 @@ export type ScoreProgress = (fraction: number) => void;
 
 /**
  * Identity-resolve, merge duplicates, and recompute every person's unified
- * closeness score + circle. Idempotent and safe to re-run after any import.
+ * closeness score. Idempotent and safe to re-run after any import.
  *
  * 1. Records sharing an email OR a phone key are merged into one canonical
  *    person — their touchpoints are re-pointed and the strongest signals carried
  *    over — so a phone-only contact you also message (iMessage handles are
  *    phone-based) becomes a single, reinforced person instead of separate rows.
  * 2. Each person is rescored from message frequency + recent meetings + contact
- *    presence and assigned a circle, except user-locked circles and the inner
- *    ring, which stays reserved for explicit choice.
+ *    presence. The score is now only a RANKING KEY: circle membership is NOT
+ *    derived here. The rank/quota placement is a separate, explicit step
+ *    (`resortCirclesByQuota`) run once on the first import and on demand when the
+ *    user accepts the "re-sort" prompt after connecting a new source — so a plain
+ *    re-sync updates scores without shuffling everyone's circle.
  *
  * Chunked with yields so a large address book never blocks the UI thread.
  */
@@ -2847,28 +2840,13 @@ export async function recomputeAllScores(onProgress?: ScoreProgress): Promise<vo
           hasPhoto: !!p.photoUri,
         });
 
-        // Respect manual choices and never auto-place into the inner ring. Also
-        // leave the intake ("New") circle untouched: brand-new contacts sit there
-        // (unlocked) awaiting triage and must not be swept into a scored ring —
-        // the user files them, or the 7-day age-out moves them to Network.
-        // Re-check lock at write time via WHERE: a concurrent `setCircle`
-        // during a yield can lock the row after we read `p`, and must not be
-        // overwritten.
-        const locked =
-          p.circleLocked === 1 || p.circle === 'inner' || p.circle === INTAKE_CIRCLE_KEY;
-        const nextCircle = circleFromScore(score);
-        const nextCadence = cadenceWordFor(nextCircle);
+        // Only the score is persisted here — the score is a ranking key, not a
+        // circle cutoff. Circle membership is decided by the rank/quota re-sort
+        // (`resortCirclesByQuota`), which runs on the first import and on demand.
         // Skip no-op writes: an import that changes nothing must not rewrite
         // (and change-notify) every row in the table.
         if (score !== p.score) {
           database.update(schema.people).set({ score }).where(eq(schema.people.id, p.id)).run();
-        }
-        if (!locked && (nextCircle !== p.circle || nextCadence !== p.cadence)) {
-          database
-            .update(schema.people)
-            .set({ circle: nextCircle, cadence: nextCadence })
-            .where(and(eq(schema.people.id, p.id), eq(schema.people.circleLocked, 0)))
-            .run();
         }
       }
     });
@@ -2877,6 +2855,55 @@ export async function recomputeAllScores(onProgress?: ScoreProgress): Promise<vo
     await yieldToUi();
   }
   onProgress?.(1);
+}
+
+/**
+ * Rank-based, fixed-capacity re-sort of every UNLOCKED contact into the four real
+ * layers (Close/Friends/Acquaintances/Network) using the current closeness score
+ * purely as a ranking key — see {@link assignCirclesByQuota}. This is the ONLY
+ * place circle membership is derived from score; it runs once automatically after
+ * the first import and again whenever the user accepts the "re-sort" prompt after
+ * connecting a new source.
+ *
+ * Locked people (`circleLocked`) and reserved circles (the `inner` ring and the
+ * intake `new` staging circle) are excluded from the pool and never moved; hidden
+ * (permanently-removed) rows never consume a quota slot. The write re-checks
+ * `circleLocked = 0` in the WHERE clause so a concurrent manual pin can't be
+ * clobbered. Returns the number of people whose circle actually changed.
+ */
+export async function resortCirclesByQuota(): Promise<number> {
+  if (!db) return 0;
+  const database = db;
+  const rows = database
+    .select()
+    .from(schema.people)
+    .where(eq(schema.people.hidden, 0))
+    .all();
+
+  const assignments = assignCirclesByQuota(
+    rows.map((p) => ({
+      id: p.id,
+      score: p.score,
+      circleLocked: p.circleLocked === 1,
+      circle: p.circle,
+      name: p.name,
+    })),
+  );
+
+  let moved = 0;
+  for (const p of rows) {
+    const nextCircle = assignments.get(p.id);
+    if (!nextCircle || nextCircle === p.circle) continue;
+    const nextCadence = cadenceWordFor(nextCircle);
+    database
+      .update(schema.people)
+      .set({ circle: nextCircle, cadence: nextCadence })
+      .where(and(eq(schema.people.id, p.id), eq(schema.people.circleLocked, 0)))
+      .run();
+    moved += 1;
+  }
+  if (moved > 0) bumpVersion();
+  return moved;
 }
 
 // --- Manual duplicate review + merge --------------------------------------

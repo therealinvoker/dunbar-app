@@ -5,6 +5,7 @@ import { Platform } from 'react-native';
 import { useSyncExternalStore } from 'react';
 
 import { importSpreadsheetPeople, type SpreadsheetPerson } from '@/data/repository';
+import { notifyImportComplete } from '@/lib/circle-resort';
 import { rescoreInBackground } from '@/lib/scoring';
 
 /**
@@ -390,7 +391,10 @@ export function startMetaImport(target: MetaTarget): void {
       }
       const { added, updated } = await importSpreadsheetPeople(rows);
       patch({ status: 'done', fraction: 1, imported: added, updated });
-      if (added > 0 || updated > 0) rescoreInBackground();
+      if (added > 0 || updated > 0) {
+        rescoreInBackground();
+        void notifyImportComplete('meta');
+      }
     } catch {
       patch({ status: 'error', error: "Couldn't read that file" });
     }

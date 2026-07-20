@@ -8,6 +8,7 @@ import {
   recomputeAllScores,
   setSetting,
 } from '@/data/repository';
+import { notifyImportComplete } from '@/lib/circle-resort';
 import { INTAKE_CIRCLE_KEY } from '@/lib/circles';
 import { getContactsAccess, importContacts } from '@/lib/contacts';
 import { contactsImportOverallFraction } from '@/lib/contacts-import-progress';
@@ -130,6 +131,9 @@ export function startContactsImport(): void {
       await recomputeAllScores((f) =>
         patch({ fraction: contactsImportOverallFraction('score', f) }),
       );
+      // First import → rank/quota sort runs once automatically (no prompt);
+      // connecting Contacts later as a re-sync leaves circles untouched.
+      await notifyImportComplete('contacts');
       patch({ status: 'done', fraction: 1 });
     } catch {
       patch({ status: 'error' });
