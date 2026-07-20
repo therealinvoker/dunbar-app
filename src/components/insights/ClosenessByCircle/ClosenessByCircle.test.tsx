@@ -291,6 +291,46 @@ describe('ClosenessByCircle', () => {
     expect(selectedRow.props.accessibilityState).toEqual({ selected: true });
   });
 
+  it('should title the section "Interactions by circle"', () => {
+    const people = [makePerson('a', 'Alice', 'network', 50)];
+
+    const tree = render(<ClosenessByCircle people={people} />);
+    const heading = tree.root.findAll(
+      (n) => typeof n.props.children === 'string' && n.props.children === 'Interactions by circle',
+    );
+
+    expect(heading.length).toBeGreaterThan(0);
+  });
+
+  it('should not render a "Closeness" subtitle under a person name', () => {
+    const people = [makePerson('a', 'Alice', 'network', 50)];
+
+    const tree = render(<ClosenessByCircle people={people} />);
+    // The visible subtitle is gone; only the trailing numeric score remains. (The
+    // row's a11y label still says "closeness score" in lowercase — a different
+    // string — so search for the capitalized visible label that was removed.)
+    const labels = tree.root.findAll(
+      (n) => typeof n.props.children === 'string' && n.props.children === 'Closeness',
+    );
+
+    expect(labels).toEqual([]);
+  });
+
+  it('should not show a per-circle people count in the folder header', () => {
+    const people = [
+      makePerson('n1', 'Nate', 'network', 30),
+      makePerson('n2', 'Nora', 'network', 20),
+    ];
+
+    const tree = render(<ClosenessByCircle people={people} />);
+    const [networkHeader] = folderHeaders(tree);
+    const label = String(networkHeader.props.accessibilityLabel);
+
+    expect(label).toBe('Network, collapse');
+    expect(label).not.toMatch(/\d/);
+    expect(label).not.toMatch(/people|person/);
+  });
+
   it('should show a graceful empty message when there are no people', () => {
     const tree = render(<ClosenessByCircle people={[]} />);
     const text = JSON.stringify(tree.toJSON());

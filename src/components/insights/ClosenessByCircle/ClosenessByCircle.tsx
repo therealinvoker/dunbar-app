@@ -41,7 +41,7 @@ type Props = {
 };
 
 /**
- * Insights "Closeness by circle": every person foldered BY CIRCLE, each folder
+ * Insights "Interactions by circle": every person foldered BY CIRCLE, each folder
  * ranked by closeness `score` (highest first), with the terminal "Network"
  * circle pinned first. Folders are collapsible and each shows its top 10 by
  * default with a "Show more" loader that reveals the rest in batches of 10.
@@ -124,7 +124,7 @@ export function ClosenessByCircle({ people, onSelectFriend, selection }: Props) 
 
   return (
     <View>
-      <Eyebrow style={styles.sectionLabel}>Closeness by circle</Eyebrow>
+      <Eyebrow style={styles.sectionLabel}>Interactions by circle</Eyebrow>
 
       {groups.length === 0 ? (
         <Muted style={styles.empty}>
@@ -226,9 +226,7 @@ const CircleFolder = memo(function CircleFolder({
         onPress={() => onToggle(group.circle)}
         accessibilityRole="button"
         accessibilityState={{ expanded: !collapsed }}
-        accessibilityLabel={`${label}, ${total} ${total === 1 ? 'person' : 'people'}, ${
-          collapsed ? 'expand' : 'collapse'
-        }`}
+        accessibilityLabel={`${label}, ${collapsed ? 'expand' : 'collapse'}`}
         style={styles.folderHeader}>
         <View style={styles.folderHeaderMain}>
           <Body style={[styles.chevron, { color: c.faint }]}>{collapsed ? '▸' : '▾'}</Body>
@@ -237,7 +235,6 @@ const CircleFolder = memo(function CircleFolder({
             {label}
           </Title>
         </View>
-        <Muted style={styles.folderCount}>{total}</Muted>
       </Pressable>
 
       {collapsed ? null : (
@@ -410,9 +407,6 @@ const PersonRow = memo(function PersonRow({
                 <Title style={styles.name} numberOfLines={1}>
                   {name}
                 </Title>
-                <Muted style={styles.rowMeta} numberOfLines={1}>
-                  Closeness
-                </Muted>
               </View>
               <Body style={[styles.score, { color: c.accent }]}>{score}</Body>
             </Card>
@@ -546,11 +540,6 @@ const makeStyles = (c: Palette) =>
     folderLabel: {
       fontSize: 15,
     },
-    folderCount: {
-      fontSize: 13,
-      fontWeight: '700',
-      color: c.faint,
-    },
     rows: {
       gap: 10,
     },
@@ -576,10 +565,6 @@ const makeStyles = (c: Palette) =>
     },
     name: {
       fontSize: 14,
-    },
-    rowMeta: {
-      fontSize: 12,
-      color: c.faint,
     },
     score: {
       fontSize: 16,
