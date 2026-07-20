@@ -213,6 +213,33 @@ function collectMarkers(tree: TestRenderer.ReactTestRenderer): Marker[] {
   return markers;
 }
 
+/**
+ * Collect the pager position dots in render order. Each dot carries a `testID`
+ * of `pager-dot` (idle) or `pager-dot-active` (the one tracking the current
+ * page), so a test can assert both how many dots render (bounded) and where the
+ * active one sits (position within the whole deck, including the feed).
+ */
+function collectDots(tree: TestRenderer.ReactTestRenderer): { active: boolean }[] {
+  const dots: { active: boolean }[] = [];
+  const walk = (node: unknown): void => {
+    if (node == null) return;
+    if (Array.isArray(node)) {
+      node.forEach(walk);
+      return;
+    }
+    if (typeof node === 'object') {
+      const n = node as { props?: Record<string, unknown>; children?: unknown };
+      const testID = n.props?.testID;
+      if (typeof testID === 'string' && testID.startsWith('pager-dot')) {
+        dots.push({ active: testID === 'pager-dot-active' });
+      }
+      walk(n.children);
+    }
+  };
+  walk(tree.toJSON());
+  return dots;
+}
+
 describe('Today ▸ deck assembly', () => {
   afterEach(() => {
     mockStartAssistant.mockClear();
@@ -293,6 +320,35 @@ describe('Today ▸ deck assembly', () => {
       expect(text).not.toContain(ASSISTANT_INTRO_TITLE);
       expect(text).not.toContain('Get started');
     });
+
+    it('should represent the reconnect feed pages, not just the caught-up dot', () => {
+      const tree = render();
+
+      const dots = collectDots(tree);
+      const activeIndex = dots.findIndex((d) => d.active);
+
+      // Empty-daily: caught-up leads (page 0), reconnect feed follows. The strip
+      // must cover those feed pages too — under the old `slice(0, caughtUpIndex+1)`
+      // there was a single, permanently-lit dot and no feed position feedback.
+      expect(dots.length).toBeGreaterThan(1);
+      expect(activeIndex).toBe(0);
+    });
+
+    it('should move the active dot into the feed when paging past the caught-up card', () => {
+      const tree = render();
+
+      const swipeButton = findButtonByLabel(tree, SWIPE_CTA_LABEL);
+      act(() => {
+        swipeButton?.props.onPress();
+      });
+
+      const dots = collectDots(tree);
+      const activeIndex = dots.findIndex((d) => d.active);
+
+      // The primary CTA jumps to the first reconnect card (index 1). The active
+      // dot must now track that feed page rather than staying on the caught-up dot.
+      expect(activeIndex).toBeGreaterThan(0);
+    });
   });
 
   describe('when the daily deck is NON-empty (nudges present)', () => {
@@ -329,6 +385,57 @@ describe('Today ▸ deck assembly', () => {
 
       expect(swipeButton).toBeDefined();
       expect(assistantButton).toBeDefined();
+    });
+  });
+
+  describe('pager position indicator ▸ large feed', () => {
+    // A big deck: a handful of daily nudges plus a large reconnect feed. The
+    // feed can lazily grow to hundreds of cards, so the indicator must NOT
+    // render one dot per page — it stays capped and windows instead.
+    const MAX_DOTS = 7;
+
+    beforeEach(() => {
+      const nudges = Array.from({ length: 4 }, (_, i) =>
+        makePerson(`nudge-${i}`, `Daily Nudge ${i}`, {
+          circle: 'inner',
+          intervalDays: 7,
+          lastContactDays: 20,
+          lastContactAt: Date.now() - 20 * DAY_MS,
+          rhythmProgress: 1,
+        }),
+      );
+      const feed = Array.from({ length: 40 }, (_, i) =>
+        makePerson(`feed-${i}`, `Feed Person ${i}`, {
+          circle: 'friends',
+          intervalDays: 14,
+          lastContactDays: 30 + i,
+          lastContactAt: Date.now() - (30 + i) * DAY_MS,
+          rhythmProgress: 1,
+        }),
+      );
+      mockNudges = nudges;
+      mockPeople = [...nudges, ...feed];
+    });
+
+    it('should cap the dot strip rather than render one dot per feed item', () => {
+      const tree = render();
+
+      const dots = collectDots(tree);
+
+      // 4 daily + caught-up + a lazily-loaded feed batch already exceeds the cap,
+      // and the eligible feed is far larger still — the strip must stay bounded.
+      expect(dots.length).toBeGreaterThan(1);
+      expect(dots.length).toBeLessThanOrEqual(MAX_DOTS);
+      expect(dots.length).toBeLessThan(mockPeople.length);
+    });
+
+    it('should keep exactly one active dot in the bounded strip', () => {
+      const tree = render();
+
+      const dots = collectDots(tree);
+      const activeCount = dots.filter((d) => d.active).length;
+
+      expect(activeCount).toBe(1);
     });
   });
 

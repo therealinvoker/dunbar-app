@@ -40,6 +40,13 @@ const FEED_BATCH = 6;
 const FEED_LOOKAHEAD = 2;
 /** Only mount the heavy card for pages within this window of the current page. */
 const RENDER_WINDOW = 2;
+/**
+ * Max pager dots shown at once. The reconnect feed can grow to hundreds of
+ * cards, so beyond this the strip becomes an iOS-style sliding window: the
+ * active dot moves, the strip re-centers on it, and the windowed edges shrink
+ * to signal there are more pages just out of view.
+ */
+const MAX_DOTS = 7;
 
 const EMPTY: ReadonlySet<string> = new Set();
 const NO_IDS: string[] = [];
@@ -63,29 +70,75 @@ type DeckItem =
   | { key: 'all-done'; kind: 'end' };
 
 type PagerDotProps = {
-  index: number;
-  /** dots stop tracking past the caught-up card (the feed beyond is infinite) */
-  cap: number;
+  /** this dot's position within the rendered strip (0..slots-1) */
+  slot: number;
+  /** total pages currently in the deck (daily + caught-up + loaded feed + end) */
+  total: number;
+  /** how many dot slots are rendered — `min(total, MAX_DOTS)` */
+  slots: number;
+  /** first deck page the strip currently represents (0 unless windowed) */
+  windowStart: number;
   /** live page — written by the pan gesture on the UI thread */
   reportedPage: SharedValue<number>;
   activeColor: string;
   idleColor: string;
+  /** JS-thread active flag: drives the test hook + the static fallback style */
+  active: boolean;
+  /** JS-thread windowed-edge flag: the shrunk end dot signalling "more pages" */
+  shrunk: boolean;
 };
 
 /**
- * One pager dot, styled entirely on the UI thread from the live page shared
- * value. Keeping the dots off React state is what lets the pan gesture defer
- * `setPage` to gesture end without the dots going stale mid-drag.
+ * One pager dot. Its live styling is computed on the UI thread from the shared
+ * page value so a drag re-centers the window and moves the active dot without a
+ * React re-render (the pan gesture defers `setPage` to gesture end). The static
+ * `active`/`shrunk` props — computed from the settled React page — provide the
+ * matching resting style and the `testID` the tests assert position from.
  */
-function PagerDot({ index, cap, reportedPage, activeColor, idleColor }: PagerDotProps) {
+function PagerDot({
+  slot,
+  total,
+  slots,
+  windowStart,
+  reportedPage,
+  activeColor,
+  idleColor,
+  active,
+  shrunk,
+}: PagerDotProps) {
   const style = useAnimatedStyle(() => {
-    const active = Math.min(reportedPage.value, cap) === index;
+    // Recompute the window on the UI thread from the live page so mid-drag the
+    // strip slides and the active dot tracks the reconnect feed page.
+    const page = reportedPage.value;
+    let start = 0;
+    if (total > slots) {
+      const half = Math.floor(slots / 2);
+      start = Math.min(Math.max(page - half, 0), total - slots);
+    }
+    const represented = start + slot;
+    const isActive = represented === page;
+    const isEdge =
+      (slot === 0 && start > 0) || (slot === slots - 1 && start + slots < total);
     return {
-      backgroundColor: active ? activeColor : idleColor,
-      width: active ? 22 : 8,
+      backgroundColor: isActive ? activeColor : idleColor,
+      width: isActive ? 22 : isEdge ? 5 : 8,
+      height: isEdge ? 5 : 8,
     };
   });
-  return <Animated.View style={[pagerDotStyles.dot, style]} />;
+  return (
+    <Animated.View
+      testID={active ? 'pager-dot-active' : 'pager-dot'}
+      style={[
+        pagerDotStyles.dot,
+        {
+          backgroundColor: active ? activeColor : idleColor,
+          width: active ? 22 : shrunk ? 5 : 8,
+          height: shrunk ? 5 : 8,
+        },
+        style,
+      ]}
+    />
+  );
 }
 
 const pagerDotStyles = StyleSheet.create({
@@ -495,6 +548,26 @@ export default function Today() {
 
   const safePage = Math.min(page, N - 1);
 
+  // Bounded position indicator across the whole loaded deck. When the deck fits
+  // within MAX_DOTS the strip maps 1:1 to pages; past that it becomes a sliding
+  // window centered on the active page (clamped at the ends), with the windowed
+  // edges shrunk to hint at more pages. These JS-thread values seed the resting
+  // style + test hooks; each dot's worklet re-derives the same math live from
+  // the shared page so a drag re-centers the window without a React re-render.
+  const dotCount = Math.min(N, MAX_DOTS);
+  const dotWindowStart =
+    N > dotCount ? Math.min(Math.max(safePage - Math.floor(dotCount / 2), 0), N - dotCount) : 0;
+  const dots = Array.from({ length: dotCount }, (_, slot) => {
+    const represented = dotWindowStart + slot;
+    return {
+      slot,
+      active: represented === safePage,
+      shrunk:
+        (slot === 0 && dotWindowStart > 0) ||
+        (slot === dotCount - 1 && dotWindowStart + dotCount < N),
+    };
+  });
+
   // TEMPORARY diagnostic instrument (remove with <TodayDiagnostics/>): always-on
   // readout so we can see the OTA identity + feed pipeline counts in EVERY state,
   // not just when empty. Purely derived from existing values — no feed/selector
@@ -631,17 +704,27 @@ export default function Today() {
         </GestureDetector>
       </View>
 
-      <View style={[styles.dots, { paddingBottom: Spacing.xl }]}>
-        {/* Dots track the bounded daily run up to the caught-up card; the feed
-            beyond it is infinite, so the caught-up dot stays lit while exploring. */}
-        {deck.slice(0, caughtUpIndex + 1).map((item, i) => (
+      <View
+        style={[styles.dots, { paddingBottom: Spacing.xl }]}
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+      >
+        {/* Position indicator across the WHOLE loaded deck (daily + caught-up +
+            reconnect feed). The feed can grow to hundreds of cards, so the strip
+            is capped at MAX_DOTS and windows past that: it re-centers on the
+            active page and shrinks its edge dots to signal more pages exist. */}
+        {dots.map((dot) => (
           <PagerDot
-            key={item.key}
-            index={i}
-            cap={caughtUpIndex}
+            key={dot.slot}
+            slot={dot.slot}
+            total={N}
+            slots={dotCount}
+            windowStart={dotWindowStart}
             reportedPage={reportedPage}
             activeColor={c.accent}
             idleColor={c.faintest}
+            active={dot.active}
+            shrunk={dot.shrunk}
           />
         ))}
       </View>
