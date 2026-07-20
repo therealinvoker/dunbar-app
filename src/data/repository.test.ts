@@ -17,9 +17,11 @@ import {
   planCalendarPeopleRemoval,
   rowToPerson,
   selectSkipMasqueradeCorrectionIds,
+  setPersonPhoto,
   SKIP_TOUCHPOINT_SOURCE,
 } from './repository';
 import type { PersonRow } from '@/data/schema';
+import { getVersion } from '@/data/store';
 import { initialsFromName } from '@/lib/format';
 
 // The repository module imports the SQLite-backed db at load time, which has no
@@ -603,5 +605,51 @@ describe('infoAnswerPlacementPatch', () => {
 
     expect(missing).toEqual({ infoUpdatedAt: 1_000 });
     expect(empty).toEqual({ infoUpdatedAt: 1_000 });
+  });
+});
+
+describe('setPersonPhoto (db write)', () => {
+  // The file-level mock stubs the db to null (the no-db path), so the setters
+  // short-circuit. To exercise the actual column write, swap in a chainable fake
+  // db on the mocked module (named imports stay live) that mirrors the
+  // update()/set()/where()/run() chain the neighboring single-field setters use,
+  // then restore the null db so the surrounding no-db-path tests are unaffected.
+  const dbMock = jest.requireMock('@/data/db') as { db: unknown };
+
+  function fakeDb() {
+    const run = jest.fn();
+    const where = jest.fn((_condition: unknown) => ({ run }));
+    const set = jest.fn((_values: Record<string, unknown>) => ({ where }));
+    const update = jest.fn((_table: unknown) => ({ set }));
+    return { db: { update }, update, set, where, run };
+  }
+
+  afterEach(() => {
+    dbMock.db = null;
+  });
+
+  it('should write the localized uri to the photo column and bump the store', async () => {
+    const { db, set, run } = fakeDb();
+    dbMock.db = db;
+    const before = getVersion();
+
+    await setPersonPhoto('p1', 'file:///persisted.png');
+
+    const [payload] = set.mock.calls[0];
+
+    expect(payload).toEqual({ photoUri: 'file:///persisted.png' });
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(getVersion()).toBe(before + 1);
+  });
+
+  it('should clear the photo column (NULL) for an empty/whitespace uri', async () => {
+    const { db, set } = fakeDb();
+    dbMock.db = db;
+
+    await setPersonPhoto('p1', '   ');
+
+    const [payload] = set.mock.calls[0];
+
+    expect(payload).toEqual({ photoUri: null });
   });
 });

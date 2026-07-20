@@ -25,6 +25,7 @@ import {
   setMailingAddress,
   setNote,
   setPersonName,
+  setPersonPhoto,
 } from '@/data/repository';
 import { useAssistant } from '@/hooks/use-assistant';
 import { useInfoRequestsForPerson, usePersonStatus } from '@/hooks/use-dunbar-data';
@@ -200,7 +201,12 @@ export default function PersonDetail() {
       const asset = res && !res.canceled ? res.assets?.[0] : undefined;
       if (asset) {
         const persisted = await persistContactPhoto(asset.uri, person.id).catch(() => undefined);
-        setPhotoOverride(persisted ?? asset.uri);
+        const persistedUri = persisted ?? asset.uri;
+        // Reflect the pick immediately for this session…
+        setPhotoOverride(persistedUri);
+        // …and persist it to the row's `photo_uri` so the change survives a cold
+        // reload (the override is session-only; the DB write is what endures).
+        void setPersonPhoto(person.id, persistedUri);
       }
     } finally {
       setChangingPhoto(false);

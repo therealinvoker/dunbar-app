@@ -1330,6 +1330,23 @@ export async function setNote(id: string, note: string): Promise<void> {
   bumpVersion();
 }
 
+/**
+ * Save (or clear) a person's profile photo. An empty/whitespace/undefined value
+ * clears it (stored as NULL). The photo doesn't affect scoring, so this only
+ * writes the `photo_uri` column and bumps the reactive store — so the detail
+ * header, the enlarged viewer, and the list/card avatars reflect the change at
+ * once (and it survives a cold reload, since the row is read back on load).
+ */
+export async function setPersonPhoto(id: string, photoUri: string | undefined): Promise<void> {
+  if (!db) return;
+  const trimmed = photoUri?.trim();
+  db.update(schema.people)
+    .set({ photoUri: trimmed || null })
+    .where(eq(schema.people.id, id))
+    .run();
+  bumpVersion();
+}
+
 export async function addTouchpoint(personId: string, channel: Channel): Promise<void> {
   if (!db) return;
   const now = Date.now();

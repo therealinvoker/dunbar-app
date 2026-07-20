@@ -48,6 +48,7 @@ jest.mock('expo-router', () => ({
 // prefixed names are allowed inside the hoisted jest.mock factory.
 const mockSetCircle = jest.fn((_id: string, _circle: string) => Promise.resolve());
 const mockSetNote = jest.fn((_id: string, _note: string) => Promise.resolve());
+const mockSetPersonPhoto = jest.fn((_id: string, _photoUri: string | undefined) => Promise.resolve());
 jest.mock('@/data/repository', () => ({
   addTouchpoint: jest.fn(),
   hideContact: jest.fn(),
@@ -55,6 +56,7 @@ jest.mock('@/data/repository', () => ({
   setContactDetail: jest.fn(),
   setNote: (id: string, note: string) => mockSetNote(id, note),
   setPersonName: jest.fn(),
+  setPersonPhoto: (id: string, photoUri: string | undefined) => mockSetPersonPhoto(id, photoUri),
   setBirthday: jest.fn(),
   setMailingAddress: jest.fn(),
   getSettingSync: () => undefined,
@@ -353,6 +355,7 @@ describe('PersonDetail photo viewer', () => {
       assets: [{ uri: 'file:///picked.jpg' }],
     });
     mockPersistPhoto.mockReset().mockResolvedValue('file:///persisted.png');
+    mockSetPersonPhoto.mockClear();
     jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
   });
 
@@ -392,6 +395,21 @@ describe('PersonDetail photo viewer', () => {
 
     expect(mockLaunchImageLibrary).toHaveBeenCalledTimes(1);
     expect(mockPersistPhoto).toHaveBeenCalledWith('file:///picked.jpg', 'p1');
+  });
+
+  it('should persist the localized photo to the DB via setPersonPhoto so it survives reload', async () => {
+    mockPerson.photoUri = 'file:///jane.png';
+
+    const tree = render();
+    act(() => {
+      avatarButton(tree, 'View photo').props.onPress();
+    });
+    const changeButton = avatarButton(tree, 'Change photo');
+    await act(async () => {
+      await changeButton.props.onPress();
+    });
+
+    expect(mockSetPersonPhoto).toHaveBeenCalledWith('p1', 'file:///persisted.png');
   });
 
   it('should dismiss the enlarged photo viewer when Close is tapped', () => {
