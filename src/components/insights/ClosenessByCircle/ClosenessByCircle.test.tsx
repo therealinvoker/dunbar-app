@@ -157,11 +157,40 @@ describe('ClosenessByCircle', () => {
     expect(headerLabels.some((l) => l.startsWith('Friends'))).toBe(true);
   });
 
+  it('should expand the Network folder by default and collapse every other circle', () => {
+    const people = [
+      makePerson('n', 'Nate Network', 'network', 30),
+      makePerson('f', 'Fred Friend', 'friends', 40),
+    ];
+
+    const tree = render(<ClosenessByCircle people={people} />);
+    const initialLabels = personRows(tree).map((r) => String(r.props.accessibilityLabel));
+
+    // Network is expanded (its row is visible); the Friends folder is collapsed.
+    expect(initialLabels.some((l) => l.includes('Nate Network'))).toBe(true);
+    expect(initialLabels.some((l) => l.includes('Fred Friend'))).toBe(false);
+
+    // The Friends header still marks itself collapsed for assistive tech.
+    const friendsHeader = folderHeaders(tree).find((h) =>
+      String(h.props.accessibilityLabel).startsWith('Friends'),
+    )!;
+
+    expect(friendsHeader.props.accessibilityState).toEqual({ expanded: false });
+
+    // Tapping the collapsed Friends header expands it and reveals its row.
+    act(() => {
+      friendsHeader.props.onPress();
+    });
+    const afterLabels = personRows(tree).map((r) => String(r.props.accessibilityLabel));
+
+    expect(afterLabels.some((l) => l.includes('Fred Friend'))).toBe(true);
+  });
+
   it('should rank a circle by closeness score, highest first', () => {
     const people = [
-      makePerson('low', 'Low Score', 'friends', 5),
-      makePerson('high', 'High Score', 'friends', 95),
-      makePerson('mid', 'Mid Score', 'friends', 50),
+      makePerson('low', 'Low Score', 'network', 5),
+      makePerson('high', 'High Score', 'network', 95),
+      makePerson('mid', 'Mid Score', 'network', 50),
     ];
 
     const tree = render(<ClosenessByCircle people={people} />);
@@ -175,7 +204,8 @@ describe('ClosenessByCircle', () => {
   it('should show only the top 10 of a circle by default and reveal the rest with Show more', () => {
     const people = Array.from({ length: 13 }, (_, i) =>
       // Higher index → higher score, so ranks are deterministic and distinct.
-      makePerson(`p${i}`, `Person ${String(i).padStart(2, '0')}`, 'friends', i + 1),
+      // Use the Network circle so the folder is expanded by default.
+      makePerson(`p${i}`, `Person ${String(i).padStart(2, '0')}`, 'network', i + 1),
     );
 
     const tree = render(<ClosenessByCircle people={people} />);
@@ -184,7 +214,7 @@ describe('ClosenessByCircle', () => {
     expect(initialRows).toHaveLength(10);
 
     act(() => {
-      findButton(tree, (l) => l.startsWith('Show more people in Friends'))!.props.onPress();
+      findButton(tree, (l) => l.startsWith('Show more people in Network'))!.props.onPress();
     });
     const afterRows = personRows(tree);
 
@@ -192,8 +222,9 @@ describe('ClosenessByCircle', () => {
     expect(findButton(tree, (l) => l.startsWith('Show more people in'))).toBeUndefined();
   });
 
-  it('should collapse and expand a circle folder when its header is tapped', () => {
-    const people = [makePerson('a', 'Alice', 'friends', 50)];
+  it('should collapse and expand a folder interactively when its header is tapped', () => {
+    // Network starts expanded, so a first tap collapses it and a second re-expands.
+    const people = [makePerson('a', 'Alice', 'network', 50)];
 
     const tree = render(<ClosenessByCircle people={people} />);
 
@@ -204,11 +235,17 @@ describe('ClosenessByCircle', () => {
     });
 
     expect(personRows(tree)).toHaveLength(0);
+
+    act(() => {
+      folderHeaders(tree)[0].props.onPress();
+    });
+
+    expect(personRows(tree)).toHaveLength(1);
   });
 
   it('should open a person when their row is tapped', () => {
     const onSelectFriend = jest.fn();
-    const people = [makePerson('a', 'Alice', 'friends', 50)];
+    const people = [makePerson('a', 'Alice', 'network', 50)];
 
     const tree = render(<ClosenessByCircle people={people} onSelectFriend={onSelectFriend} />);
 
@@ -221,7 +258,7 @@ describe('ClosenessByCircle', () => {
 
   it('should enter multi-select when a row is long-pressed (shared long-press wiring)', () => {
     const onEnterSelection = jest.fn();
-    const people = [makePerson('a', 'Alice', 'friends', 50)];
+    const people = [makePerson('a', 'Alice', 'network', 50)];
 
     const tree = render(
       <ClosenessByCircle people={people} selection={makeSelection({ onEnterSelection })} />,
@@ -235,7 +272,7 @@ describe('ClosenessByCircle', () => {
   });
 
   it('should render rows as selectable checkboxes while multi-select is active', () => {
-    const people = [makePerson('a', 'Alice', 'friends', 50)];
+    const people = [makePerson('a', 'Alice', 'network', 50)];
 
     const tree = render(
       <ClosenessByCircle
@@ -291,11 +328,12 @@ describe('ClosenessByCircle swipe-to-move (shared swipe wiring)', () => {
   });
 
   it('should commit a circle move on the swipe gesture, writing the destination and swapping in an Undo strip', () => {
-    const people = [makePerson('a', 'Alice', 'close', 60)];
+    // Network starts expanded, so the row (and its captured swipe handler) render.
+    const people = [makePerson('a', 'Alice', 'network', 60)];
     const tree = render(<ClosenessByCircle people={people} />);
 
     act(() => {
-      mockCapturedOnMove.a?.('a', 'close', 'Alice', 'friends');
+      mockCapturedOnMove.a?.('a', 'network', 'Alice', 'friends');
     });
     const undo = findButton(tree, (l) => l.startsWith('Undo move to'));
 
@@ -304,11 +342,11 @@ describe('ClosenessByCircle swipe-to-move (shared swipe wiring)', () => {
   });
 
   it('should reverse the move when Undo is tapped, writing the original circle back', () => {
-    const people = [makePerson('a', 'Alice', 'close', 60)];
+    const people = [makePerson('a', 'Alice', 'network', 60)];
     const tree = render(<ClosenessByCircle people={people} />);
 
     act(() => {
-      mockCapturedOnMove.a?.('a', 'close', 'Alice', 'friends');
+      mockCapturedOnMove.a?.('a', 'network', 'Alice', 'friends');
     });
     mockedSetCircleQuiet.mockClear();
 
@@ -316,6 +354,6 @@ describe('ClosenessByCircle swipe-to-move (shared swipe wiring)', () => {
       findButton(tree, (l) => l.startsWith('Undo move to'))!.props.onPress();
     });
 
-    expect(mockedSetCircleQuiet).toHaveBeenCalledWith('a', 'close');
+    expect(mockedSetCircleQuiet).toHaveBeenCalledWith('a', 'network');
   });
 });

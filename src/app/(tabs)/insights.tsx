@@ -192,6 +192,12 @@ export default function Insights() {
           </Muted>
         )}
 
+        <ClosenessByCircle
+          people={people}
+          onSelectFriend={(id) => router.push(`/person/${id}`)}
+          selection={selection}
+        />
+
         <UpcomingBirthdays
           birthdays={upcomingBirthdays}
           onSelectFriend={(id) => router.push(`/person/${id}`)}
@@ -201,12 +207,6 @@ export default function Insights() {
         <TopInteractions
           years={topInteractions}
           loading={topInteractionsLoading}
-          onSelectFriend={(id) => router.push(`/person/${id}`)}
-          selection={selection}
-        />
-
-        <ClosenessByCircle
-          people={people}
           onSelectFriend={(id) => router.push(`/person/${id}`)}
           selection={selection}
         />

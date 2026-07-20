@@ -93,13 +93,26 @@ export function ClosenessByCircle({ people, onSelectFriend, selection }: Props) 
     [eligible, orderKeys],
   );
 
-  // Collapsed folders (absent ⇒ expanded) and per-circle reveal counts (absent ⇒
-  // the default top count). Keyed by circle so each folder is independent.
+  // Per-folder collapse overrides + reveal counts, keyed by circle so each folder
+  // is independent. Only user taps write here; the DEFAULT (absent) is derived:
+  // the Network folder starts expanded and every other circle starts collapsed.
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [shownByCircle, setShownByCircle] = useState<Record<string, number>>({});
 
+  // A folder's effective collapsed state: an explicit user override if present,
+  // else the default (collapsed for every circle except Network).
+  const isCollapsed = useCallback(
+    (key: string) => collapsed[key] ?? key !== TERMINAL_CIRCLE_KEY,
+    [collapsed],
+  );
+
   const toggleCollapsed = useCallback((key: string) => {
-    setCollapsed((prev) => ({ ...prev, [key]: !prev[key] }));
+    setCollapsed((prev) => ({
+      ...prev,
+      // Flip relative to the effective state so the first tap always inverts what
+      // the user currently sees (default expanded/collapsed included).
+      [key]: !(prev[key] ?? key !== TERMINAL_CIRCLE_KEY),
+    }));
   }, []);
 
   const showMore = useCallback((key: string, total: number) => {
@@ -125,7 +138,7 @@ export function ClosenessByCircle({ people, onSelectFriend, selection }: Props) 
               group={group}
               label={circleColors[group.circle]?.label ?? group.circle}
               dotColor={circleColors[group.circle]?.color}
-              collapsed={collapsed[group.circle] ?? false}
+              collapsed={isCollapsed(group.circle)}
               shown={shownByCircle[group.circle] ?? CLOSENESS_TOP_COUNT}
               orderKeys={orderKeys}
               width={width}
