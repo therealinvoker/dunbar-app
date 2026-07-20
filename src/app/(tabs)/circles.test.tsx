@@ -263,23 +263,23 @@ describe('Circles search bar', () => {
     expect(adds.length).toBeGreaterThan(0);
   });
 
-  it('should render "+ New" as a header text action immediately to the LEFT of "Message all"', () => {
+  it('should render "+ New" as a header text action immediately to the RIGHT of "Message all"', () => {
     mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
 
     const tree = render();
     // In tree (document) order the header action row renders the cadence label,
-    // then "+ New", then "Message all". Assert both actions are present and the
-    // first "+ New" occurrence precedes the first "Message all", proving "+ New"
-    // sits to its left. (Each label yields a composite + host instance, hence
+    // then "Message all", then "+ New". Assert both actions are present and the
+    // first "Message all" occurrence precedes the first "+ New", proving "+ New"
+    // sits to its right. (Each label yields a composite + host instance, hence
     // first-occurrence indices rather than an exact array match.)
     const actionLabels = tree.root
       .findAll((n) => n.props.children === '+ New' || n.props.children === 'Message all')
       .map((n) => n.props.children);
-    const addIndex = actionLabels.indexOf('+ New');
     const messageAllIndex = actionLabels.indexOf('Message all');
+    const addIndex = actionLabels.indexOf('+ New');
 
-    expect(addIndex).toBeGreaterThanOrEqual(0);
-    expect(messageAllIndex).toBeGreaterThan(addIndex);
+    expect(messageAllIndex).toBeGreaterThanOrEqual(0);
+    expect(addIndex).toBeGreaterThan(messageAllIndex);
   });
 
   it('should style "+ New" as a text action using the same styling as "Message all"', () => {

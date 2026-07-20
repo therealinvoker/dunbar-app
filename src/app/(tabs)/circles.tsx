@@ -1155,22 +1155,6 @@ export default function Circles() {
                   {(cadenceDays[activeKey] ?? 0) > 0 ? cadenceLabel(cadenceDays[activeKey]) : 'No Rhythm'}
                 </Muted>
               </Pressable>
-              {/* "+ New" add-contact action, rendered as a text button (styled like
-                  "Message all") on the right side of the header, immediately to the
-                  LEFT of "Message all". Always visible here on non-intake pages —
-                  it no longer lives beside the search field, so there's no
-                  hide-while-typing coupling. */}
-              <Pressable
-                onPress={() => {
-                  Keyboard.dismiss();
-                  router.push('/new-contact');
-                }}
-                hitSlop={8}
-                accessibilityRole="button"
-                accessibilityLabel="New contact"
-                style={styles.messageAllBtn}>
-                <Text style={styles.messageAllText}>+ New</Text>
-              </Pressable>
               {(counts[activeKey] ?? 0) > 0 ? (
                 <Pressable
                   onPress={() =>
@@ -1183,6 +1167,22 @@ export default function Circles() {
                   <Text style={styles.messageAllText}>Message all</Text>
                 </Pressable>
               ) : null}
+              {/* "+ New" add-contact action, rendered as a text button (styled like
+                  "Message all") as the right-most action in the header, immediately
+                  to the RIGHT of "Message all". Always visible here on non-intake
+                  pages — it no longer lives beside the search field, so there's no
+                  hide-while-typing coupling. */}
+              <Pressable
+                onPress={() => {
+                  Keyboard.dismiss();
+                  router.push('/new-contact');
+                }}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel="New contact"
+                style={styles.messageAllBtn}>
+                <Text style={styles.messageAllText}>+ New</Text>
+              </Pressable>
             </View>
           ) : null}
           {/* The intake ("New Friends") page hides both the cadence/Message-all
@@ -1202,7 +1202,7 @@ export default function Circles() {
           page: you don't search-from or add-into an inbox, you file its contacts
           out. */}
       {!isIntakeActive ? (
-        <View style={styles.searchWrap}>
+        <View style={[styles.searchWrap, { paddingHorizontal: edgeWidth }]}>
           <View style={[styles.search, isDark ? styles.searchDark : null]}>
             <Text style={styles.searchIcon}>⌕</Text>
             <TextInput
@@ -2237,11 +2237,11 @@ const makeStyles = (c: Palette) =>
     searchWrap: {
       flexDirection: 'row',
       alignItems: 'center',
-      // The search field is now the row's only child and spans the full width,
-      // centered with symmetric horizontal margins that line up with the header
-      // rows above it ("+ New" moved into the header, so there's no right-hand
-      // button to leave room for).
-      paddingHorizontal: Spacing.xl,
+      // The search field is the row's only child and spans the full width. Its
+      // horizontal inset is applied inline as `edgeWidth` (the edge-swipe gutter,
+      // `edgeSwipeWidth(W)`) — the SAME inset the contact list/cards use below —
+      // so the field's left/right edges line up exactly with the friend cards and
+      // it reads as one card-width control.
       marginBottom: Spacing.md,
     },
     // `flex: 1` makes the field fill the full row width within the symmetric
