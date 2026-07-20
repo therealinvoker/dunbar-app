@@ -320,6 +320,47 @@ export default function PersonDetail() {
             <Body style={styles.contactPlaceholder}>Add birthday</Body>
           )}
         </Pressable>
+        {/* Notes sits directly under Birthday and reuses the same expand-on-tap
+            row pattern: the row toggles an open state (like Birthday's dialog
+            toggle) that reveals the editor inline. Collapsed by default; no
+            divider line under this row. */}
+        <Pressable
+          style={styles.contactRow}
+          onPress={() => (editingNote ? cancelNote() : startEditNote())}
+          accessibilityRole="button"
+          accessibilityLabel={person.contactNote ? 'Edit note' : 'Add note'}>
+          <Muted style={styles.contactLabel}>Notes</Muted>
+          {editingNote ? null : person.contactNote ? (
+            <Body style={styles.contactValue} numberOfLines={1}>
+              {person.contactNote}
+            </Body>
+          ) : (
+            <Body style={styles.contactPlaceholder}>Add a note</Body>
+          )}
+        </Pressable>
+        {editingNote ? (
+          <View style={styles.notesEditor}>
+            <TextInput
+              value={noteDraft}
+              onChangeText={setNoteDraft}
+              placeholder="Add a note about this person…"
+              placeholderTextColor={c.faintest}
+              multiline
+              autoFocus
+              textAlignVertical="top"
+              accessibilityLabel="Note"
+              style={styles.notesInput}
+            />
+            <View style={styles.notesActions}>
+              <Pressable onPress={cancelNote} hitSlop={6} style={[styles.noteBtn, styles.noteCancel]}>
+                <Body style={styles.noteCancelText}>Cancel</Body>
+              </Pressable>
+              <Pressable onPress={saveNote} hitSlop={6} style={[styles.noteBtn, styles.noteSave]}>
+                <Body style={styles.noteSaveText}>Save</Body>
+              </Pressable>
+            </View>
+          </View>
+        ) : null}
       </Card>
 
       {pendingRequests.length > 0 ? (
@@ -340,50 +381,6 @@ export default function PersonDetail() {
         style={styles.requestInfoBtn}>
         <Body style={styles.requestInfoText}>Request updated information</Body>
       </Pressable>
-
-      <Card style={styles.notesCard}>
-        <View style={styles.notesHeader}>
-          <Eyebrow>Notes</Eyebrow>
-          {!editingNote ? (
-            <Pressable
-              onPress={startEditNote}
-              hitSlop={8}
-              accessibilityRole="button"
-              accessibilityLabel={person.contactNote ? 'Edit note' : 'Add note'}>
-              <Body style={styles.notesEdit}>{person.contactNote ? 'Edit' : 'Add'}</Body>
-            </Pressable>
-          ) : null}
-        </View>
-
-        {editingNote ? (
-          <>
-            <TextInput
-              value={noteDraft}
-              onChangeText={setNoteDraft}
-              placeholder="Add a note about this person…"
-              placeholderTextColor={c.faintest}
-              multiline
-              autoFocus
-              textAlignVertical="top"
-              style={styles.notesInput}
-            />
-            <View style={styles.notesActions}>
-              <Pressable onPress={cancelNote} hitSlop={6} style={[styles.noteBtn, styles.noteCancel]}>
-                <Body style={styles.noteCancelText}>Cancel</Body>
-              </Pressable>
-              <Pressable onPress={saveNote} hitSlop={6} style={[styles.noteBtn, styles.noteSave]}>
-                <Body style={styles.noteSaveText}>Save</Body>
-              </Pressable>
-            </View>
-          </>
-        ) : person.contactNote ? (
-          <Body style={styles.notesText}>{person.contactNote}</Body>
-        ) : (
-          <Pressable onPress={startEditNote} hitSlop={6}>
-            <Muted style={styles.notesEmpty}>Add a note</Muted>
-          </Pressable>
-        )}
-      </Card>
 
       <Card style={styles.rhythmCard}>
         <View style={styles.rhythmHeader}>
@@ -640,25 +637,12 @@ const makeStyles = (c: Palette) =>
     borderBottomWidth: 1,
     borderBottomColor: c.borderStrong,
   },
-  notesCard: {
+  // Revealed under the Notes row when it's expanded on tap. Matches the contact
+  // rows' horizontal padding so the editor lines up with the row above it.
+  notesEditor: {
+    paddingHorizontal: 15,
+    paddingBottom: 13,
     gap: 10,
-    marginTop: Spacing.xl,
-  },
-  notesHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  notesEdit: {
-    color: c.accent,
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  notesText: {
-    color: c.ink,
-  },
-  notesEmpty: {
-    fontSize: 13.5,
   },
   notesInput: {
     borderWidth: 1,

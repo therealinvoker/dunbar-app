@@ -1,5 +1,5 @@
 /// <reference types="jest" />
-import { AccessibilityInfo } from 'react-native';
+import { AccessibilityInfo, StyleSheet } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
@@ -34,12 +34,13 @@ jest.mock('expo-router', () => ({
 // Stub the repository entry points the screen and shared hooks call. `mock`-
 // prefixed names are allowed inside the hoisted jest.mock factory.
 const mockSetCircle = jest.fn((_id: string, _circle: string) => Promise.resolve());
+const mockSetNote = jest.fn((_id: string, _note: string) => Promise.resolve());
 jest.mock('@/data/repository', () => ({
   addTouchpoint: jest.fn(),
   hideContact: jest.fn(),
   setCircle: (id: string, circle: string) => mockSetCircle(id, circle),
   setContactDetail: jest.fn(),
-  setNote: jest.fn(),
+  setNote: (id: string, note: string) => mockSetNote(id, note),
   setPersonName: jest.fn(),
   setBirthday: jest.fn(),
   setMailingAddress: jest.fn(),
@@ -223,6 +224,99 @@ describe('PersonDetail touchpoints', () => {
 
     expect(hasText(tree, 'coffee downtown')).toBe(true);
     expect(hasText(tree, 'Calendar')).toBe(false);
+  });
+});
+
+// The Notes field is a tappable row: collapsed it exposes an "Add note" /
+// "Edit note" button, expanded it reveals a "Note" text input.
+const noteRow = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
+  tree.root.findAll(
+    (n) =>
+      (n.props.accessibilityLabel === 'Add note' || n.props.accessibilityLabel === 'Edit note') &&
+      typeof n.props.onPress === 'function',
+  )[0];
+
+const noteInputs = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
+  tree.root.findAll((n) => n.props.accessibilityLabel === 'Note');
+
+describe('PersonDetail notes field', () => {
+  beforeEach(() => {
+    mockSetNote.mockClear();
+    jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    mockPerson.contactNote = undefined;
+  });
+
+  it('should keep the notes editor collapsed by default, showing the Add a note placeholder', () => {
+    const tree = render();
+
+    const editors = noteInputs(tree);
+    const showsPlaceholder = hasText(tree, 'Add a note');
+
+    expect(editors).toHaveLength(0);
+    expect(showsPlaceholder).toBe(true);
+  });
+
+  it('should reveal the notes input when the Notes row is tapped, mirroring Birthday', () => {
+    const tree = render();
+
+    act(() => {
+      noteRow(tree).props.onPress();
+    });
+
+    const editors = noteInputs(tree);
+
+    expect(editors.length).toBeGreaterThan(0);
+  });
+
+  it('should collapse the notes input again when the Notes row is tapped a second time', () => {
+    const tree = render();
+
+    act(() => {
+      noteRow(tree).props.onPress();
+    });
+    act(() => {
+      noteRow(tree).props.onPress();
+    });
+
+    const editors = noteInputs(tree);
+
+    expect(editors).toHaveLength(0);
+  });
+
+  it('should persist the typed note via setNote when Save is tapped', () => {
+    const tree = render();
+
+    act(() => {
+      noteRow(tree).props.onPress();
+    });
+    act(() => {
+      noteInputs(tree)[0].props.onChangeText('Met at the conference');
+    });
+    const saveButton = tree.root
+      .findAll((n) => typeof n.props.onPress === 'function')
+      .find((p) => p.findAll((c) => c.children.includes('Save')).length > 0);
+    act(() => {
+      saveButton!.props.onPress();
+    });
+
+    expect(mockSetNote).toHaveBeenCalledWith('p1', 'Met at the conference');
+  });
+
+  it('should not render a divider line under the Add a note row', () => {
+    const tree = render();
+
+    const notesStyle = StyleSheet.flatten(noteRow(tree).props.style);
+    const birthdayRow = tree.root.findAll(
+      (n) => n.props.accessibilityLabel === 'Add birthday' && typeof n.props.onPress === 'function',
+    )[0];
+    const birthdayStyle = StyleSheet.flatten(birthdayRow.props.style);
+
+    expect(notesStyle.borderTopWidth).toBeUndefined();
+    expect(birthdayStyle.borderTopWidth).toBe(1);
   });
 });
 
