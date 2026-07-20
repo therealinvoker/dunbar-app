@@ -1155,6 +1155,22 @@ export default function Circles() {
                   {(cadenceDays[activeKey] ?? 0) > 0 ? cadenceLabel(cadenceDays[activeKey]) : 'No Rhythm'}
                 </Muted>
               </Pressable>
+              {/* "+ New" add-contact action, rendered as a text button (styled like
+                  "Message all") on the right side of the header, immediately to the
+                  LEFT of "Message all". Always visible here on non-intake pages —
+                  it no longer lives beside the search field, so there's no
+                  hide-while-typing coupling. */}
+              <Pressable
+                onPress={() => {
+                  Keyboard.dismiss();
+                  router.push('/new-contact');
+                }}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel="New contact"
+                style={styles.messageAllBtn}>
+                <Text style={styles.messageAllText}>+ New</Text>
+              </Pressable>
               {(counts[activeKey] ?? 0) > 0 ? (
                 <Pressable
                   onPress={() =>
@@ -1178,11 +1194,13 @@ export default function Circles() {
         </>
       ) : null}
 
-      {/* Cross-circle search + "+" add-contact — a SINGLE global control kept
-          mounted in both the browsing and searching views (a stable sibling), so
-          typing (which flips `searching`) never remounts the field or drops
-          keyboard focus. Hidden on the intake ("New Friends") page: you don't
-          search-from or add-into an inbox, you file its contacts out. */}
+      {/* Cross-circle search — a SINGLE global control kept mounted in both the
+          browsing and searching views (a stable sibling), so typing (which flips
+          `searching`) never remounts the field or drops keyboard focus. The field
+          now spans the full row width, centered with symmetric horizontal margins
+          ("+ New" moved up into the header). Hidden on the intake ("New Friends")
+          page: you don't search-from or add-into an inbox, you file its contacts
+          out. */}
       {!isIntakeActive ? (
         <View style={styles.searchWrap}>
           <View style={[styles.search, isDark ? styles.searchDark : null]}>
@@ -1193,7 +1211,7 @@ export default function Circles() {
               onChangeText={setQuery}
               onFocus={() => setSearchFocused(true)}
               onBlur={() => setSearchFocused(false)}
-              placeholder="Search all circles"
+              placeholder="Search all Contacts"
               placeholderTextColor={styles.searchPlaceholder.color}
               autoCapitalize="none"
               autoCorrect={false}
@@ -1211,25 +1229,6 @@ export default function Circles() {
               </Pressable>
             ) : null}
           </View>
-          {/* Hidden only once the user types the first character (`searching`,
-              i.e. a non-empty query) so the field can expand to full width for
-              typing; focusing an EMPTY field keeps "+ New" in the edge-justified
-              layout, and clearing the query back to empty restores it. */}
-          {!searching ? (
-            <Pressable
-              onPress={() => {
-                Keyboard.dismiss();
-                router.push('/new-contact');
-              }}
-              hitSlop={8}
-              accessibilityRole="button"
-              accessibilityLabel="New contact"
-              style={styles.addBtn}>
-              <Text style={styles.addBtnText} numberOfLines={1}>
-                + New
-              </Text>
-            </Pressable>
-          ) : null}
         </View>
       ) : null}
 
@@ -2238,21 +2237,15 @@ const makeStyles = (c: Palette) =>
     searchWrap: {
       flexDirection: 'row',
       alignItems: 'center',
-      // A clear, fixed middle gap between the left-flush search field and the
-      // right-flush "+ New" button. The field takes all remaining left space
-      // (`search` is `flex: 1`), so it starts at the far-left content edge and the
-      // button sits at the far-right — both lined up with the contact cards below.
-      gap: Spacing.lg,
-      // Deliberately a SMALL screen-edge margin — much narrower than the contact
-      // cards' `edgeWidth` inset (~59px) — so this row spans WIDER than the cards
-      // and pushes the search field to the far-left and "+ New" to the far-right
-      // of the screen (with a small, tasteful margin off the physical edge).
-      paddingHorizontal: Spacing.lg,
+      // The search field is now the row's only child and spans the full width,
+      // centered with symmetric horizontal margins that line up with the header
+      // rows above it ("+ New" moved into the header, so there's no right-hand
+      // button to leave room for).
+      paddingHorizontal: Spacing.xl,
       marginBottom: Spacing.md,
     },
-    // `flex: 1` makes the field fill the row's left space up to the middle gap, so
-    // its left edge sits flush with the cards' left edge. When "+ New" is hidden
-    // (a query is present) it naturally takes the whole freed row for typing room.
+    // `flex: 1` makes the field fill the full row width within the symmetric
+    // `searchWrap` margins, so it reads as a single centered, full-width control.
     search: {
       flex: 1,
       flexDirection: 'row',
@@ -2275,25 +2268,6 @@ const makeStyles = (c: Palette) =>
     //   Bright-dark:    surface #171B22 → field #242B35 (was #343B45)
     searchDark: {
       backgroundColor: c === BrightDarkColors ? '#242B35' : '#33302C',
-    },
-    // A clearly-tappable "+ New" button, the same height as the taller search
-    // field beside it so the pair reads as two balanced controls. Rectangular
-    // with the app's standard button corner radius (`Radius.md`, matching the
-    // shared `Button` component) — not a pill. `gap` in `searchWrap` keeps the
-    // clear space between it and the search input.
-    addBtn: {
-      height: 48,
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'center',
-      paddingHorizontal: Spacing.lg,
-      borderRadius: Radius.md,
-      backgroundColor: c.accent,
-    },
-    addBtnText: {
-      color: c.white,
-      fontSize: 16,
-      fontWeight: '700',
     },
     searchIcon: {
       fontSize: 24,

@@ -203,7 +203,7 @@ function render(): TestRenderer.ReactTestRenderer {
 // circle's cadence + Message-all row (which was lifted out of the pager) and
 // above the contact list, but remains a single always-mounted global control.
 const searchInputs = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
-  tree.root.findAll((n) => n.props.placeholder === 'Search all circles');
+  tree.root.findAll((n) => n.props.placeholder === 'Search all Contacts');
 
 // The lifted-out cadence row shows "No Rhythm" for the active circle when no
 // cadence is stored (the mocked `useCadenceDays` returns `{}`). Finding it
@@ -211,8 +211,9 @@ const searchInputs = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[]
 const cadenceLabels = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
   tree.root.findAll((n) => n.props.children === 'No Rhythm');
 
-// The "+ New" add-contact button carries this accessibility label; it lives beside
-// the search field (right-justified) and is hidden while the search is in use.
+// The "+ New" add-contact button carries this accessibility label; it now lives
+// in the header action row (as a text button, to the left of "Message all"),
+// not beside the search field.
 const addButtons = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
   tree.root.findAll(
     (n) =>
@@ -251,7 +252,7 @@ describe('Circles search bar', () => {
     expect(inputs.length).toBeGreaterThan(0);
   });
 
-  it('should render both the search input and the "+ New" button in the resting (not searching) state', () => {
+  it('should render both the search input and the "+ New" action in the resting (not searching) state', () => {
     mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
 
     const tree = render();
@@ -262,46 +263,35 @@ describe('Circles search bar', () => {
     expect(adds.length).toBeGreaterThan(0);
   });
 
-  it('should KEEP the "+ New" button visible when an empty search field is focused (only typing hides it)', () => {
+  it('should render "+ New" as a header text action immediately to the LEFT of "Message all"', () => {
     mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
 
     const tree = render();
-    const [input] = searchInputs(tree);
+    // In tree (document) order the header action row renders the cadence label,
+    // then "+ New", then "Message all". Assert both actions are present and the
+    // first "+ New" occurrence precedes the first "Message all", proving "+ New"
+    // sits to its left. (Each label yields a composite + host instance, hence
+    // first-occurrence indices rather than an exact array match.)
+    const actionLabels = tree.root
+      .findAll((n) => n.props.children === '+ New' || n.props.children === 'Message all')
+      .map((n) => n.props.children);
+    const addIndex = actionLabels.indexOf('+ New');
+    const messageAllIndex = actionLabels.indexOf('Message all');
 
-    act(() => {
-      input.props.onFocus();
-    });
-
-    const adds = addButtons(tree);
-    const inputs = searchInputs(tree);
-
-    expect(adds.length).toBeGreaterThan(0);
-    expect(inputs.length).toBeGreaterThan(0);
+    expect(addIndex).toBeGreaterThanOrEqual(0);
+    expect(messageAllIndex).toBeGreaterThan(addIndex);
   });
 
-  it('should hide the "+ New" button once the first query character is typed, and restore it when the query is cleared', () => {
+  it('should style "+ New" as a text action using the same styling as "Message all"', () => {
     mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
 
     const tree = render();
-    const [input] = searchInputs(tree);
+    const [addText] = tree.root.findAll((n) => n.props.children === '+ New');
+    const [messageAllText] = tree.root.findAll((n) => n.props.children === 'Message all');
+    const addStyle = StyleSheet.flatten(addText.props.style);
+    const messageAllStyle = StyleSheet.flatten(messageAllText.props.style);
 
-    act(() => {
-      input.props.onChangeText('a');
-    });
-
-    const addsWhileTyping = addButtons(tree);
-    const inputsWhileTyping = searchInputs(tree);
-
-    expect(addsWhileTyping).toHaveLength(0);
-    expect(inputsWhileTyping.length).toBeGreaterThan(0);
-
-    act(() => {
-      input.props.onChangeText('');
-    });
-
-    const addsAfterClear = addButtons(tree);
-
-    expect(addsAfterClear.length).toBeGreaterThan(0);
+    expect(addStyle).toEqual(messageAllStyle);
   });
 });
 
