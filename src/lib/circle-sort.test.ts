@@ -1,5 +1,12 @@
 /// <reference types="jest" />
-import { assignCirclesByQuota, CIRCLE_QUOTA, type QuotaPerson } from './circle-sort';
+import type { CircleKey } from '@/constants/theme';
+
+import {
+  assignCirclesByQuota,
+  CIRCLE_QUOTA,
+  type QuotaPerson,
+  shouldRunCircleRescue,
+} from './circle-sort';
 
 /** Build `count` unlocked network people with descending scores (p0 highest). */
 function makePeople(count: number): QuotaPerson[] {
@@ -117,5 +124,42 @@ describe('assignCirclesByQuota', () => {
     const result = assignCirclesByQuota([]);
 
     expect(result.size).toBe(0);
+  });
+});
+
+describe('shouldRunCircleRescue', () => {
+  it('should NOT run when there is nobody in the quota pool', () => {
+    expect(shouldRunCircleRescue(false, [])).toBe(false);
+    expect(shouldRunCircleRescue(true, [])).toBe(false);
+  });
+
+  it('should run when the quota sort has never run and people exist (the original one-time rescue)', () => {
+    const result = shouldRunCircleRescue(false, ['network', 'network']);
+
+    expect(result).toBe(true);
+  });
+
+  it('should run even when the flag is ALREADY set but everyone is stranded in Network (bad state)', () => {
+    // The core fix: a prematurely-set flag must not block repair of a stranded
+    // install where nobody was placed into a real ring.
+    const result = shouldRunCircleRescue(true, ['network', 'network', 'network']);
+
+    expect(result).toBe(true);
+  });
+
+  it('should NOT run on a healthy sorted install with people in real rings (no re-shuffle)', () => {
+    const result = shouldRunCircleRescue(true, ['close', 'friends', 'network', 'acquaintances']);
+
+    expect(result).toBe(false);
+  });
+
+  it('should NOT re-run when the flag is set and even a single person sits in a real ring', () => {
+    const result = shouldRunCircleRescue(true, ['network', 'network', 'close']);
+
+    expect(result).toBe(false);
+  });
+
+  it('should honor a custom terminal key', () => {
+    expect(shouldRunCircleRescue(true, ['zzz', 'zzz'] as CircleKey[], 'zzz' as CircleKey)).toBe(true);
   });
 });

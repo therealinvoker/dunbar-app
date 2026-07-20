@@ -101,3 +101,31 @@ export function assignCirclesByQuota(
   });
   return result;
 }
+
+/**
+ * Whether the one-time foreground circle-sort rescue should run.
+ *
+ * It runs when the quota sort has never run on this install (`alreadySorted`
+ * false) OR — crucially — even if the one-time flag was ALREADY set (possibly
+ * prematurely, e.g. an early first-import sort, or people that later aged out of
+ * the intake circle into Network), whenever a stranded state is DETECTABLE:
+ * there ARE people the quota sort is responsible for (the unlocked, non-reserved
+ * pool) yet every one of them sits in the terminal "Network" circle — i.e.
+ * nobody was placed into a real ranked ring, which is exactly what empties the
+ * Today feed.
+ *
+ * `poolCircles` are the current circle keys of the QUOTA POOL ONLY (unlocked and
+ * not in a reserved circle). A healthy quota-sorted install always has people in
+ * real rings (ranks 1–20 → Close, etc.), so "every pool member in Network" can
+ * only mean an unsorted/stranded install — never a re-shuffle of a healthy one.
+ */
+export function shouldRunCircleRescue(
+  alreadySorted: boolean,
+  poolCircles: readonly CircleKey[],
+  terminalKey: CircleKey = 'network',
+): boolean {
+  if (poolCircles.length === 0) return false; // nobody for the quota sort to place
+  if (!alreadySorted) return true; // never sorted → run the one-time rescue
+  // Flag was set, but detect the stranded bad state: everyone still in Network.
+  return poolCircles.every((c) => c === terminalKey);
+}

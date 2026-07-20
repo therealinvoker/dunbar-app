@@ -27,7 +27,7 @@ import { usePeople, useTodayData } from '@/hooks/use-dunbar-data';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { ASSISTANT_INTRO_BODY, ASSISTANT_INTRO_TITLE } from '@/lib/assistant-intro';
 import { isReachedOutToday } from '@/lib/format';
-import { isNetworkBlendCandidate, rhythmIntervalDays, selectReconnectFeed } from '@/lib/rhythm';
+import { isSignalBlendCandidate, rhythmIntervalDays, selectReconnectFeed } from '@/lib/rhythm';
 
 /** Horizontal travel / velocity thresholds for committing a page flip. */
 const FLING_VELOCITY = 600;
@@ -280,12 +280,28 @@ export default function Today() {
     [dailyIds, liveById, actionedIds, baselineReached],
   );
 
+  // Whether the frozen reconnect order is the always-surface FALLBACK set — i.e.
+  // nobody in it has a real cadence or clears the signal blend (an install still
+  // stranded with everyone on the "Never" Network circle). In that state we must
+  // trust the frozen order wholesale; the per-person cadence check below would
+  // otherwise re-empty the feed the fallback exists to fill.
+  const feedFallback = useMemo(() => {
+    // eslint-disable-next-line react-hooks/refs -- feedOrder derives from the frozen reconnect-order ref, memoized by value
+    if (feedOrder.length === 0) return false;
+    // eslint-disable-next-line react-hooks/refs -- feedOrder derives from the frozen reconnect-order ref, memoized by value
+    return !feedOrder.some((id) => {
+      const live = liveById.get(id);
+      return !!live && (rhythmIntervalDays(live) > 0 || isSignalBlendCandidate(live));
+    });
+  }, [feedOrder, liveById]);
+
   // The infinite "reconnect feed" revealed past the caught-up card: the frozen
   // order minus today's nudges, anyone actioned this session, and anyone since
   // deleted. Also live-exclude anyone now on a "Never" rhythm (interval <= 0),
   // e.g. just moved to Network, since the frozen order can't reflect that shift —
-  // EXCEPT top-score Network people, who are intentionally blended into the feed
-  // as reconnect candidates despite that "Never" cadence (see selectReconnectFeed).
+  // EXCEPT high-signal blend people, who are intentionally kept as reconnect
+  // candidates despite that "Never" cadence (see selectReconnectFeed) — and
+  // EXCEPT when the whole feed is the stranded-install fallback set.
   const feedEligibleIds = useMemo(
     () =>
       // eslint-disable-next-line react-hooks/refs -- feedOrder derives from the frozen reconnect-order ref, memoized by value
@@ -296,10 +312,10 @@ export default function Today() {
           !actionedIds.has(id) &&
           !baselineReached.has(id) &&
           !!live &&
-          (rhythmIntervalDays(live) > 0 || isNetworkBlendCandidate(live))
+          (feedFallback || rhythmIntervalDays(live) > 0 || isSignalBlendCandidate(live))
         );
       }),
-    [feedOrder, dailyExclude, actionedIds, liveById, baselineReached],
+    [feedOrder, dailyExclude, actionedIds, liveById, baselineReached, feedFallback],
   );
 
   // How many feed cards are currently in the deck; grows just-in-time as the

@@ -53,7 +53,11 @@ import {
   selectNudges,
 } from '@/lib/rhythm';
 import { BUILTIN_CIRCLES, INTAKE_CIRCLE_KEY, orderedKeys, TERMINAL_CIRCLE_KEY } from '@/lib/circles';
-import { assignCirclesByQuota } from '@/lib/circle-sort';
+import {
+  assignCirclesByQuota,
+  QUOTA_RESERVED_CIRCLES,
+  shouldRunCircleRescue,
+} from '@/lib/circle-sort';
 import { isRecentlyUpdated, selectNewAndUpdatedMembers } from '@/lib/new-and-updated';
 import { selectAgedOutNewPeople } from '@/lib/new-circle-ageout';
 import type { InteractionPerson, InteractionRow } from '@/lib/top-interactions';
@@ -2947,24 +2951,36 @@ export async function resortCirclesByQuota(): Promise<number> {
  * the intake "New" circle into Network, etc.) and migrates pre-existing installs
  * onto the quota model.
  *
- * Idempotent and design-safe: gated on the {@link QUOTA_SORTED_KEY} flag so it
- * fires at most once, never re-shuffling circles on subsequent foregrounds and
- * never overriding a user's explicit "Not now" on the new-source re-sort prompt.
- * Best-effort: any failure is swallowed so it never disrupts launch.
+ * Robust + design-safe: normally gated on the {@link QUOTA_SORTED_KEY} flag so it
+ * fires at most once. BUT the flag alone is not enough — it may have been set
+ * prematurely (an early first-import sort) or people may have landed in Network
+ * AFTER it was set (e.g. intake contacts aged out into Network), leaving an
+ * install stranded with the flag ON and the Today feed empty. So instead of a
+ * pure one-time flag it also detects the actual bad state: if the quota pool
+ * (unlocked, non-reserved people) is non-empty yet EVERY member sits in the
+ * terminal "Network" circle, nobody was placed into a real ring and we re-run
+ * the sort to repair it (see {@link shouldRunCircleRescue}). A healthy sorted
+ * install (people in real rings) is never re-shuffled, and a user's explicit
+ * "Not now" on the new-source prompt is still honored (their circles are sorted,
+ * not stranded). Best-effort: any failure is swallowed so it never disrupts
+ * launch.
  */
 export async function ensureCirclesSorted(): Promise<void> {
   if (!db) return;
   try {
-    const alreadySorted = await getSetting(QUOTA_SORTED_KEY);
-    if (alreadySorted) return;
-    const anyPeople =
-      db
-        .select({ id: schema.people.id })
-        .from(schema.people)
-        .where(eq(schema.people.hidden, 0))
-        .limit(1)
-        .all().length > 0;
-    if (!anyPeople) return;
+    const alreadySorted = !!(await getSetting(QUOTA_SORTED_KEY));
+    // The quota pool: unlocked, non-hidden people, minus the reserved circles
+    // (`inner` ring + `new` intake) the sort never touches — the same pool
+    // `resortCirclesByQuota` / `assignCirclesByQuota` are responsible for.
+    const reserved = new Set<CircleKey>(QUOTA_RESERVED_CIRCLES);
+    const poolCircles = db
+      .select({ circle: schema.people.circle })
+      .from(schema.people)
+      .where(and(eq(schema.people.hidden, 0), eq(schema.people.circleLocked, 0)))
+      .all()
+      .map((r) => r.circle)
+      .filter((c) => !reserved.has(c));
+    if (!shouldRunCircleRescue(alreadySorted, poolCircles, TERMINAL_CIRCLE_KEY)) return;
     await resortCirclesByQuota();
   } catch {
     // Best-effort background maintenance — never surface an error here.

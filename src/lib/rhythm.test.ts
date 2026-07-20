@@ -3,11 +3,11 @@ import {
   driftingCount,
   isCadenceSatisfied,
   isDrifting,
-  isNetworkBlendCandidate,
-  NETWORK_BLEND_MIN_SCORE,
+  isSignalBlendCandidate,
   selectDrifting,
   selectNudges,
   selectReconnectFeed,
+  SIGNAL_BLEND_MIN_SCORE,
 } from './rhythm';
 
 // A drifting person is due (>= 0.85 progress) or overdue (>= 1). With an
@@ -254,6 +254,42 @@ describe('selectReconnectFeed', () => {
 
     expect(result.map((p) => p.id)).toEqual(['overdue-real']);
   });
+
+  it('should always surface a set (top-ranked by score) when nobody clears the cadence/blend bar', () => {
+    // The stranded-install regression: EVERYONE is on a "Never" cadence with a
+    // modest score (below the blend line), so the normal tiers select nobody.
+    // The fallback must still surface people — ordered by score — so Today isn't
+    // empty while contacts exist.
+    const stranded = [
+      { id: 'lo', circle: 'network' as const, cadence: 'Yearly' as const, lastContactDays: 30, intervalDays: 0, hasRealContact: true, score: 5 },
+      { id: 'hi', circle: 'network' as const, cadence: 'Yearly' as const, lastContactDays: 30, intervalDays: 0, hasRealContact: true, score: 25 },
+      { id: 'mid', circle: 'network' as const, cadence: 'Yearly' as const, lastContactDays: 30, intervalDays: 0, hasRealContact: true, score: 15 },
+    ];
+
+    const result = selectReconnectFeed(stranded);
+
+    expect(result.map((p) => p.id)).toEqual(['hi', 'mid', 'lo']);
+  });
+
+  it('should exclude the intake ("new") circle from the always-surface fallback', () => {
+    const stranded = [
+      { id: 'net', circle: 'network' as const, cadence: 'Yearly' as const, lastContactDays: 30, intervalDays: 0, hasRealContact: true, score: 5 },
+      { id: 'intake', circle: 'new' as const, cadence: 'Yearly' as const, lastContactDays: 30, intervalDays: 0, hasRealContact: false, score: 99 },
+    ];
+
+    const result = selectReconnectFeed(stranded);
+
+    expect(result.map((p) => p.id)).toEqual(['net']);
+  });
+
+  it('should NOT use the fallback when at least one real-circle person is eligible', () => {
+    // A single real-circle person makes the tiers non-empty, so low-signal Never
+    // people stay out (no fallback, no noise).
+    const lowNetwork = { id: 'net-low', circle: 'network' as const, cadence: 'Yearly' as const, lastContactDays: 30, intervalDays: 0, hasRealContact: true, score: 5 };
+    const result = selectReconnectFeed([overdueReal, lowNetwork]);
+
+    expect(result.map((p) => p.id)).toEqual(['overdue-real']);
+  });
 });
 
 // Network-circle people are on a "Never" cadence (interval 0) so they'd normally
@@ -274,37 +310,46 @@ const strongNetwork = { ...topNetwork, id: 'strong-network', score: 60 };
 const weakNetwork = { ...topNetwork, id: 'weak-network', score: 10 };
 const zeroNetwork = { ...topNetwork, id: 'zero-network', score: 0 };
 
-describe('isNetworkBlendCandidate', () => {
-  it('should be true for a Network person at or above the blend threshold', () => {
-    const atThreshold = { ...topNetwork, score: NETWORK_BLEND_MIN_SCORE };
+describe('isSignalBlendCandidate', () => {
+  it('should be true for a Never-cadence person at or above the blend threshold', () => {
+    const atThreshold = { ...topNetwork, score: SIGNAL_BLEND_MIN_SCORE };
 
-    const result = isNetworkBlendCandidate(atThreshold);
+    const result = isSignalBlendCandidate(atThreshold);
 
     expect(result).toBe(true);
   });
 
-  it('should be false for a Network person below the blend threshold', () => {
-    const belowThreshold = { ...topNetwork, score: NETWORK_BLEND_MIN_SCORE - 1 };
+  it('should be false for a Never-cadence person below the blend threshold', () => {
+    const belowThreshold = { ...topNetwork, score: SIGNAL_BLEND_MIN_SCORE - 1 };
 
-    const result = isNetworkBlendCandidate(belowThreshold);
+    const result = isSignalBlendCandidate(belowThreshold);
 
     expect(result).toBe(false);
   });
 
-  it('should be false for a high-score person in a non-Network circle', () => {
-    const result = isNetworkBlendCandidate({ circle: 'friends', score: 100 });
+  it('should be false for a high-score person on a REAL cadence (interval > 0)', () => {
+    // Real-cadence people are already feed-eligible on their own; the blend never
+    // reclassifies them out of their rhythm-based ordering.
+    const result = isSignalBlendCandidate({ circle: 'friends', score: 100, intervalDays: 90 });
 
     expect(result).toBe(false);
+  });
+
+  it('should be true for a high-score person on any custom "Never" circle (not just Network)', () => {
+    // Blended by SIGNAL, not the Network circle key.
+    const result = isSignalBlendCandidate({ circle: 'custom_x' as never, score: 100, intervalDays: 0 });
+
+    expect(result).toBe(true);
   });
 
   it('should be false for the intake ("new") circle even with a high score', () => {
-    const result = isNetworkBlendCandidate({ circle: 'new', score: 100 });
+    const result = isSignalBlendCandidate({ circle: 'new', score: 100, intervalDays: 0 });
 
     expect(result).toBe(false);
   });
 
   it('should treat a missing score as 0 (below threshold)', () => {
-    const result = isNetworkBlendCandidate({ circle: 'network' });
+    const result = isSignalBlendCandidate({ circle: 'network', intervalDays: 0 });
 
     expect(result).toBe(false);
   });
