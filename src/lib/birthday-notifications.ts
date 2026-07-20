@@ -20,6 +20,9 @@ import { getSetting, listBirthdayPeople } from '@/data/repository';
 import { buildBirthdaysNotification } from '@/lib/birthday-copy';
 import {
   BIRTHDAY_DEFAULT_HOUR,
+  BIRTHDAY_ENABLED_SETTING,
+  BIRTHDAY_HOUR_SETTING,
+  BIRTHDAY_SCOPE_SETTING,
   type BirthdaySettings,
   groupUpcomingBirthdaysByDay,
   isBirthdayEnabled,
@@ -41,10 +44,13 @@ const TASK_NAME = 'dunbar-birthday-sync';
 /** Birthdays move slowly; waking a couple times a day to advance the window is plenty. */
 const BACKGROUND_INTERVAL_MIN = 720;
 
-/** Settings keys backing the Birthday reminders preferences. */
-export const BIRTHDAY_ENABLED_SETTING = 'birthday_reminders_enabled';
-export const BIRTHDAY_HOUR_SETTING = 'birthday_reminder_hour';
-export const BIRTHDAY_SCOPE_SETTING = 'birthday_scope';
+/**
+ * Settings keys backing the Birthday reminders preferences. The canonical
+ * definitions now live in the pure `@/lib/birthdays` module (so non-notification
+ * surfaces can read the same gate without pulling in the native scheduler);
+ * re-exported here so existing callers keep importing them from this module.
+ */
+export { BIRTHDAY_ENABLED_SETTING, BIRTHDAY_HOUR_SETTING, BIRTHDAY_SCOPE_SETTING };
 
 /** Read + normalise the persisted birthday-reminder settings. */
 export async function readBirthdaySettings(): Promise<BirthdaySettings> {

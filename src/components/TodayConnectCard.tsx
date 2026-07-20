@@ -50,6 +50,13 @@ type Props = {
    * one-way transition, so this never toggles back to false for a live card.
    */
   celebrating?: boolean;
+  /**
+   * When true the card wears a "🎂 Birthday today" badge (the Today rhythm deck
+   * sets this for its leading birthday cards). Purely a presentation hint — the
+   * same reach-out actions are used, so a birthday wish flows through the normal
+   * Text / Call / Email launcher.
+   */
+  birthdayToday?: boolean;
 };
 
 /**
@@ -63,6 +70,7 @@ export const TodayConnectCard = memo(function TodayConnectCard({
   onReached,
   onSkip,
   celebrating = false,
+  birthdayToday = false,
 }: Props) {
   const styles = useThemedStyles(makeStyles);
   const router = useRouter();
@@ -112,6 +120,9 @@ export const TodayConnectCard = memo(function TodayConnectCard({
   return (
     <Animated.View style={cardAnimStyle}>
       <Card style={styles.card}>
+        {birthdayToday ? (
+          <Pill label="🎂 Birthday today" tone="accent" style={styles.birthdayPill} />
+        ) : null}
         <View style={styles.top}>
           <Pressable
             style={styles.identity}
@@ -243,6 +254,7 @@ export const TodayConnectCard = memo(function TodayConnectCard({
   a.person.email === b.person.email &&
   a.person.channelLabel === b.person.channelLabel &&
   a.celebrating === b.celebrating &&
+  a.birthdayToday === b.birthdayToday &&
   (a.onSkip == null) === (b.onSkip == null));
 
 const makeStyles = (c: Palette) =>
@@ -251,6 +263,10 @@ const makeStyles = (c: Palette) =>
       gap: 14,
       paddingVertical: Spacing.xl,
       paddingHorizontal: Spacing.xl,
+    },
+    // Leading badge for a birthday-today card; centered above the identity block.
+    birthdayPill: {
+      alignSelf: 'center',
     },
     top: {
       alignItems: 'center',

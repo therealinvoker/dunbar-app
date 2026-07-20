@@ -76,6 +76,29 @@ describe('TodayConnectCard', () => {
     expect(json).not.toContain('Reached out');
   });
 
+  it('should wear a "Birthday today" badge when birthdayToday is set, keeping the reach-out actions', () => {
+    const tree = render(
+      <TodayConnectCard person={person} birthdayToday onReached={jest.fn()} onSkip={jest.fn()} />,
+    );
+
+    const json = JSON.stringify(tree.toJSON());
+
+    expect(json).toContain('Birthday today');
+    expect(json).toContain('Text');
+    expect(json).toContain('Call');
+    expect(json).toContain('Email');
+  });
+
+  it('should not show the birthday badge by default', () => {
+    const tree = render(
+      <TodayConnectCard person={person} onReached={jest.fn()} onSkip={jest.fn()} />,
+    );
+
+    const json = JSON.stringify(tree.toJSON());
+
+    expect(json).not.toContain('Birthday today');
+  });
+
   it('should swap the actions for a "Reached out ✓" confirmation when celebrating', () => {
     const tree = render(
       <TodayConnectCard person={person} celebrating onReached={jest.fn()} onSkip={jest.fn()} />,

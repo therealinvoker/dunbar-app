@@ -23,8 +23,17 @@ import { type Palette, Spacing } from '@/constants/theme';
 import { recordSkip } from '@/data/repository';
 import type { Person } from '@/data/types';
 import { useAssistant } from '@/hooks/use-assistant';
-import { usePeople, useTodayData } from '@/hooks/use-dunbar-data';
+import { usePeople, useSetting, useTodayData } from '@/hooks/use-dunbar-data';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
+import {
+  BIRTHDAY_DEFAULT_HOUR,
+  BIRTHDAY_ENABLED_SETTING,
+  BIRTHDAY_SCOPE_SETTING,
+  type BirthdayScope,
+  isBirthdayEnabled,
+  parseScope,
+  selectBirthdaysToday,
+} from '@/lib/birthdays';
 import { isReachedOutToday } from '@/lib/format';
 import { rhythmIntervalDays, selectFeedEligibleIds, selectReconnectFeed } from '@/lib/rhythm';
 
@@ -45,6 +54,13 @@ const RENDER_WINDOW = 2;
  */
 const MAX_DOTS = 7;
 
+/**
+ * Max birthday cards to lead the daily deck with. Birthdays are date-critical
+ * (only valid today) so they bypass the normal ~3/day nudge cap, but this keeps
+ * a user with an unusually crowded birthday day from flooding the whole deck.
+ */
+const BIRTHDAY_DECK_CAP = 6;
+
 const EMPTY: ReadonlySet<string> = new Set();
 const NO_IDS: string[] = [];
 
@@ -61,8 +77,34 @@ function dayKey(): string {
   return new Date().toDateString();
 }
 
+/**
+ * The ids of people whose birthday is TODAY and who clear the Settings ▸
+ * Birthdays gate (enabled + in-scope circle). Kept as a module-level helper so
+ * the "now" read stays out of the render body (mirrors `dayKey`), and the pure
+ * `selectBirthdaysToday` decides scope/enable/today-match. Returns the shared
+ * empty set when nothing qualifies so callers can keep a stable reference.
+ */
+function birthdayTodayIdSet(
+  people: Person[],
+  enabled: boolean,
+  scope: BirthdayScope,
+): ReadonlySet<string> {
+  if (!enabled || people.length === 0) return EMPTY;
+  const candidates = people.flatMap((p) =>
+    p.birthday
+      ? [{ id: p.id, name: p.name, circle: p.circle, month: p.birthday.month, day: p.birthday.day }]
+      : [],
+  );
+  const matches = selectBirthdaysToday(
+    candidates,
+    { enabled, hour: BIRTHDAY_DEFAULT_HOUR, scope },
+    Date.now(),
+  );
+  return matches.length > 0 ? new Set(matches.map((b) => b.id)) : EMPTY;
+}
+
 type DeckItem =
-  | { key: string; kind: 'person'; person: Person }
+  | { key: string; kind: 'person'; person: Person; birthday?: boolean }
   | { key: 'caught-up'; kind: 'caughtUp' }
   | { key: 'all-done'; kind: 'end' };
 
@@ -153,6 +195,13 @@ export default function Today() {
   const { width: W } = useWindowDimensions();
   const { nudges } = useTodayData();
   const allPeople = usePeople();
+  // Settings ▸ Birthdays gate for the leading birthday cards: the master enable
+  // (default ON) and the per-circle scope, read reactively so toggling the
+  // setting updates the deck live. The reminder HOUR is irrelevant here — a
+  // birthday reads as "today" all day — so we pass the default to satisfy the
+  // shared `BirthdaySettings` shape without affecting the today-match.
+  const birthdayEnabled = isBirthdayEnabled(useSetting(BIRTHDAY_ENABLED_SETTING));
+  const birthdayScope = parseScope(useSetting(BIRTHDAY_SCOPE_SETTING));
   // The Assistant launcher for the Today "Get started" card. The card body IS
   // the explanation, so open in normal (circle) mode and skip the intro sheet
   // (it still records the intro as seen for the other surfaces).
@@ -168,6 +217,18 @@ export default function Today() {
   }, [allPeople]);
 
   const today = dayKey();
+
+  // Ids of people whose birthday is TODAY and who clear the Settings ▸ Birthdays
+  // gate (enabled + in-scope circle). Recomputed on a real data change, a
+  // settings change, or a calendar-day rollover (`today` in the deps). These
+  // date-critical people lead the daily deck and bypass the ~3/day nudge cap.
+  const birthdayTodayIds = useMemo(
+    () => birthdayTodayIdSet(allPeople, birthdayEnabled, birthdayScope),
+    // `today` (the calendar-day key) is a deliberate dep so the birthday set
+    // recomputes at midnight rollover even though `allPeople` is unchanged.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [allPeople, birthdayEnabled, birthdayScope, today],
+  );
 
   // Freeze the day's nudge ids so logging a touchpoint (which pushes a person
   // back "in rhythm") or changing a circle doesn't re-filter the daily cards out
@@ -340,9 +401,28 @@ export default function Today() {
             !!p &&
             !actionedIds.has(p.id) &&
             !baselineReached.has(p.id) &&
+            // A birthday-today person leads the deck as a birthday card, so drop
+            // them here to avoid a duplicate normal nudge card for the same id.
+            !birthdayTodayIds.has(p.id) &&
             rhythmIntervalDays(p) > 0,
         ),
-    [dailyIds, liveById, actionedIds, baselineReached],
+    [dailyIds, liveById, actionedIds, baselineReached, birthdayTodayIds],
+  );
+
+  // Today's birthday cards: the in-scope birthday-today people, hydrated live,
+  // minus anyone actioned this session or already reached out to at load (the
+  // baseline). Unlike `remainingDaily` these are NOT filtered by rhythm interval
+  // — a birthday matters regardless of cadence (even "Never") — and they lead
+  // the deck. Capped so an unusually crowded birthday day can't flood it.
+  const birthdayPeople = useMemo(
+    () =>
+      [...birthdayTodayIds]
+        .map((id) => liveById.get(id))
+        .filter(
+          (p): p is Person => !!p && !actionedIds.has(p.id) && !baselineReached.has(p.id),
+        )
+        .slice(0, BIRTHDAY_DECK_CAP),
+    [birthdayTodayIds, liveById, actionedIds, baselineReached],
   );
 
   // The infinite "reconnect feed" revealed past the caught-up card: the frozen
@@ -354,11 +434,18 @@ export default function Today() {
   // guarantees the feed never sits empty while eligible people exist: it trusts
   // the whole order when it's the stranded-install fallback set, and relaxes the
   // already-reached-today baseline if that exclusion alone would empty the feed.
+  // Today's nudges AND today's birthday people are both shown on the LEFT of the
+  // caught-up card, so exclude both from the reconnect feed to prevent a birthday
+  // person appearing twice (a leading birthday card AND a reconnect card).
+  const dailyExcludeWithBirthdays = useMemo(
+    () => (birthdayTodayIds.size === 0 ? dailyExclude : new Set([...dailyExclude, ...birthdayTodayIds])),
+    [dailyExclude, birthdayTodayIds],
+  );
   const feedEligibleIds = useMemo(
     () =>
       // eslint-disable-next-line react-hooks/refs -- feedOrder derives from the frozen reconnect-order ref, memoized by value
-      selectFeedEligibleIds(feedOrder, liveById, dailyExclude, actionedIds, baselineReached),
-    [feedOrder, dailyExclude, actionedIds, liveById, baselineReached],
+      selectFeedEligibleIds(feedOrder, liveById, dailyExcludeWithBirthdays, actionedIds, baselineReached),
+    [feedOrder, dailyExcludeWithBirthdays, actionedIds, liveById, baselineReached],
   );
 
   // How many feed cards are currently in the deck; grows just-in-time as the
@@ -384,6 +471,13 @@ export default function Today() {
   // success+fade. Once celebrating, they fall out of this list (no re-trigger).
   const pendingCelebration = useMemo(() => {
     const ids: string[] = [];
+    // Birthday cards lead the deck and celebrate/retire exactly like daily cards;
+    // they already exclude the pre-load baseline, so no extra guard is needed.
+    for (const p of birthdayPeople) {
+      if (!celebratingIds.has(p.id) && isReachedOutToday(p.lastContactAt, p.hasRealContact)) {
+        ids.push(p.id);
+      }
+    }
     for (const p of remainingDaily) {
       if (!celebratingIds.has(p.id) && isReachedOutToday(p.lastContactAt, p.hasRealContact)) {
         ids.push(p.id);
@@ -403,7 +497,7 @@ export default function Today() {
       }
     }
     return ids;
-  }, [remainingDaily, feedVisible, celebratingIds, baselineReached]);
+  }, [birthdayPeople, remainingDaily, feedVisible, celebratingIds, baselineReached]);
 
   useEffect(() => {
     for (const id of pendingCelebration) startCelebration(id);
@@ -422,7 +516,16 @@ export default function Today() {
   //  • EMPTY daily run ("all caught up") — the merged caught-up card leads
   //    (page 0) and the pages immediately to its right are the reconnect people,
   //    already tier-sorted so the high-signal cards lead the feed.
-  const dailyEmpty = remainingDaily.length === 0;
+  // The LEFT-of-caught-up daily run: today's birthday cards LEAD (date-critical),
+  // then the normal daily nudges. Birthday ids are already removed from
+  // `remainingDaily`, so nobody appears twice.
+  const leftItems: DeckItem[] = [
+    ...birthdayPeople.map(
+      (person): DeckItem => ({ key: person.id, kind: 'person', person, birthday: true }),
+    ),
+    ...remainingDaily.map((person): DeckItem => ({ key: person.id, kind: 'person', person })),
+  ];
+  const dailyEmpty = leftItems.length === 0;
   const caughtUpItem: DeckItem = { key: 'caught-up', kind: 'caughtUp' };
   const feedItems = feedVisible.map(
     (person): DeckItem => ({ key: person.id, kind: 'person', person }),
@@ -433,13 +536,9 @@ export default function Today() {
     deck = [caughtUpItem, ...feedItems];
     caughtUpIndex = 0;
   } else {
-    deck = [
-      ...remainingDaily.map((person): DeckItem => ({ key: person.id, kind: 'person', person })),
-      caughtUpItem,
-      ...feedItems,
-    ];
-    // The merged caught-up card follows the daily run.
-    caughtUpIndex = remainingDaily.length;
+    deck = [...leftItems, caughtUpItem, ...feedItems];
+    // The merged caught-up card follows the full daily run (birthdays + nudges).
+    caughtUpIndex = leftItems.length;
   }
   if (feedExhausted) deck.push({ key: 'all-done', kind: 'end' });
   const N = deck.length;
@@ -579,14 +678,16 @@ export default function Today() {
     setFeedCount(FEED_BATCH);
     // First reconnect-feed card: it sits directly after the merged caught-up
     // card, so one past its index — index 1 when the daily deck is empty
-    // (caught-up leads), otherwise one past the daily run.
-    const firstFeedPage = remainingDaily.length === 0 ? 1 : remainingDaily.length + 1;
+    // (caught-up leads), otherwise one past the full daily run (birthday cards +
+    // normal nudges).
+    const leftCount = birthdayPeople.length + remainingDaily.length;
+    const firstFeedPage = leftCount === 0 ? 1 : leftCount + 1;
     setPage(firstFeedPage);
     // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
     reportedPage.value = firstFeedPage;
     // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
     tx.value = withTiming(-firstFeedPage * W, { duration: 240 });
-  }, [dailyExclude, today, remainingDaily.length, reportedPage, tx, W]);
+  }, [dailyExclude, today, birthdayPeople.length, remainingDaily.length, reportedPage, tx, W]);
 
   // Programmatically advance the pager to a target page — powers the merged
   // caught-up card's "swipe to find more friends" CTA, which jumps the user
@@ -612,7 +713,7 @@ export default function Today() {
           Friendships to nourish <DisplayEm>today</DisplayEm>
         </Display>
         <Muted style={styles.subhead}>
-          {remainingDaily.length > 0
+          {!dailyEmpty
             ? 'Swipe through your daily connects — a quick note is plenty.'
             : "You're all caught up — swipe left to meet a new friend."}
         </Muted>
@@ -630,6 +731,7 @@ export default function Today() {
                     <TodayConnectCard
                       person={item.person}
                       celebrating={celebratingIds.has(item.person.id)}
+                      birthdayToday={item.birthday}
                       onReached={() => startCelebration(item.person.id)}
                       onSkip={() => skipPerson(item.person.id)}
                     />

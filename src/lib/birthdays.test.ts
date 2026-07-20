@@ -12,6 +12,7 @@ import {
   nextBirthdayOccurrence,
   parseScope,
   selectBirthdayBackfillUpdates,
+  selectBirthdaysToday,
   selectUpcomingBirthdayContacts,
   selectUpcomingBirthdays,
   serializeScope,
@@ -350,6 +351,66 @@ describe('selectUpcomingBirthdayContacts', () => {
 
     expect(result).toHaveLength(1);
     expect(result[0].daysUntil).toBe(27); // Feb 1 → Feb 28
+  });
+});
+
+describe('selectBirthdaysToday', () => {
+  // June 15, 2025 at noon local — the default `person` (month 6, day 15) is today.
+  const now = new Date(2025, 5, 15, 12, 0, 0).getTime();
+
+  it('should return in-scope people whose birthday is today when enabled', () => {
+    const people = [person({ id: 'today', month: 6, day: 15 })];
+
+    const result = selectBirthdaysToday(people, settings(), now);
+
+    expect(result.map((p) => p.id)).toEqual(['today']);
+  });
+
+  it('should return nothing when the feature is disabled (the master gate is off)', () => {
+    const people = [person({ id: 'today', month: 6, day: 15 })];
+
+    const result = selectBirthdaysToday(people, settings({ enabled: false }), now);
+
+    expect(result).toEqual([]);
+  });
+
+  it("should exclude a person whose circle is turned off in the scope", () => {
+    const people = [person({ id: 'today', circle: 'inner', month: 6, day: 15 })];
+
+    const result = selectBirthdaysToday(people, settings({ scope: { inner: false } }), now);
+
+    expect(result).toEqual([]);
+  });
+
+  it('should exclude people whose birthday is not today', () => {
+    const people = [
+      person({ id: 'today', month: 6, day: 15 }),
+      person({ id: 'tomorrow', month: 6, day: 16 }),
+    ];
+
+    const result = selectBirthdaysToday(people, settings(), now);
+
+    expect(result.map((p) => p.id)).toEqual(['today']);
+  });
+
+  it('should skip invalid birthdays and de-duplicate by id', () => {
+    const people = [
+      person({ id: 'bad', month: 0, day: 0 }),
+      person({ id: 'today', month: 6, day: 15 }),
+      person({ id: 'today', month: 6, day: 15 }),
+    ];
+
+    const result = selectBirthdaysToday(people, settings(), now);
+
+    expect(result.map((p) => p.id)).toEqual(['today']);
+  });
+
+  it('should treat a Feb 29 birthday as today on Feb 28 of a non-leap year', () => {
+    const feb28 = new Date(2027, 1, 28, 12, 0, 0).getTime(); // Feb 28, 2027 (non-leap)
+
+    const result = selectBirthdaysToday([person({ id: 'leap', month: 2, day: 29 })], settings(), feb28);
+
+    expect(result.map((p) => p.id)).toEqual(['leap']);
   });
 });
 

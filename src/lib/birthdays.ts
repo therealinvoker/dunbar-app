@@ -47,6 +47,17 @@ export type BirthdaySettings = {
   scope: BirthdayScope;
 };
 
+/**
+ * Settings keys backing the Birthday reminder preferences (Settings ▸
+ * Notifications ▸ Birthdays). Defined here in the pure module so non-notification
+ * surfaces (e.g. the Today rhythm deck) can read the same enable + per-circle
+ * scope gate without importing the native `expo-notifications` runtime. The
+ * `@/lib/birthday-notifications` module re-exports these for its own callers.
+ */
+export const BIRTHDAY_ENABLED_SETTING = 'birthday_reminders_enabled';
+export const BIRTHDAY_HOUR_SETTING = 'birthday_reminder_hour';
+export const BIRTHDAY_SCOPE_SETTING = 'birthday_scope';
+
 /** Default reminder time: 9:00am local. */
 export const BIRTHDAY_DEFAULT_HOUR = 9;
 
@@ -301,6 +312,36 @@ export function selectUpcomingBirthdayContacts(
   }
   out.sort((a, b) => a.occurrenceMs - b.occurrenceMs || a.id.localeCompare(b.id));
   return limit != null ? out.slice(0, limit) : out;
+}
+
+/**
+ * The in-scope people whose birthday is TODAY (local calendar day), gated by the
+ * SAME enable + per-circle scope rules as the birthday-reminder notification
+ * scheduler (Settings ▸ Birthdays): disabled ⇒ [], and a person only qualifies
+ * when `isCircleIncluded` passes for their circle. Deduplicated by id, preserving
+ * input order (the caller decides final ordering/cap). Uses the calendar-day
+ * match (Feb 29 falls back to Feb 28 in non-leap years, matching the Insights
+ * "Today" row) rather than the reminder-HOUR occurrence, so a birthday reads as
+ * "today" all day regardless of the time. The reminder `hour` is intentionally
+ * unused here. Pure — drives the Today rhythm deck's leading birthday cards.
+ */
+export function selectBirthdaysToday(
+  people: BirthdayPerson[],
+  settings: BirthdaySettings,
+  now: number,
+): BirthdayPerson[] {
+  if (!settings.enabled) return [];
+  const seen = new Set<string>();
+  const out: BirthdayPerson[] = [];
+  for (const p of people) {
+    if (seen.has(p.id)) continue;
+    if (!isValidBirthday(p.month, p.day)) continue;
+    if (!isCircleIncluded(p.circle, settings.scope)) continue;
+    if (nextBirthdayCalendarDay(p.month, p.day, now).daysUntil !== 0) continue;
+    seen.add(p.id);
+    out.push(p);
+  }
+  return out;
 }
 
 // ── One-time device backfill helpers ────────────────────────────────────────

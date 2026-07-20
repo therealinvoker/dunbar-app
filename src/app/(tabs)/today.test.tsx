@@ -3,6 +3,7 @@ import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act } from 'react-test-renderer';
 
 import { ASSISTANT_INTRO_TITLE } from '@/lib/assistant-intro';
+import { BIRTHDAY_ENABLED_SETTING, BIRTHDAY_SCOPE_SETTING } from '@/lib/birthdays';
 import type { Person } from '@/data/types';
 
 import Today from './today';
@@ -18,10 +19,20 @@ jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
 jest.mock('@/components/TodayConnectCard', () => {
   const React = require('react');
   const RN = require('react-native');
-  const TodayConnectCard = ({ person }: { person: { id: string; name: string } }) =>
+  const TodayConnectCard = ({
+    person,
+    birthdayToday,
+  }: {
+    person: { id: string; name: string };
+    birthdayToday?: boolean;
+  }) =>
     React.createElement(RN.View, {
       testID: `connect-card-${person.id}`,
       accessibilityLabel: person.name,
+      // Surface the birthday-card flag so the deck test can assert a birthday
+      // person renders as a leading birthday card (the real pill lives in the
+      // component's own test).
+      accessibilityState: birthdayToday ? { selected: true } : undefined,
     });
   TodayConnectCard.displayName = 'TodayConnectCard';
   return { CELEBRATE_HOLD_MS: 1000, CELEBRATE_FADE_MS: 320, TodayConnectCard };
@@ -43,9 +54,14 @@ jest.mock('@/data/repository', () => ({
 
 let mockNudges: Person[] = [];
 let mockPeople: Person[] = [];
+// Backing store for the reactive `useSetting` reads (the Settings ▸ Birthdays
+// gate: enable flag + per-circle scope). Absent keys resolve to their defaults
+// (birthday reminders default ON), matching the real settings behaviour.
+let mockSettings: Record<string, string | undefined> = {};
 jest.mock('@/hooks/use-dunbar-data', () => ({
   useTodayData: () => ({ nudges: mockNudges }),
   usePeople: () => mockPeople,
+  useSetting: (key: string) => mockSettings[key],
 }));
 
 // No worklets runtime under Jest — stub the reanimated surface the deck touches.
@@ -174,7 +190,7 @@ function render(): TestRenderer.ReactTestRenderer {
   return tree;
 }
 
-type Marker = { type: 'person'; id: string } | { type: 'caughtUp' };
+type Marker = { type: 'person'; id: string; birthday: boolean } | { type: 'caughtUp' };
 
 /**
  * Flatten the rendered tree into the ordered sequence of deck markers it
@@ -200,7 +216,12 @@ function collectMarkers(tree: TestRenderer.ReactTestRenderer): Marker[] {
       const n = node as { props?: Record<string, unknown>; children?: unknown };
       const testID = n.props?.testID;
       if (typeof testID === 'string' && testID.startsWith(CARD_PREFIX)) {
-        markers.push({ type: 'person', id: testID.slice(CARD_PREFIX.length) });
+        const state = n.props?.accessibilityState as { selected?: boolean } | undefined;
+        markers.push({
+          type: 'person',
+          id: testID.slice(CARD_PREFIX.length),
+          birthday: state?.selected === true,
+        });
       }
       walk(n.children);
     }
@@ -241,6 +262,7 @@ describe('Today ▸ deck assembly', () => {
     mockStartAssistant.mockClear();
     mockNudges = [];
     mockPeople = [];
+    mockSettings = {};
   });
 
   describe('when the daily deck is empty ("all caught up")', () => {
@@ -432,6 +454,114 @@ describe('Today ▸ deck assembly', () => {
       const activeCount = dots.filter((d) => d.active).length;
 
       expect(activeCount).toBe(1);
+    });
+  });
+
+  describe("today's birthdays ▸ leading rhythm-deck cards", () => {
+    const now = new Date();
+    const bMonth = now.getMonth() + 1;
+    const bDay = now.getDate();
+
+    /** A person whose birthday is TODAY (in the device-local calendar). */
+    const birthdayPerson = (id: string, name: string, extra: Partial<Person> = {}): Person =>
+      makePerson(id, name, {
+        circle: 'friends',
+        birthday: { month: bMonth, day: bDay, year: null },
+        ...extra,
+      });
+
+    /** Index of the merged caught-up card in the flattened marker list. */
+    const caughtUpAt = (markers: Marker[]) => markers.findIndex((m) => m.type === 'caughtUp');
+
+    it('should surface a matching birthday-today person as a leading card LEFT of caught-up', () => {
+      mockNudges = [];
+      mockPeople = [birthdayPerson('bday', 'Birthday Friend')];
+
+      const tree = render();
+
+      const markers = collectMarkers(tree);
+      const bdayIndex = markers.findIndex((m) => m.type === 'person' && m.id === 'bday');
+      const bdayMarker = markers.find((m) => m.type === 'person' && m.id === 'bday');
+
+      expect(bdayIndex).toBeGreaterThanOrEqual(0);
+      expect(bdayIndex).toBeLessThan(caughtUpAt(markers));
+      expect(bdayMarker).toEqual({ type: 'person', id: 'bday', birthday: true });
+    });
+
+    it('should NOT surface the birthday card when Settings ▸ Birthdays is turned off', () => {
+      mockSettings[BIRTHDAY_ENABLED_SETTING] = '0';
+      mockNudges = [];
+      mockPeople = [birthdayPerson('bday', 'Birthday Friend')];
+
+      const tree = render();
+
+      const markers = collectMarkers(tree);
+      const leadingBirthday = markers.find((m) => m.type === 'person' && m.birthday);
+      const caughtUpIndex = caughtUpAt(markers);
+
+      expect(leadingBirthday).toBeUndefined();
+      // With no daily run, the caught-up card must lead (page 0).
+      expect(caughtUpIndex).toBe(0);
+    });
+
+    it("should NOT surface the birthday card when the person's circle is out of scope", () => {
+      // Scope explicitly turns the person's circle OFF for birthdays.
+      mockSettings[BIRTHDAY_SCOPE_SETTING] = JSON.stringify({ friends: false });
+      mockNudges = [];
+      mockPeople = [birthdayPerson('bday', 'Birthday Friend', { circle: 'friends' })];
+
+      const tree = render();
+
+      const markers = collectMarkers(tree);
+      const leadingBirthday = markers.find((m) => m.type === 'person' && m.birthday);
+
+      expect(leadingBirthday).toBeUndefined();
+    });
+
+    it('should dedupe a birthday-today person who is ALSO a normal nudge (one leading birthday card)', () => {
+      const dual = birthdayPerson('dual', 'Dual Nudge', {
+        circle: 'inner',
+        intervalDays: 7,
+        lastContactDays: 20,
+        lastContactAt: Date.now() - 20 * DAY_MS,
+        rhythmProgress: 1,
+      });
+      mockNudges = [dual];
+      mockPeople = [dual];
+
+      const tree = render();
+
+      const markers = collectMarkers(tree);
+      const dualMarkers = markers.filter((m) => m.type === 'person' && m.id === 'dual');
+      const dualIndex = markers.findIndex((m) => m.type === 'person' && m.id === 'dual');
+
+      expect(dualMarkers).toHaveLength(1);
+      expect(dualMarkers[0]).toEqual({ type: 'person', id: 'dual', birthday: true });
+      expect(dualIndex).toBeLessThan(caughtUpAt(markers));
+    });
+
+    it('should order birthday cards ahead of normal nudges, then the caught-up card', () => {
+      const nudge = makePerson('nudge', 'Daily Nudge', {
+        circle: 'inner',
+        intervalDays: 7,
+        lastContactDays: 20,
+        lastContactAt: Date.now() - 20 * DAY_MS,
+        rhythmProgress: 1,
+      });
+      mockNudges = [nudge];
+      mockPeople = [birthdayPerson('bday', 'Birthday Friend'), nudge];
+
+      const tree = render();
+
+      const markers = collectMarkers(tree);
+      const bdayIndex = markers.findIndex((m) => m.type === 'person' && m.id === 'bday');
+      const nudgeIndex = markers.findIndex((m) => m.type === 'person' && m.id === 'nudge');
+      const nudgeMarker = markers.find((m) => m.type === 'person' && m.id === 'nudge');
+
+      expect(bdayIndex).toBe(0);
+      expect(bdayIndex).toBeLessThan(nudgeIndex);
+      expect(nudgeIndex).toBeLessThan(caughtUpAt(markers));
+      expect(nudgeMarker).toEqual({ type: 'person', id: 'nudge', birthday: false });
     });
   });
 
