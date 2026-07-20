@@ -6,6 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Card } from '@/components/Card';
 import { ConnectionVenn } from '@/components/ConnectionVenn';
 import { ContactSelectionBar } from '@/components/ContactSelectionBar';
+import { ClosenessByCircle } from '@/components/insights/ClosenessByCircle';
 import { Screen } from '@/components/Screen';
 import { Body, Display, DisplayEm, Eyebrow, Muted } from '@/components/Text';
 import { TopInteractions } from '@/components/TopInteractions';
@@ -15,6 +16,7 @@ import { useContactSelection, type DeletableContact } from '@/hooks/use-contact-
 import {
   useConnectionOverlap,
   useInsights,
+  usePeople,
   useTopInteractionsByYear,
   useUpcomingBirthdays,
 } from '@/hooks/use-dunbar-data';
@@ -42,6 +44,7 @@ export default function Insights() {
   const overlap = useConnectionOverlap();
   const { value: topInteractions, loading: topInteractionsLoading } = useTopInteractionsByYear();
   const upcomingBirthdays = useUpcomingBirthdays();
+  const people = usePeople();
   const { width } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const total = insights.split.reduce((s, x) => s + x.count, 0) || 1;
@@ -75,8 +78,9 @@ export default function Insights() {
     for (const y of topInteractions) {
       for (const f of y.friends) map.set(f.person.id, { id: f.person.id, name: f.person.name });
     }
+    for (const p of people) map.set(p.id, { id: p.id, name: p.name });
     return [...map.values()];
-  }, [upcomingBirthdays, topInteractions]);
+  }, [upcomingBirthdays, topInteractions, people]);
 
   useEffect(() => {
     reconcileRemovedIds(new Set(selectableContacts.map((p) => p.id)));
@@ -197,6 +201,12 @@ export default function Insights() {
         <TopInteractions
           years={topInteractions}
           loading={topInteractionsLoading}
+          onSelectFriend={(id) => router.push(`/person/${id}`)}
+          selection={selection}
+        />
+
+        <ClosenessByCircle
+          people={people}
           onSelectFriend={(id) => router.push(`/person/${id}`)}
           selection={selection}
         />

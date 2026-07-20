@@ -20,6 +20,7 @@ jest.mock('expo-router', () => ({
 // "new friends" stat card's interactivity.
 jest.mock('@/components/UpcomingBirthdays', () => ({ UpcomingBirthdays: () => null }));
 jest.mock('@/components/TopInteractions', () => ({ TopInteractions: () => null }));
+jest.mock('@/components/insights/ClosenessByCircle', () => ({ ClosenessByCircle: () => null }));
 jest.mock('@/components/ConnectionVenn', () => ({ ConnectionVenn: () => null }));
 
 const EMPTY_OVERLAP = {
@@ -38,6 +39,7 @@ jest.mock('@/hooks/use-dunbar-data', () => ({
   useConnectionOverlap: () => EMPTY_OVERLAP,
   useTopInteractionsByYear: () => ({ value: [], loading: false }),
   useUpcomingBirthdays: () => [],
+  usePeople: () => [],
 }));
 
 const baseInsights = (newFriendsCurrent: number): InsightsData => ({

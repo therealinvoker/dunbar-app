@@ -1,0 +1,321 @@
+/// <reference types="jest" />
+import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
+
+import type { CircleKey } from '@/constants/theme';
+import { setCircleQuiet } from '@/data/repository';
+import type { Person } from '@/data/types';
+
+import type { InsightsSelection } from '@/components/UpcomingBirthdays';
+
+import { ClosenessByCircle } from './ClosenessByCircle';
+
+// The theme + name-order hooks reach through the repository to the SQLite-backed
+// db, which has no native binding under Jest. Stub it to the no-db path so the
+// component renders against the built-in circle registry.
+jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
+
+// The move lifecycle writes the new circle through the repository + bumps the
+// reactive store; assert on the writer and keep the store bump inert.
+jest.mock('@/data/repository', () => ({
+  ...jest.requireActual('@/data/repository'),
+  setCircleQuiet: jest.fn(() => Promise.resolve()),
+}));
+jest.mock('@/data/store', () => ({
+  ...jest.requireActual('@/data/store'),
+  bumpVersionSoon: jest.fn(),
+}));
+
+// Reanimated / gesture-handler have no worklets or native module under Jest.
+jest.mock('react-native-reanimated', () => {
+  const React = require('react');
+  const RN = require('react-native');
+  return {
+    __esModule: true,
+    default: {
+      View: ({ children, ...props }: Record<string, unknown>) =>
+        React.createElement(RN.View, props, children as React.ReactNode),
+    },
+  };
+});
+jest.mock('react-native-gesture-handler', () => ({
+  GestureDetector: ({ children }: { children: React.ReactNode }) => children,
+}));
+
+// Stub the shared swipe-move gesture so a "move committed" can be driven
+// deterministically (the real worklet gesture can't fire under Jest). The real
+// hook has its own co-located test; here we only verify the wiring is present.
+// Capture each row's `onMove` keyed by person id.
+let mockCapturedOnMove: Record<
+  string,
+  (id: string, from: CircleKey, name: string, target: CircleKey) => void
+> = {};
+jest.mock('@/hooks/use-circle-swipe-move', () => ({
+  useCircleSwipeMove: (params: {
+    id: string;
+    onMove: (id: string, from: CircleKey, name: string, target: CircleKey) => void;
+    closerKey: CircleKey | null;
+    distantKey: CircleKey | null;
+  }) => {
+    mockCapturedOnMove[params.id] = params.onMove;
+    return {
+      pan: {},
+      isTerminal: false,
+      distantRevealKey: params.distantKey,
+      closerRevealKey: params.closerKey,
+      cardStyle: {},
+      distantHintStyle: {},
+      closerHintStyle: {},
+    };
+  },
+}));
+
+const mockedSetCircleQuiet = setCircleQuiet as jest.MockedFunction<typeof setCircleQuiet>;
+
+const makePerson = (id: string, name: string, circle: string, score: number): Person => ({
+  id,
+  name,
+  initials: name.slice(0, 2).toUpperCase(),
+  circle,
+  cadence: 'Monthly',
+  channelLabel: 'usually texts',
+  lastContactDays: 3,
+  lastContactAt: Date.now(),
+  hasRealContact: true,
+  rhythmProgress: 0.2,
+  touchpoints: [],
+  reps: { texts: 0, calls: 0, inPerson: 0 },
+  score,
+});
+
+let trees: TestRenderer.ReactTestRenderer[] = [];
+
+function render(element: React.ReactElement): TestRenderer.ReactTestRenderer {
+  let tree!: TestRenderer.ReactTestRenderer;
+  act(() => {
+    tree = TestRenderer.create(element);
+  });
+  trees.push(tree);
+  return tree;
+}
+
+const makeSelection = (over: Partial<InsightsSelection> = {}): InsightsSelection => ({
+  selectionMode: false,
+  selected: new Set<string>(),
+  removedIds: new Set<string>(),
+  pendingDeletes: new Map(),
+  onEnterSelection: jest.fn(),
+  onToggleSelect: jest.fn(),
+  onCancelDelete: jest.fn(),
+  ...over,
+});
+
+const buttonsMatching = (
+  tree: TestRenderer.ReactTestRenderer,
+  predicate: (label: string) => boolean,
+): ReactTestInstance[] =>
+  tree.root.findAll(
+    (n) =>
+      // Match the composite Pressable (it carries the `onPress`/`onLongPress`
+      // handlers) so each control is counted once and stays pressable — the host
+      // View it renders shares the accessibility props but has no press handlers.
+      typeof n.props.onPress === 'function' &&
+      n.props.accessibilityRole === 'button' &&
+      typeof n.props.accessibilityLabel === 'string' &&
+      predicate(n.props.accessibilityLabel),
+  );
+
+const findButton = (
+  tree: TestRenderer.ReactTestRenderer,
+  predicate: (label: string) => boolean,
+): ReactTestInstance | undefined => buttonsMatching(tree, predicate)[0];
+
+const folderHeaders = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
+  buttonsMatching(tree, (l) => l.endsWith('collapse') || l.endsWith('expand'));
+
+const personRows = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
+  buttonsMatching(tree, (l) => l.includes('closeness score'));
+
+afterEach(() => {
+  mockCapturedOnMove = {};
+  mockedSetCircleQuiet.mockClear();
+});
+
+describe('ClosenessByCircle', () => {
+  it('should render a folder per circle with the Network circle first', () => {
+    const people = [
+      makePerson('a', 'Alice', 'inner', 90),
+      makePerson('n1', 'Nate', 'network', 10),
+      makePerson('n2', 'Nora', 'network', 20),
+      makePerson('f', 'Fred', 'friends', 40),
+    ];
+
+    const tree = render(<ClosenessByCircle people={people} />);
+    const headerLabels = folderHeaders(tree).map((h) => String(h.props.accessibilityLabel));
+
+    expect(headerLabels[0].startsWith('Network')).toBe(true);
+    expect(headerLabels.some((l) => l.startsWith('Inner'))).toBe(true);
+    expect(headerLabels.some((l) => l.startsWith('Friends'))).toBe(true);
+  });
+
+  it('should rank a circle by closeness score, highest first', () => {
+    const people = [
+      makePerson('low', 'Low Score', 'friends', 5),
+      makePerson('high', 'High Score', 'friends', 95),
+      makePerson('mid', 'Mid Score', 'friends', 50),
+    ];
+
+    const tree = render(<ClosenessByCircle people={people} />);
+    const order = personRows(tree).map((r) => String(r.props.accessibilityLabel));
+
+    expect(order[0]).toContain('High Score');
+    expect(order[1]).toContain('Mid Score');
+    expect(order[2]).toContain('Low Score');
+  });
+
+  it('should show only the top 10 of a circle by default and reveal the rest with Show more', () => {
+    const people = Array.from({ length: 13 }, (_, i) =>
+      // Higher index → higher score, so ranks are deterministic and distinct.
+      makePerson(`p${i}`, `Person ${String(i).padStart(2, '0')}`, 'friends', i + 1),
+    );
+
+    const tree = render(<ClosenessByCircle people={people} />);
+    const initialRows = personRows(tree);
+
+    expect(initialRows).toHaveLength(10);
+
+    act(() => {
+      findButton(tree, (l) => l.startsWith('Show more people in Friends'))!.props.onPress();
+    });
+    const afterRows = personRows(tree);
+
+    expect(afterRows).toHaveLength(13);
+    expect(findButton(tree, (l) => l.startsWith('Show more people in'))).toBeUndefined();
+  });
+
+  it('should collapse and expand a circle folder when its header is tapped', () => {
+    const people = [makePerson('a', 'Alice', 'friends', 50)];
+
+    const tree = render(<ClosenessByCircle people={people} />);
+
+    expect(personRows(tree)).toHaveLength(1);
+
+    act(() => {
+      folderHeaders(tree)[0].props.onPress();
+    });
+
+    expect(personRows(tree)).toHaveLength(0);
+  });
+
+  it('should open a person when their row is tapped', () => {
+    const onSelectFriend = jest.fn();
+    const people = [makePerson('a', 'Alice', 'friends', 50)];
+
+    const tree = render(<ClosenessByCircle people={people} onSelectFriend={onSelectFriend} />);
+
+    act(() => {
+      personRows(tree)[0].props.onPress();
+    });
+
+    expect(onSelectFriend).toHaveBeenCalledWith('a');
+  });
+
+  it('should enter multi-select when a row is long-pressed (shared long-press wiring)', () => {
+    const onEnterSelection = jest.fn();
+    const people = [makePerson('a', 'Alice', 'friends', 50)];
+
+    const tree = render(
+      <ClosenessByCircle people={people} selection={makeSelection({ onEnterSelection })} />,
+    );
+
+    act(() => {
+      personRows(tree)[0].props.onLongPress();
+    });
+
+    expect(onEnterSelection).toHaveBeenCalledWith('a');
+  });
+
+  it('should render rows as selectable checkboxes while multi-select is active', () => {
+    const people = [makePerson('a', 'Alice', 'friends', 50)];
+
+    const tree = render(
+      <ClosenessByCircle
+        people={people}
+        selection={makeSelection({ selectionMode: true, selected: new Set(['a']) })}
+      />,
+    );
+
+    const selectedRow = tree.root.find(
+      (n) =>
+        typeof n.props.onPress === 'function' &&
+        n.props.accessibilityRole === 'checkbox' &&
+        n.props.accessibilityLabel === 'Deselect Alice',
+    );
+
+    expect(selectedRow.props.accessibilityState).toEqual({ selected: true });
+  });
+
+  it('should show a graceful empty message when there are no people', () => {
+    const tree = render(<ClosenessByCircle people={[]} />);
+    const text = JSON.stringify(tree.toJSON());
+
+    expect(text).toContain("who you're closest to");
+  });
+
+  it('should label every interactive element for assistive technologies', () => {
+    const people = [makePerson('a', 'Alice', 'inner', 50), makePerson('b', 'Bob', 'network', 10)];
+
+    const tree = render(<ClosenessByCircle people={people} />);
+
+    const buttons = tree.root.findAll((n) => n.props.accessibilityRole === 'button');
+    const unlabeled = buttons.filter(
+      (b) => !b.props.accessibilityLabel || String(b.props.accessibilityLabel).length === 0,
+    );
+
+    expect(buttons.length).toBeGreaterThan(0);
+    expect(unlabeled).toEqual([]);
+  });
+});
+
+describe('ClosenessByCircle swipe-to-move (shared swipe wiring)', () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+  });
+
+  afterEach(() => {
+    act(() => {
+      for (const tree of trees) tree.unmount();
+    });
+    trees = [];
+    jest.clearAllTimers();
+    jest.useRealTimers();
+  });
+
+  it('should commit a circle move on the swipe gesture, writing the destination and swapping in an Undo strip', () => {
+    const people = [makePerson('a', 'Alice', 'close', 60)];
+    const tree = render(<ClosenessByCircle people={people} />);
+
+    act(() => {
+      mockCapturedOnMove.a?.('a', 'close', 'Alice', 'friends');
+    });
+    const undo = findButton(tree, (l) => l.startsWith('Undo move to'));
+
+    expect(mockedSetCircleQuiet).toHaveBeenCalledWith('a', 'friends');
+    expect(undo).toBeDefined();
+  });
+
+  it('should reverse the move when Undo is tapped, writing the original circle back', () => {
+    const people = [makePerson('a', 'Alice', 'close', 60)];
+    const tree = render(<ClosenessByCircle people={people} />);
+
+    act(() => {
+      mockCapturedOnMove.a?.('a', 'close', 'Alice', 'friends');
+    });
+    mockedSetCircleQuiet.mockClear();
+
+    act(() => {
+      findButton(tree, (l) => l.startsWith('Undo move to'))!.props.onPress();
+    });
+
+    expect(mockedSetCircleQuiet).toHaveBeenCalledWith('a', 'close');
+  });
+});
