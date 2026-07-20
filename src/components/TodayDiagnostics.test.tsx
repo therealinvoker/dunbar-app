@@ -1,5 +1,5 @@
 /// <reference types="jest" />
-import TestRenderer, { act } from 'react-test-renderer';
+import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
 import type { Person } from '@/data/types';
 
@@ -8,6 +8,12 @@ import { TodayDiagnostics, type FeedDiagnostics } from './TodayDiagnostics';
 // Theme reaches through the repository to the SQLite-backed db, absent under
 // Jest. Stub it to the no-db path so the panel renders in isolation.
 jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
+
+// Capture the clipboard write so the Copy button test can assert the copied text.
+const mockSetStringAsync = jest.fn((_text: string) => Promise.resolve(true));
+jest.mock('expo-clipboard', () => ({
+  setStringAsync: (text: string) => mockSetStringAsync(text),
+}));
 
 // The panel reads the running-bundle identity from expo-updates; provide stable
 // values so the render is deterministic and the "n/a" fallback isn't exercised.
@@ -55,7 +61,16 @@ function render(element: React.ReactElement): TestRenderer.ReactTestRenderer {
   return tree;
 }
 
+const buttonByLabel = (tree: TestRenderer.ReactTestRenderer, label: string): ReactTestInstance =>
+  tree.root.find(
+    (n) => n.props.accessibilityRole === 'button' && n.props.accessibilityLabel === label,
+  );
+
 describe('TodayDiagnostics', () => {
+  beforeEach(() => {
+    mockSetStringAsync.mockClear();
+  });
+
   it('should render the debug heading, OTA identity, pipeline and feed counts', () => {
     const tree = render(<TodayDiagnostics allPeople={people} feed={feed} />);
 
@@ -78,5 +93,42 @@ describe('TodayDiagnostics', () => {
     expect(json).toContain('total loaded');
     expect(json).not.toContain('feedEligibleIds');
     expect(json).not.toContain('daily nudges');
+  });
+
+  it('should expose an accessible Copy button', () => {
+    const tree = render(<TodayDiagnostics allPeople={people} feed={feed} />);
+
+    const copy = buttonByLabel(tree, 'Copy debug info');
+
+    expect(copy.props.accessibilityRole).toBe('button');
+  });
+
+  it('should copy the full readout as label:value text when Copy is pressed', async () => {
+    const tree = render(<TodayDiagnostics allPeople={people} feed={feed} />);
+
+    await act(async () => {
+      buttonByLabel(tree, 'Copy debug info').props.onPress();
+    });
+
+    const copiedText = mockSetStringAsync.mock.calls[0]?.[0] ?? '';
+
+    expect(copiedText).toContain('updateId: update-abc-123');
+    expect(copiedText).toContain('runtimeVersion: 1.2.0');
+    expect(copiedText).toContain('total loaded: 1');
+    expect(copiedText).toContain('feedEligibleIds: 0');
+    expect(copiedText).toContain('daily nudges: 0');
+  });
+
+  it('should omit feed lines from the copied text when no feed is provided', async () => {
+    const tree = render(<TodayDiagnostics allPeople={people} scroll={false} />);
+
+    await act(async () => {
+      buttonByLabel(tree, 'Copy debug info').props.onPress();
+    });
+
+    const copiedText = mockSetStringAsync.mock.calls[0]?.[0] ?? '';
+
+    expect(copiedText).toContain('total loaded: 1');
+    expect(copiedText).not.toContain('feedEligibleIds');
   });
 });

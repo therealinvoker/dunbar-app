@@ -11,15 +11,16 @@
  * logic. Marked with a "🔧 DEBUG" heading so it's obvious and easy to remove.
  */
 
-import { useEffect } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useEffect, useRef, useState } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import * as Clipboard from 'expo-clipboard';
 import * as Updates from 'expo-updates';
 
 import { Card } from '@/components/Card';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
 import type { Person } from '@/data/types';
 import { useThemedStyles } from '@/hooks/use-theme';
-import { computePeopleDiagnostics } from '@/lib/today-diagnostics';
+import { computePeopleDiagnostics, type PeopleDiagnostics } from '@/lib/today-diagnostics';
 import { NUDGE_THRESHOLD } from '@/lib/rhythm';
 
 /** Live feed-computation counts the Today deck already has on hand. */
@@ -91,63 +92,135 @@ export function readBuildIdentity(): Record<string, string> {
   };
 }
 
+/** The panel's heading — reused by the on-screen title and the copied/logged text. */
+const HEADING = '🔧 DEBUG — Today diagnostics';
+
+/** One diagnostic line: a section divider or a `label: value` entry. */
+type DiagEntry =
+  | { kind: 'section'; text: string }
+  | { kind: 'line'; label: string; value: string };
+
+/**
+ * The single ordered source of truth for the readout: the on-screen `<Line>`s,
+ * the copied clipboard text, and the on-mount log all derive from this so the
+ * three can never drift. Feed sections are included only when `feed` is present.
+ */
+function buildDiagnosticEntries(
+  build: Record<string, string>,
+  people: PeopleDiagnostics,
+  feed?: FeedDiagnostics,
+): DiagEntry[] {
+  const entries: DiagEntry[] = [
+    { kind: 'section', text: '— OTA build —' },
+    { kind: 'line', label: 'updateId', value: build.updateId },
+    { kind: 'line', label: 'createdAt', value: build.createdAt },
+    { kind: 'line', label: 'channel', value: build.channel },
+    { kind: 'line', label: 'runtimeVersion', value: build.runtimeVersion },
+    { kind: 'line', label: 'isEmbeddedLaunch', value: build.isEmbeddedLaunch },
+    { kind: 'section', text: '— People pipeline —' },
+    { kind: 'line', label: 'total loaded', value: String(people.total) },
+    { kind: 'line', label: 'real cadence (interval>0)', value: String(people.withRealCadence) },
+    { kind: 'line', label: 'signal-blend candidates', value: String(people.signalBlend) },
+    { kind: 'line', label: "intake 'new' circle", value: String(people.intakeNew) },
+    { kind: 'line', label: 'network circle', value: String(people.network) },
+    { kind: 'line', label: `>= NUDGE_THRESHOLD (${NUDGE_THRESHOLD})`, value: String(people.aboveNudgeThreshold) },
+    { kind: 'line', label: 'by circle', value: JSON.stringify(people.byCircle) },
+  ];
+  if (feed) {
+    entries.push(
+      { kind: 'section', text: '— Feed computation —' },
+      { kind: 'line', label: 'reconnect order (frozen)', value: String(feed.feedOrderLength) },
+      { kind: 'line', label: 'reconnect order (live)', value: String(feed.liveFeedOrderLength) },
+      { kind: 'line', label: 'feedEligibleIds', value: String(feed.feedEligibleCount) },
+      { kind: 'line', label: 'dailyExclude set', value: String(feed.dailyExcludeCount) },
+      { kind: 'line', label: 'actionedIds set', value: String(feed.actionedCount) },
+      { kind: 'line', label: 'baselineReached set', value: String(feed.baselineReachedCount) },
+      { kind: 'section', text: '— Nudges —' },
+      { kind: 'line', label: 'daily nudges', value: String(feed.dailyNudgesCount) },
+    );
+  }
+  return entries;
+}
+
+/**
+ * Serialize the full diagnostic payload to readable `label: value` text (with a
+ * heading + blank-line-separated sections) for the Copy button and the on-mount
+ * log. Shares `buildDiagnosticEntries`, so the copied/logged text matches the
+ * on-screen panel exactly.
+ */
+export function serializeDiagnostics(
+  build: Record<string, string>,
+  people: PeopleDiagnostics,
+  feed?: FeedDiagnostics,
+): string {
+  const lines: string[] = [HEADING];
+  for (const entry of buildDiagnosticEntries(build, people, feed)) {
+    if (entry.kind === 'section') lines.push('', entry.text);
+    else lines.push(`${entry.label}: ${entry.value}`);
+  }
+  return lines.join('\n');
+}
+
 /**
  * The compact temporary diagnostic panel. Renders labeled `label: value` lines
  * for the running OTA identity and the full people → feed → nudges pipeline
- * counts, scrollable so it can't overflow, and logs the same payload once on
- * mount for capture off-device.
+ * counts, scrollable so it can't overflow, with a Copy button (the on-device
+ * text can't be selected) and an on-mount log — all from one serializer.
  */
 export function TodayDiagnostics({ allPeople, feed, scroll = true, maxHeight = 300 }: Props) {
   const styles = useThemedStyles(makeStyles);
   const build = readBuildIdentity();
   const people = computePeopleDiagnostics(allPeople);
-  const byCircle = JSON.stringify(people.byCircle);
+  const entries = buildDiagnosticEntries(build, people, feed);
+  const text = serializeDiagnostics(build, people, feed);
+
+  const [copied, setCopied] = useState(false);
+  const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    console.log('🔧 [TODAY DEBUG] diagnostics', { build, people, feed });
+    console.log(`🔧 [TODAY DEBUG] diagnostics\n${text}`);
     // Log a fresh snapshot once per mount.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const body = (
-    <>
-      <Text style={styles.heading}>🔧 DEBUG — Today diagnostics</Text>
+  useEffect(
+    () => () => {
+      if (copiedTimer.current) clearTimeout(copiedTimer.current);
+    },
+    [],
+  );
 
-      <Text style={styles.section}>— OTA build —</Text>
-      <Line label="updateId" value={build.updateId} />
-      <Line label="createdAt" value={build.createdAt} />
-      <Line label="channel" value={build.channel} />
-      <Line label="runtimeVersion" value={build.runtimeVersion} />
-      <Line label="isEmbeddedLaunch" value={build.isEmbeddedLaunch} />
+  // Plain handler (React Compiler memoizes automatically; a manual useCallback
+  // that mutates the timer ref trips the preserve-memoization lint).
+  const onCopy = async () => {
+    await Clipboard.setStringAsync(text);
+    setCopied(true);
+    if (copiedTimer.current) clearTimeout(copiedTimer.current);
+    copiedTimer.current = setTimeout(() => setCopied(false), 1500);
+  };
 
-      <Text style={styles.section}>— People pipeline —</Text>
-      <Line label="total loaded" value={String(people.total)} />
-      <Line label="real cadence (interval>0)" value={String(people.withRealCadence)} />
-      <Line label="signal-blend candidates" value={String(people.signalBlend)} />
-      <Line label="intake 'new' circle" value={String(people.intakeNew)} />
-      <Line label="network circle" value={String(people.network)} />
-      <Line label={`>= NUDGE_THRESHOLD (${NUDGE_THRESHOLD})`} value={String(people.aboveNudgeThreshold)} />
-      <Line label="by circle" value={byCircle} />
-
-      {feed ? (
-        <>
-          <Text style={styles.section}>— Feed computation —</Text>
-          <Line label="reconnect order (frozen)" value={String(feed.feedOrderLength)} />
-          <Line label="reconnect order (live)" value={String(feed.liveFeedOrderLength)} />
-          <Line label="feedEligibleIds" value={String(feed.feedEligibleCount)} />
-          <Line label="dailyExclude set" value={String(feed.dailyExcludeCount)} />
-          <Line label="actionedIds set" value={String(feed.actionedCount)} />
-          <Line label="baselineReached set" value={String(feed.baselineReachedCount)} />
-
-          <Text style={styles.section}>— Nudges —</Text>
-          <Line label="daily nudges" value={String(feed.dailyNudgesCount)} />
-        </>
-      ) : null}
-    </>
+  const body = entries.map((entry) =>
+    entry.kind === 'section' ? (
+      <Text key={entry.text} style={styles.section}>
+        {entry.text}
+      </Text>
+    ) : (
+      <Line key={entry.label} label={entry.label} value={entry.value} />
+    ),
   );
 
   return (
     <Card style={styles.panel}>
+      <View style={styles.headerRow}>
+        <Text style={styles.heading}>{HEADING}</Text>
+        <Pressable
+          onPress={onCopy}
+          accessibilityRole="button"
+          accessibilityLabel="Copy debug info"
+          style={styles.copyBtn}>
+          <Text style={styles.copyBtnText}>{copied ? 'Copied ✓' : 'Copy'}</Text>
+        </Pressable>
+      </View>
       {scroll ? (
         <ScrollView
           style={{ maxHeight }}
@@ -182,13 +255,34 @@ const makeStyles = (c: Palette) =>
     },
     content: {
       gap: Spacing.xs,
+      paddingHorizontal: Spacing.sm,
+      paddingBottom: Spacing.sm,
+    },
+    headerRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: Spacing.sm,
       padding: Spacing.sm,
     },
     heading: {
+      flexShrink: 1,
       fontSize: 14,
       fontWeight: '800',
       color: c.danger,
-      marginBottom: Spacing.xs,
+    },
+    copyBtn: {
+      paddingVertical: Spacing.xs,
+      paddingHorizontal: Spacing.md,
+      borderRadius: Radius.pill,
+      borderWidth: 1,
+      borderColor: c.danger,
+      backgroundColor: c.surface,
+    },
+    copyBtnText: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: c.danger,
     },
     section: {
       fontSize: 12,
