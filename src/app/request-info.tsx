@@ -203,22 +203,11 @@ export default function RequestInfo() {
         person.name,
       );
 
-      // Track locally first (works whether or not the web round-trip is live),
-      // then best-effort mint (a no-op while the backend is dormant). Neither
-      // must block the composer.
-      // The `info_requests.medium` column is 'text' | 'email' only, so persist
-      // the RESOLVED per-person channel — never the 'both' ("Available") mode.
-      await createInfoRequest({ personId: person.id, token, fields: orderedFields, medium: channel, expiresAt });
-      await mintInfoRequest({
-        token,
-        ownerRef,
-        requesterName: userName,
-        firstName: firstNameOf(person.name),
-        knownName: person.name,
-        fields: orderedFields,
-        expiresAt,
-      });
-
+      // Whether the friend was ACTUALLY asked. Only a confirmed send records the
+      // request, so a contact whose composer was cancelled, skipped, or failed to
+      // open never gets a lingering "pending" row (and thus never a false
+      // "Waiting on…" on their profile).
+      let asked = false;
       if (channel === 'text') {
         if (!smsAvailable || !person.phone) {
           skipped += 1;
@@ -228,6 +217,7 @@ export default function RequestInfo() {
           result: 'error' as const,
         }));
         if (smsResultCountsAsSent(smsResult)) {
+          asked = true;
           sent += 1;
         }
       } else {
@@ -244,11 +234,31 @@ export default function RequestInfo() {
           body,
         });
         if (result && emailOutcomeCountsAsSent(result.outcome)) {
+          asked = true;
           sent += 1;
         } else if (!result || result.outcome === 'unavailable') {
           skipped += 1;
         }
       }
+
+      // Record locally (works whether or not the web round-trip is live) and
+      // best-effort mint (a no-op while the backend is dormant) ONLY once the
+      // friend was actually asked — recording an unsent request is what made
+      // previewed-but-not-sent contacts show a false "Waiting on…". Neither call
+      // blocks the composer.
+      // The `info_requests.medium` column is 'text' | 'email' only, so persist
+      // the RESOLVED per-person channel — never the 'both' ("Available") mode.
+      if (!asked) continue;
+      await createInfoRequest({ personId: person.id, token, fields: orderedFields, medium: channel, expiresAt });
+      await mintInfoRequest({
+        token,
+        ownerRef,
+        requesterName: userName,
+        firstName: firstNameOf(person.name),
+        knownName: person.name,
+        fields: orderedFields,
+        expiresAt,
+      });
     }
 
     setResult({ sent, skipped, cancelled: cancelRef.current });

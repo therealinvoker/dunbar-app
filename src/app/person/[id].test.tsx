@@ -5,7 +5,7 @@ import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
 import { Button } from '@/components/Button';
 import { CirclePicker } from '@/components/CirclePicker';
-import type { Person } from '@/data/types';
+import type { InfoRequest, Person } from '@/data/types';
 
 import PersonDetail from './[id]';
 
@@ -104,10 +104,25 @@ const mockPerson: Person = {
 // resolved, present person; the loading / not-found cases flip these per test.
 let mockPersonValue: Person | undefined = mockPerson;
 let mockPersonLoading = false;
+// The pending-request status line reads every info request for the person; tests
+// drive this list to cover the no-request / outstanding / answered cases.
+let mockInfoRequests: InfoRequest[] = [];
 jest.mock('@/hooks/use-dunbar-data', () => ({
   usePersonStatus: () => ({ value: mockPersonValue, loading: mockPersonLoading }),
-  useInfoRequestsForPerson: () => [],
+  useInfoRequestsForPerson: () => mockInfoRequests,
 }));
+
+const makeInfoRequest = (overrides: Partial<InfoRequest> = {}): InfoRequest => ({
+  id: 'ir1',
+  personId: 'p1',
+  token: 'tok_abcdef',
+  fields: ['mailing_address'],
+  medium: 'text',
+  status: 'pending',
+  sentAt: Date.now(),
+  expiresAt: Date.now() + 1_000_000,
+  ...overrides,
+});
 
 const metrics: Metrics = {
   frame: { x: 0, y: 0, width: 390, height: 844 },
@@ -565,5 +580,51 @@ describe('PersonDetail rhythm sub-line', () => {
 
     expect(hasAdded).toBe(true);
     expect(hasLastConnected).toBe(false);
+  });
+});
+
+describe('PersonDetail pending info-request status line', () => {
+  beforeEach(() => {
+    jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    mockInfoRequests = [];
+  });
+
+  it('should NOT show a "Waiting on…" indicator when the contact has no info request', () => {
+    mockInfoRequests = [];
+
+    const tree = render();
+
+    expect(hasText(tree, 'Waiting on')).toBe(false);
+  });
+
+  it('should NOT show a "Waiting on…" indicator when the contact merely lacks the field', () => {
+    // An empty mailing address alone must never gate the indicator — only a real
+    // outstanding request does.
+    mockPerson.mailingAddress = undefined;
+    mockInfoRequests = [];
+
+    const tree = render();
+
+    expect(hasText(tree, 'Waiting on')).toBe(false);
+  });
+
+  it('should show "Waiting on mailing address — request sent" when a request is outstanding', () => {
+    mockInfoRequests = [makeInfoRequest({ status: 'pending', fields: ['mailing_address'] })];
+
+    const tree = render();
+
+    expect(hasText(tree, 'Waiting on mailing address — request sent')).toBe(true);
+  });
+
+  it('should clear the "Waiting on…" indicator once the request has been answered (received)', () => {
+    mockInfoRequests = [makeInfoRequest({ status: 'received', fields: ['mailing_address'] })];
+
+    const tree = render();
+
+    expect(hasText(tree, 'Waiting on')).toBe(false);
   });
 });
