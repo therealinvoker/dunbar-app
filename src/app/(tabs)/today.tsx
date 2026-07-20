@@ -27,7 +27,7 @@ import { usePeople, useTodayData } from '@/hooks/use-dunbar-data';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { ASSISTANT_INTRO_BODY, ASSISTANT_INTRO_TITLE } from '@/lib/assistant-intro';
 import { isReachedOutToday } from '@/lib/format';
-import { rhythmIntervalDays, selectReconnectFeed } from '@/lib/rhythm';
+import { isNetworkBlendCandidate, rhythmIntervalDays, selectReconnectFeed } from '@/lib/rhythm';
 
 /** Horizontal travel / velocity thresholds for committing a page flip. */
 const FLING_VELOCITY = 600;
@@ -283,7 +283,9 @@ export default function Today() {
   // The infinite "reconnect feed" revealed past the caught-up card: the frozen
   // order minus today's nudges, anyone actioned this session, and anyone since
   // deleted. Also live-exclude anyone now on a "Never" rhythm (interval <= 0),
-  // e.g. just moved to Network, since the frozen order can't reflect that shift.
+  // e.g. just moved to Network, since the frozen order can't reflect that shift —
+  // EXCEPT top-score Network people, who are intentionally blended into the feed
+  // as reconnect candidates despite that "Never" cadence (see selectReconnectFeed).
   const feedEligibleIds = useMemo(
     () =>
       // eslint-disable-next-line react-hooks/refs -- feedOrder derives from the frozen reconnect-order ref, memoized by value
@@ -294,7 +296,7 @@ export default function Today() {
           !actionedIds.has(id) &&
           !baselineReached.has(id) &&
           !!live &&
-          rhythmIntervalDays(live) > 0
+          (rhythmIntervalDays(live) > 0 || isNetworkBlendCandidate(live))
         );
       }),
     [feedOrder, dailyExclude, actionedIds, liveById, baselineReached],

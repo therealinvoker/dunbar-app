@@ -1,6 +1,6 @@
 import type { CircleKey } from '@/constants/theme';
 import type { Cadence } from '@/data/types';
-import { BUILTIN_CIRCLE_ORDER, circleRank } from '@/lib/circles';
+import { BUILTIN_CIRCLE_ORDER, circleRank, TERMINAL_CIRCLE_KEY } from '@/lib/circles';
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -142,6 +142,29 @@ export function isCadenceSatisfied(input: ContactAware): boolean {
   return rhythmProgress(input) < APPROACHING_THRESHOLD;
 }
 
+/**
+ * Minimum closeness `score` for a Network-circle person to be blended into the
+ * reconnect feed despite the circle's "Never" cadence (interval 0). Mirrors the
+ * "friends" band of the closeness `SCORE_THRESHOLDS` in `repository.ts` (>= 40):
+ * only genuinely strong relationships that happen to sit unsorted in Network are
+ * surfaced as reconnect candidates — never score-0 / low-signal Network noise.
+ * Kept here (not imported) so this pure selection layer has no dependency back
+ * on the repository; keep the two in sync if the "friends" band ever moves.
+ */
+export const NETWORK_BLEND_MIN_SCORE = 40;
+
+/**
+ * Whether a person is a top-score Network contact worth blending into the
+ * reconnect feed. Network has cadence "Never" (interval 0), so its people are
+ * normally excluded from Today entirely; this lets ONLY the highest-signal ones
+ * back in as "worth reconnecting" candidates. Deliberately keyed on the built-in
+ * Network key — NOT merely "interval <= 0" — so the intake ("new") circle, which
+ * is also interval 0, is never surfaced here.
+ */
+export function isNetworkBlendCandidate(input: { circle: CircleKey; score?: number }): boolean {
+  return input.circle === TERMINAL_CIRCLE_KEY && (input.score ?? 0) >= NETWORK_BLEND_MIN_SCORE;
+}
+
 /** Stable string hash → [0,1). Deterministic; used for day-salted near-tie breaks. */
 export function hashUnit(key: string): number {
   let h = 2166136261; // FNV-1a
@@ -279,39 +302,70 @@ export function selectAlsoThisWeek<T extends Sortable>(
  *  1. NEEDS ATTENTION (front) — overdue, due/coming-due-soon, or never contacted
  *     yet. Ordered most-overdue first (highest rhythm progress), then
  *     longest-since-contact, then a stable id tiebreak.
- *  2. CADENCE-SATISFIED (end) — a real reach-out AND comfortably in rhythm (see
+ *  2. NETWORK BLEND (middle) — top-score people mis-filed in the "Never"-cadence
+ *     Network circle (see `isNetworkBlendCandidate`). Network has no cadence, so
+ *     they'd otherwise never surface in Today at all; we let the high-signal ones
+ *     back in as reconnect candidates and, having no rhythm, order them by
+ *     closeness `score` (higher = higher priority). Placed AFTER needs-attention
+ *     and BEFORE cadence-satisfied so a batch of strong-but-uncategorized people
+ *     never buries a genuinely-due friend nor gets buried under just-handled ones.
+ *  3. CADENCE-SATISFIED (end) — a real reach-out AND comfortably in rhythm (see
  *     `isCadenceSatisfied`); e.g. "contacted yesterday" on a weekly/monthly
  *     cadence. Same within-tier order, so the ones CLOSEST to coming due lead and
  *     the just-contacted trail.
  *
- * People set to "Never" (interval <= 0) are omitted, as are any `excludeIds`
- * (today's nudges + anyone already actioned/shown). A skipped person isn't
+ * People set to "Never" (interval <= 0) are omitted UNLESS they're a top-score
+ * Network blend candidate (tier 2 above); `excludeIds` (today's nudges + anyone
+ * already actioned/shown) are always omitted. A skipped person isn't
  * special-cased: their reset anchor drops them into the cadence-satisfied tier
  * (recently "handled", in rhythm) so they sink to the back until due again.
  * Nobody is filtered by satisfaction — a satisfied friend still appears, just at
  * the back. Pure + totally ordered so the screen can page through it lazily
  * instead of materializing a card per contact.
  */
-export function selectReconnectFeed<T extends Sortable & { hasRealContact?: boolean }>(
-  people: T[],
-  excludeIds: Iterable<string> = [],
-): T[] {
+export function selectReconnectFeed<
+  T extends Sortable & { hasRealContact?: boolean; score?: number },
+>(people: T[], excludeIds: Iterable<string> = []): T[] {
   const exclude = new Set(excludeIds);
   return people
-    .filter((p) => !exclude.has(p.id) && rhythmIntervalDays(p) > 0)
+    .filter((p) => {
+      if (exclude.has(p.id)) return false;
+      // Real-cadence people (interval > 0) are always eligible; "Never"-cadence
+      // people only when they're a top-score Network blend candidate.
+      return rhythmIntervalDays(p) > 0 || isNetworkBlendCandidate(p);
+    })
     .sort((a, b) => {
-      // Tier split: cadence-satisfied people (recently reached out, in rhythm)
-      // sink below everyone still needing attention. false(0) sorts before
-      // true(1), so satisfied lands last.
-      const satDiff = Number(isCadenceSatisfied(a)) - Number(isCadenceSatisfied(b));
-      if (satDiff !== 0) return satDiff;
-      // Within a tier: most-overdue first, then longest-since-contact, then id.
+      // Three-tier split: needs-attention (0) → Network blend (1) →
+      // cadence-satisfied (2). Lower tier sorts first.
+      const tierDiff = reconnectTier(a) - reconnectTier(b);
+      if (tierDiff !== 0) return tierDiff;
+      // Network blend tier has no cadence: order purely by closeness score
+      // (higher first), then a stable id tiebreak.
+      if (isNetworkBlendCandidate(a) && isNetworkBlendCandidate(b)) {
+        const scoreDiff = (b.score ?? 0) - (a.score ?? 0);
+        if (scoreDiff !== 0) return scoreDiff;
+        return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+      }
+      // Cadence tiers: most-overdue first, then longest-since-contact, then id.
       const progDiff = rhythmProgress(b) - rhythmProgress(a);
       if (progDiff !== 0) return progDiff;
       const contactDiff = b.lastContactDays - a.lastContactDays;
       if (contactDiff !== 0) return contactDiff;
       return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
     });
+}
+
+/**
+ * Reconnect-feed tier for the two-then-three-tier sort: needs-attention (0),
+ * top-score Network blend (1), then cadence-satisfied (2). Network candidates
+ * are their own middle tier — they have no cadence, so neither the overdue front
+ * nor the in-rhythm back describes them.
+ */
+function reconnectTier<T extends Sortable & { hasRealContact?: boolean; score?: number }>(
+  p: T,
+): number {
+  if (isNetworkBlendCandidate(p)) return 1;
+  return isCadenceSatisfied(p) ? 2 : 0;
 }
 
 /**

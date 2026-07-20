@@ -3,6 +3,8 @@ import {
   driftingCount,
   isCadenceSatisfied,
   isDrifting,
+  isNetworkBlendCandidate,
+  NETWORK_BLEND_MIN_SCORE,
   selectDrifting,
   selectNudges,
   selectReconnectFeed,
@@ -251,6 +253,109 @@ describe('selectReconnectFeed', () => {
     const result = selectReconnectFeed([overdueReal, never]);
 
     expect(result.map((p) => p.id)).toEqual(['overdue-real']);
+  });
+});
+
+// Network-circle people are on a "Never" cadence (interval 0) so they'd normally
+// be omitted from the feed. These model top-score Network contacts that SHOULD be
+// blended in as reconnect candidates, plus low-signal ones that should not. They
+// carry `hasRealContact` (their score comes from real messages/meetings) and a 0
+// interval, mirroring how `rowToPerson` spreads a Network person.
+const topNetwork = {
+  id: 'top-network',
+  circle: 'network' as const,
+  cadence: 'Yearly' as const,
+  lastContactDays: 40,
+  intervalDays: 0,
+  hasRealContact: true,
+  score: 90,
+};
+const strongNetwork = { ...topNetwork, id: 'strong-network', score: 60 };
+const weakNetwork = { ...topNetwork, id: 'weak-network', score: 10 };
+const zeroNetwork = { ...topNetwork, id: 'zero-network', score: 0 };
+
+describe('isNetworkBlendCandidate', () => {
+  it('should be true for a Network person at or above the blend threshold', () => {
+    const atThreshold = { ...topNetwork, score: NETWORK_BLEND_MIN_SCORE };
+
+    const result = isNetworkBlendCandidate(atThreshold);
+
+    expect(result).toBe(true);
+  });
+
+  it('should be false for a Network person below the blend threshold', () => {
+    const belowThreshold = { ...topNetwork, score: NETWORK_BLEND_MIN_SCORE - 1 };
+
+    const result = isNetworkBlendCandidate(belowThreshold);
+
+    expect(result).toBe(false);
+  });
+
+  it('should be false for a high-score person in a non-Network circle', () => {
+    const result = isNetworkBlendCandidate({ circle: 'friends', score: 100 });
+
+    expect(result).toBe(false);
+  });
+
+  it('should be false for the intake ("new") circle even with a high score', () => {
+    const result = isNetworkBlendCandidate({ circle: 'new', score: 100 });
+
+    expect(result).toBe(false);
+  });
+
+  it('should treat a missing score as 0 (below threshold)', () => {
+    const result = isNetworkBlendCandidate({ circle: 'network' });
+
+    expect(result).toBe(false);
+  });
+});
+
+describe('selectReconnectFeed — Network blend', () => {
+  it('should blend top-score Network people in but omit low-score ones', () => {
+    const result = selectReconnectFeed([topNetwork, weakNetwork, zeroNetwork]);
+
+    expect(result.map((p) => p.id)).toEqual(['top-network']);
+  });
+
+  it('should order the blended Network group by score (higher first)', () => {
+    const result = selectReconnectFeed([strongNetwork, topNetwork]);
+
+    expect(result.map((p) => p.id)).toEqual(['top-network', 'strong-network']);
+  });
+
+  it('should place the Network blend between needs-attention and cadence-satisfied', () => {
+    const result = selectReconnectFeed([
+      contactedYesterday, // cadence-satisfied → back
+      topNetwork, // Network blend → middle
+      overdueReal, // needs attention → front
+      neverContacted, // needs attention → front
+      dueSoonReal, // needs attention → front
+      strongNetwork, // Network blend → middle
+    ]);
+
+    expect(result.map((p) => p.id)).toEqual([
+      'overdue-real',
+      'due-soon-real',
+      'never-contacted',
+      'top-network', // score 90 leads the blend group
+      'strong-network', // score 60 follows
+      'contacted-yesterday', // satisfied sinks to the very end
+    ]);
+  });
+
+  it('should not surface intake ("new") people even at a high score', () => {
+    const newIntake = { ...topNetwork, id: 'new-intake', circle: 'new' as const, score: 95 };
+    const result = selectReconnectFeed([newIntake]);
+
+    expect(result.map((p) => p.id)).toEqual([]);
+  });
+
+  it('should leave cadence-based ordering of real circles unchanged when Network blends in', () => {
+    const withNetwork = selectReconnectFeed([overdueReal, dueSoonReal, topNetwork]).map((p) => p.id);
+    const withoutNetwork = selectReconnectFeed([overdueReal, dueSoonReal]).map((p) => p.id);
+
+    expect(withoutNetwork).toEqual(['overdue-real', 'due-soon-real']);
+    expect(withNetwork.filter((id) => id !== 'top-network')).toEqual(withoutNetwork);
   });
 });
 
