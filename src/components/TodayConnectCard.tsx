@@ -121,7 +121,16 @@ export const TodayConnectCard = memo(function TodayConnectCard({
     <Animated.View style={cardAnimStyle}>
       <Card style={styles.card}>
         {birthdayToday ? (
-          <Pill label="🎂 Birthday today" tone="accent" style={styles.birthdayPill} />
+          // Prominent, screen-reader-labelled badge so a birthday card is
+          // unmistakable. `accessible` collapses the pill into a single element
+          // that announces the plain-language label (not the raw emoji).
+          <View
+            style={styles.birthdayBadgeWrap}
+            accessible
+            accessibilityRole="text"
+            accessibilityLabel="Birthday today">
+            <Pill label="🎂 Birthday today" tone="accent" style={styles.birthdayPill} />
+          </View>
         ) : null}
         <View style={styles.top}>
           <Pressable
@@ -151,6 +160,9 @@ export const TodayConnectCard = memo(function TodayConnectCard({
           </Animated.View>
         </View>
 
+        {birthdayToday ? (
+          <Body style={styles.birthdayNote}>🎂 It&apos;s their birthday today — send a little love.</Body>
+        ) : null}
         <Muted style={styles.note}>
           {note ? `${note.note} · ` : ''}
           {person.hasRealContact
@@ -265,8 +277,20 @@ const makeStyles = (c: Palette) =>
       paddingHorizontal: Spacing.xl,
     },
     // Leading badge for a birthday-today card; centered above the identity block.
+    birthdayBadgeWrap: {
+      alignItems: 'center',
+    },
     birthdayPill: {
       alignSelf: 'center',
+      paddingHorizontal: 14,
+      paddingVertical: 7,
+    },
+    // Warm, accent-coloured subtext reinforcing the birthday under the name.
+    birthdayNote: {
+      textAlign: 'center',
+      fontSize: 13.5,
+      fontWeight: '600',
+      color: c.accent,
     },
     top: {
       alignItems: 'center',

@@ -3,7 +3,7 @@ import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act } from 'react-test-renderer';
 
 import { ASSISTANT_INTRO_TITLE } from '@/lib/assistant-intro';
-import { BIRTHDAY_ENABLED_SETTING, BIRTHDAY_SCOPE_SETTING } from '@/lib/birthdays';
+import { BIRTHDAY_ENABLED_SETTING } from '@/lib/birthdays';
 import type { Person } from '@/data/types';
 
 import Today from './today';
@@ -504,18 +504,22 @@ describe('Today ▸ deck assembly', () => {
       expect(caughtUpIndex).toBe(0);
     });
 
-    it("should NOT surface the birthday card when the person's circle is out of scope", () => {
-      // Scope explicitly turns the person's circle OFF for birthdays.
-      mockSettings[BIRTHDAY_SCOPE_SETTING] = JSON.stringify({ friends: false });
+    it('should surface a Network-circle birthday (matching Insights), NOT gated by per-circle scope', () => {
+      // Regression for the reported mismatch: a today-birthday person on the
+      // Network circle (default-excluded from the notification scope) shows in
+      // the Insights birthdays card and must now also lead the Today deck.
       mockNudges = [];
-      mockPeople = [birthdayPerson('bday', 'Birthday Friend', { circle: 'friends' })];
+      mockPeople = [birthdayPerson('netbday', 'Network Friend', { circle: 'network' })];
 
       const tree = render();
 
       const markers = collectMarkers(tree);
-      const leadingBirthday = markers.find((m) => m.type === 'person' && m.birthday);
+      const bdayIndex = markers.findIndex((m) => m.type === 'person' && m.id === 'netbday');
+      const bdayMarker = markers.find((m) => m.type === 'person' && m.id === 'netbday');
 
-      expect(leadingBirthday).toBeUndefined();
+      expect(bdayIndex).toBeGreaterThanOrEqual(0);
+      expect(bdayIndex).toBeLessThan(caughtUpAt(markers));
+      expect(bdayMarker).toEqual({ type: 'person', id: 'netbday', birthday: true });
     });
 
     it('should dedupe a birthday-today person who is ALSO a normal nudge (one leading birthday card)', () => {

@@ -84,9 +84,23 @@ describe('TodayConnectCard', () => {
     const json = JSON.stringify(tree.toJSON());
 
     expect(json).toContain('Birthday today');
+    // The birthday subtext under the name reinforces it.
+    expect(json).toContain('birthday today');
     expect(json).toContain('Text');
     expect(json).toContain('Call');
     expect(json).toContain('Email');
+  });
+
+  it('should expose the birthday badge to screen readers with a plain-language label', () => {
+    const tree = render(
+      <TodayConnectCard person={person} birthdayToday onReached={jest.fn()} onSkip={jest.fn()} />,
+    );
+
+    const labelled = tree.root.findAll(
+      (node) => node.props.accessibilityLabel === 'Birthday today',
+    );
+
+    expect(labelled.length).toBeGreaterThan(0);
   });
 
   it('should not show the birthday badge by default', () => {

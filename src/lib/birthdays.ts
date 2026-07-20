@@ -315,28 +315,36 @@ export function selectUpcomingBirthdayContacts(
 }
 
 /**
- * The in-scope people whose birthday is TODAY (local calendar day), gated by the
- * SAME enable + per-circle scope rules as the birthday-reminder notification
- * scheduler (Settings ▸ Birthdays): disabled ⇒ [], and a person only qualifies
- * when `isCircleIncluded` passes for their circle. Deduplicated by id, preserving
- * input order (the caller decides final ordering/cap). Uses the calendar-day
- * match (Feb 29 falls back to Feb 28 in non-leap years, matching the Insights
- * "Today" row) rather than the reminder-HOUR occurrence, so a birthday reads as
- * "today" all day regardless of the time. The reminder `hour` is intentionally
- * unused here. Pure — drives the Today rhythm deck's leading birthday cards.
+ * The people whose birthday is TODAY (local calendar day), for the Today rhythm
+ * deck's leading birthday cards.
+ *
+ * Deliberately gated ONLY by the `birthday_reminders_enabled` master toggle
+ * (`enabled`) — NOT by the per-circle `birthday_scope`. This keeps Today aligned
+ * with the Insights "Upcoming birthdays" card, which lists every contact with a
+ * stored birthday regardless of the notification scope (it applies only its own,
+ * separate Insights filter). Honouring `birthday_scope` here caused the reported
+ * mismatch: a today-birthday person parked on the default-excluded Network (or
+ * intake "New") circle showed in Insights but was gated out of Today. Surfacing
+ * every circle makes Today a superset of what Insights can show, so "if it's an
+ * Insights birthday, it's a Today birthday too". Disabled ⇒ [].
+ *
+ * Deduplicated by id, preserving input order (the caller decides final
+ * ordering/cap). Uses the calendar-day match (Feb 29 falls back to Feb 28 in
+ * non-leap years, matching the Insights "Today" row) rather than the reminder-
+ * HOUR occurrence, so a birthday reads as "today" all day regardless of the time.
+ * Pure.
  */
 export function selectBirthdaysToday(
   people: BirthdayPerson[],
-  settings: BirthdaySettings,
+  enabled: boolean,
   now: number,
 ): BirthdayPerson[] {
-  if (!settings.enabled) return [];
+  if (!enabled) return [];
   const seen = new Set<string>();
   const out: BirthdayPerson[] = [];
   for (const p of people) {
     if (seen.has(p.id)) continue;
     if (!isValidBirthday(p.month, p.day)) continue;
-    if (!isCircleIncluded(p.circle, settings.scope)) continue;
     if (nextBirthdayCalendarDay(p.month, p.day, now).daysUntil !== 0) continue;
     seen.add(p.id);
     out.push(p);
