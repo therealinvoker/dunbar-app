@@ -1,4 +1,4 @@
-import { and, count, desc, eq, gte, inArray, isNotNull, isNull, like, max, ne, notLike, or, sql } from 'drizzle-orm';
+import { and, count, desc, eq, gte, inArray, isNotNull, isNull, like, max, ne, notInArray, notLike, or, sql } from 'drizzle-orm';
 
 import type { CircleKey } from '@/constants/theme';
 import { getCirclesSync, setCircleCadenceDays } from '@/data/circles';
@@ -1996,6 +1996,7 @@ export async function importSpreadsheetPeople(
     messageCount: number;
     lastContactAt: number;
     contactAnchorReal: number;
+    anchorPhaseZero: number;
     email: string | null;
     phone: string | null;
     source: string;
@@ -2015,6 +2016,7 @@ export async function importSpreadsheetPeople(
         messageCount: schema.people.messageCount,
         lastContactAt: schema.people.lastContactAt,
         contactAnchorReal: schema.people.contactAnchorReal,
+        anchorPhaseZero: schema.people.anchorPhaseZero,
         email: schema.people.email,
         phone: schema.people.phone,
         source: schema.people.source,
@@ -2032,6 +2034,7 @@ export async function importSpreadsheetPeople(
         messageCount: row.messageCount,
         lastContactAt: row.lastContactAt,
         contactAnchorReal: row.contactAnchorReal,
+        anchorPhaseZero: row.anchorPhaseZero,
         email: row.email,
         phone: row.phone,
         source: row.source,
@@ -2058,15 +2061,29 @@ export async function importSpreadsheetPeople(
           // and the most recent contact, and backfill any contact detail we
           // didn't have.
           const nextMessageCount = Math.max(existing.messageCount, p.messageCount);
-          const nextLastContact = hasLastContact
-            ? Math.max(existing.lastContactAt, p.lastContactAt as number)
-            : existing.lastContactAt;
-          // The stored anchor is real once a real date wins (or already was real).
-          const nextAnchorReal =
-            existing.contactAnchorReal ||
-            (hasLastContact && (p.lastContactAt as number) >= existing.lastContactAt)
-              ? 1
-              : 0;
+          // Fold the incoming row's anchor into the stored one with the shared
+          // promote-safe rule: a real date supplied now PROMOTES a placeholder
+          // (replacing the import stamp), a date-less re-import never demotes an
+          // existing real anchor, and a newer import stamp never overwrites — or
+          // masquerades as — an older genuine contact date.
+          const incomingReal = hasLastContact ? 1 : 0;
+          const anchor = mergeContactAnchor(
+            {
+              lastContactAt: existing.lastContactAt,
+              contactAnchorReal: existing.contactAnchorReal,
+              anchorPhaseZero: existing.anchorPhaseZero,
+            },
+            {
+              // A date-less re-import carries no anchor of its own — feed the
+              // existing stamp back so it can only ever preserve, never inject.
+              lastContactAt: hasLastContact ? (p.lastContactAt as number) : existing.lastContactAt,
+              contactAnchorReal: incomingReal,
+              anchorPhaseZero: incomingReal,
+            },
+          );
+          const nextLastContact = anchor.lastContactAt;
+          const nextAnchorReal = anchor.contactAnchorReal;
+          const nextPhaseZero = anchor.anchorPhaseZero;
           const nextEmail = existing.email ?? p.email ?? null;
           const nextPhone = existing.phone ?? p.phone ?? null;
           // Upgrade a generic 'import' row to its social label on re-import so a
@@ -2095,6 +2112,7 @@ export async function importSpreadsheetPeople(
             nextMessageCount !== existing.messageCount ||
             nextLastContact !== existing.lastContactAt ||
             nextAnchorReal !== existing.contactAnchorReal ||
+            nextPhaseZero !== existing.anchorPhaseZero ||
             nextSource !== existing.source ||
             (!existing.email && !!p.email) ||
             (!existing.phone && !!p.phone) ||
@@ -2108,9 +2126,9 @@ export async function importSpreadsheetPeople(
                 messageCount: nextMessageCount,
                 lastContactAt: nextLastContact,
                 contactAnchorReal: nextAnchorReal,
-                // Keep the phase anchor in lock-step with the real-contact flag
-                // so real-dated imports keep phase 0, placeholders stay staggered.
-                anchorPhaseZero: nextAnchorReal,
+                // Phase 0 once a clean-reset anchor exists on either side (real
+                // date or a prior Skip); a pure placeholder stays staggered.
+                anchorPhaseZero: nextPhaseZero,
                 email: nextEmail,
                 phone: nextPhone,
                 source: nextSource,
@@ -2126,6 +2144,7 @@ export async function importSpreadsheetPeople(
               messageCount: nextMessageCount,
               lastContactAt: nextLastContact,
               contactAnchorReal: nextAnchorReal,
+              anchorPhaseZero: nextPhaseZero,
               email: nextEmail,
               phone: nextPhone,
               source: nextSource,
@@ -2177,6 +2196,7 @@ export async function importSpreadsheetPeople(
           messageCount: p.messageCount,
           lastContactAt: insertLastContact,
           contactAnchorReal: insertAnchorReal,
+          anchorPhaseZero: insertAnchorReal,
           email: p.email ?? null,
           phone: p.phone ?? null,
           source: p.socialSource ?? 'import',
@@ -2558,22 +2578,73 @@ function isMoreCompleteName(candidate: string, current: string): boolean {
   return c.length > cur.length;
 }
 
+/** The three last-contact anchor columns, isolated for the merge/promote rule. */
+type ContactAnchor = {
+  lastContactAt: number;
+  contactAnchorReal: number;
+  anchorPhaseZero: number;
+};
+
+/**
+ * Merge the last-contact anchor of two identity-duplicate rows WITHOUT ever
+ * letting a placeholder import stamp masquerade as — or overwrite — a real
+ * contact date. This is the promote-safe, never-demote anchor rule:
+ *
+ *  - The survivor is REAL when EITHER side is real (a real date is never
+ *    demoted to a placeholder by a merge).
+ *  - When the survivor is real, the anchor is the NEWEST *real* date only.
+ *    Placeholder stamps (e.g. a Contacts import's `now`) are ignored, so a
+ *    genuine — but older — interaction date is never overwritten by a newer
+ *    import stamp. This is the fix for the bug where merging a date-less
+ *    Contacts row (placeholder `now`, real=0) with a dated messages/social row
+ *    (real past date, real=1) produced `lastContactAt = now` yet `real = 1` —
+ *    "last connected <import date>" with no touchpoints.
+ *  - When NEITHER side is real, keep the newest placeholder stamp (both are
+ *    add-time anchors).
+ *  - `anchorPhaseZero` is OR'd so a clean reset (a real contact OR a neutral
+ *    Skip) on either side keeps phase 0; a pure placeholder stays staggered.
+ *
+ * Pure so both the automatic identity merge and the spreadsheet re-import merge
+ * can share it and it stays unit-testable without a database.
+ */
+export function mergeContactAnchor(a: ContactAnchor, b: ContactAnchor): ContactAnchor {
+  const aReal = a.contactAnchorReal === 1;
+  const bReal = b.contactAnchorReal === 1;
+  const anyReal = aReal || bReal;
+  let lastContactAt: number;
+  if (anyReal) {
+    const realDates: number[] = [];
+    if (aReal) realDates.push(a.lastContactAt);
+    if (bReal) realDates.push(b.lastContactAt);
+    lastContactAt = Math.max(...realDates);
+  } else {
+    lastContactAt = Math.max(a.lastContactAt, b.lastContactAt);
+  }
+  return {
+    lastContactAt,
+    contactAnchorReal: anyReal ? 1 : 0,
+    anchorPhaseZero: a.anchorPhaseZero || b.anchorPhaseZero ? 1 : 0,
+  };
+}
+
 /**
  * UNION/FILL field precedence applied when folding duplicate `p` into the
- * canonical `canon`. Keeps ALL data: strongest signal counters (max), the most
- * recent contact, OR'd boolean flags, the preferred photo, backfilled
- * phone/email, and the most complete name. Shared by the automatic identity
- * merge and the manual "Review duplicates" merge so both behave identically.
+ * canonical `canon`. Keeps ALL data: strongest signal counters (max), the
+ * newest REAL contact anchor (see `mergeContactAnchor`), OR'd boolean flags,
+ * the preferred photo, backfilled phone/email, and the most complete name.
+ * Shared by the automatic identity merge and the manual "Review duplicates"
+ * merge so both behave identically.
  */
 function mergedFields(canon: PersonRow, p: PersonRow): Partial<PersonRow> {
   const takeName = isMoreCompleteName(p.name, canon.name);
+  const anchor = mergeContactAnchor(canon, p);
   return {
     emailCount: Math.max(canon.emailCount, p.emailCount),
     messageCount: Math.max(canon.messageCount, p.messageCount),
-    lastContactAt: Math.max(canon.lastContactAt, p.lastContactAt),
-    contactAnchorReal: canon.contactAnchorReal || p.contactAnchorReal ? 1 : 0,
+    lastContactAt: anchor.lastContactAt,
+    contactAnchorReal: anchor.contactAnchorReal,
     // A clean-reset anchor on either side survives the merge (phase 0 wins).
-    anchorPhaseZero: canon.anchorPhaseZero || p.anchorPhaseZero ? 1 : 0,
+    anchorPhaseZero: anchor.anchorPhaseZero,
     inContacts: canon.inContacts || p.inContacts ? 1 : 0,
     circleLocked: canon.circleLocked || p.circleLocked ? 1 : 0,
     // A merge must never resurface a permanently-removed person: if either
@@ -3889,6 +3960,124 @@ export function correctSkipMasqueradeAnchors(): number {
       .run();
   }
   console.log(`[dunbar] corrected ${toFix.length} skip-masquerade anchors`);
+  bumpVersion();
+  return toFix.length;
+}
+
+/**
+ * Touchpoint sources that DON'T count as a real reach-out for the anchor
+ * repair: a neutral `skip` (rhythm reset only) and `seed` (demo/sample data).
+ * A person with only these — or none at all — has never really been contacted.
+ */
+const NON_REAL_TOUCHPOINT_SOURCES = [SKIP_TOUCHPOINT_SOURCE, 'seed'] as const;
+
+/**
+ * How close `lastContactAt` must be to `createdAt` for a real-flagged row with
+ * NO real touchpoint to be treated as a mislabeled import stamp rather than a
+ * genuine (if undated-elsewhere) contact. The corruption stamps `lastContactAt`
+ * to the import moment, which equals `createdAt` for the merged survivor, so a
+ * tight 2-day window catches it while never touching a row whose anchor sits a
+ * meaningful distance from its add date (a genuine dated interaction).
+ */
+export const IMPORT_STAMP_ANCHOR_WINDOW_MS = 2 * DAY_MS;
+
+/**
+ * Pure decision for `repairImportStampAnchors`: which real-flagged people are
+ * actually stranded on a placeholder import stamp and must be flipped back to a
+ * placeholder anchor. A row qualifies when ALL hold:
+ *   1. it is currently flagged real (`contactAnchorReal = 1` — the candidate set);
+ *   2. it has NO real touchpoint (`realTouchpointIds` excludes it — skip/seed
+ *      touchpoints and message/social signals don't count as a logged contact);
+ *   3. its `lastContactAt` sits within `windowMs` of its `createdAt` — i.e. the
+ *      anchor is essentially the import stamp, not a genuine contact date.
+ * De-duplicated, first-seen order. Idempotent by construction: once a row is
+ * flipped to `contactAnchorReal = 0` it leaves the candidate set and is never
+ * returned again.
+ */
+export function selectImportStampAnchorRepairIds(
+  candidates: readonly { id: string; lastContactAt: number; createdAt: number }[],
+  realTouchpointIds: readonly string[],
+  windowMs: number,
+): string[] {
+  const hasRealTouchpoint = new Set(realTouchpointIds);
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const c of candidates) {
+    if (seen.has(c.id)) continue;
+    seen.add(c.id);
+    if (hasRealTouchpoint.has(c.id)) continue; // a real reach-out → genuinely connected
+    if (Math.abs(c.lastContactAt - c.createdAt) > windowMs) continue; // anchor ≠ import stamp
+    out.push(c.id);
+  }
+  return out;
+}
+
+/**
+ * One-time, idempotent repair for installs stranded by the pre-fix import merge,
+ * which stamped the import moment as a REAL last-contact for people who were
+ * never actually contacted (a date-less Contacts row folded into a dated
+ * messages/social row kept the placeholder `now` as `lastContactAt` yet flipped
+ * `contactAnchorReal` to 1). Those rows read "last connected <import date>" with
+ * NO touchpoints and their rhythm was falsely satisfied, so nobody ever became
+ * due and Today stayed empty.
+ *
+ * Repair: for every `contactAnchorReal = 1` person with NO real touchpoint whose
+ * `lastContactAt` is within `IMPORT_STAMP_ANCHOR_WINDOW_MS` of `createdAt`, flip
+ * to a placeholder anchored at `createdAt` — `contactAnchorReal = 0`,
+ * `anchorPhaseZero = 0` (so the rhythm phase re-staggers), `lastContactAt =
+ * createdAt` (reads "Added Nd ago", not "last connected"). Conservative: a row
+ * with a real touchpoint, or a `lastContactAt` clearly apart from `createdAt`
+ * (a genuine dated interaction), is never touched. Idempotent — flipped rows
+ * drop out of the `contactAnchorReal = 1` candidate set, so re-runs are cheap
+ * no-ops. Returns the number of rows repaired.
+ */
+export function repairImportStampAnchors(): number {
+  if (!db) return 0;
+  const database = db;
+
+  // Candidate set: everyone still flagged as a real contact (the idempotency
+  // gate — flipped rows no longer match).
+  const candidates = database
+    .select({
+      id: schema.people.id,
+      lastContactAt: schema.people.lastContactAt,
+      createdAt: schema.people.createdAt,
+    })
+    .from(schema.people)
+    .where(eq(schema.people.contactAnchorReal, 1))
+    .all();
+  if (candidates.length === 0) return 0;
+
+  // People with ≥1 REAL touchpoint (anything that isn't a neutral skip / seed).
+  const realTouchpointIds = database
+    .selectDistinct({ personId: schema.touchpoints.personId })
+    .from(schema.touchpoints)
+    .where(notInArray(schema.touchpoints.source, [...NON_REAL_TOUCHPOINT_SOURCES]))
+    .all()
+    .map((r) => r.personId);
+
+  const toFix = selectImportStampAnchorRepairIds(
+    candidates,
+    realTouchpointIds,
+    IMPORT_STAMP_ANCHOR_WINDOW_MS,
+  );
+  if (toFix.length === 0) return 0;
+
+  for (let i = 0; i < toFix.length; i += SQL_IN_CHUNK) {
+    const chunk = toFix.slice(i, i + SQL_IN_CHUNK);
+    database
+      .update(schema.people)
+      .set({
+        contactAnchorReal: 0,
+        anchorPhaseZero: 0,
+        // Re-anchor on the true add date so it reads "Added Nd ago" and the
+        // rhythm ages from there (createdAt ≈ the old stamp, within the window).
+        lastContactAt: sql`${schema.people.createdAt}`,
+      })
+      .where(inArray(schema.people.id, chunk))
+      .run();
+  }
+  console.log(`[dunbar] repaired ${toFix.length} import-stamp last-contact anchors`);
   bumpVersion();
   return toFix.length;
 }

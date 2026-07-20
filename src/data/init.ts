@@ -6,6 +6,7 @@ import {
   backfillEmbeddedEmails,
   correctSkipMasqueradeAnchors,
   deleteNumericOnlyNamePeople,
+  repairImportStampAnchors,
 } from '@/data/repository';
 import { seedIfNeeded } from '@/data/seed';
 import { loadNameOrderSync } from '@/hooks/use-name-order';
@@ -49,6 +50,12 @@ export function initDatabaseSync(): void {
   // contact (masquerading as "Last connected …"). Idempotent — once corrected,
   // matching rows drop out, so later launches are cheap no-ops.
   correctSkipMasqueradeAnchors();
+  // Fix installs where the pre-fix import merge stamped the import moment as a
+  // REAL last-contact for people never actually contacted (date-less Contacts
+  // row folded into a dated messages/social row). Flips those to a placeholder
+  // anchored at their add date so they read "Added Nd ago" and re-enter the
+  // rhythm. Idempotent — repaired rows drop out, so later launches no-op.
+  repairImportStampAnchors();
   loadThemePrefSync();
   loadCircleThemeSync();
   loadNameOrderSync();

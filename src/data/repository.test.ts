@@ -11,11 +11,14 @@ import {
   infoAnswerPlacementPatch,
   infoAnswerUpdatedPatch,
   infoAnswerUpdates,
+  IMPORT_STAMP_ANCHOR_WINDOW_MS,
   isSkipTouchpoint,
   isSocialSource,
+  mergeContactAnchor,
   newSuppressionKeys,
   planCalendarPeopleRemoval,
   rowToPerson,
+  selectImportStampAnchorRepairIds,
   selectSkipMasqueradeCorrectionIds,
   setPersonPhoto,
   SKIP_TOUCHPOINT_SOURCE,
@@ -446,6 +449,150 @@ describe('selectSkipMasqueradeCorrectionIds (one-time skip correction)', () => {
 
   it('should de-duplicate repeated skip person ids', () => {
     const toFix = selectSkipMasqueradeCorrectionIds(['a', 'a', 'a'], [], ['a']);
+
+    expect(toFix).toEqual(['a']);
+  });
+});
+
+describe('mergeContactAnchor (import/merge anchor semantics)', () => {
+  const NOW = 1_700_000_000_000;
+  const DAY = 24 * 60 * 60 * 1000;
+  const importStamp = NOW; // a placeholder "now" from a date-less import
+  const realDate = NOW - 45 * DAY; // a genuine, older interaction date
+
+  it('should keep a date-less import a placeholder (real=0, staggered), anchored on the newest stamp', () => {
+    const merged = mergeContactAnchor(
+      { lastContactAt: NOW - DAY, contactAnchorReal: 0, anchorPhaseZero: 0 },
+      { lastContactAt: NOW, contactAnchorReal: 0, anchorPhaseZero: 0 },
+    );
+
+    expect(merged.contactAnchorReal).toBe(0);
+    expect(merged.anchorPhaseZero).toBe(0);
+    expect(merged.lastContactAt).toBe(NOW);
+  });
+
+  it('should mark a real-dated import real and anchor on its real date', () => {
+    const merged = mergeContactAnchor(
+      { lastContactAt: realDate, contactAnchorReal: 1, anchorPhaseZero: 1 },
+      { lastContactAt: realDate, contactAnchorReal: 1, anchorPhaseZero: 1 },
+    );
+
+    expect(merged.contactAnchorReal).toBe(1);
+    expect(merged.lastContactAt).toBe(realDate);
+  });
+
+  it('should PROMOTE a placeholder to real on a genuine dated interaction WITHOUT letting the import stamp win', () => {
+    // The bug: placeholder `now` is the larger value, so a naive max() kept it
+    // as the anchor while OR'ing real=1 → "last connected <import date>".
+    const placeholder = { lastContactAt: importStamp, contactAnchorReal: 0, anchorPhaseZero: 0 };
+    const dated = { lastContactAt: realDate, contactAnchorReal: 1, anchorPhaseZero: 1 };
+
+    const merged = mergeContactAnchor(placeholder, dated);
+
+    expect(merged.contactAnchorReal).toBe(1);
+    expect(merged.anchorPhaseZero).toBe(1);
+    // Anchored on the REAL date, not the newer placeholder import stamp.
+    expect(merged.lastContactAt).toBe(realDate);
+  });
+
+  it('should NEVER demote a real date to a placeholder when a date-less side merges in', () => {
+    const dated = { lastContactAt: realDate, contactAnchorReal: 1, anchorPhaseZero: 1 };
+    const placeholder = { lastContactAt: importStamp, contactAnchorReal: 0, anchorPhaseZero: 0 };
+
+    const merged = mergeContactAnchor(dated, placeholder);
+
+    expect(merged.contactAnchorReal).toBe(1);
+    expect(merged.lastContactAt).toBe(realDate);
+  });
+
+  it('should take the NEWEST real date when both sides are real', () => {
+    const older = { lastContactAt: NOW - 90 * DAY, contactAnchorReal: 1, anchorPhaseZero: 1 };
+    const newer = { lastContactAt: NOW - 10 * DAY, contactAnchorReal: 1, anchorPhaseZero: 1 };
+
+    const merged = mergeContactAnchor(older, newer);
+
+    expect(merged.lastContactAt).toBe(NOW - 10 * DAY);
+  });
+
+  it('should preserve a clean-reset phase (Skip) across a merge with a plain placeholder', () => {
+    const skipReset = { lastContactAt: NOW, contactAnchorReal: 0, anchorPhaseZero: 1 };
+    const plain = { lastContactAt: NOW - DAY, contactAnchorReal: 0, anchorPhaseZero: 0 };
+
+    const merged = mergeContactAnchor(skipReset, plain);
+
+    expect(merged.contactAnchorReal).toBe(0);
+    expect(merged.anchorPhaseZero).toBe(1);
+  });
+});
+
+describe('selectImportStampAnchorRepairIds (one-time stranded-anchor repair)', () => {
+  const NOW = 1_700_000_000_000;
+  const DAY = 24 * 60 * 60 * 1000;
+  const createdAt = NOW - 20 * DAY; // imported ~20 days ago
+
+  it('should flip a real-flagged row with no real touchpoint whose anchor is the import stamp', () => {
+    const toFix = selectImportStampAnchorRepairIds(
+      [{ id: 'a', lastContactAt: createdAt, createdAt }],
+      [],
+      IMPORT_STAMP_ANCHOR_WINDOW_MS,
+    );
+
+    expect(toFix).toEqual(['a']);
+  });
+
+  it('should never touch a row that has a real touchpoint (genuinely connected)', () => {
+    const toFix = selectImportStampAnchorRepairIds(
+      [
+        { id: 'a', lastContactAt: createdAt, createdAt },
+        { id: 'b', lastContactAt: createdAt, createdAt },
+      ],
+      ['b'],
+      IMPORT_STAMP_ANCHOR_WINDOW_MS,
+    );
+
+    expect(toFix).toEqual(['a']);
+  });
+
+  it('should never touch a row whose lastContactAt sits clearly apart from createdAt (a genuine dated interaction)', () => {
+    const toFix = selectImportStampAnchorRepairIds(
+      [{ id: 'a', lastContactAt: NOW - 45 * DAY, createdAt: NOW }],
+      [],
+      IMPORT_STAMP_ANCHOR_WINDOW_MS,
+    );
+
+    expect(toFix).toEqual([]);
+  });
+
+  it('should treat an anchor within the window as the import stamp (fuzzy match)', () => {
+    const toFix = selectImportStampAnchorRepairIds(
+      [{ id: 'a', lastContactAt: createdAt + DAY, createdAt }],
+      [],
+      IMPORT_STAMP_ANCHOR_WINDOW_MS,
+    );
+
+    expect(toFix).toEqual(['a']);
+  });
+
+  it('should be idempotent: a re-run over the now-smaller candidate set is a no-op', () => {
+    const candidates = [{ id: 'a', lastContactAt: createdAt, createdAt }];
+    const firstPass = selectImportStampAnchorRepairIds(candidates, [], IMPORT_STAMP_ANCHOR_WINDOW_MS);
+    // After the flip, `a` is no longer contactAnchorReal=1, so it leaves the
+    // candidate set entirely — the second launch scans an empty candidate list.
+    const secondPass = selectImportStampAnchorRepairIds([], [], IMPORT_STAMP_ANCHOR_WINDOW_MS);
+
+    expect(firstPass).toEqual(['a']);
+    expect(secondPass).toEqual([]);
+  });
+
+  it('should de-duplicate repeated candidate ids', () => {
+    const toFix = selectImportStampAnchorRepairIds(
+      [
+        { id: 'a', lastContactAt: createdAt, createdAt },
+        { id: 'a', lastContactAt: createdAt, createdAt },
+      ],
+      [],
+      IMPORT_STAMP_ANCHOR_WINDOW_MS,
+    );
 
     expect(toFix).toEqual(['a']);
   });
