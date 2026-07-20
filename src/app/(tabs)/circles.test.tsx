@@ -211,6 +211,15 @@ const searchInputs = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[]
 const cadenceLabels = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
   tree.root.findAll((n) => n.props.children === 'No Rhythm');
 
+// The "+ New" add-contact button carries this accessibility label; it lives beside
+// the search field (right-justified) and is hidden while the search is in use.
+const addButtons = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
+  tree.root.findAll(
+    (n) =>
+      typeof n.props.accessibilityLabel === 'string' &&
+      n.props.accessibilityLabel === 'New contact',
+  );
+
 describe('Circles search bar', () => {
   afterEach(() => {
     mockPeople = [];
@@ -240,6 +249,57 @@ describe('Circles search bar', () => {
     const inputs = searchInputs(tree);
 
     expect(inputs.length).toBeGreaterThan(0);
+  });
+
+  it('should render both the search input and the "+ New" button in the resting (not searching) state', () => {
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
+
+    const tree = render();
+    const inputs = searchInputs(tree);
+    const adds = addButtons(tree);
+
+    expect(inputs.length).toBeGreaterThan(0);
+    expect(adds.length).toBeGreaterThan(0);
+  });
+
+  it('should hide the "+ New" button when the search input is focused (search mode), keeping the input mounted', () => {
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
+
+    const tree = render();
+    const [input] = searchInputs(tree);
+
+    act(() => {
+      input.props.onFocus();
+    });
+
+    const adds = addButtons(tree);
+    const inputs = searchInputs(tree);
+
+    expect(adds).toHaveLength(0);
+    expect(inputs.length).toBeGreaterThan(0);
+  });
+
+  it('should restore the "+ New" button when the search field blurs with an empty query', () => {
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
+
+    const tree = render();
+    const [input] = searchInputs(tree);
+
+    act(() => {
+      input.props.onFocus();
+    });
+
+    const addsWhileFocused = addButtons(tree);
+
+    expect(addsWhileFocused).toHaveLength(0);
+
+    act(() => {
+      input.props.onBlur();
+    });
+
+    const addsAfterBlur = addButtons(tree);
+
+    expect(addsAfterBlur.length).toBeGreaterThan(0);
   });
 });
 
@@ -336,15 +396,6 @@ describe('Circles long-press delete', () => {
     expect(del).toBeUndefined();
   });
 });
-
-// The "+" add-contact button carries this accessibility label; it lives beside
-// the search field.
-const addButtons = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
-  tree.root.findAll(
-    (n) =>
-      typeof n.props.accessibilityLabel === 'string' &&
-      n.props.accessibilityLabel === 'New contact',
-  );
 
 // The Message-all action, rendered per active circle when it has members.
 const messageAllButtons = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>

@@ -308,6 +308,12 @@ export default function Circles() {
   // areas ONLY while the keyboard is showing. When the keyboard is down the root
   // never claims a touch, leaving the pager/header pan gestures fully untouched.
   const [searchFocused, setSearchFocused] = useState(false);
+  // "Search mode" for the search/add row: the user is either actively focused in
+  // the field (keyboard up) OR has typed a query. In this mode the "+ New" button
+  // is hidden and the search input expands to full width so typing has room; when
+  // the field blurs with an empty query, the resting left/right split (search left,
+  // "+ New" right) is restored.
+  const inSearchMode = searchFocused || searching;
 
   // Clear the query, blur the field, and drop the keyboard together — otherwise
   // clearing collapses the results while the input keeps focus and the keyboard
@@ -1185,7 +1191,12 @@ export default function Circles() {
           search-from or add-into an inbox, you file its contacts out. */}
       {!isIntakeActive ? (
         <View style={[styles.searchWrap, { paddingHorizontal: edgeWidth }]}>
-          <View style={[styles.search, isDark ? styles.searchDark : null]}>
+          <View
+            style={[
+              styles.search,
+              isDark ? styles.searchDark : null,
+              inSearchMode ? styles.searchExpanded : styles.searchResting,
+            ]}>
             <Text style={styles.searchIcon}>⌕</Text>
             <TextInput
               ref={searchInputRef}
@@ -1211,19 +1222,24 @@ export default function Circles() {
               </Pressable>
             ) : null}
           </View>
-          <Pressable
-            onPress={() => {
-              Keyboard.dismiss();
-              router.push('/new-contact');
-            }}
-            hitSlop={8}
-            accessibilityRole="button"
-            accessibilityLabel="New contact"
-            style={styles.addBtn}>
-            <Text style={styles.addBtnText} numberOfLines={1}>
-              + New
-            </Text>
-          </Pressable>
+          {/* Hidden while in search mode (field focused or a query is present) so
+              the input can expand to full width for typing; restored on blur of an
+              empty field alongside the resting left/right split. */}
+          {!inSearchMode ? (
+            <Pressable
+              onPress={() => {
+                Keyboard.dismiss();
+                router.push('/new-contact');
+              }}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel="New contact"
+              style={styles.addBtn}>
+              <Text style={styles.addBtnText} numberOfLines={1}>
+                + New
+              </Text>
+            </Pressable>
+          ) : null}
         </View>
       ) : null}
 
@@ -2232,16 +2248,17 @@ const makeStyles = (c: Palette) =>
     searchWrap: {
       flexDirection: 'row',
       alignItems: 'center',
-      // Clear breathing room between the search field and the "+" add button so
-      // they read as two distinct controls, not one cramped cluster.
-      gap: Spacing.md,
+      // Push the two controls to opposite edges — search left, "+ New" right — with
+      // clear empty space between them. The search field's constrained resting width
+      // (`searchResting`) is what keeps that middle gap visible; when it expands
+      // (`searchExpanded`, search mode) it fills the freed space instead.
+      justifyContent: 'space-between',
       // Horizontal inset applied inline as `edgeWidth` so the search bar +
       // button span exactly the same width as the contact cards (which the
       // list insets by `edgeWidth`), not the narrower `Spacing.xl` gutter.
       marginBottom: Spacing.md,
     },
     search: {
-      flex: 1,
       flexDirection: 'row',
       alignItems: 'center',
       gap: Spacing.sm,
@@ -2250,6 +2267,20 @@ const makeStyles = (c: Palette) =>
       borderWidth: 1,
       borderColor: c.borderStrong,
       backgroundColor: c.surface,
+    },
+    // Resting width: left-justified and deliberately short of full width so the
+    // `space-between` row leaves a visible gap before the right-aligned "+ New"
+    // button. `flexShrink` lets it give way on very narrow screens so the button
+    // never gets clipped.
+    searchResting: {
+      flexGrow: 0,
+      flexShrink: 1,
+      flexBasis: '68%',
+    },
+    // Search mode: the "+ New" button is unmounted, so the field takes the whole
+    // row for comfortable typing room.
+    searchExpanded: {
+      flex: 1,
     },
     // Dark-mode fill for the search field, applied at ALL times (resting AND
     // focused): a deep, palette-tinted grey — pulled back toward the surrounding
