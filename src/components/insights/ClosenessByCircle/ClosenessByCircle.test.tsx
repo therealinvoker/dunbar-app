@@ -1,4 +1,5 @@
 /// <reference types="jest" />
+import { StyleSheet } from 'react-native';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
 import type { CircleKey } from '@/constants/theme';
@@ -134,6 +135,23 @@ const folderHeaders = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[
 
 const personRows = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
   buttonsMatching(tree, (l) => l.includes('closeness score'));
+
+// The folder chevron ("›") that trails a circle name. Read the styled Text node
+// under a given circle's header so its rotation (open state) can be asserted.
+const chevronFor = (
+  tree: TestRenderer.ReactTestRenderer,
+  labelPrefix: string,
+): ReactTestInstance => {
+  const header = folderHeaders(tree).find((h) =>
+    String(h.props.accessibilityLabel).startsWith(labelPrefix),
+  )!;
+  return header.findAll(
+    (n) => typeof n.props.children === 'string' && n.props.children === '›' && n.props.style != null,
+  )[0];
+};
+
+const isChevronRotated = (chevron: ReactTestInstance): boolean =>
+  Boolean(StyleSheet.flatten(chevron.props.style)?.transform);
 
 afterEach(() => {
   mockCapturedOnMove = {};
@@ -329,6 +347,42 @@ describe('ClosenessByCircle', () => {
     expect(label).toBe('Network, collapse');
     expect(label).not.toMatch(/\d/);
     expect(label).not.toMatch(/people|person/);
+  });
+
+  it('should not render a leading color-dot bullet before a circle name', () => {
+    const people = [makePerson('n', 'Nate', 'network', 30)];
+
+    const tree = render(<ClosenessByCircle people={people} />);
+    const bullets = tree.root.findAll((n) => {
+      const flat = n.props.style ? StyleSheet.flatten(n.props.style) : null;
+      return Boolean(flat && flat.width === 10 && flat.height === 10 && flat.borderRadius === 5);
+    });
+
+    expect(bullets).toEqual([]);
+  });
+
+  it('should trail each circle name with a chevron that reflects collapsed vs expanded state', () => {
+    const people = [
+      makePerson('n', 'Nate Network', 'network', 30),
+      makePerson('f', 'Fred Friend', 'friends', 40),
+    ];
+
+    const tree = render(<ClosenessByCircle people={people} />);
+    const networkExpanded = isChevronRotated(chevronFor(tree, 'Network'));
+    const friendsCollapsed = isChevronRotated(chevronFor(tree, 'Friends'));
+
+    // Network is expanded by default → chevron rotated down; Friends collapsed → right.
+    expect(networkExpanded).toBe(true);
+    expect(friendsCollapsed).toBe(false);
+
+    act(() => {
+      folderHeaders(tree)
+        .find((h) => String(h.props.accessibilityLabel).startsWith('Friends'))!
+        .props.onPress();
+    });
+    const friendsAfterToggle = isChevronRotated(chevronFor(tree, 'Friends'));
+
+    expect(friendsAfterToggle).toBe(true);
   });
 
   it('should show a graceful empty message when there are no people', () => {

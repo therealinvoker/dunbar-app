@@ -137,7 +137,6 @@ export function ClosenessByCircle({ people, onSelectFriend, selection }: Props) 
               key={group.circle}
               group={group}
               label={circleColors[group.circle]?.label ?? group.circle}
-              dotColor={circleColors[group.circle]?.color}
               collapsed={isCollapsed(group.circle)}
               shown={shownByCircle[group.circle] ?? CLOSENESS_TOP_COUNT}
               orderKeys={orderKeys}
@@ -166,7 +165,6 @@ export function ClosenessByCircle({ people, onSelectFriend, selection }: Props) 
 type FolderProps = {
   group: CircleClosenessGroup<Person>;
   label: string;
-  dotColor?: string;
   collapsed: boolean;
   shown: number;
   orderKeys: readonly CircleKey[];
@@ -194,7 +192,6 @@ type FolderProps = {
 const CircleFolder = memo(function CircleFolder({
   group,
   label,
-  dotColor,
   collapsed,
   shown,
   orderKeys,
@@ -229,11 +226,12 @@ const CircleFolder = memo(function CircleFolder({
         accessibilityLabel={`${label}, ${collapsed ? 'expand' : 'collapse'}`}
         style={styles.folderHeader}>
         <View style={styles.folderHeaderMain}>
-          <Body style={[styles.chevron, { color: c.faint }]}>{collapsed ? '▸' : '▾'}</Body>
-          {dotColor ? <View style={[styles.folderDot, { backgroundColor: dotColor }]} /> : null}
           <Title accessibilityRole="header" style={styles.folderLabel}>
             {label}
           </Title>
+          <Body style={[styles.chevron, !collapsed && styles.chevronOpen, { color: c.faint }]}>
+            ›
+          </Body>
         </View>
       </Pressable>
 
@@ -528,14 +526,11 @@ const makeStyles = (c: Palette) =>
       gap: 8,
     },
     chevron: {
-      fontSize: 13,
-      width: 14,
-      textAlign: 'center',
+      fontSize: 20,
+      marginTop: -1,
     },
-    folderDot: {
-      width: 10,
-      height: 10,
-      borderRadius: 5,
+    chevronOpen: {
+      transform: [{ rotate: '90deg' }],
     },
     folderLabel: {
       fontSize: 15,
