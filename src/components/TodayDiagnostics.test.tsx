@@ -56,7 +56,7 @@ function render(element: React.ReactElement): TestRenderer.ReactTestRenderer {
 }
 
 describe('TodayDiagnostics', () => {
-  it('should render the debug heading, OTA identity, and pipeline counts', () => {
+  it('should render the debug heading, OTA identity, pipeline and feed counts', () => {
     const tree = render(<TodayDiagnostics allPeople={people} feed={feed} />);
 
     const json = JSON.stringify(tree.toJSON());
@@ -66,5 +66,17 @@ describe('TodayDiagnostics', () => {
     expect(json).toContain('runtimeVersion');
     expect(json).toContain('total loaded');
     expect(json).toContain('feedEligibleIds');
+  });
+
+  it('should omit the feed-computation sections when no feed is provided (Settings variant)', () => {
+    const tree = render(<TodayDiagnostics allPeople={people} scroll={false} />);
+
+    const json = JSON.stringify(tree.toJSON());
+
+    expect(json).toContain('🔧 DEBUG');
+    expect(json).toContain('update-abc-123');
+    expect(json).toContain('total loaded');
+    expect(json).not.toContain('feedEligibleIds');
+    expect(json).not.toContain('daily nudges');
   });
 });

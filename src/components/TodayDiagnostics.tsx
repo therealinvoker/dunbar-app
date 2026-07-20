@@ -1,10 +1,11 @@
 /**
  * TEMPORARY on-device diagnostic readout for the "Today shows no suggestions"
- * bug. Rendered ONLY in the Today empty state (no daily nudges AND an empty
- * reconnect feed — the exact broken state) and also `console.log`s the same
- * payload on mount. It reports (a) which OTA bundle is actually live via
- * `expo-updates` and (b) the people-pipeline + feed-computation counts so we can
- * see precisely where the feed drains to empty for a populated book.
+ * bug. Renders ALWAYS (no empty-state gate) as a visible banner at the top of
+ * Today AND as a "🔧 Debug info" section in Settings, and also `console.log`s
+ * the same payload on mount. It reports (a) which OTA bundle is actually live
+ * via `expo-updates` and (b) the people-pipeline (+ Today-only feed-computation)
+ * counts so we can see precisely where the feed drains to empty for a populated
+ * book, in every state.
  *
  * This is a DEBUGGING INSTRUMENT, not a fix — it changes no feed/selector
  * logic. Marked with a "🔧 DEBUG" heading so it's obvious and easy to remove.
@@ -41,7 +42,20 @@ export type FeedDiagnostics = {
 
 type Props = {
   allPeople: readonly Person[];
-  feed: FeedDiagnostics;
+  /**
+   * Today-only live feed-computation counts. Omitted in Settings, where the
+   * frozen/live order + exclusion-set sizes don't exist; those sections are then
+   * hidden and only build identity + people-pipeline counts render.
+   */
+  feed?: FeedDiagnostics;
+  /**
+   * Scroll the panel internally (Today banner, bounded height). Set false in
+   * Settings where the surrounding screen already scrolls, so it lays out as a
+   * plain block without a nested scroll view.
+   */
+  scroll?: boolean;
+  /** Max height for the internal scroll banner (Today). Ignored when scroll=false. */
+  maxHeight?: number;
 };
 
 /** Read one `expo-updates` value, coercing null/undefined/throw to "n/a". */
@@ -83,50 +97,68 @@ export function readBuildIdentity(): Record<string, string> {
  * counts, scrollable so it can't overflow, and logs the same payload once on
  * mount for capture off-device.
  */
-export function TodayDiagnostics({ allPeople, feed }: Props) {
+export function TodayDiagnostics({ allPeople, feed, scroll = true, maxHeight = 300 }: Props) {
   const styles = useThemedStyles(makeStyles);
   const build = readBuildIdentity();
   const people = computePeopleDiagnostics(allPeople);
   const byCircle = JSON.stringify(people.byCircle);
 
   useEffect(() => {
-    console.log('🔧 [TODAY DEBUG] empty-state diagnostics', { build, people, feed });
+    console.log('🔧 [TODAY DEBUG] diagnostics', { build, people, feed });
     // Log a fresh snapshot once per mount.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const body = (
+    <>
+      <Text style={styles.heading}>🔧 DEBUG — Today diagnostics</Text>
+
+      <Text style={styles.section}>— OTA build —</Text>
+      <Line label="updateId" value={build.updateId} />
+      <Line label="createdAt" value={build.createdAt} />
+      <Line label="channel" value={build.channel} />
+      <Line label="runtimeVersion" value={build.runtimeVersion} />
+      <Line label="isEmbeddedLaunch" value={build.isEmbeddedLaunch} />
+
+      <Text style={styles.section}>— People pipeline —</Text>
+      <Line label="total loaded" value={String(people.total)} />
+      <Line label="real cadence (interval>0)" value={String(people.withRealCadence)} />
+      <Line label="signal-blend candidates" value={String(people.signalBlend)} />
+      <Line label="intake 'new' circle" value={String(people.intakeNew)} />
+      <Line label="network circle" value={String(people.network)} />
+      <Line label={`>= NUDGE_THRESHOLD (${NUDGE_THRESHOLD})`} value={String(people.aboveNudgeThreshold)} />
+      <Line label="by circle" value={byCircle} />
+
+      {feed ? (
+        <>
+          <Text style={styles.section}>— Feed computation —</Text>
+          <Line label="reconnect order (frozen)" value={String(feed.feedOrderLength)} />
+          <Line label="reconnect order (live)" value={String(feed.liveFeedOrderLength)} />
+          <Line label="feedEligibleIds" value={String(feed.feedEligibleCount)} />
+          <Line label="dailyExclude set" value={String(feed.dailyExcludeCount)} />
+          <Line label="actionedIds set" value={String(feed.actionedCount)} />
+          <Line label="baselineReached set" value={String(feed.baselineReachedCount)} />
+
+          <Text style={styles.section}>— Nudges —</Text>
+          <Line label="daily nudges" value={String(feed.dailyNudgesCount)} />
+        </>
+      ) : null}
+    </>
+  );
+
   return (
     <Card style={styles.panel}>
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator>
-        <Text style={styles.heading}>🔧 DEBUG — Today empty state</Text>
-
-        <Text style={styles.section}>— OTA build —</Text>
-        <Line label="updateId" value={build.updateId} />
-        <Line label="createdAt" value={build.createdAt} />
-        <Line label="channel" value={build.channel} />
-        <Line label="runtimeVersion" value={build.runtimeVersion} />
-        <Line label="isEmbeddedLaunch" value={build.isEmbeddedLaunch} />
-
-        <Text style={styles.section}>— People pipeline —</Text>
-        <Line label="total loaded" value={String(people.total)} />
-        <Line label="real cadence (interval>0)" value={String(people.withRealCadence)} />
-        <Line label="signal-blend candidates" value={String(people.signalBlend)} />
-        <Line label="intake 'new' circle" value={String(people.intakeNew)} />
-        <Line label="network circle" value={String(people.network)} />
-        <Line label={`>= NUDGE_THRESHOLD (${NUDGE_THRESHOLD})`} value={String(people.aboveNudgeThreshold)} />
-        <Line label="by circle" value={byCircle} />
-
-        <Text style={styles.section}>— Feed computation —</Text>
-        <Line label="reconnect order (frozen)" value={String(feed.feedOrderLength)} />
-        <Line label="reconnect order (live)" value={String(feed.liveFeedOrderLength)} />
-        <Line label="feedEligibleIds" value={String(feed.feedEligibleCount)} />
-        <Line label="dailyExclude set" value={String(feed.dailyExcludeCount)} />
-        <Line label="actionedIds set" value={String(feed.actionedCount)} />
-        <Line label="baselineReached set" value={String(feed.baselineReachedCount)} />
-
-        <Text style={styles.section}>— Nudges —</Text>
-        <Line label="daily nudges" value={String(feed.dailyNudgesCount)} />
-      </ScrollView>
+      {scroll ? (
+        <ScrollView
+          style={{ maxHeight }}
+          contentContainerStyle={styles.content}
+          showsVerticalScrollIndicator
+          nestedScrollEnabled>
+          {body}
+        </ScrollView>
+      ) : (
+        <View style={styles.content}>{body}</View>
+      )}
     </Card>
   );
 }
@@ -144,7 +176,6 @@ function Line({ label, value }: { label: string; value: string }) {
 const makeStyles = (c: Palette) =>
   StyleSheet.create({
     panel: {
-      maxHeight: '100%',
       borderColor: c.danger,
       borderWidth: 2,
       borderRadius: Radius.md,
