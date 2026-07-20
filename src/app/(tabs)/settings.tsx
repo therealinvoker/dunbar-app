@@ -10,9 +10,6 @@ import { InvitePicker } from '@/components/InvitePicker';
 import { Screen } from '@/components/Screen';
 import { SettingsTour } from '@/components/SettingsTour';
 import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
-// TEMPORARY: shared empty-feed debugging instrument — remove with the Today
-// diagnostic once the "Today shows no suggestions" bug is understood.
-import { TodayDiagnostics } from '@/components/TodayDiagnostics';
 import { Toggle } from '@/components/Toggle';
 import {
   type CircleKey,
@@ -25,7 +22,7 @@ import {
 } from '@/constants/theme';
 import { resetDatabaseSync } from '@/data/init';
 import { listPeople, setCadenceDaysForCircle, setSetting } from '@/data/repository';
-import { useCadenceDays, useDuplicateCandidates, usePeople, useSetting } from '@/hooks/use-dunbar-data';
+import { useCadenceDays, useDuplicateCandidates, useSetting } from '@/hooks/use-dunbar-data';
 import { resetAppRunCount } from '@/hooks/use-onboarding-hints';
 import { showSuccessToast } from '@/hooks/use-success-toast';
 import { advanceTourToClosing, resetTourPhase, useTourPhase } from '@/hooks/use-circles-tour-phase';
@@ -409,10 +406,6 @@ export default function Settings() {
 
   const duplicateClusters = useDuplicateCandidates().clusters.length;
 
-  // TEMPORARY: live people list for the "🔧 Debug info" readout below — same
-  // source the Today screen uses (`usePeople`). Remove with the diagnostic.
-  const debugPeople = usePeople();
-
   const invitesSent = Number(useSetting('invites_sent') ?? '0');
 
   const [featureRequestOpen, setFeatureRequestOpen] = useState(false);
@@ -680,14 +673,6 @@ export default function Settings() {
           </>
         ) : null}
 
-        {/* TEMPORARY: always-visible debug readout so the OTA identity + people
-            pipeline counts are reachable even if Today renders oddly. Remove
-            once the empty-feed bug is understood. */}
-        <Eyebrow style={styles.sectionLabel}>🔧 Debug info</Eyebrow>
-        <View style={styles.debugSection}>
-          <TodayDiagnostics allPeople={debugPeople} scroll={false} />
-        </View>
-
         <Muted style={styles.footer}>Dunbar v1.0 · made for slow, steady friendship</Muted>
 
         <InputDialog
@@ -930,9 +915,6 @@ const makeStyles = (c: Palette) =>
     fontSize: 13,
     fontWeight: '600',
     color: c.inkSecondary,
-  },
-  debugSection: {
-    marginBottom: Spacing.md,
   },
   footer: {
     textAlign: 'center',

@@ -19,9 +19,6 @@ import {
   CELEBRATE_HOLD_MS,
   TodayConnectCard,
 } from '@/components/TodayConnectCard';
-// TEMPORARY: empty-feed debugging instrument — remove once the "Today shows no
-// suggestions" bug is understood. Renders only in the empty state.
-import { TodayDiagnostics } from '@/components/TodayDiagnostics';
 import { type Palette, Spacing } from '@/constants/theme';
 import { recordSkip } from '@/data/repository';
 import type { Person } from '@/data/types';
@@ -568,25 +565,6 @@ export default function Today() {
     };
   });
 
-  // TEMPORARY diagnostic instrument (remove with <TodayDiagnostics/>): always-on
-  // readout so we can see the OTA identity + feed pipeline counts in EVERY state,
-  // not just when empty. Purely derived from existing values — no feed/selector
-  // logic added. Snapshot the feed-pipeline counts as a fresh object (like
-  // feedEligibleIds) so the frozen-order ref read stays contained to this memo.
-  const diagnosticFeed = useMemo(
-    () => ({
-      // eslint-disable-next-line react-hooks/refs -- feedOrder derives from the frozen reconnect-order ref; length read for the temporary diagnostic
-      feedOrderLength: feedOrder.length,
-      liveFeedOrderLength: liveFeedOrder.length,
-      feedEligibleCount: feedEligibleIds.length,
-      dailyExcludeCount: dailyExclude.size,
-      actionedCount: actionedIds.size,
-      baselineReachedCount: baselineReached.size,
-      dailyNudgesCount: nudges.length,
-    }),
-    [feedOrder, liveFeedOrder, feedEligibleIds, dailyExclude, actionedIds, baselineReached, nudges],
-  );
-
   // "Start from the beginning": re-freeze the reconnect order fresh from current
   // data and clear ONLY the feed's session retirements — daily-nudge retirements
   // stay, and daily nudges + "Never"-interval people remain excluded — then page
@@ -628,13 +606,6 @@ export default function Today() {
 
   return (
     <View style={[styles.root, { paddingTop: insets.top + Spacing.lg }]}>
-      {/* TEMPORARY always-on diagnostic banner — remove once the empty-feed bug
-          is understood. Renders at the top in every state (empty or populated). */}
-      <View style={styles.diagnosticBanner}>
-        {/* eslint-disable-next-line react-hooks/refs -- diagnosticFeed carries the frozen-order ref length read above; temporary diagnostic only */}
-        <TodayDiagnostics allPeople={allPeople} feed={diagnosticFeed} />
-      </View>
-
       <View style={styles.header}>
         <Eyebrow>{todayLabel()}</Eyebrow>
         <Display style={styles.headline}>
@@ -754,10 +725,6 @@ const makeStyles = (c: Palette) =>
     pagerContainer: {
       flex: 1,
       overflow: 'hidden',
-    },
-    diagnosticBanner: {
-      paddingHorizontal: Spacing.xl,
-      marginBottom: Spacing.md,
     },
     pagerRow: {
       flex: 1,

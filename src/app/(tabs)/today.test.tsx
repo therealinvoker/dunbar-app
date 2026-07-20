@@ -27,10 +27,6 @@ jest.mock('@/components/TodayConnectCard', () => {
   return { CELEBRATE_HOLD_MS: 1000, CELEBRATE_FADE_MS: 320, TodayConnectCard };
 });
 
-// The temporary always-on diagnostic banner reaches into more hooks than the
-// deck ordering needs; render nothing so this stays focused on deck assembly.
-jest.mock('@/components/TodayDiagnostics', () => ({ TodayDiagnostics: () => null }));
-
 // The Assistant launcher opens a modal + records the intro; the deck only cares
 // that the "Get started" promo card renders and that its launcher is wired.
 const mockStartAssistant = jest.fn();

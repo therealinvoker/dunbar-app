@@ -26,11 +26,6 @@ jest.mock('@/hooks/use-dunbar-data', () => ({
   usePeople: () => [],
 }));
 
-// The temporary debug readout reaches into expo-updates; render it inert here so
-// these Settings assertions stay focused on the settings rows. The "🔧 Debug
-// info" section label is still asserted below.
-jest.mock('@/components/TodayDiagnostics', () => ({ TodayDiagnostics: () => null }));
-
 // Persisting settings is I/O; capture the writes so we can assert the Rhythm
 // Nudge toggle maps ON/OFF back to the stored `paused` flag.
 const mockSetSetting = jest.fn();
@@ -284,16 +279,6 @@ describe('Settings ▸ Connections ▸ Email', () => {
 
     expect(mockSetSetting).toHaveBeenCalledWith(EMAIL_CLIENT_SETTING_KEY, 'gmail');
     expect(mockEmailPicker.props?.visible).toBe(false);
-  });
-});
-
-describe('Settings ▸ Debug info', () => {
-  it('should surface the temporary "🔧 Debug info" section label', () => {
-    const tree = render();
-
-    const label = tree.root.findAll((n) => n.props.children === '🔧 Debug info');
-
-    expect(label.length).toBeGreaterThan(0);
   });
 });
 
