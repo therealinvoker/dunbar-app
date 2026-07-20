@@ -45,6 +45,16 @@ describe('BUILTIN_CIRCLES', () => {
     expect(network?.cadenceDays).toBe(0);
     expect(inner?.softLimit).toBe(5);
   });
+
+  it('should surface the ranked-ring soft limits as the cumulative quota caps (20/50/200)', () => {
+    const close = BUILTIN_CIRCLES.find((d) => d.key === 'close');
+    const friends = BUILTIN_CIRCLES.find((d) => d.key === 'friends');
+    const acquaintances = BUILTIN_CIRCLES.find((d) => d.key === 'acquaintances');
+
+    expect(close?.softLimit).toBe(20);
+    expect(friends?.softLimit).toBe(50);
+    expect(acquaintances?.softLimit).toBe(200);
+  });
 });
 
 describe('sortCircles', () => {

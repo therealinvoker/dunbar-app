@@ -9,6 +9,8 @@
  * theme-resolved views live in `@/hooks/use-theme`.
  */
 
+import { CIRCLE_QUOTA } from './circle-sort';
+
 /**
  * A single circle in the registry. `position` orders circles on the
  * closest → most-distant axis. Built-ins leave `color`/`tint` unset and follow
@@ -45,15 +47,22 @@ export const BUILTIN_CIRCLE_ORDER = [
 ] as const;
 
 /**
- * The built-in five, preserving the historical labels, soft limits, order, and
- * default cadences (Inner weekly … Acquaintances yearly, Network never). Colors
- * are theme-driven, so they are intentionally omitted here.
+ * The built-in five, preserving the historical labels, order, and default
+ * cadences (Inner weekly … Acquaintances yearly, Network never). Colors are
+ * theme-driven, so they are intentionally omitted here.
+ *
+ * `softLimit` here is display-only UI copy (the "up to N" target label in
+ * pickers). For the three ranked rings it reads straight from `CIRCLE_QUOTA`
+ * (the real cumulative caps in `circle-sort.ts`) so the copy can never drift
+ * from the actual assignment behavior. `inner` (a manual-only ring outside the
+ * quota) and `network` (the unbounded remainder) are not part of that ranked
+ * target sequence, so their labels keep their own standalone values.
  */
 export const BUILTIN_CIRCLES: readonly CircleDef[] = [
   { key: 'inner', label: 'Inner', shortLabel: 'Inner', position: 0, cadenceDays: 7, softLimit: 5, isBuiltin: true, isTerminal: false },
-  { key: 'close', label: 'Close', shortLabel: 'Close', position: 1, cadenceDays: 30, softLimit: 15, isBuiltin: true, isTerminal: false },
-  { key: 'friends', label: 'Friends', shortLabel: 'Friends', position: 2, cadenceDays: 90, softLimit: 50, isBuiltin: true, isTerminal: false },
-  { key: 'acquaintances', label: 'Acquaintances', shortLabel: 'Acquaintance', position: 3, cadenceDays: 365, softLimit: 150, isBuiltin: true, isTerminal: false },
+  { key: 'close', label: 'Close', shortLabel: 'Close', position: 1, cadenceDays: 30, softLimit: CIRCLE_QUOTA.close, isBuiltin: true, isTerminal: false },
+  { key: 'friends', label: 'Friends', shortLabel: 'Friends', position: 2, cadenceDays: 90, softLimit: CIRCLE_QUOTA.friends, isBuiltin: true, isTerminal: false },
+  { key: 'acquaintances', label: 'Acquaintances', shortLabel: 'Acquaintance', position: 3, cadenceDays: 365, softLimit: CIRCLE_QUOTA.acquaintances, isBuiltin: true, isTerminal: false },
   { key: 'network', label: 'Network', shortLabel: 'Network', position: 4, cadenceDays: 0, softLimit: 1500, isBuiltin: true, isTerminal: true },
 ];
 
