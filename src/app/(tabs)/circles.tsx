@@ -1184,7 +1184,7 @@ export default function Circles() {
           keyboard focus. Hidden on the intake ("New Friends") page: you don't
           search-from or add-into an inbox, you file its contacts out. */}
       {!isIntakeActive ? (
-        <View style={[styles.searchWrap, { paddingHorizontal: edgeWidth }]}>
+        <View style={styles.searchWrap}>
           <View style={[styles.search, isDark ? styles.searchDark : null]}>
             <Text style={styles.searchIcon}>⌕</Text>
             <TextInput
@@ -2243,9 +2243,11 @@ const makeStyles = (c: Palette) =>
       // (`search` is `flex: 1`), so it starts at the far-left content edge and the
       // button sits at the far-right — both lined up with the contact cards below.
       gap: Spacing.lg,
-      // Horizontal inset applied inline as `edgeWidth` so the search bar +
-      // button span exactly the same width as the contact cards (which the
-      // list insets by `edgeWidth`), not the narrower `Spacing.xl` gutter.
+      // Deliberately a SMALL screen-edge margin — much narrower than the contact
+      // cards' `edgeWidth` inset (~59px) — so this row spans WIDER than the cards
+      // and pushes the search field to the far-left and "+ New" to the far-right
+      // of the screen (with a small, tasteful margin off the physical edge).
+      paddingHorizontal: Spacing.lg,
       marginBottom: Spacing.md,
     },
     // `flex: 1` makes the field fill the row's left space up to the middle gap, so
