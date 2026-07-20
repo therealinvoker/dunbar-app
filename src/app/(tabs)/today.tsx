@@ -30,7 +30,13 @@ import { usePeople, useTodayData } from '@/hooks/use-dunbar-data';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { ASSISTANT_INTRO_BODY, ASSISTANT_INTRO_TITLE } from '@/lib/assistant-intro';
 import { isReachedOutToday } from '@/lib/format';
-import { rhythmIntervalDays, selectFeedEligibleIds, selectReconnectFeed } from '@/lib/rhythm';
+import {
+  isCadenceSatisfied,
+  isSignalBlendCandidate,
+  rhythmIntervalDays,
+  selectFeedEligibleIds,
+  selectReconnectFeed,
+} from '@/lib/rhythm';
 
 /** Horizontal travel / velocity thresholds for committing a page flip. */
 const FLING_VELOCITY = 600;
@@ -56,6 +62,18 @@ function todayLabel(): string {
 /** Stable per-calendar-day key so the deck snapshot recomputes fresh daily. */
 function dayKey(): string {
   return new Date().toDateString();
+}
+
+/**
+ * Whether a reconnect-feed person belongs to the HIGH-SIGNAL lead of the feed —
+ * i.e. tiers 1-2 of `selectReconnectFeed`: needs-attention (overdue / due /
+ * never-contacted) OR a high-signal "Never"-cadence blend candidate. Everything
+ * else is the cadence-satisfied tail. The frozen feed order is already
+ * tier-sorted, so this mirrors that split and lets the deck demote the assistant
+ * promo to sit AFTER the high-signal cards when the daily deck is empty.
+ */
+function isHighSignalReconnect(person: Person): boolean {
+  return isSignalBlendCandidate(person) || !isCadenceSatisfied(person);
 }
 
 type DeckItem =
@@ -327,6 +345,20 @@ export default function Today() {
   );
   const feedExhausted = feedCount >= feedEligibleIds.length;
 
+  // How many of the currently-visible feed cards are the high-signal lead
+  // (needs-attention + signal-blend tiers). The frozen feed order is tier-sorted
+  // (see `selectReconnectFeed`), so this is just the leading contiguous run of
+  // high-signal people — the boundary at which the assistant promo is inserted
+  // when the daily deck is empty (high-signal cards first, promo after them).
+  const highSignalFeedCount = useMemo(() => {
+    let n = 0;
+    for (const person of feedVisible) {
+      if (!isHighSignalReconnect(person)) break;
+      n++;
+    }
+    return n;
+  }, [feedVisible]);
+
   // The unified, channel-agnostic celebration trigger. Any mounted card whose
   // live anchor now reads "reached out today" but isn't celebrating yet has just
   // transitioned — synchronously for Call/Email (whose `onReached` also fires),
@@ -361,22 +393,50 @@ export default function Today() {
     for (const id of pendingCelebration) startCelebration(id);
   }, [pendingCelebration, startCelebration]);
 
-  // Deck: today's remaining daily contacts, the celebration card, then the
-  // lazily-extending reconnect feed. The gentle end card only appears once the
-  // ENTIRE eligible database is genuinely exhausted (basically never on a real
-  // contact list).
-  const deck: DeckItem[] = [
-    ...remainingDaily.map((person): DeckItem => ({ key: person.id, kind: 'person', person })),
-    // The Assistant "Get started" card sits immediately before the caught-up
-    // card, so it's the last slide of the bounded daily run.
-    { key: 'assistant', kind: 'assistant' },
-    { key: 'caught-up', kind: 'caughtUp' },
-    ...feedVisible.map((person): DeckItem => ({ key: person.id, kind: 'person', person })),
-  ];
+  // Deck assembly. The lazily-extending reconnect feed follows the caught-up
+  // card; the gentle end card only appears once the ENTIRE eligible database is
+  // genuinely exhausted (basically never on a real contact list).
+  //
+  // The assistant "Get started" promo placement depends on whether there is a
+  // daily run:
+  //  • NON-EMPTY daily run — keep the established shape: today's remaining daily
+  //    contacts, then the assistant promo as the last bounded slide, the
+  //    caught-up card, then the feed.
+  //  • EMPTY daily run ("all caught up") — the caught-up card leads (page 0) and
+  //    the pages immediately to its right are the HIGH-SIGNAL reconnect people
+  //    (needs-attention + signal-blend tiers, which lead the frozen feed order).
+  //    The assistant promo is DEMOTED to sit AFTER those high-signal cards,
+  //    before the long cadence-satisfied tail — still present and functional,
+  //    just no longer the first swipe destination.
+  const dailyEmpty = remainingDaily.length === 0;
+  const assistantItem: DeckItem = { key: 'assistant', kind: 'assistant' };
+  const caughtUpItem: DeckItem = { key: 'caught-up', kind: 'caughtUp' };
+  const feedItems = feedVisible.map(
+    (person): DeckItem => ({ key: person.id, kind: 'person', person }),
+  );
+  let deck: DeckItem[];
+  let caughtUpIndex: number;
+  if (dailyEmpty) {
+    const lead = Math.min(highSignalFeedCount, feedItems.length);
+    deck = [
+      caughtUpItem,
+      ...feedItems.slice(0, lead),
+      assistantItem,
+      ...feedItems.slice(lead),
+    ];
+    caughtUpIndex = 0;
+  } else {
+    deck = [
+      ...remainingDaily.map((person): DeckItem => ({ key: person.id, kind: 'person', person })),
+      assistantItem,
+      caughtUpItem,
+      ...feedItems,
+    ];
+    // The assistant card occupies `remainingDaily.length`; caught-up follows it.
+    caughtUpIndex = remainingDaily.length + 1;
+  }
   if (feedExhausted) deck.push({ key: 'all-done', kind: 'end' });
   const N = deck.length;
-  // The Assistant card occupies `remainingDaily.length`; caught-up follows it.
-  const caughtUpIndex = remainingDaily.length + 1;
 
   const [page, setPage] = useState(0);
   const tx = useSharedValue(0);
@@ -420,14 +480,15 @@ export default function Today() {
   // the end, so the deck extends smoothly without ever building the whole list.
   useEffect(() => {
     if (feedExhausted) return;
-    // Feed cards start just after the caught-up card (which sits at
-    // remainingDaily.length + 1, one past the Assistant card).
-    const lastFeedPage = remainingDaily.length + 1 + feedVisible.length;
+    // No end card while the feed can still grow, so the last deck index is the
+    // last loaded feed card (wherever the assistant promo now sits relative to
+    // it). Extend once the user is within FEED_LOOKAHEAD of that last page.
+    const lastFeedPage = N - 1;
     if (page >= lastFeedPage - FEED_LOOKAHEAD) {
       // eslint-disable-next-line react-hooks/set-state-in-effect -- grow the lazily-hydrated feed window as the user pages toward the end
       setFeedCount((c) => Math.min(feedEligibleIds.length, c + FEED_BATCH));
     }
-  }, [page, feedExhausted, feedEligibleIds.length, remainingDaily.length, feedVisible.length]);
+  }, [page, feedExhausted, feedEligibleIds.length, N]);
 
   const pan = useMemo(
     () =>
@@ -509,9 +570,11 @@ export default function Today() {
       return { day: today, ids: kept };
     });
     setFeedCount(FEED_BATCH);
-    // First reconnect-feed card sits two past the daily run (Assistant card +
-    // caught-up card precede it).
-    const firstFeedPage = remainingDaily.length + 2;
+    // First reconnect-feed card: when the daily deck is empty it sits right after
+    // the caught-up card (index 1, the assistant promo now trails the high-signal
+    // lead); otherwise it's two past the daily run (assistant + caught-up precede
+    // it).
+    const firstFeedPage = remainingDaily.length === 0 ? 1 : remainingDaily.length + 2;
     setPage(firstFeedPage);
     // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
     reportedPage.value = firstFeedPage;
