@@ -23,7 +23,13 @@ import { Alert } from 'react-native';
 import { getSetting, resortCirclesByQuota, setSetting } from '@/data/repository';
 
 /** The source TYPES we distinguish for "new source vs re-sync". */
-export type ImportSource = 'contacts' | 'calendar' | 'spreadsheet' | 'whatsapp' | 'meta';
+export type ImportSource =
+  | 'contacts'
+  | 'calendar'
+  | 'spreadsheet'
+  | 'whatsapp'
+  | 'meta'
+  | 'imessage';
 
 /** Human-readable names shown in the prompt body ("You added {name}."). */
 const SOURCE_NAMES: Record<ImportSource, string> = {
@@ -32,6 +38,7 @@ const SOURCE_NAMES: Record<ImportSource, string> = {
   spreadsheet: 'Spreadsheet',
   whatsapp: 'WhatsApp',
   meta: 'your messages',
+  imessage: 'Messages',
 };
 
 /** Settings key holding the JSON array of source types connected at least once. */

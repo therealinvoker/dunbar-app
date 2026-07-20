@@ -15,7 +15,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { ImportBanner } from '@/components/ImportBanner';
 import { NewPeopleToast } from '@/components/NewPeopleToast';
 import { SuccessToast } from '@/components/SuccessToast';
-import { ageOutNewPeople } from '@/data/repository';
+import { ageOutNewPeople, ensureCirclesSorted } from '@/data/repository';
 import { initDatabaseSync } from '@/data/init';
 import { useIncomingContact } from '@/hooks/use-incoming-contact';
 import { refreshLinkedContactName } from '@/hooks/use-linked-contact';
@@ -94,6 +94,11 @@ export default function RootLayout() {
         // into Network. Pure DB maintenance (no contacts permission needed),
         // idempotent, and best-effort — runs independently of the contacts sync.
         void ageOutNewPeople();
+        // One-time rescue: if the rank/quota circle sort has never run on this
+        // install but people exist, run it once so nobody is stranded unsorted in
+        // the "Never"-cadence Network circle (which empties the Today feed). Gated
+        // by a persisted flag, so it never re-shuffles circles on later launches.
+        void ensureCirclesSorted();
         void syncNewContacts().finally(() => {
           autoSyncContacts();
           backfillEphemeralContactPhotos();

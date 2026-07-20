@@ -78,6 +78,32 @@ describe('notifyImportComplete', () => {
     expect(mockedResort).toHaveBeenCalledTimes(1);
   });
 
+  it('should auto-sort (no prompt) when Messages is the very first source connected', async () => {
+    mockedGetSetting.mockResolvedValue(undefined);
+
+    await notifyImportComplete('imessage');
+    await flush();
+
+    expect(mockedResort).toHaveBeenCalledTimes(1);
+    expect(alertSpy).not.toHaveBeenCalled();
+    expect(mockedSetSetting).toHaveBeenCalledWith(
+      CONNECTED_SOURCES_KEY,
+      JSON.stringify(['imessage']),
+    );
+  });
+
+  it('should prompt with a friendly name when Messages is added on top of existing sources', async () => {
+    mockedGetSetting.mockResolvedValue(JSON.stringify(['contacts']));
+
+    await notifyImportComplete('imessage');
+    await flush();
+
+    expect(mockedResort).not.toHaveBeenCalled();
+    const [title, body] = alertSpy.mock.calls[0];
+    expect(title).toBe('Re-sort your circles?');
+    expect(body).toContain('You added Messages');
+  });
+
   it('should do nothing when re-syncing an already-connected source', async () => {
     mockedGetSetting.mockResolvedValue(JSON.stringify(['contacts', 'calendar']));
 

@@ -1,6 +1,6 @@
-import { importSpreadsheetPeople } from '@/data/repository';
+import { importSpreadsheetPeople, recomputeAllScores } from '@/data/repository';
+import { notifyImportComplete } from '@/lib/circle-resort';
 import { parseCsvText } from '@/lib/import-file';
-import { rescoreInBackground } from '@/lib/scoring';
 
 /** Deep-link params from `dunbar://import?host=…&port=…&token=…`. */
 export type HandoffParams = {
@@ -76,7 +76,22 @@ export async function importMessagesFromMac(params: HandoffParams): Promise<Hand
   if (rows.length === 0) throw new Error(HandoffError.empty);
 
   const { added, updated } = await importSpreadsheetPeople(rows);
-  if (added > 0 || updated > 0) rescoreInBackground();
+  if (added > 0 || updated > 0) {
+    // Best-effort: the import itself already succeeded, so a scoring/sort hiccup
+    // must not surface as an import failure. Recompute scores FIRST, then run the
+    // circle-assignment decision so the rank/quota sort ranks people on their
+    // real closeness scores. Without this seam, Messages-onboarded people were
+    // left stranded in the "Network" circle (cadence "Never") and never surfaced
+    // in Today. First source ever → auto-sort (no prompt); Messages added on top
+    // of an existing source → the "Re-sort your circles?" prompt; a re-sync of an
+    // already-connected source → a silent no-op (deduped inside).
+    try {
+      await recomputeAllScores();
+      await notifyImportComplete('imessage');
+    } catch {
+      // Swallow — scoring/sorting is a best-effort follow-up to a done import.
+    }
+  }
 
   return { added, updated };
 }

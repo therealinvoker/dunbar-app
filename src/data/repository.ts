@@ -2875,12 +2875,22 @@ export async function recomputeAllScores(onProgress?: ScoreProgress): Promise<vo
 }
 
 /**
+ * Settings flag recording that the rank/quota circle sort has run at least once
+ * on this install. Set the first time {@link resortCirclesByQuota} runs (whether
+ * from the first-import auto-sort, the "re-sort" prompt, or the foreground
+ * safety net) so {@link ensureCirclesSorted} performs its one-time rescue exactly
+ * once and never re-shuffles already-sorted circles on later foregrounds.
+ */
+export const QUOTA_SORTED_KEY = 'circles_quota_sorted';
+
+/**
  * Rank-based, fixed-capacity re-sort of every UNLOCKED contact into the four real
  * layers (Close/Friends/Acquaintances/Network) using the current closeness score
  * purely as a ranking key — see {@link assignCirclesByQuota}. This is the ONLY
  * place circle membership is derived from score; it runs once automatically after
- * the first import and again whenever the user accepts the "re-sort" prompt after
- * connecting a new source.
+ * the first import, again whenever the user accepts the "re-sort" prompt after
+ * connecting a new source, and once as a foreground rescue for anyone stranded
+ * unsorted in the terminal "Network" circle ({@link ensureCirclesSorted}).
  *
  * Locked people (`circleLocked`) and reserved circles (the `inner` ring and the
  * intake `new` staging circle) are excluded from the pool and never moved; hidden
@@ -2919,8 +2929,46 @@ export async function resortCirclesByQuota(): Promise<number> {
       .run();
     moved += 1;
   }
+  // Record that a quota sort has happened so the one-time foreground rescue
+  // (`ensureCirclesSorted`) never re-runs — even when this sort moved no one
+  // (e.g. an all-locked or empty pool), so we don't retry forever.
+  await setSetting(QUOTA_SORTED_KEY, '1');
   if (moved > 0) bumpVersion();
   return moved;
+}
+
+/**
+ * One-time foreground/app-open rescue: if the rank/quota sort has never run on
+ * this install yet but there ARE non-hidden people to place, run it once so
+ * nobody is left stranded in the terminal "Network" circle (cadence "Never")
+ * with no real circle — which is what empties the Today feed. This closes the
+ * gap for people added through paths that don't themselves trigger a sort
+ * (a Messages/Mac import before the completion seam existed, contacts aged out of
+ * the intake "New" circle into Network, etc.) and migrates pre-existing installs
+ * onto the quota model.
+ *
+ * Idempotent and design-safe: gated on the {@link QUOTA_SORTED_KEY} flag so it
+ * fires at most once, never re-shuffling circles on subsequent foregrounds and
+ * never overriding a user's explicit "Not now" on the new-source re-sort prompt.
+ * Best-effort: any failure is swallowed so it never disrupts launch.
+ */
+export async function ensureCirclesSorted(): Promise<void> {
+  if (!db) return;
+  try {
+    const alreadySorted = await getSetting(QUOTA_SORTED_KEY);
+    if (alreadySorted) return;
+    const anyPeople =
+      db
+        .select({ id: schema.people.id })
+        .from(schema.people)
+        .where(eq(schema.people.hidden, 0))
+        .limit(1)
+        .all().length > 0;
+    if (!anyPeople) return;
+    await resortCirclesByQuota();
+  } catch {
+    // Best-effort background maintenance — never surface an error here.
+  }
 }
 
 // --- Manual duplicate review + merge --------------------------------------
