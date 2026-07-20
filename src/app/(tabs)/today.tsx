@@ -27,7 +27,7 @@ import { usePeople, useTodayData } from '@/hooks/use-dunbar-data';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { ASSISTANT_INTRO_BODY, ASSISTANT_INTRO_TITLE } from '@/lib/assistant-intro';
 import { isReachedOutToday } from '@/lib/format';
-import { isSignalBlendCandidate, rhythmIntervalDays, selectReconnectFeed } from '@/lib/rhythm';
+import { rhythmIntervalDays, selectFeedEligibleIds, selectReconnectFeed } from '@/lib/rhythm';
 
 /** Horizontal travel / velocity thresholds for committing a page flip. */
 const FLING_VELOCITY = 600;
@@ -130,15 +130,29 @@ export default function Today() {
   // eslint-disable-next-line react-hooks/refs -- read the frozen daily snapshot; falls back to a stable empty array until data loads
   const dailyIds = dailySnap.current?.day === today ? dailySnap.current.ids : NO_IDS;
 
-  // Freeze the full reconnect ORDER (all eligible people, most-due first) once
-  // the DB has loaded. Because the order is frozen, a mid-session rhythm shift —
+  // The reconnect ORDER computed from CURRENT data (all eligible people, most-due
+  // first), memoized by the people identity so it recomputes only on a real data
+  // change. The frozen snapshot below adopts this; keeping it a memo (not an
+  // inline call) means `selectReconnectFeed` runs at most once per data change.
+  const liveFeedOrder = useMemo(
+    () => (allPeople.length > 0 ? selectReconnectFeed(allPeople).map((p) => p.id) : NO_IDS),
+    [allPeople],
+  );
+
+  // Freeze the full reconnect ORDER for the day so a mid-session rhythm shift —
   // including a circle change that alters someone's cadence — never reorders or
   // vanishes a card; we page through this order lazily and hydrate display live.
+  // Recompute the snapshot on day rollover OR while it is still EMPTY: an empty
+  // snapshot has no cards to preserve, so refreshing it from live data can't
+  // disrupt the user and — critically — a snapshot captured during an early,
+  // still-empty/stranded moment (before circle assignment ran, or under an
+  // older bundle that returned no feed) can no longer stay stuck empty for the
+  // rest of the calendar day and mask a now-populated feed.
   const feedSnap = useRef<{ day: string; ids: string[] } | null>(null);
-  // eslint-disable-next-line react-hooks/refs -- deliberate per-day frozen reconnect order cached in a ref; recomputed only on day change
-  if (feedSnap.current?.day !== today && allPeople.length > 0) {
-    // eslint-disable-next-line react-hooks/refs -- deliberate per-day frozen reconnect order cached in a ref; recomputed only on day change
-    feedSnap.current = { day: today, ids: selectReconnectFeed(allPeople).map((p) => p.id) };
+  // eslint-disable-next-line react-hooks/refs -- deliberate per-day frozen reconnect order cached in a ref; recomputed on day change or while empty
+  if ((feedSnap.current?.day !== today || feedSnap.current.ids.length === 0) && liveFeedOrder.length > 0) {
+    // eslint-disable-next-line react-hooks/refs -- deliberate per-day frozen reconnect order cached in a ref; recomputed on day change or while empty
+    feedSnap.current = { day: today, ids: liveFeedOrder };
   }
   // eslint-disable-next-line react-hooks/refs -- read the frozen reconnect order; falls back to a stable empty array until data loads
   const feedOrder = feedSnap.current?.day === today ? feedSnap.current.ids : NO_IDS;
@@ -280,42 +294,20 @@ export default function Today() {
     [dailyIds, liveById, actionedIds, baselineReached],
   );
 
-  // Whether the frozen reconnect order is the always-surface FALLBACK set — i.e.
-  // nobody in it has a real cadence or clears the signal blend (an install still
-  // stranded with everyone on the "Never" Network circle). In that state we must
-  // trust the frozen order wholesale; the per-person cadence check below would
-  // otherwise re-empty the feed the fallback exists to fill.
-  const feedFallback = useMemo(() => {
-    // eslint-disable-next-line react-hooks/refs -- feedOrder derives from the frozen reconnect-order ref, memoized by value
-    if (feedOrder.length === 0) return false;
-    // eslint-disable-next-line react-hooks/refs -- feedOrder derives from the frozen reconnect-order ref, memoized by value
-    return !feedOrder.some((id) => {
-      const live = liveById.get(id);
-      return !!live && (rhythmIntervalDays(live) > 0 || isSignalBlendCandidate(live));
-    });
-  }, [feedOrder, liveById]);
-
   // The infinite "reconnect feed" revealed past the caught-up card: the frozen
   // order minus today's nudges, anyone actioned this session, and anyone since
-  // deleted. Also live-exclude anyone now on a "Never" rhythm (interval <= 0),
-  // e.g. just moved to Network, since the frozen order can't reflect that shift —
-  // EXCEPT high-signal blend people, who are intentionally kept as reconnect
-  // candidates despite that "Never" cadence (see selectReconnectFeed) — and
-  // EXCEPT when the whole feed is the stranded-install fallback set.
+  // deleted. `selectFeedEligibleIds` also live-excludes anyone now on a "Never"
+  // rhythm (interval <= 0), e.g. just moved to Network, since the frozen order
+  // can't reflect that shift — EXCEPT high-signal blend people (kept as reconnect
+  // candidates despite that "Never" cadence, see selectReconnectFeed) — and it
+  // guarantees the feed never sits empty while eligible people exist: it trusts
+  // the whole order when it's the stranded-install fallback set, and relaxes the
+  // already-reached-today baseline if that exclusion alone would empty the feed.
   const feedEligibleIds = useMemo(
     () =>
       // eslint-disable-next-line react-hooks/refs -- feedOrder derives from the frozen reconnect-order ref, memoized by value
-      feedOrder.filter((id) => {
-        const live = liveById.get(id);
-        return (
-          !dailyExclude.has(id) &&
-          !actionedIds.has(id) &&
-          !baselineReached.has(id) &&
-          !!live &&
-          (feedFallback || rhythmIntervalDays(live) > 0 || isSignalBlendCandidate(live))
-        );
-      }),
-    [feedOrder, dailyExclude, actionedIds, liveById, baselineReached, feedFallback],
+      selectFeedEligibleIds(feedOrder, liveById, dailyExclude, actionedIds, baselineReached),
+    [feedOrder, dailyExclude, actionedIds, liveById, baselineReached],
   );
 
   // How many feed cards are currently in the deck; grows just-in-time as the
@@ -347,12 +339,20 @@ export default function Today() {
       }
     }
     for (const p of feedVisible) {
-      if (!celebratingIds.has(p.id) && isReachedOutToday(p.lastContactAt, p.hasRealContact)) {
+      // Never celebrate a person who was ALREADY reached out to today before this
+      // session (the baseline): the success+fade is only for in-session reach-outs.
+      // They can appear in the feed via the baseline-relax fallback (see
+      // selectFeedEligibleIds), so exclude them here explicitly.
+      if (
+        !celebratingIds.has(p.id) &&
+        !baselineReached.has(p.id) &&
+        isReachedOutToday(p.lastContactAt, p.hasRealContact)
+      ) {
         ids.push(p.id);
       }
     }
     return ids;
-  }, [remainingDaily, feedVisible, celebratingIds]);
+  }, [remainingDaily, feedVisible, celebratingIds, baselineReached]);
 
   useEffect(() => {
     for (const id of pendingCelebration) startCelebration(id);

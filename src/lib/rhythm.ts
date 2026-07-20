@@ -408,6 +408,66 @@ function reconnectTier<T extends Sortable & { hasRealContact?: boolean; score?: 
   return isCadenceSatisfied(p) ? 2 : 0;
 }
 
+/** A live person shape the feed-eligibility filter needs (rhythm + blend fields). */
+export type FeedEligible = RhythmInput & { score?: number };
+
+/** Whether a live person still clears the feed's cadence/blend bar on their own. */
+function clearsFeedBar(p: FeedEligible): boolean {
+  return rhythmIntervalDays(p) > 0 || isSignalBlendCandidate(p);
+}
+
+/**
+ * The ids to actually SHOW in the reconnect feed, given the frozen reconnect
+ * ORDER (`order`), a LIVE lookup for each id, and the three exclusion sets the
+ * Today deck maintains (today's nudges, session-actioned, and the already-
+ * reached-today baseline). Kept pure + here (not inline in `today.tsx`) so the
+ * "feed can never sit empty while eligible people exist" contract is unit-tested.
+ *
+ * Two safeguards keep the feed populated for a healthy, populated book:
+ *
+ *  1. STRANDED-FALLBACK ORDER — when NOBODY in the frozen order clears the
+ *     cadence/blend bar (an install still stranded with everyone on the "Never"
+ *     Network circle), the per-person cadence check is bypassed so the feed
+ *     trusts the always-surface fallback order wholesale rather than re-emptying
+ *     the very set that exists to fill it.
+ *  2. BASELINE-RELAX — the "already reached out today" baseline is subtracted so
+ *     just-contacted people don't clutter the feed, but if that exclusion alone
+ *     drains the feed to empty (e.g. a diligent user who reached out to everyone
+ *     in their real circles today, atop a low-signal Network overflow), it is
+ *     relaxed so the feed still surfaces reconnect candidates. Callers must still
+ *     suppress the success celebration for baseline people (they were reached
+ *     before this session), which `today.tsx` does independently.
+ *
+ * `today's nudges` and `session-actioned` are ALWAYS excluded (they belong to
+ * the daily run / were just handled), never relaxed.
+ */
+export function selectFeedEligibleIds<T extends FeedEligible>(
+  order: readonly string[],
+  liveById: ReadonlyMap<string, T>,
+  excludeDaily: ReadonlySet<string>,
+  excludeActioned: ReadonlySet<string>,
+  excludeBaseline: ReadonlySet<string>,
+): string[] {
+  if (order.length === 0) return [];
+  const feedFallback = !order.some((id) => {
+    const live = liveById.get(id);
+    return !!live && clearsFeedBar(live);
+  });
+  const pick = (applyBaseline: boolean): string[] =>
+    order.filter((id) => {
+      const live = liveById.get(id);
+      return (
+        !excludeDaily.has(id) &&
+        !excludeActioned.has(id) &&
+        (!applyBaseline || !excludeBaseline.has(id)) &&
+        !!live &&
+        (feedFallback || clearsFeedBar(live))
+      );
+    });
+  const strict = pick(true);
+  return strict.length > 0 ? strict : pick(false);
+}
+
 /**
  * Whether a relationship has drifted — due or overdue for a reach-out. The
  * single shared definition behind both the drifting COUNT and the drifting
