@@ -262,7 +262,7 @@ describe('Circles search bar', () => {
     expect(adds.length).toBeGreaterThan(0);
   });
 
-  it('should hide the "+ New" button when the search input is focused (search mode), keeping the input mounted', () => {
+  it('should KEEP the "+ New" button visible when an empty search field is focused (only typing hides it)', () => {
     mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
 
     const tree = render();
@@ -275,31 +275,33 @@ describe('Circles search bar', () => {
     const adds = addButtons(tree);
     const inputs = searchInputs(tree);
 
-    expect(adds).toHaveLength(0);
+    expect(adds.length).toBeGreaterThan(0);
     expect(inputs.length).toBeGreaterThan(0);
   });
 
-  it('should restore the "+ New" button when the search field blurs with an empty query', () => {
+  it('should hide the "+ New" button once the first query character is typed, and restore it when the query is cleared', () => {
     mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
 
     const tree = render();
     const [input] = searchInputs(tree);
 
     act(() => {
-      input.props.onFocus();
+      input.props.onChangeText('a');
     });
 
-    const addsWhileFocused = addButtons(tree);
+    const addsWhileTyping = addButtons(tree);
+    const inputsWhileTyping = searchInputs(tree);
 
-    expect(addsWhileFocused).toHaveLength(0);
+    expect(addsWhileTyping).toHaveLength(0);
+    expect(inputsWhileTyping.length).toBeGreaterThan(0);
 
     act(() => {
-      input.props.onBlur();
+      input.props.onChangeText('');
     });
 
-    const addsAfterBlur = addButtons(tree);
+    const addsAfterClear = addButtons(tree);
 
-    expect(addsAfterBlur.length).toBeGreaterThan(0);
+    expect(addsAfterClear.length).toBeGreaterThan(0);
   });
 });
 
