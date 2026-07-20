@@ -119,6 +119,20 @@ describe('TodayDiagnostics', () => {
     expect(copiedText).toContain('daily nudges: 0');
   });
 
+  it('should include the per-circle rhythm breakdown in the copied text', async () => {
+    const tree = render(<TodayDiagnostics allPeople={people} feed={feed} />);
+
+    await act(async () => {
+      buttonByLabel(tree, 'Copy debug info').props.onPress();
+    });
+
+    const copiedText = mockSetStringAsync.mock.calls[0]?.[0] ?? '';
+
+    expect(copiedText).toContain('— Per-circle rhythm —');
+    expect(copiedText).toContain('network: n=1 real=1 ph=0');
+    expect(copiedText).toContain('dueSel=0 duePh=0 appr=0');
+  });
+
   it('should omit feed lines from the copied text when no feed is provided', async () => {
     const tree = render(<TodayDiagnostics allPeople={people} scroll={false} />);
 

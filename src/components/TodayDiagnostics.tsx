@@ -20,7 +20,11 @@ import { Card } from '@/components/Card';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
 import type { Person } from '@/data/types';
 import { useThemedStyles } from '@/hooks/use-theme';
-import { computePeopleDiagnostics, type PeopleDiagnostics } from '@/lib/today-diagnostics';
+import {
+  type CircleRhythmBreakdown,
+  computePeopleDiagnostics,
+  type PeopleDiagnostics,
+} from '@/lib/today-diagnostics';
 import { NUDGE_THRESHOLD } from '@/lib/rhythm';
 
 /** Live feed-computation counts the Today deck already has on hand. */
@@ -101,6 +105,21 @@ type DiagEntry =
   | { kind: 'line'; label: string; value: string };
 
 /**
+ * Compact one-circle summary for the per-circle rhythm section:
+ * `n=61 real=61 ph=0 days m/med/M=12/34/210 dueSel=0 duePh=7 appr=9`.
+ * `ph` is the placeholder-anchored count; `dueSel` is what selection sees today
+ * (phase dropped) vs `duePh`, the displayed phase-aware due count — a gap
+ * between the two is the smoothing-dropped-before-selection discrepancy.
+ */
+function formatCircleBreakdown(b: CircleRhythmBreakdown): string {
+  return (
+    `n=${b.count} real=${b.realDated} ph=${b.placeholder} ` +
+    `days m/med/M=${b.minDays}/${b.medianDays}/${b.maxDays} ` +
+    `dueSel=${b.dueSelection} duePh=${b.duePhaseAware} appr=${b.approaching}`
+  );
+}
+
+/**
  * The single ordered source of truth for the readout: the on-screen `<Line>`s,
  * the copied clipboard text, and the on-mount log all derive from this so the
  * three can never drift. Feed sections are included only when `feed` is present.
@@ -125,6 +144,10 @@ function buildDiagnosticEntries(
     { kind: 'line', label: 'network circle', value: String(people.network) },
     { kind: 'line', label: `>= NUDGE_THRESHOLD (${NUDGE_THRESHOLD})`, value: String(people.aboveNudgeThreshold) },
     { kind: 'line', label: 'by circle', value: JSON.stringify(people.byCircle) },
+    { kind: 'section', text: '— Per-circle rhythm —' },
+    ...people.perCircle.map(
+      (b): DiagEntry => ({ kind: 'line', label: b.circle, value: formatCircleBreakdown(b) }),
+    ),
   ];
   if (feed) {
     entries.push(
