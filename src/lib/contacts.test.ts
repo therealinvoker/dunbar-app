@@ -1,5 +1,5 @@
 /// <reference types="jest" />
-import { deviceBirthdayToEntry, deviceContactToImportEntry } from './contacts';
+import { deviceBirthdayToEntry, deviceContactToImportEntry, formatDeviceAddress } from './contacts';
 
 // `deviceContactToImportEntry` is pure, but the module imports expo-contacts /
 // expo-calendar (no native bindings under Jest) and the repository (which opens
@@ -111,6 +111,63 @@ describe('deviceContactToImportEntry', () => {
     const { birthday } = entry ?? {};
 
     expect(birthday).toEqual({ month: 6, day: 15, year: 1990 });
+  });
+
+  it('should map the FIRST postal address into a single line', () => {
+    const entry = deviceContactToImportEntry(
+      contact({
+        addresses: [
+          { label: 'home', street: '1 Main St', city: 'Vancouver', region: 'BC', postalCode: 'V6B 1A1', country: 'Canada' },
+          { label: 'work', street: '2 Second St', city: 'Seattle', region: 'WA' },
+        ],
+      }),
+    );
+    const { mailingAddress } = entry ?? {};
+
+    expect(mailingAddress).toBe('1 Main St, Vancouver, BC V6B 1A1, Canada');
+  });
+
+  it('should leave mailingAddress undefined when the contact has no address', () => {
+    const entry = deviceContactToImportEntry(contact({ name: 'No Address' }));
+    const { mailingAddress } = entry ?? {};
+
+    expect(mailingAddress).toBeUndefined();
+  });
+});
+
+describe('formatDeviceAddress', () => {
+  it('should format a full address, joining region and postal code with a space', () => {
+    expect(
+      formatDeviceAddress({
+        street: '1 Main St',
+        city: 'Vancouver',
+        region: 'BC',
+        postalCode: 'V6B 1A1',
+        country: 'Canada',
+      }),
+    ).toBe('1 Main St, Vancouver, BC V6B 1A1, Canada');
+  });
+
+  it('should skip empty components in a partial address', () => {
+    expect(formatDeviceAddress({ city: 'Portland', country: 'USA' })).toBe('Portland, USA');
+    expect(formatDeviceAddress({ street: '5 Oak Ave', region: 'OR' })).toBe('5 Oak Ave, OR');
+    expect(formatDeviceAddress({ region: 'WA', postalCode: '98101' })).toBe('WA 98101');
+  });
+
+  it('should collapse internal whitespace and trim components', () => {
+    expect(formatDeviceAddress({ street: '  1   Main   St ', city: ' Vancouver ' })).toBe(
+      '1 Main St, Vancouver',
+    );
+  });
+
+  it('should return undefined when all components are empty or blank', () => {
+    expect(formatDeviceAddress({ street: '', city: '   ', region: null, postalCode: undefined })).toBeUndefined();
+    expect(formatDeviceAddress({})).toBeUndefined();
+  });
+
+  it('should return undefined for a missing address', () => {
+    expect(formatDeviceAddress(null)).toBeUndefined();
+    expect(formatDeviceAddress(undefined)).toBeUndefined();
   });
 });
 

@@ -22,6 +22,7 @@ import { refreshLinkedContactName } from '@/hooks/use-linked-contact';
 import { useNotificationRouting } from '@/hooks/use-notification-routing';
 import { useShareIntentRouting } from '@/hooks/use-share-intent-routing';
 import { useColors, useIsDark } from '@/hooks/use-theme';
+import { runAddressBackfill } from '@/lib/address-backfill';
 import { runBirthdayBackfill } from '@/lib/birthday-backfill';
 import { primeBirthdayNotifications } from '@/lib/birthday-notifications';
 import { resumeCalendarImport } from '@/lib/calendar-sync';
@@ -106,6 +107,9 @@ export default function RootLayout() {
           // One-time birthday backfill for existing contacts (permission-gated,
           // idempotent); it (re)schedules birthday reminders when it populates.
           void runBirthdayBackfill();
+          // One-time mailing-address backfill for existing contacts
+          // (permission-gated, idempotent, empty-only so it never clobbers).
+          void runAddressBackfill();
         });
         void syncDailyNudgeFromSettings();
         // Poll the friend-update backend for any answered info requests, apply

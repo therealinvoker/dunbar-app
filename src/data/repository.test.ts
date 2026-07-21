@@ -131,6 +131,42 @@ describe('contactReimportUpdates', () => {
 
     expect(updates).toEqual({});
   });
+
+  it('should backfill a mailing address when the existing row has none', () => {
+    const updates = contactReimportUpdates(
+      { photoUri: null, contactNote: null, mailingAddress: null },
+      { mailingAddress: '1 Main St, Vancouver, BC V6B 1A1, Canada' },
+    );
+
+    expect(updates).toEqual({ mailingAddress: '1 Main St, Vancouver, BC V6B 1A1, Canada' });
+  });
+
+  it('should NOT overwrite a non-empty stored mailing address', () => {
+    const updates = contactReimportUpdates(
+      { photoUri: null, contactNote: null, mailingAddress: '99 User Entered Rd, Seattle, WA' },
+      { mailingAddress: '1 Device Ave, Portland, OR' },
+    );
+
+    expect(updates).toEqual({});
+  });
+
+  it('should treat a blank stored mailing address as empty and fill it', () => {
+    const updates = contactReimportUpdates(
+      { photoUri: null, contactNote: null, mailingAddress: '   ' },
+      { mailingAddress: '1 Device Ave, Portland, OR' },
+    );
+
+    expect(updates).toEqual({ mailingAddress: '1 Device Ave, Portland, OR' });
+  });
+
+  it('should not write a mailing address when the device provides none', () => {
+    const updates = contactReimportUpdates(
+      { photoUri: null, contactNote: null, mailingAddress: null },
+      { mailingAddress: '   ' },
+    );
+
+    expect(updates).toEqual({});
+  });
 });
 
 describe('newSuppressionKeys', () => {

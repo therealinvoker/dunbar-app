@@ -143,7 +143,42 @@ export type DeviceContactEntry = {
   photoUri?: string;
   /** month/day (+ optional year) parsed from the device card, when present */
   birthday?: Birthday;
+  /** first postal address formatted into a single human-readable line, when present */
+  mailingAddress?: string;
 };
+
+/** The structured postal-address components expo-contacts exposes on a card. */
+export type DeviceAddressComponents = {
+  street?: string | null;
+  city?: string | null;
+  region?: string | null;
+  postalCode?: string | null;
+  country?: string | null;
+};
+
+/**
+ * PURE: format ONE raw expo-contacts postal address (structured components) into
+ * a single clean, human-readable line, or `undefined` when there's nothing
+ * usable. Empty components are skipped; region + postal code are joined with a
+ * space ("BC V6B 1A1") and the resulting parts joined with ", ". Never throws.
+ * Mirrors `deviceBirthdayToEntry` as the address's small pure mapper.
+ */
+export function formatDeviceAddress(
+  addr: DeviceAddressComponents | null | undefined,
+): string | undefined {
+  if (!addr) return undefined;
+  const clean = (v: string | null | undefined): string =>
+    typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : '';
+  const street = clean(addr.street);
+  const city = clean(addr.city);
+  const region = clean(addr.region);
+  const postalCode = clean(addr.postalCode);
+  const country = clean(addr.country);
+  const regionPostal = [region, postalCode].filter(Boolean).join(' ');
+  const parts = [street, city, regionPostal, country].filter(Boolean);
+  const out = parts.join(', ');
+  return out.length > 0 ? out : undefined;
+}
 
 /**
  * PURE: convert expo-contacts' raw `Contacts.Date` birthday into the stored
@@ -187,6 +222,7 @@ export function deviceContactToImportEntry(c: FetchedContact): DeviceContactEntr
       email: c.emails?.[0]?.email || undefined,
       photoUri: c.imageAvailable ? c.image?.uri || undefined : undefined,
       birthday: deviceBirthdayToEntry(c.birthday),
+      mailingAddress: formatDeviceAddress(c.addresses?.[0]),
     };
   } catch {
     return null;
@@ -242,6 +278,7 @@ export async function importContacts(
       Contacts.Fields.Emails,
       Contacts.Fields.Image,
       Contacts.Fields.Birthday,
+      Contacts.Fields.Addresses,
     ];
 
     // Fetch occupies ~0–0.15 of import progress; persist/insert the rest.
@@ -359,6 +396,44 @@ export async function fetchDeviceBirthdays(): Promise<DeviceBirthdayEntry[]> {
   }
 }
 
+/** A device mailing address keyed to the person id an imported contact carries. */
+export type DeviceAddressEntry = { id: string; mailingAddress: string };
+
+/**
+ * Page through the address book collecting ONLY postal addresses — `fields:
+ * [Addresses]` keeps each fetch fast and memory-light even on very large (19k+)
+ * books, and each raw page is mapped to a small `{ id, mailingAddress }` entry
+ * and then dropped so we never retain the whole book. Every id is namespaced
+ * `contact_<osId>` to match how imported people are keyed, so the one-time
+ * backfill can join straight onto existing rows. Returns [] on web / when the
+ * fetch throws. Contacts without a usable address are skipped.
+ */
+export async function fetchDeviceAddresses(): Promise<DeviceAddressEntry[]> {
+  if (!isNative) return [];
+  try {
+    const out: DeviceAddressEntry[] = [];
+    const pageSize = 1000;
+    let pageOffset = 0;
+    for (;;) {
+      const { data, hasNextPage } = await Contacts.getContactsAsync({
+        fields: [Contacts.Fields.Addresses],
+        pageSize,
+        pageOffset,
+      });
+      for (const c of data) {
+        if (!c?.id) continue;
+        const mailingAddress = formatDeviceAddress(c.addresses?.[0]);
+        if (mailingAddress) out.push({ id: `contact_${c.id}`, mailingAddress });
+      }
+      if (data.length === 0 || !hasNextPage) break;
+      pageOffset += data.length;
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Import just the given device contact `osIds` (raw OS identifiers, WITHOUT the
  * `contact_` prefix) through the hardened bulk path, filing the new rows into
@@ -379,6 +454,7 @@ export async function importContactsByIds(
     Contacts.Fields.Emails,
     Contacts.Fields.Image,
     Contacts.Fields.Birthday,
+    Contacts.Fields.Addresses,
   ];
   const entries: DeviceContactEntry[] = [];
   // Chunk the id filter so a large batch stays well under any query limit.

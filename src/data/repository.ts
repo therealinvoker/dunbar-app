@@ -24,6 +24,11 @@ import {
   type StoredBirthdayState,
 } from '@/lib/birthdays';
 import {
+  type AddressBackfillTarget,
+  selectAddressBackfillUpdates,
+  type StoredAddressState,
+} from '@/lib/contact-address';
+import {
   isEphemeralContactPhotoUri,
   isRemoteContactPhotoUri,
   persistContactPhoto,
@@ -548,6 +553,78 @@ export function applyBirthdayBackfill(incoming: BirthdayBackfillTarget[]): numbe
               birthdayDay: u.birthday.day,
               birthdayYear: u.birthday.year ?? null,
             })
+            .where(eq(schema.people.id, u.id))
+            .run();
+          updated += 1;
+        } catch {
+          // Skip the offending row; continue the batch.
+        }
+      }
+    });
+  }
+  if (updated > 0) bumpVersion();
+  return updated;
+}
+
+/** How many non-hidden people currently have a stored mailing address (sync). */
+export function countPeopleWithAddress(): number {
+  if (!db) return 0;
+  return db
+    .select({ id: schema.people.id })
+    .from(schema.people)
+    .where(
+      and(
+        eq(schema.people.hidden, 0),
+        isNotNull(schema.people.mailingAddress),
+        ne(schema.people.mailingAddress, ''),
+      ),
+    )
+    .all().length;
+}
+
+/**
+ * One-time device mailing-address backfill: write `incoming` addresses onto the
+ * people that ALREADY exist (matched by id) and whose stored address is empty —
+ * a device address never clobbers a user-entered one (see
+ * `selectAddressBackfillUpdates`). Never creates a person and touches nothing
+ * but the `mailingAddress` column, so it's safe to run against the whole address
+ * book. Hardened like the birthday backfill: preloads existing state in a few
+ * IN(...) queries, writes in bounded transactions with a per-row try/catch, and
+ * bumps the reactive store once when anything changed. Returns rows updated.
+ */
+export function applyAddressBackfill(incoming: AddressBackfillTarget[]): number {
+  const database = db;
+  const rawDb = expoDb;
+  if (!database || !rawDb || incoming.length === 0) return 0;
+
+  const existing = new Map<string, StoredAddressState>();
+  for (let i = 0; i < incoming.length; i += SQL_IN_CHUNK) {
+    const ids = incoming.slice(i, i + SQL_IN_CHUNK).map((e) => e.id);
+    const rows = database
+      .select({
+        id: schema.people.id,
+        mailingAddress: schema.people.mailingAddress,
+      })
+      .from(schema.people)
+      .where(inArray(schema.people.id, ids))
+      .all();
+    for (const row of rows) {
+      existing.set(row.id, { mailingAddress: row.mailingAddress });
+    }
+  }
+
+  const updates = selectAddressBackfillUpdates(existing, incoming);
+  if (updates.length === 0) return 0;
+
+  let updated = 0;
+  for (let start = 0; start < updates.length; start += IMPORT_TX_CHUNK) {
+    const chunk = updates.slice(start, start + IMPORT_TX_CHUNK);
+    rawDb.withTransactionSync(() => {
+      for (const u of chunk) {
+        try {
+          database
+            .update(schema.people)
+            .set({ mailingAddress: u.mailingAddress })
             .where(eq(schema.people.id, u.id))
             .run();
           updated += 1;
@@ -1679,17 +1756,40 @@ export function contactReimportUpdates(
     birthdayMonth?: number | null;
     birthdayDay?: number | null;
     birthdayYear?: number | null;
+    mailingAddress?: string | null;
   },
-  incoming: { photoUri?: string; note?: string; birthday?: { month: number; day: number; year?: number } },
-): Partial<Pick<PersonRow, 'photoUri' | 'contactNote' | 'birthdayMonth' | 'birthdayDay' | 'birthdayYear'>> {
+  incoming: {
+    photoUri?: string;
+    note?: string;
+    birthday?: { month: number; day: number; year?: number };
+    mailingAddress?: string;
+  },
+): Partial<
+  Pick<
+    PersonRow,
+    'photoUri' | 'contactNote' | 'birthdayMonth' | 'birthdayDay' | 'birthdayYear' | 'mailingAddress'
+  >
+> {
   const updates: Partial<
-    Pick<PersonRow, 'photoUri' | 'contactNote' | 'birthdayMonth' | 'birthdayDay' | 'birthdayYear'>
+    Pick<
+      PersonRow,
+      'photoUri' | 'contactNote' | 'birthdayMonth' | 'birthdayDay' | 'birthdayYear' | 'mailingAddress'
+    >
   > = {};
   if (incoming.photoUri && incoming.photoUri !== existing.photoUri) {
     updates.photoUri = incoming.photoUri;
   }
   if (incoming.note && incoming.note !== existing.contactNote) {
     updates.contactNote = incoming.note;
+  }
+  // Mailing address is filled ONLY when the stored value is empty — a device
+  // address never clobbers one the user (or an earlier richer source) entered.
+  if (
+    incoming.mailingAddress &&
+    incoming.mailingAddress.trim().length > 0 &&
+    (!existing.mailingAddress || existing.mailingAddress.trim().length === 0)
+  ) {
+    updates.mailingAddress = incoming.mailingAddress;
   }
   // Backfill the birthday from the device card when it's newly available or has
   // changed — non-destructive (an absent incoming birthday never clears a stored
@@ -1801,6 +1901,8 @@ export async function bulkAddPeople(
     note?: string;
     /** birthday parsed from the device card (month 1-12, day 1-31, optional year) */
     birthday?: { month: number; day: number; year?: number };
+    /** first postal address from the device card, formatted to one line */
+    mailingAddress?: string;
     lastContactAt?: number;
   }[],
   onProgress?: (fraction: number) => void,
@@ -1829,6 +1931,7 @@ export async function bulkAddPeople(
       birthdayMonth: number | null;
       birthdayDay: number | null;
       birthdayYear: number | null;
+      mailingAddress: string | null;
     }
   >();
   for (let i = 0; i < entries.length; i += SQL_IN_CHUNK) {
@@ -1841,6 +1944,7 @@ export async function bulkAddPeople(
         birthdayMonth: schema.people.birthdayMonth,
         birthdayDay: schema.people.birthdayDay,
         birthdayYear: schema.people.birthdayYear,
+        mailingAddress: schema.people.mailingAddress,
       })
       .from(schema.people)
       .where(inArray(schema.people.id, ids))
@@ -1852,6 +1956,7 @@ export async function bulkAddPeople(
         birthdayMonth: row.birthdayMonth,
         birthdayDay: row.birthdayDay,
         birthdayYear: row.birthdayYear,
+        mailingAddress: row.mailingAddress,
       });
     }
   }
@@ -1908,6 +2013,7 @@ export async function bulkAddPeople(
                 birthdayMonth: e.birthday?.month ?? null,
                 birthdayDay: e.birthday?.day ?? null,
                 birthdayYear: e.birthday?.year ?? null,
+                mailingAddress: e.mailingAddress?.trim() || null,
                 inContacts: 1,
                 lastContactAt: e.lastContactAt ?? now,
                 source: 'contacts',
@@ -1927,6 +2033,7 @@ export async function bulkAddPeople(
                 birthdayMonth: e.birthday?.month ?? null,
                 birthdayDay: e.birthday?.day ?? null,
                 birthdayYear: e.birthday?.year ?? null,
+                mailingAddress: e.mailingAddress?.trim() || null,
               });
               // Re-hide a permanently-removed person the moment they're
               // re-imported — only on a strong phone/email match, never a bare
@@ -1946,7 +2053,12 @@ export async function bulkAddPeople(
             // Never clobbers a stored value with an empty import, and does
             // nothing when nothing changed (so a re-sync of an unchanged address
             // book writes nothing).
-            const updates = contactReimportUpdates(existing, { photoUri, note, birthday: e.birthday });
+            const updates = contactReimportUpdates(existing, {
+              photoUri,
+              note,
+              birthday: e.birthday,
+              mailingAddress: e.mailingAddress,
+            });
             if (Object.keys(updates).length > 0) {
               database.update(schema.people).set(updates).where(eq(schema.people.id, e.id)).run();
               existingById.set(e.id, {
@@ -1955,6 +2067,7 @@ export async function bulkAddPeople(
                 birthdayMonth: updates.birthdayMonth ?? existing.birthdayMonth,
                 birthdayDay: updates.birthdayDay ?? existing.birthdayDay,
                 birthdayYear: updates.birthdayYear ?? existing.birthdayYear,
+                mailingAddress: updates.mailingAddress ?? existing.mailingAddress,
               });
               refreshed += 1;
             }
