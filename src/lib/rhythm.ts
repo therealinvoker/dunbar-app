@@ -296,6 +296,27 @@ export function selectNudges<T extends Sortable>(
   return picked;
 }
 
+/**
+ * The single source of truth behind BOTH Today's rhythm section and the daily
+ * notification, so their counts can never diverge:
+ *  - `due`: the day's rhythm nudges — exactly `selectNudges` (the small "due
+ *    today" set that renders BEFORE the caught-up card, e.g. 3), NOT the full
+ *    drifting backlog (which is what wrongly produced "33").
+ *  - `fallback`: when NOBODY is due, the single top high-signal reconnect person
+ *    — the first `isSignalBlendCandidate` in `selectReconnectFeed` order (the
+ *    high-signal intersection tier), deterministic by score. Null when there's
+ *    no such candidate. The notification names + deep-links to this person.
+ * Pure so both the repository (Today + notifications) and tests share it.
+ */
+export function selectDailyNudgeTargets<
+  T extends Sortable & { hasRealContact?: boolean; score?: number },
+>(people: T[], options?: SelectNudgesOptions): { due: T[]; fallback: T | null } {
+  const due = selectNudges(people, 3, options);
+  if (due.length > 0) return { due, fallback: null };
+  const fallback = selectReconnectFeed(people).find((p) => isSignalBlendCandidate(p)) ?? null;
+  return { due: [], fallback };
+}
+
 /** "Also worth a hello" — approaching due but not yet a nudge. */
 export function selectAlsoThisWeek<T extends Sortable>(
   people: T[],

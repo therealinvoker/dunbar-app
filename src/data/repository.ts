@@ -49,8 +49,8 @@ import {
   displayProgress,
   driftingCount as driftingOf,
   selectAlsoThisWeek,
+  selectDailyNudgeTargets,
   selectDrifting,
-  selectNudges,
 } from '@/lib/rhythm';
 import { BUILTIN_CIRCLES, INTAKE_CIRCLE_KEY, orderedKeys, TERMINAL_CIRCLE_KEY } from '@/lib/circles';
 import {
@@ -590,13 +590,45 @@ export type TodayData = {
 
 /** Derive the day's nudges + weekly list from a set of people (pure given input). */
 export function deriveToday(people: Person[]): TodayData {
-  const nudges = selectNudges(people, 3, { circleOrder: orderedKeys(getCirclesSync()) });
+  // The rhythm section's nudge set comes from the SHARED `selectDailyNudgeTargets`
+  // (same helper the daily notification uses) so Today and the notification count
+  // can never diverge.
+  const { due: nudges } = selectDailyNudgeTargets(people, {
+    circleOrder: orderedKeys(getCirclesSync()),
+  });
   const alsoThisWeek = selectAlsoThisWeek(
     people,
     nudges.map((n) => n.id),
     4,
   );
   return { nudges, alsoThisWeek, drifting: driftingOf(people) };
+}
+
+/**
+ * The daily-notification target set, computed from the SAME
+ * `selectDailyNudgeTargets` that feeds Today's rhythm section (see
+ * `deriveToday`) so the notification counts ONLY the rhythm-due people (the
+ * small "due today" number, e.g. 3), never the larger drifting/reconnect
+ * backlog. When nobody is due, `fallbackPerson` is the single top high-signal
+ * reconnect candidate to name + deep-link to. Names are full names; the
+ * scheduler shortens them to first names.
+ */
+export type DailyNudgeNotificationData = {
+  /** Full names of the rhythm-section (due-today) people — the notification's N. */
+  dueNames: string[];
+  /** The one high-signal person to name + deep-link when nobody is due; else null. */
+  fallbackPerson: { id: string; name: string } | null;
+};
+
+export async function getDailyNudgeNotificationData(): Promise<DailyNudgeNotificationData> {
+  const people = await listPeople();
+  const { due, fallback } = selectDailyNudgeTargets(people, {
+    circleOrder: orderedKeys(getCirclesSync()),
+  });
+  return {
+    dueNames: due.map((p) => p.name),
+    fallbackPerson: fallback ? { id: fallback.id, name: fallback.name } : null,
+  };
 }
 
 export async function getTodayData(): Promise<TodayData> {

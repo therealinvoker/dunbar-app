@@ -4,6 +4,7 @@ import {
   isCadenceSatisfied,
   isDrifting,
   isSignalBlendCandidate,
+  selectDailyNudgeTargets,
   selectDrifting,
   selectNudges,
   selectReconnectFeed,
@@ -459,5 +460,58 @@ describe('a Skip resets the rhythm anchor (drops from due, resurfaces on own cad
 
     expect(listLength).toBe(count);
     expect(count).toBe(2);
+  });
+});
+
+describe('selectDailyNudgeTargets', () => {
+  const dueFriendsFixture = {
+    id: 'due-friends',
+    circle: 'friends' as const,
+    cadence: 'Monthly' as const,
+    lastContactDays: 10,
+    intervalDays: 10,
+  };
+
+  it('should return exactly the rhythm-section (selectNudges) set as `due`, not the whole drifting backlog', () => {
+    // A large drifting backlog (5 due people) must still nudge only the ~3
+    // rhythm-section picks — the bug where the notification counted all 33.
+    const anotherInner = { ...overdueInner, id: 'another-inner', lastContactDays: 11 };
+    const thirdInner = { ...overdueInner, id: 'third-inner', lastContactDays: 10 };
+    const people = [overdueInner, anotherInner, thirdInner, dueClose, dueFriendsFixture];
+
+    const { due, fallback } = selectDailyNudgeTargets(people);
+    const nudges = selectNudges(people, 3);
+
+    expect(due.map((p) => p.id)).toEqual(nudges.map((p) => p.id));
+    expect(due).toHaveLength(3);
+    expect(fallback).toBeNull();
+  });
+
+  it('should agree with the drifting backlog only up to the 3 rhythm picks (guards divergence)', () => {
+    const anotherInner = { ...overdueInner, id: 'another-inner', lastContactDays: 11 };
+    const thirdInner = { ...overdueInner, id: 'third-inner', lastContactDays: 10 };
+    const people = [overdueInner, anotherInner, thirdInner, dueClose, dueFriendsFixture];
+
+    const { due } = selectDailyNudgeTargets(people);
+    const backlog = selectDrifting(people);
+
+    expect(backlog.length).toBeGreaterThan(due.length);
+    expect(due.length).toBe(3);
+  });
+
+  it('should fall back to the single top high-signal reconnect person when nobody is due', () => {
+    // Nobody drifting; two high-signal "Never"-cadence people → the higher-score
+    // one is named + deep-linked, matching the reconnect feed's blend ordering.
+    const { due, fallback } = selectDailyNudgeTargets([inRhythm, strongNetwork, topNetwork]);
+
+    expect(due).toEqual([]);
+    expect(fallback?.id).toBe('top-network');
+  });
+
+  it('should return a null fallback when nobody is due and there is no high-signal candidate', () => {
+    const { due, fallback } = selectDailyNudgeTargets([inRhythm, weakNetwork]);
+
+    expect(due).toEqual([]);
+    expect(fallback).toBeNull();
   });
 });

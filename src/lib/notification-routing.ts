@@ -65,21 +65,33 @@ export function isBirthdayNotificationId(identifier: string): boolean {
 
 /** The subset of an expo-notifications response this logic depends on. */
 export type TappedNotificationResponse = {
-  notification: { request: { identifier: string } };
+  notification: {
+    request: {
+      identifier: string;
+      /** Local-notification payload; the daily nudge may carry `focusPerson`. */
+      content?: { data?: Record<string, unknown> | null } | null;
+    };
+  };
 } | null | undefined;
 
 /**
  * Resolve the route for a tapped notification: any birthday reminder (the new
  * grouped id, or a legacy per-person id from a prior install) opens Insights ▸
  * Birthdays, the weekly new-contacts summary opens Circles (to triage the New
- * circle), and every other tap opens Today (the daily reach-out nudge). Returns
- * null when there is no response to act on (e.g. an ordinary launch with no
- * notification tap).
+ * circle), and every other tap opens Today (the daily reach-out nudge). When the
+ * daily nudge carries a `focusPerson` payload (the zero-due, high-signal
+ * fallback), Today opens focused on THAT person's card via a query param.
+ * Returns null when there is no response to act on (e.g. an ordinary launch with
+ * no notification tap).
  */
 export function routeForNotificationResponse(response: TappedNotificationResponse): string | null {
   if (!response) return null;
-  const identifier = response.notification.request.identifier;
+  const { identifier, content } = response.notification.request;
   if (isBirthdayNotificationId(identifier)) return BIRTHDAYS_TAP_ROUTE;
   if (identifier === WEEKLY_NEW_CONTACTS_ID) return NEW_CONTACTS_TAP_ROUTE;
+  const focusPerson = content?.data?.focusPerson;
+  if (typeof focusPerson === 'string' && focusPerson.length > 0) {
+    return `${NUDGE_TAP_ROUTE}?focusPerson=${encodeURIComponent(focusPerson)}`;
+  }
   return NUDGE_TAP_ROUTE;
 }

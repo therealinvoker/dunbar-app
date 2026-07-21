@@ -53,6 +53,42 @@ describe('routeForNotificationResponse', () => {
     expect(fromNull).toBeNull();
     expect(fromUndefined).toBeNull();
   });
+
+  it('should deep-link a daily nudge carrying a focusPerson payload to that Today card', () => {
+    const route = routeForNotificationResponse({
+      notification: {
+        request: {
+          identifier: 'dunbar-daily-nudge',
+          content: { data: { focusPerson: 'contact_92' } },
+        },
+      },
+    });
+
+    expect(route).toBe('/(tabs)/today?focusPerson=contact_92');
+  });
+
+  it('should url-encode a focusPerson id with special characters', () => {
+    const route = routeForNotificationResponse({
+      notification: {
+        request: {
+          identifier: 'dunbar-daily-nudge',
+          content: { data: { focusPerson: 'contact_92C:ABPerson' } },
+        },
+      },
+    });
+
+    expect(route).toBe(`${NUDGE_TAP_ROUTE}?focusPerson=${encodeURIComponent('contact_92C:ABPerson')}`);
+  });
+
+  it('should route to plain Today when the daily nudge has no focusPerson payload', () => {
+    const route = routeForNotificationResponse({
+      notification: {
+        request: { identifier: 'dunbar-daily-nudge', content: { data: {} } },
+      },
+    });
+
+    expect(route).toBe(NUDGE_TAP_ROUTE);
+  });
 });
 
 describe('isBirthdayNotificationId', () => {

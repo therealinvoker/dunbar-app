@@ -66,6 +66,12 @@ jest.mock('@/hooks/use-dunbar-data', () => ({
   useSetting: (key: string) => mockSettings[key],
 }));
 
+// Drive the deep-link focus param (`/(tabs)/today?focusPerson=<id>`) from tests.
+let mockSearchParams: Record<string, string | undefined> = {};
+jest.mock('expo-router', () => ({
+  useLocalSearchParams: () => mockSearchParams,
+}));
+
 // No worklets runtime under Jest — stub the reanimated surface the deck touches.
 jest.mock('react-native-reanimated', () => {
   const React = require('react');
@@ -265,6 +271,7 @@ describe('Today ▸ deck assembly', () => {
     mockNudges = [];
     mockPeople = [];
     mockSettings = {};
+    mockSearchParams = {};
   });
 
   describe('when the daily deck is empty ("all caught up")', () => {
@@ -591,6 +598,89 @@ describe('Today ▸ deck assembly', () => {
     expect(swipeButton).toBeDefined();
     expect(assistantButton).toBeDefined();
   });
+
+  describe('deep-link focus (?focusPerson=<id>)', () => {
+    /** Empty daily run so the deck is [caught-up, ...reconnect feed]. */
+    const seedFeed = () => {
+      mockNudges = [];
+      mockPeople = [
+        makePerson('high', 'High Signal', {
+          circle: 'inner',
+          intervalDays: 7,
+          lastContactDays: 60,
+          lastContactAt: Date.now() - 60 * DAY_MS,
+          rhythmProgress: 1,
+          score: 80,
+        }),
+        makePerson('satisfied', 'Recently Contacted', {
+          circle: 'friends',
+          intervalDays: 90,
+          lastContactDays: 1,
+          lastContactAt: Date.now() - 1 * DAY_MS,
+          rhythmProgress: 0.01,
+          score: 55,
+        }),
+      ];
+    };
+
+    it('should position the pager on the focused feed card, off the leading caught-up page', () => {
+      seedFeed();
+      mockSearchParams = { focusPerson: 'high' };
+
+      const tree = render();
+
+      const dots = collectDots(tree);
+      const activeIndex = dots.findIndex((d) => d.active);
+      const markers = collectMarkers(tree);
+      const highMarker = markers.find((m) => m.type === 'person' && m.id === 'high');
+
+      // 'high' is the first reconnect card (deck index 1); focusing must move the
+      // active dot off the caught-up page (0) and mount that person's card.
+      expect(activeIndex).toBe(1);
+      expect(highMarker).toBeDefined();
+    });
+
+    it('should fall back to the default page when the focused person no longer exists', () => {
+      seedFeed();
+      mockSearchParams = { focusPerson: 'ghost-does-not-exist' };
+
+      const tree = render();
+
+      const dots = collectDots(tree);
+      const activeIndex = dots.findIndex((d) => d.active);
+
+      // Missing target → no jump; the deck stays on its default leading page.
+      expect(activeIndex).toBe(0);
+    });
+
+    it('should grow the lazy feed to focus a person beyond the initially loaded slice', () => {
+      // A large feed (well past the initial batch) with a deep target near the end.
+      const feed = Array.from({ length: 20 }, (_, i) =>
+        makePerson(`feed-${i}`, `Feed Person ${i}`, {
+          circle: 'friends',
+          intervalDays: 14,
+          lastContactDays: 60 - i, // descending so index order is deterministic
+          lastContactAt: Date.now() - (60 - i) * DAY_MS,
+          rhythmProgress: 1,
+        }),
+      );
+      mockNudges = [];
+      mockPeople = feed;
+      mockSearchParams = { focusPerson: 'feed-15' };
+
+      const tree = render();
+
+      const markers = collectMarkers(tree);
+      const target = markers.find((m) => m.type === 'person' && m.id === 'feed-15');
+      const dots = collectDots(tree);
+      const activeIndex = dots.findIndex((d) => d.active);
+
+      // The target sits past the first lazy batch; the focus effect must extend
+      // the feed and jump so the card mounts and the active dot leaves page 0.
+      expect(target).toBeDefined();
+      expect(activeIndex).toBeGreaterThan(0);
+    });
+  });
 });
 
 /**
@@ -610,6 +700,7 @@ describe('Today ▸ light-mode card contrast', () => {
     mockNudges = [];
     mockPeople = [];
     mockSettings = {};
+    mockSearchParams = {};
     // Reset the module-level theme store so later tests render in their default.
     // Wrapped in act() since the emit re-renders any still-mounted tree.
     act(() => setThemePref('system'));

@@ -1,7 +1,12 @@
 import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
 
-import { countPeopleInCircle, getSetting, listDrifting, setSetting } from '@/data/repository';
+import {
+  countPeopleInCircle,
+  getDailyNudgeNotificationData,
+  getSetting,
+  setSetting,
+} from '@/data/repository';
 import { firstNameOf } from '@/lib/broadcast';
 import { INTAKE_CIRCLE_KEY } from '@/lib/circles';
 import { buildNewContactsNotification } from '@/lib/new-contacts-copy';
@@ -14,32 +19,54 @@ const DAILY_NUDGE_ID = 'dunbar-daily-nudge';
 /** Settings key holding the last single-person nudge variant index (for no-repeat rotation). */
 const LAST_NUDGE_VARIANT_SETTING = 'last_nudge_variant';
 
-/**
- * Build the personalized nudge title from whoever is due for a reach-out today,
- * name-dropping their first names. Reuses the SAME "drifting" selection the
- * Insights count and drifting list use (`listDrifting` → `selectDrifting`,
- * i.e. rhythm progress ≥ NUDGE_THRESHOLD), ordered by urgency. Rotates the
- * single-person variant without back-to-back repeats by persisting the chosen
- * index. Falls back to a generic (never name-dropping) title if nobody is due
- * or anything goes wrong reading the data.
- */
-async function resolveNudgeTitle(): Promise<string> {
-  try {
-    const due = await listDrifting();
-    const names = due.map((p) => firstNameOf(p.name));
-    const lastRaw = await getSetting(LAST_NUDGE_VARIANT_SETTING);
-    const parsed = lastRaw !== undefined ? Number(lastRaw) : NaN;
-    const lastVariantIndex = Number.isFinite(parsed) ? parsed : undefined;
+/** The daily nudge's resolved content: title + optional deep-link payload. */
+type NudgeContent = {
+  title: string;
+  /** Present only in the zero-due fallback: focus the Today deck on this person. */
+  data?: { focusPerson: string };
+};
 
-    const { title, variantIndex } = buildNudgeTitle(names, { lastVariantIndex });
-    // Only persist a real rotating variant so the next single-person nudge can
-    // exclude it; the 0/2/3+ cases return a sentinel we don't store.
-    if (variantIndex >= 0) {
-      await setSetting(LAST_NUDGE_VARIANT_SETTING, String(variantIndex));
+/** Rotate a single-person title, persisting the chosen variant for no-repeat. */
+async function buildRotatingSingle(name: string): Promise<string> {
+  const lastRaw = await getSetting(LAST_NUDGE_VARIANT_SETTING);
+  const parsed = lastRaw !== undefined ? Number(lastRaw) : NaN;
+  const lastVariantIndex = Number.isFinite(parsed) ? parsed : undefined;
+  const { title, variantIndex } = buildNudgeTitle([name], { lastVariantIndex });
+  if (variantIndex >= 0) await setSetting(LAST_NUDGE_VARIANT_SETTING, String(variantIndex));
+  return title;
+}
+
+/**
+ * Build the daily nudge content from the SAME rhythm-section set Today renders
+ * (`getDailyNudgeNotificationData` → `selectDailyNudgeTargets`), so the count
+ * matches "due today" (e.g. 3) and never the larger drifting/reconnect backlog.
+ *  - ≥1 due → name-drop the due people (count-based copy, rotating for a single).
+ *  - 0 due but a high-signal reconnect candidate exists → name that ONE person
+ *    and embed their id so the tap deep-links to their Today card.
+ *  - otherwise → the generic fallback title (no name-drop, no deep link).
+ * Falls back to the generic title on any read error.
+ */
+async function resolveNudgeContent(): Promise<NudgeContent> {
+  try {
+    const { dueNames, fallbackPerson } = await getDailyNudgeNotificationData();
+    if (dueNames.length > 0) {
+      const names = dueNames.map((n) => firstNameOf(n));
+      const lastRaw = await getSetting(LAST_NUDGE_VARIANT_SETTING);
+      const parsed = lastRaw !== undefined ? Number(lastRaw) : NaN;
+      const lastVariantIndex = Number.isFinite(parsed) ? parsed : undefined;
+      const { title, variantIndex } = buildNudgeTitle(names, { lastVariantIndex });
+      // Only persist a real rotating variant so the next single-person nudge can
+      // exclude it; the 0/2/3+ cases return a sentinel we don't store.
+      if (variantIndex >= 0) await setSetting(LAST_NUDGE_VARIANT_SETTING, String(variantIndex));
+      return { title };
     }
-    return title;
+    if (fallbackPerson) {
+      const title = await buildRotatingSingle(firstNameOf(fallbackPerson.name));
+      return { title, data: { focusPerson: fallbackPerson.id } };
+    }
+    return { title: NUDGE_FALLBACK_TITLE };
   } catch {
-    return NUDGE_FALLBACK_TITLE;
+    return { title: NUDGE_FALLBACK_TITLE };
   }
 }
 
@@ -109,8 +136,9 @@ export async function scheduleDailyNudge(hour: number): Promise<boolean> {
     const granted = await requestNotificationPermission();
     if (!granted) return false;
 
-    // Name-drop whoever is due for a reach-out today (falls back gracefully).
-    const title = await resolveNudgeTitle();
+    // Name-drop the rhythm-section due people (or, when none, one high-signal
+    // reconnect person + a deep-link payload). Falls back gracefully.
+    const { title, data } = await resolveNudgeContent();
 
     await cancelDailyNudge();
     await Notifications.scheduleNotificationAsync({
@@ -118,6 +146,7 @@ export async function scheduleDailyNudge(hour: number): Promise<boolean> {
       content: {
         title,
         body: NUDGE_BODY,
+        ...(data ? { data } : {}),
       },
       trigger: {
         type: Notifications.SchedulableTriggerInputTypes.DAILY,

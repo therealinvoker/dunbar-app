@@ -1,3 +1,4 @@
+import { useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { StyleSheet, useWindowDimensions, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
@@ -183,6 +184,9 @@ export default function Today() {
   const isDark = useIsDark();
   const insets = useSafeAreaInsets();
   const { width: W } = useWindowDimensions();
+  // Deep-link target from a tapped daily notification's zero-due fallback:
+  // `/(tabs)/today?focusPerson=<id>` positions the pager on that person's card.
+  const { focusPerson } = useLocalSearchParams<{ focusPerson?: string }>();
   const { nudges } = useTodayData();
   const allPeople = usePeople();
   // Settings ▸ Birthdays gate for the leading birthday cards: ONLY the master
@@ -509,12 +513,15 @@ export default function Today() {
   // The LEFT-of-caught-up daily run: today's birthday cards LEAD (date-critical),
   // then the normal daily nudges. Birthday ids are already removed from
   // `remainingDaily`, so nobody appears twice.
-  const leftItems: DeckItem[] = [
-    ...birthdayPeople.map(
-      (person): DeckItem => ({ key: person.id, kind: 'person', person, birthday: true }),
-    ),
-    ...remainingDaily.map((person): DeckItem => ({ key: person.id, kind: 'person', person })),
-  ];
+  const leftItems: DeckItem[] = useMemo(
+    () => [
+      ...birthdayPeople.map(
+        (person): DeckItem => ({ key: person.id, kind: 'person', person, birthday: true }),
+      ),
+      ...remainingDaily.map((person): DeckItem => ({ key: person.id, kind: 'person', person })),
+    ],
+    [birthdayPeople, remainingDaily],
+  );
   const dailyEmpty = leftItems.length === 0;
   const caughtUpItem: DeckItem = { key: 'caught-up', kind: 'caughtUp' };
   const feedItems = feedVisible.map(
@@ -694,6 +701,45 @@ export default function Today() {
     },
     [N, W, reportedPage, tx],
   );
+
+  // Deep-link focus: when a notification taps through with `?focusPerson=<id>`
+  // (the daily nudge's zero-due, high-signal fallback), position the pager on
+  // that person's card once the deck has loaded far enough. The person lives
+  // either in the left-of-caught-up daily run or (the fallback case) in the
+  // reconnect feed; if they sit beyond the lazily-loaded feed slice we grow it
+  // first and jump on the next pass. If they no longer exist / aren't in the
+  // deck, we fall back to the default page (do nothing). Runs once per id.
+  const focusHandledFor = useRef<string | null>(null);
+  useEffect(() => {
+    const target = typeof focusPerson === 'string' && focusPerson.length > 0 ? focusPerson : null;
+    if (!target || focusHandledFor.current === target) return;
+    if (allPeople.length === 0) return; // wait for data to load
+
+    const leftIdx = leftItems.findIndex(
+      (it) => it.kind === 'person' && it.person.id === target,
+    );
+    if (leftIdx >= 0) {
+      focusHandledFor.current = target;
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- one-shot deep-link jump to the focused card; guarded by focusHandledFor
+      goToPage(leftIdx);
+      return;
+    }
+
+    const feedIdx = feedEligibleIds.indexOf(target);
+    if (feedIdx >= 0) {
+      if (feedIdx >= feedCount) {
+        // Grow the lazy feed window to include the target, then jump next pass.
+        setFeedCount((prev) => Math.max(prev, Math.min(feedEligibleIds.length, feedIdx + 1)));
+        return;
+      }
+      focusHandledFor.current = target;
+      goToPage(caughtUpIndex + 1 + feedIdx);
+      return;
+    }
+
+    // Not in the deck (deleted / not eligible): fall back to the default page.
+    focusHandledFor.current = target;
+  }, [focusPerson, allPeople.length, leftItems, feedEligibleIds, feedCount, caughtUpIndex, goToPage]);
 
   return (
     <View style={[styles.root, { paddingTop: insets.top + Spacing.lg }]}>
