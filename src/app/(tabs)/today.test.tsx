@@ -595,13 +595,13 @@ describe('Today ▸ deck assembly', () => {
 
 /**
  * Count the surfaces wearing the shared light-mode "card lift" (see
- * `lightCardLift`): its `shadowOpacity: 0.06` + `elevation: 2` uniquely
+ * `lightCardLift`): its `shadowOpacity: 0.14` + `elevation: 4` uniquely
  * identify a lifted card once the style array is flattened.
  */
 function liftedSurfaceCount(tree: TestRenderer.ReactTestRenderer): number {
   return tree.root.findAll((node) => {
     const flat = StyleSheet.flatten(node.props.style) as { shadowOpacity?: number; elevation?: number } | undefined;
-    return !!flat && flat.shadowOpacity === 0.06 && flat.elevation === 2;
+    return !!flat && flat.shadowOpacity === 0.14 && flat.elevation === 4;
   }).length;
 }
 

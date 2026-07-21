@@ -43,6 +43,7 @@ import { Body, Display, Muted, Title } from '@/components/Text';
 import {
   BrightDarkColors,
   type CircleKey,
+  lightCardLift,
   type Palette,
   Radius,
   Spacing,
@@ -2563,15 +2564,9 @@ const makeStyles = (c: Palette) =>
     // card separates cleanly from the cream/white page background (where the
     // surface token alone is nearly indistinguishable from `bg`). Applied only
     // in light mode; dark mode keeps the flat `card` look (its surface/bg
-    // contrast is already fine and shadows would just muddy it).
-    cardLight: {
-      borderColor: c.borderStrong,
-      shadowColor: '#000',
-      shadowOpacity: 0.06,
-      shadowRadius: 6,
-      shadowOffset: { width: 0, height: 2 },
-      elevation: 2,
-    },
+    // contrast is already fine and shadows would just muddy it). Shares the
+    // `lightCardLift` token so this card matches Today/Insights/Settings.
+    cardLight: lightCardLift(c),
     // Trailing decorative grabber inside the card — a touch shorter than the
     // default so it sits comfortably within the card's height, nudged off the
     // content with a small left margin.

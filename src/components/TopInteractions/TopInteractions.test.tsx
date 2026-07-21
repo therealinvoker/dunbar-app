@@ -328,13 +328,13 @@ describe('TopInteractions swipe-to-move', () => {
 
 /**
  * Count the surfaces wearing the shared light-mode "card lift" (see
- * `lightCardLift`): its `shadowOpacity: 0.06` uniquely identifies a lifted
+ * `lightCardLift`): its `shadowOpacity: 0.14` uniquely identifies a lifted
  * ranked-friend card once the style array is flattened.
  */
 const liftedSurfaceCount = (tree: TestRenderer.ReactTestRenderer): number =>
   tree.root.findAll((n) => {
     const flat = StyleSheet.flatten(n.props.style) as { shadowOpacity?: number } | undefined;
-    return !!flat && flat.shadowOpacity === 0.06;
+    return !!flat && flat.shadowOpacity === 0.14;
   }).length;
 
 describe('TopInteractions ▸ light-mode card contrast', () => {

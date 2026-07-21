@@ -244,10 +244,10 @@ export function lightCardLift(c: Palette) {
   return {
     borderColor: c.borderStrong,
     shadowColor: '#000',
-    shadowOpacity: 0.06,
-    shadowRadius: 6,
-    shadowOffset: { width: 0, height: 2 },
-    elevation: 2,
+    shadowOpacity: 0.14,
+    shadowRadius: 9,
+    shadowOffset: { width: 0, height: 3 },
+    elevation: 4,
   };
 }
 

@@ -152,13 +152,13 @@ describe('TodayConnectCard', () => {
 
 /**
  * Count the surfaces wearing the shared light-mode "card lift" (see
- * `lightCardLift`): its `shadowOpacity: 0.06` + `elevation: 2` uniquely
+ * `lightCardLift`): its `shadowOpacity: 0.14` + `elevation: 4` uniquely
  * identify the lifted connect card once the style array is flattened.
  */
 const liftedSurfaceCount = (tree: TestRenderer.ReactTestRenderer): number =>
   tree.root.findAll((n) => {
     const flat = StyleSheet.flatten(n.props.style) as { shadowOpacity?: number; elevation?: number } | undefined;
-    return !!flat && flat.shadowOpacity === 0.06 && flat.elevation === 2;
+    return !!flat && flat.shadowOpacity === 0.14 && flat.elevation === 4;
   }).length;
 
 describe('TodayConnectCard ▸ light-mode card contrast', () => {

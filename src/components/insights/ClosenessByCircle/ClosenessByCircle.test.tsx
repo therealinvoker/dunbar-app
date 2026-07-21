@@ -455,7 +455,7 @@ describe('ClosenessByCircle swipe-to-move (shared swipe wiring)', () => {
 
 /**
  * Count the surfaces wearing the shared light-mode "card lift" (see
- * `lightCardLift`): its `shadowOpacity: 0.06` uniquely identifies a lifted
+ * `lightCardLift`): its `shadowOpacity: 0.14` uniquely identifies a lifted
  * person card once the style array is flattened. (The `rowWrap` clips the soft
  * shadow at paint time, but the style is still applied to the Card, and the
  * stronger `borderStrong` carries the visible separation.)
@@ -463,7 +463,7 @@ describe('ClosenessByCircle swipe-to-move (shared swipe wiring)', () => {
 const liftedSurfaceCount = (tree: TestRenderer.ReactTestRenderer): number =>
   tree.root.findAll((node) => {
     const flat = StyleSheet.flatten(node.props.style) as { shadowOpacity?: number } | undefined;
-    return !!flat && flat.shadowOpacity === 0.06;
+    return !!flat && flat.shadowOpacity === 0.14;
   }).length;
 
 describe('ClosenessByCircle ▸ light-mode card contrast', () => {
