@@ -727,18 +727,21 @@ export default function Today() {
                   ) : item.kind === 'caughtUp' ? (
                     <Card style={styles.messageCard}>
                       <Display style={styles.messageTitle}>
-                        {"Great job — you're all caught up!"}
+                        {"Great job, you're up to date."}
                       </Display>
                       <Button
                         label="Swipe to find more friends to connect with"
+                        trailingArrow
                         onPress={() => goToPage(caughtUpIndex + 1)}
                         style={styles.mergedPrimaryBtn}
                       />
-                      <Muted style={styles.messageHint}>
-                        {"Missing a friend's birthday? Use the assistant to reach out and fill in the gaps."}
+                      <Muted
+                        style={styles.mergedBirthdayHint}
+                        accessibilityLabel="Missing a birthday? Use Dunbar Assistant to reach out.">
+                        {'Missing a birthday \uD83C\uDF82\nUse Assistant to reach out \u2026'}
                       </Muted>
                       <Button
-                        label="Ask the assistant"
+                        label="Use Dunbar Assistant"
                         variant="outline"
                         onPress={() => startAssistant({ skipIntro: true })}
                         style={styles.mergedSecondaryBtn}
@@ -847,8 +850,16 @@ const makeStyles = (c: Palette) =>
       alignSelf: 'stretch',
     },
     mergedPrimaryBtn: {
-      marginTop: Spacing.md,
+      // Clear breathing room between the heading and the primary swipe CTA.
+      marginTop: Spacing.xl,
       alignSelf: 'stretch',
+    },
+    mergedBirthdayHint: {
+      // Separate the birthday section from the primary CTA above it.
+      marginTop: Spacing.xl,
+      textAlign: 'center',
+      fontSize: 13,
+      lineHeight: 20,
     },
     mergedSecondaryBtn: {
       alignSelf: 'stretch',

@@ -1,4 +1,4 @@
-import { Pressable, StyleSheet, Text, type ViewStyle } from 'react-native';
+import { Pressable, StyleSheet, Text, View, type ViewStyle } from 'react-native';
 
 import { type Palette, Radius } from '@/constants/theme';
 import { useThemedStyles } from '@/hooks/use-theme';
@@ -11,6 +11,12 @@ type Props = {
   variant?: 'primary' | 'ghost' | 'outline';
   /** Dims the button and blocks presses (e.g. while a gate is unmet). */
   disabled?: boolean;
+  /**
+   * Render a decorative trailing right-arrow (→) after the label to signal a
+   * forward/advance action. The glyph is hidden from assistive tech (the button
+   * keeps `label` as its accessible name), so it reads cleanly.
+   */
+  trailingArrow?: boolean;
   style?: ViewStyle;
 };
 
@@ -20,15 +26,25 @@ export function Button({
   onLongPress,
   variant = 'primary',
   disabled = false,
+  trailingArrow = false,
   style,
 }: Props) {
   const styles = useThemedStyles(makeStyles);
+  const labelStyle = [
+    styles.label,
+    variant === 'primary' && styles.labelPrimary,
+    (variant === 'outline' || variant === 'ghost') && styles.labelInk,
+  ];
   return (
     <Pressable
       onPress={onPress}
       onLongPress={onLongPress}
       disabled={disabled}
       accessibilityRole="button"
+      // Pin the accessible name to the label so the decorative arrow glyph is
+      // never spoken; only set it when the arrow is present to leave every other
+      // button's derived-from-children label untouched.
+      accessibilityLabel={trailingArrow ? label : undefined}
       accessibilityState={{ disabled }}
       style={({ pressed }) => [
         styles.base,
@@ -39,14 +55,19 @@ export function Button({
         disabled && styles.disabled,
         style,
       ]}>
-      <Text
-        style={[
-          styles.label,
-          variant === 'primary' && styles.labelPrimary,
-          (variant === 'outline' || variant === 'ghost') && styles.labelInk,
-        ]}>
-        {label}
-      </Text>
+      {trailingArrow ? (
+        <View style={styles.rowContent}>
+          <Text style={labelStyle}>{label}</Text>
+          <Text
+            style={labelStyle}
+            importantForAccessibility="no"
+            accessibilityElementsHidden>
+            {'→'}
+          </Text>
+        </View>
+      ) : (
+        <Text style={labelStyle}>{label}</Text>
+      )}
     </Pressable>
   );
 }
@@ -59,6 +80,12 @@ const makeStyles = (c: Palette) =>
       justifyContent: 'center',
       paddingVertical: 14,
       paddingHorizontal: 16,
+    },
+    rowContent: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 8,
     },
     primary: {
       backgroundColor: c.accent,

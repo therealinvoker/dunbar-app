@@ -116,12 +116,12 @@ jest.mock('react-native-gesture-handler', () => {
   };
 });
 
-const CAUGHT_UP_TITLE = "Great job — you're all caught up!";
+const CAUGHT_UP_TITLE = "Great job, you're up to date.";
 
 /** Primary CTA on the merged caught-up card: advances the pager into the feed. */
 const SWIPE_CTA_LABEL = 'Swipe to find more friends to connect with';
 /** Secondary CTA on the merged caught-up card: opens the info assistant. */
-const ASSISTANT_CTA_LABEL = 'Ask the assistant';
+const ASSISTANT_CTA_LABEL = 'Use Dunbar Assistant';
 
 /**
  * Find the first accessible button whose rendered output contains `label`, so a
