@@ -5,6 +5,7 @@ import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
 import { Button } from '@/components/Button';
 import { CirclePicker } from '@/components/CirclePicker';
+import { Display } from '@/components/Text';
 import type { InfoRequest, Person } from '@/data/types';
 
 import PersonDetail from './[id]';
@@ -224,6 +225,16 @@ const hasText = (tree: TestRenderer.ReactTestRenderer, needle: string): boolean 
     (n) => n.children.some((child) => typeof child === 'string' && child.includes(needle)),
   ).length > 0;
 
+// The rep counters (texts / calls / in person) render their numeric value in a
+// `Display`; the name also uses `Display` but with a string child, so filtering
+// to purely-numeric children yields exactly the three counter values.
+const repValues = (tree: TestRenderer.ReactTestRenderer): string[] =>
+  tree.root
+    .findAllByType(Display)
+    .map((n) => n.props.children)
+    .filter((c) => typeof c === 'number' || (typeof c === 'string' && /^\d+$/.test(c)))
+    .map(String);
+
 describe('PersonDetail touchpoints', () => {
   beforeEach(() => {
     jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
@@ -232,6 +243,8 @@ describe('PersonDetail touchpoints', () => {
   afterEach(() => {
     jest.restoreAllMocks();
     mockPerson.touchpoints = [];
+    mockPerson.hasRealContact = true;
+    mockPerson.reps = { texts: 0, calls: 0, inPerson: 0 };
   });
 
   it('should tag a calendar-sourced met-up as Calendar instead of its raw detail', () => {
@@ -254,6 +267,71 @@ describe('PersonDetail touchpoints', () => {
 
     expect(hasText(tree, 'coffee downtown')).toBe(true);
     expect(hasText(tree, 'Calendar')).toBe(false);
+  });
+
+  it('should surface a skip as a dated "Skipped" entry in the recent-touchpoints list', () => {
+    mockPerson.touchpoints = [
+      { id: 'ts', kind: 'Skipped', detail: 'skipped', daysAgo: 3, whenLabel: '3d ago', source: 'skip' },
+    ];
+
+    const tree = render();
+
+    const showsSkipped = hasText(tree, 'Skipped');
+    const showsWhen = hasText(tree, '3d ago');
+    const showsEmptyState = hasText(tree, 'No touchpoints yet');
+
+    expect(showsSkipped).toBe(true);
+    expect(showsWhen).toBe(true);
+    expect(showsEmptyState).toBe(false);
+  });
+
+  it('should NOT count a skip touchpoint as a text/call/in-person in the counters', () => {
+    mockPerson.reps = { texts: 0, calls: 0, inPerson: 0 };
+    mockPerson.touchpoints = [
+      { id: 'ts', kind: 'Skipped', detail: 'skipped', daysAgo: 3, whenLabel: '3d ago', source: 'skip' },
+    ];
+
+    const tree = render();
+
+    const counters = repValues(tree);
+    const showsSkipped = hasText(tree, 'Skipped');
+
+    expect(showsSkipped).toBe(true);
+    expect(counters).toEqual(['0', '0', '0']);
+  });
+
+  it('should keep rendering non-skip touchpoints exactly as before alongside a skip', () => {
+    mockPerson.touchpoints = [
+      { id: 'ts', kind: 'Skipped', detail: 'skipped', daysAgo: 1, whenLabel: '1d ago', source: 'skip' },
+      { id: 'tm', kind: 'Met up', detail: 'coffee downtown', daysAgo: 5, whenLabel: '5d ago', source: 'manual' },
+    ];
+
+    const tree = render();
+
+    expect(hasText(tree, 'Skipped')).toBe(true);
+    expect(hasText(tree, 'coffee downtown')).toBe(true);
+    expect(hasText(tree, 'Met up')).toBe(true);
+  });
+
+  it('should surface the anchoring contact (not an empty state) when it reads "Last connected" but has no touchpoint row', () => {
+    // Invariant: a real anchor set without a touchpoint row (e.g. a
+    // Messages/social import folding in a most-recent-message date) must never
+    // leave the list reading "No touchpoints yet".
+    mockPerson.hasRealContact = true;
+    mockPerson.touchpoints = [];
+
+    const tree = render();
+
+    expect(hasText(tree, 'No touchpoints yet')).toBe(false);
+  });
+
+  it('should still show the empty "log one above" state for a placeholder (Added) contact with no touchpoints', () => {
+    mockPerson.hasRealContact = false;
+    mockPerson.touchpoints = [];
+
+    const tree = render();
+
+    expect(hasText(tree, 'No touchpoints yet')).toBe(true);
   });
 });
 

@@ -490,9 +490,25 @@ export default function PersonDetail() {
       <Eyebrow style={styles.sectionLabel}>Recent touchpoints</Eyebrow>
       <Card padded={false}>
         {person.touchpoints.length === 0 ? (
-          <View style={styles.tpRow}>
-            <Muted style={styles.tpDetail}>No touchpoints yet — log one above.</Muted>
-          </View>
+          person.hasRealContact ? (
+            // Invariant: the card reads "Last connected Nd ago" (a REAL anchor),
+            // so the list must never sit empty and read "No touchpoints yet".
+            // Some anchor paths set a real last-contact date WITHOUT writing a
+            // touchpoint row — e.g. a most-recent-message date folded in from a
+            // Messages/social import (`importSpreadsheetPeople`). Surface that
+            // anchoring contact as a dated row so the reason the person reads
+            // "Last connected" is always visible here.
+            <View style={styles.tpRow}>
+              <View style={[styles.tpDot, { backgroundColor: circle.color }]} />
+              <Body style={styles.tpKind}>Last connected</Body>
+              <View style={styles.tpMiddle} />
+              <Muted style={styles.tpWhen}>{relativeDayLabel(person.lastContactAt)}</Muted>
+            </View>
+          ) : (
+            <View style={styles.tpRow}>
+              <Muted style={styles.tpDetail}>No touchpoints yet — log one above.</Muted>
+            </View>
+          )
         ) : (
           person.touchpoints.map((t, i) => {
             const isSkip = t.kind === 'Skipped';
