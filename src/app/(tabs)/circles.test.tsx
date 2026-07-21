@@ -563,17 +563,20 @@ const typeSearch = (tree: TestRenderer.ReactTestRenderer, text: string): void =>
   });
 };
 
-// A swipeable search-result row forwards the shared swipe-to-move geometry
-// (`orderKeys` + `onMove`) and a terminal-circle `onDelete`, exactly like the
-// per-circle cards — but WITHOUT the pager-only `onRevealActiveChange`, which
-// distinguishes it from a `CircleContactCard` in the tree.
+// While searching, the pager is unmounted, so every contact card in the tree is
+// a search result. A search row is now the FULL `CircleContactCard` the
+// per-circle lists render: it forwards the shared move-to-circle geometry
+// (`orderKeys` + `onMove`), a terminal-circle `onDelete`, AND the friend-card
+// props the old compact search row never had (`onRevealActiveChange`, `pagerRef`,
+// `listIndex`).
 const searchSwipeRows = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
   tree.root.findAll(
     (n) =>
       Array.isArray(n.props.orderKeys) &&
       typeof n.props.onMove === 'function' &&
       typeof n.props.onDelete === 'function' &&
-      n.props.onRevealActiveChange === undefined &&
+      typeof n.props.onRevealActiveChange === 'function' &&
+      n.props.pagerRef != null &&
       n.props.person != null,
   );
 
@@ -621,6 +624,32 @@ describe('Circles search results are swipeable (move-to-circle)', () => {
     expect(typeof ada!.props.onMove).toBe('function');
     expect(Array.isArray(ada!.props.orderKeys)).toBe(true);
     expect(ada!.props.orderKeys.length).toBeGreaterThan(0);
+  });
+
+  it('should render each search result as a full friend card (CircleContactCard) showing the last-contact meta the compact row never did', () => {
+    mockPeople = [
+      // hasRealContact:false ⇒ the friend card's meta reads "Added <when>" — a
+      // line the old compact row (email/phone + circle badge) never rendered.
+      makePerson('p1', 'Ada Lovelace', 'inner', { hasRealContact: false }),
+      makePerson('p2', 'Alan Turing', 'close'),
+    ];
+
+    const tree = renderTracked();
+    typeSearch(tree, 'ada');
+    const ada = searchSwipeRows(tree).find((r) => r.props.person.id === 'p1');
+
+    // Same component the per-circle lists render (full friend-card props)…
+    expect(ada).toBeDefined();
+    expect(typeof ada!.props.onRevealActiveChange).toBe('function');
+    expect(ada!.props.pagerRef).toBeDefined();
+    expect(ada!.props.listIndex).toBe(0);
+
+    // …so it displays the friend-card meta line, which the compact row didn't.
+    const meta = tree.root.findAll(
+      (n) => typeof n.props.children === 'string' && n.props.children.startsWith('Added '),
+    );
+
+    expect(meta.length).toBeGreaterThan(0);
   });
 
   it('should never offer the intake "New Friends" circle as a swipe destination for a search result', () => {
