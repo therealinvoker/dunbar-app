@@ -1,8 +1,17 @@
-import { DAY_MS, daysSince } from '@/lib/rhythm';
+import { DAY_MS } from '@/lib/rhythm';
 
-/** Compact relative label for a past timestamp, e.g. "9d ago", "3w ago", "2mo ago". */
+/**
+ * Compact relative label for a past timestamp, e.g. "9d ago", "3w ago", "2mo ago".
+ *
+ * Counts LOCAL calendar days (via `calendarDaysBetween`), NOT elapsed 24h blocks,
+ * so a touchpoint's "Nd ago" label always agrees with the person card's "Last
+ * connected N days ago" subtitle (`relativeDayLabel`, same metric). They render
+ * the SAME anchoring timestamp, so they must count days identically — otherwise a
+ * contact reads e.g. "Last connected 3 days ago" over an "Imported … 2d ago" row
+ * (the old `daysSince` floor undercounted by one across a calendar boundary).
+ */
 export function formatRelative(timestampMs: number, now: number = Date.now()): string {
-  const days = daysSince(timestampMs, now);
+  const days = calendarDaysBetween(timestampMs, now);
   if (days <= 0) return 'today';
   if (days === 1) return 'yesterday';
   if (days < 14) return `${days}d ago`;

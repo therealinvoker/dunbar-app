@@ -7,6 +7,7 @@ import {
   backfillImportedContactTouchpoints,
   correctSkipMasqueradeAnchors,
   deleteNumericOnlyNamePeople,
+  reconcileImportedTouchpoints,
   repairImportStampAnchors,
 } from '@/data/repository';
 import { seedIfNeeded } from '@/data/seed';
@@ -57,6 +58,14 @@ export function initDatabaseSync(): void {
   // anchored at their add date so they read "Added Nd ago" and re-enter the
   // rhythm. Idempotent — repaired rows drop out, so later launches no-op.
   repairImportStampAnchors();
+  // Enforce the rule that an imported contact's anchor is a REAL interaction
+  // date, never the import moment: for each `import` touchpoint, demote (+delete
+  // the bogus row) when the anchor sits within a day of `createdAt` (an import
+  // stamp with no real basis), re-date a genuine touchpoint that drifted off
+  // `lastContactAt`, and drop a stale touchpoint on a now-placeholder row. Runs
+  // after the stamp repair, before the backfill. Idempotent — surviving rows are
+  // all "keep" on re-run.
+  reconcileImportedTouchpoints();
   // Fix installs where a real-dated import set "Last connected" WITHOUT writing
   // a touchpoint — leaving the timeline empty. Runs AFTER the import-stamp
   // repair (so demoted placeholders are excluded) and inserts one neutral dated

@@ -2,6 +2,7 @@
 import {
   cadenceLabel,
   calendarDaysBetween,
+  formatRelative,
   isNumericOnlyName,
   isReachedOutToday,
   prettifyLocalPartName,
@@ -11,6 +12,35 @@ import {
 /** Local-time timestamp for a given calendar date + clock, so tests are deterministic. */
 const at = (y: number, mo: number, d: number, h = 0, min = 0): number =>
   new Date(y, mo - 1, d, h, min, 0, 0).getTime();
+
+describe('formatRelative', () => {
+  it('should say "today" for an instant earlier on the same calendar day', () => {
+    const result = formatRelative(at(2026, 7, 2, 8, 0), at(2026, 7, 2, 21, 0));
+
+    expect(result).toBe('today');
+  });
+
+  it('should say "yesterday" for a <24h span that crosses local midnight', () => {
+    const result = formatRelative(at(2026, 7, 1, 20, 0), at(2026, 7, 2, 9, 0));
+
+    expect(result).toBe('yesterday');
+  });
+
+  it('should count LOCAL calendar days, matching relativeDayLabel on the same instant', () => {
+    // A touchpoint dated ~2.5 elapsed 24h-blocks ago but spanning 3 local dates:
+    // the old daysSince-floor said "2d ago" while the card said "3 days ago".
+    // Both must now agree on 3.
+    const past = at(2026, 6, 29, 10, 0);
+    const now = at(2026, 7, 2, 6, 0);
+
+    const compact = formatRelative(past, now);
+    const cardLabel = relativeDayLabel(past, now);
+
+    expect(compact).toBe('3d ago');
+    expect(cardLabel).toBe('3 days ago');
+    expect(calendarDaysBetween(past, now)).toBe(3);
+  });
+});
 
 describe('calendarDaysBetween', () => {
   it('should return 0 for two instants on the same calendar day', () => {

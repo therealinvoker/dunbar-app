@@ -4232,6 +4232,135 @@ export function backfillImportedContactTouchpoints(): number {
   return toFill.length;
 }
 
+/** What `reconcileImportedTouchpoints` should do with a single `import` touchpoint. */
+export type ImportedTouchpointAction = 'keep' | 'redate' | 'demote' | 'delete-orphan';
+
+/**
+ * Pure decision for `reconcileImportedTouchpoints`: given an `import` touchpoint
+ * and its person, enforce the rule "the anchor is a REAL interaction date, never
+ * the import moment". A stored `import` touchpoint is only written when the
+ * import ascertained a real date, but old/merge-mangled rows can violate the
+ * invariant, so classify each:
+ *   - `delete-orphan`: the person is no longer a real contact
+ *     (`contactAnchorReal !== 1`, e.g. later demoted) — a placeholder must have
+ *     no imported touchpoint, so drop the stale row.
+ *   - `demote`: the anchor sits within `windowMs` of the import/`createdAt`
+ *     moment — it has NO real-interaction basis (it IS the import stamp), so the
+ *     person must fall back to a placeholder AND the bogus touchpoint be deleted.
+ *   - `redate`: a genuine anchor (clearly apart from `createdAt`) whose touchpoint
+ *     date drifted from `lastContactAt` — re-date so the row's "Last connected"
+ *     and the touchpoint agree (single source of truth for the date).
+ *   - `keep`: genuine anchor, touchpoint already dated at `lastContactAt`.
+ * Idempotent by construction: after applying, every surviving import touchpoint is
+ * `keep` on a re-run (demoted rows lose their touchpoint and their real flag).
+ */
+export function classifyImportedTouchpointRepair(
+  row: {
+    contactAnchorReal: number;
+    lastContactAt: number;
+    createdAt: number;
+    occurredAt: number;
+  },
+  windowMs: number,
+): ImportedTouchpointAction {
+  if (row.contactAnchorReal !== 1) return 'delete-orphan';
+  if (Math.abs(row.lastContactAt - row.createdAt) <= windowMs) return 'demote';
+  if (row.occurredAt !== row.lastContactAt) return 'redate';
+  return 'keep';
+}
+
+/**
+ * One-time, idempotent reconciliation for `import` touchpoints, enforcing that an
+ * imported contact's anchor is a REAL interaction date (never the import moment)
+ * and that the surfaced touchpoint's date always equals `lastContactAt`. Mirrors
+ * the `repairImportStampAnchors` / `correctSkipMasqueradeAnchors` style. Runs in
+ * init AFTER `repairImportStampAnchors` (which handles the no-touchpoint stamp
+ * masquerades) and BEFORE `backfillImportedContactTouchpoints`. Per
+ * `classifyImportedTouchpointRepair`:
+ *   - `demote`: delete the touchpoint and flip the person to a placeholder
+ *     (`contactAnchorReal = 0`, `anchorPhaseZero = 0`, `lastContactAt = createdAt`)
+ *     so it reads "Added" and resurfaces as due.
+ *   - `delete-orphan`: delete the touchpoint (person already a placeholder).
+ *   - `redate`: move the touchpoint's `occurredAt` onto `lastContactAt`.
+ *   - `keep`: no-op.
+ * Returns the number of touchpoints changed (deleted or re-dated).
+ */
+export function reconcileImportedTouchpoints(): number {
+  if (!db) return 0;
+  const database = db;
+
+  // Every stored import touchpoint joined to its person's anchor fields.
+  const rows = database
+    .select({
+      touchpointId: schema.touchpoints.id,
+      personId: schema.touchpoints.personId,
+      occurredAt: schema.touchpoints.occurredAt,
+      contactAnchorReal: schema.people.contactAnchorReal,
+      lastContactAt: schema.people.lastContactAt,
+      createdAt: schema.people.createdAt,
+    })
+    .from(schema.touchpoints)
+    .innerJoin(schema.people, eq(schema.touchpoints.personId, schema.people.id))
+    .where(eq(schema.touchpoints.source, IMPORT_TOUCHPOINT_SOURCE))
+    .all();
+  if (rows.length === 0) return 0;
+
+  const toDeleteTouchpointIds: string[] = [];
+  const toDemotePersonIds: string[] = [];
+  const toRedate: { touchpointId: string; occurredAt: number }[] = [];
+  for (const r of rows) {
+    const action = classifyImportedTouchpointRepair(
+      {
+        contactAnchorReal: r.contactAnchorReal,
+        lastContactAt: r.lastContactAt,
+        createdAt: r.createdAt,
+        occurredAt: r.occurredAt,
+      },
+      IMPORT_STAMP_ANCHOR_WINDOW_MS,
+    );
+    if (action === 'demote') {
+      toDeleteTouchpointIds.push(r.touchpointId);
+      toDemotePersonIds.push(r.personId);
+    } else if (action === 'delete-orphan') {
+      toDeleteTouchpointIds.push(r.touchpointId);
+    } else if (action === 'redate') {
+      toRedate.push({ touchpointId: r.touchpointId, occurredAt: r.lastContactAt });
+    }
+  }
+
+  const changed = toDeleteTouchpointIds.length + toRedate.length;
+  if (changed === 0) return 0;
+
+  for (let i = 0; i < toDeleteTouchpointIds.length; i += SQL_IN_CHUNK) {
+    const chunk = toDeleteTouchpointIds.slice(i, i + SQL_IN_CHUNK);
+    database.delete(schema.touchpoints).where(inArray(schema.touchpoints.id, chunk)).run();
+  }
+  for (let i = 0; i < toDemotePersonIds.length; i += SQL_IN_CHUNK) {
+    const chunk = toDemotePersonIds.slice(i, i + SQL_IN_CHUNK);
+    database
+      .update(schema.people)
+      .set({
+        contactAnchorReal: 0,
+        anchorPhaseZero: 0,
+        lastContactAt: sql`${schema.people.createdAt}`,
+      })
+      .where(inArray(schema.people.id, chunk))
+      .run();
+  }
+  for (const { touchpointId, occurredAt } of toRedate) {
+    database
+      .update(schema.touchpoints)
+      .set({ occurredAt })
+      .where(eq(schema.touchpoints.id, touchpointId))
+      .run();
+  }
+  console.log(
+    `[dunbar] reconciled ${changed} import touchpoints (${toDemotePersonIds.length} demoted, ${toRedate.length} re-dated)`,
+  );
+  bumpVersion();
+  return changed;
+}
+
 /** How many people currently originate from the calendar import. */
 export async function countCalendarPeople(): Promise<number> {
   if (!db) return 0;

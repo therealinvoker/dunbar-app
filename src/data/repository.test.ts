@@ -11,6 +11,7 @@ import {
   infoAnswerPlacementPatch,
   infoAnswerUpdatedPatch,
   infoAnswerUpdates,
+  classifyImportedTouchpointRepair,
   IMPORT_STAMP_ANCHOR_WINDOW_MS,
   importedTouchpointId,
   isSkipTouchpoint,
@@ -633,6 +634,65 @@ describe('selectImportedTouchpointBackfillIds (one-time imported-touchpoint back
     const toFill = selectImportedTouchpointBackfillIds([], ['a']);
 
     expect(toFill).toEqual([]);
+  });
+});
+
+describe('classifyImportedTouchpointRepair (anchor = real interaction date, never import date)', () => {
+  const NOW = 1_700_000_000_000;
+  const DAY = 24 * 60 * 60 * 1000;
+  const createdAt = NOW - 10 * DAY; // imported 10 days ago
+  const genuineDate = NOW - 90 * DAY; // a real interaction 3 months ago
+
+  it('should KEEP a genuine anchor whose touchpoint is already dated at lastContactAt', () => {
+    const action = classifyImportedTouchpointRepair(
+      { contactAnchorReal: 1, lastContactAt: genuineDate, createdAt, occurredAt: genuineDate },
+      IMPORT_STAMP_ANCHOR_WINDOW_MS,
+    );
+
+    expect(action).toBe('keep');
+  });
+
+  it('should REDATE a genuine anchor whose touchpoint drifted off lastContactAt', () => {
+    const action = classifyImportedTouchpointRepair(
+      { contactAnchorReal: 1, lastContactAt: genuineDate, createdAt, occurredAt: genuineDate + DAY },
+      IMPORT_STAMP_ANCHOR_WINDOW_MS,
+    );
+
+    expect(action).toBe('redate');
+  });
+
+  it('should DEMOTE an anchor sitting within a day of the import/createdAt moment (import stamp)', () => {
+    const action = classifyImportedTouchpointRepair(
+      { contactAnchorReal: 1, lastContactAt: createdAt + DAY, createdAt, occurredAt: createdAt + DAY },
+      IMPORT_STAMP_ANCHOR_WINDOW_MS,
+    );
+
+    expect(action).toBe('demote');
+  });
+
+  it('should DELETE-ORPHAN a stale import touchpoint on a now-placeholder person', () => {
+    const action = classifyImportedTouchpointRepair(
+      { contactAnchorReal: 0, lastContactAt: genuineDate, createdAt, occurredAt: genuineDate },
+      IMPORT_STAMP_ANCHOR_WINDOW_MS,
+    );
+
+    expect(action).toBe('delete-orphan');
+  });
+
+  it('should be idempotent: a kept/re-dated genuine row classifies as keep on re-run', () => {
+    const firstPass = classifyImportedTouchpointRepair(
+      { contactAnchorReal: 1, lastContactAt: genuineDate, createdAt, occurredAt: genuineDate + DAY },
+      IMPORT_STAMP_ANCHOR_WINDOW_MS,
+    );
+    // After the re-date moves occurredAt onto lastContactAt, a second launch sees
+    // them equal and leaves it alone.
+    const secondPass = classifyImportedTouchpointRepair(
+      { contactAnchorReal: 1, lastContactAt: genuineDate, createdAt, occurredAt: genuineDate },
+      IMPORT_STAMP_ANCHOR_WINDOW_MS,
+    );
+
+    expect(firstPass).toBe('redate');
+    expect(secondPass).toBe('keep');
   });
 });
 
