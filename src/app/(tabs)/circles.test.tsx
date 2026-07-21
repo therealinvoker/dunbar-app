@@ -3,6 +3,7 @@ import { StyleSheet } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
+import { setCircleQuiet } from '@/data/repository';
 import type { Person } from '@/data/types';
 
 import Circles from './circles';
@@ -550,5 +551,125 @@ describe('Circles Updated badge (updated contacts stay in their circle)', () => 
     const tree = render();
 
     expect(textNodes(tree, 'New Friends').length).toBeGreaterThan(0);
+  });
+});
+
+// Type into the always-mounted cross-circle search field to flip the screen into
+// the results view. The TextInput host node carries `onChangeText` (= setQuery).
+const typeSearch = (tree: TestRenderer.ReactTestRenderer, text: string): void => {
+  const input = searchInputs(tree).find((n) => typeof n.props.onChangeText === 'function');
+  act(() => {
+    input!.props.onChangeText(text);
+  });
+};
+
+// A swipeable search-result row forwards the shared swipe-to-move geometry
+// (`orderKeys` + `onMove`) and a terminal-circle `onDelete`, exactly like the
+// per-circle cards — but WITHOUT the pager-only `onRevealActiveChange`, which
+// distinguishes it from a `CircleContactCard` in the tree.
+const searchSwipeRows = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
+  tree.root.findAll(
+    (n) =>
+      Array.isArray(n.props.orderKeys) &&
+      typeof n.props.onMove === 'function' &&
+      typeof n.props.onDelete === 'function' &&
+      n.props.onRevealActiveChange === undefined &&
+      n.props.person != null,
+  );
+
+describe('Circles search results are swipeable (move-to-circle)', () => {
+  // The results view is a FlatList and a committed move schedules deferred timers
+  // (VirtualizedList cell batching, the coalesced version bump, the settle
+  // freeze). Fake timers keep all of that inside the test: flush + unmount in
+  // afterEach so nothing logs/updates after the test finishes.
+  let trees: TestRenderer.ReactTestRenderer[] = [];
+  const renderTracked = (): TestRenderer.ReactTestRenderer => {
+    const t = render();
+    trees.push(t);
+    return t;
+  };
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+  });
+
+  afterEach(() => {
+    act(() => {
+      jest.runOnlyPendingTimers();
+    });
+    act(() => {
+      trees.forEach((t) => t.unmount());
+    });
+    jest.useRealTimers();
+    trees = [];
+    mockPeople = [];
+    mockSettings = {};
+    jest.clearAllMocks();
+  });
+
+  it('should render matching search results as swipeable rows exposing the shared move-to-circle action', () => {
+    mockPeople = [
+      makePerson('p1', 'Ada Lovelace', 'inner'),
+      makePerson('p2', 'Alan Turing', 'close'),
+    ];
+
+    const tree = renderTracked();
+    typeSearch(tree, 'ada');
+    const ada = searchSwipeRows(tree).find((r) => r.props.person.id === 'p1');
+
+    expect(ada).toBeDefined();
+    expect(typeof ada!.props.onMove).toBe('function');
+    expect(Array.isArray(ada!.props.orderKeys)).toBe(true);
+    expect(ada!.props.orderKeys.length).toBeGreaterThan(0);
+  });
+
+  it('should never offer the intake "New Friends" circle as a swipe destination for a search result', () => {
+    // The intake ("New") circle is in the registry but must never be a move
+    // target. No intake member is needed to prove the exclusion — the search
+    // row's `swipeOrderFor` drops it either way (and adding one would flip the
+    // intake page active, hiding the search field entirely).
+    mockPeople = [
+      makePerson('p1', 'Ada Lovelace', 'inner'),
+      makePerson('p2', 'Alan Turing', 'close'),
+    ];
+
+    const tree = renderTracked();
+    typeSearch(tree, 'ada');
+    const ada = searchSwipeRows(tree).find((r) => r.props.person.id === 'p1');
+
+    expect(ada).toBeDefined();
+    expect(ada!.props.orderKeys).not.toContain('new');
+    expect(ada!.props.closerKey).not.toBe('new');
+    expect(ada!.props.distantKey).not.toBe('new');
+  });
+
+  it('should move a searched contact through the same commit + inline Undo path as a circle card', () => {
+    mockPeople = [
+      makePerson('p1', 'Ada Lovelace', 'inner'),
+      makePerson('p2', 'Alan Turing', 'close'),
+    ];
+
+    const tree = renderTracked();
+    typeSearch(tree, 'ada');
+    const ada = searchSwipeRows(tree).find((r) => r.props.person.id === 'p1');
+
+    expect(ada).toBeDefined();
+
+    act(() => {
+      ada!.props.onMove('p1', 'inner', 'Ada Lovelace', 'close', 0);
+    });
+
+    // The move goes through the SAME quiet DB write the circle cards use.
+    expect(setCircleQuiet).toHaveBeenCalledWith('p1', 'close');
+
+    // …and the moved search row swaps to the same inline "Moving to … / Undo"
+    // confirm strip a per-circle move shows.
+    const undoStrip = tree.root.findAll(
+      (n) =>
+        typeof n.props.accessibilityLabel === 'string' &&
+        n.props.accessibilityLabel.startsWith('Moving to'),
+    );
+
+    expect(undoStrip.length).toBeGreaterThan(0);
   });
 });

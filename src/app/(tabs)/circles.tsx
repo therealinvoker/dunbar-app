@@ -637,20 +637,6 @@ export default function Circles() {
   // person detail screen, so long-press is reserved for selecting + merging.
   const enterCircleSelection = useCallback((p: Person) => enterSelection(p, 'circle'), [enterSelection]);
 
-  const renderResult = useCallback(
-    (info: ListRenderItemInfo<Person>) => (
-      <SearchResultRow
-        person={info.item}
-        onOpen={onOpen}
-        selectionMode={selectionMode && selectionSource === 'search'}
-        selected={selected.has(info.item.id)}
-        onToggle={toggleSelect}
-        onLongPress={enterSearchSelection}
-      />
-    ),
-    [onOpen, selectionMode, selectionSource, selected, toggleSelect, enterSearchSelection],
-  );
-
   // Drop the confirm strip UI (DB already updated on swipe).
   const clearPendingStrip = useCallback((id: string) => {
     setPendingMoves((prev) => removePendingMove(prev, id));
@@ -911,6 +897,80 @@ export default function Circles() {
   const rowStyle = useAnimatedStyle(() => ({
     transform: [{ translateX: tx.value }],
   }));
+
+  // Cross-circle search result renderer. A searched row is swipeable through the
+  // SAME move-to-circle machinery as a per-circle card: the swipe geometry comes
+  // from `swipeOrderFor(person.circle)` (which already drops the intake "New"
+  // circle as a destination) and a commit / delete feeds the exact same pending
+  // `onMoveCommit` / `onDelete` handlers — so a move from search shows the same
+  // inline Undo strip (`PendingMoveRow`) and, at the terminal circle, the same
+  // swipe-to-delete strip (`PendingDeleteRow`) it would from a circle list.
+  const renderResult = useCallback(
+    (info: ListRenderItemInfo<Person>) => {
+      const person = info.item;
+      const pendingDel = pendingDeletes.get(person.id);
+      if (pendingDel) {
+        return (
+          <PendingDeleteRow
+            del={pendingDel}
+            edgeInset={Spacing.xl}
+            pagerRef={pagerRef}
+            onUndo={cancelDelete}
+            holdOpen={holdUndoOpen}
+          />
+        );
+      }
+      const pending = pendingMoves.get(person.id);
+      if (pending) {
+        return (
+          <PendingMoveRow
+            move={pending}
+            undoing={undoingIds.has(pending.id)}
+            edgeInset={Spacing.xl}
+            pagerRef={pagerRef}
+            onUndo={cancelPendingMove}
+            holdOpen={holdUndoOpen}
+          />
+        );
+      }
+      const { orderKeys, closerKey, distantKey } = swipeOrderFor(person.circle);
+      return (
+        <SwipeableSearchRow
+          person={person}
+          orderKeys={orderKeys}
+          closerKey={closerKey}
+          distantKey={distantKey}
+          width={W}
+          edgeInset={Spacing.xl}
+          onOpen={onOpen}
+          onMove={onMoveCommit}
+          onDelete={onDelete}
+          selectionMode={selectionMode && selectionSource === 'search'}
+          selected={selected.has(person.id)}
+          onToggle={toggleSelect}
+          onLongPress={enterSearchSelection}
+        />
+      );
+    },
+    [
+      W,
+      onOpen,
+      onMoveCommit,
+      onDelete,
+      selectionMode,
+      selectionSource,
+      selected,
+      toggleSelect,
+      enterSearchSelection,
+      swipeOrderFor,
+      pendingMoves,
+      pendingDeletes,
+      undoingIds,
+      cancelPendingMove,
+      cancelDelete,
+      holdUndoOpen,
+    ],
+  );
 
   const renderCard = useCallback(
     (
@@ -1236,14 +1296,35 @@ export default function Circles() {
         <FlatList
           style={styles.results}
           data={results}
-          extraData={selectionMode ? selected : null}
-          keyExtractor={keyOf}
+          extraData={
+            selectionMode || pendingMoves.size > 0 || pendingDeletes.size > 0
+              ? { selected, pendingMoves, pendingDeletes }
+              : null
+          }
+          keyExtractor={(p) =>
+            pendingDeletes.has(p.id)
+              ? `del:${p.id}`
+              : pendingMoves.has(p.id)
+                ? `pending:${p.id}`
+                : p.id
+          }
           renderItem={renderResult}
-          getItemLayout={getResultLayout}
+          // Fixed-height fast layout while browsing results; dropped while a
+          // (taller) confirm strip is up so the mixed-height list measures those
+          // rows instead of overlapping them. The result set is user-filtered
+          // (small), so on-the-fly measurement for the brief pending window is
+          // cheap.
+          getItemLayout={
+            pendingMoves.size > 0 || pendingDeletes.size > 0 ? undefined : getResultLayout
+          }
           initialNumToRender={12}
           maxToRenderPerBatch={12}
           windowSize={9}
-          removeClippedSubviews
+          // Off so a scrolled-in row keeps its native view (and its swipe-to-move
+          // gesture) attached for hit-testing — clipping would drop the handler,
+          // exactly as the per-circle lists document. windowSize bounds mounted
+          // rows for large result sets.
+          removeClippedSubviews={false}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
           showsVerticalScrollIndicator={false}
@@ -1533,8 +1614,6 @@ export default function Circles() {
   );
 }
 
-const keyOf = (p: Person) => p.id;
-
 /** Sort/section key source for the A-Z scroller: a person's stored name. */
 const getPersonName = (p: Person) => p.name;
 
@@ -1699,6 +1778,168 @@ const SearchResultRow = memo(function SearchResultRow({
   a.onLongPress === b.onLongPress &&
   a.selectionMode === b.selectionMode &&
   a.selected === b.selected &&
+  a.person.id === b.person.id &&
+  a.person.name === b.person.name &&
+  a.person.initials === b.person.initials &&
+  a.person.photoUri === b.person.photoUri &&
+  a.person.circle === b.person.circle &&
+  a.person.email === b.person.email &&
+  a.person.phone === b.person.phone &&
+  a.person.channelLabel === b.person.channelLabel);
+
+/**
+ * A cross-circle search result made swipeable: the compact `SearchResultRow`
+ * visual wrapped in the SHARED `useCircleSwipeMove` gesture — the same hook the
+ * per-circle contact cards and the Insights rows drive — so a searched contact
+ * can be filed between circles with the identical drag-to-move / far-swipe feel
+ * from ONE implementation (no forked gesture). A commit calls the parent's
+ * `onMove` (the same pending-move + inline Undo machinery as a circle card); at
+ * the outermost circle a right-swipe deletes via `onDelete`, mirroring the
+ * Network card. The reachable targets come from the parent's `swipeOrderFor`,
+ * which excludes the intake ("New") circle, so no swipe here can land a contact
+ * back in the inbox. The foreground carries an opaque `bg` fill so the reveal
+ * bands behind it only show while the row is dragged.
+ */
+const SwipeableSearchRow = memo(function SwipeableSearchRow({
+  person,
+  orderKeys,
+  closerKey,
+  distantKey,
+  width,
+  edgeInset,
+  onOpen,
+  onMove,
+  onDelete,
+  selectionMode,
+  selected,
+  onToggle,
+  onLongPress,
+}: {
+  person: Person;
+  orderKeys: readonly CircleKey[];
+  closerKey: CircleKey | null;
+  distantKey: CircleKey | null;
+  width: number;
+  /** search list horizontal padding; the reveal bands bleed into it full-width */
+  edgeInset: number;
+  onOpen: (p: Person) => void;
+  onMove: (id: string, from: CircleKey, name: string, target: CircleKey, fromIndex: number) => void;
+  onDelete: (p: Person) => void;
+  selectionMode: boolean;
+  selected: boolean;
+  onToggle: (id: string) => void;
+  onLongPress: (p: Person) => void;
+}) {
+  const styles = useThemedStyles(makeStyles);
+  const c = useColors();
+  const circleColors = useCircleColors();
+
+  const handleDelete = useCallback(() => onDelete(person), [onDelete, person]);
+
+  const {
+    pan,
+    isTerminal,
+    distantRevealKey,
+    closerRevealKey,
+    cardStyle,
+    distantHintStyle,
+    closerHintStyle,
+  } = useCircleSwipeMove({
+    id: person.id,
+    name: person.name,
+    fromCircle: person.circle,
+    orderKeys,
+    closerKey,
+    distantKey,
+    width,
+    listIndex: 0,
+    enabled: !selectionMode,
+    allowTerminalDelete: true,
+    onMove,
+    onDelete: handleDelete,
+  });
+
+  return (
+    <View style={styles.resultSwipeWrap}>
+      {isTerminal ? (
+        <Animated.View
+          style={[
+            styles.resultHint,
+            styles.hintRow,
+            { left: -edgeInset, right: -edgeInset, paddingHorizontal: Spacing.md },
+            { backgroundColor: c.dangerWash },
+            distantHintStyle,
+          ]}>
+          <Body style={[styles.hintText, { color: c.danger }]}>Delete</Body>
+        </Animated.View>
+      ) : null}
+      {distantRevealKey ? (
+        <Animated.View
+          style={[
+            styles.resultHint,
+            styles.hintRow,
+            { left: -edgeInset, right: -edgeInset, paddingHorizontal: Spacing.md },
+            { backgroundColor: circleColors[distantRevealKey]?.tint ?? c.surfaceAlt },
+            distantHintStyle,
+          ]}>
+          <Body style={[styles.hintText, { color: circleColors[distantRevealKey]?.color ?? c.ink }]}>
+            {`→  ${circleColors[distantRevealKey]?.label ?? distantRevealKey}`}
+          </Body>
+          <View style={styles.undoCluster}>
+            <UndoGrip color={circleColors[distantRevealKey]?.color ?? c.faint} />
+            <Body style={[styles.hintUndo, { color: circleColors[distantRevealKey]?.color ?? c.faint }]}>Undo</Body>
+          </View>
+        </Animated.View>
+      ) : null}
+      {closerRevealKey ? (
+        <Animated.View
+          style={[
+            styles.resultHint,
+            styles.hintRow,
+            { left: -edgeInset, right: -edgeInset, paddingHorizontal: Spacing.md },
+            { backgroundColor: circleColors[closerRevealKey]?.tint ?? c.surfaceAlt },
+            closerHintStyle,
+          ]}>
+          <View style={styles.undoCluster}>
+            <UndoGrip color={circleColors[closerRevealKey]?.color ?? c.faint} />
+            <Body style={[styles.hintUndo, { color: circleColors[closerRevealKey]?.color ?? c.faint }]}>Undo</Body>
+          </View>
+          <Body style={[styles.hintText, { color: circleColors[closerRevealKey]?.color ?? c.ink }]}>
+            {`${circleColors[closerRevealKey]?.label ?? closerRevealKey}  ←`}
+          </Body>
+        </Animated.View>
+      ) : null}
+
+      <GestureDetector gesture={pan}>
+        <Animated.View style={[styles.resultForeground, cardStyle]}>
+          <SearchResultRow
+            person={person}
+            onOpen={onOpen}
+            selectionMode={selectionMode}
+            selected={selected}
+            onToggle={onToggle}
+            onLongPress={onLongPress}
+          />
+        </Animated.View>
+      </GestureDetector>
+    </View>
+  );
+},
+// Mirror SearchResultRow's field-level compare (new arrays each DB bump) and add
+// the swipe geometry / handlers so an unrelated bump doesn't re-render every row.
+(a, b) =>
+  a.onOpen === b.onOpen &&
+  a.onMove === b.onMove &&
+  a.onDelete === b.onDelete &&
+  a.onToggle === b.onToggle &&
+  a.onLongPress === b.onLongPress &&
+  a.selectionMode === b.selectionMode &&
+  a.selected === b.selected &&
+  a.orderKeys === b.orderKeys &&
+  a.closerKey === b.closerKey &&
+  a.distantKey === b.distantKey &&
+  a.width === b.width &&
+  a.edgeInset === b.edgeInset &&
   a.person.id === b.person.id &&
   a.person.name === b.person.name &&
   a.person.initials === b.person.initials &&
@@ -2304,6 +2545,24 @@ const makeStyles = (c: Palette) =>
       gap: 12,
       borderBottomWidth: 1,
       borderBottomColor: c.border,
+    },
+    // Wrapper for a swipeable search result: the reveal bands sit absolutely
+    // behind the opaque foreground, which slides horizontally on drag.
+    resultSwipeWrap: {
+      position: 'relative',
+    },
+    // Opaque fill (page background) so the reveal band behind stays hidden until
+    // the row is dragged aside.
+    resultForeground: {
+      backgroundColor: c.bg,
+    },
+    // Reveal band under a search row: fills the row height and bleeds into the
+    // list's horizontal padding (left/right set inline to `-edgeInset`).
+    resultHint: {
+      position: 'absolute',
+      top: 0,
+      bottom: 0,
+      justifyContent: 'center',
     },
     selectDot: {
       width: 22,
