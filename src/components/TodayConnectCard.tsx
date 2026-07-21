@@ -121,15 +121,18 @@ export const TodayConnectCard = memo(function TodayConnectCard({
     <Animated.View style={cardAnimStyle}>
       <Card style={styles.card}>
         {birthdayToday ? (
-          // Prominent, screen-reader-labelled badge so a birthday card is
-          // unmistakable. `accessible` collapses the pill into a single element
-          // that announces the plain-language label (not the raw emoji).
+          // Floating, screen-reader-labelled badge pinned to the top-right corner
+          // so a birthday card is unmistakable WITHOUT growing the card: absolute
+          // positioning takes it out of flow (no gap/height contribution). The
+          // top row is a centered column, so the corner is clear of the avatar,
+          // name, and the (centered, lower) circle pill. `accessible` collapses
+          // the pill into one element announcing the plain-language label.
           <View
-            style={styles.birthdayBadgeWrap}
+            style={styles.birthdayBadge}
             accessible
             accessibilityRole="text"
             accessibilityLabel="Birthday today">
-            <Pill label="🎂 Birthday today" tone="accent" style={styles.birthdayPill} />
+            <Pill label="🎂 Birthday today" tone="accent" />
           </View>
         ) : null}
         <View style={styles.top}>
@@ -160,9 +163,6 @@ export const TodayConnectCard = memo(function TodayConnectCard({
           </Animated.View>
         </View>
 
-        {birthdayToday ? (
-          <Body style={styles.birthdayNote}>🎂 It&apos;s their birthday today — send a little love.</Body>
-        ) : null}
         <Muted style={styles.note}>
           {note ? `${note.note} · ` : ''}
           {person.hasRealContact
@@ -276,21 +276,15 @@ const makeStyles = (c: Palette) =>
       paddingVertical: Spacing.xl,
       paddingHorizontal: Spacing.xl,
     },
-    // Leading badge for a birthday-today card; centered above the identity block.
-    birthdayBadgeWrap: {
-      alignItems: 'center',
-    },
-    birthdayPill: {
-      alignSelf: 'center',
-      paddingHorizontal: 14,
-      paddingVertical: 7,
-    },
-    // Warm, accent-coloured subtext reinforcing the birthday under the name.
-    birthdayNote: {
-      textAlign: 'center',
-      fontSize: 13.5,
-      fontWeight: '600',
-      color: c.accent,
+    // Floating birthday badge: absolutely pinned to the card's top-right corner
+    // so it overlays the corner without adding to the card's height (out of
+    // flow). Inset with spacing tokens so it clears the rounded corner, and
+    // raised above the card content.
+    birthdayBadge: {
+      position: 'absolute',
+      top: Spacing.md,
+      right: Spacing.md,
+      zIndex: 2,
     },
     top: {
       alignItems: 'center',

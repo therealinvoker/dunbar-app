@@ -84,8 +84,6 @@ describe('TodayConnectCard', () => {
     const json = JSON.stringify(tree.toJSON());
 
     expect(json).toContain('Birthday today');
-    // The birthday subtext under the name reinforces it.
-    expect(json).toContain('birthday today');
     expect(json).toContain('Text');
     expect(json).toContain('Call');
     expect(json).toContain('Email');
@@ -101,6 +99,31 @@ describe('TodayConnectCard', () => {
     );
 
     expect(labelled.length).toBeGreaterThan(0);
+  });
+
+  it('should float the badge in the top-right corner so it does not grow the card', () => {
+    const tree = render(
+      <TodayConnectCard person={person} birthdayToday onReached={jest.fn()} onSkip={jest.fn()} />,
+    );
+
+    const badge = tree.root.find((node) => node.props.accessibilityLabel === 'Birthday today');
+    const flatStyle = Object.assign({}, ...[badge.props.style].flat(Infinity).filter(Boolean));
+
+    // Absolutely positioned + pinned top-right ⇒ out of flow, so the birthday
+    // card matches a normal card's height.
+    expect(flatStyle.position).toBe('absolute');
+    expect(flatStyle.top).toBeDefined();
+    expect(flatStyle.right).toBeDefined();
+  });
+
+  it('should not render the old inline birthday subtext row (avoids growing the card)', () => {
+    const tree = render(
+      <TodayConnectCard person={person} birthdayToday onReached={jest.fn()} onSkip={jest.fn()} />,
+    );
+
+    const json = JSON.stringify(tree.toJSON());
+
+    expect(json).not.toContain('send a little love');
   });
 
   it('should not show the birthday badge by default', () => {
