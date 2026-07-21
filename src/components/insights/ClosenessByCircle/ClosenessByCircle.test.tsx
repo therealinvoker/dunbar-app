@@ -5,6 +5,7 @@ import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 import type { CircleKey } from '@/constants/theme';
 import { setCircleQuiet } from '@/data/repository';
 import type { Person } from '@/data/types';
+import { setThemePref } from '@/hooks/use-theme';
 
 import type { InsightsSelection } from '@/components/UpcomingBirthdays';
 
@@ -449,5 +450,44 @@ describe('ClosenessByCircle swipe-to-move (shared swipe wiring)', () => {
     });
 
     expect(mockedSetCircleQuiet).toHaveBeenCalledWith('a', 'network');
+  });
+});
+
+/**
+ * Count the surfaces wearing the shared light-mode "card lift" (see
+ * `lightCardLift`): its `shadowOpacity: 0.06` uniquely identifies a lifted
+ * person card once the style array is flattened. (The `rowWrap` clips the soft
+ * shadow at paint time, but the style is still applied to the Card, and the
+ * stronger `borderStrong` carries the visible separation.)
+ */
+const liftedSurfaceCount = (tree: TestRenderer.ReactTestRenderer): number =>
+  tree.root.findAll((node) => {
+    const flat = StyleSheet.flatten(node.props.style) as { shadowOpacity?: number } | undefined;
+    return !!flat && flat.shadowOpacity === 0.06;
+  }).length;
+
+describe('ClosenessByCircle ▸ light-mode card contrast', () => {
+  afterEach(() => {
+    // Wrapped in act() since the emit re-renders any still-mounted tree.
+    act(() => setThemePref('system'));
+  });
+
+  it('should lift each person card in light mode', () => {
+    // Network starts expanded, so its rows (and their Card surfaces) render.
+    const people = [makePerson('a', 'Alice', 'network', 60)];
+    act(() => setThemePref('light'));
+
+    const tree = render(<ClosenessByCircle people={people} />);
+
+    expect(liftedSurfaceCount(tree)).toBeGreaterThan(0);
+  });
+
+  it('should leave person cards flat (no lift) in dark mode', () => {
+    const people = [makePerson('a', 'Alice', 'network', 60)];
+    act(() => setThemePref('dark'));
+
+    const tree = render(<ClosenessByCircle people={people} />);
+
+    expect(liftedSurfaceCount(tree)).toBe(0);
   });
 });

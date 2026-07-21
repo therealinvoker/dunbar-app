@@ -1,10 +1,12 @@
 /// <reference types="jest" />
+import { StyleSheet } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act } from 'react-test-renderer';
 
 import { ASSISTANT_INTRO_TITLE } from '@/lib/assistant-intro';
 import { BIRTHDAY_ENABLED_SETTING } from '@/lib/birthdays';
 import type { Person } from '@/data/types';
+import { setThemePref } from '@/hooks/use-theme';
 
 import Today from './today';
 
@@ -588,5 +590,48 @@ describe('Today ▸ deck assembly', () => {
 
     expect(swipeButton).toBeDefined();
     expect(assistantButton).toBeDefined();
+  });
+});
+
+/**
+ * Count the surfaces wearing the shared light-mode "card lift" (see
+ * `lightCardLift`): its `shadowOpacity: 0.06` + `elevation: 2` uniquely
+ * identify a lifted card once the style array is flattened.
+ */
+function liftedSurfaceCount(tree: TestRenderer.ReactTestRenderer): number {
+  return tree.root.findAll((node) => {
+    const flat = StyleSheet.flatten(node.props.style) as { shadowOpacity?: number; elevation?: number } | undefined;
+    return !!flat && flat.shadowOpacity === 0.06 && flat.elevation === 2;
+  }).length;
+}
+
+describe('Today ▸ light-mode card contrast', () => {
+  afterEach(() => {
+    mockNudges = [];
+    mockPeople = [];
+    mockSettings = {};
+    // Reset the module-level theme store so later tests render in their default.
+    // Wrapped in act() since the emit re-renders any still-mounted tree.
+    act(() => setThemePref('system'));
+  });
+
+  it('should lift the caught-up card in light mode', () => {
+    act(() => setThemePref('light'));
+    mockNudges = [];
+    mockPeople = [];
+
+    const tree = render();
+
+    expect(liftedSurfaceCount(tree)).toBeGreaterThan(0);
+  });
+
+  it('should leave the caught-up card flat (no lift) in dark mode', () => {
+    act(() => setThemePref('dark'));
+    mockNudges = [];
+    mockPeople = [];
+
+    const tree = render();
+
+    expect(liftedSurfaceCount(tree)).toBe(0);
   });
 });

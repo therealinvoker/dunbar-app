@@ -11,7 +11,7 @@ import { Screen } from '@/components/Screen';
 import { Body, Display, DisplayEm, Eyebrow, Muted } from '@/components/Text';
 import { TopInteractions } from '@/components/TopInteractions';
 import { UpcomingBirthdays } from '@/components/UpcomingBirthdays';
-import { type Palette, Radius, Spacing } from '@/constants/theme';
+import { lightCardLift, type Palette, Radius, Spacing } from '@/constants/theme';
 import { useContactSelection, type DeletableContact } from '@/hooks/use-contact-selection';
 import {
   useConnectionOverlap,
@@ -21,7 +21,7 @@ import {
   useUpcomingBirthdays,
 } from '@/hooks/use-dunbar-data';
 import { useDisplayName } from '@/hooks/use-name-order';
-import { useCircleColors, useColors, useThemedStyles } from '@/hooks/use-theme';
+import { useCircleColors, useColors, useIsDark, useThemedStyles } from '@/hooks/use-theme';
 
 /** Small clearance above the in-flow tab bar for the anchored selection bar / snackbar. */
 const BOTTOM_CLEARANCE = Spacing.md;
@@ -37,6 +37,7 @@ type Stat = {
 export default function Insights() {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
+  const isDark = useIsDark();
   const circleColors = useCircleColors();
   const router = useRouter();
   const displayName = useDisplayName();
@@ -135,7 +136,7 @@ export default function Insights() {
         <View style={styles.grid}>
           {stats.map((s) => {
             const inner = (
-              <Card style={styles.statCard}>
+              <Card style={[styles.statCard, !isDark && styles.cardLight]}>
                 <Display style={[styles.statValue, s.accent && { color: c.accent }]}>
                   {s.value}
                 </Display>
@@ -265,6 +266,9 @@ const makeStyles = (c: Palette) =>
     gap: 4,
     paddingVertical: 18,
   },
+  // Light-only lift so the stat tiles separate from the Insights background;
+  // shared with every other tab surface. Dark mode is left flat/untouched.
+  cardLight: lightCardLift(c),
   statValue: {
     fontSize: 34,
     lineHeight: 38,

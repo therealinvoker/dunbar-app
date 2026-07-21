@@ -15,6 +15,7 @@ import {
   type CircleKey,
   circlePaletteFor,
   type CircleTheme,
+  lightCardLift,
   type Palette,
   Radius,
   RING_KEYS,
@@ -44,6 +45,7 @@ import {
   useCircles,
   useCircleTheme,
   useColors,
+  useIsDark,
   useThemedStyles,
   useThemePref,
 } from '@/hooks/use-theme';
@@ -73,10 +75,11 @@ const PALETTE_OPTIONS: { key: CircleTheme; label: string }[] = [
  */
 function ThemeSelector() {
   const styles = useThemedStyles(makeStyles);
+  const isDark = useIsDark();
   const pref = useThemePref();
   const circleTheme = useCircleTheme();
   return (
-    <Card padded={false} style={styles.group}>
+    <Card padded={false} style={[styles.group, !isDark && styles.cardLight]}>
       <View style={styles.themeHeader}>
         <Title style={styles.rowTitle}>Theme</Title>
         <Muted style={styles.rowSub}>Match your phone, or force light or dark</Muted>
@@ -158,6 +161,7 @@ function NotificationsCard({
 }) {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
+  const isDark = useIsDark();
   const circles = useCircles();
   const circleMap = useCircleMap();
   const [open, setOpen] = useState(false);
@@ -181,7 +185,7 @@ function NotificationsCard({
   };
 
   return (
-    <Card padded={false} style={styles.group}>
+    <Card padded={false} style={[styles.group, !isDark && styles.cardLight]}>
       <Pressable
         onPress={onOpenBirthdays}
         accessibilityRole="button"
@@ -328,8 +332,9 @@ function TourAnchor({
 function SettingsGroup({ rows }: { rows: Row[] }) {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
+  const isDark = useIsDark();
   return (
-    <Card padded={false} style={styles.group}>
+    <Card padded={false} style={[styles.group, !isDark && styles.cardLight]}>
       {rows.map((r, i) => (
         <Pressable
           key={r.title}
@@ -351,6 +356,7 @@ function SettingsGroup({ rows }: { rows: Row[] }) {
 
 export default function Settings() {
   const styles = useThemedStyles(makeStyles);
+  const isDark = useIsDark();
   const router = useRouter();
 
   // Guided Settings walkthrough (second half of the first-run tour). The shared
@@ -533,7 +539,7 @@ export default function Settings() {
         </TourAnchor>
 
         <Eyebrow style={styles.sectionLabel}>Profile</Eyebrow>
-        <Card padded={false} style={styles.group}>
+        <Card padded={false} style={[styles.group, !isDark && styles.cardLight]}>
           <Pressable
             onPress={() => router.push('/profile')}
             accessibilityRole="button"
@@ -774,6 +780,11 @@ const makeStyles = (c: Palette) =>
   group: {
     overflow: 'hidden',
   },
+  // Light-only lift so each grouped setting section separates from the Settings
+  // background; shared with every other tab surface. The stronger border
+  // carries the separation here (the group clips its own soft shadow via
+  // `overflow: 'hidden'`), and dark mode is left flat/untouched.
+  cardLight: lightCardLift(c),
   row: {
     flexDirection: 'row',
     alignItems: 'center',

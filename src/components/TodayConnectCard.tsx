@@ -15,13 +15,13 @@ import { CirclePicker } from '@/components/CirclePicker';
 import { Pill } from '@/components/Pill';
 import { RhythmBar } from '@/components/RhythmBar';
 import { Body, Muted, Title } from '@/components/Text';
-import { type CircleKey, type Palette, Radius, Spacing } from '@/constants/theme';
+import { type CircleKey, lightCardLift, type Palette, Radius, Spacing } from '@/constants/theme';
 import { setCircle } from '@/data/repository';
 import type { Person } from '@/data/types';
 import { useFirstRunWiggle } from '@/hooks/use-first-run-wiggle';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { type ReachChannel, useReachOut } from '@/hooks/use-reach-out';
-import { useCircleMap, useThemedStyles } from '@/hooks/use-theme';
+import { useCircleMap, useIsDark, useThemedStyles } from '@/hooks/use-theme';
 import { formatPhonePretty, relativeDayLabel } from '@/lib/format';
 import { deriveNote } from '@/lib/rhythm';
 
@@ -73,6 +73,7 @@ export const TodayConnectCard = memo(function TodayConnectCard({
   birthdayToday = false,
 }: Props) {
   const styles = useThemedStyles(makeStyles);
+  const isDark = useIsDark();
   const router = useRouter();
   const displayName = useDisplayName();
   const circleMap = useCircleMap();
@@ -119,7 +120,7 @@ export const TodayConnectCard = memo(function TodayConnectCard({
 
   return (
     <Animated.View style={cardAnimStyle}>
-      <Card style={styles.card}>
+      <Card style={[styles.card, !isDark && styles.cardLight]}>
         {birthdayToday ? (
           // Floating, screen-reader-labelled badge pinned to the top-right corner
           // so a birthday card is unmistakable WITHOUT growing the card: absolute
@@ -276,6 +277,9 @@ const makeStyles = (c: Palette) =>
       paddingVertical: Spacing.xl,
       paddingHorizontal: Spacing.xl,
     },
+    // Light-only lift so the connect card separates from the Today background;
+    // shared with every other tab surface. Dark mode is left flat/untouched.
+    cardLight: lightCardLift(c),
     // Floating birthday badge: absolutely pinned to the card's top-right corner
     // so it overlays the corner without adding to the card's height (out of
     // flow). Inset with spacing tokens so it clears the rounded corner, and

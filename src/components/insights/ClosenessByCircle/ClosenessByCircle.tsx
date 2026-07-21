@@ -6,13 +6,13 @@ import Animated from 'react-native-reanimated';
 import { Avatar } from '@/components/Avatar';
 import { Card } from '@/components/Card';
 import { Body, Eyebrow, Muted, Title } from '@/components/Text';
-import { type CircleKey, type Palette, Radius, Spacing } from '@/constants/theme';
+import { type CircleKey, lightCardLift, type Palette, Radius, Spacing } from '@/constants/theme';
 import type { Person } from '@/data/types';
 import { useCircleSwipeMove } from '@/hooks/use-circle-swipe-move';
 import { type PendingDelete } from '@/hooks/use-contact-selection';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { usePendingCircleMoves } from '@/hooks/use-pending-circle-moves';
-import { useCircleColors, useCircles, useColors, useThemedStyles } from '@/hooks/use-theme';
+import { useCircleColors, useCircles, useColors, useIsDark, useThemedStyles } from '@/hooks/use-theme';
 import {
   INSIGHTS_COMMIT_THRESHOLD,
   INSIGHTS_FAR_SWIPE_BAND,
@@ -319,6 +319,7 @@ const PersonRow = memo(function PersonRow({
 }: RowProps) {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
+  const isDark = useIsDark();
   const circleColors = useCircleColors();
   const displayName = useDisplayName();
 
@@ -389,7 +390,12 @@ const PersonRow = memo(function PersonRow({
                 ? undefined
                 : 'Swipe to move between circles, or press and hold to select'
             }>
-            <Card style={[styles.row, selectionMode && selected && styles.rowSelected]}>
+            <Card
+              style={[
+                styles.row,
+                !isDark && styles.cardLight,
+                selectionMode && selected && styles.rowSelected,
+              ]}>
               {selectionMode ? (
                 <View style={[styles.selectDot, selected && styles.selectDotOn]}>
                   {selected ? <Body style={styles.selectMark}>✓</Body> : null}
@@ -549,6 +555,11 @@ const makeStyles = (c: Palette) =>
       paddingVertical: 11,
       paddingHorizontal: 13,
     },
+    // Light-only lift so each person card separates from the Insights
+    // background; shared with every other tab surface. The stronger border
+    // carries the separation here (the `rowWrap` clips the soft shadow), and
+    // dark mode is left flat/untouched.
+    cardLight: lightCardLift(c),
     rowSelected: {
       borderColor: c.accent,
       borderWidth: 1.5,

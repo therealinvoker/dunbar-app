@@ -6,12 +6,12 @@ import Animated from 'react-native-reanimated';
 import { Avatar } from '@/components/Avatar';
 import { Card } from '@/components/Card';
 import { Body, Eyebrow, Muted, Title } from '@/components/Text';
-import { type CircleKey, type Palette, Radius, Spacing } from '@/constants/theme';
+import { type CircleKey, lightCardLift, type Palette, Radius, Spacing } from '@/constants/theme';
 import { useCircleSwipeMove } from '@/hooks/use-circle-swipe-move';
 import { type PendingDelete } from '@/hooks/use-contact-selection';
 import { usePendingCircleMoves } from '@/hooks/use-pending-circle-moves';
 import { useDisplayName } from '@/hooks/use-name-order';
-import { useCircleColors, useCircles, useColors, useThemedStyles } from '@/hooks/use-theme';
+import { useCircleColors, useCircles, useColors, useIsDark, useThemedStyles } from '@/hooks/use-theme';
 import {
   INSIGHTS_COMMIT_THRESHOLD,
   INSIGHTS_FAR_SWIPE_BAND,
@@ -50,6 +50,7 @@ type Props = {
 export function TopInteractions({ years, loading = false, onSelectFriend, selection }: Props) {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
+  const isDark = useIsDark();
   const circles = useCircles();
   const { width } = useWindowDimensions();
 
@@ -97,7 +98,7 @@ export function TopInteractions({ years, loading = false, onSelectFriend, select
       {loading ? (
         <View style={styles.rows} accessibilityLabel="Loading top friends">
           {[0, 1, 2].map((i) => (
-            <Card key={i} style={[styles.row, styles.skeletonRow]}>
+            <Card key={i} style={[styles.row, !isDark && styles.cardLight, styles.skeletonRow]}>
               <View style={styles.skeletonRank} />
               <View style={styles.skeletonAvatar} />
               <View style={styles.skeletonText}>
@@ -222,6 +223,7 @@ const FriendRow = memo(function FriendRow({
 }: RowProps) {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
+  const isDark = useIsDark();
   const circleColors = useCircleColors();
   const displayName = useDisplayName();
 
@@ -292,7 +294,12 @@ const FriendRow = memo(function FriendRow({
                 ? undefined
                 : 'Swipe to move between circles, or press and hold to select'
             }>
-            <Card style={[styles.row, selectionMode && selected && styles.rowSelected]}>
+            <Card
+              style={[
+                styles.row,
+                !isDark && styles.cardLight,
+                selectionMode && selected && styles.rowSelected,
+              ]}>
               {selectionMode ? (
                 <View style={[styles.selectDot, selected && styles.selectDotOn]}>
                   {selected ? <Body style={styles.selectMark}>✓</Body> : null}
@@ -444,6 +451,11 @@ const makeStyles = (c: Palette) =>
       paddingVertical: 11,
       paddingHorizontal: 13,
     },
+    // Light-only lift so each ranked / skeleton card separates from the Insights
+    // background; shared with every other tab surface. The stronger border
+    // carries the separation here (the `rowWrap` clips the soft shadow), and
+    // dark mode is left flat/untouched.
+    cardLight: lightCardLift(c),
     rowSelected: {
       borderColor: c.accent,
       borderWidth: 1.5,

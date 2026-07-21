@@ -1,8 +1,10 @@
 /// <reference types="jest" />
+import { StyleSheet } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act } from 'react-test-renderer';
 
 import type { Person } from '@/data/types';
+import { setThemePref } from '@/hooks/use-theme';
 
 import { TodayConnectCard } from './TodayConnectCard';
 
@@ -145,5 +147,39 @@ describe('TodayConnectCard', () => {
 
     expect(json).toContain('Reached out ✓');
     expect(json).not.toContain('Skip');
+  });
+});
+
+/**
+ * Count the surfaces wearing the shared light-mode "card lift" (see
+ * `lightCardLift`): its `shadowOpacity: 0.06` + `elevation: 2` uniquely
+ * identify the lifted connect card once the style array is flattened.
+ */
+const liftedSurfaceCount = (tree: TestRenderer.ReactTestRenderer): number =>
+  tree.root.findAll((n) => {
+    const flat = StyleSheet.flatten(n.props.style) as { shadowOpacity?: number; elevation?: number } | undefined;
+    return !!flat && flat.shadowOpacity === 0.06 && flat.elevation === 2;
+  }).length;
+
+describe('TodayConnectCard ▸ light-mode card contrast', () => {
+  afterEach(() => {
+    // Wrapped in act() since the emit re-renders any still-mounted tree.
+    act(() => setThemePref('system'));
+  });
+
+  it('should lift the connect card in light mode', () => {
+    act(() => setThemePref('light'));
+
+    const tree = render(<TodayConnectCard person={person} onReached={jest.fn()} onSkip={jest.fn()} />);
+
+    expect(liftedSurfaceCount(tree)).toBeGreaterThan(0);
+  });
+
+  it('should leave the connect card flat (no lift) in dark mode', () => {
+    act(() => setThemePref('dark'));
+
+    const tree = render(<TodayConnectCard person={person} onReached={jest.fn()} onSkip={jest.fn()} />);
+
+    expect(liftedSurfaceCount(tree)).toBe(0);
   });
 });

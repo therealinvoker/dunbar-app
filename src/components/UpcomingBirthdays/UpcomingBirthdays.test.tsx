@@ -1,9 +1,10 @@
 /// <reference types="jest" />
-import { Linking } from 'react-native';
+import { Linking, StyleSheet } from 'react-native';
 import * as SMS from 'expo-sms';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
 import { addTouchpoint, setCircleQuiet } from '@/data/repository';
+import { setThemePref } from '@/hooks/use-theme';
 import type { CircleKey } from '@/constants/theme';
 import type { UpcomingBirthdayContact } from '@/lib/birthdays';
 import { BIRTHDAY_WISH_SUBJECT } from '@/lib/birthday-copy';
@@ -448,5 +449,43 @@ describe('UpcomingBirthdays', () => {
 
     expect(buttons.length).toBeGreaterThan(0);
     expect(unlabeled).toEqual([]);
+  });
+});
+
+/**
+ * Count the surfaces wearing the shared light-mode "card lift" (see
+ * `lightCardLift`): its `shadowOpacity: 0.06` uniquely identifies a lifted
+ * birthday card once the style array is flattened.
+ */
+const liftedSurfaceCount = (tree: TestRenderer.ReactTestRenderer): number =>
+  tree.root.findAll((n) => {
+    const flat = StyleSheet.flatten(n.props.style) as { shadowOpacity?: number } | undefined;
+    return !!flat && flat.shadowOpacity === 0.06;
+  }).length;
+
+describe('UpcomingBirthdays ▸ light-mode card contrast', () => {
+  afterEach(() => {
+    // Wrapped in act() since the emit re-renders any still-mounted tree.
+    act(() => setThemePref('system'));
+  });
+
+  it('should lift each birthday card in light mode', () => {
+    act(() => setThemePref('light'));
+
+    const tree = render(
+      <UpcomingBirthdays birthdays={[birthday({ id: 'a', name: 'Alice Adams' })]} />,
+    );
+
+    expect(liftedSurfaceCount(tree)).toBeGreaterThan(0);
+  });
+
+  it('should leave birthday cards flat (no lift) in dark mode', () => {
+    act(() => setThemePref('dark'));
+
+    const tree = render(
+      <UpcomingBirthdays birthdays={[birthday({ id: 'a', name: 'Alice Adams' })]} />,
+    );
+
+    expect(liftedSurfaceCount(tree)).toBe(0);
   });
 });

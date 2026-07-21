@@ -1,8 +1,10 @@
 /// <reference types="jest" />
+import { StyleSheet } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
 import { EMAIL_CLIENT_SETTING_KEY } from '@/lib/email-client';
+import { setThemePref } from '@/hooks/use-theme';
 
 import Settings from './settings';
 
@@ -330,5 +332,42 @@ describe('Settings ▸ Replay tips', () => {
     });
 
     expect(mockSetSetting).toHaveBeenCalledWith('onboarding_complete', '0');
+  });
+});
+
+/**
+ * Count the surfaces wearing the shared light-mode "card lift" (see
+ * `lightCardLift`): its `shadowOpacity: 0.06` + `elevation: 2` uniquely
+ * identify a lifted grouped setting section once the style array is flattened.
+ */
+function liftedSurfaceCount(tree: TestRenderer.ReactTestRenderer): number {
+  return tree.root.findAll((node) => {
+    const flat = StyleSheet.flatten(node.props.style) as { shadowOpacity?: number; elevation?: number } | undefined;
+    return !!flat && flat.shadowOpacity === 0.06 && flat.elevation === 2;
+  }).length;
+}
+
+describe('Settings ▸ light-mode section contrast', () => {
+  afterEach(() => {
+    // Wrapped in act() since the emit re-renders any still-mounted tree.
+    act(() => setThemePref('system'));
+  });
+
+  it('should lift the grouped setting sections in light mode', () => {
+    act(() => setThemePref('light'));
+
+    const tree = render();
+
+    // Several grouped sections (Profile, Assistant, Your data, Notifications, …),
+    // each a lifted card-like container on the Settings background.
+    expect(liftedSurfaceCount(tree)).toBeGreaterThan(1);
+  });
+
+  it('should leave the grouped setting sections flat (no lift) in dark mode', () => {
+    act(() => setThemePref('dark'));
+
+    const tree = render();
+
+    expect(liftedSurfaceCount(tree)).toBe(0);
   });
 });

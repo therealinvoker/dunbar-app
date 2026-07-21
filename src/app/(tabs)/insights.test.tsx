@@ -1,8 +1,10 @@
 /// <reference types="jest" />
+import { StyleSheet } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
 import type { InsightsData } from '@/data/repository';
+import { setThemePref } from '@/hooks/use-theme';
 
 import Insights from './insights';
 
@@ -126,5 +128,43 @@ describe('Insights ▸ new friends card', () => {
 
     expect(buttons.length).toBeGreaterThan(0);
     expect(unlabeled).toEqual([]);
+  });
+});
+
+/**
+ * Count the surfaces wearing the shared light-mode "card lift" (see
+ * `lightCardLift`): its `shadowOpacity: 0.06` + `elevation: 2` uniquely
+ * identify a lifted stat card once the style array is flattened.
+ */
+function liftedSurfaceCount(tree: TestRenderer.ReactTestRenderer): number {
+  return tree.root.findAll((node) => {
+    const flat = StyleSheet.flatten(node.props.style) as { shadowOpacity?: number; elevation?: number } | undefined;
+    return !!flat && flat.shadowOpacity === 0.06 && flat.elevation === 2;
+  }).length;
+}
+
+describe('Insights ▸ light-mode card contrast', () => {
+  afterEach(() => {
+    // Wrapped in act() since the emit re-renders any still-mounted tree.
+    act(() => setThemePref('system'));
+  });
+
+  it('should lift the stat cards in light mode', () => {
+    mockInsights = baseInsights(2);
+    act(() => setThemePref('light'));
+
+    const tree = render();
+
+    // Four stat tiles, each a lifted surface on the Insights background.
+    expect(liftedSurfaceCount(tree)).toBeGreaterThanOrEqual(4);
+  });
+
+  it('should leave the stat cards flat (no lift) in dark mode', () => {
+    mockInsights = baseInsights(2);
+    act(() => setThemePref('dark'));
+
+    const tree = render();
+
+    expect(liftedSurfaceCount(tree)).toBe(0);
   });
 });

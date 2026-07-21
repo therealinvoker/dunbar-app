@@ -222,6 +222,35 @@ export const Radius = {
   pill: 999,
 } as const;
 
+/**
+ * Light-mode "card lift" — the shared surface-on-background contrast treatment.
+ *
+ * In the light themes (Earthtone cream, Bright white) the near-white card
+ * `surface` sits almost on top of the page `bg`, so a flat card blends into the
+ * background. This lifts it with a stronger border (`borderStrong`) PLUS a soft
+ * drop shadow so cards/surfaces separate cleanly. Dark mode keeps the flat look
+ * (its surface/bg contrast is already clear and a shadow just reads as noise),
+ * so every caller gates this behind `useIsDark()`, e.g. inside `makeStyles(c)`:
+ *
+ *   cardLight: lightCardLift(c),
+ *   // …then, on the surface: style={[styles.card, !isDark && styles.cardLight]}
+ *
+ * Mirrors the treatment shipped for the Circles friend card so the Today,
+ * Insights and Settings surfaces all match it. (Where a surface sits inside an
+ * `overflow: 'hidden'` wrapper the soft shadow is clipped by that ancestor, so
+ * the stronger border carries the contrast — still consistent with the token.)
+ */
+export function lightCardLift(c: Palette) {
+  return {
+    borderColor: c.borderStrong,
+    shadowColor: '#000',
+    shadowOpacity: 0.06,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 2,
+  };
+}
+
 /** Avatar tint set shape — a soft background `tint` with readable `ink`. */
 export type AvatarTint = { readonly tint: string; readonly ink: string };
 

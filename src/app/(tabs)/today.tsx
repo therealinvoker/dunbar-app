@@ -19,12 +19,12 @@ import {
   CELEBRATE_HOLD_MS,
   TodayConnectCard,
 } from '@/components/TodayConnectCard';
-import { type Palette, Spacing } from '@/constants/theme';
+import { lightCardLift, type Palette, Spacing } from '@/constants/theme';
 import { recordSkip } from '@/data/repository';
 import type { Person } from '@/data/types';
 import { useAssistant } from '@/hooks/use-assistant';
 import { usePeople, useSetting, useTodayData } from '@/hooks/use-dunbar-data';
-import { useColors, useThemedStyles } from '@/hooks/use-theme';
+import { useColors, useIsDark, useThemedStyles } from '@/hooks/use-theme';
 import {
   BIRTHDAY_ENABLED_SETTING,
   isBirthdayEnabled,
@@ -180,6 +180,7 @@ const pagerDotStyles = StyleSheet.create({
 export default function Today() {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
+  const isDark = useIsDark();
   const insets = useSafeAreaInsets();
   const { width: W } = useWindowDimensions();
   const { nudges } = useTodayData();
@@ -725,7 +726,7 @@ export default function Today() {
                       onSkip={() => skipPerson(item.person.id)}
                     />
                   ) : item.kind === 'caughtUp' ? (
-                    <Card style={styles.messageCard}>
+                    <Card style={[styles.messageCard, !isDark && styles.cardLight]}>
                       <Display style={styles.messageTitle}>
                         {"Great job, you're up to date."}
                       </Display>
@@ -748,7 +749,7 @@ export default function Today() {
                       />
                     </Card>
                   ) : (
-                    <Card style={styles.messageCard}>
+                    <Card style={[styles.messageCard, !isDark && styles.cardLight]}>
                       <Display style={styles.messageTitle}>
                         {"That's everyone for now."}
                       </Display>
@@ -838,6 +839,9 @@ const makeStyles = (c: Palette) =>
       paddingVertical: Spacing.xxxl,
       paddingHorizontal: Spacing.xl,
     },
+    // Light-only lift so the caught-up / all-done card separates from the Today
+    // background; shared with every other tab surface. Dark mode is untouched.
+    cardLight: lightCardLift(c),
     messageTitle: {
       textAlign: 'center',
     },

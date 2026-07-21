@@ -1,8 +1,10 @@
 /// <reference types="jest" />
+import { StyleSheet } from 'react-native';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
 import type { CircleKey } from '@/constants/theme';
 import { setCircleQuiet } from '@/data/repository';
+import { setThemePref } from '@/hooks/use-theme';
 import type { YearInteractions } from '@/lib/top-interactions';
 
 import type { InsightsSelection } from '@/components/UpcomingBirthdays';
@@ -321,5 +323,39 @@ describe('TopInteractions swipe-to-move', () => {
     });
 
     expect(mockedSetCircleQuiet).toHaveBeenCalledWith('a', 'close');
+  });
+});
+
+/**
+ * Count the surfaces wearing the shared light-mode "card lift" (see
+ * `lightCardLift`): its `shadowOpacity: 0.06` uniquely identifies a lifted
+ * ranked-friend card once the style array is flattened.
+ */
+const liftedSurfaceCount = (tree: TestRenderer.ReactTestRenderer): number =>
+  tree.root.findAll((n) => {
+    const flat = StyleSheet.flatten(n.props.style) as { shadowOpacity?: number } | undefined;
+    return !!flat && flat.shadowOpacity === 0.06;
+  }).length;
+
+describe('TopInteractions ▸ light-mode card contrast', () => {
+  afterEach(() => {
+    // Wrapped in act() since the emit re-renders any still-mounted tree.
+    act(() => setThemePref('system'));
+  });
+
+  it('should lift each ranked friend card in light mode', () => {
+    act(() => setThemePref('light'));
+
+    const tree = render(<TopInteractions years={YEARS} />);
+
+    expect(liftedSurfaceCount(tree)).toBeGreaterThan(0);
+  });
+
+  it('should leave ranked friend cards flat (no lift) in dark mode', () => {
+    act(() => setThemePref('dark'));
+
+    const tree = render(<TopInteractions years={YEARS} />);
+
+    expect(liftedSurfaceCount(tree)).toBe(0);
   });
 });
