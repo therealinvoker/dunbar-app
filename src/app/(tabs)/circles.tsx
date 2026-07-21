@@ -1347,6 +1347,25 @@ export default function Circles() {
         <View style={styles.watermark} pointerEvents="none">
           <CirclesWatermark />
         </View>
+        {/* Decorative vertical grabbers on BOTH column edges, centered over the
+            list area, hinting the whole circle/column can be swiped left/right
+            to move between circles. Rendered BEFORE the pager row and given a
+            LOWER z-index than it, so a card swiping horizontally into the gutter
+            composites over (occludes) the grabber instead of the grabber sitting
+            on top of the moving card. At rest the cards are inset by `edgeWidth`,
+            so the gutter is empty and the grabbers stay visible at the edges.
+            `pointerEvents="none"` so they don't steal the paging swipe or a card
+            tap. Purely decorative — hidden from screen readers. */}
+        <View
+          style={[styles.columnGrabber, styles.columnGrabberLeft, { width: edgeWidth }]}
+          pointerEvents="none">
+          <SwipeGrabber />
+        </View>
+        <View
+          style={[styles.columnGrabber, styles.columnGrabberRight, { width: edgeWidth }]}
+          pointerEvents="none">
+          <SwipeGrabber />
+        </View>
         <GestureDetector gesture={pagerPan}>
           <Animated.View style={[styles.pagerRow, { width: W * N }, rowStyle]}>
             {ORDER.map((key, index) => {
@@ -1519,23 +1538,6 @@ export default function Circles() {
             })}
           </Animated.View>
         </GestureDetector>
-        {/* Decorative vertical grabbers on BOTH column edges, centered over the
-            list area, hinting the whole circle/column can be swiped left/right
-            to move between circles. They sit in the edge-swipe gutters (the same
-            `edgeWidth` the cards inset by) so they never sit over a card, and
-            render `pointerEvents="none"` so they don't steal the paging swipe or
-            a card tap. Purely decorative — hidden from screen readers. */}
-        <View
-          style={[styles.columnGrabber, styles.columnGrabberLeft, { width: edgeWidth }]}
-          pointerEvents="none">
-          <SwipeGrabber />
-        </View>
-        <View
-          style={[styles.columnGrabber, styles.columnGrabberRight, { width: edgeWidth }]}
-          pointerEvents="none">
-          <SwipeGrabber />
-        </View>
-
         {/* Invisible edge hit zones over the list area (below the page header).
             Sit above the FlatList in z-order so near-edge horizontal swipes page
             the carousel instead of dragging a card. Cards are inset by the same
@@ -2380,6 +2382,10 @@ const makeStyles = (c: Palette) =>
     pagerRow: {
       flex: 1,
       flexDirection: 'row',
+      // Above the decorative column-edge grabbers (zIndex 0) so a card swiping
+      // into the gutter composites OVER them instead of the grabbers painting on
+      // top of the moving card. Still below the edge hit strips (zIndex 2).
+      zIndex: 1,
     },
     page: {
       flex: 1,
@@ -2449,15 +2455,16 @@ const makeStyles = (c: Palette) =>
     },
     // Decorative column-edge grabber holders: full-height gutter columns that
     // center their `SwipeGrabber` vertically at the left/right edge of the
-    // visible circle column. Below the edge strips (which are pointerEvents-less
-    // hit zones anyway) and themselves pointerEvents-less, so they only paint.
+    // visible circle column. Kept at the BOTTOM of the pager stack (zIndex 0,
+    // below `pagerRow`'s zIndex 1) so a card sliding into the gutter covers them,
+    // and pointerEvents-less so they only paint.
     columnGrabber: {
       position: 'absolute',
       top: 0,
       bottom: 0,
       alignItems: 'center',
       justifyContent: 'center',
-      zIndex: 1,
+      zIndex: 0,
     },
     columnGrabberLeft: {
       left: 0,
