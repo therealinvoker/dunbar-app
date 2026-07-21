@@ -1,7 +1,12 @@
-import { drizzle } from 'drizzle-orm/expo-sqlite';
-import { openDatabaseSync } from 'expo-sqlite';
+// Import the `drizzle()` factory from the /driver subpath specifically: the package index also
+// re-exports `query.js` (the `useLiveQuery` hook), which imports `expo-sqlite` and would drag the
+// unbundleable web WASM back into the web graph. /driver only pulls in the sqlite-core dialect.
+import { drizzle } from 'drizzle-orm/expo-sqlite/driver';
 
 import { DDL } from '@/data/ddl';
+// Platform-resolved: real `expo-sqlite` opener on native, a no-op stub on web (keeps expo-sqlite's
+// unbundleable web WASM out of the `expo export --platform web` graph — see native-sqlite.web.ts).
+import { openDatabaseSync } from '@/data/native-sqlite';
 import * as schema from '@/data/schema';
 import type { SqlJsClient } from '@/data/sqljs-driver';
 
