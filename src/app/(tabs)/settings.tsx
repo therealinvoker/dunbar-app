@@ -572,6 +572,15 @@ export default function Settings() {
           <SettingsGroup
             rows={[
               {
+                title: 'Connect sources',
+                sub: 'Desktop sync · Instagram · Facebook · Contacts · Calendar',
+                onPress: () =>
+                  router.push({
+                    pathname: '/onboarding/connect-sources',
+                    params: { entry: 'settings' },
+                  }),
+              },
+              {
                 title: 'Connections',
                 sub: 'Contacts · Calendar · Spreadsheet',
                 onPress: () =>

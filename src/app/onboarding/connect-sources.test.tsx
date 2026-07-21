@@ -1,0 +1,188 @@
+/// <reference types="jest" />
+import { Linking } from 'react-native';
+import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
+import TestRenderer, { act } from 'react-test-renderer';
+
+import ConnectSources from './connect-sources';
+
+// The theme hook reaches the SQLite-backed db at load time; stub it to the no-db path so the screen
+// renders in isolation. Hoisted above imports.
+jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
+
+const mockPush = jest.fn();
+const mockBack = jest.fn();
+const mockReplace = jest.fn();
+let mockEntry: string | undefined;
+jest.mock('expo-router', () => ({
+  useLocalSearchParams: () => ({ entry: mockEntry }),
+  useRouter: () => ({ push: mockPush, back: mockBack, replace: mockReplace }),
+}));
+
+const mockStartMetaImport = jest.fn();
+const metaState = { status: 'idle', target: null, fraction: 0, imported: 0, updated: 0 };
+jest.mock('@/lib/meta-import', () => ({
+  startMetaImport: (...args: unknown[]) => mockStartMetaImport(...args),
+  useMetaImport: () => metaState,
+}));
+
+const mockStartContactsImport = jest.fn();
+const contactsState = { status: 'idle', fraction: 0, imported: 0, unavailable: false };
+jest.mock('@/lib/scoring', () => ({
+  startContactsImport: (...args: unknown[]) => mockStartContactsImport(...args),
+  useContactsImport: () => contactsState,
+}));
+
+jest.mock('@/hooks/use-success-toast', () => ({ showSuccessToast: jest.fn() }));
+
+const metrics: Metrics = {
+  frame: { x: 0, y: 0, width: 390, height: 844 },
+  insets: { top: 47, left: 0, right: 0, bottom: 34 },
+};
+
+function render(element: React.ReactElement): TestRenderer.ReactTestRenderer {
+  let tree!: TestRenderer.ReactTestRenderer;
+  act(() => {
+    tree = TestRenderer.create(<SafeAreaProvider initialMetrics={metrics}>{element}</SafeAreaProvider>);
+  });
+  return tree;
+}
+
+/** Find the accessible button by its exact accessibilityLabel. */
+function button(tree: TestRenderer.ReactTestRenderer, label: string) {
+  return tree.root.find(
+    (node) => node.props.accessibilityRole === 'button' && node.props.accessibilityLabel === label,
+  );
+}
+
+/** Concatenate the visible text under a test instance. */
+function textOf(instance: TestRenderer.ReactTestInstance): string {
+  return instance.children
+    .map((child) => (typeof child === 'string' ? child : textOf(child)))
+    .join('');
+}
+
+/** Find the accessible button whose rendered text matches (for label-derived names like "Done"). */
+function buttonByText(tree: TestRenderer.ReactTestRenderer, text: string) {
+  return tree.root
+    .findAll((node) => node.props.accessibilityRole === 'button')
+    .find((b) => textOf(b).includes(text))!;
+}
+
+describe('ConnectSources', () => {
+  beforeEach(() => {
+    mockPush.mockClear();
+    mockBack.mockClear();
+    mockReplace.mockClear();
+    mockStartMetaImport.mockClear();
+    mockStartContactsImport.mockClear();
+    mockEntry = undefined;
+    jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined as never);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('should render all three source groups', () => {
+    const tree = render(<ConnectSources />);
+    const json = JSON.stringify(tree.toJSON());
+
+    expect(json).toContain('Desktop sync');
+    expect(json).toContain('Instagram');
+    expect(json).toContain('Facebook');
+    expect(json).toContain('Contacts');
+    expect(json).toContain('Calendar');
+    // Desktop guidance references scanning the Mac QR with the system Camera.
+    expect(json).toContain('Camera');
+  });
+
+  it('should open the Instagram DYI page when "Request your data" is pressed', () => {
+    const tree = render(<ConnectSources />);
+
+    act(() => {
+      button(tree, 'Request your Instagram data').props.onPress();
+    });
+
+    expect(Linking.openURL).toHaveBeenCalledWith(
+      'https://accountscenter.instagram.com/info_and_permissions/dyi/',
+    );
+  });
+
+  it('should open the Facebook DYI page when "Request your data" is pressed', () => {
+    const tree = render(<ConnectSources />);
+
+    act(() => {
+      button(tree, 'Request your Facebook data').props.onPress();
+    });
+
+    expect(Linking.openURL).toHaveBeenCalledWith(
+      'https://accountscenter.facebook.com/info_and_permissions/dyi/',
+    );
+  });
+
+  it('should invoke the meta-import picker for the right target when "Import the ZIP" is pressed', () => {
+    const tree = render(<ConnectSources />);
+
+    act(() => {
+      button(tree, 'Import your Instagram ZIP').props.onPress();
+    });
+    act(() => {
+      button(tree, 'Import your Facebook ZIP').props.onPress();
+    });
+
+    expect(mockStartMetaImport).toHaveBeenNthCalledWith(1, 'instagram');
+    expect(mockStartMetaImport).toHaveBeenNthCalledWith(2, 'facebook');
+  });
+
+  it('should reuse the contacts importer when the Contacts row is synced', () => {
+    const tree = render(<ConnectSources />);
+
+    act(() => {
+      button(tree, 'Sync your contacts').props.onPress();
+    });
+
+    expect(mockStartContactsImport).toHaveBeenCalledTimes(1);
+  });
+
+  it('should route to the existing connect screen for calendar set-up', () => {
+    const tree = render(<ConnectSources />);
+
+    act(() => {
+      button(tree, 'Set up calendar connections').props.onPress();
+    });
+
+    expect(mockPush).toHaveBeenCalledWith({
+      pathname: '/onboarding/connect',
+      params: { entry: 'settings' },
+    });
+  });
+
+  it('should expose accessible action buttons with roles and labels (a11y)', () => {
+    const tree = render(<ConnectSources />);
+
+    for (const label of [
+      'Request your Instagram data',
+      'Import your Instagram ZIP',
+      'Request your Facebook data',
+      'Import your Facebook ZIP',
+      'Sync your contacts',
+      'Set up calendar connections',
+    ]) {
+      const b = button(tree, label);
+      expect(b.props.accessibilityRole).toBe('button');
+      expect(b.props.accessibilityLabel).toBe(label);
+    }
+  });
+
+  it('should close back to Settings when Done is pressed', () => {
+    mockEntry = 'settings';
+
+    const tree = render(<ConnectSources />);
+    const done = buttonByText(tree, 'Done');
+    act(() => {
+      done.props.onPress();
+    });
+
+    expect(mockBack).toHaveBeenCalledTimes(1);
+  });
+});
