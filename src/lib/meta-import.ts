@@ -76,9 +76,34 @@ const DM_RE = /(^|\/)messages\/(inbox|archived_threads)\/[^/]+\/message_\d+\.jso
 /** Facebook friends list (names only). */
 const FRIENDS_RE = /(^|\/)friends_and_followers\/friends\.json$/;
 
-/** Only extract DM thread JSON + friends.json; skip everything else (media, etc.). */
+/**
+ * HTML variants of the same files. Meta's DEFAULT "Download Your Information" export is HTML, not
+ * JSON, so we accept `message_N.html` / `friends.html` too. HTML parsing is best-effort/brittle (see
+ * {@link parseHtmlThread}); callers surface a "re-request JSON" warning when an HTML archive is used.
+ */
+const DM_HTML_RE = /(^|\/)messages\/(inbox|archived_threads)\/[^/]+\/message_\d+\.html$/;
+const FRIENDS_HTML_RE = /(^|\/)friends_and_followers\/friends\.html$/;
+
+/** Which serialization an archive used, so the UI can warn on HTML (Meta's default, best-effort). */
+export type MetaFormat = 'json' | 'html';
+
+/** Only extract DM thread files (JSON or HTML) + friends list; skip everything else (media, etc.). */
 function unzipFilter(file: UnzipFileInfo): boolean {
-  return DM_RE.test(file.name) || FRIENDS_RE.test(file.name);
+  const n = file.name;
+  return DM_RE.test(n) || FRIENDS_RE.test(n) || DM_HTML_RE.test(n) || FRIENDS_HTML_RE.test(n);
+}
+
+/**
+ * Detect an archive's format from its paths. JSON is preferred (structured, reliable); HTML is
+ * Meta's default and parsed best-effort. Both present → JSON silently.
+ */
+export function detectArchiveFormat(paths: string[]): MetaFormat {
+  let html = false;
+  for (const p of paths) {
+    if (DM_RE.test(p) || FRIENDS_RE.test(p)) return 'json';
+    if (DM_HTML_RE.test(p) || FRIENDS_HTML_RE.test(p)) html = true;
+  }
+  return html ? 'html' : 'json';
 }
 
 /**
@@ -100,9 +125,9 @@ export function fixMojibake(s: string): string {
   }
 }
 
-/** Strip a `message_N.json` filename to get the thread folder key. */
+/** Strip a `message_N.json`/`message_N.html` filename to get the thread folder key. */
 function threadFolder(path: string): string {
-  return path.replace(/\/message_\d+\.json$/, '');
+  return path.replace(/\/message_\d+\.(json|html)$/, '');
 }
 
 type MergedThread = {
@@ -220,6 +245,167 @@ export function parseFacebookFriends(json: unknown): MetaPerson[] {
   return people;
 }
 
+// ── HTML parsing (best-effort / brittle) ─────────────────────────────────────
+//
+// Meta's DEFAULT export is HTML with OBFUSCATED, VERSIONED CSS classes and LOCALIZED date strings,
+// so we avoid brittle exact-class selectors. Instead we work structurally: pull leaf elements + their
+// (obfuscated) class, detect timestamps by text pattern, identify the sender class by anchoring on
+// the <title> (the dyad's other participant), and fall back to a repetition-ratio heuristic. It's
+// best-effort by nature — a future layout change can still break it, which is WHY JSON stays
+// preferred and HTML use triggers a "re-request JSON" warning.
+
+/** Decode the handful of HTML entities Meta emits (numeric + the common named ones). */
+export function decodeEntities(s: string): string {
+  return s
+    .replace(/&#x([0-9a-f]+);/gi, (_, h: string) => String.fromCharCode(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, d: string) => String.fromCharCode(Number(d)))
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&quot;/g, '"')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+}
+
+const MONTH_RE =
+  /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec|january|february|march|april|june|july|august|september|october|november|december|janv|f[eé]vr|mars|avr|mai|juin|juil|ao[uû]t|d[eé]c)\b/i;
+
+/** Permissive "looks like a date/time" detector, so a message footer is recognized even when its
+ * localized date string won't `Date.parse`. Used to separate date footers from sender/content. */
+export function isDateLike(s: string): boolean {
+  if (!s) return false;
+  if (/\d{1,2}:\d{2}/.test(s)) return true;
+  if (MONTH_RE.test(s)) return true;
+  if (/\b\d{1,4}[/.\-]\d{1,2}[/.\-]\d{1,4}\b/.test(s)) return true;
+  return false;
+}
+
+/** Best-effort parse of a Meta HTML timestamp → epoch ms, or undefined (message still counted). */
+export function parseMetaHtmlDate(s: string): number | undefined {
+  if (!s) return undefined;
+  const direct = Date.parse(s);
+  if (!Number.isNaN(direct)) return direct;
+  const norm = s
+    .replace(/[\u202f\u00a0]/g, ' ') // narrow / non-breaking spaces before AM/PM
+    .replace(/(\d)\s*(am|pm)\b/i, '$1 $2')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const parsed = Date.parse(norm);
+  return Number.isNaN(parsed) ? undefined : parsed;
+}
+
+type HtmlLeaf = { cls: string; text: string };
+
+/** Extract leaf elements (`<div|span|td|a|h1-6>text</tag>`, no nested tags) as { cls, text }. */
+export function htmlLeafElements(html: string): HtmlLeaf[] {
+  const out: HtmlLeaf[] = [];
+  const re = /<(div|span|td|a|h[1-6])\b([^>]*)>([^<]*)<\/\1>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(html)) !== null) {
+    const text = decodeEntities(m[3]).replace(/\s+/g, ' ').trim();
+    if (!text) continue;
+    const clsMatch = /class\s*=\s*"([^"]*)"/i.exec(m[2]);
+    out.push({ cls: clsMatch ? clsMatch[1] : '', text });
+  }
+  return out;
+}
+
+/** A person-name-ish string: has a letter, reasonable length, no sentence punctuation. */
+function looksLikeName(s: string): boolean {
+  return s.length >= 1 && s.length <= 60 && /\p{L}/u.test(s) && !/[?!]/.test(s);
+}
+
+export type ParsedHtmlThread = { participants: string[]; messageCount: number; timestamps: number[] };
+
+/**
+ * Parse ONE Meta message HTML file → { participants (RAW; mojibake fixed downstream), messageCount,
+ * timestamps }. The sender class is found by matching the <title> (dyad's other participant, picking
+ * the highest-count match so a one-off header can't win), else the name-like class with the strongest
+ * repetition. Every message has a date footer, so the (broad) date-leaf count is the message counter.
+ */
+export function parseHtmlThread(html: string): ParsedHtmlThread {
+  const titleMatch = /<title>([^<]*)<\/title>/i.exec(html);
+  const title = titleMatch ? decodeEntities(titleMatch[1]).replace(/\s+/g, ' ').trim() : '';
+
+  const leaves = htmlLeafElements(html);
+  const dateLeaves = leaves.filter((l) => isDateLike(l.text));
+  const nonDate = leaves.filter((l) => !isDateLike(l.text));
+
+  const timestamps: number[] = [];
+  for (const l of dateLeaves) {
+    const ms = parseMetaHtmlDate(l.text);
+    if (typeof ms === 'number') timestamps.push(ms);
+  }
+
+  const byClass = new Map<string, { count: number; texts: Set<string> }>();
+  for (const l of nonDate) {
+    let g = byClass.get(l.cls);
+    if (!g) {
+      g = { count: 0, texts: new Set() };
+      byClass.set(l.cls, g);
+    }
+    g.count += 1;
+    g.texts.add(l.text);
+  }
+
+  let senderClass: string | undefined;
+  if (title) {
+    let best = -1;
+    for (const [cls, g] of byClass) {
+      if (g.texts.has(title) && g.count > best) {
+        best = g.count;
+        senderClass = cls;
+      }
+    }
+  }
+  if (senderClass === undefined) {
+    let bestScore = 0;
+    for (const [cls, g] of byClass) {
+      if (![...g.texts].every(looksLikeName)) continue;
+      const score = g.count / g.texts.size;
+      if (score > bestScore) {
+        bestScore = score;
+        senderClass = cls;
+      }
+    }
+  }
+
+  const senderLeaves = senderClass !== undefined ? nonDate.filter((l) => l.cls === senderClass) : [];
+  const participantSet = new Set(senderLeaves.map((l) => l.text));
+  if (participantSet.size === 0 && title) participantSet.add(title);
+
+  const messageCount = dateLeaves.length > 0 ? dateLeaves.length : senderLeaves.length;
+  return { participants: [...participantSet], messageCount, timestamps };
+}
+
+/** Convert a parsed HTML thread into the SAME `{ path, thread }` shape a JSON file yields, so it
+ * flows through the identical {@link mergeThreads}/{@link parseInbox} pipeline. */
+function htmlThreadToFile(path: string, parsed: ParsedHtmlThread): MetaThreadFile {
+  const messages: MetaMessage[] = parsed.timestamps.map((timestamp_ms) => ({ timestamp_ms }));
+  const untimed = Math.max(0, parsed.messageCount - parsed.timestamps.length);
+  for (let i = 0; i < untimed; i += 1) messages.push({});
+  return {
+    path,
+    thread: { participants: parsed.participants.map((name) => ({ name })), messages },
+  };
+}
+
+/** Parse a Facebook `friends.html` into name-only people (mojibake repaired), mirroring
+ * {@link parseFacebookFriends}. Best-effort: friend names are the most-repeated non-date leaf class. */
+export function parseFacebookFriendsHtml(html: string): MetaPerson[] {
+  const leaves = htmlLeafElements(html).filter((l) => !isDateLike(l.text) && looksLikeName(l.text));
+  const byClass = new Map<string, string[]>();
+  for (const l of leaves) {
+    const arr = byClass.get(l.cls) ?? [];
+    arr.push(l.text);
+    byClass.set(l.cls, arr);
+  }
+  let names: string[] = [];
+  for (const arr of byClass.values()) {
+    if (arr.length > names.length) names = arr;
+  }
+  return names.map((name) => ({ name: fixMojibake(name), messageCount: 0, source: 'facebook' }));
+}
+
 const normName = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
 
 /**
@@ -273,6 +459,8 @@ export type MetaImportState = {
   imported: number;
   /** existing people whose signals changed */
   updated: number;
+  /** which serialization the finished import read (HTML → show the "re-request JSON" warning) */
+  format?: MetaFormat;
   error?: string;
 };
 
@@ -282,6 +470,7 @@ const INITIAL: MetaImportState = {
   fraction: 0,
   imported: 0,
   updated: 0,
+  format: undefined,
 };
 
 let state: MetaImportState = INITIAL;
@@ -316,11 +505,11 @@ const yieldToUi = () => new Promise((res) => setTimeout(res, 0));
  * Returns the deduped, import-ready rows. Pure of DB writes — the caller folds
  * them via {@link importSpreadsheetPeople}.
  */
-async function readArchive(
+export async function readArchive(
   bytes: Uint8Array,
   target: MetaTarget,
   onProgress: (f: number) => void,
-): Promise<SpreadsheetPerson[]> {
+): Promise<{ rows: SpreadsheetPerson[]; format: MetaFormat }> {
   onProgress(0.15);
   const files = await new Promise<Record<string, Uint8Array>>((resolve, reject) => {
     unzip(bytes, { filter: unzipFilter }, (err, data) => {
@@ -331,6 +520,8 @@ async function readArchive(
   onProgress(0.55);
 
   const inboxSource: MetaSource = target === 'instagram' ? 'instagram' : 'messenger';
+  // JSON is preferred; only HTML (Meta's default) triggers the "re-request JSON" warning.
+  const format = detectArchiveFormat(Object.keys(files));
   const threadFiles: MetaThreadFile[] = [];
   const friendGroups: MetaPerson[][] = [];
 
@@ -338,11 +529,15 @@ async function readArchive(
   let done = 0;
   for (const [path, data] of entries) {
     try {
-      const json = JSON.parse(strFromU8(data));
-      if (FRIENDS_RE.test(path)) {
-        friendGroups.push(parseFacebookFriends(json));
+      if (format === 'json') {
+        if (!DM_RE.test(path) && !FRIENDS_RE.test(path)) continue; // ignore HTML twins if both exist
+        const json = JSON.parse(strFromU8(data));
+        if (FRIENDS_RE.test(path)) friendGroups.push(parseFacebookFriends(json));
+        else threadFiles.push({ path, thread: json as MetaThread });
       } else {
-        threadFiles.push({ path, thread: json as MetaThread });
+        const html = strFromU8(data);
+        if (FRIENDS_HTML_RE.test(path)) friendGroups.push(parseFacebookFriendsHtml(html));
+        else if (DM_HTML_RE.test(path)) threadFiles.push(htmlThreadToFile(path, parseHtmlThread(html)));
       }
     } catch {
       // Skip an unreadable / malformed entry rather than failing the whole import.
@@ -356,7 +551,23 @@ async function readArchive(
 
   onProgress(0.85);
   const inbox = parseInbox(threadFiles, inboxSource);
-  return combineAndDedupe([inbox, ...friendGroups]);
+  return { rows: combineAndDedupe([inbox, ...friendGroups]), format };
+}
+
+/**
+ * The transient confirmation shown when a Meta import finishes. HTML archives (Meta's default) add a
+ * non-blocking "re-request JSON" nudge; JSON imports show only the plain success text (no warning).
+ */
+export function metaImportToast(state: {
+  imported: number;
+  updated: number;
+  format?: MetaFormat;
+}): string {
+  const total = state.imported + state.updated;
+  const base = total > 0 ? `Sorted ${total} people from your messages` : 'Import complete';
+  return state.format === 'html'
+    ? `${base}. HTML archives may have issues — for best results, re-request with JSON format.`
+    : base;
 }
 
 /**
@@ -384,13 +595,13 @@ export function startMetaImport(target: MetaTarget): void {
         return;
       }
       const bytes = await new File(picked.assets[0].uri).bytes();
-      const rows = await readArchive(bytes, target, (f) => patch({ fraction: f }));
+      const { rows, format } = await readArchive(bytes, target, (f) => patch({ fraction: f }));
       if (rows.length === 0) {
         patch({ status: 'error', error: 'No messages or friends found in that file' });
         return;
       }
       const { added, updated } = await importSpreadsheetPeople(rows);
-      patch({ status: 'done', fraction: 1, imported: added, updated });
+      patch({ status: 'done', fraction: 1, imported: added, updated, format });
       if (added > 0 || updated > 0) {
         rescoreInBackground();
         void notifyImportComplete('meta');

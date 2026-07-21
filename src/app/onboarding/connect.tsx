@@ -33,7 +33,7 @@ import { GOOGLE_CALENDAR_CLIENT, GOOGLE_DISCOVERY } from '@/lib/gmail';
 import { importGoogleCalendar } from '@/lib/google-calendar';
 import { importFromFile } from '@/lib/import-file';
 import { recordInterest } from '@/lib/interest';
-import { useMetaImport, type MetaTarget } from '@/lib/meta-import';
+import { metaImportToast, useMetaImport, type MetaTarget } from '@/lib/meta-import';
 import { syncDailyNudgeFromSettings } from '@/lib/notifications';
 import {
   CONTACTS_IMPORTED_KEY,
@@ -239,10 +239,10 @@ export default function Connect() {
     const prev = prevMetaStatus.current;
     prevMetaStatus.current = meta.status;
     if (prev === 'running' && meta.status === 'done') {
-      const total = meta.imported + meta.updated;
-      showSuccessToast(total > 0 ? `Sorted ${total} people from your messages` : 'Import complete');
+      // HTML archives (Meta's default) append a non-blocking "re-request JSON" nudge; JSON: none.
+      showSuccessToast(metaImportToast(meta));
     }
-  }, [meta.status, meta.imported, meta.updated]);
+  }, [meta]);
   const metaTargetFor = (key: ConnectKey): MetaTarget | undefined =>
     key === 'social_instagram' ? 'instagram' : key === 'social_messenger' ? 'facebook' : undefined;
   const metaStatusFor = (key: ConnectKey): Status | undefined => {

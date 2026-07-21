@@ -1,5 +1,5 @@
 /// <reference types="jest" />
-import { strToU8 } from 'fflate';
+import { strToU8, zipSync } from 'fflate';
 
 // meta-import re-exports from the repository (for importSpreadsheetPeople), which
 // opens the SQLite-backed db at module load. Stub it to the no-db path so these
@@ -8,10 +8,17 @@ jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
 
 import {
   combineAndDedupe,
+  detectArchiveFormat,
   detectSelf,
   fixMojibake,
+  isDateLike,
+  metaImportToast,
   parseFacebookFriends,
+  parseFacebookFriendsHtml,
+  parseHtmlThread,
   parseInbox,
+  parseMetaHtmlDate,
+  readArchive,
   type MetaPerson,
   type MetaThreadFile,
 } from './meta-import';
@@ -248,5 +255,180 @@ describe('combineAndDedupe', () => {
     expect(result).toEqual([
       { name: 'Solo Friend', messageCount: undefined, lastContactAt: undefined, source: 'facebook' },
     ]);
+  });
+});
+
+// ── HTML export (Meta's DEFAULT format) ──────────────────────────────────────
+
+/** One Meta-style message block (obfuscated classes, [sender, content, date footer]). */
+const htmlMessageBlock = (sender: string, content: string, date: string): string =>
+  '<div class="pam _3-95 _2ph- _a6-g uiBoxWhite noborder"><div class="_a6-p"><div>' +
+  `<div class="_2ph_ _a6-h _a6-i">${sender}</div>` +
+  `<div class="_2ph_ _a6-h _a6-j"><div><div></div><div>${content}</div></div></div>` +
+  `<div class="_a6-o"><div class="_2lem"></div><div class="_3-94 _a72d">${date}</div></div>` +
+  '</div></div></div>';
+
+/** A full Meta-style message_N.html document (title carries the dyad's other participant). */
+const htmlThreadDoc = (title: string, messages: { sender: string; content: string; date: string }[]): string =>
+  '<!DOCTYPE html><html><head><meta charset="utf-8">' +
+  `<title>${title}</title></head><body>` +
+  `<div class="_3-8y"><div class="_2ph_ _a70a">${title}</div></div>` +
+  `<div class="_4t5n">${messages.map((m) => htmlMessageBlock(m.sender, m.content, m.date)).join('')}</div>` +
+  '</body></html>';
+
+const htmlFriendsDoc = (friends: { name: string; date: string }[]): string =>
+  '<!DOCTYPE html><html><head><title>Friends</title></head><body><div class="_4t5n">' +
+  friends
+    .map(
+      (f) =>
+        '<div class="pam _2pi0"><div class="_2pin">' +
+        `<a href="#">${f.name}</a></div><div class="_a72d">${f.date}</div></div>`,
+    )
+    .join('') +
+  '</div></body></html>';
+
+describe('detectArchiveFormat', () => {
+  it('should prefer JSON, flag HTML-only, and default to json when neither is present', () => {
+    const jsonOnly = detectArchiveFormat(['messages/inbox/a/message_1.json']);
+    const htmlOnly = detectArchiveFormat(['messages/inbox/a/message_1.html']);
+    const both = detectArchiveFormat([
+      'messages/inbox/a/message_1.html',
+      'messages/inbox/a/message_1.json',
+    ]);
+    const neither = detectArchiveFormat(['about.txt']);
+
+    expect(jsonOnly).toBe('json');
+    expect(htmlOnly).toBe('html');
+    expect(both).toBe('json');
+    expect(neither).toBe('json');
+  });
+});
+
+describe('isDateLike / parseMetaHtmlDate', () => {
+  it('should detect English + localized dates and reject names', () => {
+    const english = isDateLike('Jan 3, 2023 9:30:00 AM');
+    const localized = isDateLike('3 février 2023 à 09:30');
+    const name = isDateLike('Alice Anderson');
+
+    expect(english).toBe(true);
+    expect(localized).toBe(true);
+    expect(name).toBe(false);
+  });
+
+  it('should parse English dates (tolerating glued am/pm) and skip locales it cannot parse', () => {
+    const parsed = parseMetaHtmlDate('Feb 2, 2023 8:05:00\u202fpm');
+    const skipped = parseMetaHtmlDate('3 février 2023 à 09:30');
+
+    expect(parsed).toBe(Date.parse('Feb 2, 2023 8:05:00 pm'));
+    expect(skipped).toBeUndefined();
+  });
+});
+
+describe('parseHtmlThread', () => {
+  it('should extract participants + count + parseable timestamps, class-agnostically', () => {
+    const html = htmlThreadDoc('Alice Anderson', [
+      { sender: 'Me', content: 'Hey!', date: 'Jan 1, 2023 10:00:00 AM' },
+      { sender: 'Alice Anderson', content: 'yo', date: '3 février 2023 à 09:30' }, // counted, no ts
+    ]);
+
+    const parsed = parseHtmlThread(html);
+
+    expect(parsed.participants.sort()).toEqual(['Alice Anderson', 'Me']);
+    expect(parsed.messageCount).toBe(2);
+    expect(parsed.timestamps).toEqual([Date.parse('Jan 1, 2023 10:00:00 AM')]);
+  });
+});
+
+describe('parseFacebookFriendsHtml', () => {
+  it('should read name rows (mojibake repaired) and skip the date column', () => {
+    const html = htmlFriendsDoc([
+      { name: 'Sam Carter', date: 'Jan 2, 2020 9:00:00 AM' },
+      { name: mojibake('Renée Léon'), date: 'Feb 3, 2020 9:00:00 AM' },
+    ]);
+
+    const names = parseFacebookFriendsHtml(html)
+      .map((p) => p.name)
+      .sort();
+
+    expect(names).toEqual(['Renée Léon', 'Sam Carter']);
+  });
+});
+
+describe('readArchive (end-to-end zip round-trip)', () => {
+  const igHtmlFiles = {
+    'your_instagram_activity/messages/inbox/alice_123/message_1.html': strToU8(
+      htmlThreadDoc('Alice Anderson', [
+        { sender: 'Me', content: 'Hey Alice!', date: 'Jan 1, 2023 10:00:00 AM' },
+        { sender: 'Alice Anderson', content: 'Salut', date: '3 février 2023 à 09:30' },
+      ]),
+    ),
+    'your_instagram_activity/messages/inbox/alice_123/message_2.html': strToU8(
+      htmlThreadDoc('Alice Anderson', [
+        { sender: 'Alice Anderson', content: 'See you', date: 'Jan 3, 2023 9:30:00 AM' },
+      ]),
+    ),
+    'your_instagram_activity/messages/inbox/jose_456/message_1.html': strToU8(
+      htmlThreadDoc(mojibake('José Muñoz'), [
+        { sender: 'Me', content: 'Hola', date: 'Feb 2, 2023 8:00:00 PM' },
+        { sender: mojibake('José Muñoz'), content: 'Buenas', date: 'Feb 2, 2023 8:05:00 PM' },
+      ]),
+    ),
+    'your_instagram_activity/messages/inbox/group_789/message_1.html': strToU8(
+      htmlThreadDoc('Trip Crew', [
+        { sender: 'Me', content: 'who?', date: 'Mar 1, 2023 1:00:00 PM' },
+        { sender: 'Pat', content: 'me', date: 'Mar 1, 2023 1:05:00 PM' },
+        { sender: 'Sam', content: 'same', date: 'Mar 1, 2023 1:06:00 PM' },
+      ]),
+    ),
+  };
+
+  it('should parse an HTML archive (format=html), merging batches and excluding groups', async () => {
+    const bytes = zipSync(igHtmlFiles);
+
+    const { rows, format } = await readArchive(bytes, 'instagram', () => {});
+    const byName = Object.fromEntries(rows.map((r) => [r.name, r]));
+
+    expect(format).toBe('html');
+    // Group (Pat/Sam) excluded; self ("Me") never emitted.
+    expect(byName['Pat']).toBeUndefined();
+    expect(byName['Sam']).toBeUndefined();
+    expect(byName['Me']).toBeUndefined();
+    // Alice: 2 + 1 messages merged; newest PARSEABLE date wins (the localized one is skipped).
+    expect(byName['Alice Anderson'].messageCount).toBe(3);
+    expect(byName['Alice Anderson'].lastContactAt).toBe(Date.parse('Jan 3, 2023 9:30:00 AM'));
+    expect(byName['Alice Anderson'].source).toBe('instagram');
+    // Mojibake repaired through the HTML + zip round-trip.
+    expect(byName['José Muñoz']).toBeDefined();
+  });
+
+  it('should report format=json for a JSON archive (no warning)', async () => {
+    const bytes = zipSync({
+      'messages/inbox/alice/message_1.json': strToU8(
+        JSON.stringify({
+          participants: [{ name: 'Me' }, { name: 'Alice Anderson' }],
+          messages: [{ timestamp_ms: 1_700_000_000_000 }],
+        }),
+      ),
+    });
+
+    const { rows, format } = await readArchive(bytes, 'instagram', () => {});
+
+    expect(format).toBe('json');
+    expect(rows.map((r) => r.name)).toEqual(['Alice Anderson']);
+  });
+});
+
+describe('metaImportToast', () => {
+  it('should append the HTML "re-request JSON" warning ONLY for HTML imports', () => {
+    const html = metaImportToast({ imported: 3, updated: 1, format: 'html' });
+    const json = metaImportToast({ imported: 3, updated: 1, format: 'json' });
+    const noFormat = metaImportToast({ imported: 2, updated: 0 });
+
+    expect(html).toContain('Sorted 4 people from your messages');
+    expect(html).toContain('HTML archives may have issues');
+    expect(html).toContain('JSON');
+    expect(json).toBe('Sorted 4 people from your messages');
+    expect(json).not.toContain('HTML');
+    expect(noFormat).toBe('Sorted 2 people from your messages');
   });
 });

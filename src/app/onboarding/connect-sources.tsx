@@ -10,7 +10,7 @@ import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Te
 import { type Palette, Radius, Spacing } from '@/constants/theme';
 import { showSuccessToast } from '@/hooks/use-success-toast';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
-import { startMetaImport, useMetaImport, type MetaTarget } from '@/lib/meta-import';
+import { metaImportToast, startMetaImport, useMetaImport, type MetaTarget } from '@/lib/meta-import';
 import { startContactsImport, useContactsImport } from '@/lib/scoring';
 
 // Meta "Download Your Information" landing pages (Accounts Center). Opening these in the browser
@@ -54,10 +54,10 @@ export default function ConnectSources() {
     const prev = prevMetaStatus.current;
     prevMetaStatus.current = meta.status;
     if (prev === 'running' && meta.status === 'done') {
-      const total = meta.imported + meta.updated;
-      showSuccessToast(total > 0 ? `Sorted ${total} people from your messages` : 'Import complete');
+      // HTML archives (Meta's default) append a non-blocking "re-request JSON" nudge; JSON: none.
+      showSuccessToast(metaImportToast(meta));
     }
-  }, [meta.status, meta.imported, meta.updated]);
+  }, [meta]);
 
   const metaBusy = (target: MetaTarget) => meta.target === target && meta.status === 'running';
   const metaMessage = (target: MetaTarget): string | undefined => {
