@@ -737,8 +737,8 @@ export default function Today() {
                       />
                       <Muted
                         style={styles.mergedBirthdayHint}
-                        accessibilityLabel="Missing a birthday? Use Dunbar Assistant to reach out.">
-                        {'Missing a birthday \uD83C\uDF82\nUse Assistant to reach out \u2026'}
+                        accessibilityLabel="Missing a birthday, phone number or mailing address? Use Dunbar Assistant to reach out and fill in the blanks. It sends a secure link where they can share the missing details, then updates their contact for you automatically.">
+                        {'Missing a birthday, phone number or mailing address?\nUse Dunbar Assistant to reach out and fill in the blanks — it sends a secure link where they can share the missing details, then updates their contact for you automatically.'}
                       </Muted>
                       <Button
                         label="Use Dunbar Assistant"
@@ -855,7 +855,8 @@ const makeStyles = (c: Palette) =>
       alignSelf: 'stretch',
     },
     mergedBirthdayHint: {
-      // Separate the birthday section from the primary CTA above it.
+      // Separate the assistant section from the primary CTA above it; centered
+      // with a comfortable line height so the multi-line explanation wraps cleanly.
       marginTop: Spacing.xl,
       textAlign: 'center',
       fontSize: 13,
