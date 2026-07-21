@@ -13,8 +13,11 @@ import {
   infoAnswerUpdates,
   classifyImportedTouchpointRepair,
   getPersonDebugInfo,
+  IMPORT_RUN_STAMP_EPSILON_MS,
   IMPORT_STAMP_ANCHOR_WINDOW_MS,
   importedTouchpointId,
+  isRealImportContactDate,
+  isUnverifiedContactImportAnchor,
   isSkipTouchpoint,
   isSocialSource,
   mergeContactAnchor,
@@ -694,6 +697,88 @@ describe('classifyImportedTouchpointRepair (anchor = real interaction date, neve
 
     expect(firstPass).toBe('redate');
     expect(secondPass).toBe('keep');
+  });
+});
+
+describe('isRealImportContactDate (never anchor to the import run / a future date)', () => {
+  const NOW = 1_700_000_000_000;
+
+  it('should accept a genuine past message date (older than the run epsilon)', () => {
+    const real = isRealImportContactDate(NOW - 90 * 24 * 60 * 60 * 1000, NOW);
+
+    expect(real).toBe(true);
+  });
+
+  it('should REJECT a date equal to the import run moment (the export stamp, e.g. William)', () => {
+    const real = isRealImportContactDate(NOW, NOW);
+
+    expect(real).toBe(false);
+  });
+
+  it('should REJECT a date within the run-stamp epsilon just before now (clock skew / latency)', () => {
+    const real = isRealImportContactDate(NOW - (IMPORT_RUN_STAMP_EPSILON_MS - 1), NOW);
+
+    expect(real).toBe(false);
+  });
+
+  it('should REJECT a future date outright', () => {
+    const real = isRealImportContactDate(NOW + 60_000, NOW);
+
+    expect(real).toBe(false);
+  });
+
+  it('should REJECT a missing / non-positive timestamp', () => {
+    const zero = isRealImportContactDate(0, NOW);
+
+    expect(zero).toBe(false);
+  });
+
+  it('should accept a date exactly at the epsilon boundary in the past', () => {
+    const real = isRealImportContactDate(NOW - IMPORT_RUN_STAMP_EPSILON_MS, NOW);
+
+    expect(real).toBe(true);
+  });
+});
+
+describe('isUnverifiedContactImportAnchor (re-import stamp the createdAt window misses)', () => {
+  it("should demote William's shape: a real-flagged contacts row backed only by the import touchpoint", () => {
+    const unverified = isUnverifiedContactImportAnchor({
+      contactAnchorReal: 1,
+      source: 'contacts',
+      hasGenuineTouchpoint: false,
+    });
+
+    expect(unverified).toBe(true);
+  });
+
+  it('should NOT demote a contacts row corroborated by a genuine interaction touchpoint', () => {
+    const unverified = isUnverifiedContactImportAnchor({
+      contactAnchorReal: 1,
+      source: 'contacts',
+      hasGenuineTouchpoint: true,
+    });
+
+    expect(unverified).toBe(false);
+  });
+
+  it('should NOT demote a genuine social/messages-origin row (source is not contacts)', () => {
+    const unverified = isUnverifiedContactImportAnchor({
+      contactAnchorReal: 1,
+      source: 'import',
+      hasGenuineTouchpoint: false,
+    });
+
+    expect(unverified).toBe(false);
+  });
+
+  it('should NOT demote a placeholder contacts row (already not a real anchor)', () => {
+    const unverified = isUnverifiedContactImportAnchor({
+      contactAnchorReal: 0,
+      source: 'contacts',
+      hasGenuineTouchpoint: false,
+    });
+
+    expect(unverified).toBe(false);
   });
 });
 

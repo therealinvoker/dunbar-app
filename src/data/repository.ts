@@ -2114,7 +2114,17 @@ export async function importSpreadsheetPeople(
     const chunk = prepared.slice(start, start + IMPORT_TX_CHUNK);
     rawDb.withTransactionSync(() => {
       for (const p of chunk) {
-        const hasLastContact = p.lastContactAt !== undefined;
+        // Anchor ONLY to a real past-message date. A supplied date at/after the
+        // import run moment (`now`) is the export/run stamp — not a message — so
+        // it must never promote the row to a real contact (see William Mainguy:
+        // a device contact whose messages import stamped the export second).
+        // `realDate` is undefined for a run-stamp / future / missing date, which
+        // makes the row behave exactly like a date-less placeholder re-import.
+        const realDate =
+          p.lastContactAt !== undefined && isRealImportContactDate(p.lastContactAt, now)
+            ? p.lastContactAt
+            : undefined;
+        const hasLastContact = realDate !== undefined;
         const existing = existingById.get(p.id);
         if (existing) {
           // Re-import / multi-source safe: keep the strongest message signal
@@ -2136,7 +2146,7 @@ export async function importSpreadsheetPeople(
             {
               // A date-less re-import carries no anchor of its own — feed the
               // existing stamp back so it can only ever preserve, never inject.
-              lastContactAt: hasLastContact ? (p.lastContactAt as number) : existing.lastContactAt,
+              lastContactAt: hasLastContact ? (realDate as number) : existing.lastContactAt,
               contactAnchorReal: incomingReal,
               anchorPhaseZero: incomingReal,
             },
@@ -2226,7 +2236,7 @@ export async function importSpreadsheetPeople(
           continue;
         }
 
-        const insertLastContact = hasLastContact ? (p.lastContactAt as number) : now;
+        const insertLastContact = hasLastContact ? (realDate as number) : now;
         // Real when the row supplied a contact date; otherwise a placeholder.
         const insertAnchorReal = hasLastContact ? 1 : 0;
         database
@@ -4053,6 +4063,30 @@ const NON_REAL_TOUCHPOINT_SOURCES = [SKIP_TOUCHPOINT_SOURCE, 'seed'] as const;
 export const IMPORT_STAMP_ANCHOR_WINDOW_MS = 2 * DAY_MS;
 
 /**
+ * How close to the import RUN moment (`now`) a supplied "last contacted" date
+ * may sit before we treat it as the export/run stamp rather than a real message.
+ * A genuine most-recent-message timestamp is always comfortably in the past; the
+ * macOS Messages helper (and any export) can instead write the export instant,
+ * which arrives at/just-before `now`. William Mainguy's row is the tell: a device
+ * contact whose messages import stamped `lastContactAt` = the export second, not
+ * a real text. 5 minutes absorbs Mac↔phone clock skew + fetch/parse latency while
+ * only ever rejecting a message sent in the literal last few minutes (which the
+ * next real interaction re-anchors anyway).
+ */
+export const IMPORT_RUN_STAMP_EPSILON_MS = 5 * 60 * 1000;
+
+/**
+ * True when an imported `lastContactAt` is a plausible REAL past-interaction date
+ * — strictly in the past by at least `IMPORT_RUN_STAMP_EPSILON_MS` and never in
+ * the future. A date at/after ~`now` is the import/export run stamp, not a
+ * message, so it must NOT promote a row to `contactAnchorReal = 1`. Pure, so the
+ * import path and tests share it. See `importSpreadsheetPeople`.
+ */
+export function isRealImportContactDate(lastContactAt: number, now: number): boolean {
+  return lastContactAt > 0 && lastContactAt <= now - IMPORT_RUN_STAMP_EPSILON_MS;
+}
+
+/**
  * Pure decision for `repairImportStampAnchors`: which real-flagged people are
  * actually stranded on a placeholder import stamp and must be flipped back to a
  * placeholder anchor. A row qualifies when ALL hold:
@@ -4270,6 +4304,30 @@ export function classifyImportedTouchpointRepair(
 }
 
 /**
+ * Second, RE-IMPORT-aware demote rule for `reconcileImportedTouchpoints`. The
+ * `classifyImportedTouchpointRepair` window compares `lastContactAt` to
+ * `createdAt`, which the identity merge defeats: a messages/social row stamped at
+ * the import RUN (`imp_…`, createdAt = run) is folded into a device `contacts`
+ * survivor that KEEPS its old `createdAt`, so the run-stamp anchor sits weeks
+ * from `createdAt` and evades the window (exactly William Mainguy's row).
+ *
+ * A `source = 'contacts'` person has no interaction date of its own — its
+ * `contactAnchorReal = 1` can only have come from such a merge. When the ONLY
+ * evidence for that anchor is the synthetic `import` touchpoint (no genuine
+ * message/call/meeting/email touchpoint corroborates it), the "real" date is an
+ * unverifiable import artifact, so demote it to a placeholder and it resurfaces
+ * as due. Genuine social/messages-origin rows (`source` ≠ 'contacts') and anyone
+ * with a real logged interaction are left untouched.
+ */
+export function isUnverifiedContactImportAnchor(row: {
+  contactAnchorReal: number;
+  source: string;
+  hasGenuineTouchpoint: boolean;
+}): boolean {
+  return row.contactAnchorReal === 1 && row.source === 'contacts' && !row.hasGenuineTouchpoint;
+}
+
+/**
  * One-time, idempotent reconciliation for `import` touchpoints, enforcing that an
  * imported contact's anchor is a REAL interaction date (never the import moment)
  * and that the surfaced touchpoint's date always equals `lastContactAt`. Mirrors
@@ -4283,7 +4341,10 @@ export function classifyImportedTouchpointRepair(
  *   - `delete-orphan`: delete the touchpoint (person already a placeholder).
  *   - `redate`: move the touchpoint's `occurredAt` onto `lastContactAt`.
  *   - `keep`: no-op.
- * Returns the number of touchpoints changed (deleted or re-dated).
+ * Additionally applies `isUnverifiedContactImportAnchor`: a `source = 'contacts'`
+ * person whose real anchor rests solely on this synthetic import touchpoint (no
+ * genuine interaction touchpoint) is a re-import stamp the createdAt window can't
+ * see — demote it too. Returns the number of touchpoints changed.
  */
 export function reconcileImportedTouchpoints(): number {
   if (!db) return 0;
@@ -4298,12 +4359,30 @@ export function reconcileImportedTouchpoints(): number {
       contactAnchorReal: schema.people.contactAnchorReal,
       lastContactAt: schema.people.lastContactAt,
       createdAt: schema.people.createdAt,
+      source: schema.people.source,
     })
     .from(schema.touchpoints)
     .innerJoin(schema.people, eq(schema.touchpoints.personId, schema.people.id))
     .where(eq(schema.touchpoints.source, IMPORT_TOUCHPOINT_SOURCE))
     .all();
   if (rows.length === 0) return 0;
+
+  // People with a GENUINE interaction touchpoint (a real message/call/meeting/
+  // email — anything that isn't the synthetic `import` row or a neutral
+  // skip/seed). Their real anchor is corroborated, so it's never demoted below.
+  const genuineTouchpointPersonIds = new Set(
+    database
+      .selectDistinct({ personId: schema.touchpoints.personId })
+      .from(schema.touchpoints)
+      .where(
+        notInArray(schema.touchpoints.source, [
+          IMPORT_TOUCHPOINT_SOURCE,
+          ...NON_REAL_TOUCHPOINT_SOURCES,
+        ]),
+      )
+      .all()
+      .map((r) => r.personId),
+  );
 
   const toDeleteTouchpointIds: string[] = [];
   const toDemotePersonIds: string[] = [];
@@ -4318,7 +4397,15 @@ export function reconcileImportedTouchpoints(): number {
       },
       IMPORT_STAMP_ANCHOR_WINDOW_MS,
     );
-    if (action === 'demote') {
+    // A device-contact anchor resting solely on the synthetic import touchpoint
+    // is an unverifiable re-import stamp (the merge hid it from the createdAt
+    // window) — demote it too.
+    const unverifiedContact = isUnverifiedContactImportAnchor({
+      contactAnchorReal: r.contactAnchorReal,
+      source: r.source,
+      hasGenuineTouchpoint: genuineTouchpointPersonIds.has(r.personId),
+    });
+    if (action === 'demote' || unverifiedContact) {
       toDeleteTouchpointIds.push(r.touchpointId);
       toDemotePersonIds.push(r.personId);
     } else if (action === 'delete-orphan') {
