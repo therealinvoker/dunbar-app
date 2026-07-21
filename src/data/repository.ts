@@ -131,6 +131,64 @@ const CHANNEL_MAP: Record<Channel, ChannelMeta> = {
 export const SKIP_TOUCHPOINT_KIND = 'Skipped' as const;
 export const SKIP_TOUCHPOINT_SOURCE = 'skip' as const;
 
+/**
+ * The neutral touchpoint that records a person's imported last-contact date.
+ * Written ONLY when an import (`importSpreadsheetPeople`) resolved a REAL
+ * last-message/last-contact timestamp — never fabricated for a date-less
+ * placeholder — and dated at THAT timestamp, not the import moment. It exists so
+ * the person's timeline always explains why the card reads "Last connected Nd
+ * ago"; like a Skip it is a marker, not a logged reach-out, so it bumps NO rep
+ * counter (reps are stored columns only `addTouchpoint` touches) and is excluded
+ * from the engagement stats (reach-outs this week, top interactions) by its
+ * `import` source. `kind: 'Imported'` (never `'Met up'`) keeps it out of the
+ * in-person meeting count too. One row per person (`import_<id>`) so re-imports
+ * and the one-time backfill upsert the same row instead of duplicating.
+ */
+export const IMPORT_TOUCHPOINT_KIND = 'Imported' as const;
+export const IMPORT_TOUCHPOINT_SOURCE = 'import' as const;
+/** Human blurb for the imported touchpoint's `detail` (channel unknown for old rows). */
+export const IMPORT_TOUCHPOINT_DETAIL = 'from your history';
+
+/** Deterministic id for a person's single imported last-contact touchpoint. */
+export function importedTouchpointId(personId: string): string {
+  return `import_${personId}`;
+}
+
+/**
+ * Upsert the single neutral "Imported" touchpoint that records a person's real
+ * last-contact date. Idempotent via the deterministic `import_<id>` primary key:
+ * a re-import (or a re-run of the backfill) advances `occurredAt` in place, it
+ * never inserts a second row. Callers must only invoke this when a REAL date was
+ * resolved — never for a date-less placeholder.
+ */
+function writeImportedTouchpoint(
+  database: NonNullable<typeof db>,
+  personId: string,
+  occurredAt: number,
+): void {
+  database
+    .insert(schema.touchpoints)
+    .values({
+      id: importedTouchpointId(personId),
+      personId,
+      kind: IMPORT_TOUCHPOINT_KIND,
+      detail: IMPORT_TOUCHPOINT_DETAIL,
+      occurredAt,
+      source: IMPORT_TOUCHPOINT_SOURCE,
+    })
+    .onConflictDoUpdate({ target: schema.touchpoints.id, set: { occurredAt } })
+    .run();
+}
+
+/**
+ * Neutral touchpoint sources that are NOT logged reach-outs, so every engagement
+ * stat (reach-outs this week, top-10 interactions) filters them out by `source`:
+ * a `skip` (rhythm reset only) and an `import` (a persisted last-contact date
+ * shown for context, not a fresh interaction the user just made). Excluding
+ * `import` keeps the one-time backfill from retroactively spiking those stats.
+ */
+const ENGAGEMENT_EXCLUDED_SOURCES = [SKIP_TOUCHPOINT_SOURCE, IMPORT_TOUCHPOINT_SOURCE] as const;
+
 /** True for the neutral Skip touchpoint — the one excluded from all engagement stats. */
 export function isSkipTouchpoint(source: string): boolean {
   return source === SKIP_TOUCHPOINT_SOURCE;
@@ -1434,15 +1492,16 @@ export async function getInsights(): Promise<InsightsData> {
   const yearStart = new Date(new Date(now).getFullYear(), 0, 1).getTime();
   const people = (await listPeople()) ?? [];
 
-  // Reach-outs this week: real touchpoints only. Neutral Skip touchpoints reset
-  // the clock but are NOT reach-outs, so exclude the `skip` source here.
+  // Reach-outs this week: real touchpoints only. Neutral Skip / Imported
+  // touchpoints reset or explain the anchor but are NOT reach-outs, so exclude
+  // both those sources here.
   const reachOuts = db
     .select({ c: count() })
     .from(schema.touchpoints)
     .where(
       and(
         gte(schema.touchpoints.occurredAt, weekAgo),
-        ne(schema.touchpoints.source, SKIP_TOUCHPOINT_SOURCE),
+        notInArray(schema.touchpoints.source, [...ENGAGEMENT_EXCLUDED_SOURCES]),
       ),
     )
     .get();
@@ -1478,9 +1537,10 @@ export async function getInsights(): Promise<InsightsData> {
 /**
  * The raw rows the "Top 10 friend interactions by year" helper needs: every
  * real interaction touchpoint (person + when) plus the metadata to render a
- * ranked row. The neutral `Skipped` touchpoint resets the rhythm anchor but is
- * NOT an interaction, so the `skip` source is excluded here (matching every
- * other engagement query); all other sources (seed, manual, calendar) count.
+ * ranked row. The neutral `Skipped` (rhythm reset) and `Imported` (a persisted
+ * last-contact date shown for context) touchpoints are NOT interactions, so the
+ * `skip` and `import` sources are excluded here (matching every other
+ * engagement query); all other sources (seed, manual, calendar) count.
  * Only non-hidden people are returned, so hidden/deleted contacts drop out of
  * the ranking. Aggregation (bucket by year, count, rank, top-10) lives in the
  * pure `computeTopInteractionsByYear` helper — this only fetches.
@@ -1498,7 +1558,7 @@ export async function listInteractionsByYearData(): Promise<InteractionYearData>
       occurredAt: schema.touchpoints.occurredAt,
     })
     .from(schema.touchpoints)
-    .where(ne(schema.touchpoints.source, SKIP_TOUCHPOINT_SOURCE))
+    .where(notInArray(schema.touchpoints.source, [...ENGAGEMENT_EXCLUDED_SOURCES]))
     .all();
   const peopleRows = db
     .select({
@@ -2156,6 +2216,13 @@ export async function importSpreadsheetPeople(
             });
             updated += 1;
           }
+          // Durable invariant: when THIS import resolved a REAL last-contact date
+          // (a placeholder re-import supplies none and must stay date-less), the
+          // person reads "Last connected" — so persist that date as a neutral
+          // Imported touchpoint dated at the resolved anchor (`nextLastContact`),
+          // never the import moment. Idempotent upsert, so re-imports refresh the
+          // one row instead of stacking duplicates.
+          if (hasLastContact) writeImportedTouchpoint(database, p.id, nextLastContact);
           continue;
         }
 
@@ -2206,6 +2273,10 @@ export async function importSpreadsheetPeople(
           birthdayDay: p.birthday?.day ?? null,
           birthdayYear: p.birthday?.year ?? null,
         });
+        // A real-dated import (`insertAnchorReal === 1`) reads "Last connected"
+        // — persist that date as a neutral Imported touchpoint so the timeline
+        // is never empty for it. A placeholder ("Added") import writes nothing.
+        if (hasLastContact) writeImportedTouchpoint(database, p.id, insertLastContact);
         // Re-hide a permanently-removed person the moment they're re-imported —
         // only on a strong phone/email match, never a bare shared name.
         if (anyStrongKeySuppressed(suppressed, { name: p.name, email: p.email, phone: p.phone })) {
@@ -4080,6 +4151,85 @@ export function repairImportStampAnchors(): number {
   console.log(`[dunbar] repaired ${toFix.length} import-stamp last-contact anchors`);
   bumpVersion();
   return toFix.length;
+}
+
+/**
+ * Pure decision for `backfillImportedContactTouchpoints`: which real-anchored
+ * people need a synthesized imported touchpoint. A row qualifies when it is
+ * flagged real (in `realAnchorIds` — it reads "Last connected") AND has ZERO
+ * touchpoints of any source (`personIdsWithAnyTouchpoint` excludes it). Anyone
+ * who already has a touchpoint is left alone, which is also the idempotency
+ * gate: once backfilled, a row has ≥1 touchpoint and never qualifies again.
+ * De-duplicated, first-seen order.
+ */
+export function selectImportedTouchpointBackfillIds(
+  realAnchorIds: readonly string[],
+  personIdsWithAnyTouchpoint: readonly string[],
+): string[] {
+  const hasTouchpoint = new Set(personIdsWithAnyTouchpoint);
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const id of realAnchorIds) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    if (hasTouchpoint.has(id)) continue; // already has a timeline entry → leave alone
+    out.push(id);
+  }
+  return out;
+}
+
+/**
+ * One-time, idempotent backfill for installs stranded by pre-fix imports, which
+ * set a REAL last-contact date (`contactAnchorReal = 1`, so the card reads "Last
+ * connected Nd ago") WITHOUT writing any touchpoint — leaving the timeline empty
+ * and confusing ("Last connected …" over "No touchpoints yet"). Runs AFTER
+ * `repairImportStampAnchors` in init, so rows that were actually mislabeled
+ * import stamps have already been demoted to placeholders and drop out of the
+ * `contactAnchorReal = 1` candidate set here — only genuinely-dated real anchors
+ * with an empty timeline remain.
+ *
+ * Repair: insert exactly ONE neutral `Imported` touchpoint dated at the person's
+ * `lastContactAt` (the only thing we reliably know for an old row is the date,
+ * not the channel). Idempotent two ways: the candidate filter skips anyone who
+ * already has a touchpoint, and `writeImportedTouchpoint` upserts a deterministic
+ * `import_<id>` row — so a re-run can neither double-insert nor duplicate.
+ * Returns the number of rows backfilled.
+ */
+export function backfillImportedContactTouchpoints(): number {
+  if (!db) return 0;
+  const database = db;
+
+  // Candidate set: real-anchored people (read "Last connected") + their date.
+  const candidates = database
+    .select({ id: schema.people.id, lastContactAt: schema.people.lastContactAt })
+    .from(schema.people)
+    .where(eq(schema.people.contactAnchorReal, 1))
+    .all();
+  if (candidates.length === 0) return 0;
+
+  // Everyone who already has ≥1 touchpoint of ANY source — the no-double-insert
+  // guard: we only backfill rows whose timeline is genuinely empty.
+  const withTouchpoint = database
+    .selectDistinct({ personId: schema.touchpoints.personId })
+    .from(schema.touchpoints)
+    .all()
+    .map((r) => r.personId);
+
+  const toFill = selectImportedTouchpointBackfillIds(
+    candidates.map((c) => c.id),
+    withTouchpoint,
+  );
+  if (toFill.length === 0) return 0;
+
+  const dateById = new Map(candidates.map((c) => [c.id, c.lastContactAt]));
+  for (const id of toFill) {
+    const occurredAt = dateById.get(id);
+    if (occurredAt === undefined) continue;
+    writeImportedTouchpoint(database, id, occurredAt);
+  }
+  console.log(`[dunbar] backfilled ${toFill.length} imported last-contact touchpoints`);
+  bumpVersion();
+  return toFill.length;
 }
 
 /** How many people currently originate from the calendar import. */

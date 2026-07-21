@@ -313,6 +313,37 @@ describe('PersonDetail touchpoints', () => {
     expect(hasText(tree, 'Met up')).toBe(true);
   });
 
+  it('should render a persisted imported last-contact date as a dated "Imported" entry', () => {
+    mockPerson.touchpoints = [
+      { id: 'ti', kind: 'Imported', detail: 'from your history', daysAgo: 90, whenLabel: '3mo ago', source: 'import' },
+    ];
+
+    const tree = render();
+
+    const showsImported = hasText(tree, 'Imported');
+    const showsWhen = hasText(tree, '3mo ago');
+    const showsEmptyState = hasText(tree, 'No touchpoints yet');
+
+    expect(showsImported).toBe(true);
+    expect(showsWhen).toBe(true);
+    expect(showsEmptyState).toBe(false);
+  });
+
+  it('should NOT count an imported touchpoint as a text/call/in-person in the counters', () => {
+    mockPerson.reps = { texts: 0, calls: 0, inPerson: 0 };
+    mockPerson.touchpoints = [
+      { id: 'ti', kind: 'Imported', detail: 'from your history', daysAgo: 90, whenLabel: '3mo ago', source: 'import' },
+    ];
+
+    const tree = render();
+
+    const counters = repValues(tree);
+    const showsImported = hasText(tree, 'Imported');
+
+    expect(showsImported).toBe(true);
+    expect(counters).toEqual(['0', '0', '0']);
+  });
+
   it('should surface the anchoring contact (not an empty state) when it reads "Last connected" but has no touchpoint row', () => {
     // Invariant: a real anchor set without a touchpoint row (e.g. a
     // Messages/social import folding in a most-recent-message date) must never

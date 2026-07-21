@@ -12,12 +12,14 @@ import {
   infoAnswerUpdatedPatch,
   infoAnswerUpdates,
   IMPORT_STAMP_ANCHOR_WINDOW_MS,
+  importedTouchpointId,
   isSkipTouchpoint,
   isSocialSource,
   mergeContactAnchor,
   newSuppressionKeys,
   planCalendarPeopleRemoval,
   rowToPerson,
+  selectImportedTouchpointBackfillIds,
   selectImportStampAnchorRepairIds,
   selectSkipMasqueradeCorrectionIds,
   setPersonPhoto,
@@ -595,6 +597,52 @@ describe('selectImportStampAnchorRepairIds (one-time stranded-anchor repair)', (
     );
 
     expect(toFix).toEqual(['a']);
+  });
+});
+
+describe('selectImportedTouchpointBackfillIds (one-time imported-touchpoint backfill)', () => {
+  it('should backfill a real-anchored person with no touchpoints', () => {
+    const toFill = selectImportedTouchpointBackfillIds(['a'], []);
+
+    expect(toFill).toEqual(['a']);
+  });
+
+  it('should never touch a real-anchored person who already has a touchpoint', () => {
+    const toFill = selectImportedTouchpointBackfillIds(['a', 'b'], ['b']);
+
+    expect(toFill).toEqual(['a']);
+  });
+
+  it('should be idempotent: once backfilled (now has a touchpoint) a re-run is a no-op', () => {
+    const firstPass = selectImportedTouchpointBackfillIds(['a'], []);
+    // After the first pass inserts `import_a`, `a` now has a touchpoint, so the
+    // next launch sees it in the "already has a touchpoint" set and skips it.
+    const secondPass = selectImportedTouchpointBackfillIds(['a'], ['a']);
+
+    expect(firstPass).toEqual(['a']);
+    expect(secondPass).toEqual([]);
+  });
+
+  it('should de-duplicate repeated real-anchor ids', () => {
+    const toFill = selectImportedTouchpointBackfillIds(['a', 'a', 'a'], []);
+
+    expect(toFill).toEqual(['a']);
+  });
+
+  it('should return nothing when there are no real-anchored people', () => {
+    const toFill = selectImportedTouchpointBackfillIds([], ['a']);
+
+    expect(toFill).toEqual([]);
+  });
+});
+
+describe('importedTouchpointId', () => {
+  it('should build a stable per-person id so re-imports/backfill upsert one row', () => {
+    const first = importedTouchpointId('person-123');
+    const second = importedTouchpointId('person-123');
+
+    expect(first).toBe('import_person-123');
+    expect(second).toBe(first);
   });
 });
 

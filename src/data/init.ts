@@ -4,6 +4,7 @@ import {
   backfillCalendarDottedNames,
   backfillEmailBrackets,
   backfillEmbeddedEmails,
+  backfillImportedContactTouchpoints,
   correctSkipMasqueradeAnchors,
   deleteNumericOnlyNamePeople,
   repairImportStampAnchors,
@@ -56,6 +57,12 @@ export function initDatabaseSync(): void {
   // anchored at their add date so they read "Added Nd ago" and re-enter the
   // rhythm. Idempotent — repaired rows drop out, so later launches no-op.
   repairImportStampAnchors();
+  // Fix installs where a real-dated import set "Last connected" WITHOUT writing
+  // a touchpoint — leaving the timeline empty. Runs AFTER the import-stamp
+  // repair (so demoted placeholders are excluded) and inserts one neutral dated
+  // "Imported" touchpoint per genuinely-dated, timeline-empty real anchor.
+  // Idempotent — backfilled rows gain a touchpoint and drop out next launch.
+  backfillImportedContactTouchpoints();
   loadThemePrefSync();
   loadCircleThemeSync();
   loadNameOrderSync();

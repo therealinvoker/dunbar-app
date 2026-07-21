@@ -41,17 +41,21 @@ export type InfoRequest = {
 export type Channel = 'text' | 'call' | 'email' | 'plan' | 'voice';
 
 /** Origin of a touchpoint row (mirrors the `touchpoints.source` column). */
-export type TouchpointSource = 'seed' | 'manual' | 'calendar' | 'skip';
+export type TouchpointSource = 'seed' | 'manual' | 'calendar' | 'skip' | 'import';
 
 export type Touchpoint = {
   id: string;
   /**
    * `Skipped` is a NEUTRAL, non-engagement touchpoint written by a Today-deck
    * Skip: it only resets the rhythm anchor and is excluded from every stat,
-   * rep counter, and the visible history/timeline (see `recordSkip`). All other
-   * kinds are real reach-outs / meet-ups.
+   * rep counter, and the visible history/timeline (see `recordSkip`). `Imported`
+   * is likewise NEUTRAL — it records the real last-contact/last-message date an
+   * import resolved (so the timeline explains why the card reads "Last
+   * connected") but bumps no rep counter and is excluded from the engagement
+   * stats (see the `import` source). All other kinds are real reach-outs /
+   * meet-ups.
    */
-  kind: 'Texted' | 'Phone call' | 'Met up' | 'Voice note' | 'Email' | 'Skipped';
+  kind: 'Texted' | 'Phone call' | 'Met up' | 'Voice note' | 'Email' | 'Skipped' | 'Imported';
   detail: string;
   /** Days ago since last contact, for display + sorting */
   daysAgo: number;
