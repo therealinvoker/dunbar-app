@@ -4361,6 +4361,102 @@ export function reconcileImportedTouchpoints(): number {
   return changed;
 }
 
+/** One raw touchpoint row for the temporary person diagnostic (no source hidden). */
+export type PersonDebugTouchpoint = {
+  id: string;
+  source: string;
+  kind: string;
+  occurredAt: number;
+};
+
+/** Raw stored state for the temporary person diagnostic (see `getPersonDebugInfo`). */
+export type PersonDebugInfo = {
+  id: string;
+  createdAt: number;
+  lastContactAt: number;
+  contactAnchorReal: number;
+  anchorPhaseZero: number;
+  messageCount: number;
+  circle: string;
+  cadence: string;
+  source: string;
+  touchpoints: PersonDebugTouchpoint[];
+  touchpointCount: number;
+  /** |lastContactAt - createdAt| in ms — exactly what the demote migration compares. */
+  createdVsLastContactDeltaMs: number;
+  /** the same delta expressed in (unfloored) days, for eyeballing precision. */
+  createdVsLastContactDeltaDays: number;
+  demoteWindowMs: number;
+  demoteWindowDays: number;
+  /** Whether `reconcileImportedTouchpoints`/`repairImportStampAnchors` would demote on these values. */
+  demoteRuleWouldFire: boolean;
+};
+
+/**
+ * TEMPORARY DIAGNOSTIC — remove once the imported-anchor investigation is done.
+ * Reads a single person's RAW stored row (anchor fields) plus EVERY touchpoint
+ * (no source hidden), and computes the exact delta the demote migration compares
+ * (`|lastContactAt - createdAt|`) together with whether that demote rule WOULD
+ * fire on the stored values. Synchronous (the SQLite driver is sync); returns
+ * null with no db (web / tests) or when the person isn't found. Pure read — never
+ * mutates.
+ */
+export function getPersonDebugInfo(id: string): PersonDebugInfo | null {
+  if (!db) return null;
+  const database = db;
+  const row = database
+    .select({
+      id: schema.people.id,
+      createdAt: schema.people.createdAt,
+      lastContactAt: schema.people.lastContactAt,
+      contactAnchorReal: schema.people.contactAnchorReal,
+      anchorPhaseZero: schema.people.anchorPhaseZero,
+      messageCount: schema.people.messageCount,
+      circle: schema.people.circle,
+      cadence: schema.people.cadence,
+      source: schema.people.source,
+    })
+    .from(schema.people)
+    .where(eq(schema.people.id, id))
+    .get();
+  if (!row) return null;
+  const tps = database
+    .select({
+      id: schema.touchpoints.id,
+      source: schema.touchpoints.source,
+      kind: schema.touchpoints.kind,
+      occurredAt: schema.touchpoints.occurredAt,
+    })
+    .from(schema.touchpoints)
+    .where(eq(schema.touchpoints.personId, id))
+    .all();
+  const deltaMs = Math.abs(row.lastContactAt - row.createdAt);
+  return {
+    id: row.id,
+    createdAt: row.createdAt,
+    lastContactAt: row.lastContactAt,
+    contactAnchorReal: row.contactAnchorReal,
+    anchorPhaseZero: row.anchorPhaseZero,
+    messageCount: row.messageCount,
+    circle: row.circle,
+    cadence: row.cadence,
+    source: row.source,
+    touchpoints: tps.map((t) => ({
+      id: t.id,
+      source: t.source,
+      kind: t.kind,
+      occurredAt: t.occurredAt,
+    })),
+    touchpointCount: tps.length,
+    createdVsLastContactDeltaMs: deltaMs,
+    createdVsLastContactDeltaDays: deltaMs / DAY_MS,
+    demoteWindowMs: IMPORT_STAMP_ANCHOR_WINDOW_MS,
+    demoteWindowDays: IMPORT_STAMP_ANCHOR_WINDOW_MS / DAY_MS,
+    demoteRuleWouldFire:
+      row.contactAnchorReal === 1 && deltaMs <= IMPORT_STAMP_ANCHOR_WINDOW_MS,
+  };
+}
+
 /** How many people currently originate from the calendar import. */
 export async function countCalendarPeople(): Promise<number> {
   if (!db) return 0;

@@ -12,6 +12,7 @@ import {
   infoAnswerUpdatedPatch,
   infoAnswerUpdates,
   classifyImportedTouchpointRepair,
+  getPersonDebugInfo,
   IMPORT_STAMP_ANCHOR_WINDOW_MS,
   importedTouchpointId,
   isSkipTouchpoint,
@@ -693,6 +694,15 @@ describe('classifyImportedTouchpointRepair (anchor = real interaction date, neve
 
     expect(firstPass).toBe('redate');
     expect(secondPass).toBe('keep');
+  });
+});
+
+// TEMPORARY diagnostic — remove alongside the debug panel.
+describe('getPersonDebugInfo', () => {
+  it('should return null when there is no database (web / test env)', () => {
+    const info = getPersonDebugInfo('anyone');
+
+    expect(info).toBeNull();
   });
 });
 
