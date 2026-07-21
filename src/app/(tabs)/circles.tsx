@@ -38,6 +38,7 @@ import { ContactSelectionBar } from '@/components/ContactSelectionBar';
 import { RhythmPicker } from '@/components/RhythmPicker';
 import { CirclesDiagram } from '@/components/CirclesDiagram';
 import { CirclesWatermark } from '@/components/CirclesWatermark';
+import { SwipeGrabber } from '@/components/SwipeGrabber';
 import { Body, Display, Muted, Title } from '@/components/Text';
 import {
   BrightDarkColors,
@@ -1518,6 +1519,23 @@ export default function Circles() {
             })}
           </Animated.View>
         </GestureDetector>
+        {/* Decorative vertical grabbers on BOTH column edges, centered over the
+            list area, hinting the whole circle/column can be swiped left/right
+            to move between circles. They sit in the edge-swipe gutters (the same
+            `edgeWidth` the cards inset by) so they never sit over a card, and
+            render `pointerEvents="none"` so they don't steal the paging swipe or
+            a card tap. Purely decorative — hidden from screen readers. */}
+        <View
+          style={[styles.columnGrabber, styles.columnGrabberLeft, { width: edgeWidth }]}
+          pointerEvents="none">
+          <SwipeGrabber />
+        </View>
+        <View
+          style={[styles.columnGrabber, styles.columnGrabberRight, { width: edgeWidth }]}
+          pointerEvents="none">
+          <SwipeGrabber />
+        </View>
+
         {/* Invisible edge hit zones over the list area (below the page header).
             Sit above the FlatList in z-order so near-edge horizontal swipes page
             the carousel instead of dragging a card. Cards are inset by the same
@@ -2027,6 +2045,7 @@ const CircleContactCard = memo(function CircleContactCard({
 }: CardProps) {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
+  const isDark = useIsDark();
   const circleColors = useCircleColors();
   const displayName = useDisplayName();
   // Bind this card's delete to the shared gesture's surface-agnostic callback.
@@ -2125,7 +2144,17 @@ const CircleContactCard = memo(function CircleContactCard({
       ) : null}
 
       <GestureDetector gesture={pan}>
-        <Animated.View style={[styles.card, selectionMode && selected && styles.cardSelected, cardStyle]}>
+        <Animated.View
+          style={[
+            styles.card,
+            // Light mode only: the cream page bg and near-white card surface sit
+            // almost on top of each other, so lift the card with a stronger
+            // border + soft shadow. Dark mode already has clear surface/bg
+            // contrast and shadows read as noise there, so it's left untouched.
+            !isDark && styles.cardLight,
+            selectionMode && selected && styles.cardSelected,
+            cardStyle,
+          ]}>
           <Pressable
             style={styles.cardInner}
             onPress={() => (selectionMode ? onToggle(person.id) : onOpen(person))}
@@ -2174,6 +2203,12 @@ const CircleContactCard = memo(function CircleContactCard({
                 <Text style={styles.updatedBadgeText}>Updated</Text>
               </View>
             ) : null}
+            {/* Decorative right-edge grabber hinting the card itself can be
+                swiped to move it between circles. In-flow as the row's trailing
+                item so it reserves its own space (name ellipsizes before it) and
+                never overlaps content; `pointerEvents="none"` keeps the swipe
+                gesture / tap untouched. */}
+            <SwipeGrabber style={styles.cardGrabber} />
           </Pressable>
         </Animated.View>
       </GestureDetector>
@@ -2412,6 +2447,24 @@ const makeStyles = (c: Palette) =>
       position: 'absolute',
       zIndex: 2,
     },
+    // Decorative column-edge grabber holders: full-height gutter columns that
+    // center their `SwipeGrabber` vertically at the left/right edge of the
+    // visible circle column. Below the edge strips (which are pointerEvents-less
+    // hit zones anyway) and themselves pointerEvents-less, so they only paint.
+    columnGrabber: {
+      position: 'absolute',
+      top: 0,
+      bottom: 0,
+      alignItems: 'center',
+      justifyContent: 'center',
+      zIndex: 1,
+    },
+    columnGrabberLeft: {
+      left: 0,
+    },
+    columnGrabberRight: {
+      right: 0,
+    },
     // Sticky A-Z section divider: opaque band (readable when pinned) sized to
     // SECTION_HEADER_HEIGHT so the sectioned model's offsets stay exact.
     sectionHeader: {
@@ -2498,6 +2551,26 @@ const makeStyles = (c: Palette) =>
       borderWidth: 1,
       borderColor: c.border,
       backgroundColor: c.surface,
+    },
+    // Light-mode lift: stronger border + a soft drop shadow so the near-white
+    // card separates cleanly from the cream/white page background (where the
+    // surface token alone is nearly indistinguishable from `bg`). Applied only
+    // in light mode; dark mode keeps the flat `card` look (its surface/bg
+    // contrast is already fine and shadows would just muddy it).
+    cardLight: {
+      borderColor: c.borderStrong,
+      shadowColor: '#000',
+      shadowOpacity: 0.06,
+      shadowRadius: 6,
+      shadowOffset: { width: 0, height: 2 },
+      elevation: 2,
+    },
+    // Trailing decorative grabber inside the card — a touch shorter than the
+    // default so it sits comfortably within the card's height, nudged off the
+    // content with a small left margin.
+    cardGrabber: {
+      height: 22,
+      marginLeft: Spacing.sm,
     },
     cardSelected: {
       borderColor: c.accent,

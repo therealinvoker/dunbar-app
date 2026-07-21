@@ -6,6 +6,8 @@ import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 import { setCircleQuiet } from '@/data/repository';
 import type { Person } from '@/data/types';
 
+import { SwipeGrabber } from '@/components/SwipeGrabber';
+
 import Circles from './circles';
 
 let mockPeople: Person[] = [];
@@ -727,5 +729,52 @@ describe('Circles search results are swipeable (move-to-circle)', () => {
     expect(results.length).toBeGreaterThan(0);
     expect(cadenceWhileSearching.length).toBeGreaterThan(0);
     expect(addWhileSearching.length).toBeGreaterThan(0);
+  });
+});
+
+describe('Circles swipe-affordance grabbers', () => {
+  afterEach(() => {
+    mockPeople = [];
+    mockSettings = {};
+  });
+
+  it('should render a swipe grabber on the friend card while still exposing the move-to-circle action', () => {
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
+
+    const tree = render();
+    const cards = contactCards(tree);
+    const grabbers = tree.root.findAllByType(SwipeGrabber);
+
+    // The card still forwards the shared swipe-to-move geometry (the existing
+    // gesture is untouched)…
+    expect(cards.length).toBeGreaterThan(0);
+    expect(typeof cards[0].props.onMove).toBe('function');
+    expect(Array.isArray(cards[0].props.orderKeys)).toBe(true);
+    // …and the affordances are drawn: one grabber on the card PLUS the two
+    // column-edge grabbers hinting the whole column swipes between circles.
+    expect(grabbers.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('should draw the two column-edge grabbers even when a circle is empty', () => {
+    // A single inner contact leaves the other circle columns empty, but the
+    // left/right column-edge grabbers are page-level chrome, not per-card.
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
+
+    const tree = render();
+    const grabbers = tree.root.findAllByType(SwipeGrabber);
+
+    expect(grabbers.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('should hide the grabbers from screen readers (decorative only)', () => {
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
+
+    const tree = render();
+    const [grabber] = tree.root.findAllByType(SwipeGrabber);
+    const bar = grabber.findAll(
+      (n) => n.props.accessibilityElementsHidden === true && n.props.pointerEvents === 'none',
+    );
+
+    expect(bar.length).toBeGreaterThan(0);
   });
 });
