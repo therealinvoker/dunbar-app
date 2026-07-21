@@ -701,4 +701,31 @@ describe('Circles search results are swipeable (move-to-circle)', () => {
 
     expect(undoStrip.length).toBeGreaterThan(0);
   });
+
+  it('should keep the header/chrome above the search field mounted while a query is active', () => {
+    mockPeople = [
+      makePerson('p1', 'Ada Lovelace', 'inner'),
+      makePerson('p2', 'Alan Turing', 'close'),
+    ];
+
+    const tree = renderTracked();
+    const cadenceBefore = cadenceButtons(tree);
+    const addBefore = addButtons(tree);
+
+    // Baseline: the resting (browsing) state shows the cadence rhythm control and
+    // the "+ New" header action above the search field.
+    expect(cadenceBefore.length).toBeGreaterThan(0);
+    expect(addBefore.length).toBeGreaterThan(0);
+
+    typeSearch(tree, 'ada');
+    const results = searchSwipeRows(tree);
+    const cadenceWhileSearching = cadenceButtons(tree);
+    const addWhileSearching = addButtons(tree);
+
+    // Only the region BELOW the search swaps to results — the above-search
+    // header/chrome (cadence rhythm control + "+ New") stays mounted.
+    expect(results.length).toBeGreaterThan(0);
+    expect(cadenceWhileSearching.length).toBeGreaterThan(0);
+    expect(addWhileSearching.length).toBeGreaterThan(0);
+  });
 });

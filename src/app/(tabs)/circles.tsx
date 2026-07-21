@@ -1182,90 +1182,87 @@ export default function Circles() {
         searchInputRef.current?.blur();
         Keyboard.dismiss();
       }}>
-      {/* Browsing-only top matter: the circle title/bullseye and the active
-          circle's cadence + Message-all row. Hidden while searching so the
-          results view stays clean. Rendered ABOVE the (always-mounted) search
-          field so the search bar sits directly below the cadence row and above
-          the contact list. */}
-      {!searching ? (
-        <>
-          <GestureDetector gesture={headerPan}>
-            <View style={[styles.header, { backgroundColor: headerTint }]}>
-              {/* Decorative bullseye anchored to the header's bottom-left corner
-                  so only its top-right quarter is revealed; faint and
-                  non-interactive behind the controls. */}
-              <View style={styles.bullseye} pointerEvents="none">
-                <CirclesDiagram
-                  rings={rings}
-                  size={BULLSEYE_SIZE}
-                  edgePadding={4}
-                  centerRadiusFactor={0.12}
-                  centerLabel=""
-                  activeIndexSV={activeRingSV}
-                />
-              </View>
+      {/* Top matter: the circle title/bullseye and the active circle's cadence +
+          Message-all row. Kept mounted in BOTH the browsing and searching views,
+          so entering a query never drops the header/chrome above the search field
+          — only the region BELOW the search (the pager vs. the results list)
+          swaps. Rendered ABOVE the (always-mounted) search field so the search bar
+          sits directly below the cadence row. */}
+      <GestureDetector gesture={headerPan}>
+        <View style={[styles.header, { backgroundColor: headerTint }]}>
+          {/* Decorative bullseye anchored to the header's bottom-left corner
+              so only its top-right quarter is revealed; faint and
+              non-interactive behind the controls. */}
+          <View style={styles.bullseye} pointerEvents="none">
+            <CirclesDiagram
+              rings={rings}
+              size={BULLSEYE_SIZE}
+              edgePadding={4}
+              centerRadiusFactor={0.12}
+              centerLabel=""
+              activeIndexSV={activeRingSV}
+            />
+          </View>
 
-              <View style={styles.headerTitleWrap}>
-                <Display style={[styles.headerTitle, { color: activeColor }]}>{activeLabel}</Display>
-              </View>
-            </View>
-          </GestureDetector>
+          <View style={styles.headerTitleWrap}>
+            <Display style={[styles.headerTitle, { color: activeColor }]}>{activeLabel}</Display>
+          </View>
+        </View>
+      </GestureDetector>
 
-          {/* Active circle's cadence + Message-all, lifted out of the pager so it
-              stays put while pages slide and sits directly above the search
-              field. Driven by the active page (`activeKey`) so it stays a single
-              row, never duplicated per pager page. Hidden on the intake ("New and
-              Updated") page — an inbox has no reach-out rhythm or Message-all. */}
-          {!isIntakeActive ? (
-            <View style={styles.pageHeader}>
-              <Pressable
-                onPress={() => setRhythmKey(activeKey)}
-                hitSlop={8}
-                accessibilityRole="button"
-                accessibilityLabel={`Change reach-out rhythm for ${activeLabel}`}
-                style={styles.pageCadenceBtn}>
-                <Muted style={styles.pageCadence}>
-                  {(cadenceDays[activeKey] ?? 0) > 0 ? cadenceLabel(cadenceDays[activeKey]) : 'No Rhythm'}
-                </Muted>
-              </Pressable>
-              {(counts[activeKey] ?? 0) > 0 ? (
-                <Pressable
-                  onPress={() =>
-                    router.push({ pathname: '/message-circle', params: { circle: activeKey } })
-                  }
-                  hitSlop={8}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Message everyone in ${activeLabel}`}
-                  style={styles.messageAllBtn}>
-                  <Text style={styles.messageAllText}>Message all</Text>
-                </Pressable>
-              ) : null}
-              {/* "+ New" add-contact action, rendered as a text button (styled like
-                  "Message all") as the right-most action in the header, immediately
-                  to the RIGHT of "Message all". Always visible here on non-intake
-                  pages — it no longer lives beside the search field, so there's no
-                  hide-while-typing coupling. */}
-              <Pressable
-                onPress={() => {
-                  Keyboard.dismiss();
-                  router.push('/new-contact');
-                }}
-                hitSlop={8}
-                accessibilityRole="button"
-                accessibilityLabel="New contact"
-                style={styles.messageAllBtn}>
-                <Text style={styles.messageAllText}>+ New</Text>
-              </Pressable>
-            </View>
+      {/* Active circle's cadence + Message-all, lifted out of the pager so it
+          stays put while pages slide and sits directly above the search field.
+          Driven by the active page (`activeKey`) so it stays a single row, never
+          duplicated per pager page. Hidden on the intake ("New and Updated")
+          page — an inbox has no reach-out rhythm or Message-all. */}
+      {!isIntakeActive ? (
+        <View style={styles.pageHeader}>
+          <Pressable
+            onPress={() => setRhythmKey(activeKey)}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={`Change reach-out rhythm for ${activeLabel}`}
+            style={styles.pageCadenceBtn}>
+            <Muted style={styles.pageCadence}>
+              {(cadenceDays[activeKey] ?? 0) > 0 ? cadenceLabel(cadenceDays[activeKey]) : 'No Rhythm'}
+            </Muted>
+          </Pressable>
+          {(counts[activeKey] ?? 0) > 0 ? (
+            <Pressable
+              onPress={() =>
+                router.push({ pathname: '/message-circle', params: { circle: activeKey } })
+              }
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={`Message everyone in ${activeLabel}`}
+              style={styles.messageAllBtn}>
+              <Text style={styles.messageAllText}>Message all</Text>
+            </Pressable>
           ) : null}
-          {/* The intake ("New Friends") page hides both the cadence/Message-all
-              row AND the search/add row, so its list would otherwise hug the
-              title. Add back a little breathing room between the header and the
-              first card — only on the intake page (the other pages get their gap
-              from the search row's marginBottom). */}
-          {isIntakeActive ? <View style={styles.intakeHeaderGap} /> : null}
-        </>
+          {/* "+ New" add-contact action, rendered as a text button (styled like
+              "Message all") as the right-most action in the header, immediately
+              to the RIGHT of "Message all". Always visible here on non-intake
+              pages — it no longer lives beside the search field, so there's no
+              hide-while-typing coupling. */}
+          <Pressable
+            onPress={() => {
+              Keyboard.dismiss();
+              router.push('/new-contact');
+            }}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel="New contact"
+            style={styles.messageAllBtn}>
+            <Text style={styles.messageAllText}>+ New</Text>
+          </Pressable>
+        </View>
       ) : null}
+      {/* The intake ("New Friends") page hides both the cadence/Message-all row
+          AND the search/add row, so its list would otherwise hug the title. Add
+          back a little breathing room between the header and the first card —
+          only on the intake page (the other pages get their gap from the search
+          row's marginBottom). */}
+      {isIntakeActive ? <View style={styles.intakeHeaderGap} /> : null}
 
       {/* Cross-circle search — a SINGLE global control kept mounted in both the
           browsing and searching views (a stable sibling), so typing (which flips
