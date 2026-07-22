@@ -3,6 +3,8 @@ import { Linking, Platform } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act } from 'react-test-renderer';
 
+import { BRAND_MARKS } from '@/constants/brand-logos';
+
 import ConnectSources from './connect-sources';
 
 // The theme hook reaches the SQLite-backed db at load time; stub it to the no-db path so the screen
@@ -187,14 +189,15 @@ describe('ConnectSources', () => {
     const tree = render(<ConnectSources />);
     const json = JSON.stringify(tree.toJSON());
 
-    // The logos-only card surfaces the five brand glyphs (iMessage 💬, Email ✉, WhatsApp W,
-    // Facebook f, Instagram @) and its accessible summary — but none of the old per-source copy.
+    // The logos-only card surfaces the five brand marks (iMessage, Email, WhatsApp, Facebook,
+    // Instagram) as vendored SVG logos plus its accessible summary — but none of the old per-source
+    // copy. The marks render as react-native-svg <Path> nodes, so assert on the vendored path data.
     expect(json).toContain('More sources');
     expect(json).toContain(
       'Sync iMessage, Email, WhatsApp, Facebook and Instagram from the Dunbar desktop app',
     );
-    expect(json).toContain('💬');
-    expect(json).toContain('✉');
+    expect(json).toContain(BRAND_MARKS.imessage.path);
+    expect(json).toContain(BRAND_MARKS.email.path);
   });
 
   it('should NOT render the removed verbose desktop-sync instructional block', () => {

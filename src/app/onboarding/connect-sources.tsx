@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { BrandLogo } from '@/components/BrandLogo';
 import { Button } from '@/components/Button';
 import { CalendarConnectedMenu } from '@/components/CalendarConnectedMenu';
 import { Card } from '@/components/Card';
@@ -13,6 +14,7 @@ import { requestOpenConnectSync } from '@/components/DesktopNavBridge';
 import { DisconnectCalendarDialog } from '@/components/DisconnectCalendarDialog';
 import { Screen } from '@/components/Screen';
 import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
+import { type BrandMarkName } from '@/constants/brand-logos';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
 import {
   CAL_CONNECTED_SETTING_KEY,
@@ -72,21 +74,21 @@ const DESKTOP_DOWNLOAD_MAILTO = `mailto:?subject=${encodeURIComponent(
   'Dunbar for Mac',
 )}&body=${encodeURIComponent(`Download the Dunbar desktop app: ${DESKTOP_DOWNLOAD_URL}`)}`;
 
-// Logos-only summary of what the Mac app can bring in. Reuses the same brand glyph/color convention
-// as the connect rows below (Instagram '@'/#E1306C, Facebook 'f'/#1877F2, WhatsApp 'W'/#25D366,
-// Mail '✉'/#B5635A) and adds an iMessage glyph (no prior asset — flagged in the report). Order:
-// iMessage, Email, WhatsApp, Facebook, Instagram.
-const DESKTOP_LOGOS: { key: string; name: string; glyph: string; color: string }[] = [
-  { key: 'imessage', name: 'iMessage', glyph: '💬', color: '#34DA50' },
-  { key: 'email', name: 'Email', glyph: '✉', color: '#B5635A' },
-  { key: 'whatsapp', name: 'WhatsApp', glyph: 'W', color: '#25D366' },
-  { key: 'facebook', name: 'Facebook', glyph: 'f', color: '#1877F2' },
-  { key: 'instagram', name: 'Instagram', glyph: '@', color: '#E1306C' },
+// Logos-only summary of what the Mac app can bring in. Reuses the same brand logo/color convention as
+// the connect rows below — the marks come from the shared vendored set (`@/constants/brand-logos`;
+// Simple Icons for real brands, a generic system glyph for iMessage — see that file for the trademark
+// note). Order: iMessage, Email, WhatsApp, Facebook, Instagram.
+const DESKTOP_LOGOS: { key: string; name: string; logo: BrandMarkName; color: string }[] = [
+  { key: 'imessage', name: 'iMessage', logo: 'imessage', color: '#34DA50' },
+  { key: 'email', name: 'Email', logo: 'email', color: '#B5635A' },
+  { key: 'whatsapp', name: 'WhatsApp', logo: 'whatsapp', color: '#25D366' },
+  { key: 'facebook', name: 'Facebook', logo: 'facebook', color: '#1877F2' },
+  { key: 'instagram', name: 'Instagram', logo: 'instagram', color: '#E1306C' },
 ];
 
-const META: { target: MetaTarget; name: string; glyph: string; color: string; url: string }[] = [
-  { target: 'instagram', name: 'Instagram', glyph: '@', color: '#E1306C', url: IG_DYI_URL },
-  { target: 'facebook', name: 'Facebook', glyph: 'f', color: '#1877F2', url: FB_DYI_URL },
+const META: { target: MetaTarget; name: string; logo: BrandMarkName; color: string; url: string }[] = [
+  { target: 'instagram', name: 'Instagram', logo: 'instagram', color: '#E1306C', url: IG_DYI_URL },
+  { target: 'facebook', name: 'Facebook', logo: 'facebook', color: '#1877F2', url: FB_DYI_URL },
 ];
 
 /**
@@ -464,11 +466,11 @@ export default function ConnectSources() {
           {/* 1 — Instagram / Facebook data archives */}
           <View style={styles.section}>
             <Eyebrow style={styles.sectionLabel}>Instagram &amp; Facebook</Eyebrow>
-            {META.map(({ target, name, glyph, color, url }) => (
+            {META.map(({ target, name, logo, color, url }) => (
               <Card key={target} style={styles.card}>
                 <View style={styles.rowHeader}>
                   <View style={[styles.glyph, { backgroundColor: color }]}>
-                    <Text style={styles.glyphText}>{glyph}</Text>
+                    <BrandLogo name={logo} />
                   </View>
                   <View style={styles.rowText}>
                     <Title style={styles.rowName}>{name}</Title>
@@ -509,7 +511,7 @@ export default function ConnectSources() {
             <Card style={styles.card}>
               <View style={styles.rowHeader}>
                 <View style={[styles.glyph, { backgroundColor: '#C0714B' }]}>
-                  <Text style={styles.glyphText}>C</Text>
+                  <BrandLogo name="contacts" />
                 </View>
                 <View style={styles.rowText}>
                   <Title style={styles.rowName}>Contacts</Title>
@@ -527,7 +529,7 @@ export default function ConnectSources() {
             <Card style={styles.card}>
               <View style={styles.rowHeader}>
                 <View style={[styles.glyph, { backgroundColor: '#7C8B6B' }]}>
-                  <Text style={styles.glyphText}>Cal</Text>
+                  <BrandLogo name="calendar" />
                 </View>
                 <View style={styles.rowText}>
                   <Title style={styles.rowName}>Calendar</Title>
@@ -591,7 +593,7 @@ export default function ConnectSources() {
             <Card style={styles.card}>
               <View style={styles.rowHeader}>
                 <View style={[styles.glyph, { backgroundColor: '#3F8E7D' }]}>
-                  <Text style={styles.glyphText}>XLS</Text>
+                  <BrandLogo name="spreadsheet" />
                 </View>
                 <View style={styles.rowText}>
                   <Title style={styles.rowName}>Spreadsheet</Title>
@@ -633,9 +635,9 @@ export default function ConnectSources() {
                   style={styles.logoRow}
                   accessibilityRole="image"
                   accessibilityLabel="Sync iMessage, Email, WhatsApp, Facebook and Instagram from the Dunbar desktop app">
-                  {DESKTOP_LOGOS.map((logo) => (
-                    <View key={logo.key} style={[styles.logo, { backgroundColor: logo.color }]}>
-                      <Text style={styles.logoText}>{logo.glyph}</Text>
+                  {DESKTOP_LOGOS.map((item) => (
+                    <View key={item.key} style={[styles.logo, { backgroundColor: item.color }]}>
+                      <BrandLogo name={item.logo} size={22} accessibilityLabel="" />
                     </View>
                   ))}
                 </View>
@@ -670,7 +672,7 @@ export default function ConnectSources() {
             <Card style={styles.card}>
               <View style={styles.rowHeader}>
                 <View style={[styles.glyph, { backgroundColor: '#34DA50' }]}>
-                  <Text style={styles.glyphText}>💬</Text>
+                  <BrandLogo name="imessage" />
                 </View>
                 <View style={styles.rowText}>
                   <Title style={styles.rowName}>Messages</Title>
@@ -690,7 +692,7 @@ export default function ConnectSources() {
             <Card style={styles.card}>
               <View style={styles.rowHeader}>
                 <View style={[styles.glyph, { backgroundColor: '#B5635A' }]}>
-                  <Text style={styles.glyphText}>✉</Text>
+                  <BrandLogo name="email" />
                 </View>
                 <View style={styles.rowText}>
                   <Title style={styles.rowName}>Mail</Title>
@@ -713,7 +715,7 @@ export default function ConnectSources() {
             <Card style={styles.card}>
               <View style={styles.rowHeader}>
                 <View style={[styles.glyph, { backgroundColor: '#25D366' }]}>
-                  <Text style={styles.glyphText}>W</Text>
+                  <BrandLogo name="whatsapp" />
                 </View>
                 <View style={styles.rowText}>
                   <Title style={styles.rowName}>WhatsApp</Title>
@@ -733,7 +735,7 @@ export default function ConnectSources() {
             <Card style={styles.card}>
               <View style={styles.rowHeader}>
                 <View style={[styles.glyph, { backgroundColor: '#111111' }]}>
-                  <Text style={styles.glyphText}>X</Text>
+                  <BrandLogo name="x" />
                 </View>
                 <View style={styles.rowText}>
                   <Title style={styles.rowName}>X</Title>
@@ -910,11 +912,6 @@ const makeStyles = (c: Palette) =>
       alignItems: 'center',
       justifyContent: 'center',
     },
-    logoText: {
-      color: c.white,
-      fontWeight: '700',
-      fontSize: 16,
-    },
     downloadRow: {
       marginTop: 2,
     },
@@ -974,11 +971,6 @@ const makeStyles = (c: Palette) =>
       borderRadius: 10,
       alignItems: 'center',
       justifyContent: 'center',
-    },
-    glyphText: {
-      color: c.white,
-      fontWeight: '700',
-      fontSize: 14,
     },
     actions: {
       flexDirection: 'row',
