@@ -326,6 +326,31 @@ describe('CirclesBoard (web)', () => {
     expect(onMessageCircle).toHaveBeenCalledWith('inner');
   });
 
+  it('should render Message all as a quiet muted-text button beside the rhythm, not a filled pill', () => {
+    const tree = renderWeb(makeProps());
+
+    const rhythm = byAria(tree, 'Change reach-out rhythm for Inner')[0];
+    const messageAll = byAria(tree, 'Message everyone in Inner')[0];
+    const messageAllStyle = messageAll.props.style as {
+      background?: string;
+      border?: string;
+      borderRadius?: number;
+      color?: string;
+    };
+
+    // Quiet text treatment matching the rhythm label: same class, transparent
+    // fill, no border, muted ink — NOT the bordered/filled pill it used to be.
+    expect(messageAll.props.className).toBe('dbc-hdrlink');
+    expect(messageAll.props.className).toBe(rhythm.props.className);
+    expect(messageAllStyle.background).toBe('transparent');
+    expect(messageAllStyle.border).toBe('none');
+    expect(messageAllStyle.color).toBe(BrightColors.muted);
+    // The old standalone pill row is gone: no header control carries the filled
+    // pill's 999 border-radius (only the global "+ New" pill, which lives beside
+    // search — asserted separately — uses it).
+    expect(messageAllStyle.borderRadius).not.toBe(999);
+  });
+
   it('should NOT render a per-column "+ New contact" button in any circle header', () => {
     const tree = renderWeb(makeProps());
 

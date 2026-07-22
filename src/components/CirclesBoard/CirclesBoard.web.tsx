@@ -241,62 +241,59 @@ export function CirclesBoard({
                 overflow: 'hidden',
                 transition: 'border-color 120ms ease',
               }}>
-              {/* Column header. Row 1 always shows the circle's color dot + label;
-                  on a real (non-intake) circle the tappable reach-out RHYTHM text
-                  sits at the far right (opens the circle-settings / rhythm Popover,
-                  the same destination the native cadence label opens). Row 2 — real
-                  circles with members only — carries the "Message all" broadcast
-                  button (mirroring native's count>0 rule). Adding a contact is a
-                  GLOBAL action, so it lives beside the search box (see header
-                  above), not per column. The per-circle friend counter that used to
-                  live here is intentionally gone. The intake ("New Friends") inbox
-                  keeps just the title row. */}
+              {/* Column header — a SINGLE compact row: the circle's color dot +
+                  label on the left, and a right-aligned quiet-text cluster on the
+                  right. On a real (non-intake) circle that cluster reads
+                  `<Rhythm>  Message all`: the tappable reach-out RHYTHM text
+                  (opens the circle-settings / rhythm Popover, the same destination
+                  the native cadence label opens) followed, immediately to its
+                  right, by "Message all" — a QUIET muted-text button (not a filled
+                  pill) that opens the circle broadcast, shown only when the circle
+                  has members (mirroring native's count>0 rule). Adding a contact is
+                  a GLOBAL action, so it lives beside the search box (see header
+                  above), not per column. The per-circle friend counter is
+                  intentionally gone. The intake ("New Friends") inbox keeps just the
+                  dot + label. */}
               <header
                 style={{
                   display: 'flex',
-                  flexDirection: 'column',
+                  alignItems: 'center',
                   gap: 8,
                   padding: '10px 14px',
                   borderBottom: `1px solid ${c.border}`,
                 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <span
-                    aria-hidden="true"
-                    style={{ width: 10, height: 10, borderRadius: 5, background: color }}
-                  />
-                  <span style={{ fontSize: 14, fontWeight: 700, color }}>{label}</span>
-                  {!isIntake ? (
+                <span
+                  aria-hidden="true"
+                  style={{ width: 10, height: 10, borderRadius: 5, background: color }}
+                />
+                <span style={{ fontSize: 14, fontWeight: 700, color }}>{label}</span>
+                {!isIntake ? (
+                  <div
+                    style={{
+                      marginLeft: 'auto',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      minWidth: 0,
+                    }}>
                     <button
                       type="button"
                       className="dbc-hdrlink"
                       aria-label={`Change reach-out rhythm for ${label}`}
                       onClick={() => onOpenRhythm(key)}
-                      style={{
-                        marginLeft: 'auto',
-                        border: 'none',
-                        background: 'transparent',
-                        padding: '2px 4px',
-                        borderRadius: 6,
-                        fontSize: 12,
-                        fontWeight: 600,
-                        color: c.muted,
-                        cursor: 'pointer',
-                        whiteSpace: 'nowrap',
-                      }}>
+                      style={quietHeaderButtonStyle(c)}>
                       {days > 0 ? cadenceLabel(days) : 'No Rhythm'}
                     </button>
-                  ) : null}
-                </div>
-                {!isIntake && total > 0 ? (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <button
-                      type="button"
-                      className="dbc-hdrbtn"
-                      aria-label={`Message everyone in ${label}`}
-                      onClick={() => onMessageCircle(key)}
-                      style={headerButtonStyle(c)}>
-                      Message all
-                    </button>
+                    {total > 0 ? (
+                      <button
+                        type="button"
+                        className="dbc-hdrlink"
+                        aria-label={`Message everyone in ${label}`}
+                        onClick={() => onMessageCircle(key)}
+                        style={quietHeaderButtonStyle(c)}>
+                        Message all
+                      </button>
+                    ) : null}
                   </div>
                 ) : null}
               </header>
@@ -383,10 +380,9 @@ export function CirclesBoard({
 }
 
 /**
- * Shared compact pill styling for the column header's "Message all" / "+ New
- * contact" buttons. A subtle bordered chip built from theme tokens (dark-mode
- * aware via `c.surface`/`c.borderStrong`), kept small so the two controls fit a
- * single header row without cramping the column.
+ * Compact pill styling for the GLOBAL "+ New contact" button beside the search
+ * box. A subtle bordered chip built from theme tokens (dark-mode aware via
+ * `c.surface`/`c.borderStrong`).
  */
 function headerButtonStyle(c: CirclesBoardProps['colors']): CSSProperties {
   return {
@@ -397,6 +393,28 @@ function headerButtonStyle(c: CirclesBoardProps['colors']): CSSProperties {
     fontSize: 12,
     fontWeight: 600,
     color: c.ink,
+    cursor: 'pointer',
+    whiteSpace: 'nowrap',
+  };
+}
+
+/**
+ * Quiet, muted-text styling shared by the column header's right-aligned cluster
+ * — the reach-out RHYTHM label and the "Message all" button. Deliberately NOT a
+ * filled/bordered pill: transparent background, no border, muted ink, so both
+ * read as secondary text that sits inline on the single title row (a subtle
+ * hover wash is applied via the `.dbc-hdrlink` class). Theme-token driven, so it
+ * adapts to dark mode.
+ */
+function quietHeaderButtonStyle(c: CirclesBoardProps['colors']): CSSProperties {
+  return {
+    border: 'none',
+    background: 'transparent',
+    padding: '2px 4px',
+    borderRadius: 6,
+    fontSize: 12,
+    fontWeight: 600,
+    color: c.muted,
     cursor: 'pointer',
     whiteSpace: 'nowrap',
   };
