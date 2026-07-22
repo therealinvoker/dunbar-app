@@ -504,7 +504,7 @@ export default function Connect() {
         );
         if (changed) {
           rescoreInBackground();
-          void notifyImportComplete('spreadsheet');
+          void notifyImportComplete('spreadsheet', { added: r.count, updated: r.updated ?? 0 });
         }
         return;
       }

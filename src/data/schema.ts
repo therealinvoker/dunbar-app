@@ -209,6 +209,28 @@ export const infoRequests = sqliteTable('info_requests', {
   answerJson: text('answer_json'),
 });
 
+/**
+ * Append-only log of completed imports, one row per import completion (the same
+ * moment `notifyImportComplete(source)` fires). Powers the Settings ▸ Import
+ * history section so the user can see what they've imported and when. `source`
+ * is the {@link ImportSource} type ('contacts' | 'calendar' | 'spreadsheet' |
+ * 'whatsapp' | 'meta' | 'imessage'). `addedCount`/`updatedCount` are best-effort:
+ * populated when the import path already knows them (e.g. the spreadsheet
+ * pipeline returns added vs updated), and left NULL when a path can't cheaply
+ * produce them (contacts/calendar) — the UI simply omits the count summary then.
+ */
+export const importEvents = sqliteTable('import_events', {
+  id: text('id').primaryKey(),
+  /** the ImportSource type this event was logged for */
+  source: text('source').notNull(),
+  /** epoch ms the import completed */
+  createdAt: integer('created_at').notNull(),
+  /** contacts newly added by this import, when the path knows it; NULL otherwise */
+  addedCount: integer('added_count'),
+  /** existing contacts merged/updated by this import, when known; NULL otherwise */
+  updatedCount: integer('updated_count'),
+});
+
 export type PersonRow = typeof people.$inferSelect;
 export type PersonInsert = typeof people.$inferInsert;
 export type TouchpointRow = typeof touchpoints.$inferSelect;
@@ -225,3 +247,5 @@ export type PlaceCoordRow = typeof placeCoords.$inferSelect;
 export type PlaceCoordInsert = typeof placeCoords.$inferInsert;
 export type InfoRequestRow = typeof infoRequests.$inferSelect;
 export type InfoRequestInsert = typeof infoRequests.$inferInsert;
+export type ImportEventRow = typeof importEvents.$inferSelect;
+export type ImportEventInsert = typeof importEvents.$inferInsert;

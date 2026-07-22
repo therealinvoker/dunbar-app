@@ -100,7 +100,7 @@ export async function importCsvText(text: string): Promise<HandoffResult> {
     // already-connected source → a silent no-op (deduped inside).
     try {
       await recomputeAllScores();
-      await notifyImportComplete('imessage');
+      await notifyImportComplete('imessage', { added, updated });
     } catch {
       // Swallow — scoring/sorting is a best-effort follow-up to a done import.
     }

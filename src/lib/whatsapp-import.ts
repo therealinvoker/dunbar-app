@@ -410,7 +410,7 @@ export function startWhatsAppImport(opts: {
       patch({ status: 'done', fraction: 1, imported: added, updated });
       if (added > 0 || updated > 0) {
         rescoreInBackground();
-        void notifyImportComplete('whatsapp');
+        void notifyImportComplete('whatsapp', { added, updated });
       }
     } catch {
       patch({ status: 'error', error: "Couldn't read that file" });

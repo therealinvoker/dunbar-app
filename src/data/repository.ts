@@ -67,7 +67,7 @@ import { isRecentlyUpdated, selectNewAndUpdatedMembers } from '@/lib/new-and-upd
 import { selectAgedOutNewPeople } from '@/lib/new-circle-ageout';
 import type { InteractionPerson, InteractionRow } from '@/lib/top-interactions';
 import type { MeetupTouchpoint } from '@/lib/where-timeline';
-import type { PersonRow, PlaceCoordRow, TouchpointRow } from '@/data/schema';
+import type { ImportEventRow, PersonRow, PlaceCoordRow, TouchpointRow } from '@/data/schema';
 
 /**
  * The categorical Cadence WORD for a number of days between reach-outs. Stored
@@ -4968,6 +4968,53 @@ export async function savePlaceCoord(
       set: { lat: row.lat, lng: row.lng, status: row.status, geocodedAt: row.geocodedAt },
     })
     .run();
+}
+
+// --- Import history --------------------------------------------------------
+
+/** Most-recent-first cap for the Settings ▸ Import history list. */
+const IMPORT_EVENTS_LIMIT = 50;
+
+/**
+ * Log one completed import into the append-only `import_events` history, keyed by
+ * `source` (the {@link ImportSource} type) and stamped with the completion time.
+ * `added`/`updated` are best-effort — pass them when the import path already
+ * knows the counts (e.g. the spreadsheet pipeline returns added vs updated), and
+ * omit them when a path can't cheaply produce them (contacts/calendar); the UI
+ * shows the source + time either way and only adds a count summary when present.
+ * Bumps the reactive store so the Settings history refreshes immediately.
+ */
+export async function recordImportEvent({
+  source,
+  added,
+  updated,
+}: {
+  source: string;
+  added?: number;
+  updated?: number;
+}): Promise<void> {
+  if (!db) return;
+  db.insert(schema.importEvents)
+    .values({
+      id: `ie_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      source,
+      createdAt: Date.now(),
+      addedCount: typeof added === 'number' ? added : null,
+      updatedCount: typeof updated === 'number' ? updated : null,
+    })
+    .run();
+  bumpVersion();
+}
+
+/** Past import events, most-recent-first, capped at {@link IMPORT_EVENTS_LIMIT}. */
+export async function listImportEvents(): Promise<ImportEventRow[]> {
+  if (!db) return [];
+  return db
+    .select()
+    .from(schema.importEvents)
+    .orderBy(desc(schema.importEvents.createdAt))
+    .limit(IMPORT_EVENTS_LIMIT)
+    .all();
 }
 
 /** Settings key holding the running count of invites the user has sent. */

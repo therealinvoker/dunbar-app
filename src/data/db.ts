@@ -133,5 +133,6 @@ DROP TABLE IF EXISTS daily_skips;
 DROP TABLE IF EXISTS circles;
 DROP TABLE IF EXISTS place_coords;
 DROP TABLE IF EXISTS info_requests;
+DROP TABLE IF EXISTS import_events;
 `);
 }

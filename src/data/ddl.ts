@@ -119,4 +119,14 @@ CREATE TABLE IF NOT EXISTS info_requests (
 
 CREATE INDEX IF NOT EXISTS info_requests_person_idx ON info_requests (person_id);
 CREATE INDEX IF NOT EXISTS info_requests_status_idx ON info_requests (status);
+
+CREATE TABLE IF NOT EXISTS import_events (
+  id TEXT PRIMARY KEY NOT NULL,
+  source TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  added_count INTEGER,
+  updated_count INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS import_events_created_idx ON import_events (created_at);
 `;

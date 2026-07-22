@@ -21,10 +21,18 @@ jest.mock('expo-router', () => ({
 }));
 
 const mockSettingsMap: Record<string, string | undefined> = {};
+let mockImportEvents: {
+  id: string;
+  source: string;
+  createdAt: number;
+  addedCount: number | null;
+  updatedCount: number | null;
+}[] = [];
 jest.mock('@/hooks/use-dunbar-data', () => ({
   useSetting: (key: string) => mockSettingsMap[key],
   useCadenceDays: () => ({}),
   useDuplicateCandidates: () => ({ clusters: [], loading: false }),
+  useImportEvents: () => mockImportEvents,
   usePeople: () => [],
 }));
 
@@ -332,6 +340,76 @@ describe('Settings ▸ Replay tips', () => {
     });
 
     expect(mockSetSetting).toHaveBeenCalledWith('onboarding_complete', '0');
+  });
+});
+
+/** Find text nodes whose (string) children contain `substr`. */
+const textIncludes = (tree: TestRenderer.ReactTestRenderer, substr: string): ReactTestInstance[] =>
+  tree.root.findAll((n) => typeof n.props.children === 'string' && n.props.children.includes(substr));
+
+describe('Settings ▸ Import history', () => {
+  beforeEach(() => {
+    mockImportEvents = [];
+  });
+
+  afterEach(() => {
+    mockImportEvents = [];
+  });
+
+  it('should show the empty state when there are no past imports', () => {
+    const tree = render();
+
+    const empty = textIncludes(tree, 'No imports yet.');
+
+    expect(empty.length).toBeGreaterThan(0);
+  });
+
+  it('should always show the re-import reassurance note', () => {
+    const tree = render();
+
+    const note = textIncludes(tree, 'Re-importing is safe');
+
+    expect(note.length).toBeGreaterThan(0);
+  });
+
+  it('should list a past import with its friendly source label and count summary', () => {
+    mockImportEvents = [
+      { id: 'ie_1', source: 'meta', createdAt: Date.now(), addedCount: 42, updatedCount: 3 },
+    ];
+
+    const tree = render();
+
+    const label = textIncludes(tree, 'Instagram & Facebook');
+    const summary = textIncludes(tree, '42 added · 3 updated');
+
+    expect(label.length).toBeGreaterThan(0);
+    expect(summary.length).toBeGreaterThan(0);
+  });
+
+  it('should omit the count summary for an import with no known counts', () => {
+    mockImportEvents = [
+      { id: 'ie_2', source: 'whatsapp', createdAt: Date.now(), addedCount: null, updatedCount: null },
+    ];
+
+    const tree = render();
+
+    const label = textIncludes(tree, 'WhatsApp');
+    const addedText = textIncludes(tree, 'added');
+
+    expect(label.length).toBeGreaterThan(0);
+    expect(addedText).toHaveLength(0);
+  });
+
+  it('should not show the empty state once at least one import exists', () => {
+    mockImportEvents = [
+      { id: 'ie_3', source: 'spreadsheet', createdAt: Date.now(), addedCount: 5, updatedCount: 0 },
+    ];
+
+    const tree = render();
+
+    const empty = textIncludes(tree, 'No imports yet.');
+
+    expect(empty).toHaveLength(0);
   });
 });
 

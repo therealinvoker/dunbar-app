@@ -604,7 +604,7 @@ export function startMetaImport(target: MetaTarget): void {
       patch({ status: 'done', fraction: 1, imported: added, updated, format });
       if (added > 0 || updated > 0) {
         rescoreInBackground();
-        void notifyImportComplete('meta');
+        void notifyImportComplete('meta', { added, updated });
       }
     } catch {
       patch({ status: 'error', error: "Couldn't read that file" });

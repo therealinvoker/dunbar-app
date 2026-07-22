@@ -20,7 +20,7 @@
 
 import { Alert } from 'react-native';
 
-import { getSetting, resortCirclesByQuota, setSetting } from '@/data/repository';
+import { getSetting, recordImportEvent, resortCirclesByQuota, setSetting } from '@/data/repository';
 
 /** The source TYPES we distinguish for "new source vs re-sync". */
 export type ImportSource =
@@ -87,15 +87,30 @@ function promptResort(source: ImportSource): void {
   );
 }
 
+/** Best-effort added/updated counts an import path can supply for the history log. */
+export type ImportCounts = { added?: number; updated?: number };
+
 /**
  * Call once when a source's import has completed (after scores were recomputed).
  * Decides between the first-import auto-sort, the new-source prompt, and a silent
  * re-sync (see the module doc). Best-effort: never throws into the import path.
+ *
+ * ALSO the single funnel every real import passes through, so it's the one hook
+ * that logs the import into the `import_events` history (Settings ▸ Import
+ * history). `counts` are recorded when the caller knows them (e.g. the
+ * spreadsheet pipeline returns added vs updated); paths that can't cheaply
+ * produce counts omit them and the row is logged with just the source + time.
  */
-export async function notifyImportComplete(source: ImportSource): Promise<void> {
+export async function notifyImportComplete(
+  source: ImportSource,
+  counts?: ImportCounts,
+): Promise<void> {
   if (inFlight.has(source)) return;
   inFlight.add(source);
   try {
+    // Log every completed import (including plain re-syncs) so the history is a
+    // faithful record; guarded by `inFlight` above so one completion = one row.
+    await recordImportEvent({ source, added: counts?.added, updated: counts?.updated });
     const connected = await getConnectedSources();
     // Already connected → a plain re-sync: recompute happened upstream, leave
     // circles untouched and never prompt.
