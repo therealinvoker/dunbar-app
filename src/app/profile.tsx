@@ -1,11 +1,12 @@
 import { useFocusEffect, useRouter } from 'expo-router';
 import * as SMS from 'expo-sms';
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, Linking, Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { Alert, Linking, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
 
 import { Avatar } from '@/components/Avatar';
 import { Grabber } from '@/components/Grabber';
 import { Screen } from '@/components/Screen';
+import { SidePanel } from '@/components/SidePanel';
 import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
 import {
@@ -48,8 +49,9 @@ import {
 import { mintInfoRequest } from '@/lib/info-request-sync';
 
 /**
- * Settings ▸ Profile, presented as a slide-up bottom-sheet modal (mirrors
- * `request-info` and the connection screens). Shows the user's own details —
+ * Settings ▸ Profile. Native presents it as a slide-up bottom-sheet modal;
+ * desktop web presents it as a right-hand SidePanel (mirrors `request-info` and
+ * the other Settings sub-screens). Shows the user's own details —
  * avatar, name, phone, email, mailing address, birthday — all editable and
  * persisted. Linking the user's contact card auto-fills every field (including
  * the photo) and keeps the display name in sync; the "Test Dunbar Assistant"
@@ -306,7 +308,7 @@ export default function Profile() {
     }
   };
 
-  return (
+  const content = (
     <View style={styles.root}>
       <Screen contentStyle={styles.content}>
         <Grabber />
@@ -464,6 +466,18 @@ export default function Profile() {
       {emailClientPicker}
     </View>
   );
+
+  // Desktop web: present as a right-hand SidePanel instead of a bottom sheet;
+  // native keeps the slide-up bottom-sheet route exactly as before.
+  if (Platform.OS === 'web') {
+    return (
+      <SidePanel visible onClose={() => router.back()} label="Profile">
+        {content}
+      </SidePanel>
+    );
+  }
+
+  return content;
 }
 
 const makeStyles = (c: Palette) =>

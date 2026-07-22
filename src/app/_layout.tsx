@@ -142,9 +142,9 @@ export default function RootLayout() {
 
   // Desktop web overlay routes: on web these routes render their content inside a
   // web-only overlay primitive — a right-hand `<SidePanel>` (person, drifting,
-  // manage-circles, notification-birthdays, message composers, …) or a centered
-  // `<Dialog fullHeight>` (new-contact, new-circle, request-info, friend-update)
-  // under a `Platform.OS==='web'` branch. We present the route as a transparent,
+  // manage-circles, notification-birthdays, profile, request-info, message
+  // composers, …) or a centered `<Dialog fullHeight>` (new-contact, new-circle,
+  // friend-update) under a `Platform.OS==='web'` branch. We present the route as a transparent,
   // non-animated overlay so the primitive's own scrim keeps the view behind it
   // visible. Native keeps the bottom-sheet `slide_from_bottom` modal exactly as
   // before.
@@ -186,10 +186,7 @@ export default function RootLayout() {
           <Stack.Screen name="message-circle" options={panelScreenOptions} />
           <Stack.Screen name="message-person" options={panelScreenOptions} />
           <Stack.Screen name="request-info" options={panelScreenOptions} />
-          <Stack.Screen
-            name="profile"
-            options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
-          />
+          <Stack.Screen name="profile" options={panelScreenOptions} />
           <Stack.Screen name="friend-update/[token]" options={panelScreenOptions} />
         </Stack>
         <ImportBanner />

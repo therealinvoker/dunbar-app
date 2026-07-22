@@ -3,9 +3,9 @@ import * as SMS from 'expo-sms';
 import { useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
 
-import { Dialog } from '@/components/Dialog';
 import { Grabber } from '@/components/Grabber';
 import { Screen } from '@/components/Screen';
+import { SidePanel } from '@/components/SidePanel';
 import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
 import { type CircleKey, type Palette, Radius, Spacing } from '@/constants/theme';
 import { createInfoRequest } from '@/data/repository';
@@ -466,13 +466,13 @@ export default function RequestInfo() {
     </View>
   );
 
-  // Desktop web: a centered, bounded dialog card (the route is presented as a
-  // transparent overlay in `_layout`); native keeps the bottom-sheet content.
+  // Desktop web: a right-hand SidePanel (the route is presented as a transparent
+  // overlay in `_layout`); native keeps the bottom-sheet content.
   if (Platform.OS === 'web') {
     return (
-      <Dialog visible onClose={() => router.back()} fullHeight label="Information assistant">
+      <SidePanel visible onClose={() => router.back()} label="Information assistant">
         {content}
-      </Dialog>
+      </SidePanel>
     );
   }
 
