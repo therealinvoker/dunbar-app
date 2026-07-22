@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Platform, Pressable, type ScrollView, Share, StyleSheet, View } from 'react-native';
 
 import { Card } from '@/components/Card';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { requestOpenConnectSync } from '@/components/DesktopNavBridge';
 import { EmailClientPicker } from '@/components/EmailClientPicker';
 import { InputDialog } from '@/components/InputDialog';
@@ -23,7 +24,7 @@ import {
   Spacing,
 } from '@/constants/theme';
 import { resetDatabaseSync } from '@/data/init';
-import { listPeople, setCadenceDaysForCircle, setSetting } from '@/data/repository';
+import { listPeople, resortCirclesByQuota, setCadenceDaysForCircle, setSetting } from '@/data/repository';
 import {
   useCadenceDays,
   useDuplicateCandidates,
@@ -498,6 +499,7 @@ export default function Settings() {
   const [featureRequestOpen, setFeatureRequestOpen] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
   const [emailClientOpen, setEmailClientOpen] = useState(false);
+  const [resortConfirmOpen, setResortConfirmOpen] = useState(false);
 
   // The chosen email app (undefined until picked); drives the Connections ▸ Email
   // row value and the pre-selected item when reopening the picker to change it.
@@ -552,6 +554,23 @@ export default function Settings() {
 
   const comingSoon = () =>
     Alert.alert('Backup & sync', 'Sign in with Apple for encrypted backup is coming soon.');
+
+  // Re-run the rank/quota circle sort on demand from Settings. This is the SAME
+  // repository routine the first-import auto-sort and the new-source prompt use
+  // (`resortCirclesByQuota`) — pinned/locked contacts stay put, and the current
+  // per-circle quotas (e.g. Close = 10) take effect, so an over-full Close shrinks.
+  // Fire-and-forget with its own error guard so a failure never crashes Settings.
+  const confirmResort = () => {
+    setResortConfirmOpen(false);
+    void (async () => {
+      try {
+        await resortCirclesByQuota();
+        showSuccessToast('Circles re-sorted');
+      } catch {
+        Alert.alert('Re-sort circles', 'Could not re-sort your circles right now. Please try again.');
+      }
+    })();
+  };
 
   const replayTips = () => {
     // Re-run the ENTIRE first-run flow, exactly as a brand-new user sees it:
@@ -704,6 +723,12 @@ export default function Settings() {
                 sub: 'Drag to reorder, or add a new circle',
                 onPress: () => router.push('/manage-circles'),
               },
+              {
+                title: 'Re-sort circles',
+                sub: 'Reassign circles from your latest interactions (pinned contacts stay put)',
+                onPress: () => setResortConfirmOpen(true),
+                accessibilityLabel: 'Re-sort circles',
+              },
             ]}
           />
         </TourAnchor>
@@ -792,6 +817,15 @@ export default function Settings() {
           multiline
           onCancel={() => setFeatureRequestOpen(false)}
           onSubmit={submitFeatureRequest}
+        />
+
+        <ConfirmDialog
+          visible={resortConfirmOpen}
+          title="Re-sort circles"
+          message="Reassign everyone into circles based on your latest interactions. Pinned contacts stay put."
+          confirmLabel="Re-sort"
+          onConfirm={confirmResort}
+          onCancel={() => setResortConfirmOpen(false)}
         />
 
         <InvitePicker visible={inviteOpen} onClose={() => setInviteOpen(false)} />

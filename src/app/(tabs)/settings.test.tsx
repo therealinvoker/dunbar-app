@@ -39,9 +39,11 @@ jest.mock('@/hooks/use-dunbar-data', () => ({
 // Persisting settings is I/O; capture the writes so we can assert the Rhythm
 // Nudge toggle maps ON/OFF back to the stored `paused` flag.
 const mockSetSetting = jest.fn();
+const mockResortCircles = jest.fn(() => Promise.resolve(0));
 jest.mock('@/data/repository', () => ({
   ...jest.requireActual('@/data/repository'),
   setSetting: (...args: unknown[]) => mockSetSetting(...args),
+  resortCirclesByQuota: () => mockResortCircles(),
 }));
 
 // The guided walkthrough is inert for these assertions (phase stays idle), so the
@@ -340,6 +342,56 @@ describe('Settings ▸ Replay tips', () => {
     });
 
     expect(mockSetSetting).toHaveBeenCalledWith('onboarding_complete', '0');
+  });
+});
+
+/** Walk up from a node until an ancestor exposes an `onPress` handler. */
+const pressableAncestor = (node: ReactTestInstance | null): ReactTestInstance | null => {
+  let current = node;
+  while (current && typeof current.props.onPress !== 'function') current = current.parent;
+  return current;
+};
+
+describe('Settings ▸ Re-sort circles', () => {
+  beforeEach(() => {
+    mockPush.mockClear();
+    mockResortCircles.mockClear();
+  });
+
+  it('should surface the Re-sort circles row as an accessible button', () => {
+    const tree = render();
+
+    const resort = buttonByLabel(tree, 'Re-sort circles');
+
+    expect(resort.props.accessibilityRole).toBe('button');
+  });
+
+  it('should not re-sort until the confirm dialog is accepted', () => {
+    const tree = render();
+
+    act(() => {
+      buttonByLabel(tree, 'Re-sort circles').props.onPress();
+    });
+
+    // Opening the confirm dialog alone must not run the sort.
+    expect(mockResortCircles).not.toHaveBeenCalled();
+  });
+
+  it('should call the existing resortCirclesByQuota once the confirm is accepted', () => {
+    const tree = render();
+
+    act(() => {
+      buttonByLabel(tree, 'Re-sort circles').props.onPress();
+    });
+    const confirmLabel = tree.root.find(
+      (n) => typeof n.props.children === 'string' && n.props.children === 'Re-sort',
+    );
+    const confirmBtn = pressableAncestor(confirmLabel);
+    act(() => {
+      confirmBtn?.props.onPress();
+    });
+
+    expect(mockResortCircles).toHaveBeenCalledTimes(1);
   });
 });
 

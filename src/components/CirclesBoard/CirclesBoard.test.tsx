@@ -1,7 +1,7 @@
 /// <reference types="jest" />
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
-import { BrightColors, type Palette } from '@/constants/theme';
+import { BrightColors, BrightDarkColors, type Palette } from '@/constants/theme';
 import type { Person } from '@/data/types';
 
 import { CirclesBoard as CirclesBoardNative } from './CirclesBoard';
@@ -201,6 +201,44 @@ describe('CirclesBoard (web)', () => {
       byAria(tree, 'Delete Ada Lovelace')[0].props.onClick(fakeDragEvent());
     });
     expect(onDelete).toHaveBeenCalledTimes(1);
+  });
+
+  it('should render a pastel-fill avatar with the ring color as initials in light mode', () => {
+    const tree = renderWeb(makeProps({ isDark: false }));
+
+    const avatar = tree.root.find(
+      (n) => n.props?.['aria-hidden'] === 'true' && n.props?.children === 'AL',
+    );
+    const style = avatar.props.style as { background?: string; color?: string };
+
+    // Light: pale circle tint fill + saturated ring color initials.
+    expect(style.background).toBe(circleColors.inner.tint);
+    expect(style.color).toBe(circleColors.inner.color);
+  });
+
+  it('should invert the avatar to a dark elevated fill with colored initials in dark mode', () => {
+    const tree = renderWeb(makeProps({ isDark: true, colors: BrightDarkColors as Palette }));
+
+    const avatar = tree.root.find(
+      (n) => n.props?.['aria-hidden'] === 'true' && n.props?.children === 'AL',
+    );
+    const style = avatar.props.style as { background?: string; color?: string };
+
+    // Dark: near-black elevated disc + the person's ring color as the initials.
+    expect(style.background).toBe(BrightDarkColors.surfaceAlt);
+    expect(style.color).toBe(circleColors.inner.color);
+  });
+
+  it('should inject themed dark-mode scrollbar CSS only when dark', () => {
+    const darkTree = renderWeb(makeProps({ isDark: true, colors: BrightDarkColors as Palette }));
+    const lightTree = renderWeb(makeProps({ isDark: false }));
+
+    const darkCss = ([] as unknown[]).concat(darkTree.root.findByType('style').props.children).join('');
+    const lightCss = ([] as unknown[]).concat(lightTree.root.findByType('style').props.children).join('');
+
+    expect(darkCss).toContain('::-webkit-scrollbar');
+    expect(darkCss).toContain(BrightDarkColors.borderStrong);
+    expect(lightCss).not.toContain('::-webkit-scrollbar');
   });
 
   it('should open the kebab menu and let a New-circle person be filed OUT to a real circle', () => {

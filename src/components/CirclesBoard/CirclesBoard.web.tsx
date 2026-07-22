@@ -117,8 +117,11 @@ export function CirclesBoard({
           '-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif',
       }}>
       {/* Hover-reveal is purely structural (no theme colors), so a tiny stylesheet keeps the card
-          action buttons hidden until hover / keyboard focus — trackpad users can still drag. */}
-      <style>{HOVER_CSS}</style>
+          action buttons hidden until hover / keyboard focus — trackpad users can still drag.
+          In dark mode we also theme the WebKit scrollbars on the board's scroll containers
+          (`.dbc-scroll`) so they read as a thin, subtle dark scrollbar instead of the light/default
+          one that clashes with the dark surfaces. Light mode keeps the platform default. */}
+      <style>{HOVER_CSS}{isDark ? darkScrollbarCss(c) : ''}</style>
 
       <div style={{ padding: '16px 20px 8px', display: 'flex', alignItems: 'center', gap: 12 }}>
         <h1 style={{ margin: 0, fontSize: 22, fontWeight: 700 }}>Circles</h1>
@@ -151,6 +154,7 @@ export function CirclesBoard({
       </div>
 
       <div
+        className="dbc-scroll"
         style={{
           flex: 1,
           display: 'flex',
@@ -229,6 +233,7 @@ export function CirclesBoard({
               </header>
 
               <div
+                className="dbc-scroll"
                 style={{
                   flex: 1,
                   overflowY: 'auto',
@@ -388,7 +393,12 @@ function BoardCard({
           width: 40,
           height: 40,
           borderRadius: 20,
-          background: avatarTint,
+          // Dark mode inverts the initials avatar to match the shared `Avatar`
+          // component: a dark elevated disc (`surfaceAlt`) with the circle's ring
+          // color as the initials, instead of a pale tint fill. Light mode keeps
+          // the pastel-fill + colored-ink look. The photo `<img>` below is
+          // unaffected — it fully covers the disc when a photo is present.
+          background: isDark ? c.surfaceAlt : avatarTint,
           color: avatarInk,
           display: 'flex',
           alignItems: 'center',
@@ -667,3 +677,27 @@ const HOVER_CSS = `
 .dbc-card:focus-within .dbc-actions { opacity: 1; }
 .dbc-menuitem:hover { background: rgba(127,127,127,0.14); }
 `;
+
+/**
+ * Dark-mode WebKit scrollbar styling for the board's scroll containers
+ * (the horizontal column row + each column's member list, both `.dbc-scroll`).
+ * Thin and subtle: a transparent track and a rounded thumb built from the theme's
+ * `borderStrong` / `muted` tokens (no magic hex), so it blends with the dark
+ * surfaces instead of showing the bright default scrollbar. Applied ONLY in dark
+ * mode; light mode keeps the platform default. Web-only (this file never renders
+ * on native), so it can never affect the native swipe pager.
+ */
+function darkScrollbarCss(c: CirclesBoardProps['colors']): string {
+  return `
+.dbc-scroll::-webkit-scrollbar { width: 10px; height: 10px; }
+.dbc-scroll::-webkit-scrollbar-track { background: transparent; }
+.dbc-scroll::-webkit-scrollbar-thumb {
+  background: ${c.borderStrong};
+  border-radius: 8px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+.dbc-scroll::-webkit-scrollbar-thumb:hover { background: ${c.muted}; }
+.dbc-scroll::-webkit-scrollbar-corner { background: transparent; }
+`;
+}
