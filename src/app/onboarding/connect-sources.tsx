@@ -96,6 +96,13 @@ export default function ConnectSources() {
   // back so a returning user importing more sources is never yanked to Circles.
   const isFirstRun = entry === 'onboarding';
 
+  // DESKTOP WEB vs native framing. On desktop (Electron web) this consolidated
+  // screen IS the "Connections" view (the desktop Settings ▸ Connections
+  // equivalent), so the phone-first headline "Bring every conversation into one
+  // place." is reframed as the connections hub. Native keeps its original copy
+  // verbatim — the swap is gated on `Platform.OS === 'web'`.
+  const isWeb = Platform.OS === 'web';
+
   // First-run only: flips true the first time an import on this screen actually
   // brings people in, which reveals the "See my circles" CTA. Resort itself still
   // runs inside each importer via `notifyImportComplete`; this flag is UI only.
@@ -345,9 +352,17 @@ export default function ConnectSources() {
     <View style={styles.root}>
       <Screen contentStyle={styles.content}>
         <View style={styles.top}>
-          <Eyebrow>Connect sources</Eyebrow>
+          <Eyebrow>{isWeb ? 'Connections' : 'Connect sources'}</Eyebrow>
           <Display style={styles.headline}>
-            Bring every conversation into <DisplayEm>one place.</DisplayEm>
+            {isWeb ? (
+              <>
+                Every connection in <DisplayEm>one place.</DisplayEm>
+              </>
+            ) : (
+              <>
+                Bring every conversation into <DisplayEm>one place.</DisplayEm>
+              </>
+            )}
           </Display>
           <Body>
             Dunbar reads how often you connect — frequency and last contact only, never the content —

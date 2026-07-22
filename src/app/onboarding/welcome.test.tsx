@@ -1,4 +1,5 @@
 /// <reference types="jest" />
+import { Platform, StyleSheet } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
@@ -90,5 +91,43 @@ describe('Welcome', () => {
     const button = primaryButton(tree);
 
     expect(button.props.accessibilityRole).toBe('button');
+  });
+});
+
+/** Force the platform for a test, casting past the readonly-ish `Platform.OS` type. */
+function setPlatform(os: 'ios' | 'web') {
+  (Platform as unknown as { OS: string }).OS = os;
+}
+
+/** Flatten the Screen's scroll content-container style (where the inset lives). */
+function contentStyle(tree: TestRenderer.ReactTestRenderer): Record<string, unknown> {
+  const scroll = tree.root.find((n) => n.props?.contentContainerStyle !== undefined);
+  return StyleSheet.flatten(scroll.props.contentContainerStyle) as Record<string, unknown>;
+}
+
+describe('Welcome desktop padding', () => {
+  afterEach(() => {
+    setPlatform('ios');
+  });
+
+  it('should NOT apply the max-width inset on native phones', () => {
+    setPlatform('ios');
+
+    const style = contentStyle(render());
+
+    expect(style.maxWidth).toBeUndefined();
+    expect(style.alignSelf).toBeUndefined();
+  });
+
+  it('should comfortably inset the content (max-width + centered + generous padding) on desktop web', () => {
+    setPlatform('web');
+
+    const style = contentStyle(render());
+
+    expect(style.maxWidth).toBe(720);
+    expect(style.alignSelf).toBe('center');
+    expect(style.paddingHorizontal).toBe(40);
+    expect(style.paddingTop).toBe(40);
+    expect(style.paddingBottom).toBe(40);
   });
 });

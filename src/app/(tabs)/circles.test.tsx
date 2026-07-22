@@ -3,7 +3,7 @@ import { Platform, StyleSheet } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
-import { setCircleQuiet } from '@/data/repository';
+import { setCircleQuiet, setSetting } from '@/data/repository';
 import type { Person } from '@/data/types';
 
 import { SwipeGrabber } from '@/components/SwipeGrabber';
@@ -42,6 +42,28 @@ jest.mock('@/data/circles', () => {
   const { BUILTIN_CIRCLES, INTAKE_CIRCLE } = jest.requireActual('@/lib/circles');
   return {
     getCirclesSync: () => [...BUILTIN_CIRCLES, INTAKE_CIRCLE],
+  };
+});
+
+// Under Jest (jest-expo runs as a native platform) `@/components/CirclesDragDemo`
+// resolves to the native STUB (returns null), never the `.web.tsx` overlay — the
+// same reason `CirclesBoard.web` is imported explicitly in its own test. To prove
+// the web board branch wires + gates the demo, mock it to a findable sentinel
+// that forwards `onDismiss` (the real overlay is unit-tested in isolation).
+jest.mock('@/components/CirclesDragDemo', () => {
+  const React = require('react');
+  const { View, Pressable, Text } = require('react-native');
+  return {
+    CirclesDragDemo: ({ onDismiss }: { onDismiss: () => void }) =>
+      React.createElement(
+        View,
+        { testID: 'circles-drag-demo' },
+        React.createElement(
+          Pressable,
+          { accessibilityRole: 'button', accessibilityLabel: 'Got it', onPress: onDismiss },
+          React.createElement(Text, null, 'Got it'),
+        ),
+      ),
   };
 });
 
@@ -825,5 +847,91 @@ describe('Circles native swipe paradigm (Platform guard)', () => {
 
     expect(card).toBeDefined();
     expect(typeof card!.props.onLongPress).toBe('function');
+  });
+});
+
+// DESKTOP-WEB first-run drag coach-mark: shown ONCE over the board when the user
+// arrives at Circles from the onboarding "See my circles" finish
+// (`onboarding_complete === '1'` and the "seen" flag unset). It is gated to
+// `Platform.OS === 'web'` so native phones never see the desktop drag demo.
+const ORIGINAL_OS = Platform.OS;
+function setPlatform(os: string) {
+  (Platform as unknown as { OS: string }).OS = os;
+}
+const dragDemo = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
+  tree.root.findAll((n) => n.props?.testID === 'circles-drag-demo');
+const gotItButton = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance | undefined =>
+  tree.root.findAll(
+    (n) => n.props?.accessibilityRole === 'button' && n.props?.accessibilityLabel === 'Got it',
+  )[0];
+
+describe('Circles desktop drag demo (web-only, first-run)', () => {
+  afterEach(() => {
+    setPlatform(ORIGINAL_OS);
+    mockPeople = [];
+    mockSettings = {};
+    jest.clearAllMocks();
+  });
+
+  it('should show the drag coach-mark once when landing from the onboarding finish on web', () => {
+    setPlatform('web');
+    mockSettings = { onboarding_complete: '1' };
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
+
+    const tree = render();
+
+    expect(dragDemo(tree).length).toBeGreaterThan(0);
+  });
+
+  it('should NOT show the coach-mark once its one-time "seen" flag is set (no repeat)', () => {
+    setPlatform('web');
+    mockSettings = { onboarding_complete: '1', circles_drag_demo_seen: '1' };
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
+
+    const tree = render();
+
+    expect(dragDemo(tree)).toHaveLength(0);
+  });
+
+  it('should NOT show the coach-mark before onboarding is complete', () => {
+    setPlatform('web');
+    mockSettings = {};
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
+
+    const tree = render();
+
+    expect(dragDemo(tree)).toHaveLength(0);
+  });
+
+  it('should persist the "seen" flag and hide the coach-mark when dismissed', () => {
+    setPlatform('web');
+    mockSettings = { onboarding_complete: '1' };
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
+
+    const tree = render();
+    const gotIt = gotItButton(tree);
+
+    expect(gotIt).toBeDefined();
+
+    act(() => {
+      gotIt!.props.onPress();
+    });
+
+    expect(setSetting).toHaveBeenCalledWith('circles_drag_demo_seen', '1');
+    expect(dragDemo(tree)).toHaveLength(0);
+  });
+
+  it('should NEVER show the desktop drag coach-mark on native, even first-run', () => {
+    setPlatform(ORIGINAL_OS);
+    mockSettings = { onboarding_complete: '1' };
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
+
+    const tree = render();
+    // The native path renders the swipe pager, not the desktop board or demo.
+    const boardRoots = tree.root.findAll((n) => n.props?.['data-testid'] === 'circles-board');
+
+    expect(Platform.OS).not.toBe('web');
+    expect(dragDemo(tree)).toHaveLength(0);
+    expect(boardRoots).toHaveLength(0);
   });
 });

@@ -345,6 +345,30 @@ describe('ConnectSources', () => {
     }
   });
 
+  it('should show the phone-first "Bring every conversation into one place." headline on native', () => {
+    const tree = render(<ConnectSources />);
+    const json = JSON.stringify(tree.toJSON());
+
+    expect(json).toContain('Bring every conversation into');
+    expect(json).toContain('Connect sources');
+    // The desktop connections framing must NOT appear on native.
+    expect(json).not.toContain('Every connection in');
+    expect(json).not.toContain('Connections');
+  });
+
+  it('should reframe the intro as the "Connections" view on desktop web', () => {
+    setPlatform('web');
+
+    const tree = render(<ConnectSources />);
+    const json = JSON.stringify(tree.toJSON());
+
+    // On desktop this consolidated screen IS the connections view, so the
+    // phone-first "conversation" headline is replaced by the connections framing.
+    expect(json).toContain('Every connection in');
+    expect(json).toContain('Connections');
+    expect(json).not.toContain('Bring every conversation into');
+  });
+
   it('should close back to Settings when Done is pressed', () => {
     mockEntry = 'settings';
 

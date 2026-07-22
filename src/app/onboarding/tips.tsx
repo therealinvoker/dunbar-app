@@ -1,5 +1,5 @@
 import { useRouter } from 'expo-router';
-import { StyleSheet, View } from 'react-native';
+import { Platform, StyleSheet, View } from 'react-native';
 import Animated, { FadeInDown, ZoomIn } from 'react-native-reanimated';
 import Svg, { Circle } from 'react-native-svg';
 
@@ -168,6 +168,20 @@ const makeStyles = (c: Palette) =>
     content: {
       flexGrow: 1,
       justifyContent: 'space-between',
+      // DESKTOP WEB ONLY: mirror welcome.tsx — cap + center the column and add
+      // generous padding so the "Intersection" copy and the converging-circles
+      // demo sit comfortably inset in the wide desktop window instead of hugging
+      // the edges. Native phone layout is untouched (gated on `Platform.OS`).
+      ...(Platform.OS === 'web'
+        ? {
+            width: '100%',
+            maxWidth: 720,
+            alignSelf: 'center',
+            paddingHorizontal: Spacing.xxxl,
+            paddingTop: Spacing.xxxl,
+            paddingBottom: Spacing.xxxl,
+          }
+        : null),
     },
     top: {
       gap: Spacing.md,

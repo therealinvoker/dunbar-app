@@ -1,5 +1,5 @@
 import { useRouter } from 'expo-router';
-import { StyleSheet, View } from 'react-native';
+import { Platform, StyleSheet, View } from 'react-native';
 import Animated, { FadeInDown, ZoomIn } from 'react-native-reanimated';
 
 import { Button } from '@/components/Button';
@@ -58,6 +58,22 @@ const makeStyles = (c: Palette) =>
   content: {
     flexGrow: 1,
     justifyContent: 'space-between',
+    // DESKTOP WEB ONLY: the intro renders inside the Electron webview across a
+    // wide window, where the phone's edge-tight padding leaves the copy + circles
+    // "demo" hugging the sides. Cap the column width, center it, and add generous
+    // breathing room so it reads as a comfortably inset panel rather than a
+    // full-bleed page. Native (iOS/Android) keeps its exact phone layout — this
+    // whole block is gated on `Platform.OS === 'web'`.
+    ...(Platform.OS === 'web'
+      ? {
+          width: '100%',
+          maxWidth: 720,
+          alignSelf: 'center',
+          paddingHorizontal: Spacing.xxxl,
+          paddingTop: Spacing.xxxl,
+          paddingBottom: Spacing.xxxl,
+        }
+      : null),
   },
   top: {
     gap: Spacing.md,
