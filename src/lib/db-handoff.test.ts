@@ -3,6 +3,7 @@ import {
   buildFullDbDeepLink,
   computeDeviceSync,
   fetchFullDbBytes,
+  fetchRemoteSnapshot,
   FULL_DB_PATH,
   getDatabaseFilePath,
   ingestFullDbFromLan,
@@ -280,5 +281,87 @@ describe('db-handoff — closed-loop convergence transport', () => {
 
     expect(fetchMock).not.toHaveBeenCalled();
     expect(result.merged.people).toEqual([]);
+  });
+});
+
+describe('db-handoff — mDNS reachability fallback (fetchRemoteSnapshot)', () => {
+  const fetchMock = jest.fn();
+  const emptySnapshot = JSON.stringify({
+    v: 1,
+    people: [],
+    suppressed: [],
+    touchpoints: [],
+    circles: [],
+    settings: [],
+  });
+  const okSnapshot = () => ({ ok: true, status: 200, text: async () => emptySnapshot });
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+    (globalThis as unknown as { fetch: typeof fetch }).fetch = fetchMock as unknown as typeof fetch;
+    delete (globalThis as { __dunbarSyncRemoteJson?: string }).__dunbarSyncRemoteJson;
+  });
+
+  it('should pull from the QR host on the happy path and report those coords (no discovery)', async () => {
+    fetchMock.mockResolvedValueOnce(okSnapshot());
+    const discover = jest.fn();
+    const onResolved = jest.fn();
+
+    await fetchRemoteSnapshot({ host: '192.168.1.9', port: 5051, token: 'tok' }, 3000, {
+      discover,
+      onResolved,
+    });
+    const calledUrl = fetchMock.mock.calls[0][0] as string;
+
+    expect(calledUrl).toBe('http://192.168.1.9:5051/sync-snapshot.json?token=tok');
+    expect(discover).not.toHaveBeenCalled();
+    expect(onResolved).toHaveBeenCalledWith({ host: '192.168.1.9', port: 5051, token: 'tok' });
+  });
+
+  it('should fall back to an mDNS-discovered host when the QR host is unreachable, then retry + report it', async () => {
+    fetchMock.mockRejectedValueOnce(new Error('ECONNREFUSED')); // stale QR host
+    fetchMock.mockResolvedValueOnce(okSnapshot()); // discovered host
+    const discover = jest.fn().mockResolvedValue({ host: '192.168.1.42', port: 6060 });
+    const onResolved = jest.fn();
+
+    await fetchRemoteSnapshot({ host: '10.99.0.1', port: 5051, token: 'tok' }, 3000, {
+      discover,
+      onResolved,
+    });
+    const retryUrl = fetchMock.mock.calls[1][0] as string;
+
+    expect(discover).toHaveBeenCalledWith('tok', 5000);
+    expect(retryUrl).toBe('http://192.168.1.42:6060/sync-snapshot.json?token=tok');
+    expect(onResolved).toHaveBeenCalledWith({ host: '192.168.1.42', port: 6060, token: 'tok' });
+  });
+
+  it('should throw the readable "couldn’t reach" error when discovery finds nothing', async () => {
+    fetchMock.mockRejectedValueOnce(new Error('ECONNREFUSED'));
+    const discover = jest.fn().mockResolvedValue(null);
+
+    await expect(
+      fetchRemoteSnapshot({ host: '10.99.0.1', port: 5051, token: 'tok' }, 3000, { discover }),
+    ).rejects.toThrow(/couldn.t reach the other device/i);
+  });
+
+  it('should NOT attempt discovery for a 403 (the peer answered — token refused)', async () => {
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 403, text: async () => '' });
+    const discover = jest.fn();
+
+    await expect(
+      fetchRemoteSnapshot({ host: '192.168.1.9', port: 5051, token: 'tok' }, 3000, { discover }),
+    ).rejects.toThrow(/expired|already used/i);
+    expect(discover).not.toHaveBeenCalled();
+  });
+
+  it('computeDeviceSync should surface the discovered coords used for the pull', async () => {
+    fetchMock.mockReset();
+    // computeDeviceSync uses the DEFAULT discovery (native module), which is a no-op under jest, so
+    // drive the fallback here by having the QR host succeed and asserting resolved mirrors it.
+    fetchMock.mockResolvedValueOnce(okSnapshot());
+
+    const { resolved } = await computeDeviceSync({ host: '192.168.1.9', port: 5051, token: 'tok' });
+
+    expect(resolved).toEqual({ host: '192.168.1.9', port: 5051, token: 'tok' });
   });
 });

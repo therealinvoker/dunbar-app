@@ -118,14 +118,26 @@ export function readSuppressedIdentitiesJson(): string {
 
 // ── SYNC DEVICES (non-destructive union) ─────────────────────────────────────
 
+/** User-facing message when neither the QR host nor an mDNS-discovered host could be reached. */
+const SYNC_UNREACHABLE_MESSAGE = 'Couldn’t reach the other device — are both on the same Wi-Fi?';
+
 /**
- * Fetch a peer's JSON sync snapshot over the LAN (`GET /sync-snapshot.json?token=…`) and parse it
- * into a {@link DbSnapshot}. Throws readable, user-facing errors on timeout/403/non-OK. Unlike the
- * full-DB pull this is plain JSON (no SQLite engine needed to read it), so it runs on any platform.
+ * Thrown by {@link fetchSnapshotOnce} for a NETWORK-level failure (host unreachable / timed out), as
+ * distinct from a 403/parse error. Lets {@link fetchRemoteSnapshot} know it may retry against an
+ * mDNS-discovered host. Carries the user-facing "couldn't reach" copy so it reads correctly if it
+ * escapes to the UI unchanged.
  */
-export async function fetchRemoteSnapshot(
+class SyncUnreachableError extends Error {
+  constructor() {
+    super(SYNC_UNREACHABLE_MESSAGE);
+    this.name = 'SyncUnreachableError';
+  }
+}
+
+/** One attempt to pull + parse a peer's JSON snapshot from a specific host. */
+async function fetchSnapshotOnce(
   params: { host: string; port: number | string; token: string },
-  timeoutMs = 30000,
+  timeoutMs: number,
 ): Promise<DbSnapshot> {
   const url = buildSyncSnapshotUrl({ host: String(params.host), port: params.port, token: params.token });
   const controller = new AbortController();
@@ -134,7 +146,7 @@ export async function fetchRemoteSnapshot(
   try {
     res = await fetch(url, { signal: controller.signal, headers: { Accept: 'application/json' } });
   } catch {
-    throw new Error('Couldn’t reach the other device — are both on the same Wi-Fi?');
+    throw new SyncUnreachableError();
   } finally {
     clearTimeout(timer);
   }
@@ -148,6 +160,70 @@ export async function fetchRemoteSnapshot(
   }
 }
 
+/** mDNS discovery signature — injectable so the fallback is unit-testable without the native module. */
+export type DiscoverSyncHost = (
+  token: string,
+  timeoutMs: number,
+) => Promise<{ host: string; port: number } | null>;
+
+/**
+ * Default discovery: lazily load the platform-resolved `mdns-discovery` module (native browses
+ * Bonjour; the `.web.ts` stub returns null) and never throw — discovery is a best-effort fallback, so
+ * a missing native module (Expo Go / not rebuilt) simply means "no fallback".
+ */
+const defaultDiscoverSyncHost: DiscoverSyncHost = async (token, timeoutMs) => {
+  if (Platform.OS === 'web') return null;
+  try {
+    const mod = require('./mdns-discovery') as typeof import('./mdns-discovery.native');
+    return await mod.discoverSyncHost({ token, timeoutMs });
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Fetch a peer's JSON sync snapshot over the LAN (`GET /sync-snapshot.json?token=…`) and parse it into
+ * a {@link DbSnapshot}. Plain JSON (no SQLite engine needed), so it runs on any platform.
+ *
+ * REACHABILITY FALLBACK: the QR/deep-link `host` is the FIRST non-internal IPv4 the Mac saw, which can
+ * be a VPN/Docker/`utun` address the phone can't route to. When the direct pull fails at the network
+ * level, we browse mDNS for the Mac's `_dunbarsync._tcp` service (matched by this session's token) and
+ * retry against its REAL address — keeping the QR host as the primary/fast path and mDNS as additive.
+ *
+ * `opts.onResolved` reports the coords the snapshot was actually fetched from (QR host, or the
+ * discovered one) so callers can address the convergence return hop at the reachable host too. 403 /
+ * parse errors are NOT retried (the peer answered — it just refused/spoke gibberish).
+ */
+export async function fetchRemoteSnapshot(
+  params: { host: string; port: number | string; token: string },
+  timeoutMs = 30000,
+  opts: {
+    discover?: DiscoverSyncHost;
+    discoverTimeoutMs?: number;
+    onResolved?: (coords: { host: string; port: number | string; token: string }) => void;
+  } = {},
+): Promise<DbSnapshot> {
+  const discover = opts.discover ?? defaultDiscoverSyncHost;
+  try {
+    const snapshot = await fetchSnapshotOnce(params, timeoutMs);
+    opts.onResolved?.({ host: String(params.host), port: params.port, token: params.token });
+    return snapshot;
+  } catch (err) {
+    if (!(err instanceof SyncUnreachableError)) throw err;
+    const discovered = await discover(String(params.token), opts.discoverTimeoutMs ?? 5000);
+    const isNewHost =
+      discovered != null &&
+      (discovered.host !== params.host || String(discovered.port) !== String(params.port));
+    if (discovered && isNewHost) {
+      const retry = { host: discovered.host, port: discovered.port, token: String(params.token) };
+      const snapshot = await fetchSnapshotOnce(retry, timeoutMs);
+      opts.onResolved?.(retry);
+      return snapshot;
+    }
+    throw new Error(SYNC_UNREACHABLE_MESSAGE);
+  }
+}
+
 /**
  * Compute the non-destructive union of this device with a peer: pull the peer's snapshot, read the
  * local one, and run the pure {@link mergeDatabases}. Returns the {@link MergeResult} (merged snapshot
@@ -158,18 +234,33 @@ export async function fetchRemoteSnapshot(
 export async function computeDeviceSync(
   params: { host: string; port: number | string; token: string },
   opts: { timeoutMs?: number } = {},
-): Promise<{ result: MergeResult; remote: DbSnapshot; local: DbSnapshot }> {
+): Promise<{
+  result: MergeResult;
+  remote: DbSnapshot;
+  local: DbSnapshot;
+  /**
+   * The coords the remote snapshot was actually pulled from — the QR host, or the mDNS-discovered one
+   * when the QR host was unreachable. Callers use it to address the convergence return hop at the same
+   * reachable host. Defaults to the passed params (injected/desktop path).
+   */
+  resolved: { host: string; port: number | string; token: string };
+}> {
   // DESKTOP-AS-PULLER: the Electron app view can't CORS-fetch the phone's LAN server, so the desktop's
   // main process pulls the snapshot over Node and hands it to the app view on `__dunbarSyncRemoteJson`.
   // When present we merge THAT instead of fetching. On the phone (native scan) it's absent, so we pull
   // the peer directly as before.
   const injected = (globalThis as { __dunbarSyncRemoteJson?: string }).__dunbarSyncRemoteJson;
+  let resolved = { host: String(params.host), port: params.port, token: String(params.token) };
   const remote =
     typeof injected === 'string' && injected.length > 0
       ? parseSnapshotPayload(injected)
-      : await fetchRemoteSnapshot(params, opts.timeoutMs);
+      : await fetchRemoteSnapshot(params, opts.timeoutMs, {
+          onResolved: (coords) => {
+            resolved = coords;
+          },
+        });
   const local = readLocalSnapshot();
-  return { result: mergeDatabases(local, remote), remote, local };
+  return { result: mergeDatabases(local, remote), remote, local, resolved };
 }
 
 /**

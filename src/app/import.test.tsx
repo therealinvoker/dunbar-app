@@ -144,7 +144,31 @@ describe('ImportFromMac route', () => {
     expect(done).toBeDefined();
   });
 
-  it('should close the loop after applying: serve the union and ask the peer to converge', async () => {
+  it('should close the loop against the RESOLVED host (mDNS-discovered when the QR host was stale)', async () => {
+    // The QR baked in an unroutable host (10.99.0.1); computeDeviceSync recovered via mDNS and reports
+    // the reachable coords it actually pulled from. The converge return hop must target THOSE, not the
+    // stale QR host — otherwise a recovered pull would still fail to close the loop.
+    mockParams = { host: '10.99.0.1', port: '5555', token: 'tok', mode: 'syncdevices' };
+    mockComputeDeviceSync.mockResolvedValue({
+      result: { conflicts: [], stats: emptyStats },
+      local: { people: [] },
+      remote: { people: [] },
+      resolved: { host: '192.168.1.42', port: 6060, token: 'tok' },
+    });
+    mockApplyDeviceSync.mockReturnValue({ stats: emptyStats });
+
+    await renderScreen();
+
+    // The scanner stands up its own LAN server (now serving the union) and calls the peer's
+    // /sync-converge with the RESOLVED desktop coords + its own coords so BOTH devices converge.
+    expect(mockStartFullDbServer).toHaveBeenCalledTimes(1);
+    expect(mockRequestPeerConverge).toHaveBeenCalledWith(
+      { host: '192.168.1.42', port: 6060, token: 'tok' },
+      { host: '10.0.0.9', port: 6000, token: 'ptok' },
+    );
+  });
+
+  it('should fall back to the QR coords for the converge hop when no resolved coords are reported', async () => {
     mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
     mockComputeDeviceSync.mockResolvedValue({
       result: { conflicts: [], stats: emptyStats },
@@ -155,9 +179,6 @@ describe('ImportFromMac route', () => {
 
     await renderScreen();
 
-    // The scanner stands up its own LAN server (now serving the union) and calls the peer's
-    // /sync-converge with the desktop's coords + its own coords so BOTH devices converge.
-    expect(mockStartFullDbServer).toHaveBeenCalledTimes(1);
     expect(mockRequestPeerConverge).toHaveBeenCalledWith(
       { host: '10.0.0.2', port: '5555', token: 'tok' },
       { host: '10.0.0.9', port: 6000, token: 'ptok' },

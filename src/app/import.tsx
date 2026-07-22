@@ -74,6 +74,16 @@ export default function ImportFromMac() {
   // resolution can re-merge and apply WITHOUT re-fetching.
   const syncData = useRef<{ local: DbSnapshot; remote: DbSnapshot } | null>(null);
 
+  // The coords the peer snapshot was actually pulled from — the QR host, or the mDNS-discovered one
+  // when the QR host was unreachable. The convergence return hop targets THIS (reachable) host, so a
+  // stale QR IP that we recovered from via mDNS doesn't then break the closed loop. Seeded from the QR
+  // params and overwritten once `computeDeviceSync` reports what it resolved.
+  const resolvedCoords = useRef<{ host: string; port: number | string; token: string }>({
+    host: host ?? '',
+    port: port ?? '',
+    token: token ?? '',
+  });
+
   // A short-lived LAN server this (scanner) device stands up AFTER merging, so the peer can pull our
   // union and converge. Kept in a ref to stop it on unmount / when the screen is dismissed.
   const scannerServer = useRef<FullDbServerHandle | null>(null);
@@ -119,7 +129,7 @@ export default function ImportFromMac() {
           return;
         }
         const ok = await requestPeerConverge(
-          { host: host ?? '', port: port ?? '', token: token ?? '' },
+          resolvedCoords.current,
           { host: handle.host, port: handle.port, token: handle.token },
         );
         settle(ok ? 'ok' : 'manual');
@@ -162,12 +172,15 @@ export default function ImportFromMac() {
     let active = true;
     (async () => {
       try {
-        const { result, remote, local } = await computeDeviceSync({
+        const { result, remote, local, resolved } = await computeDeviceSync({
           host: host ?? '',
           port: port ?? '',
           token: token ?? '',
         });
         syncData.current = { local, remote };
+        // Prefer the coords the snapshot was actually pulled from (QR host, or the mDNS-discovered one
+        // when the QR host was unreachable); keep the QR seed if none was reported.
+        if (resolved) resolvedCoords.current = resolved;
         if (!active) return;
         if (result.conflicts.length === 0) {
           const applied = applyDeviceSync(local, remote);

@@ -19,6 +19,12 @@ import {
   SYNC_SNAPSHOT_PATH,
   buildConvergeUrl,
   parseConvergeParams,
+  pickServiceAddress,
+  pickSyncService,
+  serviceTokenMatches,
+  SYNC_MDNS_FULLTYPE,
+  SYNC_MDNS_PROTOCOL,
+  SYNC_MDNS_SERVICE_TYPE,
 } from './full-db-wire';
 
 /** Bytes beginning with the SQLite magic header. */
@@ -219,5 +225,79 @@ describe('full-db-wire — encoding + token', () => {
     const token = generateToken(16);
 
     expect(token).toMatch(/^[0-9a-f]{32}$/);
+  });
+});
+
+describe('full-db-wire — mDNS discovery selection', () => {
+  it('should compose the DNS-SD service type the phone browses for', () => {
+    const type = SYNC_MDNS_SERVICE_TYPE;
+    const protocol = SYNC_MDNS_PROTOCOL;
+    const fullType = SYNC_MDNS_FULLTYPE;
+
+    expect(type).toBe('dunbarsync');
+    expect(protocol).toBe('tcp');
+    expect(fullType).toBe('_dunbarsync._tcp');
+  });
+
+  it('should prefer a dotted-quad IPv4 address over the service host', () => {
+    const address = pickServiceAddress({
+      host: 'macbook.local',
+      addresses: ['fe80::1', '192.168.1.20'],
+    });
+
+    expect(address).toBe('192.168.1.20');
+  });
+
+  it('should fall back to the service host when no IPv4 address is present', () => {
+    const address = pickServiceAddress({ host: 'macbook.local', addresses: ['fe80::1'] });
+
+    expect(address).toBe('macbook.local');
+  });
+
+  it('should return null when a service exposes no usable address', () => {
+    const address = pickServiceAddress({ addresses: [] });
+
+    expect(address).toBeNull();
+  });
+
+  it('should match a service only when its TXT token equals the session token', () => {
+    const matches = serviceTokenMatches({ txt: { token: 'abc', v: '1' } }, 'abc');
+    const mismatches = serviceTokenMatches({ txt: { token: 'zzz' } }, 'abc');
+    const noTxt = serviceTokenMatches({ txt: null }, 'abc');
+
+    expect(matches).toBe(true);
+    expect(mismatches).toBe(false);
+    expect(noTxt).toBe(false);
+  });
+
+  it('should pick the token-matched service host+port and ignore stale/foreign advertisements', () => {
+    const services = [
+      { host: 'other.local', addresses: ['10.9.9.9'], port: 1111, txt: { token: 'stale' } },
+      { host: 'mac.local', addresses: ['192.168.1.20'], port: 5051, txt: { token: 'live' } },
+    ];
+
+    const picked = pickSyncService(services, 'live');
+
+    expect(picked).toEqual({ host: '192.168.1.20', port: 5051 });
+  });
+
+  it('should coerce a string port and reject a service with no valid port', () => {
+    const stringPort = pickSyncService(
+      [{ addresses: ['192.168.1.20'], port: '5051' as unknown as number, txt: { token: 't' } }],
+      't',
+    );
+    const noPort = pickSyncService([{ addresses: ['192.168.1.20'], txt: { token: 't' } }], 't');
+
+    expect(stringPort).toEqual({ host: '192.168.1.20', port: 5051 });
+    expect(noPort).toBeNull();
+  });
+
+  it('should return null when no advertised service carries the session token', () => {
+    const picked = pickSyncService(
+      [{ host: 'mac.local', addresses: ['192.168.1.20'], port: 5051, txt: { token: 'other' } }],
+      'wanted',
+    );
+
+    expect(picked).toBeNull();
   });
 });

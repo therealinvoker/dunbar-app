@@ -38,6 +38,65 @@ export const SYNC_SNAPSHOT_PATH = '/sync-snapshot.json';
  */
 export const SYNC_CONVERGE_PATH = '/sync-converge';
 
+/**
+ * DNS-SD service type the DESKTOP advertises (and the phone browses for) over mDNS/Bonjour, so the
+ * phone can discover the Mac's REAL reachable LAN address + port at connect time — the fallback when
+ * the QR/deep-link's baked-in host is a stale/unroutable IP (VPN/Docker/`utun`). Kept byte-for-byte in
+ * sync with dunbar-desktop's `lib/mdnsAdvertise.js` (`_dunbarsync._tcp`) and app.json's
+ * `NSBonjourServices`.
+ */
+export const SYNC_MDNS_SERVICE_TYPE = 'dunbarsync';
+export const SYNC_MDNS_PROTOCOL = 'tcp';
+export const SYNC_MDNS_FULLTYPE = `_${SYNC_MDNS_SERVICE_TYPE}._${SYNC_MDNS_PROTOCOL}`;
+
+/** A resolved mDNS service as surfaced by react-native-zeroconf's `resolved` event (relevant fields). */
+export type DiscoveredService = {
+  host?: string;
+  port?: number | string;
+  addresses?: string[];
+  txt?: Record<string, unknown> | null;
+};
+
+/**
+ * Pick the best routable host from a resolved mDNS service: prefer a dotted-quad IPv4 from `addresses`
+ * (what the phone can actually connect to), then the service `host`, then any non-empty address.
+ * Returns null when nothing usable is present.
+ */
+export function pickServiceAddress(service: DiscoveredService): string | null {
+  const addresses = Array.isArray(service.addresses) ? service.addresses : [];
+  const ipv4 = addresses.find((a) => typeof a === 'string' && /^\d{1,3}(\.\d{1,3}){3}$/.test(a));
+  if (ipv4) return ipv4;
+  if (typeof service.host === 'string' && service.host) return service.host;
+  const fallback = addresses.find((a) => typeof a === 'string' && a);
+  return fallback ?? null;
+}
+
+/** True when a resolved service's TXT record carries the one-time session token we're looking for. */
+export function serviceTokenMatches(service: DiscoveredService, token: string): boolean {
+  const txt = service.txt;
+  if (!txt || typeof txt !== 'object') return false;
+  const advertised = (txt as { token?: unknown }).token;
+  return typeof advertised === 'string' && advertised.length > 0 && advertised === token;
+}
+
+/**
+ * From resolved mDNS services, pick the reachable `{ host, port }` whose TXT token matches THIS
+ * session's one-time token. Requiring the token match means the phone never connects to a stale or
+ * foreign advertisement. Returns null when no service matches or none has a usable address/port.
+ */
+export function pickSyncService(
+  services: DiscoveredService[],
+  token: string,
+): { host: string; port: number } | null {
+  for (const service of services) {
+    if (!serviceTokenMatches(service, token)) continue;
+    const host = pickServiceAddress(service);
+    const port = typeof service.port === 'number' ? service.port : Number(service.port);
+    if (host && Number.isFinite(port) && port > 0) return { host, port };
+  }
+  return null;
+}
+
 /** The 16-byte magic header every SQLite database file begins with ("SQLite format 3\0"). */
 const SQLITE_MAGIC = 'SQLite format 3\u0000';
 
