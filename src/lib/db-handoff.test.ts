@@ -9,17 +9,26 @@ import {
 } from './db-handoff';
 
 jest.mock('expo-file-system', () => {
-  const mockUriOf = (p) => (typeof p === 'string' ? p : p.uri);
-  const mockFile = function (...parts) {
-    this.uri = parts.map(mockUriOf).join('/');
-  };
-  mockFile.prototype.base64Sync = () => 'QkFTRTY0';
-  const mockDirectory = function (...parts) {
-    this.uri = parts.map(mockUriOf).join('/');
-  };
+  type MockSeg = string | { uri: string };
+  const mockUriOf = (p: MockSeg): string => (typeof p === 'string' ? p : p.uri);
+  class MockFile {
+    uri: string;
+    constructor(...parts: MockSeg[]) {
+      this.uri = parts.map(mockUriOf).join('/');
+    }
+    base64Sync(): string {
+      return 'QkFTRTY0';
+    }
+  }
+  class MockDirectory {
+    uri: string;
+    constructor(...parts: MockSeg[]) {
+      this.uri = parts.map(mockUriOf).join('/');
+    }
+  }
   return {
-    File: mockFile,
-    Directory: mockDirectory,
+    File: MockFile,
+    Directory: MockDirectory,
     Paths: { document: { uri: 'file:///docs' }, cache: { uri: 'file:///cache' } },
   };
 });

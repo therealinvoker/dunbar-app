@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Platform, Pressable, type ScrollView, Share, StyleSheet, View } from 'react-native';
 
 import { Card } from '@/components/Card';
+import { requestOpenConnectSync } from '@/components/DesktopNavBridge';
 import { EmailClientPicker } from '@/components/EmailClientPicker';
 import { InputDialog } from '@/components/InputDialog';
 import { InvitePicker } from '@/components/InvitePicker';
@@ -574,11 +575,19 @@ export default function Settings() {
               {
                 title: 'Connect sources',
                 sub: 'Desktop sync · Instagram · Facebook · Contacts · Calendar',
-                onPress: () =>
+                onPress: () => {
+                  // Desktop (Electron web): reuse the shell's Connect & Sync overlay — the single
+                  // connect/sync surface (sources + Full Disk Access + QR/LAN full-DB sync) — rather
+                  // than the phone onboarding screen. Native mobile keeps its existing route.
+                  if (Platform.OS === 'web') {
+                    requestOpenConnectSync();
+                    return;
+                  }
                   router.push({
                     pathname: '/onboarding/connect-sources',
                     params: { entry: 'settings' },
-                  }),
+                  });
+                },
               },
               {
                 title: 'Connections',
