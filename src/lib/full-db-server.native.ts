@@ -4,6 +4,7 @@ import TcpSocket from 'react-native-tcp-socket';
 import {
   buildFullDbDeepLink,
   buildHttpResponseHead,
+  byteLengthUtf8,
   generateToken,
   planLanResponse,
 } from './full-db-wire';
@@ -50,6 +51,7 @@ export async function resolveLanHost(): Promise<string | null> {
 export async function startFullDbServer(opts: {
   getBytes: () => Uint8Array;
   getSuppressedJson?: () => string;
+  getSnapshotJson?: () => string;
   host?: string | null;
   port?: number;
   token?: string;
@@ -75,6 +77,13 @@ export async function startFullDbServer(opts: {
         // Byte length (UTF-8) may exceed String length, but the list is ASCII-ish (keys are
         // normalized) and small; use the string length as the Content-Length for this spike wire.
         socket.write(buildHttpResponseHead(200, json.length, 'application/json; charset=utf-8'));
+        socket.write(json);
+      } else if (plan.kind === 'snapshot') {
+        const json = opts.getSnapshotJson ? opts.getSnapshotJson() : '{"v":1,"people":[]}';
+        // Names/notes can carry multi-byte UTF-8, so send the true BYTE length (not String length),
+        // otherwise the peer truncates a snapshot whose characters exceed its code-unit count.
+        const byteLen = byteLengthUtf8(json);
+        socket.write(buildHttpResponseHead(200, byteLen, 'application/json; charset=utf-8'));
         socket.write(json);
       } else {
         socket.write(buildHttpResponseHead(plan.status, 0));

@@ -4,15 +4,23 @@ import { Platform } from 'react-native';
 import { expoDb } from '@/data/db';
 
 import type { FullDbServerHandle } from './full-db-server.native';
+import { mergeDatabases, type CircleResolution, type DbSnapshot, type MergeResult } from './db-merge';
 import {
   base64ToBytes,
   buildFullDbDeepLink,
   buildFullDbUrl,
+  buildSyncSnapshotUrl,
   FULL_DB_PATH,
   looksLikeSqlite,
   serializeSuppressedIdentities,
   type SuppressedIdentityWire,
 } from './full-db-wire';
+import {
+  applyMergedSnapshot,
+  parseSnapshotPayload,
+  readLocalSnapshot,
+  readLocalSnapshotJson,
+} from './sync-devices';
 
 /**
  * Phase 2 — full-DB sync (phone ↔ desktop), PHONE side.
@@ -104,6 +112,69 @@ export function readSuppressedIdentities(): SuppressedIdentityWire[] {
 /** The `GET /suppressed.json` response body: the live suppressed-identity list as a JSON string. */
 export function readSuppressedIdentitiesJson(): string {
   return serializeSuppressedIdentities(readSuppressedIdentities());
+}
+
+// ── SYNC DEVICES (non-destructive union) ─────────────────────────────────────
+
+/**
+ * Fetch a peer's JSON sync snapshot over the LAN (`GET /sync-snapshot.json?token=…`) and parse it
+ * into a {@link DbSnapshot}. Throws readable, user-facing errors on timeout/403/non-OK. Unlike the
+ * full-DB pull this is plain JSON (no SQLite engine needed to read it), so it runs on any platform.
+ */
+export async function fetchRemoteSnapshot(
+  params: { host: string; port: number | string; token: string },
+  timeoutMs = 30000,
+): Promise<DbSnapshot> {
+  const url = buildSyncSnapshotUrl({ host: String(params.host), port: params.port, token: params.token });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let res: Response;
+  try {
+    res = await fetch(url, { signal: controller.signal, headers: { Accept: 'application/json' } });
+  } catch {
+    throw new Error('Couldn’t reach the other device — are both on the same Wi-Fi?');
+  } finally {
+    clearTimeout(timer);
+  }
+  if (res.status === 403) throw new Error('That code expired or was already used. Create a new one.');
+  if (!res.ok) throw new Error(`The other device responded ${res.status}.`);
+  const text = await res.text();
+  try {
+    return parseSnapshotPayload(text);
+  } catch {
+    throw new Error('That response wasn’t a Dunbar sync snapshot.');
+  }
+}
+
+/**
+ * Compute the non-destructive union of this device with a peer: pull the peer's snapshot, read the
+ * local one, and run the pure {@link mergeDatabases}. Returns the {@link MergeResult} (merged snapshot
+ * + circle conflicts to resolve + stats) WITHOUT touching the local DB — the caller resolves any
+ * conflicts, then calls {@link applyDeviceSync} to commit. `remote` is returned so a resolution pass
+ * can re-merge without re-fetching.
+ */
+export async function computeDeviceSync(
+  params: { host: string; port: number | string; token: string },
+  opts: { timeoutMs?: number } = {},
+): Promise<{ result: MergeResult; remote: DbSnapshot; local: DbSnapshot }> {
+  const remote = await fetchRemoteSnapshot(params, opts.timeoutMs);
+  const local = readLocalSnapshot();
+  return { result: mergeDatabases(local, remote), remote, local };
+}
+
+/**
+ * Re-run the union with the user's circle-conflict choices and COMMIT it to the local DB. Returns the
+ * final {@link MergeResult}. After this, the local device holds the full union; the peer converges by
+ * pulling this device's now-merged snapshot (served under the same session).
+ */
+export function applyDeviceSync(
+  local: DbSnapshot,
+  remote: DbSnapshot,
+  resolution?: CircleResolution,
+): MergeResult {
+  const result = mergeDatabases(local, remote, resolution);
+  applyMergedSnapshot(result.merged);
+  return result;
 }
 
 // ── INGEST (pull a peer's whole DB onto this device) ─────────────────────────
@@ -212,6 +283,9 @@ export function startFullDbServer(
     // Served at `GET /suppressed.json` under the same one-time token, so the desktop can pull the
     // deleted-identity list without the whole DB. Read live per request (never a stale capture).
     getSuppressedJson: () => readSuppressedIdentitiesJson(),
+    // Served at `GET /sync-snapshot.json` for the non-destructive "Sync devices" union. Read live per
+    // request so a peer that pulls AFTER this device applied its own merge converges to the union.
+    getSnapshotJson: () => readLocalSnapshotJson(),
     ...opts,
   });
 }

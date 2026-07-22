@@ -3,11 +3,13 @@ import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, StyleSheet, View } from 'react-native';
 
 import { Button } from '@/components/Button';
+import { CircleConflictResolver } from '@/components/CircleConflictResolver';
 import { Screen } from '@/components/Screen';
 import { Body, Display, DisplayEm, Eyebrow } from '@/components/Text';
 import { type Palette, Spacing } from '@/constants/theme';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
-import { ingestFullDbFromLan } from '@/lib/db-handoff';
+import { applyDeviceSync, computeDeviceSync, ingestFullDbFromLan } from '@/lib/db-handoff';
+import type { CircleConflict, CircleResolution, DbSnapshot, MergeStats } from '@/lib/db-merge';
 import { importMessagesFromMac } from '@/lib/messages-handoff';
 
 type Phase =
@@ -15,6 +17,8 @@ type Phase =
   | { status: 'connecting' }
   | { status: 'done'; added: number; updated: number }
   | { status: 'done-fulldb' }
+  | { status: 'sync-resolve'; conflicts: CircleConflict[] }
+  | { status: 'sync-done'; stats: MergeStats }
   | { status: 'error'; message: string };
 
 function resultMessage(added: number, updated: number): string {
@@ -40,18 +44,26 @@ export default function ImportFromMac() {
   }>();
 
   const isFullDb = mode === 'fulldb';
+  // Non-destructive "Sync devices": pull the other device's snapshot, compute the UNION, ask ONLY
+  // about circle conflicts, then apply the merge locally. Distinct from the destructive full-DB
+  // mirror (`mode=fulldb`), which overwrites everything.
+  const isSync = mode === 'syncdevices';
   // Full-DB mirror OVERWRITES everything on this phone (contacts, circles, notes, touchpoints), so it
-  // must NOT run automatically on a scan — it starts on an explicit destructive confirmation. The safe
-  // routine message/CSV import (the default) still runs immediately on mount.
+  // must NOT run automatically on a scan — it starts on an explicit destructive confirmation. Sync
+  // devices and the safe routine message/CSV import both run immediately on mount.
   const [phase, setPhase] = useState<Phase>(
     isFullDb ? { status: 'confirm-fulldb' } : { status: 'connecting' },
   );
 
+  // The pulled peer snapshot + local snapshot from the union computation, held so a conflict
+  // resolution can re-merge and apply WITHOUT re-fetching.
+  const syncData = useRef<{ local: DbSnapshot; remote: DbSnapshot } | null>(null);
+
   // Single-use helper: run the message import exactly once per mount even if the router re-renders
-  // with the same params. Full-DB never auto-runs here (see `runFullDbMirror`).
+  // with the same params. Full-DB never auto-runs here (see `runFullDbMirror`); sync runs below.
   const started = useRef(false);
   useEffect(() => {
-    if (isFullDb) return;
+    if (isFullDb || isSync) return;
     if (started.current) return;
     started.current = true;
     let active = true;
@@ -68,7 +80,49 @@ export default function ImportFromMac() {
     return () => {
       active = false;
     };
-  }, [host, port, token, isFullDb]);
+  }, [host, port, token, isFullDb, isSync]);
+
+  // Sync devices: pull + union on mount (once). No confirmation needed — the merge is non-destructive
+  // by construction (union, never blind overwrite). If circles conflict, drop into the resolver;
+  // otherwise apply immediately.
+  const startedSync = useRef(false);
+  useEffect(() => {
+    if (!isSync || startedSync.current) return;
+    startedSync.current = true;
+    let active = true;
+    (async () => {
+      try {
+        const { result, remote, local } = await computeDeviceSync({
+          host: host ?? '',
+          port: port ?? '',
+          token: token ?? '',
+        });
+        syncData.current = { local, remote };
+        if (!active) return;
+        if (result.conflicts.length === 0) {
+          const applied = applyDeviceSync(local, remote);
+          setPhase({ status: 'sync-done', stats: applied.stats });
+        } else {
+          setPhase({ status: 'sync-resolve', conflicts: result.conflicts });
+        }
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'Something went wrong syncing your devices.';
+        if (active) setPhase({ status: 'error', message });
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [host, port, token, isSync]);
+
+  // Commit the union with the user's circle choices, then land on the summary.
+  const resolveSyncConflicts = (resolution: CircleResolution) => {
+    const data = syncData.current;
+    if (!data) return;
+    const applied = applyDeviceSync(data.local, data.remote, resolution);
+    setPhase({ status: 'sync-done', stats: applied.stats });
+  };
 
   // Kick off the destructive full-DB overwrite, only after the user explicitly confirms. Runs at most
   // once. The reload restarts the JS bundle (reopening the DB + re-running migrations), so code after
@@ -101,6 +155,15 @@ export default function ImportFromMac() {
     }
   };
 
+  // The conflict resolver owns the whole screen (its own scroll + actions), so short-circuit here.
+  if (phase.status === 'sync-resolve') {
+    return (
+      <Screen contentStyle={styles.resolveContent}>
+        <CircleConflictResolver conflicts={phase.conflicts} onResolve={resolveSyncConflicts} onCancel={done} />
+      </Screen>
+    );
+  }
+
   return (
     <Screen scroll={false} contentStyle={styles.content}>
       <View style={styles.top}>
@@ -123,11 +186,17 @@ export default function ImportFromMac() {
           <>
             <ActivityIndicator size="large" color={c.accent} />
             <View style={styles.copy}>
-              <Eyebrow>{mode === 'fulldb' ? 'Full database' : 'Messaging and Social'}</Eyebrow>
+              <Eyebrow>
+                {mode === 'fulldb' ? 'Full database' : isSync ? 'Sync devices' : 'Messaging and Social'}
+              </Eyebrow>
               <Display style={styles.headline}>
                 {mode === 'fulldb' ? (
                   <>
                     Mirroring your <DisplayEm>database.</DisplayEm>
+                  </>
+                ) : isSync ? (
+                  <>
+                    Combining your <DisplayEm>devices.</DisplayEm>
                   </>
                 ) : (
                   <>
@@ -138,10 +207,28 @@ export default function ImportFromMac() {
               <Body style={styles.body}>
                 {mode === 'fulldb'
                   ? 'Pulling the full Dunbar database over your Wi-Fi and reloading — this replaces the data on this device.'
-                  : 'Connecting to the helper on your Wi-Fi and reading your Messages export…'}
+                  : isSync
+                    ? 'Pulling the other device over your Wi-Fi and combining both — nothing is deleted or duplicated.'
+                    : 'Connecting to the helper on your Wi-Fi and reading your Messages export…'}
               </Body>
             </View>
           </>
+        ) : phase.status === 'sync-done' ? (
+          <View style={styles.copy}>
+            <View style={[styles.badge, { backgroundColor: c.sage }]}>
+              <Display style={styles.badgeMark}>✓</Display>
+            </View>
+            <Eyebrow>Sync devices</Eyebrow>
+            <Display style={styles.headline}>Devices combined</Display>
+            <Body style={styles.body}>
+              {`${phase.stats.peopleMerged} ${phase.stats.peopleMerged === 1 ? 'person' : 'people'} now on this device` +
+                (phase.stats.peopleDeduped > 0 ? ` · ${phase.stats.peopleDeduped} matched and merged` : '') +
+                (phase.stats.notesConcatenated > 0
+                  ? ` · ${phase.stats.notesConcatenated} ${phase.stats.notesConcatenated === 1 ? 'note' : 'notes'} kept from both`
+                  : '')}
+              . Open Sync devices on your Mac to finish combining it there too.
+            </Body>
+          </View>
         ) : phase.status === 'done-fulldb' ? (
           <View style={styles.copy}>
             <View style={[styles.badge, { backgroundColor: c.sage }]}>
@@ -199,6 +286,10 @@ const makeStyles = (c: Palette) =>
       flexGrow: 1,
       justifyContent: 'space-between',
       paddingVertical: Spacing.xxl,
+    },
+    resolveContent: {
+      flexGrow: 1,
+      paddingVertical: Spacing.xl,
     },
     top: {
       flex: 1,

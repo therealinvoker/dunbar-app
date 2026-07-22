@@ -19,6 +19,15 @@ export const FULL_DB_PATH = '/db.sqlite';
  */
 export const SUPPRESSED_PATH = '/suppressed.json';
 
+/**
+ * Endpoint the device serves for the non-destructive "Sync devices" union. Returns the WHOLE database
+ * as a JSON {@link https://…|snapshot} ({people, suppressed, touchpoints, circles, settings}) rather
+ * than raw SQLite bytes, so the peer can read it into row arrays and run the pure union merge without
+ * a second SQLite engine (works identically on the phone and inside the desktop app view). Guarded by
+ * the SAME one-time token as the other endpoints. Kept in sync with dunbar-desktop's dbSync.
+ */
+export const SYNC_SNAPSHOT_PATH = '/sync-snapshot.json';
+
 /** The 16-byte magic header every SQLite database file begins with ("SQLite format 3\0"). */
 const SQLITE_MAGIC = 'SQLite format 3\u0000';
 
@@ -48,6 +57,27 @@ export function buildFullDbDeepLink(params: { host: string; port: number | strin
   return `dunbar://import?${q.toString()}`;
 }
 
+/**
+ * Build the QR/deep-link for the non-destructive "Sync devices" union. Same `dunbar://import?…`
+ * contract with `mode=syncdevices`, so the peer's `/import` route pulls the JSON snapshot from
+ * {@link SYNC_SNAPSHOT_PATH} and runs the union merge instead of a destructive full-DB overwrite.
+ */
+export function buildSyncDevicesDeepLink(params: {
+  host: string;
+  port: number | string;
+  token: string;
+}): string {
+  const { host, port, token } = params;
+  const q = new URLSearchParams({ host, port: String(port), token, mode: 'syncdevices' });
+  return `dunbar://import?${q.toString()}`;
+}
+
+/** Build the LAN URL a peer fetches the JSON sync snapshot from. */
+export function buildSyncSnapshotUrl(params: { host: string; port: number | string; token: string }): string {
+  const { host, port, token } = params;
+  return `http://${host}:${port}${SYNC_SNAPSHOT_PATH}?token=${encodeURIComponent(token)}`;
+}
+
 /** Parse the method, path, and query from a raw HTTP request's request-line (first line). */
 export function parseRequestTarget(raw: string): {
   method: string;
@@ -72,7 +102,7 @@ export function planFullDbResponse(raw: string, token: string): { status: number
 }
 
 /** What kind of body the LAN server should serve for a request (or an error status). */
-export type LanServeKind = 'fulldb' | 'suppressed' | 'none';
+export type LanServeKind = 'fulldb' | 'suppressed' | 'snapshot' | 'none';
 
 /**
  * Generalized request planner for the phone's LAN server, which now answers TWO GET endpoints under
@@ -86,9 +116,13 @@ export type LanServeKind = 'fulldb' | 'suppressed' | 'none';
 export function planLanResponse(raw: string, token: string): { status: number; kind: LanServeKind } {
   const { method, path, query } = parseRequestTarget(raw);
   if (method !== 'GET') return { status: 405, kind: 'none' };
-  if (path !== FULL_DB_PATH && path !== SUPPRESSED_PATH) return { status: 404, kind: 'none' };
+  if (path !== FULL_DB_PATH && path !== SUPPRESSED_PATH && path !== SYNC_SNAPSHOT_PATH) {
+    return { status: 404, kind: 'none' };
+  }
   if (!token || query.get('token') !== token) return { status: 403, kind: 'none' };
-  return { status: 200, kind: path === SUPPRESSED_PATH ? 'suppressed' : 'fulldb' };
+  const kind: LanServeKind =
+    path === SUPPRESSED_PATH ? 'suppressed' : path === SYNC_SNAPSHOT_PATH ? 'snapshot' : 'fulldb';
+  return { status: 200, kind };
 }
 
 const REASONS: Record<number, string> = {
@@ -120,6 +154,26 @@ export function buildHttpResponseHead(
     '',
     '',
   ].join('\r\n');
+}
+
+/**
+ * UTF-8 byte length of a string WITHOUT relying on `Buffer`/`TextEncoder` (neither guaranteed under
+ * Hermes). Used to set an accurate `Content-Length` for JSON bodies that may contain multi-byte
+ * characters (names/notes), so the peer never truncates a snapshot whose char count < byte count.
+ */
+export function byteLengthUtf8(str: string): number {
+  let bytes = 0;
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff) {
+      // High surrogate — a 4-byte code point paired with the following low surrogate.
+      bytes += 4;
+      i += 1;
+    } else bytes += 3;
+  }
+  return bytes;
 }
 
 /** One `suppressed_identities` row on the wire (phone → desktop). Mirrors the table columns. */

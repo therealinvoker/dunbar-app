@@ -1351,7 +1351,7 @@ export function compositeSuppressionKey(parts: IdentityParts): string | null {
  *    name-keyed social sources (Instagram / Messenger / Facebook) that carry no
  *    strong key. See {@link compositeSuppressionKey}.
  */
-function identityKeys(parts: IdentityParts): string[] {
+export function identityKeys(parts: IdentityParts): string[] {
   const keys: string[] = [];
   const pk = phoneKey(parts.phone ?? '');
   if (pk) keys.push(`phone:${pk}`);
@@ -2802,7 +2802,7 @@ function closenessScore(s: {
 }
 
 /** Which duplicate becomes canonical when merging by identity (higher wins). */
-function mergeRank(p: PersonRow): number {
+export function mergeRank(p: PersonRow): number {
   let r = 0;
   if (p.circleLocked) r += 100; // never discard a user-curated record
   if (p.source === 'contacts') r += 8;
@@ -2813,7 +2813,7 @@ function mergeRank(p: PersonRow): number {
 }
 
 /** Closeness order used to resolve conflicting locked circles (Inner is innermost). */
-const CIRCLE_MERGE_RANK: Record<CircleKey, number> = {
+export const CIRCLE_MERGE_RANK: Record<CircleKey, number> = {
   inner: 0,
   close: 1,
   friends: 2,
@@ -2841,7 +2841,7 @@ const FREE_EMAIL_DOMAINS = new Set([
 ]);
 
 /** Lowercase, trim, and collapse internal whitespace — the identity form of a name. */
-function normalizeFullName(name: string): string {
+export function normalizeFullName(name: string): string {
   return name.trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
@@ -2896,7 +2896,7 @@ function nameShape(name: string): NameShape {
  * Prefer the longest / most complete name: a name with a space (a real
  * first+last) always beats a bare single token; among equals, the longer wins.
  */
-function isMoreCompleteName(candidate: string, current: string): boolean {
+export function isMoreCompleteName(candidate: string, current: string): boolean {
   const c = candidate.trim();
   const cur = current.trim();
   const cHasSpace = c.includes(' ');

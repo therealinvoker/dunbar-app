@@ -3,6 +3,9 @@ import {
   base64ToBytes,
   buildFullDbUrl,
   buildHttpResponseHead,
+  buildSyncDevicesDeepLink,
+  buildSyncSnapshotUrl,
+  byteLengthUtf8,
   FULL_DB_PATH,
   generateToken,
   looksLikeSqlite,
@@ -12,6 +15,7 @@ import {
   planLanResponse,
   serializeSuppressedIdentities,
   SUPPRESSED_PATH,
+  SYNC_SNAPSHOT_PATH,
 } from './full-db-wire';
 
 /** Bytes beginning with the SQLite magic header. */
@@ -101,6 +105,40 @@ describe('full-db-wire — LAN request planning (fulldb + suppressed endpoints)'
     expect(badToken).toEqual({ status: 403, kind: 'none' });
     expect(badPath).toEqual({ status: 404, kind: 'none' });
     expect(badMethod).toEqual({ status: 405, kind: 'none' });
+  });
+
+  it('should route the sync-snapshot endpoint under the same token', () => {
+    const snapshot = planLanResponse(raw(`GET ${SYNC_SNAPSHOT_PATH}?token=secret HTTP/1.1`), 'secret');
+    const badToken = planLanResponse(raw(`GET ${SYNC_SNAPSHOT_PATH}?token=nope HTTP/1.1`), 'secret');
+
+    expect(snapshot).toEqual({ status: 200, kind: 'snapshot' });
+    expect(badToken).toEqual({ status: 403, kind: 'none' });
+  });
+});
+
+describe('full-db-wire — sync-devices deep link + snapshot URL', () => {
+  it('should build a dunbar://import link with mode=syncdevices', () => {
+    const link = buildSyncDevicesDeepLink({ host: '10.0.0.2', port: 5051, token: 'tok' });
+
+    expect(link).toBe('dunbar://import?host=10.0.0.2&port=5051&token=tok&mode=syncdevices');
+  });
+
+  it('should build the snapshot URL with the endpoint and encoded token', () => {
+    const url = buildSyncSnapshotUrl({ host: '10.0.0.2', port: 5051, token: 'a/b' });
+
+    expect(url).toBe(`http://10.0.0.2:5051${SYNC_SNAPSHOT_PATH}?token=a%2Fb`);
+  });
+});
+
+describe('full-db-wire — UTF-8 byte length', () => {
+  it('should count multi-byte characters by their true UTF-8 byte length', () => {
+    const ascii = byteLengthUtf8('abc');
+    const accented = byteLengthUtf8('café'); // é = 2 bytes
+    const emoji = byteLengthUtf8('a😀'); // 😀 = 4 bytes (surrogate pair)
+
+    expect(ascii).toBe(3);
+    expect(accented).toBe(5);
+    expect(emoji).toBe(5);
   });
 });
 

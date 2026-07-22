@@ -17,9 +17,24 @@ jest.mock('expo-router', () => ({
 }));
 
 const mockIngestFullDb = jest.fn().mockResolvedValue({ bytes: 10 });
+const mockComputeDeviceSync = jest.fn();
+const mockApplyDeviceSync = jest.fn();
 jest.mock('@/lib/db-handoff', () => ({
   ingestFullDbFromLan: (...args: unknown[]) => mockIngestFullDb(...args),
+  computeDeviceSync: (...args: unknown[]) => mockComputeDeviceSync(...args),
+  applyDeviceSync: (...args: unknown[]) => mockApplyDeviceSync(...args),
 }));
+
+const emptyStats = {
+  peopleLocal: 1,
+  peopleRemote: 1,
+  peopleMerged: 2,
+  peopleAdded: 2,
+  peopleDeduped: 0,
+  suppressedMerged: 0,
+  touchpointsMerged: 0,
+  notesConcatenated: 0,
+};
 
 const mockImportMessages = jest.fn().mockResolvedValue({ added: 2, updated: 1 });
 jest.mock('@/lib/messages-handoff', () => ({
@@ -64,6 +79,8 @@ describe('ImportFromMac route', () => {
   beforeEach(() => {
     mockIngestFullDb.mockClear();
     mockImportMessages.mockClear();
+    mockComputeDeviceSync.mockReset();
+    mockApplyDeviceSync.mockReset();
     mockParams = {};
   });
 
@@ -100,5 +117,46 @@ describe('ImportFromMac route', () => {
 
     expect(mockIngestFullDb).toHaveBeenCalledTimes(1);
     expect(mockIngestFullDb).toHaveBeenCalledWith({ host: '10.0.0.2', port: '5555', token: 'tok' });
+  });
+
+  it('should apply the union immediately when a mode=syncdevices scan has no circle conflicts', async () => {
+    mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
+    const local = { people: [] };
+    const remote = { people: [] };
+    mockComputeDeviceSync.mockResolvedValue({ result: { conflicts: [], stats: emptyStats }, local, remote });
+    mockApplyDeviceSync.mockReturnValue({ stats: emptyStats });
+
+    const tree = await renderScreen();
+
+    // Non-destructive: the union is applied without any confirmation gate.
+    expect(mockComputeDeviceSync).toHaveBeenCalledWith({ host: '10.0.0.2', port: '5555', token: 'tok' });
+    expect(mockApplyDeviceSync).toHaveBeenCalledWith(local, remote);
+    const done = findButton(tree, /Done/i);
+    expect(done).toBeDefined();
+  });
+
+  it('should show the circle resolver (and NOT apply) when a mode=syncdevices scan has conflicts', async () => {
+    mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
+    const conflicts = [
+      {
+        key: 'k1',
+        name: 'Alex',
+        localCircle: 'inner',
+        remoteCircle: 'middle',
+        locked: null,
+        suggested: null,
+      },
+    ];
+    mockComputeDeviceSync.mockResolvedValue({
+      result: { conflicts, stats: emptyStats },
+      local: { people: [] },
+      remote: { people: [] },
+    });
+
+    await renderScreen();
+
+    // The merge waits on the user — nothing is applied yet.
+    expect(mockApplyDeviceSync).not.toHaveBeenCalled();
+    expect(mockComputeDeviceSync).toHaveBeenCalledTimes(1);
   });
 });
