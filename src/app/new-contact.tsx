@@ -1,4 +1,4 @@
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useRef, useState } from 'react';
 import { Keyboard, Platform, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -20,6 +20,7 @@ import { showSuccessToast } from '@/hooks/use-success-toast';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { INTAKE_CIRCLE_KEY } from '@/lib/circles';
 import { importPickedContact, type SharedContactEntry } from '@/lib/incoming-contact';
+import { firstParam } from '@/lib/share-intent';
 
 const canPickContacts = Platform.OS === 'ios' || Platform.OS === 'android';
 
@@ -35,10 +36,20 @@ export default function NewContact() {
   const insets = useSafeAreaInsets();
   const { pickContact, picking } = useContactPicker();
 
+  // Optional `circle` param prefills the destination ring — used by the
+  // desktop-web Circles board's per-column "+ New contact" so a new person
+  // lands in that column's circle. The intake inbox is never a valid target
+  // (it's excluded from the picker), so fall back to Network for it or when the
+  // param is absent — matching the native "+ New" default.
+  const params = useLocalSearchParams<{ circle?: string }>();
+  const circleParam = firstParam(params.circle);
+  const initialCircle: CircleKey =
+    circleParam && circleParam !== INTAKE_CIRCLE_KEY ? (circleParam as CircleKey) : 'network';
+
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
-  const [circle, setCircle] = useState<CircleKey>('network');
+  const [circle, setCircle] = useState<CircleKey>(initialCircle);
   const [saving, setSaving] = useState(false);
   // The contact the user picked from the address book, holding the fields the
   // form doesn't surface (photo, note, OS-scoped id) so save can route through

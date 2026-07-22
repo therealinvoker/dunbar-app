@@ -44,6 +44,9 @@ function makeProps(overrides: Partial<CirclesBoardProps> = {}): CirclesBoardProp
       network: [],
     },
     counts: { new: 1, inner: 1, close: 1, network: 0 },
+    // Inner reaches out weekly (7d), Close monthly (30d); the intake inbox and
+    // an empty Network have no rhythm.
+    cadenceDays: { new: 0, inner: 7, close: 30, network: 0 },
     circleColors,
     // Intake "New" is NOT a move target (mirrors the swipe's reachable set).
     moveTargets: ['inner', 'close', 'network'],
@@ -54,6 +57,9 @@ function makeProps(overrides: Partial<CirclesBoardProps> = {}): CirclesBoardProp
     onOpen: jest.fn(),
     onMessage: jest.fn(),
     onDelete: jest.fn(),
+    onOpenRhythm: jest.fn(),
+    onMessageCircle: jest.fn(),
+    onNewContact: jest.fn(),
     ...overrides,
   };
 }
@@ -285,5 +291,92 @@ describe('CirclesBoard (web)', () => {
     });
 
     expect(onMove).toHaveBeenCalledWith('n1', 'new', 'Newby Person', 'inner', 0);
+  });
+
+  it('should NOT render a per-circle friend counter in the column header', () => {
+    const tree = renderWeb(makeProps());
+
+    // The old header showed the member count as a bare numeric text node. With
+    // the counter removed, no node renders a raw number as its children.
+    const numericNodes = tree.root.findAll((n) => typeof n.props?.children === 'number');
+
+    expect(numericNodes).toHaveLength(0);
+  });
+
+  it('should render per-circle rhythm text (opening settings) and Message all on real circles', () => {
+    const onOpenRhythm = jest.fn();
+    const onMessageCircle = jest.fn();
+    const tree = renderWeb(makeProps({ onOpenRhythm, onMessageCircle }));
+
+    const rhythm = byAria(tree, 'Change reach-out rhythm for Inner')[0];
+    const messageAll = byAria(tree, 'Message everyone in Inner')[0];
+
+    // Rhythm control shows the circle's cadence (Inner = 7d → "Weekly").
+    expect(rhythm.props.children).toBe('Weekly');
+    expect(messageAll).toBeDefined();
+
+    act(() => {
+      rhythm.props.onClick(fakeDragEvent());
+    });
+    act(() => {
+      messageAll.props.onClick(fakeDragEvent());
+    });
+
+    expect(onOpenRhythm).toHaveBeenCalledWith('inner');
+    expect(onMessageCircle).toHaveBeenCalledWith('inner');
+  });
+
+  it('should NOT render a per-column "+ New contact" button in any circle header', () => {
+    const tree = renderWeb(makeProps());
+
+    // "+ New contact" is now a single global control (beside search), never per
+    // column, so no circle header carries a scoped add-contact button.
+    const perColumnAdd = tree.root.findAll(
+      (n) =>
+        typeof n.props?.['aria-label'] === 'string' &&
+        /^Add a new contact to /.test(n.props['aria-label']),
+    );
+
+    expect(perColumnAdd).toHaveLength(0);
+  });
+
+  it('should render a single GLOBAL "+ New contact" button beside search that opens new-contact', () => {
+    const onNewContact = jest.fn();
+    const tree = renderWeb(makeProps({ onNewContact }));
+
+    const addButtons = byAria(tree, 'New contact');
+
+    // Exactly one global button, and it opens new-contact with NO circle arg.
+    expect(addButtons).toHaveLength(1);
+
+    act(() => {
+      addButtons[0].props.onClick(fakeDragEvent());
+    });
+
+    expect(onNewContact).toHaveBeenCalledTimes(1);
+    expect(onNewContact).toHaveBeenCalledWith();
+  });
+
+  it('should show "No Rhythm" and hide Message all for a real circle with no members', () => {
+    const tree = renderWeb(makeProps());
+
+    // Network has 0 members and 0 cadence: rhythm reads "No Rhythm" but the
+    // "Message all" broadcast is hidden (mirrors the native count>0 rule).
+    const rhythm = byAria(tree, 'Change reach-out rhythm for Network')[0];
+    const messageAll = byAria(tree, 'Message everyone in Network');
+
+    expect(rhythm.props.children).toBe('No Rhythm');
+    expect(messageAll).toHaveLength(0);
+  });
+
+  it('should NOT render rhythm or Message all on the intake "New" circle header', () => {
+    const tree = renderWeb(makeProps());
+
+    // The intake inbox is source-only: no reach-out rhythm and no broadcast.
+    const rhythm = byAria(tree, 'Change reach-out rhythm for New');
+    const messageAll = byAria(tree, 'Message everyone in New');
+
+    expect(rhythm).toHaveLength(0);
+    expect(messageAll).toHaveLength(0);
   });
 });

@@ -1193,20 +1193,42 @@ export default function Circles() {
   // is never a destination — matching `swipeOrderFor`.
   if (Platform.OS === 'web') {
     return (
-      <CirclesBoard
-        order={ORDER}
-        byCircle={byCircle}
-        counts={counts}
-        circleColors={circleColors}
-        moveTargets={moveOrder}
-        colors={c}
-        isDark={isDark}
-        displayName={displayName}
-        onMove={onMoveCommit}
-        onOpen={onOpen}
-        onMessage={onMessagePerson}
-        onDelete={onDelete}
-      />
+      <>
+        <CirclesBoard
+          order={ORDER}
+          byCircle={byCircle}
+          counts={counts}
+          cadenceDays={cadenceDays}
+          circleColors={circleColors}
+          moveTargets={moveOrder}
+          colors={c}
+          isDark={isDark}
+          displayName={displayName}
+          onMove={onMoveCommit}
+          onOpen={onOpen}
+          onMessage={onMessagePerson}
+          onDelete={onDelete}
+          // Per-column header controls reuse the SAME destinations the native
+          // header uses: the tappable rhythm label opens the RhythmPicker
+          // (rendered below as a web Popover) and "Message all" pushes the
+          // `/message-circle` SidePanel scoped to the circle. "+ New contact" is a
+          // GLOBAL action (beside the search box), so it pushes the `/new-contact`
+          // Dialog with NO circle — landing in the default (Network) destination.
+          onOpenRhythm={(key) => setRhythmKey(key)}
+          onMessageCircle={(key) =>
+            router.push({ pathname: '/message-circle', params: { circle: key } })
+          }
+          onNewContact={() => router.push('/new-contact')}
+        />
+        <RhythmPicker
+          visible={rhythmKey !== null}
+          circleKey={rhythmKey ?? undefined}
+          label={rhythmKey ? circleMap[rhythmKey]?.label : undefined}
+          color={rhythmKey ? circleColors[rhythmKey]?.color : undefined}
+          currentDays={rhythmKey ? (cadenceDays[rhythmKey] ?? 0) : 0}
+          onClose={() => setRhythmKey(null)}
+        />
+      </>
     );
   }
 

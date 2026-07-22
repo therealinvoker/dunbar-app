@@ -1,8 +1,9 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { type CSSProperties, useCallback, useMemo, useRef, useState } from 'react';
 
 import type { CircleKey } from '@/constants/theme';
 import type { Person } from '@/data/types';
-import { relativeDayLabel } from '@/lib/format';
+import { INTAKE_CIRCLE_KEY } from '@/lib/circles';
+import { cadenceLabel, relativeDayLabel } from '@/lib/format';
 
 import type { CirclesBoardProps } from './types';
 
@@ -43,6 +44,7 @@ export function CirclesBoard({
   order,
   byCircle,
   counts,
+  cadenceDays,
   circleColors,
   moveTargets,
   colors: c,
@@ -52,6 +54,9 @@ export function CirclesBoard({
   onOpen,
   onMessage,
   onDelete,
+  onOpenRhythm,
+  onMessageCircle,
+  onNewContact,
 }: CirclesBoardProps) {
   const draggingRef = useRef<DragInfo | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
@@ -152,6 +157,19 @@ export function CirclesBoard({
             transition: 'background 120ms ease-out, box-shadow 120ms ease-out',
           }}
         />
+        {/* Global add-contact action. Sits immediately to the RIGHT of the search
+            box (a board-wide control, not scoped to any one circle), opening the
+            same `/new-contact` Dialog. Being global it targets the default
+            (Network) destination — it passes NO circle, unlike the per-circle
+            callers the new-contact route still supports. */}
+        <button
+          type="button"
+          className="dbc-hdrbtn"
+          aria-label="New contact"
+          onClick={() => onNewContact()}
+          style={{ ...headerButtonStyle(c), padding: '9px 14px', fontSize: 14 }}>
+          + New contact
+        </button>
       </div>
 
       <div
@@ -175,6 +193,12 @@ export function CirclesBoard({
           const members = membersFor(key);
           const isOver = overKey === key;
           const droppable = dragFrom ? canDrop(dragFrom, key) : false;
+          // Mirror the native header rule: the intake ("New Friends") inbox has no
+          // reach-out rhythm, "Message all", or "+ New" — those belong only to the
+          // real circles you file into and reach out from. Every other column is a
+          // real circle and gets the full set of controls.
+          const isIntake = key === INTAKE_CIRCLE_KEY;
+          const days = cadenceDays[key] ?? 0;
           return (
             <section
               key={key}
@@ -217,20 +241,64 @@ export function CirclesBoard({
                 overflow: 'hidden',
                 transition: 'border-color 120ms ease',
               }}>
+              {/* Column header. Row 1 always shows the circle's color dot + label;
+                  on a real (non-intake) circle the tappable reach-out RHYTHM text
+                  sits at the far right (opens the circle-settings / rhythm Popover,
+                  the same destination the native cadence label opens). Row 2 — real
+                  circles with members only — carries the "Message all" broadcast
+                  button (mirroring native's count>0 rule). Adding a contact is a
+                  GLOBAL action, so it lives beside the search box (see header
+                  above), not per column. The per-circle friend counter that used to
+                  live here is intentionally gone. The intake ("New Friends") inbox
+                  keeps just the title row. */}
               <header
                 style={{
                   display: 'flex',
-                  alignItems: 'center',
+                  flexDirection: 'column',
                   gap: 8,
-                  padding: '12px 14px',
+                  padding: '10px 14px',
                   borderBottom: `1px solid ${c.border}`,
                 }}>
-                <span
-                  aria-hidden="true"
-                  style={{ width: 10, height: 10, borderRadius: 5, background: color }}
-                />
-                <span style={{ fontSize: 14, fontWeight: 700, color }}>{label}</span>
-                <span style={{ marginLeft: 'auto', fontSize: 12, color: c.muted }}>{total}</span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <span
+                    aria-hidden="true"
+                    style={{ width: 10, height: 10, borderRadius: 5, background: color }}
+                  />
+                  <span style={{ fontSize: 14, fontWeight: 700, color }}>{label}</span>
+                  {!isIntake ? (
+                    <button
+                      type="button"
+                      className="dbc-hdrlink"
+                      aria-label={`Change reach-out rhythm for ${label}`}
+                      onClick={() => onOpenRhythm(key)}
+                      style={{
+                        marginLeft: 'auto',
+                        border: 'none',
+                        background: 'transparent',
+                        padding: '2px 4px',
+                        borderRadius: 6,
+                        fontSize: 12,
+                        fontWeight: 600,
+                        color: c.muted,
+                        cursor: 'pointer',
+                        whiteSpace: 'nowrap',
+                      }}>
+                      {days > 0 ? cadenceLabel(days) : 'No Rhythm'}
+                    </button>
+                  ) : null}
+                </div>
+                {!isIntake && total > 0 ? (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <button
+                      type="button"
+                      className="dbc-hdrbtn"
+                      aria-label={`Message everyone in ${label}`}
+                      onClick={() => onMessageCircle(key)}
+                      style={headerButtonStyle(c)}>
+                      Message all
+                    </button>
+                  </div>
+                ) : null}
               </header>
 
               <div
@@ -312,6 +380,26 @@ export function CirclesBoard({
       ) : null}
     </div>
   );
+}
+
+/**
+ * Shared compact pill styling for the column header's "Message all" / "+ New
+ * contact" buttons. A subtle bordered chip built from theme tokens (dark-mode
+ * aware via `c.surface`/`c.borderStrong`), kept small so the two controls fit a
+ * single header row without cramping the column.
+ */
+function headerButtonStyle(c: CirclesBoardProps['colors']): CSSProperties {
+  return {
+    border: `1px solid ${c.borderStrong}`,
+    background: c.surface,
+    padding: '4px 10px',
+    borderRadius: 999,
+    fontSize: 12,
+    fontWeight: 600,
+    color: c.ink,
+    cursor: 'pointer',
+    whiteSpace: 'nowrap',
+  };
 }
 
 /** A single draggable contact card — mirrors the native `CircleContactCard` visuals. */
@@ -640,6 +728,8 @@ const HOVER_CSS = `
 .dbc-card:active,
 .dbc-card:active .dbc-grabber { cursor: grabbing; }
 .dbc-menuitem:hover { background: rgba(127,127,127,0.14); }
+.dbc-hdrbtn:hover,
+.dbc-hdrlink:hover { background: rgba(127,127,127,0.14); }
 `;
 
 /**

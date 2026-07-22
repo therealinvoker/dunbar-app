@@ -17,6 +17,12 @@ export type CirclesBoardProps = {
   byCircle: Record<string, Person[]>;
   /** Member count per circle key. */
   counts: Record<string, number>;
+  /**
+   * Days between reach-outs per circle key (0 = no rhythm) — the SAME stored
+   * cadence the native header's tappable rhythm label reads (`useCadenceDays`).
+   * Drives the per-column rhythm text on the board.
+   */
+  cadenceDays: Record<string, number>;
   /** Theme-resolved circle metadata (label / ring color / pale tint) per key. */
   circleColors: Record<string, CircleView>;
   /**
@@ -43,4 +49,22 @@ export type CirclesBoardProps = {
   onMessage: (p: Person) => void;
   /** Remove the contact (with the shared undo flow). */
   onDelete: (p: Person) => void;
+  /**
+   * Open the circle-settings / reach-out rhythm picker for a circle — the SAME
+   * destination the native header's tappable cadence label opens (`setRhythmKey`
+   * → `RhythmPicker`, a Popover on web). Wired only to real (non-intake) circles.
+   */
+  onOpenRhythm: (key: CircleKey) => void;
+  /**
+   * Open the circle message composer ("Message all") for a circle — the SAME
+   * `/message-circle` route the native header pushes (a SidePanel on web).
+   */
+  onMessageCircle: (key: CircleKey) => void;
+  /**
+   * Open the add-contact flow — the SAME `/new-contact` route the native header
+   * pushes (a Dialog on web). This is a GLOBAL action (the board's single "+ New
+   * contact" button beside the search box), so it takes no circle and lands the
+   * new person in the default (Network) destination.
+   */
+  onNewContact: () => void;
 };
