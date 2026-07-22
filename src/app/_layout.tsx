@@ -12,6 +12,7 @@ import { AppState, InteractionManager } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
+import { DesktopNavBridge } from '@/components/DesktopNavBridge';
 import { ImportBanner } from '@/components/ImportBanner';
 import { NewPeopleToast } from '@/components/NewPeopleToast';
 import { SuccessToast } from '@/components/SuccessToast';
@@ -215,6 +216,8 @@ export default function RootLayout() {
         <ImportBanner />
         <NewPeopleToast />
         <SuccessToast />
+        <DesktopNavBridge />
+
       </SafeAreaProvider>
     </GestureHandlerRootView>
   );
