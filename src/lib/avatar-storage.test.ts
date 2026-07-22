@@ -1,5 +1,6 @@
 /// <reference types="jest" />
 import { File } from 'expo-file-system';
+import { Platform } from 'react-native';
 
 import {
   CONTACT_AVATARS_DIR,
@@ -158,6 +159,31 @@ describe('persistContactPhoto (remote)', () => {
     (File.downloadFileAsync as jest.Mock).mockRejectedValueOnce(new Error('offline'));
 
     const uri = await persistContactPhoto('https://cdn.example/a.png', 'p2');
+
+    expect(uri).toBeUndefined();
+  });
+});
+
+describe('persistContactPhoto (web / Mac desktop app-view)', () => {
+  const originalOS = Platform.OS;
+
+  afterEach(() => {
+    (Platform as { OS: string }).OS = originalOS;
+  });
+
+  it('should keep a data: image URI as-is on web (expo-file-system is a no-op stub there)', async () => {
+    (Platform as { OS: string }).OS = 'web';
+    const dataUri = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAA';
+
+    const uri = await persistContactPhoto(dataUri, 'p-web');
+
+    expect(uri).toBe(dataUri);
+  });
+
+  it('should return undefined on web for a non-data uri it cannot decode', async () => {
+    (Platform as { OS: string }).OS = 'web';
+
+    const uri = await persistContactPhoto('https://cdn.example/a.png', 'p-web-2');
 
     expect(uri).toBeUndefined();
   });
