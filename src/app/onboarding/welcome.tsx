@@ -7,16 +7,21 @@ import { CirclesDiagram } from '@/components/CirclesDiagram';
 import { Screen } from '@/components/Screen';
 import { Body, Display, Eyebrow } from '@/components/Text';
 import { type Palette, Spacing } from '@/constants/theme';
-import { useCircleColors, useThemedStyles } from '@/hooks/use-theme';
+import { useCircleColors, useColors, useThemedStyles } from '@/hooks/use-theme';
 
 export default function Welcome() {
   const styles = useThemedStyles(makeStyles);
   const circleColors = useCircleColors();
+  const c = useColors();
+  // Outer → inner, ending at the center "You" node. "You" is rendered as the
+  // innermost ring's label (not the diagram's built-in serif center label), so
+  // every diagram label — including "You" — uses the app's sans/system font.
   const rings = [
     { label: 'Acquaintances', r: 1, color: circleColors.acquaintances.color },
     { label: 'Friends', r: 0.72, color: circleColors.friends.color },
     { label: 'Close', r: 0.48, color: circleColors.close.color },
     { label: 'Inner', r: 0.28, color: circleColors.inner.color },
+    { label: 'You', r: 0.08, color: c.accent },
   ];
   const router = useRouter();
   return (
@@ -43,7 +48,13 @@ export default function Welcome() {
       </View>
 
       <Animated.View entering={ZoomIn.duration(1200).delay(1450)} style={styles.diagram}>
-        <CirclesDiagram rings={rings} size={300} labelOutset />
+        <CirclesDiagram
+          rings={rings}
+          size={300}
+          labelOutset
+          centerLabel=""
+          centerRadiusFactor={0.08}
+        />
       </Animated.View>
 
       <Animated.View entering={FadeInDown.duration(700).delay(2050)}>
