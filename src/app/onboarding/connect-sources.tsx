@@ -141,15 +141,28 @@ export default function ConnectSources() {
 
   // DESKTOP (Electron web) onboarding handoff. On desktop, onboarding page 3 does NOT drive this RN
   // connect hub — it hands off to the desktop shell's native "Connect & Sync" overlay ("Import from
-  // this Mac"), the SAME surface Settings ▸ Connect sources opens. On first-run mount we bump the
-  // guest→host bridge counter once so the shell reveals its overlay layered over this screen, and we
-  // persist `onboarding_complete` so the shell's post-import "Continue" (which navigates the app view
-  // to Circles) lands the user as a returning user on the next app-view load. Native mobile
-  // onboarding is untouched (gated on `isWeb`), and Settings entries on web never reach here (they
-  // call the bridge directly), so this is scoped strictly to first-run desktop onboarding.
-  useEffect(() => {
-    if (!isWeb || !isFirstRun) return;
+  // this Mac"), the SAME surface Settings ▸ Connect sources opens. Scoped strictly to first-run
+  // desktop onboarding: native mobile is untouched (gated on `isWeb`), and Settings entries on web
+  // never reach here (they call the bridge directly).
+  const isDesktopHandoff = isWeb && isFirstRun;
+
+  // Fire the guest→host bridge as EARLY as possible — synchronously in the render pass, BEFORE the
+  // screen paints — so the shell opens its overlay without the RN hub ever painting a frame first
+  // (the earlier effect-based bump let the hub flash for a frame or two). A ref one-shot keeps it to a
+  // single bump across re-renders / Strict Mode double-invokes; a double bump would be harmless anyway
+  // (the shell opens once per counter increase). The screen also renders nothing but the app
+  // background while this is in progress — see the render guard below.
+  const handoffFired = useRef(false);
+  if (isDesktopHandoff && !handoffFired.current) {
+    handoffFired.current = true;
     requestOpenConnectSync();
+  }
+
+  // Persist `onboarding_complete` on the desktop handoff so the shell's post-import "Continue" (which
+  // navigates the app view to Circles) lands the user as a returning user on the next app-view load.
+  // Kept in an effect because the write is async; the render suppression is what prevents the flash.
+  useEffect(() => {
+    if (!isDesktopHandoff) return;
     void setSetting('onboarding_complete', '1');
     // eslint-disable-next-line react-hooks/exhaustive-deps -- run once on mount for the desktop handoff
   }, []);
@@ -391,6 +404,20 @@ export default function ConnectSources() {
     await Clipboard.setStringAsync(DESKTOP_DOWNLOAD_URL);
     showSuccessToast('Link copied');
   };
+
+  // DESKTOP first-run handoff: suppress the RN hub entirely so it never paints for a frame before the
+  // Electron Connect & Sync overlay opens (the bridge was already fired above). Render a bare,
+  // background-colored placeholder — no hub content, no flash. Native mobile and desktop non-first-run
+  // (Settings) fall through to the full hub below, unchanged.
+  if (isDesktopHandoff) {
+    return (
+      <View
+        style={styles.handoffPlaceholder}
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+      />
+    );
+  }
 
   return (
     <View style={styles.root}>
@@ -815,6 +842,12 @@ const makeStyles = (c: Palette) =>
   StyleSheet.create({
     root: {
       flex: 1,
+    },
+    // Bare full-bleed placeholder shown during the desktop first-run handoff. Matches the app
+    // background so nothing visible flashes before the Electron Connect & Sync overlay opens.
+    handoffPlaceholder: {
+      flex: 1,
+      backgroundColor: c.bg,
     },
     content: {
       flexGrow: 1,

@@ -480,26 +480,6 @@ describe('ConnectSources', () => {
     expect(mockReplace).toHaveBeenCalledWith('/(tabs)/circles');
   });
 
-  it('should reveal a "See my circles" CTA after a successful first-run import on web/desktop', async () => {
-    setPlatform('web');
-    mockEntry = 'onboarding';
-    mockImportFromFile.mockResolvedValue({ canceled: false, count: 5, updated: 0 });
-
-    const tree = render(<ConnectSources />);
-    const beforeImport = JSON.stringify(tree.toJSON());
-    await act(async () => {
-      button(tree, 'Import a spreadsheet').props.onPress();
-    });
-    const banner = buttonByText(tree, 'Your circles are ready');
-    await act(async () => {
-      banner.props.onPress();
-    });
-
-    expect(beforeImport).not.toContain('Your circles are ready');
-    expect(mockSetSetting).toHaveBeenCalledWith('onboarding_complete', '1');
-    expect(mockReplace).toHaveBeenCalledWith('/(tabs)/circles');
-  });
-
   it('should NOT reveal the first-run CTA banner on native even after an import', async () => {
     mockEntry = 'onboarding';
     mockImportFromFile.mockResolvedValue({ canceled: false, count: 5, updated: 0 });
@@ -513,31 +493,44 @@ describe('ConnectSources', () => {
     expect(afterImport).not.toContain('Your circles are ready');
   });
 
-  it('should hand off to the desktop Connect & Sync overlay and complete onboarding on first-run desktop', () => {
+  it('should hand off to the desktop overlay, suppress the hub and complete onboarding on first-run desktop', () => {
     setPlatform('web');
     mockEntry = 'onboarding';
 
-    render(<ConnectSources />);
+    const tree = render(<ConnectSources />);
+    const json = JSON.stringify(tree.toJSON());
 
+    // Handoff fired + onboarding completed…
     expect(mockRequestOpenConnectSync).toHaveBeenCalledTimes(1);
     expect(mockSetSetting).toHaveBeenCalledWith('onboarding_complete', '1');
+    // …and the RN connect hub is NOT rendered (bare placeholder), so it can't flash before the
+    // Electron Connect & Sync overlay opens.
+    expect(json).not.toContain('Every connection in');
+    expect(json).not.toContain('More sources');
+    expect(json).not.toContain('Instagram');
   });
 
-  it('should NOT hand off to the desktop overlay during native first-run onboarding', () => {
+  it('should still render the full hub (no handoff) during native first-run onboarding', () => {
     mockEntry = 'onboarding';
 
-    render(<ConnectSources />);
+    const tree = render(<ConnectSources />);
+    const json = JSON.stringify(tree.toJSON());
 
     expect(mockRequestOpenConnectSync).not.toHaveBeenCalled();
+    expect(json).toContain('Bring every conversation into');
+    expect(json).toContain('More sources');
   });
 
-  it('should NOT hand off to the desktop overlay when opened from Settings on desktop', () => {
+  it('should still render the full hub (no handoff) when opened from Settings on desktop', () => {
     setPlatform('web');
     mockEntry = 'settings';
 
-    render(<ConnectSources />);
+    const tree = render(<ConnectSources />);
+    const json = JSON.stringify(tree.toJSON());
 
     expect(mockRequestOpenConnectSync).not.toHaveBeenCalled();
+    expect(json).toContain('Every connection in');
+    expect(json).toContain('More sources');
   });
 
   it('should not reveal the first-run CTA nor complete onboarding when importing from Settings', async () => {
