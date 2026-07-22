@@ -691,9 +691,10 @@ export default function Settings() {
               },
               // Desktop consolidation: "Connect sources" is the single connection hub on desktop
               // (its types — including Spreadsheet — are merged into that screen), so the separate
-              // "Connections" entry is hidden on web. Native mobile keeps it: it still exposes the
-              // extra phone-only paths (Mail/Microsoft & X interest, direct WhatsApp/Messages
-              // helpers) that Connect sources doesn't fully replicate.
+              // "Connections" entry is hidden on web. Native mobile keeps a legacy "Connections"
+              // shortcut which now also opens the consolidated `connect-sources` screen (the old
+              // `onboarding/connect` view was removed once `connect-sources` became a full superset,
+              // covering Mail/Microsoft & X interest and the direct WhatsApp/Messages helpers).
               ...(Platform.OS === 'web'
                 ? []
                 : [
@@ -702,7 +703,7 @@ export default function Settings() {
                       sub: 'Contacts · Calendar · Spreadsheet',
                       onPress: () =>
                         router.push({
-                          pathname: '/onboarding/connect',
+                          pathname: '/onboarding/connect-sources',
                           params: { entry: 'settings' },
                         }),
                     } as Row,

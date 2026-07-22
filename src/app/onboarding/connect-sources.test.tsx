@@ -1,5 +1,5 @@
 /// <reference types="jest" />
-import { Linking } from 'react-native';
+import { Linking, Platform } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act } from 'react-test-renderer';
 
@@ -18,11 +18,24 @@ jest.mock('expo-router', () => ({
   useRouter: () => ({ push: mockPush, back: mockBack, replace: mockReplace }),
 }));
 
+// OAuth plumbing (Google Calendar): keep the redirect helper + auth-request hook inert so the
+// screen mounts without touching the network or native browser. `useAuthRequest` returns a truthy
+// request (so the connect flow can prompt) and a captured prompt spy; the response stays null so no
+// token exchange runs during these render/press tests.
+jest.mock('expo-web-browser', () => ({ maybeCompleteAuthSession: jest.fn() }));
+const mockCalPrompt = jest.fn();
+jest.mock('expo-auth-session', () => ({
+  makeRedirectUri: () => 'dunbar://redirect',
+  useAuthRequest: () => [{ codeVerifier: 'verifier' }, null, mockCalPrompt],
+  exchangeCodeAsync: jest.fn(),
+}));
+
 const mockStartMetaImport = jest.fn();
 const metaState = { status: 'idle', target: null, fraction: 0, imported: 0, updated: 0 };
 jest.mock('@/lib/meta-import', () => ({
   startMetaImport: (...args: unknown[]) => mockStartMetaImport(...args),
   useMetaImport: () => metaState,
+  metaImportToast: () => 'done',
 }));
 
 const mockStartContactsImport = jest.fn();
@@ -33,6 +46,27 @@ jest.mock('@/lib/scoring', () => ({
   rescoreInBackground: jest.fn(),
 }));
 
+// Calendar libs: report idle state and no-op the imports so the calendar rows render cleanly.
+const mockStartCalendarImport = jest.fn();
+jest.mock('@/lib/calendar-sync', () => ({
+  useCalendarSync: () => ({ status: 'idle', fraction: 0, imported: 0, unavailable: false }),
+  startCalendarImport: (...args: unknown[]) => mockStartCalendarImport(...args),
+}));
+jest.mock('@/lib/google-calendar', () => ({ importGoogleCalendar: jest.fn() }));
+jest.mock('@/lib/gmail', () => ({
+  GOOGLE_CALENDAR_CLIENT: { clientId: 'cid', reversedClientId: 'rid', scopes: ['s'] },
+  GOOGLE_DISCOVERY: {},
+}));
+jest.mock('@/lib/calendar-accounts', () => ({
+  parseCalendarAccounts: () => [],
+  calendarAccountsSubtitle: () => undefined,
+  addOrUpdateCalendarAccount: jest.fn(() => []),
+  serializeCalendarAccounts: () => '',
+}));
+
+const mockRecordInterest = jest.fn();
+jest.mock('@/lib/interest', () => ({ recordInterest: (...args: unknown[]) => mockRecordInterest(...args) }));
+
 // Spreadsheet import reuses the shared on-device file importer + resort notifier; stub both so the
 // merged Spreadsheet row can be exercised without touching the real DocumentPicker / DB.
 const mockImportFromFile = jest.fn();
@@ -42,20 +76,32 @@ jest.mock('@/lib/import-file', () => ({
 jest.mock('@/lib/circle-resort', () => ({ notifyImportComplete: jest.fn() }));
 
 // First-run finish path: persist `onboarding_complete` + re-arm the daily nudge. Capture the
-// setting write so the finish path can be asserted; stub the nudge sync so no native module runs.
+// setting write so the finish path can be asserted; keep the rest of the repository real (no-db).
 const mockSetSetting = jest.fn();
 jest.mock('@/data/repository', () => ({
   ...jest.requireActual('@/data/repository'),
   setSetting: (...args: unknown[]) => mockSetSetting(...args),
+  getSetting: jest.fn().mockResolvedValue(undefined),
+  disconnectCalendar: jest.fn(),
 }));
 jest.mock('@/lib/notifications', () => ({ syncDailyNudgeFromSettings: jest.fn() }));
 
+jest.mock('@/hooks/use-dunbar-data', () => ({ useSetting: () => undefined }));
 jest.mock('@/hooks/use-success-toast', () => ({ showSuccessToast: jest.fn() }));
+
+// Overlay menus are irrelevant to these assertions; render nothing.
+jest.mock('@/components/CalendarConnectedMenu', () => ({ CalendarConnectedMenu: () => null }));
+jest.mock('@/components/DisconnectCalendarDialog', () => ({ DisconnectCalendarDialog: () => null }));
 
 const metrics: Metrics = {
   frame: { x: 0, y: 0, width: 390, height: 844 },
   insets: { top: 47, left: 0, right: 0, bottom: 34 },
 };
+
+/** Force the platform for a test, casting past the readonly-ish `Platform.OS` type. */
+function setPlatform(os: 'ios' | 'web') {
+  (Platform as unknown as { OS: string }).OS = os;
+}
 
 function render(element: React.ReactElement): TestRenderer.ReactTestRenderer {
   let tree!: TestRenderer.ReactTestRenderer;
@@ -93,18 +139,23 @@ describe('ConnectSources', () => {
     mockReplace.mockClear();
     mockStartMetaImport.mockClear();
     mockStartContactsImport.mockClear();
+    mockStartCalendarImport.mockClear();
+    mockCalPrompt.mockClear();
+    mockRecordInterest.mockClear();
     mockImportFromFile.mockClear();
     mockImportFromFile.mockResolvedValue({ canceled: true, count: 0 });
     mockSetSetting.mockClear();
     mockEntry = undefined;
+    setPlatform('ios');
     jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined as never);
   });
 
   afterEach(() => {
+    setPlatform('ios');
     jest.restoreAllMocks();
   });
 
-  it('should render all three source groups', () => {
+  it('should render every source group', () => {
     const tree = render(<ConnectSources />);
     const json = JSON.stringify(tree.toJSON());
 
@@ -113,6 +164,9 @@ describe('ConnectSources', () => {
     expect(json).toContain('Facebook');
     expect(json).toContain('Contacts');
     expect(json).toContain('Calendar');
+    expect(json).toContain('Google Calendar');
+    expect(json).toContain('Mail');
+    expect(json).toContain('WhatsApp');
     // Desktop guidance references scanning the Mac QR with the system Camera.
     expect(json).toContain('Camera');
   });
@@ -173,17 +227,66 @@ describe('ConnectSources', () => {
     expect(mockStartContactsImport).toHaveBeenCalledTimes(1);
   });
 
-  it('should route to the existing connect screen for calendar set-up', () => {
+  it('should reuse the on-device calendar importer for the iPhone row (no delegation)', () => {
     const tree = render(<ConnectSources />);
 
     act(() => {
-      button(tree, 'Set up calendar connections').props.onPress();
+      button(tree, 'Sync your iPhone calendar').props.onPress();
     });
 
-    expect(mockPush).toHaveBeenCalledWith({
-      pathname: '/onboarding/connect',
-      params: { entry: 'settings' },
+    expect(mockStartCalendarImport).toHaveBeenCalledTimes(1);
+  });
+
+  it('should start the Google Calendar OAuth prompt when the Google row is connected', () => {
+    const tree = render(<ConnectSources />);
+
+    act(() => {
+      button(tree, 'Connect Google Calendar').props.onPress();
     });
+
+    expect(mockCalPrompt).toHaveBeenCalledTimes(1);
+  });
+
+  it('should register interest and open the interest screen for Outlook (calendar + mail)', () => {
+    const tree = render(<ConnectSources />);
+
+    act(() => {
+      button(tree, 'Register interest in Outlook calendar').props.onPress();
+    });
+    act(() => {
+      button(tree, 'Register interest in Outlook mail').props.onPress();
+    });
+
+    expect(mockRecordInterest).toHaveBeenCalledWith('microsoft');
+    expect(mockRecordInterest).toHaveBeenCalledTimes(2);
+    expect(mockPush).toHaveBeenCalledWith({
+      pathname: '/onboarding/interest',
+      params: { source: 'microsoft' },
+    });
+  });
+
+  it('should register interest and open the interest screen for X', () => {
+    const tree = render(<ConnectSources />);
+
+    act(() => {
+      button(tree, 'Register interest in X').props.onPress();
+    });
+
+    expect(mockRecordInterest).toHaveBeenCalledWith('x');
+    expect(mockPush).toHaveBeenCalledWith({
+      pathname: '/onboarding/interest',
+      params: { source: 'x' },
+    });
+  });
+
+  it('should open the WhatsApp helper when its "Set up" row is pressed', () => {
+    const tree = render(<ConnectSources />);
+
+    act(() => {
+      button(tree, 'Set up WhatsApp import').props.onPress();
+    });
+
+    expect(mockPush).toHaveBeenCalledWith('/onboarding/whatsapp-helper');
   });
 
   it('should render the merged Spreadsheet import source', () => {
@@ -228,8 +331,13 @@ describe('ConnectSources', () => {
       'Request your Facebook data',
       'Import your Facebook ZIP',
       'Sync your contacts',
-      'Set up calendar connections',
+      'Sync your iPhone calendar',
+      'Connect Google Calendar',
+      'Register interest in Outlook calendar',
       'Import a spreadsheet',
+      'Register interest in Outlook mail',
+      'Set up WhatsApp import',
+      'Register interest in X',
     ]) {
       const b = button(tree, label);
       expect(b.props.accessibilityRole).toBe('button');
@@ -249,7 +357,7 @@ describe('ConnectSources', () => {
     expect(mockBack).toHaveBeenCalledTimes(1);
   });
 
-  it('should complete onboarding and land in Circles from the first-run footer', async () => {
+  it('should complete onboarding and land in Circles from the first-run footer (all platforms)', async () => {
     mockEntry = 'onboarding';
 
     const tree = render(<ConnectSources />);
@@ -262,7 +370,8 @@ describe('ConnectSources', () => {
     expect(mockReplace).toHaveBeenCalledWith('/(tabs)/circles');
   });
 
-  it('should reveal a "See my circles" CTA after a successful first-run import', async () => {
+  it('should reveal a "See my circles" CTA after a successful first-run import on web/desktop', async () => {
+    setPlatform('web');
     mockEntry = 'onboarding';
     mockImportFromFile.mockResolvedValue({ canceled: false, count: 5, updated: 0 });
 
@@ -281,7 +390,21 @@ describe('ConnectSources', () => {
     expect(mockReplace).toHaveBeenCalledWith('/(tabs)/circles');
   });
 
+  it('should NOT reveal the first-run CTA banner on native even after an import', async () => {
+    mockEntry = 'onboarding';
+    mockImportFromFile.mockResolvedValue({ canceled: false, count: 5, updated: 0 });
+
+    const tree = render(<ConnectSources />);
+    await act(async () => {
+      button(tree, 'Import a spreadsheet').props.onPress();
+    });
+    const afterImport = JSON.stringify(tree.toJSON());
+
+    expect(afterImport).not.toContain('Your circles are ready');
+  });
+
   it('should not reveal the first-run CTA nor complete onboarding when importing from Settings', async () => {
+    setPlatform('web');
     mockEntry = 'settings';
     mockImportFromFile.mockResolvedValue({ canceled: false, count: 5, updated: 0 });
 

@@ -1,25 +1,58 @@
+import * as AuthSession from 'expo-auth-session';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import * as WebBrowser from 'expo-web-browser';
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Button } from '@/components/Button';
+import { CalendarConnectedMenu } from '@/components/CalendarConnectedMenu';
 import { Card } from '@/components/Card';
+import { DisconnectCalendarDialog } from '@/components/DisconnectCalendarDialog';
 import { Screen } from '@/components/Screen';
 import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
-import { setSetting } from '@/data/repository';
+import {
+  CAL_CONNECTED_SETTING_KEY,
+  disconnectCalendar,
+  getSetting,
+  setSetting,
+} from '@/data/repository';
+import { useSetting } from '@/hooks/use-dunbar-data';
 import { showSuccessToast } from '@/hooks/use-success-toast';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
+import {
+  addOrUpdateCalendarAccount,
+  calendarAccountsSubtitle,
+  parseCalendarAccounts,
+  serializeCalendarAccounts,
+} from '@/lib/calendar-accounts';
+import { startCalendarImport, useCalendarSync } from '@/lib/calendar-sync';
 import { notifyImportComplete } from '@/lib/circle-resort';
+import { GOOGLE_CALENDAR_CLIENT, GOOGLE_DISCOVERY } from '@/lib/gmail';
+import { importGoogleCalendar } from '@/lib/google-calendar';
 import { importFromFile } from '@/lib/import-file';
+import { recordInterest } from '@/lib/interest';
 import { metaImportToast, startMetaImport, useMetaImport, type MetaTarget } from '@/lib/meta-import';
 import { syncDailyNudgeFromSettings } from '@/lib/notifications';
 import { rescoreInBackground, startContactsImport, useContactsImport } from '@/lib/scoring';
 
+// Required so the in-app browser closes itself after the OAuth redirect (Google Calendar).
+WebBrowser.maybeCompleteAuthSession();
+
+// Persisted "connected" marker for the Calendar OAuth source, shared with the repository so
+// connect + disconnect write/clear the same key. We store the success summary string too.
+const CAL_GOOGLE_KEY = CAL_CONNECTED_SETTING_KEY;
+
+// The Calendar OAuth client has its own redirect scheme (the reversed client id), so the
+// consent screen stays scope-specific.
+const CALENDAR_REDIRECT_URI = AuthSession.makeRedirectUri({
+  native: `${GOOGLE_CALENDAR_CLIENT.reversedClientId}:/oauthredirect`,
+});
+
 // Hosted spreadsheet template (name/email/phone + birthday/mailing address/notes) served as a
 // static asset by the Dunbar website Worker. Opening it downloads a CSV the user fills in and
-// re-imports. Shared verbatim with the legacy `onboarding/connect` screen's Spreadsheet row.
+// re-imports. Shared verbatim with the (removed) legacy `onboarding/connect` screen's Spreadsheet row.
 const SPREADSHEET_TEMPLATE_URL = 'https://thedunbar.app/spreadsheet-template.csv';
 
 // Meta "Download Your Information" landing pages (Accounts Center). Opening these in the browser
@@ -39,15 +72,18 @@ const META: { target: MetaTarget; name: string; glyph: string; color: string; ur
 ];
 
 /**
- * "Connect sources" — the phone-side companion to the Dunbar desktop app. One place to wire up
- * every signal source, grouped into: (1) desktop sync (Messages / WhatsApp / IG-FB done on the
- * Mac, imported by scanning its QR with the system Camera), (2) Instagram / Facebook data archives
- * (request the export, then import the .zip on-device), and (3) Contacts & Calendar.
+ * "Connect sources" — the single, self-sufficient connection hub for both first-run onboarding
+ * and the Settings entry. It wires up every signal source: (1) desktop sync (Messages / WhatsApp /
+ * IG-FB done on the Mac, imported by scanning its QR with the system Camera), (2) Instagram /
+ * Facebook data archives, (3) Contacts & Calendar (iPhone `expo-calendar` + Google Calendar OAuth +
+ * Outlook interest — no longer delegating to any other screen), (4) Spreadsheet, and (5) the
+ * remaining phone-only paths (Mail/Outlook interest, WhatsApp chat export, X interest).
  *
  * Pure orchestration + guidance: it reuses the existing importers (`startMetaImport`,
- * `startContactsImport`, and the calendar flow on `/onboarding/connect`) rather than adding any new
- * import engine. The desktop QR needs no in-app scanner — iOS Camera opens `dunbar://import?…`,
- * which the `/import` route handles — so this stays OTA-safe (no camera/barcode native module).
+ * `startContactsImport`, `startCalendarImport`, `importGoogleCalendar`, `importFromFile`) and the
+ * shared calendar-account helpers rather than adding any new import engine. The desktop QR needs no
+ * in-app scanner — iOS Camera opens `dunbar://import?…`, handled by the `/import` route — so this
+ * stays OTA-safe (no camera/barcode native module).
  */
 export default function ConnectSources() {
   const styles = useThemedStyles(makeStyles);
@@ -63,12 +99,15 @@ export default function ConnectSources() {
   // First-run only: flips true the first time an import on this screen actually
   // brings people in, which reveals the "See my circles" CTA. Resort itself still
   // runs inside each importer via `notifyImportComplete`; this flag is UI only.
+  // The banner it drives is desktop/web-only (see the render guard below) — native
+  // first-run finishes via the footer button exactly as the legacy screen did.
   const [firstRunImported, setFirstRunImported] = useState(false);
 
   // Complete first-run onboarding and land in Circles (where the guided tour
   // runs), mirroring the legacy `onboarding/connect` finish path: persist
   // `onboarding_complete` so first-run gating (`src/app/index.tsx`) treats the
-  // next launch as a returning user, then re-arm the daily nudge.
+  // next launch as a returning user, then re-arm the daily nudge. This finish
+  // path runs on ALL platforms — it is the pre-existing native behavior.
   const finishOnboarding = async () => {
     await setSetting('onboarding_complete', '1');
     void syncDailyNudgeFromSettings();
@@ -76,7 +115,7 @@ export default function ConnectSources() {
   };
 
   // Meta archive import runs off the press handler with progress in a shared store; reflect it on
-  // the matching row and toast once on a running→done transition (mirrors onboarding/connect).
+  // the matching row and toast once on a running→done transition.
   const meta = useMetaImport();
   const prevMetaStatus = useRef(meta.status);
   useEffect(() => {
@@ -159,6 +198,149 @@ export default function ConnectSources() {
             : 'Permission needed — tap to retry'
           : 'Your address book — the people you already know';
 
+  // --- Calendar: iPhone (on-device) + Google Calendar OAuth + Outlook (interest) ---
+  // Lifted from the legacy `onboarding/connect` screen so Connect sources is self-sufficient. Reuses
+  // the shared calendar libs (`useCalendarSync`/`startCalendarImport`, `importGoogleCalendar`, and
+  // the calendar-account helpers) — no reimplemented OAuth or import logic.
+  const cal = useCalendarSync();
+  const iphoneBusy = cal.status === 'running';
+  const iphoneUnavailable = cal.status === 'error' && cal.unavailable;
+  const iphoneMessage =
+    cal.status === 'running'
+      ? `Scanning your meetings… ${Math.round(cal.fraction * 100)}%`
+      : cal.status === 'done'
+        ? cal.imported > 0
+          ? `Imported ${cal.imported.toLocaleString()} from your meetings`
+          : 'No meeting contacts found'
+        : cal.status === 'error'
+          ? cal.unavailable
+            ? 'Not available on this device'
+            : 'Permission needed — tap to retry'
+          : 'Any calendar synced to this device';
+  // Reveal the first-run CTA once an on-device calendar scan actually brings people in.
+  const prevCalStatus = useRef(cal.status);
+  useEffect(() => {
+    const prev = prevCalStatus.current;
+    prevCalStatus.current = cal.status;
+    if (prev === 'running' && cal.status === 'done' && isFirstRun && cal.imported > 0) {
+      setFirstRunImported(true);
+    }
+  }, [cal.status, cal.imported, isFirstRun]);
+
+  // Google Calendar OAuth (read-only, scope-specific client) — success handled by the effect below.
+  const [calRequest, calResponse, calPrompt] = AuthSession.useAuthRequest(
+    {
+      clientId: GOOGLE_CALENDAR_CLIENT.clientId,
+      scopes: GOOGLE_CALENDAR_CLIENT.scopes,
+      redirectUri: CALENDAR_REDIRECT_URI,
+      usePKCE: true,
+      // Always show the account picker so a different account can be chosen for
+      // "Add another" / "Refresh" (Google otherwise silently reuses the last account).
+      extraParams: { prompt: 'select_account' },
+    },
+    GOOGLE_DISCOVERY,
+  );
+
+  const [calGoogleStatus, setCalGoogleStatus] = useState<'idle' | 'connecting' | 'connected'>('idle');
+  const [calGoogleMessage, setCalGoogleMessage] = useState<string | undefined>(undefined);
+  const [showCalMenu, setShowCalMenu] = useState(false);
+  const [showCalDisconnect, setShowCalDisconnect] = useState(false);
+
+  useEffect(() => {
+    if (!calResponse) return;
+    if (calResponse.type !== 'success') {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- reset the auth tile in response to an external OAuth redirect result
+      setCalGoogleStatus('idle');
+      return;
+    }
+    const code = calResponse.params.code;
+    if (!code || !calRequest) {
+      setCalGoogleStatus('idle');
+      setCalGoogleMessage("Couldn't connect — tap to retry");
+      return;
+    }
+    (async () => {
+      try {
+        const token = await AuthSession.exchangeCodeAsync(
+          {
+            clientId: GOOGLE_CALENDAR_CLIENT.clientId,
+            code,
+            redirectUri: CALENDAR_REDIRECT_URI,
+            extraParams: { code_verifier: calRequest.codeVerifier ?? '' },
+          },
+          GOOGLE_DISCOVERY,
+        );
+        const result = await importGoogleCalendar(token.accessToken, (f) => {
+          setCalGoogleStatus('connecting');
+          setCalGoogleMessage(`Reading your calendar… ${Math.round(f * 100)}%`);
+        });
+        const msg =
+          result.people > 0
+            ? `Sorted ${result.people} people from your meetings`
+            : 'Connected — no frequent meeting contacts yet';
+        // Add-or-update this account in the connected list (read fresh so a sequential "Add another"
+        // sees the just-persisted account), then show a subtitle reflecting every connected account.
+        const existing = parseCalendarAccounts(await getSetting(CAL_GOOGLE_KEY));
+        const accounts = addOrUpdateCalendarAccount(existing, { email: result.email, message: msg });
+        void setSetting(CAL_GOOGLE_KEY, serializeCalendarAccounts(accounts));
+        setCalGoogleStatus('connected');
+        setCalGoogleMessage(calendarAccountsSubtitle(accounts) ?? msg);
+        rescoreInBackground();
+        void notifyImportComplete('calendar');
+        if (isFirstRun && result.people > 0) setFirstRunImported(true);
+      } catch {
+        setCalGoogleStatus('idle');
+        setCalGoogleMessage("Couldn't read your calendar — tap to retry");
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [calResponse]);
+
+  // Google connection persists across navigation + relaunch via settings (the in-memory status
+  // resets each mount). The live session status wins while connecting/connected; otherwise fall
+  // back to the saved marker.
+  const calGoogleSaved = useSetting(CAL_GOOGLE_KEY);
+  const calAccounts = parseCalendarAccounts(calGoogleSaved);
+  const googleConnected = calGoogleStatus === 'connected' || calAccounts.length > 0;
+  const googleBusy = calGoogleStatus === 'connecting';
+  const googleMessage =
+    calGoogleMessage ?? calendarAccountsSubtitle(calAccounts) ?? 'Meetings & attendees — read-only';
+
+  // Kick off the Calendar OAuth (shared by first-connect, "Add another", and "Refresh").
+  const startCalendarOAuth = () => {
+    if (!calRequest) return;
+    setCalGoogleStatus('connecting');
+    setCalGoogleMessage('Opening Google…');
+    void calPrompt();
+  };
+  const onGooglePress = () => {
+    // A connected row opens the account menu; otherwise start the first-connect OAuth flow.
+    if (googleConnected) {
+      setShowCalMenu(true);
+      return;
+    }
+    startCalendarOAuth();
+  };
+  // Disconnect is local-only: the Calendar OAuth token was used once and never stored, so there's
+  // nothing server-side to revoke. Clearing the marker (and optionally the meetings) reverts the row.
+  const handleDisconnectCalendar = (removeMeetings: boolean) => {
+    setShowCalDisconnect(false);
+    setCalGoogleStatus('idle');
+    setCalGoogleMessage(undefined);
+    void disconnectCalendar({ removeMeetings });
+    showSuccessToast(
+      removeMeetings ? 'Calendar disconnected · meetings removed' : 'Calendar disconnected',
+    );
+  };
+
+  // --- Interest-only sources (Microsoft/Outlook mail + calendar, X) ---
+  const microsoftInterested = (useSetting('interest_microsoft') ?? '0') !== '0';
+  const xInterested = (useSetting('interest_x') ?? '0') !== '0';
+  const registerInterest = (source: 'microsoft' | 'x') => {
+    void recordInterest(source);
+    router.push({ pathname: '/onboarding/interest', params: { source } });
+  };
+
   return (
     <View style={styles.root}>
       <Screen contentStyle={styles.content}>
@@ -172,10 +354,11 @@ export default function ConnectSources() {
             and it all stays on your device.
           </Body>
 
-          {/* First-run only: once an import brings people in, surface a clear path to Circles.
-              Returning users importing from Settings never see this (gated on `isFirstRun`), so
-              their navigation isn't hijacked. Resort already ran inside the importer. */}
-          {isFirstRun && firstRunImported ? (
+          {/* First-run only, DESKTOP/WEB only: once an import brings people in, surface a clear path
+              to Circles. Native first-run finishes via the footer button (pre-existing behavior), so
+              this extra CTA banner is web-scoped. Returning users importing from Settings never see
+              it (gated on `isFirstRun`). Resort already ran inside the importer. */}
+          {isFirstRun && firstRunImported && Platform.OS === 'web' ? (
             <Pressable
               onPress={() => void finishOnboarding()}
               accessibilityRole="button"
@@ -296,15 +479,55 @@ export default function ConnectSources() {
                 </View>
                 <View style={styles.rowText}>
                   <Title style={styles.rowName}>Calendar</Title>
-                  <Muted style={styles.rowDesc}>iPhone, Google, or Outlook — people you meet with</Muted>
+                  <Muted style={styles.rowDesc}>People you meet with — weekly meetings are a strong signal</Muted>
+                </View>
+              </View>
+
+              {/* iPhone (on-device) — durable + non-blocking: continues in the background. */}
+              <View style={styles.providerRow}>
+                <View style={styles.providerText}>
+                  <Title style={styles.providerName}>iPhone</Title>
+                  <Muted style={styles.rowDesc}>{iphoneMessage}</Muted>
                 </View>
                 <ActionButton
-                  label="Set up"
+                  label={iphoneUnavailable ? 'N/A' : 'Sync'}
                   kind="secondary"
-                  onPress={() =>
-                    router.push({ pathname: '/onboarding/connect', params: { entry: 'settings' } })
-                  }
-                  accessibilityLabel="Set up calendar connections"
+                  busy={iphoneBusy}
+                  disabled={iphoneUnavailable}
+                  onPress={() => startCalendarImport()}
+                  accessibilityLabel="Sync your iPhone calendar"
+                />
+              </View>
+
+              {/* Google Calendar OAuth (read-only). Connected opens the account menu. */}
+              <View style={styles.providerRow}>
+                <View style={styles.providerText}>
+                  <Title style={styles.providerName}>Google Calendar</Title>
+                  <Muted style={styles.rowDesc}>{googleMessage}</Muted>
+                </View>
+                <ActionButton
+                  label={googleConnected ? 'Manage' : 'Connect'}
+                  kind={googleConnected ? 'secondary' : 'primary'}
+                  busy={googleBusy}
+                  onPress={onGooglePress}
+                  accessibilityLabel="Connect Google Calendar"
+                />
+              </View>
+
+              {/* Microsoft 365 / Outlook — interest-only for now. */}
+              <View style={styles.providerRow}>
+                <View style={styles.providerText}>
+                  <Title style={styles.providerName}>Microsoft 365 / Outlook</Title>
+                  <Muted style={styles.rowDesc}>
+                    {microsoftInterested ? "You're on the list" : 'Coming soon — tap to register interest'}
+                  </Muted>
+                </View>
+                <ActionButton
+                  label={microsoftInterested ? 'On the list' : 'Notify me'}
+                  kind="secondary"
+                  disabled={microsoftInterested}
+                  onPress={() => registerInterest('microsoft')}
+                  accessibilityLabel="Register interest in Outlook calendar"
                 />
               </View>
             </Card>
@@ -345,8 +568,78 @@ export default function ConnectSources() {
             </Card>
           </View>
 
+          {/* 5 — More sources (phone-only paths carried over from the legacy connect screen) */}
+          <View style={styles.section}>
+            <Eyebrow style={styles.sectionLabel}>More sources</Eyebrow>
+            {/* Mail — Microsoft 365 / Outlook, interest-only. */}
+            <Card style={styles.card}>
+              <View style={styles.rowHeader}>
+                <View style={[styles.glyph, { backgroundColor: '#B5635A' }]}>
+                  <Text style={styles.glyphText}>✉</Text>
+                </View>
+                <View style={styles.rowText}>
+                  <Title style={styles.rowName}>Mail</Title>
+                  <Muted style={styles.rowDesc}>
+                    {microsoftInterested
+                      ? "You're on the list — we'll let you know"
+                      : 'Microsoft 365 / Outlook — who you email most, frequency only'}
+                  </Muted>
+                </View>
+                <ActionButton
+                  label={microsoftInterested ? 'On the list' : 'Notify me'}
+                  kind="secondary"
+                  disabled={microsoftInterested}
+                  onPress={() => registerInterest('microsoft')}
+                  accessibilityLabel="Register interest in Outlook mail"
+                />
+              </View>
+            </Card>
+            {/* WhatsApp — on-phone single-chat export (Export Chat → Without Media). */}
+            <Card style={styles.card}>
+              <View style={styles.rowHeader}>
+                <View style={[styles.glyph, { backgroundColor: '#25D366' }]}>
+                  <Text style={styles.glyphText}>W</Text>
+                </View>
+                <View style={styles.rowText}>
+                  <Title style={styles.rowName}>WhatsApp</Title>
+                  <Muted style={styles.rowDesc}>
+                    Export a chat on this phone — message frequency only, one conversation at a time
+                  </Muted>
+                </View>
+                <ActionButton
+                  label="Set up"
+                  kind="secondary"
+                  onPress={() => router.push('/onboarding/whatsapp-helper')}
+                  accessibilityLabel="Set up WhatsApp import"
+                />
+              </View>
+            </Card>
+            {/* X — interest-only. */}
+            <Card style={styles.card}>
+              <View style={styles.rowHeader}>
+                <View style={[styles.glyph, { backgroundColor: '#111111' }]}>
+                  <Text style={styles.glyphText}>X</Text>
+                </View>
+                <View style={styles.rowText}>
+                  <Title style={styles.rowName}>X</Title>
+                  <Muted style={styles.rowDesc}>
+                    {xInterested ? "You're on the list — we'll let you know" : 'Coming soon — tap to register interest'}
+                  </Muted>
+                </View>
+                <ActionButton
+                  label={xInterested ? 'On the list' : 'Notify me'}
+                  kind="secondary"
+                  disabled={xInterested}
+                  onPress={() => registerInterest('x')}
+                  accessibilityLabel="Register interest in X"
+                />
+              </View>
+            </Card>
+          </View>
+
           <View style={styles.notes}>
             <Muted style={styles.note}>Your data stays on your device — you&apos;re in control.</Muted>
+            <Muted style={styles.note}>Add more connections anytime in Settings.</Muted>
           </View>
         </View>
 
@@ -362,6 +655,29 @@ export default function ConnectSources() {
           }}
         />
       </View>
+
+      <CalendarConnectedMenu
+        visible={showCalMenu}
+        onAddAnother={() => {
+          setShowCalMenu(false);
+          startCalendarOAuth();
+        }}
+        onRefresh={() => {
+          setShowCalMenu(false);
+          startCalendarOAuth();
+        }}
+        onDisconnect={() => {
+          setShowCalMenu(false);
+          setShowCalDisconnect(true);
+        }}
+        onCancel={() => setShowCalMenu(false)}
+      />
+
+      <DisconnectCalendarDialog
+        visible={showCalDisconnect}
+        onDisconnect={handleDisconnectCalendar}
+        onCancel={() => setShowCalDisconnect(false)}
+      />
     </View>
   );
 }
@@ -370,24 +686,27 @@ function ActionButton({
   label,
   kind,
   busy,
+  disabled,
   onPress,
   accessibilityLabel,
 }: {
   label: string;
   kind: 'primary' | 'secondary';
   busy?: boolean;
+  disabled?: boolean;
   onPress: () => void;
   accessibilityLabel: string;
 }) {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
+  const isBlocked = Boolean(busy) || Boolean(disabled);
   return (
     <Pressable
-      onPress={busy ? undefined : onPress}
-      disabled={busy}
+      onPress={isBlocked ? undefined : onPress}
+      disabled={isBlocked}
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
-      accessibilityState={{ disabled: Boolean(busy) }}
+      accessibilityState={{ disabled: isBlocked }}
       style={[styles.actionPill, kind === 'primary' ? styles.actionPrimary : styles.actionSecondary]}>
       {busy ? (
         <ActivityIndicator size="small" color={kind === 'primary' ? c.white : c.muted} />
@@ -521,6 +840,22 @@ const makeStyles = (c: Palette) =>
     },
     rowDesc: {
       fontSize: 12,
+    },
+    providerRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 12,
+      paddingTop: 12,
+      marginTop: 4,
+      borderTopWidth: 1,
+      borderTopColor: c.border,
+    },
+    providerText: {
+      flex: 1,
+      gap: 2,
+    },
+    providerName: {
+      fontSize: 14,
     },
     templateLink: {
       color: c.accent,
