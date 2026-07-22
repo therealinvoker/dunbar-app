@@ -7,7 +7,11 @@ import {
   generateToken,
   looksLikeSqlite,
   parseRequestTarget,
+  parseSuppressedIdentities,
   planFullDbResponse,
+  planLanResponse,
+  serializeSuppressedIdentities,
+  SUPPRESSED_PATH,
 } from './full-db-wire';
 
 /** Bytes beginning with the SQLite magic header. */
@@ -72,6 +76,58 @@ describe('full-db-wire — URL + request planning', () => {
     expect(okHead).toContain('Content-Length: 42');
     expect(okHead.endsWith('\r\n\r\n')).toBe(true);
     expect(forbiddenHead).toContain('HTTP/1.1 403 Forbidden');
+  });
+
+  it('should honour a content-type override (JSON) for the suppressed-list body', () => {
+    const jsonHead = buildHttpResponseHead(200, 12, 'application/json; charset=utf-8');
+
+    expect(jsonHead).toContain('Content-Type: application/json; charset=utf-8');
+    expect(jsonHead).toContain('Content-Length: 12');
+  });
+});
+
+describe('full-db-wire — LAN request planning (fulldb + suppressed endpoints)', () => {
+  const raw = (line: string) => `${line}\r\nHost: x\r\n\r\n`;
+
+  it('should route /db.sqlite and /suppressed.json under one token, rejecting bad requests', () => {
+    const fulldb = planLanResponse(raw('GET /db.sqlite?token=secret HTTP/1.1'), 'secret');
+    const suppressed = planLanResponse(raw(`GET ${SUPPRESSED_PATH}?token=secret HTTP/1.1`), 'secret');
+    const badToken = planLanResponse(raw(`GET ${SUPPRESSED_PATH}?token=nope HTTP/1.1`), 'secret');
+    const badPath = planLanResponse(raw('GET /other?token=secret HTTP/1.1'), 'secret');
+    const badMethod = planLanResponse(raw('POST /db.sqlite?token=secret HTTP/1.1'), 'secret');
+
+    expect(fulldb).toEqual({ status: 200, kind: 'fulldb' });
+    expect(suppressed).toEqual({ status: 200, kind: 'suppressed' });
+    expect(badToken).toEqual({ status: 403, kind: 'none' });
+    expect(badPath).toEqual({ status: 404, kind: 'none' });
+    expect(badMethod).toEqual({ status: 405, kind: 'none' });
+  });
+});
+
+describe('full-db-wire — suppressed-identity payload round-trip', () => {
+  it('should serialize into a versioned envelope and parse back', () => {
+    const rows = [
+      { key: 'phone:5551234567', kind: 'phone', createdAt: 1 },
+      { key: 'namesrc:jane doe@instagram', kind: 'namesrc', createdAt: 2 },
+    ];
+
+    const json = serializeSuppressedIdentities(rows);
+    const parsed = parseSuppressedIdentities(json);
+
+    expect(JSON.parse(json).v).toBe(1);
+    expect(parsed).toEqual(rows);
+  });
+
+  it('should tolerate a bare array, skip malformed rows, and never throw on bad JSON', () => {
+    const fromArray = parseSuppressedIdentities('[{"key":"email:a@b.com","kind":"email"}]');
+    const skipsBad = parseSuppressedIdentities(
+      JSON.stringify({ suppressed: [{ key: '', kind: 'phone' }, { kind: 'email' }, 'x'] }),
+    );
+    const fromGarbage = parseSuppressedIdentities('nope');
+
+    expect(fromArray).toEqual([{ key: 'email:a@b.com', kind: 'email', createdAt: 0 }]);
+    expect(skipsBad).toEqual([]);
+    expect(fromGarbage).toEqual([]);
   });
 });
 

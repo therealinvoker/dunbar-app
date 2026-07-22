@@ -83,11 +83,21 @@ export const people = sqliteTable('people', {
 /**
  * Stable identity keys the user has permanently removed. Any imported person
  * matching one of these keys is re-hidden instead of resurfacing. Keys are
- * namespaced by kind: `phone:<phoneKey>`, `email:<lowercased>`, `name:<normalized full name>`.
+ * namespaced by kind:
+ *  - `phone:<phoneKey>`            — strong key
+ *  - `email:<lowercased>`          — strong key
+ *  - `name:<normalized full name>` — weak (recorded, never auto-re-hidden alone)
+ *  - `namesrc:<normalized name>@<source>` — SOURCE-SCOPED composite for name-keyed
+ *    social sources (Instagram / Messenger / Facebook) that carry no phone/email.
+ *    Only used to re-hide a re-imported name-only person FROM THE SAME SOURCE, so
+ *    the collision surface is far narrower than a bare shared name.
+ *
+ * NOTE: `namesrc` needs NO schema migration — `key`/`kind` are already free-form
+ * TEXT, so the new kind is just a new string value in the existing columns.
  */
 export const suppressedIdentities = sqliteTable('suppressed_identities', {
   key: text('key').primaryKey(),
-  kind: text('kind').$type<'phone' | 'email' | 'name'>().notNull(),
+  kind: text('kind').$type<'phone' | 'email' | 'name' | 'namesrc'>().notNull(),
   createdAt: integer('created_at').notNull(),
 });
 

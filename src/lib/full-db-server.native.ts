@@ -5,7 +5,7 @@ import {
   buildFullDbDeepLink,
   buildHttpResponseHead,
   generateToken,
-  planFullDbResponse,
+  planLanResponse,
 } from './full-db-wire';
 
 /**
@@ -37,13 +37,19 @@ export async function resolveLanHost(): Promise<string | null> {
 }
 
 /**
- * Start a single-use LAN server that serves `getBytes()` at `GET /db.sqlite?token=…`. The socket
- * accumulates the request until the header terminator, decides the status via the tested
- * {@link planFullDbResponse}, writes the response, and closes. Resolves once listening with the
+ * Start a single-use LAN server that serves two GET endpoints under one one-time token:
+ *   - `GET /db.sqlite?token=…`       → the whole database (`getBytes()`), binary
+ *   - `GET /suppressed.json?token=…` → the deleted-identity list (`getSuppressedJson()`), JSON
+ * The socket accumulates the request until the header terminator, decides via the tested
+ * {@link planLanResponse}, writes the response, and closes. Resolves once listening with the
  * host/port/token and the `dunbar://…&mode=fulldb` deep link to encode into a QR.
+ *
+ * The full-DB body is captured once at start (a consistent snapshot); the suppressed list is read
+ * live per request so it always reflects the latest deletions.
  */
 export async function startFullDbServer(opts: {
   getBytes: () => Uint8Array;
+  getSuppressedJson?: () => string;
   host?: string | null;
   port?: number;
   token?: string;
@@ -60,10 +66,16 @@ export async function startFullDbServer(opts: {
       raw += typeof data === 'string' ? data : String(data);
       // Wait for the full header block before deciding.
       if (!raw.includes('\r\n\r\n') && !raw.includes('\n\n')) return;
-      const plan = planFullDbResponse(raw, token);
-      if (plan.serveBytes) {
+      const plan = planLanResponse(raw, token);
+      if (plan.kind === 'fulldb') {
         socket.write(buildHttpResponseHead(200, body.length));
         socket.write(body);
+      } else if (plan.kind === 'suppressed') {
+        const json = opts.getSuppressedJson ? opts.getSuppressedJson() : '{"v":1,"suppressed":[]}';
+        // Byte length (UTF-8) may exceed String length, but the list is ASCII-ish (keys are
+        // normalized) and small; use the string length as the Content-Length for this spike wire.
+        socket.write(buildHttpResponseHead(200, json.length, 'application/json; charset=utf-8'));
+        socket.write(json);
       } else {
         socket.write(buildHttpResponseHead(plan.status, 0));
       }

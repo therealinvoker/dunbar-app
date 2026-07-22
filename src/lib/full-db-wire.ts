@@ -11,6 +11,14 @@
 /** Distinct full-DB endpoint the phone server exposes (kept in sync with dunbar-desktop's dbSync). */
 export const FULL_DB_PATH = '/db.sqlite';
 
+/**
+ * Small, dedicated endpoint the phone server exposes ALONGSIDE `/db.sqlite`, serving ONLY the
+ * `suppressed_identities` list as JSON (kept in sync with dunbar-desktop's dbSync). Lets the desktop
+ * pull the phone's "permanently deleted" list WITHOUT mirroring the whole database, so desktop
+ * imports/display honour the same hidden contacts. Guarded by the SAME one-time token as `/db.sqlite`.
+ */
+export const SUPPRESSED_PATH = '/suppressed.json';
+
 /** The 16-byte magic header every SQLite database file begins with ("SQLite format 3\0"). */
 const SQLITE_MAGIC = 'SQLite format 3\u0000';
 
@@ -63,6 +71,26 @@ export function planFullDbResponse(raw: string, token: string): { status: number
   return { status: 200, serveBytes: true };
 }
 
+/** What kind of body the LAN server should serve for a request (or an error status). */
+export type LanServeKind = 'fulldb' | 'suppressed' | 'none';
+
+/**
+ * Generalized request planner for the phone's LAN server, which now answers TWO GET endpoints under
+ * the same one-time token:
+ *  - `GET /db.sqlite`      → `kind: 'fulldb'`      (the whole database, binary)
+ *  - `GET /suppressed.json`→ `kind: 'suppressed'`  (just the deleted-identity list, JSON)
+ * Anything else is an error (`kind: 'none'`) with the appropriate status. Keeping this pure keeps the
+ * native socket glue trivial and unit-testable. {@link planFullDbResponse} is retained for callers
+ * that only care about the full-DB path.
+ */
+export function planLanResponse(raw: string, token: string): { status: number; kind: LanServeKind } {
+  const { method, path, query } = parseRequestTarget(raw);
+  if (method !== 'GET') return { status: 405, kind: 'none' };
+  if (path !== FULL_DB_PATH && path !== SUPPRESSED_PATH) return { status: 404, kind: 'none' };
+  if (!token || query.get('token') !== token) return { status: 403, kind: 'none' };
+  return { status: 200, kind: path === SUPPRESSED_PATH ? 'suppressed' : 'fulldb' };
+}
+
 const REASONS: Record<number, string> = {
   200: 'OK',
   403: 'Forbidden',
@@ -71,18 +99,68 @@ const REASONS: Record<number, string> = {
   500: 'Internal Server Error',
 };
 
-/** Build a minimal HTTP/1.1 response head (headers + blank line), ready to write before the body. */
-export function buildHttpResponseHead(status: number, contentLength: number): string {
+/**
+ * Build a minimal HTTP/1.1 response head (headers + blank line), ready to write before the body.
+ * `contentType` overrides the default (octet-stream for 200, text/plain otherwise) — used to serve
+ * the suppressed-identity list as `application/json`.
+ */
+export function buildHttpResponseHead(
+  status: number,
+  contentLength: number,
+  contentType?: string,
+): string {
   const reason = REASONS[status] ?? 'Error';
-  const contentType = status === 200 ? 'application/octet-stream' : 'text/plain; charset=utf-8';
+  const resolvedType =
+    contentType ?? (status === 200 ? 'application/octet-stream' : 'text/plain; charset=utf-8');
   return [
     `HTTP/1.1 ${status} ${reason}`,
-    `Content-Type: ${contentType}`,
+    `Content-Type: ${resolvedType}`,
     `Content-Length: ${contentLength}`,
     'Connection: close',
     '',
     '',
   ].join('\r\n');
+}
+
+/** One `suppressed_identities` row on the wire (phone → desktop). Mirrors the table columns. */
+export type SuppressedIdentityWire = { key: string; kind: string; createdAt: number };
+
+/** Body shape served at `GET /suppressed.json` — a versioned envelope around the row list. */
+export type SuppressedIdentitiesPayload = { v: 1; suppressed: SuppressedIdentityWire[] };
+
+/** Serialize suppressed-identity rows into the `/suppressed.json` body. */
+export function serializeSuppressedIdentities(rows: SuppressedIdentityWire[]): string {
+  const payload: SuppressedIdentitiesPayload = { v: 1, suppressed: rows };
+  return JSON.stringify(payload);
+}
+
+/**
+ * Parse a `/suppressed.json` body into rows, tolerant of a bare array root or a `{ suppressed: [...] }`
+ * envelope, and skipping any malformed entry. Never throws — a bad body yields an empty list so a
+ * sync hiccup can't crash the caller. `createdAt` defaults to 0 when absent/non-numeric.
+ */
+export function parseSuppressedIdentities(text: string): SuppressedIdentityWire[] {
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    return [];
+  }
+  const list = Array.isArray(json)
+    ? json
+    : Array.isArray((json as { suppressed?: unknown })?.suppressed)
+      ? (json as { suppressed: unknown[] }).suppressed
+      : [];
+  const out: SuppressedIdentityWire[] = [];
+  for (const entry of list) {
+    const key = (entry as { key?: unknown })?.key;
+    const kind = (entry as { kind?: unknown })?.kind;
+    if (typeof key !== 'string' || key === '' || typeof kind !== 'string' || kind === '') continue;
+    const rawCreated = (entry as { createdAt?: unknown })?.createdAt;
+    const createdAt = typeof rawCreated === 'number' && Number.isFinite(rawCreated) ? rawCreated : 0;
+    out.push({ key, kind, createdAt });
+  }
+  return out;
 }
 
 const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';

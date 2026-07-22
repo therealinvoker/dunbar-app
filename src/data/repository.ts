@@ -1298,7 +1298,47 @@ export async function findPersonIdByContact(parts: {
 
 // --- Hide / permanent removal + re-import suppression ---------------------
 
-type IdentityParts = { phone?: string | null; email?: string | null; name?: string | null };
+type IdentityParts = {
+  phone?: string | null;
+  email?: string | null;
+  name?: string | null;
+  /**
+   * Origin label of the person/import row (e.g. `people.source` or the import's
+   * social source). Drives the SOURCE-SCOPED composite `namesrc:` key for
+   * name-keyed social sources (Instagram / Messenger / Facebook) that carry no
+   * phone/email, so a deleted name-only person can still be re-hidden on
+   * re-import. Ignored for phone/email-bearing sources.
+   */
+  source?: string | null;
+};
+
+/**
+ * Name-keyed social sources: Meta archives (Instagram DMs, Messenger DMs, the
+ * Facebook friends list) identify a person ONLY by display name — the archive
+ * carries no phone, email, or stable username/handle (see `meta-import.ts` /
+ * `dunbar-helper/src/sources/metaArchive.js`). For these, the ONLY re-import
+ * key we can form is a source-scoped composite of the normalized name. WhatsApp
+ * is deliberately excluded: it is phone-keyed, so its strong key already applies.
+ */
+const NAME_KEYED_SOURCES: ReadonlySet<string> = new Set(['instagram', 'messenger', 'facebook']);
+
+/**
+ * The source-scoped composite suppression key for a name-keyed social person, or
+ * `null` when it doesn't apply (no name, or a non-name-keyed source). Format:
+ * `namesrc:<normalized full name>@<source>`. This is intentionally NOT a strong
+ * key — it re-hides only a person re-imported with the SAME name AND SAME source,
+ * a far narrower collision surface than a bare shared name (which is never
+ * auto-re-hidden). Two DIFFERENT same-name people on the same platform is the
+ * residual collision — rare in a personal graph, and documented as the tradeoff
+ * for name-only archives that expose no more stable identifier.
+ */
+export function compositeSuppressionKey(parts: IdentityParts): string | null {
+  const source = parts.source?.trim().toLowerCase();
+  if (!source || !NAME_KEYED_SOURCES.has(source)) return null;
+  const name = normalizeFullName(parts.name ?? '');
+  if (!name) return null;
+  return `namesrc:${name}@${source}`;
+}
 
 /**
  * Stable identity keys for a person, used to suppress them on re-import.
@@ -1307,6 +1347,9 @@ type IdentityParts = { phone?: string | null; email?: string | null; name?: stri
  *  - `email:<lowercased/trimmed>`
  *  - `name:<normalized full name>` — only for a real first+last name, since a
  *    lone first name would wrongly suppress unrelated people who share it.
+ *  - `namesrc:<normalized name>@<source>` — source-scoped composite, ONLY for
+ *    name-keyed social sources (Instagram / Messenger / Facebook) that carry no
+ *    strong key. See {@link compositeSuppressionKey}.
  */
 function identityKeys(parts: IdentityParts): string[] {
   const keys: string[] = [];
@@ -1316,18 +1359,19 @@ function identityKeys(parts: IdentityParts): string[] {
   if (email) keys.push(`email:${email}`);
   const name = normalizeFullName(parts.name ?? '');
   if (name.includes(' ')) keys.push(`name:${name}`);
+  const composite = compositeSuppressionKey(parts);
+  if (composite) keys.push(composite);
   return keys;
 }
 
 /**
- * STRONG identity keys only (phone / email) — the subset safe to auto-hide a
- * newly re-imported row on. A shared NAME is deliberately excluded: names are
- * not unique and duplicates share them, so re-hiding on a name match would
- * collaterally hide a DIFFERENT person the user deliberately kept. A kept
- * sibling / merge survivor almost always carries a different phone/email, so
- * phone/email are the precise signals for "this exact identity was removed".
+ * Keys the import re-hide sites may auto-hide a newly re-created row on: STRONG
+ * keys (phone / email) always, PLUS the source-scoped `namesrc:` composite for
+ * name-keyed social sources (which have no strong key at all). A bare shared
+ * `name:` is deliberately excluded — names are not unique, so re-hiding on a
+ * plain name match would collaterally hide a DIFFERENT person the user kept.
  */
-function strongIdentityKeys(parts: IdentityParts): string[] {
+export function importSuppressionKeys(parts: IdentityParts): string[] {
   return identityKeys(parts).filter((k) => !k.startsWith('name:'));
 }
 
@@ -1338,14 +1382,15 @@ function suppressedKeySet(): Set<string> {
 }
 
 /**
- * True when a STRONG identity key (phone/email) derived from `parts` is in the
- * suppressed `set`. Used by the import re-hide sites to fold a genuinely-new
- * re-creation of a permanently-removed / merged-away identity back out of view.
- * Intentionally ignores name-only matches so kept same-name records stay visible.
+ * True when a re-import-safe key (phone/email, or the name-keyed `namesrc:`
+ * composite) derived from `parts` is in the suppressed `set`. Used by the import
+ * re-hide sites to fold a genuinely-new re-creation of a permanently-removed /
+ * merged-away identity back out of view. Ignores bare name-only matches so kept
+ * same-name records with a different strong key stay visible.
  */
-function anyStrongKeySuppressed(set: Set<string>, parts: IdentityParts): boolean {
+export function anyImportKeySuppressed(set: Set<string>, parts: IdentityParts): boolean {
   if (set.size === 0) return false;
-  return strongIdentityKeys(parts).some((k) => set.has(k));
+  return importSuppressionKeys(parts).some((k) => set.has(k));
 }
 
 /** True when any of the given identity keys was permanently removed by the user. */
@@ -1369,7 +1414,7 @@ export async function hideContact(id: string): Promise<void> {
   db.update(schema.people).set({ hidden: 1 }).where(eq(schema.people.id, id)).run();
 
   for (const key of identityKeys(row)) {
-    const kind = key.slice(0, key.indexOf(':')) as 'phone' | 'email' | 'name';
+    const kind = key.slice(0, key.indexOf(':')) as 'phone' | 'email' | 'name' | 'namesrc';
     db.insert(schema.suppressedIdentities)
       .values({ key, kind, createdAt: now })
       .onConflictDoNothing()
@@ -1441,7 +1486,7 @@ export async function hideContactWithUndo(id: string): Promise<HideUndo | undefi
   database.update(schema.people).set({ hidden: 1 }).where(eq(schema.people.id, id)).run();
 
   for (const key of addedSuppressionKeys) {
-    const kind = key.slice(0, key.indexOf(':')) as 'phone' | 'email' | 'name';
+    const kind = key.slice(0, key.indexOf(':')) as 'phone' | 'email' | 'name' | 'namesrc';
     database
       .insert(schema.suppressedIdentities)
       .values({ key, kind, createdAt: now })
@@ -2038,8 +2083,9 @@ export async function bulkAddPeople(
               });
               // Re-hide a permanently-removed person the moment they're
               // re-imported — only on a strong phone/email match, never a bare
-              // shared name.
-              if (anyStrongKeySuppressed(suppressed, { name: e.name, phone: e.phone, email })) {
+              // shared name. (Device contacts are phone/email-keyed, so no
+              // name-keyed composite applies here.)
+              if (anyImportKeySuppressed(suppressed, { name: e.name, phone: e.phone, email })) {
                 database
                   .update(schema.people)
                   .set({ hidden: 1 })
@@ -2476,9 +2522,20 @@ export async function importSpreadsheetPeople(
         // — persist that date as a neutral Imported touchpoint so the timeline
         // is never empty for it. A placeholder ("Added") import writes nothing.
         if (hasLastContact) writeImportedTouchpoint(database, p.id, insertLastContact);
-        // Re-hide a permanently-removed person the moment they're re-imported —
-        // only on a strong phone/email match, never a bare shared name.
-        if (anyStrongKeySuppressed(suppressed, { name: p.name, email: p.email, phone: p.phone })) {
+        // Re-hide a permanently-removed person the moment they're re-imported.
+        // Strong phone/email match always; for a name-keyed social source
+        // (Instagram / Messenger / Facebook) that carries NO strong key, the
+        // source-scoped `namesrc:` composite lets a deleted name-only person be
+        // re-hidden on re-import from the same source. Passing `p.socialSource`
+        // is what enables the composite — plain CSV/iMessage rows carry none.
+        if (
+          anyImportKeySuppressed(suppressed, {
+            name: p.name,
+            email: p.email,
+            phone: p.phone,
+            source: p.socialSource,
+          })
+        ) {
           database.update(schema.people).set({ hidden: 1 }).where(eq(schema.people.id, p.id)).run();
         }
       }
@@ -2560,7 +2617,7 @@ export async function recordCalendarMeetings(
 
     // Re-hide a permanently-removed person the moment they're re-imported —
     // only on a strong phone/email match, never a bare shared name.
-    if (inserted.changes > 0 && anyStrongKeySuppressed(suppressed, { name, email })) {
+    if (inserted.changes > 0 && anyImportKeySuppressed(suppressed, { name, email })) {
       database.update(schema.people).set({ hidden: 1 }).where(eq(schema.people.id, id)).run();
     }
 
@@ -3914,13 +3971,13 @@ function mergePeopleTx(ids: string[], preloadedRows?: PersonRow[]): MergeTxResul
     // it differs from the survivor's final name — suppressing a name the
     // survivor also carries would let a future sync hide the survivor itself.
     const survivorNameKey = `name:${normalizeFullName(canon.name)}`;
-    const candidates: { key: string; kind: 'phone' | 'email' | 'name' }[] = [];
+    const candidates: { key: string; kind: 'phone' | 'email' | 'name' | 'namesrc' }[] = [];
     const recorded = new Set<string>();
     for (const p of absorbed) {
       for (const key of identityKeys(p)) {
         if (key === survivorNameKey || recorded.has(key)) continue;
         recorded.add(key);
-        const kind = key.slice(0, key.indexOf(':')) as 'phone' | 'email' | 'name';
+        const kind = key.slice(0, key.indexOf(':')) as 'phone' | 'email' | 'name' | 'namesrc';
         candidates.push({ key, kind });
       }
     }

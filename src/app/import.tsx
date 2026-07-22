@@ -11,6 +11,7 @@ import { ingestFullDbFromLan } from '@/lib/db-handoff';
 import { importMessagesFromMac } from '@/lib/messages-handoff';
 
 type Phase =
+  | { status: 'confirm-fulldb' }
   | { status: 'connecting' }
   | { status: 'done'; added: number; updated: number }
   | { status: 'done-fulldb' }
@@ -38,25 +39,24 @@ export default function ImportFromMac() {
     mode?: string;
   }>();
 
-  const [phase, setPhase] = useState<Phase>({ status: 'connecting' });
+  const isFullDb = mode === 'fulldb';
+  // Full-DB mirror OVERWRITES everything on this phone (contacts, circles, notes, touchpoints), so it
+  // must NOT run automatically on a scan — it starts on an explicit destructive confirmation. The safe
+  // routine message/CSV import (the default) still runs immediately on mount.
+  const [phase, setPhase] = useState<Phase>(
+    isFullDb ? { status: 'confirm-fulldb' } : { status: 'connecting' },
+  );
 
-  // The helper is single-use; run the import exactly once per mount even if the
-  // router re-renders with the same params.
+  // Single-use helper: run the message import exactly once per mount even if the router re-renders
+  // with the same params. Full-DB never auto-runs here (see `runFullDbMirror`).
   const started = useRef(false);
   useEffect(() => {
+    if (isFullDb) return;
     if (started.current) return;
     started.current = true;
     let active = true;
     (async () => {
       try {
-        if (mode === 'fulldb') {
-          // Full-DB mirror: pull the peer's whole dunbar.db, install it, and reload. The reload
-          // restarts the JS bundle (reopening the DB + re-running migrations), so code after this
-          // rarely runs — set an interim state in case the reload is deferred/injected.
-          await ingestFullDbFromLan({ host: host ?? '', port: port ?? '', token: token ?? '' });
-          if (active) setPhase({ status: 'done-fulldb' });
-          return;
-        }
         const { added, updated } = await importMessagesFromMac({ host, port, token });
         if (active) setPhase({ status: 'done', added, updated });
       } catch (err) {
@@ -68,7 +68,27 @@ export default function ImportFromMac() {
     return () => {
       active = false;
     };
-  }, [host, port, token, mode]);
+  }, [host, port, token, isFullDb]);
+
+  // Kick off the destructive full-DB overwrite, only after the user explicitly confirms. Runs at most
+  // once. The reload restarts the JS bundle (reopening the DB + re-running migrations), so code after
+  // `ingestFullDbFromLan` rarely runs — set an interim state in case the reload is deferred/injected.
+  const started_fulldb = useRef(false);
+  const runFullDbMirror = () => {
+    if (started_fulldb.current) return;
+    started_fulldb.current = true;
+    setPhase({ status: 'connecting' });
+    (async () => {
+      try {
+        await ingestFullDbFromLan({ host: host ?? '', port: port ?? '', token: token ?? '' });
+        setPhase({ status: 'done-fulldb' });
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'Something went wrong mirroring the database.';
+        setPhase({ status: 'error', message });
+      }
+    })();
+  };
 
   // Dismiss reliably in both launch modes: when opened via deep link while the
   // app is already running there's history to pop; when the deep link cold-starts
@@ -84,7 +104,22 @@ export default function ImportFromMac() {
   return (
     <Screen scroll={false} contentStyle={styles.content}>
       <View style={styles.top}>
-        {phase.status === 'connecting' ? (
+        {phase.status === 'confirm-fulldb' ? (
+          <View style={styles.copy}>
+            <View style={[styles.badge, { backgroundColor: c.accent }]}>
+              <Display style={styles.badgeMark}>!</Display>
+            </View>
+            <Eyebrow>Full database</Eyebrow>
+            <Display style={styles.headline}>
+              Replace <DisplayEm>everything</DisplayEm> on this phone?
+            </Display>
+            <Body style={styles.body}>
+              This ERASES the contacts, circles, notes, and touchpoints on this phone and replaces them
+              with the other device&apos;s database. There&apos;s no undo. To just add people from a
+              source, use a regular import instead.
+            </Body>
+          </View>
+        ) : phase.status === 'connecting' ? (
           <>
             <ActivityIndicator size="large" color={c.accent} />
             <View style={styles.copy}>
@@ -146,7 +181,12 @@ export default function ImportFromMac() {
         )}
       </View>
 
-      {phase.status !== 'connecting' ? (
+      {phase.status === 'confirm-fulldb' ? (
+        <View style={styles.actions}>
+          <Button label="Replace all data on this phone" onPress={runFullDbMirror} />
+          <Button label="Cancel" variant="ghost" onPress={done} />
+        </View>
+      ) : phase.status !== 'connecting' ? (
         <Button label="Done" onPress={done} />
       ) : null}
     </Screen>
@@ -165,6 +205,9 @@ const makeStyles = (c: Palette) =>
       justifyContent: 'center',
       alignItems: 'center',
       gap: Spacing.xl,
+    },
+    actions: {
+      gap: Spacing.sm,
     },
     copy: {
       alignItems: 'center',

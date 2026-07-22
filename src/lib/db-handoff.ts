@@ -10,6 +10,8 @@ import {
   buildFullDbUrl,
   FULL_DB_PATH,
   looksLikeSqlite,
+  serializeSuppressedIdentities,
+  type SuppressedIdentityWire,
 } from './full-db-wire';
 
 /**
@@ -84,6 +86,24 @@ export function readDatabaseSnapshotBase64(): { base64: string; snapshotUri: str
 export function readDatabaseSnapshotBytes(): { bytes: Uint8Array; snapshotUri: string } {
   const { base64, snapshotUri } = readDatabaseSnapshotBase64();
   return { bytes: base64ToBytes(base64), snapshotUri };
+}
+
+/**
+ * Read the live `suppressed_identities` list — the SMALL "permanently deleted" list the phone serves
+ * at `GET /suppressed.json` so the desktop can honour the same hidden contacts WITHOUT mirroring the
+ * whole DB. Pure SQLite read (OTA-safe); returns the wire rows. Empty when no DB is open.
+ */
+export function readSuppressedIdentities(): SuppressedIdentityWire[] {
+  if (!expoDb) return [];
+  const rows = expoDb.getAllSync<{ key: string; kind: string; created_at: number }>(
+    'SELECT key, kind, created_at FROM suppressed_identities',
+  );
+  return rows.map((r) => ({ key: r.key, kind: r.kind, createdAt: r.created_at }));
+}
+
+/** The `GET /suppressed.json` response body: the live suppressed-identity list as a JSON string. */
+export function readSuppressedIdentitiesJson(): string {
+  return serializeSuppressedIdentities(readSuppressedIdentities());
 }
 
 // ── INGEST (pull a peer's whole DB onto this device) ─────────────────────────
@@ -187,5 +207,11 @@ export function startFullDbServer(
   opts: { host?: string | null; port?: number; token?: string } = {},
 ): Promise<FullDbServerHandle> {
   const { startFullDbServer: start } = require('./full-db-server') as typeof import('./full-db-server.native');
-  return start({ getBytes: () => readDatabaseSnapshotBytes().bytes, ...opts });
+  return start({
+    getBytes: () => readDatabaseSnapshotBytes().bytes,
+    // Served at `GET /suppressed.json` under the same one-time token, so the desktop can pull the
+    // deleted-identity list without the whole DB. Read live per request (never a stale capture).
+    getSuppressedJson: () => readSuppressedIdentitiesJson(),
+    ...opts,
+  });
 }

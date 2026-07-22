@@ -8,6 +8,8 @@ import {
   installDatabaseBytes,
   readDatabaseSnapshotBase64,
   readDatabaseSnapshotBytes,
+  readSuppressedIdentities,
+  readSuppressedIdentitiesJson,
   snapshotDatabase,
 } from './db-handoff';
 
@@ -53,10 +55,12 @@ jest.mock('expo-file-system', () => {
 
 const mockExecSync = jest.fn();
 const mockCloseSync = jest.fn();
+const mockGetAllSync = jest.fn((..._args: unknown[]) => [] as unknown[]);
 jest.mock('@/data/db', () => ({
   expoDb: {
     execSync: (...args: unknown[]) => mockExecSync(...args),
     closeSync: () => mockCloseSync(),
+    getAllSync: (...args: unknown[]) => mockGetAllSync(...args),
   },
 }));
 
@@ -119,6 +123,33 @@ describe('db-handoff (phone-side full-DB snapshot)', () => {
     const endpoint = FULL_DB_PATH;
 
     expect(endpoint).toBe('/db.sqlite');
+  });
+
+  it('should read the live suppressed-identity list mapping created_at → createdAt', () => {
+    mockGetAllSync.mockReturnValueOnce([
+      { key: 'phone:5551234567', kind: 'phone', created_at: 10 },
+      { key: 'namesrc:jane doe@instagram', kind: 'namesrc', created_at: 20 },
+    ]);
+
+    const rows = readSuppressedIdentities();
+
+    expect(rows).toEqual([
+      { key: 'phone:5551234567', kind: 'phone', createdAt: 10 },
+      { key: 'namesrc:jane doe@instagram', kind: 'namesrc', createdAt: 20 },
+    ]);
+  });
+
+  it('should serialize the suppressed list into the versioned /suppressed.json envelope', () => {
+    mockGetAllSync.mockReturnValueOnce([
+      { key: 'namesrc:jane doe@instagram', kind: 'namesrc', created_at: 20 },
+    ]);
+
+    const json = readSuppressedIdentitiesJson();
+
+    expect(JSON.parse(json)).toEqual({
+      v: 1,
+      suppressed: [{ key: 'namesrc:jane doe@instagram', kind: 'namesrc', createdAt: 20 }],
+    });
   });
 });
 
