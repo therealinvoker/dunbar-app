@@ -76,6 +76,63 @@ describe('deviceContactToImportEntry', () => {
     expect(photoUri).toBeUndefined();
   });
 
+  it('should prefer the thumbnail image over the full rawImage when both are present', () => {
+    const entry = deviceContactToImportEntry(
+      contact({
+        imageAvailable: true,
+        image: { uri: 'file:///Caches/thumb.png' },
+        rawImage: { uri: 'file:///Caches/full.png' },
+      }),
+    );
+    const { photoUri } = entry ?? {};
+
+    expect(photoUri).toBe('file:///Caches/thumb.png');
+  });
+
+  // Regression: iOS reports imageAvailable=true but leaves the `image` thumbnail
+  // undefined for cards whose thumbnail was never generated (iCloud/CardDAV sync).
+  // Reading only `image` dropped these photos on import even though they render in
+  // Messages/Contacts (which use the full image). Fall back to `rawImage`.
+  it('should fall back to the full rawImage when the thumbnail is unavailable', () => {
+    const entry = deviceContactToImportEntry(
+      contact({
+        name: 'Daniel Silverstein',
+        imageAvailable: true,
+        image: undefined,
+        rawImage: { uri: 'file:///Caches/full.png' },
+      }),
+    );
+    const { photoUri } = entry ?? {};
+
+    expect(photoUri).toBe('file:///Caches/full.png');
+  });
+
+  // Order/batch independence: a mixed book where the A–E names expose ONLY the full
+  // rawImage and the F–Z names expose the thumbnail must import a photo for EVERY
+  // contact — no alphabetical cutoff. Guards against the reported "A–E lost photos"
+  // symptom regardless of position in the fetched page.
+  it('should import a photo for every contact regardless of alphabetical position (thumbnail vs rawImage)', () => {
+    const names = ['Adam A', 'Beth B', 'Carl C', 'Dana D', 'Evan E', 'Fay F', 'Gia G', 'Hank H'];
+    const entries = names.map((name, i) =>
+      deviceContactToImportEntry(
+        contact({
+          id: `OS-${i}`,
+          name,
+          imageAvailable: true,
+          // A–E (i < 5): thumbnail missing, only the full rawImage exists.
+          image: i < 5 ? undefined : { uri: `file:///Caches/thumb-${i}.png` },
+          rawImage: i < 5 ? { uri: `file:///Caches/full-${i}.png` } : undefined,
+        }),
+      ),
+    );
+
+    const photoUris = entries.map((e) => e?.photoUri);
+
+    expect(photoUris.every((uri) => typeof uri === 'string' && uri.length > 0)).toBe(true);
+    expect(photoUris[0]).toBe('file:///Caches/full-0.png'); // 'Adam A' → rawImage
+    expect(photoUris[5]).toBe('file:///Caches/thumb-5.png'); // 'Fay F' → thumbnail
+  });
+
   it('should return null when the contact has no name', () => {
     const entry = deviceContactToImportEntry(contact({ name: '' }));
 

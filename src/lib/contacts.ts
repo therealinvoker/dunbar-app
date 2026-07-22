@@ -211,6 +211,18 @@ export function deviceBirthdayToEntry(
  * the rest via the identity merge), matching the other importers. Never throws:
  * a malformed contact (e.g. a phone value that trips normalization) yields
  * `null` and is skipped rather than aborting the whole import.
+ *
+ * Photo: iOS reports `imageAvailable` whenever the card has ANY likeness, but the
+ * cheap `image` THUMBNAIL (`CNContactThumbnailImageDataKey`) can be absent for a
+ * contact whose full-resolution `rawImage` (`CNContactImageDataKey`) is present —
+ * e.g. iCloud-/CardDAV-synced cards whose thumbnail was never generated on this
+ * device. Reading ONLY `image` dropped those photos on import even though they
+ * render fine in Messages/Contacts (which use the full image), leaving the person
+ * on initials. So fall back to `rawImage` when the thumbnail is missing (the
+ * thumbnail stays PREFERRED — it's smaller/faster to localize for the common
+ * case). Mirrors the profile-link path (`contactToProfileFields`), which already
+ * fetches Image + RawImage and prefers the full image. Both are file URIs (not
+ * in-memory bytes), so the fallback adds no OOM pressure on very large books.
  */
 export function deviceContactToImportEntry(c: FetchedContact): DeviceContactEntry | null {
   try {
@@ -220,7 +232,7 @@ export function deviceContactToImportEntry(c: FetchedContact): DeviceContactEntr
       name: c.name,
       phone: normalizePhone(c.phoneNumbers?.[0]?.number ?? '') || undefined,
       email: c.emails?.[0]?.email || undefined,
-      photoUri: c.imageAvailable ? c.image?.uri || undefined : undefined,
+      photoUri: c.imageAvailable ? c.image?.uri || c.rawImage?.uri || undefined : undefined,
       birthday: deviceBirthdayToEntry(c.birthday),
       mailingAddress: formatDeviceAddress(c.addresses?.[0]),
     };
@@ -276,7 +288,13 @@ export async function importContacts(
       Contacts.Fields.Name,
       Contacts.Fields.PhoneNumbers,
       Contacts.Fields.Emails,
+      // Fetch BOTH the thumbnail and the full image: `imageAvailable` can be true
+      // with only `rawImage` present (thumbnail not generated for iCloud/CardDAV
+      // cards), so requesting Image alone silently dropped those photos on import.
+      // `deviceContactToImportEntry` prefers the thumbnail and falls back to the
+      // full image. Both come back as file URIs, so this adds no memory pressure.
       Contacts.Fields.Image,
+      Contacts.Fields.RawImage,
       Contacts.Fields.Birthday,
       Contacts.Fields.Addresses,
     ];
@@ -452,7 +470,10 @@ export async function importContactsByIds(
     Contacts.Fields.Name,
     Contacts.Fields.PhoneNumbers,
     Contacts.Fields.Emails,
+    // Image + RawImage so a card with only a full image (no generated thumbnail)
+    // still imports its photo — see `deviceContactToImportEntry` and `importContacts`.
     Contacts.Fields.Image,
+    Contacts.Fields.RawImage,
     Contacts.Fields.Birthday,
     Contacts.Fields.Addresses,
   ];
