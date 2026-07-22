@@ -1,5 +1,5 @@
 /// <reference types="jest" />
-import { StyleSheet } from 'react-native';
+import { Platform, StyleSheet } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
@@ -776,5 +776,54 @@ describe('Circles swipe-affordance grabbers', () => {
     );
 
     expect(bar.length).toBeGreaterThan(0);
+  });
+});
+
+// The desktop-web multi-column board (drag-and-drop + hover/kebab/right-click card
+// actions) is gated behind `Platform.OS === 'web'`. On native (iOS/Android) the
+// Circles screen MUST keep its swipe paradigm untouched — the board must never
+// replace it. This test locks that in: under the default Jest platform (ios) the
+// swipe affordances render and the web board is absent.
+describe('Circles native swipe paradigm (Platform guard)', () => {
+  afterEach(() => {
+    mockPeople = [];
+    mockSettings = {};
+  });
+
+  it('should run these assertions on a NON-web platform (guard precondition)', () => {
+    // Sanity: `Platform.OS !== 'web'` here, so the web-only board branch is off and
+    // the native swipe path is the one under test.
+    expect(Platform.OS).not.toBe('web');
+  });
+
+  it('should render the swipe paradigm (grabbers + swipe-to-move cards) and NOT the desktop board on native', () => {
+    mockPeople = [
+      makePerson('p1', 'Ada Lovelace', 'inner'),
+      makePerson('p2', 'Alan Turing', 'close'),
+    ];
+
+    const tree = render();
+    const grabbers = tree.root.findAllByType(SwipeGrabber);
+    const cards = contactCards(tree);
+    // The desktop board renders a single root with this data-testid; the native
+    // swipe pager never does.
+    const boardRoots = tree.root.findAll((n) => n.props?.['data-testid'] === 'circles-board');
+
+    // Native keeps the swipe affordances (grabbers) and the swipe-to-move cards…
+    expect(grabbers.length).toBeGreaterThan(0);
+    expect(cards.length).toBeGreaterThan(0);
+    expect(typeof cards[0].props.onMove).toBe('function');
+    // …and the drag-and-drop / hover board does NOT replace them on native.
+    expect(boardRoots).toHaveLength(0);
+  });
+
+  it('should still expose the native long-press merge/move card on native (not a board card)', () => {
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
+
+    const tree = render();
+    const card = cardLongPress(tree, 'Ada Lovelace');
+
+    expect(card).toBeDefined();
+    expect(typeof card!.props.onLongPress).toBe('function');
   });
 });

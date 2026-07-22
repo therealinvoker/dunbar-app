@@ -6,6 +6,7 @@ import {
   type FlatListProps,
   Keyboard,
   type ListRenderItemInfo,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -33,6 +34,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AlphabetIndexBar } from '@/components/AlphabetIndexBar';
 import { Avatar } from '@/components/Avatar';
+import { CirclesBoard } from '@/components/CirclesBoard';
 import { CirclesTour } from '@/components/CirclesTour';
 import { ContactSelectionBar } from '@/components/ContactSelectionBar';
 import { RhythmPicker } from '@/components/RhythmPicker';
@@ -625,6 +627,17 @@ export default function Circles() {
     [router],
   );
 
+  // Open the single-recipient message composer. Used by the desktop-web board's
+  // card actions (hover / kebab / right-click); the native swipe row exposes the
+  // same reach-out via the person detail screen.
+  const onMessagePerson = useCallback(
+    (p: Person) => {
+      Keyboard.dismiss();
+      router.push({ pathname: '/message-person', params: { id: p.id } });
+    },
+    [router],
+  );
+
   // Long-press: enter selection mode (if not already) and select the pressed row.
   // Drop the keyboard so it can't cover the "Merge (N)" selection bar at the
   // bottom, and record which surface started the selection. The selection state
@@ -1167,6 +1180,35 @@ export default function Circles() {
   // header. Low alpha (lower still in dark mode) so it never reads bright over
   // a dark background — it just subtly tints whatever base palette is behind.
   const headerTint = withAlpha(activeColor, isDark ? 0.1 : 0.14);
+
+  // DESKTOP WEB ONLY: replace the native horizontal swipe pager with a full-width
+  // multi-column board (drag-and-drop between circles + hover / kebab / right-click
+  // card actions). Guarded behind `Platform.OS === 'web'` so iOS/Android keep the
+  // swipe paradigm below UNCHANGED. This sits AFTER every hook above, so the hook
+  // order is identical on both platforms — only the returned tree differs. The
+  // board reuses the SAME bucketing (`byCircle`/`counts`/`ORDER`), circle metadata,
+  // and move/open/message/delete handlers the native pager uses, so a drop commits
+  // through the exact same `onMoveCommit` repository path as a swipe. `moveOrder`
+  // (real circles minus the intake "New" inbox) is the allowed drop set, so intake
+  // is never a destination — matching `swipeOrderFor`.
+  if (Platform.OS === 'web') {
+    return (
+      <CirclesBoard
+        order={ORDER}
+        byCircle={byCircle}
+        counts={counts}
+        circleColors={circleColors}
+        moveTargets={moveOrder}
+        colors={c}
+        isDark={isDark}
+        displayName={displayName}
+        onMove={onMoveCommit}
+        onOpen={onOpen}
+        onMessage={onMessagePerson}
+        onDelete={onDelete}
+      />
+    );
+  }
 
   return (
     <View

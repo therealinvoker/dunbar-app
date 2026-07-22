@@ -1,0 +1,638 @@
+import { type CSSProperties, useCallback, useMemo, useRef, useState } from 'react';
+
+import type { CircleKey } from '@/constants/theme';
+import type { Person } from '@/data/types';
+import { relativeDayLabel } from '@/lib/format';
+
+import type { CirclesBoardProps } from './types';
+
+/** Test / query hook for the board root (used by the native-regression guard test). */
+export const CIRCLES_BOARD_TESTID = 'circles-board';
+
+/** What we're currently dragging — held in a ref so the native DnD `dragover`/`drop`
+ *  (which can't read `dataTransfer` payload during `dragover`) still knows the source. */
+type DragInfo = { id: string; from: CircleKey; name: string; index: number };
+
+/** The open action menu (from the kebab button OR a right-click), anchored at (x, y). */
+type MenuState = { person: Person; from: CircleKey; index: number; x: number; y: number };
+
+/** Contact-card meta line — mirrors the native `CircleContactCard`. */
+function metaLabel(p: Person): string {
+  return p.hasRealContact
+    ? relativeDayLabel(p.lastContactAt)
+    : `Added ${relativeDayLabel(p.createdAt ?? p.lastContactAt)}`;
+}
+
+/**
+ * Desktop-web multi-column Circles board (WEB ONLY).
+ *
+ * Replaces the native horizontal swipe pager with circle COLUMNS shown
+ * side-by-side across the full window. A person is moved between circles by
+ * DRAG-AND-DROP (HTML5 native DnD) or via the card's action menu — both wired to
+ * the SAME `onMove` (the repository move-to-circle commit the native swipe uses).
+ * Drops respect the intake ("New") rule (never a destination) and no-op on the
+ * same circle, exactly like the swipe's reachable targets (`moveTargets`).
+ *
+ * Card actions replace swipe-to-reveal: buttons appear on HOVER, a kebab (⋯)
+ * menu, and a right-click CONTEXT menu — all exposing the same actions the swipe
+ * row exposes (message, move to circle, open, delete). This component never
+ * renders on native (the sibling `CirclesBoard.tsx` stub returns null there).
+ */
+export function CirclesBoard({
+  order,
+  byCircle,
+  counts,
+  circleColors,
+  moveTargets,
+  colors: c,
+  isDark,
+  displayName,
+  onMove,
+  onOpen,
+  onMessage,
+  onDelete,
+}: CirclesBoardProps) {
+  const draggingRef = useRef<DragInfo | null>(null);
+  const [dragId, setDragId] = useState<string | null>(null);
+  // Source circle of the in-flight drag, kept in STATE (not read from the ref
+  // during render) so columns can highlight valid drop targets. The ref mirrors
+  // it for the event-time `dragover`/`drop` handlers (which can't read state
+  // reliably mid-gesture).
+  const [dragFrom, setDragFrom] = useState<CircleKey | null>(null);
+  const [overKey, setOverKey] = useState<CircleKey | null>(null);
+  const [menu, setMenu] = useState<MenuState | null>(null);
+  const [query, setQuery] = useState('');
+
+  const targetSet = useMemo(() => new Set(moveTargets), [moveTargets]);
+  // A drop is allowed iff the destination is a real move target (never the intake
+  // "New" inbox) and it isn't the person's current circle — the exact set the
+  // native swipe can reach. `circleLocked` never blocks a manual move (it doesn't
+  // on the swipe either), so it's honored by mirroring that same behavior.
+  const canDrop = useCallback(
+    (from: CircleKey, target: CircleKey) => target !== from && targetSet.has(target),
+    [targetSet],
+  );
+
+  const q = query.trim().toLowerCase();
+  const membersFor = useCallback(
+    (key: CircleKey): Person[] => {
+      const all = byCircle[key] ?? [];
+      if (!q) return all;
+      return all.filter((p) => p.name.toLowerCase().includes(q));
+    },
+    [byCircle, q],
+  );
+
+  const closeMenu = useCallback(() => setMenu(null), []);
+
+  const handleDrop = useCallback(
+    (targetKey: CircleKey) => {
+      const d = draggingRef.current;
+      draggingRef.current = null;
+      setDragId(null);
+      setDragFrom(null);
+      setOverKey(null);
+      if (d && canDrop(d.from, targetKey)) {
+        onMove(d.id, d.from, d.name, targetKey, d.index);
+      }
+    },
+    [canDrop, onMove],
+  );
+
+  return (
+    <div
+      data-testid={CIRCLES_BOARD_TESTID}
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        width: '100%',
+        height: '100%',
+        boxSizing: 'border-box',
+        background: c.bg,
+        color: c.ink,
+        fontFamily:
+          '-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif',
+      }}>
+      {/* Hover-reveal is purely structural (no theme colors), so a tiny stylesheet keeps the card
+          action buttons hidden until hover / keyboard focus — trackpad users can still drag. */}
+      <style>{HOVER_CSS}</style>
+
+      <div style={{ padding: '16px 20px 8px', display: 'flex', alignItems: 'center', gap: 12 }}>
+        <h1 style={{ margin: 0, fontSize: 22, fontWeight: 700 }}>Circles</h1>
+        <input
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Search all contacts"
+          aria-label="Search all contacts"
+          style={{
+            marginLeft: 'auto',
+            width: 260,
+            padding: '9px 12px',
+            fontSize: 14,
+            color: c.ink,
+            background: c.surface,
+            border: `1px solid ${c.borderStrong}`,
+            borderRadius: 11,
+            outline: 'none',
+          }}
+        />
+      </div>
+
+      <div
+        style={{
+          flex: 1,
+          display: 'flex',
+          flexDirection: 'row',
+          gap: 14,
+          padding: '8px 20px 20px',
+          overflowX: 'auto',
+          alignItems: 'stretch',
+          boxSizing: 'border-box',
+        }}>
+        {order.map((key) => {
+          const view = circleColors[key];
+          const label = view?.label ?? key;
+          const color = view?.color ?? c.faint;
+          const tint = view?.tint ?? c.surfaceAlt;
+          const total = counts[key] ?? 0;
+          const members = membersFor(key);
+          const isOver = overKey === key;
+          const droppable = dragFrom ? canDrop(dragFrom, key) : false;
+          return (
+            <section
+              key={key}
+              aria-label={`${label} circle`}
+              className="dbc-col"
+              onDragOver={(e) => {
+                const d = draggingRef.current;
+                if (d && canDrop(d.from, key)) {
+                  // preventDefault is REQUIRED for the element to be a valid drop target.
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'move';
+                  if (overKey !== key) setOverKey(key);
+                }
+              }}
+              onDragLeave={(e) => {
+                // Only clear when the pointer truly leaves this column (not when moving
+                // between the column's own children).
+                if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                  setOverKey((cur) => (cur === key ? null : cur));
+                }
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                handleDrop(key);
+              }}
+              style={{
+                flex: '1 1 0',
+                minWidth: 210,
+                display: 'flex',
+                flexDirection: 'column',
+                background: c.surfaceAlt,
+                border: `1px solid ${isOver && droppable ? color : c.border}`,
+                boxShadow: isOver && droppable ? `inset 0 0 0 1px ${color}` : 'none',
+                borderRadius: 16,
+                overflow: 'hidden',
+                transition: 'border-color 120ms ease',
+              }}>
+              <header
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  padding: '12px 14px',
+                  borderBottom: `1px solid ${c.border}`,
+                }}>
+                <span
+                  aria-hidden="true"
+                  style={{ width: 10, height: 10, borderRadius: 5, background: color }}
+                />
+                <span style={{ fontSize: 14, fontWeight: 700, color }}>{label}</span>
+                <span style={{ marginLeft: 'auto', fontSize: 12, color: c.muted }}>{total}</span>
+              </header>
+
+              <div
+                style={{
+                  flex: 1,
+                  overflowY: 'auto',
+                  padding: 10,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 10,
+                }}>
+                {members.length === 0 ? (
+                  <p style={{ margin: 0, padding: '8px 4px', fontSize: 13, color: c.faint }}>
+                    {q ? 'No matches here.' : `Drag a card here to move someone to ${label}.`}
+                  </p>
+                ) : (
+                  members.map((person, index) => (
+                    <BoardCard
+                      key={person.id}
+                      person={person}
+                      circleKey={key}
+                      index={index}
+                      colors={c}
+                      isDark={isDark}
+                      avatarTint={circleColors[person.circle]?.tint ?? tint}
+                      avatarInk={circleColors[person.circle]?.color ?? color}
+                      displayName={displayName}
+                      dragging={dragId === person.id}
+                      onDragStart={(info) => {
+                        draggingRef.current = info;
+                        setDragId(info.id);
+                        setDragFrom(info.from);
+                      }}
+                      onDragEnd={() => {
+                        draggingRef.current = null;
+                        setDragId(null);
+                        setDragFrom(null);
+                        setOverKey(null);
+                      }}
+                      onOpen={onOpen}
+                      onMessage={onMessage}
+                      onOpenMenu={(x, y) =>
+                        setMenu({ person, from: key, index, x, y })
+                      }
+                    />
+                  ))
+                )}
+              </div>
+            </section>
+          );
+        })}
+      </div>
+
+      {menu ? (
+        <ActionMenu
+          menu={menu}
+          colors={c}
+          moveTargets={moveTargets}
+          circleColors={circleColors}
+          displayName={displayName}
+          onClose={closeMenu}
+          onOpen={(p) => {
+            closeMenu();
+            onOpen(p);
+          }}
+          onMessage={(p) => {
+            closeMenu();
+            onMessage(p);
+          }}
+          onDelete={(p) => {
+            closeMenu();
+            onDelete(p);
+          }}
+          onMove={(target) => {
+            closeMenu();
+            onMove(menu.person.id, menu.from, menu.person.name, target, menu.index);
+          }}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+/** A single draggable contact card — mirrors the native `CircleContactCard` visuals. */
+function BoardCard({
+  person,
+  circleKey,
+  index,
+  colors: c,
+  isDark,
+  avatarTint,
+  avatarInk,
+  displayName,
+  dragging,
+  onDragStart,
+  onDragEnd,
+  onOpen,
+  onMessage,
+  onOpenMenu,
+}: {
+  person: Person;
+  circleKey: CircleKey;
+  index: number;
+  colors: CirclesBoardProps['colors'];
+  isDark: boolean;
+  avatarTint: string;
+  avatarInk: string;
+  displayName: (name: string) => string;
+  dragging: boolean;
+  onDragStart: (info: DragInfo) => void;
+  onDragEnd: () => void;
+  onOpen: (p: Person) => void;
+  onMessage: (p: Person) => void;
+  onOpenMenu: (x: number, y: number) => void;
+}) {
+  const name = displayName(person.name);
+  return (
+    <div
+      className="dbc-card"
+      draggable
+      onDragStart={(e) => {
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', person.id);
+        onDragStart({ id: person.id, from: circleKey, name: person.name, index });
+      }}
+      onDragEnd={onDragEnd}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        onOpenMenu(e.clientX, e.clientY);
+      }}
+      onClick={() => onOpen(person)}
+      role="button"
+      tabIndex={0}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onOpen(person);
+        }
+      }}
+      aria-label={`Open ${person.name}`}
+      style={{
+        position: 'relative',
+        display: 'flex',
+        alignItems: 'center',
+        gap: 12,
+        padding: '10px 12px',
+        minHeight: 44,
+        background: c.surface,
+        border: `1px solid ${isDark ? c.border : c.borderStrong}`,
+        borderRadius: 16,
+        boxShadow: isDark ? 'none' : '0 3px 9px rgba(0,0,0,0.14)',
+        cursor: 'grab',
+        opacity: dragging ? 0.4 : 1,
+        boxSizing: 'border-box',
+      }}>
+      <span
+        aria-hidden="true"
+        style={{
+          flex: '0 0 auto',
+          width: 40,
+          height: 40,
+          borderRadius: 20,
+          background: avatarTint,
+          color: avatarInk,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          fontSize: 14,
+          fontWeight: 600,
+          overflow: 'hidden',
+        }}>
+        {person.photoUri ? (
+          <img
+            src={person.photoUri}
+            alt=""
+            style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+          />
+        ) : (
+          person.initials
+        )}
+      </span>
+
+      <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+        <span
+          style={{
+            fontSize: 14,
+            fontWeight: 600,
+            color: c.ink,
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+          }}>
+          {name}
+        </span>
+        <span
+          style={{
+            fontSize: 12,
+            color: c.muted,
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+          }}>
+          {metaLabel(person)}
+        </span>
+      </span>
+
+      {person.recentlyUpdated ? (
+        <span
+          style={{
+            alignSelf: 'flex-start',
+            padding: '2px 8px',
+            borderRadius: 999,
+            fontSize: 10.5,
+            fontWeight: 700,
+            letterSpacing: 0.3,
+            background: c.accentWash,
+            color: c.accent,
+          }}>
+          Updated
+        </span>
+      ) : null}
+
+      {/* Hover / focus-revealed actions (hidden via HOVER_CSS until then). */}
+      <span
+        className="dbc-actions"
+        style={{ display: 'flex', alignItems: 'center', gap: 4, marginLeft: 4 }}>
+        <button
+          type="button"
+          aria-label={`Message ${person.name}`}
+          title="Message"
+          onClick={(e) => {
+            e.stopPropagation();
+            onMessage(person);
+          }}
+          style={iconBtnStyle(c)}>
+          {'\u2709'}
+        </button>
+        <button
+          type="button"
+          aria-haspopup="menu"
+          aria-label={`More actions for ${person.name}`}
+          title="More actions"
+          onClick={(e) => {
+            e.stopPropagation();
+            const r = (e.currentTarget as HTMLButtonElement).getBoundingClientRect();
+            onOpenMenu(r.right, r.bottom);
+          }}
+          style={iconBtnStyle(c)}>
+          {'\u22EF'}
+        </button>
+      </span>
+    </div>
+  );
+}
+
+/** The shared action menu opened by the kebab button or a right-click context menu. */
+function ActionMenu({
+  menu,
+  colors: c,
+  moveTargets,
+  circleColors,
+  displayName,
+  onClose,
+  onOpen,
+  onMessage,
+  onDelete,
+  onMove,
+}: {
+  menu: MenuState;
+  colors: CirclesBoardProps['colors'];
+  moveTargets: readonly CircleKey[];
+  circleColors: CirclesBoardProps['circleColors'];
+  displayName: (name: string) => string;
+  onClose: () => void;
+  onOpen: (p: Person) => void;
+  onMessage: (p: Person) => void;
+  onDelete: (p: Person) => void;
+  onMove: (target: CircleKey) => void;
+}) {
+  const { person, from, x, y } = menu;
+  const name = person.name;
+  const targets = moveTargets.filter((t) => t !== from);
+  // Clamp within the viewport when we're actually in a browser; degrade gracefully
+  // (no clamp) if `window` isn't present (e.g. under a non-DOM test renderer).
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 0;
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 0;
+  return (
+    <>
+      {/* Full-screen backdrop: an outside click / right-click / Escape dismisses the menu. */}
+      <div
+        onClick={onClose}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          onClose();
+        }}
+        style={{ position: 'fixed', inset: 0, zIndex: 999 }}
+      />
+      <div
+        role="menu"
+        aria-label={`Actions for ${name}`}
+        style={{
+          position: 'fixed',
+          top: vh ? Math.min(y, vh - 8) : y,
+          left: vw ? Math.min(x, vw - 8) : x,
+          transform: 'translate(-4px, 4px)',
+          minWidth: 200,
+          maxHeight: '70vh',
+          overflowY: 'auto',
+          zIndex: 1000,
+          background: c.surface,
+          border: `1px solid ${c.borderStrong}`,
+          borderRadius: 12,
+          boxShadow: '0 10px 28px rgba(0,0,0,0.28)',
+          padding: 6,
+          color: c.ink,
+        }}>
+        <MenuItem colors={c} label={`Open ${displayName(name)}`} text="Open" onClick={() => onOpen(person)} />
+        <MenuItem colors={c} label={`Message ${name}`} text="Message" onClick={() => onMessage(person)} />
+        <div style={{ height: 1, background: c.border, margin: '6px 4px' }} />
+        <p
+          style={{
+            margin: '2px 8px 4px',
+            fontSize: 11,
+            fontWeight: 700,
+            letterSpacing: 0.4,
+            textTransform: 'uppercase',
+            color: c.faint,
+          }}>
+          Move to
+        </p>
+        {targets.map((t) => {
+          const view = circleColors[t];
+          return (
+            <MenuItem
+              key={t}
+              colors={c}
+              label={`Move ${name} to ${view?.label ?? t}`}
+              text={view?.label ?? t}
+              dotColor={view?.color}
+              onClick={() => onMove(t)}
+            />
+          );
+        })}
+        <div style={{ height: 1, background: c.border, margin: '6px 4px' }} />
+        <MenuItem
+          colors={c}
+          label={`Delete ${name}`}
+          text="Delete"
+          danger
+          onClick={() => onDelete(person)}
+        />
+      </div>
+    </>
+  );
+}
+
+function MenuItem({
+  colors: c,
+  label,
+  text,
+  onClick,
+  dotColor,
+  danger,
+}: {
+  colors: CirclesBoardProps['colors'];
+  label: string;
+  text: string;
+  onClick: () => void;
+  dotColor?: string;
+  danger?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      role="menuitem"
+      aria-label={label}
+      onClick={onClick}
+      className="dbc-menuitem"
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        gap: 8,
+        width: '100%',
+        textAlign: 'left',
+        padding: '8px 10px',
+        fontSize: 13.5,
+        border: 'none',
+        borderRadius: 8,
+        background: 'transparent',
+        cursor: 'pointer',
+        color: danger ? c.danger : c.ink,
+      }}>
+      {dotColor ? (
+        <span
+          aria-hidden="true"
+          style={{ width: 8, height: 8, borderRadius: 4, background: dotColor }}
+        />
+      ) : null}
+      {text}
+    </button>
+  );
+}
+
+function iconBtnStyle(c: CirclesBoardProps['colors']): CSSProperties {
+  return {
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    width: 28,
+    height: 28,
+    fontSize: 15,
+    lineHeight: 1,
+    color: c.inkSecondary,
+    background: c.surfaceAlt,
+    border: `1px solid ${c.border}`,
+    borderRadius: 8,
+    cursor: 'pointer',
+  };
+}
+
+/** Card action buttons stay hidden until hover / keyboard focus (trackpad drag still works). */
+const HOVER_CSS = `
+.dbc-card .dbc-actions { opacity: 0; transition: opacity 120ms ease; }
+.dbc-card:hover .dbc-actions,
+.dbc-card:focus-within .dbc-actions { opacity: 1; }
+.dbc-menuitem:hover { background: rgba(127,127,127,0.14); }
+`;
