@@ -57,6 +57,7 @@ export function CirclesBoard({
   onOpenRhythm,
   onMessageCircle,
   onNewContact,
+  onNewCircle,
 }: CirclesBoardProps) {
   const draggingRef = useRef<DragInfo | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
@@ -161,14 +162,28 @@ export function CirclesBoard({
             box (a board-wide control, not scoped to any one circle), opening the
             same `/new-contact` Dialog. Being global it targets the default
             (Network) destination — it passes NO circle, unlike the per-circle
-            callers the new-contact route still supports. */}
+            callers the new-contact route still supports. Labelled "+ Friend" to
+            match Dunbar's people-are-friends framing. */}
         <button
           type="button"
           className="dbc-hdrbtn"
-          aria-label="New contact"
+          aria-label="New friend"
           onClick={() => onNewContact()}
           style={{ ...headerButtonStyle(c), padding: '9px 14px', fontSize: 14 }}>
-          + New contact
+          + Friend
+        </button>
+        {/* Global create-circle action, sitting beside "+ Friend". Both are
+            board-wide controls (not scoped to any column), so they live together
+            beside the search box. Opens the SAME `/new-circle` Dialog the native
+            "manage circles" surface uses; on success the new circle column
+            appears once the Circles screen reloads. */}
+        <button
+          type="button"
+          className="dbc-hdrbtn"
+          aria-label="Add circle"
+          onClick={() => onNewCircle()}
+          style={{ ...headerButtonStyle(c), padding: '9px 14px', fontSize: 14 }}>
+          + Circle
         </button>
       </div>
 
@@ -370,8 +385,8 @@ export function CirclesBoard({
 }
 
 /**
- * Compact pill styling for the GLOBAL "+ New contact" button beside the search
- * box. A subtle bordered chip built from theme tokens (dark-mode aware via
+ * Compact pill styling for the GLOBAL "+ Friend" / "+ Circle" buttons beside the
+ * search box. A subtle bordered chip built from theme tokens (dark-mode aware via
  * `c.surface`/`c.borderStrong`).
  */
 function headerButtonStyle(c: CirclesBoardProps['colors']): CSSProperties {

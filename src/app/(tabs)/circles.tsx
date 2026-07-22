@@ -1242,7 +1242,7 @@ export default function Circles() {
           // Per-column header controls reuse the SAME destinations the native
           // header uses: the tappable rhythm label opens the RhythmPicker
           // (rendered below as a web Popover) and "Message all" pushes the
-          // `/message-circle` SidePanel scoped to the circle. "+ New contact" is a
+          // `/message-circle` SidePanel scoped to the circle. "+ Friend" is a
           // GLOBAL action (beside the search box), so it pushes the `/new-contact`
           // Dialog with NO circle — landing in the default (Network) destination.
           onOpenRhythm={(key) => setRhythmKey(key)}
@@ -1250,6 +1250,11 @@ export default function Circles() {
             router.push({ pathname: '/message-circle', params: { circle: key } })
           }
           onNewContact={() => router.push('/new-contact')}
+          // "+ Circle" is a GLOBAL board action (beside search / "+ Friend"),
+          // opening the SAME `/new-circle` Dialog the native manage-circles
+          // surface uses. On success the screen reloads its circles and the new
+          // column appears.
+          onNewCircle={() => router.push('/new-circle')}
         />
         <RhythmPicker
           visible={rhythmKey !== null}

@@ -62,9 +62,16 @@ export type CirclesBoardProps = {
   onMessageCircle: (key: CircleKey) => void;
   /**
    * Open the add-contact flow — the SAME `/new-contact` route the native header
-   * pushes (a Dialog on web). This is a GLOBAL action (the board's single "+ New
-   * contact" button beside the search box), so it takes no circle and lands the
+   * pushes (a Dialog on web). This is a GLOBAL action (the board's single "+
+   * Friend" button beside the search box), so it takes no circle and lands the
    * new person in the default (Network) destination.
    */
   onNewContact: () => void;
+  /**
+   * Open the create-circle flow — the SAME `/new-circle` route the native
+   * "manage circles" surface pushes (presented as a Dialog on web). A GLOBAL
+   * board control (beside the search box / "+ Friend"); on success the new
+   * circle column appears once the screen reloads its circles.
+   */
+  onNewCircle: () => void;
 };

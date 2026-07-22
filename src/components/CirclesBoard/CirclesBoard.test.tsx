@@ -60,6 +60,7 @@ function makeProps(overrides: Partial<CirclesBoardProps> = {}): CirclesBoardProp
     onOpenRhythm: jest.fn(),
     onMessageCircle: jest.fn(),
     onNewContact: jest.fn(),
+    onNewCircle: jest.fn(),
     ...overrides,
   };
 }
@@ -94,7 +95,10 @@ describe('CirclesBoard (web)', () => {
     const tree = renderWeb(makeProps());
 
     const root = tree.root.findAll((n) => n.props?.['data-testid'] === CIRCLES_BOARD_TESTID);
-    const columns = tree.root.findAll((n) => typeof n.props?.['aria-label'] === 'string' && /circle$/.test(n.props['aria-label']));
+    // Select the circle columns by their structural class (`dbc-col`) rather than
+    // an aria-label suffix — the global "+ Circle" header button also carries a
+    // circle-related label, so a suffix match would over-count.
+    const columns = tree.root.findAll((n) => n.props?.className === 'dbc-col');
 
     expect(root).toHaveLength(1);
     // New, Inner, Close, Network → four columns.
@@ -402,21 +406,44 @@ describe('CirclesBoard (web)', () => {
     expect(perColumnAdd).toHaveLength(0);
   });
 
-  it('should render a single GLOBAL "+ New contact" button beside search that opens new-contact', () => {
+  it('should render a single GLOBAL "+ Friend" button beside search that opens new-contact', () => {
     const onNewContact = jest.fn();
     const tree = renderWeb(makeProps({ onNewContact }));
 
-    const addButtons = byAria(tree, 'New contact');
+    const addButtons = byAria(tree, 'New friend');
+    const friendButton = addButtons[0];
 
-    // Exactly one global button, and it opens new-contact with NO circle arg.
+    // Exactly one global button, labelled "+ Friend", opening new-contact with NO
+    // circle arg (its handler/behavior is unchanged from the old "+ New contact").
     expect(addButtons).toHaveLength(1);
+    expect(friendButton.props.children).toBe('+ Friend');
 
     act(() => {
-      addButtons[0].props.onClick(fakeDragEvent());
+      friendButton.props.onClick(fakeDragEvent());
     });
 
     expect(onNewContact).toHaveBeenCalledTimes(1);
     expect(onNewContact).toHaveBeenCalledWith();
+  });
+
+  it('should render a single GLOBAL "+ Circle" button beside search that opens the create-circle flow', () => {
+    const onNewCircle = jest.fn();
+    const tree = renderWeb(makeProps({ onNewCircle }));
+
+    const addCircleButtons = byAria(tree, 'Add circle');
+    const circleButton = addCircleButtons[0];
+
+    // Exactly one global button, labelled "+ Circle", opening the shared
+    // create-circle flow (`/new-circle`) with NO args.
+    expect(addCircleButtons).toHaveLength(1);
+    expect(circleButton.props.children).toBe('+ Circle');
+
+    act(() => {
+      circleButton.props.onClick(fakeDragEvent());
+    });
+
+    expect(onNewCircle).toHaveBeenCalledTimes(1);
+    expect(onNewCircle).toHaveBeenCalledWith();
   });
 
   it('should show "No Rhythm" and hide Message all for a real circle with no members', () => {
