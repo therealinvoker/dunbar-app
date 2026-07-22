@@ -326,7 +326,7 @@ describe('CirclesBoard (web)', () => {
     expect(onMessageCircle).toHaveBeenCalledWith('inner');
   });
 
-  it('should render Message all as a quiet muted-text button beside the rhythm, not a filled pill', () => {
+  it('should render Message all as a quiet muted-text button, not a filled pill', () => {
     const tree = renderWeb(makeProps());
 
     const rhythm = byAria(tree, 'Change reach-out rhythm for Inner')[0];
@@ -349,6 +349,43 @@ describe('CirclesBoard (web)', () => {
     // pill's 999 border-radius (only the global "+ New" pill, which lives beside
     // search — asserted separately — uses it).
     expect(messageAllStyle.borderRadius).not.toBe(999);
+  });
+
+  it('should place the rhythm beside the circle name (left) and Message all on the right', () => {
+    const tree = renderWeb(makeProps());
+
+    const header = tree.root.find(
+      (n) =>
+        Array.isArray(n.props?.children) &&
+        n.props.children.some(
+          (child: { props?: { 'aria-label'?: string } }) =>
+            child?.props?.['aria-label'] === 'Change reach-out rhythm for Inner',
+        ),
+    );
+    const headerChildren = (header.props.children as { props?: Record<string, unknown> }[]).filter(
+      Boolean,
+    );
+    const labelIndex = headerChildren.findIndex((child) => child?.props?.children === 'Inner');
+    const rhythmIndex = headerChildren.findIndex(
+      (child) => child?.props?.['aria-label'] === 'Change reach-out rhythm for Inner',
+    );
+    const messageIndex = headerChildren.findIndex(
+      (child) => child?.props?.['aria-label'] === 'Message everyone in Inner',
+    );
+
+    const rhythm = byAria(tree, 'Change reach-out rhythm for Inner')[0];
+    const messageAll = byAria(tree, 'Message everyone in Inner')[0];
+    const rhythmStyle = rhythm.props.style as { marginLeft?: string };
+    const messageStyle = messageAll.props.style as { marginLeft?: string };
+
+    // DOM order: dot/label … rhythm sits immediately after the label (left
+    // cluster), Message all comes after it.
+    expect(rhythmIndex).toBe(labelIndex + 1);
+    expect(messageIndex).toBeGreaterThan(rhythmIndex);
+    // The rhythm no longer pushes right; only Message all is pinned to the far
+    // right via marginLeft:auto.
+    expect(rhythmStyle.marginLeft).toBeUndefined();
+    expect(messageStyle.marginLeft).toBe('auto');
   });
 
   it('should NOT render a per-column "+ New contact" button in any circle header', () => {

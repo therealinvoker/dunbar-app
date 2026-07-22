@@ -241,17 +241,16 @@ export function CirclesBoard({
                 overflow: 'hidden',
                 transition: 'border-color 120ms ease',
               }}>
-              {/* Column header — a SINGLE compact row: the circle's color dot +
-                  label on the left, and a right-aligned quiet-text cluster on the
-                  right. On a real (non-intake) circle that cluster reads
-                  `<Rhythm>  Message all`: the tappable reach-out RHYTHM text
-                  (opens the circle-settings / rhythm Popover, the same destination
-                  the native cadence label opens) followed, immediately to its
-                  right, by "Message all" — a QUIET muted-text button (not a filled
-                  pill) that opens the circle broadcast, shown only when the circle
-                  has members (mirroring native's count>0 rule). Adding a contact is
-                  a GLOBAL action, so it lives beside the search box (see header
-                  above), not per column. The per-circle friend counter is
+              {/* Column header — a SINGLE compact row. Left cluster: the circle's
+                  color dot, label, and (real circles only) the tappable reach-out
+                  RHYTHM text sitting right beside the name — a QUIET muted-text
+                  button that opens the circle-settings / rhythm Popover (the same
+                  destination the native cadence label opens). Right side: "Message
+                  all" alone, pushed to the far right (`marginLeft: 'auto'`) — also a
+                  quiet muted-text button (not a filled pill), shown only when the
+                  circle has members (mirroring native's count>0 rule). Adding a
+                  contact is a GLOBAL action, so it lives beside the search box (see
+                  header above), not per column. The per-circle friend counter is
                   intentionally gone. The intake ("New Friends") inbox keeps just the
                   dot + label. */}
               <header
@@ -268,33 +267,24 @@ export function CirclesBoard({
                 />
                 <span style={{ fontSize: 14, fontWeight: 700, color }}>{label}</span>
                 {!isIntake ? (
-                  <div
-                    style={{
-                      marginLeft: 'auto',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 4,
-                      minWidth: 0,
-                    }}>
-                    <button
-                      type="button"
-                      className="dbc-hdrlink"
-                      aria-label={`Change reach-out rhythm for ${label}`}
-                      onClick={() => onOpenRhythm(key)}
-                      style={quietHeaderButtonStyle(c)}>
-                      {days > 0 ? cadenceLabel(days) : 'No Rhythm'}
-                    </button>
-                    {total > 0 ? (
-                      <button
-                        type="button"
-                        className="dbc-hdrlink"
-                        aria-label={`Message everyone in ${label}`}
-                        onClick={() => onMessageCircle(key)}
-                        style={quietHeaderButtonStyle(c)}>
-                        Message all
-                      </button>
-                    ) : null}
-                  </div>
+                  <button
+                    type="button"
+                    className="dbc-hdrlink"
+                    aria-label={`Change reach-out rhythm for ${label}`}
+                    onClick={() => onOpenRhythm(key)}
+                    style={quietHeaderButtonStyle(c)}>
+                    {days > 0 ? cadenceLabel(days) : 'No Rhythm'}
+                  </button>
+                ) : null}
+                {!isIntake && total > 0 ? (
+                  <button
+                    type="button"
+                    className="dbc-hdrlink"
+                    aria-label={`Message everyone in ${label}`}
+                    onClick={() => onMessageCircle(key)}
+                    style={{ ...quietHeaderButtonStyle(c), marginLeft: 'auto' }}>
+                    Message all
+                  </button>
                 ) : null}
               </header>
 
