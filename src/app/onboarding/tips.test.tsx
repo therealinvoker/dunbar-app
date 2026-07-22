@@ -98,7 +98,7 @@ describe('Tips', () => {
     expect(json).not.toContain('💬');
   });
 
-  it('should continue into the connections step when the primary action is pressed', () => {
+  it('should continue into the consolidated connect-sources step in first-run mode when pressed', () => {
     const tree = render();
 
     const button = primaryButton(tree);
@@ -106,7 +106,10 @@ describe('Tips', () => {
       button.props.onPress();
     });
 
-    expect(mockPush).toHaveBeenCalledWith('/onboarding/connect');
+    expect(mockPush).toHaveBeenCalledWith({
+      pathname: '/onboarding/connect-sources',
+      params: { entry: 'onboarding' },
+    });
   });
 
   it('should expose the primary action as an accessible button', () => {

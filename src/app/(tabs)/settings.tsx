@@ -579,10 +579,11 @@ export default function Settings() {
     // tour/hint flag from REPLAY_TIPS_FLAG_RESETS, then clear `onboarding_complete`
     // so first-run gating (`src/app/index.tsx`) treats this as a fresh start.
     // Navigating to `/onboarding/welcome` WITHOUT `entry: 'settings'` keeps Welcome
-    // in its real first-run mode ("Next" → connect), and completing connect's
-    // "See my circles" writes `onboarding_complete` back to '1' (see
-    // `finishOnboarding` in onboarding/connect.tsx) — so a finished replay leaves
-    // the user in the normal completed state. `replace` (mirroring "Reset app &
+    // in its real first-run mode ("Next" → tips → connect-sources with
+    // `entry: 'onboarding'`), and completing connect-sources' "See my circles"
+    // writes `onboarding_complete` back to '1' (see `finishOnboarding` in
+    // onboarding/connect-sources.tsx) — so a finished replay leaves the user in the
+    // normal completed state. `replace` (mirroring "Reset app &
     // start over") drops the Settings screen from the stack so the flow can't be
     // swiped back out of mid-way. Trade-off: if the user abandons before finishing,
     // `onboarding_complete` stays cleared and the next launch resumes first-run

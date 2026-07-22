@@ -41,6 +41,15 @@ jest.mock('@/lib/import-file', () => ({
 }));
 jest.mock('@/lib/circle-resort', () => ({ notifyImportComplete: jest.fn() }));
 
+// First-run finish path: persist `onboarding_complete` + re-arm the daily nudge. Capture the
+// setting write so the finish path can be asserted; stub the nudge sync so no native module runs.
+const mockSetSetting = jest.fn();
+jest.mock('@/data/repository', () => ({
+  ...jest.requireActual('@/data/repository'),
+  setSetting: (...args: unknown[]) => mockSetSetting(...args),
+}));
+jest.mock('@/lib/notifications', () => ({ syncDailyNudgeFromSettings: jest.fn() }));
+
 jest.mock('@/hooks/use-success-toast', () => ({ showSuccessToast: jest.fn() }));
 
 const metrics: Metrics = {
@@ -86,6 +95,7 @@ describe('ConnectSources', () => {
     mockStartContactsImport.mockClear();
     mockImportFromFile.mockClear();
     mockImportFromFile.mockResolvedValue({ canceled: true, count: 0 });
+    mockSetSetting.mockClear();
     mockEntry = undefined;
     jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined as never);
   });
@@ -237,5 +247,51 @@ describe('ConnectSources', () => {
     });
 
     expect(mockBack).toHaveBeenCalledTimes(1);
+  });
+
+  it('should complete onboarding and land in Circles from the first-run footer', async () => {
+    mockEntry = 'onboarding';
+
+    const tree = render(<ConnectSources />);
+    const seeCircles = buttonByText(tree, 'See my circles');
+    await act(async () => {
+      seeCircles.props.onPress();
+    });
+
+    expect(mockSetSetting).toHaveBeenCalledWith('onboarding_complete', '1');
+    expect(mockReplace).toHaveBeenCalledWith('/(tabs)/circles');
+  });
+
+  it('should reveal a "See my circles" CTA after a successful first-run import', async () => {
+    mockEntry = 'onboarding';
+    mockImportFromFile.mockResolvedValue({ canceled: false, count: 5, updated: 0 });
+
+    const tree = render(<ConnectSources />);
+    const beforeImport = JSON.stringify(tree.toJSON());
+    await act(async () => {
+      button(tree, 'Import a spreadsheet').props.onPress();
+    });
+    const banner = buttonByText(tree, 'Your circles are ready');
+    await act(async () => {
+      banner.props.onPress();
+    });
+
+    expect(beforeImport).not.toContain('Your circles are ready');
+    expect(mockSetSetting).toHaveBeenCalledWith('onboarding_complete', '1');
+    expect(mockReplace).toHaveBeenCalledWith('/(tabs)/circles');
+  });
+
+  it('should not reveal the first-run CTA nor complete onboarding when importing from Settings', async () => {
+    mockEntry = 'settings';
+    mockImportFromFile.mockResolvedValue({ canceled: false, count: 5, updated: 0 });
+
+    const tree = render(<ConnectSources />);
+    await act(async () => {
+      button(tree, 'Import a spreadsheet').props.onPress();
+    });
+    const afterImport = JSON.stringify(tree.toJSON());
+
+    expect(afterImport).not.toContain('Your circles are ready');
+    expect(mockSetSetting).not.toHaveBeenCalledWith('onboarding_complete', '1');
   });
 });
