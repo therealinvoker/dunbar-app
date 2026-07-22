@@ -1,8 +1,16 @@
 /// <reference types="jest" />
+import { Platform } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
 import Profile from './profile';
+
+// On web the screen wraps its content in a desktop-only `SidePanel`, whose
+// default (native) build renders `null`. Stub it to pass children straight
+// through so the web branch's content is present under the test renderer.
+jest.mock('@/components/SidePanel', () => ({
+  SidePanel: ({ children }: { children: React.ReactNode }) => children,
+}));
 
 // Theme + repository reach through to the SQLite-backed db, which has no native
 // binding under Jest. Stub it to the no-db path (built-in theme/colors).
@@ -78,7 +86,10 @@ jest.mock('@/hooks/use-linked-contact', () => ({
   refreshLinkedContactName: jest.fn().mockResolvedValue(undefined),
 }));
 
-jest.mock('@/hooks/use-success-toast', () => ({ showSuccessToast: jest.fn() }));
+const mockShowSuccessToast = jest.fn();
+jest.mock('@/hooks/use-success-toast', () => ({
+  showSuccessToast: (...args: unknown[]) => mockShowSuccessToast(...args),
+}));
 
 const mockMint = jest.fn().mockResolvedValue(undefined);
 jest.mock('@/lib/info-request-sync', () => ({ mintInfoRequest: (...args: unknown[]) => mockMint(...args) }));
@@ -118,6 +129,7 @@ beforeEach(() => {
   mockLinked.notFound = false;
   mockLinkMyContactCard.mockReset();
   mockUnlinkMyContactCard.mockReset();
+  mockShowSuccessToast.mockReset();
   mockMint.mockClear();
   mockSmsAvailable.mockReset().mockResolvedValue(true);
   mockSendSMS.mockReset().mockResolvedValue({ result: 'sent' });
@@ -159,6 +171,23 @@ describe('Profile modal', () => {
     });
 
     expect(mockLinkMyContactCard).toHaveBeenCalledTimes(1);
+  });
+
+  it('should surface a guidance toast instead of no-opping when tapped on desktop web', async () => {
+    const originalOS = Platform.OS;
+    Platform.OS = 'web';
+    const tree = render();
+
+    await act(async () => {
+      buttonByLabel(tree, 'Link my contact card').props.onPress();
+    });
+
+    const toastMessage = mockShowSuccessToast.mock.calls[0][0];
+
+    expect(mockLinkMyContactCard).not.toHaveBeenCalled();
+    expect(toastMessage).toContain('mobile app');
+
+    Platform.OS = originalOS;
   });
 
   it('should offer Refresh and Unlink actions once a card is linked', () => {

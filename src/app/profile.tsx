@@ -164,6 +164,15 @@ export default function Profile() {
 
   const linkContactCard = async () => {
     if (linking) return;
+    // Desktop web has no OS contact picker (expo-contacts is native-only, so
+    // `linkMyContact` returns `unavailable` in the browser/Electron webview).
+    // Rather than silently no-op the tap, surface a clear message pointing the
+    // user at the editable fields above (and the mobile app for auto-fill).
+    // Native (iOS/Android) is untouched and still opens the picker below.
+    if (Platform.OS === 'web') {
+      showSuccessToast('Linking a contact card is only available in the Dunbar mobile app — add your details above.');
+      return;
+    }
     setLinking(true);
     const result = await linkMyContactCard();
     setLinking(false);
