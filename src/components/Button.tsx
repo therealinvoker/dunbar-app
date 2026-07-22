@@ -1,7 +1,18 @@
-import { Pressable, StyleSheet, Text, View, type ViewStyle } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, View, type ViewStyle } from 'react-native';
 
 import { type Palette, Radius } from '@/constants/theme';
 import { useThemedStyles } from '@/hooks/use-theme';
+
+/**
+ * DESKTOP WEB ONLY. On native (phone) a footer/form CTA is meant to be
+ * full-width — that's correct and left untouched. On desktop web (Expo Web in
+ * the Electron shell) the window can be ~1000px+ wide, so an unconstrained
+ * button stretches edge-to-edge and looks broken. Cap it to a comfortable
+ * phone-column reading width and center it so every screen's Button benefits
+ * without editing each screen. Sits just under the Today card column
+ * (`WEB_COLUMN_MAX_WIDTH = 560`) so a lone CTA reads as a button, not a banner.
+ */
+export const WEB_MAX_WIDTH = 420;
 
 type Props = {
   label: string;
@@ -48,6 +59,9 @@ export function Button({
       accessibilityState={{ disabled }}
       style={({ pressed }) => [
         styles.base,
+        // Web-only: cap width + center so the CTA doesn't span the whole desktop
+        // window. Native keeps its default full-width footer behavior.
+        Platform.OS === 'web' && styles.webConstrain,
         variant === 'primary' && styles.primary,
         variant === 'outline' && styles.outline,
         variant === 'ghost' && styles.ghost,
@@ -80,6 +94,15 @@ const makeStyles = (c: Palette) =>
       justifyContent: 'center',
       paddingVertical: 14,
       paddingHorizontal: 16,
+    },
+    // Desktop-web only (applied via `Platform.OS === 'web'`): fill up to a
+    // comfortable phone-column width, then center. `width: '100%'` lets the
+    // button expand to the cap; `maxWidth` stops it going edge-to-edge on a wide
+    // window; `alignSelf: 'center'` centers it within a full-width parent column.
+    webConstrain: {
+      width: '100%',
+      maxWidth: WEB_MAX_WIDTH,
+      alignSelf: 'center',
     },
     rowContent: {
       flexDirection: 'row',
