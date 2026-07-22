@@ -50,7 +50,7 @@ function findButton(tree: TestRenderer.ReactTestRenderer, label: RegExp): ReactT
     .findAll((node) => node.props.accessibilityRole === 'button')
     .find((node) => {
       const texts = node.findAll(
-        (child) => typeof child.type === 'string' && child.type === 'Text',
+        (child) => typeof child.type === 'string' && (child.type as string) === 'Text',
       );
       return texts.some((t) => {
         const kids = t.props.children;
