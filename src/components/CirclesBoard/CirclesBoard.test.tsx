@@ -156,14 +156,41 @@ describe('CirclesBoard (web)', () => {
     expect(onMove).not.toHaveBeenCalled();
   });
 
-  it('should expose a hover Message action wired to onMessage', () => {
+  it('should NOT render inline message/kebab action buttons on cards', () => {
+    const tree = renderWeb(makeProps());
+
+    // The inline Message icon and "…" kebab are gone; person actions now live in
+    // the right-click context menu only.
+    const messageBtn = byAria(tree, 'Message Ada Lovelace');
+    const kebab = byAria(tree, 'More actions for Ada Lovelace');
+
+    expect(messageBtn).toHaveLength(0);
+    expect(kebab).toHaveLength(0);
+  });
+
+  it('should render a vertical drag grabber affordance on each card', () => {
+    const tree = renderWeb(makeProps());
+
+    const grabbers = tree.root.findAll((n) => n.props?.className === 'dbc-grabber');
+
+    // One grabber per rendered person card (new + inner + close = 3 people).
+    expect(grabbers).toHaveLength(3);
+  });
+
+  it('should still let a person be messaged via the right-click context menu', () => {
     const onMessage = jest.fn();
     const tree = renderWeb(makeProps({ onMessage }));
 
-    const messageBtn = byAria(tree, 'Message Ada Lovelace')[0];
+    const card = byAria(tree, 'Open Ada Lovelace')[0];
 
     act(() => {
-      messageBtn.props.onClick(fakeDragEvent());
+      card.props.onContextMenu({ preventDefault: jest.fn(), clientX: 10, clientY: 10 });
+    });
+
+    const messageItem = byAria(tree, 'Message Ada Lovelace')[0];
+
+    act(() => {
+      messageItem.props.onClick(fakeDragEvent());
     });
 
     expect(onMessage).toHaveBeenCalledTimes(1);
@@ -241,17 +268,14 @@ describe('CirclesBoard (web)', () => {
     expect(lightCss).not.toContain('::-webkit-scrollbar');
   });
 
-  it('should open the kebab menu and let a New-circle person be filed OUT to a real circle', () => {
+  it('should let a New-circle person be filed OUT to a real circle via the context menu', () => {
     const onMove = jest.fn();
     const tree = renderWeb(makeProps({ onMove }));
 
-    const kebab = byAria(tree, 'More actions for Newby Person')[0];
+    const card = byAria(tree, 'Open Newby Person')[0];
 
     act(() => {
-      kebab.props.onClick({
-        stopPropagation: jest.fn(),
-        currentTarget: { getBoundingClientRect: () => ({ right: 20, bottom: 20 }) },
-      });
+      card.props.onContextMenu({ preventDefault: jest.fn(), clientX: 20, clientY: 20 });
     });
 
     const moveToInner = byAria(tree, 'Move Newby Person to Inner')[0];

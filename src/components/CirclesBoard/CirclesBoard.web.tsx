@@ -1,4 +1,4 @@
-import { type CSSProperties, useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 
 import type { CircleKey } from '@/constants/theme';
 import type { Person } from '@/data/types';
@@ -33,10 +33,11 @@ function metaLabel(p: Person): string {
  * Drops respect the intake ("New") rule (never a destination) and no-op on the
  * same circle, exactly like the swipe's reachable targets (`moveTargets`).
  *
- * Card actions replace swipe-to-reveal: buttons appear on HOVER, a kebab (⋯)
- * menu, and a right-click CONTEXT menu — all exposing the same actions the swipe
- * row exposes (message, move to circle, open, delete). This component never
- * renders on native (the sibling `CirclesBoard.tsx` stub returns null there).
+ * Each card shows a subtle VERTICAL grabber affordance (a thin themed pill) to
+ * signal it can be dragged between circles, and exposes person actions (message,
+ * move to circle, open, delete) via a right-click CONTEXT menu — the same actions
+ * the native swipe row exposes. This component never renders on native (the
+ * sibling `CirclesBoard.tsx` stub returns null there).
  */
 export function CirclesBoard({
   order,
@@ -116,8 +117,8 @@ export function CirclesBoard({
         fontFamily:
           '-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif',
       }}>
-      {/* Hover-reveal is purely structural (no theme colors), so a tiny stylesheet keeps the card
-          action buttons hidden until hover / keyboard focus — trackpad users can still drag.
+      {/* A tiny structural stylesheet (no theme colors) gives cards a grab/grabbing cursor so
+          the drag affordance is obvious, plus a subtle menu-item hover wash.
           In dark mode we also theme the WebKit scrollbars on the board's scroll containers
           (`.dbc-scroll`) so they read as a thin, subtle dark scrollbar instead of the light/default
           one that clashes with the dark surfaces. Light mode keeps the platform default. */}
@@ -271,7 +272,6 @@ export function CirclesBoard({
                         setOverKey(null);
                       }}
                       onOpen={onOpen}
-                      onMessage={onMessage}
                       onOpenMenu={(x, y) =>
                         setMenu({ person, from: key, index, x, y })
                       }
@@ -328,7 +328,6 @@ function BoardCard({
   onDragStart,
   onDragEnd,
   onOpen,
-  onMessage,
   onOpenMenu,
 }: {
   person: Person;
@@ -343,7 +342,6 @@ function BoardCard({
   onDragStart: (info: DragInfo) => void;
   onDragEnd: () => void;
   onOpen: (p: Person) => void;
-  onMessage: (p: Person) => void;
   onOpenMenu: (x: number, y: number) => void;
 }) {
   const name = displayName(person.name);
@@ -458,49 +456,28 @@ function BoardCard({
         </span>
       ) : null}
 
-      {/* Hover / focus-revealed actions (hidden via HOVER_CSS until then).
-          Absolutely positioned so they DON'T reserve inline width while hidden —
-          that reclaimed space goes to the name / last-contact line. On hover they
-          fade in as a small pill anchored to the card's right edge. */}
+      {/* Vertical drag grabber — a subtle themed pill (matching the native
+          `SwipeGrabber` look) anchored at the card's right edge. It signals the
+          card can be dragged between circles. Lightweight (`flex: 0 0 auto`) so
+          it never crowds the name / last-contact line, `aria-hidden` (decorative),
+          and it never blocks the card's drag / click / right-click — drag still
+          fires from the draggable card, and events from the grabber bubble up.
+          `cursor: grab` reinforces the drag intent (the card switches to
+          `grabbing` while active via HOVER_CSS). Actions on a person now live in
+          the right-click context menu (see `ActionMenu`). */}
       <span
-        className="dbc-actions"
+        aria-hidden="true"
+        className="dbc-grabber"
         style={{
-          position: 'absolute',
-          top: '50%',
-          right: 10,
-          transform: 'translateY(-50%)',
-          display: 'flex',
-          alignItems: 'center',
-          gap: 4,
-          padding: 3,
-          borderRadius: 10,
-          background: c.surface,
-        }}>
-        <button
-          type="button"
-          aria-label={`Message ${person.name}`}
-          title="Message"
-          onClick={(e) => {
-            e.stopPropagation();
-            onMessage(person);
-          }}
-          style={iconBtnStyle(c)}>
-          {'\u2709'}
-        </button>
-        <button
-          type="button"
-          aria-haspopup="menu"
-          aria-label={`More actions for ${person.name}`}
-          title="More actions"
-          onClick={(e) => {
-            e.stopPropagation();
-            const r = (e.currentTarget as HTMLButtonElement).getBoundingClientRect();
-            onOpenMenu(r.right, r.bottom);
-          }}
-          style={iconBtnStyle(c)}>
-          {'\u22EF'}
-        </button>
-      </span>
+          flex: '0 0 auto',
+          alignSelf: 'center',
+          width: 4,
+          height: 24,
+          borderRadius: 2,
+          background: c.border,
+          cursor: 'grab',
+        }}
+      />
     </div>
   );
 }
@@ -653,28 +630,15 @@ function MenuItem({
   );
 }
 
-function iconBtnStyle(c: CirclesBoardProps['colors']): CSSProperties {
-  return {
-    display: 'inline-flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    width: 28,
-    height: 28,
-    fontSize: 15,
-    lineHeight: 1,
-    color: c.inkSecondary,
-    background: c.surfaceAlt,
-    border: `1px solid ${c.border}`,
-    borderRadius: 8,
-    cursor: 'pointer',
-  };
-}
-
-/** Card action buttons stay hidden until hover / keyboard focus (trackpad drag still works). */
+/**
+ * Structural (no theme colors) card styling: the card reads as draggable via a
+ * `grab` cursor that flips to `grabbing` while the pointer is pressed, and menu
+ * items get a subtle hover wash. The vertical grabber pill inherits the same
+ * cursor so the whole card signals drag intent.
+ */
 const HOVER_CSS = `
-.dbc-card .dbc-actions { opacity: 0; transition: opacity 120ms ease; }
-.dbc-card:hover .dbc-actions,
-.dbc-card:focus-within .dbc-actions { opacity: 1; }
+.dbc-card:active,
+.dbc-card:active .dbc-grabber { cursor: grabbing; }
 .dbc-menuitem:hover { background: rgba(127,127,127,0.14); }
 `;
 
