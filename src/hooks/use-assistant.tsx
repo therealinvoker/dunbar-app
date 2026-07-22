@@ -1,8 +1,9 @@
 import { useRouter } from 'expo-router';
 import { useState } from 'react';
-import { Modal, Pressable, StyleSheet, View } from 'react-native';
+import { Modal, Platform, Pressable, StyleSheet, View } from 'react-native';
 
 import { Card } from '@/components/Card';
+import { Dialog } from '@/components/Dialog';
 import { InputDialog } from '@/components/InputDialog';
 import { Body, Eyebrow, Muted, Title } from '@/components/Text';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
@@ -131,35 +132,50 @@ export function useAssistant(): {
     openRequestInfo(target);
   };
 
+  // Shared intro card content — identical on native and web.
+  const introBody = (
+    <Card style={styles.card}>
+      <Eyebrow>Information assistant</Eyebrow>
+      <Title style={styles.title}>{ASSISTANT_INTRO_TITLE}</Title>
+      <Muted style={styles.body}>{ASSISTANT_INTRO_BODY}</Muted>
+      <Pressable
+        onPress={continueFromIntro}
+        accessibilityRole="button"
+        accessibilityLabel="Continue to the assistant"
+        style={styles.cta}>
+        <Body style={styles.ctaText}>Continue</Body>
+      </Pressable>
+      <Pressable
+        onPress={() => setPhase('idle')}
+        accessibilityRole="button"
+        accessibilityLabel="Not now"
+        style={styles.dismiss}>
+        <Body style={styles.dismissText}>Not now</Body>
+      </Pressable>
+    </Card>
+  );
+
   const dialog = (
     <>
-      <Modal
-        visible={phase === 'intro'}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setPhase('idle')}>
-        <View style={styles.backdrop}>
-          <Card style={styles.card}>
-            <Eyebrow>Information assistant</Eyebrow>
-            <Title style={styles.title}>{ASSISTANT_INTRO_TITLE}</Title>
-            <Muted style={styles.body}>{ASSISTANT_INTRO_BODY}</Muted>
-            <Pressable
-              onPress={continueFromIntro}
-              accessibilityRole="button"
-              accessibilityLabel="Continue to the assistant"
-              style={styles.cta}>
-              <Body style={styles.ctaText}>Continue</Body>
-            </Pressable>
-            <Pressable
-              onPress={() => setPhase('idle')}
-              accessibilityRole="button"
-              accessibilityLabel="Not now"
-              style={styles.dismiss}>
-              <Body style={styles.dismissText}>Not now</Body>
-            </Pressable>
-          </Card>
-        </View>
-      </Modal>
+      {/* Desktop web: a centered themed dialog instead of a native Modal. The
+          name-capture step below (InputDialog) is a separate phase, so the two
+          never stack. */}
+      {Platform.OS === 'web' ? (
+        <Dialog
+          visible={phase === 'intro'}
+          onClose={() => setPhase('idle')}
+          label={ASSISTANT_INTRO_TITLE}>
+          {introBody}
+        </Dialog>
+      ) : (
+        <Modal
+          visible={phase === 'intro'}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setPhase('idle')}>
+          <View style={styles.backdrop}>{introBody}</View>
+        </Modal>
+      )}
       <InputDialog
         visible={phase === 'name'}
         title="Your name"
