@@ -11,6 +11,16 @@
 4.  **Reactivity:** Updates go through the repository; state updates occur via the `store_v` mechanism in `store.ts`. Do not implement ad-hoc refetching.
 5.  **Styling:** Use defined colors and spacing from `@/constants/theme`. No hardcoded hex values or raw `<Text>` tags (use components in `src/components/Text.tsx`).
 
+## Platform branches (native vs desktop web)
+This codebase now ships a **desktop app** (`../dunbar-desktop`, an Electron shell that loads the Expo Web bundle of this app). Native iOS/Android and desktop web share the same source, so platform-specific behavior MUST be guarded.
+
+- **Native is the default; web is the guarded branch.** Gate any desktop/web-only behavior behind `Platform.OS === 'web'` (or a `.web.tsx`/`.native.tsx` file split). Never change the native rendering path when adding desktop behavior — iOS/Android must render exactly as before.
+- **Touch paradigms differ.** The **swipe** interactions (Circles horizontal pager, friend-card swipe-to-reveal) remain the **native default (unguarded)**. Desktop replacements — multi-column circle board + drag-and-drop, and hover / kebab (⋯) / right-click card actions — render **only** under `Platform.OS === 'web'`. Do not remove or restyle the native swipe UI to add the desktop one; branch instead.
+- **Native-only modules must no-op/hide on web.** `expo-maps` (Where tab), `expo-contacts`, `expo-calendar`, `expo-notifications`, `expo-background-task`/`expo-task-manager`, `expo-share-intent`, `expo-sms` have no web support — guard their calls and hide their UI entry points on web rather than letting them throw.
+- **Web-only deps stay out of the native bundle.** Packages used only for the web/desktop data path (e.g. `sql.js`) must be imported **dynamically / web-only** so Metro does not bundle them into the iOS/Android build.
+- **`db.ts` nuance (updates Architecture Rule #2):** in the Electron desktop host, `Platform.OS === 'web'` uses a **real sql.js bridge** for live data — it is not always mock. Plain browser web (no host) still falls back to mock, so repository code MUST continue to tolerate `db === null`.
+- **Verify no mobile regression.** After any change touching shared components, confirm the native path is unchanged (swipe components still render on native) and mobile tests stay green.
+
 ## Development Workflow
 - **New Features:** 
     - Routes: `src/app/`

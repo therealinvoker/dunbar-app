@@ -3,28 +3,41 @@ import { Platform } from 'react-native';
 
 import { expoDb } from '@/data/db';
 
+import type { FullDbServerHandle } from './full-db-server.native';
+import {
+  base64ToBytes,
+  buildFullDbDeepLink,
+  buildFullDbUrl,
+  FULL_DB_PATH,
+  looksLikeSqlite,
+} from './full-db-wire';
+
 /**
- * Phase 2 — full-DB sync (phone → desktop), PHONE side.
+ * Phase 2 — full-DB sync (phone ↔ desktop), PHONE side.
  *
- * The desktop mirrors the phone's ENTIRE database. This module produces a CONSISTENT snapshot of the
- * live `dunbar.db` and reads its bytes, so a native LAN server can serve them at
- * `GET /db.sqlite?token=…` for the desktop to pull. It is the counterpart to the existing message-CSV
- * handoff (`messages-handoff.ts`), which stays unchanged — full-DB uses a DISTINCT endpoint + a
- * `mode=fulldb` flag on the QR so the old path keeps working.
+ * The peers mirror an ENTIRE database. This module:
+ *   - produces a CONSISTENT snapshot of the live `dunbar.db` and reads its bytes, so the native LAN
+ *     server ({@link startFullDbServer}) can SERVE them at `GET /db.sqlite?token=…`; and
+ *   - INGESTS a database pulled from a peer ({@link ingestFullDbFromLan}) — fetch the bytes, install
+ *     them over the live DB file, and reload so `createSchema()`/migrations re-run on the new data.
+ *
+ * It is the counterpart to the message-CSV handoff (`messages-handoff.ts`), which stays unchanged —
+ * full-DB uses a DISTINCT endpoint (`/db.sqlite`) + a `mode=fulldb` flag on the QR so the old path
+ * keeps working.
  *
  * OTA-safety:
- *   - Reading the DB file path, taking a `VACUUM INTO` snapshot, and reading the bytes are all pure
- *     SQLite + expo-file-system → OTA-safe (no native rebuild needed).
- *   - Actually SERVING those bytes over the LAN needs an HTTP/TCP server in the app. React Native /
- *     Expo has no built-in server, so that step requires a native module (e.g. `react-native-tcp-
- *     socket` or `react-native-http-bridge`) and a custom dev client / rebuild — it is NOT OTA-safe.
- *     See {@link startFullDbServer}.
+ *   - Snapshotting (`VACUUM INTO`), reading bytes, and INSTALLING pulled bytes are pure SQLite +
+ *     expo-file-system → OTA-safe (no native rebuild).
+ *   - SERVING bytes over the LAN needs an HTTP/TCP server, so it lives in the native-only
+ *     `full-db-server.native.ts` (react-native-tcp-socket + expo-network) and requires a custom dev
+ *     client / EAS rebuild — NOT OTA-safe. Metro swaps in a web stub for the desktop bundle.
  */
 
 const DATABASE_NAME = 'dunbar.db';
 
-/** Distinct full-DB endpoint the phone server exposes (kept in sync with dunbar-desktop's dbSync). */
-export const FULL_DB_PATH = '/db.sqlite';
+/** Re-exported so existing importers keep working (definitions now live in the pure wire module). */
+export { FULL_DB_PATH, buildFullDbDeepLink };
+export type { FullDbServerHandle };
 
 /** Strip the `file://` scheme expo-file-system URIs carry — SQLite `VACUUM INTO` wants a bare path. */
 function toFsPath(uri: string): string {
@@ -67,35 +80,112 @@ export function readDatabaseSnapshotBase64(): { base64: string; snapshotUri: str
   return { base64, snapshotUri };
 }
 
+/** Snapshot + decode to raw bytes — what the native LAN server writes as the response body. */
+export function readDatabaseSnapshotBytes(): { bytes: Uint8Array; snapshotUri: string } {
+  const { base64, snapshotUri } = readDatabaseSnapshotBase64();
+  return { bytes: base64ToBytes(base64), snapshotUri };
+}
+
+// ── INGEST (pull a peer's whole DB onto this device) ─────────────────────────
+
 /**
- * Build the QR/deep-link the phone shows for a full-DB handoff. Reuses the existing
- * `dunbar://import?host&port&token` contract and adds `mode=fulldb` so the desktop knows to pull the
- * whole database from `/db.sqlite` instead of importing a message CSV.
+ * Fetch a peer's full database over the LAN (`GET /db.sqlite?token=…`). Validates the response is a
+ * real SQLite file before returning its bytes. Throws readable, user-facing errors on
+ * timeout/403/non-OK/garbage.
  */
-export function buildFullDbDeepLink(params: { host: string; port: number | string; token: string }): string {
-  const { host, port, token } = params;
-  const q = new URLSearchParams({
-    host,
-    port: String(port),
-    token,
-    mode: 'fulldb',
-  });
-  return `dunbar://import?${q.toString()}`;
+export async function fetchFullDbBytes(
+  params: { host: string; port: number | string; token: string },
+  timeoutMs = 30000,
+): Promise<Uint8Array> {
+  const url = buildFullDbUrl({ host: String(params.host), port: params.port, token: params.token });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let res: Response;
+  try {
+    res = await fetch(url, { signal: controller.signal, headers: { Accept: 'application/octet-stream' } });
+  } catch {
+    throw new Error('Couldn’t reach the other device — are both on the same Wi-Fi?');
+  } finally {
+    clearTimeout(timer);
+  }
+  if (res.status === 403) throw new Error('That code expired or was already used. Create a new one.');
+  if (!res.ok) throw new Error(`The other device responded ${res.status}.`);
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  if (!looksLikeSqlite(bytes)) throw new Error('That response wasn’t a Dunbar database.');
+  return bytes;
 }
 
 /**
- * Start a single-use LAN server that serves the DB snapshot at `/db.sqlite?token=…`.
- *
- * NATIVE-ONLY / NOT OTA-SAFE: React Native has no built-in HTTP server. Wiring this up requires a
- * native TCP/HTTP module and a custom dev client / native rebuild. This function is intentionally a
- * guarded stub so the OTA-safe snapshot pipeline above stays usable and unit-tested today, and the
- * server can be dropped in behind the same contract when the native module is added. The desktop's
- * fetch/hydrate side (dunbar-desktop) is fully implemented and verified against a served snapshot.
+ * Install pulled bytes as the live database file. Closes the current expo-sqlite handle, removes any
+ * WAL/SHM sidecars (so a stale journal can't be replayed over the new file), and writes the bytes to
+ * the canonical DB path. A reload (see {@link ingestFullDbFromLan}) then reopens on the new file and
+ * re-runs `createSchema()`/migrations. Native-only.
  */
-export function startFullDbServer(): never {
-  throw new Error(
-    'Serving the DB over the LAN requires a native HTTP/TCP server module (not OTA-safe). ' +
-      'Add react-native-tcp-socket (or react-native-http-bridge) and a dev client, then serve the ' +
-      'snapshot from readDatabaseSnapshotBase64() at /db.sqlite?token=… behind buildFullDbDeepLink().',
-  );
+export function installDatabaseBytes(bytes: Uint8Array): void {
+  if (Platform.OS === 'web') throw new Error('Full-DB ingest is a native-only operation.');
+  if (!looksLikeSqlite(bytes)) throw new Error('Refusing to install non-SQLite bytes as the database.');
+  try {
+    (expoDb as { closeSync?: () => void } | null)?.closeSync?.();
+  } catch {
+    // Best-effort — the reload reopens the DB cleanly regardless of close state.
+  }
+  const base = getDatabaseFilePath();
+  for (const suffix of ['-wal', '-shm']) {
+    try {
+      const side = new File(base + suffix);
+      if (side.exists) side.delete();
+    } catch {
+      // Sidecar may not exist; ignore.
+    }
+  }
+  const target = new File(base);
+  try {
+    if (target.exists) target.delete();
+  } catch {
+    // Fall through to (re)create + write.
+  }
+  target.create({ intermediates: true });
+  target.write(bytes);
+}
+
+export type IngestResult = { bytes: number };
+
+/**
+ * Pull a peer's whole database over the LAN, install it, and reload so the app reopens on the new file
+ * and re-runs `createSchema()`/migrations (upgrading a slightly-older schema). One-directional
+ * (peer → this device). Native-only. Pass `opts.reload` in tests to avoid the real bundle reload.
+ */
+export async function ingestFullDbFromLan(
+  params: { host: string; port: number | string; token: string },
+  opts: { reload?: () => Promise<void>; timeoutMs?: number } = {},
+): Promise<IngestResult> {
+  if (Platform.OS === 'web') throw new Error('Full-DB ingest is a native-only operation.');
+  const bytes = await fetchFullDbBytes(params, opts.timeoutMs);
+  installDatabaseBytes(bytes);
+  await (opts.reload ?? reloadApp)();
+  return { bytes: bytes.length };
+}
+
+async function reloadApp(): Promise<void> {
+  // Reopen the DB on the freshly-installed file and re-run createSchema()/migrations by reloading the
+  // JS bundle. expo-updates is already a dependency and web-safe; lazy-required so unit tests that
+  // inject their own reload never touch it.
+  const Updates = require('expo-updates') as { reloadAsync: () => Promise<void> };
+  await Updates.reloadAsync();
+}
+
+// ── SERVE (native-only; platform-resolved) ───────────────────────────────────
+
+/**
+ * Start a single-use LAN server that serves a fresh, consistent snapshot at `/db.sqlite?token=…`.
+ * NATIVE-ONLY / NOT OTA-SAFE — needs react-native-tcp-socket + expo-network (a dev client / EAS
+ * rebuild). The platform-resolved `.web.ts` stub throws on the desktop bundle (the Electron shell
+ * serves its own DB instead). Lazy-required so the native modules never load in web/tests unless this
+ * is actually called on a device.
+ */
+export function startFullDbServer(
+  opts: { host?: string | null; port?: number; token?: string } = {},
+): Promise<FullDbServerHandle> {
+  const { startFullDbServer: start } = require('./full-db-server') as typeof import('./full-db-server.native');
+  return start({ getBytes: () => readDatabaseSnapshotBytes().bytes, ...opts });
 }

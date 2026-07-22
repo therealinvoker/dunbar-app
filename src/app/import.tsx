@@ -7,11 +7,13 @@ import { Screen } from '@/components/Screen';
 import { Body, Display, DisplayEm, Eyebrow } from '@/components/Text';
 import { type Palette, Spacing } from '@/constants/theme';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
+import { ingestFullDbFromLan } from '@/lib/db-handoff';
 import { importMessagesFromMac } from '@/lib/messages-handoff';
 
 type Phase =
   | { status: 'connecting' }
   | { status: 'done'; added: number; updated: number }
+  | { status: 'done-fulldb' }
   | { status: 'error'; message: string };
 
 function resultMessage(added: number, updated: number): string {
@@ -29,10 +31,11 @@ export default function ImportFromMac() {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
   const router = useRouter();
-  const { host, port, token } = useLocalSearchParams<{
+  const { host, port, token, mode } = useLocalSearchParams<{
     host?: string;
     port?: string;
     token?: string;
+    mode?: string;
   }>();
 
   const [phase, setPhase] = useState<Phase>({ status: 'connecting' });
@@ -46,6 +49,14 @@ export default function ImportFromMac() {
     let active = true;
     (async () => {
       try {
+        if (mode === 'fulldb') {
+          // Full-DB mirror: pull the peer's whole dunbar.db, install it, and reload. The reload
+          // restarts the JS bundle (reopening the DB + re-running migrations), so code after this
+          // rarely runs — set an interim state in case the reload is deferred/injected.
+          await ingestFullDbFromLan({ host: host ?? '', port: port ?? '', token: token ?? '' });
+          if (active) setPhase({ status: 'done-fulldb' });
+          return;
+        }
         const { added, updated } = await importMessagesFromMac({ host, port, token });
         if (active) setPhase({ status: 'done', added, updated });
       } catch (err) {
@@ -57,7 +68,7 @@ export default function ImportFromMac() {
     return () => {
       active = false;
     };
-  }, [host, port, token]);
+  }, [host, port, token, mode]);
 
   // Dismiss reliably in both launch modes: when opened via deep link while the
   // app is already running there's history to pop; when the deep link cold-starts
@@ -77,15 +88,36 @@ export default function ImportFromMac() {
           <>
             <ActivityIndicator size="large" color={c.accent} />
             <View style={styles.copy}>
-              <Eyebrow>Messaging and Social</Eyebrow>
+              <Eyebrow>{mode === 'fulldb' ? 'Full database' : 'Messaging and Social'}</Eyebrow>
               <Display style={styles.headline}>
-                Importing from your <DisplayEm>Mac.</DisplayEm>
+                {mode === 'fulldb' ? (
+                  <>
+                    Mirroring your <DisplayEm>database.</DisplayEm>
+                  </>
+                ) : (
+                  <>
+                    Importing from your <DisplayEm>Mac.</DisplayEm>
+                  </>
+                )}
               </Display>
               <Body style={styles.body}>
-                Connecting to the helper on your Wi-Fi and reading your Messages export…
+                {mode === 'fulldb'
+                  ? 'Pulling the full Dunbar database over your Wi-Fi and reloading — this replaces the data on this device.'
+                  : 'Connecting to the helper on your Wi-Fi and reading your Messages export…'}
               </Body>
             </View>
           </>
+        ) : phase.status === 'done-fulldb' ? (
+          <View style={styles.copy}>
+            <View style={[styles.badge, { backgroundColor: c.sage }]}>
+              <Display style={styles.badgeMark}>✓</Display>
+            </View>
+            <Eyebrow>Full database</Eyebrow>
+            <Display style={styles.headline}>Database mirrored</Display>
+            <Body style={styles.body}>
+              This device now mirrors the full database — circles, notes, touchpoints, and settings.
+            </Body>
+          </View>
         ) : phase.status === 'done' ? (
           <View style={styles.copy}>
             <View style={[styles.badge, { backgroundColor: c.sage }]}>

@@ -1,29 +1,47 @@
 /// <reference types="jest" />
 import {
   buildFullDbDeepLink,
+  fetchFullDbBytes,
   FULL_DB_PATH,
   getDatabaseFilePath,
+  ingestFullDbFromLan,
+  installDatabaseBytes,
   readDatabaseSnapshotBase64,
+  readDatabaseSnapshotBytes,
   snapshotDatabase,
-  startFullDbServer,
 } from './db-handoff';
 
+// Minimal in-memory filesystem so install/write/delete can be asserted; base64Sync is fixed so the
+// snapshot-read tests stay deterministic (QkFTRTY0 === base64 of the bytes "BASE64").
+const mockFs = new Map<string, Uint8Array>();
 jest.mock('expo-file-system', () => {
   type MockSeg = string | { uri: string };
-  const mockUriOf = (p: MockSeg): string => (typeof p === 'string' ? p : p.uri);
+  const uriOf = (p: MockSeg): string => (typeof p === 'string' ? p : p.uri);
   class MockFile {
     uri: string;
     constructor(...parts: MockSeg[]) {
-      this.uri = parts.map(mockUriOf).join('/');
+      this.uri = parts.map(uriOf).join('/');
+    }
+    get exists(): boolean {
+      return mockFs.has(this.uri);
     }
     base64Sync(): string {
       return 'QkFTRTY0';
+    }
+    create(): void {
+      if (!mockFs.has(this.uri)) mockFs.set(this.uri, new Uint8Array());
+    }
+    write(bytes: Uint8Array): void {
+      mockFs.set(this.uri, bytes);
+    }
+    delete(): void {
+      mockFs.delete(this.uri);
     }
   }
   class MockDirectory {
     uri: string;
     constructor(...parts: MockSeg[]) {
-      this.uri = parts.map(mockUriOf).join('/');
+      this.uri = parts.map(uriOf).join('/');
     }
   }
   return {
@@ -34,13 +52,27 @@ jest.mock('expo-file-system', () => {
 });
 
 const mockExecSync = jest.fn();
+const mockCloseSync = jest.fn();
 jest.mock('@/data/db', () => ({
-  expoDb: { execSync: (...args: unknown[]) => mockExecSync(...args) },
+  expoDb: {
+    execSync: (...args: unknown[]) => mockExecSync(...args),
+    closeSync: () => mockCloseSync(),
+  },
 }));
+
+/** Bytes that begin with the SQLite file magic, so `looksLikeSqlite` accepts them. */
+function sqliteBytes(size = 32): Uint8Array {
+  const magic = 'SQLite format 3\u0000';
+  const buf = new Uint8Array(size);
+  for (let i = 0; i < magic.length; i += 1) buf[i] = magic.charCodeAt(i);
+  return buf;
+}
 
 describe('db-handoff (phone-side full-DB snapshot)', () => {
   beforeEach(() => {
     mockExecSync.mockClear();
+    mockCloseSync.mockClear();
+    mockFs.clear();
   });
 
   it('should resolve the live expo-sqlite database file path', () => {
@@ -65,6 +97,12 @@ describe('db-handoff (phone-side full-DB snapshot)', () => {
     expect(snapshotUri).toMatch(/dunbar-fulldb-\d+\.sqlite$/);
   });
 
+  it('should decode the snapshot to raw bytes for the LAN server body', () => {
+    const { bytes } = readDatabaseSnapshotBytes();
+
+    expect(Array.from(bytes)).toEqual(Array.from(new TextEncoder().encode('BASE64')));
+  });
+
   it('should build a full-DB deep link on the existing contract with mode=fulldb', () => {
     const link = buildFullDbDeepLink({ host: '192.168.1.5', port: 8080, token: 'tok-123' });
 
@@ -82,10 +120,76 @@ describe('db-handoff (phone-side full-DB snapshot)', () => {
 
     expect(endpoint).toBe('/db.sqlite');
   });
+});
 
-  it('should flag that serving over the LAN needs a native module (not OTA-safe)', () => {
-    const startServer = () => startFullDbServer();
+describe('db-handoff — full-DB ingest (pull a peer DB onto this device)', () => {
+  const fetchMock = jest.fn();
 
-    expect(startServer).toThrow(/native/i);
+  beforeEach(() => {
+    mockFs.clear();
+    mockExecSync.mockClear();
+    mockCloseSync.mockClear();
+    fetchMock.mockReset();
+    (globalThis as unknown as { fetch: typeof fetch }).fetch = fetchMock as unknown as typeof fetch;
+  });
+
+  it('should fetch bytes from /db.sqlite with the token and accept a SQLite response', async () => {
+    const body = sqliteBytes();
+    fetchMock.mockResolvedValue({ ok: true, status: 200, arrayBuffer: async () => body.buffer });
+
+    const bytes = await fetchFullDbBytes({ host: '10.0.0.2', port: 5051, token: 'abc' });
+
+    const calledUrl = fetchMock.mock.calls[0][0] as string;
+
+    expect(calledUrl).toBe('http://10.0.0.2:5051/db.sqlite?token=abc');
+    expect(Array.from(bytes.slice(0, 6))).toEqual(Array.from(sqliteBytes().slice(0, 6)));
+  });
+
+  it('should throw a readable error when the token is rejected (403)', async () => {
+    fetchMock.mockResolvedValue({ ok: false, status: 403, arrayBuffer: async () => new ArrayBuffer(0) });
+
+    await expect(fetchFullDbBytes({ host: 'h', port: 1, token: 'x' })).rejects.toThrow(/expired|already used/i);
+  });
+
+  it('should reject a non-SQLite response body', async () => {
+    const junk = new TextEncoder().encode('not a database');
+    fetchMock.mockResolvedValue({ ok: true, status: 200, arrayBuffer: async () => junk.buffer });
+
+    await expect(fetchFullDbBytes({ host: 'h', port: 1, token: 'x' })).rejects.toThrow(/wasn.t a Dunbar database/i);
+  });
+
+  it('should install bytes over the canonical DB path, close the live handle, and clear WAL/SHM sidecars', () => {
+    const dbPath = getDatabaseFilePath();
+    mockFs.set(`${dbPath}-wal`, new Uint8Array([1]));
+    mockFs.set(`${dbPath}-shm`, new Uint8Array([2]));
+
+    installDatabaseBytes(sqliteBytes());
+
+    const written = mockFs.get(dbPath);
+
+    expect(mockCloseSync).toHaveBeenCalledTimes(1);
+    expect(written && written[0]).toBe('SQLite format 3\u0000'.charCodeAt(0));
+    expect(mockFs.has(`${dbPath}-wal`)).toBe(false);
+    expect(mockFs.has(`${dbPath}-shm`)).toBe(false);
+  });
+
+  it('should refuse to install non-SQLite bytes', () => {
+    const install = () => installDatabaseBytes(new TextEncoder().encode('garbage'));
+
+    expect(install).toThrow(/non-SQLite/i);
+  });
+
+  it('should fetch, install, and reload end-to-end, returning the byte count', async () => {
+    const body = sqliteBytes(64);
+    fetchMock.mockResolvedValue({ ok: true, status: 200, arrayBuffer: async () => body.buffer });
+    const reload = jest.fn().mockResolvedValue(undefined);
+
+    const result = await ingestFullDbFromLan({ host: '10.0.0.2', port: 5051, token: 'abc' }, { reload });
+
+    const written = mockFs.get(getDatabaseFilePath());
+
+    expect(result).toEqual({ bytes: 64 });
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(written && written.length).toBe(64);
   });
 });
