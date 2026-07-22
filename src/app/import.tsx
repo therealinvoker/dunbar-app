@@ -5,6 +5,7 @@ import { ActivityIndicator, Platform, StyleSheet, View } from 'react-native';
 import { Button } from '@/components/Button';
 import { CircleConflictResolver } from '@/components/CircleConflictResolver';
 import { Screen } from '@/components/Screen';
+import { SyncSummary } from '@/components/SyncSummary';
 import { Body, Display, DisplayEm, Eyebrow } from '@/components/Text';
 import { type Palette, Spacing } from '@/constants/theme';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
@@ -33,6 +34,10 @@ type Phase =
   | { status: 'connecting' }
   | { status: 'done'; added: number; updated: number }
   | { status: 'done-fulldb' }
+  // Leading step of "Sync devices": the union has been COMPUTED (not yet applied); show what it will
+  // do, then advance to the resolver (conflicts) or finalize (none). Carries the conflicts so the
+  // button can hand them straight to `sync-resolve` without recomputing.
+  | { status: 'sync-summary'; imported: number; enriched: number; conflicts: CircleConflict[] }
   | { status: 'sync-resolve'; conflicts: CircleConflict[] }
   | { status: 'sync-done'; stats: MergeStats; converge: ConvergeStatus }
   | { status: 'error'; message: string };
@@ -187,12 +192,15 @@ export default function ImportFromMac() {
         // when the QR host was unreachable); keep the QR seed if none was reported.
         if (resolved) resolvedCoords.current = resolved;
         if (!active) return;
-        if (result.conflicts.length === 0) {
-          const applied = applyDeviceSync(local, remote);
-          closeLoop(applied);
-        } else {
-          setPhase({ status: 'sync-resolve', conflicts: result.conflicts });
-        }
+        // Always land on the summary first (whether or not there are conflicts) so the user sees what
+        // was imported. Nothing is applied yet — the summary button applies (no-conflict) or hands off
+        // to the resolver (conflicts), which applies after the user's circle choices.
+        setPhase({
+          status: 'sync-summary',
+          imported: result.stats.peopleImported,
+          enriched: result.stats.peopleDeduped,
+          conflicts: result.conflicts,
+        });
       } catch (err) {
         const message =
           err instanceof Error ? err.message : 'Something went wrong syncing your devices.';
@@ -203,6 +211,20 @@ export default function ImportFromMac() {
       active = false;
     };
   }, [host, port, token, hosts, isSync]);
+
+  // Advance from the leading summary step. With conflicts → the resolver applies after the user's
+  // circle choices (step 2). Without → apply the union now (the summary replaced the old silent
+  // auto-apply) and close the convergence loop. Apply happens in BOTH paths — never skipped.
+  const advanceFromSummary = (conflicts: CircleConflict[]) => {
+    if (conflicts.length > 0) {
+      setPhase({ status: 'sync-resolve', conflicts });
+      return;
+    }
+    const data = syncData.current;
+    if (!data) return;
+    const applied = applyDeviceSync(data.local, data.remote);
+    closeLoop(applied);
+  };
 
   // Commit the union with the user's circle choices, then land on the summary.
   const resolveSyncConflicts = (resolution: CircleResolution) => {
@@ -242,6 +264,22 @@ export default function ImportFromMac() {
       router.replace('/(tabs)/today');
     }
   };
+
+  // The summary owns its own copy + primary action, so short-circuit here (step 1 of Sync devices).
+  if (phase.status === 'sync-summary') {
+    const hasConflicts = phase.conflicts.length > 0;
+    return (
+      <Screen scroll={false} contentStyle={styles.content}>
+        <SyncSummary
+          imported={phase.imported}
+          enriched={phase.enriched}
+          primaryLabel={hasConflicts ? 'Review circle choices' : 'Done'}
+          trailingArrow={hasConflicts}
+          onPrimary={() => advanceFromSummary(phase.conflicts)}
+        />
+      </Screen>
+    );
+  }
 
   // The conflict resolver owns the whole screen (its own scroll + actions), so short-circuit here.
   if (phase.status === 'sync-resolve') {

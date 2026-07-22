@@ -36,6 +36,7 @@ const emptyStats = {
   peopleRemote: 1,
   peopleMerged: 2,
   peopleAdded: 2,
+  peopleImported: 1,
   peopleDeduped: 0,
   suppressedMerged: 0,
   touchpointsMerged: 0,
@@ -128,7 +129,7 @@ describe('ImportFromMac route', () => {
     expect(mockIngestFullDb).toHaveBeenCalledWith({ host: '10.0.0.2', port: '5555', token: 'tok' });
   });
 
-  it('should apply the union immediately when a mode=syncdevices scan has no circle conflicts', async () => {
+  it('should show the summary FIRST (no silent auto-apply) when a mode=syncdevices scan has no conflicts', async () => {
     mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
     const local = { people: [] };
     const remote = { people: [] };
@@ -137,12 +138,30 @@ describe('ImportFromMac route', () => {
 
     const tree = await renderScreen();
 
-    // Non-destructive: the union is applied without any confirmation gate. `hosts` is [] here (the QR
-    // carried no candidate list), preserving the single-host happy path.
+    // `hosts` is [] here (the QR carried no candidate list), preserving the single-host happy path.
     expect(mockComputeDeviceSync).toHaveBeenCalledWith({ host: '10.0.0.2', port: '5555', token: 'tok', hosts: [] });
-    expect(mockApplyDeviceSync).toHaveBeenCalledWith(local, remote);
+    // The merge is NOT applied yet — the summary is shown first with a finalizing "Done" button.
+    expect(mockApplyDeviceSync).not.toHaveBeenCalled();
     const done = findButton(tree, /Done/i);
     expect(done).toBeDefined();
+  });
+
+  it('should apply the union only after the user taps Done on the no-conflict summary', async () => {
+    mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
+    const local = { people: [] };
+    const remote = { people: [] };
+    mockComputeDeviceSync.mockResolvedValue({ result: { conflicts: [], stats: emptyStats }, local, remote });
+    mockApplyDeviceSync.mockReturnValue({ stats: emptyStats });
+
+    const tree = await renderScreen();
+    const done = findButton(tree, /Done/i);
+    await act(async () => {
+      done?.props.onPress();
+    });
+
+    // Apply is not regressed — pressing Done commits the union, then the convergence loop runs.
+    expect(mockApplyDeviceSync).toHaveBeenCalledWith(local, remote);
+    expect(mockStartFullDbServer).toHaveBeenCalledTimes(1);
   });
 
   it('should parse a hosts= candidate list from the QR and forward the routable IPs to the sync', async () => {
@@ -185,7 +204,11 @@ describe('ImportFromMac route', () => {
     });
     mockApplyDeviceSync.mockReturnValue({ stats: emptyStats });
 
-    await renderScreen();
+    const tree = await renderScreen();
+    // The summary gates the finalize; tapping Done applies + closes the loop.
+    await act(async () => {
+      findButton(tree, /Done/i)?.props.onPress();
+    });
 
     // The scanner stands up its own LAN server (now serving the union) and calls the peer's
     // /sync-converge with the RESOLVED desktop coords + its own coords so BOTH devices converge.
@@ -205,7 +228,10 @@ describe('ImportFromMac route', () => {
     });
     mockApplyDeviceSync.mockReturnValue({ stats: emptyStats });
 
-    await renderScreen();
+    const tree = await renderScreen();
+    await act(async () => {
+      findButton(tree, /Done/i)?.props.onPress();
+    });
 
     expect(mockRequestPeerConverge).toHaveBeenCalledWith(
       { host: '10.0.0.2', port: '5555', token: 'tok' },
@@ -213,17 +239,10 @@ describe('ImportFromMac route', () => {
     );
   });
 
-  it('should show the circle resolver (and NOT apply) when a mode=syncdevices scan has conflicts', async () => {
+  it('should show the summary with a "Review circle choices" button when a sync scan has conflicts', async () => {
     mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
     const conflicts = [
-      {
-        key: 'k1',
-        name: 'Alex',
-        localCircle: 'inner',
-        remoteCircle: 'middle',
-        locked: null,
-        suggested: null,
-      },
+      { key: 'k1', name: 'Alex', localCircle: 'inner', remoteCircle: 'middle', locked: null, suggested: null },
     ];
     mockComputeDeviceSync.mockResolvedValue({
       result: { conflicts, stats: emptyStats },
@@ -231,10 +250,35 @@ describe('ImportFromMac route', () => {
       remote: { people: [] },
     });
 
-    await renderScreen();
+    const tree = await renderScreen();
 
-    // The merge waits on the user — nothing is applied yet.
+    // Step 1 is the summary; nothing applied yet, and the button advances to the resolver.
     expect(mockApplyDeviceSync).not.toHaveBeenCalled();
     expect(mockComputeDeviceSync).toHaveBeenCalledTimes(1);
+    const review = findButton(tree, /Review circle choices/i);
+    expect(review).toBeDefined();
+  });
+
+  it('should advance from the summary to the resolver (still NOT applying) when conflicts exist', async () => {
+    mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
+    const conflicts = [
+      { key: 'k1', name: 'Alex', localCircle: 'inner', remoteCircle: 'middle', locked: null, suggested: null },
+    ];
+    mockComputeDeviceSync.mockResolvedValue({
+      result: { conflicts, stats: emptyStats },
+      local: { people: [] },
+      remote: { people: [] },
+    });
+
+    const tree = await renderScreen();
+    await act(async () => {
+      findButton(tree, /Review circle choices/i)?.props.onPress();
+    });
+
+    // The resolver is now shown (its bulk "Keep these choices" action exists); apply still waits on
+    // the user's circle choices — it happens only after the resolver resolves.
+    const keep = findButton(tree, /Keep these choices/i);
+    expect(keep).toBeDefined();
+    expect(mockApplyDeviceSync).not.toHaveBeenCalled();
   });
 });

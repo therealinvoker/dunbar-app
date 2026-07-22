@@ -127,6 +127,38 @@ describe('mergeDatabases — union & dedupe', () => {
     expect(result.stats.peopleDeduped).toBe(0);
   });
 
+  it('should count only REMOTE-only people as imported (not local-only) for the summary', () => {
+    // a = both sides (enriched), b = local-only (already here), c & d = remote-only (new imports).
+    const local = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com' }), person({ id: 'b', email: 'b@x.com' })],
+    });
+    const remote = snapshot({
+      people: [
+        person({ id: 'a', email: 'a@x.com' }),
+        person({ id: 'c', email: 'c@x.com' }),
+        person({ id: 'd', email: 'd@x.com' }),
+      ],
+    });
+
+    const result = mergeDatabases(local, remote);
+
+    expect(result.stats.peopleImported).toBe(2); // c + d, NOT the local-only b
+    expect(result.stats.peopleDeduped).toBe(1); // a, enriched from both sides
+    expect(result.stats.peopleAdded).toBe(3); // b + c + d (one-sided groups, either direction)
+  });
+
+  it('should report zero imported when the remote adds no new people', () => {
+    const local = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com' }), person({ id: 'b', email: 'b@x.com' })],
+    });
+    const remote = snapshot({ people: [person({ id: 'a', email: 'a@x.com' })] });
+
+    const result = mergeDatabases(local, remote);
+
+    expect(result.stats.peopleImported).toBe(0);
+    expect(result.stats.peopleDeduped).toBe(1);
+  });
+
   it('should dedupe the same person by shared email, never creating a duplicate', () => {
     const local = snapshot({ people: [person({ id: 'a1', email: 'sam@x.com', name: 'Sam' })] });
     const remote = snapshot({ people: [person({ id: 'a2', email: 'SAM@x.com', name: 'Sam Rivera' })] });

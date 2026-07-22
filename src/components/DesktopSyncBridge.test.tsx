@@ -27,6 +27,7 @@ const STATS = {
   peopleRemote: 1,
   peopleMerged: 2,
   peopleAdded: 2,
+  peopleImported: 1,
   peopleDeduped: 0,
   suppressedMerged: 0,
   touchpointsMerged: 0,

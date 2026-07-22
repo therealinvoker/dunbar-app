@@ -99,7 +99,13 @@ export type MergeStats = {
   peopleMerged: number;
   /** people that existed on only one side and were carried over */
   peopleAdded: number;
-  /** identity groups where both sides contributed (deduped) */
+  /**
+   * NEW people imported FROM the other device — present in the remote snapshot but not already on this
+   * device (remote-only identity groups). A strict subset of `peopleAdded` (which also counts
+   * local-only people); this is the count the post-sync summary headlines ("N new people imported").
+   */
+  peopleImported: number;
+  /** identity groups where both sides contributed (deduped) — existing people enriched by the merge */
   peopleDeduped: number;
   suppressedMerged: number;
   touchpointsMerged: number;
@@ -458,11 +464,17 @@ export function mergeDatabases(
   let notesConcatenated = 0;
   let peopleDeduped = 0;
   let peopleAdded = 0;
+  let peopleImported = 0;
 
   for (const group of groups) {
-    const bothSides = group.some((g) => g.side === 'local') && group.some((g) => g.side === 'remote');
+    const hasLocal = group.some((g) => g.side === 'local');
+    const hasRemote = group.some((g) => g.side === 'remote');
+    const bothSides = hasLocal && hasRemote;
     if (bothSides) peopleDeduped += 1;
     else peopleAdded += 1;
+    // "Imported" = the person came ONLY from the remote device, i.e. genuinely new to this device.
+    // Local-only people (also counted in peopleAdded) are NOT imports.
+    if (hasRemote && !hasLocal) peopleImported += 1;
 
     const survivor = mergeGroupFields(group, () => {
       notesConcatenated += 1;
@@ -511,6 +523,7 @@ export function mergeDatabases(
       peopleRemote: remote.people.length,
       peopleMerged: mergedPeople.length,
       peopleAdded,
+      peopleImported,
       peopleDeduped,
       suppressedMerged: mergedSuppressed.length,
       touchpointsMerged: merged.touchpoints.length,
