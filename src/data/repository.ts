@@ -31,6 +31,7 @@ import {
 import {
   isEphemeralContactPhotoUri,
   isRemoteContactPhotoUri,
+  parseDataImageUri,
   persistContactPhoto,
 } from '@/lib/avatar-storage';
 import { scoreRecomputeFraction } from '@/lib/contacts-import-progress';
@@ -2111,6 +2112,11 @@ export type SpreadsheetPerson = {
   mailingAddress?: string;
   /** freeform notes from the sheet, when present */
   notes?: string;
+  /**
+   * Contact likeness as a `data:image/...;base64,…` URI, when the export carried one (the macOS
+   * helper embeds an AddressBook thumbnail here). Localized via `persistContactPhoto` on import.
+   */
+  photoUri?: string;
 };
 
 /**
@@ -2154,6 +2160,8 @@ export async function importSpreadsheetPeople(
     mailingAddress?: string;
     /** trimmed notes from the sheet, when present */
     notes?: string;
+    /** `data:` contact-photo URI from the sheet, when present (localized before insert) */
+    photoUri?: string;
   };
   const prepared: Prepared[] = [];
   for (const r of rows) {
@@ -2190,6 +2198,11 @@ export async function importSpreadsheetPeople(
       birthday: r.birthday,
       mailingAddress: r.mailingAddress?.trim() || undefined,
       notes: r.notes?.trim() || undefined,
+      // Only accept an embedded `data:image/...;base64,…` likeness (what the macOS helper emits).
+      // A bare path / remote URL from an untrusted sheet is ignored so import never reaches out to
+      // the filesystem/network for a photo it didn't decode itself.
+      photoUri:
+        r.photoUri && parseDataImageUri(r.photoUri) ? r.photoUri.trim() : undefined,
     });
   }
 
@@ -2210,6 +2223,7 @@ export async function importSpreadsheetPeople(
     birthdayMonth: number | null;
     birthdayDay: number | null;
     birthdayYear: number | null;
+    photoUri: string | null;
   };
   const existingById = new Map<string, ExistingSignals>();
   const uniqueIds = [...new Set(prepared.map((p) => p.id))];
@@ -2230,6 +2244,7 @@ export async function importSpreadsheetPeople(
         birthdayMonth: schema.people.birthdayMonth,
         birthdayDay: schema.people.birthdayDay,
         birthdayYear: schema.people.birthdayYear,
+        photoUri: schema.people.photoUri,
       })
       .from(schema.people)
       .where(inArray(schema.people.id, ids))
@@ -2248,6 +2263,7 @@ export async function importSpreadsheetPeople(
         birthdayMonth: row.birthdayMonth,
         birthdayDay: row.birthdayDay,
         birthdayYear: row.birthdayYear,
+        photoUri: row.photoUri,
       });
     }
   }
@@ -2257,8 +2273,26 @@ export async function importSpreadsheetPeople(
   // import screen stays responsive on multi-thousand-row uploads.
   for (let start = 0; start < prepared.length; start += IMPORT_TX_CHUNK) {
     const chunk = prepared.slice(start, start + IMPORT_TX_CHUNK);
+    // Localize embedded `data:` contact photos into the persistent document dir BEFORE the
+    // synchronous transaction (this is async file I/O). Only persist when this import would actually
+    // set the column — a brand-new person, or an existing row that has no photo yet — so we never
+    // do wasted decode/write work and never clobber a photo the person already has. Bounded
+    // concurrency mirrors the contacts-import photo pipeline; results stay index-aligned with
+    // `chunk` so the transaction can read them by position.
+    const persistedPhotos: (string | undefined)[] = await mapWithConcurrency(
+      chunk,
+      PHOTO_PERSIST_CONCURRENCY,
+      (p) => {
+        if (!p.photoUri) return Promise.resolve(undefined);
+        const existing = existingById.get(p.id);
+        if (existing?.photoUri) return Promise.resolve(undefined);
+        return persistContactPhoto(p.photoUri, p.id);
+      },
+    );
     rawDb.withTransactionSync(() => {
-      for (const p of chunk) {
+      for (let j = 0; j < chunk.length; j++) {
+        const p = chunk[j];
+        const persistedPhoto = persistedPhotos[j];
         // Anchor ONLY to a real past-message date. A supplied date at/after the
         // import run moment (`now`) is the export/run stamp — not a message — so
         // it must never promote the row to a real contact (see William Mainguy:
@@ -2323,6 +2357,9 @@ export async function importSpreadsheetPeople(
           const nextBirthdayYear = hasExistingBirthday
             ? existing.birthdayYear
             : (p.birthday?.year ?? null);
+          // Backfill a photo only when the row has none — never clobber a real photo the user or a
+          // Contacts import already set. `persistedPhoto` is undefined unless we localized one above.
+          const nextPhotoUri = existing.photoUri ?? persistedPhoto ?? null;
           const changed =
             nextMessageCount !== existing.messageCount ||
             nextLastContact !== existing.lastContactAt ||
@@ -2333,7 +2370,8 @@ export async function importSpreadsheetPeople(
             (!existing.phone && !!p.phone) ||
             (!existing.mailingAddress && !!p.mailingAddress) ||
             (!existing.contactNote && !!p.notes) ||
-            (!hasExistingBirthday && !!p.birthday);
+            (!hasExistingBirthday && !!p.birthday) ||
+            (!existing.photoUri && !!persistedPhoto);
           if (changed) {
             database
               .update(schema.people)
@@ -2352,6 +2390,7 @@ export async function importSpreadsheetPeople(
                 birthdayMonth: nextBirthdayMonth,
                 birthdayDay: nextBirthdayDay,
                 birthdayYear: nextBirthdayYear,
+                photoUri: nextPhotoUri,
               })
               .where(eq(schema.people.id, p.id))
               .run();
@@ -2368,6 +2407,7 @@ export async function importSpreadsheetPeople(
               birthdayMonth: nextBirthdayMonth,
               birthdayDay: nextBirthdayDay,
               birthdayYear: nextBirthdayYear,
+              photoUri: nextPhotoUri,
             });
             updated += 1;
           }
@@ -2410,6 +2450,9 @@ export async function importSpreadsheetPeople(
             birthdayMonth: p.birthday?.month ?? null,
             birthdayDay: p.birthday?.day ?? null,
             birthdayYear: p.birthday?.year ?? null,
+            // The AddressBook likeness the helper embedded, localized to the document dir above
+            // (undefined when the row carried no photo) so the card renders a face, not initials.
+            photoUri: persistedPhoto ?? null,
             createdAt: now,
           })
           .run();
@@ -2427,6 +2470,7 @@ export async function importSpreadsheetPeople(
           birthdayMonth: p.birthday?.month ?? null,
           birthdayDay: p.birthday?.day ?? null,
           birthdayYear: p.birthday?.year ?? null,
+          photoUri: persistedPhoto ?? null,
         });
         // A real-dated import (`insertAnchorReal === 1`) reads "Last connected"
         // — persist that date as a neutral Imported touchpoint so the timeline
