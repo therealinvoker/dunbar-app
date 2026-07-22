@@ -2,6 +2,7 @@
 // re-exports `query.js` (the `useLiveQuery` hook), which imports `expo-sqlite` and would drag the
 // unbundleable web WASM back into the web graph. /driver only pulls in the sqlite-core dialect.
 import { drizzle } from 'drizzle-orm/expo-sqlite/driver';
+import { Platform } from 'react-native';
 
 import { DDL } from '@/data/ddl';
 // Platform-resolved: real `expo-sqlite` opener on native, a no-op stub on web (keeps expo-sqlite's
@@ -20,7 +21,7 @@ const DATABASE_NAME = 'dunbar.db';
  * REAL data with the same schema. When no host client is present (plain `expo export` in a browser),
  * we stay `null` and the repository falls back to mock data — unchanged behavior.
  */
-const isWeb = typeof navigator !== 'undefined' && navigator.product === 'ReactNativeWeb';
+const isWeb = Platform.OS === 'web';
 
 /** Host-provided synchronous sql.js client (desktop/web), or null. */
 const hostSqlClient: SqlJsClient | null = isWeb
