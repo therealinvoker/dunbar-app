@@ -734,9 +734,6 @@ export default function Settings() {
           />
         </TourAnchor>
 
-        <Eyebrow style={styles.sectionLabel}>Import history</Eyebrow>
-        <ImportHistoryCard />
-
         <TourAnchor id="circles" active={tourRunning && activeAnchor === 'circles'} onMeasure={measureAnchor}>
           <Eyebrow style={styles.sectionLabel}>Circles</Eyebrow>
           <SettingsGroup
@@ -827,6 +824,9 @@ export default function Settings() {
             />
           </>
         ) : null}
+
+        <Eyebrow style={styles.sectionLabel}>Import history</Eyebrow>
+        <ImportHistoryCard />
 
         <Muted style={styles.footer}>Dunbar v1.0 · made for slow, steady friendship</Muted>
 
