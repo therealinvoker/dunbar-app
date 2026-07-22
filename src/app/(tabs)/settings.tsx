@@ -688,12 +688,24 @@ export default function Settings() {
                   });
                 },
               },
-              {
-                title: 'Connections',
-                sub: 'Contacts · Calendar · Spreadsheet',
-                onPress: () =>
-                  router.push({ pathname: '/onboarding/connect', params: { entry: 'settings' } }),
-              },
+              // Desktop consolidation: "Connect sources" is the single connection hub on desktop
+              // (its types — including Spreadsheet — are merged into that screen), so the separate
+              // "Connections" entry is hidden on web. Native mobile keeps it: it still exposes the
+              // extra phone-only paths (Mail/Microsoft & X interest, direct WhatsApp/Messages
+              // helpers) that Connect sources doesn't fully replicate.
+              ...(Platform.OS === 'web'
+                ? []
+                : [
+                    {
+                      title: 'Connections',
+                      sub: 'Contacts · Calendar · Spreadsheet',
+                      onPress: () =>
+                        router.push({
+                          pathname: '/onboarding/connect',
+                          params: { entry: 'settings' },
+                        }),
+                    } as Row,
+                  ]),
               {
                 title: 'Email',
                 sub: 'Choose which app Dunbar opens to send email',

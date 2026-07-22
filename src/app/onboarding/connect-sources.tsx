@@ -1,5 +1,5 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -10,8 +10,15 @@ import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Te
 import { type Palette, Radius, Spacing } from '@/constants/theme';
 import { showSuccessToast } from '@/hooks/use-success-toast';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
+import { notifyImportComplete } from '@/lib/circle-resort';
+import { importFromFile } from '@/lib/import-file';
 import { metaImportToast, startMetaImport, useMetaImport, type MetaTarget } from '@/lib/meta-import';
-import { startContactsImport, useContactsImport } from '@/lib/scoring';
+import { rescoreInBackground, startContactsImport, useContactsImport } from '@/lib/scoring';
+
+// Hosted spreadsheet template (name/email/phone + birthday/mailing address/notes) served as a
+// static asset by the Dunbar website Worker. Opening it downloads a CSV the user fills in and
+// re-imports. Shared verbatim with the legacy `onboarding/connect` screen's Spreadsheet row.
+const SPREADSHEET_TEMPLATE_URL = 'https://thedunbar.app/spreadsheet-template.csv';
 
 // Meta "Download Your Information" landing pages (Accounts Center). Opening these in the browser
 // starts the export the user later imports as a .zip. These are the same URLs the desktop app uses.
@@ -82,6 +89,36 @@ export default function ConnectSources() {
       showSuccessToast('Contacts updated');
     }
   }, [contacts.status]);
+
+  // Spreadsheet (XLS / CSV / Google Sheets) import — merged in from the legacy `onboarding/connect`
+  // screen so Connect sources is the single complete hub. Reuses the exact same on-device importer
+  // (`importFromFile`) and post-import side effects (`rescoreInBackground` + `notifyImportComplete`)
+  // as the old screen — no new import engine. Note: `importFromFile` is native-only (it returns
+  // "Not available on this device" on web), which surfaces here as the row message on desktop.
+  const [sheetBusy, setSheetBusy] = useState(false);
+  const [sheetMessage, setSheetMessage] = useState<string | undefined>(undefined);
+  const importSpreadsheet = async () => {
+    setSheetBusy(true);
+    const r = await importFromFile();
+    setSheetBusy(false);
+    if (r.canceled) return;
+    if (r.error) {
+      setSheetMessage(r.error);
+      return;
+    }
+    const changed = r.count > 0 || (r.updated ?? 0) > 0;
+    setSheetMessage(
+      r.count > 0
+        ? `Imported ${r.count} contacts`
+        : (r.updated ?? 0) > 0
+          ? `Updated ${r.updated} contacts`
+          : 'No new contacts in that file',
+    );
+    if (changed) {
+      rescoreInBackground();
+      void notifyImportComplete('spreadsheet', { added: r.count, updated: r.updated ?? 0 });
+    }
+  };
 
   const contactsBusy = contacts.status === 'running';
   const contactsMessage =
@@ -223,6 +260,41 @@ export default function ConnectSources() {
                     router.push({ pathname: '/onboarding/connect', params: { entry: 'settings' } })
                   }
                   accessibilityLabel="Set up calendar connections"
+                />
+              </View>
+            </Card>
+          </View>
+
+          {/* 4 — Spreadsheet (XLS / CSV / Google Sheets) */}
+          <View style={styles.section}>
+            <Eyebrow style={styles.sectionLabel}>Spreadsheet</Eyebrow>
+            <Card style={styles.card}>
+              <View style={styles.rowHeader}>
+                <View style={[styles.glyph, { backgroundColor: '#3F8E7D' }]}>
+                  <Text style={styles.glyphText}>XLS</Text>
+                </View>
+                <View style={styles.rowText}>
+                  <Title style={styles.rowName}>Spreadsheet</Title>
+                  <Muted style={styles.rowDesc}>
+                    {sheetMessage ??
+                      'Upload XLS, CSV, or Google Sheets — name, email, phone, birthday, address, notes'}
+                    {' ('}
+                    <Text
+                      accessibilityRole="link"
+                      accessibilityLabel="Get our spreadsheet template"
+                      style={styles.templateLink}
+                      onPress={() => void Linking.openURL(SPREADSHEET_TEMPLATE_URL)}>
+                      template
+                    </Text>
+                    {')'}
+                  </Muted>
+                </View>
+                <ActionButton
+                  label="Import"
+                  kind="primary"
+                  busy={sheetBusy}
+                  onPress={() => void importSpreadsheet()}
+                  accessibilityLabel="Import a spreadsheet"
                 />
               </View>
             </Card>
@@ -377,6 +449,10 @@ const makeStyles = (c: Palette) =>
     },
     rowDesc: {
       fontSize: 12,
+    },
+    templateLink: {
+      color: c.accent,
+      fontWeight: '600',
     },
     glyph: {
       width: 38,

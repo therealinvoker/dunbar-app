@@ -30,7 +30,16 @@ const contactsState = { status: 'idle', fraction: 0, imported: 0, unavailable: f
 jest.mock('@/lib/scoring', () => ({
   startContactsImport: (...args: unknown[]) => mockStartContactsImport(...args),
   useContactsImport: () => contactsState,
+  rescoreInBackground: jest.fn(),
 }));
+
+// Spreadsheet import reuses the shared on-device file importer + resort notifier; stub both so the
+// merged Spreadsheet row can be exercised without touching the real DocumentPicker / DB.
+const mockImportFromFile = jest.fn();
+jest.mock('@/lib/import-file', () => ({
+  importFromFile: (...args: unknown[]) => mockImportFromFile(...args),
+}));
+jest.mock('@/lib/circle-resort', () => ({ notifyImportComplete: jest.fn() }));
 
 jest.mock('@/hooks/use-success-toast', () => ({ showSuccessToast: jest.fn() }));
 
@@ -75,6 +84,8 @@ describe('ConnectSources', () => {
     mockReplace.mockClear();
     mockStartMetaImport.mockClear();
     mockStartContactsImport.mockClear();
+    mockImportFromFile.mockClear();
+    mockImportFromFile.mockResolvedValue({ canceled: true, count: 0 });
     mockEntry = undefined;
     jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined as never);
   });
@@ -165,6 +176,39 @@ describe('ConnectSources', () => {
     });
   });
 
+  it('should render the merged Spreadsheet import source', () => {
+    const tree = render(<ConnectSources />);
+    const json = JSON.stringify(tree.toJSON());
+
+    expect(json).toContain('Spreadsheet');
+    expect(json).toContain('Upload XLS, CSV, or Google Sheets');
+  });
+
+  it('should open the hosted spreadsheet template when the template link is tapped', () => {
+    const tree = render(<ConnectSources />);
+    const link = tree.root.find(
+      (node) =>
+        node.props.accessibilityRole === 'link' &&
+        node.props.accessibilityLabel === 'Get our spreadsheet template',
+    );
+
+    act(() => {
+      link.props.onPress();
+    });
+
+    expect(Linking.openURL).toHaveBeenCalledWith('https://thedunbar.app/spreadsheet-template.csv');
+  });
+
+  it('should reuse the existing file importer when the Spreadsheet Import button is pressed', async () => {
+    const tree = render(<ConnectSources />);
+
+    await act(async () => {
+      button(tree, 'Import a spreadsheet').props.onPress();
+    });
+
+    expect(mockImportFromFile).toHaveBeenCalledTimes(1);
+  });
+
   it('should expose accessible action buttons with roles and labels (a11y)', () => {
     const tree = render(<ConnectSources />);
 
@@ -175,6 +219,7 @@ describe('ConnectSources', () => {
       'Import your Facebook ZIP',
       'Sync your contacts',
       'Set up calendar connections',
+      'Import a spreadsheet',
     ]) {
       const b = button(tree, label);
       expect(b.props.accessibilityRole).toBe('button');
