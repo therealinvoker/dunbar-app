@@ -985,7 +985,16 @@ export default function Today() {
               <Body style={styles.webNavLabel}>‹</Body>
             </Pressable>
 
-            <View style={styles.webCard}>{currentItem ? renderCardContent(currentItem) : null}</View>
+            {/* Key by the current deck item so React REMOUNTS a fresh card when
+                the shown person changes (advance / backfill / dot jump). Without
+                this, the single reused card instance keeps the handled person's
+                faded-out `celebrating` animation state (opacity 0), so the next
+                backfilled person would render invisible — the "carousel doesn't
+                backfill" bug. Native is unaffected: each deck item has its own
+                keyed pager page. */}
+            <View key={currentItem?.key ?? 'empty'} style={styles.webCard}>
+              {currentItem ? renderCardContent(currentItem) : null}
+            </View>
 
             <Pressable
               onPress={nextDisabled ? undefined : handleNext}

@@ -24,18 +24,34 @@ jest.mock('@/components/TodayConnectCard', () => {
   const TodayConnectCard = ({
     person,
     birthdayToday,
+    onReached,
+    onSkip,
   }: {
     person: { id: string; name: string };
     birthdayToday?: boolean;
-  }) =>
-    React.createElement(RN.View, {
+    onReached?: (channel: string) => void;
+    onSkip?: () => void;
+  }) => {
+    // Capture the person id at MOUNT time. If React reuses this instance across
+    // different people (a missing key), this ref keeps the ORIGINAL id while the
+    // testID reflects the new person — how the web carousel's "stuck faded card"
+    // reuse bug is detected. A proper key remounts the card, so it matches.
+    const mountedId = React.useRef(person.id);
+    return React.createElement(RN.View, {
       testID: `connect-card-${person.id}`,
       accessibilityLabel: person.name,
       // Surface the birthday-card flag so the deck test can assert a birthday
       // person renders as a leading birthday card (the real pill lives in the
       // component's own test).
       accessibilityState: birthdayToday ? { selected: true } : undefined,
+      // The id this instance FIRST mounted with (see `mountedId`).
+      accessibilityHint: mountedId.current,
+      // Expose the deck's reach-out / skip callbacks so tests can simulate the
+      // user handling the shown card (the real card wires these to buttons).
+      onReached,
+      onSkip,
     });
+  };
   TodayConnectCard.displayName = 'TodayConnectCard';
   return { CELEBRATE_HOLD_MS: 1000, CELEBRATE_FADE_MS: 320, TodayConnectCard };
 });
@@ -942,6 +958,133 @@ describe('Today ▸ desktop web (Prev/Next carousel)', () => {
 
     // Typing in an input must not hijack the carousel: still on the caught-up card.
     expect(caughtUp).toBeDefined();
+  });
+
+  /** Two overdue daily nudges A, B → deck [A, B, caught-up, …]. */
+  const seedTwoNudges = () => {
+    const a = makePerson('a', 'Alpha', {
+      circle: 'inner',
+      intervalDays: 7,
+      lastContactDays: 20,
+      lastContactAt: Date.now() - 20 * DAY_MS,
+      rhythmProgress: 1,
+    });
+    const b = makePerson('b', 'Bravo', {
+      circle: 'inner',
+      intervalDays: 7,
+      lastContactDays: 20,
+      lastContactAt: Date.now() - 20 * DAY_MS,
+      rhythmProgress: 1,
+    });
+    mockNudges = [a, b];
+    mockPeople = [a, b];
+  };
+
+  /** The mocked card exposing the deck's reach-out/skip handlers for id. */
+  const cardFor = (tree: TestRenderer.ReactTestRenderer, id: string) =>
+    tree.root
+      .findAll((n) => n.props.testID === `connect-card-${id}`)
+      .find((n) => typeof n.props.onSkip === 'function' || typeof n.props.onReached === 'function');
+
+  const shownPersonId = (tree: TestRenderer.ReactTestRenderer): string | undefined =>
+    collectMarkers(tree).find((m) => m.type === 'person')?.id;
+
+  it('should advance to the next person when the shown card is skipped', () => {
+    seedTwoNudges();
+
+    const tree = render();
+
+    expect(shownPersonId(tree)).toBe('a');
+
+    act(() => {
+      cardFor(tree, 'a')?.props.onSkip();
+    });
+
+    // Skipping A removes it from the deck; the carousel must backfill to B, not
+    // strand on the now-removed A.
+    expect(shownPersonId(tree)).toBe('b');
+  });
+
+  it('should REMOUNT a fresh card when it backfills the next person (no stuck fade)', () => {
+    seedTwoNudges();
+
+    const tree = render();
+
+    act(() => {
+      cardFor(tree, 'a')?.props.onSkip();
+    });
+
+    // The backfilled card must be a freshly mounted instance for B — not the
+    // reused A instance (which would keep A's faded-out celebrate opacity and
+    // render the "backfilled" person invisible). The mock records the id it
+    // mounted with in `accessibilityHint`; a reused instance would still read 'a'.
+    const cardB = tree.root.findAll((n) => n.props.testID === 'connect-card-b')[0];
+
+    expect(cardB?.props.accessibilityHint).toBe('b');
+  });
+
+  it('should advance to the next person after the shown card is reached out to (fade completes)', () => {
+    jest.useFakeTimers();
+    try {
+      seedTwoNudges();
+
+      const tree = render();
+
+      expect(shownPersonId(tree)).toBe('a');
+
+      act(() => {
+        cardFor(tree, 'a')?.props.onReached('text');
+      });
+      // Let the "Reached out ✓" hold + fade elapse; the deck then retires A.
+      act(() => {
+        jest.advanceTimersByTime(1000 + 320 + 20);
+      });
+
+      // The carousel must move to B rather than sitting on the faded/removed A.
+      expect(shownPersonId(tree)).toBe('b');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('should backfill from the reconnect feed when the last daily card is handled', () => {
+    const a = makePerson('a', 'Alpha', {
+      circle: 'inner',
+      intervalDays: 7,
+      lastContactDays: 20,
+      lastContactAt: Date.now() - 20 * DAY_MS,
+      rhythmProgress: 1,
+    });
+    const feed = Array.from({ length: 3 }, (_, i) =>
+      makePerson(`feed-${i}`, `Feed ${i}`, {
+        circle: 'friends',
+        intervalDays: 14,
+        lastContactDays: 40 + i,
+        lastContactAt: Date.now() - (40 + i) * DAY_MS,
+        rhythmProgress: 1,
+      }),
+    );
+    mockNudges = [a];
+    mockPeople = [a, ...feed];
+
+    const tree = render();
+
+    expect(shownPersonId(tree)).toBe('a');
+
+    // Advance to the caught-up card, then into the first reconnect card, then
+    // handle it — the carousel must roll on to the next reconnect person.
+    press(findByTestID(tree, 'today-next'));
+    press(findByTestID(tree, 'today-next'));
+    const firstFeedId = shownPersonId(tree);
+
+    act(() => {
+      cardFor(tree, firstFeedId!)?.props.onSkip();
+    });
+
+    const nextFeedId = shownPersonId(tree);
+
+    expect(nextFeedId).toBeDefined();
+    expect(nextFeedId).not.toBe(firstFeedId);
   });
 
   it('should jump the carousel to a deep-linked feed person, growing the lazy feed', () => {
