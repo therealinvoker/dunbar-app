@@ -94,6 +94,13 @@ jest.mock('@/lib/notifications', () => ({ syncDailyNudgeFromSettings: jest.fn() 
 jest.mock('@/hooks/use-dunbar-data', () => ({ useSetting: () => undefined }));
 jest.mock('@/hooks/use-success-toast', () => ({ showSuccessToast: jest.fn() }));
 
+// Desktop handoff bridge: capture the guest→host "open Connect & Sync overlay" request so the
+// first-run desktop reroute can be asserted without a real Electron shell / window global.
+const mockRequestOpenConnectSync = jest.fn();
+jest.mock('@/components/DesktopNavBridge', () => ({
+  requestOpenConnectSync: (...args: unknown[]) => mockRequestOpenConnectSync(...args),
+}));
+
 // Overlay menus are irrelevant to these assertions; render nothing.
 jest.mock('@/components/CalendarConnectedMenu', () => ({ CalendarConnectedMenu: () => null }));
 jest.mock('@/components/DisconnectCalendarDialog', () => ({ DisconnectCalendarDialog: () => null }));
@@ -151,6 +158,7 @@ describe('ConnectSources', () => {
     mockImportFromFile.mockResolvedValue({ canceled: true, count: 0 });
     mockSetStringAsync.mockClear();
     mockSetSetting.mockClear();
+    mockRequestOpenConnectSync.mockClear();
     mockEntry = undefined;
     setPlatform('ios');
     jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined as never);
@@ -503,6 +511,33 @@ describe('ConnectSources', () => {
     const afterImport = JSON.stringify(tree.toJSON());
 
     expect(afterImport).not.toContain('Your circles are ready');
+  });
+
+  it('should hand off to the desktop Connect & Sync overlay and complete onboarding on first-run desktop', () => {
+    setPlatform('web');
+    mockEntry = 'onboarding';
+
+    render(<ConnectSources />);
+
+    expect(mockRequestOpenConnectSync).toHaveBeenCalledTimes(1);
+    expect(mockSetSetting).toHaveBeenCalledWith('onboarding_complete', '1');
+  });
+
+  it('should NOT hand off to the desktop overlay during native first-run onboarding', () => {
+    mockEntry = 'onboarding';
+
+    render(<ConnectSources />);
+
+    expect(mockRequestOpenConnectSync).not.toHaveBeenCalled();
+  });
+
+  it('should NOT hand off to the desktop overlay when opened from Settings on desktop', () => {
+    setPlatform('web');
+    mockEntry = 'settings';
+
+    render(<ConnectSources />);
+
+    expect(mockRequestOpenConnectSync).not.toHaveBeenCalled();
   });
 
   it('should not reveal the first-run CTA nor complete onboarding when importing from Settings', async () => {

@@ -9,6 +9,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Button } from '@/components/Button';
 import { CalendarConnectedMenu } from '@/components/CalendarConnectedMenu';
 import { Card } from '@/components/Card';
+import { requestOpenConnectSync } from '@/components/DesktopNavBridge';
 import { DisconnectCalendarDialog } from '@/components/DisconnectCalendarDialog';
 import { Screen } from '@/components/Screen';
 import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
@@ -137,6 +138,21 @@ export default function ConnectSources() {
     void syncDailyNudgeFromSettings();
     router.replace('/(tabs)/circles');
   };
+
+  // DESKTOP (Electron web) onboarding handoff. On desktop, onboarding page 3 does NOT drive this RN
+  // connect hub — it hands off to the desktop shell's native "Connect & Sync" overlay ("Import from
+  // this Mac"), the SAME surface Settings ▸ Connect sources opens. On first-run mount we bump the
+  // guest→host bridge counter once so the shell reveals its overlay layered over this screen, and we
+  // persist `onboarding_complete` so the shell's post-import "Continue" (which navigates the app view
+  // to Circles) lands the user as a returning user on the next app-view load. Native mobile
+  // onboarding is untouched (gated on `isWeb`), and Settings entries on web never reach here (they
+  // call the bridge directly), so this is scoped strictly to first-run desktop onboarding.
+  useEffect(() => {
+    if (!isWeb || !isFirstRun) return;
+    requestOpenConnectSync();
+    void setSetting('onboarding_complete', '1');
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- run once on mount for the desktop handoff
+  }, []);
 
   // Meta archive import runs off the press handler with progress in a shared store; reflect it on
   // the matching row and toast once on a running→done transition.
