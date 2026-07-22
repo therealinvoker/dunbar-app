@@ -196,8 +196,13 @@ export function CirclesBoard({
                 handleDrop(key);
               }}
               style={{
+                // Columns fill the available width evenly (responsive), but never
+                // squeeze below a comfortable floor — wide enough for a typical
+                // first + last name and the last-contact subtitle to fit without
+                // heavy truncation. Below this the row overflows into a horizontal
+                // scroll instead of pinning the cards narrow.
                 flex: '1 1 0',
-                minWidth: 210,
+                minWidth: 288,
                 display: 'flex',
                 flexDirection: 'column',
                 background: c.surfaceAlt,
@@ -443,10 +448,24 @@ function BoardCard({
         </span>
       ) : null}
 
-      {/* Hover / focus-revealed actions (hidden via HOVER_CSS until then). */}
+      {/* Hover / focus-revealed actions (hidden via HOVER_CSS until then).
+          Absolutely positioned so they DON'T reserve inline width while hidden —
+          that reclaimed space goes to the name / last-contact line. On hover they
+          fade in as a small pill anchored to the card's right edge. */}
       <span
         className="dbc-actions"
-        style={{ display: 'flex', alignItems: 'center', gap: 4, marginLeft: 4 }}>
+        style={{
+          position: 'absolute',
+          top: '50%',
+          right: 10,
+          transform: 'translateY(-50%)',
+          display: 'flex',
+          alignItems: 'center',
+          gap: 4,
+          padding: 3,
+          borderRadius: 10,
+          background: c.surface,
+        }}>
         <button
           type="button"
           aria-label={`Message ${person.name}`}
