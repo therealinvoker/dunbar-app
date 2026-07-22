@@ -2,6 +2,8 @@ import { router, usePathname } from 'expo-router';
 import { useEffect } from 'react';
 import { Platform } from 'react-native';
 
+import { importCsvText } from '@/lib/messages-handoff';
+
 type NavigateArg = Parameters<typeof router.navigate>[0];
 
 /**
@@ -48,6 +50,21 @@ export function DesktopNavBridge() {
     if (Platform.OS !== 'web' || typeof window === 'undefined') return;
     (window as unknown as { __dunbarPathname?: string }).__dunbarPathname = pathname;
   }, [pathname]);
+
+  // Guest→host import bridge: the desktop shell reads this Mac's sources directly (via dunbar-helper)
+  // and hands the resulting CSV text here to import it into THIS app's DB — the desktop equivalent of
+  // scanning a QR on a phone. The shell awaits the returned promise (via webview executeJavaScript)
+  // to show a count. Reuses the exact CSV import pipeline (importCsvText); no forked merge logic.
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+    const w = window as unknown as {
+      __dunbarImportCsv?: (text: string) => Promise<{ added: number; updated: number }>;
+    };
+    w.__dunbarImportCsv = (text: string) => importCsvText(text);
+    return () => {
+      delete w.__dunbarImportCsv;
+    };
+  }, []);
 
   return null;
 }

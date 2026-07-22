@@ -9,6 +9,12 @@ jest.mock('expo-router', () => ({
   usePathname: () => '/(tabs)/circles',
 }));
 
+// Keep the bridge test isolated from the repository/SQLite import chain that messages-handoff pulls
+// in — the bridge only wires it up on web, which this native-target test never exercises.
+jest.mock('@/lib/messages-handoff', () => ({
+  importCsvText: jest.fn(() => Promise.resolve({ added: 0, updated: 0 })),
+}));
+
 describe('DesktopNavBridge', () => {
   it('should render nothing on native (no-op bridge)', () => {
     let tree!: TestRenderer.ReactTestRenderer;
