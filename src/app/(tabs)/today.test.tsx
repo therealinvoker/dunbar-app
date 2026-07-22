@@ -695,18 +695,67 @@ function liftedSurfaceCount(tree: TestRenderer.ReactTestRenderer): number {
   }).length;
 }
 
-/** Web (scroll) analogue of the caught-up card's primary CTA (no "swipe"). */
+/** Web analogue of the caught-up card's primary CTA (no "swipe"). */
 const WEB_ADVANCE_CTA_LABEL = 'Find more friends to connect with';
 
-describe('Today ▸ desktop web (vertical scroll)', () => {
+/**
+ * Collect the WEB carousel's clickable position dots (testID `web-pager-dot` /
+ * `web-pager-dot-active`) in render order, exposing each dot's instance so a test
+ * can click it. These are distinct from the NATIVE `PagerDot` component's
+ * `pager-dot*` testIDs, which must NOT appear on web.
+ */
+function collectWebDots(
+  tree: TestRenderer.ReactTestRenderer,
+): { active: boolean; node: TestRenderer.ReactTestInstance }[] {
+  return tree.root
+    .findAll(
+      (n) =>
+        typeof n.props.testID === 'string' &&
+        n.props.testID.startsWith('web-pager-dot') &&
+        // The Pressable forwards its testID to the underlying host View too, so
+        // match only the composite (the one carrying the `onPress`) to avoid
+        // double-counting each dot.
+        typeof n.props.onPress === 'function',
+    )
+    .map((node) => ({ active: node.props.testID === 'web-pager-dot-active', node }));
+}
+
+/** The single control matching `testID` (Prev/Next nav buttons). */
+function findByTestID(
+  tree: TestRenderer.ReactTestRenderer,
+  testID: string,
+): TestRenderer.ReactTestInstance | undefined {
+  return tree.root.findAll((n) => n.props.testID === testID)[0];
+}
+
+/** Invoke a node's `onPress` inside `act` (no-op when disabled → onPress absent). */
+function press(node: TestRenderer.ReactTestInstance | undefined): void {
+  act(() => {
+    node?.props.onPress?.();
+  });
+}
+
+describe('Today ▸ desktop web (Prev/Next carousel)', () => {
   // The web branch is guarded by `Platform.OS === 'web'` and the component reads
   // it at render time, so flip the singleton for this block and restore after.
+  // The arrow-key effect binds to `document`, absent in the node test env, so
+  // stub a minimal one that captures the keydown handler for the arrow-key test.
   const originalOS = Platform.OS;
+  let keydownHandler: ((e: { key: string; preventDefault: () => void; target: unknown }) => void) | undefined;
   beforeAll(() => {
     Platform.OS = 'web';
+    (globalThis as { document?: unknown }).document = {
+      addEventListener: (type: string, cb: typeof keydownHandler) => {
+        if (type === 'keydown') keydownHandler = cb;
+      },
+      removeEventListener: () => {
+        keydownHandler = undefined;
+      },
+    };
   });
   afterAll(() => {
     Platform.OS = originalOS;
+    delete (globalThis as { document?: unknown }).document;
   });
   afterEach(() => {
     mockStartAssistant.mockClear();
@@ -714,8 +763,14 @@ describe('Today ▸ desktop web (vertical scroll)', () => {
     mockPeople = [];
     mockSettings = {};
     mockSearchParams = {};
+    keydownHandler = undefined;
   });
 
+  /**
+   * Empty daily run + two eligible reconnect people. The eligible feed (2) is
+   * below the initial batch, so the feed is exhausted and the deck is
+   * [caught-up, high, satisfied, end] — a bounded carousel to page through.
+   */
   const seedFeed = () => {
     mockNudges = [];
     mockPeople = [
@@ -738,30 +793,45 @@ describe('Today ▸ desktop web (vertical scroll)', () => {
     ];
   };
 
-  it('should drop the pager dots (position is implicit in a scroll)', () => {
+  it('should NOT render the native PagerDot strip on web', () => {
     seedFeed();
 
     const tree = render();
 
-    const dots = collectDots(tree);
+    const nativeDots = collectDots(tree);
 
-    expect(dots).toHaveLength(0);
+    expect(nativeDots).toHaveLength(0);
   });
 
-  it('should preserve the deck order: caught-up first, then the reconnect feed', () => {
+  it('should render a clickable web dots strip with exactly one active dot', () => {
+    seedFeed();
+
+    const tree = render();
+
+    const webDots = collectWebDots(tree);
+    const activeCount = webDots.filter((d) => d.active).length;
+
+    expect(webDots.length).toBeGreaterThan(1);
+    expect(activeCount).toBe(1);
+  });
+
+  it('should show ONE deck item at a time, starting on the caught-up card', () => {
     seedFeed();
 
     const tree = render();
 
     const markers = collectMarkers(tree);
-    const caughtUpIndex = markers.findIndex((m) => m.type === 'caughtUp');
-    const highIndex = markers.findIndex((m) => m.type === 'person' && m.id === 'high');
+    const caughtUp = markers.find((m) => m.type === 'caughtUp');
+    const high = markers.find((m) => m.type === 'person' && m.id === 'high');
 
-    expect(caughtUpIndex).toBe(0);
-    expect(highIndex).toBeGreaterThan(caughtUpIndex);
+    // Only the current (first) item mounts — the caught-up card — not the whole
+    // deck (unlike the rejected vertical-scroll stream).
+    expect(caughtUp).toBeDefined();
+    expect(high).toBeUndefined();
+    expect(markers).toHaveLength(1);
   });
 
-  it('should render the scroll (not swipe) primary CTA plus the assistant CTA', () => {
+  it('should render the carousel (not swipe) primary CTA plus the assistant CTA', () => {
     seedFeed();
 
     const tree = render();
@@ -775,22 +845,106 @@ describe('Today ▸ desktop web (vertical scroll)', () => {
     expect(assistantButton).toBeDefined();
   });
 
-  it('should mount all loaded cards (no swipe render-window virtualization)', () => {
+  it('should disable Prev on the first item and enable Next', () => {
     seedFeed();
 
     const tree = render();
 
-    const markers = collectMarkers(tree);
-    const high = markers.find((m) => m.type === 'person' && m.id === 'high');
-    const satisfied = markers.find((m) => m.type === 'person' && m.id === 'satisfied');
+    const prev = findByTestID(tree, 'today-prev');
+    const next = findByTestID(tree, 'today-next');
 
-    // On native only the cards within the render window mount; the web scroll
-    // mounts the whole loaded slice, so both reconnect people are present.
-    expect(high).toBeDefined();
-    expect(satisfied).toBeDefined();
+    expect(prev?.props.accessibilityState.disabled).toBe(true);
+    expect(next?.props.accessibilityState.disabled).toBe(false);
   });
 
-  it('should grow the lazy feed to mount a deep-linked person beyond the initial slice', () => {
+  it('should disable Next on the last item (feed exhausted)', () => {
+    seedFeed();
+
+    const tree = render();
+
+    // Deck is [caught-up, high, satisfied, end]: advance to the end card.
+    press(findByTestID(tree, 'today-next'));
+    press(findByTestID(tree, 'today-next'));
+    press(findByTestID(tree, 'today-next'));
+
+    const prev = findByTestID(tree, 'today-prev');
+    const next = findByTestID(tree, 'today-next');
+
+    expect(next?.props.accessibilityState.disabled).toBe(true);
+    expect(prev?.props.accessibilityState.disabled).toBe(false);
+  });
+
+  it('should advance into the reconnect feed via the Next button', () => {
+    seedFeed();
+
+    const tree = render();
+
+    press(findByTestID(tree, 'today-next'));
+
+    const markers = collectMarkers(tree);
+    const high = markers.find((m) => m.type === 'person' && m.id === 'high');
+    const caughtUp = markers.find((m) => m.type === 'caughtUp');
+
+    // Next moves off the caught-up card to the first reconnect card.
+    expect(high).toBeDefined();
+    expect(caughtUp).toBeUndefined();
+  });
+
+  it('should jump to an item when its dot is clicked', () => {
+    seedFeed();
+
+    const tree = render();
+
+    // Dots map 1:1 here (small deck); slot 1 represents the first reconnect card.
+    const webDots = collectWebDots(tree);
+    press(webDots[1]?.node);
+
+    const markers = collectMarkers(tree);
+    const high = markers.find((m) => m.type === 'person' && m.id === 'high');
+
+    expect(high).toBeDefined();
+  });
+
+  it('should navigate with the Right arrow key', () => {
+    seedFeed();
+
+    const tree = render();
+
+    // The web branch registered a keydown handler on the stubbed document.
+    expect(keydownHandler).toBeDefined();
+    act(() => {
+      keydownHandler?.({ key: 'ArrowRight', preventDefault: () => {}, target: null });
+    });
+
+    const markers = collectMarkers(tree);
+    const high = markers.find((m) => m.type === 'person' && m.id === 'high');
+    const caughtUp = markers.find((m) => m.type === 'caughtUp');
+
+    expect(high).toBeDefined();
+    expect(caughtUp).toBeUndefined();
+  });
+
+  it('should NOT navigate on arrow keys while focus is in a text input', () => {
+    seedFeed();
+
+    const tree = render();
+
+    act(() => {
+      keydownHandler?.({
+        key: 'ArrowRight',
+        preventDefault: () => {},
+        target: { tagName: 'INPUT' },
+      });
+    });
+
+    const markers = collectMarkers(tree);
+    const caughtUp = markers.find((m) => m.type === 'caughtUp');
+
+    // Typing in an input must not hijack the carousel: still on the caught-up card.
+    expect(caughtUp).toBeDefined();
+  });
+
+  it('should jump the carousel to a deep-linked feed person, growing the lazy feed', () => {
     const feed = Array.from({ length: 20 }, (_, i) =>
       makePerson(`feed-${i}`, `Feed Person ${i}`, {
         circle: 'friends',
@@ -810,8 +964,9 @@ describe('Today ▸ desktop web (vertical scroll)', () => {
     const target = markers.find((m) => m.type === 'person' && m.id === 'feed-15');
 
     // 'feed-15' sits past the first lazy batch; the focus effect must extend the
-    // feed so the target card mounts in the scroll.
+    // feed and jump the carousel so that single card is the one on screen.
     expect(target).toBeDefined();
+    expect(markers).toHaveLength(1);
   });
 });
 
