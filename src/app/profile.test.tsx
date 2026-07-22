@@ -3,6 +3,8 @@ import { Platform } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
+import type { Person } from '@/data/types';
+
 import Profile from './profile';
 
 // On web the screen wraps its content in a desktop-only `SidePanel`, whose
@@ -11,6 +13,39 @@ import Profile from './profile';
 jest.mock('@/components/SidePanel', () => ({
   SidePanel: ({ children }: { children: React.ReactNode }) => children,
 }));
+
+// The web branch offers a person picker to link yourself from imported people.
+// Stub it to capture the props it receives (so tests can assert it opens and
+// drive its onSelect) without rendering the real searchable list.
+const mockPeoplePicker = jest.fn();
+jest.mock('@/components/PeoplePicker', () => ({
+  PeoplePicker: (props: Record<string, unknown>) => {
+    mockPeoplePicker(props);
+    return null;
+  },
+}));
+
+// The user's imported people, read by the web branch (empty ⇒ guidance fallback).
+const mockPeopleList: Person[] = [];
+jest.mock('@/hooks/use-dunbar-data', () => ({ usePeople: () => mockPeopleList }));
+
+const makePerson = (over: Partial<Person> & Pick<Person, 'id' | 'name'>): Person =>
+  ({
+    initials: over.name.slice(0, 1),
+    circle: 'inner',
+    cadence: 'monthly',
+    channelLabel: '',
+    lastContactDays: 0,
+    lastContactAt: 0,
+    hasRealContact: false,
+    rhythmProgress: 0,
+    touchpoints: [],
+    reps: { texts: 0, calls: 0, inPerson: 0 },
+    ...over,
+  }) as Person;
+
+const lastPickerProps = (): Record<string, unknown> =>
+  mockPeoplePicker.mock.calls.at(-1)?.[0] ?? {};
 
 // Theme + repository reach through to the SQLite-backed db, which has no native
 // binding under Jest. Stub it to the no-db path (built-in theme/colors).
@@ -64,6 +99,7 @@ jest.mock('@/hooks/use-user-display-name', () => ({
 
 const mockProfile = { phone: '', email: '', mailingAddress: '', birthday: '', image: '' };
 const mockLinkMyContactCard = jest.fn();
+const mockLinkProfileFromPerson = jest.fn();
 const mockUnlinkMyContactCard = jest.fn();
 jest.mock('@/hooks/use-user-profile', () => ({
   useUserProfile: () => ({
@@ -76,6 +112,7 @@ jest.mock('@/hooks/use-user-profile', () => ({
   }),
   getUserProfile: () => mockProfile,
   linkMyContactCard: (...args: unknown[]) => mockLinkMyContactCard(...args),
+  linkProfileFromPerson: (...args: unknown[]) => mockLinkProfileFromPerson(...args),
   unlinkMyContactCard: (...args: unknown[]) => mockUnlinkMyContactCard(...args),
 }));
 
@@ -128,8 +165,11 @@ beforeEach(() => {
   mockLinked.contactId = '';
   mockLinked.notFound = false;
   mockLinkMyContactCard.mockReset();
+  mockLinkProfileFromPerson.mockReset();
   mockUnlinkMyContactCard.mockReset();
   mockShowSuccessToast.mockReset();
+  mockPeoplePicker.mockClear();
+  mockPeopleList.length = 0;
   mockMint.mockClear();
   mockSmsAvailable.mockReset().mockResolvedValue(true);
   mockSendSMS.mockReset().mockResolvedValue({ result: 'sent' });
@@ -162,7 +202,7 @@ describe('Profile modal', () => {
     expect(link.props.accessibilityRole).toBe('button');
   });
 
-  it('should call the profile-aware link flow when the Link row is tapped', async () => {
+  it('should call the OS-picker link flow (and NOT open the web person picker) on native', async () => {
     mockLinkMyContactCard.mockResolvedValue({ status: 'cancelled' });
     const tree = render();
 
@@ -171,9 +211,56 @@ describe('Profile modal', () => {
     });
 
     expect(mockLinkMyContactCard).toHaveBeenCalledTimes(1);
+    // Native renders content directly (no SidePanel/PeoplePicker), so the web
+    // person picker is never mounted.
+    expect(mockPeoplePicker).not.toHaveBeenCalled();
   });
 
-  it('should surface a guidance toast instead of no-opping when tapped on desktop web', async () => {
+  it('should open the imported-people picker (not the OS flow) when tapped on desktop web', async () => {
+    const originalOS = Platform.OS;
+    Platform.OS = 'web';
+    mockPeopleList.push(makePerson({ id: 'p1', name: 'Sam Self' }));
+    const tree = render();
+
+    await act(async () => {
+      buttonByLabel(tree, 'Link my contact card').props.onPress();
+    });
+
+    const pickerProps = lastPickerProps();
+
+    expect(pickerProps.visible).toBe(true);
+    expect(mockLinkMyContactCard).not.toHaveBeenCalled();
+    expect(mockShowSuccessToast).not.toHaveBeenCalled();
+
+    Platform.OS = originalOS;
+  });
+
+  it('should fill the profile from the picked person and confirm on desktop web', async () => {
+    const originalOS = Platform.OS;
+    Platform.OS = 'web';
+    const chosen = makePerson({ id: 'p2', name: 'Sam Self', phone: '+1 604 555 0100' });
+    mockPeopleList.push(chosen);
+    const tree = render();
+
+    await act(async () => {
+      buttonByLabel(tree, 'Link my contact card').props.onPress();
+    });
+
+    const onSelect = lastPickerProps().onSelect as (p: Person) => void;
+    act(() => {
+      onSelect(chosen);
+    });
+
+    const toastMessage = mockShowSuccessToast.mock.calls[0][0];
+
+    expect(mockLinkProfileFromPerson).toHaveBeenCalledWith(chosen);
+    expect(toastMessage).toBe('Contact card linked');
+    expect(mockLinkMyContactCard).not.toHaveBeenCalled();
+
+    Platform.OS = originalOS;
+  });
+
+  it('should fall back to guidance when tapped on desktop web with no imported people', async () => {
     const originalOS = Platform.OS;
     Platform.OS = 'web';
     const tree = render();
@@ -183,9 +270,12 @@ describe('Profile modal', () => {
     });
 
     const toastMessage = mockShowSuccessToast.mock.calls[0][0];
+    const pickerProps = lastPickerProps();
 
+    expect(toastMessage).toContain('import');
+    expect(pickerProps.visible).toBe(false);
     expect(mockLinkMyContactCard).not.toHaveBeenCalled();
-    expect(toastMessage).toContain('mobile app');
+    expect(mockLinkProfileFromPerson).not.toHaveBeenCalled();
 
     Platform.OS = originalOS;
   });
