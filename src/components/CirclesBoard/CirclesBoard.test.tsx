@@ -278,6 +278,22 @@ describe('CirclesBoard (web)', () => {
     expect(lightCss).not.toContain('::-webkit-scrollbar');
   });
 
+  it('should theme both scroll axes in dark mode via the standard scrollbar-color property', () => {
+    const darkTree = renderWeb(makeProps({ isDark: true, colors: BrightDarkColors as Palette }));
+    const lightTree = renderWeb(makeProps({ isDark: false }));
+
+    const darkCss = ([] as unknown[]).concat(darkTree.root.findByType('style').props.children).join('');
+    const lightCss = ([] as unknown[]).concat(lightTree.root.findByType('style').props.children).join('');
+
+    // The standard `scrollbar-width`/`scrollbar-color` properties are honored by
+    // modern Chromium (the desktop shell) and apply to BOTH axes — so the
+    // horizontal column-row bar is themed, not just the vertical member lists.
+    // Token-driven (borderStrong thumb, transparent track), so it adapts.
+    expect(darkCss).toContain('scrollbar-width: thin');
+    expect(darkCss).toContain(`scrollbar-color: ${BrightDarkColors.borderStrong} transparent`);
+    expect(lightCss).not.toContain('scrollbar-color');
+  });
+
   it('should let a New-circle person be filed OUT to a real circle via the context menu', () => {
     const onMove = jest.fn();
     const tree = renderWeb(makeProps({ onMove }));

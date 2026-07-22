@@ -125,9 +125,10 @@ export function CirclesBoard({
       }}>
       {/* A tiny structural stylesheet (no theme colors) gives cards a grab/grabbing cursor so
           the drag affordance is obvious, plus a subtle menu-item hover wash.
-          In dark mode we also theme the WebKit scrollbars on the board's scroll containers
-          (`.dbc-scroll`) so they read as a thin, subtle dark scrollbar instead of the light/default
-          one that clashes with the dark surfaces. Light mode keeps the platform default. */}
+          In dark mode we also theme the scrollbars on the board's scroll containers
+          (`.dbc-scroll`) — both the vertical member lists AND the horizontal column row —
+          so they read as a thin, subtle dark scrollbar instead of the light/default one
+          that clashes with the dark surfaces. Light mode keeps the platform default. */}
       <style>{HOVER_CSS}{isDark ? darkScrollbarCss(c) : ''}</style>
 
       <div style={{ padding: '16px 20px 8px', display: 'flex', alignItems: 'center', gap: 12 }}>
@@ -756,16 +757,30 @@ const HOVER_CSS = `
 `;
 
 /**
- * Dark-mode WebKit scrollbar styling for the board's scroll containers
- * (the horizontal column row + each column's member list, both `.dbc-scroll`).
- * Thin and subtle: a transparent track and a rounded thumb built from the theme's
- * `borderStrong` / `muted` tokens (no magic hex), so it blends with the dark
- * surfaces instead of showing the bright default scrollbar. Applied ONLY in dark
- * mode; light mode keeps the platform default. Web-only (this file never renders
- * on native), so it can never affect the native swipe pager.
+ * Dark-mode scrollbar styling for the board's scroll containers (the horizontal
+ * column row + each column's member list, both `.dbc-scroll`). Thin and subtle:
+ * a transparent track and a rounded thumb built from the theme's `borderStrong` /
+ * `muted` tokens (no magic hex), so it blends with the dark surfaces instead of
+ * showing the bright default scrollbar.
+ *
+ * Two layers, mirroring the desktop shell's working `.overlay-body` treatment
+ * (`dunbar-desktop/renderer/styles.css`):
+ *  1. The STANDARD `scrollbar-width` / `scrollbar-color` properties — honored by
+ *     modern Chromium (the desktop Electron shell) and Firefox, and crucially
+ *     applied to BOTH axes, so the HORIZONTAL column-row bar is themed too (the
+ *     WebKit-only rules alone were leaving it as the light platform default).
+ *  2. The `::-webkit-scrollbar` pseudo-elements for older WebKit fallback.
+ *
+ * Applied ONLY in dark mode; light mode keeps the platform default. Web-only
+ * (this file never renders on native), so it can never affect the native swipe
+ * pager.
  */
 function darkScrollbarCss(c: CirclesBoardProps['colors']): string {
   return `
+.dbc-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: ${c.borderStrong} transparent;
+}
 .dbc-scroll::-webkit-scrollbar { width: 10px; height: 10px; }
 .dbc-scroll::-webkit-scrollbar-track { background: transparent; }
 .dbc-scroll::-webkit-scrollbar-thumb {
