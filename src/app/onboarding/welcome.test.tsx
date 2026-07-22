@@ -77,7 +77,8 @@ describe('Welcome', () => {
   it('should label the five circles from outer to inner, ending at the center You', () => {
     render();
 
-    const labels = (mockDiagram.props?.rings ?? []).map((ring: { label: string }) => ring.label);
+    const ringLabels = (mockDiagram.props?.rings ?? []).map((ring: { label: string }) => ring.label);
+    const labels = [...ringLabels, mockDiagram.props?.centerLabel];
 
     expect(labels).toEqual(['Acquaintances', 'Friends', 'Close', 'Inner', 'You']);
   });
