@@ -1,6 +1,7 @@
 /// <reference types="jest" />
 import {
   buildFullDbDeepLink,
+  computeDeviceSync,
   fetchFullDbBytes,
   FULL_DB_PATH,
   getDatabaseFilePath,
@@ -10,8 +11,10 @@ import {
   readDatabaseSnapshotBytes,
   readSuppressedIdentities,
   readSuppressedIdentitiesJson,
+  requestPeerConverge,
   snapshotDatabase,
 } from './db-handoff';
+import { SYNC_CONVERGE_PATH } from './full-db-wire';
 
 // Minimal in-memory filesystem so install/write/delete can be asserted; base64Sync is fixed so the
 // snapshot-read tests stay deterministic (QkFTRTY0 === base64 of the bytes "BASE64").
@@ -222,5 +225,60 @@ describe('db-handoff — full-DB ingest (pull a peer DB onto this device)', () =
     expect(result).toEqual({ bytes: 64 });
     expect(reload).toHaveBeenCalledTimes(1);
     expect(written && written.length).toBe(64);
+  });
+});
+
+describe('db-handoff — closed-loop convergence transport', () => {
+  const fetchMock = jest.fn();
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+    (globalThis as unknown as { fetch: typeof fetch }).fetch = fetchMock as unknown as typeof fetch;
+    delete (globalThis as { __dunbarSyncRemoteJson?: string }).__dunbarSyncRemoteJson;
+  });
+
+  it('should call the peer /sync-converge authed by the peer token, carrying the merger coords', async () => {
+    fetchMock.mockResolvedValue({ ok: true, status: 200 });
+
+    const ok = await requestPeerConverge(
+      { host: '10.0.0.9', port: 7000, token: 'peerTok' },
+      { host: '10.0.0.2', port: 5051, token: 'mergerTok' },
+    );
+    const calledUrl = fetchMock.mock.calls[0][0] as string;
+    const q = new URLSearchParams(calledUrl.split('?')[1]);
+
+    expect(ok).toBe(true);
+    expect(calledUrl.startsWith(`http://10.0.0.9:7000${SYNC_CONVERGE_PATH}?`)).toBe(true);
+    expect(q.get('token')).toBe('peerTok');
+    expect(q.get('host')).toBe('10.0.0.2');
+    expect(q.get('port')).toBe('5051');
+    expect(q.get('ctoken')).toBe('mergerTok');
+  });
+
+  it('should resolve false (never throw) when the peer is unreachable', async () => {
+    fetchMock.mockRejectedValue(new Error('ECONNREFUSED'));
+
+    const ok = await requestPeerConverge(
+      { host: 'h', port: 1, token: 'p' },
+      { host: 'h2', port: 2, token: 'm' },
+    );
+
+    expect(ok).toBe(false);
+  });
+
+  it('should merge an INJECTED remote snapshot without fetching (desktop-as-puller path)', async () => {
+    (globalThis as { __dunbarSyncRemoteJson?: string }).__dunbarSyncRemoteJson = JSON.stringify({
+      v: 1,
+      people: [],
+      suppressed: [],
+      touchpoints: [],
+      circles: [],
+      settings: [],
+    });
+
+    const { result } = await computeDeviceSync({ host: 'unused', port: 0, token: 'x' });
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(result.merged.people).toEqual([]);
   });
 });

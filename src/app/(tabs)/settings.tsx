@@ -705,6 +705,15 @@ export default function Settings() {
                           params: { entry: 'settings' },
                         }),
                     } as Row,
+                    // Two-way "Sync devices": combine this phone with your Mac over Wi-Fi
+                    // (non-destructive union). Native-only — the desktop uses its own Connect & Sync
+                    // overlay, so this row is hidden on web.
+                    {
+                      title: 'Sync devices',
+                      sub: 'Combine this phone and your Mac — nothing is deleted or duplicated',
+                      onPress: () => router.push('/sync-devices'),
+                      accessibilityLabel: 'Sync devices',
+                    } as Row,
                   ]),
               {
                 title: 'Email',

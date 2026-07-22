@@ -19,10 +19,16 @@ jest.mock('expo-router', () => ({
 const mockIngestFullDb = jest.fn().mockResolvedValue({ bytes: 10 });
 const mockComputeDeviceSync = jest.fn();
 const mockApplyDeviceSync = jest.fn();
+const mockStartFullDbServer = jest
+  .fn()
+  .mockResolvedValue({ host: '10.0.0.9', port: 6000, token: 'ptok', deepLink: null, stop: jest.fn() });
+const mockRequestPeerConverge = jest.fn().mockResolvedValue(true);
 jest.mock('@/lib/db-handoff', () => ({
   ingestFullDbFromLan: (...args: unknown[]) => mockIngestFullDb(...args),
   computeDeviceSync: (...args: unknown[]) => mockComputeDeviceSync(...args),
   applyDeviceSync: (...args: unknown[]) => mockApplyDeviceSync(...args),
+  startFullDbServer: (...args: unknown[]) => mockStartFullDbServer(...args),
+  requestPeerConverge: (...args: unknown[]) => mockRequestPeerConverge(...args),
 }));
 
 const emptyStats = {
@@ -81,6 +87,9 @@ describe('ImportFromMac route', () => {
     mockImportMessages.mockClear();
     mockComputeDeviceSync.mockReset();
     mockApplyDeviceSync.mockReset();
+    mockStartFullDbServer.mockClear();
+    mockRequestPeerConverge.mockClear();
+    mockRequestPeerConverge.mockResolvedValue(true);
     mockParams = {};
   });
 
@@ -133,6 +142,26 @@ describe('ImportFromMac route', () => {
     expect(mockApplyDeviceSync).toHaveBeenCalledWith(local, remote);
     const done = findButton(tree, /Done/i);
     expect(done).toBeDefined();
+  });
+
+  it('should close the loop after applying: serve the union and ask the peer to converge', async () => {
+    mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
+    mockComputeDeviceSync.mockResolvedValue({
+      result: { conflicts: [], stats: emptyStats },
+      local: { people: [] },
+      remote: { people: [] },
+    });
+    mockApplyDeviceSync.mockReturnValue({ stats: emptyStats });
+
+    await renderScreen();
+
+    // The scanner stands up its own LAN server (now serving the union) and calls the peer's
+    // /sync-converge with the desktop's coords + its own coords so BOTH devices converge.
+    expect(mockStartFullDbServer).toHaveBeenCalledTimes(1);
+    expect(mockRequestPeerConverge).toHaveBeenCalledWith(
+      { host: '10.0.0.2', port: '5555', token: 'tok' },
+      { host: '10.0.0.9', port: 6000, token: 'ptok' },
+    );
   });
 
   it('should show the circle resolver (and NOT apply) when a mode=syncdevices scan has conflicts', async () => {

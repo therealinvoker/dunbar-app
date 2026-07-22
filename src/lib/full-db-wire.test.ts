@@ -15,7 +15,10 @@ import {
   planLanResponse,
   serializeSuppressedIdentities,
   SUPPRESSED_PATH,
+  SYNC_CONVERGE_PATH,
   SYNC_SNAPSHOT_PATH,
+  buildConvergeUrl,
+  parseConvergeParams,
 } from './full-db-wire';
 
 /** Bytes beginning with the SQLite magic header. */
@@ -113,6 +116,42 @@ describe('full-db-wire — LAN request planning (fulldb + suppressed endpoints)'
 
     expect(snapshot).toEqual({ status: 200, kind: 'snapshot' });
     expect(badToken).toEqual({ status: 403, kind: 'none' });
+  });
+
+  it('should route the sync-converge endpoint under the same token', () => {
+    const converge = planLanResponse(raw(`GET ${SYNC_CONVERGE_PATH}?token=secret&host=h&port=1&ctoken=t HTTP/1.1`), 'secret');
+    const badToken = planLanResponse(raw(`GET ${SYNC_CONVERGE_PATH}?token=nope HTTP/1.1`), 'secret');
+
+    expect(converge).toEqual({ status: 200, kind: 'converge' });
+    expect(badToken).toEqual({ status: 403, kind: 'none' });
+  });
+});
+
+describe('full-db-wire — sync-converge coords', () => {
+  it('should build a converge URL authed by the peer token, carrying the merger coords', () => {
+    const url = buildConvergeUrl(
+      { host: '10.0.0.9', port: 7000, token: 'peerTok' },
+      { host: '10.0.0.2', port: 5051, token: 'mergerTok' },
+    );
+    const q = new URLSearchParams(url.split('?')[1]);
+
+    expect(url.startsWith(`http://10.0.0.9:7000${SYNC_CONVERGE_PATH}?`)).toBe(true);
+    expect(q.get('token')).toBe('peerTok');
+    expect(q.get('host')).toBe('10.0.0.2');
+    expect(q.get('port')).toBe('5051');
+    expect(q.get('ctoken')).toBe('mergerTok');
+  });
+
+  it('should parse the merger coords out of a converge request', () => {
+    const coords = parseConvergeParams(`GET ${SYNC_CONVERGE_PATH}?token=peerTok&host=10.0.0.2&port=5051&ctoken=mergerTok HTTP/1.1\r\n\r\n`);
+
+    expect(coords).toEqual({ host: '10.0.0.2', port: '5051', token: 'mergerTok' });
+  });
+
+  it('should return null when the converge request is missing coords', () => {
+    const coords = parseConvergeParams(`GET ${SYNC_CONVERGE_PATH}?token=peerTok&host=10.0.0.2 HTTP/1.1\r\n\r\n`);
+
+    expect(coords).toBeNull();
   });
 });
 

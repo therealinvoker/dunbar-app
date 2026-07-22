@@ -362,6 +362,22 @@ describe('mergeDatabases — touchpoints, circles, settings, convergence', () =>
     expect(settingByKey).toEqual({ theme: 'dark', hour: '9' });
   });
 
+  it('should converge the passive peer with no re-prompt after the merger pinned a circle', () => {
+    // The merger resolved a close/network conflict to `network` (now pinned). The passive peer still
+    // holds its OLD unlocked `close`. Re-merging the peer's old local against the merger's pinned union
+    // must land on `network` with ZERO open conflicts — the closed-loop second hop.
+    const peerOld = snapshot({ people: [person({ id: 'a', email: 'a@x.com', circle: 'close', circleLocked: 0 })] });
+    const mergerUnion = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', circle: 'network', circleLocked: 1 })],
+    });
+
+    const converged = mergeDatabases(peerOld, mergerUnion);
+
+    expect(converged.conflicts).toHaveLength(0);
+    expect(converged.merged.people[0].circle).toBe('network');
+    expect(converged.merged.people[0].circleLocked).toBe(1);
+  });
+
   it('should be idempotent and order-independent (convergence)', () => {
     const local = snapshot({
       people: [person({ id: 'a', email: 'a@x.com', circle: 'close' }), person({ id: 'b', phone: '+15550001111' })],

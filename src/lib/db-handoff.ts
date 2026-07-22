@@ -7,9 +7,11 @@ import type { FullDbServerHandle } from './full-db-server.native';
 import { mergeDatabases, type CircleResolution, type DbSnapshot, type MergeResult } from './db-merge';
 import {
   base64ToBytes,
+  buildConvergeUrl,
   buildFullDbDeepLink,
   buildFullDbUrl,
   buildSyncSnapshotUrl,
+  type ConvergeCoords,
   FULL_DB_PATH,
   looksLikeSqlite,
   serializeSuppressedIdentities,
@@ -157,7 +159,15 @@ export async function computeDeviceSync(
   params: { host: string; port: number | string; token: string },
   opts: { timeoutMs?: number } = {},
 ): Promise<{ result: MergeResult; remote: DbSnapshot; local: DbSnapshot }> {
-  const remote = await fetchRemoteSnapshot(params, opts.timeoutMs);
+  // DESKTOP-AS-PULLER: the Electron app view can't CORS-fetch the phone's LAN server, so the desktop's
+  // main process pulls the snapshot over Node and hands it to the app view on `__dunbarSyncRemoteJson`.
+  // When present we merge THAT instead of fetching. On the phone (native scan) it's absent, so we pull
+  // the peer directly as before.
+  const injected = (globalThis as { __dunbarSyncRemoteJson?: string }).__dunbarSyncRemoteJson;
+  const remote =
+    typeof injected === 'string' && injected.length > 0
+      ? parseSnapshotPayload(injected)
+      : await fetchRemoteSnapshot(params, opts.timeoutMs);
   const local = readLocalSnapshot();
   return { result: mergeDatabases(local, remote), remote, local };
 }
@@ -175,6 +185,76 @@ export function applyDeviceSync(
   const result = mergeDatabases(local, remote, resolution);
   applyMergedSnapshot(result.merged);
   return result;
+}
+
+/**
+ * Pull the union from the MERGER and apply it to THIS device — the passive-peer half of the
+ * closed-loop handshake. Called when the merger triggers our `/sync-converge`. Re-merges (rather than
+ * blind-replaces) so it stays non-destructive even against concurrent local edits; because the merger
+ * pinned every resolved circle (`circleLocked=1`), this second pass has NO open conflicts (the pinned
+ * side auto-wins), so it applies without asking. Idempotent: re-running lands on the same union.
+ */
+export async function convergeFromMerger(
+  merger: ConvergeCoords,
+  opts: { timeoutMs?: number } = {},
+): Promise<MergeResult> {
+  const { local, remote } = await computeDeviceSync(
+    { host: String(merger.host), port: merger.port, token: String(merger.token) },
+    opts,
+  );
+  return applyDeviceSync(local, remote);
+}
+
+/**
+ * Merger → peer: ask the peer to converge by calling `GET /sync-converge` on its LAN server, passing
+ * back this device's own coords so the peer can pull our union. Fire-and-forget by nature (the peer
+ * pulls async); resolves true on a 2xx ack, false otherwise, and never throws so a convergence hiccup
+ * can't break the merger's own (already-applied) result.
+ */
+export async function requestPeerConverge(
+  peer: ConvergeCoords,
+  self: ConvergeCoords,
+  timeoutMs = 15000,
+): Promise<boolean> {
+  const url = buildConvergeUrl(peer, self);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { signal: controller.signal, headers: { Accept: 'application/json' } });
+    return res.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Start the phone's "Sync devices" LAN server (NATIVE-ONLY). Serves the live JSON snapshot + full DB +
+ * suppressed list under one one-time token, advertises a `mode=syncdevices` deep link, and — when a
+ * peer that merged the union calls back on `/sync-converge` — pulls that union so THIS phone converges
+ * too. Returns the handle (host/port/token/deepLink/stop) so the screen can show a copyable link.
+ */
+export function startSyncDevicesServer(
+  opts: { onConverged?: () => void; onConvergeError?: (err: unknown) => void } = {},
+): Promise<FullDbServerHandle> {
+  const { startFullDbServer: start } = require('./full-db-server') as typeof import('./full-db-server.native');
+  return start({
+    getBytes: () => readDatabaseSnapshotBytes().bytes,
+    getSuppressedJson: () => readSuppressedIdentitiesJson(),
+    getSnapshotJson: () => readLocalSnapshotJson(),
+    deepLinkMode: 'syncdevices',
+    onConverge: (merger) => {
+      void (async () => {
+        try {
+          await convergeFromMerger(merger);
+          opts.onConverged?.();
+        } catch (err) {
+          opts.onConvergeError?.(err);
+        }
+      })();
+    },
+  });
 }
 
 // ── INGEST (pull a peer's whole DB onto this device) ─────────────────────────

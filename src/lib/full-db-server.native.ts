@@ -4,8 +4,11 @@ import TcpSocket from 'react-native-tcp-socket';
 import {
   buildFullDbDeepLink,
   buildHttpResponseHead,
+  buildSyncDevicesDeepLink,
   byteLengthUtf8,
+  type ConvergeCoords,
   generateToken,
+  parseConvergeParams,
   planLanResponse,
 } from './full-db-wire';
 
@@ -52,6 +55,17 @@ export async function startFullDbServer(opts: {
   getBytes: () => Uint8Array;
   getSuppressedJson?: () => string;
   getSnapshotJson?: () => string;
+  /**
+   * Which deep link to advertise: `fulldb` (destructive mirror, default) or `syncdevices` (the
+   * non-destructive union). Set to `syncdevices` for the phone "Sync devices" server screen.
+   */
+  deepLinkMode?: 'fulldb' | 'syncdevices';
+  /**
+   * Closed-loop callback: fired when a peer that merged the union calls `GET /sync-converge` on us,
+   * passing back its own LAN coords. The handler pulls the merger's union and adopts it so THIS device
+   * converges too. The socket is answered 200 immediately; the pull runs async.
+   */
+  onConverge?: (merger: ConvergeCoords) => void;
   host?: string | null;
   port?: number;
   token?: string;
@@ -59,6 +73,8 @@ export async function startFullDbServer(opts: {
   const token = opts.token ?? generateToken();
   const host = opts.host ?? (await resolveLanHost());
   const body = opts.getBytes();
+  const buildDeepLink =
+    opts.deepLinkMode === 'syncdevices' ? buildSyncDevicesDeepLink : buildFullDbDeepLink;
 
   const server = TcpSocket.createServer((socket) => {
     let raw = '';
@@ -85,6 +101,15 @@ export async function startFullDbServer(opts: {
         const byteLen = byteLengthUtf8(json);
         socket.write(buildHttpResponseHead(200, byteLen, 'application/json; charset=utf-8'));
         socket.write(json);
+      } else if (plan.kind === 'converge') {
+        // A peer that merged the union is asking us to pull it back. Ack 200 right away, then run the
+        // convergence pull off the socket so this device also lands on the union.
+        const merger = parseConvergeParams(raw);
+        const ok = merger != null && !!opts.onConverge;
+        const okBody = ok ? '{"ok":true}' : '{"ok":false}';
+        socket.write(buildHttpResponseHead(ok ? 200 : 400, byteLengthUtf8(okBody), 'application/json; charset=utf-8'));
+        socket.write(okBody);
+        if (merger && opts.onConverge) opts.onConverge(merger);
       } else {
         socket.write(buildHttpResponseHead(plan.status, 0));
       }
@@ -112,7 +137,7 @@ export async function startFullDbServer(opts: {
     host,
     port,
     token,
-    deepLink: host ? buildFullDbDeepLink({ host, port, token }) : null,
+    deepLink: host ? buildDeepLink({ host, port, token }) : null,
     stop: () => {
       try {
         server.close();

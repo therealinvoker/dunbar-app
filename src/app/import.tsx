@@ -1,6 +1,6 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Platform, StyleSheet, View } from 'react-native';
 
 import { Button } from '@/components/Button';
 import { CircleConflictResolver } from '@/components/CircleConflictResolver';
@@ -8,9 +8,24 @@ import { Screen } from '@/components/Screen';
 import { Body, Display, DisplayEm, Eyebrow } from '@/components/Text';
 import { type Palette, Spacing } from '@/constants/theme';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
-import { applyDeviceSync, computeDeviceSync, ingestFullDbFromLan } from '@/lib/db-handoff';
-import type { CircleConflict, CircleResolution, DbSnapshot, MergeStats } from '@/lib/db-merge';
+import type { FullDbServerHandle } from '@/lib/full-db-server.native';
+import {
+  applyDeviceSync,
+  computeDeviceSync,
+  ingestFullDbFromLan,
+  requestPeerConverge,
+  startFullDbServer,
+} from '@/lib/db-handoff';
+import type { CircleConflict, CircleResolution, DbSnapshot, MergeResult, MergeStats } from '@/lib/db-merge';
 import { importMessagesFromMac } from '@/lib/messages-handoff';
+
+/**
+ * Closed-loop convergence status shown on the sync summary:
+ *  - `pending` — this device merged; the peer is being brought to the same union.
+ *  - `ok`      — BOTH devices now hold the union (automatic return hop succeeded).
+ *  - `manual`  — the return hop couldn't run automatically; guide the user to finish on the peer.
+ */
+type ConvergeStatus = 'pending' | 'ok' | 'manual';
 
 type Phase =
   | { status: 'confirm-fulldb' }
@@ -18,7 +33,7 @@ type Phase =
   | { status: 'done'; added: number; updated: number }
   | { status: 'done-fulldb' }
   | { status: 'sync-resolve'; conflicts: CircleConflict[] }
-  | { status: 'sync-done'; stats: MergeStats }
+  | { status: 'sync-done'; stats: MergeStats; converge: ConvergeStatus }
   | { status: 'error'; message: string };
 
 function resultMessage(added: number, updated: number): string {
@@ -58,6 +73,61 @@ export default function ImportFromMac() {
   // The pulled peer snapshot + local snapshot from the union computation, held so a conflict
   // resolution can re-merge and apply WITHOUT re-fetching.
   const syncData = useRef<{ local: DbSnapshot; remote: DbSnapshot } | null>(null);
+
+  // A short-lived LAN server this (scanner) device stands up AFTER merging, so the peer can pull our
+  // union and converge. Kept in a ref to stop it on unmount / when the screen is dismissed.
+  const scannerServer = useRef<FullDbServerHandle | null>(null);
+  useEffect(
+    () => () => {
+      try {
+        scannerServer.current?.stop();
+      } catch {
+        // already stopped
+      }
+    },
+    [],
+  );
+
+  /**
+   * Close the loop after THIS device applied the union so the PEER also lands on it:
+   *  - Desktop app view (web): the Electron main process drives convergence; we just ping the bridge
+   *    it installed (`__dunbarSyncApplied`) to serve our union + trigger the phone's re-pull.
+   *  - Phone (native scan): stand up our own LAN server (now serving the union) and call the desktop's
+   *    `/sync-converge`, handing back our coords so it pulls us. Falls back to a guided manual step if
+   *    the peer is unreachable or on an older build without the converge endpoint.
+   */
+  const closeLoop = (applied: MergeResult) => {
+    setPhase({ status: 'sync-done', stats: applied.stats, converge: 'pending' });
+    const settle = (converge: ConvergeStatus) =>
+      setPhase((p) => (p.status === 'sync-done' ? { ...p, converge } : p));
+    void (async () => {
+      try {
+        if (Platform.OS === 'web') {
+          const bridge = (globalThis as { __dunbarSyncApplied?: () => void }).__dunbarSyncApplied;
+          if (typeof bridge === 'function') {
+            bridge();
+            settle('ok');
+          } else {
+            settle('manual');
+          }
+          return;
+        }
+        const handle = await startFullDbServer();
+        scannerServer.current = handle;
+        if (!handle.host) {
+          settle('manual');
+          return;
+        }
+        const ok = await requestPeerConverge(
+          { host: host ?? '', port: port ?? '', token: token ?? '' },
+          { host: handle.host, port: handle.port, token: handle.token },
+        );
+        settle(ok ? 'ok' : 'manual');
+      } catch {
+        settle('manual');
+      }
+    })();
+  };
 
   // Single-use helper: run the message import exactly once per mount even if the router re-renders
   // with the same params. Full-DB never auto-runs here (see `runFullDbMirror`); sync runs below.
@@ -101,7 +171,7 @@ export default function ImportFromMac() {
         if (!active) return;
         if (result.conflicts.length === 0) {
           const applied = applyDeviceSync(local, remote);
-          setPhase({ status: 'sync-done', stats: applied.stats });
+          closeLoop(applied);
         } else {
           setPhase({ status: 'sync-resolve', conflicts: result.conflicts });
         }
@@ -121,7 +191,7 @@ export default function ImportFromMac() {
     const data = syncData.current;
     if (!data) return;
     const applied = applyDeviceSync(data.local, data.remote, resolution);
-    setPhase({ status: 'sync-done', stats: applied.stats });
+    closeLoop(applied);
   };
 
   // Kick off the destructive full-DB overwrite, only after the user explicitly confirms. Runs at most
@@ -219,14 +289,21 @@ export default function ImportFromMac() {
               <Display style={styles.badgeMark}>✓</Display>
             </View>
             <Eyebrow>Sync devices</Eyebrow>
-            <Display style={styles.headline}>Devices combined</Display>
+            <Display style={styles.headline}>
+              {phase.converge === 'ok' ? 'Both devices combined' : 'Devices combined'}
+            </Display>
             <Body style={styles.body}>
               {`${phase.stats.peopleMerged} ${phase.stats.peopleMerged === 1 ? 'person' : 'people'} now on this device` +
                 (phase.stats.peopleDeduped > 0 ? ` · ${phase.stats.peopleDeduped} matched and merged` : '') +
                 (phase.stats.notesConcatenated > 0
                   ? ` · ${phase.stats.notesConcatenated} ${phase.stats.notesConcatenated === 1 ? 'note' : 'notes'} kept from both`
                   : '')}
-              . Open Sync devices on your Mac to finish combining it there too.
+              .{' '}
+              {phase.converge === 'pending'
+                ? 'Combining onto the other device…'
+                : phase.converge === 'ok'
+                  ? 'The other device now holds the same combined data.'
+                  : 'Open Sync devices on the other device to finish combining it there too.'}
             </Body>
           </View>
         ) : phase.status === 'done-fulldb' ? (

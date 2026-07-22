@@ -28,6 +28,16 @@ export const SUPPRESSED_PATH = '/suppressed.json';
  */
 export const SYNC_SNAPSHOT_PATH = '/sync-snapshot.json';
 
+/**
+ * Convergence trigger for the CLOSED-LOOP "Sync devices" handshake. After the device that PULLED
+ * computes + applies the union (the "merger"), it starts serving the union and calls this endpoint on
+ * the PASSIVE peer's LAN server, passing back the merger's own coords (`host`/`port`/`ctoken`). The
+ * peer then pulls the merger's full DB and adopts the union wholesale (non-destructive — the union is a
+ * superset of the peer's data), so BOTH devices end at the union after one handshake. Guarded by the
+ * peer's SAME one-time token (which the merger already knows from the link/QR it consumed).
+ */
+export const SYNC_CONVERGE_PATH = '/sync-converge';
+
 /** The 16-byte magic header every SQLite database file begins with ("SQLite format 3\0"). */
 const SQLITE_MAGIC = 'SQLite format 3\u0000';
 
@@ -78,6 +88,38 @@ export function buildSyncSnapshotUrl(params: { host: string; port: number | stri
   return `http://${host}:${port}${SYNC_SNAPSHOT_PATH}?token=${encodeURIComponent(token)}`;
 }
 
+/** The merger's own LAN coords, sent to the peer's `/sync-converge` so it can pull the union back. */
+export type ConvergeCoords = { host: string; port: number | string; token: string };
+
+/**
+ * Build the URL the merger calls on the PEER's server to close the loop:
+ * `GET http://<peerHost>:<peerPort>/sync-converge?token=<peerToken>&host=<mergerHost>&port=<mergerPort>&ctoken=<mergerToken>`.
+ * Authenticated by the peer's token (`peer.token`); carries the merger's coords so the peer knows
+ * where to pull the union from.
+ */
+export function buildConvergeUrl(peer: ConvergeCoords, merger: ConvergeCoords): string {
+  const q = new URLSearchParams({
+    token: String(peer.token),
+    host: String(merger.host),
+    port: String(merger.port),
+    ctoken: String(merger.token),
+  });
+  return `http://${peer.host}:${peer.port}${SYNC_CONVERGE_PATH}?${q.toString()}`;
+}
+
+/**
+ * Parse the merger's coords out of a `/sync-converge` request's query (`host`/`port`/`ctoken`). Returns
+ * null when any field is missing so the peer can reject an incomplete trigger rather than pull garbage.
+ */
+export function parseConvergeParams(raw: string): ConvergeCoords | null {
+  const { query } = parseRequestTarget(raw);
+  const host = query.get('host') ?? '';
+  const port = query.get('port') ?? '';
+  const token = query.get('ctoken') ?? '';
+  if (!host || !port || !token) return null;
+  return { host, port, token };
+}
+
 /** Parse the method, path, and query from a raw HTTP request's request-line (first line). */
 export function parseRequestTarget(raw: string): {
   method: string;
@@ -102,7 +144,7 @@ export function planFullDbResponse(raw: string, token: string): { status: number
 }
 
 /** What kind of body the LAN server should serve for a request (or an error status). */
-export type LanServeKind = 'fulldb' | 'suppressed' | 'snapshot' | 'none';
+export type LanServeKind = 'fulldb' | 'suppressed' | 'snapshot' | 'converge' | 'none';
 
 /**
  * Generalized request planner for the phone's LAN server, which now answers TWO GET endpoints under
@@ -116,12 +158,23 @@ export type LanServeKind = 'fulldb' | 'suppressed' | 'snapshot' | 'none';
 export function planLanResponse(raw: string, token: string): { status: number; kind: LanServeKind } {
   const { method, path, query } = parseRequestTarget(raw);
   if (method !== 'GET') return { status: 405, kind: 'none' };
-  if (path !== FULL_DB_PATH && path !== SUPPRESSED_PATH && path !== SYNC_SNAPSHOT_PATH) {
+  if (
+    path !== FULL_DB_PATH &&
+    path !== SUPPRESSED_PATH &&
+    path !== SYNC_SNAPSHOT_PATH &&
+    path !== SYNC_CONVERGE_PATH
+  ) {
     return { status: 404, kind: 'none' };
   }
   if (!token || query.get('token') !== token) return { status: 403, kind: 'none' };
   const kind: LanServeKind =
-    path === SUPPRESSED_PATH ? 'suppressed' : path === SYNC_SNAPSHOT_PATH ? 'snapshot' : 'fulldb';
+    path === SUPPRESSED_PATH
+      ? 'suppressed'
+      : path === SYNC_SNAPSHOT_PATH
+        ? 'snapshot'
+        : path === SYNC_CONVERGE_PATH
+          ? 'converge'
+          : 'fulldb';
   return { status: 200, kind };
 }
 
