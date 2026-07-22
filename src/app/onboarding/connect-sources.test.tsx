@@ -23,6 +23,11 @@ jest.mock('expo-router', () => ({
 // request (so the connect flow can prompt) and a captured prompt spy; the response stays null so no
 // token exchange runs during these render/press tests.
 jest.mock('expo-web-browser', () => ({ maybeCompleteAuthSession: jest.fn() }));
+
+// Clipboard is a native module; stub the one call the desktop "Copy link" action makes so the
+// download-link handoff can be exercised without touching the real clipboard.
+const mockSetStringAsync = jest.fn().mockResolvedValue(true);
+jest.mock('expo-clipboard', () => ({ setStringAsync: (...a: unknown[]) => mockSetStringAsync(...a) }));
 const mockCalPrompt = jest.fn();
 jest.mock('expo-auth-session', () => ({
   makeRedirectUri: () => 'dunbar://redirect',
@@ -144,6 +149,7 @@ describe('ConnectSources', () => {
     mockRecordInterest.mockClear();
     mockImportFromFile.mockClear();
     mockImportFromFile.mockResolvedValue({ canceled: true, count: 0 });
+    mockSetStringAsync.mockClear();
     mockSetSetting.mockClear();
     mockEntry = undefined;
     setPlatform('ios');
@@ -159,7 +165,6 @@ describe('ConnectSources', () => {
     const tree = render(<ConnectSources />);
     const json = JSON.stringify(tree.toJSON());
 
-    expect(json).toContain('Desktop sync');
     expect(json).toContain('Instagram');
     expect(json).toContain('Facebook');
     expect(json).toContain('Contacts');
@@ -167,8 +172,81 @@ describe('ConnectSources', () => {
     expect(json).toContain('Google Calendar');
     expect(json).toContain('Mail');
     expect(json).toContain('WhatsApp');
-    // Desktop guidance references scanning the Mac QR with the system Camera.
-    expect(json).toContain('Camera');
+    expect(json).toContain('More sources');
+  });
+
+  it('should render the desktop-sync card as logos only under "More sources" (native)', () => {
+    const tree = render(<ConnectSources />);
+    const json = JSON.stringify(tree.toJSON());
+
+    // The logos-only card surfaces the five brand glyphs (iMessage 💬, Email ✉, WhatsApp W,
+    // Facebook f, Instagram @) and its accessible summary — but none of the old per-source copy.
+    expect(json).toContain('More sources');
+    expect(json).toContain(
+      'Sync iMessage, Email, WhatsApp, Facebook and Instagram from the Dunbar desktop app',
+    );
+    expect(json).toContain('💬');
+    expect(json).toContain('✉');
+  });
+
+  it('should NOT render the removed verbose desktop-sync instructional block', () => {
+    const tree = render(<ConnectSources />);
+    const json = JSON.stringify(tree.toJSON());
+
+    expect(json).not.toContain('Desktop sync');
+    expect(json).not.toContain('reads your Mac locally');
+    expect(json).not.toContain('Prefer the command line');
+    expect(json).not.toContain('Terminal helper');
+    expect(json).not.toContain('Camera');
+    expect(json).not.toContain('same Wi-Fi');
+  });
+
+  it('should show a readable desktop download URL and email it via the mail composer', () => {
+    const tree = render(<ConnectSources />);
+    const json = JSON.stringify(tree.toJSON());
+
+    expect(json).toContain('thedunbar.app/desktop');
+
+    act(() => {
+      button(tree, 'Email me the desktop download link').props.onPress();
+    });
+
+    expect(Linking.openURL).toHaveBeenCalledWith(
+      'mailto:?subject=Dunbar%20for%20Mac&body=Download%20the%20Dunbar%20desktop%20app%3A%20https%3A%2F%2Fthedunbar.app%2Fdesktop',
+    );
+  });
+
+  it('should copy the desktop download URL to the clipboard', async () => {
+    const tree = render(<ConnectSources />);
+
+    await act(async () => {
+      button(tree, 'Copy the desktop download link').props.onPress();
+    });
+
+    expect(mockSetStringAsync).toHaveBeenCalledWith('https://thedunbar.app/desktop');
+  });
+
+  it('should keep the Messages (Mac Terminal helper) entry point after removing the verbose block', () => {
+    const tree = render(<ConnectSources />);
+
+    act(() => {
+      button(tree, 'Set up Messages import').props.onPress();
+    });
+
+    expect(mockPush).toHaveBeenCalledWith('/onboarding/messages-helper');
+  });
+
+  it('should keep the desktop download affordance native-only (hidden on web)', () => {
+    setPlatform('web');
+
+    const tree = render(<ConnectSources />);
+    const json = JSON.stringify(tree.toJSON());
+
+    // On web the desktop app has its own Connect & Sync panel, so the download-link handoff is hidden
+    // while the connections hub itself still renders.
+    expect(json).not.toContain('thedunbar.app/desktop');
+    expect(json).toContain('More sources');
+    expect(json).toContain('Every connection in');
   });
 
   it('should guide the Meta export toward JSON format and the All time date range', () => {

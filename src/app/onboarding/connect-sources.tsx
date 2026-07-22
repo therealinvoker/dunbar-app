@@ -1,4 +1,5 @@
 import * as AuthSession from 'expo-auth-session';
+import * as Clipboard from 'expo-clipboard';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
 import { useEffect, useRef, useState } from 'react';
@@ -60,10 +61,26 @@ const SPREADSHEET_TEMPLATE_URL = 'https://thedunbar.app/spreadsheet-template.csv
 const IG_DYI_URL = 'https://accountscenter.instagram.com/info_and_permissions/dyi/';
 const FB_DYI_URL = 'https://accountscenter.facebook.com/info_and_permissions/dyi/';
 
-const DESKTOP_STEPS = [
-  'On your Mac, open the Dunbar desktop app.',
-  'Pick your sources — Messages and WhatsApp, plus any Instagram or Facebook data archives.',
-  'Scan the QR it shows with your iPhone Camera. Keep both devices on the same Wi-Fi.',
+// Desktop download affordance (native "More sources"). A QR is unsuitable phone→Mac, so instead we
+// let the user carry the download link to their computer: a readable short URL plus "Email me the
+// link" (mailto: composer) and "Copy link" (expo-clipboard). FLAG: this official desktop-download
+// URL is not yet served by the website Worker — confirm/create `thedunbar.app/desktop`.
+const DESKTOP_DOWNLOAD_URL = 'https://thedunbar.app/desktop';
+const DESKTOP_DOWNLOAD_URL_LABEL = 'thedunbar.app/desktop';
+const DESKTOP_DOWNLOAD_MAILTO = `mailto:?subject=${encodeURIComponent(
+  'Dunbar for Mac',
+)}&body=${encodeURIComponent(`Download the Dunbar desktop app: ${DESKTOP_DOWNLOAD_URL}`)}`;
+
+// Logos-only summary of what the Mac app can bring in. Reuses the same brand glyph/color convention
+// as the connect rows below (Instagram '@'/#E1306C, Facebook 'f'/#1877F2, WhatsApp 'W'/#25D366,
+// Mail '✉'/#B5635A) and adds an iMessage glyph (no prior asset — flagged in the report). Order:
+// iMessage, Email, WhatsApp, Facebook, Instagram.
+const DESKTOP_LOGOS: { key: string; name: string; glyph: string; color: string }[] = [
+  { key: 'imessage', name: 'iMessage', glyph: '💬', color: '#34DA50' },
+  { key: 'email', name: 'Email', glyph: '✉', color: '#B5635A' },
+  { key: 'whatsapp', name: 'WhatsApp', glyph: 'W', color: '#25D366' },
+  { key: 'facebook', name: 'Facebook', glyph: 'f', color: '#1877F2' },
+  { key: 'instagram', name: 'Instagram', glyph: '@', color: '#E1306C' },
 ];
 
 const META: { target: MetaTarget; name: string; glyph: string; color: string; url: string }[] = [
@@ -131,6 +148,7 @@ export default function ConnectSources() {
     if (prev === 'running' && meta.status === 'done') {
       // HTML archives (Meta's default) append a non-blocking "re-request JSON" nudge; JSON: none.
       showSuccessToast(metaImportToast(meta));
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- reveal the first-run CTA in response to an external import completing (running→done edge)
       if (isFirstRun && meta.imported + meta.updated > 0) setFirstRunImported(true);
     }
   }, [meta, isFirstRun]);
@@ -156,6 +174,7 @@ export default function ConnectSources() {
     prevContactsStatus.current = contacts.status;
     if (prev === 'running' && contacts.status === 'done') {
       showSuccessToast('Contacts updated');
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- reveal the first-run CTA in response to an external import completing (running→done edge)
       if (isFirstRun && contacts.imported > 0) setFirstRunImported(true);
     }
   }, [contacts.status, contacts.imported, isFirstRun]);
@@ -348,6 +367,15 @@ export default function ConnectSources() {
     router.push({ pathname: '/onboarding/interest', params: { source } });
   };
 
+  // Desktop download link handoff (native only). "Email me the link" opens the system mail composer
+  // prefilled with the download URL; "Copy link" puts it on the clipboard. Both carry the link to
+  // wherever the user opens their computer.
+  const emailDesktopLink = () => void Linking.openURL(DESKTOP_DOWNLOAD_MAILTO);
+  const copyDesktopLink = async () => {
+    await Clipboard.setStringAsync(DESKTOP_DOWNLOAD_URL);
+    showSuccessToast('Link copied');
+  };
+
   return (
     <View style={styles.root}>
       <Screen contentStyle={styles.content}>
@@ -390,41 +418,7 @@ export default function ConnectSources() {
             </Pressable>
           ) : null}
 
-          {/* 1 — Desktop sync (Messages + WhatsApp, and IG/FB if done on the Mac) */}
-          <View style={styles.section}>
-            <Eyebrow style={styles.sectionLabel}>Desktop sync</Eyebrow>
-            <Card style={styles.card}>
-              <Title style={styles.cardTitle}>Messages &amp; WhatsApp from your Mac</Title>
-              <Muted style={styles.cardDesc}>
-                The Dunbar desktop app reads your Mac locally and hands the result to this phone over
-                Wi-Fi. You can fold in Instagram &amp; Facebook archives there too.
-              </Muted>
-              <View style={styles.steps}>
-                {DESKTOP_STEPS.map((step, i) => (
-                  <View key={step} style={styles.step}>
-                    <View style={styles.stepNum}>
-                      <Body style={styles.stepNumText}>{i + 1}</Body>
-                    </View>
-                    <Body style={styles.stepBody}>{step}</Body>
-                  </View>
-                ))}
-              </View>
-              <Muted style={styles.hint}>
-                Scanning uses your iPhone Camera — no extra app. Point it at the QR and tap the
-                Dunbar link.
-              </Muted>
-              <Pressable
-                onPress={() => router.push('/onboarding/messages-helper')}
-                accessibilityRole="button"
-                accessibilityLabel="Prefer the command line? See the Terminal helper"
-                hitSlop={6}
-                style={styles.textLinkRow}>
-                <Text style={styles.textLink}>Prefer the command line? See the Terminal helper →</Text>
-              </Pressable>
-            </Card>
-          </View>
-
-          {/* 2 — Instagram / Facebook data archives */}
+          {/* 1 — Instagram / Facebook data archives */}
           <View style={styles.section}>
             <Eyebrow style={styles.sectionLabel}>Instagram &amp; Facebook</Eyebrow>
             {META.map(({ target, name, glyph, color, url }) => (
@@ -466,7 +460,7 @@ export default function ConnectSources() {
             ))}
           </View>
 
-          {/* 3 — Contacts & Calendar */}
+          {/* 2 — Contacts & Calendar */}
           <View style={styles.section}>
             <Eyebrow style={styles.sectionLabel}>Contacts &amp; Calendar</Eyebrow>
             <Card style={styles.card}>
@@ -548,7 +542,7 @@ export default function ConnectSources() {
             </Card>
           </View>
 
-          {/* 4 — Spreadsheet (XLS / CSV / Google Sheets) */}
+          {/* 3 — Spreadsheet (XLS / CSV / Google Sheets) */}
           <View style={styles.section}>
             <Eyebrow style={styles.sectionLabel}>Spreadsheet</Eyebrow>
             <Card style={styles.card}>
@@ -583,9 +577,72 @@ export default function ConnectSources() {
             </Card>
           </View>
 
-          {/* 5 — More sources (phone-only paths carried over from the legacy connect screen) */}
+          {/* 4 — More sources (desktop app + phone-only paths carried over from the legacy connect screen) */}
           <View style={styles.section}>
             <Eyebrow style={styles.sectionLabel}>More sources</Eyebrow>
+
+            {/* Desktop app — NATIVE ONLY. Logos-only summary of what the Mac app brings in
+                (iMessage, Email, WhatsApp, Facebook, Instagram) plus a compact download-link handoff.
+                On web the desktop app has its own Connect & Sync panel, so this is hidden. */}
+            {!isWeb ? (
+              <Card style={styles.card}>
+                <View
+                  style={styles.logoRow}
+                  accessibilityRole="image"
+                  accessibilityLabel="Sync iMessage, Email, WhatsApp, Facebook and Instagram from the Dunbar desktop app">
+                  {DESKTOP_LOGOS.map((logo) => (
+                    <View key={logo.key} style={[styles.logo, { backgroundColor: logo.color }]}>
+                      <Text style={styles.logoText}>{logo.glyph}</Text>
+                    </View>
+                  ))}
+                </View>
+                <View style={styles.downloadRow}>
+                  <Text
+                    accessibilityRole="link"
+                    accessibilityLabel="Desktop app download link"
+                    style={styles.downloadUrl}
+                    onPress={emailDesktopLink}>
+                    {DESKTOP_DOWNLOAD_URL_LABEL}
+                  </Text>
+                </View>
+                <View style={styles.actions}>
+                  <ActionButton
+                    label="Email me the link"
+                    kind="secondary"
+                    onPress={emailDesktopLink}
+                    accessibilityLabel="Email me the desktop download link"
+                  />
+                  <ActionButton
+                    label="Copy link"
+                    kind="secondary"
+                    onPress={() => void copyDesktopLink()}
+                    accessibilityLabel="Copy the desktop download link"
+                  />
+                </View>
+              </Card>
+            ) : null}
+
+            {/* Messages — on-Mac Terminal helper (the only entry point to messages-helper now that the
+                verbose desktop-sync block is gone). Mirrors the WhatsApp "Set up" row. */}
+            <Card style={styles.card}>
+              <View style={styles.rowHeader}>
+                <View style={[styles.glyph, { backgroundColor: '#34DA50' }]}>
+                  <Text style={styles.glyphText}>💬</Text>
+                </View>
+                <View style={styles.rowText}>
+                  <Title style={styles.rowName}>Messages</Title>
+                  <Muted style={styles.rowDesc}>
+                    Import iMessage from your Mac — message frequency only, done on your computer
+                  </Muted>
+                </View>
+                <ActionButton
+                  label="Set up"
+                  kind="secondary"
+                  onPress={() => router.push('/onboarding/messages-helper')}
+                  accessibilityLabel="Set up Messages import"
+                />
+              </View>
+            </Card>
             {/* Mail — Microsoft 365 / Outlook, interest-only. */}
             <Card style={styles.card}>
               <View style={styles.rowHeader}>
@@ -791,37 +848,31 @@ const makeStyles = (c: Palette) =>
       gap: 10,
       marginBottom: 10,
     },
-    cardTitle: {
-      fontSize: 15,
-    },
-    cardDesc: {
-      fontSize: 12.5,
-      lineHeight: 18,
-    },
-    steps: {
-      gap: 12,
-      marginTop: 2,
-    },
-    step: {
+    logoRow: {
       flexDirection: 'row',
-      alignItems: 'flex-start',
-      gap: 11,
+      alignItems: 'center',
+      gap: 10,
+      flexWrap: 'wrap',
     },
-    stepNum: {
-      width: 24,
-      height: 24,
-      borderRadius: Radius.pill,
-      backgroundColor: c.accent,
+    logo: {
+      width: 40,
+      height: 40,
+      borderRadius: 10,
       alignItems: 'center',
       justifyContent: 'center',
     },
-    stepNumText: {
+    logoText: {
       color: c.white,
       fontWeight: '700',
-      fontSize: 12,
+      fontSize: 16,
     },
-    stepBody: {
-      flex: 1,
+    downloadRow: {
+      marginTop: 2,
+    },
+    downloadUrl: {
+      color: c.accent,
+      fontWeight: '600',
+      fontSize: 13.5,
     },
     hint: {
       fontSize: 12,
@@ -832,14 +883,6 @@ const makeStyles = (c: Palette) =>
       lineHeight: 17,
       fontWeight: '700',
       color: c.ink,
-    },
-    textLinkRow: {
-      marginTop: 2,
-    },
-    textLink: {
-      color: c.accent,
-      fontWeight: '600',
-      fontSize: 13,
     },
     rowHeader: {
       flexDirection: 'row',
