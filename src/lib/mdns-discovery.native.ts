@@ -25,7 +25,9 @@ export async function discoverSyncHost(opts: {
   token: string;
   timeoutMs?: number;
 }): Promise<{ host: string; port: number } | null> {
-  const timeoutMs = opts.timeoutMs ?? 5000;
+  // Default browse budget widened from 5s → 8s: the prior 5s was too tight for browse + resolve on
+  // iOS, so a real service often wasn't resolved before we gave up. JS-only (no native change).
+  const timeoutMs = opts.timeoutMs ?? 8000;
 
   return new Promise((resolve) => {
     const found: DiscoveredService[] = [];

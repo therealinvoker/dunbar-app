@@ -330,9 +330,49 @@ describe('db-handoff — mDNS reachability fallback (fetchRemoteSnapshot)', () =
     });
     const retryUrl = fetchMock.mock.calls[1][0] as string;
 
-    expect(discover).toHaveBeenCalledWith('tok', 5000);
+    expect(discover).toHaveBeenCalledWith('tok', 8000);
     expect(retryUrl).toBe('http://192.168.1.42:6060/sync-snapshot.json?token=tok');
     expect(onResolved).toHaveBeenCalledWith({ host: '192.168.1.42', port: 6060, token: 'tok' });
+  });
+
+  it('should try each additional QR candidate host before mDNS, and report the one that answers', async () => {
+    fetchMock.mockRejectedValueOnce(new Error('ECONNREFUSED')); // primary (unroutable utun IP)
+    fetchMock.mockRejectedValueOnce(new Error('ECONNREFUSED')); // first candidate also unreachable
+    fetchMock.mockResolvedValueOnce(okSnapshot()); // second candidate answers
+    const discover = jest.fn();
+    const onResolved = jest.fn();
+
+    await fetchRemoteSnapshot(
+      { host: '10.99.0.1', port: 5051, token: 'tok', hosts: ['10.99.0.1', '172.17.0.1', '192.168.1.20'] },
+      3000,
+      { discover, onResolved },
+    );
+    const secondUrl = fetchMock.mock.calls[2][0] as string;
+
+    // Primary + 2 candidates were attempted; the working candidate is reported; mDNS never ran.
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(secondUrl).toBe('http://192.168.1.20:5051/sync-snapshot.json?token=tok');
+    expect(onResolved).toHaveBeenCalledWith({ host: '192.168.1.20', port: 5051, token: 'tok' });
+    expect(discover).not.toHaveBeenCalled();
+  });
+
+  it('should skip non-routable candidates and fall through to mDNS when no candidate answers', async () => {
+    fetchMock.mockRejectedValueOnce(new Error('ECONNREFUSED')); // primary
+    fetchMock.mockRejectedValueOnce(new Error('ECONNREFUSED')); // the one routable candidate
+    fetchMock.mockResolvedValueOnce(okSnapshot()); // mDNS-discovered host
+    const discover = jest.fn().mockResolvedValue({ host: '192.168.1.42', port: 6060 });
+
+    await fetchRemoteSnapshot(
+      // 'fe80::1' and '169.254.1.1' are non-routable and must never be fetched.
+      { host: '10.99.0.1', port: 5051, token: 'tok', hosts: ['fe80::1', '10.0.0.9', '169.254.1.1'] },
+      3000,
+      { discover },
+    );
+
+    // primary + the single routable candidate + mDNS host = 3 fetches; the bad candidates were skipped.
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock.mock.calls[1][0]).toBe('http://10.0.0.9:5051/sync-snapshot.json?token=tok');
+    expect(discover).toHaveBeenCalledWith('tok', 8000);
   });
 
   it('should throw the readable "couldn’t reach" error when discovery finds nothing', async () => {

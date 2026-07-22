@@ -13,6 +13,7 @@ import {
   buildSyncSnapshotUrl,
   type ConvergeCoords,
   FULL_DB_PATH,
+  isRoutableIPv4,
   looksLikeSqlite,
   serializeSuppressedIdentities,
   type SuppressedIdentityWire,
@@ -185,17 +186,21 @@ const defaultDiscoverSyncHost: DiscoverSyncHost = async (token, timeoutMs) => {
  * Fetch a peer's JSON sync snapshot over the LAN (`GET /sync-snapshot.json?token=…`) and parse it into
  * a {@link DbSnapshot}. Plain JSON (no SQLite engine needed), so it runs on any platform.
  *
- * REACHABILITY FALLBACK: the QR/deep-link `host` is the FIRST non-internal IPv4 the Mac saw, which can
- * be a VPN/Docker/`utun` address the phone can't route to. When the direct pull fails at the network
- * level, we browse mDNS for the Mac's `_dunbarsync._tcp` service (matched by this session's token) and
- * retry against its REAL address — keeping the QR host as the primary/fast path and mDNS as additive.
+ * REACHABILITY FALLBACK (in order): the QR/deep-link `host` is only the Mac's BEST-guess LAN IPv4,
+ * which can still be a VPN/Docker/`utun` address the phone can't route to. When the direct pull fails
+ * at the network level we:
+ *   1. try each ADDITIONAL candidate from the QR's `hosts` list (same port/token) — the Mac binds
+ *      `0.0.0.0`, so any reachable interface IP hits the same server; first one that answers wins; then
+ *   2. browse mDNS for the Mac's `_dunbarsync._tcp` service (matched by this session's token) and retry
+ *      against its REAL address.
+ * The QR host stays the primary/fast path; candidates + mDNS engage ONLY on a network failure.
  *
- * `opts.onResolved` reports the coords the snapshot was actually fetched from (QR host, or the
- * discovered one) so callers can address the convergence return hop at the reachable host too. 403 /
- * parse errors are NOT retried (the peer answered — it just refused/spoke gibberish).
+ * `opts.onResolved` reports the coords the snapshot was actually fetched from (QR host, a candidate, or
+ * the discovered one) so callers can address the convergence return hop at the reachable host too. 403
+ * / parse errors are NOT retried (the peer answered — it just refused/spoke gibberish).
  */
 export async function fetchRemoteSnapshot(
-  params: { host: string; port: number | string; token: string },
+  params: { host: string; port: number | string; token: string; hosts?: string[] },
   timeoutMs = 30000,
   opts: {
     discover?: DiscoverSyncHost;
@@ -204,24 +209,53 @@ export async function fetchRemoteSnapshot(
   } = {},
 ): Promise<DbSnapshot> {
   const discover = opts.discover ?? defaultDiscoverSyncHost;
+  const primary = String(params.host);
+  const token = String(params.token);
+  const tried = new Set<string>();
+
+  // 1) Primary QR host — the fast/happy path.
+  tried.add(primary);
   try {
     const snapshot = await fetchSnapshotOnce(params, timeoutMs);
-    opts.onResolved?.({ host: String(params.host), port: params.port, token: params.token });
+    opts.onResolved?.({ host: primary, port: params.port, token });
     return snapshot;
   } catch (err) {
     if (!(err instanceof SyncUnreachableError)) throw err;
-    const discovered = await discover(String(params.token), opts.discoverTimeoutMs ?? 5000);
-    const isNewHost =
-      discovered != null &&
-      (discovered.host !== params.host || String(discovered.port) !== String(params.port));
-    if (discovered && isNewHost) {
-      const retry = { host: discovered.host, port: discovered.port, token: String(params.token) };
+  }
+
+  // 2) Additional candidate hosts from the QR `hosts` list (routable IPv4 only, primary excluded).
+  const candidates = (Array.isArray(params.hosts) ? params.hosts : []).filter(
+    (h) => isRoutableIPv4(h) && !tried.has(h),
+  );
+  for (const host of candidates) {
+    if (tried.has(host)) continue;
+    tried.add(host);
+    const retry = { host, port: params.port, token };
+    try {
       const snapshot = await fetchSnapshotOnce(retry, timeoutMs);
       opts.onResolved?.(retry);
       return snapshot;
+    } catch (err) {
+      // A network miss on one candidate just means "try the next". A definitive answer (403/garbage)
+      // is the same server refusing/misspeaking on every interface, so surface it.
+      if (!(err instanceof SyncUnreachableError)) throw err;
     }
-    throw new Error(SYNC_UNREACHABLE_MESSAGE);
   }
+
+  // 3) mDNS browse — resolve the Mac's REAL address for this session's token. Wider window than before
+  // (5s was too tight for browse + resolve on iOS); JS-only, no native change.
+  const discovered = await discover(token, opts.discoverTimeoutMs ?? 8000);
+  const isNewHost =
+    discovered != null &&
+    !tried.has(discovered.host) &&
+    (discovered.host !== primary || String(discovered.port) !== String(params.port));
+  if (discovered && isNewHost) {
+    const retry = { host: discovered.host, port: discovered.port, token };
+    const snapshot = await fetchSnapshotOnce(retry, timeoutMs);
+    opts.onResolved?.(retry);
+    return snapshot;
+  }
+  throw new Error(SYNC_UNREACHABLE_MESSAGE);
 }
 
 /**
@@ -232,7 +266,7 @@ export async function fetchRemoteSnapshot(
  * can re-merge without re-fetching.
  */
 export async function computeDeviceSync(
-  params: { host: string; port: number | string; token: string },
+  params: { host: string; port: number | string; token: string; hosts?: string[] },
   opts: { timeoutMs?: number } = {},
 ): Promise<{
   result: MergeResult;

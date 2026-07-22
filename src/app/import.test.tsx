@@ -137,11 +137,39 @@ describe('ImportFromMac route', () => {
 
     const tree = await renderScreen();
 
-    // Non-destructive: the union is applied without any confirmation gate.
-    expect(mockComputeDeviceSync).toHaveBeenCalledWith({ host: '10.0.0.2', port: '5555', token: 'tok' });
+    // Non-destructive: the union is applied without any confirmation gate. `hosts` is [] here (the QR
+    // carried no candidate list), preserving the single-host happy path.
+    expect(mockComputeDeviceSync).toHaveBeenCalledWith({ host: '10.0.0.2', port: '5555', token: 'tok', hosts: [] });
     expect(mockApplyDeviceSync).toHaveBeenCalledWith(local, remote);
     const done = findButton(tree, /Done/i);
     expect(done).toBeDefined();
+  });
+
+  it('should parse a hosts= candidate list from the QR and forward the routable IPs to the sync', async () => {
+    // The desktop now offers several LAN IPs; the screen parses them (dropping non-routable ones) and
+    // hands them to computeDeviceSync so the primary host's failure can retry each candidate.
+    mockParams = {
+      host: '10.99.0.1',
+      port: '5555',
+      token: 'tok',
+      mode: 'syncdevices',
+      hosts: '10.99.0.1,192.168.1.20,169.254.1.1',
+    };
+    mockComputeDeviceSync.mockResolvedValue({
+      result: { conflicts: [], stats: emptyStats },
+      local: { people: [] },
+      remote: { people: [] },
+    });
+    mockApplyDeviceSync.mockReturnValue({ stats: emptyStats });
+
+    await renderScreen();
+
+    expect(mockComputeDeviceSync).toHaveBeenCalledWith({
+      host: '10.99.0.1',
+      port: '5555',
+      token: 'tok',
+      hosts: ['10.99.0.1', '192.168.1.20'], // 169.254.x link-local dropped as non-routable
+    });
   });
 
   it('should close the loop against the RESOLVED host (mDNS-discovered when the QR host was stale)', async () => {

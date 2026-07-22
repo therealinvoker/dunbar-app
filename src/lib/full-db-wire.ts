@@ -58,17 +58,55 @@ export type DiscoveredService = {
 };
 
 /**
- * Pick the best routable host from a resolved mDNS service: prefer a dotted-quad IPv4 from `addresses`
- * (what the phone can actually connect to), then the service `host`, then any non-empty address.
- * Returns null when nothing usable is present.
+ * True for a routable dotted-quad IPv4 the phone can actually open an `http://host:port` socket to.
+ * Rejects anything that would build a MALFORMED or unreachable URL: non-dotted-quad (IPv6 literals,
+ * `.local` mDNS names), out-of-range octets, loopback (`127/8`), link-local (`169.254/16`), and
+ * `0.0.0.0`. Used to vet both the QR `hosts` candidates and mDNS-resolved addresses before we fetch.
+ */
+export function isRoutableIPv4(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const parts = value.trim().split('.');
+  if (parts.length !== 4) return false;
+  const octets = parts.map((p) => (/^\d{1,3}$/.test(p) ? Number(p) : -1));
+  if (octets.some((n) => n < 0 || n > 255)) return false;
+  const [a, b] = octets;
+  if (a === 0) return false; // 0.0.0.0/8 — "this host", never a peer
+  if (a === 127) return false; // loopback
+  if (a === 169 && b === 254) return false; // link-local
+  return true;
+}
+
+/**
+ * Parse the QR/deep-link `hosts=ip1,ip2,ip3` list into a de-duplicated array of routable IPv4s (order
+ * preserved, best-first as the desktop ordered them). Non-routable/garbage entries are dropped so we
+ * never try to fetch from an IPv6/`.local`/loopback value. Absent/empty input yields `[]` (back-compat
+ * with old desktops that only emit `host=`).
+ */
+export function parseHostsParam(raw: string | string[] | undefined | null): string[] {
+  const joined = Array.isArray(raw) ? raw.join(',') : typeof raw === 'string' ? raw : '';
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const part of joined.split(',')) {
+    const host = part.trim();
+    if (!isRoutableIPv4(host) || seen.has(host)) continue;
+    seen.add(host);
+    out.push(host);
+  }
+  return out;
+}
+
+/**
+ * Pick the best routable host from a resolved mDNS service: a dotted-quad IPv4 from `addresses` (what
+ * the phone can actually connect to), else the service `host` ONLY if it is itself a routable IPv4.
+ * Deliberately skips IPv6 literals and `.local` names — those would build a malformed/unreliable
+ * `http://host:port` URL — so a service with no usable IPv4 yields null and is ignored.
  */
 export function pickServiceAddress(service: DiscoveredService): string | null {
   const addresses = Array.isArray(service.addresses) ? service.addresses : [];
-  const ipv4 = addresses.find((a) => typeof a === 'string' && /^\d{1,3}(\.\d{1,3}){3}$/.test(a));
+  const ipv4 = addresses.find((a) => isRoutableIPv4(a));
   if (ipv4) return ipv4;
-  if (typeof service.host === 'string' && service.host) return service.host;
-  const fallback = addresses.find((a) => typeof a === 'string' && a);
-  return fallback ?? null;
+  if (isRoutableIPv4(service.host)) return service.host;
+  return null;
 }
 
 /** True when a resolved service's TXT record carries the one-time session token we're looking for. */
@@ -135,9 +173,11 @@ export function buildSyncDevicesDeepLink(params: {
   host: string;
   port: number | string;
   token: string;
+  hosts?: string[];
 }): string {
-  const { host, port, token } = params;
+  const { host, port, token, hosts } = params;
   const q = new URLSearchParams({ host, port: String(port), token, mode: 'syncdevices' });
+  if (Array.isArray(hosts) && hosts.length > 0) q.set('hosts', hosts.join(','));
   return `dunbar://import?${q.toString()}`;
 }
 

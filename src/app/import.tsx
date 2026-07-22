@@ -16,6 +16,7 @@ import {
   requestPeerConverge,
   startFullDbServer,
 } from '@/lib/db-handoff';
+import { parseHostsParam } from '@/lib/full-db-wire';
 import type { CircleConflict, CircleResolution, DbSnapshot, MergeResult, MergeStats } from '@/lib/db-merge';
 import { importMessagesFromMac } from '@/lib/messages-handoff';
 
@@ -51,11 +52,12 @@ export default function ImportFromMac() {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
   const router = useRouter();
-  const { host, port, token, mode } = useLocalSearchParams<{
+  const { host, port, token, mode, hosts } = useLocalSearchParams<{
     host?: string;
     port?: string;
     token?: string;
     mode?: string;
+    hosts?: string;
   }>();
 
   const isFullDb = mode === 'fulldb';
@@ -176,6 +178,9 @@ export default function ImportFromMac() {
           host: host ?? '',
           port: port ?? '',
           token: token ?? '',
+          // Additional candidate LAN IPs the desktop offered (`hosts=ip1,ip2,…`); tried on the primary
+          // host's network failure before mDNS. Absent on old-desktop QRs → [] (back-compat).
+          hosts: parseHostsParam(hosts),
         });
         syncData.current = { local, remote };
         // Prefer the coords the snapshot was actually pulled from (QR host, or the mDNS-discovered one
@@ -197,7 +202,7 @@ export default function ImportFromMac() {
     return () => {
       active = false;
     };
-  }, [host, port, token, isSync]);
+  }, [host, port, token, hosts, isSync]);
 
   // Commit the union with the user's circle choices, then land on the summary.
   const resolveSyncConflicts = (resolution: CircleResolution) => {

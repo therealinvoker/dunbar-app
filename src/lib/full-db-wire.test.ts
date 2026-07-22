@@ -19,6 +19,8 @@ import {
   SYNC_SNAPSHOT_PATH,
   buildConvergeUrl,
   parseConvergeParams,
+  parseHostsParam,
+  isRoutableIPv4,
   pickServiceAddress,
   pickSyncService,
   serviceTokenMatches,
@@ -168,10 +170,51 @@ describe('full-db-wire — sync-devices deep link + snapshot URL', () => {
     expect(link).toBe('dunbar://import?host=10.0.0.2&port=5051&token=tok&mode=syncdevices');
   });
 
+  it('should append a hosts= candidate list when provided (host kept for back-compat)', () => {
+    const link = buildSyncDevicesDeepLink({
+      host: '192.168.1.9',
+      port: 5051,
+      token: 'tok',
+      hosts: ['192.168.1.9', '10.0.0.5'],
+    });
+    const q = new URLSearchParams(link.split('?')[1]);
+
+    expect(q.get('host')).toBe('192.168.1.9');
+    expect(q.get('hosts')).toBe('192.168.1.9,10.0.0.5');
+  });
+
   it('should build the snapshot URL with the endpoint and encoded token', () => {
     const url = buildSyncSnapshotUrl({ host: '10.0.0.2', port: 5051, token: 'a/b' });
 
     expect(url).toBe(`http://10.0.0.2:5051${SYNC_SNAPSHOT_PATH}?token=a%2Fb`);
+  });
+});
+
+describe('full-db-wire — routable IPv4 + hosts list parsing', () => {
+  it('should accept dotted-quad LAN IPv4s and reject non-routable / non-IPv4 values', () => {
+    expect(isRoutableIPv4('192.168.1.20')).toBe(true);
+    expect(isRoutableIPv4('10.0.0.5')).toBe(true);
+    expect(isRoutableIPv4('203.0.113.7')).toBe(true); // public but syntactically routable
+
+    expect(isRoutableIPv4('127.0.0.1')).toBe(false); // loopback
+    expect(isRoutableIPv4('169.254.1.1')).toBe(false); // link-local
+    expect(isRoutableIPv4('0.0.0.0')).toBe(false);
+    expect(isRoutableIPv4('macbook.local')).toBe(false);
+    expect(isRoutableIPv4('fe80::1')).toBe(false);
+    expect(isRoutableIPv4('999.1.1.1')).toBe(false);
+    expect(isRoutableIPv4(undefined)).toBe(false);
+  });
+
+  it('should parse hosts= into a de-duplicated list of routable IPv4s, dropping garbage', () => {
+    const parsed = parseHostsParam('192.168.1.9, 10.0.0.5 ,192.168.1.9,169.254.1.1,fe80::1,macbook.local');
+
+    expect(parsed).toEqual(['192.168.1.9', '10.0.0.5']);
+  });
+
+  it('should return [] for an absent or empty hosts param (old-desktop back-compat)', () => {
+    expect(parseHostsParam(undefined)).toEqual([]);
+    expect(parseHostsParam('')).toEqual([]);
+    expect(parseHostsParam(null)).toEqual([]);
   });
 });
 
@@ -248,10 +291,18 @@ describe('full-db-wire — mDNS discovery selection', () => {
     expect(address).toBe('192.168.1.20');
   });
 
-  it('should fall back to the service host when no IPv4 address is present', () => {
-    const address = pickServiceAddress({ host: 'macbook.local', addresses: ['fe80::1'] });
+  it('should skip a .local host / IPv6-only service (would build a malformed or unreliable URL)', () => {
+    const dotLocal = pickServiceAddress({ host: 'macbook.local', addresses: ['fe80::1'] });
+    const ipv6Only = pickServiceAddress({ host: 'fe80::1', addresses: ['fe80::1'] });
 
-    expect(address).toBe('macbook.local');
+    expect(dotLocal).toBeNull();
+    expect(ipv6Only).toBeNull();
+  });
+
+  it('should accept the service host only when it is itself a routable IPv4', () => {
+    const address = pickServiceAddress({ host: '192.168.1.30', addresses: ['fe80::1'] });
+
+    expect(address).toBe('192.168.1.30');
   });
 
   it('should return null when a service exposes no usable address', () => {
