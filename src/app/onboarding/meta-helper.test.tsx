@@ -65,6 +65,14 @@ describe('MetaHelper', () => {
     expect(json).toContain('nothing is uploaded');
   });
 
+  it('should tell the user to pick JSON format and the All time date range', () => {
+    const tree = render(<MetaHelper />);
+    const json = JSON.stringify(tree.toJSON());
+
+    expect(json).toContain('JSON');
+    expect(json).toContain('All time');
+  });
+
   it('should render the Facebook variant with Messenger and Friends when target is facebook', () => {
     mockTarget = 'facebook';
 

@@ -176,8 +176,11 @@ export default function ConnectSources() {
                   />
                 </View>
                 <Muted style={styles.hint}>
-                  In {name}: Download your information → Messages, JSON format. It arrives by email in
-                  a few hours — then come back and import the .zip.
+                  In {name}: Download your information → Messages. Choose <Muted style={styles.hintStrong}>JSON</Muted>{' '}
+                  format (not HTML) and set the date range to{' '}
+                  <Muted style={styles.hintStrong}>All time</Muted> — this gives Dunbar your full
+                  history and accurate last-contact dates. It arrives by email in a few hours — then
+                  come back and import the .zip.
                 </Muted>
               </Card>
             ))}
@@ -345,6 +348,12 @@ const makeStyles = (c: Palette) =>
     hint: {
       fontSize: 12,
       lineHeight: 17,
+    },
+    hintStrong: {
+      fontSize: 12,
+      lineHeight: 17,
+      fontWeight: '700',
+      color: c.ink,
     },
     textLinkRow: {
       marginTop: 2,
