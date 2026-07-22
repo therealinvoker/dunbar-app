@@ -4,6 +4,7 @@ import { Keyboard, Platform, Pressable, ScrollView, StyleSheet, TextInput, View 
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { CircleList } from '@/components/CircleList';
+import { Dialog } from '@/components/Dialog';
 import { Grabber } from '@/components/Grabber';
 import { Screen } from '@/components/Screen';
 import { Body, Display, DisplayEm, Eyebrow, Muted } from '@/components/Text';
@@ -146,7 +147,7 @@ export default function NewContact() {
     }
   };
 
-  return (
+  const content = (
     <View style={styles.root}>
       <Screen scroll={false} contentStyle={styles.screen}>
         {/* The vertical circle list makes the form taller than the modal
@@ -247,6 +248,18 @@ export default function NewContact() {
       </Screen>
     </View>
   );
+
+  // Desktop web: a centered, bounded dialog card (the route is presented as a
+  // transparent overlay in `_layout`); native keeps the bottom-sheet content.
+  if (Platform.OS === 'web') {
+    return (
+      <Dialog visible onClose={() => router.back()} fullHeight label="Add a contact">
+        {content}
+      </Dialog>
+    );
+  }
+
+  return content;
 }
 
 const makeStyles = (c: Palette) =>

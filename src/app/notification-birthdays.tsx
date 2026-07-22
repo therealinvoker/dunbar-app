@@ -1,4 +1,8 @@
+import { useRouter } from 'expo-router';
+import { Platform } from 'react-native';
+
 import { NotificationScopeSheet } from '@/components/NotificationScopeSheet';
+import { SidePanel } from '@/components/SidePanel';
 import {
   BIRTHDAY_ENABLED_SETTING,
   BIRTHDAY_HOUR_SETTING,
@@ -14,7 +18,9 @@ import { BIRTHDAY_DEFAULT_HOUR, BIRTHDAY_ENABLED_DEFAULT } from '@/lib/birthdays
  * changing the toggle, scope, or time reschedules the in-scope reminders.
  */
 export default function NotificationBirthdays() {
-  return (
+  const router = useRouter();
+
+  const sheet = (
     <NotificationScopeSheet
       eyebrow="Birthdays"
       headline="Birthday reminders"
@@ -31,4 +37,16 @@ export default function NotificationBirthdays() {
       onChange={() => void syncBirthdayNotifications()}
     />
   );
+
+  // Desktop web: a right-hand SidePanel (a tall, scrollable settings sheet needs a
+  // bounded-height container); native keeps the bottom-sheet route.
+  if (Platform.OS === 'web') {
+    return (
+      <SidePanel visible onClose={() => router.back()} label="Birthday reminders">
+        {sheet}
+      </SidePanel>
+    );
+  }
+
+  return sheet;
 }

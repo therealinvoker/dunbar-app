@@ -1,8 +1,9 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as SMS from 'expo-sms';
 import { useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
 
+import { Dialog } from '@/components/Dialog';
 import { Grabber } from '@/components/Grabber';
 import { Screen } from '@/components/Screen';
 import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
@@ -279,7 +280,7 @@ export default function RequestInfo() {
       ? 'All'
       : (circles.find((cir) => cir.key === circleKey)?.label ?? 'Circle');
 
-  return (
+  const content = (
     <View style={styles.root}>
       <Screen contentStyle={styles.content}>
         <Grabber />
@@ -464,6 +465,18 @@ export default function RequestInfo() {
       {emailClientPicker}
     </View>
   );
+
+  // Desktop web: a centered, bounded dialog card (the route is presented as a
+  // transparent overlay in `_layout`); native keeps the bottom-sheet content.
+  if (Platform.OS === 'web') {
+    return (
+      <Dialog visible onClose={() => router.back()} fullHeight label="Information assistant">
+        {content}
+      </Dialog>
+    );
+  }
+
+  return content;
 }
 
 const makeStyles = (c: Palette) =>

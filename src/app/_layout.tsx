@@ -140,11 +140,14 @@ export default function RootLayout() {
 
   if (!ready) return null;
 
-  // Phase-1 desktop panels: on web these routes render as a right-hand SidePanel
-  // (each screen wraps its content in `<SidePanel>` under a `Platform.OS==='web'`
-  // branch). We present them as a transparent, non-animated overlay so the panel's
-  // own scrim keeps the board/list visible behind it. Native keeps the
-  // bottom-sheet `slide_from_bottom` modal exactly as before.
+  // Desktop web overlay routes: on web these routes render their content inside a
+  // web-only overlay primitive — a right-hand `<SidePanel>` (person, drifting,
+  // manage-circles, notification-birthdays, message composers, …) or a centered
+  // `<Dialog fullHeight>` (new-contact, new-circle, request-info, friend-update)
+  // under a `Platform.OS==='web'` branch. We present the route as a transparent,
+  // non-animated overlay so the primitive's own scrim keeps the view behind it
+  // visible. Native keeps the bottom-sheet `slide_from_bottom` modal exactly as
+  // before.
   const isWeb = Platform.OS === 'web';
   const panelScreenOptions = {
     presentation: (isWeb ? 'transparentModal' : 'modal') as 'transparentModal' | 'modal',
@@ -168,41 +171,26 @@ export default function RootLayout() {
           <Stack.Screen name="new-friends" options={panelScreenOptions} />
           <Stack.Screen name="drifting" options={panelScreenOptions} />
           <Stack.Screen name="duplicates" options={panelScreenOptions} />
-          <Stack.Screen
-            name="new-contact"
-            options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
-          />
-          <Stack.Screen
-            name="new-circle"
-            options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
-          />
+          <Stack.Screen name="new-contact" options={panelScreenOptions} />
+          <Stack.Screen name="new-circle" options={panelScreenOptions} />
           <Stack.Screen name="manage-circles" options={panelScreenOptions} />
           <Stack.Screen
             name="notifications"
             options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
           />
-          <Stack.Screen
-            name="notification-birthdays"
-            options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
-          />
+          <Stack.Screen name="notification-birthdays" options={panelScreenOptions} />
           <Stack.Screen
             name="share"
             options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
           />
           <Stack.Screen name="message-circle" options={panelScreenOptions} />
           <Stack.Screen name="message-person" options={panelScreenOptions} />
-          <Stack.Screen
-            name="request-info"
-            options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
-          />
+          <Stack.Screen name="request-info" options={panelScreenOptions} />
           <Stack.Screen
             name="profile"
             options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
           />
-          <Stack.Screen
-            name="friend-update/[token]"
-            options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
-          />
+          <Stack.Screen name="friend-update/[token]" options={panelScreenOptions} />
         </Stack>
         <ImportBanner />
         <NewPeopleToast />
