@@ -1,6 +1,7 @@
-import { Modal, Pressable, StyleSheet, View } from 'react-native';
+import { Modal, Platform, Pressable, StyleSheet, View } from 'react-native';
 
 import { Grabber } from '@/components/Grabber';
+import { Popover } from '@/components/Popover';
 import { Body, Eyebrow, Muted, Title } from '@/components/Text';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
 import { EMAIL_CLIENTS, type EmailClientId } from '@/lib/email-client';
@@ -33,49 +34,64 @@ export function EmailClientPicker({ visible, selectedId, onSelect, onCancel }: P
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
 
+  // Shared inner content — identical on native and web. The Grabber is a
+  // bottom-sheet drag affordance and stays native-only.
+  const body = (
+    <>
+      <Eyebrow style={styles.eyebrow}>Email</Eyebrow>
+      <Title style={styles.heading}>Choose your email app</Title>
+      <Muted style={styles.subhead}>
+        Dunbar will open this app whenever it sends an email. You can change it later in Settings.
+      </Muted>
+
+      <View style={styles.list}>
+        {EMAIL_CLIENTS.map((client) => {
+          const selected = client.id === selectedId;
+          return (
+            <Pressable
+              key={client.id}
+              onPress={() => onSelect(client.id)}
+              accessibilityRole="button"
+              accessibilityState={{ selected }}
+              accessibilityLabel={`Use ${client.name}`}
+              style={[styles.client, selected && styles.clientSelected]}>
+              <View style={styles.clientText}>
+                <Body style={styles.clientName}>{client.name}</Body>
+                <Muted style={styles.clientHint}>{client.hint}</Muted>
+              </View>
+              {selected ? <Body style={[styles.check, { color: c.accent }]}>✓</Body> : null}
+            </Pressable>
+          );
+        })}
+      </View>
+
+      <Pressable
+        onPress={onCancel}
+        style={styles.cancel}
+        hitSlop={6}
+        accessibilityRole="button"
+        accessibilityLabel="Cancel">
+        <Body style={[styles.cancelText, { color: c.muted }]}>Cancel</Body>
+      </Pressable>
+    </>
+  );
+
+  // Desktop web: a themed popover near the trigger instead of a bottom sheet.
+  if (Platform.OS === 'web') {
+    return (
+      <Popover visible={visible} onClose={onCancel}>
+        <View style={styles.webBody}>{body}</View>
+      </Popover>
+    );
+  }
+
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onCancel}>
       <Pressable style={styles.backdrop} onPress={onCancel} accessibilityLabel="Dismiss">
         {/* Stop taps inside the sheet from dismissing it. */}
         <Pressable style={styles.sheet} onPress={() => {}}>
           <Grabber />
-
-          <Eyebrow style={styles.eyebrow}>Email</Eyebrow>
-          <Title style={styles.heading}>Choose your email app</Title>
-          <Muted style={styles.subhead}>
-            Dunbar will open this app whenever it sends an email. You can change it later in
-            Settings.
-          </Muted>
-
-          <View style={styles.list}>
-            {EMAIL_CLIENTS.map((client) => {
-              const selected = client.id === selectedId;
-              return (
-                <Pressable
-                  key={client.id}
-                  onPress={() => onSelect(client.id)}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected }}
-                  accessibilityLabel={`Use ${client.name}`}
-                  style={[styles.client, selected && styles.clientSelected]}>
-                  <View style={styles.clientText}>
-                    <Body style={styles.clientName}>{client.name}</Body>
-                    <Muted style={styles.clientHint}>{client.hint}</Muted>
-                  </View>
-                  {selected ? <Body style={[styles.check, { color: c.accent }]}>✓</Body> : null}
-                </Pressable>
-              );
-            })}
-          </View>
-
-          <Pressable
-            onPress={onCancel}
-            style={styles.cancel}
-            hitSlop={6}
-            accessibilityRole="button"
-            accessibilityLabel="Cancel">
-            <Body style={[styles.cancelText, { color: c.muted }]}>Cancel</Body>
-          </Pressable>
+          {body}
         </Pressable>
       </Pressable>
     </Modal>
@@ -97,6 +113,10 @@ const makeStyles = (c: Palette) =>
       paddingTop: Spacing.sm,
       paddingBottom: Spacing.xl,
       maxHeight: '85%',
+    },
+    // Web (Popover) body — the Popover supplies the card chrome + padding.
+    webBody: {
+      paddingTop: 2,
     },
     eyebrow: {
       marginTop: 4,

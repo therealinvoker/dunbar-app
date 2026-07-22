@@ -1,6 +1,6 @@
 import { useRouter } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
   runOnJS,
@@ -14,6 +14,7 @@ import Animated, {
 import { Grabber } from '@/components/Grabber';
 import { InputDialog } from '@/components/InputDialog';
 import { Screen } from '@/components/Screen';
+import { SidePanel } from '@/components/SidePanel';
 import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
 import { deleteCircle, renameCircle, reorderCircles } from '@/data/repository';
@@ -238,7 +239,7 @@ export default function ManageCircles() {
     void reorderCircles(orderedKeys);
   };
 
-  return (
+  const content = (
     <View style={styles.root}>
       <Screen scroll={false} contentStyle={styles.content}>
         <Grabber />
@@ -358,6 +359,17 @@ export default function ManageCircles() {
       </Modal>
     </View>
   );
+
+  // Desktop web: present as a right-hand side panel instead of a bottom sheet.
+  if (Platform.OS === 'web') {
+    return (
+      <SidePanel visible onClose={() => router.back()} label="Manage circles">
+        {content}
+      </SidePanel>
+    );
+  }
+
+  return content;
 }
 
 const makeStyles = (c: Palette) =>

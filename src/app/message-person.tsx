@@ -2,12 +2,13 @@ import * as ImagePicker from 'expo-image-picker';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as SMS from 'expo-sms';
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Image, Linking, Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { Alert, Image, Linking, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
 
 import { Avatar } from '@/components/Avatar';
 import { ConversationStarterPicker } from '@/components/ConversationStarterPicker';
 import { Grabber } from '@/components/Grabber';
 import { Screen } from '@/components/Screen';
+import { SidePanel } from '@/components/SidePanel';
 import { Body, Eyebrow, Muted, Title } from '@/components/Text';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
 import { addTouchpoint } from '@/data/repository';
@@ -232,7 +233,7 @@ export default function MessagePerson() {
   const hasDetail = isEmail ? !!person.email : !!person.phone;
   const canSend = hasDetail && message.trim().length > 0 && !sending;
 
-  return (
+  const content = (
     <View style={styles.root}>
       <Screen contentStyle={styles.content}>
         <Grabber />
@@ -338,6 +339,17 @@ export default function MessagePerson() {
       {emailClientPicker}
     </View>
   );
+
+  // Desktop web: present as a right-hand side panel instead of a bottom sheet.
+  if (Platform.OS === 'web') {
+    return (
+      <SidePanel visible onClose={() => router.back()} label="Message">
+        {content}
+      </SidePanel>
+    );
+  }
+
+  return content;
 }
 
 const makeStyles = (c: Palette) =>

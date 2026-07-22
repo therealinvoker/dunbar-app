@@ -1,11 +1,12 @@
 import { useRouter } from 'expo-router';
 import { memo, useMemo, useRef, useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, View } from 'react-native';
 
 import { Avatar } from '@/components/Avatar';
 import { Card } from '@/components/Card';
 import { Grabber } from '@/components/Grabber';
 import { Screen } from '@/components/Screen';
+import { SidePanel } from '@/components/SidePanel';
 import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
 import {
   type CircleKey,
@@ -52,7 +53,7 @@ export default function NewPeople() {
     setUndo(null);
   };
 
-  return (
+  const content = (
     <View style={styles.root}>
       <Screen contentStyle={styles.content}>
         <Grabber />
@@ -118,6 +119,17 @@ export default function NewPeople() {
       ) : null}
     </View>
   );
+
+  // Desktop web: present as a right-hand side panel instead of a bottom sheet.
+  if (Platform.OS === 'web') {
+    return (
+      <SidePanel visible onClose={() => router.back()} label="New people">
+        {content}
+      </SidePanel>
+    );
+  }
+
+  return content;
 }
 
 type CardProps = {

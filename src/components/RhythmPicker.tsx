@@ -1,8 +1,9 @@
 import { useRouter } from 'expo-router';
 import { useState } from 'react';
-import { Modal, Pressable, StyleSheet, View } from 'react-native';
+import { Modal, Platform, Pressable, StyleSheet, View } from 'react-native';
 
 import { InputDialog } from '@/components/InputDialog';
+import { Popover } from '@/components/Popover';
 import { Body, Muted, Title } from '@/components/Text';
 import { type CircleKey, type Palette, Radius, Spacing } from '@/constants/theme';
 import { setCadenceDaysForCircle } from '@/data/repository';
@@ -58,71 +59,84 @@ export function RhythmPicker({ visible, circleKey, label, color, currentDays, on
   const isPreset = (RHYTHM_PRESETS as readonly number[]).includes(currentDays);
   const isCustom = !isNever && !isPreset;
 
+  // Shared inner content — identical on native and web. Native wraps it in the
+  // bottom-sheet chrome; web (desktop) renders it in a Popover near the trigger.
+  const body = (
+    <>
+      <Title style={styles.heading}>{label ? `Rhythm · ${label}` : 'Reach-out rhythm'}</Title>
+      <Muted style={styles.sub}>How often you want to reach out.</Muted>
+
+      <View style={styles.chips}>
+        <Pressable
+          onPress={() => choose(0)}
+          style={[styles.chip, isNever && { backgroundColor: accent, borderColor: accent }]}
+          accessibilityRole="button"
+          accessibilityLabel="Never">
+          <Body style={[styles.chipText, isNever && { color: c.white }]}>Never</Body>
+        </Pressable>
+        {RHYTHM_PRESETS.map((days) => {
+          const active = currentDays === days;
+          return (
+            <Pressable
+              key={days}
+              onPress={() => choose(days)}
+              style={[styles.chip, active && { backgroundColor: accent, borderColor: accent }]}
+              accessibilityRole="button"
+              accessibilityLabel={`Every ${days} days`}>
+              <Body style={[styles.chipText, active && { color: c.white }]}>{days}d</Body>
+            </Pressable>
+          );
+        })}
+        <Pressable
+          onPress={() => setCustomOpen(true)}
+          style={[styles.chip, isCustom && { backgroundColor: accent, borderColor: accent }]}
+          accessibilityRole="button"
+          accessibilityLabel="Custom number of days">
+          <Body style={[styles.chipText, isCustom && { color: c.white }]}>
+            {isCustom ? `${currentDays}d` : 'Custom'}
+          </Body>
+        </Pressable>
+      </View>
+
+      <Pressable
+        onPress={openManageCircles}
+        style={styles.manageLink}
+        hitSlop={6}
+        accessibilityRole="button"
+        accessibilityLabel="Manage circles">
+        <Body style={styles.manageLinkText}>Manage circles  ›</Body>
+      </Pressable>
+
+      <Pressable onPress={onClose} style={styles.cancel} hitSlop={6}>
+        <Body style={styles.cancelText}>Done</Body>
+      </Pressable>
+    </>
+  );
+
   return (
     <>
-      {/* Only one modal at a time — hide the sheet while the custom dialog is up
-          so we never stack two native modals. */}
-      <Modal
-        visible={visible && !customOpen}
-        transparent
-        animationType="fade"
-        onRequestClose={onClose}>
-        <Pressable style={styles.backdrop} onPress={onClose}>
-          <View style={styles.sheetWrap}>
-            <Pressable style={styles.sheet} onPress={() => {}}>
-              <Title style={styles.heading}>
-                {label ? `Rhythm · ${label}` : 'Reach-out rhythm'}
-              </Title>
-              <Muted style={styles.sub}>How often you want to reach out.</Muted>
-
-              <View style={styles.chips}>
-                <Pressable
-                  onPress={() => choose(0)}
-                  style={[styles.chip, isNever && { backgroundColor: accent, borderColor: accent }]}
-                  accessibilityRole="button"
-                  accessibilityLabel="Never">
-                  <Body style={[styles.chipText, isNever && { color: c.white }]}>Never</Body>
-                </Pressable>
-                {RHYTHM_PRESETS.map((days) => {
-                  const active = currentDays === days;
-                  return (
-                    <Pressable
-                      key={days}
-                      onPress={() => choose(days)}
-                      style={[styles.chip, active && { backgroundColor: accent, borderColor: accent }]}
-                      accessibilityRole="button"
-                      accessibilityLabel={`Every ${days} days`}>
-                      <Body style={[styles.chipText, active && { color: c.white }]}>{days}d</Body>
-                    </Pressable>
-                  );
-                })}
-                <Pressable
-                  onPress={() => setCustomOpen(true)}
-                  style={[styles.chip, isCustom && { backgroundColor: accent, borderColor: accent }]}
-                  accessibilityRole="button"
-                  accessibilityLabel="Custom number of days">
-                  <Body style={[styles.chipText, isCustom && { color: c.white }]}>
-                    {isCustom ? `${currentDays}d` : 'Custom'}
-                  </Body>
-                </Pressable>
-              </View>
-
-              <Pressable
-                onPress={openManageCircles}
-                style={styles.manageLink}
-                hitSlop={6}
-                accessibilityRole="button"
-                accessibilityLabel="Manage circles">
-                <Body style={styles.manageLinkText}>Manage circles  ›</Body>
+      {/* Desktop web: a themed popover near the trigger instead of a bottom sheet. */}
+      {Platform.OS === 'web' ? (
+        <Popover visible={visible && !customOpen} onClose={onClose}>
+          <View style={styles.webBody}>{body}</View>
+        </Popover>
+      ) : (
+        // Only one modal at a time — hide the sheet while the custom dialog is up
+        // so we never stack two native modals.
+        <Modal
+          visible={visible && !customOpen}
+          transparent
+          animationType="fade"
+          onRequestClose={onClose}>
+          <Pressable style={styles.backdrop} onPress={onClose}>
+            <View style={styles.sheetWrap}>
+              <Pressable style={styles.sheet} onPress={() => {}}>
+                {body}
               </Pressable>
-
-              <Pressable onPress={onClose} style={styles.cancel} hitSlop={6}>
-                <Body style={styles.cancelText}>Done</Body>
-              </Pressable>
-            </Pressable>
-          </View>
-        </Pressable>
-      </Modal>
+            </View>
+          </Pressable>
+        </Modal>
+      )}
 
       <InputDialog
         visible={customOpen}
@@ -153,6 +167,11 @@ const makeStyles = (c: Palette) =>
       backgroundColor: c.surface,
       borderRadius: Radius.lg,
       padding: Spacing.lg,
+      gap: 6,
+    },
+    // Web (Popover) body — the Popover supplies card chrome + padding; keep only
+    // the inter-row spacing the sheet provided.
+    webBody: {
       gap: 6,
     },
     heading: {

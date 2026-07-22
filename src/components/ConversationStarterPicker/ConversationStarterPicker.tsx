@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet } from 'react-native';
+import { Modal, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 
 import { Grabber } from '@/components/Grabber';
+import { Popover } from '@/components/Popover';
 import { Body, Eyebrow, Muted, Title } from '@/components/Text';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
 import {
@@ -66,72 +67,86 @@ export function ConversationStarterPicker({ visible, onSelect, previewName, onCa
     CONVERSATION_STARTER_CATEGORIES.find((category) => category.key === activeKey) ??
     CONVERSATION_STARTER_CATEGORIES[0];
 
+  // Shared inner content — identical on native and web. The Grabber is a
+  // bottom-sheet drag affordance and stays native-only.
+  const body = (
+    <>
+      <Eyebrow style={styles.eyebrow}>Conversation starter</Eyebrow>
+      <Title style={styles.heading}>Pick something to say</Title>
+      <Muted style={styles.subhead}>
+        Choose a starter to prefill your message — finish any “…” in your own words.
+      </Muted>
+
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={styles.tabs}
+        style={styles.tabsRow}>
+        {CONVERSATION_STARTER_CATEGORIES.map((category) => {
+          const active = category.key === activeKey;
+          return (
+            <Pressable
+              key={category.key}
+              onPress={() => setActiveKey(category.key)}
+              accessibilityRole="button"
+              accessibilityState={{ selected: active }}
+              accessibilityLabel={`${category.label} starters`}
+              style={[styles.tab, active && styles.tabActive]}>
+              <Body style={[styles.tabText, active && styles.tabTextActive]}>{category.label}</Body>
+            </Pressable>
+          );
+        })}
+      </ScrollView>
+
+      <ScrollView
+        style={styles.list}
+        contentContainerStyle={styles.listContent}
+        showsVerticalScrollIndicator={false}>
+        {activeCategory.starters.map((starter) => {
+          // Preview only: resolve `{firstname}` so the list never shows the
+          // literal token. `onSelect` still hands back the RAW `starter` so
+          // per-recipient personalization at send time is unchanged.
+          const preview = personalizeStarter(starter, previewName ?? '');
+          return (
+            <Pressable
+              key={starter}
+              onPress={() => onSelect(starter)}
+              accessibilityRole="button"
+              accessibilityLabel={`Use starter: ${preview}`}
+              style={styles.starter}>
+              <Body style={styles.starterText}>{preview}</Body>
+            </Pressable>
+          );
+        })}
+      </ScrollView>
+
+      <Pressable
+        onPress={onCancel}
+        style={styles.cancel}
+        hitSlop={6}
+        accessibilityRole="button"
+        accessibilityLabel="Cancel">
+        <Body style={[styles.cancelText, { color: c.muted }]}>Cancel</Body>
+      </Pressable>
+    </>
+  );
+
+  // Desktop web: a themed popover near the trigger instead of a bottom sheet.
+  if (Platform.OS === 'web') {
+    return (
+      <Popover visible={visible} onClose={onCancel}>
+        <View style={styles.webBody}>{body}</View>
+      </Popover>
+    );
+  }
+
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onCancel}>
       <Pressable style={styles.backdrop} onPress={onCancel} accessibilityLabel="Dismiss">
         {/* Stop taps inside the sheet from dismissing it. */}
         <Pressable style={styles.sheet} onPress={() => {}}>
           <Grabber />
-
-          <Eyebrow style={styles.eyebrow}>Conversation starter</Eyebrow>
-          <Title style={styles.heading}>Pick something to say</Title>
-          <Muted style={styles.subhead}>
-            Choose a starter to prefill your message — finish any “…” in your own words.
-          </Muted>
-
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.tabs}
-            style={styles.tabsRow}>
-            {CONVERSATION_STARTER_CATEGORIES.map((category) => {
-              const active = category.key === activeKey;
-              return (
-                <Pressable
-                  key={category.key}
-                  onPress={() => setActiveKey(category.key)}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: active }}
-                  accessibilityLabel={`${category.label} starters`}
-                  style={[styles.tab, active && styles.tabActive]}>
-                  <Body style={[styles.tabText, active && styles.tabTextActive]}>
-                    {category.label}
-                  </Body>
-                </Pressable>
-              );
-            })}
-          </ScrollView>
-
-          <ScrollView
-            style={styles.list}
-            contentContainerStyle={styles.listContent}
-            showsVerticalScrollIndicator={false}>
-            {activeCategory.starters.map((starter) => {
-              // Preview only: resolve `{firstname}` so the list never shows the
-              // literal token. `onSelect` still hands back the RAW `starter` so
-              // per-recipient personalization at send time is unchanged.
-              const preview = personalizeStarter(starter, previewName ?? '');
-              return (
-                <Pressable
-                  key={starter}
-                  onPress={() => onSelect(starter)}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Use starter: ${preview}`}
-                  style={styles.starter}>
-                  <Body style={styles.starterText}>{preview}</Body>
-                </Pressable>
-              );
-            })}
-          </ScrollView>
-
-          <Pressable
-            onPress={onCancel}
-            style={styles.cancel}
-            hitSlop={6}
-            accessibilityRole="button"
-            accessibilityLabel="Cancel">
-            <Body style={[styles.cancelText, { color: c.muted }]}>Cancel</Body>
-          </Pressable>
+          {body}
         </Pressable>
       </Pressable>
     </Modal>
@@ -153,6 +168,10 @@ const makeStyles = (c: Palette) =>
       paddingTop: Spacing.sm,
       paddingBottom: Spacing.xl,
       maxHeight: '85%',
+    },
+    // Web (Popover) body — the Popover supplies the card chrome + padding.
+    webBody: {
+      paddingTop: 2,
     },
     eyebrow: {
       marginTop: 4,

@@ -1,7 +1,16 @@
 import * as ImagePicker from 'expo-image-picker';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useState } from 'react';
-import { Image, Modal, Pressable, StyleSheet, Text as RNText, TextInput, View } from 'react-native';
+import {
+  Image,
+  Modal,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text as RNText,
+  TextInput,
+  View,
+} from 'react-native';
 import Animated from 'react-native-reanimated';
 
 import { Avatar, normalizePhotoUri } from '@/components/Avatar';
@@ -15,6 +24,7 @@ import { Pill } from '@/components/Pill';
 import { type CircleKey, Fonts, type Palette, Radius, Spacing } from '@/constants/theme';
 import { RhythmBar } from '@/components/RhythmBar';
 import { Screen } from '@/components/Screen';
+import { SidePanel } from '@/components/SidePanel';
 import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
 import {
   addTouchpoint,
@@ -265,7 +275,7 @@ export default function PersonDetail() {
     }
   };
 
-  return (
+  const content = (
     <Screen contentStyle={styles.content}>
       {/* Swipe-down hint: the sheet is dismissed by dragging down, so show the
           little grabber line at the top instead of a Close button. */}
@@ -709,6 +719,17 @@ export default function PersonDetail() {
       {assistantDialog}
     </Screen>
   );
+
+  // Desktop web: present as a right-hand side panel instead of a bottom sheet.
+  if (Platform.OS === 'web') {
+    return (
+      <SidePanel visible onClose={() => router.back()} label="Contact">
+        {content}
+      </SidePanel>
+    );
+  }
+
+  return content;
 }
 
 function Rep({ value, label }: { value: number; label: string }) {

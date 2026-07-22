@@ -8,7 +8,7 @@ import { Stack } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useRef, useState } from 'react';
-import { AppState, InteractionManager } from 'react-native';
+import { AppState, InteractionManager, Platform } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
@@ -140,6 +140,18 @@ export default function RootLayout() {
 
   if (!ready) return null;
 
+  // Phase-1 desktop panels: on web these routes render as a right-hand SidePanel
+  // (each screen wraps its content in `<SidePanel>` under a `Platform.OS==='web'`
+  // branch). We present them as a transparent, non-animated overlay so the panel's
+  // own scrim keeps the board/list visible behind it. Native keeps the
+  // bottom-sheet `slide_from_bottom` modal exactly as before.
+  const isWeb = Platform.OS === 'web';
+  const panelScreenOptions = {
+    presentation: (isWeb ? 'transparentModal' : 'modal') as 'transparentModal' | 'modal',
+    animation: (isWeb ? 'none' : 'slide_from_bottom') as 'none' | 'slide_from_bottom',
+    ...(isWeb ? { contentStyle: { backgroundColor: 'transparent' } } : null),
+  };
+
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
       <SafeAreaProvider>
@@ -152,22 +164,10 @@ export default function RootLayout() {
           <Stack.Screen name="index" />
           <Stack.Screen name="onboarding" />
           <Stack.Screen name="(tabs)" />
-          <Stack.Screen
-            name="person/[id]"
-            options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
-          />
-          <Stack.Screen
-            name="new-friends"
-            options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
-          />
-          <Stack.Screen
-            name="drifting"
-            options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
-          />
-          <Stack.Screen
-            name="duplicates"
-            options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
-          />
+          <Stack.Screen name="person/[id]" options={panelScreenOptions} />
+          <Stack.Screen name="new-friends" options={panelScreenOptions} />
+          <Stack.Screen name="drifting" options={panelScreenOptions} />
+          <Stack.Screen name="duplicates" options={panelScreenOptions} />
           <Stack.Screen
             name="new-contact"
             options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
@@ -176,10 +176,7 @@ export default function RootLayout() {
             name="new-circle"
             options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
           />
-          <Stack.Screen
-            name="manage-circles"
-            options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
-          />
+          <Stack.Screen name="manage-circles" options={panelScreenOptions} />
           <Stack.Screen
             name="notifications"
             options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
@@ -192,14 +189,8 @@ export default function RootLayout() {
             name="share"
             options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
           />
-          <Stack.Screen
-            name="message-circle"
-            options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
-          />
-          <Stack.Screen
-            name="message-person"
-            options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
-          />
+          <Stack.Screen name="message-circle" options={panelScreenOptions} />
+          <Stack.Screen name="message-person" options={panelScreenOptions} />
           <Stack.Screen
             name="request-info"
             options={{ presentation: 'modal', animation: 'slide_from_bottom' }}

@@ -62,6 +62,9 @@ export function CirclesBoard({
   const [overKey, setOverKey] = useState<CircleKey | null>(null);
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [query, setQuery] = useState('');
+  // Focus drives the search field's desktop treatment: no outline ring, a drop
+  // shadow, and a slightly lighter-grey fill (instead of a border ring).
+  const [searchFocused, setSearchFocused] = useState(false);
 
   const targetSet = useMemo(() => new Set(moveTargets), [moveTargets]);
   // A drop is allowed iff the destination is a real move target (never the intake
@@ -122,18 +125,27 @@ export function CirclesBoard({
         <input
           value={query}
           onChange={(e) => setQuery(e.target.value)}
+          onFocus={() => setSearchFocused(true)}
+          onBlur={() => setSearchFocused(false)}
           placeholder="Search all contacts"
           aria-label="Search all contacts"
           style={{
+            // Narrower than the header and right-justified.
             marginLeft: 'auto',
-            width: 260,
+            width: 240,
             padding: '9px 12px',
             fontSize: 14,
             color: c.ink,
-            background: c.surface,
-            border: `1px solid ${c.borderStrong}`,
-            borderRadius: 11,
+            // No focus outline/ring; on focus swap to a lighter-grey fill and a
+            // drop shadow instead of a border ring.
             outline: 'none',
+            border: '1px solid transparent',
+            borderRadius: 11,
+            background: searchFocused ? c.surfaceAlt : c.surface,
+            boxShadow: searchFocused
+              ? '0 2px 10px rgba(0,0,0,0.18)'
+              : `inset 0 0 0 1px ${c.borderStrong}`,
+            transition: 'background 120ms ease-out, box-shadow 120ms ease-out',
           }}
         />
       </div>
