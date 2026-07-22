@@ -1,6 +1,15 @@
 import { useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { StyleSheet, useWindowDimensions, View } from 'react-native';
+import {
+  type LayoutChangeEvent,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  useWindowDimensions,
+  View,
+} from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
   clamp,
@@ -57,6 +66,22 @@ const MAX_DOTS = 7;
  * a user with an unusually crowded birthday day from flooding the whole deck.
  */
 const BIRTHDAY_DECK_CAP = 6;
+
+/**
+ * DESKTOP WEB ONLY. The native deck is a horizontal swipe pager; on desktop web
+ * (mouse, no swipe) Today renders the same deck as a single vertically scrolled
+ * reading column. These tune that web-only layout — the native pager above is
+ * untouched.
+ *
+ * `WEB_FEED_SCROLL_LOOKAHEAD` mirrors the native `FEED_LOOKAHEAD` idea in pixels:
+ * grow the lazy reconnect feed once the user scrolls within this distance of the
+ * bottom, so the feed extends just-in-time instead of materializing the whole
+ * list. `WEB_COLUMN_MAX_WIDTH` caps the centered card column so the contact
+ * cards stay a comfortable reading width on a wide desktop window rather than
+ * stretching edge-to-edge.
+ */
+const WEB_FEED_SCROLL_LOOKAHEAD = 600;
+const WEB_COLUMN_MAX_WIDTH = 560;
 
 const EMPTY: ReadonlySet<string> = new Set();
 const NO_IDS: string[] = [];
@@ -541,6 +566,19 @@ export default function Today() {
   const N = deck.length;
 
   const [page, setPage] = useState(0);
+
+  // DESKTOP WEB ONLY state. On web the deck is a vertical scroll of the same
+  // cards (no swipe pager), so we track the ScrollView, each card's measured
+  // y-offset (for deep-link / CTA scroll-to), and a pending scroll target that a
+  // card fulfils via `onLayout` once it mounts (e.g. after the lazy feed grows to
+  // include it). Declared unconditionally so the hook order is identical on both
+  // platforms — only the returned tree differs (see the `Platform.OS === 'web'`
+  // branch below). They stay inert on native.
+  const isWeb = Platform.OS === 'web';
+  const webScrollRef = useRef<ScrollView>(null);
+  const cardOffsets = useRef<Map<string, number>>(new Map());
+  const [webFocusKey, setWebFocusKey] = useState<string | null>(null);
+
   const tx = useSharedValue(0);
   const startTx = useSharedValue(0);
   const reportedPage = useSharedValue(0);
@@ -661,6 +699,52 @@ export default function Today() {
     };
   });
 
+  // DESKTOP WEB ONLY. Scroll the vertical deck to a given card by its deck key.
+  // If we already measured that card's offset, scroll immediately; otherwise
+  // remember it as the pending focus and let the card's `onLayout` scroll to it
+  // once it mounts/measures — the same one-shot flow the lazy feed relies on when
+  // a deep-link target sits past the currently loaded slice.
+  const scrollToCard = useCallback((key: string) => {
+    const y = cardOffsets.current.get(key);
+    if (y != null) {
+      webScrollRef.current?.scrollTo({ y: Math.max(0, y - Spacing.xl), animated: true });
+      setWebFocusKey(null);
+    } else {
+      setWebFocusKey(key);
+    }
+  }, []);
+
+  // DESKTOP WEB ONLY. Record each card's measured offset and, if it is the
+  // pending scroll target, jump to it now (covers "target mounted after the feed
+  // grew" — see `scrollToCard`).
+  const handleCardLayout = useCallback(
+    (key: string, e: LayoutChangeEvent) => {
+      const y = e.nativeEvent.layout.y;
+      cardOffsets.current.set(key, y);
+      if (webFocusKey === key) {
+        webScrollRef.current?.scrollTo({ y: Math.max(0, y - Spacing.xl), animated: true });
+        setWebFocusKey(null);
+      }
+    },
+    [webFocusKey],
+  );
+
+  // DESKTOP WEB ONLY. The scroll analogue of the native page-lookahead effect:
+  // grow the lazily-hydrated reconnect feed once the user scrolls within
+  // WEB_FEED_SCROLL_LOOKAHEAD of the bottom, so the deck extends smoothly without
+  // ever building the whole list.
+  const handleWebScroll = useCallback(
+    (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+      if (feedExhausted) return;
+      const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+      const distanceToBottom = contentSize.height - (contentOffset.y + layoutMeasurement.height);
+      if (distanceToBottom <= WEB_FEED_SCROLL_LOOKAHEAD) {
+        setFeedCount((c) => Math.min(feedEligibleIds.length, c + FEED_BATCH));
+      }
+    },
+    [feedExhausted, feedEligibleIds.length],
+  );
+
   // "Start from the beginning": re-freeze the reconnect order fresh from current
   // data and clear ONLY the feed's session retirements — daily-nudge retirements
   // stay, and daily nudges + "Never"-interval people remain excluded — then page
@@ -673,6 +757,13 @@ export default function Today() {
       return { day: today, ids: kept };
     });
     setFeedCount(FEED_BATCH);
+    // DESKTOP WEB: no pager — scroll the vertical deck back to the first
+    // reconnect card so the user can loop through it again.
+    if (isWeb) {
+      const firstFeed = feedEligibleIds[0];
+      if (firstFeed) scrollToCard(firstFeed);
+      return;
+    }
     // First reconnect-feed card: it sits directly after the merged caught-up
     // card, so one past its index — index 1 when the daily deck is empty
     // (caught-up leads), otherwise one past the full daily run (birthday cards +
@@ -684,7 +775,18 @@ export default function Today() {
     reportedPage.value = firstFeedPage;
     // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
     tx.value = withTiming(-firstFeedPage * W, { duration: 240 });
-  }, [dailyExclude, today, birthdayPeople.length, remainingDaily.length, reportedPage, tx, W]);
+  }, [
+    dailyExclude,
+    today,
+    birthdayPeople.length,
+    remainingDaily.length,
+    reportedPage,
+    tx,
+    W,
+    isWeb,
+    feedEligibleIds,
+    scrollToCard,
+  ]);
 
   // Programmatically advance the pager to a target page — powers the merged
   // caught-up card's "swipe to find more friends" CTA, which jumps the user
@@ -720,26 +822,151 @@ export default function Today() {
     );
     if (leftIdx >= 0) {
       focusHandledFor.current = target;
+      // DESKTOP WEB scrolls to the card (its deck key IS the person id); native
+      // jumps the pager to that page.
       // eslint-disable-next-line react-hooks/set-state-in-effect -- one-shot deep-link jump to the focused card; guarded by focusHandledFor
-      goToPage(leftIdx);
+      if (isWeb) scrollToCard(target);
+      else goToPage(leftIdx);
       return;
     }
 
     const feedIdx = feedEligibleIds.indexOf(target);
     if (feedIdx >= 0) {
       if (feedIdx >= feedCount) {
-        // Grow the lazy feed window to include the target, then jump next pass.
+        // Grow the lazy feed window to include the target, then jump/scroll next
+        // pass (on web the newly-mounted card's onLayout completes the scroll).
         setFeedCount((prev) => Math.max(prev, Math.min(feedEligibleIds.length, feedIdx + 1)));
         return;
       }
       focusHandledFor.current = target;
-      goToPage(caughtUpIndex + 1 + feedIdx);
+      if (isWeb) scrollToCard(target);
+      else goToPage(caughtUpIndex + 1 + feedIdx);
       return;
     }
 
     // Not in the deck (deleted / not eligible): fall back to the default page.
     focusHandledFor.current = target;
-  }, [focusPerson, allPeople.length, leftItems, feedEligibleIds, feedCount, caughtUpIndex, goToPage]);
+  }, [
+    focusPerson,
+    allPeople.length,
+    leftItems,
+    feedEligibleIds,
+    feedCount,
+    caughtUpIndex,
+    goToPage,
+    isWeb,
+    scrollToCard,
+  ]);
+
+  // One deck item's card body. Shared verbatim by the native swipe pager and the
+  // desktop-web vertical scroll so the cards themselves never diverge — only the
+  // container (pager vs scroll) and the caught-up card's PRIMARY CTA (swipe →
+  // scroll) branch by platform.
+  const renderCardContent = (item: DeckItem) => {
+    if (item.kind === 'person') {
+      return (
+        <TodayConnectCard
+          person={item.person}
+          celebrating={celebratingIds.has(item.person.id)}
+          birthdayToday={item.birthday}
+          onReached={() => startCelebration(item.person.id)}
+          onSkip={() => skipPerson(item.person.id)}
+        />
+      );
+    }
+    if (item.kind === 'caughtUp') {
+      return (
+        <Card style={[styles.messageCard, !isDark && styles.cardLight]}>
+          <Display style={styles.messageTitle}>{"Great job, you're up to date."}</Display>
+          <Button
+            // DESKTOP WEB advances by scrolling to the first reconnect card; native
+            // swipes the pager into the feed.
+            label={
+              isWeb
+                ? 'Find more friends to connect with'
+                : 'Swipe to find more friends to connect with'
+            }
+            trailingArrow
+            onPress={() => {
+              if (isWeb) {
+                const firstFeed = feedEligibleIds[0];
+                if (firstFeed) scrollToCard(firstFeed);
+              } else {
+                goToPage(caughtUpIndex + 1);
+              }
+            }}
+            style={styles.mergedPrimaryBtn}
+          />
+          <Muted
+            style={styles.mergedBirthdayHint}
+            accessibilityLabel="Missing a birthday, phone number or mailing address? Use Dunbar Assistant to reach out and fill in the blanks. It sends a secure link where they can share the missing details, then updates their contact for you automatically.">
+            {'Missing a birthday, phone number or mailing address?\nUse Dunbar Assistant to reach out and fill in the blanks — it sends a secure link where they can share the missing details, then updates their contact for you automatically.'}
+          </Muted>
+          <Button
+            label="Use Dunbar Assistant"
+            variant="outline"
+            onPress={() => startAssistant({ skipIntro: true })}
+            style={styles.mergedSecondaryBtn}
+          />
+        </Card>
+      );
+    }
+    return (
+      <Card style={[styles.messageCard, !isDark && styles.cardLight]}>
+        <Display style={styles.messageTitle}>{"That's everyone for now."}</Display>
+        <Muted style={styles.messageHint}>
+          {"You've reached out to everyone in your circles. Beautiful work."}
+        </Muted>
+        <Button label="Start from the beginning" onPress={restartFeed} style={styles.restartBtn} />
+      </Card>
+    );
+  };
+
+  // DESKTOP WEB ONLY branch. Same deck, same cards, same lazy-feed growth and
+  // deep-link focus — but a mouse-native VERTICAL SCROLL instead of a horizontal
+  // swipe pager. Sits after every hook above so the hook order is identical on
+  // both platforms; only the returned tree differs (mirrors the Circles board).
+  // The pager dots are dropped here (position is implicit in a scroll), and the
+  // whole deck (the lazily grown slice) renders top-to-bottom, preserving Today's
+  // information hierarchy: birthdays → daily nudges → caught-up/assistant →
+  // reconnect feed. `feedCount` grows as the user nears the bottom (see
+  // `handleWebScroll`), and `focusPerson` / the caught-up CTA scroll to a card
+  // via its measured offset (see `scrollToCard` / `handleCardLayout`).
+  if (isWeb) {
+    return (
+      <View style={[styles.root, { paddingTop: insets.top + Spacing.lg }]}>
+        <View style={styles.header}>
+          <Eyebrow>{todayLabel()}</Eyebrow>
+          <Display style={styles.headline}>
+            Friendships to nourish <DisplayEm>today</DisplayEm>
+          </Display>
+          <Muted style={styles.subhead}>
+            {!dailyEmpty
+              ? 'Scroll through your daily connects — a quick note is plenty.'
+              : "You're all caught up — scroll down to meet a new friend."}
+          </Muted>
+        </View>
+
+        <ScrollView
+          ref={webScrollRef}
+          style={styles.webScroll}
+          contentContainerStyle={styles.webContent}
+          onScroll={handleWebScroll}
+          scrollEventThrottle={16}>
+          {deck.map((item) => (
+            <View
+              key={item.key}
+              style={styles.webCard}
+              onLayout={(e) => handleCardLayout(item.key, e)}>
+              {renderCardContent(item)}
+            </View>
+          ))}
+        </ScrollView>
+
+        {assistantDialog}
+      </View>
+    );
+  }
 
   return (
     <View style={[styles.root, { paddingTop: insets.top + Spacing.lg }]}>
@@ -763,52 +990,7 @@ export default function Today() {
                 <View style={styles.pageInner}>
                   {/* Virtualize: only mount the heavy card near the current page so
                       the infinite feed stays smooth with thousands of contacts. */}
-                  {Math.abs(i - safePage) > RENDER_WINDOW ? null : item.kind === 'person' ? (
-                    <TodayConnectCard
-                      person={item.person}
-                      celebrating={celebratingIds.has(item.person.id)}
-                      birthdayToday={item.birthday}
-                      onReached={() => startCelebration(item.person.id)}
-                      onSkip={() => skipPerson(item.person.id)}
-                    />
-                  ) : item.kind === 'caughtUp' ? (
-                    <Card style={[styles.messageCard, !isDark && styles.cardLight]}>
-                      <Display style={styles.messageTitle}>
-                        {"Great job, you're up to date."}
-                      </Display>
-                      <Button
-                        label="Swipe to find more friends to connect with"
-                        trailingArrow
-                        onPress={() => goToPage(caughtUpIndex + 1)}
-                        style={styles.mergedPrimaryBtn}
-                      />
-                      <Muted
-                        style={styles.mergedBirthdayHint}
-                        accessibilityLabel="Missing a birthday, phone number or mailing address? Use Dunbar Assistant to reach out and fill in the blanks. It sends a secure link where they can share the missing details, then updates their contact for you automatically.">
-                        {'Missing a birthday, phone number or mailing address?\nUse Dunbar Assistant to reach out and fill in the blanks — it sends a secure link where they can share the missing details, then updates their contact for you automatically.'}
-                      </Muted>
-                      <Button
-                        label="Use Dunbar Assistant"
-                        variant="outline"
-                        onPress={() => startAssistant({ skipIntro: true })}
-                        style={styles.mergedSecondaryBtn}
-                      />
-                    </Card>
-                  ) : (
-                    <Card style={[styles.messageCard, !isDark && styles.cardLight]}>
-                      <Display style={styles.messageTitle}>
-                        {"That's everyone for now."}
-                      </Display>
-                      <Muted style={styles.messageHint}>
-                        {"You've reached out to everyone in your circles. Beautiful work."}
-                      </Muted>
-                      <Button
-                        label="Start from the beginning"
-                        onPress={restartFeed}
-                        style={styles.restartBtn}
-                      />
-                    </Card>
-                  )}
+                  {Math.abs(i - safePage) > RENDER_WINDOW ? null : renderCardContent(item)}
                 </View>
               </View>
             ))}
@@ -921,5 +1103,24 @@ const makeStyles = (c: Palette) =>
       alignItems: 'center',
       gap: 7,
       paddingTop: Spacing.lg,
+    },
+    // DESKTOP WEB ONLY: the vertical-scroll deck. A single centered reading
+    // column capped at WEB_COLUMN_MAX_WIDTH so the contact cards keep a
+    // comfortable width on a wide desktop window instead of stretching
+    // edge-to-edge, stacked with the standard spacing token.
+    webScroll: {
+      flex: 1,
+      marginTop: Spacing.md,
+    },
+    webContent: {
+      alignItems: 'center',
+      gap: Spacing.xl,
+      paddingHorizontal: Spacing.xl,
+      paddingTop: Spacing.md,
+      paddingBottom: Spacing.xxxl,
+    },
+    webCard: {
+      width: '100%',
+      maxWidth: WEB_COLUMN_MAX_WIDTH,
     },
   });

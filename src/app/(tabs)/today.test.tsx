@@ -1,5 +1,5 @@
 /// <reference types="jest" />
-import { StyleSheet } from 'react-native';
+import { Platform, StyleSheet } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act } from 'react-test-renderer';
 
@@ -694,6 +694,126 @@ function liftedSurfaceCount(tree: TestRenderer.ReactTestRenderer): number {
     return !!flat && flat.shadowOpacity === 0.14 && flat.elevation === 4;
   }).length;
 }
+
+/** Web (scroll) analogue of the caught-up card's primary CTA (no "swipe"). */
+const WEB_ADVANCE_CTA_LABEL = 'Find more friends to connect with';
+
+describe('Today ▸ desktop web (vertical scroll)', () => {
+  // The web branch is guarded by `Platform.OS === 'web'` and the component reads
+  // it at render time, so flip the singleton for this block and restore after.
+  const originalOS = Platform.OS;
+  beforeAll(() => {
+    Platform.OS = 'web';
+  });
+  afterAll(() => {
+    Platform.OS = originalOS;
+  });
+  afterEach(() => {
+    mockStartAssistant.mockClear();
+    mockNudges = [];
+    mockPeople = [];
+    mockSettings = {};
+    mockSearchParams = {};
+  });
+
+  const seedFeed = () => {
+    mockNudges = [];
+    mockPeople = [
+      makePerson('high', 'High Signal', {
+        circle: 'inner',
+        intervalDays: 7,
+        lastContactDays: 60,
+        lastContactAt: Date.now() - 60 * DAY_MS,
+        rhythmProgress: 1,
+        score: 80,
+      }),
+      makePerson('satisfied', 'Recently Contacted', {
+        circle: 'friends',
+        intervalDays: 90,
+        lastContactDays: 1,
+        lastContactAt: Date.now() - 1 * DAY_MS,
+        rhythmProgress: 0.01,
+        score: 55,
+      }),
+    ];
+  };
+
+  it('should drop the pager dots (position is implicit in a scroll)', () => {
+    seedFeed();
+
+    const tree = render();
+
+    const dots = collectDots(tree);
+
+    expect(dots).toHaveLength(0);
+  });
+
+  it('should preserve the deck order: caught-up first, then the reconnect feed', () => {
+    seedFeed();
+
+    const tree = render();
+
+    const markers = collectMarkers(tree);
+    const caughtUpIndex = markers.findIndex((m) => m.type === 'caughtUp');
+    const highIndex = markers.findIndex((m) => m.type === 'person' && m.id === 'high');
+
+    expect(caughtUpIndex).toBe(0);
+    expect(highIndex).toBeGreaterThan(caughtUpIndex);
+  });
+
+  it('should render the scroll (not swipe) primary CTA plus the assistant CTA', () => {
+    seedFeed();
+
+    const tree = render();
+
+    const advanceButton = findButtonByLabel(tree, WEB_ADVANCE_CTA_LABEL);
+    const swipeButton = findButtonByLabel(tree, SWIPE_CTA_LABEL);
+    const assistantButton = findButtonByLabel(tree, ASSISTANT_CTA_LABEL);
+
+    expect(advanceButton).toBeDefined();
+    expect(swipeButton).toBeUndefined();
+    expect(assistantButton).toBeDefined();
+  });
+
+  it('should mount all loaded cards (no swipe render-window virtualization)', () => {
+    seedFeed();
+
+    const tree = render();
+
+    const markers = collectMarkers(tree);
+    const high = markers.find((m) => m.type === 'person' && m.id === 'high');
+    const satisfied = markers.find((m) => m.type === 'person' && m.id === 'satisfied');
+
+    // On native only the cards within the render window mount; the web scroll
+    // mounts the whole loaded slice, so both reconnect people are present.
+    expect(high).toBeDefined();
+    expect(satisfied).toBeDefined();
+  });
+
+  it('should grow the lazy feed to mount a deep-linked person beyond the initial slice', () => {
+    const feed = Array.from({ length: 20 }, (_, i) =>
+      makePerson(`feed-${i}`, `Feed Person ${i}`, {
+        circle: 'friends',
+        intervalDays: 14,
+        lastContactDays: 60 - i,
+        lastContactAt: Date.now() - (60 - i) * DAY_MS,
+        rhythmProgress: 1,
+      }),
+    );
+    mockNudges = [];
+    mockPeople = feed;
+    mockSearchParams = { focusPerson: 'feed-15' };
+
+    const tree = render();
+
+    const markers = collectMarkers(tree);
+    const target = markers.find((m) => m.type === 'person' && m.id === 'feed-15');
+
+    // 'feed-15' sits past the first lazy batch; the focus effect must extend the
+    // feed so the target card mounts in the scroll.
+    expect(target).toBeDefined();
+  });
+});
 
 describe('Today ▸ light-mode card contrast', () => {
   afterEach(() => {
