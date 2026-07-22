@@ -5,7 +5,7 @@ import { Platform } from 'react-native';
 import { useSyncExternalStore } from 'react';
 
 import { importSpreadsheetPeople, type SpreadsheetPerson } from '@/data/repository';
-import { notifyImportComplete } from '@/lib/circle-resort';
+import { notifyImportComplete, type ImportSource } from '@/lib/circle-resort';
 import { rescoreInBackground } from '@/lib/scoring';
 
 /**
@@ -604,7 +604,11 @@ export function startMetaImport(target: MetaTarget): void {
       patch({ status: 'done', fraction: 1, imported: added, updated, format });
       if (added > 0 || updated > 0) {
         rescoreInBackground();
-        void notifyImportComplete('meta', { added, updated });
+        // Track Instagram as its own source so an IG import lands the import-history
+        // row as "Instagram" AND is seen as a new source relative to Facebook/Messenger
+        // ('meta') — which surfaces the re-sort prompt. Facebook/Messenger stays 'meta'.
+        const importSource: ImportSource = target === 'instagram' ? 'instagram' : 'meta';
+        void notifyImportComplete(importSource, { added, updated });
       }
     } catch {
       patch({ status: 'error', error: "Couldn't read that file" });
