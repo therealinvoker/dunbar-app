@@ -1,6 +1,6 @@
 import { useFocusEffect, useRouter } from 'expo-router';
 import * as ScreenOrientation from 'expo-screen-orientation';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Keyboard,
   Modal,
@@ -34,12 +34,13 @@ import { CAL_CONNECTED_SETTING_KEY, getSettingSync, setSetting } from '@/data/re
 import { useCalendarMeetups, usePlaceCoords, useSetting } from '@/hooks/use-dunbar-data';
 import { useCircleColors, useColors, useIsDark, useThemedStyles } from '@/hooks/use-theme';
 import { INNER_CIRCLE_KEY, withAlpha } from '@/lib/circles';
-import { requestGeocode } from '@/lib/geocode-places';
+import { geocodeQuery, requestGeocode } from '@/lib/geocode-places';
 import {
   buildPlaceMarkers,
   initialCameraTarget,
   isUsableCoord,
   nearestMarkersRegion,
+  type PlaceMarker,
 } from '@/lib/place-markers';
 import {
   filterMeetups,
@@ -58,6 +59,10 @@ import {
 
 /** Zoom used when the camera follows the focused meet-up's place. */
 const SELECTED_PLACE_ZOOM = 15;
+/** City-ish zoom used when panning to a free-text PLACE search (e.g. "Cannes")
+ * that isn't one of the existing meet-up pins — closer than a country, wide
+ * enough to frame a town/neighborhood the user searched. */
+const SEARCHED_PLACE_ZOOM = 11;
 /** Horizontal inset so edge nodes and the thumb never clip the track bounds. */
 const TRACK_INSET = 18;
 /** Meet-up card stays above the slider; scroll when content overflows. One row
@@ -95,11 +100,55 @@ export default function Where() {
   // Bottom edge (screen-Y) of the search container, so the expanded panel can
   // anchor its top just below it and never cover the search box.
   const [searchBottom, setSearchBottom] = useState(0);
+  // A geocoded free-text PLACE search (e.g. "Cannes") that matched no existing
+  // meet-up: a red/active pin the map pans to, distinct from the timeline pins.
+  const [searchMarker, setSearchMarker] = useState<PlaceMarker | null>(null);
+  // True after a submitted place search that the geocoder couldn't resolve, so
+  // the empty state can say "no places found" instead of "no meet-ups".
+  const [searchNotFound, setSearchNotFound] = useState(false);
   const meetups = useMemo(
     () => filterMeetups(allMeetups, searchQuery),
     [allMeetups, searchQuery],
   );
   const n = meetups.length;
+
+  // Clear any prior place-search result as the user edits the query, so a stale
+  // pin/empty-state never lingers over a new (unsubmitted) term.
+  const onSearchChange = useCallback((text: string): void => {
+    setSearchQuery(text);
+    setSearchMarker(null);
+    setSearchNotFound(false);
+  }, []);
+
+  // Monotonic token so a slow geocode for a superseded query can't overwrite the
+  // result of a newer submit (last-write-wins by submit order).
+  const searchSeq = useRef(0);
+
+  // On submit: if the query already matches existing meet-ups, the filtered
+  // timeline selects + centers those pins (existing behavior) — no geocoding.
+  // Otherwise treat the text as a PLACE search: geocode it and pan the map there
+  // (the fix — searching a place name now moves the viewport, not just filters).
+  const handleSearchSubmit = useCallback(async (): Promise<void> => {
+    Keyboard.dismiss();
+    const q = searchQuery.trim();
+    if (!q || n > 0) {
+      setSearchMarker(null);
+      setSearchNotFound(false);
+      return;
+    }
+    searchSeq.current += 1;
+    const seq = searchSeq.current;
+    const coord = await geocodeQuery(q);
+    // Drop a stale result if a newer query was submitted while this was in flight.
+    if (seq !== searchSeq.current) return;
+    if (coord) {
+      setSearchMarker({ location: q, lat: coord.lat, lng: coord.lng, focused: true });
+      setSearchNotFound(false);
+    } else {
+      setSearchMarker(null);
+      setSearchNotFound(true);
+    }
+  }, [searchQuery, n]);
 
   const places = useMemo(() => locatedPlaces(meetups), [meetups]);
   const placeCoords = usePlaceCoords();
@@ -380,6 +429,32 @@ export default function Where() {
   const showMap = mapAvailable && markers.length > 0;
   const filteredEmpty = total > 0 && n === 0;
 
+  // A place search that matched no meet-up but geocoded successfully: show a
+  // map-only view panned to it, with the searched pin drawn as the red/active
+  // pin (rendered last → on top). Only when the native map is available.
+  const showSearchMap = mapAvailable && searchMarker !== null;
+  const searchCamera = searchMarker
+    ? {
+        coordinates: { latitude: searchMarker.lat, longitude: searchMarker.lng },
+        zoom: SEARCHED_PLACE_ZOOM,
+      }
+    : undefined;
+  const searchDisplayMarkers = useMemo<PlaceMarker[]>(
+    () =>
+      searchMarker
+        ? [
+            {
+              location: searchMarker.location,
+              lat: searchMarker.lat,
+              lng: searchMarker.lng,
+              focused: true,
+              color: innerColor,
+            },
+          ]
+        : [],
+    [searchMarker, innerColor],
+  );
+
   return (
     <View style={[styles.root, { paddingTop: insets.top + (landscape ? Spacing.xs : Spacing.lg) }]}>
       {/* Hide the tall title/subhead in landscape to give the map + timeline the
@@ -404,7 +479,7 @@ export default function Where() {
             <Text style={[styles.searchIcon, isDark && styles.searchIconDark]}>⌕</Text>
             <TextInput
               value={searchQuery}
-              onChangeText={setSearchQuery}
+              onChangeText={onSearchChange}
               placeholder="Search by person, place, or date"
               placeholderTextColor={
                 isDark ? styles.searchPlaceholderDark.color : styles.searchPlaceholder.color
@@ -412,13 +487,15 @@ export default function Where() {
               autoCapitalize="none"
               autoCorrect={false}
               returnKeyType="search"
-              onSubmitEditing={() => Keyboard.dismiss()}
+              onSubmitEditing={() => {
+                void handleSearchSubmit();
+              }}
               style={[styles.searchInput, isDark && styles.searchInputDark]}
             />
             {searchQuery.length > 0 ? (
               <Pressable
                 onPress={() => {
-                  setSearchQuery('');
+                  onSearchChange('');
                   Keyboard.dismiss();
                 }}
                 hitSlop={10}
@@ -432,9 +509,44 @@ export default function Where() {
       ) : null}
 
       {filteredEmpty ? (
-        <View style={styles.empty}>
-          <Muted style={styles.emptyText}>No meet-ups match your search.</Muted>
-        </View>
+        showSearchMap ? (
+          <View style={styles.main}>
+            <WhereMap
+              style={whereMapWrapStyle(c)}
+              markers={searchDisplayMarkers}
+              initialCamera={searchCamera}
+              onMarkerClick={onMarkerClick}
+              followMarker={searchMarker ?? undefined}
+              followZoom={SEARCHED_PLACE_ZOOM}
+            />
+            <View style={[styles.cardDock, styles.cardDockOverlay]}>
+              <Card style={styles.card}>
+                <View style={styles.cardBody}>
+                  <Eyebrow style={[styles.cardWhen, mapText]} numberOfLines={1}>
+                    Search result
+                  </Eyebrow>
+                  <Body
+                    style={[styles.cardLine, styles.place, mapText]}
+                    numberOfLines={1}
+                    ellipsizeMode="tail">
+                    {searchMarker?.location}
+                  </Body>
+                  <Muted style={[styles.cardLine, styles.cardPlaceholder]} numberOfLines={1}>
+                    No meet-ups here yet.
+                  </Muted>
+                </View>
+              </Card>
+            </View>
+          </View>
+        ) : (
+          <View style={styles.empty}>
+            <Muted style={styles.emptyText}>
+              {searchNotFound
+                ? `No places found for “${searchQuery.trim()}”.`
+                : 'No meet-ups match your search.'}
+            </Muted>
+          </View>
+        )
       ) : focused ? (
         <>
           <View style={styles.main}>
