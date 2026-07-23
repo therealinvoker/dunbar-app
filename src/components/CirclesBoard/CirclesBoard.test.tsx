@@ -6,14 +6,17 @@ import { BrightColors, BrightDarkColors, type Palette } from '@/constants/theme'
 import type { Person } from '@/data/types';
 
 import { CirclesBoard as CirclesBoardNative } from './CirclesBoard';
-import { CIRCLES_DRAG_DEMO_CAPTION } from '../CirclesDragDemo/CirclesDragDemo.web';
+import {
+  CIRCLES_DRAG_DEMO_BODY,
+  CIRCLES_DRAG_DEMO_CAPTION,
+} from '../CirclesDragDemo/CirclesDragDemo.web';
 import {
   CirclesBoard as CirclesBoardWeb,
   CIRCLES_BOARD_TESTID,
   CIRCLES_COLUMN_SCROLL_TESTID,
   resolveSampleTravel,
+  SAMPLE_ADD_CONTACTS_LABEL,
   SAMPLE_CARD_LABEL,
-  SAMPLE_SUCCESS_BODY,
   SAMPLE_SUCCESS_HEADING,
   SAMPLE_TRAVEL_FALLBACK,
   SAMPLE_TRY_HEADING,
@@ -74,6 +77,7 @@ function makeProps(overrides: Partial<CirclesBoardProps> = {}): CirclesBoardProp
     onMessageCircle: jest.fn(),
     onNewContact: jest.fn(),
     onNewCircle: jest.fn(),
+    onAddContacts: jest.fn(),
     ...overrides,
   };
 }
@@ -551,15 +555,18 @@ describe('CirclesBoard (web)', () => {
     expect(byAria(tree, SAMPLE_CARD_LABEL)).toHaveLength(1);
   });
 
-  it('should render the empty-board instructions banner (no dismiss button) with the sample demo', () => {
+  it('should NOT render the old helper sub-copy lines in the banner', () => {
     const tree = renderWeb(emptyBoardProps());
 
-    const instructions = byAria(tree, 'How to move contacts between circles');
+    // Both former helper lines are removed from the board banner (they still live
+    // only in the standalone first-run overlay).
+    const caption = byText(tree, CIRCLES_DRAG_DEMO_CAPTION);
+    const body = byText(tree, CIRCLES_DRAG_DEMO_BODY);
     const gotIt = byAria(tree, 'Got it');
 
-    // The banner renders alongside the sample card, and the manual "Got it"
-    // dismiss is gone — it now advances through its phases on its own.
-    expect(instructions).toHaveLength(1);
+    expect(caption).toHaveLength(0);
+    expect(body).toHaveLength(0);
+    // The manual "Got it" dismiss is also gone — the banner self-advances.
     expect(gotIt).toHaveLength(0);
   });
 
@@ -579,9 +586,8 @@ describe('CirclesBoard (web)', () => {
       tree = TestRenderer.create(<CirclesBoardWeb {...emptyBoardProps()} />, { createNodeMock });
     });
 
-    // Mid-glide: the teaching copy shows and the CTA has not appeared yet.
+    // Mid-glide: the card does the talking (no banner text yet), so the CTA is absent.
     expect(sampleNodeMock.animate).toHaveBeenCalledTimes(1);
-    expect(byText(tree, CIRCLES_DRAG_DEMO_CAPTION).length).toBeGreaterThan(0);
     expect(byText(tree, SAMPLE_TRY_HEADING)).toHaveLength(0);
 
     // The 3 glide runs finish (WAAPI `onfinish`) → banner flips to "Try it now".
@@ -590,18 +596,18 @@ describe('CirclesBoard (web)', () => {
     });
 
     expect(byText(tree, SAMPLE_TRY_HEADING).length).toBeGreaterThan(0);
-    expect(byText(tree, CIRCLES_DRAG_DEMO_CAPTION)).toHaveLength(0);
   });
 
-  it('should show the success copy once the user drags the sample card', () => {
+  it('should show the success copy + Add your contacts button once the user drags the sample card', () => {
     const onMove = jest.fn();
     const tree = renderWeb(emptyBoardProps({ onMove }));
 
     const sampleCard = byAria(tree, SAMPLE_CARD_LABEL)[0];
     const networkColumn = byAria(tree, 'Network circle')[0];
 
-    // Before trying, the success copy is absent.
+    // Before trying, the success copy + button are absent.
     expect(byText(tree, SAMPLE_SUCCESS_HEADING)).toHaveLength(0);
+    expect(byAria(tree, SAMPLE_ADD_CONTACTS_LABEL)).toHaveLength(0);
 
     act(() => {
       sampleCard.props.onDragStart(fakeDragEvent());
@@ -610,11 +616,36 @@ describe('CirclesBoard (web)', () => {
       networkColumn.props.onDrop(fakeDragEvent());
     });
 
-    // After a sample drag/drop, the banner shows the success state.
+    // After a sample drag/drop, the banner shows the success state + button.
     expect(byText(tree, SAMPLE_SUCCESS_HEADING).length).toBeGreaterThan(0);
-    expect(byText(tree, SAMPLE_SUCCESS_BODY).length).toBeGreaterThan(0);
+    expect(byAria(tree, SAMPLE_ADD_CONTACTS_LABEL)).toHaveLength(1);
     // Still non-persistent — the drag never records a real move.
     expect(onMove).not.toHaveBeenCalled();
+  });
+
+  it('should navigate to connections when the success "Add your contacts" button is clicked', () => {
+    const onAddContacts = jest.fn();
+    const tree = renderWeb(emptyBoardProps({ onAddContacts }));
+
+    const sampleCard = byAria(tree, SAMPLE_CARD_LABEL)[0];
+    const networkColumn = byAria(tree, 'Network circle')[0];
+
+    act(() => {
+      sampleCard.props.onDragStart(fakeDragEvent());
+    });
+    act(() => {
+      networkColumn.props.onDrop(fakeDragEvent());
+    });
+
+    const addContacts = byAria(tree, SAMPLE_ADD_CONTACTS_LABEL)[0];
+
+    act(() => {
+      addContacts.props.onClick();
+    });
+
+    // The board delegates connections navigation to the screen (which pushes
+    // `/onboarding/connect-sources`), exactly like the other board CTAs.
+    expect(onAddContacts).toHaveBeenCalledTimes(1);
   });
 
   it('should NOT render empty-board instructions when the board has real people', () => {

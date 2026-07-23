@@ -1250,6 +1250,12 @@ export default function Circles() {
             router.push({ pathname: '/message-circle', params: { circle: key } })
           }
           onNewContact={() => router.push('/new-contact')}
+          // The empty-board sample demo's "Add your contacts" success button goes
+          // to the SAME connect-sources screen the Settings "Connect sources" row
+          // opens (entry: 'settings' keeps the completed-onboarding state).
+          onAddContacts={() =>
+            router.push({ pathname: '/onboarding/connect-sources', params: { entry: 'settings' } })
+          }
           // "+ Circle" is a GLOBAL board action (beside search / "+ Friend"),
           // opening the SAME `/new-circle` Dialog the native manage-circles
           // surface uses. On success the screen reloads its circles and the new

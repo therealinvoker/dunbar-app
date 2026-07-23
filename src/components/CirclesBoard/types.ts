@@ -74,4 +74,11 @@ export type CirclesBoardProps = {
    * circle column appears once the screen reloads its circles.
    */
   onNewCircle: () => void;
+  /**
+   * Go to the connect-sources / connections destination — the SAME
+   * `/onboarding/connect-sources` (entry: 'settings') screen the Settings
+   * "Connect sources" row opens. Used by the empty-board sample demo's success
+   * state ("Add your contacts") to hand the user off into adding real contacts.
+   */
+  onAddContacts: () => void;
 };

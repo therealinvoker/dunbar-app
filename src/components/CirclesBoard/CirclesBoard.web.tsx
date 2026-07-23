@@ -5,11 +5,6 @@ import type { Person } from '@/data/types';
 import { INTAKE_CIRCLE_KEY } from '@/lib/circles';
 import { cadenceLabel, relativeDayLabel } from '@/lib/format';
 
-// Single-sourced instructional copy shared with the (native-stubbed) first-run
-// coach-mark. Imported from the `.web` sibling directly (never the index barrel,
-// which resolves to the native stub under Jest) so the two demo surfaces can
-// never drift apart. Only plain string constants cross this boundary — no DOM.
-import { CIRCLES_DRAG_DEMO_BODY, CIRCLES_DRAG_DEMO_CAPTION } from '../CirclesDragDemo/CirclesDragDemo.web';
 import type { CirclesBoardProps } from './types';
 
 /** Test / query hook for the board root (used by the native-regression guard test). */
@@ -85,6 +80,7 @@ export function CirclesBoard({
   onMessageCircle,
   onNewContact,
   onNewCircle,
+  onAddContacts,
 }: CirclesBoardProps) {
   const draggingRef = useRef<DragInfo | null>(null);
   // The board root + each column's member-list element, used to measure where the
@@ -717,7 +713,11 @@ export function CirclesBoard({
           → the user drags the sample → success. Fully non-blocking (no
           interactive children) so it never blocks the sample card or ‹ / › arrows. */}
       {isEmptyBoard && !q && demoCircleKey ? (
-        <SampleInstructions colors={c} phase={sampleTried ? 'success' : glideDone ? 'try' : 'gliding'} />
+        <SampleInstructions
+          colors={c}
+          phase={sampleTried ? 'success' : glideDone ? 'try' : 'gliding'}
+          onAddContacts={onAddContacts}
+        />
       ) : null}
 
       {menu ? (
@@ -1106,39 +1106,42 @@ export type SamplePhase = 'gliding' | 'try' | 'success';
 /** Call-to-action shown once the auto-glide has completed its 3 runs. */
 export const SAMPLE_TRY_HEADING = 'Try it now';
 
-/** Success headline shown once the user has actually dragged the sample card. */
+/**
+ * Success headline shown once the user has actually dragged the sample card. It
+ * references the sample person (Alex Rivera) so the payoff feels concrete.
+ */
 export const SAMPLE_SUCCESS_HEADING =
-  'Great job, now Dunbar will let you know when you need to connect with that contact.';
+  'Great job. Now Alex is in a new circle. Dunbar will automatically remind you when you want to connect with Alex Rivera.';
 
-/** Success supporting line — points the user at the next onboarding step. */
-export const SAMPLE_SUCCESS_BODY = 'Next add your contacts.';
+/** Label for the success-state primary button that goes to connections. */
+export const SAMPLE_ADD_CONTACTS_LABEL = 'Add your contacts';
 
 /**
  * NON-BLOCKING empty-board instructions banner, rendered beside the draggable
  * SAMPLE card and vertically CENTERED in the board (mid-height). It has no
  * dismiss button — it advances through three phases on its own:
- *  - `gliding`: the teaching copy while the sample auto-glides (single-sourced
- *    from `CirclesDragDemo.web`).
- *  - `try`: "Try it now" once the glide finishes its 3 runs (or can't animate).
- *  - `success`: a congratulatory message once the user drags the sample card.
+ *  - `gliding`: nothing (the sample card is doing the talking as it auto-glides).
+ *  - `try`: just the "Try it now" call-to-action, once the glide finishes its 3
+ *    runs (or can't animate).
+ *  - `success`: a congratulatory message + an "Add your contacts" button that
+ *    hands off to connections, once the user drags the sample card.
  *
- * The whole thing is `pointer-events: none` (no interactive children), so it can
- * never block dragging the sample card or clicking the ‹ / › nav arrows.
+ * The wrapper and text are `pointer-events: none`, so they never block the sample
+ * card or the ‹ / › nav arrows. ONLY the success button re-enables pointer events
+ * (it's the sole interactive child).
  */
 function SampleInstructions({
   colors: c,
   phase,
+  onAddContacts,
 }: {
   colors: CirclesBoardProps['colors'];
   phase: SamplePhase;
+  onAddContacts: () => void;
 }) {
-  const heading =
-    phase === 'success'
-      ? SAMPLE_SUCCESS_HEADING
-      : phase === 'try'
-        ? SAMPLE_TRY_HEADING
-        : CIRCLES_DRAG_DEMO_CAPTION;
-  const body = phase === 'success' ? SAMPLE_SUCCESS_BODY : CIRCLES_DRAG_DEMO_BODY;
+  // During the glide the card itself is the demo — no banner text.
+  if (phase === 'gliding') return null;
+  const isSuccess = phase === 'success';
   return (
     <div
       style={{
@@ -1148,9 +1151,9 @@ function SampleInstructions({
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        // Fully non-blocking: neither the wrapper nor the (non-interactive) panel
-        // intercepts events, so the sample card and ‹ / › arrows stay draggable/
-        // clickable straight through it.
+        // Non-blocking wrapper: the sample card and ‹ / › arrows stay draggable /
+        // clickable straight through it. Only the success button (below) opts back
+        // into pointer events.
         pointerEvents: 'none',
         zIndex: 6,
         padding: '0 20px',
@@ -1171,15 +1174,33 @@ function SampleInstructions({
           display: 'flex',
           flexDirection: 'column',
           alignItems: 'center',
-          gap: 8,
+          gap: 12,
           boxSizing: 'border-box',
         }}>
         <p style={{ margin: 0, fontSize: 15, fontWeight: 600, textAlign: 'center', lineHeight: '21px' }}>
-          {heading}
+          {isSuccess ? SAMPLE_SUCCESS_HEADING : SAMPLE_TRY_HEADING}
         </p>
-        <p style={{ margin: 0, fontSize: 12.5, lineHeight: '18px', textAlign: 'center', color: c.muted }}>
-          {body}
-        </p>
+        {isSuccess ? (
+          <button
+            type="button"
+            aria-label={SAMPLE_ADD_CONTACTS_LABEL}
+            onClick={onAddContacts}
+            style={{
+              // Re-enable pointer events ONLY on this button; the rest of the
+              // banner stays non-blocking.
+              pointerEvents: 'auto',
+              padding: '10px 22px',
+              border: 'none',
+              borderRadius: 999,
+              background: c.accent,
+              color: c.white,
+              fontSize: 14,
+              fontWeight: 700,
+              cursor: 'pointer',
+            }}>
+            {SAMPLE_ADD_CONTACTS_LABEL}
+          </button>
+        ) : null}
       </div>
     </div>
   );
