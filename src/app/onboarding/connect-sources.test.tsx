@@ -146,6 +146,13 @@ function buttonByText(tree: TestRenderer.ReactTestRenderer, text: string) {
     .find((b) => textOf(b).includes(text))!;
 }
 
+/** The Calendar sub-section header is an accordion; press it to reveal its provider rows. */
+function expandCalendar(tree: TestRenderer.ReactTestRenderer) {
+  act(() => {
+    button(tree, 'Calendar, expand').props.onPress();
+  });
+}
+
 describe('ConnectSources', () => {
   beforeEach(() => {
     mockPush.mockClear();
@@ -173,6 +180,9 @@ describe('ConnectSources', () => {
 
   it('should render every source group', () => {
     const tree = render(<ConnectSources />);
+    // The Calendar sub-section is an accordion (collapsed by default), so expand it to reveal the
+    // Google Calendar provider row before asserting the full set of groups.
+    expandCalendar(tree);
     const json = JSON.stringify(tree.toJSON());
 
     expect(json).toContain('Contacts');
@@ -183,8 +193,53 @@ describe('ConnectSources', () => {
     expect(json).toContain('Social');
   });
 
+  it('should collapse the Calendar provider rows by default and reveal them when the header is tapped', () => {
+    const tree = render(<ConnectSources />);
+
+    // Collapsed by default: the Calendar header is present but its provider rows are hidden.
+    const header = button(tree, 'Calendar, expand');
+    expect(header.props.accessibilityState).toEqual({ expanded: false });
+    expect(tree.root.findAll((n) => n.props.accessibilityLabel === 'Sync your iPhone calendar')).toHaveLength(0);
+    expect(tree.root.findAll((n) => n.props.accessibilityLabel === 'Connect Google Calendar')).toHaveLength(0);
+    expect(
+      tree.root.findAll((n) => n.props.accessibilityLabel === 'Register interest in Outlook calendar'),
+    ).toHaveLength(0);
+
+    // Tapping the header expands it and the provider rows (with their own a11y labels) appear.
+    expandCalendar(tree);
+
+    expect(button(tree, 'Calendar, collapse').props.accessibilityState).toEqual({ expanded: true });
+    expect(button(tree, 'Sync your iPhone calendar')).toBeTruthy();
+    expect(button(tree, 'Connect Google Calendar')).toBeTruthy();
+    expect(button(tree, 'Register interest in Outlook calendar')).toBeTruthy();
+  });
+
+  it('should collapse the Calendar provider rows again when the header is tapped twice', () => {
+    const tree = render(<ConnectSources />);
+
+    expandCalendar(tree);
+    expect(button(tree, 'Sync your iPhone calendar')).toBeTruthy();
+
+    act(() => {
+      button(tree, 'Calendar, collapse').props.onPress();
+    });
+
+    expect(tree.root.findAll((n) => n.props.accessibilityLabel === 'Sync your iPhone calendar')).toHaveLength(0);
+    expect(button(tree, 'Calendar, expand').props.accessibilityState).toEqual({ expanded: false });
+  });
+
+  it('should keep Contacts and Spreadsheet visible regardless of the Calendar accordion state', () => {
+    const tree = render(<ConnectSources />);
+
+    // Collapsed Calendar must not hide the sibling Contacts / Spreadsheet controls.
+    expect(button(tree, 'Sync your contacts')).toBeTruthy();
+    expect(button(tree, 'Import a spreadsheet')).toBeTruthy();
+  });
+
   it('should group Calendar, Contacts and Spreadsheet in the top card under one heading', () => {
     const tree = render(<ConnectSources />);
+    // The iPhone calendar control lives inside the (collapsed-by-default) Calendar accordion.
+    expandCalendar(tree);
     const json = JSON.stringify(tree.toJSON());
 
     // The three top sources now share a single card with a combined heading, and each keeps its own
@@ -368,6 +423,7 @@ describe('ConnectSources', () => {
 
   it('should reuse the on-device calendar importer for the iPhone row (no delegation)', () => {
     const tree = render(<ConnectSources />);
+    expandCalendar(tree);
 
     act(() => {
       button(tree, 'Sync your iPhone calendar').props.onPress();
@@ -378,6 +434,7 @@ describe('ConnectSources', () => {
 
   it('should start the Google Calendar OAuth prompt when the Google row is connected', () => {
     const tree = render(<ConnectSources />);
+    expandCalendar(tree);
 
     act(() => {
       button(tree, 'Connect Google Calendar').props.onPress();
@@ -388,6 +445,7 @@ describe('ConnectSources', () => {
 
   it('should register interest and open the interest screen for the Outlook calendar row', () => {
     const tree = render(<ConnectSources />);
+    expandCalendar(tree);
 
     act(() => {
       button(tree, 'Register interest in Outlook calendar').props.onPress();
@@ -450,6 +508,8 @@ describe('ConnectSources', () => {
 
   it('should expose accessible action buttons with roles and labels (a11y)', () => {
     const tree = render(<ConnectSources />);
+    // The calendar provider controls are inside the accordion; expand it so their labels are present.
+    expandCalendar(tree);
 
     for (const label of [
       'Sync your contacts',

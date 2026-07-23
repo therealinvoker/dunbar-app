@@ -303,6 +303,11 @@ export default function ConnectSources() {
   const [calGoogleMessage, setCalGoogleMessage] = useState<string | undefined>(undefined);
   const [showCalMenu, setShowCalMenu] = useState(false);
   const [showCalDisconnect, setShowCalDisconnect] = useState(false);
+  // Calendar sub-section accordion: the Calendar header is tappable and toggles the visibility of its
+  // provider rows (iPhone / Google Calendar / Outlook). Collapsed by default — Contacts and
+  // Spreadsheet below stay always-visible. Reuses the ClosenessByCircle chevron pattern (a `›` glyph
+  // rotated 90° when expanded) so the disclosure indicator is visually consistent with the app.
+  const [calExpanded, setCalExpanded] = useState(false);
 
   useEffect(() => {
     if (!calResponse) return;
@@ -469,8 +474,14 @@ export default function ConnectSources() {
           <View style={styles.section}>
             <Eyebrow style={styles.sectionLabel}>Calendar, Contacts &amp; Spreadsheet</Eyebrow>
             <Card style={styles.card}>
-              {/* Calendar (iPhone on-device + Google OAuth + Outlook interest) */}
-              <View style={styles.rowHeader}>
+              {/* Calendar (iPhone on-device + Google OAuth + Outlook interest) — ACCORDION: the header
+                  toggles the visibility of the provider rows below. Collapsed by default. */}
+              <Pressable
+                onPress={() => setCalExpanded((v) => !v)}
+                accessibilityRole="button"
+                accessibilityState={{ expanded: calExpanded }}
+                accessibilityLabel={`Calendar, ${calExpanded ? 'collapse' : 'expand'}`}
+                style={styles.rowHeader}>
                 <View style={[styles.glyph, { backgroundColor: '#7C8B6B' }]}>
                   <BrandLogo name="calendar" />
                 </View>
@@ -478,55 +489,60 @@ export default function ConnectSources() {
                   <Title style={styles.rowName}>Calendar</Title>
                   <Muted style={styles.rowDesc}>People you meet with — weekly meetings are a strong signal</Muted>
                 </View>
-              </View>
+                <Body style={[styles.chevron, calExpanded && styles.chevronOpen]}>›</Body>
+              </Pressable>
 
-              {/* iPhone (on-device) — durable + non-blocking: continues in the background. */}
-              <View style={styles.providerRow}>
-                <View style={styles.providerText}>
-                  <Title style={styles.providerName}>iPhone</Title>
-                  <Muted style={styles.rowDesc}>{iphoneMessage}</Muted>
-                </View>
-                <ActionButton
-                  label={iphoneUnavailable ? 'N/A' : 'Sync'}
-                  kind="secondary"
-                  busy={iphoneBusy}
-                  disabled={iphoneUnavailable}
-                  onPress={() => startCalendarImport()}
-                  accessibilityLabel="Sync your iPhone calendar"
-                />
-              </View>
+              {calExpanded ? (
+                <>
+                  {/* iPhone (on-device) — durable + non-blocking: continues in the background. */}
+                  <View style={styles.providerRow}>
+                    <View style={styles.providerText}>
+                      <Title style={styles.providerName}>iPhone</Title>
+                      <Muted style={styles.rowDesc}>{iphoneMessage}</Muted>
+                    </View>
+                    <ActionButton
+                      label={iphoneUnavailable ? 'N/A' : 'Sync'}
+                      kind="secondary"
+                      busy={iphoneBusy}
+                      disabled={iphoneUnavailable}
+                      onPress={() => startCalendarImport()}
+                      accessibilityLabel="Sync your iPhone calendar"
+                    />
+                  </View>
 
-              {/* Google Calendar OAuth (read-only). Connected opens the account menu. */}
-              <View style={styles.providerRow}>
-                <View style={styles.providerText}>
-                  <Title style={styles.providerName}>Google Calendar</Title>
-                  <Muted style={styles.rowDesc}>{googleMessage}</Muted>
-                </View>
-                <ActionButton
-                  label={googleConnected ? 'Manage' : 'Connect'}
-                  kind={googleConnected ? 'secondary' : 'primary'}
-                  busy={googleBusy}
-                  onPress={onGooglePress}
-                  accessibilityLabel="Connect Google Calendar"
-                />
-              </View>
+                  {/* Google Calendar OAuth (read-only). Connected opens the account menu. */}
+                  <View style={styles.providerRow}>
+                    <View style={styles.providerText}>
+                      <Title style={styles.providerName}>Google Calendar</Title>
+                      <Muted style={styles.rowDesc}>{googleMessage}</Muted>
+                    </View>
+                    <ActionButton
+                      label={googleConnected ? 'Manage' : 'Connect'}
+                      kind={googleConnected ? 'secondary' : 'primary'}
+                      busy={googleBusy}
+                      onPress={onGooglePress}
+                      accessibilityLabel="Connect Google Calendar"
+                    />
+                  </View>
 
-              {/* Microsoft 365 / Outlook — interest-only for now. */}
-              <View style={styles.providerRow}>
-                <View style={styles.providerText}>
-                  <Title style={styles.providerName}>Microsoft 365 / Outlook</Title>
-                  <Muted style={styles.rowDesc}>
-                    {microsoftInterested ? "You're on the list" : 'Coming soon — tap to register interest'}
-                  </Muted>
-                </View>
-                <ActionButton
-                  label={microsoftInterested ? 'On the list' : 'Notify me'}
-                  kind="secondary"
-                  disabled={microsoftInterested}
-                  onPress={() => registerInterest('microsoft')}
-                  accessibilityLabel="Register interest in Outlook calendar"
-                />
-              </View>
+                  {/* Microsoft 365 / Outlook — interest-only for now. */}
+                  <View style={styles.providerRow}>
+                    <View style={styles.providerText}>
+                      <Title style={styles.providerName}>Microsoft 365 / Outlook</Title>
+                      <Muted style={styles.rowDesc}>
+                        {microsoftInterested ? "You're on the list" : 'Coming soon — tap to register interest'}
+                      </Muted>
+                    </View>
+                    <ActionButton
+                      label={microsoftInterested ? 'On the list' : 'Notify me'}
+                      kind="secondary"
+                      disabled={microsoftInterested}
+                      onPress={() => registerInterest('microsoft')}
+                      accessibilityLabel="Register interest in Outlook calendar"
+                    />
+                  </View>
+                </>
+              ) : null}
 
               {/* Contacts */}
               <View style={[styles.rowHeader, styles.groupedRow]}>
@@ -881,6 +897,16 @@ const makeStyles = (c: Palette) =>
     rowText: {
       flex: 1,
       gap: 2,
+    },
+    // Calendar accordion disclosure indicator — a `›` glyph rotated 90° when expanded, mirroring the
+    // ClosenessByCircle folder chevron so the expand/collapse affordance is visually consistent.
+    chevron: {
+      fontSize: 20,
+      marginTop: -1,
+      color: c.faint,
+    },
+    chevronOpen: {
+      transform: [{ rotate: '90deg' }],
     },
     rowName: {
       fontSize: 15,
