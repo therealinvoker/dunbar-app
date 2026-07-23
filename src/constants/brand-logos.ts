@@ -32,6 +32,7 @@ export type BrandMarkName =
   | 'facebook'
   | 'spreadsheet'
   | 'email'
+  | 'laptop'
   | 'x';
 
 export type BrandMark = {
@@ -60,6 +61,14 @@ export const BRAND_MARKS: Record<BrandMarkName, BrandMark> = {
     // Person silhouette (address book). System glyph — NOT an Apple Contacts logo.
     path: 'M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z',
     label: 'Contacts',
+    source: 'system',
+  },
+  laptop: {
+    viewBox: '0 0 24 24',
+    // Generic laptop/computer glyph (Material-Symbols-style, Apache-2.0). Represents the Dunbar
+    // desktop (Mac) app as the header mark on the native desktop-sync card — NOT a vendor logo.
+    path: 'M20 18c1.1 0 1.99-.9 1.99-2L22 6c0-1.1-.9-2-2-2H4c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2H0v2h24v-2h-4zM4 6h16v10H4V6z',
+    label: 'Desktop app',
     source: 'system',
   },
 

@@ -108,6 +108,7 @@ const META: { target: MetaTarget; name: string; logo: BrandMarkName; color: stri
  */
 export default function ConnectSources() {
   const styles = useThemedStyles(makeStyles);
+  const c = useColors();
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { entry } = useLocalSearchParams<{ entry?: string }>();
@@ -613,6 +614,17 @@ export default function ConnectSources() {
                 On web the desktop app has its own Connect & Sync panel, so this is hidden. */}
             {!isWeb ? (
               <Card style={styles.card}>
+                {/* Leading/header mark: a laptop glyph so the card reads as "this is the Dunbar
+                    desktop (Mac) app" before the row of source brand logos below. Tinted with a
+                    theme text token so it works in light + dark. */}
+                <View style={styles.desktopHeader}>
+                  <BrandLogo
+                    name="laptop"
+                    size={30}
+                    color={c.inkSecondary}
+                    accessibilityLabel="Dunbar desktop app"
+                  />
+                </View>
                 <View
                   style={styles.logoRow}
                   accessibilityRole="image"
@@ -876,6 +888,12 @@ const makeStyles = (c: Palette) =>
       paddingHorizontal: 14,
       gap: 10,
       marginBottom: 10,
+    },
+    // Leading header mark on the native desktop-sync card — laptop glyph centered above the row of
+    // source brand logos so the card reads as "this is the desktop app".
+    desktopHeader: {
+      alignItems: 'center',
+      marginBottom: 2,
     },
     logoRow: {
       flexDirection: 'row',

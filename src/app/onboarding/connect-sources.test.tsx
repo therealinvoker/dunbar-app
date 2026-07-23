@@ -436,6 +436,31 @@ describe('ConnectSources', () => {
     expect(json).toContain(BRAND_MARKS.email.path);
   });
 
+  it('should render a leading laptop icon on the desktop-sync card to signal the desktop app (native)', () => {
+    const tree = render(<ConnectSources />);
+    const json = JSON.stringify(tree.toJSON());
+
+    // The card leads with the laptop system glyph (vendored single-path mark) so it reads as "this
+    // is the Dunbar desktop app". Assert both the vendored path data and its accessible label.
+    const laptop = tree.root.find(
+      (n) => n.props.accessibilityRole === 'image' && n.props.accessibilityLabel === 'Dunbar desktop app',
+    );
+
+    expect(json).toContain(BRAND_MARKS.laptop.path);
+    expect(laptop).toBeTruthy();
+  });
+
+  it('should keep the desktop-sync laptop icon native-only (hidden on web)', () => {
+    setPlatform('web');
+
+    const tree = render(<ConnectSources />);
+    const json = JSON.stringify(tree.toJSON());
+
+    // The laptop icon lives inside the native-only desktop-sync card, so it is absent on web where
+    // the desktop app has its own Connect & Sync panel.
+    expect(json).not.toContain(BRAND_MARKS.laptop.path);
+  });
+
   it('should NOT render the removed verbose desktop-sync instructional block', () => {
     const tree = render(<ConnectSources />);
     const json = JSON.stringify(tree.toJSON());

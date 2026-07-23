@@ -57,4 +57,12 @@ describe('BrandLogo', () => {
 
     expect(svg.props.accessibilityLabel).toBe('X (Twitter)');
   });
+
+  it('should render the laptop system glyph for the desktop-app mark', () => {
+    const tree = render(<BrandLogo name="laptop" color="#2A2521" />);
+    const p = path(tree);
+
+    expect(p.props.d).toBe(BRAND_MARKS.laptop.path);
+    expect(p.props.fill).toBe('#2A2521');
+  });
 });
