@@ -57,6 +57,8 @@ function person(over: Partial<PersonRow> = {}): PersonRow {
     createdAt: NOW - 30 * DAY,
     enteredNewAt: null,
     infoUpdatedAt: null,
+    addedLat: null,
+    addedLng: null,
     ...over,
   };
 }

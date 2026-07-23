@@ -18,7 +18,9 @@ import {
   listNewFriends,
   listNewPeople,
   listPeople,
+  listPeopleAddedLocations,
   listPlaceCoords,
+  type AddedLocationPerson,
   type CadenceDays,
   type DuplicateCluster,
   type InsightsData,
@@ -289,4 +291,15 @@ const NO_PLACE_COORDS: PlaceCoordRow[] = [];
  */
 export function usePlaceCoords(): PlaceCoordRow[] {
   return useDbValue(listPlaceCoords, NO_PLACE_COORDS);
+}
+
+const NO_ADDED_LOCATIONS: AddedLocationPerson[] = [];
+/**
+ * Manually-added people carrying an add-location coordinate stamp, reactive to
+ * the background capture patching a new contact's row after add. Feeds the Where
+ * location search so a contact added "while in Cannes" appears under a Cannes
+ * search even when there's no calendar meet-up there.
+ */
+export function usePeopleAddedLocations(): AddedLocationPerson[] {
+  return useDbValue(listPeopleAddedLocations, NO_ADDED_LOCATIONS);
 }

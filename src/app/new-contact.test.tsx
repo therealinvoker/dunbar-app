@@ -46,6 +46,17 @@ jest.mock('@/hooks/use-contact-picker', () => ({
   useContactPicker: () => ({ pickContact: mockPick, picking: false }),
 }));
 
+// The add-location capture (soft-ask + GPS stamp) has its own hook/component
+// tests; here we only assert the manual-save path invokes it. A null modal keeps
+// the tree's button set unchanged so the save-button finder stays unambiguous.
+const mockCaptureForNewContact = jest.fn<Promise<void>, [string]>().mockResolvedValue(undefined);
+jest.mock('@/hooks/use-added-location', () => ({
+  useAddedLocation: () => ({
+    captureForNewContact: mockCaptureForNewContact,
+    primingModal: null,
+  }),
+}));
+
 // Capture the app-wide success toast so we can assert a successful save fires it.
 // The real store is a pure module; mocking just the trigger keeps the assertion
 // focused on the save paths (the toast component/hook are tested on their own).
@@ -127,6 +138,7 @@ describe('NewContact', () => {
     mockSetCircle.mockReset();
     mockImportPicked.mockReset();
     mockPick.mockReset();
+    mockCaptureForNewContact.mockReset().mockResolvedValue(undefined);
     mockShowSuccessToast.mockClear();
 
     deferredTask = null;
@@ -157,6 +169,24 @@ describe('NewContact', () => {
     expect(mockReplace).toHaveBeenCalledWith('/person/manual_1');
     expect(mockImportPicked).not.toHaveBeenCalled();
     expect(mockShowSuccessToast).toHaveBeenCalledWith('Added New');
+    // The manual add kicks off the best-effort "where I added them" capture.
+    expect(mockCaptureForNewContact).toHaveBeenCalledWith('manual_1');
+  });
+
+  it('should NOT run the add-location capture for the picked-from-Contacts path', async () => {
+    mockPick.mockResolvedValue(pickedEntry);
+    mockImportPicked.mockResolvedValue({ personId: 'srv_1' });
+    const tree = render();
+
+    await act(async () => {
+      await pickButton(tree).props.onPress();
+    });
+    await act(async () => {
+      await saveButton(tree).props.onPress();
+    });
+
+    // Imported contacts are intentionally excluded from the add-location stamp.
+    expect(mockCaptureForNewContact).not.toHaveBeenCalled();
   });
 
   it('should greet by the single-token name when there is no surname', async () => {

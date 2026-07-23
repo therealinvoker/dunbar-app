@@ -15,6 +15,7 @@ import {
   Spacing,
 } from '@/constants/theme';
 import { createManualPerson, setCircle as setPersonCircle } from '@/data/repository';
+import { useAddedLocation } from '@/hooks/use-added-location';
 import { useContactPicker } from '@/hooks/use-contact-picker';
 import { showSuccessToast } from '@/hooks/use-success-toast';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
@@ -35,6 +36,10 @@ export default function NewContact() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { pickContact, picking } = useContactPicker();
+  // Best-effort "remember where I added them" capture + its pre-permission
+  // soft-ask. Scoped to the MANUAL add path below (imported contacts are left
+  // alone). Renders `primingModal` at the end of the tree.
+  const { captureForNewContact, primingModal } = useAddedLocation();
 
   // Optional `circle` param prefills the destination ring — used by the
   // desktop-web Circles board's per-column "+ New contact" so a new person
@@ -146,6 +151,11 @@ export default function NewContact() {
           // Confirm on the destination person screen; the root-mounted toast
           // survives the replace navigation.
           showSuccessToast(addedMessage);
+          // Best-effort location stamp. The contact ALREADY exists, so this never
+          // gates the add — it only (optionally) shows the soft-ask and resolves
+          // once the user chooses; the GPS fix itself runs in the background. Only
+          // the manual add path captures; the picked-from-Contacts branch doesn't.
+          await captureForNewContact(id);
           router.replace(`/person/${id}`);
         } else {
           router.back();
@@ -257,6 +267,9 @@ export default function NewContact() {
           </Pressable>
         </ScrollView>
       </Screen>
+      {/* Pre-permission location soft-ask; only becomes visible on a first manual
+          add when permission is undetermined and not previously declined. */}
+      {primingModal}
     </View>
   );
 

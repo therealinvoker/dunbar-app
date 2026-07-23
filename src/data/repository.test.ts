@@ -515,6 +515,8 @@ describe('rowToPerson (skip / anchor decoupling)', () => {
     createdAt: NOW - WEEK_MS,
     enteredNewAt: null,
     infoUpdatedAt: null,
+    addedLat: null,
+    addedLng: null,
     ...over,
   });
 
