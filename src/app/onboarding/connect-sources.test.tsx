@@ -179,8 +179,6 @@ describe('ConnectSources', () => {
     expect(json).toContain('Calendar');
     expect(json).toContain('Google Calendar');
     expect(json).toContain('Spreadsheet');
-    expect(json).toContain('Mail');
-    expect(json).toContain('WhatsApp');
     expect(json).toContain('Desktop Import');
     expect(json).toContain('Social');
   });
@@ -224,6 +222,27 @@ describe('ConnectSources', () => {
     const desktopSection = json.slice(desktopIdx, socialIdx);
 
     expect(desktopSection).not.toContain('Register interest in X');
+  });
+
+  it('should render the "Desktop Import" section as the logos card only (no Messages/Mail/WhatsApp rows)', () => {
+    const tree = render(<ConnectSources />);
+    const json = JSON.stringify(tree.toJSON());
+
+    // The three individual rows were removed; only the native desktop-sync logos card (with its
+    // accessible summary + download affordances) remains under the heading. Their action buttons and
+    // row titles must be gone, while the logos card and the Social section stay.
+    expect(tree.root.findAll((n) => n.props.accessibilityLabel === 'Set up Messages import')).toHaveLength(0);
+    expect(tree.root.findAll((n) => n.props.accessibilityLabel === 'Set up WhatsApp import')).toHaveLength(0);
+    expect(tree.root.findAll((n) => n.props.accessibilityLabel === 'Register interest in Outlook mail')).toHaveLength(
+      0,
+    );
+    expect(json).toContain(
+      'Sync iMessage, Email, WhatsApp, Facebook and Instagram from the Dunbar desktop app',
+    );
+    expect(json).toContain('Social');
+    // Router must no longer be able to push either helper route from this screen.
+    expect(mockPush).not.toHaveBeenCalledWith('/onboarding/messages-helper');
+    expect(mockPush).not.toHaveBeenCalledWith('/onboarding/whatsapp-helper');
   });
 
   it('should guide the Meta export toward JSON format and the All time date range', () => {
@@ -324,16 +343,6 @@ describe('ConnectSources', () => {
     expect(mockSetStringAsync).toHaveBeenCalledWith('https://thedunbar.app/desktop');
   });
 
-  it('should keep the Messages (Mac Terminal helper) entry point after removing the verbose block', () => {
-    const tree = render(<ConnectSources />);
-
-    act(() => {
-      button(tree, 'Set up Messages import').props.onPress();
-    });
-
-    expect(mockPush).toHaveBeenCalledWith('/onboarding/messages-helper');
-  });
-
   it('should keep the desktop download affordance native-only (hidden on web)', () => {
     setPlatform('web');
 
@@ -377,18 +386,15 @@ describe('ConnectSources', () => {
     expect(mockCalPrompt).toHaveBeenCalledTimes(1);
   });
 
-  it('should register interest and open the interest screen for Outlook (calendar + mail)', () => {
+  it('should register interest and open the interest screen for the Outlook calendar row', () => {
     const tree = render(<ConnectSources />);
 
     act(() => {
       button(tree, 'Register interest in Outlook calendar').props.onPress();
     });
-    act(() => {
-      button(tree, 'Register interest in Outlook mail').props.onPress();
-    });
 
     expect(mockRecordInterest).toHaveBeenCalledWith('microsoft');
-    expect(mockRecordInterest).toHaveBeenCalledTimes(2);
+    expect(mockRecordInterest).toHaveBeenCalledTimes(1);
     expect(mockPush).toHaveBeenCalledWith({
       pathname: '/onboarding/interest',
       params: { source: 'microsoft' },
@@ -407,16 +413,6 @@ describe('ConnectSources', () => {
       pathname: '/onboarding/interest',
       params: { source: 'x' },
     });
-  });
-
-  it('should open the WhatsApp helper when its "Set up" row is pressed', () => {
-    const tree = render(<ConnectSources />);
-
-    act(() => {
-      button(tree, 'Set up WhatsApp import').props.onPress();
-    });
-
-    expect(mockPush).toHaveBeenCalledWith('/onboarding/whatsapp-helper');
   });
 
   it('should render the merged Spreadsheet import source', () => {
@@ -461,8 +457,6 @@ describe('ConnectSources', () => {
       'Connect Google Calendar',
       'Register interest in Outlook calendar',
       'Import a spreadsheet',
-      'Register interest in Outlook mail',
-      'Set up WhatsApp import',
       'Request your Instagram data',
       'Import your Instagram ZIP',
       'Request your Facebook data',

@@ -96,8 +96,8 @@ const META: { target: MetaTarget; name: string; logo: BrandMarkName; color: stri
  * and the Settings entry. It wires up every signal source: (1) Calendar, Contacts & Spreadsheet
  * grouped in one card (iPhone `expo-calendar` + Google Calendar OAuth + Outlook interest, Contacts
  * import, and the shared file importer — no longer delegating to any other screen), (2) the
- * "Desktop Import" paths (the native-only Mac desktop-sync logos card that covers iMessage / Email /
- * WhatsApp / Facebook / Instagram, plus the phone-only Messages/Mail/WhatsApp rows), and (3) a
+ * "Desktop Import" section (the native-only Mac desktop-sync logos card that covers iMessage / Email /
+ * WhatsApp / Facebook / Instagram, imported from the desktop app), and (3) a
  * "Social" section (Instagram / Facebook on-phone Meta archive import + X interest).
  *
  * Pure orchestration + guidance: it reuses the existing importers (`startMetaImport`,
@@ -391,7 +391,7 @@ export default function ConnectSources() {
     );
   };
 
-  // --- Interest-only sources (Microsoft/Outlook mail + calendar, X) ---
+  // --- Interest-only sources (Microsoft/Outlook calendar, X) ---
   const microsoftInterested = (useSetting('interest_microsoft') ?? '0') !== '0';
   const xInterested = (useSetting('interest_x') ?? '0') !== '0';
   const registerInterest = (source: 'microsoft' | 'x') => {
@@ -578,8 +578,8 @@ export default function ConnectSources() {
             </Card>
           </View>
 
-          {/* 2 — Desktop Import (Mac desktop app + phone-only Messages/Mail/WhatsApp paths carried over
-              from the legacy connect screen) */}
+          {/* 2 — Desktop Import — the native-only Mac desktop-sync logos card only (the individual
+              Messages/Mail/WhatsApp rows were removed; those imports run from the desktop app). */}
           <View style={styles.section}>
             <Eyebrow style={styles.sectionLabel}>Desktop Import</Eyebrow>
 
@@ -623,71 +623,6 @@ export default function ConnectSources() {
                 </View>
               </Card>
             ) : null}
-
-            {/* Messages — on-Mac Terminal helper (the only entry point to messages-helper now that the
-                verbose desktop-sync block is gone). Mirrors the WhatsApp "Set up" row. */}
-            <Card style={styles.card}>
-              <View style={styles.rowHeader}>
-                <View style={[styles.glyph, { backgroundColor: '#34DA50' }]}>
-                  <BrandLogo name="imessage" />
-                </View>
-                <View style={styles.rowText}>
-                  <Title style={styles.rowName}>Messages</Title>
-                  <Muted style={styles.rowDesc}>
-                    Import iMessage from your Mac — message frequency only, done on your computer
-                  </Muted>
-                </View>
-                <ActionButton
-                  label="Set up"
-                  kind="secondary"
-                  onPress={() => router.push('/onboarding/messages-helper')}
-                  accessibilityLabel="Set up Messages import"
-                />
-              </View>
-            </Card>
-            {/* Mail — Microsoft 365 / Outlook, interest-only. */}
-            <Card style={styles.card}>
-              <View style={styles.rowHeader}>
-                <View style={[styles.glyph, { backgroundColor: '#B5635A' }]}>
-                  <BrandLogo name="email" />
-                </View>
-                <View style={styles.rowText}>
-                  <Title style={styles.rowName}>Mail</Title>
-                  <Muted style={styles.rowDesc}>
-                    {microsoftInterested
-                      ? "You're on the list — we'll let you know"
-                      : 'Microsoft 365 / Outlook — who you email most, frequency only'}
-                  </Muted>
-                </View>
-                <ActionButton
-                  label={microsoftInterested ? 'On the list' : 'Notify me'}
-                  kind="secondary"
-                  disabled={microsoftInterested}
-                  onPress={() => registerInterest('microsoft')}
-                  accessibilityLabel="Register interest in Outlook mail"
-                />
-              </View>
-            </Card>
-            {/* WhatsApp — on-phone single-chat export (Export Chat → Without Media). */}
-            <Card style={styles.card}>
-              <View style={styles.rowHeader}>
-                <View style={[styles.glyph, { backgroundColor: '#25D366' }]}>
-                  <BrandLogo name="whatsapp" />
-                </View>
-                <View style={styles.rowText}>
-                  <Title style={styles.rowName}>WhatsApp</Title>
-                  <Muted style={styles.rowDesc}>
-                    Export a chat on this phone — message frequency only, one conversation at a time
-                  </Muted>
-                </View>
-                <ActionButton
-                  label="Set up"
-                  kind="secondary"
-                  onPress={() => router.push('/onboarding/whatsapp-helper')}
-                  accessibilityLabel="Set up WhatsApp import"
-                />
-              </View>
-            </Card>
           </View>
 
           {/* 3 — Social (bottom). Instagram / Facebook on-phone Meta archive import (Download Your
