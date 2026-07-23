@@ -1,6 +1,7 @@
 /// <reference types="jest" />
 import { act, create } from 'react-test-renderer';
 import { createElement } from 'react';
+import { Platform } from 'react-native';
 
 import { useNotificationRouting } from './use-notification-routing';
 
@@ -42,6 +43,8 @@ const Host = ({ ready }: { ready: boolean }) => {
   return null;
 };
 
+const originalOS = Platform.OS;
+
 describe('useNotificationRouting', () => {
   beforeEach(() => {
     mockLastResponse = null;
@@ -50,6 +53,11 @@ describe('useNotificationRouting', () => {
     mockClearLast.mockClear();
     mockGetLast.mockClear();
     mockNavigate.mockClear();
+  });
+
+  afterEach(() => {
+    // Restore in case a test switched platforms.
+    (Platform as { OS: string }).OS = originalOS;
   });
 
   it('should route a tapped "connect today" nudge to the Today tab (foreground/background)', () => {
@@ -141,6 +149,23 @@ describe('useNotificationRouting', () => {
     });
 
     expect(mockGetLast).not.toHaveBeenCalled();
+    expect(mockListener).toBeNull();
+    expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
+  it('should be a complete no-op on web (expo-notifications has no web impl)', () => {
+    // On web, touching any expo-notifications method throws in the desktop
+    // (Electron) bundle, so the hook must not call a single one — even when ready
+    // and a launch response would otherwise be present.
+    (Platform as { OS: string }).OS = 'web';
+    mockLastResponse = tap('dunbar-daily-nudge');
+
+    act(() => {
+      create(createElement(Host, { ready: true }));
+    });
+
+    expect(mockGetLast).not.toHaveBeenCalled();
+    expect(mockClearLast).not.toHaveBeenCalled();
     expect(mockListener).toBeNull();
     expect(mockNavigate).not.toHaveBeenCalled();
   });
