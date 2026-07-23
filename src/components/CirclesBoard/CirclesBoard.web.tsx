@@ -1119,7 +1119,7 @@ export const SAMPLE_SUCCESS_HEADING =
   'Great job. Now Alex is in a new circle. Dunbar will automatically remind you when you want to connect with Alex Rivera.';
 
 /** Label for the success-state primary button that goes to connections. */
-export const SAMPLE_ADD_CONTACTS_LABEL = 'Add your contacts';
+export const SAMPLE_ADD_CONTACTS_LABEL = 'Next, add your contacts.';
 
 /**
  * NON-BLOCKING empty-board instructions banner, rendered beside the draggable
@@ -1187,7 +1187,8 @@ function SampleInstructions({
           gap: 12,
           boxSizing: 'border-box',
         }}>
-        <p style={{ margin: 0, fontSize: 15, fontWeight: 600, textAlign: 'center', lineHeight: '21px' }}>
+        {/* Hint/helper copy — normal weight (no bold) across desktop-modal hints. */}
+        <p style={{ margin: 0, fontSize: 15, fontWeight: 400, textAlign: 'center', lineHeight: '21px' }}>
           {heading}
         </p>
         {isSuccess ? (

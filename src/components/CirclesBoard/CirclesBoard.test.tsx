@@ -599,7 +599,7 @@ describe('CirclesBoard (web)', () => {
     expect(byText(tree, CIRCLES_DRAG_DEMO_CAPTION)).toHaveLength(0);
   });
 
-  it('should show the success copy + Add your contacts button once the user drags the sample card', () => {
+  it('should show the success copy + "Next, add your contacts." button once the user drags the sample card', () => {
     const onMove = jest.fn();
     const tree = renderWeb(emptyBoardProps({ onMove }));
 
@@ -624,7 +624,7 @@ describe('CirclesBoard (web)', () => {
     expect(onMove).not.toHaveBeenCalled();
   });
 
-  it('should navigate to connections when the success "Add your contacts" button is clicked', () => {
+  it('should navigate to connections when the success "Next, add your contacts." button is clicked', () => {
     const onAddContacts = jest.fn();
     const tree = renderWeb(emptyBoardProps({ onAddContacts }));
 
