@@ -1,13 +1,16 @@
 import { useFocusEffect, useRouter } from 'expo-router';
 import * as SMS from 'expo-sms';
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, Linking, Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { Alert, Linking, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
 
 import { Avatar } from '@/components/Avatar';
 import { Grabber } from '@/components/Grabber';
+import { PeoplePicker } from '@/components/PeoplePicker';
 import { Screen } from '@/components/Screen';
+import { SidePanel } from '@/components/SidePanel';
 import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
+import type { Person } from '@/data/types';
 import {
   createInfoRequest,
   createManualPerson,
@@ -24,9 +27,11 @@ import {
 import { useEmailComposer } from '@/hooks/use-email-composer';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { useUserDisplayName } from '@/hooks/use-user-display-name';
+import { usePeople } from '@/hooks/use-dunbar-data';
 import {
   getUserProfile,
   linkMyContactCard,
+  linkProfileFromPerson,
   refreshMyContactCard,
   unlinkMyContactCard,
   useUserProfile,
@@ -48,8 +53,9 @@ import {
 import { mintInfoRequest } from '@/lib/info-request-sync';
 
 /**
- * Settings ▸ Profile, presented as a slide-up bottom-sheet modal (mirrors
- * `request-info` and the connection screens). Shows the user's own details —
+ * Settings ▸ Profile. Native presents it as a slide-up bottom-sheet modal;
+ * desktop web presents it as a right-hand SidePanel (mirrors `request-info` and
+ * the other Settings sub-screens). Shows the user's own details —
  * avatar, name, phone, email, mailing address, birthday — all editable and
  * persisted. Linking the user's contact card auto-fills every field (including
  * the photo) and keeps the display name in sync; the "Test Dunbar Assistant"
@@ -96,6 +102,12 @@ export default function Profile() {
   const { profile, setPhone, setEmail, setMailingAddress, setBirthday } = useUserProfile();
   const { contactId, notFound: linkedContactMissing } = useLinkedContact();
   const contactLinked = contactId !== '';
+
+  // Web/desktop only: the user's already-imported people, offered in a picker so
+  // they can link THEMSELVES (auto-fill their card) where the native OS contact
+  // picker is unavailable. Unused on native (which opens the OS picker instead).
+  const people = usePeople();
+  const [selfPickerOpen, setSelfPickerOpen] = useState(false);
 
   const [nameDraft, setNameDraft] = useState(name);
   const [phoneDraft, setPhoneDraft] = useState(profile.phone);
@@ -162,6 +174,20 @@ export default function Profile() {
 
   const linkContactCard = async () => {
     if (linking) return;
+    // Desktop web has no OS contact picker (expo-contacts is native-only, so
+    // `linkMyContact` returns `unavailable` in the browser/Electron webview).
+    // Instead, let the user pick THEMSELVES out of the people they've already
+    // imported and auto-fill their card from that local record. With no imported
+    // people yet, fall back to guidance pointing at the editable fields above.
+    // Native (iOS/Android) is untouched and still opens the OS picker below.
+    if (Platform.OS === 'web') {
+      if (people.length === 0) {
+        showSuccessToast('No imported people yet — add your details above, or import your contacts first.');
+        return;
+      }
+      setSelfPickerOpen(true);
+      return;
+    }
     setLinking(true);
     const result = await linkMyContactCard();
     setLinking(false);
@@ -182,6 +208,22 @@ export default function Profile() {
           : 'Dunbar needs access to your contacts to link your card.',
       );
     }
+  };
+
+  // Web/desktop: the user picked themselves from their imported people. Fill the
+  // whole profile from that local record (name/phone/email/address/birthday/photo
+  // — whatever it carries) and mirror the freshly-stored values into the editable
+  // drafts, exactly like the native link outcome does above.
+  const linkFromPerson = (person: Person) => {
+    setSelfPickerOpen(false);
+    linkProfileFromPerson(person);
+    const filled = getUserProfile();
+    setNameDraft(person.name);
+    setPhoneDraft(filled.phone);
+    setEmailDraft(filled.email);
+    setAddressDraft(filled.mailingAddress);
+    setBirthdayDraft(filled.birthday);
+    showSuccessToast('Contact card linked');
   };
 
   const refreshContactCard = async () => {
@@ -306,7 +348,7 @@ export default function Profile() {
     }
   };
 
-  return (
+  const content = (
     <View style={styles.root}>
       <Screen contentStyle={styles.content}>
         <Grabber />
@@ -464,6 +506,28 @@ export default function Profile() {
       {emailClientPicker}
     </View>
   );
+
+  // Desktop web: present as a right-hand SidePanel instead of a bottom sheet;
+  // native keeps the slide-up bottom-sheet route exactly as before.
+  if (Platform.OS === 'web') {
+    return (
+      <SidePanel visible onClose={() => router.back()} label="Profile">
+        {content}
+        <PeoplePicker
+          visible={selfPickerOpen}
+          onClose={() => setSelfPickerOpen(false)}
+          onSelect={linkFromPerson}
+          title="Your contact card"
+          heading="Which one is you?"
+          subtitle="Pick yourself from your imported people to auto-fill every field."
+          emptyText="No imported people to link."
+          label="Link my contact card"
+        />
+      </SidePanel>
+    );
+  }
+
+  return content;
 }
 
 const makeStyles = (c: Palette) =>

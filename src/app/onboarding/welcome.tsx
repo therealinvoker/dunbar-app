@@ -1,5 +1,5 @@
 import { useRouter } from 'expo-router';
-import { StyleSheet, View } from 'react-native';
+import { Platform, StyleSheet, View } from 'react-native';
 import Animated, { FadeInDown, ZoomIn } from 'react-native-reanimated';
 
 import { Button } from '@/components/Button';
@@ -12,6 +12,8 @@ import { useCircleColors, useThemedStyles } from '@/hooks/use-theme';
 export default function Welcome() {
   const styles = useThemedStyles(makeStyles);
   const circleColors = useCircleColors();
+  // Rings run outer → inner; the center "You" node is rendered by the diagram's
+  // own center label. All diagram labels use the app's sans/system font.
   const rings = [
     { label: 'Acquaintances', r: 1, color: circleColors.acquaintances.color },
     { label: 'Friends', r: 0.72, color: circleColors.friends.color },
@@ -43,7 +45,7 @@ export default function Welcome() {
       </View>
 
       <Animated.View entering={ZoomIn.duration(1200).delay(1450)} style={styles.diagram}>
-        <CirclesDiagram rings={rings} size={300} labelOutset />
+        <CirclesDiagram rings={rings} size={300} labelOutset centerLabel="You" />
       </Animated.View>
 
       <Animated.View entering={FadeInDown.duration(700).delay(2050)}>
@@ -58,6 +60,22 @@ const makeStyles = (c: Palette) =>
   content: {
     flexGrow: 1,
     justifyContent: 'space-between',
+    // DESKTOP WEB ONLY: the intro renders inside the Electron webview across a
+    // wide window, where the phone's edge-tight padding leaves the copy + circles
+    // "demo" hugging the sides. Cap the column width, center it, and add generous
+    // breathing room so it reads as a comfortably inset panel rather than a
+    // full-bleed page. Native (iOS/Android) keeps its exact phone layout — this
+    // whole block is gated on `Platform.OS === 'web'`.
+    ...(Platform.OS === 'web'
+      ? {
+          width: '100%',
+          maxWidth: 720,
+          alignSelf: 'center',
+          paddingHorizontal: Spacing.xxxl,
+          paddingTop: Spacing.xxxl,
+          paddingBottom: Spacing.xxxl,
+        }
+      : null),
   },
   top: {
     gap: Spacing.md,

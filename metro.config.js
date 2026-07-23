@@ -36,4 +36,22 @@ config.resolver.blockList = existingBlockList
   ? [...(Array.isArray(existingBlockList) ? existingBlockList : [existingBlockList]), projectTestFiles]
   : projectTestFiles;
 
+/**
+ * Let Metro resolve `.wasm` as an asset (WEB EXPORT FIX).
+ *
+ * `expo-sqlite`'s web build (`web/worker.ts`) statically imports
+ * `./wa-sqlite/wa-sqlite.wasm`. That file ships inside the package, but `.wasm`
+ * is not in Metro's default `assetExts` (nor `sourceExts`), so `expo export
+ * --platform web` fails with "Unable to resolve module ./wa-sqlite/wa-sqlite.wasm"
+ * and the Electron desktop build (which loads `dunbar-app/dist`) can't be produced.
+ *
+ * Registering `wasm` as an asset extension lets the resolver find it and the web
+ * bundle completes. This is inert for native (iOS/Android): expo-sqlite uses its
+ * native module there and nothing in the native graph imports a `.wasm`, so the
+ * mobile bundle output is unchanged.
+ */
+if (!config.resolver.assetExts.includes('wasm')) {
+  config.resolver.assetExts.push('wasm');
+}
+
 module.exports = config;

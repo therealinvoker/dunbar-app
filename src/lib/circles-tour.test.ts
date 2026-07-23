@@ -5,6 +5,7 @@ import {
   circleTourPageIndex,
   nextTourIndex,
   SETTINGS_TOUR_STEPS,
+  shouldRunCirclesDragDemo,
   shouldRunCirclesTour,
   stepShowsSwipeHint,
 } from './circles-tour';
@@ -32,6 +33,32 @@ describe('shouldRunCirclesTour', () => {
 
   it('should not run once the completion flag is set', () => {
     const run = shouldRunCirclesTour('1', '1');
+
+    expect(run).toBe(false);
+  });
+});
+
+describe('shouldRunCirclesDragDemo', () => {
+  it('should arm once onboarding is complete and the seen flag is unset', () => {
+    const run = shouldRunCirclesDragDemo('1', undefined);
+
+    expect(run).toBe(true);
+  });
+
+  it('should re-arm while the seen flag is explicitly cleared for a replay', () => {
+    const run = shouldRunCirclesDragDemo('1', '0');
+
+    expect(run).toBe(true);
+  });
+
+  it('should not arm before onboarding is complete', () => {
+    const run = shouldRunCirclesDragDemo(undefined, undefined);
+
+    expect(run).toBe(false);
+  });
+
+  it('should not arm again once the seen flag is set', () => {
+    const run = shouldRunCirclesDragDemo('1', '1');
 
     expect(run).toBe(false);
   });

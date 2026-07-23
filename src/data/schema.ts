@@ -83,11 +83,21 @@ export const people = sqliteTable('people', {
 /**
  * Stable identity keys the user has permanently removed. Any imported person
  * matching one of these keys is re-hidden instead of resurfacing. Keys are
- * namespaced by kind: `phone:<phoneKey>`, `email:<lowercased>`, `name:<normalized full name>`.
+ * namespaced by kind:
+ *  - `phone:<phoneKey>`            — strong key
+ *  - `email:<lowercased>`          — strong key
+ *  - `name:<normalized full name>` — weak (recorded, never auto-re-hidden alone)
+ *  - `namesrc:<normalized name>@<source>` — SOURCE-SCOPED composite for name-keyed
+ *    social sources (Instagram / Messenger / Facebook) that carry no phone/email.
+ *    Only used to re-hide a re-imported name-only person FROM THE SAME SOURCE, so
+ *    the collision surface is far narrower than a bare shared name.
+ *
+ * NOTE: `namesrc` needs NO schema migration — `key`/`kind` are already free-form
+ * TEXT, so the new kind is just a new string value in the existing columns.
  */
 export const suppressedIdentities = sqliteTable('suppressed_identities', {
   key: text('key').primaryKey(),
-  kind: text('kind').$type<'phone' | 'email' | 'name'>().notNull(),
+  kind: text('kind').$type<'phone' | 'email' | 'name' | 'namesrc'>().notNull(),
   createdAt: integer('created_at').notNull(),
 });
 
@@ -209,6 +219,28 @@ export const infoRequests = sqliteTable('info_requests', {
   answerJson: text('answer_json'),
 });
 
+/**
+ * Append-only log of completed imports, one row per import completion (the same
+ * moment `notifyImportComplete(source)` fires). Powers the Settings ▸ Import
+ * history section so the user can see what they've imported and when. `source`
+ * is the {@link ImportSource} type ('contacts' | 'calendar' | 'spreadsheet' |
+ * 'whatsapp' | 'meta' | 'imessage'). `addedCount`/`updatedCount` are best-effort:
+ * populated when the import path already knows them (e.g. the spreadsheet
+ * pipeline returns added vs updated), and left NULL when a path can't cheaply
+ * produce them (contacts/calendar) — the UI simply omits the count summary then.
+ */
+export const importEvents = sqliteTable('import_events', {
+  id: text('id').primaryKey(),
+  /** the ImportSource type this event was logged for */
+  source: text('source').notNull(),
+  /** epoch ms the import completed */
+  createdAt: integer('created_at').notNull(),
+  /** contacts newly added by this import, when the path knows it; NULL otherwise */
+  addedCount: integer('added_count'),
+  /** existing contacts merged/updated by this import, when known; NULL otherwise */
+  updatedCount: integer('updated_count'),
+});
+
 export type PersonRow = typeof people.$inferSelect;
 export type PersonInsert = typeof people.$inferInsert;
 export type TouchpointRow = typeof touchpoints.$inferSelect;
@@ -225,3 +257,5 @@ export type PlaceCoordRow = typeof placeCoords.$inferSelect;
 export type PlaceCoordInsert = typeof placeCoords.$inferInsert;
 export type InfoRequestRow = typeof infoRequests.$inferSelect;
 export type InfoRequestInsert = typeof infoRequests.$inferInsert;
+export type ImportEventRow = typeof importEvents.$inferSelect;
+export type ImportEventInsert = typeof importEvents.$inferInsert;

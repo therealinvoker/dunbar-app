@@ -2,9 +2,12 @@ import type { ExistingContact } from 'expo-contacts/legacy';
 import { useSyncExternalStore } from 'react';
 
 import { getSettingSync, setSetting } from '@/data/repository';
+import type { Person } from '@/data/types';
+import { formatBirthdayInput } from '@/lib/birthday-input';
 import { persistContactPhoto } from '@/lib/avatar-storage';
 import { contactToProfileFields } from '@/lib/incoming-contact';
 
+import { setUserDisplayName } from './use-user-display-name';
 import {
   clearUserContactId,
   linkMyContact,
@@ -128,6 +131,31 @@ export async function linkMyContactCard(): Promise<LinkContactResult> {
     await applyContactToProfile(result.contact);
   }
   return result;
+}
+
+/**
+ * Web/desktop self-link: populate the WHOLE profile from an already-imported
+ * local {@link Person} — the user picking THEMSELVES out of their own people —
+ * where the native OS contact picker is unavailable (expo-contacts is
+ * native-only). Mirrors {@link linkMyContactCard}: sets the display name and
+ * fills phone/email/mailing address/birthday/photo, but sources every value
+ * from the local DB record instead of an OS contact. Only fills fields the
+ * person actually carries, so a sparse record never blanks details the user
+ * already had. The person's `photoUri` is already an app-local uri, so it's set
+ * directly (no re-persist / filesystem write, which web lacks). Intentionally
+ * does NOT store a linked-contact id: there's no native card to keep syncing
+ * from on web, so this is a one-shot auto-fill (matching the native "link"
+ * outcome's field population without the ongoing name sync). Never throws.
+ */
+export function linkProfileFromPerson(person: Person): void {
+  const name = person.name.trim();
+  if (name) setUserDisplayName(name);
+  if (person.phone) setUserPhone(person.phone);
+  if (person.email) setUserEmail(person.email);
+  if (person.mailingAddress) setUserMailingAddress(person.mailingAddress);
+  const birthday = formatBirthdayInput(person.birthday);
+  if (birthday) setUserBirthday(birthday);
+  if (person.photoUri) setUserImage(person.photoUri);
 }
 
 /**

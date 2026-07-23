@@ -31,6 +31,7 @@ import {
 import {
   isEphemeralContactPhotoUri,
   isRemoteContactPhotoUri,
+  parseDataImageUri,
   persistContactPhoto,
 } from '@/lib/avatar-storage';
 import { scoreRecomputeFraction } from '@/lib/contacts-import-progress';
@@ -67,7 +68,7 @@ import { isRecentlyUpdated, selectNewAndUpdatedMembers } from '@/lib/new-and-upd
 import { selectAgedOutNewPeople } from '@/lib/new-circle-ageout';
 import type { InteractionPerson, InteractionRow } from '@/lib/top-interactions';
 import type { MeetupTouchpoint } from '@/lib/where-timeline';
-import type { PersonRow, PlaceCoordRow, TouchpointRow } from '@/data/schema';
+import type { ImportEventRow, PersonRow, PlaceCoordRow, TouchpointRow } from '@/data/schema';
 
 /**
  * The categorical Cadence WORD for a number of days between reach-outs. Stored
@@ -1297,7 +1298,47 @@ export async function findPersonIdByContact(parts: {
 
 // --- Hide / permanent removal + re-import suppression ---------------------
 
-type IdentityParts = { phone?: string | null; email?: string | null; name?: string | null };
+type IdentityParts = {
+  phone?: string | null;
+  email?: string | null;
+  name?: string | null;
+  /**
+   * Origin label of the person/import row (e.g. `people.source` or the import's
+   * social source). Drives the SOURCE-SCOPED composite `namesrc:` key for
+   * name-keyed social sources (Instagram / Messenger / Facebook) that carry no
+   * phone/email, so a deleted name-only person can still be re-hidden on
+   * re-import. Ignored for phone/email-bearing sources.
+   */
+  source?: string | null;
+};
+
+/**
+ * Name-keyed social sources: Meta archives (Instagram DMs, Messenger DMs, the
+ * Facebook friends list) identify a person ONLY by display name — the archive
+ * carries no phone, email, or stable username/handle (see `meta-import.ts` /
+ * `dunbar-helper/src/sources/metaArchive.js`). For these, the ONLY re-import
+ * key we can form is a source-scoped composite of the normalized name. WhatsApp
+ * is deliberately excluded: it is phone-keyed, so its strong key already applies.
+ */
+const NAME_KEYED_SOURCES: ReadonlySet<string> = new Set(['instagram', 'messenger', 'facebook']);
+
+/**
+ * The source-scoped composite suppression key for a name-keyed social person, or
+ * `null` when it doesn't apply (no name, or a non-name-keyed source). Format:
+ * `namesrc:<normalized full name>@<source>`. This is intentionally NOT a strong
+ * key — it re-hides only a person re-imported with the SAME name AND SAME source,
+ * a far narrower collision surface than a bare shared name (which is never
+ * auto-re-hidden). Two DIFFERENT same-name people on the same platform is the
+ * residual collision — rare in a personal graph, and documented as the tradeoff
+ * for name-only archives that expose no more stable identifier.
+ */
+export function compositeSuppressionKey(parts: IdentityParts): string | null {
+  const source = parts.source?.trim().toLowerCase();
+  if (!source || !NAME_KEYED_SOURCES.has(source)) return null;
+  const name = normalizeFullName(parts.name ?? '');
+  if (!name) return null;
+  return `namesrc:${name}@${source}`;
+}
 
 /**
  * Stable identity keys for a person, used to suppress them on re-import.
@@ -1306,8 +1347,11 @@ type IdentityParts = { phone?: string | null; email?: string | null; name?: stri
  *  - `email:<lowercased/trimmed>`
  *  - `name:<normalized full name>` — only for a real first+last name, since a
  *    lone first name would wrongly suppress unrelated people who share it.
+ *  - `namesrc:<normalized name>@<source>` — source-scoped composite, ONLY for
+ *    name-keyed social sources (Instagram / Messenger / Facebook) that carry no
+ *    strong key. See {@link compositeSuppressionKey}.
  */
-function identityKeys(parts: IdentityParts): string[] {
+export function identityKeys(parts: IdentityParts): string[] {
   const keys: string[] = [];
   const pk = phoneKey(parts.phone ?? '');
   if (pk) keys.push(`phone:${pk}`);
@@ -1315,18 +1359,19 @@ function identityKeys(parts: IdentityParts): string[] {
   if (email) keys.push(`email:${email}`);
   const name = normalizeFullName(parts.name ?? '');
   if (name.includes(' ')) keys.push(`name:${name}`);
+  const composite = compositeSuppressionKey(parts);
+  if (composite) keys.push(composite);
   return keys;
 }
 
 /**
- * STRONG identity keys only (phone / email) — the subset safe to auto-hide a
- * newly re-imported row on. A shared NAME is deliberately excluded: names are
- * not unique and duplicates share them, so re-hiding on a name match would
- * collaterally hide a DIFFERENT person the user deliberately kept. A kept
- * sibling / merge survivor almost always carries a different phone/email, so
- * phone/email are the precise signals for "this exact identity was removed".
+ * Keys the import re-hide sites may auto-hide a newly re-created row on: STRONG
+ * keys (phone / email) always, PLUS the source-scoped `namesrc:` composite for
+ * name-keyed social sources (which have no strong key at all). A bare shared
+ * `name:` is deliberately excluded — names are not unique, so re-hiding on a
+ * plain name match would collaterally hide a DIFFERENT person the user kept.
  */
-function strongIdentityKeys(parts: IdentityParts): string[] {
+export function importSuppressionKeys(parts: IdentityParts): string[] {
   return identityKeys(parts).filter((k) => !k.startsWith('name:'));
 }
 
@@ -1337,14 +1382,15 @@ function suppressedKeySet(): Set<string> {
 }
 
 /**
- * True when a STRONG identity key (phone/email) derived from `parts` is in the
- * suppressed `set`. Used by the import re-hide sites to fold a genuinely-new
- * re-creation of a permanently-removed / merged-away identity back out of view.
- * Intentionally ignores name-only matches so kept same-name records stay visible.
+ * True when a re-import-safe key (phone/email, or the name-keyed `namesrc:`
+ * composite) derived from `parts` is in the suppressed `set`. Used by the import
+ * re-hide sites to fold a genuinely-new re-creation of a permanently-removed /
+ * merged-away identity back out of view. Ignores bare name-only matches so kept
+ * same-name records with a different strong key stay visible.
  */
-function anyStrongKeySuppressed(set: Set<string>, parts: IdentityParts): boolean {
+export function anyImportKeySuppressed(set: Set<string>, parts: IdentityParts): boolean {
   if (set.size === 0) return false;
-  return strongIdentityKeys(parts).some((k) => set.has(k));
+  return importSuppressionKeys(parts).some((k) => set.has(k));
 }
 
 /** True when any of the given identity keys was permanently removed by the user. */
@@ -1368,7 +1414,7 @@ export async function hideContact(id: string): Promise<void> {
   db.update(schema.people).set({ hidden: 1 }).where(eq(schema.people.id, id)).run();
 
   for (const key of identityKeys(row)) {
-    const kind = key.slice(0, key.indexOf(':')) as 'phone' | 'email' | 'name';
+    const kind = key.slice(0, key.indexOf(':')) as 'phone' | 'email' | 'name' | 'namesrc';
     db.insert(schema.suppressedIdentities)
       .values({ key, kind, createdAt: now })
       .onConflictDoNothing()
@@ -1440,7 +1486,7 @@ export async function hideContactWithUndo(id: string): Promise<HideUndo | undefi
   database.update(schema.people).set({ hidden: 1 }).where(eq(schema.people.id, id)).run();
 
   for (const key of addedSuppressionKeys) {
-    const kind = key.slice(0, key.indexOf(':')) as 'phone' | 'email' | 'name';
+    const kind = key.slice(0, key.indexOf(':')) as 'phone' | 'email' | 'name' | 'namesrc';
     database
       .insert(schema.suppressedIdentities)
       .values({ key, kind, createdAt: now })
@@ -2037,8 +2083,9 @@ export async function bulkAddPeople(
               });
               // Re-hide a permanently-removed person the moment they're
               // re-imported — only on a strong phone/email match, never a bare
-              // shared name.
-              if (anyStrongKeySuppressed(suppressed, { name: e.name, phone: e.phone, email })) {
+              // shared name. (Device contacts are phone/email-keyed, so no
+              // name-keyed composite applies here.)
+              if (anyImportKeySuppressed(suppressed, { name: e.name, phone: e.phone, email })) {
                 database
                   .update(schema.people)
                   .set({ hidden: 1 })
@@ -2111,6 +2158,11 @@ export type SpreadsheetPerson = {
   mailingAddress?: string;
   /** freeform notes from the sheet, when present */
   notes?: string;
+  /**
+   * Contact likeness as a `data:image/...;base64,…` URI, when the export carried one (the macOS
+   * helper embeds an AddressBook thumbnail here). Localized via `persistContactPhoto` on import.
+   */
+  photoUri?: string;
 };
 
 /**
@@ -2154,6 +2206,8 @@ export async function importSpreadsheetPeople(
     mailingAddress?: string;
     /** trimmed notes from the sheet, when present */
     notes?: string;
+    /** `data:` contact-photo URI from the sheet, when present (localized before insert) */
+    photoUri?: string;
   };
   const prepared: Prepared[] = [];
   for (const r of rows) {
@@ -2190,6 +2244,11 @@ export async function importSpreadsheetPeople(
       birthday: r.birthday,
       mailingAddress: r.mailingAddress?.trim() || undefined,
       notes: r.notes?.trim() || undefined,
+      // Only accept an embedded `data:image/...;base64,…` likeness (what the macOS helper emits).
+      // A bare path / remote URL from an untrusted sheet is ignored so import never reaches out to
+      // the filesystem/network for a photo it didn't decode itself.
+      photoUri:
+        r.photoUri && parseDataImageUri(r.photoUri) ? r.photoUri.trim() : undefined,
     });
   }
 
@@ -2210,6 +2269,7 @@ export async function importSpreadsheetPeople(
     birthdayMonth: number | null;
     birthdayDay: number | null;
     birthdayYear: number | null;
+    photoUri: string | null;
   };
   const existingById = new Map<string, ExistingSignals>();
   const uniqueIds = [...new Set(prepared.map((p) => p.id))];
@@ -2230,6 +2290,7 @@ export async function importSpreadsheetPeople(
         birthdayMonth: schema.people.birthdayMonth,
         birthdayDay: schema.people.birthdayDay,
         birthdayYear: schema.people.birthdayYear,
+        photoUri: schema.people.photoUri,
       })
       .from(schema.people)
       .where(inArray(schema.people.id, ids))
@@ -2248,6 +2309,7 @@ export async function importSpreadsheetPeople(
         birthdayMonth: row.birthdayMonth,
         birthdayDay: row.birthdayDay,
         birthdayYear: row.birthdayYear,
+        photoUri: row.photoUri,
       });
     }
   }
@@ -2257,8 +2319,26 @@ export async function importSpreadsheetPeople(
   // import screen stays responsive on multi-thousand-row uploads.
   for (let start = 0; start < prepared.length; start += IMPORT_TX_CHUNK) {
     const chunk = prepared.slice(start, start + IMPORT_TX_CHUNK);
+    // Localize embedded `data:` contact photos into the persistent document dir BEFORE the
+    // synchronous transaction (this is async file I/O). Only persist when this import would actually
+    // set the column — a brand-new person, or an existing row that has no photo yet — so we never
+    // do wasted decode/write work and never clobber a photo the person already has. Bounded
+    // concurrency mirrors the contacts-import photo pipeline; results stay index-aligned with
+    // `chunk` so the transaction can read them by position.
+    const persistedPhotos: (string | undefined)[] = await mapWithConcurrency(
+      chunk,
+      PHOTO_PERSIST_CONCURRENCY,
+      (p) => {
+        if (!p.photoUri) return Promise.resolve(undefined);
+        const existing = existingById.get(p.id);
+        if (existing?.photoUri) return Promise.resolve(undefined);
+        return persistContactPhoto(p.photoUri, p.id);
+      },
+    );
     rawDb.withTransactionSync(() => {
-      for (const p of chunk) {
+      for (let j = 0; j < chunk.length; j++) {
+        const p = chunk[j];
+        const persistedPhoto = persistedPhotos[j];
         // Anchor ONLY to a real past-message date. A supplied date at/after the
         // import run moment (`now`) is the export/run stamp — not a message — so
         // it must never promote the row to a real contact (see William Mainguy:
@@ -2323,6 +2403,9 @@ export async function importSpreadsheetPeople(
           const nextBirthdayYear = hasExistingBirthday
             ? existing.birthdayYear
             : (p.birthday?.year ?? null);
+          // Backfill a photo only when the row has none — never clobber a real photo the user or a
+          // Contacts import already set. `persistedPhoto` is undefined unless we localized one above.
+          const nextPhotoUri = existing.photoUri ?? persistedPhoto ?? null;
           const changed =
             nextMessageCount !== existing.messageCount ||
             nextLastContact !== existing.lastContactAt ||
@@ -2333,7 +2416,8 @@ export async function importSpreadsheetPeople(
             (!existing.phone && !!p.phone) ||
             (!existing.mailingAddress && !!p.mailingAddress) ||
             (!existing.contactNote && !!p.notes) ||
-            (!hasExistingBirthday && !!p.birthday);
+            (!hasExistingBirthday && !!p.birthday) ||
+            (!existing.photoUri && !!persistedPhoto);
           if (changed) {
             database
               .update(schema.people)
@@ -2352,6 +2436,7 @@ export async function importSpreadsheetPeople(
                 birthdayMonth: nextBirthdayMonth,
                 birthdayDay: nextBirthdayDay,
                 birthdayYear: nextBirthdayYear,
+                photoUri: nextPhotoUri,
               })
               .where(eq(schema.people.id, p.id))
               .run();
@@ -2368,6 +2453,7 @@ export async function importSpreadsheetPeople(
               birthdayMonth: nextBirthdayMonth,
               birthdayDay: nextBirthdayDay,
               birthdayYear: nextBirthdayYear,
+              photoUri: nextPhotoUri,
             });
             updated += 1;
           }
@@ -2410,6 +2496,9 @@ export async function importSpreadsheetPeople(
             birthdayMonth: p.birthday?.month ?? null,
             birthdayDay: p.birthday?.day ?? null,
             birthdayYear: p.birthday?.year ?? null,
+            // The AddressBook likeness the helper embedded, localized to the document dir above
+            // (undefined when the row carried no photo) so the card renders a face, not initials.
+            photoUri: persistedPhoto ?? null,
             createdAt: now,
           })
           .run();
@@ -2427,14 +2516,26 @@ export async function importSpreadsheetPeople(
           birthdayMonth: p.birthday?.month ?? null,
           birthdayDay: p.birthday?.day ?? null,
           birthdayYear: p.birthday?.year ?? null,
+          photoUri: persistedPhoto ?? null,
         });
         // A real-dated import (`insertAnchorReal === 1`) reads "Last connected"
         // — persist that date as a neutral Imported touchpoint so the timeline
         // is never empty for it. A placeholder ("Added") import writes nothing.
         if (hasLastContact) writeImportedTouchpoint(database, p.id, insertLastContact);
-        // Re-hide a permanently-removed person the moment they're re-imported —
-        // only on a strong phone/email match, never a bare shared name.
-        if (anyStrongKeySuppressed(suppressed, { name: p.name, email: p.email, phone: p.phone })) {
+        // Re-hide a permanently-removed person the moment they're re-imported.
+        // Strong phone/email match always; for a name-keyed social source
+        // (Instagram / Messenger / Facebook) that carries NO strong key, the
+        // source-scoped `namesrc:` composite lets a deleted name-only person be
+        // re-hidden on re-import from the same source. Passing `p.socialSource`
+        // is what enables the composite — plain CSV/iMessage rows carry none.
+        if (
+          anyImportKeySuppressed(suppressed, {
+            name: p.name,
+            email: p.email,
+            phone: p.phone,
+            source: p.socialSource,
+          })
+        ) {
           database.update(schema.people).set({ hidden: 1 }).where(eq(schema.people.id, p.id)).run();
         }
       }
@@ -2516,7 +2617,7 @@ export async function recordCalendarMeetings(
 
     // Re-hide a permanently-removed person the moment they're re-imported —
     // only on a strong phone/email match, never a bare shared name.
-    if (inserted.changes > 0 && anyStrongKeySuppressed(suppressed, { name, email })) {
+    if (inserted.changes > 0 && anyImportKeySuppressed(suppressed, { name, email })) {
       database.update(schema.people).set({ hidden: 1 }).where(eq(schema.people.id, id)).run();
     }
 
@@ -2701,7 +2802,7 @@ function closenessScore(s: {
 }
 
 /** Which duplicate becomes canonical when merging by identity (higher wins). */
-function mergeRank(p: PersonRow): number {
+export function mergeRank(p: PersonRow): number {
   let r = 0;
   if (p.circleLocked) r += 100; // never discard a user-curated record
   if (p.source === 'contacts') r += 8;
@@ -2712,7 +2813,7 @@ function mergeRank(p: PersonRow): number {
 }
 
 /** Closeness order used to resolve conflicting locked circles (Inner is innermost). */
-const CIRCLE_MERGE_RANK: Record<CircleKey, number> = {
+export const CIRCLE_MERGE_RANK: Record<CircleKey, number> = {
   inner: 0,
   close: 1,
   friends: 2,
@@ -2740,7 +2841,7 @@ const FREE_EMAIL_DOMAINS = new Set([
 ]);
 
 /** Lowercase, trim, and collapse internal whitespace — the identity form of a name. */
-function normalizeFullName(name: string): string {
+export function normalizeFullName(name: string): string {
   return name.trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
@@ -2795,7 +2896,7 @@ function nameShape(name: string): NameShape {
  * Prefer the longest / most complete name: a name with a space (a real
  * first+last) always beats a bare single token; among equals, the longer wins.
  */
-function isMoreCompleteName(candidate: string, current: string): boolean {
+export function isMoreCompleteName(candidate: string, current: string): boolean {
   const c = candidate.trim();
   const cur = current.trim();
   const cHasSpace = c.includes(' ');
@@ -3870,13 +3971,13 @@ function mergePeopleTx(ids: string[], preloadedRows?: PersonRow[]): MergeTxResul
     // it differs from the survivor's final name — suppressing a name the
     // survivor also carries would let a future sync hide the survivor itself.
     const survivorNameKey = `name:${normalizeFullName(canon.name)}`;
-    const candidates: { key: string; kind: 'phone' | 'email' | 'name' }[] = [];
+    const candidates: { key: string; kind: 'phone' | 'email' | 'name' | 'namesrc' }[] = [];
     const recorded = new Set<string>();
     for (const p of absorbed) {
       for (const key of identityKeys(p)) {
         if (key === survivorNameKey || recorded.has(key)) continue;
         recorded.add(key);
-        const kind = key.slice(0, key.indexOf(':')) as 'phone' | 'email' | 'name';
+        const kind = key.slice(0, key.indexOf(':')) as 'phone' | 'email' | 'name' | 'namesrc';
         candidates.push({ key, kind });
       }
     }
@@ -4968,6 +5069,53 @@ export async function savePlaceCoord(
       set: { lat: row.lat, lng: row.lng, status: row.status, geocodedAt: row.geocodedAt },
     })
     .run();
+}
+
+// --- Import history --------------------------------------------------------
+
+/** Most-recent-first cap for the Settings ▸ Import history list. */
+const IMPORT_EVENTS_LIMIT = 50;
+
+/**
+ * Log one completed import into the append-only `import_events` history, keyed by
+ * `source` (the {@link ImportSource} type) and stamped with the completion time.
+ * `added`/`updated` are best-effort — pass them when the import path already
+ * knows the counts (e.g. the spreadsheet pipeline returns added vs updated), and
+ * omit them when a path can't cheaply produce them (contacts/calendar); the UI
+ * shows the source + time either way and only adds a count summary when present.
+ * Bumps the reactive store so the Settings history refreshes immediately.
+ */
+export async function recordImportEvent({
+  source,
+  added,
+  updated,
+}: {
+  source: string;
+  added?: number;
+  updated?: number;
+}): Promise<void> {
+  if (!db) return;
+  db.insert(schema.importEvents)
+    .values({
+      id: `ie_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      source,
+      createdAt: Date.now(),
+      addedCount: typeof added === 'number' ? added : null,
+      updatedCount: typeof updated === 'number' ? updated : null,
+    })
+    .run();
+  bumpVersion();
+}
+
+/** Past import events, most-recent-first, capped at {@link IMPORT_EVENTS_LIMIT}. */
+export async function listImportEvents(): Promise<ImportEventRow[]> {
+  if (!db) return [];
+  return db
+    .select()
+    .from(schema.importEvents)
+    .orderBy(desc(schema.importEvents.createdAt))
+    .limit(IMPORT_EVENTS_LIMIT)
+    .all();
 }
 
 /** Settings key holding the running count of invites the user has sent. */

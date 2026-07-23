@@ -1,5 +1,5 @@
 import { useRouter } from 'expo-router';
-import { StyleSheet, View } from 'react-native';
+import { Platform, StyleSheet, View } from 'react-native';
 import Animated, { FadeInDown, ZoomIn } from 'react-native-reanimated';
 import Svg, { Circle } from 'react-native-svg';
 
@@ -109,11 +109,12 @@ function SignalIntersection() {
 }
 
 /**
- * First-run onboarding step shown between Welcome and Connect. Explains HOW
- * Dunbar surfaces the people you've lost touch with — by cross-referencing the
- * relationship signals across your email, calendar, messages, and social and
- * looking for where they overlap. Part of the funnel only ("Continue" pushes
- * the connections step); onboarding is still completed in `connect.tsx`.
+ * First-run onboarding step shown between Welcome and Connect sources. Explains
+ * HOW Dunbar surfaces the people you've lost touch with — by cross-referencing
+ * the relationship signals across your email, calendar, messages, and social and
+ * looking for where they overlap. Part of the funnel only ("Continue" pushes the
+ * connections step); onboarding is completed on the consolidated
+ * `connect-sources.tsx` screen (entered with `entry: 'onboarding'`).
  */
 export default function Tips() {
   const styles = useThemedStyles(makeStyles);
@@ -151,7 +152,12 @@ export default function Tips() {
       </Animated.View>
 
       <Animated.View entering={FadeInDown.duration(700).delay(1500)}>
-        <Button label="Continue" onPress={() => router.push('/onboarding/connect')} />
+        <Button
+          label="Continue"
+          onPress={() =>
+            router.push({ pathname: '/onboarding/connect-sources', params: { entry: 'onboarding' } })
+          }
+        />
       </Animated.View>
     </Screen>
   );
@@ -162,6 +168,20 @@ const makeStyles = (c: Palette) =>
     content: {
       flexGrow: 1,
       justifyContent: 'space-between',
+      // DESKTOP WEB ONLY: mirror welcome.tsx — cap + center the column and add
+      // generous padding so the "Intersection" copy and the converging-circles
+      // demo sit comfortably inset in the wide desktop window instead of hugging
+      // the edges. Native phone layout is untouched (gated on `Platform.OS`).
+      ...(Platform.OS === 'web'
+        ? {
+            width: '100%',
+            maxWidth: 720,
+            alignSelf: 'center',
+            paddingHorizontal: Spacing.xxxl,
+            paddingTop: Spacing.xxxl,
+            paddingBottom: Spacing.xxxl,
+          }
+        : null),
     },
     top: {
       gap: Spacing.md,

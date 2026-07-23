@@ -1,10 +1,11 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as SMS from 'expo-sms';
 import { useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
 
 import { Grabber } from '@/components/Grabber';
 import { Screen } from '@/components/Screen';
+import { SidePanel } from '@/components/SidePanel';
 import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
 import { type CircleKey, type Palette, Radius, Spacing } from '@/constants/theme';
 import { createInfoRequest } from '@/data/repository';
@@ -279,7 +280,7 @@ export default function RequestInfo() {
       ? 'All'
       : (circles.find((cir) => cir.key === circleKey)?.label ?? 'Circle');
 
-  return (
+  const content = (
     <View style={styles.root}>
       <Screen contentStyle={styles.content}>
         <Grabber />
@@ -464,6 +465,18 @@ export default function RequestInfo() {
       {emailClientPicker}
     </View>
   );
+
+  // Desktop web: a right-hand SidePanel (the route is presented as a transparent
+  // overlay in `_layout`); native keeps the bottom-sheet content.
+  if (Platform.OS === 'web') {
+    return (
+      <SidePanel visible onClose={() => router.back()} label="Information assistant">
+        {content}
+      </SidePanel>
+    );
+  }
+
+  return content;
 }
 
 const makeStyles = (c: Palette) =>

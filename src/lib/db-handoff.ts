@@ -1,0 +1,496 @@
+import { Directory, File, Paths } from 'expo-file-system';
+import { Platform } from 'react-native';
+
+import { expoDb } from '@/data/db';
+
+import type { FullDbServerHandle } from './full-db-server.native';
+import { mergeDatabases, type CircleResolution, type DbSnapshot, type MergeResult } from './db-merge';
+import {
+  base64ToBytes,
+  buildConvergeUrl,
+  buildFullDbDeepLink,
+  buildFullDbUrl,
+  buildSyncSnapshotUrl,
+  type ConvergeCoords,
+  FULL_DB_PATH,
+  isRoutableIPv4,
+  looksLikeSqlite,
+  serializeSuppressedIdentities,
+  type SuppressedIdentityWire,
+} from './full-db-wire';
+import {
+  applyMergedSnapshot,
+  parseSnapshotPayload,
+  readLocalSnapshot,
+  readLocalSnapshotJson,
+} from './sync-devices';
+
+/**
+ * Phase 2 — full-DB sync (phone ↔ desktop), PHONE side.
+ *
+ * The peers mirror an ENTIRE database. This module:
+ *   - produces a CONSISTENT snapshot of the live `dunbar.db` and reads its bytes, so the native LAN
+ *     server ({@link startFullDbServer}) can SERVE them at `GET /db.sqlite?token=…`; and
+ *   - INGESTS a database pulled from a peer ({@link ingestFullDbFromLan}) — fetch the bytes, install
+ *     them over the live DB file, and reload so `createSchema()`/migrations re-run on the new data.
+ *
+ * It is the counterpart to the message-CSV handoff (`messages-handoff.ts`), which stays unchanged —
+ * full-DB uses a DISTINCT endpoint (`/db.sqlite`) + a `mode=fulldb` flag on the QR so the old path
+ * keeps working.
+ *
+ * OTA-safety:
+ *   - Snapshotting (`VACUUM INTO`), reading bytes, and INSTALLING pulled bytes are pure SQLite +
+ *     expo-file-system → OTA-safe (no native rebuild).
+ *   - SERVING bytes over the LAN needs an HTTP/TCP server, so it lives in the native-only
+ *     `full-db-server.native.ts` (react-native-tcp-socket + expo-network) and requires a custom dev
+ *     client / EAS rebuild — NOT OTA-safe. Metro swaps in a web stub for the desktop bundle.
+ */
+
+const DATABASE_NAME = 'dunbar.db';
+
+/** Re-exported so existing importers keep working (definitions now live in the pure wire module). */
+export { FULL_DB_PATH, buildFullDbDeepLink };
+export type { FullDbServerHandle };
+
+/** Strip the `file://` scheme expo-file-system URIs carry — SQLite `VACUUM INTO` wants a bare path. */
+function toFsPath(uri: string): string {
+  return uri.replace(/^file:\/\//, '');
+}
+
+/**
+ * Absolute filesystem URI of the live expo-sqlite database. expo-sqlite stores databases under a
+ * `SQLite/` subdirectory of the app's document directory.
+ */
+export function getDatabaseFilePath(): string {
+  return new File(new Directory(Paths.document, 'SQLite'), DATABASE_NAME).uri;
+}
+
+/**
+ * Write a transactionally-consistent snapshot of the live DB to the cache directory using SQLite
+ * `VACUUM INTO`. This produces a fresh, defragmented copy even if a write is in flight, so we never
+ * serve a torn file. Returns the snapshot's `file://` URI.
+ *
+ * Native only — on web/desktop the sql.js host owns the DB directly and serves its own export.
+ */
+export function snapshotDatabase(): string {
+  if (Platform.OS === 'web') {
+    throw new Error('Full-DB snapshot is a native-only operation (the desktop owns its own DB).');
+  }
+  if (!expoDb) throw new Error('No database is open to snapshot.');
+  const dest = new File(Paths.cache, `dunbar-fulldb-${Date.now()}.sqlite`);
+  // VACUUM INTO takes an implicit read transaction, so the copy is a consistent point-in-time image.
+  expoDb.execSync(`VACUUM INTO '${toFsPath(dest.uri)}'`);
+  return dest.uri;
+}
+
+/**
+ * Take a fresh snapshot and read it back as base64 — the wire form a native LAN server would send as
+ * the `/db.sqlite` body. OTA-safe. Callers should delete the snapshot afterwards (best-effort).
+ */
+export function readDatabaseSnapshotBase64(): { base64: string; snapshotUri: string } {
+  const snapshotUri = snapshotDatabase();
+  const base64 = new File(snapshotUri).base64Sync();
+  return { base64, snapshotUri };
+}
+
+/** Snapshot + decode to raw bytes — what the native LAN server writes as the response body. */
+export function readDatabaseSnapshotBytes(): { bytes: Uint8Array; snapshotUri: string } {
+  const { base64, snapshotUri } = readDatabaseSnapshotBase64();
+  return { bytes: base64ToBytes(base64), snapshotUri };
+}
+
+/**
+ * Read the live `suppressed_identities` list — the SMALL "permanently deleted" list the phone serves
+ * at `GET /suppressed.json` so the desktop can honour the same hidden contacts WITHOUT mirroring the
+ * whole DB. Pure SQLite read (OTA-safe); returns the wire rows. Empty when no DB is open.
+ */
+export function readSuppressedIdentities(): SuppressedIdentityWire[] {
+  if (!expoDb) return [];
+  const rows = expoDb.getAllSync<{ key: string; kind: string; created_at: number }>(
+    'SELECT key, kind, created_at FROM suppressed_identities',
+  );
+  return rows.map((r) => ({ key: r.key, kind: r.kind, createdAt: r.created_at }));
+}
+
+/** The `GET /suppressed.json` response body: the live suppressed-identity list as a JSON string. */
+export function readSuppressedIdentitiesJson(): string {
+  return serializeSuppressedIdentities(readSuppressedIdentities());
+}
+
+// ── SYNC DEVICES (non-destructive union) ─────────────────────────────────────
+
+/** User-facing message when neither the QR host nor an mDNS-discovered host could be reached. */
+const SYNC_UNREACHABLE_MESSAGE = 'Couldn’t reach the other device — are both on the same Wi-Fi?';
+
+/**
+ * Thrown by {@link fetchSnapshotOnce} for a NETWORK-level failure (host unreachable / timed out), as
+ * distinct from a 403/parse error. Lets {@link fetchRemoteSnapshot} know it may retry against an
+ * mDNS-discovered host. Carries the user-facing "couldn't reach" copy so it reads correctly if it
+ * escapes to the UI unchanged.
+ */
+class SyncUnreachableError extends Error {
+  constructor() {
+    super(SYNC_UNREACHABLE_MESSAGE);
+    this.name = 'SyncUnreachableError';
+  }
+}
+
+/** One attempt to pull + parse a peer's JSON snapshot from a specific host. */
+async function fetchSnapshotOnce(
+  params: { host: string; port: number | string; token: string },
+  timeoutMs: number,
+): Promise<DbSnapshot> {
+  const url = buildSyncSnapshotUrl({ host: String(params.host), port: params.port, token: params.token });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let res: Response;
+  try {
+    res = await fetch(url, { signal: controller.signal, headers: { Accept: 'application/json' } });
+  } catch {
+    throw new SyncUnreachableError();
+  } finally {
+    clearTimeout(timer);
+  }
+  if (res.status === 403) throw new Error('That code expired or was already used. Create a new one.');
+  if (!res.ok) throw new Error(`The other device responded ${res.status}.`);
+  const text = await res.text();
+  try {
+    return parseSnapshotPayload(text);
+  } catch {
+    throw new Error('That response wasn’t a Dunbar sync snapshot.');
+  }
+}
+
+/** mDNS discovery signature — injectable so the fallback is unit-testable without the native module. */
+export type DiscoverSyncHost = (
+  token: string,
+  timeoutMs: number,
+) => Promise<{ host: string; port: number } | null>;
+
+/**
+ * Default discovery: lazily load the platform-resolved `mdns-discovery` module (native browses
+ * Bonjour; the `.web.ts` stub returns null) and never throw — discovery is a best-effort fallback, so
+ * a missing native module (Expo Go / not rebuilt) simply means "no fallback".
+ */
+const defaultDiscoverSyncHost: DiscoverSyncHost = async (token, timeoutMs) => {
+  if (Platform.OS === 'web') return null;
+  try {
+    const mod = require('./mdns-discovery') as typeof import('./mdns-discovery.native');
+    return await mod.discoverSyncHost({ token, timeoutMs });
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Fetch a peer's JSON sync snapshot over the LAN (`GET /sync-snapshot.json?token=…`) and parse it into
+ * a {@link DbSnapshot}. Plain JSON (no SQLite engine needed), so it runs on any platform.
+ *
+ * REACHABILITY FALLBACK (in order): the QR/deep-link `host` is only the Mac's BEST-guess LAN IPv4,
+ * which can still be a VPN/Docker/`utun` address the phone can't route to. When the direct pull fails
+ * at the network level we:
+ *   1. try each ADDITIONAL candidate from the QR's `hosts` list (same port/token) — the Mac binds
+ *      `0.0.0.0`, so any reachable interface IP hits the same server; first one that answers wins; then
+ *   2. browse mDNS for the Mac's `_dunbarsync._tcp` service (matched by this session's token) and retry
+ *      against its REAL address.
+ * The QR host stays the primary/fast path; candidates + mDNS engage ONLY on a network failure.
+ *
+ * `opts.onResolved` reports the coords the snapshot was actually fetched from (QR host, a candidate, or
+ * the discovered one) so callers can address the convergence return hop at the reachable host too. 403
+ * / parse errors are NOT retried (the peer answered — it just refused/spoke gibberish).
+ */
+export async function fetchRemoteSnapshot(
+  params: { host: string; port: number | string; token: string; hosts?: string[] },
+  timeoutMs = 30000,
+  opts: {
+    discover?: DiscoverSyncHost;
+    discoverTimeoutMs?: number;
+    onResolved?: (coords: { host: string; port: number | string; token: string }) => void;
+  } = {},
+): Promise<DbSnapshot> {
+  const discover = opts.discover ?? defaultDiscoverSyncHost;
+  const primary = String(params.host);
+  const token = String(params.token);
+  const tried = new Set<string>();
+
+  // 1) Primary QR host — the fast/happy path.
+  tried.add(primary);
+  try {
+    const snapshot = await fetchSnapshotOnce(params, timeoutMs);
+    opts.onResolved?.({ host: primary, port: params.port, token });
+    return snapshot;
+  } catch (err) {
+    if (!(err instanceof SyncUnreachableError)) throw err;
+  }
+
+  // 2) Additional candidate hosts from the QR `hosts` list (routable IPv4 only, primary excluded).
+  const candidates = (Array.isArray(params.hosts) ? params.hosts : []).filter(
+    (h) => isRoutableIPv4(h) && !tried.has(h),
+  );
+  for (const host of candidates) {
+    if (tried.has(host)) continue;
+    tried.add(host);
+    const retry = { host, port: params.port, token };
+    try {
+      const snapshot = await fetchSnapshotOnce(retry, timeoutMs);
+      opts.onResolved?.(retry);
+      return snapshot;
+    } catch (err) {
+      // A network miss on one candidate just means "try the next". A definitive answer (403/garbage)
+      // is the same server refusing/misspeaking on every interface, so surface it.
+      if (!(err instanceof SyncUnreachableError)) throw err;
+    }
+  }
+
+  // 3) mDNS browse — resolve the Mac's REAL address for this session's token. Wider window than before
+  // (5s was too tight for browse + resolve on iOS); JS-only, no native change.
+  const discovered = await discover(token, opts.discoverTimeoutMs ?? 8000);
+  const isNewHost =
+    discovered != null &&
+    !tried.has(discovered.host) &&
+    (discovered.host !== primary || String(discovered.port) !== String(params.port));
+  if (discovered && isNewHost) {
+    const retry = { host: discovered.host, port: discovered.port, token };
+    const snapshot = await fetchSnapshotOnce(retry, timeoutMs);
+    opts.onResolved?.(retry);
+    return snapshot;
+  }
+  throw new Error(SYNC_UNREACHABLE_MESSAGE);
+}
+
+/**
+ * Compute the non-destructive union of this device with a peer: pull the peer's snapshot, read the
+ * local one, and run the pure {@link mergeDatabases}. Returns the {@link MergeResult} (merged snapshot
+ * + circle conflicts to resolve + stats) WITHOUT touching the local DB — the caller resolves any
+ * conflicts, then calls {@link applyDeviceSync} to commit. `remote` is returned so a resolution pass
+ * can re-merge without re-fetching.
+ */
+export async function computeDeviceSync(
+  params: { host: string; port: number | string; token: string; hosts?: string[] },
+  opts: { timeoutMs?: number } = {},
+): Promise<{
+  result: MergeResult;
+  remote: DbSnapshot;
+  local: DbSnapshot;
+  /**
+   * The coords the remote snapshot was actually pulled from — the QR host, or the mDNS-discovered one
+   * when the QR host was unreachable. Callers use it to address the convergence return hop at the same
+   * reachable host. Defaults to the passed params (injected/desktop path).
+   */
+  resolved: { host: string; port: number | string; token: string };
+}> {
+  // DESKTOP-AS-PULLER: the Electron app view can't CORS-fetch the phone's LAN server, so the desktop's
+  // main process pulls the snapshot over Node and hands it to the app view on `__dunbarSyncRemoteJson`.
+  // When present we merge THAT instead of fetching. On the phone (native scan) it's absent, so we pull
+  // the peer directly as before.
+  const injected = (globalThis as { __dunbarSyncRemoteJson?: string }).__dunbarSyncRemoteJson;
+  let resolved = { host: String(params.host), port: params.port, token: String(params.token) };
+  const remote =
+    typeof injected === 'string' && injected.length > 0
+      ? parseSnapshotPayload(injected)
+      : await fetchRemoteSnapshot(params, opts.timeoutMs, {
+          onResolved: (coords) => {
+            resolved = coords;
+          },
+        });
+  const local = readLocalSnapshot();
+  return { result: mergeDatabases(local, remote), remote, local, resolved };
+}
+
+/**
+ * Re-run the union with the user's circle-conflict choices and COMMIT it to the local DB. Returns the
+ * final {@link MergeResult}. After this, the local device holds the full union; the peer converges by
+ * pulling this device's now-merged snapshot (served under the same session).
+ */
+export function applyDeviceSync(
+  local: DbSnapshot,
+  remote: DbSnapshot,
+  resolution?: CircleResolution,
+): MergeResult {
+  const result = mergeDatabases(local, remote, resolution);
+  applyMergedSnapshot(result.merged);
+  return result;
+}
+
+/**
+ * Pull the union from the MERGER and apply it to THIS device — the passive-peer half of the
+ * closed-loop handshake. Called when the merger triggers our `/sync-converge`. Re-merges (rather than
+ * blind-replaces) so it stays non-destructive even against concurrent local edits; because the merger
+ * pinned every resolved circle (`circleLocked=1`), this second pass has NO open conflicts (the pinned
+ * side auto-wins), so it applies without asking. Idempotent: re-running lands on the same union.
+ */
+export async function convergeFromMerger(
+  merger: ConvergeCoords,
+  opts: { timeoutMs?: number } = {},
+): Promise<MergeResult> {
+  const { local, remote } = await computeDeviceSync(
+    { host: String(merger.host), port: merger.port, token: String(merger.token) },
+    opts,
+  );
+  return applyDeviceSync(local, remote);
+}
+
+/**
+ * Merger → peer: ask the peer to converge by calling `GET /sync-converge` on its LAN server, passing
+ * back this device's own coords so the peer can pull our union. Fire-and-forget by nature (the peer
+ * pulls async); resolves true on a 2xx ack, false otherwise, and never throws so a convergence hiccup
+ * can't break the merger's own (already-applied) result.
+ */
+export async function requestPeerConverge(
+  peer: ConvergeCoords,
+  self: ConvergeCoords,
+  timeoutMs = 15000,
+): Promise<boolean> {
+  const url = buildConvergeUrl(peer, self);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { signal: controller.signal, headers: { Accept: 'application/json' } });
+    return res.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Start the phone's "Sync devices" LAN server (NATIVE-ONLY). Serves the live JSON snapshot + full DB +
+ * suppressed list under one one-time token, advertises a `mode=syncdevices` deep link, and — when a
+ * peer that merged the union calls back on `/sync-converge` — pulls that union so THIS phone converges
+ * too. Returns the handle (host/port/token/deepLink/stop) so the screen can show a copyable link.
+ */
+export function startSyncDevicesServer(
+  opts: { onConverged?: () => void; onConvergeError?: (err: unknown) => void } = {},
+): Promise<FullDbServerHandle> {
+  const { startFullDbServer: start } = require('./full-db-server') as typeof import('./full-db-server.native');
+  return start({
+    getBytes: () => readDatabaseSnapshotBytes().bytes,
+    getSuppressedJson: () => readSuppressedIdentitiesJson(),
+    getSnapshotJson: () => readLocalSnapshotJson(),
+    deepLinkMode: 'syncdevices',
+    onConverge: (merger) => {
+      void (async () => {
+        try {
+          await convergeFromMerger(merger);
+          opts.onConverged?.();
+        } catch (err) {
+          opts.onConvergeError?.(err);
+        }
+      })();
+    },
+  });
+}
+
+// ── INGEST (pull a peer's whole DB onto this device) ─────────────────────────
+
+/**
+ * Fetch a peer's full database over the LAN (`GET /db.sqlite?token=…`). Validates the response is a
+ * real SQLite file before returning its bytes. Throws readable, user-facing errors on
+ * timeout/403/non-OK/garbage.
+ */
+export async function fetchFullDbBytes(
+  params: { host: string; port: number | string; token: string },
+  timeoutMs = 30000,
+): Promise<Uint8Array> {
+  const url = buildFullDbUrl({ host: String(params.host), port: params.port, token: params.token });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let res: Response;
+  try {
+    res = await fetch(url, { signal: controller.signal, headers: { Accept: 'application/octet-stream' } });
+  } catch {
+    throw new Error('Couldn’t reach the other device — are both on the same Wi-Fi?');
+  } finally {
+    clearTimeout(timer);
+  }
+  if (res.status === 403) throw new Error('That code expired or was already used. Create a new one.');
+  if (!res.ok) throw new Error(`The other device responded ${res.status}.`);
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  if (!looksLikeSqlite(bytes)) throw new Error('That response wasn’t a Dunbar database.');
+  return bytes;
+}
+
+/**
+ * Install pulled bytes as the live database file. Closes the current expo-sqlite handle, removes any
+ * WAL/SHM sidecars (so a stale journal can't be replayed over the new file), and writes the bytes to
+ * the canonical DB path. A reload (see {@link ingestFullDbFromLan}) then reopens on the new file and
+ * re-runs `createSchema()`/migrations. Native-only.
+ */
+export function installDatabaseBytes(bytes: Uint8Array): void {
+  if (Platform.OS === 'web') throw new Error('Full-DB ingest is a native-only operation.');
+  if (!looksLikeSqlite(bytes)) throw new Error('Refusing to install non-SQLite bytes as the database.');
+  try {
+    (expoDb as { closeSync?: () => void } | null)?.closeSync?.();
+  } catch {
+    // Best-effort — the reload reopens the DB cleanly regardless of close state.
+  }
+  const base = getDatabaseFilePath();
+  for (const suffix of ['-wal', '-shm']) {
+    try {
+      const side = new File(base + suffix);
+      if (side.exists) side.delete();
+    } catch {
+      // Sidecar may not exist; ignore.
+    }
+  }
+  const target = new File(base);
+  try {
+    if (target.exists) target.delete();
+  } catch {
+    // Fall through to (re)create + write.
+  }
+  target.create({ intermediates: true });
+  target.write(bytes);
+}
+
+export type IngestResult = { bytes: number };
+
+/**
+ * Pull a peer's whole database over the LAN, install it, and reload so the app reopens on the new file
+ * and re-runs `createSchema()`/migrations (upgrading a slightly-older schema). One-directional
+ * (peer → this device). Native-only. Pass `opts.reload` in tests to avoid the real bundle reload.
+ */
+export async function ingestFullDbFromLan(
+  params: { host: string; port: number | string; token: string },
+  opts: { reload?: () => Promise<void>; timeoutMs?: number } = {},
+): Promise<IngestResult> {
+  if (Platform.OS === 'web') throw new Error('Full-DB ingest is a native-only operation.');
+  const bytes = await fetchFullDbBytes(params, opts.timeoutMs);
+  installDatabaseBytes(bytes);
+  await (opts.reload ?? reloadApp)();
+  return { bytes: bytes.length };
+}
+
+async function reloadApp(): Promise<void> {
+  // Reopen the DB on the freshly-installed file and re-run createSchema()/migrations by reloading the
+  // JS bundle. expo-updates is already a dependency and web-safe; lazy-required so unit tests that
+  // inject their own reload never touch it.
+  const Updates = require('expo-updates') as { reloadAsync: () => Promise<void> };
+  await Updates.reloadAsync();
+}
+
+// ── SERVE (native-only; platform-resolved) ───────────────────────────────────
+
+/**
+ * Start a single-use LAN server that serves a fresh, consistent snapshot at `/db.sqlite?token=…`.
+ * NATIVE-ONLY / NOT OTA-SAFE — needs react-native-tcp-socket + expo-network (a dev client / EAS
+ * rebuild). The platform-resolved `.web.ts` stub throws on the desktop bundle (the Electron shell
+ * serves its own DB instead). Lazy-required so the native modules never load in web/tests unless this
+ * is actually called on a device.
+ */
+export function startFullDbServer(
+  opts: { host?: string | null; port?: number; token?: string } = {},
+): Promise<FullDbServerHandle> {
+  const { startFullDbServer: start } = require('./full-db-server') as typeof import('./full-db-server.native');
+  return start({
+    getBytes: () => readDatabaseSnapshotBytes().bytes,
+    // Served at `GET /suppressed.json` under the same one-time token, so the desktop can pull the
+    // deleted-identity list without the whole DB. Read live per request (never a stale capture).
+    getSuppressedJson: () => readSuppressedIdentitiesJson(),
+    // Served at `GET /sync-snapshot.json` for the non-destructive "Sync devices" union. Read live per
+    // request so a peer that pulls AFTER this device applied its own merge converges to the union.
+    getSnapshotJson: () => readLocalSnapshotJson(),
+    ...opts,
+  });
+}

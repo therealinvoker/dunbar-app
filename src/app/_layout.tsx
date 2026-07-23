@@ -8,10 +8,12 @@ import { Stack } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useRef, useState } from 'react';
-import { AppState, InteractionManager } from 'react-native';
+import { AppState, InteractionManager, Platform } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
+import { DesktopNavBridge } from '@/components/DesktopNavBridge';
+import { DesktopSyncBridge } from '@/components/DesktopSyncBridge';
 import { ImportBanner } from '@/components/ImportBanner';
 import { NewPeopleToast } from '@/components/NewPeopleToast';
 import { SuccessToast } from '@/components/SuccessToast';
@@ -139,6 +141,21 @@ export default function RootLayout() {
 
   if (!ready) return null;
 
+  // Desktop web overlay routes: on web these routes render their content inside a
+  // web-only overlay primitive — a right-hand `<SidePanel>` (person, drifting,
+  // manage-circles, notification-birthdays, profile, request-info, message
+  // composers, …) or a centered `<Dialog fullHeight>` (new-contact, new-circle,
+  // friend-update) under a `Platform.OS==='web'` branch. We present the route as a transparent,
+  // non-animated overlay so the primitive's own scrim keeps the view behind it
+  // visible. Native keeps the bottom-sheet `slide_from_bottom` modal exactly as
+  // before.
+  const isWeb = Platform.OS === 'web';
+  const panelScreenOptions = {
+    presentation: (isWeb ? 'transparentModal' : 'modal') as 'transparentModal' | 'modal',
+    animation: (isWeb ? 'none' : 'slide_from_bottom') as 'none' | 'slide_from_bottom',
+    ...(isWeb ? { contentStyle: { backgroundColor: 'transparent' } } : null),
+  };
+
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
       <SafeAreaProvider>
@@ -151,67 +168,35 @@ export default function RootLayout() {
           <Stack.Screen name="index" />
           <Stack.Screen name="onboarding" />
           <Stack.Screen name="(tabs)" />
-          <Stack.Screen
-            name="person/[id]"
-            options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
-          />
-          <Stack.Screen
-            name="new-friends"
-            options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
-          />
-          <Stack.Screen
-            name="drifting"
-            options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
-          />
-          <Stack.Screen
-            name="duplicates"
-            options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
-          />
-          <Stack.Screen
-            name="new-contact"
-            options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
-          />
-          <Stack.Screen
-            name="new-circle"
-            options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
-          />
-          <Stack.Screen
-            name="manage-circles"
-            options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
-          />
+          <Stack.Screen name="person/[id]" options={panelScreenOptions} />
+          <Stack.Screen name="new-friends" options={panelScreenOptions} />
+          <Stack.Screen name="drifting" options={panelScreenOptions} />
+          <Stack.Screen name="duplicates" options={panelScreenOptions} />
+          <Stack.Screen name="new-contact" options={panelScreenOptions} />
+          <Stack.Screen name="new-circle" options={panelScreenOptions} />
+          <Stack.Screen name="manage-circles" options={panelScreenOptions} />
           <Stack.Screen
             name="notifications"
             options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
           />
-          <Stack.Screen
-            name="notification-birthdays"
-            options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
-          />
+          <Stack.Screen name="notification-birthdays" options={panelScreenOptions} />
           <Stack.Screen
             name="share"
             options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
           />
-          <Stack.Screen
-            name="message-circle"
-            options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
-          />
-          <Stack.Screen
-            name="message-person"
-            options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
-          />
-          <Stack.Screen
-            name="request-info"
-            options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
-          />
-          <Stack.Screen
-            name="profile"
-            options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
-          />
-          <Stack.Screen
-            name="friend-update/[token]"
-            options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
-          />
+          <Stack.Screen name="message-circle" options={panelScreenOptions} />
+          <Stack.Screen name="message-person" options={panelScreenOptions} />
+          <Stack.Screen name="request-info" options={panelScreenOptions} />
+          <Stack.Screen name="profile" options={panelScreenOptions} />
+          <Stack.Screen name="friend-update/[token]" options={panelScreenOptions} />
         </Stack>
+        {/* Desktop-only: bridges the Electron shell's left-nav taps + deep links
+            to expo-router and publishes the active route for tab highlighting;
+            DesktopSyncBridge exposes the Connect & Sync / CSV-import hooks the
+            shell drives. Both no-op on native. Mounted here so they are live on
+            every route. */}
+        <DesktopNavBridge />
+        <DesktopSyncBridge />
         <ImportBanner />
         <NewPeopleToast />
         <SuccessToast />

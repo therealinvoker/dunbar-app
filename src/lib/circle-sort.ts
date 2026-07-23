@@ -5,14 +5,14 @@
  * contact is ranked by score (highest = closest) and filled into the four real
  * layers by cumulative quota:
  *
- *   Close         → top `close` unlocked                (default 20)
- *   Friends       → next up to cumulative `friends`     (default 50, i.e. ranks 21–50)
+ *   Close         → top `close` unlocked                (default 10)
+ *   Friends       → next up to cumulative `friends`     (default 50, i.e. ranks 11–50)
  *   Acquaintances → next up to cumulative `acquaintances` (default 200, ranks 51–200)
  *   Network       → every remaining unlocked contact
  *
  * Locked people (`circleLocked`) and RESERVED circles (the manual-only Inner ring
  * and the intake "New Friends" staging circle) are EXCLUDED from the ranking pool:
- * they are never moved and never consume a quota slot. The 20/50/200 quotas are
+ * they are never moved and never consume a quota slot. The 10/50/200 quotas are
  * filled entirely from the unlocked pool, on top of wherever locked/reserved
  * people already sit. Because it's a full re-sort, an unlocked person can move UP
  * or DOWN a layer on every run as their rank shifts.
@@ -31,12 +31,12 @@ export type CircleQuota = {
 };
 
 /**
- * The locked, tunable quotas: Close = top 20, Friends = cumulative 50,
+ * The locked, tunable quotas: Close = top 10, Friends = cumulative 50,
  * Acquaintances = cumulative 200. Kept as a named constant so the caps are easy
  * to adjust in one place.
  */
 export const CIRCLE_QUOTA: CircleQuota = {
-  close: 20,
+  close: 10,
   friends: 50,
   acquaintances: 200,
 };
@@ -116,7 +116,7 @@ export function assignCirclesByQuota(
  *
  * `poolCircles` are the current circle keys of the QUOTA POOL ONLY (unlocked and
  * not in a reserved circle). A healthy quota-sorted install always has people in
- * real rings (ranks 1–20 → Close, etc.), so "every pool member in Network" can
+ * real rings (ranks 1–10 → Close, etc.), so "every pool member in Network" can
  * only mean an unsorted/stranded install — never a re-shuffle of a healthy one.
  */
 export function shouldRunCircleRescue(

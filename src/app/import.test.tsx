@@ -1,0 +1,284 @@
+/// <reference types="jest" />
+import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
+import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
+
+import ImportFromMac from './import';
+
+// The import route reaches the theme/repository through the SQLite-backed db, which has no native
+// binding under Jest. Stub it to the no-db path (built-in theme/colors).
+jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
+
+// Params are swapped per-test so we can exercise both the routine (message CSV) and destructive
+// (mode=fulldb) launches. `useRouter` is stubbed so the "Cancel"/"Done" actions are inert.
+let mockParams: Record<string, string | undefined> = {};
+jest.mock('expo-router', () => ({
+  useLocalSearchParams: () => mockParams,
+  useRouter: () => ({ back: jest.fn(), canGoBack: () => false, replace: jest.fn() }),
+}));
+
+const mockIngestFullDb = jest.fn().mockResolvedValue({ bytes: 10 });
+const mockComputeDeviceSync = jest.fn();
+const mockApplyDeviceSync = jest.fn();
+const mockStartFullDbServer = jest
+  .fn()
+  .mockResolvedValue({ host: '10.0.0.9', port: 6000, token: 'ptok', deepLink: null, stop: jest.fn() });
+const mockRequestPeerConverge = jest.fn().mockResolvedValue(true);
+jest.mock('@/lib/db-handoff', () => ({
+  ingestFullDbFromLan: (...args: unknown[]) => mockIngestFullDb(...args),
+  computeDeviceSync: (...args: unknown[]) => mockComputeDeviceSync(...args),
+  applyDeviceSync: (...args: unknown[]) => mockApplyDeviceSync(...args),
+  startFullDbServer: (...args: unknown[]) => mockStartFullDbServer(...args),
+  requestPeerConverge: (...args: unknown[]) => mockRequestPeerConverge(...args),
+}));
+
+const emptyStats = {
+  peopleLocal: 1,
+  peopleRemote: 1,
+  peopleMerged: 2,
+  peopleAdded: 2,
+  peopleImported: 1,
+  peopleDeduped: 0,
+  suppressedMerged: 0,
+  touchpointsMerged: 0,
+  notesConcatenated: 0,
+};
+
+const mockImportMessages = jest.fn().mockResolvedValue({ added: 2, updated: 1 });
+jest.mock('@/lib/messages-handoff', () => ({
+  importMessagesFromMac: (...args: unknown[]) => mockImportMessages(...args),
+}));
+
+const metrics: Metrics = {
+  frame: { x: 0, y: 0, width: 390, height: 844 },
+  insets: { top: 47, left: 0, right: 0, bottom: 34 },
+};
+
+/** Render the screen inside act(), flushing the mount effect. */
+async function renderScreen(): Promise<TestRenderer.ReactTestRenderer> {
+  let tree!: TestRenderer.ReactTestRenderer;
+  await act(async () => {
+    tree = TestRenderer.create(
+      <SafeAreaProvider initialMetrics={metrics}>
+        <ImportFromMac />
+      </SafeAreaProvider>,
+    );
+  });
+  return tree;
+}
+
+/** Find a Pressable (Button) whose rendered text descendants match `label`. */
+function findButton(tree: TestRenderer.ReactTestRenderer, label: RegExp): ReactTestInstance | undefined {
+  return tree.root
+    .findAll((node) => node.props.accessibilityRole === 'button')
+    .find((node) => {
+      const texts = node.findAll(
+        (child) => typeof child.type === 'string' && (child.type as string) === 'Text',
+      );
+      return texts.some((t) => {
+        const kids = t.props.children;
+        const text = Array.isArray(kids) ? kids.join('') : String(kids ?? '');
+        return label.test(text);
+      });
+    });
+}
+
+describe('ImportFromMac route', () => {
+  beforeEach(() => {
+    mockIngestFullDb.mockClear();
+    mockImportMessages.mockClear();
+    mockComputeDeviceSync.mockReset();
+    mockApplyDeviceSync.mockReset();
+    mockStartFullDbServer.mockClear();
+    mockRequestPeerConverge.mockClear();
+    mockRequestPeerConverge.mockResolvedValue(true);
+    mockParams = {};
+  });
+
+  it('should run the routine message import immediately (no destructive gate)', async () => {
+    mockParams = { host: '10.0.0.2', port: '5555', token: 'tok' };
+
+    await renderScreen();
+
+    expect(mockImportMessages).toHaveBeenCalledTimes(1);
+    expect(mockIngestFullDb).not.toHaveBeenCalled();
+  });
+
+  it('should NOT overwrite the phone on a mode=fulldb scan until the user confirms', async () => {
+    mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'fulldb' };
+
+    const tree = await renderScreen();
+
+    // The destructive ingest must not have fired just from scanning.
+    expect(mockIngestFullDb).not.toHaveBeenCalled();
+    // A confirmation button is presented instead.
+    const confirm = findButton(tree, /Replace all data on this phone/i);
+    expect(confirm).toBeDefined();
+  });
+
+  it('should overwrite the phone only after the explicit destructive confirmation', async () => {
+    mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'fulldb' };
+
+    const tree = await renderScreen();
+    const confirm = findButton(tree, /Replace all data on this phone/i);
+
+    await act(async () => {
+      confirm?.props.onPress();
+    });
+
+    expect(mockIngestFullDb).toHaveBeenCalledTimes(1);
+    expect(mockIngestFullDb).toHaveBeenCalledWith({ host: '10.0.0.2', port: '5555', token: 'tok' });
+  });
+
+  it('should show the summary FIRST (no silent auto-apply) when a mode=syncdevices scan has no conflicts', async () => {
+    mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
+    const local = { people: [] };
+    const remote = { people: [] };
+    mockComputeDeviceSync.mockResolvedValue({ result: { conflicts: [], stats: emptyStats }, local, remote });
+    mockApplyDeviceSync.mockReturnValue({ stats: emptyStats });
+
+    const tree = await renderScreen();
+
+    // `hosts` is [] here (the QR carried no candidate list), preserving the single-host happy path.
+    expect(mockComputeDeviceSync).toHaveBeenCalledWith({ host: '10.0.0.2', port: '5555', token: 'tok', hosts: [] });
+    // The merge is NOT applied yet — the summary is shown first with a finalizing "Done" button.
+    expect(mockApplyDeviceSync).not.toHaveBeenCalled();
+    const done = findButton(tree, /Done/i);
+    expect(done).toBeDefined();
+  });
+
+  it('should apply the union only after the user taps Done on the no-conflict summary', async () => {
+    mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
+    const local = { people: [] };
+    const remote = { people: [] };
+    mockComputeDeviceSync.mockResolvedValue({ result: { conflicts: [], stats: emptyStats }, local, remote });
+    mockApplyDeviceSync.mockReturnValue({ stats: emptyStats });
+
+    const tree = await renderScreen();
+    const done = findButton(tree, /Done/i);
+    await act(async () => {
+      done?.props.onPress();
+    });
+
+    // Apply is not regressed — pressing Done commits the union, then the convergence loop runs.
+    expect(mockApplyDeviceSync).toHaveBeenCalledWith(local, remote);
+    expect(mockStartFullDbServer).toHaveBeenCalledTimes(1);
+  });
+
+  it('should parse a hosts= candidate list from the QR and forward the routable IPs to the sync', async () => {
+    // The desktop now offers several LAN IPs; the screen parses them (dropping non-routable ones) and
+    // hands them to computeDeviceSync so the primary host's failure can retry each candidate.
+    mockParams = {
+      host: '10.99.0.1',
+      port: '5555',
+      token: 'tok',
+      mode: 'syncdevices',
+      hosts: '10.99.0.1,192.168.1.20,169.254.1.1',
+    };
+    mockComputeDeviceSync.mockResolvedValue({
+      result: { conflicts: [], stats: emptyStats },
+      local: { people: [] },
+      remote: { people: [] },
+    });
+    mockApplyDeviceSync.mockReturnValue({ stats: emptyStats });
+
+    await renderScreen();
+
+    expect(mockComputeDeviceSync).toHaveBeenCalledWith({
+      host: '10.99.0.1',
+      port: '5555',
+      token: 'tok',
+      hosts: ['10.99.0.1', '192.168.1.20'], // 169.254.x link-local dropped as non-routable
+    });
+  });
+
+  it('should close the loop against the RESOLVED host (mDNS-discovered when the QR host was stale)', async () => {
+    // The QR baked in an unroutable host (10.99.0.1); computeDeviceSync recovered via mDNS and reports
+    // the reachable coords it actually pulled from. The converge return hop must target THOSE, not the
+    // stale QR host — otherwise a recovered pull would still fail to close the loop.
+    mockParams = { host: '10.99.0.1', port: '5555', token: 'tok', mode: 'syncdevices' };
+    mockComputeDeviceSync.mockResolvedValue({
+      result: { conflicts: [], stats: emptyStats },
+      local: { people: [] },
+      remote: { people: [] },
+      resolved: { host: '192.168.1.42', port: 6060, token: 'tok' },
+    });
+    mockApplyDeviceSync.mockReturnValue({ stats: emptyStats });
+
+    const tree = await renderScreen();
+    // The summary gates the finalize; tapping Done applies + closes the loop.
+    await act(async () => {
+      findButton(tree, /Done/i)?.props.onPress();
+    });
+
+    // The scanner stands up its own LAN server (now serving the union) and calls the peer's
+    // /sync-converge with the RESOLVED desktop coords + its own coords so BOTH devices converge.
+    expect(mockStartFullDbServer).toHaveBeenCalledTimes(1);
+    expect(mockRequestPeerConverge).toHaveBeenCalledWith(
+      { host: '192.168.1.42', port: 6060, token: 'tok' },
+      { host: '10.0.0.9', port: 6000, token: 'ptok' },
+    );
+  });
+
+  it('should fall back to the QR coords for the converge hop when no resolved coords are reported', async () => {
+    mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
+    mockComputeDeviceSync.mockResolvedValue({
+      result: { conflicts: [], stats: emptyStats },
+      local: { people: [] },
+      remote: { people: [] },
+    });
+    mockApplyDeviceSync.mockReturnValue({ stats: emptyStats });
+
+    const tree = await renderScreen();
+    await act(async () => {
+      findButton(tree, /Done/i)?.props.onPress();
+    });
+
+    expect(mockRequestPeerConverge).toHaveBeenCalledWith(
+      { host: '10.0.0.2', port: '5555', token: 'tok' },
+      { host: '10.0.0.9', port: 6000, token: 'ptok' },
+    );
+  });
+
+  it('should show the summary with a "Review circle choices" button when a sync scan has conflicts', async () => {
+    mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
+    const conflicts = [
+      { key: 'k1', name: 'Alex', localCircle: 'inner', remoteCircle: 'middle', locked: null, suggested: null },
+    ];
+    mockComputeDeviceSync.mockResolvedValue({
+      result: { conflicts, stats: emptyStats },
+      local: { people: [] },
+      remote: { people: [] },
+    });
+
+    const tree = await renderScreen();
+
+    // Step 1 is the summary; nothing applied yet, and the button advances to the resolver.
+    expect(mockApplyDeviceSync).not.toHaveBeenCalled();
+    expect(mockComputeDeviceSync).toHaveBeenCalledTimes(1);
+    const review = findButton(tree, /Review circle choices/i);
+    expect(review).toBeDefined();
+  });
+
+  it('should advance from the summary to the resolver (still NOT applying) when conflicts exist', async () => {
+    mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
+    const conflicts = [
+      { key: 'k1', name: 'Alex', localCircle: 'inner', remoteCircle: 'middle', locked: null, suggested: null },
+    ];
+    mockComputeDeviceSync.mockResolvedValue({
+      result: { conflicts, stats: emptyStats },
+      local: { people: [] },
+      remote: { people: [] },
+    });
+
+    const tree = await renderScreen();
+    await act(async () => {
+      findButton(tree, /Review circle choices/i)?.props.onPress();
+    });
+
+    // The resolver is now shown (its bulk "Keep these choices" action exists); apply still waits on
+    // the user's circle choices — it happens only after the resolver resolves.
+    const keep = findButton(tree, /Keep these choices/i);
+    expect(keep).toBeDefined();
+    expect(mockApplyDeviceSync).not.toHaveBeenCalled();
+  });
+});

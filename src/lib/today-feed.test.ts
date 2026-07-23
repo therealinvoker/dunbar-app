@@ -88,7 +88,7 @@ describe('Today feed regression — circle assignment repopulates the deck', () 
 
     // Even stranded, the fallback keeps Today populated (no empty deck)…
     expect(strandedFeed).toHaveLength(30);
-    // …and after the sort, all 30 fit within the 20/50/200 quota, land in real
+    // …and after the sort, all 30 fit within the 10/50/200 quota, land in real
     // circles, and become eligible for Today via their cadence.
     expect(sortedFeed).toHaveLength(30);
     // The highest-ranked person (p0000) leads the needs-attention tier.
@@ -131,7 +131,7 @@ describe('Today feed regression — circle assignment repopulates the deck', () 
   });
 
   it('(a) yields a populated Today for a < 200-contact book (no Network circle exists)', () => {
-    // 120 people all fit inside the 20/50/200 quota → NOBODY lands in Network, so
+    // 120 people all fit inside the 10/50/200 quota → NOBODY lands in Network, so
     // there is no Network circle at all. Today must still be fully populated.
     const pool = networkPopulation(120);
 

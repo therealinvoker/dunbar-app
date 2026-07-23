@@ -1,6 +1,13 @@
 import { useRouter } from 'expo-router';
 import { memo, useCallback, useEffect, useMemo } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Platform,
+  Pressable,
+  StyleSheet,
+  useWindowDimensions,
+  View,
+} from 'react-native';
 import { GestureDetector } from 'react-native-gesture-handler';
 import Animated from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -10,6 +17,7 @@ import { Card } from '@/components/Card';
 import { ContactSelectionBar } from '@/components/ContactSelectionBar';
 import { Grabber } from '@/components/Grabber';
 import { Screen } from '@/components/Screen';
+import { SidePanel } from '@/components/SidePanel';
 import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
 import { type CircleKey, type Palette, Radius, Spacing } from '@/constants/theme';
 import type { Person } from '@/data/types';
@@ -93,7 +101,7 @@ export default function Drifting() {
   const openPerson = useCallback((id: string) => router.push(`/person/${id}`), [router]);
   const bottom = insets.bottom + BOTTOM_CLEARANCE;
 
-  return (
+  const content = (
     <View style={styles.root}>
       <Screen contentStyle={styles.content}>
         {/* Swipe-down hint: the sheet is dismissed by dragging down, so show the
@@ -188,6 +196,17 @@ export default function Drifting() {
       ) : null}
     </View>
   );
+
+  // Desktop web: present as a right-hand side panel instead of a bottom sheet.
+  if (Platform.OS === 'web') {
+    return (
+      <SidePanel visible onClose={() => router.back()} label="Drifting">
+        {content}
+      </SidePanel>
+    );
+  }
+
+  return content;
 }
 
 type RowProps = {

@@ -11,12 +11,15 @@ export const NUDGE_TAP_ROUTE = '/(tabs)/today' as const;
 export const NEW_CONTACTS_TAP_ROUTE = '/(tabs)/circles' as const;
 
 /**
- * Route the app opens when a birthday reminder is tapped. Birthday reminders are
- * now coalesced to one-per-day (see `groupUpcomingBirthdaysByDay`), so a tap
- * lands on Insights ▸ Birthdays — the card that lists everyone celebrating —
- * rather than a single person's detail.
+ * Route a birthday reminder opens: the Today tab. Today's birthday people lead
+ * the daily deck as birthday cards (see `selectBirthdaysToday`), and Today is the
+ * canonical surface for *today's* birthdays — so a tap lands where the celebrant
+ * is actionable rather than on the Insights *upcoming* (next-30-days) list. When
+ * the reminder carries a `focusPerson` payload (the day's first celebrant, from
+ * `syncBirthdayNotifications`), Today opens focused on that person's card via the
+ * same `?focusPerson=<id>` query the daily nudge uses.
  */
-export const BIRTHDAYS_TAP_ROUTE = '/(tabs)/insights' as const;
+export const BIRTHDAYS_TAP_ROUTE = '/(tabs)/today' as const;
 
 /**
  * Identifier of the repeating weekly "new contacts to sort" notification. Lives
@@ -75,23 +78,26 @@ export type TappedNotificationResponse = {
 } | null | undefined;
 
 /**
- * Resolve the route for a tapped notification: any birthday reminder (the new
- * grouped id, or a legacy per-person id from a prior install) opens Insights ▸
- * Birthdays, the weekly new-contacts summary opens Circles (to triage the New
- * circle), and every other tap opens Today (the daily reach-out nudge). When the
- * daily nudge carries a `focusPerson` payload (the zero-due, high-signal
- * fallback), Today opens focused on THAT person's card via a query param.
- * Returns null when there is no response to act on (e.g. an ordinary launch with
- * no notification tap).
+ * Resolve the route for a tapped notification: the weekly new-contacts summary
+ * opens Circles (to triage the New circle); every other tap opens Today — both
+ * the daily reach-out nudge AND any birthday reminder (the grouped id, or a
+ * legacy per-person id from a prior install), since today's birthday people lead
+ * the Today deck. When the tap carries a `focusPerson` payload — the daily
+ * nudge's zero-due high-signal fallback, or a birthday reminder's celebrant —
+ * Today opens focused on THAT person's card via a query param. Returns null when
+ * there is no response to act on (e.g. an ordinary launch with no notification
+ * tap).
  */
 export function routeForNotificationResponse(response: TappedNotificationResponse): string | null {
   if (!response) return null;
   const { identifier, content } = response.notification.request;
-  if (isBirthdayNotificationId(identifier)) return BIRTHDAYS_TAP_ROUTE;
   if (identifier === WEEKLY_NEW_CONTACTS_ID) return NEW_CONTACTS_TAP_ROUTE;
+  // Birthday reminders and the daily nudge both land on Today; the shared
+  // constants document that intent even though they resolve to the same tab.
+  const base = isBirthdayNotificationId(identifier) ? BIRTHDAYS_TAP_ROUTE : NUDGE_TAP_ROUTE;
   const focusPerson = content?.data?.focusPerson;
   if (typeof focusPerson === 'string' && focusPerson.length > 0) {
-    return `${NUDGE_TAP_ROUTE}?focusPerson=${encodeURIComponent(focusPerson)}`;
+    return `${base}?focusPerson=${encodeURIComponent(focusPerson)}`;
   }
-  return NUDGE_TAP_ROUTE;
+  return base;
 }

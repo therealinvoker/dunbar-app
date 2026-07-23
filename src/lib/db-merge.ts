@@ -1,0 +1,533 @@
+/**
+ * Non-destructive UNION merge of two Dunbar databases ("Sync devices").
+ *
+ * This is the PURE core behind the single "Sync devices" action. Given a snapshot of the LOCAL
+ * device's data and a snapshot PULLED from a peer, it computes the UNION of both databases —
+ * deduping people by the EXACT same identity resolution the rest of the app uses (phone / email
+ * strong keys, the source-scoped `namesrc:` composite, and the deterministic person `id`), unioning
+ * the "permanently deleted" suppression lists, field-merging non-conflicting data, and surfacing the
+ * ONLY thing the user is ever asked about: a person who sits in DIFFERENT circles on the two devices.
+ *
+ * It is intentionally dependency-free (no DB handle, no React, no platform APIs) so it:
+ *   - runs identically on the phone (native) and inside the desktop app view (web), and
+ *   - is exhaustively unit-testable in isolation.
+ *
+ * The transport (LAN/QR pull + push-back for convergence) and the apply-to-live-DB step live
+ * elsewhere; this module only turns (local, remote, resolution?) into a merged result + the list of
+ * circle conflicts to ask about. Applying the SAME merged result on both devices is what makes them
+ * converge to an identical database after a sync.
+ *
+ * REUSE, don't reinvent: identity keys (`identityKeys`), the survivor rank (`mergeRank`), the
+ * promote-safe contact-anchor rule (`mergeContactAnchor`), the "more complete name" rule
+ * (`isMoreCompleteName`), and the locked-circle tie-break order (`CIRCLE_MERGE_RANK`) all come from
+ * the repository so sync behaves exactly like the in-app import/merge.
+ */
+
+import type { CircleKey } from '@/constants/theme';
+import {
+  CIRCLE_MERGE_RANK,
+  identityKeys,
+  isMoreCompleteName,
+  mergeContactAnchor,
+  mergeRank,
+} from '@/data/repository';
+import type {
+  CircleRow,
+  PersonRow,
+  SettingRow,
+  SuppressedIdentityRow,
+  TouchpointRow,
+} from '@/data/schema';
+import { initialsFromName } from '@/lib/format';
+
+/**
+ * A transport-agnostic snapshot of everything a device-to-device sync unions. Plain arrays of the
+ * Drizzle row shapes (camelCase), so it round-trips through JSON and can be produced from either the
+ * phone's live DB or the desktop's sql.js DB without any coupling to a DB handle.
+ */
+export type DbSnapshot = {
+  people: PersonRow[];
+  suppressed: SuppressedIdentityRow[];
+  touchpoints: TouchpointRow[];
+  circles: CircleRow[];
+  settings: SettingRow[];
+};
+
+/** Which device a value/choice came from. */
+export type SyncSide = 'local' | 'remote';
+
+/**
+ * One person who is in DIFFERENT circles on the two devices — the ONLY thing "Sync devices" asks the
+ * user to resolve. Everything else merges silently.
+ */
+export type CircleConflict = {
+  /** Stable identity key for this merged person, used to key the user's resolution. */
+  key: string;
+  /** Best display name for the person (most complete of the two). */
+  name: string;
+  /** The circle this person sits in on THIS device. */
+  localCircle: CircleKey;
+  /** The circle this person sits in on the OTHER device. */
+  remoteCircle: CircleKey;
+  /** Which side(s) the user had explicitly pinned (circleLocked), if any. */
+  locked: SyncSide | 'both' | null;
+  /**
+   * The side this sync will use UNLESS the user overrides it, when it can be decided without asking
+   * (exactly one side locked). `null` when genuinely ambiguous (neither or both locked) — those are
+   * the conflicts the UI must make the user choose.
+   */
+  suggested: SyncSide | null;
+};
+
+/** The user's per-person choice: keep the circle from this side. Keyed by {@link CircleConflict.key}. */
+export type CircleResolution = Record<string, SyncSide>;
+
+/** The outcome of a union merge: the merged snapshot plus the conflicts the user should resolve. */
+export type MergeResult = {
+  merged: DbSnapshot;
+  /** Circle conflicts that were auto-resolved (one side locked) — applied, reported, not asked. */
+  autoResolved: CircleConflict[];
+  /** Circle conflicts the UI must ask about (neither/both locked, or an unresolved ambiguity). */
+  conflicts: CircleConflict[];
+  /** Human-facing counts for the summary the UI shows after a sync. */
+  stats: MergeStats;
+};
+
+export type MergeStats = {
+  peopleLocal: number;
+  peopleRemote: number;
+  peopleMerged: number;
+  /** people that existed on only one side and were carried over */
+  peopleAdded: number;
+  /**
+   * NEW people imported FROM the other device — present in the remote snapshot but not already on this
+   * device (remote-only identity groups). A strict subset of `peopleAdded` (which also counts
+   * local-only people); this is the count the post-sync summary headlines ("N new people imported").
+   */
+  peopleImported: number;
+  /** identity groups where both sides contributed (deduped) — existing people enriched by the merge */
+  peopleDeduped: number;
+  suppressedMerged: number;
+  touchpointsMerged: number;
+  /** notes preserved by concatenation because both sides had a different non-empty note */
+  notesConcatenated: number;
+};
+
+/** Separator used when BOTH devices have a different, non-empty note and we must keep both. */
+export const NOTE_MERGE_SEPARATOR = '\n\n— synced —\n\n';
+
+/** A person tagged with the side it came from, so the merge can honor per-side lock/recency. */
+type SidedPerson = { side: SyncSide; row: PersonRow };
+
+/**
+ * Identity keys used to GROUP the same person across the two devices. Beyond the app's usual
+ * phone/email/name/namesrc keys, we add the deterministic person `id`: the same person imported on
+ * both devices generally shares an id (`imp_<basis>`, contacts id, …), so grouping on it makes a
+ * re-sync idempotent and dedupes rows that carry no phone/email at all.
+ */
+function groupingKeys(row: PersonRow): string[] {
+  // Strong keys (phone/email) + the source-scoped `namesrc:` composite ONLY — the SAME keys the app
+  // uses to re-hide/re-import safely. The bare `name:` key is deliberately excluded: names are not
+  // unique, so grouping on a shared name would wrongly fuse two DIFFERENT same-name people (the app
+  // never auto-merges on name alone either). The deterministic person `id` is added so the same row
+  // synced on both devices dedupes and a re-sync is idempotent.
+  const keys = identityKeys({
+    phone: row.phone,
+    email: row.email,
+    name: row.name,
+    source: row.source,
+  }).filter((k) => !k.startsWith('name:'));
+  keys.push(`id:${row.id}`);
+  return keys;
+}
+
+/**
+ * Union-find over every person from both devices, connected by any shared {@link groupingKeys} key.
+ * Returns the connected components — each is one real person contributed by one or both devices.
+ */
+function groupByIdentity(all: SidedPerson[]): SidedPerson[][] {
+  const parent = new Map<number, number>();
+  const find = (x: number): number => {
+    let root = x;
+    while (parent.get(root) !== root) root = parent.get(root) as number;
+    let cur = x;
+    while (parent.get(cur) !== root) {
+      const next = parent.get(cur) as number;
+      parent.set(cur, root);
+      cur = next;
+    }
+    return root;
+  };
+  const union = (a: number, b: number) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent.set(ra, rb);
+  };
+
+  all.forEach((_, i) => parent.set(i, i));
+  const keyToIndex = new Map<string, number>();
+  all.forEach((sp, i) => {
+    for (const key of groupingKeys(sp.row)) {
+      const seen = keyToIndex.get(key);
+      if (seen === undefined) keyToIndex.set(key, i);
+      else union(seen, i);
+    }
+  });
+
+  const groups = new Map<number, SidedPerson[]>();
+  all.forEach((sp, i) => {
+    const root = find(i);
+    const bucket = groups.get(root);
+    if (bucket) bucket.push(sp);
+    else groups.set(root, [sp]);
+  });
+  return [...groups.values()];
+}
+
+/**
+ * A "fields last edited" stamp for a person, used only to break a tie when BOTH sides carry a
+ * different non-empty value for the SAME field (so we never silently drop the fresher edit). Uses
+ * the assistant info-update stamp (the moment contact FIELDS were last written) when present, else
+ * created-at. Deliberately NOT `lastContactAt` — that tracks messaging recency, not field edits, and
+ * would mask a genuine profile edit behind an unrelated recent message.
+ */
+function recencyOf(row: PersonRow): number {
+  return Math.max(row.infoUpdatedAt ?? 0, row.createdAt ?? 0);
+}
+
+/**
+ * Field-merge one identity group into a single survivor row, WITHOUT deciding the circle (that's the
+ * conflict step). Non-conflicting data is unioned; when both sides differ on a single-valued field we
+ * keep the fresher side's value (never drop data); notes that differ on both sides are preserved by
+ * concatenation. Booleans OR together; counters take the max; the contact anchor uses the shared
+ * promote-safe rule.
+ */
+function mergeGroupFields(
+  group: SidedPerson[],
+  onNoteConcat: () => void,
+): PersonRow {
+  // Survivor: strongest by mergeRank, deterministic id tie-break — same as the in-app merge.
+  let survivor = group[0].row;
+  for (const { row } of group) {
+    const cmp = mergeRank(row) - mergeRank(survivor);
+    if (cmp > 0 || (cmp === 0 && row.id < survivor.id)) survivor = row;
+  }
+
+  const out: PersonRow = { ...survivor };
+  for (const { row } of group) {
+    if (row.id === survivor.id && row === survivor) continue;
+    out.emailCount = Math.max(out.emailCount, row.emailCount);
+    out.messageCount = Math.max(out.messageCount, row.messageCount);
+    out.repsTexts = Math.max(out.repsTexts, row.repsTexts);
+    out.repsCalls = Math.max(out.repsCalls, row.repsCalls);
+    out.repsInPerson = Math.max(out.repsInPerson, row.repsInPerson);
+    out.score = Math.max(out.score, row.score);
+
+    const anchor = mergeContactAnchor(out, row);
+    out.lastContactAt = anchor.lastContactAt;
+    out.contactAnchorReal = anchor.contactAnchorReal;
+    out.anchorPhaseZero = anchor.anchorPhaseZero;
+
+    out.inContacts = out.inContacts || row.inContacts ? 1 : 0;
+    out.circleLocked = out.circleLocked || row.circleLocked ? 1 : 0;
+    // Suppression is applied AFTER the merge from the unioned list; still, never let a merge RESURFACE
+    // a row hidden on either device.
+    out.hidden = out.hidden || row.hidden ? 1 : 0;
+
+    // Prefer the most complete name (real first+last beats a lone token).
+    if (isMoreCompleteName(row.name, out.name)) {
+      out.name = row.name;
+      out.initials = initialsFromName(row.name);
+    }
+
+    // Union/fill single-valued contact fields; when both differ, keep the fresher side's value.
+    out.photoUri = mergeScalar(out, row, 'photoUri');
+    out.email = mergeScalar(out, row, 'email');
+    out.phone = mergeScalar(out, row, 'phone');
+    out.mailingAddress = mergeScalar(out, row, 'mailingAddress');
+
+    // Birthday: prefer whichever side actually has month+day; if both differ, keep the fresher.
+    const outHasBday = out.birthdayMonth != null && out.birthdayDay != null;
+    const rowHasBday = row.birthdayMonth != null && row.birthdayDay != null;
+    if (!outHasBday && rowHasBday) {
+      out.birthdayMonth = row.birthdayMonth;
+      out.birthdayDay = row.birthdayDay;
+      out.birthdayYear = row.birthdayYear;
+    } else if (outHasBday && rowHasBday && recencyOf(row) > recencyOf(out)) {
+      out.birthdayMonth = row.birthdayMonth;
+      out.birthdayDay = row.birthdayDay;
+      out.birthdayYear = row.birthdayYear;
+    }
+
+    // Notes: prefer non-empty; if BOTH sides have a different non-empty note, PRESERVE BOTH by
+    // concatenation rather than lose one (the fresher one leads).
+    out.contactNote = mergeNote(out.contactNote, row.contactNote, recencyOf(out), recencyOf(row), onNoteConcat);
+    out.note = mergeNote(out.note, row.note, recencyOf(out), recencyOf(row), onNoteConcat);
+    out.noteTone = out.noteTone ?? row.noteTone ?? null;
+
+    // Keep the most informative created-at / entered-new / info-updated stamps.
+    out.createdAt = Math.min(out.createdAt || row.createdAt, row.createdAt || out.createdAt);
+    out.enteredNewAt = maxNullable(out.enteredNewAt, row.enteredNewAt);
+    out.infoUpdatedAt = maxNullable(out.infoUpdatedAt, row.infoUpdatedAt);
+    // Upgrade a generic 'import' origin to a more specific one; never clobber a specific source.
+    if (out.source === 'import' && row.source && row.source !== 'import') out.source = row.source;
+  }
+  return out;
+}
+
+/** Merge a nullable single-valued string field: prefer non-empty; if both differ, keep the fresher. */
+function mergeScalar(
+  out: PersonRow,
+  row: PersonRow,
+  field: 'photoUri' | 'email' | 'phone' | 'mailingAddress',
+): string | null {
+  const a = out[field];
+  const b = row[field];
+  const an = a?.trim() ? a : null;
+  const bn = b?.trim() ? b : null;
+  if (an && bn && an !== bn) return recencyOf(row) > recencyOf(out) ? bn : an;
+  return an ?? bn;
+}
+
+/** Merge a nullable note: prefer non-empty; if both non-empty & differ, keep BOTH (fresher first). */
+function mergeNote(
+  a: string | null,
+  b: string | null,
+  recencyA: number,
+  recencyB: number,
+  onConcat: () => void,
+): string | null {
+  const an = a?.trim() ? a.trim() : null;
+  const bn = b?.trim() ? b.trim() : null;
+  if (an && bn) {
+    if (an === bn) return an;
+    onConcat();
+    return recencyB > recencyA ? `${bn}${NOTE_MERGE_SEPARATOR}${an}` : `${an}${NOTE_MERGE_SEPARATOR}${bn}`;
+  }
+  return an ?? bn;
+}
+
+function maxNullable(a: number | null, b: number | null): number | null {
+  if (a == null) return b;
+  if (b == null) return a;
+  return Math.max(a, b);
+}
+
+/**
+ * Decide the circle for a merged group, and whether it's a conflict the user must resolve.
+ * Returns the chosen circle and (when the two sides disagree) a describing {@link CircleConflict}.
+ */
+function resolveCircle(
+  group: SidedPerson[],
+  survivorName: string,
+  resolution: CircleResolution | undefined,
+): { circle: CircleKey; circleLocked: 0 | 1; conflict?: CircleConflict; auto?: boolean } {
+  const local = group.find((g) => g.side === 'local')?.row;
+  const remote = group.find((g) => g.side === 'remote')?.row;
+
+  // Only-one-side people: no conflict, keep their circle as-is.
+  if (!local || !remote) {
+    const only = (local ?? remote) as PersonRow;
+    return { circle: only.circle, circleLocked: only.circleLocked ? 1 : 0 };
+  }
+  if (local.circle === remote.circle) {
+    return { circle: local.circle, circleLocked: local.circleLocked || remote.circleLocked ? 1 : 0 };
+  }
+
+  // Circles differ — build the conflict descriptor.
+  const localLocked = local.circleLocked === 1;
+  const remoteLocked = remote.circleLocked === 1;
+  const key = conflictKey(group);
+  const locked: CircleConflict['locked'] = localLocked && remoteLocked ? 'both' : localLocked ? 'local' : remoteLocked ? 'remote' : null;
+
+  // Exactly one side locked → auto-resolve to it (prefer the user's pin), don't ask.
+  if (localLocked !== remoteLocked) {
+    const side: SyncSide = localLocked ? 'local' : 'remote';
+    const chosen = side === 'local' ? local : remote;
+    const conflict: CircleConflict = {
+      key,
+      name: survivorName,
+      localCircle: local.circle,
+      remoteCircle: remote.circle,
+      locked,
+      suggested: side,
+    };
+    return { circle: chosen.circle, circleLocked: 1, conflict, auto: true };
+  }
+
+  // Neither or both locked → the user chooses. Honor a supplied resolution; otherwise it's an open
+  // conflict. When both are locked and no choice was made, fall back to the innermost (never demote).
+  const chosenSide = resolution?.[key];
+  const conflict: CircleConflict = {
+    key,
+    name: survivorName,
+    localCircle: local.circle,
+    remoteCircle: remote.circle,
+    locked,
+    suggested: null,
+  };
+  if (chosenSide) {
+    const chosen = chosenSide === 'local' ? local : remote;
+    // A resolved conflict pins the choice so a later re-sort can't silently undo it.
+    return { circle: chosen.circle, circleLocked: 1, conflict, auto: false };
+  }
+  if (locked === 'both') {
+    const inner =
+      CIRCLE_MERGE_RANK[local.circle] <= CIRCLE_MERGE_RANK[remote.circle] ? local.circle : remote.circle;
+    return { circle: inner, circleLocked: 1, conflict, auto: false };
+  }
+  // Unresolved, neither locked: keep local for now (idempotent) and surface for the user to decide.
+  return { circle: local.circle, circleLocked: 0, conflict, auto: false };
+}
+
+/** A stable key for a conflict/resolution: the first grouping key of the survivor, else the id. */
+function conflictKey(group: SidedPerson[]): string {
+  let survivor = group[0].row;
+  for (const { row } of group) {
+    const cmp = mergeRank(row) - mergeRank(survivor);
+    if (cmp > 0 || (cmp === 0 && row.id < survivor.id)) survivor = row;
+  }
+  const strong = identityKeys({
+    phone: survivor.phone,
+    email: survivor.email,
+    name: survivor.name,
+    source: survivor.source,
+  }).find((k) => k.startsWith('phone:') || k.startsWith('email:') || k.startsWith('namesrc:'));
+  return strong ?? `id:${survivor.id}`;
+}
+
+/** Union two suppression lists, keeping the earliest createdAt per key. */
+function mergeSuppressed(
+  a: SuppressedIdentityRow[],
+  b: SuppressedIdentityRow[],
+): SuppressedIdentityRow[] {
+  const byKey = new Map<string, SuppressedIdentityRow>();
+  for (const row of [...a, ...b]) {
+    const existing = byKey.get(row.key);
+    if (!existing) byKey.set(row.key, { ...row });
+    else existing.createdAt = Math.min(existing.createdAt, row.createdAt);
+  }
+  return [...byKey.values()];
+}
+
+/**
+ * Union touchpoints by id, re-pointing each to its person's survivor id so a merged-away duplicate's
+ * history follows the survivor. `idRemap` maps every source person id → the survivor id it merged into.
+ */
+function mergeTouchpoints(
+  a: TouchpointRow[],
+  b: TouchpointRow[],
+  idRemap: Map<string, string>,
+): TouchpointRow[] {
+  const byId = new Map<string, TouchpointRow>();
+  for (const tp of [...a, ...b]) {
+    const personId = idRemap.get(tp.personId) ?? tp.personId;
+    const existing = byId.get(tp.id);
+    if (!existing) byId.set(tp.id, { ...tp, personId });
+    // On an id collision keep the earlier-seen row but ensure the survivor person id.
+    else existing.personId = personId;
+  }
+  return [...byId.values()];
+}
+
+/** Union rows keyed by a string column, preferring the LOCAL side on a key collision. */
+function unionByKey<T>(local: T[], remote: T[], keyOf: (t: T) => string): T[] {
+  const byKey = new Map<string, T>();
+  for (const row of remote) byKey.set(keyOf(row), row);
+  for (const row of local) byKey.set(keyOf(row), row); // local wins on conflict
+  return [...byKey.values()];
+}
+
+/**
+ * Compute the non-destructive UNION of `local` and `remote`.
+ *
+ * Pass `resolution` (from the conflict UI) on the SECOND call to apply the user's circle choices;
+ * omit it on the first call to discover the conflicts. The function is deterministic, so calling it
+ * with the same inputs + resolution on both devices yields the identical merged snapshot — which is
+ * what makes the two devices converge.
+ */
+export function mergeDatabases(
+  local: DbSnapshot,
+  remote: DbSnapshot,
+  resolution?: CircleResolution,
+): MergeResult {
+  const all: SidedPerson[] = [
+    ...local.people.map((row) => ({ side: 'local' as const, row })),
+    ...remote.people.map((row) => ({ side: 'remote' as const, row })),
+  ];
+  const groups = groupByIdentity(all);
+
+  const mergedPeople: PersonRow[] = [];
+  const idRemap = new Map<string, string>();
+  const conflicts: CircleConflict[] = [];
+  const autoResolved: CircleConflict[] = [];
+  let notesConcatenated = 0;
+  let peopleDeduped = 0;
+  let peopleAdded = 0;
+  let peopleImported = 0;
+
+  for (const group of groups) {
+    const hasLocal = group.some((g) => g.side === 'local');
+    const hasRemote = group.some((g) => g.side === 'remote');
+    const bothSides = hasLocal && hasRemote;
+    if (bothSides) peopleDeduped += 1;
+    else peopleAdded += 1;
+    // "Imported" = the person came ONLY from the remote device, i.e. genuinely new to this device.
+    // Local-only people (also counted in peopleAdded) are NOT imports.
+    if (hasRemote && !hasLocal) peopleImported += 1;
+
+    const survivor = mergeGroupFields(group, () => {
+      notesConcatenated += 1;
+    });
+    const { circle, circleLocked, conflict, auto } = resolveCircle(group, survivor.name, resolution);
+    survivor.circle = circle;
+    survivor.circleLocked = circleLocked;
+
+    if (conflict) {
+      if (auto) autoResolved.push(conflict);
+      else if (!resolution || !resolution[conflict.key]) conflicts.push(conflict);
+    }
+
+    for (const { row } of group) idRemap.set(row.id, survivor.id);
+    mergedPeople.push(survivor);
+  }
+
+  // Apply the unioned suppression list: anyone whose identity keys hit a suppressed key is hidden on
+  // BOTH devices after sync (deleted on either ⇒ hidden on both).
+  const mergedSuppressed = mergeSuppressed(local.suppressed, remote.suppressed);
+  const suppressedSet = new Set(mergedSuppressed.map((r) => r.key));
+  if (suppressedSet.size > 0) {
+    for (const p of mergedPeople) {
+      if (p.hidden === 1) continue;
+      const hit = identityKeys({ phone: p.phone, email: p.email, name: p.name, source: p.source }).some(
+        (k) => suppressedSet.has(k),
+      );
+      if (hit) p.hidden = 1;
+    }
+  }
+
+  const merged: DbSnapshot = {
+    people: mergedPeople,
+    suppressed: mergedSuppressed,
+    touchpoints: mergeTouchpoints(local.touchpoints, remote.touchpoints, idRemap),
+    circles: unionByKey(local.circles, remote.circles, (c) => c.key),
+    settings: unionByKey(local.settings, remote.settings, (s) => s.key),
+  };
+
+  return {
+    merged,
+    autoResolved,
+    conflicts,
+    stats: {
+      peopleLocal: local.people.length,
+      peopleRemote: remote.people.length,
+      peopleMerged: mergedPeople.length,
+      peopleAdded,
+      peopleImported,
+      peopleDeduped,
+      suppressedMerged: mergedSuppressed.length,
+      touchpointsMerged: merged.touchpoints.length,
+      notesConcatenated,
+    },
+  };
+}

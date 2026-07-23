@@ -3,7 +3,7 @@ import { importSpreadsheetPeople, recomputeAllScores } from '@/data/repository';
 import { notifyImportComplete } from '@/lib/circle-resort';
 import { parseCsvText } from '@/lib/import-file';
 
-import { HandoffError, importMessagesFromMac } from './messages-handoff';
+import { HandoffError, importCsvText, importMessagesFromMac } from './messages-handoff';
 
 // messages-handoff imports the repository (which opens SQLite at load) and the
 // scoring/circle seams. Mock them so these wiring tests run without a native db
@@ -55,7 +55,7 @@ describe('importMessagesFromMac — circle-assignment seam', () => {
     // The Messages import is a real source seam — without this the imported people
     // are stranded in the "Network" circle and Today shows nobody.
     expect(mockedNotify).toHaveBeenCalledTimes(1);
-    expect(mockedNotify).toHaveBeenCalledWith('imessage');
+    expect(mockedNotify).toHaveBeenCalledWith('imessage', { added: 5, updated: 0 });
     // Scores must be recomputed BEFORE the quota sort so it ranks on real scores.
     expect(mockedRecompute.mock.invocationCallOrder[0]!).toBeLessThan(
       mockedNotify.mock.invocationCallOrder[0]!,
@@ -68,7 +68,7 @@ describe('importMessagesFromMac — circle-assignment seam', () => {
 
     await importMessagesFromMac(PARAMS);
 
-    expect(mockedNotify).toHaveBeenCalledWith('imessage');
+    expect(mockedNotify).toHaveBeenCalledWith('imessage', { added: 0, updated: 3 });
   });
 
   it('should NOT run the seam when the import changed nobody', async () => {
@@ -99,5 +99,29 @@ describe('importMessagesFromMac — circle-assignment seam', () => {
 
     await expect(importMessagesFromMac(PARAMS)).rejects.toThrow(HandoffError.empty);
     expect(mockedNotify).not.toHaveBeenCalled();
+  });
+});
+
+describe('importCsvText — desktop direct-import path (no LAN fetch)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockedParse.mockReturnValue([{ name: 'Ada Lovelace', phone: '+15551234567' }] as never);
+  });
+
+  it('should import parsed CSV rows and run the circle-assignment seam', async () => {
+    mockedImport.mockResolvedValue({ added: 4, updated: 1 });
+
+    const result = await importCsvText('name,phone\nAda Lovelace,+15551234567');
+
+    expect(result).toEqual({ added: 4, updated: 1 });
+    expect(mockedImport).toHaveBeenCalledTimes(1);
+    expect(mockedNotify).toHaveBeenCalledWith('imessage', { added: 4, updated: 1 });
+  });
+
+  it('should throw on an empty CSV without importing', async () => {
+    mockedParse.mockReturnValue([] as never);
+
+    await expect(importCsvText('')).rejects.toThrow(HandoffError.empty);
+    expect(mockedImport).not.toHaveBeenCalled();
   });
 });

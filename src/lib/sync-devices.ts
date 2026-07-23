@@ -1,0 +1,130 @@
+/**
+ * "Sync devices" — orchestration that turns the pure {@link mergeDatabases} union into live-DB reads
+ * and writes, plus the small pure helpers that decide what a merged snapshot must add/replace/remove
+ * locally (kept pure so they're unit-testable without a database).
+ *
+ * The transport (LAN/QR pull + serve-back for convergence) lives in `db-handoff.ts` (native) and the
+ * desktop shell; this module is the platform-agnostic glue between "bytes/JSON I have" and "the merged
+ * union my local DB should hold". Because {@link mergeDatabases} is deterministic, applying the SAME
+ * merged snapshot on both devices converges them to an identical database.
+ */
+
+import { eq } from 'drizzle-orm';
+
+import { db, expoDb } from '@/data/db';
+import * as schema from '@/data/schema';
+import type {
+  CircleRow,
+  PersonRow,
+  SettingRow,
+  SuppressedIdentityRow,
+  TouchpointRow,
+} from '@/data/schema';
+import { bumpVersion } from '@/data/store';
+import type { DbSnapshot } from '@/lib/db-merge';
+
+/** Current wire version of the sync-snapshot payload (bump on any breaking shape change). */
+export const SYNC_SNAPSHOT_VERSION = 1 as const;
+
+/** The JSON envelope served at `GET /sync-snapshot.json` and parsed on the peer. */
+export type SyncSnapshotPayload = { v: typeof SYNC_SNAPSHOT_VERSION } & DbSnapshot;
+
+/**
+ * Read the entire local database into a transport-agnostic {@link DbSnapshot}. Native reads the live
+ * expo-sqlite DB; on desktop the same call reads the sql.js-backed DB through the bridge. Returns
+ * empty arrays when no DB is open (web with no host client), so callers degrade gracefully.
+ */
+export function readLocalSnapshot(): DbSnapshot {
+  if (!db) return { people: [], suppressed: [], touchpoints: [], circles: [], settings: [] };
+  return {
+    people: db.select().from(schema.people).all(),
+    suppressed: db.select().from(schema.suppressedIdentities).all(),
+    touchpoints: db.select().from(schema.touchpoints).all(),
+    circles: db.select().from(schema.circles).all(),
+    settings: db.select().from(schema.settings).all(),
+  };
+}
+
+/** Wrap a snapshot in the versioned wire envelope. */
+export function toSnapshotPayload(snapshot: DbSnapshot): SyncSnapshotPayload {
+  return { v: SYNC_SNAPSHOT_VERSION, ...snapshot };
+}
+
+/** Serialize the local DB to the `GET /sync-snapshot.json` body. */
+export function readLocalSnapshotJson(): string {
+  return JSON.stringify(toSnapshotPayload(readLocalSnapshot()));
+}
+
+/**
+ * Parse a `/sync-snapshot.json` body into a {@link DbSnapshot}, tolerant of a missing/renamed field
+ * (any absent table becomes an empty array). Throws only when the body isn't JSON at all, so a
+ * genuinely broken transfer surfaces rather than silently merging nothing.
+ */
+export function parseSnapshotPayload(text: string): DbSnapshot {
+  const json = JSON.parse(text) as Partial<SyncSnapshotPayload> | null;
+  const arr = <T>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
+  return {
+    people: arr<PersonRow>(json?.people),
+    suppressed: arr<SuppressedIdentityRow>(json?.suppressed),
+    touchpoints: arr<TouchpointRow>(json?.touchpoints),
+    circles: arr<CircleRow>(json?.circles),
+    settings: arr<SettingRow>(json?.settings),
+  };
+}
+
+/**
+ * The set of local rows a merged snapshot makes stale and must DELETE, isolated as a pure function so
+ * the "apply is non-destructive to real data" guarantee is unit-testable. A person/touchpoint id is
+ * removed only when it's absent from the merged union — which happens solely because it was ABSORBED
+ * into a survivor during dedupe (its data lives on in the survivor), never because data was dropped.
+ */
+export function staleIds(localIds: readonly string[], mergedIds: readonly string[]): string[] {
+  const keep = new Set(mergedIds);
+  return localIds.filter((id) => !keep.has(id));
+}
+
+/**
+ * Apply a merged snapshot to the live local DB so it exactly equals the union. Upserts every people /
+ * suppressed / touchpoint / circle / setting row, then removes local people & touchpoints that were
+ * absorbed during dedupe (see {@link staleIds}). Runs in a single transaction so a partial apply can
+ * never leave a half-merged DB, and bumps the reactive store so the UI refreshes. No-op without a DB.
+ */
+export function applyMergedSnapshot(merged: DbSnapshot): void {
+  if (!db || !expoDb) return;
+  const database = db;
+
+  const localPeopleIds = database.select({ id: schema.people.id }).from(schema.people).all().map((r) => r.id);
+  const localTpIds = database.select({ id: schema.touchpoints.id }).from(schema.touchpoints).all().map((r) => r.id);
+  const peopleToDelete = staleIds(localPeopleIds, merged.people.map((p) => p.id));
+  const tpToDelete = staleIds(localTpIds, merged.touchpoints.map((t) => t.id));
+
+  expoDb.withTransactionSync(() => {
+    for (const p of merged.people) {
+      database.insert(schema.people).values(p).onConflictDoUpdate({ target: schema.people.id, set: p }).run();
+    }
+    for (const s of merged.suppressed) {
+      database
+        .insert(schema.suppressedIdentities)
+        .values(s)
+        .onConflictDoUpdate({ target: schema.suppressedIdentities.key, set: s })
+        .run();
+    }
+    for (const t of merged.touchpoints) {
+      database.insert(schema.touchpoints).values(t).onConflictDoUpdate({ target: schema.touchpoints.id, set: t }).run();
+    }
+    for (const c of merged.circles) {
+      database.insert(schema.circles).values(c).onConflictDoUpdate({ target: schema.circles.key, set: c }).run();
+    }
+    for (const s of merged.settings) {
+      database.insert(schema.settings).values(s).onConflictDoUpdate({ target: schema.settings.key, set: s }).run();
+    }
+    for (const id of peopleToDelete) {
+      database.delete(schema.people).where(eq(schema.people.id, id)).run();
+    }
+    for (const id of tpToDelete) {
+      database.delete(schema.touchpoints).where(eq(schema.touchpoints.id, id)).run();
+    }
+  });
+
+  bumpVersion();
+}

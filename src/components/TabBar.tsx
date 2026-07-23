@@ -1,5 +1,5 @@
 import type { BottomTabBarProps } from 'expo-router/js-tabs';
-import { StyleSheet, Text, View } from 'react-native';
+import { Platform, StyleSheet, Text, View } from 'react-native';
 import { Pressable } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Circle, Line, Polygon, Rect } from 'react-native-svg';
@@ -33,11 +33,17 @@ export function TabBar({ state, navigation }: BottomTabBarProps) {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
   const insets = useSafeAreaInsets();
+  // On desktop/web the primary nav lives in the Electron top bar, so hide the in-app bottom bar
+  // entirely (no double tab bar). Native mobile keeps it — and native keeps all tabs (incl. Where,
+  // a native-only expo-maps map), so no per-route filtering is needed here anymore.
+  if (Platform.OS === 'web') return null;
+  const activeKey = state.routes[state.index]?.key;
+  const routes = state.routes;
   return (
     <View style={[styles.wrap, { paddingBottom: insets.bottom || 12 }]}>
       <View style={styles.bar}>
-        {state.routes.map((route, index) => {
-          const active = state.index === index;
+        {routes.map((route) => {
+          const active = route.key === activeKey;
           const color = active ? c.accent : c.faintest;
           const onPress = () => {
             const event = navigation.emit({

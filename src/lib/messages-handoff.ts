@@ -72,6 +72,19 @@ export async function importMessagesFromMac(params: HandoffParams): Promise<Hand
   if (!response.ok) throw new Error(HandoffError.http);
 
   const text = await response.text();
+  return importCsvText(text);
+}
+
+/**
+ * Parse a Messages/WhatsApp CSV (the same shape the Mac helper produces) and import it through the
+ * spreadsheet pipeline, triggering a background rescore + circle re-sort when anything changed.
+ *
+ * Split out from {@link importMessagesFromMac} so the DESKTOP can reuse the EXACT same import path
+ * without the LAN fetch: on Dunbar Desktop the Electron shell reads this Mac's sources directly and
+ * hands the resulting CSV text straight to this function (over the guest→host bridge), rather than
+ * serving it to a phone. Native/phone still fetches over the LAN then calls this. No forked logic.
+ */
+export async function importCsvText(text: string): Promise<HandoffResult> {
   const rows = parseCsvText(text);
   if (rows.length === 0) throw new Error(HandoffError.empty);
 
@@ -87,7 +100,7 @@ export async function importMessagesFromMac(params: HandoffParams): Promise<Hand
     // already-connected source → a silent no-op (deduped inside).
     try {
       await recomputeAllScores();
-      await notifyImportComplete('imessage');
+      await notifyImportComplete('imessage', { added, updated });
     } catch {
       // Swallow — scoring/sorting is a best-effort follow-up to a done import.
     }

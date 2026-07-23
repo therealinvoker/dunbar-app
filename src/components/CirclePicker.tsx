@@ -1,7 +1,8 @@
 import { useRouter } from 'expo-router';
-import { Modal, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { Modal, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 
 import { CircleList } from '@/components/CircleList';
+import { Popover } from '@/components/Popover';
 import { Body, Title } from '@/components/Text';
 import { type CircleKey, type Palette, Radius, Spacing } from '@/constants/theme';
 import { useThemedStyles } from '@/hooks/use-theme';
@@ -34,35 +35,53 @@ export function CirclePicker({ visible, name, current, onSelect, onCancel }: Pro
     router.push('/new-circle');
   };
 
+  // Shared inner content — identical on native and web so the two branches stay
+  // in sync. Native wraps it in the bottom-sheet chrome; web (desktop) renders it
+  // in a Popover anchored to the trigger.
+  const body = (
+    <>
+      <View style={styles.headerRow}>
+        <Title style={styles.heading}>{name ? `Move ${name} to…` : 'Move to circle'}</Title>
+        <Pressable
+          onPress={addCircle}
+          style={styles.addBtn}
+          hitSlop={6}
+          accessibilityRole="button"
+          accessibilityLabel="Create a new circle">
+          <Body style={styles.addBtnText}>＋ New circle</Body>
+        </Pressable>
+      </View>
+
+      <ScrollView style={styles.options} showsVerticalScrollIndicator={false}>
+        {/* The live registry (built-ins + user-created) drives the options
+            via CircleList's default, so a newly-added circle appears here.
+            The intake ("New Friends") circle is excluded — it's never a
+            move destination. */}
+        <CircleList selected={current} onSelect={onSelect} excludeKeys={MOVE_EXCLUDE_KEYS} />
+      </ScrollView>
+
+      <Pressable onPress={onCancel} style={styles.cancel} hitSlop={6}>
+        <Body style={styles.cancelText}>Cancel</Body>
+      </Pressable>
+    </>
+  );
+
+  // Desktop web: a themed popover near the trigger instead of a bottom sheet.
+  if (Platform.OS === 'web') {
+    return (
+      <Popover visible={visible} onClose={onCancel}>
+        <View style={styles.webBody}>{body}</View>
+      </Popover>
+    );
+  }
+
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onCancel}>
       <Pressable style={styles.backdrop} onPress={onCancel}>
         <View style={styles.sheetWrap}>
           {/* Stop taps inside the sheet from dismissing it. */}
           <Pressable style={styles.sheet} onPress={() => {}}>
-            <View style={styles.headerRow}>
-              <Title style={styles.heading}>{name ? `Move ${name} to…` : 'Move to circle'}</Title>
-              <Pressable
-                onPress={addCircle}
-                style={styles.addBtn}
-                hitSlop={6}
-                accessibilityRole="button"
-                accessibilityLabel="Create a new circle">
-                <Body style={styles.addBtnText}>＋ New circle</Body>
-              </Pressable>
-            </View>
-
-            <ScrollView style={styles.options} showsVerticalScrollIndicator={false}>
-              {/* The live registry (built-ins + user-created) drives the options
-                  via CircleList's default, so a newly-added circle appears here.
-                  The intake ("New Friends") circle is excluded — it's never a
-                  move destination. */}
-              <CircleList selected={current} onSelect={onSelect} excludeKeys={MOVE_EXCLUDE_KEYS} />
-            </ScrollView>
-
-            <Pressable onPress={onCancel} style={styles.cancel} hitSlop={6}>
-              <Body style={styles.cancelText}>Cancel</Body>
-            </Pressable>
+            {body}
           </Pressable>
         </View>
       </Pressable>
@@ -84,6 +103,11 @@ const makeStyles = (c: Palette) =>
       backgroundColor: c.surface,
       borderRadius: Radius.lg,
       padding: Spacing.md,
+      gap: 6,
+    },
+    // Web (Popover) body — the Popover supplies the card chrome + padding, so we
+    // only need the inter-row spacing the sheet used to provide.
+    webBody: {
       gap: 6,
     },
     headerRow: {

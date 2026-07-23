@@ -1,6 +1,6 @@
 import { useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { StyleSheet, useWindowDimensions, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
   clamp,
@@ -14,13 +14,13 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
-import { Display, DisplayEm, Eyebrow, Muted } from '@/components/Text';
+import { Body, Display, DisplayEm, Eyebrow, Muted } from '@/components/Text';
 import {
   CELEBRATE_FADE_MS,
   CELEBRATE_HOLD_MS,
   TodayConnectCard,
 } from '@/components/TodayConnectCard';
-import { lightCardLift, type Palette, Spacing } from '@/constants/theme';
+import { lightCardLift, type Palette, Radius, Spacing } from '@/constants/theme';
 import { recordSkip } from '@/data/repository';
 import type { Person } from '@/data/types';
 import { useAssistant } from '@/hooks/use-assistant';
@@ -57,6 +57,16 @@ const MAX_DOTS = 7;
  * a user with an unusually crowded birthday day from flooding the whole deck.
  */
 const BIRTHDAY_DECK_CAP = 6;
+
+/**
+ * DESKTOP WEB ONLY. The native deck is a horizontal swipe pager; on desktop web
+ * (mouse, no swipe) Today renders the same deck as a one-card-at-a-time Prev/Next
+ * CAROUSEL. `WEB_COLUMN_MAX_WIDTH` caps the centered card column so the contact
+ * cards stay a comfortable reading width on a wide desktop window rather than
+ * stretching edge-to-edge or getting lost in empty space; the ‹ › controls flank
+ * that column. The native pager above is untouched.
+ */
+const WEB_COLUMN_MAX_WIDTH = 560;
 
 const EMPTY: ReadonlySet<string> = new Set();
 const NO_IDS: string[] = [];
@@ -541,6 +551,15 @@ export default function Today() {
   const N = deck.length;
 
   const [page, setPage] = useState(0);
+
+  // DESKTOP WEB ONLY state. On web the deck is a one-card-at-a-time Prev/Next
+  // carousel (no swipe pager, no scroll), so we track the current deck index in
+  // React. Declared unconditionally so the hook order is identical on both
+  // platforms — only the returned tree differs (see the `Platform.OS === 'web'`
+  // branch below). Stays inert on native.
+  const isWeb = Platform.OS === 'web';
+  const [webIndex, setWebIndex] = useState(0);
+
   const tx = useSharedValue(0);
   const startTx = useSharedValue(0);
   const reportedPage = useSharedValue(0);
@@ -554,6 +573,7 @@ export default function Today() {
     if (prevDay.current !== today) {
       prevDay.current = today;
       setPage(0);
+      setWebIndex(0);
       setFeedCount(FEED_BATCH);
       // Drop any mid-flight celebrations from yesterday's deck.
       for (const t of celebrateTimers.current.values()) clearTimeout(t);
@@ -661,6 +681,69 @@ export default function Today() {
     };
   });
 
+  // DESKTOP WEB ONLY. The carousel's current index, clamped to the loaded deck.
+  const safeWebIndex = Math.min(webIndex, Math.max(0, N - 1));
+
+  // DESKTOP WEB ONLY. Jump the carousel to a deck index, clamped to the loaded
+  // deck bounds. Powers the ‹ › controls, arrow keys, clickable dots, the merged
+  // caught-up CTA, and the deep-link focus jump. Growing the lazy feed to reveal
+  // a target beyond the loaded slice is handled by the caller (focus effect) /
+  // the web lookahead effect below.
+  const goToWebIndex = useCallback(
+    (target: number) => {
+      setWebIndex(Math.max(0, Math.min(N - 1, target)));
+    },
+    [N],
+  );
+
+  // DESKTOP WEB ONLY. Keep the carousel index valid when the deck shrinks (a card
+  // was actioned) — the index analogue of the native page clamp.
+  useEffect(() => {
+    if (!isWeb) return;
+    const max = Math.max(0, N - 1);
+    if (webIndex > max) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- clamp the carousel index after the deck shrinks
+      setWebIndex(max);
+    }
+  }, [isWeb, webIndex, N]);
+
+  // DESKTOP WEB ONLY. The index analogue of the native page-lookahead effect:
+  // grow the lazily-hydrated reconnect feed once the carousel is within
+  // FEED_LOOKAHEAD of the loaded end, so advancing never dead-ends while eligible
+  // people remain and we never build the whole list up front.
+  useEffect(() => {
+    if (!isWeb || feedExhausted) return;
+    const lastIndex = N - 1;
+    if (webIndex >= lastIndex - FEED_LOOKAHEAD) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- grow the lazy feed as the carousel nears the loaded end
+      setFeedCount((c) => Math.min(feedEligibleIds.length, c + FEED_BATCH));
+    }
+  }, [isWeb, webIndex, feedExhausted, feedEligibleIds.length, N]);
+
+  // DESKTOP WEB ONLY. Left/Right arrow-key navigation. Bound to the document only
+  // on web (native has no keyboard), and ignored while focus is in a text input /
+  // textarea / contentEditable so typing is never hijacked.
+  useEffect(() => {
+    if (!isWeb || typeof document === 'undefined') return;
+    // Capture the document so the cleanup never dereferences a global that may
+    // have gone away (e.g. between renders / in tests) after this effect ran.
+    const doc = document;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const el = event.target as HTMLElement | null;
+      const tag = el?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || el?.isContentEditable) return;
+      if (event.key === 'ArrowLeft') {
+        event.preventDefault();
+        setWebIndex((i) => Math.max(0, i - 1));
+      } else if (event.key === 'ArrowRight') {
+        event.preventDefault();
+        setWebIndex((i) => Math.min(N - 1, i + 1));
+      }
+    };
+    doc.addEventListener('keydown', onKeyDown);
+    return () => doc.removeEventListener('keydown', onKeyDown);
+  }, [isWeb, N]);
+
   // "Start from the beginning": re-freeze the reconnect order fresh from current
   // data and clear ONLY the feed's session retirements — daily-nudge retirements
   // stay, and daily nudges + "Never"-interval people remain excluded — then page
@@ -673,6 +756,12 @@ export default function Today() {
       return { day: today, ids: kept };
     });
     setFeedCount(FEED_BATCH);
+    // DESKTOP WEB: no pager — reset the carousel to the first deck item so the
+    // user can loop through it again.
+    if (isWeb) {
+      setWebIndex(0);
+      return;
+    }
     // First reconnect-feed card: it sits directly after the merged caught-up
     // card, so one past its index — index 1 when the daily deck is empty
     // (caught-up leads), otherwise one past the full daily run (birthday cards +
@@ -684,7 +773,16 @@ export default function Today() {
     reportedPage.value = firstFeedPage;
     // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
     tx.value = withTiming(-firstFeedPage * W, { duration: 240 });
-  }, [dailyExclude, today, birthdayPeople.length, remainingDaily.length, reportedPage, tx, W]);
+  }, [
+    dailyExclude,
+    today,
+    birthdayPeople.length,
+    remainingDaily.length,
+    reportedPage,
+    tx,
+    W,
+    isWeb,
+  ]);
 
   // Programmatically advance the pager to a target page — powers the merged
   // caught-up card's "swipe to find more friends" CTA, which jumps the user
@@ -720,26 +818,232 @@ export default function Today() {
     );
     if (leftIdx >= 0) {
       focusHandledFor.current = target;
+      // DESKTOP WEB jumps the carousel to the card's deck index; native jumps the
+      // swipe pager to that page. In the left-of-caught-up daily run the deck
+      // index IS the item index.
       // eslint-disable-next-line react-hooks/set-state-in-effect -- one-shot deep-link jump to the focused card; guarded by focusHandledFor
-      goToPage(leftIdx);
+      if (isWeb) goToWebIndex(leftIdx);
+      else goToPage(leftIdx);
       return;
     }
 
     const feedIdx = feedEligibleIds.indexOf(target);
     if (feedIdx >= 0) {
       if (feedIdx >= feedCount) {
-        // Grow the lazy feed window to include the target, then jump next pass.
+        // Grow the lazy feed window to include the target, then jump on the next
+        // pass (once the target sits within the loaded deck).
         setFeedCount((prev) => Math.max(prev, Math.min(feedEligibleIds.length, feedIdx + 1)));
         return;
       }
       focusHandledFor.current = target;
-      goToPage(caughtUpIndex + 1 + feedIdx);
+      // The feed card's deck index is one past the caught-up card plus its feed
+      // offset — the same index on both platforms.
+      if (isWeb) goToWebIndex(caughtUpIndex + 1 + feedIdx);
+      else goToPage(caughtUpIndex + 1 + feedIdx);
       return;
     }
 
     // Not in the deck (deleted / not eligible): fall back to the default page.
     focusHandledFor.current = target;
-  }, [focusPerson, allPeople.length, leftItems, feedEligibleIds, feedCount, caughtUpIndex, goToPage]);
+  }, [
+    focusPerson,
+    allPeople.length,
+    leftItems,
+    feedEligibleIds,
+    feedCount,
+    caughtUpIndex,
+    goToPage,
+    isWeb,
+    goToWebIndex,
+  ]);
+
+  // One deck item's card body. Shared verbatim by the native swipe pager and the
+  // desktop-web Prev/Next carousel so the cards themselves never diverge — only
+  // the container (pager vs carousel) and the caught-up card's PRIMARY CTA (swipe
+  // → advance) branch by platform.
+  const renderCardContent = (item: DeckItem) => {
+    if (item.kind === 'person') {
+      return (
+        <TodayConnectCard
+          person={item.person}
+          celebrating={celebratingIds.has(item.person.id)}
+          birthdayToday={item.birthday}
+          onReached={() => startCelebration(item.person.id)}
+          onSkip={() => skipPerson(item.person.id)}
+        />
+      );
+    }
+    if (item.kind === 'caughtUp') {
+      return (
+        <Card style={[styles.messageCard, !isDark && styles.cardLight]}>
+          <Display style={styles.messageTitle}>{"Great job, you're up to date."}</Display>
+          <Button
+            // DESKTOP WEB advances the carousel to the first reconnect card;
+            // native swipes the pager into the feed.
+            label={
+              isWeb
+                ? 'Find more friends to connect with'
+                : 'Swipe to find more friends to connect with'
+            }
+            trailingArrow
+            onPress={() => {
+              if (isWeb) goToWebIndex(caughtUpIndex + 1);
+              else goToPage(caughtUpIndex + 1);
+            }}
+            style={styles.mergedPrimaryBtn}
+          />
+          <Muted
+            style={styles.mergedBirthdayHint}
+            accessibilityLabel="Missing a birthday, phone number or mailing address? Use Dunbar Assistant to reach out and fill in the blanks. It sends a secure link where they can share the missing details, then updates their contact for you automatically.">
+            {'Missing a birthday, phone number or mailing address?\nUse Dunbar Assistant to reach out and fill in the blanks — it sends a secure link where they can share the missing details, then updates their contact for you automatically.'}
+          </Muted>
+          <Button
+            label="Use Dunbar Assistant"
+            variant="outline"
+            onPress={() => startAssistant({ skipIntro: true })}
+            style={styles.mergedSecondaryBtn}
+          />
+        </Card>
+      );
+    }
+    return (
+      <Card style={[styles.messageCard, !isDark && styles.cardLight]}>
+        <Display style={styles.messageTitle}>{"That's everyone for now."}</Display>
+        <Muted style={styles.messageHint}>
+          {"You've reached out to everyone in your circles. Beautiful work."}
+        </Muted>
+        <Button label="Start from the beginning" onPress={restartFeed} style={styles.restartBtn} />
+      </Card>
+    );
+  };
+
+  // DESKTOP WEB ONLY branch. Same deck, same cards, same lazy-feed growth and
+  // deep-link focus — but a mouse-native ONE-CARD-AT-A-TIME Prev/Next CAROUSEL
+  // instead of a horizontal swipe pager. Sits after every hook above so the hook
+  // order is identical on both platforms; only the returned tree differs (mirrors
+  // the Circles board). The single current card is centered in a reading column
+  // (`WEB_COLUMN_MAX_WIDTH`) flanked by ‹ › controls, with a clickable dots strip
+  // beneath it. Advancing (‹ ›, arrow keys, or a dot jump) grows `feedCount` as it
+  // nears the loaded end (see the web lookahead effect), and `focusPerson` / the
+  // caught-up CTA jump the carousel by deck index (see `goToWebIndex`). Today's
+  // hierarchy is preserved by the deck order itself: birthdays → daily nudges →
+  // caught-up/assistant → reconnect feed.
+  if (isWeb) {
+    const currentItem = deck[safeWebIndex];
+    const prevDisabled = safeWebIndex <= 0;
+    // The last loaded index; while the feed can still grow, Next stays enabled and
+    // pressing it at the loaded end extends the feed (never a dead-end).
+    const atLoadedEnd = safeWebIndex >= N - 1;
+    const nextDisabled = atLoadedEnd && feedExhausted;
+    const handlePrev = () => goToWebIndex(safeWebIndex - 1);
+    const handleNext = () => {
+      if (atLoadedEnd) {
+        if (!feedExhausted) {
+          setFeedCount((c) => Math.min(feedEligibleIds.length, c + FEED_BATCH));
+        }
+        return;
+      }
+      goToWebIndex(safeWebIndex + 1);
+    };
+
+    // Clickable position strip: the same bounded, iOS-style sliding window the
+    // native dots use, but each dot is a Pressable that jumps the carousel.
+    const webDotCount = Math.min(N, MAX_DOTS);
+    const webDotWindowStart =
+      N > webDotCount
+        ? Math.min(Math.max(safeWebIndex - Math.floor(webDotCount / 2), 0), N - webDotCount)
+        : 0;
+
+    return (
+      <View style={[styles.root, { paddingTop: insets.top + Spacing.lg }]}>
+        <View style={styles.header}>
+          <Eyebrow>{todayLabel()}</Eyebrow>
+          <Display style={styles.headline}>
+            Friendships to nourish <DisplayEm>today</DisplayEm>
+          </Display>
+          <Muted style={styles.subhead}>
+            {!dailyEmpty
+              ? 'Your daily connects — use ‹ › or the arrow keys.'
+              : "You're all caught up — use ‹ › or the arrow keys to meet a new friend."}
+          </Muted>
+        </View>
+
+        <View style={styles.webCarousel}>
+          <View style={styles.webRow}>
+            <Pressable
+              onPress={prevDisabled ? undefined : handlePrev}
+              disabled={prevDisabled}
+              accessibilityRole="button"
+              accessibilityLabel="Previous card"
+              accessibilityState={{ disabled: prevDisabled }}
+              testID="today-prev"
+              style={({ pressed }) => [
+                styles.webNavBtn,
+                prevDisabled && styles.webNavBtnDisabled,
+                pressed && !prevDisabled && styles.webNavBtnPressed,
+              ]}>
+              <Body style={styles.webNavLabel}>‹</Body>
+            </Pressable>
+
+            {/* Key by the current deck item so React REMOUNTS a fresh card when
+                the shown person changes (advance / backfill / dot jump). Without
+                this, the single reused card instance keeps the handled person's
+                faded-out `celebrating` animation state (opacity 0), so the next
+                backfilled person would render invisible — the "carousel doesn't
+                backfill" bug. Native is unaffected: each deck item has its own
+                keyed pager page. */}
+            <View key={currentItem?.key ?? 'empty'} style={styles.webCard}>
+              {currentItem ? renderCardContent(currentItem) : null}
+            </View>
+
+            <Pressable
+              onPress={nextDisabled ? undefined : handleNext}
+              disabled={nextDisabled}
+              accessibilityRole="button"
+              accessibilityLabel="Next card"
+              accessibilityState={{ disabled: nextDisabled }}
+              testID="today-next"
+              style={({ pressed }) => [
+                styles.webNavBtn,
+                nextDisabled && styles.webNavBtnDisabled,
+                pressed && !nextDisabled && styles.webNavBtnPressed,
+              ]}>
+              <Body style={styles.webNavLabel}>›</Body>
+            </Pressable>
+          </View>
+
+          <View style={styles.webDots}>
+            {Array.from({ length: webDotCount }, (_, slot) => {
+              const represented = webDotWindowStart + slot;
+              const active = represented === safeWebIndex;
+              const shrunk =
+                (slot === 0 && webDotWindowStart > 0) ||
+                (slot === webDotCount - 1 && webDotWindowStart + webDotCount < N);
+              return (
+                <Pressable
+                  key={slot}
+                  onPress={() => goToWebIndex(represented)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Go to card ${represented + 1}`}
+                  testID={active ? 'web-pager-dot-active' : 'web-pager-dot'}
+                  style={[
+                    styles.webDot,
+                    {
+                      backgroundColor: active ? c.accent : c.faintest,
+                      width: active ? 22 : shrunk ? 5 : 8,
+                      height: shrunk ? 5 : 8,
+                    },
+                  ]}
+                />
+              );
+            })}
+          </View>
+        </View>
+
+        {assistantDialog}
+      </View>
+    );
+  }
 
   return (
     <View style={[styles.root, { paddingTop: insets.top + Spacing.lg }]}>
@@ -763,52 +1067,7 @@ export default function Today() {
                 <View style={styles.pageInner}>
                   {/* Virtualize: only mount the heavy card near the current page so
                       the infinite feed stays smooth with thousands of contacts. */}
-                  {Math.abs(i - safePage) > RENDER_WINDOW ? null : item.kind === 'person' ? (
-                    <TodayConnectCard
-                      person={item.person}
-                      celebrating={celebratingIds.has(item.person.id)}
-                      birthdayToday={item.birthday}
-                      onReached={() => startCelebration(item.person.id)}
-                      onSkip={() => skipPerson(item.person.id)}
-                    />
-                  ) : item.kind === 'caughtUp' ? (
-                    <Card style={[styles.messageCard, !isDark && styles.cardLight]}>
-                      <Display style={styles.messageTitle}>
-                        {"Great job, you're up to date."}
-                      </Display>
-                      <Button
-                        label="Swipe to find more friends to connect with"
-                        trailingArrow
-                        onPress={() => goToPage(caughtUpIndex + 1)}
-                        style={styles.mergedPrimaryBtn}
-                      />
-                      <Muted
-                        style={styles.mergedBirthdayHint}
-                        accessibilityLabel="Missing a birthday, phone number or mailing address? Use Dunbar Assistant to reach out and fill in the blanks. It sends a secure link where they can share the missing details, then updates their contact for you automatically.">
-                        {'Missing a birthday, phone number or mailing address?\nUse Dunbar Assistant to reach out and fill in the blanks — it sends a secure link where they can share the missing details, then updates their contact for you automatically.'}
-                      </Muted>
-                      <Button
-                        label="Use Dunbar Assistant"
-                        variant="outline"
-                        onPress={() => startAssistant({ skipIntro: true })}
-                        style={styles.mergedSecondaryBtn}
-                      />
-                    </Card>
-                  ) : (
-                    <Card style={[styles.messageCard, !isDark && styles.cardLight]}>
-                      <Display style={styles.messageTitle}>
-                        {"That's everyone for now."}
-                      </Display>
-                      <Muted style={styles.messageHint}>
-                        {"You've reached out to everyone in your circles. Beautiful work."}
-                      </Muted>
-                      <Button
-                        label="Start from the beginning"
-                        onPress={restartFeed}
-                        style={styles.restartBtn}
-                      />
-                    </Card>
-                  )}
+                  {Math.abs(i - safePage) > RENDER_WINDOW ? null : renderCardContent(item)}
                 </View>
               </View>
             ))}
@@ -921,5 +1180,58 @@ const makeStyles = (c: Palette) =>
       alignItems: 'center',
       gap: 7,
       paddingTop: Spacing.lg,
+    },
+    // DESKTOP WEB ONLY: the Prev/Next carousel. The current card is centered in a
+    // reading column capped at WEB_COLUMN_MAX_WIDTH (so it stays a comfortable
+    // width on a wide window rather than stretching edge-to-edge or getting lost),
+    // vertically centered in the viewport, flanked by the ‹ › controls with a
+    // clickable dots strip beneath.
+    webCarousel: {
+      flex: 1,
+      justifyContent: 'center',
+      gap: Spacing.xl,
+      paddingBottom: Spacing.xl,
+    },
+    webRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: Spacing.lg,
+      paddingHorizontal: Spacing.xl,
+    },
+    webCard: {
+      width: '100%',
+      maxWidth: WEB_COLUMN_MAX_WIDTH,
+    },
+    // Circular ‹ › nav buttons: 44px is the standard comfortable hit target.
+    webNavBtn: {
+      width: 44,
+      height: 44,
+      borderRadius: Radius.pill,
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: c.surface,
+      borderWidth: 1,
+      borderColor: c.borderStrong,
+    },
+    webNavBtnPressed: {
+      opacity: 0.6,
+    },
+    webNavBtnDisabled: {
+      opacity: 0.3,
+    },
+    webNavLabel: {
+      fontSize: 24,
+      lineHeight: 28,
+      color: c.ink,
+    },
+    webDots: {
+      flexDirection: 'row',
+      justifyContent: 'center',
+      alignItems: 'center',
+      gap: 7,
+    },
+    webDot: {
+      borderRadius: 4,
     },
   });

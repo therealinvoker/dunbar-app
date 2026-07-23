@@ -1,8 +1,9 @@
-import { Modal, Pressable, StyleSheet, View } from 'react-native';
+import { Modal, Platform, Pressable, StyleSheet, View } from 'react-native';
 
 import { type Palette, Radius, Spacing } from '@/constants/theme';
 import { useThemedStyles } from '@/hooks/use-theme';
 import { Body, Title } from '@/components/Text';
+import { Dialog } from '@/components/Dialog';
 
 type Props = {
   visible: boolean;
@@ -32,26 +33,42 @@ export function ConfirmDialog({
 }: Props) {
   const styles = useThemedStyles(makeStyles);
 
+  // Shared card content — identical on native and web.
+  const body = (
+    <>
+      <Title style={styles.title}>{title}</Title>
+      {message ? <Body style={styles.message}>{message}</Body> : null}
+
+      <View style={styles.actions}>
+        <Pressable onPress={onCancel} style={[styles.btn, styles.cancel]} hitSlop={6}>
+          <Body style={styles.cancelText}>{cancelLabel}</Body>
+        </Pressable>
+        <Pressable
+          onPress={onConfirm}
+          style={[styles.btn, destructive ? styles.confirmDestructive : styles.confirm]}
+          hitSlop={6}>
+          <Body style={styles.confirmText}>{confirmLabel}</Body>
+        </Pressable>
+      </View>
+    </>
+  );
+
+  // Desktop web: a centered themed dialog instead of a native Modal.
+  if (Platform.OS === 'web') {
+    return (
+      <Dialog visible={visible} onClose={onCancel} label={title}>
+        <View style={styles.card}>{body}</View>
+      </Dialog>
+    );
+  }
+
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onCancel}>
       <Pressable style={styles.backdrop} onPress={onCancel}>
         <View style={styles.center}>
           {/* Stop taps inside the card from dismissing the modal. */}
           <Pressable style={styles.card} onPress={() => {}}>
-            <Title style={styles.title}>{title}</Title>
-            {message ? <Body style={styles.message}>{message}</Body> : null}
-
-            <View style={styles.actions}>
-              <Pressable onPress={onCancel} style={[styles.btn, styles.cancel]} hitSlop={6}>
-                <Body style={styles.cancelText}>{cancelLabel}</Body>
-              </Pressable>
-              <Pressable
-                onPress={onConfirm}
-                style={[styles.btn, destructive ? styles.confirmDestructive : styles.confirm]}
-                hitSlop={6}>
-                <Body style={styles.confirmText}>{confirmLabel}</Body>
-              </Pressable>
-            </View>
+            {body}
           </Pressable>
         </View>
       </Pressable>

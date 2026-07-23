@@ -2,10 +2,13 @@
 import type { Person } from '@/data/types';
 
 import {
+  anyImportKeySuppressed,
+  compositeSuppressionKey,
   contactReimportUpdates,
   DEFAULT_CADENCE_DAYS,
   deriveToday,
   disconnectCalendar,
+  importSuppressionKeys,
   infoAnswerIntakePatch,
   infoAnswerNameUpdate,
   infoAnswerPlacementPatch,
@@ -207,6 +210,107 @@ describe('newSuppressionKeys', () => {
     const added = newSuppressionKeys([], new Set(['email:jane@x.com']));
 
     expect(added).toEqual([]);
+  });
+});
+
+describe('compositeSuppressionKey (name-keyed social sources)', () => {
+  it('should build a source-scoped composite for Instagram / Messenger / Facebook', () => {
+    const ig = compositeSuppressionKey({ name: 'Jane Doe', source: 'instagram' });
+    const messenger = compositeSuppressionKey({ name: 'Jane Doe', source: 'messenger' });
+    const fb = compositeSuppressionKey({ name: 'Jane Doe', source: 'facebook' });
+
+    expect(ig).toBe('namesrc:jane doe@instagram');
+    expect(messenger).toBe('namesrc:jane doe@messenger');
+    expect(fb).toBe('namesrc:jane doe@facebook');
+  });
+
+  it('should normalize the name and lowercase the source', () => {
+    const key = compositeSuppressionKey({ name: '  Cristiano   Ronaldo ', source: 'Instagram' });
+
+    expect(key).toBe('namesrc:cristiano ronaldo@instagram');
+  });
+
+  it('should apply to single-word display names (Instagram handles-as-names)', () => {
+    const key = compositeSuppressionKey({ name: 'cristiano', source: 'instagram' });
+
+    expect(key).toBe('namesrc:cristiano@instagram');
+  });
+
+  it('should NOT apply to phone-keyed or non-social sources (whatsapp/contacts/import)', () => {
+    const whatsapp = compositeSuppressionKey({ name: 'Jane Doe', source: 'whatsapp' });
+    const contacts = compositeSuppressionKey({ name: 'Jane Doe', source: 'contacts' });
+    const generic = compositeSuppressionKey({ name: 'Jane Doe', source: 'import' });
+    const missing = compositeSuppressionKey({ name: 'Jane Doe' });
+
+    expect(whatsapp).toBeNull();
+    expect(contacts).toBeNull();
+    expect(generic).toBeNull();
+    expect(missing).toBeNull();
+  });
+
+  it('should return null when there is no usable name', () => {
+    const key = compositeSuppressionKey({ name: '   ', source: 'instagram' });
+
+    expect(key).toBeNull();
+  });
+});
+
+describe('importSuppressionKeys', () => {
+  it('should keep strong phone/email keys but drop the bare name-only key', () => {
+    const keys = importSuppressionKeys({ name: 'Jane Doe', phone: '555-123-4567', email: 'j@x.com' });
+
+    expect(keys).toContain('phone:5551234567');
+    expect(keys).toContain('email:j@x.com');
+    expect(keys).not.toContain('name:jane doe');
+  });
+
+  it('should include the namesrc composite for a name-keyed social row with no strong key', () => {
+    const keys = importSuppressionKeys({ name: 'Jane Doe', source: 'instagram' });
+
+    expect(keys).toEqual(['namesrc:jane doe@instagram']);
+  });
+});
+
+describe('anyImportKeySuppressed', () => {
+  it('should re-hide a re-imported IG-only person via the source-scoped composite key', () => {
+    const set = new Set(['namesrc:jane doe@instagram']);
+
+    const igReimport = anyImportKeySuppressed(set, { name: 'Jane Doe', source: 'instagram' });
+    const differentSource = anyImportKeySuppressed(set, { name: 'Jane Doe', source: 'facebook' });
+    const bareName = anyImportKeySuppressed(set, { name: 'Jane Doe' });
+
+    expect(igReimport).toBe(true);
+    // Same name from a DIFFERENT source is a different composite — not suppressed.
+    expect(differentSource).toBe(false);
+    // A bare shared name is never auto-hidden.
+    expect(bareName).toBe(false);
+  });
+
+  it('should re-hide on a strong phone/email match regardless of source', () => {
+    const set = new Set(['phone:5551234567']);
+
+    const hit = anyImportKeySuppressed(set, { name: 'Whoever', phone: '+1 (555) 123-4567' });
+
+    expect(hit).toBe(true);
+  });
+
+  it('should NOT re-hide a kept same-name person who carries a different strong key', () => {
+    // "Jane Doe" was removed by phone; a DIFFERENT Jane Doe kept with her own email stays visible.
+    const set = new Set(['phone:5559999999', 'name:jane doe']);
+
+    const kept = anyImportKeySuppressed(set, {
+      name: 'Jane Doe',
+      email: 'kept.jane@x.com',
+      phone: '555-000-1111',
+    });
+
+    expect(kept).toBe(false);
+  });
+
+  it('should be false against an empty suppressed set', () => {
+    const none = anyImportKeySuppressed(new Set(), { name: 'Jane Doe', source: 'instagram' });
+
+    expect(none).toBe(false);
   });
 });
 

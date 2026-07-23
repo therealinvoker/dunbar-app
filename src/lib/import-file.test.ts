@@ -68,5 +68,26 @@ describe('parseCsvText — profile columns', () => {
     expect(person.birthday).toBeUndefined();
     expect(person.mailingAddress).toBeUndefined();
     expect(person.notes).toBeUndefined();
+    expect(person.photoUri).toBeUndefined();
+  });
+
+  it('should map a photo column carrying a data: image URI to photoUri', () => {
+    const dataUri = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAA';
+    const csv = [
+      'name,phone,email,source,message_count,last_contacted_at,photo',
+      `Ada Lovelace,,ada@example.com,imessage,12,2025-01-01T00:00:00Z,"${dataUri}"`,
+    ].join('\n');
+
+    const [person] = parseCsvText(csv);
+
+    expect(person.photoUri).toBe(dataUri);
+  });
+
+  it('should ignore a non-data photo value (bare path / URL)', () => {
+    const csv = ['Name,Photo', 'Grace Hopper,/var/tmp/grace.png'].join('\n');
+
+    const [person] = parseCsvText(csv);
+
+    expect(person.photoUri).toBeUndefined();
   });
 });

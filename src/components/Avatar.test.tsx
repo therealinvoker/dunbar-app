@@ -1,6 +1,10 @@
 /// <reference types="jest" />
-import { Image } from 'react-native';
+import { Image, StyleSheet, Text, View } from 'react-native';
 import TestRenderer, { act } from 'react-test-renderer';
+
+import { avatarTint } from '@/data/mock';
+import { BrightAvatarTints, BrightDarkColors } from '@/constants/theme';
+import { setThemePref } from '@/hooks/use-theme';
 
 import { Avatar, normalizePhotoUri } from './Avatar';
 
@@ -55,6 +59,41 @@ describe('Avatar', () => {
     const images = tree.root.findAllByType(Image);
 
     expect(images).toHaveLength(0);
+  });
+});
+
+describe('Avatar dark-mode initials', () => {
+  afterEach(() => {
+    // Reset the module-level theme store so other suites see the default.
+    act(() => setThemePref('system'));
+  });
+
+  it('should keep the pastel fill + colored ink initials in light mode', () => {
+    act(() => setThemePref('light'));
+    const expected = avatarTint('p1', BrightAvatarTints);
+
+    const tree = render(<Avatar id="p1" initials="JD" />);
+    const view = tree.root.findByType(View);
+    const text = tree.root.findByType(Text);
+    const viewStyle = StyleSheet.flatten(view.props.style) as { backgroundColor?: string };
+    const textStyle = StyleSheet.flatten(text.props.style) as { color?: string };
+
+    expect(viewStyle.backgroundColor).toBe(expected.tint);
+    expect(textStyle.color).toBe(expected.ink);
+  });
+
+  it('should invert to a dark elevated fill with the identity tint as the initials in dark mode', () => {
+    act(() => setThemePref('dark'));
+    const expected = avatarTint('p1', BrightAvatarTints);
+
+    const tree = render(<Avatar id="p1" initials="JD" />);
+    const view = tree.root.findByType(View);
+    const text = tree.root.findByType(Text);
+    const viewStyle = StyleSheet.flatten(view.props.style) as { backgroundColor?: string };
+    const textStyle = StyleSheet.flatten(text.props.style) as { color?: string };
+
+    expect(viewStyle.backgroundColor).toBe(BrightDarkColors.surfaceAlt);
+    expect(textStyle.color).toBe(expected.tint);
   });
 });
 

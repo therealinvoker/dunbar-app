@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Image, StyleSheet, Text, View } from 'react-native';
 
 import { avatarTint } from '@/data/mock';
-import { useAvatarTints } from '@/hooks/use-theme';
+import { useAvatarTints, useColors, useIsDark } from '@/hooks/use-theme';
 
 type Props = {
   id: string;
@@ -34,6 +34,16 @@ export function Avatar({ id, initials, size = 46, photoUri, tint: tintOverride, 
   const fallback = avatarTint(id, useAvatarTints());
   const tint = tintOverride ?? fallback.tint;
   const ink = inkOverride ?? fallback.ink;
+  const isDark = useIsDark();
+  const c = useColors();
+  // Dark mode inverts the initials avatar: the person's identity hue (`tint`)
+  // moves from the fill to the INITIALS, sitting on a dark elevated surface —
+  // so it reads as a dark disc with a colored monogram instead of a pastel fill
+  // with white/dark initials (which looks like light-mode styling in dark mode).
+  // Light mode is unchanged. Token-driven so both named themes follow their own
+  // surface + tint. The photo path below is intentionally untouched.
+  const fillColor = isDark ? c.surfaceAlt : tint;
+  const initialsColor = isDark ? tint : ink;
   // Sticky failure is keyed to the uri that failed, so a restored/persisted
   // photoUri automatically retries instead of staying on initials forever.
   const [failedUri, setFailedUri] = useState<string | undefined>(undefined);
@@ -58,8 +68,8 @@ export function Avatar({ id, initials, size = 46, photoUri, tint: tintOverride, 
   }
 
   return (
-    <View style={[styles.base, dimensions, { backgroundColor: tint }]}>
-      <Text style={[styles.initials, { color: ink, fontSize: size * 0.34 }]}>{initials}</Text>
+    <View style={[styles.base, dimensions, { backgroundColor: fillColor }]}>
+      <Text style={[styles.initials, { color: initialsColor, fontSize: size * 0.34 }]}>{initials}</Text>
     </View>
   );
 }

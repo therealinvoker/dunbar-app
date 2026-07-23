@@ -1,0 +1,1542 @@
+import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+
+import type { CircleKey } from '@/constants/theme';
+import type { Person } from '@/data/types';
+import { INTAKE_CIRCLE_KEY } from '@/lib/circles';
+import { cadenceLabel, relativeDayLabel } from '@/lib/format';
+
+// The gliding-phase caption is single-sourced from the `CirclesDragDemo.web`
+// sibling (imported from the `.web` file directly, never the index barrel, which
+// resolves to the native stub under Jest). Only a plain string crosses this
+// boundary — no DOM.
+import { CIRCLES_DRAG_DEMO_CAPTION } from '../CirclesDragDemo/CirclesDragDemo.web';
+import type { CirclesBoardProps } from './types';
+
+/** Test / query hook for the board root (used by the native-regression guard test). */
+export const CIRCLES_BOARD_TESTID = 'circles-board';
+
+/** Test / query hook (and `createNodeMock` key) for the horizontal column-scroll row. */
+export const CIRCLES_COLUMN_SCROLL_TESTID = 'circles-column-scroll';
+
+/** Accessible label for the illustrative empty-state SAMPLE card (test/query hook). */
+export const SAMPLE_CARD_LABEL = 'Sample friend card';
+
+/**
+ * Synthetic drag id for the empty-board SAMPLE card. It is deliberately NOT a
+ * real person id — the `sample` flag on the in-flight `DragInfo` is what routes
+ * its drop to a purely-visual, NON-persistent settle (never `onMove`).
+ */
+export const SAMPLE_DRAG_ID = '__sample__';
+
+/**
+ * The single illustrative person shown on a completely empty board (e.g. after a
+ * user skips connecting every onboarding source). Purely presentational — this
+ * is NEVER a DB row, so it isn't counted, opened, messaged, moved, or persisted.
+ */
+const SAMPLE_PERSON = { name: 'Alex Rivera', initials: 'AR', meta: 'Sample contact' } as const;
+
+/** What we're currently dragging — held in a ref so the native DnD `dragover`/`drop`
+ *  (which can't read `dataTransfer` payload during `dragover`) still knows the source.
+ *  `sample` marks the illustrative empty-board card so its drop settles visually
+ *  only (never a repository move). */
+type DragInfo = { id: string; from: CircleKey; name: string; index: number; sample?: boolean };
+
+/** The open action menu (from the kebab button OR a right-click), anchored at (x, y). */
+type MenuState = { person: Person; from: CircleKey; index: number; x: number; y: number };
+
+/** Contact-card meta line — mirrors the native `CircleContactCard`. */
+function metaLabel(p: Person): string {
+  return p.hasRealContact
+    ? relativeDayLabel(p.lastContactAt)
+    : `Added ${relativeDayLabel(p.createdAt ?? p.lastContactAt)}`;
+}
+
+/**
+ * Desktop-web multi-column Circles board (WEB ONLY).
+ *
+ * Replaces the native horizontal swipe pager with circle COLUMNS shown
+ * side-by-side across the full window. A person is moved between circles by
+ * DRAG-AND-DROP (HTML5 native DnD) or via the card's action menu — both wired to
+ * the SAME `onMove` (the repository move-to-circle commit the native swipe uses).
+ * Drops respect the intake ("New") rule (never a destination) and no-op on the
+ * same circle, exactly like the swipe's reachable targets (`moveTargets`).
+ *
+ * Each card shows a subtle VERTICAL grabber affordance (a thin themed pill) to
+ * signal it can be dragged between circles, and exposes person actions (message,
+ * move to circle, open, delete) via a right-click CONTEXT menu — the same actions
+ * the native swipe row exposes. This component never renders on native (the
+ * sibling `CirclesBoard.tsx` stub returns null there).
+ */
+export function CirclesBoard({
+  order,
+  byCircle,
+  counts,
+  cadenceDays,
+  circleColors,
+  moveTargets,
+  colors: c,
+  isDark,
+  displayName,
+  onMove,
+  onOpen,
+  onMessage,
+  onDelete,
+  onOpenRhythm,
+  onMessageCircle,
+  onNewContact,
+  onNewCircle,
+  onAddContacts,
+}: CirclesBoardProps) {
+  const draggingRef = useRef<DragInfo | null>(null);
+  // The board root + each column's member-list element, used to measure where the
+  // animated empty-state SAMPLE card should sit and how far it glides between the
+  // two demo circles (see `sampleAnim`). Refs keyed by circle so the measurement
+  // survives column re-ordering / responsive resizes.
+  const boardRef = useRef<HTMLDivElement | null>(null);
+  const columnListRefs = useRef<Map<CircleKey, HTMLDivElement>>(new Map());
+  // The horizontal column-scroll row. Reused by the ‹ / › edge chevrons to page
+  // one circle column at a time, and read to know when we're at either end (so
+  // the arrows disable — no wrap).
+  const scrollRowRef = useRef<HTMLDivElement | null>(null);
+  // The absolutely-positioned SAMPLE-card overlay. We drive its glide with the
+  // Web Animations API (see the animation effect below) rather than a CSS
+  // `var()`-in-`@keyframes` animation, so we need a handle to the element.
+  const sampleRef = useRef<HTMLDivElement | null>(null);
+  const [dragId, setDragId] = useState<string | null>(null);
+  // Source circle of the in-flight drag, kept in STATE (not read from the ref
+  // during render) so columns can highlight valid drop targets. The ref mirrors
+  // it for the event-time `dragover`/`drop` handlers (which can't read state
+  // reliably mid-gesture).
+  const [dragFrom, setDragFrom] = useState<CircleKey | null>(null);
+  const [overKey, setOverKey] = useState<CircleKey | null>(null);
+  const [menu, setMenu] = useState<MenuState | null>(null);
+  const [query, setQuery] = useState('');
+  // Focus drives the search field's desktop treatment: no outline ring, a drop
+  // shadow, and a slightly lighter-grey fill (instead of a border ring).
+  const [searchFocused, setSearchFocused] = useState(false);
+  // Measured geometry for the animated empty-state SAMPLE card: where it starts
+  // (over the demo circle's first-card slot) and how far it must translate to
+  // land in the same slot of the adjacent circle. Null until measured (e.g. under
+  // the DOM-less test renderer) — the card still renders, just without travel.
+  const [sampleAnim, setSampleAnim] = useState<{
+    left: number;
+    top: number;
+    width: number;
+    travel: number;
+  } | null>(null);
+  // Which circle the (draggable) SAMPLE card currently rests over. `null` means
+  // "not yet moved" → it sits in its default demo circle. A drag-drop updates
+  // this LOCALLY only (never `onMove`), so the sample settles into the target
+  // column purely visually and is never persisted / counted.
+  const [sampleCircle, setSampleCircle] = useState<CircleKey | null>(null);
+  // Flips true the moment the user grabs the sample card. It permanently STOPS
+  // the auto-glide (the WAAPI loop) so the animation never fights the drag — the
+  // card then simply stays wherever the user drops it (cleanest feel: no snap
+  // back to an idling loop mid-interaction).
+  const [sampleInteracted, setSampleInteracted] = useState(false);
+  // Whether the sample card's auto-glide has finished its fixed 3 runs (or can't
+  // run at all — reduced-motion / no WAAPI). Once true, the instructional banner
+  // switches from the teaching copy to the "Try it now" call-to-action.
+  const [glideDone, setGlideDone] = useState(false);
+  // Whether the user has actually TRIED the demo (dragged the sample card). Once
+  // true, the banner shows the success copy. Session-local; the sample stays a
+  // non-persistent placeholder regardless.
+  const [sampleTried, setSampleTried] = useState(false);
+  // Whether the column row can scroll further left / right — drives the ‹ / ›
+  // edge chevrons' disabled state so they grey out at the start / end (no wrap).
+  // Both false when the columns all fit (no overflow), so the arrows disable.
+  const [canPageLeft, setCanPageLeft] = useState(false);
+  const [canPageRight, setCanPageRight] = useState(false);
+
+  const targetSet = useMemo(() => new Set(moveTargets), [moveTargets]);
+  // A drop is allowed iff the destination is a real move target (never the intake
+  // "New" inbox) and it isn't the person's current circle — the exact set the
+  // native swipe can reach. `circleLocked` never blocks a manual move (it doesn't
+  // on the swipe either), so it's honored by mirroring that same behavior.
+  const canDrop = useCallback(
+    (from: CircleKey, target: CircleKey) => target !== from && targetSet.has(target),
+    [targetSet],
+  );
+
+  // Empty-board (no REAL contacts) detection: true when NO circle holds any
+  // person. Derived from the unfiltered `byCircle` buckets (NOT the search-
+  // filtered `membersFor`), so a search that hides everyone never mistakes a
+  // populated board for empty. This is the sole trigger for the illustrative
+  // SAMPLE card — no special "skipped onboarding" flag is needed: a desktop
+  // "Skip for now" simply lands the user on an empty Circles board, which then
+  // shows the sample so the board never reads as blank.
+  const isEmptyBoard = useMemo(
+    () => Object.values(byCircle).every((list) => (list?.length ?? 0) === 0),
+    [byCircle],
+  );
+
+  // Which column hosts the sample card when empty: prefer "Close" (a friendly,
+  // central ring), else the first real move target, else the first visible
+  // column. Only a real move target is eligible so the sample sits in a genuine
+  // circle, never the intake "New" inbox.
+  const demoCircleKey = useMemo<CircleKey | null>(() => {
+    if (targetSet.has('close')) return 'close';
+    return moveTargets[0] ?? order[0] ?? null;
+  }, [targetSet, moveTargets, order]);
+
+  // The adjacent circle the sample card GLIDES to (and back from) to demonstrate
+  // re-ranking. Prefer another real move target so the card reads as switching
+  // between two genuine circles; fall back to any other visible column.
+  const demoTargetKey = useMemo<CircleKey | null>(() => {
+    if (!demoCircleKey) return null;
+    const otherTarget = moveTargets.find((k) => k !== demoCircleKey);
+    return otherTarget ?? order.find((k) => k !== demoCircleKey) ?? null;
+  }, [demoCircleKey, moveTargets, order]);
+
+  // Inner-list padding (see the `.dbc-scroll` member list below). Kept in sync so
+  // the animated sample card lines up exactly where a real first card would sit.
+  const LIST_PADDING = 10;
+
+  // Measure the demo + target column lists and compute the sample card's resting
+  // position (over the demo circle's first-card slot) and its glide distance (one
+  // column pitch, so it lands in the SAME slot of the adjacent circle). Runs after
+  // layout and on every resize; no-ops without a DOM (test renderer) so the card
+  // simply renders static there.
+  // The column the sample currently rests over: wherever the user last dropped
+  // it, else its default demo circle. Drives both its resting position and the
+  // circle it drags FROM.
+  const activeSampleKey = sampleCircle ?? demoCircleKey;
+
+  const measureSample = useCallback(() => {
+    const board = boardRef.current;
+    const fromEl = activeSampleKey ? columnListRefs.current.get(activeSampleKey) : undefined;
+    const toEl = demoTargetKey ? columnListRefs.current.get(demoTargetKey) : undefined;
+    if (!board || !fromEl || !toEl || typeof board.getBoundingClientRect !== 'function') {
+      return;
+    }
+    const b = board.getBoundingClientRect();
+    const from = fromEl.getBoundingClientRect();
+    const to = toEl.getBoundingClientRect();
+    setSampleAnim({
+      left: from.left - b.left + LIST_PADDING,
+      top: from.top - b.top + LIST_PADDING,
+      width: Math.max(0, from.width - LIST_PADDING * 2),
+      travel: to.left - from.left,
+    });
+  }, [activeSampleKey, demoTargetKey]);
+
+  useEffect(() => {
+    // Guard for the DOM-less RN test renderer, where `window` exists but has no
+    // `addEventListener` — there the sample card just renders static (no travel).
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    if (!isEmptyBoard) {
+      setSampleAnim(null);
+      return;
+    }
+    // Measure once layout is committed, then keep aligned across window resizes.
+    measureSample();
+    window.addEventListener('resize', measureSample);
+    return () => window.removeEventListener('resize', measureSample);
+  }, [isEmptyBoard, measureSample]);
+
+  // Drive the empty-state SAMPLE card glide with the Web Animations API using
+  // CONCRETE px keyframes (the measured column pitch, with a full-column-pitch
+  // fallback via `resolveSampleTravel`). We deliberately do NOT animate a CSS
+  // `var()` inside `@keyframes`: Chromium/Electron won't interpolate an
+  // *unregistered* custom property used as a length, and — crucially — a running
+  // CSS animation does not re-resolve that var when we set it AFTER measuring, so
+  // the card "just sat there" translating 0 → 0. Starting a WAAPI animation here
+  // (re-run whenever the measured travel changes) guarantees visible motion in the
+  // desktop shell, and it uses the fallback distance even before measurement lands.
+  useEffect(() => {
+    // Only while the overlay is actually mounted: empty board, no active search.
+    if (!isEmptyBoard || query.trim() !== '' || !demoCircleKey) return;
+    // Once the user grabs the sample, stop auto-gliding for good so the animation
+    // never fights the drag; the card simply stays where it's dropped.
+    if (sampleInteracted) return;
+    const el = sampleRef.current;
+    // Respect reduced-motion: leave the card completely static.
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    // If we can't (or shouldn't) animate — DOM-less test renderer, no WAAPI, or
+    // reduced-motion — there's no glide to wait through, so jump straight to the
+    // "Try it now" prompt.
+    if (!el || typeof el.animate !== 'function' || prefersReduced) {
+      setGlideDone(true);
+      return;
+    }
+    // Run the glide a FIXED number of times (see `SAMPLE_GLIDE_TIMING`) rather
+    // than forever; when it finishes on its own, flip to the "Try it now" prompt.
+    setGlideDone(false);
+    const travel = resolveSampleTravel(sampleAnim?.travel ?? 0);
+    const animation = el.animate(sampleGlideKeyframes(travel), SAMPLE_GLIDE_TIMING);
+    animation.onfinish = () => setGlideDone(true);
+    return () => animation.cancel();
+    // `query`/`demoCircleKey` gate the overlay's existence; `sampleAnim?.travel`
+    // re-runs the animation with the real measured pitch once layout is committed.
+    // `sampleInteracted` flipping true tears the animation down (cleanup cancel)
+    // and then early-returns above, so the glide never restarts after a drag.
+  }, [isEmptyBoard, query, demoCircleKey, sampleAnim?.travel, sampleInteracted]);
+
+  const q = query.trim().toLowerCase();
+  const membersFor = useCallback(
+    (key: CircleKey): Person[] => {
+      const all = byCircle[key] ?? [];
+      if (!q) return all;
+      return all.filter((p) => p.name.toLowerCase().includes(q));
+    },
+    [byCircle, q],
+  );
+
+  const closeMenu = useCallback(() => setMenu(null), []);
+
+  const handleDrop = useCallback(
+    (targetKey: CircleKey) => {
+      const d = draggingRef.current;
+      draggingRef.current = null;
+      setDragId(null);
+      setDragFrom(null);
+      setOverKey(null);
+      if (!d) return;
+      // The illustrative SAMPLE card is NON-PERSISTENT: a valid drop just settles
+      // it into the target column visually (local state) — it is never written to
+      // the DB, never becomes a real person, and is never counted. Same drop rules
+      // as a real card (intake "New" and the current circle are no-ops).
+      if (d.sample) {
+        // They tried the demo → advance the banner to its success state. The
+        // settle itself stays purely visual (never a repository move).
+        setSampleTried(true);
+        if (canDrop(d.from, targetKey)) setSampleCircle(targetKey);
+        return;
+      }
+      if (canDrop(d.from, targetKey)) {
+        onMove(d.id, d.from, d.name, targetKey, d.index);
+      }
+    },
+    [canDrop, onMove],
+  );
+
+  // Start dragging the SAMPLE card: stop the auto-glide, then reuse the exact
+  // same drag machinery real cards use (the ref the columns' `dragover`/`drop`
+  // read, plus the `dragFrom` state that highlights valid targets). The `sample`
+  // flag routes its drop to the non-persistent settle above.
+  const handleSampleDragStart = useCallback(() => {
+    if (!activeSampleKey) return;
+    setSampleInteracted(true);
+    const info: DragInfo = {
+      id: SAMPLE_DRAG_ID,
+      from: activeSampleKey,
+      name: SAMPLE_PERSON.name,
+      index: 0,
+      sample: true,
+    };
+    draggingRef.current = info;
+    setDragId(SAMPLE_DRAG_ID);
+    setDragFrom(activeSampleKey);
+  }, [activeSampleKey]);
+
+  const handleSampleDragEnd = useCallback(() => {
+    draggingRef.current = null;
+    setDragId(null);
+    setDragFrom(null);
+    setOverKey(null);
+    // Any completed drag gesture counts as "tried it" (covers a drop outside a
+    // column, where `handleDrop` doesn't fire) → show the success copy.
+    setSampleTried(true);
+  }, []);
+
+  // Recompute whether the ‹ / › chevrons can page further. A 1px slack absorbs
+  // sub-pixel rounding at the extremes. No-ops without a real element (the
+  // DOM-less test renderer), leaving both arrows disabled unless a test provides
+  // a scroll-node mock.
+  const updateNavState = useCallback(() => {
+    const el = scrollRowRef.current;
+    if (!el || typeof el.scrollWidth !== 'number' || typeof el.clientWidth !== 'number') return;
+    const maxScroll = el.scrollWidth - el.clientWidth;
+    setCanPageLeft(el.scrollLeft > 1);
+    setCanPageRight(el.scrollLeft < maxScroll - 1);
+  }, []);
+
+  // Page the horizontal column row by ONE circle at a time. The pitch is the live
+  // (responsive) column width + the inter-column gap, measured from the first
+  // rendered column, with the min-width constant as a fallback. Smooth-scrolls
+  // when supported, else jumps.
+  const pageColumns = useCallback((direction: 1 | -1) => {
+    const el = scrollRowRef.current;
+    if (!el) return;
+    const firstCol =
+      typeof el.querySelector === 'function'
+        ? (el.querySelector('.dbc-col') as HTMLElement | null)
+        : null;
+    const colWidth = firstCol?.getBoundingClientRect?.().width ?? SAMPLE_COLUMN_MIN_WIDTH;
+    const pitch = colWidth + SAMPLE_COLUMN_GAP;
+    if (typeof el.scrollBy === 'function') {
+      el.scrollBy({ left: direction * pitch, behavior: 'smooth' });
+    } else {
+      el.scrollLeft += direction * pitch;
+    }
+  }, []);
+
+  // Initialize the chevron enabled/disabled state after layout and keep it in
+  // sync on window resize (column widths are responsive). Live scroll changes are
+  // handled by the row's own `onScroll` (below). Guards `window` for the RN test
+  // env, mirroring the sample-card measurement effect.
+  useEffect(() => {
+    updateNavState();
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    window.addEventListener('resize', updateNavState);
+    return () => window.removeEventListener('resize', updateNavState);
+  }, [updateNavState, order.length]);
+
+  return (
+    <div
+      data-testid={CIRCLES_BOARD_TESTID}
+      ref={boardRef}
+      style={{
+        // Positioning context for the absolutely-positioned animated SAMPLE card
+        // overlay (rendered below the column row) so it can glide freely between
+        // columns without being clipped by any column's own `overflow: hidden`.
+        position: 'relative',
+        display: 'flex',
+        flexDirection: 'column',
+        width: '100%',
+        height: '100%',
+        boxSizing: 'border-box',
+        background: c.bg,
+        color: c.ink,
+        fontFamily:
+          '-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif',
+      }}>
+      {/* A tiny structural stylesheet (no theme colors) gives cards a grab/grabbing cursor so
+          the drag affordance is obvious, plus a subtle menu-item hover wash.
+          In dark mode we also theme the scrollbars on the board's scroll containers
+          (`.dbc-scroll`) — both the vertical member lists AND the horizontal column row —
+          so they read as a thin, subtle dark scrollbar instead of the light/default one
+          that clashes with the dark surfaces. Light mode keeps the platform default. */}
+      <style>{HOVER_CSS}{isDark ? darkScrollbarCss(c) : ''}</style>
+
+      <div style={{ padding: '16px 20px 8px', display: 'flex', alignItems: 'center', gap: 12 }}>
+        <h1 style={{ margin: 0, fontSize: 22, fontWeight: 700 }}>Circles</h1>
+        <input
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onFocus={() => setSearchFocused(true)}
+          onBlur={() => setSearchFocused(false)}
+          placeholder="Search all contacts"
+          aria-label="Search all contacts"
+          style={{
+            // Narrower than the header and right-justified.
+            marginLeft: 'auto',
+            width: 240,
+            padding: '9px 12px',
+            fontSize: 14,
+            color: c.ink,
+            // No focus outline/ring; on focus swap to a lighter-grey fill and a
+            // drop shadow instead of a border ring.
+            outline: 'none',
+            border: '1px solid transparent',
+            borderRadius: 11,
+            background: searchFocused ? c.surfaceAlt : c.surface,
+            boxShadow: searchFocused
+              ? '0 2px 10px rgba(0,0,0,0.18)'
+              : `inset 0 0 0 1px ${c.borderStrong}`,
+            transition: 'background 120ms ease-out, box-shadow 120ms ease-out',
+          }}
+        />
+        {/* Global add-contact action. Sits immediately to the RIGHT of the search
+            box (a board-wide control, not scoped to any one circle), opening the
+            same `/new-contact` Dialog. Being global it targets the default
+            (Network) destination — it passes NO circle, unlike the per-circle
+            callers the new-contact route still supports. Labelled "+ Friend" to
+            match Dunbar's people-are-friends framing. */}
+        <button
+          type="button"
+          className="dbc-hdrbtn"
+          aria-label="New friend"
+          onClick={() => onNewContact()}
+          style={{ ...headerButtonStyle(c), padding: '9px 14px', fontSize: 14 }}>
+          + Friend
+        </button>
+        {/* Global create-circle action, sitting beside "+ Friend". Both are
+            board-wide controls (not scoped to any column), so they live together
+            beside the search box. Opens the SAME `/new-circle` Dialog the native
+            "manage circles" surface uses; on success the new circle column
+            appears once the Circles screen reloads. */}
+        <button
+          type="button"
+          className="dbc-hdrbtn"
+          aria-label="Add circle"
+          onClick={() => onNewCircle()}
+          style={{ ...headerButtonStyle(c), padding: '9px 14px', fontSize: 14 }}>
+          + Circle
+        </button>
+      </div>
+
+      {/* Column-scroll area wrapper: a relative box so the ‹ / › edge chevrons can
+          be pinned, vertically centered, to its left/right edges over the columns
+          (like the sample overlay). `minHeight: 0` lets the inner scroll row size
+          correctly inside the flex column. */}
+      <div style={{ position: 'relative', flex: 1, display: 'flex', minHeight: 0 }}>
+        <div
+          className="dbc-scroll"
+          data-testid={CIRCLES_COLUMN_SCROLL_TESTID}
+          ref={scrollRowRef}
+          onScroll={updateNavState}
+          style={{
+            flex: 1,
+            display: 'flex',
+            flexDirection: 'row',
+            gap: 14,
+            padding: '8px 20px 20px',
+            overflowX: 'auto',
+            alignItems: 'stretch',
+            boxSizing: 'border-box',
+          }}>
+          {order.map((key) => {
+          const view = circleColors[key];
+          const label = view?.label ?? key;
+          const color = view?.color ?? c.faint;
+          const tint = view?.tint ?? c.surfaceAlt;
+          const total = counts[key] ?? 0;
+          const members = membersFor(key);
+          const isOver = overKey === key;
+          const droppable = dragFrom ? canDrop(dragFrom, key) : false;
+          // Mirror the native header rule: the intake ("New Friends") inbox has no
+          // reach-out rhythm, "Message all", or "+ New" — those belong only to the
+          // real circles you file into and reach out from. Every other column is a
+          // real circle and gets the full set of controls.
+          const isIntake = key === INTAKE_CIRCLE_KEY;
+          const days = cadenceDays[key] ?? 0;
+          return (
+            <section
+              key={key}
+              aria-label={`${label} circle`}
+              className="dbc-col"
+              onDragOver={(e) => {
+                const d = draggingRef.current;
+                if (d && canDrop(d.from, key)) {
+                  // preventDefault is REQUIRED for the element to be a valid drop target.
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'move';
+                  if (overKey !== key) setOverKey(key);
+                }
+              }}
+              onDragLeave={(e) => {
+                // Only clear when the pointer truly leaves this column (not when moving
+                // between the column's own children).
+                if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                  setOverKey((cur) => (cur === key ? null : cur));
+                }
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                handleDrop(key);
+              }}
+              style={{
+                // Columns fill the available width evenly (responsive), but never
+                // squeeze below a comfortable floor — wide enough for a typical
+                // first + last name and the last-contact subtitle to fit without
+                // heavy truncation. Below this the row overflows into a horizontal
+                // scroll instead of pinning the cards narrow.
+                flex: '1 1 0',
+                minWidth: 288,
+                display: 'flex',
+                flexDirection: 'column',
+                background: c.surfaceAlt,
+                border: `1px solid ${isOver && droppable ? color : c.border}`,
+                boxShadow: isOver && droppable ? `inset 0 0 0 1px ${color}` : 'none',
+                borderRadius: 16,
+                overflow: 'hidden',
+                transition: 'border-color 120ms ease',
+              }}>
+              {/* Column header — a SINGLE compact row. Left cluster: the circle's
+                  color dot, label, and (real circles only) the tappable reach-out
+                  RHYTHM text sitting right beside the name — a QUIET muted-text
+                  button that opens the circle-settings / rhythm Popover (the same
+                  destination the native cadence label opens). Right side: "Message
+                  all" alone, pushed to the far right (`marginLeft: 'auto'`) — also a
+                  quiet muted-text button (not a filled pill), shown only when the
+                  circle has members (mirroring native's count>0 rule). Adding a
+                  contact is a GLOBAL action, so it lives beside the search box (see
+                  header above), not per column. The per-circle friend counter is
+                  intentionally gone. The intake ("New Friends") inbox keeps just the
+                  dot + label. */}
+              <header
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  padding: '10px 14px',
+                  borderBottom: `1px solid ${c.border}`,
+                }}>
+                <span
+                  aria-hidden="true"
+                  style={{ width: 10, height: 10, borderRadius: 5, background: color }}
+                />
+                <span style={{ fontSize: 14, fontWeight: 700, color }}>{label}</span>
+                {!isIntake ? (
+                  <button
+                    type="button"
+                    className="dbc-hdrlink"
+                    aria-label={`Change reach-out rhythm for ${label}`}
+                    onClick={() => onOpenRhythm(key)}
+                    style={quietHeaderButtonStyle(c)}>
+                    {days > 0 ? cadenceLabel(days) : 'No Rhythm'}
+                  </button>
+                ) : null}
+                {!isIntake && total > 0 ? (
+                  <button
+                    type="button"
+                    className="dbc-hdrlink"
+                    aria-label={`Message everyone in ${label}`}
+                    onClick={() => onMessageCircle(key)}
+                    style={{ ...quietHeaderButtonStyle(c), marginLeft: 'auto' }}>
+                    Message all
+                  </button>
+                ) : null}
+              </header>
+
+              <div
+                className="dbc-scroll"
+                ref={(el) => {
+                  // Track each column's list element so the animated empty-state
+                  // sample card can be measured against the demo + target columns.
+                  if (el) columnListRefs.current.set(key, el);
+                  else columnListRefs.current.delete(key);
+                }}
+                style={{
+                  flex: 1,
+                  overflowY: 'auto',
+                  padding: LIST_PADDING,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 10,
+                }}>
+                {members.length === 0 ? (
+                  <p style={{ margin: 0, padding: '8px 4px', fontSize: 13, color: c.faint }}>
+                    {q ? 'No matches here.' : `Drag a card here to move someone to ${label}.`}
+                  </p>
+                ) : (
+                  members.map((person, index) => (
+                    <BoardCard
+                      key={person.id}
+                      person={person}
+                      circleKey={key}
+                      index={index}
+                      colors={c}
+                      isDark={isDark}
+                      avatarTint={circleColors[person.circle]?.tint ?? tint}
+                      avatarInk={circleColors[person.circle]?.color ?? color}
+                      displayName={displayName}
+                      dragging={dragId === person.id}
+                      onDragStart={(info) => {
+                        draggingRef.current = info;
+                        setDragId(info.id);
+                        setDragFrom(info.from);
+                      }}
+                      onDragEnd={() => {
+                        draggingRef.current = null;
+                        setDragId(null);
+                        setDragFrom(null);
+                        setOverKey(null);
+                      }}
+                      onOpen={onOpen}
+                      onOpenMenu={(x, y) =>
+                        setMenu({ person, from: key, index, x, y })
+                      }
+                    />
+                  ))
+                )}
+              </div>
+            </section>
+          );
+          })}
+        </div>
+
+        {/* Edge chevrons that page the columns one circle at a time. Pinned to the
+            left/right edges of the scroll area and vertically centered (mid-height),
+            overlaying the columns. Each disables (greys out, stops intercepting
+            pointer events) at its end so there's no wrap, and they never obstruct
+            more than their small footprint of the columns' drop targets. */}
+        <ChevronNav
+          direction="prev"
+          colors={c}
+          disabled={!canPageLeft}
+          onClick={() => pageColumns(-1)}
+        />
+        <ChevronNav
+          direction="next"
+          colors={c}
+          disabled={!canPageRight}
+          onClick={() => pageColumns(1)}
+        />
+      </div>
+
+      {/* Empty board (no real contacts): a single illustrative SAMPLE friend card
+          that GLIDES between two circle columns and back a FIXED number of times
+          (then stops), to show that a friend can be re-ranked by moving them
+          between circles. It is rendered here as an absolutely-positioned overlay
+          (not inside a column) so it can travel across the column gap without
+          being clipped by any column's `overflow: hidden`. It is DRAGGABLE (so
+          the user can try the demo) but NON-PERSISTENT — never counted or written
+          to the DB — and it disappears the instant a real person exists
+          (isEmptyBoard) or a search is active. The travel distance + resting
+          position are measured from the demo + target columns (`sampleAnim`); the
+          glide + reduced-motion handling live in the glide effect above. */}
+      {isEmptyBoard && !q && demoCircleKey && activeSampleKey ? (
+        <div
+          className="dbc-sample"
+          ref={sampleRef}
+          style={{
+            position: 'absolute',
+            left: sampleAnim?.left ?? 0,
+            top: sampleAnim?.top ?? 0,
+            width: sampleAnim?.width,
+            // The sample is now DRAGGABLE (try-the-demo), so it must receive
+            // pointer events — but it's a lone card over an empty column, so it
+            // never steals events from real cards (there are none while empty).
+            pointerEvents: 'auto',
+            // Above the columns, below the action menu / any real overlay.
+            zIndex: 5,
+            // Hint the compositor: the glide only ever changes `transform`
+            // (driven imperatively via the Web Animations API, not CSS keyframes).
+            willChange: 'transform',
+          }}>
+          <SampleCard
+            colors={c}
+            isDark={isDark}
+            dragging={dragId === SAMPLE_DRAG_ID}
+            avatarTint={circleColors[activeSampleKey]?.tint ?? c.surfaceAlt}
+            avatarInk={circleColors[activeSampleKey]?.color ?? c.faint}
+            onDragStart={handleSampleDragStart}
+            onDragEnd={handleSampleDragEnd}
+          />
+        </div>
+      ) : null}
+
+      {/* Empty-board instructions, coupled to the SAME condition as the sample
+          card so guidance is ALWAYS present alongside the try-the-demo card. It
+          has NO dismiss button — it progresses on its own through three phases:
+          gliding (teaching copy) → the glide finishes its 3 runs → "Try it now"
+          → the user drags the sample → success. Fully non-blocking (no
+          interactive children) so it never blocks the sample card or ‹ / › arrows. */}
+      {isEmptyBoard && !q && demoCircleKey ? (
+        <SampleInstructions
+          colors={c}
+          phase={sampleTried ? 'success' : glideDone ? 'try' : 'gliding'}
+          onAddContacts={onAddContacts}
+        />
+      ) : null}
+
+      {menu ? (
+        <ActionMenu
+          menu={menu}
+          colors={c}
+          moveTargets={moveTargets}
+          circleColors={circleColors}
+          displayName={displayName}
+          onClose={closeMenu}
+          onOpen={(p) => {
+            closeMenu();
+            onOpen(p);
+          }}
+          onMessage={(p) => {
+            closeMenu();
+            onMessage(p);
+          }}
+          onDelete={(p) => {
+            closeMenu();
+            onDelete(p);
+          }}
+          onMove={(target) => {
+            closeMenu();
+            onMove(menu.person.id, menu.from, menu.person.name, target, menu.index);
+          }}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * Compact pill styling for the GLOBAL "+ Friend" / "+ Circle" buttons beside the
+ * search box. A subtle bordered chip built from theme tokens (dark-mode aware via
+ * `c.surface`/`c.borderStrong`).
+ */
+function headerButtonStyle(c: CirclesBoardProps['colors']): CSSProperties {
+  return {
+    border: `1px solid ${c.borderStrong}`,
+    background: c.surface,
+    padding: '4px 10px',
+    borderRadius: 999,
+    fontSize: 12,
+    fontWeight: 600,
+    color: c.ink,
+    cursor: 'pointer',
+    whiteSpace: 'nowrap',
+  };
+}
+
+/**
+ * Quiet, muted-text styling shared by the column header's right-aligned cluster
+ * — the reach-out RHYTHM label and the "Message all" button. Deliberately NOT a
+ * filled/bordered pill: transparent background, no border, muted ink, so both
+ * read as secondary text that sits inline on the single title row (a subtle
+ * hover wash is applied via the `.dbc-hdrlink` class). Theme-token driven, so it
+ * adapts to dark mode.
+ */
+function quietHeaderButtonStyle(c: CirclesBoardProps['colors']): CSSProperties {
+  return {
+    border: 'none',
+    background: 'transparent',
+    padding: '2px 4px',
+    borderRadius: 6,
+    fontSize: 12,
+    fontWeight: 600,
+    color: c.muted,
+    cursor: 'pointer',
+    whiteSpace: 'nowrap',
+  };
+}
+
+/** A single draggable contact card — mirrors the native `CircleContactCard` visuals. */
+function BoardCard({
+  person,
+  circleKey,
+  index,
+  colors: c,
+  isDark,
+  avatarTint,
+  avatarInk,
+  displayName,
+  dragging,
+  onDragStart,
+  onDragEnd,
+  onOpen,
+  onOpenMenu,
+}: {
+  person: Person;
+  circleKey: CircleKey;
+  index: number;
+  colors: CirclesBoardProps['colors'];
+  isDark: boolean;
+  avatarTint: string;
+  avatarInk: string;
+  displayName: (name: string) => string;
+  dragging: boolean;
+  onDragStart: (info: DragInfo) => void;
+  onDragEnd: () => void;
+  onOpen: (p: Person) => void;
+  onOpenMenu: (x: number, y: number) => void;
+}) {
+  const name = displayName(person.name);
+  return (
+    <div
+      className="dbc-card"
+      draggable
+      onDragStart={(e) => {
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', person.id);
+        onDragStart({ id: person.id, from: circleKey, name: person.name, index });
+      }}
+      onDragEnd={onDragEnd}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        onOpenMenu(e.clientX, e.clientY);
+      }}
+      onClick={() => onOpen(person)}
+      role="button"
+      tabIndex={0}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onOpen(person);
+        }
+      }}
+      aria-label={`Open ${person.name}`}
+      style={{
+        position: 'relative',
+        display: 'flex',
+        alignItems: 'center',
+        gap: 12,
+        padding: '10px 12px',
+        minHeight: 44,
+        background: c.surface,
+        border: `1px solid ${isDark ? c.border : c.borderStrong}`,
+        borderRadius: 16,
+        boxShadow: isDark ? 'none' : '0 3px 9px rgba(0,0,0,0.14)',
+        cursor: 'grab',
+        opacity: dragging ? 0.4 : 1,
+        boxSizing: 'border-box',
+      }}>
+      <span
+        aria-hidden="true"
+        style={{
+          flex: '0 0 auto',
+          width: 40,
+          height: 40,
+          borderRadius: 20,
+          // Dark mode inverts the initials avatar to match the shared `Avatar`
+          // component: a dark elevated disc (`surfaceAlt`) with the circle's ring
+          // color as the initials, instead of a pale tint fill. Light mode keeps
+          // the pastel-fill + colored-ink look. The photo `<img>` below is
+          // unaffected — it fully covers the disc when a photo is present.
+          background: isDark ? c.surfaceAlt : avatarTint,
+          color: avatarInk,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          fontSize: 14,
+          fontWeight: 600,
+          overflow: 'hidden',
+        }}>
+        {person.photoUri ? (
+          <img
+            src={person.photoUri}
+            alt=""
+            style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+          />
+        ) : (
+          person.initials
+        )}
+      </span>
+
+      <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+        <span
+          style={{
+            fontSize: 14,
+            fontWeight: 600,
+            color: c.ink,
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+          }}>
+          {name}
+        </span>
+        <span
+          style={{
+            fontSize: 12,
+            color: c.muted,
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+          }}>
+          {metaLabel(person)}
+        </span>
+      </span>
+
+      {person.recentlyUpdated ? (
+        <span
+          style={{
+            alignSelf: 'flex-start',
+            padding: '2px 8px',
+            borderRadius: 999,
+            fontSize: 10.5,
+            fontWeight: 700,
+            letterSpacing: 0.3,
+            background: c.accentWash,
+            color: c.accent,
+          }}>
+          Updated
+        </span>
+      ) : null}
+
+      {/* Vertical drag grabber — a subtle themed pill (matching the native
+          `SwipeGrabber` look) anchored at the card's right edge. It signals the
+          card can be dragged between circles. Lightweight (`flex: 0 0 auto`) so
+          it never crowds the name / last-contact line, `aria-hidden` (decorative),
+          and it never blocks the card's drag / click / right-click — drag still
+          fires from the draggable card, and events from the grabber bubble up.
+          `cursor: grab` reinforces the drag intent (the card switches to
+          `grabbing` while active via HOVER_CSS). Actions on a person now live in
+          the right-click context menu (see `ActionMenu`). */}
+      <span
+        aria-hidden="true"
+        className="dbc-grabber"
+        style={{
+          flex: '0 0 auto',
+          alignSelf: 'center',
+          width: 4,
+          height: 24,
+          borderRadius: 2,
+          background: c.border,
+          cursor: 'grab',
+        }}
+      />
+    </div>
+  );
+}
+
+/**
+ * A SAMPLE friend card rendered ONLY on a completely empty board (no real
+ * contacts). It reuses the `BoardCard` visuals so a first-time user can
+ * immediately see what a friend card looks like, and — so they can actually TRY
+ * the demo — it is `draggable` between circle columns using the board's real
+ * drag machinery. Crucially it stays NON-PERSISTENT: it is never part of
+ * `byCircle`/`counts`, has no click / context-menu / keyboard handlers, and its
+ * drop only settles it visually (see `handleDrop`'s `sample` branch), so it can
+ * never be opened, messaged, edited, counted, or written to the DB. A dashed
+ * border, softened opacity, and an explicit "Sample" badge mark it as
+ * illustrative. The parent only mounts it while `isEmptyBoard`, so it vanishes
+ * the moment a real person exists.
+ */
+function SampleCard({
+  colors: c,
+  isDark,
+  avatarTint,
+  avatarInk,
+  dragging,
+  onDragStart,
+  onDragEnd,
+}: {
+  colors: CirclesBoardProps['colors'];
+  isDark: boolean;
+  avatarTint: string;
+  avatarInk: string;
+  dragging: boolean;
+  onDragStart: () => void;
+  onDragEnd: () => void;
+}) {
+  return (
+    <div
+      className="dbc-card"
+      aria-label={SAMPLE_CARD_LABEL}
+      title="Sample friend — drag it to another circle to try re-ranking. Nothing is saved."
+      draggable
+      onDragStart={(e) => {
+        e.dataTransfer.effectAllowed = 'move';
+        // A non-empty payload keeps the native drag alive; the `sample` DragInfo
+        // (set in `onDragStart`) — not this string — is what routes the drop.
+        e.dataTransfer.setData('text/plain', SAMPLE_DRAG_ID);
+        onDragStart();
+      }}
+      onDragEnd={onDragEnd}
+      style={{
+        position: 'relative',
+        display: 'flex',
+        alignItems: 'center',
+        gap: 12,
+        padding: '10px 12px',
+        minHeight: 44,
+        background: c.surface,
+        // Dashed border + softened opacity distinguish it from a real, solid card.
+        border: `1px dashed ${c.borderStrong}`,
+        borderRadius: 16,
+        boxShadow: 'none',
+        // Dim while being dragged, mirroring a real `BoardCard`.
+        opacity: dragging ? 0.4 : 0.9,
+        // Draggable affordance — `grab`, flipping to `grabbing` on press via HOVER_CSS.
+        cursor: 'grab',
+        boxSizing: 'border-box',
+      }}>
+      <span
+        aria-hidden="true"
+        style={{
+          flex: '0 0 auto',
+          width: 40,
+          height: 40,
+          borderRadius: 20,
+          background: isDark ? c.surfaceAlt : avatarTint,
+          color: avatarInk,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          fontSize: 14,
+          fontWeight: 600,
+          overflow: 'hidden',
+        }}>
+        {SAMPLE_PERSON.initials}
+      </span>
+
+      <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+        <span
+          style={{
+            fontSize: 14,
+            fontWeight: 600,
+            color: c.ink,
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+          }}>
+          {SAMPLE_PERSON.name}
+        </span>
+        <span
+          style={{
+            fontSize: 12,
+            color: c.muted,
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+          }}>
+          {SAMPLE_PERSON.meta}
+        </span>
+      </span>
+
+      {/* Explicit "Sample" badge — mirrors the "Updated" pill's shape so it reads
+          as a card badge, making it obvious this is illustrative, not a contact. */}
+      <span
+        style={{
+          alignSelf: 'flex-start',
+          padding: '2px 8px',
+          borderRadius: 999,
+          fontSize: 10.5,
+          fontWeight: 700,
+          letterSpacing: 0.3,
+          background: c.accentWash,
+          color: c.accent,
+        }}>
+        Sample
+      </span>
+
+      {/* Same vertical grabber affordance real cards show, so it's obvious the
+          sample can be dragged between circles to try the demo. Decorative
+          (`aria-hidden`); the drag fires from the draggable card itself. */}
+      <span
+        aria-hidden="true"
+        className="dbc-grabber"
+        style={{
+          flex: '0 0 auto',
+          alignSelf: 'center',
+          width: 4,
+          height: 24,
+          borderRadius: 2,
+          background: c.border,
+          cursor: 'grab',
+        }}
+      />
+    </div>
+  );
+}
+
+/** The three phases of the empty-board sample demo banner. */
+export type SamplePhase = 'gliding' | 'try' | 'success';
+
+/** Call-to-action shown once the auto-glide has completed its 3 runs. */
+export const SAMPLE_TRY_HEADING = 'Try it now';
+
+/**
+ * Success headline shown once the user has actually dragged the sample card. It
+ * references the sample person (Alex Rivera) so the payoff feels concrete.
+ */
+export const SAMPLE_SUCCESS_HEADING =
+  'Great job. Now Alex is in a new circle. Dunbar will automatically remind you when you want to connect with Alex Rivera.';
+
+/** Label for the success-state primary button that goes to connections. */
+export const SAMPLE_ADD_CONTACTS_LABEL = 'Next, add your contacts.';
+
+/**
+ * NON-BLOCKING empty-board instructions banner, rendered beside the draggable
+ * SAMPLE card and vertically CENTERED in the board (mid-height). It has no
+ * dismiss button — it advances through three phases on its own:
+ *  - `gliding`: the teaching line ("Drag anyone to another circle to re-rank
+ *    them") while the sample auto-glides.
+ *  - `try`: just the "Try it now" call-to-action, once the glide finishes its 3
+ *    runs (or can't animate).
+ *  - `success`: a congratulatory message + an "Add your contacts" button that
+ *    hands off to connections, once the user drags the sample card.
+ *
+ * The wrapper and text are `pointer-events: none`, so they never block the sample
+ * card or the ‹ / › nav arrows. ONLY the success button re-enables pointer events
+ * (it's the sole interactive child).
+ */
+function SampleInstructions({
+  colors: c,
+  phase,
+  onAddContacts,
+}: {
+  colors: CirclesBoardProps['colors'];
+  phase: SamplePhase;
+  onAddContacts: () => void;
+}) {
+  const isSuccess = phase === 'success';
+  const heading =
+    phase === 'success'
+      ? SAMPLE_SUCCESS_HEADING
+      : phase === 'try'
+        ? SAMPLE_TRY_HEADING
+        : CIRCLES_DRAG_DEMO_CAPTION;
+  return (
+    <div
+      style={{
+        position: 'absolute',
+        // Fill the board and center the panel BOTH ways so it sits mid-height.
+        inset: 0,
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        // Non-blocking wrapper: the sample card and ‹ / › arrows stay draggable /
+        // clickable straight through it. Only the success button (below) opts back
+        // into pointer events.
+        pointerEvents: 'none',
+        zIndex: 6,
+        padding: '0 20px',
+        boxSizing: 'border-box',
+      }}>
+      <div
+        role="status"
+        aria-label="How to move contacts between circles"
+        style={{
+          maxWidth: 460,
+          width: '100%',
+          background: c.surface,
+          border: `1px solid ${c.border}`,
+          borderRadius: 14,
+          padding: '16px 20px',
+          boxShadow: '0 12px 32px rgba(0,0,0,0.24)',
+          color: c.ink,
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          gap: 12,
+          boxSizing: 'border-box',
+        }}>
+        {/* Hint/helper copy — normal weight (no bold) across desktop-modal hints. */}
+        <p style={{ margin: 0, fontSize: 15, fontWeight: 400, textAlign: 'center', lineHeight: '21px' }}>
+          {heading}
+        </p>
+        {isSuccess ? (
+          <button
+            type="button"
+            aria-label={SAMPLE_ADD_CONTACTS_LABEL}
+            onClick={onAddContacts}
+            style={{
+              // Re-enable pointer events ONLY on this button; the rest of the
+              // banner stays non-blocking.
+              pointerEvents: 'auto',
+              padding: '10px 22px',
+              border: 'none',
+              borderRadius: 999,
+              background: c.accent,
+              color: c.white,
+              fontSize: 14,
+              fontWeight: 700,
+              cursor: 'pointer',
+            }}>
+            {SAMPLE_ADD_CONTACTS_LABEL}
+          </button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * A single circular edge chevron that pages the column row to the previous
+ * (`prev`, ‹, left edge) or next (`next`, ›, right edge) circle. Absolutely
+ * pinned to its edge and vertically centered over the columns. Themed from
+ * tokens (surface fill, strong border, subtle shadow) with an accessible label.
+ * When `disabled` (at that end — no wrap) it greys out and stops intercepting
+ * pointer events, so it never blocks a drop onto the edge column.
+ */
+function ChevronNav({
+  direction,
+  colors: c,
+  disabled,
+  onClick,
+}: {
+  direction: 'prev' | 'next';
+  colors: CirclesBoardProps['colors'];
+  disabled: boolean;
+  onClick: () => void;
+}) {
+  const isPrev = direction === 'prev';
+  return (
+    <button
+      type="button"
+      aria-label={isPrev ? 'Previous circle' : 'Next circle'}
+      aria-disabled={disabled}
+      disabled={disabled}
+      onClick={onClick}
+      style={{
+        position: 'absolute',
+        top: '50%',
+        transform: 'translateY(-50%)',
+        // Nudged just inside the scroll area's horizontal padding.
+        ...(isPrev ? { left: 10 } : { right: 10 }),
+        width: 36,
+        height: 36,
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        borderRadius: 999,
+        border: `1px solid ${c.borderStrong}`,
+        background: c.surface,
+        color: c.ink,
+        fontSize: 20,
+        lineHeight: '20px',
+        fontWeight: 700,
+        boxShadow: '0 3px 10px rgba(0,0,0,0.18)',
+        // Above the columns; disabled arrows also drop out of pointer events so
+        // they can't sit on top of an edge column's drop target.
+        zIndex: 6,
+        opacity: disabled ? 0.35 : 1,
+        pointerEvents: disabled ? 'none' : 'auto',
+        cursor: disabled ? 'default' : 'pointer',
+        boxSizing: 'border-box',
+      }}>
+      <span aria-hidden="true">{isPrev ? '‹' : '›'}</span>
+    </button>
+  );
+}
+
+/** The shared action menu opened by the kebab button or a right-click context menu. */
+function ActionMenu({
+  menu,
+  colors: c,
+  moveTargets,
+  circleColors,
+  displayName,
+  onClose,
+  onOpen,
+  onMessage,
+  onDelete,
+  onMove,
+}: {
+  menu: MenuState;
+  colors: CirclesBoardProps['colors'];
+  moveTargets: readonly CircleKey[];
+  circleColors: CirclesBoardProps['circleColors'];
+  displayName: (name: string) => string;
+  onClose: () => void;
+  onOpen: (p: Person) => void;
+  onMessage: (p: Person) => void;
+  onDelete: (p: Person) => void;
+  onMove: (target: CircleKey) => void;
+}) {
+  const { person, from, x, y } = menu;
+  const name = person.name;
+  const targets = moveTargets.filter((t) => t !== from);
+  // Clamp within the viewport when we're actually in a browser; degrade gracefully
+  // (no clamp) if `window` isn't present (e.g. under a non-DOM test renderer).
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 0;
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 0;
+  return (
+    <>
+      {/* Full-screen backdrop: an outside click / right-click / Escape dismisses the menu. */}
+      <div
+        onClick={onClose}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          onClose();
+        }}
+        style={{ position: 'fixed', inset: 0, zIndex: 999 }}
+      />
+      <div
+        role="menu"
+        aria-label={`Actions for ${name}`}
+        style={{
+          position: 'fixed',
+          top: vh ? Math.min(y, vh - 8) : y,
+          left: vw ? Math.min(x, vw - 8) : x,
+          transform: 'translate(-4px, 4px)',
+          minWidth: 200,
+          maxHeight: '70vh',
+          overflowY: 'auto',
+          zIndex: 1000,
+          background: c.surface,
+          border: `1px solid ${c.borderStrong}`,
+          borderRadius: 12,
+          boxShadow: '0 10px 28px rgba(0,0,0,0.28)',
+          padding: 6,
+          color: c.ink,
+        }}>
+        <MenuItem colors={c} label={`Open ${displayName(name)}`} text="Open" onClick={() => onOpen(person)} />
+        <MenuItem colors={c} label={`Message ${name}`} text="Message" onClick={() => onMessage(person)} />
+        <div style={{ height: 1, background: c.border, margin: '6px 4px' }} />
+        <p
+          style={{
+            margin: '2px 8px 4px',
+            fontSize: 11,
+            fontWeight: 700,
+            letterSpacing: 0.4,
+            textTransform: 'uppercase',
+            color: c.faint,
+          }}>
+          Move to
+        </p>
+        {targets.map((t) => {
+          const view = circleColors[t];
+          return (
+            <MenuItem
+              key={t}
+              colors={c}
+              label={`Move ${name} to ${view?.label ?? t}`}
+              text={view?.label ?? t}
+              dotColor={view?.color}
+              onClick={() => onMove(t)}
+            />
+          );
+        })}
+        <div style={{ height: 1, background: c.border, margin: '6px 4px' }} />
+        <MenuItem
+          colors={c}
+          label={`Delete ${name}`}
+          text="Delete"
+          danger
+          onClick={() => onDelete(person)}
+        />
+      </div>
+    </>
+  );
+}
+
+function MenuItem({
+  colors: c,
+  label,
+  text,
+  onClick,
+  dotColor,
+  danger,
+}: {
+  colors: CirclesBoardProps['colors'];
+  label: string;
+  text: string;
+  onClick: () => void;
+  dotColor?: string;
+  danger?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      role="menuitem"
+      aria-label={label}
+      onClick={onClick}
+      className="dbc-menuitem"
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        gap: 8,
+        width: '100%',
+        textAlign: 'left',
+        padding: '8px 10px',
+        fontSize: 13.5,
+        border: 'none',
+        borderRadius: 8,
+        background: 'transparent',
+        cursor: 'pointer',
+        color: danger ? c.danger : c.ink,
+      }}>
+      {dotColor ? (
+        <span
+          aria-hidden="true"
+          style={{ width: 8, height: 8, borderRadius: 4, background: dotColor }}
+        />
+      ) : null}
+      {text}
+    </button>
+  );
+}
+
+/**
+ * Structural (no theme colors) card styling: the card reads as draggable via a
+ * `grab` cursor that flips to `grabbing` while the pointer is pressed, and menu
+ * items get a subtle hover wash. The vertical grabber pill inherits the same
+ * cursor so the whole card signals drag intent.
+ */
+const HOVER_CSS = `
+.dbc-card:active,
+.dbc-card:active .dbc-grabber { cursor: grabbing; }
+.dbc-menuitem:hover { background: rgba(127,127,127,0.14); }
+.dbc-hdrbtn:hover,
+.dbc-hdrlink:hover { background: rgba(127,127,127,0.14); }
+`;
+
+/**
+ * Board column min width + inter-column gap (kept in sync with the `.dbc-col`
+ * `minWidth` and the column row's `gap`). Their sum is one full column PITCH —
+ * used as the sample card's glide fallback so it always travels a whole column
+ * over even before (or without) a live measurement.
+ */
+export const SAMPLE_COLUMN_MIN_WIDTH = 288;
+export const SAMPLE_COLUMN_GAP = 14;
+export const SAMPLE_TRAVEL_FALLBACK = SAMPLE_COLUMN_MIN_WIDTH + SAMPLE_COLUMN_GAP;
+
+/**
+ * Resolve the sample card's glide distance (px). Uses the measured column pitch
+ * when it is a real, non-trivial distance; otherwise falls back to a full column
+ * pitch so the card ALWAYS visibly travels (it can never animate 0 → 0). The
+ * measured sign is preserved so the card glides toward the adjacent column in
+ * whichever direction it actually sits.
+ */
+export function resolveSampleTravel(measured: number): number {
+  if (Number.isFinite(measured) && Math.abs(measured) >= 1) return measured;
+  return SAMPLE_TRAVEL_FALLBACK;
+}
+
+/**
+ * CONCRETE-px Web Animations API keyframes for the empty-state SAMPLE card: it
+ * rests in the demo circle's first-card slot, eases across one column pitch to
+ * the SAME slot in the adjacent circle, pauses, then eases back — one full run.
+ * The glide effect repeats this a fixed number of times (SAMPLE_GLIDE_ITERATIONS)
+ * so the "switch circles to re-rank" idea reads at a glance, then stops.
+ *
+ * These are baked pixel values, NOT a CSS `var()` inside `@keyframes`: Chromium /
+ * Electron will not interpolate an unregistered custom property used as a length,
+ * and a running CSS animation won't re-resolve such a var when it's set after
+ * measuring — which is exactly why the card previously "just sat there".
+ */
+export function sampleGlideKeyframes(travel: number): Keyframe[] {
+  const rest = 'translateX(0px)';
+  const away = `translateX(${travel}px)`;
+  return [
+    { transform: rest, offset: 0 },
+    { transform: rest, offset: 0.12 },
+    { transform: away, offset: 0.44 },
+    { transform: away, offset: 0.56 },
+    { transform: rest, offset: 0.88 },
+    { transform: rest, offset: 1 },
+  ];
+}
+
+/**
+ * Number of times the empty-board sample card glides between circles before
+ * stopping. After these runs finish (see the glide effect's `onfinish`), the
+ * instructions banner switches to the "Try it now" call-to-action.
+ */
+export const SAMPLE_GLIDE_ITERATIONS = 3;
+
+/**
+ * Timing for the sample glide: a gentle 4s ease-in-out per run, repeated a FIXED
+ * number of times (`SAMPLE_GLIDE_ITERATIONS`) and then stopping — it no longer
+ * loops forever, so the demo settles and hands off to "Try it now".
+ */
+export const SAMPLE_GLIDE_TIMING: KeyframeAnimationOptions = {
+  duration: 4000,
+  iterations: SAMPLE_GLIDE_ITERATIONS,
+  easing: 'ease-in-out',
+};
+
+/**
+ * Dark-mode scrollbar styling for the board's scroll containers (the horizontal
+ * column row + each column's member list, both `.dbc-scroll`). Thin and subtle:
+ * a transparent track and a rounded thumb built from the theme's `borderStrong` /
+ * `muted` tokens (no magic hex), so it blends with the dark surfaces instead of
+ * showing the bright default scrollbar.
+ *
+ * Two layers, mirroring the desktop shell's working `.overlay-body` treatment
+ * (`dunbar-desktop/renderer/styles.css`):
+ *  1. The STANDARD `scrollbar-width` / `scrollbar-color` properties — honored by
+ *     modern Chromium (the desktop Electron shell) and Firefox, and crucially
+ *     applied to BOTH axes, so the HORIZONTAL column-row bar is themed too (the
+ *     WebKit-only rules alone were leaving it as the light platform default).
+ *  2. The `::-webkit-scrollbar` pseudo-elements for older WebKit fallback.
+ *
+ * Applied ONLY in dark mode; light mode keeps the platform default. Web-only
+ * (this file never renders on native), so it can never affect the native swipe
+ * pager.
+ */
+function darkScrollbarCss(c: CirclesBoardProps['colors']): string {
+  return `
+.dbc-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: ${c.borderStrong} transparent;
+}
+.dbc-scroll::-webkit-scrollbar { width: 10px; height: 10px; }
+.dbc-scroll::-webkit-scrollbar-track { background: transparent; }
+.dbc-scroll::-webkit-scrollbar-thumb {
+  background: ${c.borderStrong};
+  border-radius: 8px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+.dbc-scroll::-webkit-scrollbar-thumb:hover { background: ${c.muted}; }
+.dbc-scroll::-webkit-scrollbar-corner { background: transparent; }
+`;
+}
