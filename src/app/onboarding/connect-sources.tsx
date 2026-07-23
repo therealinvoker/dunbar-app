@@ -185,6 +185,15 @@ export default function ConnectSources() {
     }
   }, [meta, isFirstRun]);
 
+  // Social accordion: Instagram and Facebook each collapse by DEFAULT; the brand header (logo + name
+  // + the "Export your data…" line) toggles the visibility of that row's Request/Import buttons and
+  // the DYI guidance below it. Independent per target, and reusing the same ClosenessByCircle chevron
+  // pattern (`›` rotated 90° when expanded) as the Calendar accordion above.
+  const [metaExpanded, setMetaExpanded] = useState<Record<MetaTarget, boolean>>({
+    instagram: false,
+    facebook: false,
+  });
+
   const metaBusy = (target: MetaTarget) => meta.target === target && meta.status === 'running';
   const metaMessage = (target: MetaTarget): string | undefined => {
     if (meta.target !== target) return undefined;
@@ -645,43 +654,61 @@ export default function ConnectSources() {
               Information → Messages, imported as a .zip on this device) plus X (interest-only). */}
           <View style={styles.section}>
             <Eyebrow style={styles.sectionLabel}>Social</Eyebrow>
-            {META.map(({ target, name, logo, color, url }) => (
-              <Card key={target} style={styles.card}>
-                <View style={styles.rowHeader}>
-                  <View style={[styles.glyph, { backgroundColor: color }]}>
-                    <BrandLogo name={logo} />
-                  </View>
-                  <View style={styles.rowText}>
-                    <Title style={styles.rowName}>{name}</Title>
-                    <Muted style={styles.rowDesc}>
-                      {metaMessage(target) ?? 'Import your data export — message frequency only'}
-                    </Muted>
-                  </View>
-                </View>
-                <View style={styles.actions}>
-                  <ActionButton
-                    label="Request your data"
-                    kind="secondary"
-                    onPress={() => void Linking.openURL(url)}
-                    accessibilityLabel={`Request your ${name} data`}
-                  />
-                  <ActionButton
-                    label="Import the ZIP"
-                    kind="primary"
-                    busy={metaBusy(target)}
-                    onPress={() => startMetaImport(target)}
-                    accessibilityLabel={`Import your ${name} ZIP`}
-                  />
-                </View>
-                <Muted style={styles.hint}>
-                  In {name}: Download your information → Messages. Choose <Muted style={styles.hintStrong}>JSON</Muted>{' '}
-                  format (not HTML) and set the date range to{' '}
-                  <Muted style={styles.hintStrong}>All time</Muted> — this gives Dunbar your full
-                  history and accurate last-contact dates. It arrives by email in a few hours — then
-                  come back and import the .zip.
-                </Muted>
-              </Card>
-            ))}
+            {META.map(({ target, name, logo, color, url }) => {
+              const expanded = metaExpanded[target];
+              return (
+                <Card key={target} style={styles.card}>
+                  {/* ACCORDION header: the brand logo + name + the "Export your data…" line is
+                      tappable and toggles the buttons + guidance below. Collapsed by default; IG and
+                      FB expand/collapse independently. */}
+                  <Pressable
+                    onPress={() => setMetaExpanded((prev) => ({ ...prev, [target]: !prev[target] }))}
+                    accessibilityRole="button"
+                    accessibilityState={{ expanded }}
+                    accessibilityLabel={`${name}, ${expanded ? 'collapse' : 'expand'}`}
+                    style={styles.rowHeader}>
+                    <View style={[styles.glyph, { backgroundColor: color }]}>
+                      <BrandLogo name={logo} />
+                    </View>
+                    <View style={styles.rowText}>
+                      <Title style={styles.rowName}>{name}</Title>
+                      <Muted style={styles.rowDesc}>
+                        {metaMessage(target) ??
+                          'Export your data and import to Dunbar (Note - Easier on desktop app)'}
+                      </Muted>
+                    </View>
+                    <Body style={[styles.chevron, expanded && styles.chevronOpen]}>›</Body>
+                  </Pressable>
+
+                  {expanded ? (
+                    <>
+                      <View style={styles.actions}>
+                        <ActionButton
+                          label="Request your data"
+                          kind="secondary"
+                          onPress={() => void Linking.openURL(url)}
+                          accessibilityLabel={`Request your ${name} data`}
+                        />
+                        <ActionButton
+                          label="Import the ZIP"
+                          kind="primary"
+                          busy={metaBusy(target)}
+                          onPress={() => startMetaImport(target)}
+                          accessibilityLabel={`Import your ${name} ZIP`}
+                        />
+                      </View>
+                      <Muted style={styles.hint}>
+                        In {name}: Download your information → Messages. Choose{' '}
+                        <Muted style={styles.hintStrong}>JSON</Muted> format (not HTML) and set the
+                        date range to <Muted style={styles.hintStrong}>All time</Muted> — this gives
+                        Dunbar your full history and accurate last-contact dates. It arrives by email
+                        in a few hours — then come back and import the .zip.
+                      </Muted>
+                    </>
+                  ) : null}
+                </Card>
+              );
+            })}
             {/* X — interest-only. */}
             <Card style={styles.card}>
               <View style={styles.rowHeader}>

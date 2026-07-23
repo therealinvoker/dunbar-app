@@ -153,6 +153,14 @@ function expandCalendar(tree: TestRenderer.ReactTestRenderer) {
   });
 }
 
+/** A Social brand row (Instagram / Facebook) is an accordion; press its header to reveal its
+ *  Request/Import buttons + DYI guidance. */
+function expandMeta(tree: TestRenderer.ReactTestRenderer, name: 'Instagram' | 'Facebook') {
+  act(() => {
+    button(tree, `${name}, expand`).props.onPress();
+  });
+}
+
 describe('ConnectSources', () => {
   beforeEach(() => {
     mockPush.mockClear();
@@ -252,6 +260,10 @@ describe('ConnectSources', () => {
 
   it('should render a "Social" section at the bottom holding Instagram, Facebook and X', () => {
     const tree = render(<ConnectSources />);
+    // The Instagram / Facebook Request/Import controls live inside their (collapsed-by-default)
+    // brand accordions, so expand both before asserting their controls appear under "Social".
+    expandMeta(tree, 'Instagram');
+    expandMeta(tree, 'Facebook');
     const json = JSON.stringify(tree.toJSON());
 
     // Section order is top card → Desktop Import → Social (bottom). The Meta rows and X all live in
@@ -264,6 +276,63 @@ describe('ConnectSources', () => {
     expect(json.indexOf('Request your Instagram data')).toBeGreaterThan(socialIdx);
     expect(json.indexOf('Request your Facebook data')).toBeGreaterThan(socialIdx);
     expect(json.indexOf('Register interest in X')).toBeGreaterThan(socialIdx);
+  });
+
+  it('should collapse the Instagram and Facebook accordions by default and reveal their controls independently when each header is tapped', () => {
+    const tree = render(<ConnectSources />);
+
+    // Collapsed by default: both brand headers are present with `expanded: false`, but neither row's
+    // Request/Import buttons render yet.
+    expect(button(tree, 'Instagram, expand').props.accessibilityState).toEqual({ expanded: false });
+    expect(button(tree, 'Facebook, expand').props.accessibilityState).toEqual({ expanded: false });
+    expect(tree.root.findAll((n) => n.props.accessibilityLabel === 'Request your Instagram data')).toHaveLength(0);
+    expect(tree.root.findAll((n) => n.props.accessibilityLabel === 'Import your Instagram ZIP')).toHaveLength(0);
+    expect(tree.root.findAll((n) => n.props.accessibilityLabel === 'Request your Facebook data')).toHaveLength(0);
+    expect(tree.root.findAll((n) => n.props.accessibilityLabel === 'Import your Facebook ZIP')).toHaveLength(0);
+
+    // Expanding Instagram reveals only its controls — Facebook stays collapsed (independent toggles).
+    expandMeta(tree, 'Instagram');
+
+    expect(button(tree, 'Instagram, collapse').props.accessibilityState).toEqual({ expanded: true });
+    expect(button(tree, 'Request your Instagram data')).toBeTruthy();
+    expect(button(tree, 'Import your Instagram ZIP')).toBeTruthy();
+    expect(button(tree, 'Facebook, expand').props.accessibilityState).toEqual({ expanded: false });
+    expect(tree.root.findAll((n) => n.props.accessibilityLabel === 'Request your Facebook data')).toHaveLength(0);
+
+    // Expanding Facebook reveals its controls while Instagram stays expanded.
+    expandMeta(tree, 'Facebook');
+
+    expect(button(tree, 'Facebook, collapse').props.accessibilityState).toEqual({ expanded: true });
+    expect(button(tree, 'Request your Facebook data')).toBeTruthy();
+    expect(button(tree, 'Import your Facebook ZIP')).toBeTruthy();
+    expect(button(tree, 'Instagram, collapse').props.accessibilityState).toEqual({ expanded: true });
+  });
+
+  it('should collapse the Instagram accordion again when its header is tapped twice', () => {
+    const tree = render(<ConnectSources />);
+
+    expandMeta(tree, 'Instagram');
+    expect(button(tree, 'Import your Instagram ZIP')).toBeTruthy();
+
+    act(() => {
+      button(tree, 'Instagram, collapse').props.onPress();
+    });
+
+    expect(tree.root.findAll((n) => n.props.accessibilityLabel === 'Import your Instagram ZIP')).toHaveLength(0);
+    expect(button(tree, 'Instagram, expand').props.accessibilityState).toEqual({ expanded: false });
+  });
+
+  it('should render the reworded "Export your data and import to Dunbar" copy for Instagram and Facebook (collapsed)', () => {
+    const tree = render(<ConnectSources />);
+    const json = JSON.stringify(tree.toJSON());
+
+    // The new copy line lives in the always-visible brand header, so it renders even while the
+    // accordions are collapsed. The em-dash/parenthetical must be preserved verbatim.
+    const copy = 'Export your data and import to Dunbar (Note - Easier on desktop app)';
+    const occurrences = json.split(copy).length - 1;
+
+    expect(occurrences).toBe(2); // once for Instagram, once for Facebook
+    expect(json).not.toContain('Import your data export — message frequency only');
   });
 
   it('should no longer render the X row inside the "Desktop Import" section', () => {
@@ -302,6 +371,8 @@ describe('ConnectSources', () => {
 
   it('should guide the Meta export toward JSON format and the All time date range', () => {
     const tree = render(<ConnectSources />);
+    // The DYI guidance is inside the (collapsed-by-default) Instagram accordion; expand to reveal it.
+    expandMeta(tree, 'Instagram');
     const json = JSON.stringify(tree.toJSON());
 
     expect(json).toContain('JSON');
@@ -310,6 +381,7 @@ describe('ConnectSources', () => {
 
   it('should open the Instagram DYI page when "Request your data" is pressed', () => {
     const tree = render(<ConnectSources />);
+    expandMeta(tree, 'Instagram');
 
     act(() => {
       button(tree, 'Request your Instagram data').props.onPress();
@@ -322,6 +394,7 @@ describe('ConnectSources', () => {
 
   it('should open the Facebook DYI page when "Request your data" is pressed', () => {
     const tree = render(<ConnectSources />);
+    expandMeta(tree, 'Facebook');
 
     act(() => {
       button(tree, 'Request your Facebook data').props.onPress();
@@ -334,6 +407,8 @@ describe('ConnectSources', () => {
 
   it('should invoke the on-phone meta-import picker for the right target when "Import the ZIP" is pressed', () => {
     const tree = render(<ConnectSources />);
+    expandMeta(tree, 'Instagram');
+    expandMeta(tree, 'Facebook');
 
     act(() => {
       button(tree, 'Import your Instagram ZIP').props.onPress();
@@ -508,8 +583,11 @@ describe('ConnectSources', () => {
 
   it('should expose accessible action buttons with roles and labels (a11y)', () => {
     const tree = render(<ConnectSources />);
-    // The calendar provider controls are inside the accordion; expand it so their labels are present.
+    // The calendar provider controls are inside the Calendar accordion, and the Instagram / Facebook
+    // Request/Import controls are inside their brand accordions; expand all so their labels present.
     expandCalendar(tree);
+    expandMeta(tree, 'Instagram');
+    expandMeta(tree, 'Facebook');
 
     for (const label of [
       'Sync your contacts',
