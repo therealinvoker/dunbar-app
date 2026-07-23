@@ -15,6 +15,9 @@ import type { CirclesBoardProps } from './types';
 /** Test / query hook for the board root (used by the native-regression guard test). */
 export const CIRCLES_BOARD_TESTID = 'circles-board';
 
+/** Test / query hook (and `createNodeMock` key) for the horizontal column-scroll row. */
+export const CIRCLES_COLUMN_SCROLL_TESTID = 'circles-column-scroll';
+
 /** Accessible label for the illustrative empty-state SAMPLE card (test/query hook). */
 export const SAMPLE_CARD_LABEL = 'Sample friend card';
 
@@ -90,6 +93,10 @@ export function CirclesBoard({
   // survives column re-ordering / responsive resizes.
   const boardRef = useRef<HTMLDivElement | null>(null);
   const columnListRefs = useRef<Map<CircleKey, HTMLDivElement>>(new Map());
+  // The horizontal column-scroll row. Reused by the ‹ / › edge chevrons to page
+  // one circle column at a time, and read to know when we're at either end (so
+  // the arrows disable — no wrap).
+  const scrollRowRef = useRef<HTMLDivElement | null>(null);
   // The absolutely-positioned SAMPLE-card overlay. We drive its glide with the
   // Web Animations API (see the animation effect below) rather than a CSS
   // `var()`-in-`@keyframes` animation, so we need a handle to the element.
@@ -132,6 +139,11 @@ export function CirclesBoard({
   // returns for any later empty board instead of vanishing forever behind a
   // one-shot "seen" flag (the bug that hid it after the first dismiss).
   const [instructionsDismissed, setInstructionsDismissed] = useState(false);
+  // Whether the column row can scroll further left / right — drives the ‹ / ›
+  // edge chevrons' disabled state so they grey out at the start / end (no wrap).
+  // Both false when the columns all fit (no overflow), so the arrows disable.
+  const [canPageLeft, setCanPageLeft] = useState(false);
+  const [canPageRight, setCanPageRight] = useState(false);
 
   const targetSet = useMemo(() => new Set(moveTargets), [moveTargets]);
   // A drop is allowed iff the destination is a real move target (never the intake
@@ -313,6 +325,49 @@ export function CirclesBoard({
     setOverKey(null);
   }, []);
 
+  // Recompute whether the ‹ / › chevrons can page further. A 1px slack absorbs
+  // sub-pixel rounding at the extremes. No-ops without a real element (the
+  // DOM-less test renderer), leaving both arrows disabled unless a test provides
+  // a scroll-node mock.
+  const updateNavState = useCallback(() => {
+    const el = scrollRowRef.current;
+    if (!el || typeof el.scrollWidth !== 'number' || typeof el.clientWidth !== 'number') return;
+    const maxScroll = el.scrollWidth - el.clientWidth;
+    setCanPageLeft(el.scrollLeft > 1);
+    setCanPageRight(el.scrollLeft < maxScroll - 1);
+  }, []);
+
+  // Page the horizontal column row by ONE circle at a time. The pitch is the live
+  // (responsive) column width + the inter-column gap, measured from the first
+  // rendered column, with the min-width constant as a fallback. Smooth-scrolls
+  // when supported, else jumps.
+  const pageColumns = useCallback((direction: 1 | -1) => {
+    const el = scrollRowRef.current;
+    if (!el) return;
+    const firstCol =
+      typeof el.querySelector === 'function'
+        ? (el.querySelector('.dbc-col') as HTMLElement | null)
+        : null;
+    const colWidth = firstCol?.getBoundingClientRect?.().width ?? SAMPLE_COLUMN_MIN_WIDTH;
+    const pitch = colWidth + SAMPLE_COLUMN_GAP;
+    if (typeof el.scrollBy === 'function') {
+      el.scrollBy({ left: direction * pitch, behavior: 'smooth' });
+    } else {
+      el.scrollLeft += direction * pitch;
+    }
+  }, []);
+
+  // Initialize the chevron enabled/disabled state after layout and keep it in
+  // sync on window resize (column widths are responsive). Live scroll changes are
+  // handled by the row's own `onScroll` (below). Guards `window` for the RN test
+  // env, mirroring the sample-card measurement effect.
+  useEffect(() => {
+    updateNavState();
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    window.addEventListener('resize', updateNavState);
+    return () => window.removeEventListener('resize', updateNavState);
+  }, [updateNavState, order.length]);
+
   return (
     <div
       data-testid={CIRCLES_BOARD_TESTID}
@@ -397,19 +452,27 @@ export function CirclesBoard({
         </button>
       </div>
 
-      <div
-        className="dbc-scroll"
-        style={{
-          flex: 1,
-          display: 'flex',
-          flexDirection: 'row',
-          gap: 14,
-          padding: '8px 20px 20px',
-          overflowX: 'auto',
-          alignItems: 'stretch',
-          boxSizing: 'border-box',
-        }}>
-        {order.map((key) => {
+      {/* Column-scroll area wrapper: a relative box so the ‹ / › edge chevrons can
+          be pinned, vertically centered, to its left/right edges over the columns
+          (like the sample overlay). `minHeight: 0` lets the inner scroll row size
+          correctly inside the flex column. */}
+      <div style={{ position: 'relative', flex: 1, display: 'flex', minHeight: 0 }}>
+        <div
+          className="dbc-scroll"
+          data-testid={CIRCLES_COLUMN_SCROLL_TESTID}
+          ref={scrollRowRef}
+          onScroll={updateNavState}
+          style={{
+            flex: 1,
+            display: 'flex',
+            flexDirection: 'row',
+            gap: 14,
+            padding: '8px 20px 20px',
+            overflowX: 'auto',
+            alignItems: 'stretch',
+            boxSizing: 'border-box',
+          }}>
+          {order.map((key) => {
           const view = circleColors[key];
           const label = view?.label ?? key;
           const color = view?.color ?? c.faint;
@@ -567,7 +630,26 @@ export function CirclesBoard({
               </div>
             </section>
           );
-        })}
+          })}
+        </div>
+
+        {/* Edge chevrons that page the columns one circle at a time. Pinned to the
+            left/right edges of the scroll area and vertically centered (mid-height),
+            overlaying the columns. Each disables (greys out, stops intercepting
+            pointer events) at its end so there's no wrap, and they never obstruct
+            more than their small footprint of the columns' drop targets. */}
+        <ChevronNav
+          direction="prev"
+          colors={c}
+          disabled={!canPageLeft}
+          onClick={() => pageColumns(-1)}
+        />
+        <ChevronNav
+          direction="next"
+          colors={c}
+          disabled={!canPageRight}
+          onClick={() => pageColumns(1)}
+        />
       </div>
 
       {/* Empty board (no real contacts): a single illustrative SAMPLE friend card
@@ -1075,6 +1157,65 @@ function SampleInstructions({
         </button>
       </div>
     </div>
+  );
+}
+
+/**
+ * A single circular edge chevron that pages the column row to the previous
+ * (`prev`, ‹, left edge) or next (`next`, ›, right edge) circle. Absolutely
+ * pinned to its edge and vertically centered over the columns. Themed from
+ * tokens (surface fill, strong border, subtle shadow) with an accessible label.
+ * When `disabled` (at that end — no wrap) it greys out and stops intercepting
+ * pointer events, so it never blocks a drop onto the edge column.
+ */
+function ChevronNav({
+  direction,
+  colors: c,
+  disabled,
+  onClick,
+}: {
+  direction: 'prev' | 'next';
+  colors: CirclesBoardProps['colors'];
+  disabled: boolean;
+  onClick: () => void;
+}) {
+  const isPrev = direction === 'prev';
+  return (
+    <button
+      type="button"
+      aria-label={isPrev ? 'Previous circle' : 'Next circle'}
+      aria-disabled={disabled}
+      disabled={disabled}
+      onClick={onClick}
+      style={{
+        position: 'absolute',
+        top: '50%',
+        transform: 'translateY(-50%)',
+        // Nudged just inside the scroll area's horizontal padding.
+        ...(isPrev ? { left: 10 } : { right: 10 }),
+        width: 36,
+        height: 36,
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        borderRadius: 999,
+        border: `1px solid ${c.borderStrong}`,
+        background: c.surface,
+        color: c.ink,
+        fontSize: 20,
+        lineHeight: '20px',
+        fontWeight: 700,
+        boxShadow: '0 3px 10px rgba(0,0,0,0.18)',
+        // Above the columns; disabled arrows also drop out of pointer events so
+        // they can't sit on top of an edge column's drop target.
+        zIndex: 6,
+        opacity: disabled ? 0.35 : 1,
+        pointerEvents: disabled ? 'none' : 'auto',
+        cursor: disabled ? 'default' : 'pointer',
+        boxSizing: 'border-box',
+      }}>
+      <span aria-hidden="true">{isPrev ? '‹' : '›'}</span>
+    </button>
   );
 }
 

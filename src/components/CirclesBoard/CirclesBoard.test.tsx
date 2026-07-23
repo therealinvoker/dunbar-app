@@ -1,4 +1,5 @@
 /// <reference types="jest" />
+import type { ReactElement } from 'react';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
 import { BrightColors, BrightDarkColors, type Palette } from '@/constants/theme';
@@ -8,6 +9,7 @@ import { CirclesBoard as CirclesBoardNative } from './CirclesBoard';
 import {
   CirclesBoard as CirclesBoardWeb,
   CIRCLES_BOARD_TESTID,
+  CIRCLES_COLUMN_SCROLL_TESTID,
   resolveSampleTravel,
   SAMPLE_CARD_LABEL,
   SAMPLE_TRAVEL_FALLBACK,
@@ -569,6 +571,45 @@ describe('CirclesBoard (web)', () => {
     const instructions = byAria(tree, 'How to move contacts between circles');
 
     expect(instructions).toHaveLength(0);
+  });
+
+  it('should render Previous/Next circle chevrons that page the column row one circle at a time', () => {
+    // Feed the column-scroll node a mock so it reports overflow (scrollWidth >
+    // clientWidth) at the start (scrollLeft 0) — Next enabled, Previous disabled —
+    // and can record the `scrollBy` paging call.
+    const scrollMock = {
+      scrollBy: jest.fn(),
+      scrollLeft: 0,
+      clientWidth: 500,
+      scrollWidth: 1500,
+      querySelector: () => ({ getBoundingClientRect: () => ({ width: 300 }) }),
+    };
+    const createNodeMock = (el: ReactElement) =>
+      (el.props as { 'data-testid'?: string })['data-testid'] === CIRCLES_COLUMN_SCROLL_TESTID
+        ? scrollMock
+        : null;
+
+    let tree!: TestRenderer.ReactTestRenderer;
+    act(() => {
+      tree = TestRenderer.create(<CirclesBoardWeb {...makeProps()} />, { createNodeMock });
+    });
+
+    const prev = byAria(tree, 'Previous circle')[0];
+    const next = byAria(tree, 'Next circle')[0];
+
+    // Both chevrons render with their a11y labels; at the start Next is active and
+    // Previous is disabled (no wrap).
+    expect(prev).toBeDefined();
+    expect(next).toBeDefined();
+    expect(next.props.disabled).toBe(false);
+    expect(prev.props.disabled).toBe(true);
+
+    act(() => {
+      next.props.onClick();
+    });
+
+    // Advances exactly one column pitch: measured column width (300) + gap (14).
+    expect(scrollMock.scrollBy).toHaveBeenCalledWith({ left: 314, behavior: 'smooth' });
   });
 
   it('should NOT render the SAMPLE card when the board has real people', () => {
