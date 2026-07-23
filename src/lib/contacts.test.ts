@@ -1,5 +1,6 @@
 /// <reference types="jest" />
 import { deviceBirthdayToEntry, deviceContactToImportEntry, formatDeviceAddress } from './contacts';
+import { contactReimportUpdates } from '@/data/repository';
 
 // `deviceContactToImportEntry` is pure, but the module imports expo-contacts /
 // expo-calendar (no native bindings under Jest) and the repository (which opens
@@ -189,6 +190,45 @@ describe('deviceContactToImportEntry', () => {
     const { mailingAddress } = entry ?? {};
 
     expect(mailingAddress).toBeUndefined();
+  });
+});
+
+// End-to-end guard for the reported "re-imported and STILL no photo" case: the
+// device mapper (now with the rawImage fallback) feeds `contactReimportUpdates`,
+// which is what `bulkAddPeople` runs for a person that ALREADY exists in the db.
+// Proves the photo is backfilled onto an existing row (not just set on insert),
+// while the no-clobber rules still hold.
+describe('device-contact photo backfill on re-import (rawImage → existing person)', () => {
+  it('should backfill an empty existing photo from a rawImage-only device card', () => {
+    const entry = deviceContactToImportEntry(
+      contact({
+        name: 'Daniel Silverstein',
+        imageAvailable: true,
+        image: undefined, // no thumbnail — the pre-fix bug left this dropped
+        rawImage: { uri: 'file:///Caches/full.png' },
+      }),
+    );
+
+    // Existing person imported before the fix: row has no photo yet.
+    const updates = contactReimportUpdates(
+      { photoUri: null, contactNote: null },
+      { photoUri: entry?.photoUri },
+    );
+
+    expect(updates).toEqual({ photoUri: 'file:///Caches/full.png' });
+  });
+
+  it('should not clobber a real existing photo when the device card has none', () => {
+    const entry = deviceContactToImportEntry(
+      contact({ name: 'Daniel Silverstein', imageAvailable: false }),
+    );
+
+    const updates = contactReimportUpdates(
+      { photoUri: 'file:///contact-avatars/daniel.jpg', contactNote: null },
+      { photoUri: entry?.photoUri },
+    );
+
+    expect(updates).toEqual({});
   });
 });
 
