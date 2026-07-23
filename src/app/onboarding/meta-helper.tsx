@@ -33,7 +33,7 @@ export default function MetaHelper() {
 
   const steps = [
     `In ${copy.app}, go to Settings → Accounts Center → Your information and permissions → Download your information.`,
-    `Choose the JSON format, then select Messages${copy.extra}.`,
+    `Choose the JSON format (not HTML) and set the date range to “All time”, then select Messages${copy.extra}. All time gives Dunbar your full history and accurate last-contact dates.`,
     "Meta emails you when the file is ready — usually minutes, sometimes a day or two.",
     'Save the .zip to Files, then come back and pick it below.',
   ];
