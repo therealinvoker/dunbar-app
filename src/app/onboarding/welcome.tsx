@@ -24,9 +24,15 @@ export default function Welcome() {
   return (
     <Screen contentStyle={styles.content}>
       <View style={styles.top}>
-        <Animated.View entering={FadeInDown.duration(700).delay(200)}>
-          <Eyebrow style={styles.brand}>● Dunbar</Eyebrow>
-        </Animated.View>
+        {/* DESKTOP WEB ONLY: hide the "● Dunbar" wordmark. The Electron desktop shell (web build)
+            already anchors the brand in its left-nav chrome, so this on-screen wordmark is a
+            redundant second "● Dunbar". Native (iOS/Android) has no such chrome, so the phone keeps
+            the wordmark exactly as-is — this is gated on `Platform.OS === 'web'`. */}
+        {Platform.OS !== 'web' && (
+          <Animated.View entering={FadeInDown.duration(700).delay(200)}>
+            <Eyebrow style={styles.brand}>● Dunbar</Eyebrow>
+          </Animated.View>
+        )}
         <Animated.View entering={FadeInDown.duration(850).delay(450)}>
           <Display style={styles.headline}>Keep the people who matter, close.</Display>
         </Animated.View>

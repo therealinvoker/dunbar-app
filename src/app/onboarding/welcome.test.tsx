@@ -148,3 +148,27 @@ describe('Welcome desktop padding', () => {
     expect(style.paddingBottom).toBe(40);
   });
 });
+
+// The "● Dunbar" wordmark is redundant on the Electron desktop (web build), whose left-nav chrome
+// already anchors the brand. It's hidden on web and kept on native — see welcome.tsx's Platform gate.
+describe('Welcome brand wordmark', () => {
+  afterEach(() => {
+    setPlatform('ios');
+  });
+
+  it('should keep the "● Dunbar" wordmark on native phones', () => {
+    setPlatform('ios');
+
+    const wordmark = hasText(render(), '● Dunbar');
+
+    expect(wordmark).toBe(true);
+  });
+
+  it('should hide the redundant "● Dunbar" wordmark on desktop web (left-nav chrome owns the brand)', () => {
+    setPlatform('web');
+
+    const wordmark = hasText(render(), '● Dunbar');
+
+    expect(wordmark).toBe(false);
+  });
+});
