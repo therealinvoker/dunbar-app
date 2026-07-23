@@ -29,21 +29,34 @@ describe('routeForNotificationResponse', () => {
     expect(route).toBe('/(tabs)/circles');
   });
 
-  it('should route a tapped grouped birthday reminder to Insights ▸ Birthdays', () => {
+  it('should route a tapped grouped birthday reminder to the Today tab', () => {
     const route = routeForNotificationResponse({
       notification: { request: { identifier: groupedBirthdayNotificationId('2026-03-05') } },
     });
 
     expect(route).toBe(BIRTHDAYS_TAP_ROUTE);
-    expect(route).toBe('/(tabs)/insights');
+    expect(route).toBe('/(tabs)/today');
   });
 
-  it('should route a legacy per-person birthday reminder to Insights ▸ Birthdays too', () => {
+  it('should route a legacy per-person birthday reminder to the Today tab too', () => {
     const route = routeForNotificationResponse({
       notification: { request: { identifier: birthdayNotificationId('contact_42') } },
     });
 
     expect(route).toBe(BIRTHDAYS_TAP_ROUTE);
+  });
+
+  it('should deep-link a birthday reminder carrying a focusPerson to that Today card', () => {
+    const route = routeForNotificationResponse({
+      notification: {
+        request: {
+          identifier: groupedBirthdayNotificationId('2026-03-05'),
+          content: { data: { focusPerson: 'contact_42' } },
+        },
+      },
+    });
+
+    expect(route).toBe('/(tabs)/today?focusPerson=contact_42');
   });
 
   it('should return null when there is no response', () => {

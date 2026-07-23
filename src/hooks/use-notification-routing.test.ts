@@ -76,6 +76,29 @@ describe('useNotificationRouting', () => {
     expect(mockClearLast).toHaveBeenCalledTimes(1);
   });
 
+  it('should route a cold-start birthday reminder to the Today tab', () => {
+    mockLastResponse = tap('dunbar-birthdays-2026-03-05');
+
+    act(() => {
+      create(createElement(Host, { ready: true }));
+    });
+
+    expect(mockNavigate).toHaveBeenCalledWith('/(tabs)/today');
+    expect(mockClearLast).toHaveBeenCalledTimes(1);
+  });
+
+  it('should deep-link a birthday reminder carrying a focusPerson to that Today card (foreground)', () => {
+    act(() => {
+      create(createElement(Host, { ready: true }));
+    });
+
+    act(() => {
+      mockListener?.(tap('dunbar-birthdays-2026-03-05', { focusPerson: 'contact_42' }));
+    });
+
+    expect(mockNavigate).toHaveBeenCalledWith('/(tabs)/today?focusPerson=contact_42');
+  });
+
   it('should deep-link a cold-start nudge carrying a focusPerson payload to that Today card', () => {
     mockLastResponse = tap('dunbar-daily-nudge', { focusPerson: 'contact_92' });
 
