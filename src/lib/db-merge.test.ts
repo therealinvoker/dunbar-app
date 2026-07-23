@@ -1,0 +1,435 @@
+import type { CircleKey } from '@/constants/theme';
+import type {
+  CircleRow,
+  PersonRow,
+  SettingRow,
+  SuppressedIdentityRow,
+  TouchpointRow,
+} from '@/data/schema';
+import {
+  type CircleResolution,
+  type DbSnapshot,
+  mergeDatabases,
+  NOTE_MERGE_SEPARATOR,
+} from './db-merge';
+
+// The merge engine reuses pure identity/merge primitives from the repository, which imports the
+// SQLite-backed db at load time (no native binding under Jest). The primitives never touch the db,
+// so stub it to the web/no-db shape — matching the pattern in repository.test.ts. Hoisted above the
+// imports by babel so it's in place before the module graph loads.
+jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
+
+const NOW = 1_700_000_000_000;
+const DAY = 24 * 60 * 60 * 1000;
+
+function person(over: Partial<PersonRow> = {}): PersonRow {
+  return {
+    id: 'p1',
+    name: 'Test Person',
+    initials: 'TP',
+    circle: 'friends' as CircleKey,
+    cadence: 'Weekly',
+    channelLabel: '',
+    email: null,
+    phone: null,
+    photoUri: null,
+    emailCount: 0,
+    messageCount: 0,
+    inContacts: 0,
+    score: 0,
+    circleLocked: 0,
+    lastContactAt: NOW,
+    contactAnchorReal: 0,
+    anchorPhaseZero: 0,
+    note: null,
+    noteTone: null,
+    contactNote: null,
+    mailingAddress: null,
+    birthdayMonth: null,
+    birthdayDay: null,
+    birthdayYear: null,
+    snoozedUntil: null,
+    repsTexts: 0,
+    repsCalls: 0,
+    repsInPerson: 0,
+    source: 'manual',
+    hidden: 0,
+    createdAt: NOW - 30 * DAY,
+    enteredNewAt: null,
+    infoUpdatedAt: null,
+    ...over,
+  };
+}
+
+function touchpoint(over: Partial<TouchpointRow> = {}): TouchpointRow {
+  return {
+    id: 't1',
+    personId: 'p1',
+    kind: 'Texted',
+    channel: null,
+    detail: '',
+    occurredAt: NOW,
+    source: 'manual',
+    location: null,
+    title: null,
+    description: null,
+    ...over,
+  };
+}
+
+function suppressed(over: Partial<SuppressedIdentityRow> = {}): SuppressedIdentityRow {
+  return { key: 'email:x@y.com', kind: 'email', createdAt: NOW, ...over };
+}
+
+function circleRow(over: Partial<CircleRow> = {}): CircleRow {
+  return {
+    key: 'friends',
+    label: 'Friends',
+    shortLabel: 'Fr',
+    position: 2,
+    color: null,
+    tint: null,
+    cadenceDays: 30,
+    softLimit: null,
+    isBuiltin: 1,
+    isTerminal: 0,
+    createdAt: NOW,
+    ...over,
+  };
+}
+
+function setting(over: Partial<SettingRow> = {}): SettingRow {
+  return { key: 'k', value: 'v', ...over };
+}
+
+function snapshot(over: Partial<DbSnapshot> = {}): DbSnapshot {
+  return {
+    people: [],
+    suppressed: [],
+    touchpoints: [],
+    circles: [],
+    settings: [],
+    ...over,
+  };
+}
+
+describe('mergeDatabases — union & dedupe', () => {
+  it('should union people that exist on only one side', () => {
+    const local = snapshot({ people: [person({ id: 'a', email: 'a@x.com' })] });
+    const remote = snapshot({ people: [person({ id: 'b', email: 'b@x.com' })] });
+
+    const result = mergeDatabases(local, remote);
+
+    const ids = result.merged.people.map((p) => p.id).sort();
+
+    expect(ids).toEqual(['a', 'b']);
+    expect(result.stats.peopleAdded).toBe(2);
+    expect(result.stats.peopleDeduped).toBe(0);
+  });
+
+  it('should count only REMOTE-only people as imported (not local-only) for the summary', () => {
+    // a = both sides (enriched), b = local-only (already here), c & d = remote-only (new imports).
+    const local = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com' }), person({ id: 'b', email: 'b@x.com' })],
+    });
+    const remote = snapshot({
+      people: [
+        person({ id: 'a', email: 'a@x.com' }),
+        person({ id: 'c', email: 'c@x.com' }),
+        person({ id: 'd', email: 'd@x.com' }),
+      ],
+    });
+
+    const result = mergeDatabases(local, remote);
+
+    expect(result.stats.peopleImported).toBe(2); // c + d, NOT the local-only b
+    expect(result.stats.peopleDeduped).toBe(1); // a, enriched from both sides
+    expect(result.stats.peopleAdded).toBe(3); // b + c + d (one-sided groups, either direction)
+  });
+
+  it('should report zero imported when the remote adds no new people', () => {
+    const local = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com' }), person({ id: 'b', email: 'b@x.com' })],
+    });
+    const remote = snapshot({ people: [person({ id: 'a', email: 'a@x.com' })] });
+
+    const result = mergeDatabases(local, remote);
+
+    expect(result.stats.peopleImported).toBe(0);
+    expect(result.stats.peopleDeduped).toBe(1);
+  });
+
+  it('should dedupe the same person by shared email, never creating a duplicate', () => {
+    const local = snapshot({ people: [person({ id: 'a1', email: 'sam@x.com', name: 'Sam' })] });
+    const remote = snapshot({ people: [person({ id: 'a2', email: 'SAM@x.com', name: 'Sam Rivera' })] });
+
+    const result = mergeDatabases(local, remote);
+
+    expect(result.merged.people).toHaveLength(1);
+    expect(result.stats.peopleDeduped).toBe(1);
+    // Most complete name is kept.
+    expect(result.merged.people[0].name).toBe('Sam Rivera');
+  });
+
+  it('should dedupe by shared phone key across country-code differences', () => {
+    const local = snapshot({ people: [person({ id: 'a', phone: '+1 604 239 5733' })] });
+    const remote = snapshot({ people: [person({ id: 'b', phone: '6042395733' })] });
+
+    const result = mergeDatabases(local, remote);
+
+    expect(result.merged.people).toHaveLength(1);
+  });
+
+  it('should dedupe by matching deterministic id even with no phone/email', () => {
+    const local = snapshot({ people: [person({ id: 'imp_sam', name: 'Sam' })] });
+    const remote = snapshot({ people: [person({ id: 'imp_sam', name: 'Sam' })] });
+
+    const result = mergeDatabases(local, remote);
+
+    expect(result.merged.people).toHaveLength(1);
+  });
+
+  it('should keep two different same-name people with no strong key apart', () => {
+    const local = snapshot({ people: [person({ id: 'a', name: 'John Smith' })] });
+    const remote = snapshot({ people: [person({ id: 'b', name: 'John Smith' })] });
+
+    const result = mergeDatabases(local, remote);
+
+    expect(result.merged.people).toHaveLength(2);
+  });
+});
+
+describe('mergeDatabases — field merge precedence', () => {
+  it('should take the max message count and backfill empty contact fields', () => {
+    const local = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', messageCount: 3, phone: null, mailingAddress: null })],
+    });
+    const remote = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', messageCount: 9, phone: '+15551230000', mailingAddress: '1 Main St' })],
+    });
+
+    const merged = mergeDatabases(local, remote).merged.people[0];
+
+    expect(merged.messageCount).toBe(9);
+    expect(merged.phone).toBe('+15551230000');
+    expect(merged.mailingAddress).toBe('1 Main St');
+  });
+
+  it('should keep the newest REAL contact anchor and never demote real to placeholder', () => {
+    const older = NOW - 10 * DAY;
+    const newer = NOW - 2 * DAY;
+    const local = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', lastContactAt: newer, contactAnchorReal: 1 })],
+    });
+    const remote = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', lastContactAt: NOW, contactAnchorReal: 0 })],
+    });
+
+    const merged = mergeDatabases(local, remote).merged.people[0];
+
+    expect(merged.contactAnchorReal).toBe(1);
+    expect(merged.lastContactAt).toBe(newer);
+    expect(merged.lastContactAt).not.toBe(older);
+  });
+
+  it('should prefer the fresher side when both have a different single-valued field', () => {
+    const local = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', mailingAddress: 'Old Rd', infoUpdatedAt: NOW - 5 * DAY })],
+    });
+    const remote = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', mailingAddress: 'New Ave', infoUpdatedAt: NOW })],
+    });
+
+    const merged = mergeDatabases(local, remote).merged.people[0];
+
+    expect(merged.mailingAddress).toBe('New Ave');
+  });
+
+  it('should preserve BOTH notes by concatenation when both differ, and count it', () => {
+    const local = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', contactNote: 'Local note', infoUpdatedAt: NOW - 5 * DAY })],
+    });
+    const remote = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', contactNote: 'Remote note', infoUpdatedAt: NOW })],
+    });
+
+    const result = mergeDatabases(local, remote);
+    const merged = result.merged.people[0];
+
+    expect(merged.contactNote).toBe(`Remote note${NOTE_MERGE_SEPARATOR}Local note`);
+    expect(result.stats.notesConcatenated).toBe(1);
+  });
+
+  it('should keep a single note without concatenation when only one side has it', () => {
+    const local = snapshot({ people: [person({ id: 'a', email: 'a@x.com', contactNote: 'Only note' })] });
+    const remote = snapshot({ people: [person({ id: 'a', email: 'a@x.com', contactNote: null })] });
+
+    const result = mergeDatabases(local, remote);
+
+    expect(result.merged.people[0].contactNote).toBe('Only note');
+    expect(result.stats.notesConcatenated).toBe(0);
+  });
+});
+
+describe('mergeDatabases — suppression union (ignore deleted)', () => {
+  it('should union both suppression lists', () => {
+    const local = snapshot({ suppressed: [suppressed({ key: 'email:a@x.com' })] });
+    const remote = snapshot({ suppressed: [suppressed({ key: 'phone:5551230000', kind: 'phone' })] });
+
+    const result = mergeDatabases(local, remote);
+    const keys = result.merged.suppressed.map((s) => s.key).sort();
+
+    expect(keys).toEqual(['email:a@x.com', 'phone:5551230000']);
+  });
+
+  it('should hide anyone deleted on EITHER device after the merge', () => {
+    // Local kept this person; remote had deleted them (in its suppression list).
+    const local = snapshot({ people: [person({ id: 'a', email: 'gone@x.com', hidden: 0 })] });
+    const remote = snapshot({ suppressed: [suppressed({ key: 'email:gone@x.com' })] });
+
+    const merged = mergeDatabases(local, remote).merged.people[0];
+
+    expect(merged.hidden).toBe(1);
+  });
+});
+
+describe('mergeDatabases — circle conflict detection & resolution', () => {
+  const twoSides = (localCircle: CircleKey, remoteCircle: CircleKey, over: Partial<PersonRow> = {}) => ({
+    local: snapshot({ people: [person({ id: 'a', email: 'a@x.com', circle: localCircle, ...over })] }),
+    remote: snapshot({ people: [person({ id: 'a', email: 'a@x.com', circle: remoteCircle, ...over })] }),
+  });
+
+  it('should NOT flag a conflict when circles agree', () => {
+    const { local, remote } = twoSides('friends', 'friends');
+
+    const result = mergeDatabases(local, remote);
+
+    expect(result.conflicts).toHaveLength(0);
+  });
+
+  it('should flag a conflict when the same person is in different circles', () => {
+    const { local, remote } = twoSides('close', 'network');
+
+    const result = mergeDatabases(local, remote);
+
+    expect(result.conflicts).toHaveLength(1);
+    const [c] = result.conflicts;
+
+    expect(c.localCircle).toBe('close');
+    expect(c.remoteCircle).toBe('network');
+    expect(c.suggested).toBeNull();
+  });
+
+  it('should auto-resolve to the locked side without asking', () => {
+    const local = snapshot({ people: [person({ id: 'a', email: 'a@x.com', circle: 'close', circleLocked: 1 })] });
+    const remote = snapshot({ people: [person({ id: 'a', email: 'a@x.com', circle: 'network', circleLocked: 0 })] });
+
+    const result = mergeDatabases(local, remote);
+
+    expect(result.conflicts).toHaveLength(0);
+    expect(result.autoResolved).toHaveLength(1);
+    expect(result.merged.people[0].circle).toBe('close');
+    expect(result.merged.people[0].circleLocked).toBe(1);
+  });
+
+  it('should apply a user resolution and pin the chosen circle', () => {
+    const { local, remote } = twoSides('close', 'network');
+    const first = mergeDatabases(local, remote);
+    const resolution: CircleResolution = { [first.conflicts[0].key]: 'remote' };
+
+    const result = mergeDatabases(local, remote, resolution);
+
+    expect(result.conflicts).toHaveLength(0);
+    expect(result.merged.people[0].circle).toBe('network');
+    expect(result.merged.people[0].circleLocked).toBe(1);
+  });
+
+  it('should surface a both-locked conflict and fall back to the innermost until resolved', () => {
+    const local = snapshot({ people: [person({ id: 'a', email: 'a@x.com', circle: 'network', circleLocked: 1 })] });
+    const remote = snapshot({ people: [person({ id: 'a', email: 'a@x.com', circle: 'close', circleLocked: 1 })] });
+
+    const result = mergeDatabases(local, remote);
+
+    expect(result.conflicts).toHaveLength(1);
+    expect(result.conflicts[0].locked).toBe('both');
+    // Innermost (close) wins the interim fallback so we never demote a pinned person.
+    expect(result.merged.people[0].circle).toBe('close');
+  });
+});
+
+describe('mergeDatabases — touchpoints, circles, settings, convergence', () => {
+  it('should union touchpoints and re-point them to the survivor id', () => {
+    const local = snapshot({
+      people: [person({ id: 'a1', email: 'a@x.com' })],
+      touchpoints: [touchpoint({ id: 't-local', personId: 'a1' })],
+    });
+    const remote = snapshot({
+      people: [person({ id: 'a2', email: 'a@x.com' })],
+      touchpoints: [touchpoint({ id: 't-remote', personId: 'a2' })],
+    });
+
+    const result = mergeDatabases(local, remote);
+    const survivorId = result.merged.people[0].id;
+    const personIds = new Set(result.merged.touchpoints.map((t) => t.personId));
+
+    expect(result.merged.touchpoints).toHaveLength(2);
+    expect([...personIds]).toEqual([survivorId]);
+  });
+
+  it('should union circles and settings, preferring local on a key clash', () => {
+    const local = snapshot({
+      circles: [circleRow({ key: 'friends', label: 'Amigos' })],
+      settings: [setting({ key: 'theme', value: 'dark' })],
+    });
+    const remote = snapshot({
+      circles: [circleRow({ key: 'work', label: 'Work' }), circleRow({ key: 'friends', label: 'Friends' })],
+      settings: [setting({ key: 'theme', value: 'light' }), setting({ key: 'hour', value: '9' })],
+    });
+
+    const result = mergeDatabases(local, remote);
+    const circleByKey = Object.fromEntries(result.merged.circles.map((c) => [c.key, c.label]));
+    const settingByKey = Object.fromEntries(result.merged.settings.map((s) => [s.key, s.value]));
+
+    expect(circleByKey).toEqual({ friends: 'Amigos', work: 'Work' });
+    expect(settingByKey).toEqual({ theme: 'dark', hour: '9' });
+  });
+
+  it('should converge the passive peer with no re-prompt after the merger pinned a circle', () => {
+    // The merger resolved a close/network conflict to `network` (now pinned). The passive peer still
+    // holds its OLD unlocked `close`. Re-merging the peer's old local against the merger's pinned union
+    // must land on `network` with ZERO open conflicts — the closed-loop second hop.
+    const peerOld = snapshot({ people: [person({ id: 'a', email: 'a@x.com', circle: 'close', circleLocked: 0 })] });
+    const mergerUnion = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', circle: 'network', circleLocked: 1 })],
+    });
+
+    const converged = mergeDatabases(peerOld, mergerUnion);
+
+    expect(converged.conflicts).toHaveLength(0);
+    expect(converged.merged.people[0].circle).toBe('network');
+    expect(converged.merged.people[0].circleLocked).toBe(1);
+  });
+
+  it('should be idempotent and order-independent (convergence)', () => {
+    const local = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', circle: 'close' }), person({ id: 'b', phone: '+15550001111' })],
+      suppressed: [suppressed({ key: 'email:gone@x.com' })],
+    });
+    const remote = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', circle: 'close' }), person({ id: 'c', email: 'c@x.com' })],
+    });
+
+    const ab = mergeDatabases(local, remote);
+    const ba = mergeDatabases(remote, local);
+
+    const sortIds = (s: DbSnapshot) => s.people.map((p) => p.id).sort();
+
+    // Same set of people regardless of which side initiates.
+    expect(sortIds(ab.merged)).toEqual(sortIds(ba.merged));
+    // Re-merging the merged result with either input changes nothing (idempotent).
+    const again = mergeDatabases(ab.merged, remote);
+
+    expect(sortIds(again.merged)).toEqual(sortIds(ab.merged));
+    expect(again.conflicts).toHaveLength(0);
+  });
+});

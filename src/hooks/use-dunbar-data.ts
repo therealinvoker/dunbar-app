@@ -12,6 +12,7 @@ import {
   listBirthdayPeople,
   listCalendarMeetups,
   listDrifting,
+  listImportEvents,
   listInfoRequests,
   listInteractionsByYearData,
   listNewFriends,
@@ -25,7 +26,7 @@ import {
 } from '@/data/repository';
 import { getConnectionOverlap } from '@/data/connection-insights';
 import { getVersion, subscribe } from '@/data/store';
-import type { PlaceCoordRow } from '@/data/schema';
+import type { ImportEventRow, PlaceCoordRow } from '@/data/schema';
 import type { InfoRequest, NewFriend, Person } from '@/data/types';
 import {
   selectUpcomingBirthdayContacts,
@@ -258,6 +259,16 @@ export function useUpcomingBirthdays(withinDays = 30, limit = 8): UpcomingBirthd
     NO_UPCOMING_BIRTHDAYS,
     [withinDays, limit],
   );
+}
+
+const NO_IMPORT_EVENTS: ImportEventRow[] = [];
+/**
+ * Past import events (most-recent-first) for the Settings ▸ Import history
+ * section, reactive so a fresh import surfaces in the log without a manual
+ * refresh. Empty on web / no-database.
+ */
+export function useImportEvents(): ImportEventRow[] {
+  return useDbValue(listImportEvents, NO_IMPORT_EVENTS);
 }
 
 const NO_MEETUPS: Meetup[] = [];

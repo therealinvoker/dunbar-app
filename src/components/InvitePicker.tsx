@@ -17,6 +17,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Avatar } from '@/components/Avatar';
+import { SidePanel } from '@/components/SidePanel';
 import { Body, Eyebrow, Muted, Title } from '@/components/Text';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
 import { recordInviteSent } from '@/data/repository';
@@ -189,125 +190,139 @@ export function InvitePicker({ visible, onClose }: Props) {
     [choosing, launch],
   );
 
-  return (
-    <Modal visible={visible} animationType="slide" onRequestClose={close}>
-      <View style={[styles.root, { paddingTop: insets.top + Spacing.md }]}>
-        <View style={styles.header}>
-          <View style={styles.headerText}>
-            <Eyebrow>Invite a friend</Eyebrow>
-            <Title style={styles.headerTitle}>Who came to mind?</Title>
-          </View>
-          <Pressable
-            onPress={close}
-            hitSlop={10}
-            accessibilityRole="button"
-            accessibilityLabel="Close">
-            <Text style={styles.close}>✕</Text>
-          </Pressable>
+  const content = (
+    <View style={[styles.root, { paddingTop: insets.top + Spacing.md }]}>
+      <View style={styles.header}>
+        <View style={styles.headerText}>
+          <Eyebrow>Invite a friend</Eyebrow>
+          <Title style={styles.headerTitle}>Who came to mind?</Title>
         </View>
-
-        <View style={styles.searchWrap}>
-          <View style={styles.search}>
-            <Text style={styles.searchIcon}>⌕</Text>
-            <TextInput
-              value={query}
-              onChangeText={setQuery}
-              placeholder="Search your people"
-              placeholderTextColor={styles.searchPlaceholder.color}
-              autoCapitalize="none"
-              autoCorrect={false}
-              returnKeyType="search"
-              style={styles.searchInput}
-            />
-            {query.length > 0 ? (
-              <Pressable
-                onPress={() => setQuery('')}
-                hitSlop={10}
-                accessibilityRole="button"
-                accessibilityLabel="Clear search">
-                <Text style={styles.searchClear}>✕</Text>
-              </Pressable>
-            ) : null}
-          </View>
-        </View>
-
         <Pressable
-          onPress={copyInviteLink}
+          onPress={close}
+          hitSlop={10}
           accessibilityRole="button"
-          accessibilityLabel={copied ? 'Invite link copied' : 'Copy invite link'}
-          style={styles.copyLink}>
-          <Text style={styles.copyLinkIcon}>⧉</Text>
-          <View style={styles.copyLinkText}>
-            <Title style={styles.copyLinkTitle}>
-              {copied ? 'Copied ✓' : 'Copy invite link'}
-            </Title>
-            <Muted style={styles.copyLinkSub}>Paste it anywhere to share Dunbar</Muted>
-          </View>
+          accessibilityLabel="Close">
+          <Text style={styles.close}>✕</Text>
         </Pressable>
+      </View>
 
-        <FlatList
-          data={results}
-          keyExtractor={keyOf}
-          renderItem={renderRow}
-          getItemLayout={getRowLayout}
-          initialNumToRender={12}
-          maxToRenderPerBatch={12}
-          windowSize={9}
-          removeClippedSubviews
-          keyboardShouldPersistTaps="handled"
-          keyboardDismissMode="on-drag"
-          showsVerticalScrollIndicator={false}
-          contentContainerStyle={[
-            styles.listContent,
-            { paddingBottom: Spacing.xxl + insets.bottom },
-          ]}
-          ListEmptyComponent={
-            <Muted style={styles.empty}>
-              {q ? `No matches for “${query.trim()}”.` : 'No people yet.'}
-            </Muted>
-          }
-        />
-
-        {/* Channel chooser for friends reachable by both text and email. Rendered
-            inline (not a nested Modal) to avoid nested-modal quirks. */}
-        {choosing ? (
-          <View style={styles.overlay}>
+      <View style={styles.searchWrap}>
+        <View style={styles.search}>
+          <Text style={styles.searchIcon}>⌕</Text>
+          <TextInput
+            value={query}
+            onChangeText={setQuery}
+            placeholder="Search your people"
+            placeholderTextColor={styles.searchPlaceholder.color}
+            autoCapitalize="none"
+            autoCorrect={false}
+            returnKeyType="search"
+            style={styles.searchInput}
+          />
+          {query.length > 0 ? (
             <Pressable
-              style={StyleSheet.absoluteFill}
-              onPress={() => setChoosing(null)}
+              onPress={() => setQuery('')}
+              hitSlop={10}
               accessibilityRole="button"
-              accessibilityLabel="Dismiss"
-            />
-            <View style={[styles.sheetWrap, { paddingBottom: Spacing.md + insets.bottom }]}>
-              <View style={styles.sheet}>
-                <Title style={styles.sheetHeading}>{`Invite ${displayName(choosing.name)} by…`}</Title>
-                <Pressable style={styles.sheetOption} onPress={() => chooseChannel('text')}>
-                  <Title style={styles.sheetOptionText}>Text</Title>
-                  {choosing.phone ? (
-                    <Muted style={styles.sheetOptionMeta} numberOfLines={1}>
-                      {formatPhonePretty(choosing.phone)}
-                    </Muted>
-                  ) : null}
-                </Pressable>
-                <Pressable style={styles.sheetOption} onPress={() => chooseChannel('email')}>
-                  <Title style={styles.sheetOptionText}>Email</Title>
-                  {choosing.email ? (
-                    <Muted style={styles.sheetOptionMeta} numberOfLines={1}>
-                      {choosing.email}
-                    </Muted>
-                  ) : null}
-                </Pressable>
-                <Pressable
-                  onPress={() => setChoosing(null)}
-                  style={styles.sheetCancel}
-                  hitSlop={6}>
-                  <Body style={styles.sheetCancelText}>Cancel</Body>
-                </Pressable>
-              </View>
+              accessibilityLabel="Clear search">
+              <Text style={styles.searchClear}>✕</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      </View>
+
+      <Pressable
+        onPress={copyInviteLink}
+        accessibilityRole="button"
+        accessibilityLabel={copied ? 'Invite link copied' : 'Copy invite link'}
+        style={styles.copyLink}>
+        <Text style={styles.copyLinkIcon}>⧉</Text>
+        <View style={styles.copyLinkText}>
+          <Title style={styles.copyLinkTitle}>
+            {copied ? 'Copied ✓' : 'Copy invite link'}
+          </Title>
+          <Muted style={styles.copyLinkSub}>Paste it anywhere to share Dunbar</Muted>
+        </View>
+      </Pressable>
+
+      <FlatList
+        data={results}
+        keyExtractor={keyOf}
+        renderItem={renderRow}
+        getItemLayout={getRowLayout}
+        initialNumToRender={12}
+        maxToRenderPerBatch={12}
+        windowSize={9}
+        removeClippedSubviews
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={[
+          styles.listContent,
+          { paddingBottom: Spacing.xxl + insets.bottom },
+        ]}
+        ListEmptyComponent={
+          <Muted style={styles.empty}>
+            {q ? `No matches for “${query.trim()}”.` : 'No people yet.'}
+          </Muted>
+        }
+      />
+
+      {/* Channel chooser for friends reachable by both text and email. Rendered
+          inline (not a nested Modal) to avoid nested-modal quirks. */}
+      {choosing ? (
+        <View style={styles.overlay}>
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => setChoosing(null)}
+            accessibilityRole="button"
+            accessibilityLabel="Dismiss"
+          />
+          <View style={[styles.sheetWrap, { paddingBottom: Spacing.md + insets.bottom }]}>
+            <View style={styles.sheet}>
+              <Title style={styles.sheetHeading}>{`Invite ${displayName(choosing.name)} by…`}</Title>
+              <Pressable style={styles.sheetOption} onPress={() => chooseChannel('text')}>
+                <Title style={styles.sheetOptionText}>Text</Title>
+                {choosing.phone ? (
+                  <Muted style={styles.sheetOptionMeta} numberOfLines={1}>
+                    {formatPhonePretty(choosing.phone)}
+                  </Muted>
+                ) : null}
+              </Pressable>
+              <Pressable style={styles.sheetOption} onPress={() => chooseChannel('email')}>
+                <Title style={styles.sheetOptionText}>Email</Title>
+                {choosing.email ? (
+                  <Muted style={styles.sheetOptionMeta} numberOfLines={1}>
+                    {choosing.email}
+                  </Muted>
+                ) : null}
+              </Pressable>
+              <Pressable
+                onPress={() => setChoosing(null)}
+                style={styles.sheetCancel}
+                hitSlop={6}>
+                <Body style={styles.sheetCancelText}>Cancel</Body>
+              </Pressable>
             </View>
           </View>
-        ) : null}
-      </View>
+        </View>
+      ) : null}
+    </View>
+  );
+
+  // Desktop web: present as a right-hand SidePanel instead of a full-screen
+  // slide-up modal; native keeps the slide-in Modal exactly as before.
+  if (Platform.OS === 'web') {
+    return (
+      <SidePanel visible={visible} onClose={close} label="Invite a friend">
+        {content}
+      </SidePanel>
+    );
+  }
+
+  return (
+    <Modal visible={visible} animationType="slide" onRequestClose={close}>
+      {content}
     </Modal>
   );
 }

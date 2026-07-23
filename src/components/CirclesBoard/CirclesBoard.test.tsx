@@ -1,0 +1,780 @@
+/// <reference types="jest" />
+import type { ReactElement } from 'react';
+import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
+
+import { BrightColors, BrightDarkColors, type Palette } from '@/constants/theme';
+import type { Person } from '@/data/types';
+
+import { CirclesBoard as CirclesBoardNative } from './CirclesBoard';
+import {
+  CIRCLES_DRAG_DEMO_BODY,
+  CIRCLES_DRAG_DEMO_CAPTION,
+} from '../CirclesDragDemo/CirclesDragDemo.web';
+import {
+  CirclesBoard as CirclesBoardWeb,
+  CIRCLES_BOARD_TESTID,
+  CIRCLES_COLUMN_SCROLL_TESTID,
+  resolveSampleTravel,
+  SAMPLE_ADD_CONTACTS_LABEL,
+  SAMPLE_CARD_LABEL,
+  SAMPLE_SUCCESS_HEADING,
+  SAMPLE_TRAVEL_FALLBACK,
+  SAMPLE_TRY_HEADING,
+  sampleGlideKeyframes,
+} from './CirclesBoard.web';
+import type { CirclesBoardProps } from './types';
+
+const makePerson = (id: string, name: string, circle: string): Person =>
+  ({
+    id,
+    name,
+    initials: name
+      .split(' ')
+      .map((t) => t[0])
+      .join(''),
+    circle,
+    cadence: 'Monthly',
+    channelLabel: 'usually texts',
+    lastContactDays: 3,
+    lastContactAt: Date.now(),
+    hasRealContact: true,
+    rhythmProgress: 0.5,
+    touchpoints: [],
+    reps: { texts: 0, calls: 0, inPerson: 0 },
+  }) as unknown as Person;
+
+const circleColors = {
+  inner: { key: 'inner', label: 'Inner', color: '#E23B3B', tint: '#F8D9D9' },
+  close: { key: 'close', label: 'Close', color: '#E8842B', tint: '#FBE3CC' },
+  network: { key: 'network', label: 'Network', color: '#2F6FE0', tint: '#D7E2F8' },
+  new: { key: 'new', label: 'New', color: '#6E56C8', tint: '#E0D9F5' },
+} as unknown as CirclesBoardProps['circleColors'];
+
+function makeProps(overrides: Partial<CirclesBoardProps> = {}): CirclesBoardProps {
+  return {
+    order: ['new', 'inner', 'close', 'network'],
+    byCircle: {
+      new: [makePerson('n1', 'Newby Person', 'new')],
+      inner: [makePerson('a', 'Ada Lovelace', 'inner')],
+      close: [makePerson('b', 'Alan Turing', 'close')],
+      network: [],
+    },
+    counts: { new: 1, inner: 1, close: 1, network: 0 },
+    // Inner reaches out weekly (7d), Close monthly (30d); the intake inbox and
+    // an empty Network have no rhythm.
+    cadenceDays: { new: 0, inner: 7, close: 30, network: 0 },
+    circleColors,
+    // Intake "New" is NOT a move target (mirrors the swipe's reachable set).
+    moveTargets: ['inner', 'close', 'network'],
+    colors: BrightColors as Palette,
+    isDark: false,
+    displayName: (n) => n,
+    onMove: jest.fn(),
+    onOpen: jest.fn(),
+    onMessage: jest.fn(),
+    onDelete: jest.fn(),
+    onOpenRhythm: jest.fn(),
+    onMessageCircle: jest.fn(),
+    onNewContact: jest.fn(),
+    onNewCircle: jest.fn(),
+    onAddContacts: jest.fn(),
+    ...overrides,
+  };
+}
+
+function renderWeb(props: CirclesBoardProps): TestRenderer.ReactTestRenderer {
+  let tree!: TestRenderer.ReactTestRenderer;
+  act(() => {
+    tree = TestRenderer.create(<CirclesBoardWeb {...props} />);
+  });
+  return tree;
+}
+
+const byAria = (tree: TestRenderer.ReactTestRenderer, label: string): ReactTestInstance[] =>
+  tree.root.findAll((n) => n.props?.['aria-label'] === label);
+
+const byText = (tree: TestRenderer.ReactTestRenderer, text: string): ReactTestInstance[] =>
+  tree.root.findAll((n) => typeof n.props?.children === 'string' && n.props.children === text);
+
+/** Props for a completely empty board (every circle bucket empty → sample demo). */
+const emptyBoardProps = (overrides: Partial<CirclesBoardProps> = {}): CirclesBoardProps =>
+  makeProps({
+    order: ['inner', 'close', 'network'],
+    byCircle: { inner: [], close: [], network: [] },
+    counts: { inner: 0, close: 0, network: 0 },
+    ...overrides,
+  });
+
+const fakeDragEvent = () => ({
+  preventDefault: jest.fn(),
+  stopPropagation: jest.fn(),
+  dataTransfer: { setData: jest.fn(), effectAllowed: '', dropEffect: '' },
+});
+
+describe('CirclesBoard (native stub)', () => {
+  it('should render nothing on native — the swipe pager is the native path', () => {
+    const tree = TestRenderer.create(<CirclesBoardNative {...makeProps()} />);
+
+    expect(tree.toJSON()).toBeNull();
+  });
+});
+
+describe('CirclesBoard (web)', () => {
+  it('should render one full-width board root and a column per visible circle', () => {
+    const tree = renderWeb(makeProps());
+
+    const root = tree.root.findAll((n) => n.props?.['data-testid'] === CIRCLES_BOARD_TESTID);
+    // Select the circle columns by their structural class (`dbc-col`) rather than
+    // an aria-label suffix — the global "+ Circle" header button also carries a
+    // circle-related label, so a suffix match would over-count.
+    const columns = tree.root.findAll((n) => n.props?.className === 'dbc-col');
+
+    expect(root).toHaveLength(1);
+    // New, Inner, Close, Network → four columns.
+    expect(columns).toHaveLength(4);
+  });
+
+  it('should render a draggable card per person with the native card meta', () => {
+    const tree = renderWeb(makeProps());
+
+    const card = byAria(tree, 'Open Ada Lovelace')[0];
+
+    expect(card).toBeDefined();
+    expect(card.props.draggable).toBe(true);
+  });
+
+  it('should commit a cross-circle drop through the SAME onMove the swipe uses', () => {
+    const onMove = jest.fn();
+    const tree = renderWeb(makeProps({ onMove }));
+
+    const card = byAria(tree, 'Open Ada Lovelace')[0];
+    const closeColumn = byAria(tree, 'Close circle')[0];
+
+    act(() => {
+      card.props.onDragStart(fakeDragEvent());
+    });
+    act(() => {
+      closeColumn.props.onDrop(fakeDragEvent());
+    });
+
+    // Ada (id 'a') moves from 'inner' → 'close', source index 0.
+    expect(onMove).toHaveBeenCalledWith('a', 'inner', 'Ada Lovelace', 'close', 0);
+  });
+
+  it('should NOT drop a person back into the same circle (no-op)', () => {
+    const onMove = jest.fn();
+    const tree = renderWeb(makeProps({ onMove }));
+
+    const card = byAria(tree, 'Open Ada Lovelace')[0];
+    const innerColumn = byAria(tree, 'Inner circle')[0];
+
+    act(() => {
+      card.props.onDragStart(fakeDragEvent());
+    });
+    act(() => {
+      innerColumn.props.onDrop(fakeDragEvent());
+    });
+
+    expect(onMove).not.toHaveBeenCalled();
+  });
+
+  it('should never allow a drop INTO the intake "New" circle (matches swipe rules)', () => {
+    const onMove = jest.fn();
+    const tree = renderWeb(makeProps({ onMove }));
+
+    const card = byAria(tree, 'Open Ada Lovelace')[0];
+    const newColumn = byAria(tree, 'New circle')[0];
+
+    act(() => {
+      card.props.onDragStart(fakeDragEvent());
+    });
+    act(() => {
+      newColumn.props.onDrop(fakeDragEvent());
+    });
+
+    expect(onMove).not.toHaveBeenCalled();
+  });
+
+  it('should NOT render inline message/kebab action buttons on cards', () => {
+    const tree = renderWeb(makeProps());
+
+    // The inline Message icon and "…" kebab are gone; person actions now live in
+    // the right-click context menu only.
+    const messageBtn = byAria(tree, 'Message Ada Lovelace');
+    const kebab = byAria(tree, 'More actions for Ada Lovelace');
+
+    expect(messageBtn).toHaveLength(0);
+    expect(kebab).toHaveLength(0);
+  });
+
+  it('should render a vertical drag grabber affordance on each card', () => {
+    const tree = renderWeb(makeProps());
+
+    const grabbers = tree.root.findAll((n) => n.props?.className === 'dbc-grabber');
+
+    // One grabber per rendered person card (new + inner + close = 3 people).
+    expect(grabbers).toHaveLength(3);
+  });
+
+  it('should still let a person be messaged via the right-click context menu', () => {
+    const onMessage = jest.fn();
+    const tree = renderWeb(makeProps({ onMessage }));
+
+    const card = byAria(tree, 'Open Ada Lovelace')[0];
+
+    act(() => {
+      card.props.onContextMenu({ preventDefault: jest.fn(), clientX: 10, clientY: 10 });
+    });
+
+    const messageItem = byAria(tree, 'Message Ada Lovelace')[0];
+
+    act(() => {
+      messageItem.props.onClick(fakeDragEvent());
+    });
+
+    expect(onMessage).toHaveBeenCalledTimes(1);
+    expect(onMessage.mock.calls[0][0].id).toBe('a');
+  });
+
+  it('should open a right-click context menu exposing move-to-circle + delete actions', () => {
+    const onMove = jest.fn();
+    const onDelete = jest.fn();
+    const tree = renderWeb(makeProps({ onMove, onDelete }));
+
+    const card = byAria(tree, 'Open Ada Lovelace')[0];
+
+    act(() => {
+      card.props.onContextMenu({ preventDefault: jest.fn(), clientX: 10, clientY: 10 });
+    });
+
+    // The menu offers "Move to" every real circle EXCEPT the current one (inner).
+    const moveToClose = byAria(tree, 'Move Ada Lovelace to Close')[0];
+    const moveToInner = byAria(tree, 'Move Ada Lovelace to Inner');
+
+    expect(moveToClose).toBeDefined();
+    expect(moveToInner).toHaveLength(0);
+
+    act(() => {
+      moveToClose.props.onClick(fakeDragEvent());
+    });
+    expect(onMove).toHaveBeenCalledWith('a', 'inner', 'Ada Lovelace', 'close', 0);
+
+    // Re-open and delete.
+    act(() => {
+      card.props.onContextMenu({ preventDefault: jest.fn(), clientX: 10, clientY: 10 });
+    });
+    act(() => {
+      byAria(tree, 'Delete Ada Lovelace')[0].props.onClick(fakeDragEvent());
+    });
+    expect(onDelete).toHaveBeenCalledTimes(1);
+  });
+
+  it('should render a pastel-fill avatar with the ring color as initials in light mode', () => {
+    const tree = renderWeb(makeProps({ isDark: false }));
+
+    const avatar = tree.root.find(
+      (n) => n.props?.['aria-hidden'] === 'true' && n.props?.children === 'AL',
+    );
+    const style = avatar.props.style as { background?: string; color?: string };
+
+    // Light: pale circle tint fill + saturated ring color initials.
+    expect(style.background).toBe(circleColors.inner.tint);
+    expect(style.color).toBe(circleColors.inner.color);
+  });
+
+  it('should invert the avatar to a dark elevated fill with colored initials in dark mode', () => {
+    const tree = renderWeb(makeProps({ isDark: true, colors: BrightDarkColors as Palette }));
+
+    const avatar = tree.root.find(
+      (n) => n.props?.['aria-hidden'] === 'true' && n.props?.children === 'AL',
+    );
+    const style = avatar.props.style as { background?: string; color?: string };
+
+    // Dark: near-black elevated disc + the person's ring color as the initials.
+    expect(style.background).toBe(BrightDarkColors.surfaceAlt);
+    expect(style.color).toBe(circleColors.inner.color);
+  });
+
+  it('should inject themed dark-mode scrollbar CSS only when dark', () => {
+    const darkTree = renderWeb(makeProps({ isDark: true, colors: BrightDarkColors as Palette }));
+    const lightTree = renderWeb(makeProps({ isDark: false }));
+
+    const darkCss = ([] as unknown[]).concat(darkTree.root.findByType('style').props.children).join('');
+    const lightCss = ([] as unknown[]).concat(lightTree.root.findByType('style').props.children).join('');
+
+    expect(darkCss).toContain('::-webkit-scrollbar');
+    expect(darkCss).toContain(BrightDarkColors.borderStrong);
+    expect(lightCss).not.toContain('::-webkit-scrollbar');
+  });
+
+  it('should theme both scroll axes in dark mode via the standard scrollbar-color property', () => {
+    const darkTree = renderWeb(makeProps({ isDark: true, colors: BrightDarkColors as Palette }));
+    const lightTree = renderWeb(makeProps({ isDark: false }));
+
+    const darkCss = ([] as unknown[]).concat(darkTree.root.findByType('style').props.children).join('');
+    const lightCss = ([] as unknown[]).concat(lightTree.root.findByType('style').props.children).join('');
+
+    // The standard `scrollbar-width`/`scrollbar-color` properties are honored by
+    // modern Chromium (the desktop shell) and apply to BOTH axes — so the
+    // horizontal column-row bar is themed, not just the vertical member lists.
+    // Token-driven (borderStrong thumb, transparent track), so it adapts.
+    expect(darkCss).toContain('scrollbar-width: thin');
+    expect(darkCss).toContain(`scrollbar-color: ${BrightDarkColors.borderStrong} transparent`);
+    expect(lightCss).not.toContain('scrollbar-color');
+  });
+
+  it('should let a New-circle person be filed OUT to a real circle via the context menu', () => {
+    const onMove = jest.fn();
+    const tree = renderWeb(makeProps({ onMove }));
+
+    const card = byAria(tree, 'Open Newby Person')[0];
+
+    act(() => {
+      card.props.onContextMenu({ preventDefault: jest.fn(), clientX: 20, clientY: 20 });
+    });
+
+    const moveToInner = byAria(tree, 'Move Newby Person to Inner')[0];
+
+    act(() => {
+      moveToInner.props.onClick(fakeDragEvent());
+    });
+
+    expect(onMove).toHaveBeenCalledWith('n1', 'new', 'Newby Person', 'inner', 0);
+  });
+
+  it('should NOT render a per-circle friend counter in the column header', () => {
+    const tree = renderWeb(makeProps());
+
+    // The old header showed the member count as a bare numeric text node. With
+    // the counter removed, no node renders a raw number as its children.
+    const numericNodes = tree.root.findAll((n) => typeof n.props?.children === 'number');
+
+    expect(numericNodes).toHaveLength(0);
+  });
+
+  it('should render per-circle rhythm text (opening settings) and Message all on real circles', () => {
+    const onOpenRhythm = jest.fn();
+    const onMessageCircle = jest.fn();
+    const tree = renderWeb(makeProps({ onOpenRhythm, onMessageCircle }));
+
+    const rhythm = byAria(tree, 'Change reach-out rhythm for Inner')[0];
+    const messageAll = byAria(tree, 'Message everyone in Inner')[0];
+
+    // Rhythm control shows the circle's cadence (Inner = 7d → "Weekly").
+    expect(rhythm.props.children).toBe('Weekly');
+    expect(messageAll).toBeDefined();
+
+    act(() => {
+      rhythm.props.onClick(fakeDragEvent());
+    });
+    act(() => {
+      messageAll.props.onClick(fakeDragEvent());
+    });
+
+    expect(onOpenRhythm).toHaveBeenCalledWith('inner');
+    expect(onMessageCircle).toHaveBeenCalledWith('inner');
+  });
+
+  it('should render Message all as a quiet muted-text button, not a filled pill', () => {
+    const tree = renderWeb(makeProps());
+
+    const rhythm = byAria(tree, 'Change reach-out rhythm for Inner')[0];
+    const messageAll = byAria(tree, 'Message everyone in Inner')[0];
+    const messageAllStyle = messageAll.props.style as {
+      background?: string;
+      border?: string;
+      borderRadius?: number;
+      color?: string;
+    };
+
+    // Quiet text treatment matching the rhythm label: same class, transparent
+    // fill, no border, muted ink — NOT the bordered/filled pill it used to be.
+    expect(messageAll.props.className).toBe('dbc-hdrlink');
+    expect(messageAll.props.className).toBe(rhythm.props.className);
+    expect(messageAllStyle.background).toBe('transparent');
+    expect(messageAllStyle.border).toBe('none');
+    expect(messageAllStyle.color).toBe(BrightColors.muted);
+    // The old standalone pill row is gone: no header control carries the filled
+    // pill's 999 border-radius (only the global "+ New" pill, which lives beside
+    // search — asserted separately — uses it).
+    expect(messageAllStyle.borderRadius).not.toBe(999);
+  });
+
+  it('should place the rhythm beside the circle name (left) and Message all on the right', () => {
+    const tree = renderWeb(makeProps());
+
+    const header = tree.root.find(
+      (n) =>
+        Array.isArray(n.props?.children) &&
+        n.props.children.some(
+          (child: { props?: { 'aria-label'?: string } }) =>
+            child?.props?.['aria-label'] === 'Change reach-out rhythm for Inner',
+        ),
+    );
+    const headerChildren = (header.props.children as { props?: Record<string, unknown> }[]).filter(
+      Boolean,
+    );
+    const labelIndex = headerChildren.findIndex((child) => child?.props?.children === 'Inner');
+    const rhythmIndex = headerChildren.findIndex(
+      (child) => child?.props?.['aria-label'] === 'Change reach-out rhythm for Inner',
+    );
+    const messageIndex = headerChildren.findIndex(
+      (child) => child?.props?.['aria-label'] === 'Message everyone in Inner',
+    );
+
+    const rhythm = byAria(tree, 'Change reach-out rhythm for Inner')[0];
+    const messageAll = byAria(tree, 'Message everyone in Inner')[0];
+    const rhythmStyle = rhythm.props.style as { marginLeft?: string };
+    const messageStyle = messageAll.props.style as { marginLeft?: string };
+
+    // DOM order: dot/label … rhythm sits immediately after the label (left
+    // cluster), Message all comes after it.
+    expect(rhythmIndex).toBe(labelIndex + 1);
+    expect(messageIndex).toBeGreaterThan(rhythmIndex);
+    // The rhythm no longer pushes right; only Message all is pinned to the far
+    // right via marginLeft:auto.
+    expect(rhythmStyle.marginLeft).toBeUndefined();
+    expect(messageStyle.marginLeft).toBe('auto');
+  });
+
+  it('should NOT render a per-column "+ New contact" button in any circle header', () => {
+    const tree = renderWeb(makeProps());
+
+    // "+ New contact" is now a single global control (beside search), never per
+    // column, so no circle header carries a scoped add-contact button.
+    const perColumnAdd = tree.root.findAll(
+      (n) =>
+        typeof n.props?.['aria-label'] === 'string' &&
+        /^Add a new contact to /.test(n.props['aria-label']),
+    );
+
+    expect(perColumnAdd).toHaveLength(0);
+  });
+
+  it('should render a single GLOBAL "+ Friend" button beside search that opens new-contact', () => {
+    const onNewContact = jest.fn();
+    const tree = renderWeb(makeProps({ onNewContact }));
+
+    const addButtons = byAria(tree, 'New friend');
+    const friendButton = addButtons[0];
+
+    // Exactly one global button, labelled "+ Friend", opening new-contact with NO
+    // circle arg (its handler/behavior is unchanged from the old "+ New contact").
+    expect(addButtons).toHaveLength(1);
+    expect(friendButton.props.children).toBe('+ Friend');
+
+    act(() => {
+      friendButton.props.onClick(fakeDragEvent());
+    });
+
+    expect(onNewContact).toHaveBeenCalledTimes(1);
+    expect(onNewContact).toHaveBeenCalledWith();
+  });
+
+  it('should render a single GLOBAL "+ Circle" button beside search that opens the create-circle flow', () => {
+    const onNewCircle = jest.fn();
+    const tree = renderWeb(makeProps({ onNewCircle }));
+
+    const addCircleButtons = byAria(tree, 'Add circle');
+    const circleButton = addCircleButtons[0];
+
+    // Exactly one global button, labelled "+ Circle", opening the shared
+    // create-circle flow (`/new-circle`) with NO args.
+    expect(addCircleButtons).toHaveLength(1);
+    expect(circleButton.props.children).toBe('+ Circle');
+
+    act(() => {
+      circleButton.props.onClick(fakeDragEvent());
+    });
+
+    expect(onNewCircle).toHaveBeenCalledTimes(1);
+    expect(onNewCircle).toHaveBeenCalledWith();
+  });
+
+  it('should show "No Rhythm" and hide Message all for a real circle with no members', () => {
+    const tree = renderWeb(makeProps());
+
+    // Network has 0 members and 0 cadence: rhythm reads "No Rhythm" but the
+    // "Message all" broadcast is hidden (mirrors the native count>0 rule).
+    const rhythm = byAria(tree, 'Change reach-out rhythm for Network')[0];
+    const messageAll = byAria(tree, 'Message everyone in Network');
+
+    expect(rhythm.props.children).toBe('No Rhythm');
+    expect(messageAll).toHaveLength(0);
+  });
+
+  it('should render one illustrative SAMPLE card when the board has no real people', () => {
+    // An empty board (e.g. after the user skips connecting every onboarding
+    // source): every circle bucket is empty and the intake "New" inbox is hidden.
+    const tree = renderWeb(
+      makeProps({
+        order: ['inner', 'close', 'network'],
+        byCircle: { inner: [], close: [], network: [] },
+        counts: { inner: 0, close: 0, network: 0 },
+      }),
+    );
+
+    const sampleCards = byAria(tree, SAMPLE_CARD_LABEL);
+    const sampleCard = sampleCards[0];
+
+    // Exactly one sample card renders, and it is DRAGGABLE so the user can try
+    // the demo — but its drop is non-persistent (asserted separately below).
+    expect(sampleCards).toHaveLength(1);
+    expect(sampleCard.props.draggable).toBe(true);
+    expect(typeof sampleCard.props.onDragStart).toBe('function');
+    expect(typeof sampleCard.props.onDragEnd).toBe('function');
+  });
+
+  it('should let the SAMPLE card be dragged between circles WITHOUT persisting (no onMove)', () => {
+    const onMove = jest.fn();
+    const tree = renderWeb(
+      makeProps({
+        order: ['inner', 'close', 'network'],
+        byCircle: { inner: [], close: [], network: [] },
+        counts: { inner: 0, close: 0, network: 0 },
+        onMove,
+      }),
+    );
+
+    const sampleCard = byAria(tree, SAMPLE_CARD_LABEL)[0];
+    // The sample rests in "Close" (the preferred demo circle); drop it into a
+    // DIFFERENT real circle so the move would be valid for a real card.
+    const networkColumn = byAria(tree, 'Network circle')[0];
+
+    act(() => {
+      sampleCard.props.onDragStart(fakeDragEvent());
+    });
+    act(() => {
+      networkColumn.props.onDrop(fakeDragEvent());
+    });
+
+    // It settles into the target column purely visually — it is NEVER written to
+    // the DB, so the repository move (`onMove`) must not fire for the sample.
+    expect(onMove).not.toHaveBeenCalled();
+    // And it is still the single illustrative sample card afterward.
+    expect(byAria(tree, SAMPLE_CARD_LABEL)).toHaveLength(1);
+  });
+
+  it('should render the single centered banner without the removed body helper line or a Got it button', () => {
+    const tree = renderWeb(emptyBoardProps());
+
+    const instructions = byAria(tree, 'How to move contacts between circles');
+    const body = byText(tree, CIRCLES_DRAG_DEMO_BODY);
+    const gotIt = byAria(tree, 'Got it');
+
+    // One centered banner renders; the second (lower) helper line and the manual
+    // "Got it" dismiss are gone — the banner self-advances.
+    expect(instructions).toHaveLength(1);
+    expect(body).toHaveLength(0);
+    expect(gotIt).toHaveLength(0);
+  });
+
+  it('should show the gliding caption in the centered banner, then switch to "Try it now" once the glide completes', () => {
+    // Give the sample overlay a WAAPI mock whose `onfinish` we can fire, so we can
+    // drive the gliding → "Try it now" transition without a real animation clock.
+    const fakeAnimation: { cancel: jest.Mock; onfinish: (() => void) | null } = {
+      cancel: jest.fn(),
+      onfinish: null,
+    };
+    const sampleNodeMock = { animate: jest.fn(() => fakeAnimation) };
+    const createNodeMock = (el: ReactElement) =>
+      (el.props as { className?: string }).className === 'dbc-sample' ? sampleNodeMock : null;
+
+    let tree!: TestRenderer.ReactTestRenderer;
+    act(() => {
+      tree = TestRenderer.create(<CirclesBoardWeb {...emptyBoardProps()} />, { createNodeMock });
+    });
+
+    // Mid-glide: the centered banner shows the drag caption; the CTA is absent.
+    expect(sampleNodeMock.animate).toHaveBeenCalledTimes(1);
+    expect(byText(tree, CIRCLES_DRAG_DEMO_CAPTION).length).toBeGreaterThan(0);
+    expect(byText(tree, SAMPLE_TRY_HEADING)).toHaveLength(0);
+
+    // The 3 glide runs finish (WAAPI `onfinish`) → banner flips to "Try it now".
+    act(() => {
+      fakeAnimation.onfinish?.();
+    });
+
+    expect(byText(tree, SAMPLE_TRY_HEADING).length).toBeGreaterThan(0);
+    expect(byText(tree, CIRCLES_DRAG_DEMO_CAPTION)).toHaveLength(0);
+  });
+
+  it('should show the success copy + "Next, add your contacts." button once the user drags the sample card', () => {
+    const onMove = jest.fn();
+    const tree = renderWeb(emptyBoardProps({ onMove }));
+
+    const sampleCard = byAria(tree, SAMPLE_CARD_LABEL)[0];
+    const networkColumn = byAria(tree, 'Network circle')[0];
+
+    // Before trying, the success copy + button are absent.
+    expect(byText(tree, SAMPLE_SUCCESS_HEADING)).toHaveLength(0);
+    expect(byAria(tree, SAMPLE_ADD_CONTACTS_LABEL)).toHaveLength(0);
+
+    act(() => {
+      sampleCard.props.onDragStart(fakeDragEvent());
+    });
+    act(() => {
+      networkColumn.props.onDrop(fakeDragEvent());
+    });
+
+    // After a sample drag/drop, the banner shows the success state + button.
+    expect(byText(tree, SAMPLE_SUCCESS_HEADING).length).toBeGreaterThan(0);
+    expect(byAria(tree, SAMPLE_ADD_CONTACTS_LABEL)).toHaveLength(1);
+    // Still non-persistent — the drag never records a real move.
+    expect(onMove).not.toHaveBeenCalled();
+  });
+
+  it('should navigate to connections when the success "Next, add your contacts." button is clicked', () => {
+    const onAddContacts = jest.fn();
+    const tree = renderWeb(emptyBoardProps({ onAddContacts }));
+
+    const sampleCard = byAria(tree, SAMPLE_CARD_LABEL)[0];
+    const networkColumn = byAria(tree, 'Network circle')[0];
+
+    act(() => {
+      sampleCard.props.onDragStart(fakeDragEvent());
+    });
+    act(() => {
+      networkColumn.props.onDrop(fakeDragEvent());
+    });
+
+    const addContacts = byAria(tree, SAMPLE_ADD_CONTACTS_LABEL)[0];
+
+    act(() => {
+      addContacts.props.onClick();
+    });
+
+    // The board delegates connections navigation to the screen (which pushes
+    // `/onboarding/connect-sources`), exactly like the other board CTAs.
+    expect(onAddContacts).toHaveBeenCalledTimes(1);
+  });
+
+  it('should NOT render empty-board instructions when the board has real people', () => {
+    const tree = renderWeb(makeProps());
+
+    const instructions = byAria(tree, 'How to move contacts between circles');
+
+    expect(instructions).toHaveLength(0);
+  });
+
+  it('should render Previous/Next circle chevrons that page the column row one circle at a time', () => {
+    // Feed the column-scroll node a mock so it reports overflow (scrollWidth >
+    // clientWidth) at the start (scrollLeft 0) — Next enabled, Previous disabled —
+    // and can record the `scrollBy` paging call.
+    const scrollMock = {
+      scrollBy: jest.fn(),
+      scrollLeft: 0,
+      clientWidth: 500,
+      scrollWidth: 1500,
+      querySelector: () => ({ getBoundingClientRect: () => ({ width: 300 }) }),
+    };
+    const createNodeMock = (el: ReactElement) =>
+      (el.props as { 'data-testid'?: string })['data-testid'] === CIRCLES_COLUMN_SCROLL_TESTID
+        ? scrollMock
+        : null;
+
+    let tree!: TestRenderer.ReactTestRenderer;
+    act(() => {
+      tree = TestRenderer.create(<CirclesBoardWeb {...makeProps()} />, { createNodeMock });
+    });
+
+    const prev = byAria(tree, 'Previous circle')[0];
+    const next = byAria(tree, 'Next circle')[0];
+
+    // Both chevrons render with their a11y labels; at the start Next is active and
+    // Previous is disabled (no wrap).
+    expect(prev).toBeDefined();
+    expect(next).toBeDefined();
+    expect(next.props.disabled).toBe(false);
+    expect(prev.props.disabled).toBe(true);
+
+    act(() => {
+      next.props.onClick();
+    });
+
+    // Advances exactly one column pitch: measured column width (300) + gap (14).
+    expect(scrollMock.scrollBy).toHaveBeenCalledWith({ left: 314, behavior: 'smooth' });
+  });
+
+  it('should NOT render the SAMPLE card when the board has real people', () => {
+    const tree = renderWeb(makeProps());
+
+    const sampleCards = byAria(tree, SAMPLE_CARD_LABEL);
+
+    expect(sampleCards).toHaveLength(0);
+  });
+
+  it('should wrap the empty-state SAMPLE card in an animated glide overlay so it switches circles', () => {
+    const tree = renderWeb(
+      makeProps({
+        order: ['inner', 'close', 'network'],
+        byCircle: { inner: [], close: [], network: [] },
+        counts: { inner: 0, close: 0, network: 0 },
+      }),
+    );
+
+    const sampleCard = byAria(tree, SAMPLE_CARD_LABEL)[0];
+    // The card rides in an absolutely-positioned overlay carrying the glide
+    // animation class, so it can travel between columns without being clipped by
+    // any column's own overflow. Exactly one such overlay exists on an empty board.
+    const glideOverlays = tree.root.findAll((n) => n.props?.className === 'dbc-sample');
+    const glideStyle = glideOverlays[0].props.style as { position?: string; pointerEvents?: string };
+
+    expect(sampleCard).toBeDefined();
+    expect(glideOverlays).toHaveLength(1);
+    expect(glideStyle.position).toBe('absolute');
+    // The sample is now draggable (try-the-demo), so the overlay must receive
+    // pointer events rather than ignore them.
+    expect(glideStyle.pointerEvents).toBe('auto');
+  });
+
+  it('should resolve a POSITIVE glide distance even when the columns cannot be measured', () => {
+    // On a freshly-mounted / DOM-less board the live measurement is unavailable
+    // (or collapses to ~0). The card must still travel a full column pitch — it
+    // can never animate 0 → 0 (the bug that left it "just sitting there").
+    const fromZero = resolveSampleTravel(0);
+    const fromTiny = resolveSampleTravel(0.4);
+    const fromNaN = resolveSampleTravel(Number.NaN);
+
+    expect(fromZero).toBe(SAMPLE_TRAVEL_FALLBACK);
+    expect(fromZero).toBeGreaterThan(0);
+    expect(fromTiny).toBe(SAMPLE_TRAVEL_FALLBACK);
+    expect(fromNaN).toBe(SAMPLE_TRAVEL_FALLBACK);
+  });
+
+  it('should keep a real measured pitch (either direction) as the glide distance', () => {
+    const rightward = resolveSampleTravel(302);
+    const leftward = resolveSampleTravel(-302);
+
+    // A genuine measurement is used verbatim, preserving its sign so the card
+    // glides toward whichever adjacent column it actually sits beside.
+    expect(rightward).toBe(302);
+    expect(leftward).toBe(-302);
+  });
+
+  it('should build CONCRETE-px WAAPI keyframes with a non-zero translate (never a CSS var)', () => {
+    // The glide is driven by the Web Animations API with baked pixel values, NOT
+    // a `var()` inside `@keyframes` (which Chromium/Electron won't interpolate),
+    // so the transform reliably animates in the desktop shell.
+    const keyframes = sampleGlideKeyframes(302);
+    const transforms = keyframes.map((k) => String(k.transform));
+    const awayFrames = transforms.filter((t) => t === 'translateX(302px)');
+    const usesCssVar = transforms.some((t) => t.includes('var('));
+
+    expect(keyframes).toHaveLength(6);
+    expect(awayFrames.length).toBeGreaterThan(0);
+    expect(transforms[0]).toBe('translateX(0px)');
+    expect(usesCssVar).toBe(false);
+  });
+
+  it('should NOT render rhythm or Message all on the intake "New" circle header', () => {
+    const tree = renderWeb(makeProps());
+
+    // The intake inbox is source-only: no reach-out rhythm and no broadcast.
+    const rhythm = byAria(tree, 'Change reach-out rhythm for New');
+    const messageAll = byAria(tree, 'Message everyone in New');
+
+    expect(rhythm).toHaveLength(0);
+    expect(messageAll).toHaveLength(0);
+  });
+});

@@ -1,5 +1,5 @@
 /// <reference types="jest" />
-import { StyleSheet } from 'react-native';
+import { Platform, StyleSheet } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
@@ -21,19 +21,29 @@ jest.mock('expo-router', () => ({
 }));
 
 const mockSettingsMap: Record<string, string | undefined> = {};
+let mockImportEvents: {
+  id: string;
+  source: string;
+  createdAt: number;
+  addedCount: number | null;
+  updatedCount: number | null;
+}[] = [];
 jest.mock('@/hooks/use-dunbar-data', () => ({
   useSetting: (key: string) => mockSettingsMap[key],
   useCadenceDays: () => ({}),
   useDuplicateCandidates: () => ({ clusters: [], loading: false }),
+  useImportEvents: () => mockImportEvents,
   usePeople: () => [],
 }));
 
 // Persisting settings is I/O; capture the writes so we can assert the Rhythm
 // Nudge toggle maps ON/OFF back to the stored `paused` flag.
 const mockSetSetting = jest.fn();
+const mockResortCircles = jest.fn(() => Promise.resolve(0));
 jest.mock('@/data/repository', () => ({
   ...jest.requireActual('@/data/repository'),
   setSetting: (...args: unknown[]) => mockSetSetting(...args),
+  resortCirclesByQuota: () => mockResortCircles(),
 }));
 
 // The guided walkthrough is inert for these assertions (phase stays idle), so the
@@ -284,6 +294,30 @@ describe('Settings ▸ Connections ▸ Email', () => {
   });
 });
 
+describe('Settings ▸ Your data ▸ Connect sources row (desktop consolidation)', () => {
+  const originalOS = Platform.OS;
+
+  beforeEach(() => {
+    mockPush.mockClear();
+  });
+
+  afterEach(() => {
+    (Platform as { OS: string }).OS = originalOS;
+  });
+
+  it('should keep the Connect sources row on web (desktop)', () => {
+    (Platform as { OS: string }).OS = 'web';
+
+    const tree = render();
+    const connectSources = tree.root.findAll(
+      (n) =>
+        n.props.accessibilityRole === 'button' && n.props.accessibilityLabel === 'Connect sources',
+    );
+
+    expect(connectSources.length).toBeGreaterThan(0);
+  });
+});
+
 describe('Settings ▸ Replay tips', () => {
   beforeEach(() => {
     mockPush.mockClear();
@@ -332,6 +366,126 @@ describe('Settings ▸ Replay tips', () => {
     });
 
     expect(mockSetSetting).toHaveBeenCalledWith('onboarding_complete', '0');
+  });
+});
+
+/** Walk up from a node until an ancestor exposes an `onPress` handler. */
+const pressableAncestor = (node: ReactTestInstance | null): ReactTestInstance | null => {
+  let current = node;
+  while (current && typeof current.props.onPress !== 'function') current = current.parent;
+  return current;
+};
+
+describe('Settings ▸ Re-sort circles', () => {
+  beforeEach(() => {
+    mockPush.mockClear();
+    mockResortCircles.mockClear();
+  });
+
+  it('should surface the Re-sort circles row as an accessible button', () => {
+    const tree = render();
+
+    const resort = buttonByLabel(tree, 'Re-sort circles');
+
+    expect(resort.props.accessibilityRole).toBe('button');
+  });
+
+  it('should not re-sort until the confirm dialog is accepted', () => {
+    const tree = render();
+
+    act(() => {
+      buttonByLabel(tree, 'Re-sort circles').props.onPress();
+    });
+
+    // Opening the confirm dialog alone must not run the sort.
+    expect(mockResortCircles).not.toHaveBeenCalled();
+  });
+
+  it('should call the existing resortCirclesByQuota once the confirm is accepted', () => {
+    const tree = render();
+
+    act(() => {
+      buttonByLabel(tree, 'Re-sort circles').props.onPress();
+    });
+    const confirmLabel = tree.root.find(
+      (n) => typeof n.props.children === 'string' && n.props.children === 'Re-sort',
+    );
+    const confirmBtn = pressableAncestor(confirmLabel);
+    act(() => {
+      confirmBtn?.props.onPress();
+    });
+
+    expect(mockResortCircles).toHaveBeenCalledTimes(1);
+  });
+});
+
+/** Find text nodes whose (string) children contain `substr`. */
+const textIncludes = (tree: TestRenderer.ReactTestRenderer, substr: string): ReactTestInstance[] =>
+  tree.root.findAll((n) => typeof n.props.children === 'string' && n.props.children.includes(substr));
+
+describe('Settings ▸ Import history', () => {
+  beforeEach(() => {
+    mockImportEvents = [];
+  });
+
+  afterEach(() => {
+    mockImportEvents = [];
+  });
+
+  it('should show the empty state when there are no past imports', () => {
+    const tree = render();
+
+    const empty = textIncludes(tree, 'No imports yet.');
+
+    expect(empty.length).toBeGreaterThan(0);
+  });
+
+  it('should always show the re-import reassurance note', () => {
+    const tree = render();
+
+    const note = textIncludes(tree, 'Re-importing is safe');
+
+    expect(note.length).toBeGreaterThan(0);
+  });
+
+  it('should list a past import with its friendly source label and count summary', () => {
+    mockImportEvents = [
+      { id: 'ie_1', source: 'meta', createdAt: Date.now(), addedCount: 42, updatedCount: 3 },
+    ];
+
+    const tree = render();
+
+    const label = textIncludes(tree, 'Instagram & Facebook');
+    const summary = textIncludes(tree, '42 added · 3 updated');
+
+    expect(label.length).toBeGreaterThan(0);
+    expect(summary.length).toBeGreaterThan(0);
+  });
+
+  it('should omit the count summary for an import with no known counts', () => {
+    mockImportEvents = [
+      { id: 'ie_2', source: 'whatsapp', createdAt: Date.now(), addedCount: null, updatedCount: null },
+    ];
+
+    const tree = render();
+
+    const label = textIncludes(tree, 'WhatsApp');
+    const addedText = textIncludes(tree, 'added');
+
+    expect(label.length).toBeGreaterThan(0);
+    expect(addedText).toHaveLength(0);
+  });
+
+  it('should not show the empty state once at least one import exists', () => {
+    mockImportEvents = [
+      { id: 'ie_3', source: 'spreadsheet', createdAt: Date.now(), addedCount: 5, updatedCount: 0 },
+    ];
+
+    const tree = render();
+
+    const empty = textIncludes(tree, 'No imports yet.');
+
+    expect(empty).toHaveLength(0);
   });
 });
 

@@ -5,6 +5,7 @@ import {
   Alert,
   Linking,
   Modal,
+  Platform,
   Pressable,
   StyleSheet,
   useWindowDimensions,
@@ -15,7 +16,9 @@ import Animated from 'react-native-reanimated';
 
 import { Avatar } from '@/components/Avatar';
 import { Card } from '@/components/Card';
+import { Dialog } from '@/components/Dialog';
 import { NotificationScopeSheet } from '@/components/NotificationScopeSheet';
+import { SidePanel } from '@/components/SidePanel';
 import { Body, Eyebrow, Muted, Title } from '@/components/Text';
 import { type CircleKey, lightCardLift, type Palette, Radius, Spacing } from '@/constants/theme';
 import { addTouchpoint } from '@/data/repository';
@@ -301,6 +304,44 @@ export function UpcomingBirthdays({ birthdays, onSelectFriend, selection }: Prop
 
   const showActions = !selectionMode;
 
+  // Shared wish-all progress card content — identical on native and web.
+  const wishBody =
+    wishPhase === 'running' ? (
+      <>
+        <ActivityIndicator color={c.accent} />
+        <Title style={styles.wishCount}>
+          Wishing {wishProgress} of {wishTotal}
+        </Title>
+        <Muted style={styles.wishName} numberOfLines={1}>
+          {displayName(wishName)}
+        </Muted>
+        <Pressable
+          onPress={cancelWishAll}
+          accessibilityRole="button"
+          accessibilityLabel="Cancel wishing"
+          style={styles.wishCancel}>
+          <Body style={styles.wishCancelText}>Cancel</Body>
+        </Pressable>
+      </>
+    ) : (
+      <>
+        <Title style={styles.wishCount}>
+          {wishResult?.cancelled ? 'Stopped early' : 'All done'}
+        </Title>
+        <Muted style={styles.wishName}>
+          {wishResult && wishResult.sent > 0 ? `${wishResult.sent} wished` : 'Nothing sent'}
+          {wishResult && wishResult.skipped > 0 ? ` · ${wishResult.skipped} skipped` : ''}
+        </Muted>
+        <Pressable
+          onPress={closeWishAll}
+          accessibilityRole="button"
+          accessibilityLabel="Done wishing"
+          style={styles.wishDone}>
+          <Body style={styles.wishDoneText}>Done</Body>
+        </Pressable>
+      </>
+    );
+
   return (
     <View>
       <View style={styles.headerRow}>
@@ -383,12 +424,14 @@ export function UpcomingBirthdays({ birthdays, onSelectFriend, selection }: Prop
         </Pressable>
       ) : null}
 
-      <Modal
-        visible={filterOpen}
-        animationType="slide"
-        presentationStyle="pageSheet"
-        onRequestClose={() => setFilterOpen(false)}>
-        {filterOpen ? (
+      {/* Birthday circle filter. Web: a right-hand SidePanel (the scope sheet is a
+          tall, scrollable settings body that needs a bounded-height container);
+          native keeps the page-sheet Modal. */}
+      {Platform.OS === 'web' ? (
+        <SidePanel
+          visible={filterOpen}
+          onClose={() => setFilterOpen(false)}
+          label="Filter by circle">
           <NotificationScopeSheet
             eyebrow="Birthdays"
             headline="Filter by circle"
@@ -399,54 +442,47 @@ export function UpcomingBirthdays({ birthdays, onSelectFriend, selection }: Prop
             onChange={() => {}}
             onClose={() => setFilterOpen(false)}
           />
-        ) : null}
-      </Modal>
+        </SidePanel>
+      ) : (
+        <Modal
+          visible={filterOpen}
+          animationType="slide"
+          presentationStyle="pageSheet"
+          onRequestClose={() => setFilterOpen(false)}>
+          {filterOpen ? (
+            <NotificationScopeSheet
+              eyebrow="Birthdays"
+              headline="Filter by circle"
+              subhead="Choose which circles appear in your upcoming birthdays."
+              scopeSetting={INSIGHTS_BIRTHDAY_FILTER_SCOPE_SETTING}
+              scopeLabelPrefix="Show birthdays"
+              scopeHint="On for every circle except Network by default. New circles start on."
+              onChange={() => {}}
+              onClose={() => setFilterOpen(false)}
+            />
+          ) : null}
+        </Modal>
+      )}
 
-      <Modal
-        visible={wishPhase !== 'idle'}
-        transparent
-        animationType="fade"
-        onRequestClose={wishPhase === 'running' ? cancelWishAll : closeWishAll}>
-        <View style={styles.modalBackdrop}>
-          <Card style={styles.wishCard}>
-            {wishPhase === 'running' ? (
-              <>
-                <ActivityIndicator color={c.accent} />
-                <Title style={styles.wishCount}>
-                  Wishing {wishProgress} of {wishTotal}
-                </Title>
-                <Muted style={styles.wishName} numberOfLines={1}>
-                  {displayName(wishName)}
-                </Muted>
-                <Pressable
-                  onPress={cancelWishAll}
-                  accessibilityRole="button"
-                  accessibilityLabel="Cancel wishing"
-                  style={styles.wishCancel}>
-                  <Body style={styles.wishCancelText}>Cancel</Body>
-                </Pressable>
-              </>
-            ) : (
-              <>
-                <Title style={styles.wishCount}>
-                  {wishResult?.cancelled ? 'Stopped early' : 'All done'}
-                </Title>
-                <Muted style={styles.wishName}>
-                  {wishResult && wishResult.sent > 0 ? `${wishResult.sent} wished` : 'Nothing sent'}
-                  {wishResult && wishResult.skipped > 0 ? ` · ${wishResult.skipped} skipped` : ''}
-                </Muted>
-                <Pressable
-                  onPress={closeWishAll}
-                  accessibilityRole="button"
-                  accessibilityLabel="Done wishing"
-                  style={styles.wishDone}>
-                  <Body style={styles.wishDoneText}>Done</Body>
-                </Pressable>
-              </>
-            )}
-          </Card>
-        </View>
-      </Modal>
+      {/* Wish-all progress. Web: a centered Dialog; native keeps the fade Modal. */}
+      {Platform.OS === 'web' ? (
+        <Dialog
+          visible={wishPhase !== 'idle'}
+          onClose={wishPhase === 'running' ? cancelWishAll : closeWishAll}
+          label="Wish all">
+          <Card style={styles.wishCard}>{wishBody}</Card>
+        </Dialog>
+      ) : (
+        <Modal
+          visible={wishPhase !== 'idle'}
+          transparent
+          animationType="fade"
+          onRequestClose={wishPhase === 'running' ? cancelWishAll : closeWishAll}>
+          <View style={styles.modalBackdrop}>
+            <Card style={styles.wishCard}>{wishBody}</Card>
+          </View>
+        </Modal>
+      )}
 
       {assistantDialog}
       {emailClientPicker}

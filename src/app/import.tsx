@@ -1,17 +1,45 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Platform, StyleSheet, View } from 'react-native';
 
 import { Button } from '@/components/Button';
+import { CircleConflictResolver } from '@/components/CircleConflictResolver';
 import { Screen } from '@/components/Screen';
+import { SyncSummary } from '@/components/SyncSummary';
 import { Body, Display, DisplayEm, Eyebrow } from '@/components/Text';
 import { type Palette, Spacing } from '@/constants/theme';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
+import type { FullDbServerHandle } from '@/lib/full-db-server.native';
+import {
+  applyDeviceSync,
+  computeDeviceSync,
+  ingestFullDbFromLan,
+  requestPeerConverge,
+  startFullDbServer,
+} from '@/lib/db-handoff';
+import { parseHostsParam } from '@/lib/full-db-wire';
+import type { CircleConflict, CircleResolution, DbSnapshot, MergeResult, MergeStats } from '@/lib/db-merge';
 import { importMessagesFromMac } from '@/lib/messages-handoff';
 
+/**
+ * Closed-loop convergence status shown on the sync summary:
+ *  - `pending` — this device merged; the peer is being brought to the same union.
+ *  - `ok`      — BOTH devices now hold the union (automatic return hop succeeded).
+ *  - `manual`  — the return hop couldn't run automatically; guide the user to finish on the peer.
+ */
+type ConvergeStatus = 'pending' | 'ok' | 'manual';
+
 type Phase =
+  | { status: 'confirm-fulldb' }
   | { status: 'connecting' }
   | { status: 'done'; added: number; updated: number }
+  | { status: 'done-fulldb' }
+  // Leading step of "Sync devices": the union has been COMPUTED (not yet applied); show what it will
+  // do, then advance to the resolver (conflicts) or finalize (none). Carries the conflicts so the
+  // button can hand them straight to `sync-resolve` without recomputing.
+  | { status: 'sync-summary'; imported: number; enriched: number; conflicts: CircleConflict[] }
+  | { status: 'sync-resolve'; conflicts: CircleConflict[] }
+  | { status: 'sync-done'; stats: MergeStats; converge: ConvergeStatus }
   | { status: 'error'; message: string };
 
 function resultMessage(added: number, updated: number): string {
@@ -29,18 +57,100 @@ export default function ImportFromMac() {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
   const router = useRouter();
-  const { host, port, token } = useLocalSearchParams<{
+  const { host, port, token, mode, hosts } = useLocalSearchParams<{
     host?: string;
     port?: string;
     token?: string;
+    mode?: string;
+    hosts?: string;
   }>();
 
-  const [phase, setPhase] = useState<Phase>({ status: 'connecting' });
+  const isFullDb = mode === 'fulldb';
+  // Non-destructive "Sync devices": pull the other device's snapshot, compute the UNION, ask ONLY
+  // about circle conflicts, then apply the merge locally. Distinct from the destructive full-DB
+  // mirror (`mode=fulldb`), which overwrites everything.
+  const isSync = mode === 'syncdevices';
+  // Full-DB mirror OVERWRITES everything on this phone (contacts, circles, notes, touchpoints), so it
+  // must NOT run automatically on a scan — it starts on an explicit destructive confirmation. Sync
+  // devices and the safe routine message/CSV import both run immediately on mount.
+  const [phase, setPhase] = useState<Phase>(
+    isFullDb ? { status: 'confirm-fulldb' } : { status: 'connecting' },
+  );
 
-  // The helper is single-use; run the import exactly once per mount even if the
-  // router re-renders with the same params.
+  // The pulled peer snapshot + local snapshot from the union computation, held so a conflict
+  // resolution can re-merge and apply WITHOUT re-fetching.
+  const syncData = useRef<{ local: DbSnapshot; remote: DbSnapshot } | null>(null);
+
+  // The coords the peer snapshot was actually pulled from — the QR host, or the mDNS-discovered one
+  // when the QR host was unreachable. The convergence return hop targets THIS (reachable) host, so a
+  // stale QR IP that we recovered from via mDNS doesn't then break the closed loop. Seeded from the QR
+  // params and overwritten once `computeDeviceSync` reports what it resolved.
+  const resolvedCoords = useRef<{ host: string; port: number | string; token: string }>({
+    host: host ?? '',
+    port: port ?? '',
+    token: token ?? '',
+  });
+
+  // A short-lived LAN server this (scanner) device stands up AFTER merging, so the peer can pull our
+  // union and converge. Kept in a ref to stop it on unmount / when the screen is dismissed.
+  const scannerServer = useRef<FullDbServerHandle | null>(null);
+  useEffect(
+    () => () => {
+      try {
+        scannerServer.current?.stop();
+      } catch {
+        // already stopped
+      }
+    },
+    [],
+  );
+
+  /**
+   * Close the loop after THIS device applied the union so the PEER also lands on it:
+   *  - Desktop app view (web): the Electron main process drives convergence; we just ping the bridge
+   *    it installed (`__dunbarSyncApplied`) to serve our union + trigger the phone's re-pull.
+   *  - Phone (native scan): stand up our own LAN server (now serving the union) and call the desktop's
+   *    `/sync-converge`, handing back our coords so it pulls us. Falls back to a guided manual step if
+   *    the peer is unreachable or on an older build without the converge endpoint.
+   */
+  const closeLoop = (applied: MergeResult) => {
+    setPhase({ status: 'sync-done', stats: applied.stats, converge: 'pending' });
+    const settle = (converge: ConvergeStatus) =>
+      setPhase((p) => (p.status === 'sync-done' ? { ...p, converge } : p));
+    void (async () => {
+      try {
+        if (Platform.OS === 'web') {
+          const bridge = (globalThis as { __dunbarSyncApplied?: () => void }).__dunbarSyncApplied;
+          if (typeof bridge === 'function') {
+            bridge();
+            settle('ok');
+          } else {
+            settle('manual');
+          }
+          return;
+        }
+        const handle = await startFullDbServer();
+        scannerServer.current = handle;
+        if (!handle.host) {
+          settle('manual');
+          return;
+        }
+        const ok = await requestPeerConverge(
+          resolvedCoords.current,
+          { host: handle.host, port: handle.port, token: handle.token },
+        );
+        settle(ok ? 'ok' : 'manual');
+      } catch {
+        settle('manual');
+      }
+    })();
+  };
+
+  // Single-use helper: run the message import exactly once per mount even if the router re-renders
+  // with the same params. Full-DB never auto-runs here (see `runFullDbMirror`); sync runs below.
   const started = useRef(false);
   useEffect(() => {
+    if (isFullDb || isSync) return;
     if (started.current) return;
     started.current = true;
     let active = true;
@@ -57,7 +167,92 @@ export default function ImportFromMac() {
     return () => {
       active = false;
     };
-  }, [host, port, token]);
+  }, [host, port, token, isFullDb, isSync]);
+
+  // Sync devices: pull + union on mount (once). No confirmation needed — the merge is non-destructive
+  // by construction (union, never blind overwrite). If circles conflict, drop into the resolver;
+  // otherwise apply immediately.
+  const startedSync = useRef(false);
+  useEffect(() => {
+    if (!isSync || startedSync.current) return;
+    startedSync.current = true;
+    let active = true;
+    (async () => {
+      try {
+        const { result, remote, local, resolved } = await computeDeviceSync({
+          host: host ?? '',
+          port: port ?? '',
+          token: token ?? '',
+          // Additional candidate LAN IPs the desktop offered (`hosts=ip1,ip2,…`); tried on the primary
+          // host's network failure before mDNS. Absent on old-desktop QRs → [] (back-compat).
+          hosts: parseHostsParam(hosts),
+        });
+        syncData.current = { local, remote };
+        // Prefer the coords the snapshot was actually pulled from (QR host, or the mDNS-discovered one
+        // when the QR host was unreachable); keep the QR seed if none was reported.
+        if (resolved) resolvedCoords.current = resolved;
+        if (!active) return;
+        // Always land on the summary first (whether or not there are conflicts) so the user sees what
+        // was imported. Nothing is applied yet — the summary button applies (no-conflict) or hands off
+        // to the resolver (conflicts), which applies after the user's circle choices.
+        setPhase({
+          status: 'sync-summary',
+          imported: result.stats.peopleImported,
+          enriched: result.stats.peopleDeduped,
+          conflicts: result.conflicts,
+        });
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'Something went wrong syncing your devices.';
+        if (active) setPhase({ status: 'error', message });
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [host, port, token, hosts, isSync]);
+
+  // Advance from the leading summary step. With conflicts → the resolver applies after the user's
+  // circle choices (step 2). Without → apply the union now (the summary replaced the old silent
+  // auto-apply) and close the convergence loop. Apply happens in BOTH paths — never skipped.
+  const advanceFromSummary = (conflicts: CircleConflict[]) => {
+    if (conflicts.length > 0) {
+      setPhase({ status: 'sync-resolve', conflicts });
+      return;
+    }
+    const data = syncData.current;
+    if (!data) return;
+    const applied = applyDeviceSync(data.local, data.remote);
+    closeLoop(applied);
+  };
+
+  // Commit the union with the user's circle choices, then land on the summary.
+  const resolveSyncConflicts = (resolution: CircleResolution) => {
+    const data = syncData.current;
+    if (!data) return;
+    const applied = applyDeviceSync(data.local, data.remote, resolution);
+    closeLoop(applied);
+  };
+
+  // Kick off the destructive full-DB overwrite, only after the user explicitly confirms. Runs at most
+  // once. The reload restarts the JS bundle (reopening the DB + re-running migrations), so code after
+  // `ingestFullDbFromLan` rarely runs — set an interim state in case the reload is deferred/injected.
+  const started_fulldb = useRef(false);
+  const runFullDbMirror = () => {
+    if (started_fulldb.current) return;
+    started_fulldb.current = true;
+    setPhase({ status: 'connecting' });
+    (async () => {
+      try {
+        await ingestFullDbFromLan({ host: host ?? '', port: port ?? '', token: token ?? '' });
+        setPhase({ status: 'done-fulldb' });
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'Something went wrong mirroring the database.';
+        setPhase({ status: 'error', message });
+      }
+    })();
+  };
 
   // Dismiss reliably in both launch modes: when opened via deep link while the
   // app is already running there's history to pop; when the deep link cold-starts
@@ -70,22 +265,114 @@ export default function ImportFromMac() {
     }
   };
 
+  // The summary owns its own copy + primary action, so short-circuit here (step 1 of Sync devices).
+  if (phase.status === 'sync-summary') {
+    const hasConflicts = phase.conflicts.length > 0;
+    return (
+      <Screen scroll={false} contentStyle={styles.content}>
+        <SyncSummary
+          imported={phase.imported}
+          enriched={phase.enriched}
+          primaryLabel={hasConflicts ? 'Review circle choices' : 'Done'}
+          trailingArrow={hasConflicts}
+          onPrimary={() => advanceFromSummary(phase.conflicts)}
+        />
+      </Screen>
+    );
+  }
+
+  // The conflict resolver owns the whole screen (its own scroll + actions), so short-circuit here.
+  if (phase.status === 'sync-resolve') {
+    return (
+      <Screen contentStyle={styles.resolveContent}>
+        <CircleConflictResolver conflicts={phase.conflicts} onResolve={resolveSyncConflicts} onCancel={done} />
+      </Screen>
+    );
+  }
+
   return (
     <Screen scroll={false} contentStyle={styles.content}>
       <View style={styles.top}>
-        {phase.status === 'connecting' ? (
+        {phase.status === 'confirm-fulldb' ? (
+          <View style={styles.copy}>
+            <View style={[styles.badge, { backgroundColor: c.accent }]}>
+              <Display style={styles.badgeMark}>!</Display>
+            </View>
+            <Eyebrow>Full database</Eyebrow>
+            <Display style={styles.headline}>
+              Replace <DisplayEm>everything</DisplayEm> on this phone?
+            </Display>
+            <Body style={styles.body}>
+              This ERASES the contacts, circles, notes, and touchpoints on this phone and replaces them
+              with the other device&apos;s database. There&apos;s no undo. To just add people from a
+              source, use a regular import instead.
+            </Body>
+          </View>
+        ) : phase.status === 'connecting' ? (
           <>
             <ActivityIndicator size="large" color={c.accent} />
             <View style={styles.copy}>
-              <Eyebrow>Messaging and Social</Eyebrow>
+              <Eyebrow>
+                {mode === 'fulldb' ? 'Full database' : isSync ? 'Sync devices' : 'Messaging and Social'}
+              </Eyebrow>
               <Display style={styles.headline}>
-                Importing from your <DisplayEm>Mac.</DisplayEm>
+                {mode === 'fulldb' ? (
+                  <>
+                    Mirroring your <DisplayEm>database.</DisplayEm>
+                  </>
+                ) : isSync ? (
+                  <>
+                    Combining your <DisplayEm>devices.</DisplayEm>
+                  </>
+                ) : (
+                  <>
+                    Importing from your <DisplayEm>Mac.</DisplayEm>
+                  </>
+                )}
               </Display>
               <Body style={styles.body}>
-                Connecting to the helper on your Wi-Fi and reading your Messages export…
+                {mode === 'fulldb'
+                  ? 'Pulling the full Dunbar database over your Wi-Fi and reloading — this replaces the data on this device.'
+                  : isSync
+                    ? 'Pulling the other device over your Wi-Fi and combining both — nothing is deleted or duplicated.'
+                    : 'Connecting to the helper on your Wi-Fi and reading your Messages export…'}
               </Body>
             </View>
           </>
+        ) : phase.status === 'sync-done' ? (
+          <View style={styles.copy}>
+            <View style={[styles.badge, { backgroundColor: c.sage }]}>
+              <Display style={styles.badgeMark}>✓</Display>
+            </View>
+            <Eyebrow>Sync devices</Eyebrow>
+            <Display style={styles.headline}>
+              {phase.converge === 'ok' ? 'Both devices combined' : 'Devices combined'}
+            </Display>
+            <Body style={styles.body}>
+              {`${phase.stats.peopleMerged} ${phase.stats.peopleMerged === 1 ? 'person' : 'people'} now on this device` +
+                (phase.stats.peopleDeduped > 0 ? ` · ${phase.stats.peopleDeduped} matched and merged` : '') +
+                (phase.stats.notesConcatenated > 0
+                  ? ` · ${phase.stats.notesConcatenated} ${phase.stats.notesConcatenated === 1 ? 'note' : 'notes'} kept from both`
+                  : '')}
+              .{' '}
+              {phase.converge === 'pending'
+                ? 'Combining onto the other device…'
+                : phase.converge === 'ok'
+                  ? 'The other device now holds the same combined data.'
+                  : 'Open Sync devices on the other device to finish combining it there too.'}
+            </Body>
+          </View>
+        ) : phase.status === 'done-fulldb' ? (
+          <View style={styles.copy}>
+            <View style={[styles.badge, { backgroundColor: c.sage }]}>
+              <Display style={styles.badgeMark}>✓</Display>
+            </View>
+            <Eyebrow>Full database</Eyebrow>
+            <Display style={styles.headline}>Database mirrored</Display>
+            <Body style={styles.body}>
+              This device now mirrors the full database — circles, notes, touchpoints, and settings.
+            </Body>
+          </View>
         ) : phase.status === 'done' ? (
           <View style={styles.copy}>
             <View style={[styles.badge, { backgroundColor: c.sage }]}>
@@ -114,7 +401,12 @@ export default function ImportFromMac() {
         )}
       </View>
 
-      {phase.status !== 'connecting' ? (
+      {phase.status === 'confirm-fulldb' ? (
+        <View style={styles.actions}>
+          <Button label="Replace all data on this phone" onPress={runFullDbMirror} />
+          <Button label="Cancel" variant="ghost" onPress={done} />
+        </View>
+      ) : phase.status !== 'connecting' ? (
         <Button label="Done" onPress={done} />
       ) : null}
     </Screen>
@@ -128,11 +420,18 @@ const makeStyles = (c: Palette) =>
       justifyContent: 'space-between',
       paddingVertical: Spacing.xxl,
     },
+    resolveContent: {
+      flexGrow: 1,
+      paddingVertical: Spacing.xl,
+    },
     top: {
       flex: 1,
       justifyContent: 'center',
       alignItems: 'center',
       gap: Spacing.xl,
+    },
+    actions: {
+      gap: Spacing.sm,
     },
     copy: {
       alignItems: 'center',

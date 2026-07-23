@@ -1,14 +1,15 @@
-// Import `drizzle()` from the /driver subpath specifically: the package index also re-exports
-// `query.js` (the `useLiveQuery` hook), which imports `expo-sqlite` and would drag the unbundleable
-// web WASM back into the web graph. /driver only pulls in the sqlite-core dialect.
+// Import the `drizzle()` factory from the /driver subpath specifically: the package index also
+// re-exports `query.js` (the `useLiveQuery` hook), which imports `expo-sqlite` and would drag the
+// unbundleable web WASM back into the web graph. /driver only pulls in the sqlite-core dialect.
 import { drizzle } from 'drizzle-orm/expo-sqlite/driver';
 import { Platform } from 'react-native';
 
-import * as schema from '@/data/schema';
+import { DDL } from '@/data/ddl';
 // Platform-resolved: real `expo-sqlite` opener on native, a no-op stub on web (keeps expo-sqlite's
-// unbundleable web WASM — and its `SharedArrayBuffer`-using worker — out of the web build entirely,
-// see native-sqlite.web.ts).
+// unbundleable web WASM out of the `expo export --platform web` graph — see native-sqlite.web.ts).
 import { openDatabaseSync } from '@/data/native-sqlite';
+import type { SqlJsClient } from '@/data/sqljs-driver';
+import * as schema from '@/data/schema';
 
 const DATABASE_NAME = 'dunbar.db';
 
@@ -16,10 +17,10 @@ const DATABASE_NAME = 'dunbar.db';
  * On web/desktop, `expo-sqlite` has no usable binding — its web build needs a `wa-sqlite.wasm`
  * worker that calls `SharedArrayBuffer` (requires cross-origin isolation). Instead the HOST (the
  * Electron preload, `preload-app.js`) installs a SYNCHRONOUS sql.js client on `globalThis` BEFORE
- * this module evaluates, so we can read it synchronously here. It implements the exact subset of the
- * `SQLiteDatabase` sync surface the repository + Drizzle use, so the desktop shows REAL data with the
- * same schema. When no host client is present (plain `expo export` in a browser), we stay `null` and
- * the repository falls back to mock data — unchanged behavior.
+ * this module evaluates, so we can read it synchronously here — see `sqljs-driver.ts`. It implements
+ * the exact subset of the `SQLiteDatabase` sync surface the repository + Drizzle use, so the desktop
+ * shows REAL data with the same schema. When no host client is present (plain `expo export` in a
+ * browser), we stay `null` and the repository falls back to mock data — unchanged behavior.
  *
  * NOTE: `Platform.OS === 'web'` is the reliable web check. The previous
  * `navigator.product === 'ReactNativeWeb'` guard was never true in a browser (browsers report
@@ -27,9 +28,8 @@ const DATABASE_NAME = 'dunbar.db';
  */
 const isWeb = Platform.OS === 'web';
 
-/** Host-provided synchronous sql.js client (desktop/web), or null. */
-const hostSqlClient = isWeb
-  ? ((globalThis as { __DUNBAR_SQLJS_CLIENT__?: unknown }).__DUNBAR_SQLJS_CLIENT__ ?? null)
+const hostSqlClient: SqlJsClient | null = isWeb
+  ? ((globalThis as { __DUNBAR_SQLJS_CLIENT__?: SqlJsClient }).__DUNBAR_SQLJS_CLIENT__ ?? null)
   : null;
 
 // The client object drizzle + the repository talk to. On native it's the real expo-sqlite database;
@@ -48,124 +48,6 @@ if (expoDb && !isWeb) {
 export const db = expoDb ? drizzle(expoDb, { schema }) : null;
 
 export const hasDatabase = db !== null;
-
-const DDL = `
-CREATE TABLE IF NOT EXISTS people (
-  id TEXT PRIMARY KEY NOT NULL,
-  name TEXT NOT NULL,
-  initials TEXT NOT NULL,
-  circle TEXT NOT NULL,
-  cadence TEXT NOT NULL,
-  channel_label TEXT NOT NULL DEFAULT '',
-  email TEXT,
-  phone TEXT,
-  photo_uri TEXT,
-  email_count INTEGER NOT NULL DEFAULT 0,
-  message_count INTEGER NOT NULL DEFAULT 0,
-  in_contacts INTEGER NOT NULL DEFAULT 0,
-  score INTEGER NOT NULL DEFAULT 0,
-  circle_locked INTEGER NOT NULL DEFAULT 0,
-  last_contact_at INTEGER NOT NULL,
-  contact_anchor_real INTEGER NOT NULL DEFAULT 0,
-  anchor_phase_zero INTEGER NOT NULL DEFAULT 0,
-  note TEXT,
-  note_tone TEXT,
-  contact_note TEXT,
-  birthday_month INTEGER,
-  birthday_day INTEGER,
-  birthday_year INTEGER,
-  snoozed_until INTEGER,
-  reps_texts INTEGER NOT NULL DEFAULT 0,
-  reps_calls INTEGER NOT NULL DEFAULT 0,
-  reps_in_person INTEGER NOT NULL DEFAULT 0,
-  source TEXT NOT NULL DEFAULT 'seed',
-  hidden INTEGER NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL,
-  entered_new_at INTEGER,
-  info_updated_at INTEGER
-);
-
-CREATE TABLE IF NOT EXISTS suppressed_identities (
-  key TEXT PRIMARY KEY NOT NULL,
-  kind TEXT NOT NULL,
-  created_at INTEGER NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS touchpoints (
-  id TEXT PRIMARY KEY NOT NULL,
-  person_id TEXT NOT NULL,
-  kind TEXT NOT NULL,
-  channel TEXT,
-  detail TEXT NOT NULL DEFAULT '',
-  occurred_at INTEGER NOT NULL,
-  source TEXT NOT NULL DEFAULT 'manual',
-  location TEXT,
-  title TEXT,
-  description TEXT
-);
-
-CREATE INDEX IF NOT EXISTS touchpoints_person_idx ON touchpoints (person_id);
-CREATE INDEX IF NOT EXISTS touchpoints_occurred_idx ON touchpoints (occurred_at);
-
-CREATE TABLE IF NOT EXISTS daily_skips (
-  person_id TEXT PRIMARY KEY NOT NULL,
-  day TEXT NOT NULL,
-  skipped_at INTEGER NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS daily_skips_day_idx ON daily_skips (day);
-
-CREATE TABLE IF NOT EXISTS new_friends (
-  id TEXT PRIMARY KEY NOT NULL,
-  name TEXT NOT NULL,
-  initials TEXT NOT NULL,
-  meta TEXT NOT NULL DEFAULT '',
-  created_at INTEGER NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS settings (
-  key TEXT PRIMARY KEY NOT NULL,
-  value TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS place_coords (
-  location TEXT PRIMARY KEY NOT NULL,
-  lat REAL,
-  lng REAL,
-  status TEXT NOT NULL,
-  geocoded_at INTEGER NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS circles (
-  key TEXT PRIMARY KEY NOT NULL,
-  label TEXT NOT NULL,
-  short_label TEXT NOT NULL,
-  position INTEGER NOT NULL,
-  color TEXT,
-  tint TEXT,
-  cadence_days INTEGER NOT NULL,
-  soft_limit INTEGER,
-  is_builtin INTEGER NOT NULL DEFAULT 0,
-  is_terminal INTEGER NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS info_requests (
-  id TEXT PRIMARY KEY NOT NULL,
-  person_id TEXT NOT NULL,
-  token TEXT NOT NULL UNIQUE,
-  fields_json TEXT NOT NULL,
-  medium TEXT NOT NULL,
-  status TEXT NOT NULL DEFAULT 'pending',
-  sent_at INTEGER NOT NULL,
-  expires_at INTEGER NOT NULL,
-  received_at INTEGER,
-  answer_json TEXT
-);
-
-CREATE INDEX IF NOT EXISTS info_requests_person_idx ON info_requests (person_id);
-CREATE INDEX IF NOT EXISTS info_requests_status_idx ON info_requests (status);
-`;
 
 /** Add a column to an existing table only if it isn't already present. */
 function ensureColumn(table: string, column: string, decl: string): void {
@@ -255,5 +137,6 @@ DROP TABLE IF EXISTS daily_skips;
 DROP TABLE IF EXISTS circles;
 DROP TABLE IF EXISTS place_coords;
 DROP TABLE IF EXISTS info_requests;
+DROP TABLE IF EXISTS import_events;
 `);
 }

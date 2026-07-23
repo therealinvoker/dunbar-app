@@ -18,17 +18,25 @@
  * surfaces the prompt.
  */
 
-import { Alert } from 'react-native';
+import { Alert, Platform } from 'react-native';
 
-import { getSetting, resortCirclesByQuota, setSetting } from '@/data/repository';
+import { getSetting, recordImportEvent, resortCirclesByQuota, setSetting } from '@/data/repository';
 
-/** The source TYPES we distinguish for "new source vs re-sync". */
+/**
+ * The source TYPES we distinguish for "new source vs re-sync".
+ *
+ * Instagram is tracked as its OWN type (not folded into 'meta') so importing
+ * Instagram after a Facebook/Messenger ('meta') import is correctly seen as a
+ * genuinely NEW source — and prompts — instead of being silently swallowed as a
+ * re-sync of the shared 'meta' type. 'meta' remains the Facebook/Messenger label.
+ */
 export type ImportSource =
   | 'contacts'
   | 'calendar'
   | 'spreadsheet'
   | 'whatsapp'
   | 'meta'
+  | 'instagram'
   | 'imessage';
 
 /** Human-readable names shown in the prompt body ("You added {name}."). */
@@ -38,6 +46,7 @@ const SOURCE_NAMES: Record<ImportSource, string> = {
   spreadsheet: 'Spreadsheet',
   whatsapp: 'WhatsApp',
   meta: 'your messages',
+  instagram: 'Instagram',
   imessage: 'Messages',
 };
 
@@ -72,36 +81,62 @@ async function addConnectedSource(source: ImportSource, existing: ImportSource[]
 
 /**
  * Raise the "Re-sort your circles?" prompt for a newly-connected source. Re-sort
- * runs the quota assignment; Not now does nothing. Kept as a thin `Alert` wrapper
- * (matching the app's other confirm dialogs) so the decision logic stays testable.
+ * runs the quota assignment; Not now does nothing.
+ *
+ * Native uses the app's standard two-button `Alert`. On web/desktop, react-native
+ * `Alert.alert` cannot render an actionable multi-button dialog (it maps to a
+ * bare `window.alert`), so the prompt would be UNREACHABLE there — the user could
+ * never say "Re-sort". We therefore fall back to `window.confirm` on web so the
+ * choice is still reachable (Settings ▸ "Re-sort circles" remains a manual
+ * fallback either way). Kept thin so the decision logic stays testable.
  */
 function promptResort(source: ImportSource): void {
   const name = SOURCE_NAMES[source];
-  Alert.alert(
-    'Re-sort your circles?',
-    `You added ${name}. Re-sort your circles based on your latest interactions?`,
-    [
-      { text: 'Not now', style: 'cancel' },
-      { text: 'Re-sort', onPress: () => void resortCirclesByQuota() },
-    ],
-  );
+  const title = 'Re-sort your circles?';
+  const body = `You added ${name}. Re-sort your circles based on your latest interactions?`;
+  if (Platform.OS === 'web') {
+    const confirmFn =
+      typeof globalThis !== 'undefined' && typeof globalThis.confirm === 'function'
+        ? globalThis.confirm.bind(globalThis)
+        : undefined;
+    // No confirm available (SSR/tests without a DOM) → skip; the Settings action still covers it.
+    if (confirmFn?.(`${title}\n\n${body}`)) void resortCirclesByQuota();
+    return;
+  }
+  Alert.alert(title, body, [
+    { text: 'Not now', style: 'cancel' },
+    { text: 'Re-sort', onPress: () => void resortCirclesByQuota() },
+  ]);
 }
+
+/** Best-effort added/updated counts an import path can supply for the history log. */
+export type ImportCounts = { added?: number; updated?: number };
 
 /**
  * Call once when a source's import has completed (after scores were recomputed).
  * Decides between the first-import auto-sort, the new-source prompt, and a silent
  * re-sync (see the module doc). Best-effort: never throws into the import path.
+ *
+ * ALSO the single funnel every real import passes through, so it's the one hook
+ * that logs the import into the `import_events` history (Settings ▸ Import
+ * history). `counts` are recorded when the caller knows them (e.g. the
+ * spreadsheet pipeline returns added vs updated); paths that can't cheaply
+ * produce counts omit them and the row is logged with just the source + time.
  */
-export async function notifyImportComplete(source: ImportSource): Promise<void> {
+export async function notifyImportComplete(
+  source: ImportSource,
+  counts?: ImportCounts,
+): Promise<void> {
   if (inFlight.has(source)) return;
   inFlight.add(source);
   try {
+    // Log every completed import (including plain re-syncs) so the history is a
+    // faithful record; guarded by `inFlight` above so one completion = one row.
+    await recordImportEvent({ source, added: counts?.added, updated: counts?.updated });
     const connected = await getConnectedSources();
-    // Already connected → a plain re-sync: recompute happened upstream, leave
-    // circles untouched and never prompt.
-    if (connected.includes(source)) return;
-
     const firstEver = connected.length === 0;
+    const alreadyConnected = connected.includes(source);
+    // Idempotent — a no-op when the source is already tracked.
     await addConnectedSource(source, connected);
 
     if (firstEver) {
@@ -109,8 +144,19 @@ export async function notifyImportComplete(source: ImportSource): Promise<void> 
       await resortCirclesByQuota();
       return;
     }
-    // A genuinely new source added on top of existing ones → offer to re-sort.
-    promptResort(source);
+
+    // Prompt to re-sort when either:
+    //   (a) a genuinely NEW source type was connected on top of existing ones, or
+    //   (b) a re-import of an ALREADY-connected source actually brought in NEW
+    //       people (e.g. re-importing an Instagram archive that adds 1,500
+    //       contacts). The population changed materially, so offer the re-sort
+    //       instead of silently swallowing it as a "re-sync".
+    // A pure re-sync that added nobody (no `added` count) stays a silent no-op:
+    // scores were recomputed upstream and circles are left exactly as they are.
+    const broughtNewPeople = (counts?.added ?? 0) > 0;
+    if (!alreadyConnected || broughtNewPeople) {
+      promptResort(source);
+    }
   } catch {
     // Best-effort: a tracking/prompt failure must never break the import.
   } finally {

@@ -4,6 +4,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Platform, Pressable, type ScrollView, Share, StyleSheet, View } from 'react-native';
 
 import { Card } from '@/components/Card';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { requestOpenConnectSync } from '@/components/DesktopNavBridge';
 import { EmailClientPicker } from '@/components/EmailClientPicker';
 import { InputDialog } from '@/components/InputDialog';
 import { InvitePicker } from '@/components/InvitePicker';
@@ -22,8 +24,14 @@ import {
   Spacing,
 } from '@/constants/theme';
 import { resetDatabaseSync } from '@/data/init';
-import { listPeople, setCadenceDaysForCircle, setSetting } from '@/data/repository';
-import { useCadenceDays, useDuplicateCandidates, useSetting } from '@/hooks/use-dunbar-data';
+import { listPeople, resortCirclesByQuota, setCadenceDaysForCircle, setSetting } from '@/data/repository';
+import {
+  useCadenceDays,
+  useDuplicateCandidates,
+  useImportEvents,
+  useSetting,
+} from '@/hooks/use-dunbar-data';
+import { formatRelative } from '@/lib/format';
 import { resetAppRunCount } from '@/hooks/use-onboarding-hints';
 import { showSuccessToast } from '@/hooks/use-success-toast';
 import { advanceTourToClosing, resetTourPhase, useTourPhase } from '@/hooks/use-circles-tour-phase';
@@ -53,6 +61,38 @@ import { useUserDisplayName } from '@/hooks/use-user-display-name';
 import { isBirthdayEnabled } from '@/lib/birthdays';
 import { syncDailyNudge } from '@/lib/notifications';
 import { isRhythmNudgeOn, pausedValueForRhythmNudge, RHYTHM_NUDGE_SETTING } from '@/lib/rhythm-nudge';
+
+/**
+ * Friendly labels for the `source` recorded on each import event (the
+ * {@link ImportSource} type). `meta` covers the Instagram/Facebook/Messenger
+ * archive import, which stores a single 'meta' source, so it reads as the pair.
+ * Unknown/legacy sources fall back to a capitalized form.
+ */
+const IMPORT_SOURCE_LABELS: Record<string, string> = {
+  contacts: 'Contacts',
+  calendar: 'Calendar',
+  spreadsheet: 'Spreadsheet',
+  whatsapp: 'WhatsApp',
+  meta: 'Instagram & Facebook',
+  imessage: 'Messages',
+};
+
+function importSourceLabel(source: string): string {
+  return IMPORT_SOURCE_LABELS[source] ?? source.charAt(0).toUpperCase() + source.slice(1);
+}
+
+/**
+ * Compact "N added · M updated" summary for an import event, dropping any zero
+ * or unknown (NULL) count. Returns null when neither count is known/non-zero
+ * (e.g. contacts/calendar imports that don't cheaply produce counts), so the row
+ * can show just the source + time.
+ */
+function importCountSummary(added: number | null, updated: number | null): string | null {
+  const parts: string[] = [];
+  if (typeof added === 'number' && added > 0) parts.push(`${added} added`);
+  if (typeof updated === 'number' && updated > 0) parts.push(`${updated} updated`);
+  return parts.length ? parts.join(' · ') : null;
+}
 
 const THEME_OPTIONS: { key: ThemePref; label: string }[] = [
   { key: 'system', label: 'System' },
@@ -354,6 +394,48 @@ function SettingsGroup({ rows }: { rows: Row[] }) {
   );
 }
 
+/**
+ * A read-only log of the user's past imports (Contacts, Calendar, Spreadsheet,
+ * WhatsApp, Instagram/Facebook, Messages), most-recent first, plus a one-line
+ * reassurance that re-importing is safe — Dunbar merges people by contact
+ * (email / phone / name) on every import, so re-running one never duplicates
+ * anyone. Counts are shown when the import path knew them; otherwise the row
+ * shows just the friendly source and how long ago it happened.
+ */
+function ImportHistoryCard() {
+  const styles = useThemedStyles(makeStyles);
+  const isDark = useIsDark();
+  const events = useImportEvents();
+  return (
+    <>
+      <Card padded={false} style={[styles.group, !isDark && styles.cardLight]}>
+        {events.length === 0 ? (
+          <View style={styles.row}>
+            <Muted style={styles.rowSub}>No imports yet.</Muted>
+          </View>
+        ) : (
+          events.map((event, i) => {
+            const summary = importCountSummary(event.addedCount, event.updatedCount);
+            const when = formatRelative(event.createdAt);
+            return (
+              <View key={event.id} style={[styles.row, i > 0 && styles.divider]}>
+                <View style={styles.rowText}>
+                  <Title style={styles.rowTitle}>{importSourceLabel(event.source)}</Title>
+                  {summary ? <Muted style={styles.rowSub}>{summary}</Muted> : null}
+                </View>
+                <Muted style={styles.rowValue}>{when}</Muted>
+              </View>
+            );
+          })
+        )}
+      </Card>
+      <Muted style={styles.reassurance}>
+        Re-importing is safe — Dunbar merges by contact, so people won&apos;t be duplicated.
+      </Muted>
+    </>
+  );
+}
+
 export default function Settings() {
   const styles = useThemedStyles(makeStyles);
   const isDark = useIsDark();
@@ -417,6 +499,7 @@ export default function Settings() {
   const [featureRequestOpen, setFeatureRequestOpen] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
   const [emailClientOpen, setEmailClientOpen] = useState(false);
+  const [resortConfirmOpen, setResortConfirmOpen] = useState(false);
 
   // The chosen email app (undefined until picked); drives the Connections ▸ Email
   // row value and the pre-selected item when reopening the picker to change it.
@@ -472,6 +555,23 @@ export default function Settings() {
   const comingSoon = () =>
     Alert.alert('Backup & sync', 'Sign in with Apple for encrypted backup is coming soon.');
 
+  // Re-run the rank/quota circle sort on demand from Settings. This is the SAME
+  // repository routine the first-import auto-sort and the new-source prompt use
+  // (`resortCirclesByQuota`) — pinned/locked contacts stay put, and the current
+  // per-circle quotas (e.g. Close = 10) take effect, so an over-full Close shrinks.
+  // Fire-and-forget with its own error guard so a failure never crashes Settings.
+  const confirmResort = () => {
+    setResortConfirmOpen(false);
+    void (async () => {
+      try {
+        await resortCirclesByQuota();
+        showSuccessToast('Circles re-sorted');
+      } catch {
+        Alert.alert('Re-sort circles', 'Could not re-sort your circles right now. Please try again.');
+      }
+    })();
+  };
+
   const replayTips = () => {
     // Re-run the ENTIRE first-run flow, exactly as a brand-new user sees it:
     // intro → connections → land in Circles with the guided tour. Reset the
@@ -479,10 +579,11 @@ export default function Settings() {
     // tour/hint flag from REPLAY_TIPS_FLAG_RESETS, then clear `onboarding_complete`
     // so first-run gating (`src/app/index.tsx`) treats this as a fresh start.
     // Navigating to `/onboarding/welcome` WITHOUT `entry: 'settings'` keeps Welcome
-    // in its real first-run mode ("Next" → connect), and completing connect's
-    // "See my circles" writes `onboarding_complete` back to '1' (see
-    // `finishOnboarding` in onboarding/connect.tsx) — so a finished replay leaves
-    // the user in the normal completed state. `replace` (mirroring "Reset app &
+    // in its real first-run mode ("Next" → tips → connect-sources with
+    // `entry: 'onboarding'`), and completing connect-sources' "See my circles"
+    // writes `onboarding_complete` back to '1' (see `finishOnboarding` in
+    // onboarding/connect-sources.tsx) — so a finished replay leaves the user in the
+    // normal completed state. `replace` (mirroring "Reset app &
     // start over") drops the Settings screen from the stack so the flow can't be
     // swiped back out of mid-way. Trade-off: if the user abandons before finishing,
     // `onboarding_complete` stays cleared and the next launch resumes first-run
@@ -574,18 +675,33 @@ export default function Settings() {
               {
                 title: 'Connect sources',
                 sub: 'Desktop sync · Instagram · Facebook · Contacts · Calendar',
-                onPress: () =>
+                onPress: () => {
+                  // Desktop (Electron web): reuse the shell's Connect & Sync overlay — the single
+                  // connect/sync surface (sources + Full Disk Access + QR/LAN full-DB sync) — rather
+                  // than the phone onboarding screen. Native mobile keeps its existing route.
+                  if (Platform.OS === 'web') {
+                    requestOpenConnectSync();
+                    return;
+                  }
                   router.push({
                     pathname: '/onboarding/connect-sources',
                     params: { entry: 'settings' },
-                  }),
+                  });
+                },
               },
-              {
-                title: 'Connections',
-                sub: 'Contacts · Calendar · Spreadsheet',
-                onPress: () =>
-                  router.push({ pathname: '/onboarding/connect', params: { entry: 'settings' } }),
-              },
+              // Two-way "Sync devices": combine this phone with your Mac over Wi-Fi
+              // (non-destructive union). Native-only — the desktop uses its own Connect & Sync
+              // overlay, so this row is hidden on web.
+              ...(Platform.OS === 'web'
+                ? []
+                : [
+                    {
+                      title: 'Sync devices',
+                      sub: 'Combine this phone and your Mac — nothing is deleted or duplicated',
+                      onPress: () => router.push('/sync-devices'),
+                      accessibilityLabel: 'Sync devices',
+                    } as Row,
+                  ]),
               {
                 title: 'Email',
                 sub: 'Choose which app Dunbar opens to send email',
@@ -611,6 +727,12 @@ export default function Settings() {
                 title: 'Manage circles',
                 sub: 'Drag to reorder, or add a new circle',
                 onPress: () => router.push('/manage-circles'),
+              },
+              {
+                title: 'Re-sort circles',
+                sub: 'Reassign circles from your latest interactions (pinned contacts stay put)',
+                onPress: () => setResortConfirmOpen(true),
+                accessibilityLabel: 'Re-sort circles',
               },
             ]}
           />
@@ -688,6 +810,9 @@ export default function Settings() {
           </>
         ) : null}
 
+        <Eyebrow style={styles.sectionLabel}>Import history</Eyebrow>
+        <ImportHistoryCard />
+
         <Muted style={styles.footer}>Dunbar v1.0 · made for slow, steady friendship</Muted>
 
         <InputDialog
@@ -700,6 +825,15 @@ export default function Settings() {
           multiline
           onCancel={() => setFeatureRequestOpen(false)}
           onSubmit={submitFeatureRequest}
+        />
+
+        <ConfirmDialog
+          visible={resortConfirmOpen}
+          title="Re-sort circles"
+          message="Reassign everyone into circles based on your latest interactions. Pinned contacts stay put."
+          confirmLabel="Re-sort"
+          onConfirm={confirmResort}
+          onCancel={() => setResortConfirmOpen(false)}
         />
 
         <InvitePicker visible={inviteOpen} onClose={() => setInviteOpen(false)} />
@@ -940,5 +1074,10 @@ const makeStyles = (c: Palette) =>
     textAlign: 'center',
     marginTop: Spacing.xxl,
     color: c.faintest,
+  },
+  reassurance: {
+    fontSize: 12.5,
+    marginTop: 8,
+    paddingHorizontal: 4,
   },
   });

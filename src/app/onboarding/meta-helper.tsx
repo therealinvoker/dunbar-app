@@ -1,7 +1,8 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { StyleSheet, View } from 'react-native';
+import { Platform, StyleSheet, View } from 'react-native';
 
 import { Button } from '@/components/Button';
+import { Dialog } from '@/components/Dialog';
 import { Screen } from '@/components/Screen';
 import { SheetHeader } from '@/components/SheetHeader';
 import { Body, Display, DisplayEm, Eyebrow, Muted } from '@/components/Text';
@@ -33,7 +34,7 @@ export default function MetaHelper() {
 
   const steps = [
     `In ${copy.app}, go to Settings → Accounts Center → Your information and permissions → Download your information.`,
-    `Choose the JSON format, then select Messages${copy.extra}.`,
+    `Choose the JSON format (not HTML) and set the date range to “All time”, then select Messages${copy.extra}. All time gives Dunbar your full history and accurate last-contact dates.`,
     "Meta emails you when the file is ready — usually minutes, sometimes a day or two.",
     'Save the .zip to Files, then come back and pick it below.',
   ];
@@ -43,7 +44,7 @@ export default function MetaHelper() {
     router.back();
   };
 
-  return (
+  const content = (
     <Screen contentStyle={styles.content}>
       <SheetHeader onClose={() => router.back()} />
       <View style={styles.top}>
@@ -81,6 +82,19 @@ export default function MetaHelper() {
       <Button label="Choose your file" onPress={pickFile} />
     </Screen>
   );
+
+  // Desktop web: a centered, bounded dialog card (the route is presented as a
+  // transparent overlay in `onboarding/_layout`); native keeps the bottom-sheet
+  // content.
+  if (Platform.OS === 'web') {
+    return (
+      <Dialog visible onClose={() => router.back()} fullHeight label={`Import from ${copy.app}`}>
+        {content}
+      </Dialog>
+    );
+  }
+
+  return content;
 }
 
 const makeStyles = (c: Palette) =>

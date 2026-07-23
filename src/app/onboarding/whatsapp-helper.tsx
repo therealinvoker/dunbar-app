@@ -1,8 +1,9 @@
 import { useRouter } from 'expo-router';
 import { useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, StyleSheet, View } from 'react-native';
 
 import { Button } from '@/components/Button';
+import { Dialog } from '@/components/Dialog';
 import { Screen } from '@/components/Screen';
 import { SheetHeader } from '@/components/SheetHeader';
 import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
@@ -77,7 +78,7 @@ export default function WhatsAppHelper() {
         ? imp.error
         : undefined;
 
-  return (
+  const content = (
     <Screen contentStyle={styles.content}>
       <SheetHeader onClose={close} />
       <View style={styles.top}>
@@ -150,6 +151,19 @@ export default function WhatsAppHelper() {
       />
     </Screen>
   );
+
+  // Desktop web: a centered, bounded dialog card (the route is presented as a
+  // transparent overlay in `onboarding/_layout`); native keeps the bottom-sheet
+  // content.
+  if (Platform.OS === 'web') {
+    return (
+      <Dialog visible onClose={close} fullHeight label="Import from WhatsApp">
+        {content}
+      </Dialog>
+    );
+  }
+
+  return content;
 }
 
 const makeStyles = (c: Palette) =>

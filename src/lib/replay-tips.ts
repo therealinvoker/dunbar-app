@@ -4,7 +4,7 @@
  * here and the reset handler can never forget it.
  */
 
-import { CIRCLES_TOUR_FLAG_KEY } from '@/lib/circles-tour';
+import { CIRCLES_DRAG_DEMO_FLAG_KEY, CIRCLES_TOUR_FLAG_KEY } from '@/lib/circles-tour';
 import { WHERE_SLIDER_HINT_FLAG_KEY } from '@/lib/where-slider-hint';
 
 /** A persisted one-time flag and the value that re-arms it on replay. */
@@ -19,5 +19,8 @@ export type ReplayTipsReset = { key: string; value: string };
  */
 export const REPLAY_TIPS_FLAG_RESETS: readonly ReplayTipsReset[] = [
   { key: CIRCLES_TOUR_FLAG_KEY, value: '0' },
+  // Re-arm the desktop-web drag coach-mark too, so "Replay tips" replays it on
+  // desktop (it's gated to web at the Circles call site; harmless on native).
+  { key: CIRCLES_DRAG_DEMO_FLAG_KEY, value: '0' },
   { key: WHERE_SLIDER_HINT_FLAG_KEY, value: '0' },
 ];

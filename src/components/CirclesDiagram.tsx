@@ -122,6 +122,7 @@ export function CirclesDiagram({
                 y={labelY}
                 fill={labelFill}
                 fontSize={12}
+                fontFamily={Fonts.sans}
                 fontWeight="600"
                 textAnchor="middle">
                 {ring.label}
@@ -136,7 +137,7 @@ export function CirclesDiagram({
           y={cy + centerLabelFontSize / 3}
           fill={c.white}
           fontSize={centerLabelFontSize}
-          fontFamily={Fonts.serif}
+          fontFamily={Fonts.sans}
           textAnchor="middle">
           {centerLabel}
         </SvgText>
@@ -182,7 +183,14 @@ function ActiveRing({
   return (
     <G>
       <AnimatedCircle cx={cx} cy={cy} r={r} stroke={stroke} fill="none" animatedProps={animatedProps} />
-      <SvgText x={cx} y={labelY} fill={labelFill} fontSize={12} fontWeight="600" textAnchor="middle">
+      <SvgText
+        x={cx}
+        y={labelY}
+        fill={labelFill}
+        fontSize={12}
+        fontFamily={Fonts.sans}
+        fontWeight="600"
+        textAnchor="middle">
         {label}
       </SvgText>
     </G>

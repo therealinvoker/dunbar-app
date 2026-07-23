@@ -1,7 +1,8 @@
 import { useRouter } from 'expo-router';
 import { useMemo, useState } from 'react';
-import { Keyboard, Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { Keyboard, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
 
+import { Dialog } from '@/components/Dialog';
 import { Grabber } from '@/components/Grabber';
 import { Screen } from '@/components/Screen';
 import { Body, Display, DisplayEm, Eyebrow, Muted } from '@/components/Text';
@@ -62,7 +63,7 @@ export default function NewCircle() {
     }
   };
 
-  return (
+  const content = (
     <View style={styles.root}>
       <Screen contentStyle={styles.content}>
         <Grabber />
@@ -171,6 +172,18 @@ export default function NewCircle() {
       </Screen>
     </View>
   );
+
+  // Desktop web: a centered, bounded dialog card (the route is presented as a
+  // transparent overlay in `_layout`); native keeps the bottom-sheet content.
+  if (Platform.OS === 'web') {
+    return (
+      <Dialog visible onClose={() => router.back()} fullHeight label="Add a circle">
+        {content}
+      </Dialog>
+    );
+  }
+
+  return content;
 }
 
 const makeStyles = (c: Palette) =>

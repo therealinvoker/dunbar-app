@@ -1,7 +1,16 @@
 import * as ImagePicker from 'expo-image-picker';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useState } from 'react';
-import { Image, Modal, Pressable, StyleSheet, Text as RNText, TextInput, View } from 'react-native';
+import {
+  Image,
+  Modal,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text as RNText,
+  TextInput,
+  View,
+} from 'react-native';
 import Animated from 'react-native-reanimated';
 
 import { Avatar, normalizePhotoUri } from '@/components/Avatar';
@@ -9,12 +18,14 @@ import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
 import { CirclePicker } from '@/components/CirclePicker';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { Dialog } from '@/components/Dialog';
 import { Grabber } from '@/components/Grabber';
 import { InputDialog } from '@/components/InputDialog';
 import { Pill } from '@/components/Pill';
 import { type CircleKey, Fonts, type Palette, Radius, Spacing } from '@/constants/theme';
 import { RhythmBar } from '@/components/RhythmBar';
 import { Screen } from '@/components/Screen';
+import { SidePanel } from '@/components/SidePanel';
 import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
 import {
   addTouchpoint,
@@ -265,7 +276,36 @@ export default function PersonDetail() {
     }
   };
 
-  return (
+  // Shared enlarged-photo content (image or initials + change action) — identical
+  // on native and web.
+  const photoViewerInner = (
+    <>
+      {displayedPhoto ? (
+        <Image
+          source={{ uri: normalizePhotoUri(displayedPhoto) }}
+          style={styles.photoViewerImage}
+          resizeMode="contain"
+          accessibilityIgnoresInvertColors
+          accessibilityLabel={`Photo of ${displayName(person.name)}`}
+        />
+      ) : (
+        <Avatar id={person.id} initials={person.initials} size={ENLARGED_AVATAR_SIZE} />
+      )}
+      <Pressable
+        onPress={changePhoto}
+        disabled={changingPhoto}
+        hitSlop={8}
+        accessibilityRole="button"
+        accessibilityLabel={displayedPhoto ? 'Change photo' : 'Add photo'}
+        style={[styles.changePhotoBtn, changingPhoto && styles.changePhotoBtnDisabled]}>
+        <Body style={styles.changePhotoText}>
+          {changingPhoto ? 'Opening…' : displayedPhoto ? 'Change photo' : 'Add photo'}
+        </Body>
+      </Pressable>
+    </>
+  );
+
+  const content = (
     <Screen contentStyle={styles.content}>
       {/* Swipe-down hint: the sheet is dismissed by dragging down, so show the
           little grabber line at the top instead of a Close button. */}
@@ -654,61 +694,67 @@ export default function PersonDetail() {
 
       {/* Enlarged photo viewer: full-screen dark scrim with the photo (or the
           large initials placeholder) centered, a Close affordance, and the
-          Change/Add photo action. Tapping the scrim or Close dismisses. */}
-      <Modal
-        visible={photoViewerOpen}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setPhotoViewerOpen(false)}>
-        <Pressable
-          style={styles.photoViewerBackdrop}
-          onPress={() => setPhotoViewerOpen(false)}
-          accessibilityRole="button"
-          accessibilityLabel="Close photo">
-          {/* Stop taps on the photo/controls from dismissing the viewer. */}
-          <Pressable style={styles.photoViewerContent} onPress={() => {}}>
-            {displayedPhoto ? (
-              <Image
-                source={{ uri: normalizePhotoUri(displayedPhoto) }}
-                style={styles.photoViewerImage}
-                resizeMode="contain"
-                accessibilityIgnoresInvertColors
-                accessibilityLabel={`Photo of ${displayName(person.name)}`}
-              />
-            ) : (
-              <Avatar
-                id={person.id}
-                initials={person.initials}
-                size={ENLARGED_AVATAR_SIZE}
-              />
-            )}
+          Change/Add photo action. Tapping the scrim or Close dismisses. Web: a
+          centered Dialog; native keeps the full-screen fade Modal. */}
+      {Platform.OS === 'web' ? (
+        <Dialog
+          visible={photoViewerOpen}
+          onClose={() => setPhotoViewerOpen(false)}
+          label={`Photo of ${displayName(person.name)}`}>
+          <View style={styles.photoViewerContent}>
+            {photoViewerInner}
             <Pressable
-              onPress={changePhoto}
-              disabled={changingPhoto}
+              onPress={() => setPhotoViewerOpen(false)}
               hitSlop={8}
               accessibilityRole="button"
-              accessibilityLabel={displayedPhoto ? 'Change photo' : 'Add photo'}
-              style={[styles.changePhotoBtn, changingPhoto && styles.changePhotoBtnDisabled]}>
-              <Body style={styles.changePhotoText}>
-                {changingPhoto ? 'Opening…' : displayedPhoto ? 'Change photo' : 'Add photo'}
-              </Body>
+              accessibilityLabel="Close photo"
+              style={styles.photoViewerClose}>
+              <Body style={styles.photoViewerCloseText}>Close</Body>
+            </Pressable>
+          </View>
+        </Dialog>
+      ) : (
+        <Modal
+          visible={photoViewerOpen}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setPhotoViewerOpen(false)}>
+          <Pressable
+            style={styles.photoViewerBackdrop}
+            onPress={() => setPhotoViewerOpen(false)}
+            accessibilityRole="button"
+            accessibilityLabel="Close photo">
+            {/* Stop taps on the photo/controls from dismissing the viewer. */}
+            <Pressable style={styles.photoViewerContent} onPress={() => {}}>
+              {photoViewerInner}
+            </Pressable>
+            <Pressable
+              onPress={() => setPhotoViewerOpen(false)}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel="Close photo"
+              style={styles.photoViewerClose}>
+              <Body style={styles.photoViewerCloseText}>Close</Body>
             </Pressable>
           </Pressable>
-          <Pressable
-            onPress={() => setPhotoViewerOpen(false)}
-            hitSlop={8}
-            accessibilityRole="button"
-            accessibilityLabel="Close photo"
-            style={styles.photoViewerClose}>
-            <Body style={styles.photoViewerCloseText}>Close</Body>
-          </Pressable>
-        </Pressable>
-      </Modal>
+        </Modal>
+      )}
 
       {dialog}
       {assistantDialog}
     </Screen>
   );
+
+  // Desktop web: present as a right-hand side panel instead of a bottom sheet.
+  if (Platform.OS === 'web') {
+    return (
+      <SidePanel visible onClose={() => router.back()} label="Contact">
+        {content}
+      </SidePanel>
+    );
+  }
+
+  return content;
 }
 
 function Rep({ value, label }: { value: number; label: string }) {

@@ -3,6 +3,7 @@ import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useSta
 import {
   ActivityIndicator,
   Keyboard,
+  Platform,
   Pressable,
   type ScrollView,
   StyleSheet,
@@ -16,6 +17,7 @@ import { Card } from '@/components/Card';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Grabber } from '@/components/Grabber';
 import { Screen } from '@/components/Screen';
+import { SidePanel } from '@/components/SidePanel';
 import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
 import {
@@ -334,7 +336,7 @@ export default function Duplicates() {
           }
         : null;
 
-  return (
+  const content = (
     <View style={styles.root}>
       {/* Fixed grabber pinned to the top of the sheet: always visible (unlike the
           title, which scrolls away) and taps to snap back to the top. */}
@@ -541,6 +543,17 @@ export default function Duplicates() {
       ) : null}
     </View>
   );
+
+  // Desktop web: present as a right-hand side panel instead of a bottom sheet.
+  if (Platform.OS === 'web') {
+    return (
+      <SidePanel visible onClose={() => router.back()} label="Duplicates">
+        {content}
+      </SidePanel>
+    );
+  }
+
+  return content;
 }
 
 type ClusterProps = {

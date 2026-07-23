@@ -93,6 +93,11 @@ function mapRows(rows: Record<string, unknown>[]): {
     (n) => !n.includes('email') && (n.includes('address') || n.includes('postal') || n === 'mailing'),
   );
   const notesKey = findKey(keys, (n) => n === 'note' || n === 'notes' || n.includes('note'));
+  // Optional contact-photo column (the macOS helper appends `photo` with a `data:` thumbnail).
+  const photoKey = findKey(
+    keys,
+    (n) => n === 'photo' || n === 'photouri' || n === 'avatar' || n === 'image' || n === 'picture',
+  );
 
   const cell = (row: Record<string, unknown>, key?: string) =>
     key && row[key] != null ? String(row[key]).trim() : '';
@@ -117,6 +122,10 @@ function mapRows(rows: Record<string, unknown>[]): {
     const birthday = parseBirthdayCell(cell(row, birthdayKey));
     const mailingAddress = cell(row, addressKey);
     const notes = cell(row, notesKey);
+    // Only forward an embedded `data:` image (the helper's AddressBook thumbnail). Anything else
+    // (a bare path, a URL, a stray value) is dropped here; `importSpreadsheetPeople` re-validates.
+    const photo = cell(row, photoKey);
+    const photoUri = photo.startsWith('data:image/') ? photo : undefined;
 
     people.push({
       name,
@@ -128,6 +137,7 @@ function mapRows(rows: Record<string, unknown>[]): {
       birthday,
       mailingAddress: mailingAddress || undefined,
       notes: notes || undefined,
+      photoUri,
     });
   }
   return { people, skipped };

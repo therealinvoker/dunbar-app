@@ -6,6 +6,7 @@ import {
   type FlatListProps,
   Keyboard,
   type ListRenderItemInfo,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -33,8 +34,10 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AlphabetIndexBar } from '@/components/AlphabetIndexBar';
 import { Avatar } from '@/components/Avatar';
+import { CirclesBoard } from '@/components/CirclesBoard';
 import { CirclesTour } from '@/components/CirclesTour';
 import { ContactSelectionBar } from '@/components/ContactSelectionBar';
+import { requestOpenConnectSync } from '@/components/DesktopNavBridge';
 import { RhythmPicker } from '@/components/RhythmPicker';
 import { CirclesDiagram } from '@/components/CirclesDiagram';
 import { CirclesWatermark } from '@/components/CirclesWatermark';
@@ -99,6 +102,23 @@ import {
   type SectionRow,
 } from '@/lib/section-index';
 import type { Person } from '@/data/types';
+
+/**
+ * Handoff for the empty-board sample demo's "Next, add your contacts." success
+ * button. Mirrors Settings ▸ "Connect sources" EXACTLY: on desktop (Electron web)
+ * open the shell's Connect & Sync overlay via `requestOpenConnectSync()` (bumps the
+ * host-polled `window.__dunbarConnectSyncRequests` counter — see dunbar-desktop
+ * `renderer.js`), rather than the phone onboarding screen. On native mobile, push
+ * the RN connect-sources screen with `entry: 'settings'` (preserves completed
+ * onboarding). Exported so both branches can be unit-tested without the web board.
+ */
+export function openAddContacts(router: Pick<ReturnType<typeof useRouter>, 'push'>): void {
+  if (Platform.OS === 'web') {
+    requestOpenConnectSync();
+    return;
+  }
+  router.push({ pathname: '/onboarding/connect-sources', params: { entry: 'settings' } });
+}
 
 /** How long the source-circle confirm strip stays fully visible before dissolving. */
 const PENDING_MOVE_HOLD_MS = 1400;
@@ -358,6 +378,7 @@ export default function Circles() {
     resetTourPhase();
     setHoldUndoOpen(false);
   }, []);
+
   // Hand off from the Circles portion into the Settings walkthrough: flip the
   // shared tour phase (so the Settings screen picks it up) and switch tabs.
   const enterSettings = useCallback(() => {
@@ -621,6 +642,17 @@ export default function Circles() {
     (p: Person) => {
       Keyboard.dismiss();
       router.push(`/person/${p.id}`);
+    },
+    [router],
+  );
+
+  // Open the single-recipient message composer. Used by the desktop-web board's
+  // card actions (hover / kebab / right-click); the native swipe row exposes the
+  // same reach-out via the person detail screen.
+  const onMessagePerson = useCallback(
+    (p: Person) => {
+      Keyboard.dismiss();
+      router.push({ pathname: '/message-person', params: { id: p.id } });
     },
     [router],
   );
@@ -1167,6 +1199,66 @@ export default function Circles() {
   // header. Low alpha (lower still in dark mode) so it never reads bright over
   // a dark background — it just subtly tints whatever base palette is behind.
   const headerTint = withAlpha(activeColor, isDark ? 0.1 : 0.14);
+
+  // DESKTOP WEB ONLY: replace the native horizontal swipe pager with a full-width
+  // multi-column board (drag-and-drop between circles + hover / kebab / right-click
+  // card actions). Guarded behind `Platform.OS === 'web'` so iOS/Android keep the
+  // swipe paradigm below UNCHANGED. This sits AFTER every hook above, so the hook
+  // order is identical on both platforms — only the returned tree differs. The
+  // board reuses the SAME bucketing (`byCircle`/`counts`/`ORDER`), circle metadata,
+  // and move/open/message/delete handlers the native pager uses, so a drop commits
+  // through the exact same `onMoveCommit` repository path as a swipe. `moveOrder`
+  // (real circles minus the intake "New" inbox) is the allowed drop set, so intake
+  // is never a destination — matching `swipeOrderFor`.
+  if (Platform.OS === 'web') {
+    return (
+      <>
+        <CirclesBoard
+          order={ORDER}
+          byCircle={byCircle}
+          counts={counts}
+          cadenceDays={cadenceDays}
+          circleColors={circleColors}
+          moveTargets={moveOrder}
+          colors={c}
+          isDark={isDark}
+          displayName={displayName}
+          onMove={onMoveCommit}
+          onOpen={onOpen}
+          onMessage={onMessagePerson}
+          onDelete={onDelete}
+          // Per-column header controls reuse the SAME destinations the native
+          // header uses: the tappable rhythm label opens the RhythmPicker
+          // (rendered below as a web Popover) and "Message all" pushes the
+          // `/message-circle` SidePanel scoped to the circle. "+ Friend" is a
+          // GLOBAL action (beside the search box), so it pushes the `/new-contact`
+          // Dialog with NO circle — landing in the default (Network) destination.
+          onOpenRhythm={(key) => setRhythmKey(key)}
+          onMessageCircle={(key) =>
+            router.push({ pathname: '/message-circle', params: { circle: key } })
+          }
+          onNewContact={() => router.push('/new-contact')}
+          // The empty-board sample demo's "Next, add your contacts." success button
+          // hands off to adding real contacts — see openAddContacts (desktop shell
+          // Connect & Sync overlay on web, RN connect-sources screen on native).
+          onAddContacts={() => openAddContacts(router)}
+          // "+ Circle" is a GLOBAL board action (beside search / "+ Friend"),
+          // opening the SAME `/new-circle` Dialog the native manage-circles
+          // surface uses. On success the screen reloads its circles and the new
+          // column appears.
+          onNewCircle={() => router.push('/new-circle')}
+        />
+        <RhythmPicker
+          visible={rhythmKey !== null}
+          circleKey={rhythmKey ?? undefined}
+          label={rhythmKey ? circleMap[rhythmKey]?.label : undefined}
+          color={rhythmKey ? circleColors[rhythmKey]?.color : undefined}
+          currentDays={rhythmKey ? (cadenceDays[rhythmKey] ?? 0) : 0}
+          onClose={() => setRhythmKey(null)}
+        />
+      </>
+    );
+  }
 
   return (
     <View

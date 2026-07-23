@@ -1,0 +1,354 @@
+/// <reference types="jest" />
+import {
+  base64ToBytes,
+  buildFullDbUrl,
+  buildHttpResponseHead,
+  buildSyncDevicesDeepLink,
+  buildSyncSnapshotUrl,
+  byteLengthUtf8,
+  FULL_DB_PATH,
+  generateToken,
+  looksLikeSqlite,
+  parseRequestTarget,
+  parseSuppressedIdentities,
+  planFullDbResponse,
+  planLanResponse,
+  serializeSuppressedIdentities,
+  SUPPRESSED_PATH,
+  SYNC_CONVERGE_PATH,
+  SYNC_SNAPSHOT_PATH,
+  buildConvergeUrl,
+  parseConvergeParams,
+  parseHostsParam,
+  isRoutableIPv4,
+  pickServiceAddress,
+  pickSyncService,
+  serviceTokenMatches,
+  SYNC_MDNS_FULLTYPE,
+  SYNC_MDNS_PROTOCOL,
+  SYNC_MDNS_SERVICE_TYPE,
+} from './full-db-wire';
+
+/** Bytes beginning with the SQLite magic header. */
+function sqliteBytes(size = 32): Uint8Array {
+  const magic = 'SQLite format 3\u0000';
+  const buf = new Uint8Array(size);
+  for (let i = 0; i < magic.length; i += 1) buf[i] = magic.charCodeAt(i);
+  return buf;
+}
+
+describe('full-db-wire — SQLite detection', () => {
+  it('should accept bytes starting with the SQLite magic header', () => {
+    const ok = looksLikeSqlite(sqliteBytes());
+
+    expect(ok).toBe(true);
+  });
+
+  it('should reject too-short or non-magic bytes', () => {
+    const short = looksLikeSqlite(new Uint8Array([1, 2, 3]));
+    const wrong = looksLikeSqlite(new TextEncoder().encode('not a database at all'));
+
+    expect(short).toBe(false);
+    expect(wrong).toBe(false);
+  });
+});
+
+describe('full-db-wire — URL + request planning', () => {
+  it('should build the LAN URL with the endpoint and encoded token', () => {
+    const url = buildFullDbUrl({ host: '192.168.0.9', port: 5051, token: 'a b/c' });
+
+    expect(url).toBe(`http://192.168.0.9:5051${FULL_DB_PATH}?token=a%20b%2Fc`);
+  });
+
+  it('should parse method, path, and query from a request line', () => {
+    const { method, path, query } = parseRequestTarget('GET /db.sqlite?token=xyz HTTP/1.1\r\nHost: x\r\n\r\n');
+
+    expect(method).toBe('GET');
+    expect(path).toBe('/db.sqlite');
+    expect(query.get('token')).toBe('xyz');
+  });
+
+  it('should serve bytes only for GET /db.sqlite with the matching token', () => {
+    const raw = (line: string) => `${line}\r\nHost: x\r\n\r\n`;
+
+    const ok = planFullDbResponse(raw('GET /db.sqlite?token=secret HTTP/1.1'), 'secret');
+    const badToken = planFullDbResponse(raw('GET /db.sqlite?token=nope HTTP/1.1'), 'secret');
+    const badPath = planFullDbResponse(raw('GET /other?token=secret HTTP/1.1'), 'secret');
+    const badMethod = planFullDbResponse(raw('POST /db.sqlite?token=secret HTTP/1.1'), 'secret');
+
+    expect(ok).toEqual({ status: 200, serveBytes: true });
+    expect(badToken).toEqual({ status: 403, serveBytes: false });
+    expect(badPath).toEqual({ status: 404, serveBytes: false });
+    expect(badMethod).toEqual({ status: 405, serveBytes: false });
+  });
+
+  it('should build an octet-stream response head for 200 and text for errors', () => {
+    const okHead = buildHttpResponseHead(200, 42);
+    const forbiddenHead = buildHttpResponseHead(403, 0);
+
+    expect(okHead).toContain('HTTP/1.1 200 OK');
+    expect(okHead).toContain('Content-Type: application/octet-stream');
+    expect(okHead).toContain('Content-Length: 42');
+    expect(okHead.endsWith('\r\n\r\n')).toBe(true);
+    expect(forbiddenHead).toContain('HTTP/1.1 403 Forbidden');
+  });
+
+  it('should honour a content-type override (JSON) for the suppressed-list body', () => {
+    const jsonHead = buildHttpResponseHead(200, 12, 'application/json; charset=utf-8');
+
+    expect(jsonHead).toContain('Content-Type: application/json; charset=utf-8');
+    expect(jsonHead).toContain('Content-Length: 12');
+  });
+});
+
+describe('full-db-wire — LAN request planning (fulldb + suppressed endpoints)', () => {
+  const raw = (line: string) => `${line}\r\nHost: x\r\n\r\n`;
+
+  it('should route /db.sqlite and /suppressed.json under one token, rejecting bad requests', () => {
+    const fulldb = planLanResponse(raw('GET /db.sqlite?token=secret HTTP/1.1'), 'secret');
+    const suppressed = planLanResponse(raw(`GET ${SUPPRESSED_PATH}?token=secret HTTP/1.1`), 'secret');
+    const badToken = planLanResponse(raw(`GET ${SUPPRESSED_PATH}?token=nope HTTP/1.1`), 'secret');
+    const badPath = planLanResponse(raw('GET /other?token=secret HTTP/1.1'), 'secret');
+    const badMethod = planLanResponse(raw('POST /db.sqlite?token=secret HTTP/1.1'), 'secret');
+
+    expect(fulldb).toEqual({ status: 200, kind: 'fulldb' });
+    expect(suppressed).toEqual({ status: 200, kind: 'suppressed' });
+    expect(badToken).toEqual({ status: 403, kind: 'none' });
+    expect(badPath).toEqual({ status: 404, kind: 'none' });
+    expect(badMethod).toEqual({ status: 405, kind: 'none' });
+  });
+
+  it('should route the sync-snapshot endpoint under the same token', () => {
+    const snapshot = planLanResponse(raw(`GET ${SYNC_SNAPSHOT_PATH}?token=secret HTTP/1.1`), 'secret');
+    const badToken = planLanResponse(raw(`GET ${SYNC_SNAPSHOT_PATH}?token=nope HTTP/1.1`), 'secret');
+
+    expect(snapshot).toEqual({ status: 200, kind: 'snapshot' });
+    expect(badToken).toEqual({ status: 403, kind: 'none' });
+  });
+
+  it('should route the sync-converge endpoint under the same token', () => {
+    const converge = planLanResponse(raw(`GET ${SYNC_CONVERGE_PATH}?token=secret&host=h&port=1&ctoken=t HTTP/1.1`), 'secret');
+    const badToken = planLanResponse(raw(`GET ${SYNC_CONVERGE_PATH}?token=nope HTTP/1.1`), 'secret');
+
+    expect(converge).toEqual({ status: 200, kind: 'converge' });
+    expect(badToken).toEqual({ status: 403, kind: 'none' });
+  });
+});
+
+describe('full-db-wire — sync-converge coords', () => {
+  it('should build a converge URL authed by the peer token, carrying the merger coords', () => {
+    const url = buildConvergeUrl(
+      { host: '10.0.0.9', port: 7000, token: 'peerTok' },
+      { host: '10.0.0.2', port: 5051, token: 'mergerTok' },
+    );
+    const q = new URLSearchParams(url.split('?')[1]);
+
+    expect(url.startsWith(`http://10.0.0.9:7000${SYNC_CONVERGE_PATH}?`)).toBe(true);
+    expect(q.get('token')).toBe('peerTok');
+    expect(q.get('host')).toBe('10.0.0.2');
+    expect(q.get('port')).toBe('5051');
+    expect(q.get('ctoken')).toBe('mergerTok');
+  });
+
+  it('should parse the merger coords out of a converge request', () => {
+    const coords = parseConvergeParams(`GET ${SYNC_CONVERGE_PATH}?token=peerTok&host=10.0.0.2&port=5051&ctoken=mergerTok HTTP/1.1\r\n\r\n`);
+
+    expect(coords).toEqual({ host: '10.0.0.2', port: '5051', token: 'mergerTok' });
+  });
+
+  it('should return null when the converge request is missing coords', () => {
+    const coords = parseConvergeParams(`GET ${SYNC_CONVERGE_PATH}?token=peerTok&host=10.0.0.2 HTTP/1.1\r\n\r\n`);
+
+    expect(coords).toBeNull();
+  });
+});
+
+describe('full-db-wire — sync-devices deep link + snapshot URL', () => {
+  it('should build a dunbar://import link with mode=syncdevices', () => {
+    const link = buildSyncDevicesDeepLink({ host: '10.0.0.2', port: 5051, token: 'tok' });
+
+    expect(link).toBe('dunbar://import?host=10.0.0.2&port=5051&token=tok&mode=syncdevices');
+  });
+
+  it('should append a hosts= candidate list when provided (host kept for back-compat)', () => {
+    const link = buildSyncDevicesDeepLink({
+      host: '192.168.1.9',
+      port: 5051,
+      token: 'tok',
+      hosts: ['192.168.1.9', '10.0.0.5'],
+    });
+    const q = new URLSearchParams(link.split('?')[1]);
+
+    expect(q.get('host')).toBe('192.168.1.9');
+    expect(q.get('hosts')).toBe('192.168.1.9,10.0.0.5');
+  });
+
+  it('should build the snapshot URL with the endpoint and encoded token', () => {
+    const url = buildSyncSnapshotUrl({ host: '10.0.0.2', port: 5051, token: 'a/b' });
+
+    expect(url).toBe(`http://10.0.0.2:5051${SYNC_SNAPSHOT_PATH}?token=a%2Fb`);
+  });
+});
+
+describe('full-db-wire — routable IPv4 + hosts list parsing', () => {
+  it('should accept dotted-quad LAN IPv4s and reject non-routable / non-IPv4 values', () => {
+    expect(isRoutableIPv4('192.168.1.20')).toBe(true);
+    expect(isRoutableIPv4('10.0.0.5')).toBe(true);
+    expect(isRoutableIPv4('203.0.113.7')).toBe(true); // public but syntactically routable
+
+    expect(isRoutableIPv4('127.0.0.1')).toBe(false); // loopback
+    expect(isRoutableIPv4('169.254.1.1')).toBe(false); // link-local
+    expect(isRoutableIPv4('0.0.0.0')).toBe(false);
+    expect(isRoutableIPv4('macbook.local')).toBe(false);
+    expect(isRoutableIPv4('fe80::1')).toBe(false);
+    expect(isRoutableIPv4('999.1.1.1')).toBe(false);
+    expect(isRoutableIPv4(undefined)).toBe(false);
+  });
+
+  it('should parse hosts= into a de-duplicated list of routable IPv4s, dropping garbage', () => {
+    const parsed = parseHostsParam('192.168.1.9, 10.0.0.5 ,192.168.1.9,169.254.1.1,fe80::1,macbook.local');
+
+    expect(parsed).toEqual(['192.168.1.9', '10.0.0.5']);
+  });
+
+  it('should return [] for an absent or empty hosts param (old-desktop back-compat)', () => {
+    expect(parseHostsParam(undefined)).toEqual([]);
+    expect(parseHostsParam('')).toEqual([]);
+    expect(parseHostsParam(null)).toEqual([]);
+  });
+});
+
+describe('full-db-wire — UTF-8 byte length', () => {
+  it('should count multi-byte characters by their true UTF-8 byte length', () => {
+    const ascii = byteLengthUtf8('abc');
+    const accented = byteLengthUtf8('café'); // é = 2 bytes
+    const emoji = byteLengthUtf8('a😀'); // 😀 = 4 bytes (surrogate pair)
+
+    expect(ascii).toBe(3);
+    expect(accented).toBe(5);
+    expect(emoji).toBe(5);
+  });
+});
+
+describe('full-db-wire — suppressed-identity payload round-trip', () => {
+  it('should serialize into a versioned envelope and parse back', () => {
+    const rows = [
+      { key: 'phone:5551234567', kind: 'phone', createdAt: 1 },
+      { key: 'namesrc:jane doe@instagram', kind: 'namesrc', createdAt: 2 },
+    ];
+
+    const json = serializeSuppressedIdentities(rows);
+    const parsed = parseSuppressedIdentities(json);
+
+    expect(JSON.parse(json).v).toBe(1);
+    expect(parsed).toEqual(rows);
+  });
+
+  it('should tolerate a bare array, skip malformed rows, and never throw on bad JSON', () => {
+    const fromArray = parseSuppressedIdentities('[{"key":"email:a@b.com","kind":"email"}]');
+    const skipsBad = parseSuppressedIdentities(
+      JSON.stringify({ suppressed: [{ key: '', kind: 'phone' }, { kind: 'email' }, 'x'] }),
+    );
+    const fromGarbage = parseSuppressedIdentities('nope');
+
+    expect(fromArray).toEqual([{ key: 'email:a@b.com', kind: 'email', createdAt: 0 }]);
+    expect(skipsBad).toEqual([]);
+    expect(fromGarbage).toEqual([]);
+  });
+});
+
+describe('full-db-wire — encoding + token', () => {
+  it('should decode base64 back to the original bytes', () => {
+    const bytes = base64ToBytes('QkFTRTY0');
+
+    expect(Array.from(bytes)).toEqual(Array.from(new TextEncoder().encode('BASE64')));
+  });
+
+  it('should generate a hex token of the requested byte length', () => {
+    const token = generateToken(16);
+
+    expect(token).toMatch(/^[0-9a-f]{32}$/);
+  });
+});
+
+describe('full-db-wire — mDNS discovery selection', () => {
+  it('should compose the DNS-SD service type the phone browses for', () => {
+    const type = SYNC_MDNS_SERVICE_TYPE;
+    const protocol = SYNC_MDNS_PROTOCOL;
+    const fullType = SYNC_MDNS_FULLTYPE;
+
+    expect(type).toBe('dunbarsync');
+    expect(protocol).toBe('tcp');
+    expect(fullType).toBe('_dunbarsync._tcp');
+  });
+
+  it('should prefer a dotted-quad IPv4 address over the service host', () => {
+    const address = pickServiceAddress({
+      host: 'macbook.local',
+      addresses: ['fe80::1', '192.168.1.20'],
+    });
+
+    expect(address).toBe('192.168.1.20');
+  });
+
+  it('should skip a .local host / IPv6-only service (would build a malformed or unreliable URL)', () => {
+    const dotLocal = pickServiceAddress({ host: 'macbook.local', addresses: ['fe80::1'] });
+    const ipv6Only = pickServiceAddress({ host: 'fe80::1', addresses: ['fe80::1'] });
+
+    expect(dotLocal).toBeNull();
+    expect(ipv6Only).toBeNull();
+  });
+
+  it('should accept the service host only when it is itself a routable IPv4', () => {
+    const address = pickServiceAddress({ host: '192.168.1.30', addresses: ['fe80::1'] });
+
+    expect(address).toBe('192.168.1.30');
+  });
+
+  it('should return null when a service exposes no usable address', () => {
+    const address = pickServiceAddress({ addresses: [] });
+
+    expect(address).toBeNull();
+  });
+
+  it('should match a service only when its TXT token equals the session token', () => {
+    const matches = serviceTokenMatches({ txt: { token: 'abc', v: '1' } }, 'abc');
+    const mismatches = serviceTokenMatches({ txt: { token: 'zzz' } }, 'abc');
+    const noTxt = serviceTokenMatches({ txt: null }, 'abc');
+
+    expect(matches).toBe(true);
+    expect(mismatches).toBe(false);
+    expect(noTxt).toBe(false);
+  });
+
+  it('should pick the token-matched service host+port and ignore stale/foreign advertisements', () => {
+    const services = [
+      { host: 'other.local', addresses: ['10.9.9.9'], port: 1111, txt: { token: 'stale' } },
+      { host: 'mac.local', addresses: ['192.168.1.20'], port: 5051, txt: { token: 'live' } },
+    ];
+
+    const picked = pickSyncService(services, 'live');
+
+    expect(picked).toEqual({ host: '192.168.1.20', port: 5051 });
+  });
+
+  it('should coerce a string port and reject a service with no valid port', () => {
+    const stringPort = pickSyncService(
+      [{ addresses: ['192.168.1.20'], port: '5051' as unknown as number, txt: { token: 't' } }],
+      't',
+    );
+    const noPort = pickSyncService([{ addresses: ['192.168.1.20'], txt: { token: 't' } }], 't');
+
+    expect(stringPort).toEqual({ host: '192.168.1.20', port: 5051 });
+    expect(noPort).toBeNull();
+  });
+
+  it('should return null when no advertised service carries the session token', () => {
+    const picked = pickSyncService(
+      [{ host: 'mac.local', addresses: ['192.168.1.20'], port: 5051, txt: { token: 'other' } }],
+      'wanted',
+    );
+
+    expect(picked).toBeNull();
+  });
+});

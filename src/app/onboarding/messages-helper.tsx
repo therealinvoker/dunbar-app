@@ -2,9 +2,10 @@ import * as Clipboard from 'expo-clipboard';
 import { useRouter } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import { useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { Button } from '@/components/Button';
+import { Dialog } from '@/components/Dialog';
 import { Screen } from '@/components/Screen';
 import { SheetHeader } from '@/components/SheetHeader';
 import { Body, Display, DisplayEm, Eyebrow, Muted } from '@/components/Text';
@@ -33,7 +34,7 @@ export default function MessagesHelper() {
     setTimeout(() => setCopied(false), 1500);
   };
 
-  return (
+  const content = (
     <Screen contentStyle={styles.content}>
       <SheetHeader onClose={() => router.back()} />
       <View style={styles.top}>
@@ -87,6 +88,19 @@ export default function MessagesHelper() {
       <Button label="Got it" onPress={() => router.back()} />
     </Screen>
   );
+
+  // Desktop web: a centered, bounded dialog card (the route is presented as a
+  // transparent overlay in `onboarding/_layout`); native keeps the bottom-sheet
+  // content.
+  if (Platform.OS === 'web') {
+    return (
+      <Dialog visible onClose={() => router.back()} fullHeight label="Add Messages from your Mac">
+        {content}
+      </Dialog>
+    );
+  }
+
+  return content;
 }
 
 const makeStyles = (c: Palette) =>

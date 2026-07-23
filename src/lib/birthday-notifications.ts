@@ -115,9 +115,18 @@ export async function syncBirthdayNotifications(): Promise<boolean> {
     await cancelAllBirthdayNotifications();
     for (const group of groups) {
       const content = buildBirthdaysNotification(group.names);
+      // Carry the day's first celebrant so a tap deep-links to Today focused on
+      // that person's leading birthday card (see `routeForNotificationResponse`).
+      // Coalesced days list everyone in the body; we focus the soonest-selected
+      // (first) id — the rest still lead the Today deck as birthday cards.
+      const focusPerson = group.ids[0];
       await Notifications.scheduleNotificationAsync({
         identifier: groupedBirthdayNotificationId(group.dateKey),
-        content: { title: content.title, body: content.body },
+        content: {
+          title: content.title,
+          body: content.body,
+          ...(focusPerson ? { data: { focusPerson } } : {}),
+        },
         trigger: {
           type: Notifications.SchedulableTriggerInputTypes.DATE,
           date: new Date(group.occurrenceMs),

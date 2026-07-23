@@ -1,53 +1,184 @@
+import * as AuthSession from 'expo-auth-session';
+import * as Clipboard from 'expo-clipboard';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useEffect, useRef } from 'react';
-import { ActivityIndicator, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
+import * as WebBrowser from 'expo-web-browser';
+import { useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { BrandLogo } from '@/components/BrandLogo';
 import { Button } from '@/components/Button';
+import { CalendarConnectedMenu } from '@/components/CalendarConnectedMenu';
 import { Card } from '@/components/Card';
+import { requestOpenConnectSync } from '@/components/DesktopNavBridge';
+import { DisconnectCalendarDialog } from '@/components/DisconnectCalendarDialog';
 import { Screen } from '@/components/Screen';
 import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
+import { type BrandMarkName } from '@/constants/brand-logos';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
+import {
+  CAL_CONNECTED_SETTING_KEY,
+  disconnectCalendar,
+  getSetting,
+  setSetting,
+} from '@/data/repository';
+import { useSetting } from '@/hooks/use-dunbar-data';
+import { useEmailComposer } from '@/hooks/use-email-composer';
 import { showSuccessToast } from '@/hooks/use-success-toast';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
+import {
+  addOrUpdateCalendarAccount,
+  calendarAccountsSubtitle,
+  parseCalendarAccounts,
+  serializeCalendarAccounts,
+} from '@/lib/calendar-accounts';
+import { startCalendarImport, useCalendarSync } from '@/lib/calendar-sync';
+import { notifyImportComplete } from '@/lib/circle-resort';
+import { GOOGLE_CALENDAR_CLIENT, GOOGLE_DISCOVERY } from '@/lib/gmail';
+import { importGoogleCalendar } from '@/lib/google-calendar';
+import { importFromFile } from '@/lib/import-file';
+import { recordInterest } from '@/lib/interest';
 import { metaImportToast, startMetaImport, useMetaImport, type MetaTarget } from '@/lib/meta-import';
-import { startContactsImport, useContactsImport } from '@/lib/scoring';
+import { syncDailyNudgeFromSettings } from '@/lib/notifications';
+import { rescoreInBackground, startContactsImport, useContactsImport } from '@/lib/scoring';
+
+// Required so the in-app browser closes itself after the OAuth redirect (Google Calendar).
+WebBrowser.maybeCompleteAuthSession();
+
+// Persisted "connected" marker for the Calendar OAuth source, shared with the repository so
+// connect + disconnect write/clear the same key. We store the success summary string too.
+const CAL_GOOGLE_KEY = CAL_CONNECTED_SETTING_KEY;
+
+// The Calendar OAuth client has its own redirect scheme (the reversed client id), so the
+// consent screen stays scope-specific.
+const CALENDAR_REDIRECT_URI = AuthSession.makeRedirectUri({
+  native: `${GOOGLE_CALENDAR_CLIENT.reversedClientId}:/oauthredirect`,
+});
+
+// Hosted spreadsheet template (name/email/phone + birthday/mailing address/notes) served as a
+// static asset by the Dunbar website Worker. Opening it downloads a CSV the user fills in and
+// re-imports. Shared verbatim with the (removed) legacy `onboarding/connect` screen's Spreadsheet row.
+const SPREADSHEET_TEMPLATE_URL = 'https://thedunbar.app/spreadsheet-template.csv';
 
 // Meta "Download Your Information" landing pages (Accounts Center). Opening these in the browser
 // starts the export the user later imports as a .zip. These are the same URLs the desktop app uses.
 const IG_DYI_URL = 'https://accountscenter.instagram.com/info_and_permissions/dyi/';
 const FB_DYI_URL = 'https://accountscenter.facebook.com/info_and_permissions/dyi/';
 
-const DESKTOP_STEPS = [
-  'On your Mac, open the Dunbar desktop app.',
-  'Pick your sources — Messages and WhatsApp, plus any Instagram or Facebook data archives.',
-  'Scan the QR it shows with your iPhone Camera. Keep both devices on the same Wi-Fi.',
+// Desktop download affordance (native "Desktop Import"). A QR is unsuitable phone→Mac, so instead we
+// let the user carry the download link to their computer: a readable short URL that opens the actual
+// download page, plus "Email me the link" (composed through the user's preferred email client) and
+// "Copy link" (expo-clipboard). FLAG: this official desktop-download URL is not yet served by the
+// website Worker — confirm/create `thedunbar.app/desktop`.
+const DESKTOP_DOWNLOAD_URL = 'https://thedunbar.app/desktop';
+const DESKTOP_DOWNLOAD_URL_LABEL = 'thedunbar.app/desktop';
+// Prefilled subject/body for the "Email me the link" compose (recipient left blank — the user emails
+// it to themselves / their computer). Routed through the shared preferred-email-client composer.
+const DESKTOP_DOWNLOAD_EMAIL_SUBJECT = 'Dunbar for Mac';
+const DESKTOP_DOWNLOAD_EMAIL_BODY = `Download the Dunbar desktop app: ${DESKTOP_DOWNLOAD_URL}`;
+
+// Logos-only summary of what the Mac app can bring in. Reuses the same brand logo/color convention as
+// the connect rows below — the marks come from the shared vendored set (`@/constants/brand-logos`;
+// Simple Icons for real brands, a generic system glyph for iMessage — see that file for the trademark
+// note). Order: iMessage, Email, WhatsApp, Facebook, Instagram.
+const DESKTOP_LOGOS: { key: string; name: string; logo: BrandMarkName; color: string }[] = [
+  { key: 'imessage', name: 'iMessage', logo: 'imessage', color: '#34DA50' },
+  { key: 'email', name: 'Email', logo: 'email', color: '#B5635A' },
+  { key: 'whatsapp', name: 'WhatsApp', logo: 'whatsapp', color: '#25D366' },
+  { key: 'facebook', name: 'Facebook', logo: 'facebook', color: '#1877F2' },
+  { key: 'instagram', name: 'Instagram', logo: 'instagram', color: '#E1306C' },
 ];
 
-const META: { target: MetaTarget; name: string; glyph: string; color: string; url: string }[] = [
-  { target: 'instagram', name: 'Instagram', glyph: '@', color: '#E1306C', url: IG_DYI_URL },
-  { target: 'facebook', name: 'Facebook', glyph: 'f', color: '#1877F2', url: FB_DYI_URL },
+const META: { target: MetaTarget; name: string; logo: BrandMarkName; color: string; url: string }[] = [
+  { target: 'instagram', name: 'Instagram', logo: 'instagram', color: '#E1306C', url: IG_DYI_URL },
+  { target: 'facebook', name: 'Facebook', logo: 'facebook', color: '#1877F2', url: FB_DYI_URL },
 ];
 
 /**
- * "Connect sources" — the phone-side companion to the Dunbar desktop app. One place to wire up
- * every signal source, grouped into: (1) desktop sync (Messages / WhatsApp / IG-FB done on the
- * Mac, imported by scanning its QR with the system Camera), (2) Instagram / Facebook data archives
- * (request the export, then import the .zip on-device), and (3) Contacts & Calendar.
+ * "Connect sources" — the single, self-sufficient connection hub for both first-run onboarding
+ * and the Settings entry. It wires up every signal source: (1) Calendar, Contacts & Spreadsheet
+ * grouped in one card (iPhone `expo-calendar` + Google Calendar OAuth + Outlook interest, Contacts
+ * import, and the shared file importer — no longer delegating to any other screen), (2) the
+ * "Desktop Import" section (the native-only Mac desktop-sync logos card that covers iMessage / Email /
+ * WhatsApp / Facebook / Instagram, imported from the desktop app), and (3) a
+ * "Social" section (Instagram / Facebook on-phone Meta archive import + X interest).
  *
  * Pure orchestration + guidance: it reuses the existing importers (`startMetaImport`,
- * `startContactsImport`, and the calendar flow on `/onboarding/connect`) rather than adding any new
- * import engine. The desktop QR needs no in-app scanner — iOS Camera opens `dunbar://import?…`,
- * which the `/import` route handles — so this stays OTA-safe (no camera/barcode native module).
+ * `startContactsImport`, `startCalendarImport`, `importGoogleCalendar`, `importFromFile`) and the
+ * shared calendar-account helpers rather than adding any new import engine. The desktop QR needs no
+ * in-app scanner — iOS Camera opens `dunbar://import?…`, handled by the `/import` route — so this
+ * stays OTA-safe (no camera/barcode native module).
  */
 export default function ConnectSources() {
   const styles = useThemedStyles(makeStyles);
+  const c = useColors();
   const router = useRouter();
+  // Shared email-send launcher: composes through the user's chosen email app, opening the one-time
+  // EmailClientPicker sheet the first time an email is sent with no client chosen yet.
+  const { composeEmail, picker: emailClientPicker } = useEmailComposer();
   const insets = useSafeAreaInsets();
   const { entry } = useLocalSearchParams<{ entry?: string }>();
+  // FIRST RUN vs Settings. Only the first-run entry (reached from tips.tsx with
+  // `entry: 'onboarding'`) completes onboarding and offers the post-import "See my
+  // circles" path; the Settings entry ('settings', or no entry) just dismisses
+  // back so a returning user importing more sources is never yanked to Circles.
+  const isFirstRun = entry === 'onboarding';
+
+  // DESKTOP WEB vs native framing. On desktop (Electron web) this consolidated
+  // screen IS the "Connections" view (the desktop Settings ▸ Connections
+  // equivalent), so the phone-first headline "Bring every conversation into one
+  // place." is reframed as the connections hub. Native keeps its original copy
+  // verbatim — the swap is gated on `Platform.OS === 'web'`.
+  const isWeb = Platform.OS === 'web';
+
+  // First-run only: flips true the first time an import on this screen actually
+  // brings people in, which reveals the "See my circles" CTA. Resort itself still
+  // runs inside each importer via `notifyImportComplete`; this flag is UI only.
+  // The banner it drives is desktop/web-only (see the render guard below) — native
+  // first-run finishes via the footer button exactly as the legacy screen did.
+  const [firstRunImported, setFirstRunImported] = useState(false);
+
+  // Complete first-run onboarding and land in Circles (where the guided tour
+  // runs), mirroring the legacy `onboarding/connect` finish path: persist
+  // `onboarding_complete` so first-run gating (`src/app/index.tsx`) treats the
+  // next launch as a returning user, then re-arm the daily nudge. This finish
+  // path runs on ALL platforms — it is the pre-existing native behavior.
+  const finishOnboarding = async () => {
+    await setSetting('onboarding_complete', '1');
+    void syncDailyNudgeFromSettings();
+    router.replace('/(tabs)/circles');
+  };
+
+  // DESKTOP (Electron web) onboarding handoff. On desktop, onboarding page 3 does NOT drive this RN
+  // connect hub — it hands off to the desktop shell's native "Connect & Sync" overlay ("Import from
+  // this Mac"), the SAME surface Settings ▸ Connect sources opens. Scoped strictly to first-run
+  // desktop onboarding: native mobile is untouched (gated on `isWeb`), and Settings entries on web
+  // never reach here (they call the bridge directly).
+  const isDesktopHandoff = isWeb && isFirstRun;
+
+  // Fire the guest→host bridge as EARLY as possible — synchronously in the render pass, BEFORE the
+  // screen paints — so the shell opens its overlay without the RN hub ever painting a frame first
+  // (the earlier effect-based bump let the hub flash for a frame or two). A ref one-shot keeps it to a
+  // single bump across re-renders / Strict Mode double-invokes; a double bump would be harmless anyway
+  // (the shell opens once per counter increase). The screen also renders nothing but the app
+  // background while this is in progress — see the render guard below.
+  const handoffFired = useRef(false);
+  if (isDesktopHandoff && !handoffFired.current) {
+    handoffFired.current = true;
+    requestOpenConnectSync();
+  }
+
+  // Persist `onboarding_complete` on the desktop handoff so the shell's post-import "Continue" (which
+  // navigates the app view to Circles) lands the user as a returning user on the next app-view load.
+  // Kept in an effect because the write is async; the render suppression is what prevents the flash.
+  useEffect(() => {
+    if (!isDesktopHandoff) return;
+    void setSetting('onboarding_complete', '1');
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- run once on mount for the desktop handoff
+  }, []);
 
   // Meta archive import runs off the press handler with progress in a shared store; reflect it on
-  // the matching row and toast once on a running→done transition (mirrors onboarding/connect).
+  // the matching row and toast once on a running→done transition.
   const meta = useMetaImport();
   const prevMetaStatus = useRef(meta.status);
   useEffect(() => {
@@ -56,8 +187,19 @@ export default function ConnectSources() {
     if (prev === 'running' && meta.status === 'done') {
       // HTML archives (Meta's default) append a non-blocking "re-request JSON" nudge; JSON: none.
       showSuccessToast(metaImportToast(meta));
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- reveal the first-run CTA in response to an external import completing (running→done edge)
+      if (isFirstRun && meta.imported + meta.updated > 0) setFirstRunImported(true);
     }
-  }, [meta]);
+  }, [meta, isFirstRun]);
+
+  // Social accordion: Instagram and Facebook each collapse by DEFAULT; the brand header (logo + name
+  // + the "Export your data…" line) toggles the visibility of that row's Request/Import buttons and
+  // the DYI guidance below it. Independent per target, and reusing the same ClosenessByCircle chevron
+  // pattern (`›` rotated 90° when expanded) as the Calendar accordion above.
+  const [metaExpanded, setMetaExpanded] = useState<Record<MetaTarget, boolean>>({
+    instagram: false,
+    facebook: false,
+  });
 
   const metaBusy = (target: MetaTarget) => meta.target === target && meta.status === 'running';
   const metaMessage = (target: MetaTarget): string | undefined => {
@@ -80,8 +222,41 @@ export default function ConnectSources() {
     prevContactsStatus.current = contacts.status;
     if (prev === 'running' && contacts.status === 'done') {
       showSuccessToast('Contacts updated');
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- reveal the first-run CTA in response to an external import completing (running→done edge)
+      if (isFirstRun && contacts.imported > 0) setFirstRunImported(true);
     }
-  }, [contacts.status]);
+  }, [contacts.status, contacts.imported, isFirstRun]);
+
+  // Spreadsheet (XLS / CSV / Google Sheets) import — merged in from the legacy `onboarding/connect`
+  // screen so Connect sources is the single complete hub. Reuses the exact same on-device importer
+  // (`importFromFile`) and post-import side effects (`rescoreInBackground` + `notifyImportComplete`)
+  // as the old screen — no new import engine. Note: `importFromFile` is native-only (it returns
+  // "Not available on this device" on web), which surfaces here as the row message on desktop.
+  const [sheetBusy, setSheetBusy] = useState(false);
+  const [sheetMessage, setSheetMessage] = useState<string | undefined>(undefined);
+  const importSpreadsheet = async () => {
+    setSheetBusy(true);
+    const r = await importFromFile();
+    setSheetBusy(false);
+    if (r.canceled) return;
+    if (r.error) {
+      setSheetMessage(r.error);
+      return;
+    }
+    const changed = r.count > 0 || (r.updated ?? 0) > 0;
+    setSheetMessage(
+      r.count > 0
+        ? `Imported ${r.count} contacts`
+        : (r.updated ?? 0) > 0
+          ? `Updated ${r.updated} contacts`
+          : 'No new contacts in that file',
+    );
+    if (changed) {
+      rescoreInBackground();
+      void notifyImportComplete('spreadsheet', { added: r.count, updated: r.updated ?? 0 });
+      if (isFirstRun) setFirstRunImported(true);
+    }
+  };
 
   const contactsBusy = contacts.status === 'running';
   const contactsMessage =
@@ -97,99 +272,303 @@ export default function ConnectSources() {
             : 'Permission needed — tap to retry'
           : 'Your address book — the people you already know';
 
+  // --- Calendar: iPhone (on-device) + Google Calendar OAuth + Outlook (interest) ---
+  // Lifted from the legacy `onboarding/connect` screen so Connect sources is self-sufficient. Reuses
+  // the shared calendar libs (`useCalendarSync`/`startCalendarImport`, `importGoogleCalendar`, and
+  // the calendar-account helpers) — no reimplemented OAuth or import logic.
+  const cal = useCalendarSync();
+  const iphoneBusy = cal.status === 'running';
+  const iphoneUnavailable = cal.status === 'error' && cal.unavailable;
+  const iphoneMessage =
+    cal.status === 'running'
+      ? `Scanning your meetings… ${Math.round(cal.fraction * 100)}%`
+      : cal.status === 'done'
+        ? cal.imported > 0
+          ? `Imported ${cal.imported.toLocaleString()} from your meetings`
+          : 'No meeting contacts found'
+        : cal.status === 'error'
+          ? cal.unavailable
+            ? 'Not available on this device'
+            : 'Permission needed — tap to retry'
+          : 'Any calendar synced to this device';
+  // Reveal the first-run CTA once an on-device calendar scan actually brings people in.
+  const prevCalStatus = useRef(cal.status);
+  useEffect(() => {
+    const prev = prevCalStatus.current;
+    prevCalStatus.current = cal.status;
+    if (prev === 'running' && cal.status === 'done' && isFirstRun && cal.imported > 0) {
+      setFirstRunImported(true);
+    }
+  }, [cal.status, cal.imported, isFirstRun]);
+
+  // Google Calendar OAuth (read-only, scope-specific client) — success handled by the effect below.
+  const [calRequest, calResponse, calPrompt] = AuthSession.useAuthRequest(
+    {
+      clientId: GOOGLE_CALENDAR_CLIENT.clientId,
+      scopes: GOOGLE_CALENDAR_CLIENT.scopes,
+      redirectUri: CALENDAR_REDIRECT_URI,
+      usePKCE: true,
+      // Always show the account picker so a different account can be chosen for
+      // "Add another" / "Refresh" (Google otherwise silently reuses the last account).
+      extraParams: { prompt: 'select_account' },
+    },
+    GOOGLE_DISCOVERY,
+  );
+
+  const [calGoogleStatus, setCalGoogleStatus] = useState<'idle' | 'connecting' | 'connected'>('idle');
+  const [calGoogleMessage, setCalGoogleMessage] = useState<string | undefined>(undefined);
+  const [showCalMenu, setShowCalMenu] = useState(false);
+  const [showCalDisconnect, setShowCalDisconnect] = useState(false);
+  // Calendar sub-section accordion: the Calendar header is tappable and toggles the visibility of its
+  // provider rows (iPhone / Google Calendar / Outlook). Collapsed by default — Contacts and
+  // Spreadsheet below stay always-visible. Reuses the ClosenessByCircle chevron pattern (a `›` glyph
+  // rotated 90° when expanded) so the disclosure indicator is visually consistent with the app.
+  const [calExpanded, setCalExpanded] = useState(false);
+
+  useEffect(() => {
+    if (!calResponse) return;
+    if (calResponse.type !== 'success') {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- reset the auth tile in response to an external OAuth redirect result
+      setCalGoogleStatus('idle');
+      return;
+    }
+    const code = calResponse.params.code;
+    if (!code || !calRequest) {
+      setCalGoogleStatus('idle');
+      setCalGoogleMessage("Couldn't connect — tap to retry");
+      return;
+    }
+    (async () => {
+      try {
+        const token = await AuthSession.exchangeCodeAsync(
+          {
+            clientId: GOOGLE_CALENDAR_CLIENT.clientId,
+            code,
+            redirectUri: CALENDAR_REDIRECT_URI,
+            extraParams: { code_verifier: calRequest.codeVerifier ?? '' },
+          },
+          GOOGLE_DISCOVERY,
+        );
+        const result = await importGoogleCalendar(token.accessToken, (f) => {
+          setCalGoogleStatus('connecting');
+          setCalGoogleMessage(`Reading your calendar… ${Math.round(f * 100)}%`);
+        });
+        const msg =
+          result.people > 0
+            ? `Sorted ${result.people} people from your meetings`
+            : 'Connected — no frequent meeting contacts yet';
+        // Add-or-update this account in the connected list (read fresh so a sequential "Add another"
+        // sees the just-persisted account), then show a subtitle reflecting every connected account.
+        const existing = parseCalendarAccounts(await getSetting(CAL_GOOGLE_KEY));
+        const accounts = addOrUpdateCalendarAccount(existing, { email: result.email, message: msg });
+        void setSetting(CAL_GOOGLE_KEY, serializeCalendarAccounts(accounts));
+        setCalGoogleStatus('connected');
+        setCalGoogleMessage(calendarAccountsSubtitle(accounts) ?? msg);
+        rescoreInBackground();
+        void notifyImportComplete('calendar');
+        if (isFirstRun && result.people > 0) setFirstRunImported(true);
+      } catch {
+        setCalGoogleStatus('idle');
+        setCalGoogleMessage("Couldn't read your calendar — tap to retry");
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [calResponse]);
+
+  // Google connection persists across navigation + relaunch via settings (the in-memory status
+  // resets each mount). The live session status wins while connecting/connected; otherwise fall
+  // back to the saved marker.
+  const calGoogleSaved = useSetting(CAL_GOOGLE_KEY);
+  const calAccounts = parseCalendarAccounts(calGoogleSaved);
+  const googleConnected = calGoogleStatus === 'connected' || calAccounts.length > 0;
+  const googleBusy = calGoogleStatus === 'connecting';
+  const googleMessage =
+    calGoogleMessage ?? calendarAccountsSubtitle(calAccounts) ?? 'Meetings & attendees — read-only';
+
+  // Kick off the Calendar OAuth (shared by first-connect, "Add another", and "Refresh").
+  const startCalendarOAuth = () => {
+    if (!calRequest) return;
+    setCalGoogleStatus('connecting');
+    setCalGoogleMessage('Opening Google…');
+    void calPrompt();
+  };
+  const onGooglePress = () => {
+    // A connected row opens the account menu; otherwise start the first-connect OAuth flow.
+    if (googleConnected) {
+      setShowCalMenu(true);
+      return;
+    }
+    startCalendarOAuth();
+  };
+  // Disconnect is local-only: the Calendar OAuth token was used once and never stored, so there's
+  // nothing server-side to revoke. Clearing the marker (and optionally the meetings) reverts the row.
+  const handleDisconnectCalendar = (removeMeetings: boolean) => {
+    setShowCalDisconnect(false);
+    setCalGoogleStatus('idle');
+    setCalGoogleMessage(undefined);
+    void disconnectCalendar({ removeMeetings });
+    showSuccessToast(
+      removeMeetings ? 'Calendar disconnected · meetings removed' : 'Calendar disconnected',
+    );
+  };
+
+  // --- Interest-only sources (Microsoft/Outlook calendar, X) ---
+  const microsoftInterested = (useSetting('interest_microsoft') ?? '0') !== '0';
+  const xInterested = (useSetting('interest_x') ?? '0') !== '0';
+  const registerInterest = (source: 'microsoft' | 'x') => {
+    void recordInterest(source);
+    router.push({ pathname: '/onboarding/interest', params: { source } });
+  };
+
+  // Desktop download link handoff (native only). "Email me the link" composes through the user's
+  // preferred email client (recipient blank — they send it to themselves), and "Copy link" puts the
+  // URL on the clipboard. Both carry the link to wherever the user opens their computer.
+  const emailDesktopLink = () =>
+    void composeEmail({
+      to: '',
+      subject: DESKTOP_DOWNLOAD_EMAIL_SUBJECT,
+      body: DESKTOP_DOWNLOAD_EMAIL_BODY,
+    });
+  const copyDesktopLink = async () => {
+    await Clipboard.setStringAsync(DESKTOP_DOWNLOAD_URL);
+    showSuccessToast('Link copied');
+  };
+
+  // DESKTOP first-run handoff: suppress the RN hub entirely so it never paints for a frame before the
+  // Electron Connect & Sync overlay opens (the bridge was already fired above). Render a bare,
+  // background-colored placeholder — no hub content, no flash. Native mobile and desktop non-first-run
+  // (Settings) fall through to the full hub below, unchanged.
+  if (isDesktopHandoff) {
+    return (
+      <View
+        style={styles.handoffPlaceholder}
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+      />
+    );
+  }
+
   return (
     <View style={styles.root}>
       <Screen contentStyle={styles.content}>
         <View style={styles.top}>
-          <Eyebrow>Connect sources</Eyebrow>
+          <Eyebrow>{isWeb ? 'Connections' : 'Connect sources'}</Eyebrow>
           <Display style={styles.headline}>
-            Bring every conversation into <DisplayEm>one place.</DisplayEm>
+            {isWeb ? (
+              <>
+                Every connection in <DisplayEm>one place.</DisplayEm>
+              </>
+            ) : (
+              <>
+                Bring every conversation into <DisplayEm>one place.</DisplayEm>
+              </>
+            )}
           </Display>
           <Body>
             Dunbar reads how often you connect — frequency and last contact only, never the content —
             and it all stays on your device.
           </Body>
 
-          {/* 1 — Desktop sync (Messages + WhatsApp, and IG/FB if done on the Mac) */}
-          <View style={styles.section}>
-            <Eyebrow style={styles.sectionLabel}>Desktop sync</Eyebrow>
-            <Card style={styles.card}>
-              <Title style={styles.cardTitle}>Messages &amp; WhatsApp from your Mac</Title>
-              <Muted style={styles.cardDesc}>
-                The Dunbar desktop app reads your Mac locally and hands the result to this phone over
-                Wi-Fi. You can fold in Instagram &amp; Facebook archives there too.
-              </Muted>
-              <View style={styles.steps}>
-                {DESKTOP_STEPS.map((step, i) => (
-                  <View key={step} style={styles.step}>
-                    <View style={styles.stepNum}>
-                      <Body style={styles.stepNumText}>{i + 1}</Body>
-                    </View>
-                    <Body style={styles.stepBody}>{step}</Body>
-                  </View>
-                ))}
-              </View>
-              <Muted style={styles.hint}>
-                Scanning uses your iPhone Camera — no extra app. Point it at the QR and tap the
-                Dunbar link.
-              </Muted>
-              <Pressable
-                onPress={() => router.push('/onboarding/messages-helper')}
-                accessibilityRole="button"
-                accessibilityLabel="Prefer the command line? See the Terminal helper"
-                hitSlop={6}
-                style={styles.textLinkRow}>
-                <Text style={styles.textLink}>Prefer the command line? See the Terminal helper →</Text>
-              </Pressable>
-            </Card>
-          </View>
-
-          {/* 2 — Instagram / Facebook data archives */}
-          <View style={styles.section}>
-            <Eyebrow style={styles.sectionLabel}>Instagram &amp; Facebook</Eyebrow>
-            {META.map(({ target, name, glyph, color, url }) => (
-              <Card key={target} style={styles.card}>
-                <View style={styles.rowHeader}>
-                  <View style={[styles.glyph, { backgroundColor: color }]}>
-                    <Text style={styles.glyphText}>{glyph}</Text>
-                  </View>
-                  <View style={styles.rowText}>
-                    <Title style={styles.rowName}>{name}</Title>
-                    <Muted style={styles.rowDesc}>
-                      {metaMessage(target) ?? 'Import your data export — message frequency only'}
-                    </Muted>
-                  </View>
-                </View>
-                <View style={styles.actions}>
-                  <ActionButton
-                    label="Request your data"
-                    kind="secondary"
-                    onPress={() => void Linking.openURL(url)}
-                    accessibilityLabel={`Request your ${name} data`}
-                  />
-                  <ActionButton
-                    label="Import the ZIP"
-                    kind="primary"
-                    busy={metaBusy(target)}
-                    onPress={() => startMetaImport(target)}
-                    accessibilityLabel={`Import your ${name} ZIP`}
-                  />
-                </View>
-                <Muted style={styles.hint}>
-                  In {name}: Download your information → Messages, JSON format. It arrives by email in
-                  a few hours — then come back and import the .zip.
+          {/* First-run only, DESKTOP/WEB only: once an import brings people in, surface a clear path
+              to Circles. Native first-run finishes via the footer button (pre-existing behavior), so
+              this extra CTA banner is web-scoped. Returning users importing from Settings never see
+              it (gated on `isFirstRun`). Resort already ran inside the importer. */}
+          {isFirstRun && firstRunImported && Platform.OS === 'web' ? (
+            <Pressable
+              onPress={() => void finishOnboarding()}
+              accessibilityRole="button"
+              accessibilityLabel="See my circles"
+              style={styles.seeCircles}>
+              <View style={styles.seeCirclesText}>
+                <Title style={styles.seeCirclesTitle}>Your circles are ready</Title>
+                <Muted style={styles.seeCirclesSub}>
+                  We sorted the people you just imported. Take a look — you can add more sources
+                  anytime.
                 </Muted>
-              </Card>
-            ))}
-          </View>
+              </View>
+              <Text style={styles.seeCirclesArrow}>→</Text>
+            </Pressable>
+          ) : null}
 
-          {/* 3 — Contacts & Calendar */}
+          {/* 1 — Calendar, Contacts & Spreadsheet — grouped in one card. Each source keeps its own
+              controls/handlers; the second and third sources are visually separated with a divider. */}
           <View style={styles.section}>
-            <Eyebrow style={styles.sectionLabel}>Contacts &amp; Calendar</Eyebrow>
+            <Eyebrow style={styles.sectionLabel}>Calendar, Contacts &amp; Spreadsheet</Eyebrow>
             <Card style={styles.card}>
-              <View style={styles.rowHeader}>
+              {/* Calendar (iPhone on-device + Google OAuth + Outlook interest) — ACCORDION: the header
+                  toggles the visibility of the provider rows below. Collapsed by default. */}
+              <Pressable
+                onPress={() => setCalExpanded((v) => !v)}
+                accessibilityRole="button"
+                accessibilityState={{ expanded: calExpanded }}
+                accessibilityLabel={`Calendar, ${calExpanded ? 'collapse' : 'expand'}`}
+                style={styles.rowHeader}>
+                <View style={[styles.glyph, { backgroundColor: '#7C8B6B' }]}>
+                  <BrandLogo name="calendar" />
+                </View>
+                <View style={styles.rowText}>
+                  <Title style={styles.rowName}>Calendar</Title>
+                  <Muted style={styles.rowDesc}>People you meet with — weekly meetings are a strong signal</Muted>
+                </View>
+                <Body style={[styles.chevron, calExpanded && styles.chevronOpen]}>›</Body>
+              </Pressable>
+
+              {calExpanded ? (
+                <>
+                  {/* iPhone (on-device) — durable + non-blocking: continues in the background. */}
+                  <View style={styles.providerRow}>
+                    <View style={styles.providerText}>
+                      <Title style={styles.providerName}>iPhone</Title>
+                      <Muted style={styles.rowDesc}>{iphoneMessage}</Muted>
+                    </View>
+                    <ActionButton
+                      label={iphoneUnavailable ? 'N/A' : 'Sync'}
+                      kind="secondary"
+                      busy={iphoneBusy}
+                      disabled={iphoneUnavailable}
+                      onPress={() => startCalendarImport()}
+                      accessibilityLabel="Sync your iPhone calendar"
+                    />
+                  </View>
+
+                  {/* Google Calendar OAuth (read-only). Connected opens the account menu. */}
+                  <View style={styles.providerRow}>
+                    <View style={styles.providerText}>
+                      <Title style={styles.providerName}>Google Calendar</Title>
+                      <Muted style={styles.rowDesc}>{googleMessage}</Muted>
+                    </View>
+                    <ActionButton
+                      label={googleConnected ? 'Manage' : 'Connect'}
+                      kind={googleConnected ? 'secondary' : 'primary'}
+                      busy={googleBusy}
+                      onPress={onGooglePress}
+                      accessibilityLabel="Connect Google Calendar"
+                    />
+                  </View>
+
+                  {/* Microsoft 365 / Outlook — interest-only for now. */}
+                  <View style={styles.providerRow}>
+                    <View style={styles.providerText}>
+                      <Title style={styles.providerName}>Microsoft 365 / Outlook</Title>
+                      <Muted style={styles.rowDesc}>
+                        {microsoftInterested ? "You're on the list" : 'Coming soon — tap to register interest'}
+                      </Muted>
+                    </View>
+                    <ActionButton
+                      label={microsoftInterested ? 'On the list' : 'Notify me'}
+                      kind="secondary"
+                      disabled={microsoftInterested}
+                      onPress={() => registerInterest('microsoft')}
+                      accessibilityLabel="Register interest in Outlook calendar"
+                    />
+                  </View>
+                </>
+              ) : null}
+
+              {/* Contacts */}
+              <View style={[styles.rowHeader, styles.groupedRow]}>
                 <View style={[styles.glyph, { backgroundColor: '#C0714B' }]}>
-                  <Text style={styles.glyphText}>C</Text>
+                  <BrandLogo name="contacts" />
                 </View>
                 <View style={styles.rowText}>
                   <Title style={styles.rowName}>Contacts</Title>
@@ -203,23 +582,179 @@ export default function ConnectSources() {
                   accessibilityLabel="Sync your contacts"
                 />
               </View>
-            </Card>
-            <Card style={styles.card}>
-              <View style={styles.rowHeader}>
-                <View style={[styles.glyph, { backgroundColor: '#7C8B6B' }]}>
-                  <Text style={styles.glyphText}>Cal</Text>
+
+              {/* Spreadsheet (XLS / CSV / Google Sheets) */}
+              <View style={[styles.rowHeader, styles.groupedRow]}>
+                <View style={[styles.glyph, { backgroundColor: '#3F8E7D' }]}>
+                  <BrandLogo name="spreadsheet" />
                 </View>
                 <View style={styles.rowText}>
-                  <Title style={styles.rowName}>Calendar</Title>
-                  <Muted style={styles.rowDesc}>iPhone, Google, or Outlook — people you meet with</Muted>
+                  <Title style={styles.rowName}>Spreadsheet</Title>
+                  <Muted style={styles.rowDesc}>
+                    {sheetMessage ??
+                      'Upload XLS, CSV, or Google Sheets — name, email, phone, birthday, address, notes'}
+                    {' ('}
+                    <Text
+                      accessibilityRole="link"
+                      accessibilityLabel="Get our spreadsheet template"
+                      style={styles.templateLink}
+                      onPress={() => void Linking.openURL(SPREADSHEET_TEMPLATE_URL)}>
+                      template
+                    </Text>
+                    {')'}
+                  </Muted>
                 </View>
                 <ActionButton
-                  label="Set up"
+                  label="Import"
+                  kind="primary"
+                  busy={sheetBusy}
+                  onPress={() => void importSpreadsheet()}
+                  accessibilityLabel="Import a spreadsheet"
+                />
+              </View>
+            </Card>
+          </View>
+
+          {/* 2 — Desktop Import — the native-only Mac desktop-sync logos card only (the individual
+              Messages/Mail/WhatsApp rows were removed; those imports run from the desktop app). */}
+          <View style={styles.section}>
+            <Eyebrow style={styles.sectionLabel}>Desktop Import</Eyebrow>
+
+            {/* Desktop app — NATIVE ONLY. Logos-only summary of what the Mac app brings in
+                (iMessage, Email, WhatsApp, Facebook, Instagram) plus a compact download-link handoff.
+                On web the desktop app has its own Connect & Sync panel, so this is hidden. */}
+            {!isWeb ? (
+              <Card style={[styles.card, styles.desktopCard]}>
+                {/* Leading/header mark: a laptop glyph so the card reads as "this is the Dunbar
+                    desktop (Mac) app" before the row of source brand logos below. Tinted with a
+                    theme text token so it works in light + dark. */}
+                <View style={styles.desktopHeader}>
+                  <BrandLogo
+                    name="laptop"
+                    size={30}
+                    color={c.inkSecondary}
+                    accessibilityLabel="Dunbar desktop app"
+                  />
+                </View>
+                <View
+                  style={styles.logoRow}
+                  accessibilityRole="image"
+                  accessibilityLabel="Sync iMessage, Email, WhatsApp, Facebook and Instagram from the Dunbar desktop app">
+                  {DESKTOP_LOGOS.map((item) => (
+                    <View key={item.key} style={[styles.logo, { backgroundColor: item.color }]}>
+                      <BrandLogo name={item.logo} size={22} accessibilityLabel="" />
+                    </View>
+                  ))}
+                </View>
+                <View style={styles.downloadRow}>
+                  <Text
+                    accessibilityRole="link"
+                    accessibilityLabel="Desktop app download link"
+                    style={styles.downloadUrl}
+                    onPress={() => void Linking.openURL(DESKTOP_DOWNLOAD_URL)}>
+                    {DESKTOP_DOWNLOAD_URL_LABEL}
+                  </Text>
+                </View>
+                <View style={[styles.actions, styles.desktopActions]}>
+                  <ActionButton
+                    label="Email me the link"
+                    kind="secondary"
+                    onPress={emailDesktopLink}
+                    accessibilityLabel="Email me the desktop download link"
+                  />
+                  <ActionButton
+                    label="Copy link"
+                    kind="secondary"
+                    onPress={() => void copyDesktopLink()}
+                    accessibilityLabel="Copy the desktop download link"
+                  />
+                </View>
+              </Card>
+            ) : null}
+          </View>
+
+          {/* 3 — Social (bottom). Instagram / Facebook on-phone Meta archive import (Download Your
+              Information → Messages, imported as a .zip on this device) plus X (interest-only). */}
+          <View style={styles.section}>
+            <Eyebrow style={styles.sectionLabel}>Social</Eyebrow>
+            {META.map(({ target, name, logo, color, url }) => {
+              const expanded = metaExpanded[target];
+              const message = metaMessage(target);
+              return (
+                <Card key={target} style={styles.card}>
+                  {/* ACCORDION header: the brand logo + name + the "Export your data…" line is
+                      tappable and toggles the buttons + guidance below. Collapsed by default; IG and
+                      FB expand/collapse independently. */}
+                  <Pressable
+                    onPress={() => setMetaExpanded((prev) => ({ ...prev, [target]: !prev[target] }))}
+                    accessibilityRole="button"
+                    accessibilityState={{ expanded }}
+                    accessibilityLabel={`${name}, ${expanded ? 'collapse' : 'expand'}`}
+                    style={styles.rowHeader}>
+                    <View style={[styles.glyph, { backgroundColor: color }]}>
+                      <BrandLogo name={logo} />
+                    </View>
+                    <View style={styles.rowText}>
+                      <Title style={styles.rowName}>{name}</Title>
+                      {message ? (
+                        <Muted style={styles.rowDesc}>{message}</Muted>
+                      ) : (
+                        <>
+                          <Muted style={styles.rowDesc}>Export your data and import to Dunbar</Muted>
+                          <Muted style={styles.metaNote}>(Note - Easier on desktop app)</Muted>
+                        </>
+                      )}
+                    </View>
+                    <Body style={[styles.chevron, expanded && styles.chevronOpen]}>›</Body>
+                  </Pressable>
+
+                  {expanded ? (
+                    <>
+                      <View style={styles.actions}>
+                        <ActionButton
+                          label="Request your data"
+                          kind="secondary"
+                          onPress={() => void Linking.openURL(url)}
+                          accessibilityLabel={`Request your ${name} data`}
+                        />
+                        <ActionButton
+                          label="Import the ZIP"
+                          kind="primary"
+                          busy={metaBusy(target)}
+                          onPress={() => startMetaImport(target)}
+                          accessibilityLabel={`Import your ${name} ZIP`}
+                        />
+                      </View>
+                      <Muted style={styles.hint}>
+                        In {name}: Download your information → Messages. Choose{' '}
+                        <Muted style={styles.hintStrong}>JSON</Muted> format (not HTML) and set the
+                        date range to <Muted style={styles.hintStrong}>All time</Muted> — this gives
+                        Dunbar your full history and accurate last-contact dates. It arrives by email
+                        in a few hours — then come back and import the .zip.
+                      </Muted>
+                    </>
+                  ) : null}
+                </Card>
+              );
+            })}
+            {/* X — interest-only. */}
+            <Card style={styles.card}>
+              <View style={styles.rowHeader}>
+                <View style={[styles.glyph, { backgroundColor: '#111111' }]}>
+                  <BrandLogo name="x" />
+                </View>
+                <View style={styles.rowText}>
+                  <Title style={styles.rowName}>X</Title>
+                  <Muted style={styles.rowDesc}>
+                    {xInterested ? "You're on the list — we'll let you know" : 'Coming soon — tap to register interest'}
+                  </Muted>
+                </View>
+                <ActionButton
+                  label={xInterested ? 'On the list' : 'Notify me'}
                   kind="secondary"
-                  onPress={() =>
-                    router.push({ pathname: '/onboarding/connect', params: { entry: 'settings' } })
-                  }
-                  accessibilityLabel="Set up calendar connections"
+                  disabled={xInterested}
+                  onPress={() => registerInterest('x')}
+                  accessibilityLabel="Register interest in X"
                 />
               </View>
             </Card>
@@ -227,6 +762,7 @@ export default function ConnectSources() {
 
           <View style={styles.notes}>
             <Muted style={styles.note}>Your data stays on your device — you&apos;re in control.</Muted>
+            <Muted style={styles.note}>Add more connections anytime in Settings.</Muted>
           </View>
         </View>
 
@@ -235,13 +771,40 @@ export default function ConnectSources() {
 
       <View style={[styles.footer, { paddingBottom: insets.bottom + Spacing.md }]}>
         <Button
-          label={entry === 'onboarding' ? 'See my circles' : 'Done'}
+          label={isFirstRun ? 'See my circles' : 'Done'}
           onPress={() => {
-            if (entry === 'onboarding') router.replace('/(tabs)/circles');
+            if (isFirstRun) void finishOnboarding();
             else router.back();
           }}
         />
       </View>
+
+      <CalendarConnectedMenu
+        visible={showCalMenu}
+        onAddAnother={() => {
+          setShowCalMenu(false);
+          startCalendarOAuth();
+        }}
+        onRefresh={() => {
+          setShowCalMenu(false);
+          startCalendarOAuth();
+        }}
+        onDisconnect={() => {
+          setShowCalMenu(false);
+          setShowCalDisconnect(true);
+        }}
+        onCancel={() => setShowCalMenu(false)}
+      />
+
+      <DisconnectCalendarDialog
+        visible={showCalDisconnect}
+        onDisconnect={handleDisconnectCalendar}
+        onCancel={() => setShowCalDisconnect(false)}
+      />
+
+      {/* One-time email-client picker for "Email me the link" (hidden until the first email is sent
+          with no client chosen yet). Rendered once from the host, mirroring the other screens. */}
+      {emailClientPicker}
     </View>
   );
 }
@@ -250,24 +813,27 @@ function ActionButton({
   label,
   kind,
   busy,
+  disabled,
   onPress,
   accessibilityLabel,
 }: {
   label: string;
   kind: 'primary' | 'secondary';
   busy?: boolean;
+  disabled?: boolean;
   onPress: () => void;
   accessibilityLabel: string;
 }) {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
+  const isBlocked = Boolean(busy) || Boolean(disabled);
   return (
     <Pressable
-      onPress={busy ? undefined : onPress}
-      disabled={busy}
+      onPress={isBlocked ? undefined : onPress}
+      disabled={isBlocked}
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
-      accessibilityState={{ disabled: Boolean(busy) }}
+      accessibilityState={{ disabled: isBlocked }}
       style={[styles.actionPill, kind === 'primary' ? styles.actionPrimary : styles.actionSecondary]}>
       {busy ? (
         <ActivityIndicator size="small" color={kind === 'primary' ? c.white : c.muted} />
@@ -289,6 +855,12 @@ const makeStyles = (c: Palette) =>
     root: {
       flex: 1,
     },
+    // Bare full-bleed placeholder shown during the desktop first-run handoff. Matches the app
+    // background so nothing visible flashes before the Electron Connect & Sync overlay opens.
+    handoffPlaceholder: {
+      flex: 1,
+      backgroundColor: c.bg,
+    },
     content: {
       flexGrow: 1,
     },
@@ -297,6 +869,33 @@ const makeStyles = (c: Palette) =>
     },
     headline: {
       marginTop: Spacing.xs,
+    },
+    seeCircles: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 12,
+      marginTop: Spacing.sm,
+      padding: 14,
+      borderRadius: Radius.lg,
+      backgroundColor: c.sage,
+    },
+    seeCirclesText: {
+      flex: 1,
+      gap: 2,
+    },
+    seeCirclesTitle: {
+      fontSize: 15,
+      color: c.sageInk,
+    },
+    seeCirclesSub: {
+      fontSize: 12.5,
+      lineHeight: 17,
+      color: c.sageInk,
+    },
+    seeCirclesArrow: {
+      color: c.sageInk,
+      fontSize: 20,
+      fontWeight: '700',
     },
     section: {
       marginTop: Spacing.sm,
@@ -310,64 +909,110 @@ const makeStyles = (c: Palette) =>
       gap: 10,
       marginBottom: 10,
     },
-    cardTitle: {
-      fontSize: 15,
+    // Native desktop-sync card: center EVERY child (laptop header, brand-logos row, download URL, and
+    // the button block) so the whole card reads as one centered column, consistent with the already-
+    // centered laptop icon. Only this card gets centered — the shared `card` style is left untouched so
+    // the Calendar/Contacts/Social cards keep their left-aligned row layout.
+    desktopCard: {
+      alignItems: 'center',
     },
-    cardDesc: {
-      fontSize: 12.5,
-      lineHeight: 18,
+    // Leading header mark on the native desktop-sync card — laptop glyph centered above the row of
+    // source brand logos so the card reads as "this is the desktop app".
+    desktopHeader: {
+      alignItems: 'center',
+      marginBottom: 2,
     },
-    steps: {
-      gap: 12,
-      marginTop: 2,
-    },
-    step: {
+    logoRow: {
       flexDirection: 'row',
-      alignItems: 'flex-start',
-      gap: 11,
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 10,
+      flexWrap: 'wrap',
     },
-    stepNum: {
-      width: 24,
-      height: 24,
-      borderRadius: Radius.pill,
-      backgroundColor: c.accent,
+    logo: {
+      width: 40,
+      height: 40,
+      borderRadius: 10,
       alignItems: 'center',
       justifyContent: 'center',
     },
-    stepNumText: {
-      color: c.white,
-      fontWeight: '700',
-      fontSize: 12,
+    downloadRow: {
+      marginTop: 2,
     },
-    stepBody: {
-      flex: 1,
+    downloadUrl: {
+      color: c.accent,
+      fontWeight: '600',
+      fontSize: 13.5,
+      textAlign: 'center',
     },
     hint: {
       fontSize: 12,
       lineHeight: 17,
     },
-    textLinkRow: {
-      marginTop: 2,
-    },
-    textLink: {
-      color: c.accent,
-      fontWeight: '600',
-      fontSize: 13,
+    hintStrong: {
+      fontSize: 12,
+      lineHeight: 17,
+      fontWeight: '700',
+      color: c.ink,
     },
     rowHeader: {
       flexDirection: 'row',
       alignItems: 'center',
       gap: 12,
     },
+    // Divider for the 2nd+ source grouped inside the single Calendar/Contacts/Spreadsheet card —
+    // mirrors the `providerRow` top-border separator used between calendar providers.
+    groupedRow: {
+      paddingTop: 12,
+      marginTop: 4,
+      borderTopWidth: 1,
+      borderTopColor: c.border,
+    },
     rowText: {
       flex: 1,
       gap: 2,
+    },
+    // Calendar accordion disclosure indicator — a `›` glyph rotated 90° when expanded, mirroring the
+    // ClosenessByCircle folder chevron so the expand/collapse affordance is visually consistent.
+    chevron: {
+      fontSize: 20,
+      marginTop: -1,
+      color: c.faint,
+    },
+    chevronOpen: {
+      transform: [{ rotate: '90deg' }],
     },
     rowName: {
       fontSize: 15,
     },
     rowDesc: {
       fontSize: 12,
+    },
+    // The "(Note - Easier on desktop app)" line under the Social row copy — its own line, slightly
+    // smaller/fainter than the main sentence so it reads as a secondary aside.
+    metaNote: {
+      fontSize: 11,
+      color: c.faint,
+    },
+    providerRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 12,
+      paddingTop: 12,
+      marginTop: 4,
+      borderTopWidth: 1,
+      borderTopColor: c.border,
+    },
+    providerText: {
+      flex: 1,
+      gap: 2,
+    },
+    providerName: {
+      fontSize: 14,
+    },
+    templateLink: {
+      color: c.accent,
+      fontWeight: '600',
     },
     glyph: {
       width: 38,
@@ -376,14 +1021,15 @@ const makeStyles = (c: Palette) =>
       alignItems: 'center',
       justifyContent: 'center',
     },
-    glyphText: {
-      color: c.white,
-      fontWeight: '700',
-      fontSize: 14,
-    },
     actions: {
       flexDirection: 'row',
       gap: 8,
+    },
+    // The centered desktop card would otherwise shrink the actions row to its content width (via the
+    // card's `alignItems: 'center'`); stretch it back to full width so the two `flex: 1` download
+    // buttons stay full-bleed and evenly balanced (i.e. centered) beneath the centered logos + URL.
+    desktopActions: {
+      alignSelf: 'stretch',
     },
     actionPill: {
       flex: 1,

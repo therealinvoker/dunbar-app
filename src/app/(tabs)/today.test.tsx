@@ -1,5 +1,5 @@
 /// <reference types="jest" />
-import { StyleSheet } from 'react-native';
+import { Platform, StyleSheet } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act } from 'react-test-renderer';
 
@@ -24,18 +24,34 @@ jest.mock('@/components/TodayConnectCard', () => {
   const TodayConnectCard = ({
     person,
     birthdayToday,
+    onReached,
+    onSkip,
   }: {
     person: { id: string; name: string };
     birthdayToday?: boolean;
-  }) =>
-    React.createElement(RN.View, {
+    onReached?: (channel: string) => void;
+    onSkip?: () => void;
+  }) => {
+    // Capture the person id at MOUNT time. If React reuses this instance across
+    // different people (a missing key), this ref keeps the ORIGINAL id while the
+    // testID reflects the new person — how the web carousel's "stuck faded card"
+    // reuse bug is detected. A proper key remounts the card, so it matches.
+    const mountedId = React.useRef(person.id);
+    return React.createElement(RN.View, {
       testID: `connect-card-${person.id}`,
       accessibilityLabel: person.name,
       // Surface the birthday-card flag so the deck test can assert a birthday
       // person renders as a leading birthday card (the real pill lives in the
       // component's own test).
       accessibilityState: birthdayToday ? { selected: true } : undefined,
+      // The id this instance FIRST mounted with (see `mountedId`).
+      accessibilityHint: mountedId.current,
+      // Expose the deck's reach-out / skip callbacks so tests can simulate the
+      // user handling the shown card (the real card wires these to buttons).
+      onReached,
+      onSkip,
     });
+  };
   TodayConnectCard.displayName = 'TodayConnectCard';
   return { CELEBRATE_HOLD_MS: 1000, CELEBRATE_FADE_MS: 320, TodayConnectCard };
 });
@@ -694,6 +710,408 @@ function liftedSurfaceCount(tree: TestRenderer.ReactTestRenderer): number {
     return !!flat && flat.shadowOpacity === 0.14 && flat.elevation === 4;
   }).length;
 }
+
+/** Web analogue of the caught-up card's primary CTA (no "swipe"). */
+const WEB_ADVANCE_CTA_LABEL = 'Find more friends to connect with';
+
+/**
+ * Collect the WEB carousel's clickable position dots (testID `web-pager-dot` /
+ * `web-pager-dot-active`) in render order, exposing each dot's instance so a test
+ * can click it. These are distinct from the NATIVE `PagerDot` component's
+ * `pager-dot*` testIDs, which must NOT appear on web.
+ */
+function collectWebDots(
+  tree: TestRenderer.ReactTestRenderer,
+): { active: boolean; node: TestRenderer.ReactTestInstance }[] {
+  return tree.root
+    .findAll(
+      (n) =>
+        typeof n.props.testID === 'string' &&
+        n.props.testID.startsWith('web-pager-dot') &&
+        // The Pressable forwards its testID to the underlying host View too, so
+        // match only the composite (the one carrying the `onPress`) to avoid
+        // double-counting each dot.
+        typeof n.props.onPress === 'function',
+    )
+    .map((node) => ({ active: node.props.testID === 'web-pager-dot-active', node }));
+}
+
+/** The single control matching `testID` (Prev/Next nav buttons). */
+function findByTestID(
+  tree: TestRenderer.ReactTestRenderer,
+  testID: string,
+): TestRenderer.ReactTestInstance | undefined {
+  return tree.root.findAll((n) => n.props.testID === testID)[0];
+}
+
+/** Invoke a node's `onPress` inside `act` (no-op when disabled → onPress absent). */
+function press(node: TestRenderer.ReactTestInstance | undefined): void {
+  act(() => {
+    node?.props.onPress?.();
+  });
+}
+
+describe('Today ▸ desktop web (Prev/Next carousel)', () => {
+  // The web branch is guarded by `Platform.OS === 'web'` and the component reads
+  // it at render time, so flip the singleton for this block and restore after.
+  // The arrow-key effect binds to `document`, absent in the node test env, so
+  // stub a minimal one that captures the keydown handler for the arrow-key test.
+  const originalOS = Platform.OS;
+  let keydownHandler: ((e: { key: string; preventDefault: () => void; target: unknown }) => void) | undefined;
+  beforeAll(() => {
+    Platform.OS = 'web';
+    (globalThis as { document?: unknown }).document = {
+      addEventListener: (type: string, cb: typeof keydownHandler) => {
+        if (type === 'keydown') keydownHandler = cb;
+      },
+      removeEventListener: () => {
+        keydownHandler = undefined;
+      },
+    };
+  });
+  afterAll(() => {
+    Platform.OS = originalOS;
+    delete (globalThis as { document?: unknown }).document;
+  });
+  afterEach(() => {
+    mockStartAssistant.mockClear();
+    mockNudges = [];
+    mockPeople = [];
+    mockSettings = {};
+    mockSearchParams = {};
+    keydownHandler = undefined;
+  });
+
+  /**
+   * Empty daily run + two eligible reconnect people. The eligible feed (2) is
+   * below the initial batch, so the feed is exhausted and the deck is
+   * [caught-up, high, satisfied, end] — a bounded carousel to page through.
+   */
+  const seedFeed = () => {
+    mockNudges = [];
+    mockPeople = [
+      makePerson('high', 'High Signal', {
+        circle: 'inner',
+        intervalDays: 7,
+        lastContactDays: 60,
+        lastContactAt: Date.now() - 60 * DAY_MS,
+        rhythmProgress: 1,
+        score: 80,
+      }),
+      makePerson('satisfied', 'Recently Contacted', {
+        circle: 'friends',
+        intervalDays: 90,
+        lastContactDays: 1,
+        lastContactAt: Date.now() - 1 * DAY_MS,
+        rhythmProgress: 0.01,
+        score: 55,
+      }),
+    ];
+  };
+
+  it('should NOT render the native PagerDot strip on web', () => {
+    seedFeed();
+
+    const tree = render();
+
+    const nativeDots = collectDots(tree);
+
+    expect(nativeDots).toHaveLength(0);
+  });
+
+  it('should render a clickable web dots strip with exactly one active dot', () => {
+    seedFeed();
+
+    const tree = render();
+
+    const webDots = collectWebDots(tree);
+    const activeCount = webDots.filter((d) => d.active).length;
+
+    expect(webDots.length).toBeGreaterThan(1);
+    expect(activeCount).toBe(1);
+  });
+
+  it('should show ONE deck item at a time, starting on the caught-up card', () => {
+    seedFeed();
+
+    const tree = render();
+
+    const markers = collectMarkers(tree);
+    const caughtUp = markers.find((m) => m.type === 'caughtUp');
+    const high = markers.find((m) => m.type === 'person' && m.id === 'high');
+
+    // Only the current (first) item mounts — the caught-up card — not the whole
+    // deck (unlike the rejected vertical-scroll stream).
+    expect(caughtUp).toBeDefined();
+    expect(high).toBeUndefined();
+    expect(markers).toHaveLength(1);
+  });
+
+  it('should render the carousel (not swipe) primary CTA plus the assistant CTA', () => {
+    seedFeed();
+
+    const tree = render();
+
+    const advanceButton = findButtonByLabel(tree, WEB_ADVANCE_CTA_LABEL);
+    const swipeButton = findButtonByLabel(tree, SWIPE_CTA_LABEL);
+    const assistantButton = findButtonByLabel(tree, ASSISTANT_CTA_LABEL);
+
+    expect(advanceButton).toBeDefined();
+    expect(swipeButton).toBeUndefined();
+    expect(assistantButton).toBeDefined();
+  });
+
+  it('should disable Prev on the first item and enable Next', () => {
+    seedFeed();
+
+    const tree = render();
+
+    const prev = findByTestID(tree, 'today-prev');
+    const next = findByTestID(tree, 'today-next');
+
+    expect(prev?.props.accessibilityState.disabled).toBe(true);
+    expect(next?.props.accessibilityState.disabled).toBe(false);
+  });
+
+  it('should disable Next on the last item (feed exhausted)', () => {
+    seedFeed();
+
+    const tree = render();
+
+    // Deck is [caught-up, high, satisfied, end]: advance to the end card.
+    press(findByTestID(tree, 'today-next'));
+    press(findByTestID(tree, 'today-next'));
+    press(findByTestID(tree, 'today-next'));
+
+    const prev = findByTestID(tree, 'today-prev');
+    const next = findByTestID(tree, 'today-next');
+
+    expect(next?.props.accessibilityState.disabled).toBe(true);
+    expect(prev?.props.accessibilityState.disabled).toBe(false);
+  });
+
+  it('should advance into the reconnect feed via the Next button', () => {
+    seedFeed();
+
+    const tree = render();
+
+    press(findByTestID(tree, 'today-next'));
+
+    const markers = collectMarkers(tree);
+    const high = markers.find((m) => m.type === 'person' && m.id === 'high');
+    const caughtUp = markers.find((m) => m.type === 'caughtUp');
+
+    // Next moves off the caught-up card to the first reconnect card.
+    expect(high).toBeDefined();
+    expect(caughtUp).toBeUndefined();
+  });
+
+  it('should jump to an item when its dot is clicked', () => {
+    seedFeed();
+
+    const tree = render();
+
+    // Dots map 1:1 here (small deck); slot 1 represents the first reconnect card.
+    const webDots = collectWebDots(tree);
+    press(webDots[1]?.node);
+
+    const markers = collectMarkers(tree);
+    const high = markers.find((m) => m.type === 'person' && m.id === 'high');
+
+    expect(high).toBeDefined();
+  });
+
+  it('should navigate with the Right arrow key', () => {
+    seedFeed();
+
+    const tree = render();
+
+    // The web branch registered a keydown handler on the stubbed document.
+    expect(keydownHandler).toBeDefined();
+    act(() => {
+      keydownHandler?.({ key: 'ArrowRight', preventDefault: () => {}, target: null });
+    });
+
+    const markers = collectMarkers(tree);
+    const high = markers.find((m) => m.type === 'person' && m.id === 'high');
+    const caughtUp = markers.find((m) => m.type === 'caughtUp');
+
+    expect(high).toBeDefined();
+    expect(caughtUp).toBeUndefined();
+  });
+
+  it('should NOT navigate on arrow keys while focus is in a text input', () => {
+    seedFeed();
+
+    const tree = render();
+
+    act(() => {
+      keydownHandler?.({
+        key: 'ArrowRight',
+        preventDefault: () => {},
+        target: { tagName: 'INPUT' },
+      });
+    });
+
+    const markers = collectMarkers(tree);
+    const caughtUp = markers.find((m) => m.type === 'caughtUp');
+
+    // Typing in an input must not hijack the carousel: still on the caught-up card.
+    expect(caughtUp).toBeDefined();
+  });
+
+  /** Two overdue daily nudges A, B → deck [A, B, caught-up, …]. */
+  const seedTwoNudges = () => {
+    const a = makePerson('a', 'Alpha', {
+      circle: 'inner',
+      intervalDays: 7,
+      lastContactDays: 20,
+      lastContactAt: Date.now() - 20 * DAY_MS,
+      rhythmProgress: 1,
+    });
+    const b = makePerson('b', 'Bravo', {
+      circle: 'inner',
+      intervalDays: 7,
+      lastContactDays: 20,
+      lastContactAt: Date.now() - 20 * DAY_MS,
+      rhythmProgress: 1,
+    });
+    mockNudges = [a, b];
+    mockPeople = [a, b];
+  };
+
+  /** The mocked card exposing the deck's reach-out/skip handlers for id. */
+  const cardFor = (tree: TestRenderer.ReactTestRenderer, id: string) =>
+    tree.root
+      .findAll((n) => n.props.testID === `connect-card-${id}`)
+      .find((n) => typeof n.props.onSkip === 'function' || typeof n.props.onReached === 'function');
+
+  const shownPersonId = (tree: TestRenderer.ReactTestRenderer): string | undefined =>
+    collectMarkers(tree).find((m) => m.type === 'person')?.id;
+
+  it('should advance to the next person when the shown card is skipped', () => {
+    seedTwoNudges();
+
+    const tree = render();
+
+    expect(shownPersonId(tree)).toBe('a');
+
+    act(() => {
+      cardFor(tree, 'a')?.props.onSkip();
+    });
+
+    // Skipping A removes it from the deck; the carousel must backfill to B, not
+    // strand on the now-removed A.
+    expect(shownPersonId(tree)).toBe('b');
+  });
+
+  it('should REMOUNT a fresh card when it backfills the next person (no stuck fade)', () => {
+    seedTwoNudges();
+
+    const tree = render();
+
+    act(() => {
+      cardFor(tree, 'a')?.props.onSkip();
+    });
+
+    // The backfilled card must be a freshly mounted instance for B — not the
+    // reused A instance (which would keep A's faded-out celebrate opacity and
+    // render the "backfilled" person invisible). The mock records the id it
+    // mounted with in `accessibilityHint`; a reused instance would still read 'a'.
+    const cardB = tree.root.findAll((n) => n.props.testID === 'connect-card-b')[0];
+
+    expect(cardB?.props.accessibilityHint).toBe('b');
+  });
+
+  it('should advance to the next person after the shown card is reached out to (fade completes)', () => {
+    jest.useFakeTimers();
+    try {
+      seedTwoNudges();
+
+      const tree = render();
+
+      expect(shownPersonId(tree)).toBe('a');
+
+      act(() => {
+        cardFor(tree, 'a')?.props.onReached('text');
+      });
+      // Let the "Reached out ✓" hold + fade elapse; the deck then retires A.
+      act(() => {
+        jest.advanceTimersByTime(1000 + 320 + 20);
+      });
+
+      // The carousel must move to B rather than sitting on the faded/removed A.
+      expect(shownPersonId(tree)).toBe('b');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('should backfill from the reconnect feed when the last daily card is handled', () => {
+    const a = makePerson('a', 'Alpha', {
+      circle: 'inner',
+      intervalDays: 7,
+      lastContactDays: 20,
+      lastContactAt: Date.now() - 20 * DAY_MS,
+      rhythmProgress: 1,
+    });
+    const feed = Array.from({ length: 3 }, (_, i) =>
+      makePerson(`feed-${i}`, `Feed ${i}`, {
+        circle: 'friends',
+        intervalDays: 14,
+        lastContactDays: 40 + i,
+        lastContactAt: Date.now() - (40 + i) * DAY_MS,
+        rhythmProgress: 1,
+      }),
+    );
+    mockNudges = [a];
+    mockPeople = [a, ...feed];
+
+    const tree = render();
+
+    expect(shownPersonId(tree)).toBe('a');
+
+    // Advance to the caught-up card, then into the first reconnect card, then
+    // handle it — the carousel must roll on to the next reconnect person.
+    press(findByTestID(tree, 'today-next'));
+    press(findByTestID(tree, 'today-next'));
+    const firstFeedId = shownPersonId(tree);
+
+    act(() => {
+      cardFor(tree, firstFeedId!)?.props.onSkip();
+    });
+
+    const nextFeedId = shownPersonId(tree);
+
+    expect(nextFeedId).toBeDefined();
+    expect(nextFeedId).not.toBe(firstFeedId);
+  });
+
+  it('should jump the carousel to a deep-linked feed person, growing the lazy feed', () => {
+    const feed = Array.from({ length: 20 }, (_, i) =>
+      makePerson(`feed-${i}`, `Feed Person ${i}`, {
+        circle: 'friends',
+        intervalDays: 14,
+        lastContactDays: 60 - i,
+        lastContactAt: Date.now() - (60 - i) * DAY_MS,
+        rhythmProgress: 1,
+      }),
+    );
+    mockNudges = [];
+    mockPeople = feed;
+    mockSearchParams = { focusPerson: 'feed-15' };
+
+    const tree = render();
+
+    const markers = collectMarkers(tree);
+    const target = markers.find((m) => m.type === 'person' && m.id === 'feed-15');
+
+    // 'feed-15' sits past the first lazy batch; the focus effect must extend the
+    // feed and jump the carousel so that single card is the one on screen.
+    expect(target).toBeDefined();
+    expect(markers).toHaveLength(1);
+  });
+});
 
 describe('Today ▸ light-mode card contrast', () => {
   afterEach(() => {

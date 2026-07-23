@@ -20,7 +20,7 @@ function makePeople(count: number): QuotaPerson[] {
 }
 
 describe('assignCirclesByQuota', () => {
-  it('should apply the cumulative 20/50/200 caps by rank', () => {
+  it('should apply the cumulative 10/50/200 caps by rank', () => {
     const people = makePeople(260);
 
     const result = assignCirclesByQuota(people);
@@ -28,8 +28,8 @@ describe('assignCirclesByQuota', () => {
     const circleAtRank = (rank: number) => result.get(`p${String(rank - 1).padStart(4, '0')}`);
 
     expect(circleAtRank(1)).toBe('close');
-    expect(circleAtRank(20)).toBe('close');
-    expect(circleAtRank(21)).toBe('friends');
+    expect(circleAtRank(10)).toBe('close');
+    expect(circleAtRank(11)).toBe('friends');
     expect(circleAtRank(50)).toBe('friends');
     expect(circleAtRank(51)).toBe('acquaintances');
     expect(circleAtRank(200)).toBe('acquaintances');
@@ -46,15 +46,15 @@ describe('assignCirclesByQuota', () => {
       return acc;
     }, {});
 
-    expect(counts.close).toBe(20);
-    expect(counts.friends).toBe(30);
+    expect(counts.close).toBe(10);
+    expect(counts.friends).toBe(40);
     expect(counts.acquaintances).toBe(150);
     expect(counts.network).toBe(100);
   });
 
   it('should exclude locked people from the pool, never move them, and not let them consume a slot', () => {
-    // 20 unlocked below a locked person; without the locked exclusion the 21st
-    // unlocked would fall to Friends. With it, all 20 unlocked stay in Close.
+    // 10 unlocked below a locked person; without the locked exclusion the 11th
+    // unlocked would fall to Friends. With it, all 10 unlocked stay in Close.
     const locked: QuotaPerson = {
       id: 'locked',
       name: 'Locked Larry',
@@ -62,12 +62,12 @@ describe('assignCirclesByQuota', () => {
       circleLocked: true,
       circle: 'acquaintances',
     };
-    const unlocked = makePeople(20);
+    const unlocked = makePeople(10);
 
     const result = assignCirclesByQuota([locked, ...unlocked]);
 
     expect(result.has('locked')).toBe(false);
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 10; i++) {
       expect(result.get(`p${String(i).padStart(4, '0')}`)).toBe('close');
     }
   });

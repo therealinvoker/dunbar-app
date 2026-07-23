@@ -1,4 +1,5 @@
 /// <reference types="jest" />
+import { Modal, Platform } from 'react-native';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
 import { CirclePicker } from './CirclePicker';
@@ -59,5 +60,22 @@ describe('CirclePicker', () => {
 
     expect(labels.some((label) => label.startsWith('Inner'))).toBe(true);
     expect(labels.some((label) => label.startsWith('Network'))).toBe(true);
+  });
+
+  // Native regression: the web-only Popover branch must NOT replace the native
+  // bottom-sheet. On native (`Platform.OS !== 'web'`) the picker still renders a
+  // React Native `<Modal>` and never the web Popover's `role="dialog"` card.
+  it('keeps the native Modal sheet on native (no web Popover)', () => {
+    expect(Platform.OS).not.toBe('web');
+
+    const tree = render(
+      <CirclePicker visible name="Ada" current="inner" onSelect={jest.fn()} onCancel={jest.fn()} />,
+    );
+
+    const modals = tree.root.findAllByType(Modal);
+    const webDialogs = tree.root.findAll((n) => n.props?.role === 'dialog');
+
+    expect(modals.length).toBeGreaterThanOrEqual(1);
+    expect(webDialogs.length).toBe(0);
   });
 });

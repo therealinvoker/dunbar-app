@@ -13,6 +13,7 @@ import {
 import { type Palette, Radius, Spacing } from '@/constants/theme';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { Body, Title } from '@/components/Text';
+import { Dialog } from '@/components/Dialog';
 
 type Props = {
   visible: boolean;
@@ -72,6 +73,57 @@ export function InputDialog({
     onSubmit(trimmed);
   };
 
+  // Shared card content — identical on native and web.
+  const body = (
+    <>
+      <Title style={styles.title}>{title}</Title>
+      {message ? <Body style={styles.message}>{message}</Body> : null}
+
+      <TextInput
+        value={value}
+        onChangeText={setValue}
+        placeholder={placeholder}
+        placeholderTextColor={c.faintest}
+        keyboardType={keyboardType}
+        autoCapitalize={autoCapitalize}
+        autoCorrect={multiline}
+        autoFocus
+        multiline={multiline}
+        textAlignVertical={multiline ? 'top' : 'center'}
+        returnKeyType={multiline ? 'default' : 'done'}
+        onSubmitEditing={multiline ? undefined : submit}
+        style={[styles.input, multiline && styles.inputMultiline]}
+      />
+
+      <View style={styles.actions}>
+        {secondaryLabel && onSecondary ? (
+          <Pressable onPress={onSecondary} style={[styles.btn, styles.secondary]} hitSlop={6}>
+            <Body style={styles.secondaryText}>{secondaryLabel}</Body>
+          </Pressable>
+        ) : null}
+        <Pressable onPress={onCancel} style={[styles.btn, styles.cancel]} hitSlop={6}>
+          <Body style={styles.cancelText}>Cancel</Body>
+        </Pressable>
+        <Pressable
+          onPress={submit}
+          disabled={!trimmed}
+          style={[styles.btn, styles.save, !trimmed && styles.saveDisabled]}
+          hitSlop={6}>
+          <Body style={styles.saveText}>{submitLabel}</Body>
+        </Pressable>
+      </View>
+    </>
+  );
+
+  // Desktop web: a centered themed dialog instead of a native Modal.
+  if (Platform.OS === 'web') {
+    return (
+      <Dialog visible={visible} onClose={onCancel} label={title}>
+        <View style={styles.card}>{body}</View>
+      </Dialog>
+    );
+  }
+
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onCancel}>
       <Pressable style={styles.backdrop} onPress={onCancel}>
@@ -80,45 +132,7 @@ export function InputDialog({
           style={styles.center}>
           {/* Stop taps inside the card from dismissing the modal. */}
           <Pressable style={styles.card} onPress={() => {}}>
-            <Title style={styles.title}>{title}</Title>
-            {message ? <Body style={styles.message}>{message}</Body> : null}
-
-            <TextInput
-              value={value}
-              onChangeText={setValue}
-              placeholder={placeholder}
-              placeholderTextColor={c.faintest}
-              keyboardType={keyboardType}
-              autoCapitalize={autoCapitalize}
-              autoCorrect={multiline}
-              autoFocus
-              multiline={multiline}
-              textAlignVertical={multiline ? 'top' : 'center'}
-              returnKeyType={multiline ? 'default' : 'done'}
-              onSubmitEditing={multiline ? undefined : submit}
-              style={[styles.input, multiline && styles.inputMultiline]}
-            />
-
-            <View style={styles.actions}>
-              {secondaryLabel && onSecondary ? (
-                <Pressable
-                  onPress={onSecondary}
-                  style={[styles.btn, styles.secondary]}
-                  hitSlop={6}>
-                  <Body style={styles.secondaryText}>{secondaryLabel}</Body>
-                </Pressable>
-              ) : null}
-              <Pressable onPress={onCancel} style={[styles.btn, styles.cancel]} hitSlop={6}>
-                <Body style={styles.cancelText}>Cancel</Body>
-              </Pressable>
-              <Pressable
-                onPress={submit}
-                disabled={!trimmed}
-                style={[styles.btn, styles.save, !trimmed && styles.saveDisabled]}
-                hitSlop={6}>
-                <Body style={styles.saveText}>{submitLabel}</Body>
-              </Pressable>
-            </View>
+            {body}
           </Pressable>
         </KeyboardAvoidingView>
       </Pressable>

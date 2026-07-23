@@ -11,6 +11,14 @@ import { INNER_CIRCLE_KEY, INTAKE_CIRCLE_KEY } from '@/lib/circles';
 export const CIRCLES_TOUR_FLAG_KEY = 'circles_tour_completed';
 
 /**
+ * Settings key: one-time flag marking the DESKTOP-WEB "drag a contact between
+ * circles" coach-mark as seen ('1'). Separate from the native swipe tour flag
+ * because the desktop board teaches a different gesture (drag-and-drop between
+ * columns) and never runs the native swipe tour. Web-only at the call site.
+ */
+export const CIRCLES_DRAG_DEMO_FLAG_KEY = 'circles_drag_demo_seen';
+
+/**
  * A single stage of the Circles portion of the tour, resolved against the live
  * page order:
  * - `auto`: animate the pager to `key` and auto-advance after a dwell.
@@ -51,6 +59,21 @@ export function shouldRunCirclesTour(
   tourFlag: string | undefined,
 ): boolean {
   return onboardingComplete === '1' && tourFlag !== '1';
+}
+
+/**
+ * Whether the DESKTOP-WEB drag demo (teaching how to move a contact card from
+ * one circle column to another) should show: only once onboarding is complete
+ * (i.e. the user has just landed on Circles from the "See my circles" finish)
+ * and only until the one-time "seen" flag is set. Both inputs are the raw stored
+ * setting strings (or undefined when unset). The caller additionally gates this
+ * on `Platform.OS === 'web'` so native phones never see the desktop drag demo.
+ */
+export function shouldRunCirclesDragDemo(
+  onboardingComplete: string | undefined,
+  demoFlag: string | undefined,
+): boolean {
+  return onboardingComplete === '1' && demoFlag !== '1';
 }
 
 /**

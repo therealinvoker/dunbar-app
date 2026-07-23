@@ -1,4 +1,5 @@
 import { Directory, File, Paths } from 'expo-file-system';
+import { Platform } from 'react-native';
 
 /** Persistent subfolder under the document directory for contact photos. */
 export const CONTACT_AVATARS_DIR = 'contact-avatars';
@@ -129,6 +130,16 @@ export async function persistContactPhoto(
 ): Promise<string | undefined> {
   const trimmed = sourceUri?.trim();
   if (!trimmed) return undefined;
+
+  // The Mac desktop app runs dunbar-app as Expo Web, where expo-file-system is a no-op stub
+  // (Directory.create() / File.write() are warn-only and never actually write), so the native
+  // localize path below silently DROPS every imported contact photo — the reason data:-URI photos
+  // from the helper CSV never appear on the desktop. A `data:` image URI is already self-contained
+  // and renders straight from an <Image>, so on web keep it AS-IS instead of losing it. Native still
+  // localizes to a document-dir file (better for thousands of contacts and remote/ephemeral uris).
+  if (Platform.OS === 'web') {
+    return parseDataImageUri(trimmed) ? trimmed : undefined;
+  }
 
   try {
     if (isPersistedContactPhotoUri(trimmed)) return trimmed;

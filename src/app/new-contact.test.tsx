@@ -18,6 +18,7 @@ const mockReplace = jest.fn();
 const mockBack = jest.fn();
 jest.mock('expo-router', () => ({
   useRouter: () => ({ replace: mockReplace, back: mockBack }),
+  useLocalSearchParams: () => ({}),
 }));
 
 // Stub the two repository entry points the screen calls directly, plus the two

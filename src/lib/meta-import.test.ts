@@ -1,10 +1,11 @@
 /// <reference types="jest" />
+import { getDocumentAsync } from 'expo-document-picker';
+import { File } from 'expo-file-system';
 import { strToU8, zipSync } from 'fflate';
 
-// meta-import re-exports from the repository (for importSpreadsheetPeople), which
-// opens the SQLite-backed db at module load. Stub it to the no-db path so these
-// pure-helper tests run without a native binding. Hoisted above the imports.
-jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
+import { importSpreadsheetPeople } from '@/data/repository';
+import { notifyImportComplete } from '@/lib/circle-resort';
+import { rescoreInBackground } from '@/lib/scoring';
 
 import {
   combineAndDedupe,
@@ -19,9 +20,38 @@ import {
   parseInbox,
   parseMetaHtmlDate,
   readArchive,
+  resetMetaImport,
+  startMetaImport,
   type MetaPerson,
   type MetaThreadFile,
 } from './meta-import';
+
+// meta-import re-exports from the repository (for importSpreadsheetPeople), which
+// opens the SQLite-backed db at module load. Stub it to the no-db path so these
+// pure-helper tests run without a native binding. (jest.mock is hoisted above the
+// imports at runtime.) The startMetaImport() orchestration test drives the real
+// readArchive (pure JS) but stubs the picker, file read, DB write, rescore, and
+// completion hook so we can prove the IG path wires the correct source into
+// notifyImportComplete.
+jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
+jest.mock('expo-document-picker', () => ({ getDocumentAsync: jest.fn() }));
+jest.mock('expo-file-system', () => ({ File: jest.fn() }));
+jest.mock('@/data/repository', () => ({ importSpreadsheetPeople: jest.fn() }));
+jest.mock('@/lib/circle-resort', () => ({ notifyImportComplete: jest.fn(() => Promise.resolve()) }));
+jest.mock('@/lib/scoring', () => ({ rescoreInBackground: jest.fn() }));
+
+const mockGetDocumentAsync = getDocumentAsync as jest.MockedFunction<typeof getDocumentAsync>;
+const MockedFile = File as unknown as jest.Mock;
+const mockImportSpreadsheetPeople = importSpreadsheetPeople as jest.MockedFunction<
+  typeof importSpreadsheetPeople
+>;
+const mockNotifyImportComplete = notifyImportComplete as jest.MockedFunction<
+  typeof notifyImportComplete
+>;
+const mockRescoreInBackground = rescoreInBackground as jest.MockedFunction<
+  typeof rescoreInBackground
+>;
+const mockFileBytes = jest.fn<Promise<Uint8Array>, []>();
 
 /** Build the latin1 double-encoding Meta produces from a real UTF-8 string. */
 const mojibake = (s: string) => String.fromCharCode(...strToU8(s));
@@ -430,5 +460,75 @@ describe('metaImportToast', () => {
     expect(json).toBe('Sorted 4 people from your messages');
     expect(json).not.toContain('HTML');
     expect(noFormat).toBe('Sorted 2 people from your messages');
+  });
+});
+
+describe('startMetaImport (IG path wiring)', () => {
+  // A minimal but real Instagram JSON archive: one dyad DM thread.
+  const igJsonZip = () =>
+    zipSync({
+      'your_instagram_activity/messages/inbox/alice_1/message_1.json': strToU8(
+        JSON.stringify({
+          participants: [{ name: 'Me' }, { name: 'Alice Anderson' }],
+          messages: [{ timestamp_ms: 1_700_000_000_000 }, { timestamp_ms: 1_700_000_100_000 }],
+        }),
+      ),
+    });
+
+  // A picked-file result shaped like expo-document-picker's DocumentPickerResult.
+  const pickedZip = (uri: string) =>
+    ({
+      canceled: false as const,
+      assets: [{ uri, name: uri.split('/').pop() ?? 'archive.zip', size: 1, mimeType: 'application/zip', lastModified: 0 }],
+    }) as unknown as Awaited<ReturnType<typeof getDocumentAsync>>;
+
+  // Let the fire-and-forget async IIFE inside startMetaImport settle.
+  const waitForNotify = async () => {
+    for (let i = 0; i < 50; i++) {
+      if (mockNotifyImportComplete.mock.calls.length > 0) return;
+      await new Promise((r) => setTimeout(r, 0));
+    }
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    resetMetaImport();
+    mockFileBytes.mockImplementation(() => Promise.resolve(igJsonZip()));
+    // `new File(uri)` returns an object exposing the stubbed async `bytes()`.
+    MockedFile.mockImplementation(() => ({ bytes: mockFileBytes }));
+  });
+
+  it('should fire notifyImportComplete with source "instagram" and the import counts', async () => {
+    mockGetDocumentAsync.mockResolvedValue(pickedZip('file://ig.zip'));
+    mockImportSpreadsheetPeople.mockResolvedValue({ added: 1500, updated: 20 });
+
+    startMetaImport('instagram');
+    await waitForNotify();
+
+    expect(mockNotifyImportComplete).toHaveBeenCalledWith('instagram', { added: 1500, updated: 20 });
+    expect(mockRescoreInBackground).toHaveBeenCalledTimes(1);
+  });
+
+  it('should fire notifyImportComplete with source "meta" for a Facebook import', async () => {
+    mockGetDocumentAsync.mockResolvedValue(pickedZip('file://fb.zip'));
+    mockImportSpreadsheetPeople.mockResolvedValue({ added: 42, updated: 0 });
+
+    startMetaImport('facebook');
+    await waitForNotify();
+
+    const [source] = mockNotifyImportComplete.mock.calls[0];
+
+    expect(source).toBe('meta');
+  });
+
+  it('should NOT fire notifyImportComplete when nothing was added or updated', async () => {
+    mockGetDocumentAsync.mockResolvedValue(pickedZip('file://ig.zip'));
+    mockImportSpreadsheetPeople.mockResolvedValue({ added: 0, updated: 0 });
+
+    startMetaImport('instagram');
+    // Give the IIFE time to run through to completion.
+    for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
+
+    expect(mockNotifyImportComplete).not.toHaveBeenCalled();
   });
 });

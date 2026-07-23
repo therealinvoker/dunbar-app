@@ -1,6 +1,6 @@
 import { useRouter } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
   runOnJS,
@@ -12,8 +12,10 @@ import Animated, {
 } from 'react-native-reanimated';
 
 import { Grabber } from '@/components/Grabber';
+import { Dialog } from '@/components/Dialog';
 import { InputDialog } from '@/components/InputDialog';
 import { Screen } from '@/components/Screen';
+import { SidePanel } from '@/components/SidePanel';
 import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
 import { deleteCircle, renameCircle, reorderCircles } from '@/data/repository';
@@ -238,7 +240,48 @@ export default function ManageCircles() {
     void reorderCircles(orderedKeys);
   };
 
-  return (
+  // Shared delete-circle + reassign card content — identical on native and web.
+  const deleteBody = (
+    <>
+      <Title style={styles.sheetHeading}>Delete {deleting?.label ?? 'circle'}?</Title>
+      {deletingCount > 0 ? (
+        <>
+          <Muted style={styles.sheetSub}>
+            Move its {deletingCount} {deletingCount === 1 ? 'contact' : 'contacts'} to:
+          </Muted>
+          <ScrollView style={styles.sheetOptions} showsVerticalScrollIndicator={false}>
+            {reassignTargets.map((target) => (
+              <Pressable
+                key={target.key}
+                onPress={() => confirmDelete(target.key)}
+                style={styles.sheetOption}
+                accessibilityRole="button"
+                accessibilityLabel={`Move contacts to ${target.label} and delete`}>
+                <View style={[styles.dot, { backgroundColor: target.color }]} />
+                <Title style={styles.sheetOptionText}>{target.label}</Title>
+              </Pressable>
+            ))}
+          </ScrollView>
+        </>
+      ) : (
+        <>
+          <Muted style={styles.sheetSub}>This circle is empty.</Muted>
+          <Pressable
+            onPress={() => confirmDelete(reassignTargets[0]?.key ?? '')}
+            style={styles.deleteConfirm}
+            accessibilityRole="button"
+            accessibilityLabel={`Delete ${deleting?.label ?? 'circle'}`}>
+            <Body style={styles.deleteConfirmText}>Delete circle</Body>
+          </Pressable>
+        </>
+      )}
+      <Pressable onPress={() => setDeleting(null)} style={styles.done} hitSlop={6}>
+        <Body style={[styles.doneText, { color: c.muted }]}>Cancel</Body>
+      </Pressable>
+    </>
+  );
+
+  const content = (
     <View style={styles.root}>
       <Screen scroll={false} contentStyle={styles.content}>
         <Grabber />
@@ -309,55 +352,44 @@ export default function ManageCircles() {
         onSubmit={confirmRename}
       />
 
-      <Modal
-        visible={deleting !== null}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setDeleting(null)}>
-        <Pressable style={styles.backdrop} onPress={() => setDeleting(null)}>
-          <View style={styles.sheetWrap}>
-            <Pressable style={styles.sheet} onPress={() => {}}>
-              <Title style={styles.sheetHeading}>Delete {deleting?.label ?? 'circle'}?</Title>
-              {deletingCount > 0 ? (
-                <>
-                  <Muted style={styles.sheetSub}>
-                    Move its {deletingCount} {deletingCount === 1 ? 'contact' : 'contacts'} to:
-                  </Muted>
-                  <ScrollView style={styles.sheetOptions} showsVerticalScrollIndicator={false}>
-                    {reassignTargets.map((target) => (
-                      <Pressable
-                        key={target.key}
-                        onPress={() => confirmDelete(target.key)}
-                        style={styles.sheetOption}
-                        accessibilityRole="button"
-                        accessibilityLabel={`Move contacts to ${target.label} and delete`}>
-                        <View style={[styles.dot, { backgroundColor: target.color }]} />
-                        <Title style={styles.sheetOptionText}>{target.label}</Title>
-                      </Pressable>
-                    ))}
-                  </ScrollView>
-                </>
-              ) : (
-                <>
-                  <Muted style={styles.sheetSub}>This circle is empty.</Muted>
-                  <Pressable
-                    onPress={() => confirmDelete(reassignTargets[0]?.key ?? '')}
-                    style={styles.deleteConfirm}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Delete ${deleting?.label ?? 'circle'}`}>
-                    <Body style={styles.deleteConfirmText}>Delete circle</Body>
-                  </Pressable>
-                </>
-              )}
-              <Pressable onPress={() => setDeleting(null)} style={styles.done} hitSlop={6}>
-                <Body style={[styles.doneText, { color: c.muted }]}>Cancel</Body>
+      {/* Delete-circle + reassign. Web: a centered Dialog; native keeps the
+          bottom-anchored Modal. Mutually exclusive with the rename InputDialog
+          above (deleting vs renaming), so the two never stack. */}
+      {Platform.OS === 'web' ? (
+        <Dialog
+          visible={deleting !== null}
+          onClose={() => setDeleting(null)}
+          label={`Delete ${deleting?.label ?? 'circle'}`}>
+          <View style={styles.sheet}>{deleteBody}</View>
+        </Dialog>
+      ) : (
+        <Modal
+          visible={deleting !== null}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setDeleting(null)}>
+          <Pressable style={styles.backdrop} onPress={() => setDeleting(null)}>
+            <View style={styles.sheetWrap}>
+              <Pressable style={styles.sheet} onPress={() => {}}>
+                {deleteBody}
               </Pressable>
-            </Pressable>
-          </View>
-        </Pressable>
-      </Modal>
+            </View>
+          </Pressable>
+        </Modal>
+      )}
     </View>
   );
+
+  // Desktop web: present as a right-hand side panel instead of a bottom sheet.
+  if (Platform.OS === 'web') {
+    return (
+      <SidePanel visible onClose={() => router.back()} label="Manage circles">
+        {content}
+      </SidePanel>
+    );
+  }
+
+  return content;
 }
 
 const makeStyles = (c: Palette) =>

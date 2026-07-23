@@ -1,5 +1,6 @@
-import { Modal, Pressable, StyleSheet, View } from 'react-native';
+import { Modal, Platform, Pressable, StyleSheet, View } from 'react-native';
 
+import { Popover } from '@/components/Popover';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
 import { useThemedStyles } from '@/hooks/use-theme';
 import { Body, Muted, Title } from '@/components/Text';
@@ -29,51 +30,67 @@ export function CalendarConnectedMenu({
 }: Props) {
   const styles = useThemedStyles(makeStyles);
 
+  // Shared inner content — identical on native and web.
+  const body = (
+    <>
+      <Title style={styles.title}>Google Calendar</Title>
+      <Body style={styles.message}>
+        Add another Google account, refresh to pull new meetings, or disconnect.
+      </Body>
+
+      <View style={styles.actions}>
+        <Pressable
+          onPress={onAddAnother}
+          style={[styles.btn, styles.primary]}
+          accessibilityRole="button"
+          accessibilityLabel="Add another Google account"
+          hitSlop={6}>
+          <Body style={styles.primaryText}>Add another Google account</Body>
+        </Pressable>
+        <Pressable
+          onPress={onRefresh}
+          style={[styles.btn, styles.secondary]}
+          accessibilityRole="button"
+          accessibilityLabel="Refresh, re-sync now"
+          hitSlop={6}>
+          <Body style={styles.secondaryText}>Refresh (re-sync now)</Body>
+        </Pressable>
+        <Pressable
+          onPress={onDisconnect}
+          style={[styles.btn, styles.secondary]}
+          accessibilityRole="button"
+          accessibilityLabel="Disconnect Google Calendar"
+          hitSlop={6}>
+          <Body style={styles.secondaryText}>Disconnect</Body>
+        </Pressable>
+        <Pressable
+          onPress={onCancel}
+          style={[styles.btn, styles.cancel]}
+          accessibilityRole="button"
+          accessibilityLabel="Cancel"
+          hitSlop={6}>
+          <Muted style={styles.cancelText}>Cancel</Muted>
+        </Pressable>
+      </View>
+    </>
+  );
+
+  // Desktop web: a themed popover near the trigger instead of a centered modal.
+  if (Platform.OS === 'web') {
+    return (
+      <Popover visible={visible} onClose={onCancel}>
+        <View style={styles.webBody}>{body}</View>
+      </Popover>
+    );
+  }
+
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onCancel}>
       <Pressable style={styles.backdrop} onPress={onCancel}>
         <View style={styles.center}>
           {/* Stop taps inside the card from dismissing the modal. */}
           <Pressable style={styles.card} onPress={() => {}}>
-            <Title style={styles.title}>Google Calendar</Title>
-            <Body style={styles.message}>
-              Add another Google account, refresh to pull new meetings, or disconnect.
-            </Body>
-
-            <View style={styles.actions}>
-              <Pressable
-                onPress={onAddAnother}
-                style={[styles.btn, styles.primary]}
-                accessibilityRole="button"
-                accessibilityLabel="Add another Google account"
-                hitSlop={6}>
-                <Body style={styles.primaryText}>Add another Google account</Body>
-              </Pressable>
-              <Pressable
-                onPress={onRefresh}
-                style={[styles.btn, styles.secondary]}
-                accessibilityRole="button"
-                accessibilityLabel="Refresh, re-sync now"
-                hitSlop={6}>
-                <Body style={styles.secondaryText}>Refresh (re-sync now)</Body>
-              </Pressable>
-              <Pressable
-                onPress={onDisconnect}
-                style={[styles.btn, styles.secondary]}
-                accessibilityRole="button"
-                accessibilityLabel="Disconnect Google Calendar"
-                hitSlop={6}>
-                <Body style={styles.secondaryText}>Disconnect</Body>
-              </Pressable>
-              <Pressable
-                onPress={onCancel}
-                style={[styles.btn, styles.cancel]}
-                accessibilityRole="button"
-                accessibilityLabel="Cancel"
-                hitSlop={6}>
-                <Muted style={styles.cancelText}>Cancel</Muted>
-              </Pressable>
-            </View>
+            {body}
           </Pressable>
         </View>
       </Pressable>
@@ -96,6 +113,10 @@ const makeStyles = (c: Palette) =>
       backgroundColor: c.surface,
       borderRadius: Radius.lg,
       padding: Spacing.lg,
+      gap: 10,
+    },
+    // Web (Popover) body — the Popover supplies card chrome + padding.
+    webBody: {
       gap: 10,
     },
     title: {
