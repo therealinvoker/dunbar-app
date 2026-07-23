@@ -23,6 +23,7 @@ import {
   setSetting,
 } from '@/data/repository';
 import { useSetting } from '@/hooks/use-dunbar-data';
+import { useEmailComposer } from '@/hooks/use-email-composer';
 import { showSuccessToast } from '@/hooks/use-success-toast';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import {
@@ -65,14 +66,16 @@ const IG_DYI_URL = 'https://accountscenter.instagram.com/info_and_permissions/dy
 const FB_DYI_URL = 'https://accountscenter.facebook.com/info_and_permissions/dyi/';
 
 // Desktop download affordance (native "Desktop Import"). A QR is unsuitable phone→Mac, so instead we
-// let the user carry the download link to their computer: a readable short URL plus "Email me the
-// link" (mailto: composer) and "Copy link" (expo-clipboard). FLAG: this official desktop-download
-// URL is not yet served by the website Worker — confirm/create `thedunbar.app/desktop`.
+// let the user carry the download link to their computer: a readable short URL that opens the actual
+// download page, plus "Email me the link" (composed through the user's preferred email client) and
+// "Copy link" (expo-clipboard). FLAG: this official desktop-download URL is not yet served by the
+// website Worker — confirm/create `thedunbar.app/desktop`.
 const DESKTOP_DOWNLOAD_URL = 'https://thedunbar.app/desktop';
 const DESKTOP_DOWNLOAD_URL_LABEL = 'thedunbar.app/desktop';
-const DESKTOP_DOWNLOAD_MAILTO = `mailto:?subject=${encodeURIComponent(
-  'Dunbar for Mac',
-)}&body=${encodeURIComponent(`Download the Dunbar desktop app: ${DESKTOP_DOWNLOAD_URL}`)}`;
+// Prefilled subject/body for the "Email me the link" compose (recipient left blank — the user emails
+// it to themselves / their computer). Routed through the shared preferred-email-client composer.
+const DESKTOP_DOWNLOAD_EMAIL_SUBJECT = 'Dunbar for Mac';
+const DESKTOP_DOWNLOAD_EMAIL_BODY = `Download the Dunbar desktop app: ${DESKTOP_DOWNLOAD_URL}`;
 
 // Logos-only summary of what the Mac app can bring in. Reuses the same brand logo/color convention as
 // the connect rows below — the marks come from the shared vendored set (`@/constants/brand-logos`;
@@ -110,6 +113,9 @@ export default function ConnectSources() {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
   const router = useRouter();
+  // Shared email-send launcher: composes through the user's chosen email app, opening the one-time
+  // EmailClientPicker sheet the first time an email is sent with no client chosen yet.
+  const { composeEmail, picker: emailClientPicker } = useEmailComposer();
   const insets = useSafeAreaInsets();
   const { entry } = useLocalSearchParams<{ entry?: string }>();
   // FIRST RUN vs Settings. Only the first-run entry (reached from tips.tsx with
@@ -414,10 +420,15 @@ export default function ConnectSources() {
     router.push({ pathname: '/onboarding/interest', params: { source } });
   };
 
-  // Desktop download link handoff (native only). "Email me the link" opens the system mail composer
-  // prefilled with the download URL; "Copy link" puts it on the clipboard. Both carry the link to
-  // wherever the user opens their computer.
-  const emailDesktopLink = () => void Linking.openURL(DESKTOP_DOWNLOAD_MAILTO);
+  // Desktop download link handoff (native only). "Email me the link" composes through the user's
+  // preferred email client (recipient blank — they send it to themselves), and "Copy link" puts the
+  // URL on the clipboard. Both carry the link to wherever the user opens their computer.
+  const emailDesktopLink = () =>
+    void composeEmail({
+      to: '',
+      subject: DESKTOP_DOWNLOAD_EMAIL_SUBJECT,
+      body: DESKTOP_DOWNLOAD_EMAIL_BODY,
+    });
   const copyDesktopLink = async () => {
     await Clipboard.setStringAsync(DESKTOP_DOWNLOAD_URL);
     showSuccessToast('Link copied');
@@ -640,7 +651,7 @@ export default function ConnectSources() {
                     accessibilityRole="link"
                     accessibilityLabel="Desktop app download link"
                     style={styles.downloadUrl}
-                    onPress={emailDesktopLink}>
+                    onPress={() => void Linking.openURL(DESKTOP_DOWNLOAD_URL)}>
                     {DESKTOP_DOWNLOAD_URL_LABEL}
                   </Text>
                 </View>
@@ -668,6 +679,7 @@ export default function ConnectSources() {
             <Eyebrow style={styles.sectionLabel}>Social</Eyebrow>
             {META.map(({ target, name, logo, color, url }) => {
               const expanded = metaExpanded[target];
+              const message = metaMessage(target);
               return (
                 <Card key={target} style={styles.card}>
                   {/* ACCORDION header: the brand logo + name + the "Export your data…" line is
@@ -684,10 +696,14 @@ export default function ConnectSources() {
                     </View>
                     <View style={styles.rowText}>
                       <Title style={styles.rowName}>{name}</Title>
-                      <Muted style={styles.rowDesc}>
-                        {metaMessage(target) ??
-                          'Export your data and import to Dunbar (Note - Easier on desktop app)'}
-                      </Muted>
+                      {message ? (
+                        <Muted style={styles.rowDesc}>{message}</Muted>
+                      ) : (
+                        <>
+                          <Muted style={styles.rowDesc}>Export your data and import to Dunbar</Muted>
+                          <Muted style={styles.metaNote}>(Note - Easier on desktop app)</Muted>
+                        </>
+                      )}
                     </View>
                     <Body style={[styles.chevron, expanded && styles.chevronOpen]}>›</Body>
                   </Pressable>
@@ -785,6 +801,10 @@ export default function ConnectSources() {
         onDisconnect={handleDisconnectCalendar}
         onCancel={() => setShowCalDisconnect(false)}
       />
+
+      {/* One-time email-client picker for "Email me the link" (hidden until the first email is sent
+          with no client chosen yet). Rendered once from the host, mirroring the other screens. */}
+      {emailClientPicker}
     </View>
   );
 }
@@ -958,6 +978,12 @@ const makeStyles = (c: Palette) =>
     },
     rowDesc: {
       fontSize: 12,
+    },
+    // The "(Note - Easier on desktop app)" line under the Social row copy — its own line, slightly
+    // smaller/fainter than the main sentence so it reads as a secondary aside.
+    metaNote: {
+      fontSize: 11,
+      color: c.faint,
     },
     providerRow: {
       flexDirection: 'row',

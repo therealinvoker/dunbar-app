@@ -96,6 +96,14 @@ jest.mock('@/lib/notifications', () => ({ syncDailyNudgeFromSettings: jest.fn() 
 jest.mock('@/hooks/use-dunbar-data', () => ({ useSetting: () => undefined }));
 jest.mock('@/hooks/use-success-toast', () => ({ showSuccessToast: jest.fn() }));
 
+// "Email me the link" routes through the shared preferred-email-client composer. Capture the compose
+// call and render an inert picker so the desktop-download email handoff can be asserted without the
+// real EmailClientPicker sheet / native mail composer.
+const mockComposeEmail = jest.fn().mockResolvedValue({ outcome: 'opened', client: 'apple' });
+jest.mock('@/hooks/use-email-composer', () => ({
+  useEmailComposer: () => ({ composeEmail: mockComposeEmail, picker: null }),
+}));
+
 // Desktop handoff bridge: capture the guest→host "open Connect & Sync overlay" request so the
 // first-run desktop reroute can be asserted without a real Electron shell / window global.
 const mockRequestOpenConnectSync = jest.fn();
@@ -174,6 +182,7 @@ describe('ConnectSources', () => {
     mockImportFromFile.mockClear();
     mockImportFromFile.mockResolvedValue({ canceled: true, count: 0 });
     mockSetStringAsync.mockClear();
+    mockComposeEmail.mockClear();
     mockSetSetting.mockClear();
     mockRequestOpenConnectSync.mockClear();
     mockEntry = undefined;
@@ -322,16 +331,20 @@ describe('ConnectSources', () => {
     expect(button(tree, 'Instagram, expand').props.accessibilityState).toEqual({ expanded: false });
   });
 
-  it('should render the reworded "Export your data and import to Dunbar" copy for Instagram and Facebook (collapsed)', () => {
+  it('should render the "(Note - Easier on desktop app)" aside on its own line under the main copy for Instagram and Facebook (collapsed)', () => {
     const tree = render(<ConnectSources />);
     const json = JSON.stringify(tree.toJSON());
 
-    // The new copy line lives in the always-visible brand header, so it renders even while the
-    // accordions are collapsed. The em-dash/parenthetical must be preserved verbatim.
-    const copy = 'Export your data and import to Dunbar (Note - Easier on desktop app)';
-    const occurrences = json.split(copy).length - 1;
+    // The copy lives in the always-visible brand header, so it renders even while the accordions are
+    // collapsed. The note now sits on its OWN line: the main sentence and the parenthetical aside are
+    // separate text nodes (once each for Instagram and Facebook), never on a single combined line.
+    const mainLine = 'Export your data and import to Dunbar';
+    const noteLine = '(Note - Easier on desktop app)';
+    const combined = `${mainLine} ${noteLine}`;
 
-    expect(occurrences).toBe(2); // once for Instagram, once for Facebook
+    expect(json.split(mainLine).length - 1).toBe(2);
+    expect(json.split(noteLine).length - 1).toBe(2);
+    expect(json).not.toContain(combined);
     expect(json).not.toContain('Import your data export — message frequency only');
   });
 
@@ -473,19 +486,42 @@ describe('ConnectSources', () => {
     expect(json).not.toContain('same Wi-Fi');
   });
 
-  it('should show a readable desktop download URL and email it via the mail composer', () => {
+  it('should open the actual desktop download web page (not a mailto) when the short URL is tapped', () => {
     const tree = render(<ConnectSources />);
     const json = JSON.stringify(tree.toJSON());
 
     expect(json).toContain('thedunbar.app/desktop');
 
+    // The readable short URL is a normal external link now — tapping it opens the download page,
+    // NOT an email composer.
+    const link = tree.root.find(
+      (node) =>
+        node.props.accessibilityRole === 'link' &&
+        node.props.accessibilityLabel === 'Desktop app download link',
+    );
+    act(() => {
+      link.props.onPress();
+    });
+
+    expect(Linking.openURL).toHaveBeenCalledWith('https://thedunbar.app/desktop');
+    expect(Linking.openURL).not.toHaveBeenCalledWith(expect.stringContaining('mailto:'));
+  });
+
+  it('should compose the desktop link through the preferred email client when "Email me the link" is pressed', () => {
+    const tree = render(<ConnectSources />);
+
     act(() => {
       button(tree, 'Email me the desktop download link').props.onPress();
     });
 
-    expect(Linking.openURL).toHaveBeenCalledWith(
-      'mailto:?subject=Dunbar%20for%20Mac&body=Download%20the%20Dunbar%20desktop%20app%3A%20https%3A%2F%2Fthedunbar.app%2Fdesktop',
-    );
+    // Routes through the shared preferred-email-client composer (which opens the one-time picker when
+    // no client is chosen yet) — never a raw mailto: handoff.
+    expect(mockComposeEmail).toHaveBeenCalledWith({
+      to: '',
+      subject: 'Dunbar for Mac',
+      body: 'Download the Dunbar desktop app: https://thedunbar.app/desktop',
+    });
+    expect(Linking.openURL).not.toHaveBeenCalledWith(expect.stringContaining('mailto:'));
   });
 
   it('should copy the desktop download URL to the clipboard', async () => {
