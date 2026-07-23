@@ -1,25 +1,47 @@
-import { drizzle } from 'drizzle-orm/expo-sqlite';
-import { openDatabaseSync } from 'expo-sqlite';
+// Import `drizzle()` from the /driver subpath specifically: the package index also re-exports
+// `query.js` (the `useLiveQuery` hook), which imports `expo-sqlite` and would drag the unbundleable
+// web WASM back into the web graph. /driver only pulls in the sqlite-core dialect.
+import { drizzle } from 'drizzle-orm/expo-sqlite/driver';
+import { Platform } from 'react-native';
 
 import * as schema from '@/data/schema';
+// Platform-resolved: real `expo-sqlite` opener on native, a no-op stub on web (keeps expo-sqlite's
+// unbundleable web WASM — and its `SharedArrayBuffer`-using worker — out of the web build entirely,
+// see native-sqlite.web.ts).
+import { openDatabaseSync } from '@/data/native-sqlite';
 
 const DATABASE_NAME = 'dunbar.db';
 
 /**
- * On web, expo-sqlite needs a WASM build that isn't bundled by `expo export`.
- * We only open a real database on native; the repository falls back to mock
- * data when this is null so the app still renders in a browser.
+ * On web/desktop, `expo-sqlite` has no usable binding — its web build needs a `wa-sqlite.wasm`
+ * worker that calls `SharedArrayBuffer` (requires cross-origin isolation). Instead the HOST (the
+ * Electron preload, `preload-app.js`) installs a SYNCHRONOUS sql.js client on `globalThis` BEFORE
+ * this module evaluates, so we can read it synchronously here. It implements the exact subset of the
+ * `SQLiteDatabase` sync surface the repository + Drizzle use, so the desktop shows REAL data with the
+ * same schema. When no host client is present (plain `expo export` in a browser), we stay `null` and
+ * the repository falls back to mock data — unchanged behavior.
+ *
+ * NOTE: `Platform.OS === 'web'` is the reliable web check. The previous
+ * `navigator.product === 'ReactNativeWeb'` guard was never true in a browser (browsers report
+ * `'Gecko'`), so `openDatabaseSync` from expo-sqlite's web build ran and crashed the desktop.
  */
-const isWeb = typeof navigator !== 'undefined' && navigator.product === 'ReactNativeWeb';
+const isWeb = Platform.OS === 'web';
 
+/** Host-provided synchronous sql.js client (desktop/web), or null. */
+const hostSqlClient = isWeb
+  ? ((globalThis as { __DUNBAR_SQLJS_CLIENT__?: unknown }).__DUNBAR_SQLJS_CLIENT__ ?? null)
+  : null;
+
+// The client object drizzle + the repository talk to. On native it's the real expo-sqlite database;
+// on desktop/web it's the host sql.js client (same synchronous method surface).
 export const expoDb = isWeb
-  ? null
+  ? (hostSqlClient as unknown as ReturnType<typeof openDatabaseSync> | null)
   : openDatabaseSync(DATABASE_NAME, { enableChangeListener: true });
 
-// WAL + NORMAL cuts the per-statement commit cost several-fold. Bulk paths
-// batch statements into transactions on top of this, but plenty of single-row
-// writes (touchpoints, settings) still benefit.
-if (expoDb) {
+// WAL + NORMAL cuts the per-statement commit cost several-fold on native. Bulk paths batch
+// statements into transactions on top of this, but plenty of single-row writes (touchpoints,
+// settings) still benefit. (The sql.js host is in-memory + exported to disk, so WAL doesn't apply.)
+if (expoDb && !isWeb) {
   expoDb.execSync('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;');
 }
 

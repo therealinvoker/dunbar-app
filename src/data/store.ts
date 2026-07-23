@@ -1,4 +1,4 @@
-import { addDatabaseChangeListener } from 'expo-sqlite';
+import { addDatabaseChangeListener } from '@/data/native-sqlite';
 
 import { expoDb } from '@/data/db';
 
