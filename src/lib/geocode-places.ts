@@ -60,6 +60,37 @@ async function geocodeOne(location: string): Promise<void> {
   await delay(GEOCODE_DELAY_MS);
 }
 
+/**
+ * On-demand forward geocoding for a single free-text query (the Where map's place
+ * search). Returns the first usable coordinate for the query, or `null` when the
+ * query is empty / non-geocodable / has no usable result / the geocoder throws.
+ *
+ * Uses the SAME geocoder as the background place backfill (`Location.geocodeAsync`
+ * — Apple's CLGeocoder on iOS), so it needs no API key and no location-permission
+ * prompt (forward-geocoding an address never touches the device's own location).
+ * Unlike `requestGeocode`, this resolves a coordinate the caller awaits so the map
+ * can pan to an arbitrary searched place that isn't already one of the meet-up pins.
+ */
+export async function geocodeQuery(
+  query: string,
+): Promise<{ lat: number; lng: number } | null> {
+  const q = query.trim();
+  // Never send placeholder (TBD/N/A) or virtual (Zoom/URL/online/phone) strings to
+  // the geocoder — they resolve to bogus physical hits (e.g. a Zoom link → Detroit).
+  if (!isGeocodableLocation(q)) return null;
+  try {
+    const results = await Location.geocodeAsync(q);
+    // Reject non-finite and Null-Island (0,0) results the geocoder returns for
+    // unresolved/placeholder queries, which would otherwise pan to nowhere.
+    const hit = results.find((r) => isUsableCoord(r.latitude, r.longitude));
+    return hit ? { lat: hit.latitude, lng: hit.longitude } : null;
+  } catch {
+    // Transient failure (offline / rate-limited) — treat as "no result" so the
+    // caller can show a graceful "no results" affordance rather than crash.
+    return null;
+  }
+}
+
 /** Geocode a set of places, skipping anything already resolved (or recently failed). */
 async function geocodePendingPlaces(places: readonly string[]): Promise<void> {
   if (places.length === 0) return;
