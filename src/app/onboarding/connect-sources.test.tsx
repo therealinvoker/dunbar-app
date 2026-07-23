@@ -392,14 +392,6 @@ describe('ConnectSources', () => {
     expect(json).toContain('All time');
   });
 
-  it('should guide the Meta export toward JSON format and the All time date range', () => {
-    const tree = render(<ConnectSources />);
-    const json = JSON.stringify(tree.toJSON());
-
-    expect(json).toContain('JSON');
-    expect(json).toContain('All time');
-  });
-
   it('should open the Instagram DYI page when "Request your data" is pressed', () => {
     const tree = render(<ConnectSources />);
     expandMeta(tree, 'Instagram');

@@ -224,14 +224,21 @@ export function CirclesBoard({
     // Guard for the DOM-less RN test renderer, where `window` exists but has no
     // `addEventListener` — there the sample card just renders static (no travel).
     if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    // Defer the state update to the next frame (an async callback, not a synchronous
+    // setState in the effect body) — this both measures after layout is committed and
+    // keeps the effect free of cascading-render state updates. `sampleAnim` is not an
+    // effect dependency, so this never re-triggers the effect.
     if (!isEmptyBoard) {
-      setSampleAnim(null);
-      return;
+      const raf = requestAnimationFrame(() => setSampleAnim(null));
+      return () => cancelAnimationFrame(raf);
     }
     // Measure once layout is committed, then keep aligned across window resizes.
-    measureSample();
+    const raf = requestAnimationFrame(measureSample);
     window.addEventListener('resize', measureSample);
-    return () => window.removeEventListener('resize', measureSample);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('resize', measureSample);
+    };
   }, [isEmptyBoard, measureSample]);
 
   // Drive the empty-state SAMPLE card glide with the Web Animations API using

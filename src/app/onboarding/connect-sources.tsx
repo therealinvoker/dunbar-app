@@ -163,6 +163,7 @@ export default function ConnectSources() {
   // (the shell opens once per counter increase). The screen also renders nothing but the app
   // background while this is in progress — see the render guard below.
   const handoffFired = useRef(false);
+  // eslint-disable-next-line react-hooks/refs -- intentional render-phase one-shot: fire the guest→host bridge synchronously during render (before first paint) so the RN hub never flashes; the ref guards a single bump across re-renders / Strict Mode double-invokes (see comment above). Not moved to an effect on purpose.
   if (isDesktopHandoff && !handoffFired.current) {
     handoffFired.current = true;
     requestOpenConnectSync();
