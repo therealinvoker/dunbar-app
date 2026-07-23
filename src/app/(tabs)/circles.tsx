@@ -37,6 +37,7 @@ import { Avatar } from '@/components/Avatar';
 import { CirclesBoard } from '@/components/CirclesBoard';
 import { CirclesTour } from '@/components/CirclesTour';
 import { ContactSelectionBar } from '@/components/ContactSelectionBar';
+import { requestOpenConnectSync } from '@/components/DesktopNavBridge';
 import { RhythmPicker } from '@/components/RhythmPicker';
 import { CirclesDiagram } from '@/components/CirclesDiagram';
 import { CirclesWatermark } from '@/components/CirclesWatermark';
@@ -101,6 +102,23 @@ import {
   type SectionRow,
 } from '@/lib/section-index';
 import type { Person } from '@/data/types';
+
+/**
+ * Handoff for the empty-board sample demo's "Next, add your contacts." success
+ * button. Mirrors Settings ▸ "Connect sources" EXACTLY: on desktop (Electron web)
+ * open the shell's Connect & Sync overlay via `requestOpenConnectSync()` (bumps the
+ * host-polled `window.__dunbarConnectSyncRequests` counter — see dunbar-desktop
+ * `renderer.js`), rather than the phone onboarding screen. On native mobile, push
+ * the RN connect-sources screen with `entry: 'settings'` (preserves completed
+ * onboarding). Exported so both branches can be unit-tested without the web board.
+ */
+export function openAddContacts(router: Pick<ReturnType<typeof useRouter>, 'push'>): void {
+  if (Platform.OS === 'web') {
+    requestOpenConnectSync();
+    return;
+  }
+  router.push({ pathname: '/onboarding/connect-sources', params: { entry: 'settings' } });
+}
 
 /** How long the source-circle confirm strip stays fully visible before dissolving. */
 const PENDING_MOVE_HOLD_MS = 1400;
@@ -1220,12 +1238,10 @@ export default function Circles() {
             router.push({ pathname: '/message-circle', params: { circle: key } })
           }
           onNewContact={() => router.push('/new-contact')}
-          // The empty-board sample demo's "Add your contacts" success button goes
-          // to the SAME connect-sources screen the Settings "Connect sources" row
-          // opens (entry: 'settings' keeps the completed-onboarding state).
-          onAddContacts={() =>
-            router.push({ pathname: '/onboarding/connect-sources', params: { entry: 'settings' } })
-          }
+          // The empty-board sample demo's "Next, add your contacts." success button
+          // hands off to adding real contacts — see openAddContacts (desktop shell
+          // Connect & Sync overlay on web, RN connect-sources screen on native).
+          onAddContacts={() => openAddContacts(router)}
           // "+ Circle" is a GLOBAL board action (beside search / "+ Friend"),
           // opening the SAME `/new-circle` Dialog the native manage-circles
           // surface uses. On success the screen reloads its circles and the new

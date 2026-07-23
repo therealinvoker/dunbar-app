@@ -7,8 +7,9 @@ import { setCircleQuiet, setSetting } from '@/data/repository';
 import type { Person } from '@/data/types';
 
 import { SwipeGrabber } from '@/components/SwipeGrabber';
+import { requestOpenConnectSync } from '@/components/DesktopNavBridge';
 
-import Circles from './circles';
+import Circles, { openAddContacts } from './circles';
 
 let mockPeople: Person[] = [];
 jest.mock('@/hooks/use-dunbar-data', () => ({
@@ -61,6 +62,15 @@ jest.mock('expo-router', () => {
     },
   };
 });
+
+// The desktop handoff bridge: stub requestOpenConnectSync so the "Next, add your
+// contacts." CTA test can assert the desktop overlay is requested, and keep the
+// component a no-op (it never renders on native). Avoids the messages-handoff /
+// SQLite import chain the real bridge module pulls in.
+jest.mock('@/components/DesktopNavBridge', () => ({
+  requestOpenConnectSync: jest.fn(),
+  DesktopNavBridge: () => null,
+}));
 
 // No worklets runtime under Jest — stub the reanimated surface the screen and
 // its header children touch. Animated.* are transparent passthroughs and the
@@ -833,3 +843,39 @@ describe('Circles native swipe paradigm (Platform guard)', () => {
 // vertically-centered banner rendered INSIDE `CirclesBoard.web` (empty-board
 // sample demo), unit-tested in `CirclesBoard.test.tsx`. So there is nothing for
 // this screen-level suite to gate/dismiss anymore.
+
+// The empty-board sample demo's "Next, add your contacts." success button hands
+// off via openAddContacts. On desktop (Electron web) it MUST open the shell's
+// Connect & Sync overlay (the SAME surface Settings ▸ "Connect sources" uses),
+// NOT the RN phone connect-sources screen; native mobile keeps the RN screen.
+describe('Circles "Next, add your contacts." handoff (openAddContacts)', () => {
+  const ORIGINAL_OS = Platform.OS;
+
+  afterEach(() => {
+    Platform.OS = ORIGINAL_OS;
+    (requestOpenConnectSync as jest.Mock).mockClear();
+  });
+
+  it('should open the desktop Connect & Sync overlay on web (Electron shell), not the RN screen', () => {
+    Platform.OS = 'web';
+    const push = jest.fn();
+
+    openAddContacts({ push });
+
+    expect(requestOpenConnectSync).toHaveBeenCalledTimes(1);
+    expect(push).not.toHaveBeenCalled();
+  });
+
+  it('should push the RN connect-sources screen on native (mobile fallback)', () => {
+    Platform.OS = 'ios';
+    const push = jest.fn();
+
+    openAddContacts({ push });
+
+    expect(push).toHaveBeenCalledWith({
+      pathname: '/onboarding/connect-sources',
+      params: { entry: 'settings' },
+    });
+    expect(requestOpenConnectSync).not.toHaveBeenCalled();
+  });
+});
