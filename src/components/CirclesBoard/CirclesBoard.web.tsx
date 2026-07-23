@@ -10,6 +10,16 @@ import type { CirclesBoardProps } from './types';
 /** Test / query hook for the board root (used by the native-regression guard test). */
 export const CIRCLES_BOARD_TESTID = 'circles-board';
 
+/** Accessible label for the illustrative empty-state SAMPLE card (test/query hook). */
+export const SAMPLE_CARD_LABEL = 'Sample friend card';
+
+/**
+ * The single illustrative person shown on a completely empty board (e.g. after a
+ * user skips connecting every onboarding source). Purely presentational — this
+ * is NEVER a DB row, so it isn't counted, opened, messaged, moved, or persisted.
+ */
+const SAMPLE_PERSON = { name: 'Alex Rivera', initials: 'AR', meta: 'Sample contact' } as const;
+
 /** What we're currently dragging — held in a ref so the native DnD `dragover`/`drop`
  *  (which can't read `dataTransfer` payload during `dragover`) still knows the source. */
 type DragInfo = { id: string; from: CircleKey; name: string; index: number };
@@ -82,6 +92,27 @@ export function CirclesBoard({
     (from: CircleKey, target: CircleKey) => target !== from && targetSet.has(target),
     [targetSet],
   );
+
+  // Empty-board (no REAL contacts) detection: true when NO circle holds any
+  // person. Derived from the unfiltered `byCircle` buckets (NOT the search-
+  // filtered `membersFor`), so a search that hides everyone never mistakes a
+  // populated board for empty. This is the sole trigger for the illustrative
+  // SAMPLE card — no special "skipped onboarding" flag is needed: a desktop
+  // "Skip for now" simply lands the user on an empty Circles board, which then
+  // shows the sample so the board never reads as blank.
+  const isEmptyBoard = useMemo(
+    () => Object.values(byCircle).every((list) => (list?.length ?? 0) === 0),
+    [byCircle],
+  );
+
+  // Which column hosts the sample card when empty: prefer "Close" (a friendly,
+  // central ring), else the first real move target, else the first visible
+  // column. Only a real move target is eligible so the sample sits in a genuine
+  // circle, never the intake "New" inbox.
+  const demoCircleKey = useMemo<CircleKey | null>(() => {
+    if (targetSet.has('close')) return 'close';
+    return moveTargets[0] ?? order[0] ?? null;
+  }, [targetSet, moveTargets, order]);
 
   const q = query.trim().toLowerCase();
   const membersFor = useCallback(
@@ -314,7 +345,19 @@ export function CirclesBoard({
                   flexDirection: 'column',
                   gap: 10,
                 }}>
-                {members.length === 0 ? (
+                {isEmptyBoard && !q && key === demoCircleKey ? (
+                  // Empty board (no real contacts): show ONE illustrative sample
+                  // card here so a brand-new user sees what a friend card looks
+                  // like instead of a blank board. It is purely presentational —
+                  // never draggable, clickable, counted, or persisted — and it
+                  // disappears the instant a real person exists (isEmptyBoard).
+                  <SampleCard
+                    colors={c}
+                    isDark={isDark}
+                    avatarTint={tint}
+                    avatarInk={color}
+                  />
+                ) : members.length === 0 ? (
                   <p style={{ margin: 0, padding: '8px 4px', fontSize: 13, color: c.faint }}>
                     {q ? 'No matches here.' : `Drag a card here to move someone to ${label}.`}
                   </p>
@@ -590,6 +633,110 @@ function BoardCard({
           cursor: 'grab',
         }}
       />
+    </div>
+  );
+}
+
+/**
+ * A purely presentational SAMPLE friend card rendered ONLY on a completely empty
+ * board (no real contacts). It reuses the `BoardCard` visuals so a first-time
+ * user can immediately see what a friend card looks like, but it is deliberately
+ * INERT: not `draggable`, no click / context-menu / keyboard handlers, and it is
+ * never part of `byCircle`/`counts`, so it can't be opened, messaged, edited,
+ * moved, counted, or persisted. A dashed border, softened opacity, and an
+ * explicit "Sample" badge mark it as illustrative. The parent only mounts it
+ * while `isEmptyBoard`, so it vanishes the moment a real person exists.
+ */
+function SampleCard({
+  colors: c,
+  isDark,
+  avatarTint,
+  avatarInk,
+}: {
+  colors: CirclesBoardProps['colors'];
+  isDark: boolean;
+  avatarTint: string;
+  avatarInk: string;
+}) {
+  return (
+    <div
+      aria-label={SAMPLE_CARD_LABEL}
+      title="This is a sample friend. Add or connect friends to fill your circles."
+      style={{
+        position: 'relative',
+        display: 'flex',
+        alignItems: 'center',
+        gap: 12,
+        padding: '10px 12px',
+        minHeight: 44,
+        background: c.surface,
+        // Dashed border + softened opacity distinguish it from a real, solid card.
+        border: `1px dashed ${c.borderStrong}`,
+        borderRadius: 16,
+        boxShadow: 'none',
+        opacity: 0.9,
+        // Inert: no grab/pointer affordance — it is illustrative, not interactive.
+        cursor: 'default',
+        boxSizing: 'border-box',
+      }}>
+      <span
+        aria-hidden="true"
+        style={{
+          flex: '0 0 auto',
+          width: 40,
+          height: 40,
+          borderRadius: 20,
+          background: isDark ? c.surfaceAlt : avatarTint,
+          color: avatarInk,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          fontSize: 14,
+          fontWeight: 600,
+          overflow: 'hidden',
+        }}>
+        {SAMPLE_PERSON.initials}
+      </span>
+
+      <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+        <span
+          style={{
+            fontSize: 14,
+            fontWeight: 600,
+            color: c.ink,
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+          }}>
+          {SAMPLE_PERSON.name}
+        </span>
+        <span
+          style={{
+            fontSize: 12,
+            color: c.muted,
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+          }}>
+          {SAMPLE_PERSON.meta}
+        </span>
+      </span>
+
+      {/* Explicit "Sample" badge — mirrors the "Updated" pill's shape so it reads
+          as a card badge, making it obvious this is illustrative, not a contact. */}
+      <span
+        style={{
+          alignSelf: 'flex-start',
+          padding: '2px 8px',
+          borderRadius: 999,
+          fontSize: 10.5,
+          fontWeight: 700,
+          letterSpacing: 0.3,
+          background: c.accentWash,
+          color: c.accent,
+        }}>
+        Sample
+      </span>
     </div>
   );
 }

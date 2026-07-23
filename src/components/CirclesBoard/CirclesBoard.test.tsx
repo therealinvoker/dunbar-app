@@ -5,7 +5,11 @@ import { BrightColors, BrightDarkColors, type Palette } from '@/constants/theme'
 import type { Person } from '@/data/types';
 
 import { CirclesBoard as CirclesBoardNative } from './CirclesBoard';
-import { CirclesBoard as CirclesBoardWeb, CIRCLES_BOARD_TESTID } from './CirclesBoard.web';
+import {
+  CirclesBoard as CirclesBoardWeb,
+  CIRCLES_BOARD_TESTID,
+  SAMPLE_CARD_LABEL,
+} from './CirclesBoard.web';
 import type { CirclesBoardProps } from './types';
 
 const makePerson = (id: string, name: string, circle: string): Person =>
@@ -472,6 +476,34 @@ describe('CirclesBoard (web)', () => {
 
     expect(rhythm.props.children).toBe('No Rhythm');
     expect(messageAll).toHaveLength(0);
+  });
+
+  it('should render one illustrative SAMPLE card when the board has no real people', () => {
+    // An empty board (e.g. after the user skips connecting every onboarding
+    // source): every circle bucket is empty and the intake "New" inbox is hidden.
+    const tree = renderWeb(
+      makeProps({
+        order: ['inner', 'close', 'network'],
+        byCircle: { inner: [], close: [], network: [] },
+        counts: { inner: 0, close: 0, network: 0 },
+      }),
+    );
+
+    const sampleCards = byAria(tree, SAMPLE_CARD_LABEL);
+    const sampleCard = sampleCards[0];
+
+    // Exactly one sample card renders, and it is inert (not draggable) so it can
+    // never be moved/persisted like a real contact.
+    expect(sampleCards).toHaveLength(1);
+    expect(sampleCard.props.draggable).toBeUndefined();
+  });
+
+  it('should NOT render the SAMPLE card when the board has real people', () => {
+    const tree = renderWeb(makeProps());
+
+    const sampleCards = byAria(tree, SAMPLE_CARD_LABEL);
+
+    expect(sampleCards).toHaveLength(0);
   });
 
   it('should NOT render rhythm or Message all on the intake "New" circle header', () => {
