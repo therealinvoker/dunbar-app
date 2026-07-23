@@ -6,13 +6,17 @@ import { BrightColors, BrightDarkColors, type Palette } from '@/constants/theme'
 import type { Person } from '@/data/types';
 
 import { CirclesBoard as CirclesBoardNative } from './CirclesBoard';
+import { CIRCLES_DRAG_DEMO_CAPTION } from '../CirclesDragDemo/CirclesDragDemo.web';
 import {
   CirclesBoard as CirclesBoardWeb,
   CIRCLES_BOARD_TESTID,
   CIRCLES_COLUMN_SCROLL_TESTID,
   resolveSampleTravel,
   SAMPLE_CARD_LABEL,
+  SAMPLE_SUCCESS_BODY,
+  SAMPLE_SUCCESS_HEADING,
   SAMPLE_TRAVEL_FALLBACK,
+  SAMPLE_TRY_HEADING,
   sampleGlideKeyframes,
 } from './CirclesBoard.web';
 import type { CirclesBoardProps } from './types';
@@ -84,6 +88,18 @@ function renderWeb(props: CirclesBoardProps): TestRenderer.ReactTestRenderer {
 
 const byAria = (tree: TestRenderer.ReactTestRenderer, label: string): ReactTestInstance[] =>
   tree.root.findAll((n) => n.props?.['aria-label'] === label);
+
+const byText = (tree: TestRenderer.ReactTestRenderer, text: string): ReactTestInstance[] =>
+  tree.root.findAll((n) => typeof n.props?.children === 'string' && n.props.children === text);
+
+/** Props for a completely empty board (every circle bucket empty → sample demo). */
+const emptyBoardProps = (overrides: Partial<CirclesBoardProps> = {}): CirclesBoardProps =>
+  makeProps({
+    order: ['inner', 'close', 'network'],
+    byCircle: { inner: [], close: [], network: [] },
+    counts: { inner: 0, close: 0, network: 0 },
+    ...overrides,
+  });
 
 const fakeDragEvent = () => ({
   preventDefault: jest.fn(),
@@ -535,34 +551,70 @@ describe('CirclesBoard (web)', () => {
     expect(byAria(tree, SAMPLE_CARD_LABEL)).toHaveLength(1);
   });
 
-  it('should show empty-board instructions + a working Got it dismiss with the sample demo', () => {
-    const tree = renderWeb(
-      makeProps({
-        order: ['inner', 'close', 'network'],
-        byCircle: { inner: [], close: [], network: [] },
-        counts: { inner: 0, close: 0, network: 0 },
-      }),
-    );
+  it('should render the empty-board instructions banner (no dismiss button) with the sample demo', () => {
+    const tree = renderWeb(emptyBoardProps());
 
     const instructions = byAria(tree, 'How to move contacts between circles');
-    const gotIt = byAria(tree, 'Got it')[0];
+    const gotIt = byAria(tree, 'Got it');
 
-    // Instructions render alongside the sample card (not gated behind a one-shot
-    // "seen" flag), with a clear dismiss.
+    // The banner renders alongside the sample card, and the manual "Got it"
+    // dismiss is gone — it now advances through its phases on its own.
     expect(instructions).toHaveLength(1);
-    expect(gotIt).toBeDefined();
+    expect(gotIt).toHaveLength(0);
+  });
 
+  it('should switch the banner to "Try it now" once the sample glide completes its runs', () => {
+    // Give the sample overlay a WAAPI mock whose `onfinish` we can fire, so we can
+    // drive the gliding → "Try it now" transition without a real animation clock.
+    const fakeAnimation: { cancel: jest.Mock; onfinish: (() => void) | null } = {
+      cancel: jest.fn(),
+      onfinish: null,
+    };
+    const sampleNodeMock = { animate: jest.fn(() => fakeAnimation) };
+    const createNodeMock = (el: ReactElement) =>
+      (el.props as { className?: string }).className === 'dbc-sample' ? sampleNodeMock : null;
+
+    let tree!: TestRenderer.ReactTestRenderer;
     act(() => {
-      gotIt.props.onClick();
+      tree = TestRenderer.create(<CirclesBoardWeb {...emptyBoardProps()} />, { createNodeMock });
     });
 
-    const instructionsAfter = byAria(tree, 'How to move contacts between circles');
-    const sampleAfter = byAria(tree, SAMPLE_CARD_LABEL);
+    // Mid-glide: the teaching copy shows and the CTA has not appeared yet.
+    expect(sampleNodeMock.animate).toHaveBeenCalledTimes(1);
+    expect(byText(tree, CIRCLES_DRAG_DEMO_CAPTION).length).toBeGreaterThan(0);
+    expect(byText(tree, SAMPLE_TRY_HEADING)).toHaveLength(0);
 
-    // Dismiss hides ONLY the instructions; the sample card remains as the empty-
-    // state placeholder.
-    expect(instructionsAfter).toHaveLength(0);
-    expect(sampleAfter).toHaveLength(1);
+    // The 3 glide runs finish (WAAPI `onfinish`) → banner flips to "Try it now".
+    act(() => {
+      fakeAnimation.onfinish?.();
+    });
+
+    expect(byText(tree, SAMPLE_TRY_HEADING).length).toBeGreaterThan(0);
+    expect(byText(tree, CIRCLES_DRAG_DEMO_CAPTION)).toHaveLength(0);
+  });
+
+  it('should show the success copy once the user drags the sample card', () => {
+    const onMove = jest.fn();
+    const tree = renderWeb(emptyBoardProps({ onMove }));
+
+    const sampleCard = byAria(tree, SAMPLE_CARD_LABEL)[0];
+    const networkColumn = byAria(tree, 'Network circle')[0];
+
+    // Before trying, the success copy is absent.
+    expect(byText(tree, SAMPLE_SUCCESS_HEADING)).toHaveLength(0);
+
+    act(() => {
+      sampleCard.props.onDragStart(fakeDragEvent());
+    });
+    act(() => {
+      networkColumn.props.onDrop(fakeDragEvent());
+    });
+
+    // After a sample drag/drop, the banner shows the success state.
+    expect(byText(tree, SAMPLE_SUCCESS_HEADING).length).toBeGreaterThan(0);
+    expect(byText(tree, SAMPLE_SUCCESS_BODY).length).toBeGreaterThan(0);
+    // Still non-persistent — the drag never records a real move.
+    expect(onMove).not.toHaveBeenCalled();
   });
 
   it('should NOT render empty-board instructions when the board has real people', () => {

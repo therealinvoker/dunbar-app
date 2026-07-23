@@ -133,12 +133,14 @@ export function CirclesBoard({
   // card then simply stays wherever the user drops it (cleanest feel: no snap
   // back to an idling loop mid-interaction).
   const [sampleInteracted, setSampleInteracted] = useState(false);
-  // Whether the empty-board instructional banner has been dismissed ("Got it").
-  // Dismiss hides ONLY the instructions; the sample card remains as the empty-
-  // state placeholder. Session-local (not persisted) so the guidance reliably
-  // returns for any later empty board instead of vanishing forever behind a
-  // one-shot "seen" flag (the bug that hid it after the first dismiss).
-  const [instructionsDismissed, setInstructionsDismissed] = useState(false);
+  // Whether the sample card's auto-glide has finished its fixed 3 runs (or can't
+  // run at all — reduced-motion / no WAAPI). Once true, the instructional banner
+  // switches from the teaching copy to the "Try it now" call-to-action.
+  const [glideDone, setGlideDone] = useState(false);
+  // Whether the user has actually TRIED the demo (dragged the sample card). Once
+  // true, the banner shows the success copy. Session-local; the sample stays a
+  // non-persistent placeholder regardless.
+  const [sampleTried, setSampleTried] = useState(false);
   // Whether the column row can scroll further left / right — drives the ‹ / ›
   // edge chevrons' disabled state so they grey out at the start / end (no wrap).
   // Both false when the columns all fit (no overflow), so the arrows disable.
@@ -241,22 +243,30 @@ export function CirclesBoard({
   // (re-run whenever the measured travel changes) guarantees visible motion in the
   // desktop shell, and it uses the fallback distance even before measurement lands.
   useEffect(() => {
-    const el = sampleRef.current;
-    // No element (DOM-less test renderer) or no WAAPI → render static, no motion.
-    if (!el || typeof el.animate !== 'function') return;
     // Only while the overlay is actually mounted: empty board, no active search.
     if (!isEmptyBoard || query.trim() !== '' || !demoCircleKey) return;
     // Once the user grabs the sample, stop auto-gliding for good so the animation
     // never fights the drag; the card simply stays where it's dropped.
     if (sampleInteracted) return;
+    const el = sampleRef.current;
     // Respect reduced-motion: leave the card completely static.
     const prefersReduced =
       typeof window !== 'undefined' &&
       typeof window.matchMedia === 'function' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (prefersReduced) return;
+    // If we can't (or shouldn't) animate — DOM-less test renderer, no WAAPI, or
+    // reduced-motion — there's no glide to wait through, so jump straight to the
+    // "Try it now" prompt.
+    if (!el || typeof el.animate !== 'function' || prefersReduced) {
+      setGlideDone(true);
+      return;
+    }
+    // Run the glide a FIXED number of times (see `SAMPLE_GLIDE_TIMING`) rather
+    // than forever; when it finishes on its own, flip to the "Try it now" prompt.
+    setGlideDone(false);
     const travel = resolveSampleTravel(sampleAnim?.travel ?? 0);
     const animation = el.animate(sampleGlideKeyframes(travel), SAMPLE_GLIDE_TIMING);
+    animation.onfinish = () => setGlideDone(true);
     return () => animation.cancel();
     // `query`/`demoCircleKey` gate the overlay's existence; `sampleAnim?.travel`
     // re-runs the animation with the real measured pitch once layout is committed.
@@ -289,6 +299,9 @@ export function CirclesBoard({
       // the DB, never becomes a real person, and is never counted. Same drop rules
       // as a real card (intake "New" and the current circle are no-ops).
       if (d.sample) {
+        // They tried the demo → advance the banner to its success state. The
+        // settle itself stays purely visual (never a repository move).
+        setSampleTried(true);
         if (canDrop(d.from, targetKey)) setSampleCircle(targetKey);
         return;
       }
@@ -323,6 +336,9 @@ export function CirclesBoard({
     setDragId(null);
     setDragFrom(null);
     setOverKey(null);
+    // Any completed drag gesture counts as "tried it" (covers a drop outside a
+    // column, where `handleDrop` doesn't fire) → show the success copy.
+    setSampleTried(true);
   }, []);
 
   // Recompute whether the ‹ / › chevrons can page further. A 1px slack absorbs
@@ -653,16 +669,16 @@ export function CirclesBoard({
       </div>
 
       {/* Empty board (no real contacts): a single illustrative SAMPLE friend card
-          that GLIDES between two circle columns and back, on a gentle infinite
-          loop, to show that a friend can be re-ranked by moving them between
-          circles. It is rendered here as an absolutely-positioned overlay (not
-          inside a column) so it can travel across the column gap without being
-          clipped by any column's `overflow: hidden`. Purely presentational —
-          never draggable, clickable, counted, or persisted — and it disappears
-          the instant a real person exists (isEmptyBoard) or a search is active.
-          The travel distance + resting position are measured from the demo +
-          target columns (`sampleAnim`); the glide + reduced-motion handling live
-          in `SAMPLE_GLIDE_CSS`. */}
+          that GLIDES between two circle columns and back a FIXED number of times
+          (then stops), to show that a friend can be re-ranked by moving them
+          between circles. It is rendered here as an absolutely-positioned overlay
+          (not inside a column) so it can travel across the column gap without
+          being clipped by any column's `overflow: hidden`. It is DRAGGABLE (so
+          the user can try the demo) but NON-PERSISTENT — never counted or written
+          to the DB — and it disappears the instant a real person exists
+          (isEmptyBoard) or a search is active. The travel distance + resting
+          position are measured from the demo + target columns (`sampleAnim`); the
+          glide + reduced-motion handling live in the glide effect above. */}
       {isEmptyBoard && !q && demoCircleKey && activeSampleKey ? (
         <div
           className="dbc-sample"
@@ -694,14 +710,14 @@ export function CirclesBoard({
         </div>
       ) : null}
 
-      {/* Empty-board instructions + dismiss, coupled to the SAME condition as the
-          sample card so the guidance is ALWAYS present alongside the try-the-demo
-          card (never gated behind a one-shot "seen" flag). "Got it" hides only the
-          instructions; the sample card stays as the empty-state placeholder. A
-          non-blocking wrapper (pointer-events: none) with only the panel itself
-          interactive means it can never block dragging the sample card. */}
-      {isEmptyBoard && !q && demoCircleKey && !instructionsDismissed ? (
-        <SampleInstructions colors={c} onDismiss={() => setInstructionsDismissed(true)} />
+      {/* Empty-board instructions, coupled to the SAME condition as the sample
+          card so guidance is ALWAYS present alongside the try-the-demo card. It
+          has NO dismiss button — it progresses on its own through three phases:
+          gliding (teaching copy) → the glide finishes its 3 runs → "Try it now"
+          → the user drags the sample → success. Fully non-blocking (no
+          interactive children) so it never blocks the sample card or ‹ / › arrows. */}
+      {isEmptyBoard && !q && demoCircleKey ? (
+        <SampleInstructions colors={c} phase={sampleTried ? 'success' : glideDone ? 'try' : 'gliding'} />
       ) : null}
 
       {menu ? (
@@ -1084,30 +1100,57 @@ function SampleCard({
   );
 }
 
+/** The three phases of the empty-board sample demo banner. */
+export type SamplePhase = 'gliding' | 'try' | 'success';
+
+/** Call-to-action shown once the auto-glide has completed its 3 runs. */
+export const SAMPLE_TRY_HEADING = 'Try it now';
+
+/** Success headline shown once the user has actually dragged the sample card. */
+export const SAMPLE_SUCCESS_HEADING =
+  'Great job, now Dunbar will let you know when you need to connect with that contact.';
+
+/** Success supporting line — points the user at the next onboarding step. */
+export const SAMPLE_SUCCESS_BODY = 'Next add your contacts.';
+
 /**
- * Compact, NON-BLOCKING empty-board instructions + dismiss, rendered beside the
- * draggable SAMPLE card. Anchored bottom-center over a pointer-events-none
- * wrapper (only the panel itself is interactive) so it can never cover or block
- * dragging the sample card. Copy is single-sourced from `CirclesDragDemo.web`.
+ * NON-BLOCKING empty-board instructions banner, rendered beside the draggable
+ * SAMPLE card and vertically CENTERED in the board (mid-height). It has no
+ * dismiss button — it advances through three phases on its own:
+ *  - `gliding`: the teaching copy while the sample auto-glides (single-sourced
+ *    from `CirclesDragDemo.web`).
+ *  - `try`: "Try it now" once the glide finishes its 3 runs (or can't animate).
+ *  - `success`: a congratulatory message once the user drags the sample card.
+ *
+ * The whole thing is `pointer-events: none` (no interactive children), so it can
+ * never block dragging the sample card or clicking the ‹ / › nav arrows.
  */
 function SampleInstructions({
   colors: c,
-  onDismiss,
+  phase,
 }: {
   colors: CirclesBoardProps['colors'];
-  onDismiss: () => void;
+  phase: SamplePhase;
 }) {
+  const heading =
+    phase === 'success'
+      ? SAMPLE_SUCCESS_HEADING
+      : phase === 'try'
+        ? SAMPLE_TRY_HEADING
+        : CIRCLES_DRAG_DEMO_CAPTION;
+  const body = phase === 'success' ? SAMPLE_SUCCESS_BODY : CIRCLES_DRAG_DEMO_BODY;
   return (
     <div
       style={{
         position: 'absolute',
-        left: 0,
-        right: 0,
-        bottom: 20,
+        // Fill the board and center the panel BOTH ways so it sits mid-height.
+        inset: 0,
         display: 'flex',
+        alignItems: 'center',
         justifyContent: 'center',
-        // The wrapper never intercepts events (so it can't block the sample drag);
-        // only the panel below opts back into pointer events.
+        // Fully non-blocking: neither the wrapper nor the (non-interactive) panel
+        // intercepts events, so the sample card and ‹ / › arrows stay draggable/
+        // clickable straight through it.
         pointerEvents: 'none',
         zIndex: 6,
         padding: '0 20px',
@@ -1117,13 +1160,12 @@ function SampleInstructions({
         role="status"
         aria-label="How to move contacts between circles"
         style={{
-          pointerEvents: 'auto',
           maxWidth: 460,
           width: '100%',
           background: c.surface,
           border: `1px solid ${c.border}`,
           borderRadius: 14,
-          padding: '14px 18px',
+          padding: '16px 20px',
           boxShadow: '0 12px 32px rgba(0,0,0,0.24)',
           color: c.ink,
           display: 'flex',
@@ -1132,29 +1174,12 @@ function SampleInstructions({
           gap: 8,
           boxSizing: 'border-box',
         }}>
-        <p style={{ margin: 0, fontSize: 14, fontWeight: 600, textAlign: 'center', lineHeight: '20px' }}>
-          {CIRCLES_DRAG_DEMO_CAPTION}
+        <p style={{ margin: 0, fontSize: 15, fontWeight: 600, textAlign: 'center', lineHeight: '21px' }}>
+          {heading}
         </p>
         <p style={{ margin: 0, fontSize: 12.5, lineHeight: '18px', textAlign: 'center', color: c.muted }}>
-          {CIRCLES_DRAG_DEMO_BODY}
+          {body}
         </p>
-        <button
-          type="button"
-          aria-label="Got it"
-          onClick={onDismiss}
-          style={{
-            marginTop: 2,
-            padding: '8px 20px',
-            border: 'none',
-            borderRadius: 999,
-            background: c.accent,
-            color: c.white,
-            fontSize: 13,
-            fontWeight: 700,
-            cursor: 'pointer',
-          }}>
-          Got it
-        </button>
       </div>
     </div>
   );
@@ -1406,8 +1431,9 @@ export function resolveSampleTravel(measured: number): number {
 /**
  * CONCRETE-px Web Animations API keyframes for the empty-state SAMPLE card: it
  * rests in the demo circle's first-card slot, eases across one column pitch to
- * the SAME slot in the adjacent circle, pauses, then eases back — looping forever
- * so the "switch circles to re-rank" idea reads at a glance.
+ * the SAME slot in the adjacent circle, pauses, then eases back — one full run.
+ * The glide effect repeats this a fixed number of times (SAMPLE_GLIDE_ITERATIONS)
+ * so the "switch circles to re-rank" idea reads at a glance, then stops.
  *
  * These are baked pixel values, NOT a CSS `var()` inside `@keyframes`: Chromium /
  * Electron will not interpolate an unregistered custom property used as a length,
@@ -1427,10 +1453,21 @@ export function sampleGlideKeyframes(travel: number): Keyframe[] {
   ];
 }
 
-/** Timing for the sample glide: a gentle 4s ease-in-out that loops forever. */
+/**
+ * Number of times the empty-board sample card glides between circles before
+ * stopping. After these runs finish (see the glide effect's `onfinish`), the
+ * instructions banner switches to the "Try it now" call-to-action.
+ */
+export const SAMPLE_GLIDE_ITERATIONS = 3;
+
+/**
+ * Timing for the sample glide: a gentle 4s ease-in-out per run, repeated a FIXED
+ * number of times (`SAMPLE_GLIDE_ITERATIONS`) and then stopping — it no longer
+ * loops forever, so the demo settles and hands off to "Try it now".
+ */
 export const SAMPLE_GLIDE_TIMING: KeyframeAnimationOptions = {
   duration: 4000,
-  iterations: Infinity,
+  iterations: SAMPLE_GLIDE_ITERATIONS,
   easing: 'ease-in-out',
 };
 
