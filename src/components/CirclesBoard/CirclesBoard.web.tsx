@@ -1,4 +1,4 @@
-import { type CSSProperties, useCallback, useMemo, useRef, useState } from 'react';
+import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { CircleKey } from '@/constants/theme';
 import type { Person } from '@/data/types';
@@ -70,6 +70,12 @@ export function CirclesBoard({
   onNewCircle,
 }: CirclesBoardProps) {
   const draggingRef = useRef<DragInfo | null>(null);
+  // The board root + each column's member-list element, used to measure where the
+  // animated empty-state SAMPLE card should sit and how far it glides between the
+  // two demo circles (see `sampleAnim`). Refs keyed by circle so the measurement
+  // survives column re-ordering / responsive resizes.
+  const boardRef = useRef<HTMLDivElement | null>(null);
+  const columnListRefs = useRef<Map<CircleKey, HTMLDivElement>>(new Map());
   const [dragId, setDragId] = useState<string | null>(null);
   // Source circle of the in-flight drag, kept in STATE (not read from the ref
   // during render) so columns can highlight valid drop targets. The ref mirrors
@@ -82,6 +88,16 @@ export function CirclesBoard({
   // Focus drives the search field's desktop treatment: no outline ring, a drop
   // shadow, and a slightly lighter-grey fill (instead of a border ring).
   const [searchFocused, setSearchFocused] = useState(false);
+  // Measured geometry for the animated empty-state SAMPLE card: where it starts
+  // (over the demo circle's first-card slot) and how far it must translate to
+  // land in the same slot of the adjacent circle. Null until measured (e.g. under
+  // the DOM-less test renderer) — the card still renders, just without travel.
+  const [sampleAnim, setSampleAnim] = useState<{
+    left: number;
+    top: number;
+    width: number;
+    travel: number;
+  } | null>(null);
 
   const targetSet = useMemo(() => new Set(moveTargets), [moveTargets]);
   // A drop is allowed iff the destination is a real move target (never the intake
@@ -114,6 +130,56 @@ export function CirclesBoard({
     return moveTargets[0] ?? order[0] ?? null;
   }, [targetSet, moveTargets, order]);
 
+  // The adjacent circle the sample card GLIDES to (and back from) to demonstrate
+  // re-ranking. Prefer another real move target so the card reads as switching
+  // between two genuine circles; fall back to any other visible column.
+  const demoTargetKey = useMemo<CircleKey | null>(() => {
+    if (!demoCircleKey) return null;
+    const otherTarget = moveTargets.find((k) => k !== demoCircleKey);
+    return otherTarget ?? order.find((k) => k !== demoCircleKey) ?? null;
+  }, [demoCircleKey, moveTargets, order]);
+
+  // Inner-list padding (see the `.dbc-scroll` member list below). Kept in sync so
+  // the animated sample card lines up exactly where a real first card would sit.
+  const LIST_PADDING = 10;
+
+  // Measure the demo + target column lists and compute the sample card's resting
+  // position (over the demo circle's first-card slot) and its glide distance (one
+  // column pitch, so it lands in the SAME slot of the adjacent circle). Runs after
+  // layout and on every resize; no-ops without a DOM (test renderer) so the card
+  // simply renders static there.
+  const measureSample = useCallback(() => {
+    const board = boardRef.current;
+    const fromEl = demoCircleKey ? columnListRefs.current.get(demoCircleKey) : undefined;
+    const toEl = demoTargetKey ? columnListRefs.current.get(demoTargetKey) : undefined;
+    if (!board || !fromEl || !toEl || typeof board.getBoundingClientRect !== 'function') {
+      return;
+    }
+    const b = board.getBoundingClientRect();
+    const from = fromEl.getBoundingClientRect();
+    const to = toEl.getBoundingClientRect();
+    setSampleAnim({
+      left: from.left - b.left + LIST_PADDING,
+      top: from.top - b.top + LIST_PADDING,
+      width: Math.max(0, from.width - LIST_PADDING * 2),
+      travel: to.left - from.left,
+    });
+  }, [demoCircleKey, demoTargetKey]);
+
+  useEffect(() => {
+    // Guard for the DOM-less RN test renderer, where `window` exists but has no
+    // `addEventListener` — there the sample card just renders static (no travel).
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    if (!isEmptyBoard) {
+      setSampleAnim(null);
+      return;
+    }
+    // Measure once layout is committed, then keep aligned across window resizes.
+    measureSample();
+    window.addEventListener('resize', measureSample);
+    return () => window.removeEventListener('resize', measureSample);
+  }, [isEmptyBoard, measureSample]);
+
   const q = query.trim().toLowerCase();
   const membersFor = useCallback(
     (key: CircleKey): Person[] => {
@@ -143,7 +209,12 @@ export function CirclesBoard({
   return (
     <div
       data-testid={CIRCLES_BOARD_TESTID}
+      ref={boardRef}
       style={{
+        // Positioning context for the absolutely-positioned animated SAMPLE card
+        // overlay (rendered below the column row) so it can glide freely between
+        // columns without being clipped by any column's own `overflow: hidden`.
+        position: 'relative',
         display: 'flex',
         flexDirection: 'column',
         width: '100%',
@@ -160,7 +231,7 @@ export function CirclesBoard({
           (`.dbc-scroll`) — both the vertical member lists AND the horizontal column row —
           so they read as a thin, subtle dark scrollbar instead of the light/default one
           that clashes with the dark surfaces. Light mode keeps the platform default. */}
-      <style>{HOVER_CSS}{isDark ? darkScrollbarCss(c) : ''}</style>
+      <style>{HOVER_CSS}{SAMPLE_GLIDE_CSS}{isDark ? darkScrollbarCss(c) : ''}</style>
 
       <div style={{ padding: '16px 20px 8px', display: 'flex', alignItems: 'center', gap: 12 }}>
         <h1 style={{ margin: 0, fontSize: 22, fontWeight: 700 }}>Circles</h1>
@@ -337,27 +408,21 @@ export function CirclesBoard({
 
               <div
                 className="dbc-scroll"
+                ref={(el) => {
+                  // Track each column's list element so the animated empty-state
+                  // sample card can be measured against the demo + target columns.
+                  if (el) columnListRefs.current.set(key, el);
+                  else columnListRefs.current.delete(key);
+                }}
                 style={{
                   flex: 1,
                   overflowY: 'auto',
-                  padding: 10,
+                  padding: LIST_PADDING,
                   display: 'flex',
                   flexDirection: 'column',
                   gap: 10,
                 }}>
-                {isEmptyBoard && !q && key === demoCircleKey ? (
-                  // Empty board (no real contacts): show ONE illustrative sample
-                  // card here so a brand-new user sees what a friend card looks
-                  // like instead of a blank board. It is purely presentational —
-                  // never draggable, clickable, counted, or persisted — and it
-                  // disappears the instant a real person exists (isEmptyBoard).
-                  <SampleCard
-                    colors={c}
-                    isDark={isDark}
-                    avatarTint={tint}
-                    avatarInk={color}
-                  />
-                ) : members.length === 0 ? (
+                {members.length === 0 ? (
                   <p style={{ margin: 0, padding: '8px 4px', fontSize: 13, color: c.faint }}>
                     {q ? 'No matches here.' : `Drag a card here to move someone to ${label}.`}
                   </p>
@@ -397,6 +462,41 @@ export function CirclesBoard({
           );
         })}
       </div>
+
+      {/* Empty board (no real contacts): a single illustrative SAMPLE friend card
+          that GLIDES between two circle columns and back, on a gentle infinite
+          loop, to show that a friend can be re-ranked by moving them between
+          circles. It is rendered here as an absolutely-positioned overlay (not
+          inside a column) so it can travel across the column gap without being
+          clipped by any column's `overflow: hidden`. Purely presentational —
+          never draggable, clickable, counted, or persisted — and it disappears
+          the instant a real person exists (isEmptyBoard) or a search is active.
+          The travel distance + resting position are measured from the demo +
+          target columns (`sampleAnim`); the glide + reduced-motion handling live
+          in `SAMPLE_GLIDE_CSS`. */}
+      {isEmptyBoard && !q && demoCircleKey ? (
+        <div
+          className="dbc-sample"
+          style={{
+            position: 'absolute',
+            left: sampleAnim?.left ?? 0,
+            top: sampleAnim?.top ?? 0,
+            width: sampleAnim?.width,
+            // Illustrative only — never intercept pointer events from the board.
+            pointerEvents: 'none',
+            // Above the columns, below the action menu / any real overlay.
+            zIndex: 5,
+            // Fed to the keyframes as the one-column-pitch glide distance.
+            ['--dbc-sample-travel' as string]: `${sampleAnim?.travel ?? 0}px`,
+          }}>
+          <SampleCard
+            colors={c}
+            isDark={isDark}
+            avatarTint={circleColors[demoCircleKey]?.tint ?? c.surfaceAlt}
+            avatarInk={circleColors[demoCircleKey]?.color ?? c.faint}
+          />
+        </div>
+      ) : null}
 
       {menu ? (
         <ActionMenu
@@ -901,6 +1001,30 @@ const HOVER_CSS = `
 .dbc-menuitem:hover { background: rgba(127,127,127,0.14); }
 .dbc-hdrbtn:hover,
 .dbc-hdrlink:hover { background: rgba(127,127,127,0.14); }
+`;
+
+/**
+ * Structural keyframes (no theme colors) for the empty-state SAMPLE card. The
+ * card eases from its resting slot in the demo circle across to the SAME slot in
+ * the adjacent circle (`--dbc-sample-travel`, one column pitch, measured at
+ * runtime), pauses at each end, then eases back — looping forever so the "switch
+ * circles to re-rank" idea reads at a glance. The distance is a CSS variable so a
+ * DOM-less/unmeasured render (tests) simply stays put at 0px. Motion is disabled
+ * under `prefers-reduced-motion: reduce`, leaving the card static.
+ */
+const SAMPLE_GLIDE_CSS = `
+@keyframes dbc-sample-glide {
+  0%, 12%   { transform: translateX(0); }
+  44%, 56%  { transform: translateX(var(--dbc-sample-travel, 0px)); }
+  88%, 100% { transform: translateX(0); }
+}
+.dbc-sample {
+  animation: dbc-sample-glide 4s ease-in-out infinite;
+  will-change: transform;
+}
+@media (prefers-reduced-motion: reduce) {
+  .dbc-sample { animation: none; transform: translateX(0); }
+}
 `;
 
 /**

@@ -96,6 +96,21 @@ describe('CirclesDragDemo (web)', () => {
     expect(text).not.toMatch(/[\u{1F000}-\u{1FAFF}\u{2190}-\u{21FF}\u{2600}-\u{27BF}]/u);
   });
 
+  it('should NOT render its own animated mock sample card (the real board card animates instead)', () => {
+    const tree = renderWeb(makeProps());
+
+    const text = textOf(root(tree));
+    const ghost = tree.root.findAll((n) => n.props?.className === 'dbd-ghost');
+
+    // The competing in-overlay mock card added by an earlier change is removed:
+    // no gliding ghost element and no "Alex Rivera" / "Sample" card text — only
+    // the instructional copy remains, so there is a single animation (the real
+    // sample card on the board), not two.
+    expect(ghost).toHaveLength(0);
+    expect(text).not.toContain('Alex Rivera');
+    expect(text).not.toContain('Sample');
+  });
+
   it('should dismiss when the "Got it" button is pressed', () => {
     const onDismiss = jest.fn();
     const tree = renderWeb(makeProps({ onDismiss }));

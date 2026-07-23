@@ -506,6 +506,44 @@ describe('CirclesBoard (web)', () => {
     expect(sampleCards).toHaveLength(0);
   });
 
+  it('should wrap the empty-state SAMPLE card in an animated glide overlay so it switches circles', () => {
+    const tree = renderWeb(
+      makeProps({
+        order: ['inner', 'close', 'network'],
+        byCircle: { inner: [], close: [], network: [] },
+        counts: { inner: 0, close: 0, network: 0 },
+      }),
+    );
+
+    const sampleCard = byAria(tree, SAMPLE_CARD_LABEL)[0];
+    // The card rides in an absolutely-positioned overlay carrying the glide
+    // animation class, so it can travel between columns without being clipped by
+    // any column's own overflow. Exactly one such overlay exists on an empty board.
+    const glideOverlays = tree.root.findAll((n) => n.props?.className === 'dbc-sample');
+    const glideStyle = glideOverlays[0].props.style as { position?: string; pointerEvents?: string };
+
+    expect(sampleCard).toBeDefined();
+    expect(glideOverlays).toHaveLength(1);
+    expect(glideStyle.position).toBe('absolute');
+    // Purely illustrative — it must never intercept pointer events from the board.
+    expect(glideStyle.pointerEvents).toBe('none');
+  });
+
+  it('should inject the sample-card glide keyframes and disable them under reduced motion', () => {
+    const tree = renderWeb(
+      makeProps({
+        order: ['inner', 'close', 'network'],
+        byCircle: { inner: [], close: [], network: [] },
+        counts: { inner: 0, close: 0, network: 0 },
+      }),
+    );
+
+    const css = ([] as unknown[]).concat(tree.root.findByType('style').props.children).join('');
+
+    expect(css).toContain('@keyframes dbc-sample-glide');
+    expect(css).toContain('prefers-reduced-motion: reduce');
+  });
+
   it('should NOT render rhythm or Message all on the intake "New" circle header', () => {
     const tree = renderWeb(makeProps());
 
