@@ -555,22 +555,21 @@ describe('CirclesBoard (web)', () => {
     expect(byAria(tree, SAMPLE_CARD_LABEL)).toHaveLength(1);
   });
 
-  it('should NOT render the old helper sub-copy lines in the banner', () => {
+  it('should render the single centered banner without the removed body helper line or a Got it button', () => {
     const tree = renderWeb(emptyBoardProps());
 
-    // Both former helper lines are removed from the board banner (they still live
-    // only in the standalone first-run overlay).
-    const caption = byText(tree, CIRCLES_DRAG_DEMO_CAPTION);
+    const instructions = byAria(tree, 'How to move contacts between circles');
     const body = byText(tree, CIRCLES_DRAG_DEMO_BODY);
     const gotIt = byAria(tree, 'Got it');
 
-    expect(caption).toHaveLength(0);
+    // One centered banner renders; the second (lower) helper line and the manual
+    // "Got it" dismiss are gone — the banner self-advances.
+    expect(instructions).toHaveLength(1);
     expect(body).toHaveLength(0);
-    // The manual "Got it" dismiss is also gone — the banner self-advances.
     expect(gotIt).toHaveLength(0);
   });
 
-  it('should switch the banner to "Try it now" once the sample glide completes its runs', () => {
+  it('should show the gliding caption in the centered banner, then switch to "Try it now" once the glide completes', () => {
     // Give the sample overlay a WAAPI mock whose `onfinish` we can fire, so we can
     // drive the gliding → "Try it now" transition without a real animation clock.
     const fakeAnimation: { cancel: jest.Mock; onfinish: (() => void) | null } = {
@@ -586,8 +585,9 @@ describe('CirclesBoard (web)', () => {
       tree = TestRenderer.create(<CirclesBoardWeb {...emptyBoardProps()} />, { createNodeMock });
     });
 
-    // Mid-glide: the card does the talking (no banner text yet), so the CTA is absent.
+    // Mid-glide: the centered banner shows the drag caption; the CTA is absent.
     expect(sampleNodeMock.animate).toHaveBeenCalledTimes(1);
+    expect(byText(tree, CIRCLES_DRAG_DEMO_CAPTION).length).toBeGreaterThan(0);
     expect(byText(tree, SAMPLE_TRY_HEADING)).toHaveLength(0);
 
     // The 3 glide runs finish (WAAPI `onfinish`) → banner flips to "Try it now".
@@ -596,6 +596,7 @@ describe('CirclesBoard (web)', () => {
     });
 
     expect(byText(tree, SAMPLE_TRY_HEADING).length).toBeGreaterThan(0);
+    expect(byText(tree, CIRCLES_DRAG_DEMO_CAPTION)).toHaveLength(0);
   });
 
   it('should show the success copy + Add your contacts button once the user drags the sample card', () => {

@@ -5,6 +5,11 @@ import type { Person } from '@/data/types';
 import { INTAKE_CIRCLE_KEY } from '@/lib/circles';
 import { cadenceLabel, relativeDayLabel } from '@/lib/format';
 
+// The gliding-phase caption is single-sourced from the `CirclesDragDemo.web`
+// sibling (imported from the `.web` file directly, never the index barrel, which
+// resolves to the native stub under Jest). Only a plain string crosses this
+// boundary — no DOM.
+import { CIRCLES_DRAG_DEMO_CAPTION } from '../CirclesDragDemo/CirclesDragDemo.web';
 import type { CirclesBoardProps } from './types';
 
 /** Test / query hook for the board root (used by the native-regression guard test). */
@@ -1120,7 +1125,8 @@ export const SAMPLE_ADD_CONTACTS_LABEL = 'Add your contacts';
  * NON-BLOCKING empty-board instructions banner, rendered beside the draggable
  * SAMPLE card and vertically CENTERED in the board (mid-height). It has no
  * dismiss button — it advances through three phases on its own:
- *  - `gliding`: nothing (the sample card is doing the talking as it auto-glides).
+ *  - `gliding`: the teaching line ("Drag anyone to another circle to re-rank
+ *    them") while the sample auto-glides.
  *  - `try`: just the "Try it now" call-to-action, once the glide finishes its 3
  *    runs (or can't animate).
  *  - `success`: a congratulatory message + an "Add your contacts" button that
@@ -1139,9 +1145,13 @@ function SampleInstructions({
   phase: SamplePhase;
   onAddContacts: () => void;
 }) {
-  // During the glide the card itself is the demo — no banner text.
-  if (phase === 'gliding') return null;
   const isSuccess = phase === 'success';
+  const heading =
+    phase === 'success'
+      ? SAMPLE_SUCCESS_HEADING
+      : phase === 'try'
+        ? SAMPLE_TRY_HEADING
+        : CIRCLES_DRAG_DEMO_CAPTION;
   return (
     <div
       style={{
@@ -1178,7 +1188,7 @@ function SampleInstructions({
           boxSizing: 'border-box',
         }}>
         <p style={{ margin: 0, fontSize: 15, fontWeight: 600, textAlign: 'center', lineHeight: '21px' }}>
-          {isSuccess ? SAMPLE_SUCCESS_HEADING : SAMPLE_TRY_HEADING}
+          {heading}
         </p>
         {isSuccess ? (
           <button

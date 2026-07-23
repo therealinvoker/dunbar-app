@@ -35,7 +35,6 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AlphabetIndexBar } from '@/components/AlphabetIndexBar';
 import { Avatar } from '@/components/Avatar';
 import { CirclesBoard } from '@/components/CirclesBoard';
-import { CirclesDragDemo } from '@/components/CirclesDragDemo';
 import { CirclesTour } from '@/components/CirclesTour';
 import { ContactSelectionBar } from '@/components/ContactSelectionBar';
 import { RhythmPicker } from '@/components/RhythmPicker';
@@ -76,12 +75,7 @@ import {
   visibleCircleOrder,
   withAlpha,
 } from '@/lib/circles';
-import {
-  CIRCLES_DRAG_DEMO_FLAG_KEY,
-  CIRCLES_TOUR_FLAG_KEY,
-  shouldRunCirclesDragDemo,
-  shouldRunCirclesTour,
-} from '@/lib/circles-tour';
+import { CIRCLES_TOUR_FLAG_KEY, shouldRunCirclesTour } from '@/lib/circles-tour';
 import { cadenceLabel, relativeDayLabel } from '@/lib/format';
 import {
   CONNECTORS,
@@ -341,17 +335,9 @@ export default function Circles() {
   // tour detect a REAL contact move/delete + Undo during its practice step.
   const [onboardingComplete] = useState(() => getSettingSync('onboarding_complete') === '1');
   const [tourFlag, setTourFlag] = useState(() => getSettingSync(CIRCLES_TOUR_FLAG_KEY));
-  // DESKTOP-WEB drag coach-mark "seen" flag. Read synchronously (like the tour
-  // flag) so a returning desktop user never flashes the demo, and re-read on
-  // focus so Settings "Replay tips" re-arms it. Native never reads this into UI
-  // (the demo is only rendered under the web board branch below).
-  const [dragDemoSeen, setDragDemoSeen] = useState(() =>
-    getSettingSync(CIRCLES_DRAG_DEMO_FLAG_KEY),
-  );
   useFocusEffect(
     useCallback(() => {
       setTourFlag(getSettingSync(CIRCLES_TOUR_FLAG_KEY));
-      setDragDemoSeen(getSettingSync(CIRCLES_DRAG_DEMO_FLAG_KEY));
     }, []),
   );
   // Leaving the Circles tab must drop the keyboard. The search field is always
@@ -375,22 +361,6 @@ export default function Circles() {
     setHoldUndoOpen(false);
   }, []);
 
-  // DESKTOP-WEB ONLY drag coach-mark gating. Shows once, first-run — i.e. the
-  // first time the user lands on Circles after finishing onboarding via "See my
-  // circles" (`onboarding_complete === '1'` and the "seen" flag not yet set),
-  // exactly mirroring how the native tour is armed. The `Platform.OS === 'web'`
-  // gate lives at the render site inside the web board branch, so native phones
-  // never evaluate it into UI.
-  const dragDemoArmed = shouldRunCirclesDragDemo(
-    onboardingComplete ? '1' : undefined,
-    dragDemoSeen,
-  );
-  // Persist the one-time flag on dismiss (click / Got it / Escape) so the demo
-  // never reappears; update local state so it hides immediately.
-  const finishDragDemo = useCallback(() => {
-    void setSetting(CIRCLES_DRAG_DEMO_FLAG_KEY, '1');
-    setDragDemoSeen('1');
-  }, []);
   // Hand off from the Circles portion into the Settings walkthrough: flip the
   // shared tour phase (so the Settings screen picks it up) and switch tabs.
   const enterSettings = useCallback(() => {
@@ -1270,13 +1240,6 @@ export default function Circles() {
           currentDays={rhythmKey ? (cadenceDays[rhythmKey] ?? 0) : 0}
           onClose={() => setRhythmKey(null)}
         />
-        {/* First-run desktop drag coach-mark, layered over the board. Web-only
-            (we're already inside the `Platform.OS === 'web'` branch) and shown
-            once (`dragDemoArmed`), teaching how to drag a card between circles —
-            the desktop equivalent of the native swipe tour. */}
-        {dragDemoArmed ? (
-          <CirclesDragDemo colors={c} isDark={isDark} onDismiss={finishDragDemo} />
-        ) : null}
       </>
     );
   }
