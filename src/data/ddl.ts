@@ -36,7 +36,9 @@ CREATE TABLE IF NOT EXISTS people (
   hidden INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   entered_new_at INTEGER,
-  info_updated_at INTEGER
+  info_updated_at INTEGER,
+  added_lat REAL,
+  added_lng REAL
 );
 
 CREATE TABLE IF NOT EXISTS suppressed_identities (

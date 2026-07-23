@@ -34,9 +34,12 @@ let mockPlaceCoords: {
   status: 'ok' | 'failed';
   geocodedAt: number;
 }[] = [];
+let mockAddedLocations: { id: string; name: string; initials: string; lat: number; lng: number }[] =
+  [];
 jest.mock('@/hooks/use-dunbar-data', () => ({
   useCalendarMeetups: () => mockMeetups,
   usePlaceCoords: () => mockPlaceCoords,
+  usePeopleAddedLocations: () => mockAddedLocations,
   useSetting: () => undefined,
 }));
 
@@ -212,6 +215,7 @@ describe('Where ▸ place search geocode + pan', () => {
   afterEach(() => {
     mockMeetups = [];
     mockPlaceCoords = [];
+    mockAddedLocations = [];
     mockGeocodeQuery.mockReset();
     mockWhereMap.props = null;
     mockWhereMap.renderCount = 0;
@@ -296,6 +300,25 @@ describe('Where ▸ place search geocode + pan', () => {
     expect(markers).toHaveLength(3);
     expect(markers[markers.length - 1]).toMatchObject({ location: 'Cannes', focused: true });
     expect(markers.filter((m) => m.focused === true)).toHaveLength(1);
+  });
+
+  it('should surface a contact added at the searched place even with no meet-up there', async () => {
+    // No meet-ups anywhere near Cannes — only a manually-added contact stamped
+    // with Cannes coordinates ties a person to the place.
+    mockMeetups = [makeMeetup({ location: 'Portland, OR' })];
+    mockAddedLocations = [{ id: 'c1', name: 'Cara Newcomer', initials: 'CN', ...CANNES }];
+    mockGeocodeQuery.mockResolvedValue(CANNES);
+
+    const tree = render();
+    await search(tree, 'Cannes');
+
+    const text = textContent(tree);
+
+    // The added-in-Cannes contact shows up under the Cannes location search.
+    expect(text).toContain('Around “');
+    expect(text).toContain('Cara');
+    expect(text).toContain('0 meet-ups');
+    expect(text).toContain('1 person');
   });
 
   it('should exclude a meet-up outside the search radius from the results', async () => {

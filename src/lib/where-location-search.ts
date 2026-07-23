@@ -32,6 +32,13 @@ export type PlaceCoordLike = {
   status?: 'ok' | 'failed';
 };
 
+/**
+ * A person carrying a coordinate directly (no place text) — e.g. a manually-added
+ * contact stamped with WHERE they were added. Matched by coordinate proximity to
+ * the searched place, so they surface even without a calendar meet-up there.
+ */
+export type LocatedPerson = MeetupPerson & { lat: number; lng: number };
+
 /** Everything tied to a searched location: the meet-ups there and who was there. */
 export type LocationSearchResult = {
   /** Matching meet-ups, most-recent first. */
@@ -78,6 +85,12 @@ export function locationSearchResults(args: {
   coord?: { lat: number; lng: number } | null;
   meetups: readonly Meetup[];
   placeCoords: readonly PlaceCoordLike[];
+  /**
+   * People carrying a coordinate directly (e.g. contacts stamped with where they
+   * were added). Matched by proximity to the searched point ONLY (they have no
+   * meet-up / place text) and folded into `people`. Optional; omit when unused.
+   */
+  people?: readonly LocatedPerson[];
   radiusMeters?: number;
 }): LocationSearchResult {
   const radius = args.radiusMeters ?? DEFAULT_LOCATION_SEARCH_RADIUS_M;
@@ -108,6 +121,18 @@ export function locationSearchResults(args: {
   for (const m of matched) {
     for (const p of m.people) {
       if (!byId.has(p.id)) byId.set(p.id, p);
+    }
+  }
+  // Fold in people stamped with a coordinate at/near the searched point (added-in
+  // -Cannes contacts). Proximity only — they carry no place text. A person already
+  // surfaced via a meet-up isn't duplicated.
+  if (hasCoord && args.people) {
+    for (const p of args.people) {
+      if (byId.has(p.id)) continue;
+      if (!isUsableCoord(p.lat, p.lng)) continue;
+      if (haversineMeters(args.coord as { lat: number; lng: number }, p) <= radius) {
+        byId.set(p.id, { id: p.id, name: p.name, initials: p.initials });
+      }
     }
   }
   const people = [...byId.values()].sort((a, b) => a.name.localeCompare(b.name));

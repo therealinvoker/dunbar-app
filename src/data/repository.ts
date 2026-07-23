@@ -1258,6 +1258,64 @@ export async function createManualPerson(input: {
   return id;
 }
 
+/** A manually-added person carrying the coordinate stamped at add time. */
+export type AddedLocationPerson = {
+  id: string;
+  name: string;
+  initials: string;
+  lat: number;
+  lng: number;
+};
+
+/**
+ * Best-effort stamp of WHERE the user was when they manually added a contact,
+ * patched onto the row after the (non-blocking) location capture resolves. Both
+ * coordinates must be finite; a bad/partial fix is dropped so a NULL stamp never
+ * poisons the Where radius search. Bumps the store so the Where screen reflects
+ * the newly-located person without a manual refresh. No-op on web / no-database.
+ */
+export async function saveAddedLocation(
+  personId: string,
+  lat: number,
+  lng: number,
+): Promise<void> {
+  if (!db) return;
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+  db.update(schema.people)
+    .set({ addedLat: lat, addedLng: lng })
+    .where(eq(schema.people.id, personId))
+    .run();
+  bumpVersion();
+}
+
+/**
+ * Every non-hidden person carrying an add-location stamp, for the Where location
+ * search. Only manually-added contacts are ever stamped, so this is naturally
+ * scoped to them. Empty on web / no-database.
+ */
+export async function listPeopleAddedLocations(): Promise<AddedLocationPerson[]> {
+  if (!db) return [];
+  const rows = db
+    .select({
+      id: schema.people.id,
+      name: schema.people.name,
+      initials: schema.people.initials,
+      lat: schema.people.addedLat,
+      lng: schema.people.addedLng,
+      hidden: schema.people.hidden,
+    })
+    .from(schema.people)
+    .all();
+  const out: AddedLocationPerson[] = [];
+  for (const r of rows) {
+    if (r.hidden) continue;
+    if (r.lat == null || r.lng == null) continue;
+    if (!Number.isFinite(r.lat) || !Number.isFinite(r.lng)) continue;
+    out.push({ id: r.id, name: r.name, initials: r.initials, lat: r.lat, lng: r.lng });
+  }
+  return out;
+}
+
 /**
  * Resolve the visible person a shared / imported contact ended up as, so the
  * caller can open their detail after an import. Matches in strong-identity

@@ -31,7 +31,12 @@ import { isWhereMapAvailable, WhereMap, whereMapWrapStyle } from '@/components/W
 import { WhereSliderHint } from '@/components/WhereSliderHint';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
 import { CAL_CONNECTED_SETTING_KEY, getSettingSync, setSetting } from '@/data/repository';
-import { useCalendarMeetups, usePlaceCoords, useSetting } from '@/hooks/use-dunbar-data';
+import {
+  useCalendarMeetups,
+  usePeopleAddedLocations,
+  usePlaceCoords,
+  useSetting,
+} from '@/hooks/use-dunbar-data';
 import { useCircleColors, useColors, useIsDark, useThemedStyles } from '@/hooks/use-theme';
 import { INNER_CIRCLE_KEY, withAlpha } from '@/lib/circles';
 import { geocodeQuery, requestGeocode } from '@/lib/geocode-places';
@@ -120,6 +125,10 @@ export default function Where() {
   const n = meetups.length;
 
   const placeCoords = usePlaceCoords();
+  // Manually-added contacts stamped with where they were added — folded into a
+  // location search by coordinate proximity so an "added in Cannes" contact shows
+  // up under a Cannes search even without a calendar meet-up there.
+  const addedLocations = usePeopleAddedLocations();
 
   // Reset every place-search result as the user edits the query, so a stale
   // pin/list/empty-state never lingers over a new (unsubmitted) term.
@@ -171,8 +180,9 @@ export default function Where() {
         coord,
         meetups: allMeetups,
         placeCoords,
+        people: addedLocations,
       });
-      if (results.meetups.length > 0) {
+      if (results.meetups.length > 0 || results.people.length > 0) {
         setSearchMarker({ location: q, lat: coord.lat, lng: coord.lng, focused: true });
         setLocationResults(results);
         setSearchNotFound(false);
@@ -192,7 +202,7 @@ export default function Where() {
     // the text-filter timeline, or show "no places found" when nothing matches.
     clearSearchResults();
     if (!coord && !textMatches) setSearchNotFound(true);
-  }, [searchQuery, allMeetups, placeCoords, clearSearchResults]);
+  }, [searchQuery, allMeetups, placeCoords, addedLocations, clearSearchResults]);
 
   const places = useMemo(() => locatedPlaces(meetups), [meetups]);
   const markers = useMemo(() => buildPlaceMarkers(places, placeCoords), [places, placeCoords]);

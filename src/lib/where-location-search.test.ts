@@ -193,6 +193,66 @@ describe('locationSearchResults', () => {
     expect(result.meetups).toHaveLength(0);
   });
 
+  it('should include a located person (added-in-Cannes contact) within the radius', () => {
+    const people = [{ ...person('c1', 'Cara Newcomer'), lat: CANNES.lat, lng: CANNES.lng }];
+
+    // No meet-ups at all — only the stamped contact ties this place to a person.
+    const result = locationSearchResults({
+      query: 'Cannes',
+      coord: CANNES,
+      meetups: [],
+      placeCoords: [],
+      people,
+    });
+
+    expect(result.meetups).toHaveLength(0);
+    expect(result.people.map((p) => p.name)).toEqual(['Cara Newcomer']);
+  });
+
+  it('should exclude a located person stamped outside the radius', () => {
+    const people = [{ ...person('c1', 'Far Away'), lat: PARIS.lat, lng: PARIS.lng }];
+
+    const result = locationSearchResults({
+      query: 'Cannes',
+      coord: CANNES,
+      meetups: [],
+      placeCoords: [],
+      people,
+    });
+
+    expect(result.people).toHaveLength(0);
+  });
+
+  it('should not duplicate a located person who is also a meet-up attendee', () => {
+    const meetups: Meetup[] = [meetup({ location: 'Cannes, France', people: [person('p1', 'Alice Example')] })];
+    const people = [{ ...person('p1', 'Alice Example'), lat: CANNES.lat, lng: CANNES.lng }];
+
+    const result = locationSearchResults({
+      query: 'Cannes',
+      coord: CANNES,
+      meetups,
+      placeCoords: [],
+      people,
+    });
+
+    expect(result.people.map((p) => p.id)).toEqual(['p1']);
+  });
+
+  it('should ignore located people when no coordinate is supplied', () => {
+    const people = [{ ...person('c1', 'Cara Newcomer'), lat: CANNES.lat, lng: CANNES.lng }];
+
+    // Text-only search (no coord) can't place a coordinate-only person.
+    const result = locationSearchResults({
+      query: 'Cannes',
+      coord: null,
+      meetups: [],
+      placeCoords: [],
+      people,
+    });
+
+    expect(result.people).toHaveLength(0);
+  });
+
   it('should expose a sensible default radius', () => {
     expect(DEFAULT_LOCATION_SEARCH_RADIUS_M).toBe(25_000);
   });

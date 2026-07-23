@@ -1,0 +1,87 @@
+/// <reference types="jest" />
+import { Modal } from 'react-native';
+import TestRenderer, { act } from 'react-test-renderer';
+
+import { Button } from '@/components/Button';
+
+import { LocationPrimingModal } from './LocationPrimingModal';
+
+// Theme reaches through to SQLite (no native binding under Jest). Stub the db to
+// the no-db path and the settings reads it makes, so the themed styles resolve.
+jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
+jest.mock('@/data/repository', () => ({
+  getSettingSync: () => undefined,
+  setSetting: jest.fn(),
+}));
+
+function render(props: {
+  visible: boolean;
+  onAllow: () => void;
+  onDismiss: () => void;
+}): TestRenderer.ReactTestRenderer {
+  let tree!: TestRenderer.ReactTestRenderer;
+  act(() => {
+    tree = TestRenderer.create(<LocationPrimingModal {...props} />);
+  });
+  return tree;
+}
+
+const text = (tree: TestRenderer.ReactTestRenderer): string => JSON.stringify(tree.toJSON());
+
+describe('LocationPrimingModal', () => {
+  it('should explain the value in on-brand copy consistent with the permission reason', () => {
+    const tree = render({ visible: true, onAllow: jest.fn(), onDismiss: jest.fn() });
+
+    const rendered = text(tree);
+
+    expect(rendered).toContain('Remember where you add people');
+    // References the same reason as NSLocationWhenInUseUsageDescription.
+    expect(rendered).toContain('Where map');
+    expect(rendered).toContain('Cannes');
+    expect(rendered).toContain('never tracks you in the background');
+  });
+
+  it('should call onAllow when the primary button is pressed', () => {
+    const onAllow = jest.fn();
+    const tree = render({ visible: true, onAllow, onDismiss: jest.fn() });
+
+    const allow = tree.root.findAllByType(Button).find((b) => b.props.label === 'Allow location');
+    act(() => {
+      allow?.props.onPress();
+    });
+
+    expect(onAllow).toHaveBeenCalledTimes(1);
+  });
+
+  it('should call onDismiss when the "Not now" button is pressed', () => {
+    const onDismiss = jest.fn();
+    const tree = render({ visible: true, onAllow: jest.fn(), onDismiss });
+
+    const notNow = tree.root.findAllByType(Button).find((b) => b.props.label === 'Not now');
+    act(() => {
+      notNow?.props.onPress();
+    });
+
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it('should treat a hardware-back request as a dismissal', () => {
+    const onDismiss = jest.fn();
+    const tree = render({ visible: true, onAllow: jest.fn(), onDismiss });
+
+    const modal = tree.root.findByType(Modal);
+    act(() => {
+      modal.props.onRequestClose();
+    });
+
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it('should keep the modal hidden when not visible', () => {
+    const tree = render({ visible: false, onAllow: jest.fn(), onDismiss: jest.fn() });
+
+    const modal = tree.root.findByType(Modal);
+
+    expect(modal.props.visible).toBe(false);
+  });
+});

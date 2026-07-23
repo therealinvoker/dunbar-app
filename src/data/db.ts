@@ -109,6 +109,12 @@ export function createSchema(): void {
   // (see `applyInfoRequestAnswer`). Drives the 7-day "New and Updated" recency
   // window without ever moving the contact out of their home circle.
   ensureColumn('people', 'info_updated_at', 'INTEGER');
+  // Add-location stamp (nullable). Older installs get the columns added here; rows
+  // stay NULL until a NEW manual contact is added with location permission granted
+  // (imported contacts are never stamped). Feeds the Where location search so a
+  // contact added "while in Cannes" surfaces under a Cannes search.
+  ensureColumn('people', 'added_lat', 'REAL');
+  ensureColumn('people', 'added_lng', 'REAL');
   // Calendar meet-up place (nullable). Older installs get the column added here;
   // rows created before it stay location-less until the next calendar re-scan.
   ensureColumn('touchpoints', 'location', 'TEXT');

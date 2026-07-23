@@ -28,6 +28,7 @@
         "NSContactsUsageDescription": "Dunbar uses your contacts to map the people in your circles. Your contacts never leave your device.",
         "NSCalendarsUsageDescription": "Dunbar reads your calendar to count meet-ups with people you care about. Event details never leave your device.",
         "NSCalendarsFullAccessUsageDescription": "Dunbar reads your calendar to count meet-ups with people you care about. Event details never leave your device.",
+        "NSLocationWhenInUseUsageDescription": "Dunbar notes where you are when you add a contact, so they show up on your Where map and in place searches. Location is only captured the moment you add someone — never in the background — and never leaves your device.",
         "NSLocalNetworkUsageDescription": "Dunbar finds and connects to your Mac on your Wi-Fi to sync devices and import your Messages export. Nothing leaves your local network.",
         "NSBonjourServices": [
           "_dunbarsync._tcp"
@@ -79,7 +80,9 @@
         "android.permission.READ_CONTACTS",
         "android.permission.READ_CALENDAR",
         "android.permission.WRITE_CONTACTS",
-        "android.permission.WRITE_CALENDAR"
+        "android.permission.WRITE_CALENDAR",
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.ACCESS_COARSE_LOCATION"
       ]
     },
     "web": {
@@ -148,6 +151,14 @@
       ],
       "expo-build-properties",
       "expo-maps",
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Dunbar notes where you are when you add a contact, so they show up on your Where map and in place searches. Location is only captured the moment you add someone — never in the background — and never leaves your device.",
+          "isAndroidBackgroundLocationEnabled": false,
+          "isAndroidForegroundServiceEnabled": false
+        }
+      ],
       [
         "expo-screen-orientation",
         {

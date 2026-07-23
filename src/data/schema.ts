@@ -78,6 +78,16 @@ export const people = sqliteTable('people', {
    * legacy rows imported before this column existed.
    */
   infoUpdatedAt: integer('info_updated_at'),
+  /**
+   * Where the user physically was when they MANUALLY added this contact, captured
+   * best-effort (device GPS) at add time — so "I added them while in Cannes" makes
+   * them surface under a Cannes location search on the Where map. Raw coordinates
+   * (not a place string) so the Where radius match reads them directly without
+   * depending on the geocode cache. NULL for imported contacts (never stamped) and
+   * for manual adds where location permission was absent/denied or capture failed.
+   */
+  addedLat: real('added_lat'),
+  addedLng: real('added_lng'),
 });
 
 /**
