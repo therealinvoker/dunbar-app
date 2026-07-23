@@ -43,6 +43,10 @@ import {
   type PlaceMarker,
 } from '@/lib/place-markers';
 import {
+  locationSearchResults,
+  type LocationSearchResult,
+} from '@/lib/where-location-search';
+import {
   filterMeetups,
   focusIndexForPlace,
   formatMeetupSliderDate,
@@ -100,9 +104,12 @@ export default function Where() {
   // Bottom edge (screen-Y) of the search container, so the expanded panel can
   // anchor its top just below it and never cover the search box.
   const [searchBottom, setSearchBottom] = useState(0);
-  // A geocoded free-text PLACE search (e.g. "Cannes") that matched no existing
-  // meet-up: a red/active pin the map pans to, distinct from the timeline pins.
+  // A geocoded free-text PLACE search (e.g. "Cannes"): a red/active pin the map
+  // pans to, distinct from the timeline pins. Set for any successful place search.
   const [searchMarker, setSearchMarker] = useState<PlaceMarker | null>(null);
+  // Everything associated with the searched LOCATION — the meet-ups there and the
+  // people involved — shown as a results list. Null when not in place-search mode.
+  const [locationResults, setLocationResults] = useState<LocationSearchResult | null>(null);
   // True after a submitted place search that the geocoder couldn't resolve, so
   // the empty state can say "no places found" instead of "no meet-ups".
   const [searchNotFound, setSearchNotFound] = useState(false);
@@ -112,28 +119,42 @@ export default function Where() {
   );
   const n = meetups.length;
 
-  // Clear any prior place-search result as the user edits the query, so a stale
-  // pin/empty-state never lingers over a new (unsubmitted) term.
-  const onSearchChange = useCallback((text: string): void => {
-    setSearchQuery(text);
+  const placeCoords = usePlaceCoords();
+
+  // Reset every place-search result as the user edits the query, so a stale
+  // pin/list/empty-state never lingers over a new (unsubmitted) term.
+  const clearSearchResults = useCallback((): void => {
     setSearchMarker(null);
+    setLocationResults(null);
     setSearchNotFound(false);
   }, []);
+  const onSearchChange = useCallback(
+    (text: string): void => {
+      setSearchQuery(text);
+      clearSearchResults();
+    },
+    [clearSearchResults],
+  );
 
   // Monotonic token so a slow geocode for a superseded query can't overwrite the
   // result of a newer submit (last-write-wins by submit order).
   const searchSeq = useRef(0);
 
-  // On submit: if the query already matches existing meet-ups, the filtered
-  // timeline selects + centers those pins (existing behavior) — no geocoding.
-  // Otherwise treat the text as a PLACE search: geocode it and pan the map there
-  // (the fix — searching a place name now moves the viewport, not just filters).
+  // On submit, forward-geocode the query and decide the interaction by priority:
+  //   1. Geocodes to a place WITH associated activity → LOCATION results: list the
+  //      meet-ups at/near that coord (+ text matches) and the people involved, and
+  //      pan the map there. This is the "show everything tied to this place" path.
+  //   2. Geocodes but the text ALSO matches meet-ups (e.g. a person coincidentally
+  //      named like a town) → keep the plain text-filter timeline.
+  //   3. Geocodes to a real place with NO associated activity → pan there with just
+  //      the red searched pin ("no meet-ups here yet").
+  //   4. Doesn't geocode but matches meet-ups by text → text-filter timeline.
+  //   5. Neither → "no places found".
   const handleSearchSubmit = useCallback(async (): Promise<void> => {
     Keyboard.dismiss();
     const q = searchQuery.trim();
-    if (!q || n > 0) {
-      setSearchMarker(null);
-      setSearchNotFound(false);
+    if (!q) {
+      clearSearchResults();
       return;
     }
     searchSeq.current += 1;
@@ -141,17 +162,39 @@ export default function Where() {
     const coord = await geocodeQuery(q);
     // Drop a stale result if a newer query was submitted while this was in flight.
     if (seq !== searchSeq.current) return;
+
+    const textMatches = filterMeetups(allMeetups, q).length > 0;
+
     if (coord) {
-      setSearchMarker({ location: q, lat: coord.lat, lng: coord.lng, focused: true });
-      setSearchNotFound(false);
-    } else {
-      setSearchMarker(null);
-      setSearchNotFound(true);
+      const results = locationSearchResults({
+        query: q,
+        coord,
+        meetups: allMeetups,
+        placeCoords,
+      });
+      if (results.meetups.length > 0) {
+        setSearchMarker({ location: q, lat: coord.lat, lng: coord.lng, focused: true });
+        setLocationResults(results);
+        setSearchNotFound(false);
+        return;
+      }
+      // A valid place with nothing tied to it: only take over the view when the
+      // text doesn't otherwise match (so a person/date search still filters).
+      if (!textMatches) {
+        setSearchMarker({ location: q, lat: coord.lat, lng: coord.lng, focused: true });
+        setLocationResults(null);
+        setSearchNotFound(false);
+        return;
+      }
     }
-  }, [searchQuery, n]);
+
+    // No usable place (or a place with no activity but a text match): fall back to
+    // the text-filter timeline, or show "no places found" when nothing matches.
+    clearSearchResults();
+    if (!coord && !textMatches) setSearchNotFound(true);
+  }, [searchQuery, allMeetups, placeCoords, clearSearchResults]);
 
   const places = useMemo(() => locatedPlaces(meetups), [meetups]);
-  const placeCoords = usePlaceCoords();
   const markers = useMemo(() => buildPlaceMarkers(places, placeCoords), [places, placeCoords]);
 
   useEffect(() => {
@@ -429,31 +472,39 @@ export default function Where() {
   const showMap = mapAvailable && markers.length > 0;
   const filteredEmpty = total > 0 && n === 0;
 
-  // A place search that matched no meet-up but geocoded successfully: show a
-  // map-only view panned to it, with the searched pin drawn as the red/active
-  // pin (rendered last → on top). Only when the native map is available.
+  // A place search that geocoded successfully pans the map to the searched point,
+  // with the searched pin drawn as the red/active pin (rendered last → on top).
+  // Only when the native map is available.
   const showSearchMap = mapAvailable && searchMarker !== null;
+  // Cap the results panel so the map always keeps room behind it — a larger share
+  // in landscape (scarce height) reads fine because the list scrolls.
+  const resultsPanelMaxHeight = Math.round(height * (landscape ? 0.72 : 0.46));
   const searchCamera = searchMarker
     ? {
         coordinates: { latitude: searchMarker.lat, longitude: searchMarker.lng },
         zoom: SEARCHED_PLACE_ZOOM,
       }
     : undefined;
-  const searchDisplayMarkers = useMemo<PlaceMarker[]>(
-    () =>
-      searchMarker
-        ? [
-            {
-              location: searchMarker.location,
-              lat: searchMarker.lat,
-              lng: searchMarker.lng,
-              focused: true,
-              color: innerColor,
-            },
-          ]
-        : [],
-    [searchMarker, innerColor],
-  );
+  // Base map markers for a place search: the located pins of every result meet-up
+  // (muted), plus the searched place as the focused red pin appended LAST so it
+  // composites on top (WhereMap re-partitions focused pins to the end regardless).
+  const searchDisplayMarkers = useMemo<PlaceMarker[]>(() => {
+    if (!searchMarker) return [];
+    const resultPlaces = locationResults ? locatedPlaces(locationResults.meetups) : [];
+    const resultMarkers = buildPlaceMarkers(resultPlaces, placeCoords, {
+      mutedColor: c.faint,
+    });
+    return [
+      ...resultMarkers,
+      {
+        location: searchMarker.location,
+        lat: searchMarker.lat,
+        lng: searchMarker.lng,
+        focused: true,
+        color: innerColor,
+      },
+    ];
+  }, [searchMarker, locationResults, placeCoords, innerColor, c.faint]);
 
   return (
     <View style={[styles.root, { paddingTop: insets.top + (landscape ? Spacing.xs : Spacing.lg) }]}>
@@ -495,7 +546,8 @@ export default function Where() {
             {searchQuery.length > 0 ? (
               <Pressable
                 onPress={() => {
-                  onSearchChange('');
+                  setSearchQuery('');
+                  clearSearchResults();
                   Keyboard.dismiss();
                 }}
                 hitSlop={10}
@@ -508,7 +560,95 @@ export default function Where() {
         </View>
       ) : null}
 
-      {filteredEmpty ? (
+      {locationResults ? (
+        <View style={styles.main}>
+          {showSearchMap ? (
+            <WhereMap
+              style={whereMapWrapStyle(c)}
+              markers={searchDisplayMarkers}
+              initialCamera={searchCamera}
+              onMarkerClick={onMarkerClick}
+              followMarker={searchMarker ?? undefined}
+              followZoom={SEARCHED_PLACE_ZOOM}
+            />
+          ) : null}
+          <ScrollView
+            style={[styles.resultsPanel, { maxHeight: resultsPanelMaxHeight }]}
+            contentContainerStyle={[
+              styles.resultsPanelContent,
+              { paddingBottom: insets.bottom + Spacing.md },
+            ]}
+            showsVerticalScrollIndicator={false}>
+            <Eyebrow style={styles.resultsTitle} numberOfLines={1}>
+              Around “{searchMarker?.location}”
+            </Eyebrow>
+            <Muted style={styles.resultsMeta}>
+              {`${locationResults.meetups.length} ${
+                locationResults.meetups.length === 1 ? 'meet-up' : 'meet-ups'
+              } · ${locationResults.people.length} ${
+                locationResults.people.length === 1 ? 'person' : 'people'
+              }`}
+            </Muted>
+
+            {locationResults.people.length > 0 ? (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.peopleStrip}>
+                {locationResults.people.map((p) => (
+                  <Pressable
+                    key={p.id}
+                    onPress={() => router.push(`/person/${p.id}`)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Open ${p.name}`}
+                    style={styles.personChip}>
+                    <Avatar id={p.id} initials={p.initials} size={44} />
+                    <Muted style={styles.personChipName} numberOfLines={1}>
+                      {p.name.split(/\s+/)[0]}
+                    </Muted>
+                  </Pressable>
+                ))}
+              </ScrollView>
+            ) : null}
+
+            {locationResults.meetups.map((m) => (
+              <Card key={`${m.when}-${m.location ?? 'none'}`} style={styles.resultCard}>
+                <Eyebrow style={styles.resultCardWhen} numberOfLines={1}>
+                  {formatWhen(m.when)}
+                </Eyebrow>
+                <Body
+                  style={[
+                    styles.cardLine,
+                    m.titles.length > 0 ? styles.eventTitle : styles.cardPlaceholder,
+                  ]}
+                  numberOfLines={1}
+                  ellipsizeMode="tail">
+                  {m.titles.length > 0 ? m.titles.join(' · ') : '—'}
+                </Body>
+                <Body
+                  style={[styles.cardLine, styles.place]}
+                  numberOfLines={1}
+                  ellipsizeMode="tail">
+                  {m.location}
+                </Body>
+                {m.people.length > 0 ? (
+                  <View style={styles.resultPeopleRow}>
+                    <Avatar id={m.people[0].id} initials={m.people[0].initials} size={28} />
+                    <Body style={styles.resultPersonName} numberOfLines={1}>
+                      {m.people[0].name}
+                    </Body>
+                    {moreAttendeesLabel(m.people.length) ? (
+                      <Muted style={styles.morePeople} numberOfLines={1}>
+                        {moreAttendeesLabel(m.people.length)}
+                      </Muted>
+                    ) : null}
+                  </View>
+                ) : null}
+              </Card>
+            ))}
+          </ScrollView>
+        </View>
+      ) : filteredEmpty ? (
         showSearchMap ? (
           <View style={styles.main}>
             <WhereMap
@@ -932,6 +1072,62 @@ const makeStyles = (c: Palette) =>
     morePeople: {
       fontSize: 12,
       flexShrink: 0,
+    },
+    // ── Location-search results panel ──────────────────────────────────────
+    resultsPanel: {
+      position: 'absolute',
+      left: 0,
+      right: 0,
+      bottom: 0,
+      backgroundColor: withAlpha(c.surface, 0.9),
+      borderTopLeftRadius: Radius.xl,
+      borderTopRightRadius: Radius.xl,
+      paddingHorizontal: Spacing.xl,
+    },
+    resultsPanelContent: {
+      paddingTop: Spacing.md,
+      gap: Spacing.sm,
+    },
+    resultsTitle: {
+      color: c.ink,
+      fontSize: 13,
+    },
+    resultsMeta: {
+      fontSize: 12,
+    },
+    peopleStrip: {
+      gap: Spacing.md,
+      paddingVertical: Spacing.xs,
+      paddingRight: Spacing.md,
+    },
+    personChip: {
+      alignItems: 'center',
+      width: 56,
+      gap: 4,
+    },
+    personChipName: {
+      fontSize: 11,
+      textAlign: 'center',
+    },
+    resultCard: {
+      gap: 4,
+      backgroundColor: withAlpha(c.surface, 0.72),
+      borderRadius: Radius.lg,
+      borderWidth: 0,
+    },
+    resultCardWhen: {
+      color: c.inkSecondary,
+    },
+    resultPeopleRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: Spacing.sm,
+      marginTop: 4,
+    },
+    resultPersonName: {
+      color: c.ink,
+      fontWeight: '600',
+      flexShrink: 1,
     },
     scrubWrap: {
       flexShrink: 0,
