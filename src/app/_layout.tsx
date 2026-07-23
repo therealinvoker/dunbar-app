@@ -12,6 +12,7 @@ import { AppState, InteractionManager } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
+import { DesktopNavBridge } from '@/components/DesktopNavBridge';
 import { ImportBanner } from '@/components/ImportBanner';
 import { NewPeopleToast } from '@/components/NewPeopleToast';
 import { SuccessToast } from '@/components/SuccessToast';
@@ -212,6 +213,10 @@ export default function RootLayout() {
             options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
           />
         </Stack>
+        {/* Desktop-only: bridges the Electron shell's left-nav taps + deep links
+            to expo-router and publishes the active route for tab highlighting.
+            No-op on native. Mounted here so it is live on every route. */}
+        <DesktopNavBridge />
         <ImportBanner />
         <NewPeopleToast />
         <SuccessToast />
