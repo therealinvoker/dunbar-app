@@ -8,7 +8,10 @@ import { CirclesBoard as CirclesBoardNative } from './CirclesBoard';
 import {
   CirclesBoard as CirclesBoardWeb,
   CIRCLES_BOARD_TESTID,
+  resolveSampleTravel,
   SAMPLE_CARD_LABEL,
+  SAMPLE_TRAVEL_FALLBACK,
+  sampleGlideKeyframes,
 } from './CirclesBoard.web';
 import type { CirclesBoardProps } from './types';
 
@@ -529,19 +532,43 @@ describe('CirclesBoard (web)', () => {
     expect(glideStyle.pointerEvents).toBe('none');
   });
 
-  it('should inject the sample-card glide keyframes and disable them under reduced motion', () => {
-    const tree = renderWeb(
-      makeProps({
-        order: ['inner', 'close', 'network'],
-        byCircle: { inner: [], close: [], network: [] },
-        counts: { inner: 0, close: 0, network: 0 },
-      }),
-    );
+  it('should resolve a POSITIVE glide distance even when the columns cannot be measured', () => {
+    // On a freshly-mounted / DOM-less board the live measurement is unavailable
+    // (or collapses to ~0). The card must still travel a full column pitch — it
+    // can never animate 0 → 0 (the bug that left it "just sitting there").
+    const fromZero = resolveSampleTravel(0);
+    const fromTiny = resolveSampleTravel(0.4);
+    const fromNaN = resolveSampleTravel(Number.NaN);
 
-    const css = ([] as unknown[]).concat(tree.root.findByType('style').props.children).join('');
+    expect(fromZero).toBe(SAMPLE_TRAVEL_FALLBACK);
+    expect(fromZero).toBeGreaterThan(0);
+    expect(fromTiny).toBe(SAMPLE_TRAVEL_FALLBACK);
+    expect(fromNaN).toBe(SAMPLE_TRAVEL_FALLBACK);
+  });
 
-    expect(css).toContain('@keyframes dbc-sample-glide');
-    expect(css).toContain('prefers-reduced-motion: reduce');
+  it('should keep a real measured pitch (either direction) as the glide distance', () => {
+    const rightward = resolveSampleTravel(302);
+    const leftward = resolveSampleTravel(-302);
+
+    // A genuine measurement is used verbatim, preserving its sign so the card
+    // glides toward whichever adjacent column it actually sits beside.
+    expect(rightward).toBe(302);
+    expect(leftward).toBe(-302);
+  });
+
+  it('should build CONCRETE-px WAAPI keyframes with a non-zero translate (never a CSS var)', () => {
+    // The glide is driven by the Web Animations API with baked pixel values, NOT
+    // a `var()` inside `@keyframes` (which Chromium/Electron won't interpolate),
+    // so the transform reliably animates in the desktop shell.
+    const keyframes = sampleGlideKeyframes(302);
+    const transforms = keyframes.map((k) => String(k.transform));
+    const awayFrames = transforms.filter((t) => t === 'translateX(302px)');
+    const usesCssVar = transforms.some((t) => t.includes('var('));
+
+    expect(keyframes).toHaveLength(6);
+    expect(awayFrames.length).toBeGreaterThan(0);
+    expect(transforms[0]).toBe('translateX(0px)');
+    expect(usesCssVar).toBe(false);
   });
 
   it('should NOT render rhythm or Message all on the intake "New" circle header', () => {

@@ -76,6 +76,10 @@ export function CirclesBoard({
   // survives column re-ordering / responsive resizes.
   const boardRef = useRef<HTMLDivElement | null>(null);
   const columnListRefs = useRef<Map<CircleKey, HTMLDivElement>>(new Map());
+  // The absolutely-positioned SAMPLE-card overlay. We drive its glide with the
+  // Web Animations API (see the animation effect below) rather than a CSS
+  // `var()`-in-`@keyframes` animation, so we need a handle to the element.
+  const sampleRef = useRef<HTMLDivElement | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
   // Source circle of the in-flight drag, kept in STATE (not read from the ref
   // during render) so columns can highlight valid drop targets. The ref mirrors
@@ -180,6 +184,34 @@ export function CirclesBoard({
     return () => window.removeEventListener('resize', measureSample);
   }, [isEmptyBoard, measureSample]);
 
+  // Drive the empty-state SAMPLE card glide with the Web Animations API using
+  // CONCRETE px keyframes (the measured column pitch, with a full-column-pitch
+  // fallback via `resolveSampleTravel`). We deliberately do NOT animate a CSS
+  // `var()` inside `@keyframes`: Chromium/Electron won't interpolate an
+  // *unregistered* custom property used as a length, and — crucially — a running
+  // CSS animation does not re-resolve that var when we set it AFTER measuring, so
+  // the card "just sat there" translating 0 → 0. Starting a WAAPI animation here
+  // (re-run whenever the measured travel changes) guarantees visible motion in the
+  // desktop shell, and it uses the fallback distance even before measurement lands.
+  useEffect(() => {
+    const el = sampleRef.current;
+    // No element (DOM-less test renderer) or no WAAPI → render static, no motion.
+    if (!el || typeof el.animate !== 'function') return;
+    // Only while the overlay is actually mounted: empty board, no active search.
+    if (!isEmptyBoard || query.trim() !== '' || !demoCircleKey) return;
+    // Respect reduced-motion: leave the card completely static.
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (prefersReduced) return;
+    const travel = resolveSampleTravel(sampleAnim?.travel ?? 0);
+    const animation = el.animate(sampleGlideKeyframes(travel), SAMPLE_GLIDE_TIMING);
+    return () => animation.cancel();
+    // `query`/`demoCircleKey` gate the overlay's existence; `sampleAnim?.travel`
+    // re-runs the animation with the real measured pitch once layout is committed.
+  }, [isEmptyBoard, query, demoCircleKey, sampleAnim?.travel]);
+
   const q = query.trim().toLowerCase();
   const membersFor = useCallback(
     (key: CircleKey): Person[] => {
@@ -231,7 +263,7 @@ export function CirclesBoard({
           (`.dbc-scroll`) — both the vertical member lists AND the horizontal column row —
           so they read as a thin, subtle dark scrollbar instead of the light/default one
           that clashes with the dark surfaces. Light mode keeps the platform default. */}
-      <style>{HOVER_CSS}{SAMPLE_GLIDE_CSS}{isDark ? darkScrollbarCss(c) : ''}</style>
+      <style>{HOVER_CSS}{isDark ? darkScrollbarCss(c) : ''}</style>
 
       <div style={{ padding: '16px 20px 8px', display: 'flex', alignItems: 'center', gap: 12 }}>
         <h1 style={{ margin: 0, fontSize: 22, fontWeight: 700 }}>Circles</h1>
@@ -477,6 +509,7 @@ export function CirclesBoard({
       {isEmptyBoard && !q && demoCircleKey ? (
         <div
           className="dbc-sample"
+          ref={sampleRef}
           style={{
             position: 'absolute',
             left: sampleAnim?.left ?? 0,
@@ -486,8 +519,9 @@ export function CirclesBoard({
             pointerEvents: 'none',
             // Above the columns, below the action menu / any real overlay.
             zIndex: 5,
-            // Fed to the keyframes as the one-column-pitch glide distance.
-            ['--dbc-sample-travel' as string]: `${sampleAnim?.travel ?? 0}px`,
+            // Hint the compositor: the glide only ever changes `transform`
+            // (driven imperatively via the Web Animations API, not CSS keyframes).
+            willChange: 'transform',
           }}>
           <SampleCard
             colors={c}
@@ -1004,28 +1038,57 @@ const HOVER_CSS = `
 `;
 
 /**
- * Structural keyframes (no theme colors) for the empty-state SAMPLE card. The
- * card eases from its resting slot in the demo circle across to the SAME slot in
- * the adjacent circle (`--dbc-sample-travel`, one column pitch, measured at
- * runtime), pauses at each end, then eases back — looping forever so the "switch
- * circles to re-rank" idea reads at a glance. The distance is a CSS variable so a
- * DOM-less/unmeasured render (tests) simply stays put at 0px. Motion is disabled
- * under `prefers-reduced-motion: reduce`, leaving the card static.
+ * Board column min width + inter-column gap (kept in sync with the `.dbc-col`
+ * `minWidth` and the column row's `gap`). Their sum is one full column PITCH —
+ * used as the sample card's glide fallback so it always travels a whole column
+ * over even before (or without) a live measurement.
  */
-const SAMPLE_GLIDE_CSS = `
-@keyframes dbc-sample-glide {
-  0%, 12%   { transform: translateX(0); }
-  44%, 56%  { transform: translateX(var(--dbc-sample-travel, 0px)); }
-  88%, 100% { transform: translateX(0); }
+export const SAMPLE_COLUMN_MIN_WIDTH = 288;
+export const SAMPLE_COLUMN_GAP = 14;
+export const SAMPLE_TRAVEL_FALLBACK = SAMPLE_COLUMN_MIN_WIDTH + SAMPLE_COLUMN_GAP;
+
+/**
+ * Resolve the sample card's glide distance (px). Uses the measured column pitch
+ * when it is a real, non-trivial distance; otherwise falls back to a full column
+ * pitch so the card ALWAYS visibly travels (it can never animate 0 → 0). The
+ * measured sign is preserved so the card glides toward the adjacent column in
+ * whichever direction it actually sits.
+ */
+export function resolveSampleTravel(measured: number): number {
+  if (Number.isFinite(measured) && Math.abs(measured) >= 1) return measured;
+  return SAMPLE_TRAVEL_FALLBACK;
 }
-.dbc-sample {
-  animation: dbc-sample-glide 4s ease-in-out infinite;
-  will-change: transform;
+
+/**
+ * CONCRETE-px Web Animations API keyframes for the empty-state SAMPLE card: it
+ * rests in the demo circle's first-card slot, eases across one column pitch to
+ * the SAME slot in the adjacent circle, pauses, then eases back — looping forever
+ * so the "switch circles to re-rank" idea reads at a glance.
+ *
+ * These are baked pixel values, NOT a CSS `var()` inside `@keyframes`: Chromium /
+ * Electron will not interpolate an unregistered custom property used as a length,
+ * and a running CSS animation won't re-resolve such a var when it's set after
+ * measuring — which is exactly why the card previously "just sat there".
+ */
+export function sampleGlideKeyframes(travel: number): Keyframe[] {
+  const rest = 'translateX(0px)';
+  const away = `translateX(${travel}px)`;
+  return [
+    { transform: rest, offset: 0 },
+    { transform: rest, offset: 0.12 },
+    { transform: away, offset: 0.44 },
+    { transform: away, offset: 0.56 },
+    { transform: rest, offset: 0.88 },
+    { transform: rest, offset: 1 },
+  ];
 }
-@media (prefers-reduced-motion: reduce) {
-  .dbc-sample { animation: none; transform: translateX(0); }
-}
-`;
+
+/** Timing for the sample glide: a gentle 4s ease-in-out that loops forever. */
+export const SAMPLE_GLIDE_TIMING: KeyframeAnimationOptions = {
+  duration: 4000,
+  iterations: Infinity,
+  easing: 'ease-in-out',
+};
 
 /**
  * Dark-mode scrollbar styling for the board's scroll containers (the horizontal
