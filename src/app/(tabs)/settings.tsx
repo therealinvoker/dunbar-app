@@ -689,27 +689,12 @@ export default function Settings() {
                   });
                 },
               },
-              // Desktop consolidation: "Connect sources" is the single connection hub on desktop
-              // (its types — including Spreadsheet — are merged into that screen), so the separate
-              // "Connections" entry is hidden on web. Native mobile keeps a legacy "Connections"
-              // shortcut which now also opens the consolidated `connect-sources` screen (the old
-              // `onboarding/connect` view was removed once `connect-sources` became a full superset,
-              // covering Mail/Microsoft & X interest and the direct WhatsApp/Messages helpers).
+              // Two-way "Sync devices": combine this phone with your Mac over Wi-Fi
+              // (non-destructive union). Native-only — the desktop uses its own Connect & Sync
+              // overlay, so this row is hidden on web.
               ...(Platform.OS === 'web'
                 ? []
                 : [
-                    {
-                      title: 'Connections',
-                      sub: 'Contacts · Calendar · Spreadsheet',
-                      onPress: () =>
-                        router.push({
-                          pathname: '/onboarding/connect-sources',
-                          params: { entry: 'settings' },
-                        }),
-                    } as Row,
-                    // Two-way "Sync devices": combine this phone with your Mac over Wi-Fi
-                    // (non-destructive union). Native-only — the desktop uses its own Connect & Sync
-                    // overlay, so this row is hidden on web.
                     {
                       title: 'Sync devices',
                       sub: 'Combine this phone and your Mac — nothing is deleted or duplicated',

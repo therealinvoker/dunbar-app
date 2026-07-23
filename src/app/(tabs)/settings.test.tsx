@@ -294,7 +294,7 @@ describe('Settings ▸ Connections ▸ Email', () => {
   });
 });
 
-describe('Settings ▸ Your data ▸ Connections row (desktop consolidation)', () => {
+describe('Settings ▸ Your data ▸ Connect sources row (desktop consolidation)', () => {
   const originalOS = Platform.OS;
 
   beforeEach(() => {
@@ -303,28 +303,6 @@ describe('Settings ▸ Your data ▸ Connections row (desktop consolidation)', (
 
   afterEach(() => {
     (Platform as { OS: string }).OS = originalOS;
-  });
-
-  it('should surface the Connections row on native mobile (iOS)', () => {
-    (Platform as { OS: string }).OS = 'ios';
-
-    const tree = render();
-    const connections = tree.root.findAll(
-      (n) => n.props.accessibilityRole === 'button' && n.props.accessibilityLabel === 'Connections',
-    );
-
-    expect(connections.length).toBeGreaterThan(0);
-  });
-
-  it('should hide the Connections row on web (desktop)', () => {
-    (Platform as { OS: string }).OS = 'web';
-
-    const tree = render();
-    const connections = tree.root.findAll(
-      (n) => n.props.accessibilityRole === 'button' && n.props.accessibilityLabel === 'Connections',
-    );
-
-    expect(connections).toHaveLength(0);
   });
 
   it('should keep the Connect sources row on web (desktop)', () => {
