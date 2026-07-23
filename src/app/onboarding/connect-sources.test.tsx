@@ -37,14 +37,6 @@ jest.mock('expo-auth-session', () => ({
   exchangeCodeAsync: jest.fn(),
 }));
 
-const mockStartMetaImport = jest.fn();
-const metaState = { status: 'idle', target: null, fraction: 0, imported: 0, updated: 0 };
-jest.mock('@/lib/meta-import', () => ({
-  startMetaImport: (...args: unknown[]) => mockStartMetaImport(...args),
-  useMetaImport: () => metaState,
-  metaImportToast: () => 'done',
-}));
-
 const mockStartContactsImport = jest.fn();
 const contactsState = { status: 'idle', fraction: 0, imported: 0, unavailable: false };
 jest.mock('@/lib/scoring', () => ({
@@ -151,7 +143,6 @@ describe('ConnectSources', () => {
     mockPush.mockClear();
     mockBack.mockClear();
     mockReplace.mockClear();
-    mockStartMetaImport.mockClear();
     mockStartContactsImport.mockClear();
     mockStartCalendarImport.mockClear();
     mockCalPrompt.mockClear();
@@ -175,24 +166,46 @@ describe('ConnectSources', () => {
     const tree = render(<ConnectSources />);
     const json = JSON.stringify(tree.toJSON());
 
-    expect(json).toContain('Instagram');
-    expect(json).toContain('Facebook');
     expect(json).toContain('Contacts');
     expect(json).toContain('Calendar');
     expect(json).toContain('Google Calendar');
+    expect(json).toContain('Spreadsheet');
     expect(json).toContain('Mail');
     expect(json).toContain('WhatsApp');
-    expect(json).toContain('More sources');
+    expect(json).toContain('Desktop Import');
   });
 
-  it('should render the desktop-sync card as logos only under "More sources" (native)', () => {
+  it('should group Calendar, Contacts and Spreadsheet in the top card under one heading', () => {
+    const tree = render(<ConnectSources />);
+    const json = JSON.stringify(tree.toJSON());
+
+    // The three top sources now share a single card with a combined heading, and each keeps its own
+    // control (iPhone/Google calendar sync, Contacts sync, Spreadsheet import).
+    expect(json).toContain('Calendar, Contacts & Spreadsheet');
+    expect(button(tree, 'Sync your iPhone calendar')).toBeTruthy();
+    expect(button(tree, 'Sync your contacts')).toBeTruthy();
+    expect(button(tree, 'Import a spreadsheet')).toBeTruthy();
+  });
+
+  it('should no longer expose a top-level Instagram & Facebook (on-phone Meta ZIP) section', () => {
+    const tree = render(<ConnectSources />);
+    const json = JSON.stringify(tree.toJSON());
+
+    // The dedicated Meta archive-import section (heading + "Request your data" / "Import the ZIP"
+    // rows) is removed; IG/FB are now covered by the Desktop Import card instead.
+    expect(json).not.toContain('Instagram & Facebook');
+    expect(json).not.toContain('Import the ZIP');
+    expect(json).not.toContain('Import your data export');
+  });
+
+  it('should render the desktop-sync card as logos only under "Desktop Import" (native)', () => {
     const tree = render(<ConnectSources />);
     const json = JSON.stringify(tree.toJSON());
 
     // The logos-only card surfaces the five brand marks (iMessage, Email, WhatsApp, Facebook,
     // Instagram) as vendored SVG logos plus its accessible summary — but none of the old per-source
     // copy. The marks render as react-native-svg <Path> nodes, so assert on the vendored path data.
-    expect(json).toContain('More sources');
+    expect(json).toContain('Desktop Import');
     expect(json).toContain(
       'Sync iMessage, Email, WhatsApp, Facebook and Instagram from the Dunbar desktop app',
     );
@@ -256,54 +269,8 @@ describe('ConnectSources', () => {
     // On web the desktop app has its own Connect & Sync panel, so the download-link handoff is hidden
     // while the connections hub itself still renders.
     expect(json).not.toContain('thedunbar.app/desktop');
-    expect(json).toContain('More sources');
+    expect(json).toContain('Desktop Import');
     expect(json).toContain('Every connection in');
-  });
-
-  it('should guide the Meta export toward JSON format and the All time date range', () => {
-    const tree = render(<ConnectSources />);
-    const json = JSON.stringify(tree.toJSON());
-
-    expect(json).toContain('JSON');
-    expect(json).toContain('All time');
-  });
-
-  it('should open the Instagram DYI page when "Request your data" is pressed', () => {
-    const tree = render(<ConnectSources />);
-
-    act(() => {
-      button(tree, 'Request your Instagram data').props.onPress();
-    });
-
-    expect(Linking.openURL).toHaveBeenCalledWith(
-      'https://accountscenter.instagram.com/info_and_permissions/dyi/',
-    );
-  });
-
-  it('should open the Facebook DYI page when "Request your data" is pressed', () => {
-    const tree = render(<ConnectSources />);
-
-    act(() => {
-      button(tree, 'Request your Facebook data').props.onPress();
-    });
-
-    expect(Linking.openURL).toHaveBeenCalledWith(
-      'https://accountscenter.facebook.com/info_and_permissions/dyi/',
-    );
-  });
-
-  it('should invoke the meta-import picker for the right target when "Import the ZIP" is pressed', () => {
-    const tree = render(<ConnectSources />);
-
-    act(() => {
-      button(tree, 'Import your Instagram ZIP').props.onPress();
-    });
-    act(() => {
-      button(tree, 'Import your Facebook ZIP').props.onPress();
-    });
-
-    expect(mockStartMetaImport).toHaveBeenNthCalledWith(1, 'instagram');
-    expect(mockStartMetaImport).toHaveBeenNthCalledWith(2, 'facebook');
   });
 
   it('should reuse the contacts importer when the Contacts row is synced', () => {
@@ -415,10 +382,6 @@ describe('ConnectSources', () => {
     const tree = render(<ConnectSources />);
 
     for (const label of [
-      'Request your Instagram data',
-      'Import your Instagram ZIP',
-      'Request your Facebook data',
-      'Import your Facebook ZIP',
       'Sync your contacts',
       'Sync your iPhone calendar',
       'Connect Google Calendar',
@@ -521,7 +484,7 @@ describe('ConnectSources', () => {
 
     expect(mockRequestOpenConnectSync).not.toHaveBeenCalled();
     expect(json).toContain('Bring every conversation into');
-    expect(json).toContain('More sources');
+    expect(json).toContain('Desktop Import');
   });
 
   it('should still render the full hub (no handoff) when opened from Settings on desktop', () => {
@@ -533,7 +496,7 @@ describe('ConnectSources', () => {
 
     expect(mockRequestOpenConnectSync).not.toHaveBeenCalled();
     expect(json).toContain('Every connection in');
-    expect(json).toContain('More sources');
+    expect(json).toContain('Desktop Import');
   });
 
   it('should not reveal the first-run CTA nor complete onboarding when importing from Settings', async () => {

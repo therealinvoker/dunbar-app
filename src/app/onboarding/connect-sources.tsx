@@ -37,7 +37,6 @@ import { GOOGLE_CALENDAR_CLIENT, GOOGLE_DISCOVERY } from '@/lib/gmail';
 import { importGoogleCalendar } from '@/lib/google-calendar';
 import { importFromFile } from '@/lib/import-file';
 import { recordInterest } from '@/lib/interest';
-import { metaImportToast, startMetaImport, useMetaImport, type MetaTarget } from '@/lib/meta-import';
 import { syncDailyNudgeFromSettings } from '@/lib/notifications';
 import { rescoreInBackground, startContactsImport, useContactsImport } from '@/lib/scoring';
 
@@ -59,12 +58,7 @@ const CALENDAR_REDIRECT_URI = AuthSession.makeRedirectUri({
 // re-imports. Shared verbatim with the (removed) legacy `onboarding/connect` screen's Spreadsheet row.
 const SPREADSHEET_TEMPLATE_URL = 'https://thedunbar.app/spreadsheet-template.csv';
 
-// Meta "Download Your Information" landing pages (Accounts Center). Opening these in the browser
-// starts the export the user later imports as a .zip. These are the same URLs the desktop app uses.
-const IG_DYI_URL = 'https://accountscenter.instagram.com/info_and_permissions/dyi/';
-const FB_DYI_URL = 'https://accountscenter.facebook.com/info_and_permissions/dyi/';
-
-// Desktop download affordance (native "More sources"). A QR is unsuitable phone→Mac, so instead we
+// Desktop download affordance (native "Desktop Import"). A QR is unsuitable phone→Mac, so instead we
 // let the user carry the download link to their computer: a readable short URL plus "Email me the
 // link" (mailto: composer) and "Copy link" (expo-clipboard). FLAG: this official desktop-download
 // URL is not yet served by the website Worker — confirm/create `thedunbar.app/desktop`.
@@ -86,21 +80,17 @@ const DESKTOP_LOGOS: { key: string; name: string; logo: BrandMarkName; color: st
   { key: 'instagram', name: 'Instagram', logo: 'instagram', color: '#E1306C' },
 ];
 
-const META: { target: MetaTarget; name: string; logo: BrandMarkName; color: string; url: string }[] = [
-  { target: 'instagram', name: 'Instagram', logo: 'instagram', color: '#E1306C', url: IG_DYI_URL },
-  { target: 'facebook', name: 'Facebook', logo: 'facebook', color: '#1877F2', url: FB_DYI_URL },
-];
-
 /**
  * "Connect sources" — the single, self-sufficient connection hub for both first-run onboarding
- * and the Settings entry. It wires up every signal source: (1) desktop sync (Messages / WhatsApp /
- * IG-FB done on the Mac, imported by scanning its QR with the system Camera), (2) Instagram /
- * Facebook data archives, (3) Contacts & Calendar (iPhone `expo-calendar` + Google Calendar OAuth +
- * Outlook interest — no longer delegating to any other screen), (4) Spreadsheet, and (5) the
- * remaining phone-only paths (Mail/Outlook interest, WhatsApp chat export, X interest).
+ * and the Settings entry. It wires up every signal source: (1) Calendar, Contacts & Spreadsheet
+ * grouped in one card (iPhone `expo-calendar` + Google Calendar OAuth + Outlook interest, Contacts
+ * import, and the shared file importer — no longer delegating to any other screen), and (2) the
+ * "Desktop Import" paths (the native-only Mac desktop-sync logos card that covers iMessage / Email /
+ * WhatsApp / Facebook / Instagram, plus the phone-only Messages/Mail/WhatsApp/X rows). Instagram /
+ * Facebook message archives now arrive via the Mac desktop app rather than an on-phone ZIP import.
  *
- * Pure orchestration + guidance: it reuses the existing importers (`startMetaImport`,
- * `startContactsImport`, `startCalendarImport`, `importGoogleCalendar`, `importFromFile`) and the
+ * Pure orchestration + guidance: it reuses the existing importers (`startContactsImport`,
+ * `startCalendarImport`, `importGoogleCalendar`, `importFromFile`) and the
  * shared calendar-account helpers rather than adding any new import engine. The desktop QR needs no
  * in-app scanner — iOS Camera opens `dunbar://import?…`, handled by the `/import` route — so this
  * stays OTA-safe (no camera/barcode native module).
@@ -168,33 +158,6 @@ export default function ConnectSources() {
     void setSetting('onboarding_complete', '1');
     // eslint-disable-next-line react-hooks/exhaustive-deps -- run once on mount for the desktop handoff
   }, []);
-
-  // Meta archive import runs off the press handler with progress in a shared store; reflect it on
-  // the matching row and toast once on a running→done transition.
-  const meta = useMetaImport();
-  const prevMetaStatus = useRef(meta.status);
-  useEffect(() => {
-    const prev = prevMetaStatus.current;
-    prevMetaStatus.current = meta.status;
-    if (prev === 'running' && meta.status === 'done') {
-      // HTML archives (Meta's default) append a non-blocking "re-request JSON" nudge; JSON: none.
-      showSuccessToast(metaImportToast(meta));
-      // eslint-disable-next-line react-hooks/set-state-in-effect -- reveal the first-run CTA in response to an external import completing (running→done edge)
-      if (isFirstRun && meta.imported + meta.updated > 0) setFirstRunImported(true);
-    }
-  }, [meta, isFirstRun]);
-
-  const metaBusy = (target: MetaTarget) => meta.target === target && meta.status === 'running';
-  const metaMessage = (target: MetaTarget): string | undefined => {
-    if (meta.target !== target) return undefined;
-    if (meta.status === 'running') return `Reading your messages… ${Math.round(meta.fraction * 100)}%`;
-    if (meta.status === 'done') {
-      const total = meta.imported + meta.updated;
-      return total > 0 ? `Sorted ${total} people from your messages` : 'No new people in that file';
-    }
-    if (meta.status === 'error') return meta.error;
-    return undefined;
-  };
 
   // Contacts import + scoring runs in the background; reflect the shared store, and toast on the
   // running→done transition.
@@ -463,70 +426,12 @@ export default function ConnectSources() {
             </Pressable>
           ) : null}
 
-          {/* 1 — Instagram / Facebook data archives */}
+          {/* 1 — Calendar, Contacts & Spreadsheet — grouped in one card. Each source keeps its own
+              controls/handlers; the second and third sources are visually separated with a divider. */}
           <View style={styles.section}>
-            <Eyebrow style={styles.sectionLabel}>Instagram &amp; Facebook</Eyebrow>
-            {META.map(({ target, name, logo, color, url }) => (
-              <Card key={target} style={styles.card}>
-                <View style={styles.rowHeader}>
-                  <View style={[styles.glyph, { backgroundColor: color }]}>
-                    <BrandLogo name={logo} />
-                  </View>
-                  <View style={styles.rowText}>
-                    <Title style={styles.rowName}>{name}</Title>
-                    <Muted style={styles.rowDesc}>
-                      {metaMessage(target) ?? 'Import your data export — message frequency only'}
-                    </Muted>
-                  </View>
-                </View>
-                <View style={styles.actions}>
-                  <ActionButton
-                    label="Request your data"
-                    kind="secondary"
-                    onPress={() => void Linking.openURL(url)}
-                    accessibilityLabel={`Request your ${name} data`}
-                  />
-                  <ActionButton
-                    label="Import the ZIP"
-                    kind="primary"
-                    busy={metaBusy(target)}
-                    onPress={() => startMetaImport(target)}
-                    accessibilityLabel={`Import your ${name} ZIP`}
-                  />
-                </View>
-                <Muted style={styles.hint}>
-                  In {name}: Download your information → Messages. Choose <Muted style={styles.hintStrong}>JSON</Muted>{' '}
-                  format (not HTML) and set the date range to{' '}
-                  <Muted style={styles.hintStrong}>All time</Muted> — this gives Dunbar your full
-                  history and accurate last-contact dates. It arrives by email in a few hours — then
-                  come back and import the .zip.
-                </Muted>
-              </Card>
-            ))}
-          </View>
-
-          {/* 2 — Contacts & Calendar */}
-          <View style={styles.section}>
-            <Eyebrow style={styles.sectionLabel}>Contacts &amp; Calendar</Eyebrow>
+            <Eyebrow style={styles.sectionLabel}>Calendar, Contacts &amp; Spreadsheet</Eyebrow>
             <Card style={styles.card}>
-              <View style={styles.rowHeader}>
-                <View style={[styles.glyph, { backgroundColor: '#C0714B' }]}>
-                  <BrandLogo name="contacts" />
-                </View>
-                <View style={styles.rowText}>
-                  <Title style={styles.rowName}>Contacts</Title>
-                  <Muted style={styles.rowDesc}>{contactsMessage}</Muted>
-                </View>
-                <ActionButton
-                  label="Sync"
-                  kind="primary"
-                  busy={contactsBusy}
-                  onPress={() => startContactsImport()}
-                  accessibilityLabel="Sync your contacts"
-                />
-              </View>
-            </Card>
-            <Card style={styles.card}>
+              {/* Calendar (iPhone on-device + Google OAuth + Outlook interest) */}
               <View style={styles.rowHeader}>
                 <View style={[styles.glyph, { backgroundColor: '#7C8B6B' }]}>
                   <BrandLogo name="calendar" />
@@ -584,14 +489,27 @@ export default function ConnectSources() {
                   accessibilityLabel="Register interest in Outlook calendar"
                 />
               </View>
-            </Card>
-          </View>
 
-          {/* 3 — Spreadsheet (XLS / CSV / Google Sheets) */}
-          <View style={styles.section}>
-            <Eyebrow style={styles.sectionLabel}>Spreadsheet</Eyebrow>
-            <Card style={styles.card}>
-              <View style={styles.rowHeader}>
+              {/* Contacts */}
+              <View style={[styles.rowHeader, styles.groupedRow]}>
+                <View style={[styles.glyph, { backgroundColor: '#C0714B' }]}>
+                  <BrandLogo name="contacts" />
+                </View>
+                <View style={styles.rowText}>
+                  <Title style={styles.rowName}>Contacts</Title>
+                  <Muted style={styles.rowDesc}>{contactsMessage}</Muted>
+                </View>
+                <ActionButton
+                  label="Sync"
+                  kind="primary"
+                  busy={contactsBusy}
+                  onPress={() => startContactsImport()}
+                  accessibilityLabel="Sync your contacts"
+                />
+              </View>
+
+              {/* Spreadsheet (XLS / CSV / Google Sheets) */}
+              <View style={[styles.rowHeader, styles.groupedRow]}>
                 <View style={[styles.glyph, { backgroundColor: '#3F8E7D' }]}>
                   <BrandLogo name="spreadsheet" />
                 </View>
@@ -622,9 +540,9 @@ export default function ConnectSources() {
             </Card>
           </View>
 
-          {/* 4 — More sources (desktop app + phone-only paths carried over from the legacy connect screen) */}
+          {/* 2 — Desktop Import (Mac desktop app + phone-only paths carried over from the legacy connect screen) */}
           <View style={styles.section}>
-            <Eyebrow style={styles.sectionLabel}>More sources</Eyebrow>
+            <Eyebrow style={styles.sectionLabel}>Desktop Import</Eyebrow>
 
             {/* Desktop app — NATIVE ONLY. Logos-only summary of what the Mac app brings in
                 (iMessage, Email, WhatsApp, Facebook, Instagram) plus a compact download-link handoff.
@@ -920,20 +838,18 @@ const makeStyles = (c: Palette) =>
       fontWeight: '600',
       fontSize: 13.5,
     },
-    hint: {
-      fontSize: 12,
-      lineHeight: 17,
-    },
-    hintStrong: {
-      fontSize: 12,
-      lineHeight: 17,
-      fontWeight: '700',
-      color: c.ink,
-    },
     rowHeader: {
       flexDirection: 'row',
       alignItems: 'center',
       gap: 12,
+    },
+    // Divider for the 2nd+ source grouped inside the single Calendar/Contacts/Spreadsheet card —
+    // mirrors the `providerRow` top-border separator used between calendar providers.
+    groupedRow: {
+      paddingTop: 12,
+      marginTop: 4,
+      borderTopWidth: 1,
+      borderTopColor: c.border,
     },
     rowText: {
       flex: 1,
