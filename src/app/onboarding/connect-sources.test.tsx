@@ -37,6 +37,14 @@ jest.mock('expo-auth-session', () => ({
   exchangeCodeAsync: jest.fn(),
 }));
 
+const mockStartMetaImport = jest.fn();
+const metaState = { status: 'idle', target: null, fraction: 0, imported: 0, updated: 0 };
+jest.mock('@/lib/meta-import', () => ({
+  startMetaImport: (...args: unknown[]) => mockStartMetaImport(...args),
+  useMetaImport: () => metaState,
+  metaImportToast: () => 'done',
+}));
+
 const mockStartContactsImport = jest.fn();
 const contactsState = { status: 'idle', fraction: 0, imported: 0, unavailable: false };
 jest.mock('@/lib/scoring', () => ({
@@ -143,6 +151,7 @@ describe('ConnectSources', () => {
     mockPush.mockClear();
     mockBack.mockClear();
     mockReplace.mockClear();
+    mockStartMetaImport.mockClear();
     mockStartContactsImport.mockClear();
     mockStartCalendarImport.mockClear();
     mockCalPrompt.mockClear();
@@ -173,6 +182,7 @@ describe('ConnectSources', () => {
     expect(json).toContain('Mail');
     expect(json).toContain('WhatsApp');
     expect(json).toContain('Desktop Import');
+    expect(json).toContain('Social');
   });
 
   it('should group Calendar, Contacts and Spreadsheet in the top card under one heading', () => {
@@ -187,15 +197,79 @@ describe('ConnectSources', () => {
     expect(button(tree, 'Import a spreadsheet')).toBeTruthy();
   });
 
-  it('should no longer expose a top-level Instagram & Facebook (on-phone Meta ZIP) section', () => {
+  it('should render a "Social" section at the bottom holding Instagram, Facebook and X', () => {
     const tree = render(<ConnectSources />);
     const json = JSON.stringify(tree.toJSON());
 
-    // The dedicated Meta archive-import section (heading + "Request your data" / "Import the ZIP"
-    // rows) is removed; IG/FB are now covered by the Desktop Import card instead.
-    expect(json).not.toContain('Instagram & Facebook');
-    expect(json).not.toContain('Import the ZIP');
-    expect(json).not.toContain('Import your data export');
+    // Section order is top card → Desktop Import → Social (bottom). The Meta rows and X all live in
+    // Social, so their accessible controls appear after the "Social" heading in the serialized tree.
+    const socialIdx = json.indexOf('Social');
+    const desktopIdx = json.indexOf('Desktop Import');
+
+    expect(socialIdx).toBeGreaterThan(-1);
+    expect(socialIdx).toBeGreaterThan(desktopIdx);
+    expect(json.indexOf('Request your Instagram data')).toBeGreaterThan(socialIdx);
+    expect(json.indexOf('Request your Facebook data')).toBeGreaterThan(socialIdx);
+    expect(json.indexOf('Register interest in X')).toBeGreaterThan(socialIdx);
+  });
+
+  it('should no longer render the X row inside the "Desktop Import" section', () => {
+    const tree = render(<ConnectSources />);
+    const json = JSON.stringify(tree.toJSON());
+
+    // X moved out of Desktop Import into Social. Everything between the two headings (the Desktop
+    // Import section body) must not contain the X interest control.
+    const desktopIdx = json.indexOf('Desktop Import');
+    const socialIdx = json.indexOf('Social');
+    const desktopSection = json.slice(desktopIdx, socialIdx);
+
+    expect(desktopSection).not.toContain('Register interest in X');
+  });
+
+  it('should guide the Meta export toward JSON format and the All time date range', () => {
+    const tree = render(<ConnectSources />);
+    const json = JSON.stringify(tree.toJSON());
+
+    expect(json).toContain('JSON');
+    expect(json).toContain('All time');
+  });
+
+  it('should open the Instagram DYI page when "Request your data" is pressed', () => {
+    const tree = render(<ConnectSources />);
+
+    act(() => {
+      button(tree, 'Request your Instagram data').props.onPress();
+    });
+
+    expect(Linking.openURL).toHaveBeenCalledWith(
+      'https://accountscenter.instagram.com/info_and_permissions/dyi/',
+    );
+  });
+
+  it('should open the Facebook DYI page when "Request your data" is pressed', () => {
+    const tree = render(<ConnectSources />);
+
+    act(() => {
+      button(tree, 'Request your Facebook data').props.onPress();
+    });
+
+    expect(Linking.openURL).toHaveBeenCalledWith(
+      'https://accountscenter.facebook.com/info_and_permissions/dyi/',
+    );
+  });
+
+  it('should invoke the on-phone meta-import picker for the right target when "Import the ZIP" is pressed', () => {
+    const tree = render(<ConnectSources />);
+
+    act(() => {
+      button(tree, 'Import your Instagram ZIP').props.onPress();
+    });
+    act(() => {
+      button(tree, 'Import your Facebook ZIP').props.onPress();
+    });
+
+    expect(mockStartMetaImport).toHaveBeenNthCalledWith(1, 'instagram');
+    expect(mockStartMetaImport).toHaveBeenNthCalledWith(2, 'facebook');
   });
 
   it('should render the desktop-sync card as logos only under "Desktop Import" (native)', () => {
@@ -389,6 +463,10 @@ describe('ConnectSources', () => {
       'Import a spreadsheet',
       'Register interest in Outlook mail',
       'Set up WhatsApp import',
+      'Request your Instagram data',
+      'Import your Instagram ZIP',
+      'Request your Facebook data',
+      'Import your Facebook ZIP',
       'Register interest in X',
     ]) {
       const b = button(tree, label);
@@ -472,7 +550,8 @@ describe('ConnectSources', () => {
     // …and the RN connect hub is NOT rendered (bare placeholder), so it can't flash before the
     // Electron Connect & Sync overlay opens.
     expect(json).not.toContain('Every connection in');
-    expect(json).not.toContain('More sources');
+    expect(json).not.toContain('Desktop Import');
+    expect(json).not.toContain('Social');
     expect(json).not.toContain('Instagram');
   });
 
