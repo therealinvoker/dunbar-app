@@ -5,6 +5,7 @@ import { BrightColors, BrightDarkColors, type Palette } from '@/constants/theme'
 
 import { CirclesDragDemo as CirclesDragDemoNative } from './CirclesDragDemo';
 import {
+  CIRCLES_DRAG_DEMO_BODY,
   CIRCLES_DRAG_DEMO_CAPTION,
   CIRCLES_DRAG_DEMO_TESTID,
   CirclesDragDemo as CirclesDragDemoWeb,
@@ -64,6 +65,35 @@ describe('CirclesDragDemo (web)', () => {
     const text = textOf(root(tree));
 
     expect(text).toContain('Drag anyone to another circle');
+  });
+
+  it('should render exactly the two approved copy lines (heading + body)', () => {
+    const tree = renderWeb(makeProps());
+
+    const heading = tree.root.findAll(
+      (n) => typeof n.props?.children === 'string' && n.props.children === CIRCLES_DRAG_DEMO_CAPTION,
+    );
+    const body = tree.root.findAll(
+      (n) => typeof n.props?.children === 'string' && n.props.children === CIRCLES_DRAG_DEMO_BODY,
+    );
+
+    expect(CIRCLES_DRAG_DEMO_CAPTION).toBe('Drag anyone to another circle to re-rank them');
+    expect(CIRCLES_DRAG_DEMO_BODY).toBe(
+      'Grab a card and drop it in another circle — or right-click for the same move menu. Nothing is permanent.',
+    );
+    expect(heading).toHaveLength(1);
+    expect(body).toHaveLength(1);
+  });
+
+  it('should no longer render the old glyph/arrow icons in the overlay', () => {
+    const tree = renderWeb(makeProps());
+
+    const text = textOf(root(tree));
+
+    // The previous design rendered a "→" direction arrow glyph — it is gone now.
+    expect(text).not.toContain('→');
+    // No emoji/hand/cursor glyphs either.
+    expect(text).not.toMatch(/[\u{1F000}-\u{1FAFF}\u{2190}-\u{21FF}\u{2600}-\u{27BF}]/u);
   });
 
   it('should dismiss when the "Got it" button is pressed', () => {

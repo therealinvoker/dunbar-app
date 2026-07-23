@@ -8,13 +8,19 @@ export const CIRCLES_DRAG_DEMO_TESTID = 'circles-drag-demo';
 /** The single caption teaching the desktop drag gesture. Exported for tests. */
 export const CIRCLES_DRAG_DEMO_CAPTION = 'Drag anyone to another circle to re-rank them';
 
+/** The supporting body line under the caption. Exported for tests. */
+export const CIRCLES_DRAG_DEMO_BODY =
+  'Grab a card and drop it in another circle — or right-click for the same move menu. Nothing is permanent.';
+
 /**
  * DESKTOP-WEB first-run coach-mark shown ONCE over the Circles board, right after
  * the user finishes onboarding via "See my circles". It teaches the desktop
  * equivalent of the native swipe-to-move gesture: dragging a contact card from
- * one circle COLUMN to another. An animated "ghost" card glides column → column
- * (with an arrow) under a single caption, mirroring the intent of the native
- * `CirclesTour` demo step but for drag-and-drop.
+ * one circle COLUMN to another. An animated SAMPLE friend card (mirroring the
+ * illustrative "Alex Rivera / Sample contact" card shown on the empty desktop
+ * board) glides back and forth between two mini circle columns under a single
+ * caption, mirroring the intent of the native `CirclesTour` demo step but for
+ * drag-and-drop.
  *
  * WEB ONLY (the sibling `CirclesDragDemo.tsx` stub renders null on native, and
  * the Circles screen only mounts this under `Platform.OS === 'web'`), so native
@@ -36,41 +42,79 @@ export function CirclesDragDemo({ colors: c, isDark, onDismiss }: CirclesDragDem
     return () => document.removeEventListener('keydown', onKey);
   }, [onDismiss]);
 
-  const ghostCard = (opacity: number) => (
+  // The animated card mirrors the illustrative SAMPLE friend card on the empty
+  // desktop board (see `SampleCard` in `CirclesBoard.web.tsx`): dashed border,
+  // softened opacity, avatar disc with initials, name + meta, and a "Sample"
+  // badge. Scaled down to sit inside the mini demo columns.
+  const sampleCard = () => (
     <div
       aria-hidden="true"
       style={{
         display: 'flex',
         alignItems: 'center',
-        gap: 8,
-        width: 132,
+        gap: 10,
+        width: DEMO_CARD_WIDTH,
         padding: '8px 10px',
         background: c.surface,
-        border: `1px solid ${isDark ? c.border : c.borderStrong}`,
-        borderRadius: 12,
+        // Dashed border + softened opacity — matches the board's sample card.
+        border: `1px dashed ${c.borderStrong}`,
+        borderRadius: 14,
+        opacity: 0.95,
         boxShadow: isDark ? 'none' : '0 3px 9px rgba(0,0,0,0.14)',
-        opacity,
         boxSizing: 'border-box',
       }}>
       <span
         style={{
           flex: '0 0 auto',
-          width: 26,
-          height: 26,
-          borderRadius: 13,
-          background: c.accentWash,
+          width: 28,
+          height: 28,
+          borderRadius: 14,
+          background: isDark ? c.surfaceAlt : c.accentWash,
           color: c.accent,
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
           fontSize: 11,
-          fontWeight: 700,
+          fontWeight: 600,
         }}>
-        A
+        AR
       </span>
-      <span style={{ display: 'flex', flexDirection: 'column', gap: 4, flex: 1 }}>
-        <span style={{ height: 7, width: '80%', borderRadius: 4, background: c.border }} />
-        <span style={{ height: 6, width: '55%', borderRadius: 4, background: c.border }} />
+      <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
+        <span
+          style={{
+            fontSize: 12,
+            fontWeight: 600,
+            color: c.ink,
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+          }}>
+          Alex Rivera
+        </span>
+        <span
+          style={{
+            fontSize: 10.5,
+            color: c.muted,
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+          }}>
+          Sample contact
+        </span>
+      </span>
+      <span
+        style={{
+          alignSelf: 'flex-start',
+          flex: '0 0 auto',
+          padding: '1px 6px',
+          borderRadius: 999,
+          fontSize: 9,
+          fontWeight: 700,
+          letterSpacing: 0.3,
+          background: c.accentWash,
+          color: c.accent,
+        }}>
+        Sample
       </span>
     </div>
   );
@@ -79,8 +123,8 @@ export function CirclesDragDemo({ colors: c, isDark, onDismiss }: CirclesDragDem
     <div
       aria-hidden="true"
       style={{
-        width: 156,
-        height: 128,
+        width: DEMO_COLUMN_WIDTH,
+        height: DEMO_COLUMN_HEIGHT,
         borderRadius: 14,
         background: c.surfaceAlt,
         border: `1px solid ${highlight ? c.accent : c.border}`,
@@ -145,8 +189,9 @@ export function CirclesDragDemo({ colors: c, isDark, onDismiss }: CirclesDragDem
           gap: 16,
           boxSizing: 'border-box',
         }}>
-        {/* Animated demo: two circle columns with a ghost card gliding from the
-            left column into the (highlighted) right one, an arrow pulsing between. */}
+        {/* Animated demo: two circle columns with the sample friend card gliding
+            back and forth between the left and the (highlighted) right column,
+            looping — the desktop equivalent of the native swipe-to-move. */}
         <div
           aria-hidden="true"
           style={{
@@ -154,20 +199,15 @@ export function CirclesDragDemo({ colors: c, isDark, onDismiss }: CirclesDragDem
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            gap: 24,
+            gap: DEMO_COLUMN_GAP,
             padding: '8px 0 4px',
           }}>
           {column(false)}
-          <span
-            className="dbd-arrow"
-            style={{ fontSize: 24, fontWeight: 700, color: c.accent }}>
-            →
-          </span>
           {column(true)}
           <div
             className="dbd-ghost"
-            style={{ position: 'absolute', left: 12, top: 20, pointerEvents: 'none' }}>
-            {ghostCard(1)}
+            style={{ position: 'absolute', left: 10, top: 38, pointerEvents: 'none' }}>
+            {sampleCard()}
           </div>
         </div>
 
@@ -189,8 +229,7 @@ export function CirclesDragDemo({ colors: c, isDark, onDismiss }: CirclesDragDem
             textAlign: 'center',
             color: c.muted,
           }}>
-          Grab a card and drop it in another circle — or right-click for the same
-          move menu. Nothing is permanent.
+          {CIRCLES_DRAG_DEMO_BODY}
         </p>
 
         <button
@@ -215,26 +254,34 @@ export function CirclesDragDemo({ colors: c, isDark, onDismiss }: CirclesDragDem
   );
 }
 
+// Layout for the mini demo (two circle columns + the traveling sample card).
+// The card's glide distance is exactly one column pitch (width + gap) so it
+// lands in the same inset within the right column as it started in the left.
+const DEMO_COLUMN_WIDTH = 176;
+const DEMO_COLUMN_GAP = 20;
+const DEMO_COLUMN_HEIGHT = 120;
+const DEMO_CARD_WIDTH = 156;
+const DEMO_TRAVEL = DEMO_COLUMN_WIDTH + DEMO_COLUMN_GAP;
+
 /**
- * Structural keyframes (no theme colors): the ghost card glides from the left
- * mini-column into the right one and eases back, looping; the arrow gently
- * pulses in sync so the drag direction reads at a glance.
+ * Structural keyframes (no theme colors): the sample card glides from the left
+ * mini-column into the right one, pauses, and eases back — looping forever so
+ * the round-trip drag reads at a glance. `--dbd-travel` is the column pitch.
  */
 const GLIDE_CSS = `
 @keyframes dbd-glide {
-  0%   { transform: translateX(0); opacity: 0.55; }
-  10%  { opacity: 1; }
-  45%  { transform: translateX(180px); opacity: 1; }
-  60%  { transform: translateX(180px); opacity: 1; }
-  100% { transform: translateX(0); opacity: 0.55; }
+  0%   { transform: translateX(0); }
+  8%   { transform: translateX(0); }
+  46%  { transform: translateX(var(--dbd-travel)); }
+  54%  { transform: translateX(var(--dbd-travel)); }
+  92%  { transform: translateX(0); }
+  100% { transform: translateX(0); }
 }
-@keyframes dbd-arrow {
-  0%, 100% { opacity: 0.35; }
-  45%, 60% { opacity: 1; }
+.dbd-ghost {
+  --dbd-travel: ${DEMO_TRAVEL}px;
+  animation: dbd-glide 3s ease-in-out infinite;
 }
-.dbd-ghost { animation: dbd-glide 2.8s ease-in-out infinite; }
-.dbd-arrow { animation: dbd-arrow 2.8s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) {
-  .dbd-ghost, .dbd-arrow { animation: none; }
+  .dbd-ghost { animation: none; }
 }
 `;
