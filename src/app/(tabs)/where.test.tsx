@@ -27,9 +27,16 @@ jest.mock('@/lib/where-slider-hint', () => ({
 
 // Drive the Where data hooks from each test.
 let mockMeetups: Meetup[] = [];
+let mockPlaceCoords: {
+  location: string;
+  lat: number | null;
+  lng: number | null;
+  status: 'ok' | 'failed';
+  geocodedAt: number;
+}[] = [];
 jest.mock('@/hooks/use-dunbar-data', () => ({
   useCalendarMeetups: () => mockMeetups,
-  usePlaceCoords: () => [],
+  usePlaceCoords: () => mockPlaceCoords,
   useSetting: () => undefined,
 }));
 
@@ -188,17 +195,31 @@ function textContent(tree: TestRenderer.ReactTestRenderer): string {
   return JSON.stringify(tree.toJSON());
 }
 
+// Coordinates used across the location fixtures.
+const CANNES = { lat: 43.5528, lng: 7.0174 };
+const PALAIS = { lat: 43.551, lng: 7.0177 }; // ~250 m from Cannes centre
+const PARIS = { lat: 48.8566, lng: 2.3522 }; // ~700 km away
+
+const okCoord = (location: string, coord: { lat: number; lng: number }) => ({
+  location,
+  lat: coord.lat,
+  lng: coord.lng,
+  status: 'ok' as const,
+  geocodedAt: 0,
+});
+
 describe('Where ▸ place search geocode + pan', () => {
   afterEach(() => {
     mockMeetups = [];
+    mockPlaceCoords = [];
     mockGeocodeQuery.mockReset();
     mockWhereMap.props = null;
     mockWhereMap.renderCount = 0;
   });
 
-  it('should geocode a place that matches no meet-up and pan the map to it', async () => {
-    mockMeetups = [makeMeetup()];
-    mockGeocodeQuery.mockResolvedValue({ lat: 43.5528, lng: 7.0174 });
+  it('should geocode a place with no associated activity and pan the map to it', async () => {
+    mockMeetups = [makeMeetup()]; // a Portland meet-up, unrelated to Cannes
+    mockGeocodeQuery.mockResolvedValue(CANNES);
 
     const tree = render();
     await search(tree, 'Cannes');
@@ -206,13 +227,18 @@ describe('Where ▸ place search geocode + pan', () => {
     const props = mockWhereMap.props;
 
     expect(mockGeocodeQuery).toHaveBeenCalledWith('Cannes');
-    expect(props?.followMarker).toMatchObject({ lat: 43.5528, lng: 7.0174 });
-    expect(props?.initialCamera?.coordinates).toEqual({ latitude: 43.5528, longitude: 7.0174 });
+    expect(props?.followMarker).toMatchObject(CANNES);
+    expect(props?.initialCamera?.coordinates).toEqual({
+      latitude: CANNES.lat,
+      longitude: CANNES.lng,
+    });
+    // Nothing tied to the place → the empty-place affordance, not a results list.
+    expect(textContent(tree)).toContain('No meet-ups here yet');
   });
 
   it('should draw the searched pin as the red/active pin, rendered last (on top)', async () => {
     mockMeetups = [makeMeetup()];
-    mockGeocodeQuery.mockResolvedValue({ lat: 43.5528, lng: 7.0174 });
+    mockGeocodeQuery.mockResolvedValue(CANNES);
 
     const tree = render();
     await search(tree, 'Cannes');
@@ -220,23 +246,93 @@ describe('Where ▸ place search geocode + pan', () => {
     const markers = mockWhereMap.props?.markers ?? [];
     const last = markers[markers.length - 1];
 
-    expect(markers).toHaveLength(1);
     expect(last?.focused).toBe(true);
-    expect(last).toMatchObject({ location: 'Cannes', lat: 43.5528, lng: 7.0174 });
+    expect(last).toMatchObject({ location: 'Cannes', lat: CANNES.lat, lng: CANNES.lng });
+    // Every non-final marker is a plain (non-focused) pin.
+    expect(markers.slice(0, -1).every((m) => m.focused !== true)).toBe(true);
   });
 
-  it('should NOT geocode when the query matches an existing meet-up place', async () => {
-    mockMeetups = [makeMeetup({ location: 'Portland, OR' })];
+  it('should surface the meet-ups and people associated with a searched location', async () => {
+    // Two meet-ups near Cannes (one by coordinate proximity with no "Cannes" in
+    // its text, one by text) plus one far away in Paris that must be excluded.
+    mockMeetups = [
+      makeMeetup({
+        when: Date.UTC(2026, 1, 8),
+        location: 'Cannes, France',
+        people: [{ id: 'p1', name: 'Alice Example', initials: 'AE' }],
+      }),
+      makeMeetup({
+        when: Date.UTC(2026, 1, 10),
+        location: 'Palais des Festivals, 06400',
+        people: [{ id: 'p2', name: 'Bob Bishop', initials: 'BB' }],
+      }),
+      makeMeetup({
+        when: Date.UTC(2026, 1, 12),
+        location: 'Paris, France',
+        people: [{ id: 'p3', name: 'Carol Faraway', initials: 'CF' }],
+      }),
+    ];
+    mockPlaceCoords = [
+      okCoord('Cannes, France', CANNES),
+      okCoord('Palais des Festivals, 06400', PALAIS),
+      okCoord('Paris, France', PARIS),
+    ];
+    mockGeocodeQuery.mockResolvedValue(CANNES);
 
     const tree = render();
-    await search(tree, 'Portland');
+    await search(tree, 'Cannes');
 
-    expect(mockGeocodeQuery).not.toHaveBeenCalled();
-    // No searched-place map — the filtered timeline handles the match.
-    expect(mockWhereMap.props?.markers.some((m) => m.location === 'Portland')).not.toBe(true);
+    const text = textContent(tree);
+    const markers = mockWhereMap.props?.markers ?? [];
+
+    // People involved at Cannes are surfaced; the Paris person is not.
+    expect(text).toContain('Alice');
+    expect(text).toContain('Bob');
+    expect(text).not.toContain('Carol');
+    // Results summary reflects the two associated meet-ups / two people.
+    expect(text).toContain('2 meet-ups');
+    expect(text).toContain('2 people');
+    // Map shows both result pins plus the red searched pin (focused, last).
+    expect(markers).toHaveLength(3);
+    expect(markers[markers.length - 1]).toMatchObject({ location: 'Cannes', focused: true });
+    expect(markers.filter((m) => m.focused === true)).toHaveLength(1);
   });
 
-  it('should show a "no places found" affordance when the geocoder returns nothing', async () => {
+  it('should exclude a meet-up outside the search radius from the results', async () => {
+    mockMeetups = [
+      makeMeetup({ location: 'Cannes, France', people: [{ id: 'p1', name: 'Alice Example', initials: 'AE' }] }),
+      makeMeetup({ location: 'Paris, France', people: [{ id: 'p3', name: 'Carol Faraway', initials: 'CF' }] }),
+    ];
+    mockPlaceCoords = [okCoord('Cannes, France', CANNES), okCoord('Paris, France', PARIS)];
+    mockGeocodeQuery.mockResolvedValue(CANNES);
+
+    const tree = render();
+    await search(tree, 'Cannes');
+
+    const text = textContent(tree);
+
+    expect(text).toContain('1 meet-up');
+    expect(text).toContain('Alice');
+    expect(text).not.toContain('Carol');
+  });
+
+  it('should keep a person-name search on the text-filter timeline (no place takeover)', async () => {
+    mockMeetups = [makeMeetup({ location: 'Portland, OR' })]; // person: Alice Example
+    // A person name does not geocode to a usable coordinate.
+    mockGeocodeQuery.mockResolvedValue(null);
+
+    const tree = render();
+    await search(tree, 'Alice');
+
+    const text = textContent(tree);
+
+    expect(mockGeocodeQuery).toHaveBeenCalledWith('Alice');
+    // No location-results panel and no searched map — the timeline still filters.
+    expect(text).not.toContain('Around “');
+    expect(text).not.toContain('No meet-ups here yet');
+  });
+
+  it('should show a "no places found" affordance when nothing geocodes or matches', async () => {
     mockMeetups = [makeMeetup()];
     mockGeocodeQuery.mockResolvedValue(null);
 
@@ -244,7 +340,6 @@ describe('Where ▸ place search geocode + pan', () => {
     await search(tree, 'Nowhereville');
 
     expect(mockGeocodeQuery).toHaveBeenCalledWith('Nowhereville');
-    expect(mockWhereMap.props).toBeNull();
     expect(textContent(tree)).toContain('No places found');
   });
 });
