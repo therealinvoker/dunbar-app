@@ -624,7 +624,7 @@ export default function ConnectSources() {
                 (iMessage, Email, WhatsApp, Facebook, Instagram) plus a compact download-link handoff.
                 On web the desktop app has its own Connect & Sync panel, so this is hidden. */}
             {!isWeb ? (
-              <Card style={styles.card}>
+              <Card style={[styles.card, styles.desktopCard]}>
                 {/* Leading/header mark: a laptop glyph so the card reads as "this is the Dunbar
                     desktop (Mac) app" before the row of source brand logos below. Tinted with a
                     theme text token so it works in light + dark. */}
@@ -655,7 +655,7 @@ export default function ConnectSources() {
                     {DESKTOP_DOWNLOAD_URL_LABEL}
                   </Text>
                 </View>
-                <View style={styles.actions}>
+                <View style={[styles.actions, styles.desktopActions]}>
                   <ActionButton
                     label="Email me the link"
                     kind="secondary"
@@ -909,6 +909,13 @@ const makeStyles = (c: Palette) =>
       gap: 10,
       marginBottom: 10,
     },
+    // Native desktop-sync card: center EVERY child (laptop header, brand-logos row, download URL, and
+    // the button block) so the whole card reads as one centered column, consistent with the already-
+    // centered laptop icon. Only this card gets centered — the shared `card` style is left untouched so
+    // the Calendar/Contacts/Social cards keep their left-aligned row layout.
+    desktopCard: {
+      alignItems: 'center',
+    },
     // Leading header mark on the native desktop-sync card — laptop glyph centered above the row of
     // source brand logos so the card reads as "this is the desktop app".
     desktopHeader: {
@@ -918,6 +925,7 @@ const makeStyles = (c: Palette) =>
     logoRow: {
       flexDirection: 'row',
       alignItems: 'center',
+      justifyContent: 'center',
       gap: 10,
       flexWrap: 'wrap',
     },
@@ -935,6 +943,7 @@ const makeStyles = (c: Palette) =>
       color: c.accent,
       fontWeight: '600',
       fontSize: 13.5,
+      textAlign: 'center',
     },
     hint: {
       fontSize: 12,
@@ -1015,6 +1024,12 @@ const makeStyles = (c: Palette) =>
     actions: {
       flexDirection: 'row',
       gap: 8,
+    },
+    // The centered desktop card would otherwise shrink the actions row to its content width (via the
+    // card's `alignItems: 'center'`); stretch it back to full width so the two `flex: 1` download
+    // buttons stay full-bleed and evenly balanced (i.e. centered) beneath the centered logos + URL.
+    desktopActions: {
+      alignSelf: 'stretch',
     },
     actionPill: {
       flex: 1,
