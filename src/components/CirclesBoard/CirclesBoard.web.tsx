@@ -5,6 +5,11 @@ import type { Person } from '@/data/types';
 import { INTAKE_CIRCLE_KEY } from '@/lib/circles';
 import { cadenceLabel, relativeDayLabel } from '@/lib/format';
 
+// Single-sourced instructional copy shared with the (native-stubbed) first-run
+// coach-mark. Imported from the `.web` sibling directly (never the index barrel,
+// which resolves to the native stub under Jest) so the two demo surfaces can
+// never drift apart. Only plain string constants cross this boundary — no DOM.
+import { CIRCLES_DRAG_DEMO_BODY, CIRCLES_DRAG_DEMO_CAPTION } from '../CirclesDragDemo/CirclesDragDemo.web';
 import type { CirclesBoardProps } from './types';
 
 /** Test / query hook for the board root (used by the native-regression guard test). */
@@ -14,6 +19,13 @@ export const CIRCLES_BOARD_TESTID = 'circles-board';
 export const SAMPLE_CARD_LABEL = 'Sample friend card';
 
 /**
+ * Synthetic drag id for the empty-board SAMPLE card. It is deliberately NOT a
+ * real person id — the `sample` flag on the in-flight `DragInfo` is what routes
+ * its drop to a purely-visual, NON-persistent settle (never `onMove`).
+ */
+export const SAMPLE_DRAG_ID = '__sample__';
+
+/**
  * The single illustrative person shown on a completely empty board (e.g. after a
  * user skips connecting every onboarding source). Purely presentational — this
  * is NEVER a DB row, so it isn't counted, opened, messaged, moved, or persisted.
@@ -21,8 +33,10 @@ export const SAMPLE_CARD_LABEL = 'Sample friend card';
 const SAMPLE_PERSON = { name: 'Alex Rivera', initials: 'AR', meta: 'Sample contact' } as const;
 
 /** What we're currently dragging — held in a ref so the native DnD `dragover`/`drop`
- *  (which can't read `dataTransfer` payload during `dragover`) still knows the source. */
-type DragInfo = { id: string; from: CircleKey; name: string; index: number };
+ *  (which can't read `dataTransfer` payload during `dragover`) still knows the source.
+ *  `sample` marks the illustrative empty-board card so its drop settles visually
+ *  only (never a repository move). */
+type DragInfo = { id: string; from: CircleKey; name: string; index: number; sample?: boolean };
 
 /** The open action menu (from the kebab button OR a right-click), anchored at (x, y). */
 type MenuState = { person: Person; from: CircleKey; index: number; x: number; y: number };
@@ -102,6 +116,22 @@ export function CirclesBoard({
     width: number;
     travel: number;
   } | null>(null);
+  // Which circle the (draggable) SAMPLE card currently rests over. `null` means
+  // "not yet moved" → it sits in its default demo circle. A drag-drop updates
+  // this LOCALLY only (never `onMove`), so the sample settles into the target
+  // column purely visually and is never persisted / counted.
+  const [sampleCircle, setSampleCircle] = useState<CircleKey | null>(null);
+  // Flips true the moment the user grabs the sample card. It permanently STOPS
+  // the auto-glide (the WAAPI loop) so the animation never fights the drag — the
+  // card then simply stays wherever the user drops it (cleanest feel: no snap
+  // back to an idling loop mid-interaction).
+  const [sampleInteracted, setSampleInteracted] = useState(false);
+  // Whether the empty-board instructional banner has been dismissed ("Got it").
+  // Dismiss hides ONLY the instructions; the sample card remains as the empty-
+  // state placeholder. Session-local (not persisted) so the guidance reliably
+  // returns for any later empty board instead of vanishing forever behind a
+  // one-shot "seen" flag (the bug that hid it after the first dismiss).
+  const [instructionsDismissed, setInstructionsDismissed] = useState(false);
 
   const targetSet = useMemo(() => new Set(moveTargets), [moveTargets]);
   // A drop is allowed iff the destination is a real move target (never the intake
@@ -152,9 +182,14 @@ export function CirclesBoard({
   // column pitch, so it lands in the SAME slot of the adjacent circle). Runs after
   // layout and on every resize; no-ops without a DOM (test renderer) so the card
   // simply renders static there.
+  // The column the sample currently rests over: wherever the user last dropped
+  // it, else its default demo circle. Drives both its resting position and the
+  // circle it drags FROM.
+  const activeSampleKey = sampleCircle ?? demoCircleKey;
+
   const measureSample = useCallback(() => {
     const board = boardRef.current;
-    const fromEl = demoCircleKey ? columnListRefs.current.get(demoCircleKey) : undefined;
+    const fromEl = activeSampleKey ? columnListRefs.current.get(activeSampleKey) : undefined;
     const toEl = demoTargetKey ? columnListRefs.current.get(demoTargetKey) : undefined;
     if (!board || !fromEl || !toEl || typeof board.getBoundingClientRect !== 'function') {
       return;
@@ -168,7 +203,7 @@ export function CirclesBoard({
       width: Math.max(0, from.width - LIST_PADDING * 2),
       travel: to.left - from.left,
     });
-  }, [demoCircleKey, demoTargetKey]);
+  }, [activeSampleKey, demoTargetKey]);
 
   useEffect(() => {
     // Guard for the DOM-less RN test renderer, where `window` exists but has no
@@ -199,6 +234,9 @@ export function CirclesBoard({
     if (!el || typeof el.animate !== 'function') return;
     // Only while the overlay is actually mounted: empty board, no active search.
     if (!isEmptyBoard || query.trim() !== '' || !demoCircleKey) return;
+    // Once the user grabs the sample, stop auto-gliding for good so the animation
+    // never fights the drag; the card simply stays where it's dropped.
+    if (sampleInteracted) return;
     // Respect reduced-motion: leave the card completely static.
     const prefersReduced =
       typeof window !== 'undefined' &&
@@ -210,7 +248,9 @@ export function CirclesBoard({
     return () => animation.cancel();
     // `query`/`demoCircleKey` gate the overlay's existence; `sampleAnim?.travel`
     // re-runs the animation with the real measured pitch once layout is committed.
-  }, [isEmptyBoard, query, demoCircleKey, sampleAnim?.travel]);
+    // `sampleInteracted` flipping true tears the animation down (cleanup cancel)
+    // and then early-returns above, so the glide never restarts after a drag.
+  }, [isEmptyBoard, query, demoCircleKey, sampleAnim?.travel, sampleInteracted]);
 
   const q = query.trim().toLowerCase();
   const membersFor = useCallback(
@@ -231,12 +271,47 @@ export function CirclesBoard({
       setDragId(null);
       setDragFrom(null);
       setOverKey(null);
-      if (d && canDrop(d.from, targetKey)) {
+      if (!d) return;
+      // The illustrative SAMPLE card is NON-PERSISTENT: a valid drop just settles
+      // it into the target column visually (local state) — it is never written to
+      // the DB, never becomes a real person, and is never counted. Same drop rules
+      // as a real card (intake "New" and the current circle are no-ops).
+      if (d.sample) {
+        if (canDrop(d.from, targetKey)) setSampleCircle(targetKey);
+        return;
+      }
+      if (canDrop(d.from, targetKey)) {
         onMove(d.id, d.from, d.name, targetKey, d.index);
       }
     },
     [canDrop, onMove],
   );
+
+  // Start dragging the SAMPLE card: stop the auto-glide, then reuse the exact
+  // same drag machinery real cards use (the ref the columns' `dragover`/`drop`
+  // read, plus the `dragFrom` state that highlights valid targets). The `sample`
+  // flag routes its drop to the non-persistent settle above.
+  const handleSampleDragStart = useCallback(() => {
+    if (!activeSampleKey) return;
+    setSampleInteracted(true);
+    const info: DragInfo = {
+      id: SAMPLE_DRAG_ID,
+      from: activeSampleKey,
+      name: SAMPLE_PERSON.name,
+      index: 0,
+      sample: true,
+    };
+    draggingRef.current = info;
+    setDragId(SAMPLE_DRAG_ID);
+    setDragFrom(activeSampleKey);
+  }, [activeSampleKey]);
+
+  const handleSampleDragEnd = useCallback(() => {
+    draggingRef.current = null;
+    setDragId(null);
+    setDragFrom(null);
+    setOverKey(null);
+  }, []);
 
   return (
     <div
@@ -506,7 +581,7 @@ export function CirclesBoard({
           The travel distance + resting position are measured from the demo +
           target columns (`sampleAnim`); the glide + reduced-motion handling live
           in `SAMPLE_GLIDE_CSS`. */}
-      {isEmptyBoard && !q && demoCircleKey ? (
+      {isEmptyBoard && !q && demoCircleKey && activeSampleKey ? (
         <div
           className="dbc-sample"
           ref={sampleRef}
@@ -515,8 +590,10 @@ export function CirclesBoard({
             left: sampleAnim?.left ?? 0,
             top: sampleAnim?.top ?? 0,
             width: sampleAnim?.width,
-            // Illustrative only — never intercept pointer events from the board.
-            pointerEvents: 'none',
+            // The sample is now DRAGGABLE (try-the-demo), so it must receive
+            // pointer events — but it's a lone card over an empty column, so it
+            // never steals events from real cards (there are none while empty).
+            pointerEvents: 'auto',
             // Above the columns, below the action menu / any real overlay.
             zIndex: 5,
             // Hint the compositor: the glide only ever changes `transform`
@@ -526,10 +603,23 @@ export function CirclesBoard({
           <SampleCard
             colors={c}
             isDark={isDark}
-            avatarTint={circleColors[demoCircleKey]?.tint ?? c.surfaceAlt}
-            avatarInk={circleColors[demoCircleKey]?.color ?? c.faint}
+            dragging={dragId === SAMPLE_DRAG_ID}
+            avatarTint={circleColors[activeSampleKey]?.tint ?? c.surfaceAlt}
+            avatarInk={circleColors[activeSampleKey]?.color ?? c.faint}
+            onDragStart={handleSampleDragStart}
+            onDragEnd={handleSampleDragEnd}
           />
         </div>
+      ) : null}
+
+      {/* Empty-board instructions + dismiss, coupled to the SAME condition as the
+          sample card so the guidance is ALWAYS present alongside the try-the-demo
+          card (never gated behind a one-shot "seen" flag). "Got it" hides only the
+          instructions; the sample card stays as the empty-state placeholder. A
+          non-blocking wrapper (pointer-events: none) with only the panel itself
+          interactive means it can never block dragging the sample card. */}
+      {isEmptyBoard && !q && demoCircleKey && !instructionsDismissed ? (
+        <SampleInstructions colors={c} onDismiss={() => setInstructionsDismissed(true)} />
       ) : null}
 
       {menu ? (
@@ -772,30 +862,49 @@ function BoardCard({
 }
 
 /**
- * A purely presentational SAMPLE friend card rendered ONLY on a completely empty
- * board (no real contacts). It reuses the `BoardCard` visuals so a first-time
- * user can immediately see what a friend card looks like, but it is deliberately
- * INERT: not `draggable`, no click / context-menu / keyboard handlers, and it is
- * never part of `byCircle`/`counts`, so it can't be opened, messaged, edited,
- * moved, counted, or persisted. A dashed border, softened opacity, and an
- * explicit "Sample" badge mark it as illustrative. The parent only mounts it
- * while `isEmptyBoard`, so it vanishes the moment a real person exists.
+ * A SAMPLE friend card rendered ONLY on a completely empty board (no real
+ * contacts). It reuses the `BoardCard` visuals so a first-time user can
+ * immediately see what a friend card looks like, and — so they can actually TRY
+ * the demo — it is `draggable` between circle columns using the board's real
+ * drag machinery. Crucially it stays NON-PERSISTENT: it is never part of
+ * `byCircle`/`counts`, has no click / context-menu / keyboard handlers, and its
+ * drop only settles it visually (see `handleDrop`'s `sample` branch), so it can
+ * never be opened, messaged, edited, counted, or written to the DB. A dashed
+ * border, softened opacity, and an explicit "Sample" badge mark it as
+ * illustrative. The parent only mounts it while `isEmptyBoard`, so it vanishes
+ * the moment a real person exists.
  */
 function SampleCard({
   colors: c,
   isDark,
   avatarTint,
   avatarInk,
+  dragging,
+  onDragStart,
+  onDragEnd,
 }: {
   colors: CirclesBoardProps['colors'];
   isDark: boolean;
   avatarTint: string;
   avatarInk: string;
+  dragging: boolean;
+  onDragStart: () => void;
+  onDragEnd: () => void;
 }) {
   return (
     <div
+      className="dbc-card"
       aria-label={SAMPLE_CARD_LABEL}
-      title="This is a sample friend. Add or connect friends to fill your circles."
+      title="Sample friend — drag it to another circle to try re-ranking. Nothing is saved."
+      draggable
+      onDragStart={(e) => {
+        e.dataTransfer.effectAllowed = 'move';
+        // A non-empty payload keeps the native drag alive; the `sample` DragInfo
+        // (set in `onDragStart`) — not this string — is what routes the drop.
+        e.dataTransfer.setData('text/plain', SAMPLE_DRAG_ID);
+        onDragStart();
+      }}
+      onDragEnd={onDragEnd}
       style={{
         position: 'relative',
         display: 'flex',
@@ -808,9 +917,10 @@ function SampleCard({
         border: `1px dashed ${c.borderStrong}`,
         borderRadius: 16,
         boxShadow: 'none',
-        opacity: 0.9,
-        // Inert: no grab/pointer affordance — it is illustrative, not interactive.
-        cursor: 'default',
+        // Dim while being dragged, mirroring a real `BoardCard`.
+        opacity: dragging ? 0.4 : 0.9,
+        // Draggable affordance — `grab`, flipping to `grabbing` on press via HOVER_CSS.
+        cursor: 'grab',
         boxSizing: 'border-box',
       }}>
       <span
@@ -871,6 +981,99 @@ function SampleCard({
         }}>
         Sample
       </span>
+
+      {/* Same vertical grabber affordance real cards show, so it's obvious the
+          sample can be dragged between circles to try the demo. Decorative
+          (`aria-hidden`); the drag fires from the draggable card itself. */}
+      <span
+        aria-hidden="true"
+        className="dbc-grabber"
+        style={{
+          flex: '0 0 auto',
+          alignSelf: 'center',
+          width: 4,
+          height: 24,
+          borderRadius: 2,
+          background: c.border,
+          cursor: 'grab',
+        }}
+      />
+    </div>
+  );
+}
+
+/**
+ * Compact, NON-BLOCKING empty-board instructions + dismiss, rendered beside the
+ * draggable SAMPLE card. Anchored bottom-center over a pointer-events-none
+ * wrapper (only the panel itself is interactive) so it can never cover or block
+ * dragging the sample card. Copy is single-sourced from `CirclesDragDemo.web`.
+ */
+function SampleInstructions({
+  colors: c,
+  onDismiss,
+}: {
+  colors: CirclesBoardProps['colors'];
+  onDismiss: () => void;
+}) {
+  return (
+    <div
+      style={{
+        position: 'absolute',
+        left: 0,
+        right: 0,
+        bottom: 20,
+        display: 'flex',
+        justifyContent: 'center',
+        // The wrapper never intercepts events (so it can't block the sample drag);
+        // only the panel below opts back into pointer events.
+        pointerEvents: 'none',
+        zIndex: 6,
+        padding: '0 20px',
+        boxSizing: 'border-box',
+      }}>
+      <div
+        role="status"
+        aria-label="How to move contacts between circles"
+        style={{
+          pointerEvents: 'auto',
+          maxWidth: 460,
+          width: '100%',
+          background: c.surface,
+          border: `1px solid ${c.border}`,
+          borderRadius: 14,
+          padding: '14px 18px',
+          boxShadow: '0 12px 32px rgba(0,0,0,0.24)',
+          color: c.ink,
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          gap: 8,
+          boxSizing: 'border-box',
+        }}>
+        <p style={{ margin: 0, fontSize: 14, fontWeight: 600, textAlign: 'center', lineHeight: '20px' }}>
+          {CIRCLES_DRAG_DEMO_CAPTION}
+        </p>
+        <p style={{ margin: 0, fontSize: 12.5, lineHeight: '18px', textAlign: 'center', color: c.muted }}>
+          {CIRCLES_DRAG_DEMO_BODY}
+        </p>
+        <button
+          type="button"
+          aria-label="Got it"
+          onClick={onDismiss}
+          style={{
+            marginTop: 2,
+            padding: '8px 20px',
+            border: 'none',
+            borderRadius: 999,
+            background: c.accent,
+            color: c.white,
+            fontSize: 13,
+            fontWeight: 700,
+            cursor: 'pointer',
+          }}>
+          Got it
+        </button>
+      </div>
     </div>
   );
 }

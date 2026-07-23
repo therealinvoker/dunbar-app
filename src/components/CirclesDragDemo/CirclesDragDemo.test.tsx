@@ -145,22 +145,33 @@ describe('CirclesDragDemo (web)', () => {
     expect(onDismiss).not.toHaveBeenCalled();
   });
 
-  it('should dismiss when the scrim is clicked (single click frees the board)', () => {
-    const onDismiss = jest.fn();
-    const tree = renderWeb(makeProps({ onDismiss }));
+  it('should be non-blocking so the board (and its sample-card drag) stays interactive behind it', () => {
+    const tree = renderWeb(makeProps());
 
-    // The scrim is the aria-hidden layer with an onClick that fills the overlay.
-    const scrim = tree.root.find(
+    const overlayStyle = root(tree).props.style as { pointerEvents?: string };
+    const doc = tree.root.find((n) => n.props?.role === 'document');
+    const docStyle = doc.props.style as { pointerEvents?: string };
+
+    // The full-screen wrapper ignores pointer events; only the coach-mark card
+    // opts back in — so dragging the empty-board sample card behind the overlay is
+    // never blocked, and there is no full-screen dismiss scrim.
+    expect(overlayStyle.pointerEvents).toBe('none');
+    expect(docStyle.pointerEvents).toBe('auto');
+  });
+
+  it('should no longer render a full-screen dismiss scrim', () => {
+    const tree = renderWeb(makeProps());
+
+    // The old blocking scrim (an aria-hidden, absolutely-positioned click layer)
+    // is gone; dismiss is the explicit "Got it" button or Escape.
+    const scrims = tree.root.findAll(
       (n) =>
         n.props?.['aria-hidden'] === 'true' &&
         typeof n.props?.onClick === 'function' &&
         n.props?.style?.position === 'absolute',
     );
-    act(() => {
-      scrim.props.onClick();
-    });
 
-    expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(scrims).toHaveLength(0);
   });
 
   it('should render in dark mode without throwing (themed from tokens)', () => {

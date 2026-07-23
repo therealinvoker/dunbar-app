@@ -495,10 +495,80 @@ describe('CirclesBoard (web)', () => {
     const sampleCards = byAria(tree, SAMPLE_CARD_LABEL);
     const sampleCard = sampleCards[0];
 
-    // Exactly one sample card renders, and it is inert (not draggable) so it can
-    // never be moved/persisted like a real contact.
+    // Exactly one sample card renders, and it is DRAGGABLE so the user can try
+    // the demo — but its drop is non-persistent (asserted separately below).
     expect(sampleCards).toHaveLength(1);
-    expect(sampleCard.props.draggable).toBeUndefined();
+    expect(sampleCard.props.draggable).toBe(true);
+    expect(typeof sampleCard.props.onDragStart).toBe('function');
+    expect(typeof sampleCard.props.onDragEnd).toBe('function');
+  });
+
+  it('should let the SAMPLE card be dragged between circles WITHOUT persisting (no onMove)', () => {
+    const onMove = jest.fn();
+    const tree = renderWeb(
+      makeProps({
+        order: ['inner', 'close', 'network'],
+        byCircle: { inner: [], close: [], network: [] },
+        counts: { inner: 0, close: 0, network: 0 },
+        onMove,
+      }),
+    );
+
+    const sampleCard = byAria(tree, SAMPLE_CARD_LABEL)[0];
+    // The sample rests in "Close" (the preferred demo circle); drop it into a
+    // DIFFERENT real circle so the move would be valid for a real card.
+    const networkColumn = byAria(tree, 'Network circle')[0];
+
+    act(() => {
+      sampleCard.props.onDragStart(fakeDragEvent());
+    });
+    act(() => {
+      networkColumn.props.onDrop(fakeDragEvent());
+    });
+
+    // It settles into the target column purely visually — it is NEVER written to
+    // the DB, so the repository move (`onMove`) must not fire for the sample.
+    expect(onMove).not.toHaveBeenCalled();
+    // And it is still the single illustrative sample card afterward.
+    expect(byAria(tree, SAMPLE_CARD_LABEL)).toHaveLength(1);
+  });
+
+  it('should show empty-board instructions + a working Got it dismiss with the sample demo', () => {
+    const tree = renderWeb(
+      makeProps({
+        order: ['inner', 'close', 'network'],
+        byCircle: { inner: [], close: [], network: [] },
+        counts: { inner: 0, close: 0, network: 0 },
+      }),
+    );
+
+    const instructions = byAria(tree, 'How to move contacts between circles');
+    const gotIt = byAria(tree, 'Got it')[0];
+
+    // Instructions render alongside the sample card (not gated behind a one-shot
+    // "seen" flag), with a clear dismiss.
+    expect(instructions).toHaveLength(1);
+    expect(gotIt).toBeDefined();
+
+    act(() => {
+      gotIt.props.onClick();
+    });
+
+    const instructionsAfter = byAria(tree, 'How to move contacts between circles');
+    const sampleAfter = byAria(tree, SAMPLE_CARD_LABEL);
+
+    // Dismiss hides ONLY the instructions; the sample card remains as the empty-
+    // state placeholder.
+    expect(instructionsAfter).toHaveLength(0);
+    expect(sampleAfter).toHaveLength(1);
+  });
+
+  it('should NOT render empty-board instructions when the board has real people', () => {
+    const tree = renderWeb(makeProps());
+
+    const instructions = byAria(tree, 'How to move contacts between circles');
+
+    expect(instructions).toHaveLength(0);
   });
 
   it('should NOT render the SAMPLE card when the board has real people', () => {
@@ -528,8 +598,9 @@ describe('CirclesBoard (web)', () => {
     expect(sampleCard).toBeDefined();
     expect(glideOverlays).toHaveLength(1);
     expect(glideStyle.position).toBe('absolute');
-    // Purely illustrative — it must never intercept pointer events from the board.
-    expect(glideStyle.pointerEvents).toBe('none');
+    // The sample is now draggable (try-the-demo), so the overlay must receive
+    // pointer events rather than ignore them.
+    expect(glideStyle.pointerEvents).toBe('auto');
   });
 
   it('should resolve a POSITIVE glide distance even when the columns cannot be measured', () => {

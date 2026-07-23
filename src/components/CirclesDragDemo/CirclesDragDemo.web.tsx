@@ -28,10 +28,16 @@ export const CIRCLES_DRAG_DEMO_BODY =
  *
  * WEB ONLY (the sibling `CirclesDragDemo.tsx` stub renders null on native, and
  * the Circles screen only mounts this under `Platform.OS === 'web'`), so native
- * phones never see it. Dismissible three ways — click the scrim, press "Got it",
- * or hit Escape — and it never blocks the board's real drag-and-drop once
- * dismissed. Built from raw themed DOM (like `CirclesBoard.web.tsx`) so it layers
- * cleanly over the board; the one-shot "seen" persistence lives in the parent.
+ * phones never see it. Dismissible two ways — press "Got it" or hit Escape.
+ *
+ * NON-BLOCKING: the full-screen wrapper sets `pointer-events: none` and only the
+ * bottom coach-mark card opts back in, so the board behind it stays fully
+ * interactive — including DRAGGING the empty-board sample card between circles —
+ * while the coach-mark is still up. (The always-present empty-board guidance now
+ * lives inline with the sample card in `CirclesBoard.web.tsx`; this overlay is
+ * just the first-run teaching moment.) Built from raw themed DOM (like
+ * `CirclesBoard.web.tsx`) so it layers cleanly over the board; the one-shot
+ * "seen" persistence lives in the parent.
  */
 export function CirclesDragDemo({ colors: c, onDismiss }: CirclesDragDemoProps) {
   // Global Escape dismiss for real browsers. Guarded on `document` because the
@@ -61,30 +67,27 @@ export function CirclesDragDemo({ colors: c, onDismiss }: CirclesDragDemoProps) 
         inset: 0,
         zIndex: 1200,
         display: 'flex',
-        // Anchor the modal toward the BOTTOM so the board above it — including the
-        // real sample card gliding between circles — stays visible, rather than
-        // covering the board's center where that animation plays.
+        // Anchor the coach-mark toward the BOTTOM so the board above it — including
+        // the sample card the user can drag between circles — stays visible, rather
+        // than covering the board's center where that demo plays.
         alignItems: 'flex-end',
         justifyContent: 'center',
         padding: '0 0 40px',
         boxSizing: 'border-box',
+        // NON-BLOCKING: the full-screen wrapper ignores pointer events so the board
+        // (and dragging the sample card) stays fully interactive; only the coach-
+        // mark card below opts back in. There is deliberately no dismiss scrim —
+        // dismiss is the explicit "Got it" button or Escape.
+        pointerEvents: 'none',
         fontFamily:
           '-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif',
       }}>
-      {/* Scrim — a single click anywhere dismisses. Kept NEARLY transparent so the
-          board (and its animating sample card) reads clearly behind the coach-mark
-          instead of being dimmed out; it still captures the dismiss click and
-          never persists past it. */}
-      <div
-        aria-hidden="true"
-        onClick={onDismiss}
-        style={{ position: 'absolute', inset: 0, background: 'rgba(0,0,0,0.06)' }}
-      />
-
       <div
         role="document"
         style={{
           position: 'relative',
+          // Re-enable pointer events for the interactive coach-mark card itself.
+          pointerEvents: 'auto',
           maxWidth: 460,
           width: '90%',
           background: c.surface,
