@@ -154,3 +154,35 @@ describe('RequestInfo send-gated tracking', () => {
     expect(mockMint).not.toHaveBeenCalled();
   });
 });
+
+describe('RequestInfo preview gating (single contact)', () => {
+  // A contact for whom we already have every default requested field
+  // (mailing address + birthday), plus a phone so they are reachable.
+  const fullyKnownPerson: Person = {
+    ...mockPerson,
+    mailingAddress: '123 Main St',
+    birthday: { month: 4, day: 12, year: 1990 },
+  };
+
+  it('should keep the preview button enabled when all requested info is present', () => {
+    mockPeople = [fullyKnownPerson];
+
+    const tree = render();
+
+    const button = previewButton(tree);
+    expect(button.props.disabled).toBe(false);
+  });
+
+  it('should open the composer when previewing a contact whose info we already have', async () => {
+    mockPeople = [fullyKnownPerson];
+    mockSendSMS.mockResolvedValue({ result: 'sent' });
+    const tree = render();
+
+    await act(async () => {
+      await previewButton(tree).props.onPress();
+    });
+
+    expect(mockSendSMS).toHaveBeenCalledTimes(1);
+    expect(mockCreateInfoRequest).toHaveBeenCalledTimes(1);
+  });
+});

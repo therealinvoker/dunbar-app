@@ -140,12 +140,17 @@ export default function RequestInfo() {
           : people.filter((p) => p.circle === circleKey),
     [singleMode, people, personId, circleKey],
   );
-  // The candidate pool: only friends MISSING at least one requested field, so we
-  // never ask for info we already have. The reach summary + send loop both run
-  // over this pool, so the count can never disagree with what actually sends.
+  // The candidate pool. Circle-scoped runs keep only friends MISSING at least
+  // one requested field, so a bulk send never asks for info we already have.
+  // Single-contact mode is different: the user explicitly opened the assistant
+  // for one person, so previewing the request is always allowed — we keep them
+  // in the pool even when we already have every requested field, so the Preview
+  // button stays pressable and the composer opens. The reach summary + send loop
+  // both run over this pool, so the count can never disagree with what sends.
   const members = useMemo(
-    () => scopeMembers.filter((p) => isMissingAnyField(p, fields)),
-    [scopeMembers, fields],
+    () =>
+      singleMode ? scopeMembers : scopeMembers.filter((p) => isMissingAnyField(p, fields)),
+    [singleMode, scopeMembers, fields],
   );
   const summary = useMemo(() => summarizeReach(members, medium), [members, medium]);
 
