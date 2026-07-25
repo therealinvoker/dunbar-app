@@ -38,6 +38,34 @@ describe('routeForNotificationResponse', () => {
     expect(route).toBe('/(tabs)/today');
   });
 
+  // Regression guard: a birthday tap must land on Today (where today's birthday
+  // people lead the deck), NEVER the Insights upcoming list. A prior OTA shipped
+  // a merge-reverted routing module with `BIRTHDAYS_TAP_ROUTE = '/(tabs)/insights'`
+  // and an early return that dropped the celebrant focus, so birthday taps opened
+  // Insights instead of Today. Pin both the constant and a payload-carrying tap so
+  // that reversion can never silently ship again.
+  it('should NOT route a birthday reminder to Insights (regression guard)', () => {
+    const groupedRoute = routeForNotificationResponse({
+      notification: { request: { identifier: groupedBirthdayNotificationId('2026-03-05') } },
+    });
+    const legacyRoute = routeForNotificationResponse({
+      notification: { request: { identifier: birthdayNotificationId('contact_7') } },
+    });
+    const focusedRoute = routeForNotificationResponse({
+      notification: {
+        request: {
+          identifier: groupedBirthdayNotificationId('2026-03-05'),
+          content: { data: { focusPerson: 'contact_7' } },
+        },
+      },
+    });
+
+    expect(BIRTHDAYS_TAP_ROUTE).toBe('/(tabs)/today');
+    expect(groupedRoute).not.toContain('insights');
+    expect(legacyRoute).not.toContain('insights');
+    expect(focusedRoute).toBe('/(tabs)/today?focusPerson=contact_7');
+  });
+
   it('should route a legacy per-person birthday reminder to the Today tab too', () => {
     const route = routeForNotificationResponse({
       notification: { request: { identifier: birthdayNotificationId('contact_42') } },
