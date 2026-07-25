@@ -4,7 +4,7 @@ import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
 import { BrightColors, BrightDarkColors, type Palette } from '@/constants/theme';
 import type { Person } from '@/data/types';
-import { withAlpha } from '@/lib/circles';
+import { overdueCardTint } from '@/lib/circles';
 
 import { CirclesBoard as CirclesBoardNative } from './CirclesBoard';
 import {
@@ -843,15 +843,15 @@ describe('CirclesBoard (web)', () => {
     expect(onSelectSortField).toHaveBeenNthCalledWith(2, 'name');
   });
 
-  it('should tint an overdue person\u2019s card with a low-opacity wash of its circle color', () => {
-    // Ada (inner) is overdue: 60 days since contact on a 30-day interval. Alan
-    // (close) is comfortably in rhythm.
+  it('should fill an overdue person\u2019s card with a SOLID circle-color tint (not a wash)', () => {
+    // Ada (inner) is overdue: 120 days since the anchor on a 90-day interval.
+    // Alan (close), "added 26 days ago" on a 90-day interval, is in rhythm.
     const tree = renderWeb(
       makeProps({
         byCircle: {
           new: [],
-          inner: [makePerson('a', 'Ada Lovelace', 'inner', { lastContactDays: 60, intervalDays: 30 })],
-          close: [makePerson('b', 'Alan Turing', 'close', { lastContactDays: 3, intervalDays: 30 })],
+          inner: [makePerson('a', 'Ada Lovelace', 'inner', { lastContactDays: 120, intervalDays: 90 })],
+          close: [makePerson('b', 'Alan Turing', 'close', { lastContactDays: 26, intervalDays: 90 })],
           network: [],
         },
         counts: { new: 0, inner: 1, close: 1, network: 0 },
@@ -863,8 +863,11 @@ describe('CirclesBoard (web)', () => {
     const overdueBg = (overdueCard.props.style as { background?: string }).background;
     const healthyBg = (healthyCard.props.style as { background?: string }).background;
 
-    // Overdue → translucent wash of the inner ring color; healthy → normal surface.
-    expect(overdueBg).toBe(withAlpha(circleColors.inner.color, 0.16));
+    // Overdue → SOLID (opaque hex) light-mode blend of the inner ring color over
+    // the surface; healthy → normal surface, untinted.
+    const expectedTint = overdueCardTint(circleColors.inner.color, BrightColors.surface, false);
+    expect(expectedTint.startsWith('#')).toBe(true);
+    expect(overdueBg).toBe(expectedTint);
     expect(healthyBg).toBe(BrightColors.surface);
   });
 });

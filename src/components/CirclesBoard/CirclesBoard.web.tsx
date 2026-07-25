@@ -3,7 +3,7 @@ import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState }
 import type { CircleKey } from '@/constants/theme';
 import type { Person } from '@/data/types';
 import { sortDirectionArrow } from '@/lib/circle-member-sort';
-import { INTAKE_CIRCLE_KEY, withAlpha } from '@/lib/circles';
+import { INTAKE_CIRCLE_KEY, overdueCardTint } from '@/lib/circles';
 import { cadenceLabel, relativeDayLabel } from '@/lib/format';
 import { isPersonOverdue } from '@/lib/rhythm';
 
@@ -907,12 +907,13 @@ function BoardCard({
   const name = displayName(person.name);
   // Overdue-rhythm signal: when the person is past their circle's cadence
   // interval (reusing the SAME `isPersonOverdue` the native card + rhythm engine
-  // use), tint the card with a low-opacity wash of that circle's color
-  // (`avatarInk` IS the person's circle ring color). `withAlpha` overlays it at
-  // low alpha so text/contrast stays readable in both light and dark mode.
-  // Non-overdue cards keep the normal `surface` background.
+  // use), fill the card with a SOLID tint of that circle's color (`avatarInk` IS
+  // the person's circle ring color). `overdueCardTint` bakes the ring color over
+  // the base surface into an opaque, mode-aware shade so it reads as a real
+  // filled color — not a translucent wash — while keeping text/contrast readable
+  // in both light and dark mode. Non-overdue cards keep the normal `surface`.
   const overdueBg = isPersonOverdue(person)
-    ? withAlpha(avatarInk, isDark ? 0.26 : 0.16)
+    ? overdueCardTint(avatarInk, c.surface, isDark)
     : null;
   return (
     <div

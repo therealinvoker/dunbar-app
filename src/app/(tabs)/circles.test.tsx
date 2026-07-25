@@ -3,10 +3,10 @@ import { Platform, StyleSheet } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
-import { BrightCircleColors } from '@/constants/theme';
+import { BrightCircleColors, BrightColors } from '@/constants/theme';
 import { setCircleQuiet, setSetting } from '@/data/repository';
 import type { Person } from '@/data/types';
-import { withAlpha } from '@/lib/circles';
+import { overdueCardTint } from '@/lib/circles';
 
 import { SwipeGrabber } from '@/components/SwipeGrabber';
 import { requestOpenConnectSync } from '@/components/DesktopNavBridge';
@@ -901,17 +901,20 @@ describe('Circles overdue-rhythm card tint (native)', () => {
     mockSettings = {};
   });
 
-  it('should tint an overdue card with its circle color and leave a healthy card untinted', () => {
+  it('should fill an overdue card with a SOLID circle-color tint and leave a healthy card untinted', () => {
     mockPeople = [
-      // 60 days since contact on a 30-day interval → overdue.
-      makePerson('p1', 'Ada Lovelace', 'inner', { lastContactDays: 60, intervalDays: 30 }),
-      // 3 days on a 30-day interval → comfortably in rhythm.
-      makePerson('p2', 'Alan Turing', 'inner', { lastContactDays: 3, intervalDays: 30 }),
+      // 120 days since the anchor on a 90-day interval → overdue.
+      makePerson('p1', 'Ada Lovelace', 'inner', { lastContactDays: 120, intervalDays: 90 }),
+      // The screenshot case: never-contacted, "added 26 days ago" on a 90-day
+      // circle → 26 < 90, comfortably in rhythm. Must NOT be tinted (and must
+      // not depend on any per-id phase stagger).
+      makePerson('p2', 'Alan Turing', 'inner', { lastContactDays: 26, intervalDays: 90 }),
     ];
 
-    // Tests default to the Bright named theme in light mode (system scheme),
-    // so the Inner ring color washes at the light-mode 0.16 alpha.
-    const expectedTint = withAlpha(BrightCircleColors.inner.color, 0.16);
+    // Tests default to the Bright named theme in light mode (system scheme), so
+    // the overdue fill is the SOLID (opaque) light-mode blend of the Inner ring
+    // color over the surface — not a translucent wash.
+    const expectedTint = overdueCardTint(BrightCircleColors.inner.color, BrightColors.surface, false);
 
     const tree = render();
     const overdue = contactCards(tree).find((c) => c.props.person.id === 'p1');
@@ -919,7 +922,9 @@ describe('Circles overdue-rhythm card tint (native)', () => {
     const healthy = contactCards(tree).find((c) => c.props.person.id === 'p2');
     const healthyBgs = cardBackgroundColors(healthy!);
 
-    // Overdue card carries the translucent circle-color wash…
+    // The fill is a solid #rrggbb, never an rgba() wash.
+    expect(expectedTint.startsWith('#')).toBe(true);
+    // Overdue card carries the solid circle-color fill…
     expect(overdueBgs).toContain(expectedTint);
     // …while the in-rhythm card never applies it (keeps its solid surface).
     expect(healthyBgs).not.toContain(expectedTint);

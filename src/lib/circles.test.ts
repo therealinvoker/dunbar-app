@@ -10,8 +10,10 @@ import {
   INTAKE_CIRCLE,
   INTAKE_CIRCLE_KEY,
   insertCircle,
+  mixHex,
   neighborKey,
   orderedKeys,
+  overdueCardTint,
   resequence,
   ringCircles,
   setRingOrder,
@@ -358,5 +360,58 @@ describe('deriveTint', () => {
     const tint = deriveTint('not-a-color');
 
     expect(tint).toBe('not-a-color');
+  });
+});
+
+describe('mixHex', () => {
+  it('should return an opaque hex halfway between two colors', () => {
+    const mid = mixHex('#000000', '#ffffff', 0.5);
+
+    expect(mid).toBe('#808080');
+  });
+
+  it('should return the base at weight 0 and the over color at weight 1', () => {
+    const atBase = mixHex('#123456', '#ffffff', 0);
+    const atOver = mixHex('#123456', '#ffffff', 1);
+
+    expect(atBase).toBe('#123456');
+    expect(atOver).toBe('#ffffff');
+  });
+
+  it('should never emit an rgba/alpha channel (always solid)', () => {
+    const solid = mixHex('#ffffff', '#e23b3b', 0.35);
+
+    expect(solid.startsWith('#')).toBe(true);
+    expect(solid).toHaveLength(7);
+  });
+
+  it('should fall back to the over color when an input cannot be parsed', () => {
+    const result = mixHex('nope', '#e23b3b', 0.5);
+
+    expect(result).toBe('#e23b3b');
+  });
+});
+
+describe('overdueCardTint', () => {
+  it('should bake a SOLID (opaque hex) tint, not a translucent wash', () => {
+    const light = overdueCardTint('#e23b3b', '#ffffff', false);
+    const dark = overdueCardTint('#e23b3b', '#171b22', true);
+
+    expect(light.startsWith('#')).toBe(true);
+    expect(light).toHaveLength(7);
+    expect(dark.startsWith('#')).toBe(true);
+    expect(dark).toHaveLength(7);
+  });
+
+  it('should blend a third of the way over the light surface (readable dark ink)', () => {
+    const tint = overdueCardTint('#e23b3b', '#ffffff', false);
+
+    expect(tint).toBe(mixHex('#ffffff', '#e23b3b', 0.35));
+  });
+
+  it('should stay darker than the raw ring color in dark mode (readable light text)', () => {
+    const tint = overdueCardTint('#e23b3b', '#171b22', true);
+
+    expect(tint).toBe(mixHex('#171b22', '#e23b3b', 0.34));
   });
 });

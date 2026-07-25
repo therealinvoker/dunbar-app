@@ -72,6 +72,7 @@ import {
 } from '@/hooks/use-theme';
 import {
   INTAKE_CIRCLE_KEY,
+  overdueCardTint,
   TERMINAL_CIRCLE_KEY,
   visibleCircleOrder,
   withAlpha,
@@ -2268,13 +2269,14 @@ const CircleContactCard = memo(function CircleContactCard({
   const handleCardDelete = useCallback(() => onDelete(person), [onDelete, person]);
 
   // Overdue-rhythm signal: when this person is past their circle's cadence
-  // interval (reusing the SAME `isPersonOverdue` the rhythm engine uses), tint
-  // the card with a low-opacity wash of THAT circle's color (`circleColors`).
-  // `withAlpha` overlays the raw ring color at low alpha so it stays subtle and
-  // readable over BOTH the light and dark base palettes. Non-overdue cards get
-  // no tint (undefined) and keep their normal surface.
+  // interval (reusing the SAME `isPersonOverdue` the rhythm engine uses), fill
+  // the card with a SOLID tint of THAT circle's ring color (`circleColors`).
+  // `overdueCardTint` bakes the ring color over the base surface into an opaque
+  // shade (mode-aware) so it reads as a real filled color — not a translucent
+  // wash — while keeping text/avatar contrast correct in light AND dark mode.
+  // Non-overdue cards get no tint (undefined) and keep their normal surface.
   const overdueTint = isPersonOverdue(person)
-    ? withAlpha(circleColors[person.circle]?.color ?? c.faint, isDark ? 0.26 : 0.16)
+    ? overdueCardTint(circleColors[person.circle]?.color ?? c.faint, c.surface, isDark)
     : undefined;
 
   // The horizontal swipe-to-move gesture, reveal targets, and animated styles all

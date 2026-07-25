@@ -3,6 +3,7 @@ import {
   driftingCount,
   isCadenceSatisfied,
   isDrifting,
+  isOverdue,
   isPersonOverdue,
   isSignalBlendCandidate,
   selectDailyNudgeTargets,
@@ -66,6 +67,74 @@ describe('isPersonOverdue', () => {
       cadence: 'Monthly',
       lastContactDays: 9_999,
       intervalDays: 0,
+    });
+
+    expect(result).toBe(false);
+  });
+
+  // Never-contacted people are anchored at their add date (lastContactAt ≈
+  // createdAt), so `lastContactDays` reads "days since added". The overdue rule
+  // is therefore "added longer ago than the cadence".
+  it('should NOT be overdue for a never-contacted person added less than the cadence ago', () => {
+    const result = isPersonOverdue({
+      circle: 'friends',
+      cadence: 'Quarterly',
+      lastContactDays: 26,
+      intervalDays: 90,
+    });
+
+    expect(result).toBe(false);
+  });
+
+  it('should be overdue for a never-contacted person added longer than the cadence ago', () => {
+    const result = isPersonOverdue({
+      circle: 'friends',
+      cadence: 'Quarterly',
+      lastContactDays: 120,
+      intervalDays: 90,
+    });
+
+    expect(result).toBe(true);
+  });
+});
+
+describe('isOverdue', () => {
+  it('should be true once whole days since the anchor reach the interval', () => {
+    const atThreshold = isOverdue({ circle: 'close', cadence: 'Monthly', lastContactDays: 30, intervalDays: 30 });
+    const past = isOverdue({ circle: 'close', cadence: 'Monthly', lastContactDays: 45, intervalDays: 30 });
+
+    expect(atThreshold).toBe(true);
+    expect(past).toBe(true);
+  });
+
+  it('should be false while still within the interval', () => {
+    const result = isOverdue({ circle: 'close', cadence: 'Monthly', lastContactDays: 12, intervalDays: 30 });
+
+    expect(result).toBe(false);
+  });
+
+  // Regression: the deterministic nudge-stagger `phase` must NOT flip overdue.
+  // Before the fix, `rhythmProgress` added `phase` (an id-hash in [0,1)), so a
+  // 26-days-added person on a 90-day circle (0.29 progress) with a high phase
+  // crossed 1.0 and falsely tinted overdue — while an identical person with a
+  // low phase did not. Overdue is now phase-free, so both agree.
+  it('should ignore the nudge-stagger phase (same elapsed data ⇒ same result)', () => {
+    const base = { circle: 'friends' as const, cadence: 'Quarterly' as const, lastContactDays: 26, intervalDays: 90 };
+
+    const withHighPhase = isOverdue({ ...base, phase: 0.95 });
+    const withLowPhase = isOverdue({ ...base, phase: 0.05 });
+
+    expect(withHighPhase).toBe(false);
+    expect(withLowPhase).toBe(false);
+  });
+
+  it('should never be overdue on a "Never" cadence even with a large phase', () => {
+    const result = isOverdue({
+      circle: 'network',
+      cadence: 'Monthly',
+      lastContactDays: 9_999,
+      intervalDays: 0,
+      phase: 0.99,
     });
 
     expect(result).toBe(false);

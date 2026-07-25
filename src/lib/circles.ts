@@ -363,6 +363,40 @@ export function withAlpha(color: string, alpha: number): string {
   return `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${a})`;
 }
 
+/**
+ * Alpha-composite `over` onto opaque `base` at weight `t` (0..1) and return a
+ * SOLID `#rrggbb` — i.e. the flattened result of painting `over` at opacity `t`
+ * on top of `base`, with no residual transparency. Unlike `withAlpha` (which
+ * leaves an `rgba()` wash whose faintness depends on whatever sits behind it),
+ * this bakes the blend into an opaque color so it reads as a real filled tint.
+ * Falls back to `over` when either input can't be parsed.
+ */
+export function mixHex(base: string, over: string, t: number): string {
+  const a = parseHex(base);
+  const b = parseHex(over);
+  if (!a || !b) return over;
+  const w = Math.max(0, Math.min(1, t));
+  const blend = a.map((c, i) => Math.round(c + (b[i]! - c) * w));
+  return `#${blend.map((c) => c.toString(16).padStart(2, '0')).join('')}`;
+}
+
+/**
+ * The SOLID overdue-card background for a circle: a real filled tint of the
+ * circle's ring `color`, never a translucent wash. In light mode the saturated
+ * ring color is baked ~a third of the way over the light surface, giving a
+ * clearly-visible pastel that still carries dark ink text; in dark mode the same
+ * ring color is baked over the dark surface, yielding a visibly tinted dark card
+ * that keeps light text legible. Deliberately more saturated than the circle's
+ * pale avatar `tint` token so the avatar disc still separates from the card.
+ * Returns an opaque `#rrggbb`; shared by the native card and the web board so
+ * both surfaces render the identical overdue tint.
+ */
+export const OVERDUE_TINT_MIX_LIGHT = 0.35;
+export const OVERDUE_TINT_MIX_DARK = 0.34;
+export function overdueCardTint(circleColor: string, surface: string, isDark: boolean): string {
+  return mixHex(surface, circleColor, isDark ? OVERDUE_TINT_MIX_DARK : OVERDUE_TINT_MIX_LIGHT);
+}
+
 /** A URL/DB-safe stable key for a user-created circle. */
 export function makeCircleKey(now: number = Date.now()): string {
   return `circle_${now}_${Math.random().toString(36).slice(2, 7)}`;
