@@ -3,6 +3,7 @@ import {
   driftingCount,
   isCadenceSatisfied,
   isDrifting,
+  isPersonOverdue,
   isSignalBlendCandidate,
   selectDailyNudgeTargets,
   selectDrifting,
@@ -35,6 +36,41 @@ const inRhythm = {
   lastContactDays: 3,
   intervalDays: 10,
 };
+
+describe('isPersonOverdue', () => {
+  it('should be true when last contact is past the circle cadence interval', () => {
+    const result = isPersonOverdue({
+      circle: 'inner',
+      cadence: 'Weekly',
+      lastContactDays: 12,
+      intervalDays: 10,
+    });
+
+    expect(result).toBe(true);
+  });
+
+  it('should be false when comfortably within the circle cadence interval', () => {
+    const result = isPersonOverdue({
+      circle: 'inner',
+      cadence: 'Weekly',
+      lastContactDays: 3,
+      intervalDays: 10,
+    });
+
+    expect(result).toBe(false);
+  });
+
+  it('should never be overdue on a "Never" cadence (interval <= 0)', () => {
+    const result = isPersonOverdue({
+      circle: 'network',
+      cadence: 'Monthly',
+      lastContactDays: 9_999,
+      intervalDays: 0,
+    });
+
+    expect(result).toBe(false);
+  });
+});
 
 describe('isDrifting', () => {
   it('should be true for an overdue relationship', () => {

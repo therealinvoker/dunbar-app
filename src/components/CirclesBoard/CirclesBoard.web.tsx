@@ -2,8 +2,10 @@ import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState }
 
 import type { CircleKey } from '@/constants/theme';
 import type { Person } from '@/data/types';
-import { INTAKE_CIRCLE_KEY } from '@/lib/circles';
+import { sortDirectionArrow } from '@/lib/circle-member-sort';
+import { INTAKE_CIRCLE_KEY, withAlpha } from '@/lib/circles';
 import { cadenceLabel, relativeDayLabel } from '@/lib/format';
+import { isPersonOverdue } from '@/lib/rhythm';
 
 // The gliding-phase caption is single-sourced from the `CirclesDragDemo.web`
 // sibling (imported from the `.web` file directly, never the index barrel, which
@@ -77,6 +79,8 @@ export function CirclesBoard({
   colors: c,
   isDark,
   displayName,
+  sort,
+  onSelectSortField,
   onMove,
   onOpen,
   onMessage,
@@ -476,6 +480,28 @@ export function CirclesBoard({
         </button>
       </div>
 
+      {/* Within-circle member sort control (A–Z / Last contacted). Applies to
+          the ordering of the cards inside every circle column; the actual sort
+          already happened upstream (shared with the native pager), so this only
+          reflects the active field/direction and toggles it. */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '0 20px 8px' }}>
+        <span style={{ fontSize: 12.5, fontWeight: 600, color: c.muted }}>Sort</span>
+        <BoardSortChip
+          label="A–Z"
+          active={sort.field === 'name'}
+          direction={sort.direction}
+          colors={c}
+          onClick={() => onSelectSortField('name')}
+        />
+        <BoardSortChip
+          label="Last contacted"
+          active={sort.field === 'recent'}
+          direction={sort.direction}
+          colors={c}
+          onClick={() => onSelectSortField('recent')}
+        />
+      </div>
+
       {/* Column-scroll area wrapper: a relative box so the ‹ / › edge chevrons can
           be pinned, vertically centered, to its left/right edges over the columns
           (like the sample overlay). `minHeight: 0` lets the inner scroll row size
@@ -803,6 +829,51 @@ function quietHeaderButtonStyle(c: CirclesBoardProps['colors']): CSSProperties {
   };
 }
 
+/**
+ * One chip in the board's within-circle sort control. The ACTIVE chip fills
+ * with the accent wash, bolds, and appends a direction arrow (↑ asc / ↓ desc);
+ * clicking it flips the direction, clicking the other switches fields.
+ */
+function BoardSortChip({
+  label,
+  active,
+  direction,
+  colors: c,
+  onClick,
+}: {
+  label: string;
+  active: boolean;
+  direction: CirclesBoardProps['sort']['direction'];
+  colors: CirclesBoardProps['colors'];
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      className="dbc-hdrbtn"
+      aria-pressed={active}
+      aria-label={
+        active
+          ? `Sort by ${label}, ${direction === 'asc' ? 'ascending' : 'descending'} (click to reverse)`
+          : `Sort by ${label}`
+      }
+      onClick={onClick}
+      style={{
+        border: `1px solid ${active ? c.accent : c.borderStrong}`,
+        background: active ? c.accentWash : c.surface,
+        padding: '5px 12px',
+        borderRadius: 999,
+        fontSize: 12.5,
+        fontWeight: active ? 700 : 600,
+        color: active ? c.accent : c.muted,
+        cursor: 'pointer',
+        whiteSpace: 'nowrap',
+      }}>
+      {active ? `${label} ${sortDirectionArrow(direction)}` : label}
+    </button>
+  );
+}
+
 /** A single draggable contact card — mirrors the native `CircleContactCard` visuals. */
 function BoardCard({
   person,
@@ -834,6 +905,15 @@ function BoardCard({
   onOpenMenu: (x: number, y: number) => void;
 }) {
   const name = displayName(person.name);
+  // Overdue-rhythm signal: when the person is past their circle's cadence
+  // interval (reusing the SAME `isPersonOverdue` the native card + rhythm engine
+  // use), tint the card with a low-opacity wash of that circle's color
+  // (`avatarInk` IS the person's circle ring color). `withAlpha` overlays it at
+  // low alpha so text/contrast stays readable in both light and dark mode.
+  // Non-overdue cards keep the normal `surface` background.
+  const overdueBg = isPersonOverdue(person)
+    ? withAlpha(avatarInk, isDark ? 0.26 : 0.16)
+    : null;
   return (
     <div
       className="dbc-card"
@@ -865,7 +945,7 @@ function BoardCard({
         gap: 12,
         padding: '10px 12px',
         minHeight: 44,
-        background: c.surface,
+        background: overdueBg ?? c.surface,
         border: `1px solid ${isDark ? c.border : c.borderStrong}`,
         borderRadius: 16,
         boxShadow: isDark ? 'none' : '0 3px 9px rgba(0,0,0,0.14)',

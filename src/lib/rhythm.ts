@@ -87,6 +87,25 @@ export function isOverdue(input: RhythmInput): boolean {
   return rhythmProgress(input) >= 1;
 }
 
+/**
+ * Whether a live `Person` is OVERDUE on their circle's reach-out cadence — i.e.
+ * last contacted longer ago than that circle's cadence interval. A thin,
+ * intent-named wrapper over `isOverdue` that reads the fields the repository
+ * already stamps on every person: `intervalDays` is set to the person's circle
+ * cadence (`cadenceDays[circle]`, see `rowToPerson`), so this is exactly "past
+ * the circle's interval". People on a "Never" cadence (interval <= 0) are never
+ * overdue. Used to tint an overdue card with its circle color in the Circles
+ * view (native + web) without recomputing cadence anywhere.
+ */
+export function isPersonOverdue(person: {
+  circle: CircleKey;
+  cadence: Cadence;
+  lastContactDays: number;
+  intervalDays?: number;
+}): boolean {
+  return isOverdue(person);
+}
+
 /** Whole days a person is past due (0 when still in rhythm or Never). */
 export function daysOverdue(input: RhythmInput): number {
   const interval = rhythmIntervalDays(input);

@@ -76,8 +76,20 @@ import {
   visibleCircleOrder,
   withAlpha,
 } from '@/lib/circles';
+import {
+  type CircleSort,
+  type CircleSortField,
+  cycleCircleSort,
+  isDefaultCircleSort,
+  parseCircleSort,
+  serializeCircleSort,
+  sortCircleMembers,
+  type SortDirection,
+  sortDirectionArrow,
+} from '@/lib/circle-member-sort';
 import { CIRCLES_TOUR_FLAG_KEY, shouldRunCirclesTour } from '@/lib/circles-tour';
 import { cadenceLabel, relativeDayLabel } from '@/lib/format';
+import { isPersonOverdue } from '@/lib/rhythm';
 import {
   CONNECTORS,
   filterAndRankByConnector,
@@ -119,6 +131,15 @@ export function openAddContacts(router: Pick<ReturnType<typeof useRouter>, 'push
   }
   router.push({ pathname: '/onboarding/connect-sources', params: { entry: 'settings' } });
 }
+
+/**
+ * Settings key persisting the user's chosen within-circle member sort across
+ * app sessions (same lightweight `getSettingSync`/`setSetting` mechanism the
+ * theme + circle-theme prefs use). Value is `serializeCircleSort` (e.g.
+ * "name:asc" / "recent:desc"); absent/malformed falls back to the default
+ * (name ascending — today's untouched order).
+ */
+const CIRCLE_SORT_KEY = 'circle_member_sort';
 
 /** How long the source-circle confirm strip stays fully visible before dissolving. */
 const PENDING_MOVE_HOLD_MS = 1400;
@@ -309,6 +330,26 @@ export default function Circles() {
   // "Every X days" label). Null when closed.
   const [rhythmKey, setRhythmKey] = useState<CircleKey | null>(null);
 
+  // Within-circle member sort (A–Z or Last contacted), shared by the native
+  // pager AND the desktop-web board (this component renders both). Initialized
+  // synchronously from the persisted preference and written back on change, so
+  // the choice survives app sessions. Default is name-ascending — exactly
+  // today's order — so nothing changes until the user picks another option.
+  const [circleSort, setCircleSort] = useState<CircleSort>(() =>
+    parseCircleSort(getSettingSync(CIRCLE_SORT_KEY)),
+  );
+  const selectSortField = useCallback((field: CircleSortField) => {
+    setCircleSort((prev) => {
+      const next = cycleCircleSort(prev, field);
+      void setSetting(CIRCLE_SORT_KEY, serializeCircleSort(next));
+      return next;
+    });
+  }, []);
+  // The A-Z speed-scroller (sticky letter sections + index bar) only makes sense
+  // for the default name-ascending order; any other sort renders every circle as
+  // a flat, freshly-ordered list instead.
+  const sortIsDefault = isDefaultCircleSort(circleSort);
+
   // Multi-select channel filter for the Network circle only. Empty = today's
   // default A-Z view; one or more chips = show Network people who have EVERY
   // selected channel (intersection), ranked by connection frequency (closeness
@@ -469,20 +510,18 @@ export default function Circles() {
       const pendingHere = moves.filter((m) => m.from === k);
       const pendingIds = new Set(pendingHere.map((m) => m.id));
       const rest = map[k].filter((p) => !pendingIds.has(p.id));
-      // Sort here only for circles rendered as a flat list. Over-threshold
-      // circles render through `buildSectionedRows`, which re-sorts by first name
-      // regardless of incoming order, so a display-name `localeCompare` sort here
-      // is pure waste — and on the ~4000-person Network circle that wasted Intl
-      // sort (two `displayName()` formats + a collation compare per element) is
-      // the dominant cost blocking the list from reflowing after a move commits
-      // or its confirm strip dissolves. Mirrors `sectionedByKey`'s threshold
-      // exactly so flat circles are always sorted and sectioned ones never are.
-      if (counts[k] <= SECTION_THRESHOLD) {
-        rest.sort((a, b) =>
-          displayName(a.name).localeCompare(displayName(b.name), undefined, { sensitivity: 'base' }),
-        );
-      }
-      let list = rest;
+      // Sort here for every circle rendered as a FLAT list — i.e. all circles
+      // EXCEPT an over-threshold one still on the default (name-asc) sort, which
+      // renders through the A-Z `buildSectionedRows` scroller (it re-sorts by
+      // first name regardless of incoming order, so sorting here would be pure
+      // waste — and on the ~4000-person Network circle that wasted Intl sort is
+      // the dominant cost blocking the list from reflowing). Mirrors
+      // `sectionedByKey`'s gate exactly. Any non-default sort (Z-A / Last
+      // contacted) always renders flat, so it is applied here for every circle.
+      const rendersSectioned = sortIsDefault && counts[k] > SECTION_THRESHOLD;
+      let list = rendersSectioned
+        ? rest
+        : sortCircleMembers(rest, circleSort, (p) => displayName(p.name));
       for (const move of pendingHere) {
         const person = byId.get(move.id);
         const ghost: Person = person ?? {
@@ -504,7 +543,7 @@ export default function Circles() {
       map[k] = list;
     }
     return { byCircle: map, counts };
-  }, [visiblePeople, displayName, pendingMoves, allKeys]);
+  }, [visiblePeople, displayName, pendingMoves, allKeys, circleSort, sortIsDefault]);
 
   /**
    * Visible page order, left → right = closest → most distant. The intake
@@ -572,11 +611,16 @@ export default function Circles() {
   const sectionedByKey = useMemo(() => {
     const out: Record<string, SectionedModel<Person> | null> = {};
     for (const key of ORDER) {
+      // The A-Z scroller only applies to the default name-ascending sort; a
+      // Z-A or Last-contacted sort renders every circle as a flat, freshly-
+      // ordered list (the members are already sorted in `byCircle`).
       out[key] =
-        counts[key] > SECTION_THRESHOLD ? buildSectionedRows(byCircle[key] ?? [], getPersonName) : null;
+        sortIsDefault && counts[key] > SECTION_THRESHOLD
+          ? buildSectionedRows(byCircle[key] ?? [], getPersonName)
+          : null;
     }
     return out;
-  }, [byCircle, counts, ORDER]);
+  }, [byCircle, counts, ORDER, sortIsDefault]);
 
   // One stable `getItemLayout` per sectioned circle, closing over that model's
   // prefix-sum offsets. Rebuilt only when the models do (a membership change),
@@ -1223,6 +1267,13 @@ export default function Circles() {
           colors={c}
           isDark={isDark}
           displayName={displayName}
+          // Within-circle member sort — the board renders the control and
+          // reflects the active field/direction; the actual reorder already
+          // happened in `byCircle` (shared with the native pager), so the board
+          // stays a pure presentation surface. `selectSortField` toggles /
+          // switches + persists exactly as on native.
+          sort={circleSort}
+          onSelectSortField={selectSortField}
           onMove={onMoveCommit}
           onOpen={onOpen}
           onMessage={onMessagePerson}
@@ -1393,6 +1444,33 @@ export default function Circles() {
               </Pressable>
             ) : null}
           </View>
+        </View>
+      ) : null}
+
+      {/* Within-circle sort control (A–Z / Last contacted). Applies to the cards
+          in every circle list; hidden on the intake inbox and while searching
+          (search results have their own relevance order). Tapping the active
+          field flips its direction (arrow shows which way); tapping the other
+          switches to it. */}
+      {!isIntakeActive && !searching ? (
+        <View style={[styles.sortRow, { paddingHorizontal: edgeWidth }]}>
+          <Muted style={styles.sortLabel}>Sort</Muted>
+          <SortChip
+            label="A–Z"
+            active={circleSort.field === 'name'}
+            direction={circleSort.direction}
+            activeColor={activeColor}
+            styles={styles}
+            onPress={() => selectSortField('name')}
+          />
+          <SortChip
+            label="Last contacted"
+            active={circleSort.field === 'recent'}
+            direction={circleSort.direction}
+            activeColor={activeColor}
+            styles={styles}
+            onPress={() => selectSortField('recent')}
+          />
         </View>
       ) : null}
 
@@ -1737,6 +1815,47 @@ export default function Circles() {
 
 /** Sort/section key source for the A-Z scroller: a person's stored name. */
 const getPersonName = (p: Person) => p.name;
+
+/**
+ * One chip in the native within-circle sort control. Shows a directional arrow
+ * (↑ asc / ↓ desc) only while ACTIVE, tinted the active circle's color, so the
+ * current field and direction read at a glance. Tapping the active chip flips
+ * the direction; tapping the other switches fields (handled by the parent).
+ */
+function SortChip({
+  label,
+  active,
+  direction,
+  activeColor,
+  styles,
+  onPress,
+}: {
+  label: string;
+  active: boolean;
+  direction: SortDirection;
+  activeColor: string;
+  styles: ReturnType<typeof makeStyles>;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      onPress={onPress}
+      hitSlop={8}
+      accessibilityRole="button"
+      accessibilityState={{ selected: active }}
+      accessibilityLabel={
+        active
+          ? `Sort by ${label}, ${direction === 'asc' ? 'ascending' : 'descending'} (tap to reverse)`
+          : `Sort by ${label}`
+      }
+      style={[styles.sortChip, active ? [styles.sortChipActive, { borderColor: activeColor }] : null]}>
+      <Text
+        style={[styles.sortChipText, active ? [styles.sortChipTextActive, { color: activeColor }] : null]}>
+        {active ? `${label} ${sortDirectionArrow(direction)}` : label}
+      </Text>
+    </Pressable>
+  );
+}
 
 /**
  * Sticky section divider for the A-Z sectioned lists. An opaque `c.surface`
@@ -2148,6 +2267,16 @@ const CircleContactCard = memo(function CircleContactCard({
   // rebuilds exactly when it used to (person identity / handler changes).
   const handleCardDelete = useCallback(() => onDelete(person), [onDelete, person]);
 
+  // Overdue-rhythm signal: when this person is past their circle's cadence
+  // interval (reusing the SAME `isPersonOverdue` the rhythm engine uses), tint
+  // the card with a low-opacity wash of THAT circle's color (`circleColors`).
+  // `withAlpha` overlays the raw ring color at low alpha so it stays subtle and
+  // readable over BOTH the light and dark base palettes. Non-overdue cards get
+  // no tint (undefined) and keep their normal surface.
+  const overdueTint = isPersonOverdue(person)
+    ? withAlpha(circleColors[person.circle]?.color ?? c.faint, isDark ? 0.26 : 0.16)
+    : undefined;
+
   // The horizontal swipe-to-move gesture, reveal targets, and animated styles all
   // come from the shared `useCircleSwipeMove` hook (also driving the Insights
   // birthdays rows) so both surfaces share ONE gesture implementation. Circles
@@ -2247,6 +2376,7 @@ const CircleContactCard = memo(function CircleContactCard({
             // border + soft shadow. Dark mode already has clear surface/bg
             // contrast and shadows read as noise there, so it's left untouched.
             !isDark && styles.cardLight,
+            overdueTint ? { backgroundColor: overdueTint } : null,
             selectionMode && selected && styles.cardSelected,
             cardStyle,
           ]}>
@@ -2338,6 +2468,10 @@ const CircleContactCard = memo(function CircleContactCard({
   a.person.recentlyUpdated === b.person.recentlyUpdated &&
   a.person.lastContactDays === b.person.lastContactDays &&
   a.person.lastContactAt === b.person.lastContactAt &&
+  // `intervalDays` + `cadence` drive the overdue-tint (isPersonOverdue), so a
+  // cadence/interval change must re-render the card to add/drop the tint.
+  a.person.intervalDays === b.person.intervalDays &&
+  a.person.cadence === b.person.cadence &&
   a.person.hasRealContact === b.person.hasRealContact);
 
 const makeStyles = (c: Palette) =>
@@ -2518,6 +2652,40 @@ const makeStyles = (c: Palette) =>
       fontSize: 12.5,
       fontWeight: '600',
       color: c.accent,
+    },
+    // Within-circle sort control row, sitting below the search field. Its
+    // horizontal inset matches the search field / cards (`edgeWidth`, applied
+    // inline) so it lines up with them.
+    sortRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      marginBottom: Spacing.md,
+    },
+    sortLabel: {
+      fontSize: 12.5,
+      fontWeight: '600',
+    },
+    sortChip: {
+      paddingVertical: 5,
+      paddingHorizontal: 12,
+      borderRadius: Radius.pill,
+      borderWidth: 1,
+      borderColor: c.borderStrong,
+      backgroundColor: c.surface,
+    },
+    // Active chip: tinted fill + the active circle color as the border (applied
+    // inline in `SortChip`) so the current sort field stands out.
+    sortChipActive: {
+      backgroundColor: c.surfaceAlt,
+    },
+    sortChipText: {
+      fontSize: 12.5,
+      fontWeight: '600',
+      color: c.inkSecondary,
+    },
+    sortChipTextActive: {
+      fontWeight: '700',
     },
     // Network-only connector filter chip row, under the page header. Its
     // horizontal padding is applied inline as `edgeInset` (the edge-swipe

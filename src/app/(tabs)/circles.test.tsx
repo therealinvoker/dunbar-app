@@ -3,8 +3,10 @@ import { Platform, StyleSheet } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
+import { BrightCircleColors } from '@/constants/theme';
 import { setCircleQuiet, setSetting } from '@/data/repository';
 import type { Person } from '@/data/types';
+import { withAlpha } from '@/lib/circles';
 
 import { SwipeGrabber } from '@/components/SwipeGrabber';
 import { requestOpenConnectSync } from '@/components/DesktopNavBridge';
@@ -24,7 +26,9 @@ let mockSettings: Record<string, string | undefined> = {};
 jest.mock('@/data/repository', () => ({
   getSettingSync: (key: string) => mockSettings[key],
   setSetting: jest.fn(),
-  hideContactWithUndo: jest.fn(),
+  // Resolve to an undo fn (its real shape) so the deferred delete-commit timer's
+  // `.then((undo) => …)` never throws if it fires during a longer test run.
+  hideContactWithUndo: jest.fn(() => Promise.resolve(() => {})),
   mergePeopleWithUndo: jest.fn(),
   setCircleQuiet: jest.fn(),
   undoHide: jest.fn(),
@@ -835,6 +839,90 @@ describe('Circles native swipe paradigm (Platform guard)', () => {
 
     expect(card).toBeDefined();
     expect(typeof card!.props.onLongPress).toBe('function');
+  });
+});
+
+// The within-circle sort control (A–Z / Last contacted) + the overdue-rhythm
+// card tint are shared cross-platform; here we lock in the NATIVE behavior.
+const sortChips = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
+  tree.root.findAll(
+    (n) =>
+      typeof n.props.accessibilityLabel === 'string' &&
+      n.props.accessibilityLabel.startsWith('Sort by') &&
+      typeof n.props.onPress === 'function',
+  );
+
+const cardBackgroundColors = (card: ReactTestInstance): string[] =>
+  card
+    .findAll((n) => n.props?.style != null)
+    .map((n) => (StyleSheet.flatten(n.props.style) as { backgroundColor?: string }).backgroundColor)
+    .filter((bg): bg is string => typeof bg === 'string');
+
+describe('Circles within-circle sort control (native)', () => {
+  afterEach(() => {
+    mockPeople = [];
+    mockSettings = {};
+    (setSetting as jest.Mock).mockClear();
+  });
+
+  it('should render A–Z (active, ascending) and Last contacted chips by default', () => {
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
+
+    const tree = render();
+    const chips = sortChips(tree);
+    const az = chips.find((c) => /A–Z/.test(c.props.accessibilityLabel));
+    const recent = chips.find((c) => c.props.accessibilityLabel === 'Sort by Last contacted');
+
+    expect(az?.props.accessibilityLabel).toBe('Sort by A–Z, ascending (tap to reverse)');
+    expect(recent).toBeDefined();
+  });
+
+  it('should persist the chosen sort when a field chip is tapped', () => {
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
+
+    const tree = render();
+    const recent = sortChips(tree).find(
+      (c) => c.props.accessibilityLabel === 'Sort by Last contacted',
+    );
+
+    act(() => {
+      recent!.props.onPress();
+    });
+
+    // Switching field lands on that field's default direction (recent → desc)
+    // and is written through the same settings mechanism as the theme prefs.
+    expect(setSetting).toHaveBeenCalledWith('circle_member_sort', 'recent:desc');
+  });
+});
+
+describe('Circles overdue-rhythm card tint (native)', () => {
+  afterEach(() => {
+    mockPeople = [];
+    mockSettings = {};
+  });
+
+  it('should tint an overdue card with its circle color and leave a healthy card untinted', () => {
+    mockPeople = [
+      // 60 days since contact on a 30-day interval → overdue.
+      makePerson('p1', 'Ada Lovelace', 'inner', { lastContactDays: 60, intervalDays: 30 }),
+      // 3 days on a 30-day interval → comfortably in rhythm.
+      makePerson('p2', 'Alan Turing', 'inner', { lastContactDays: 3, intervalDays: 30 }),
+    ];
+
+    // Tests default to the Bright named theme in light mode (system scheme),
+    // so the Inner ring color washes at the light-mode 0.16 alpha.
+    const expectedTint = withAlpha(BrightCircleColors.inner.color, 0.16);
+
+    const tree = render();
+    const overdue = contactCards(tree).find((c) => c.props.person.id === 'p1');
+    const overdueBgs = cardBackgroundColors(overdue!);
+    const healthy = contactCards(tree).find((c) => c.props.person.id === 'p2');
+    const healthyBgs = cardBackgroundColors(healthy!);
+
+    // Overdue card carries the translucent circle-color wash…
+    expect(overdueBgs).toContain(expectedTint);
+    // …while the in-rhythm card never applies it (keeps its solid surface).
+    expect(healthyBgs).not.toContain(expectedTint);
   });
 });
 

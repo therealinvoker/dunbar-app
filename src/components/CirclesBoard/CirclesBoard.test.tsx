@@ -4,6 +4,7 @@ import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
 import { BrightColors, BrightDarkColors, type Palette } from '@/constants/theme';
 import type { Person } from '@/data/types';
+import { withAlpha } from '@/lib/circles';
 
 import { CirclesBoard as CirclesBoardNative } from './CirclesBoard';
 import {
@@ -24,7 +25,12 @@ import {
 } from './CirclesBoard.web';
 import type { CirclesBoardProps } from './types';
 
-const makePerson = (id: string, name: string, circle: string): Person =>
+const makePerson = (
+  id: string,
+  name: string,
+  circle: string,
+  extra: Partial<Person> = {},
+): Person =>
   ({
     id,
     name,
@@ -39,8 +45,10 @@ const makePerson = (id: string, name: string, circle: string): Person =>
     lastContactAt: Date.now(),
     hasRealContact: true,
     rhythmProgress: 0.5,
+    intervalDays: 30,
     touchpoints: [],
     reps: { texts: 0, calls: 0, inPerson: 0 },
+    ...extra,
   }) as unknown as Person;
 
 const circleColors = {
@@ -69,6 +77,8 @@ function makeProps(overrides: Partial<CirclesBoardProps> = {}): CirclesBoardProp
     colors: BrightColors as Palette,
     isDark: false,
     displayName: (n) => n,
+    sort: { field: 'name', direction: 'asc' },
+    onSelectSortField: jest.fn(),
     onMove: jest.fn(),
     onOpen: jest.fn(),
     onMessage: jest.fn(),
@@ -776,5 +786,85 @@ describe('CirclesBoard (web)', () => {
 
     expect(rhythm).toHaveLength(0);
     expect(messageAll).toHaveLength(0);
+  });
+
+  it('should render the A–Z / Last contacted sort control with the active field arrowed', () => {
+    // Default sort is name-ascending → the "A–Z" chip is active and arrowed (↑),
+    // "Last contacted" is inactive (no arrow).
+    const tree = renderWeb(makeProps());
+
+    const azChip = tree.root.find(
+      (n) =>
+        typeof n.props?.['aria-label'] === 'string' && /^Sort by A–Z/.test(n.props['aria-label']),
+    );
+    const recentChip = tree.root.find(
+      (n) => n.props?.['aria-label'] === 'Sort by Last contacted',
+    );
+
+    expect(azChip.props['aria-pressed']).toBe(true);
+    expect(azChip.props.children).toBe('A–Z ↑');
+    expect(recentChip.props['aria-pressed']).toBe(false);
+    expect(recentChip.props.children).toBe('Last contacted');
+  });
+
+  it('should show the descending arrow when the active sort is descending', () => {
+    const tree = renderWeb(makeProps({ sort: { field: 'name', direction: 'desc' } }));
+
+    const azChip = tree.root.find(
+      (n) =>
+        typeof n.props?.['aria-label'] === 'string' && /^Sort by A–Z/.test(n.props['aria-label']),
+    );
+
+    expect(azChip.props.children).toBe('A–Z ↓');
+  });
+
+  it('should call onSelectSortField with the tapped field (switch other, reverse active)', () => {
+    const onSelectSortField = jest.fn();
+    const tree = renderWeb(makeProps({ onSelectSortField }));
+
+    const azChip = tree.root.find(
+      (n) =>
+        typeof n.props?.['aria-label'] === 'string' && /^Sort by A–Z/.test(n.props['aria-label']),
+    );
+    const recentChip = tree.root.find(
+      (n) => n.props?.['aria-label'] === 'Sort by Last contacted',
+    );
+
+    act(() => {
+      recentChip.props.onClick();
+    });
+    act(() => {
+      azChip.props.onClick();
+    });
+
+    // The board just reports the tapped FIELD; the screen decides switch-vs-flip
+    // + persistence (unit-tested in circle-member-sort).
+    expect(onSelectSortField).toHaveBeenNthCalledWith(1, 'recent');
+    expect(onSelectSortField).toHaveBeenNthCalledWith(2, 'name');
+  });
+
+  it('should tint an overdue person\u2019s card with a low-opacity wash of its circle color', () => {
+    // Ada (inner) is overdue: 60 days since contact on a 30-day interval. Alan
+    // (close) is comfortably in rhythm.
+    const tree = renderWeb(
+      makeProps({
+        byCircle: {
+          new: [],
+          inner: [makePerson('a', 'Ada Lovelace', 'inner', { lastContactDays: 60, intervalDays: 30 })],
+          close: [makePerson('b', 'Alan Turing', 'close', { lastContactDays: 3, intervalDays: 30 })],
+          network: [],
+        },
+        counts: { new: 0, inner: 1, close: 1, network: 0 },
+      }),
+    );
+
+    const overdueCard = byAria(tree, 'Open Ada Lovelace')[0];
+    const healthyCard = byAria(tree, 'Open Alan Turing')[0];
+    const overdueBg = (overdueCard.props.style as { background?: string }).background;
+    const healthyBg = (healthyCard.props.style as { background?: string }).background;
+
+    // Overdue → translucent wash of the inner ring color; healthy → normal surface.
+    expect(overdueBg).toBe(withAlpha(circleColors.inner.color, 0.16));
+    expect(healthyBg).toBe(BrightColors.surface);
   });
 });
