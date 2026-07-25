@@ -8,7 +8,7 @@ import { Screen } from '@/components/Screen';
 import { SidePanel } from '@/components/SidePanel';
 import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
 import { type CircleKey, type Palette, Radius, Spacing } from '@/constants/theme';
-import { createInfoRequest } from '@/data/repository';
+import { createInfoRequest, markInfoRequestSent } from '@/data/repository';
 import type { InfoField, Person } from '@/data/types';
 import { usePeople } from '@/hooks/use-dunbar-data';
 import { useEmailComposer } from '@/hooks/use-email-composer';
@@ -128,6 +128,13 @@ export default function RequestInfo() {
   // A ref (not state) so the running loop reads the latest cancel intent
   // synchronously between members without waiting for a re-render.
   const cancelRef = useRef(false);
+  // Per-compose-session token cache, keyed by person id. The token is MINTED
+  // (backend + local "Waiting on…" row) the first time a person's link is
+  // previewed, so a copied-but-never-sent link resolves immediately. Re-previews
+  // (or a later confirmed send) reuse the same token — we never mint a fresh
+  // token per keystroke/re-open, avoiding orphaned/duplicate rows. Abandoned
+  // previews are swept by the existing 60-day TTL + purge.
+  const mintedRef = useRef<Map<string, { token: string; expiresAt: number }>>(new Map());
 
   // Everyone in scope: just the one contact in single mode; otherwise all people
   // for the "All" sentinel, else the chosen circle.
@@ -187,6 +194,45 @@ export default function RequestInfo() {
     let sent = 0;
     let skipped = 0;
 
+    // Mint + locally track a person's token the FIRST time their link is
+    // prepared this session, then reuse it on every re-preview (and on the
+    // eventual confirmed send) so we never mint a fresh, orphaned token per
+    // re-open. The row is created NOT-sent: it's polled for answers like any
+    // pending request, but withheld from the "Waiting on…" badge until a real
+    // send flips it via `markInfoRequestSent`. Abandoned previews are swept by
+    // the existing 60-day TTL + purge. Best-effort mint never blocks the
+    // composer. The `info_requests.medium` column is 'text' | 'email' only, so
+    // persist the RESOLVED per-person channel — never the 'both' mode.
+    const ensureMinted = async (
+      person: Person,
+      channel: 'text' | 'email',
+    ): Promise<{ token: string; expiresAt: number }> => {
+      const existing = mintedRef.current.get(person.id);
+      if (existing) return existing;
+      const token = generateFriendUpdateToken();
+      const expiresAt = Date.now() + INFO_REQUEST_TTL_MS;
+      const entry = { token, expiresAt };
+      mintedRef.current.set(person.id, entry);
+      await createInfoRequest({
+        personId: person.id,
+        token,
+        fields: orderedFields,
+        medium: channel,
+        expiresAt,
+        sent: false,
+      });
+      await mintInfoRequest({
+        token,
+        ownerRef,
+        requesterName: userName,
+        firstName: firstNameOf(person.name),
+        knownName: person.name,
+        fields: orderedFields,
+        expiresAt,
+      });
+      return entry;
+    };
+
     for (let i = 0; i < members.length; i += 1) {
       if (cancelRef.current) break;
       const person = members[i];
@@ -199,72 +245,55 @@ export default function RequestInfo() {
         continue;
       }
 
-      // One token per friend — the link, the local tracking row, and the
-      // backend mint all key off it.
-      const token = generateFriendUpdateToken();
-      const expiresAt = Date.now() + INFO_REQUEST_TTL_MS;
-      const link = buildFriendUpdateUrl(token);
-      const body = personalize(
-        buildInfoRequestMessage({ userName, fields: orderedFields, link }),
-        person.name,
-      );
-
-      // Whether the friend was ACTUALLY asked. Only a confirmed send records the
-      // request, so a contact whose composer was cancelled, skipped, or failed to
-      // open never gets a lingering "pending" row (and thus never a false
-      // "Waiting on…" on their profile).
-      let asked = false;
+      // The token is minted at preview (once the composer is about to open); a
+      // CONFIRMED send then flips the tracking row to `sent` so the "Waiting
+      // on…" badge appears. A cancelled/failed composer leaves the already-minted
+      // row un-sent — its copied link still resolves, but it shows no pending
+      // badge.
       if (channel === 'text') {
+        // Skip (and never mint) anyone we can't actually open a composer for —
+        // no phone, or SMS unavailable on the Simulator.
         if (!smsAvailable || !person.phone) {
           skipped += 1;
           continue;
         }
+        const { token } = await ensureMinted(person, 'text');
+        const body = personalize(
+          buildInfoRequestMessage({ userName, fields: orderedFields, link: buildFriendUpdateUrl(token) }),
+          person.name,
+        );
         const { result: smsResult } = await SMS.sendSMSAsync([person.phone], body).catch(() => ({
           result: 'error' as const,
         }));
         if (smsResultCountsAsSent(smsResult)) {
-          asked = true;
           sent += 1;
+          await markInfoRequestSent(token);
         }
       } else {
         if (!person.email) {
           skipped += 1;
           continue;
         }
+        const { token } = await ensureMinted(person, 'email');
+        const body = personalize(
+          buildInfoRequestMessage({ userName, fields: orderedFields, link: buildFriendUpdateUrl(token) }),
+          person.name,
+        );
         // The chosen email app opens per person (Apple Mail via the composer,
         // others via their compose deep link). A launched deep link can't report
-        // a real send, so a successful hand-off ('opened') counts as asked.
+        // a real send, so a successful hand-off ('opened') counts as sent.
         const result = await composeEmail({
           to: person.email,
           subject: infoRequestSubject(userName),
           body,
         });
         if (result && emailOutcomeCountsAsSent(result.outcome)) {
-          asked = true;
           sent += 1;
+          await markInfoRequestSent(token);
         } else if (!result || result.outcome === 'unavailable') {
           skipped += 1;
         }
       }
-
-      // Record locally (works whether or not the web round-trip is live) and
-      // best-effort mint (a no-op while the backend is dormant) ONLY once the
-      // friend was actually asked — recording an unsent request is what made
-      // previewed-but-not-sent contacts show a false "Waiting on…". Neither call
-      // blocks the composer.
-      // The `info_requests.medium` column is 'text' | 'email' only, so persist
-      // the RESOLVED per-person channel — never the 'both' ("Available") mode.
-      if (!asked) continue;
-      await createInfoRequest({ personId: person.id, token, fields: orderedFields, medium: channel, expiresAt });
-      await mintInfoRequest({
-        token,
-        ownerRef,
-        requesterName: userName,
-        firstName: firstNameOf(person.name),
-        knownName: person.name,
-        fields: orderedFields,
-        expiresAt,
-      });
     }
 
     setResult({ sent, skipped, cancelled: cancelRef.current });

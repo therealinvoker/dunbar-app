@@ -219,6 +219,13 @@ export const infoRequests = sqliteTable('info_requests', {
   /** which composer the request was sent through */
   medium: text('medium').$type<'text' | 'email'>().notNull(),
   status: text('status').$type<'pending' | 'received'>().notNull().default('pending'),
+  /**
+   * Whether a real send was CONFIRMED (1) vs the row existing only because the
+   * link was previewed (0). The token is minted + tracked at PREVIEW so a copied
+   * link resolves and the answer poll watches it, but the "Waiting on…" pending
+   * badge only shows once this flips to 1 on a confirmed send.
+   */
+  sent: integer('sent').notNull().default(0),
   /** epoch ms the request was created / the composer was opened */
   sentAt: integer('sent_at').notNull(),
   /** epoch ms the link/token stops being valid (~60 days out) */

@@ -103,7 +103,12 @@ export default function PersonDetail() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
   const { value: person, loading: personLoading } = usePersonStatus(id);
-  const pendingRequests = useInfoRequestsForPerson(id).filter((r) => r.status === 'pending');
+  // The "Waiting on…" badge hinges on a CONFIRMED send (`sent`), not on preview:
+  // a link that was previewed (token minted, poll watching) but never sent must
+  // not read as pending. Answered rows (`status: 'received'`) still clear it.
+  const pendingRequests = useInfoRequestsForPerson(id).filter(
+    (r) => r.status === 'pending' && r.sent,
+  );
   const displayName = useDisplayName();
   const { reachOut, reachOutCompose, dialog } = useReachOut(person);
   // The Assistant launcher: single-contact request for this person (the user

@@ -128,6 +128,20 @@ export function createSchema(): void {
   // Calendar meet-up event description/notes (nullable). Same backfill story as
   // location/title: pre-existing rows gain a description on the next calendar re-scan.
   ensureColumn('touchpoints', 'description', 'TEXT');
+  // Confirmed-send flag on info requests (net-new for mint-on-preview). Rows are
+  // now created at PREVIEW time so a copied friend-update link resolves
+  // immediately and the answer poll watches the token; this column stays 0 until
+  // a real send is confirmed, and only then does the "Waiting on…" pending badge
+  // show. Older installs only ever wrote rows on a confirmed send under the old
+  // flow, so backfill existing rows to 1 (right after the column is added) to
+  // preserve their badge; new preview-minted rows default to 0.
+  const infoRequestsHadSent = expoDb
+    .getAllSync<{ name: string }>(`PRAGMA table_info(info_requests)`)
+    .some((col) => col.name === 'sent');
+  ensureColumn('info_requests', 'sent', 'INTEGER NOT NULL DEFAULT 0');
+  if (!infoRequestsHadSent) {
+    expoDb.execSync('UPDATE info_requests SET sent = 1');
+  }
 }
 
 /** Drop every table so the next schema + seed pass behaves like a fresh install. */

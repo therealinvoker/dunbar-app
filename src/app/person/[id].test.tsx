@@ -146,6 +146,9 @@ const makeInfoRequest = (overrides: Partial<InfoRequest> = {}): InfoRequest => (
   fields: ['mailing_address'],
   medium: 'text',
   status: 'pending',
+  // Defaults to a CONFIRMED-sent request (the common badge case). A
+  // preview-minted-but-unsent row is exercised explicitly with `sent: false`.
+  sent: true,
   sentAt: Date.now(),
   expiresAt: Date.now() + 1_000_000,
   ...overrides,
@@ -748,11 +751,21 @@ describe('PersonDetail pending info-request status line', () => {
   });
 
   it('should show "Waiting on mailing address — request sent" when a request is outstanding', () => {
-    mockInfoRequests = [makeInfoRequest({ status: 'pending', fields: ['mailing_address'] })];
+    mockInfoRequests = [makeInfoRequest({ status: 'pending', sent: true, fields: ['mailing_address'] })];
 
     const tree = render();
 
     expect(hasText(tree, 'Waiting on mailing address — request sent')).toBe(true);
+  });
+
+  it('should NOT show a "Waiting on…" indicator for a preview-minted request that was never sent', () => {
+    // The link was previewed (token minted, link live, poll watching) but the
+    // user never tapped Send — so the pending badge must stay hidden.
+    mockInfoRequests = [makeInfoRequest({ status: 'pending', sent: false, fields: ['mailing_address'] })];
+
+    const tree = render();
+
+    expect(hasText(tree, 'Waiting on')).toBe(false);
   });
 
   it('should clear the "Waiting on…" indicator once the request has been answered (received)', () => {

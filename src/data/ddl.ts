@@ -113,6 +113,7 @@ CREATE TABLE IF NOT EXISTS info_requests (
   fields_json TEXT NOT NULL,
   medium TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'pending',
+  sent INTEGER NOT NULL DEFAULT 0,
   sent_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL,
   received_at INTEGER,

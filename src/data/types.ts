@@ -31,6 +31,12 @@ export type InfoRequest = {
   fields: InfoField[];
   medium: 'text' | 'email';
   status: 'pending' | 'received';
+  /**
+   * Whether a real send was CONFIRMED. A preview-minted row (link generated but
+   * never sent) stays `false`: its token is live and the poll still watches it,
+   * but the "Waiting on…" pending badge only renders when this is `true`.
+   */
+  sent: boolean;
   sentAt: number;
   expiresAt: number;
   receivedAt?: number;

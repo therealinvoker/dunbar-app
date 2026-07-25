@@ -1059,6 +1059,7 @@ function rowToInfoRequest(row: schema.InfoRequestRow): InfoRequest {
     fields,
     medium: row.medium,
     status: row.status,
+    sent: !!row.sent,
     sentAt: row.sentAt,
     expiresAt: row.expiresAt,
     receivedAt: row.receivedAt ?? undefined,
@@ -1073,6 +1074,13 @@ export type CreateInfoRequestInput = {
   fields: InfoField[];
   medium: 'text' | 'email';
   expiresAt: number;
+  /**
+   * Whether the row is being tracked for a CONFIRMED send (`true`) or only
+   * because the link was previewed (`false`, the default). A preview-minted row
+   * is polled for answers just the same, but stays out of the "Waiting on…"
+   * pending badge until {@link markInfoRequestSent} flips it on a real send.
+   */
+  sent?: boolean;
 };
 
 /**
@@ -1091,9 +1099,25 @@ export async function createInfoRequest(input: CreateInfoRequestInput): Promise<
       fieldsJson: JSON.stringify(input.fields),
       medium: input.medium,
       status: 'pending',
+      sent: input.sent ? 1 : 0,
       sentAt: now,
       expiresAt: input.expiresAt,
     })
+    .run();
+  bumpVersion();
+}
+
+/**
+ * Flip a preview-minted request to CONFIRMED-sent once the user actually sends
+ * it, so the "Waiting on…" pending badge appears. Keyed by token so it pairs
+ * with the same token reused across preview → send (no new row, no re-mint).
+ * Idempotent: re-marking an already-sent row is a harmless no-op write.
+ */
+export async function markInfoRequestSent(token: string): Promise<void> {
+  if (!db) return;
+  db.update(schema.infoRequests)
+    .set({ sent: 1 })
+    .where(eq(schema.infoRequests.token, token))
     .run();
   bumpVersion();
 }

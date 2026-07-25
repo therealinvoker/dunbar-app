@@ -17,11 +17,13 @@ jest.mock('expo-router', () => ({
   useRouter: () => ({ back: jest.fn() }),
 }));
 
-// The local tracking row is the thing under test: it must only be written once a
-// send is actually confirmed.
+// The local tracking row is now written at PREVIEW time (mint-on-preview), and a
+// separate `markInfoRequestSent` flips it to sent-confirmed. Both are under test.
 const mockCreateInfoRequest = jest.fn();
+const mockMarkInfoRequestSent = jest.fn();
 jest.mock('@/data/repository', () => ({
   createInfoRequest: (...args: unknown[]) => mockCreateInfoRequest(...args),
+  markInfoRequestSent: (...args: unknown[]) => mockMarkInfoRequestSent(...args),
 }));
 
 const mockMint = jest.fn();
@@ -106,15 +108,18 @@ const previewButton = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance 
 beforeEach(() => {
   mockPeople = [mockPerson];
   mockCreateInfoRequest.mockReset().mockResolvedValue(undefined);
+  mockMarkInfoRequestSent.mockReset().mockResolvedValue(undefined);
   mockMint.mockReset().mockResolvedValue(undefined);
   mockSmsAvailable.mockReset().mockResolvedValue(true);
   mockSendSMS.mockReset().mockResolvedValue({ result: 'sent' });
   mockComposeEmail.mockReset().mockResolvedValue({ outcome: 'sent', client: 'apple' });
 });
 
-describe('RequestInfo send-gated tracking', () => {
-  it('should record + mint the request only after a text is actually sent', async () => {
-    mockSendSMS.mockResolvedValue({ result: 'sent' });
+describe('RequestInfo mint-on-preview', () => {
+  it('should mint + track the token at preview even when the user never confirms a send', async () => {
+    // Composer opened but cancelled: the whole point is the link is live to copy,
+    // so the token must still be minted + tracked — just NOT flipped to sent.
+    mockSendSMS.mockResolvedValue({ result: 'cancelled' });
     const tree = render();
 
     await act(async () => {
@@ -126,23 +131,12 @@ describe('RequestInfo send-gated tracking', () => {
     const reqArgs = mockCreateInfoRequest.mock.calls[0][0];
     expect(reqArgs.personId).toBe('p1');
     expect(reqArgs.medium).toBe('text');
+    expect(reqArgs.sent).toBe(false);
     expect(mockMint).toHaveBeenCalledTimes(1);
+    expect(mockMarkInfoRequestSent).not.toHaveBeenCalled();
   });
 
-  it('should NOT record or mint a request when the composer is cancelled', async () => {
-    mockSendSMS.mockResolvedValue({ result: 'cancelled' });
-    const tree = render();
-
-    await act(async () => {
-      await previewButton(tree).props.onPress();
-    });
-
-    expect(mockSendSMS).toHaveBeenCalledTimes(1);
-    expect(mockCreateInfoRequest).not.toHaveBeenCalled();
-    expect(mockMint).not.toHaveBeenCalled();
-  });
-
-  it('should NOT record or mint a request when the SMS composer fails to open', async () => {
+  it('should mint at preview but leave the request unsent when the SMS composer throws', async () => {
     mockSendSMS.mockRejectedValue(new Error('composer unavailable'));
     const tree = render();
 
@@ -150,8 +144,60 @@ describe('RequestInfo send-gated tracking', () => {
       await previewButton(tree).props.onPress();
     });
 
+    expect(mockCreateInfoRequest).toHaveBeenCalledTimes(1);
+    expect(mockMint).toHaveBeenCalledTimes(1);
+    expect(mockMarkInfoRequestSent).not.toHaveBeenCalled();
+  });
+
+  it('should flip the tracked request to sent once a text is actually sent', async () => {
+    mockSendSMS.mockResolvedValue({ result: 'sent' });
+    const tree = render();
+
+    await act(async () => {
+      await previewButton(tree).props.onPress();
+    });
+
+    expect(mockSendSMS).toHaveBeenCalledTimes(1);
+    expect(mockCreateInfoRequest).toHaveBeenCalledTimes(1);
+    const mintedToken = mockCreateInfoRequest.mock.calls[0][0].token;
+    expect(mockMint).toHaveBeenCalledTimes(1);
+    expect(mockMarkInfoRequestSent).toHaveBeenCalledTimes(1);
+    // The SAME token is flipped — the send reuses the preview-minted token.
+    expect(mockMarkInfoRequestSent).toHaveBeenCalledWith(mintedToken);
+  });
+
+  it('should reuse the preview-minted token for the send rather than minting a second one', async () => {
+    // The composer is prepared (mint) and sent within one run: the send must
+    // reuse the token minted at preview — exactly one mint + one local row, and
+    // the flip-to-sent keys off that same token (never a fresh mint on send).
+    mockSendSMS.mockResolvedValue({ result: 'sent' });
+    const tree = render();
+
+    await act(async () => {
+      await previewButton(tree).props.onPress();
+    });
+
+    expect(mockCreateInfoRequest).toHaveBeenCalledTimes(1);
+    expect(mockMint).toHaveBeenCalledTimes(1);
+    const mintedToken = mockCreateInfoRequest.mock.calls[0][0].token;
+    const mintApiToken = mockMint.mock.calls[0][0].token;
+    expect(mintApiToken).toBe(mintedToken);
+    expect(mockMarkInfoRequestSent).toHaveBeenCalledTimes(1);
+    expect(mockMarkInfoRequestSent).toHaveBeenCalledWith(mintedToken);
+  });
+
+  it('should NOT mint when the SMS composer is unavailable (Simulator)', async () => {
+    mockSmsAvailable.mockResolvedValue(false);
+    const tree = render();
+
+    await act(async () => {
+      await previewButton(tree).props.onPress();
+    });
+
+    expect(mockSendSMS).not.toHaveBeenCalled();
     expect(mockCreateInfoRequest).not.toHaveBeenCalled();
     expect(mockMint).not.toHaveBeenCalled();
+    expect(mockMarkInfoRequestSent).not.toHaveBeenCalled();
   });
 });
 
@@ -173,7 +219,7 @@ describe('RequestInfo preview gating (single contact)', () => {
     expect(button.props.disabled).toBe(false);
   });
 
-  it('should open the composer when previewing a contact whose info we already have', async () => {
+  it('should mint at preview when previewing a contact whose info we already have', async () => {
     mockPeople = [fullyKnownPerson];
     mockSendSMS.mockResolvedValue({ result: 'sent' });
     const tree = render();
@@ -184,5 +230,7 @@ describe('RequestInfo preview gating (single contact)', () => {
 
     expect(mockSendSMS).toHaveBeenCalledTimes(1);
     expect(mockCreateInfoRequest).toHaveBeenCalledTimes(1);
+    expect(mockMint).toHaveBeenCalledTimes(1);
+    expect(mockMarkInfoRequestSent).toHaveBeenCalledTimes(1);
   });
 });

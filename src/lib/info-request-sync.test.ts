@@ -15,6 +15,18 @@ jest.mock('@/lib/config', () => ({
   MINT_API_SECRET: 'test-secret',
   isFriendUpdateBackendConfigured: () => mockBackendConfigured,
 }));
+// Repository functions the poll uses. Mocked so we can feed it a preview-minted
+// (unsent) pending row and assert the answer round-trip still applies.
+const mockGetSetting = jest.fn();
+const mockSetSetting = jest.fn();
+const mockListInfoRequests = jest.fn();
+const mockApplyInfoRequestAnswer = jest.fn();
+jest.mock('@/data/repository', () => ({
+  getSetting: (...args: unknown[]) => mockGetSetting(...args),
+  setSetting: (...args: unknown[]) => mockSetSetting(...args),
+  listInfoRequests: (...args: unknown[]) => mockListInfoRequests(...args),
+  applyInfoRequestAnswer: (...args: unknown[]) => mockApplyInfoRequestAnswer(...args),
+}));
 
 import {
   INFO_REQUESTS_PULL_THROTTLE_MS,
@@ -152,5 +164,52 @@ describe('mintInfoRequest payload (backend configured)', () => {
     const body = JSON.parse(String(init.body)) as Record<string, unknown>;
 
     expect('test' in body).toBe(false);
+  });
+});
+
+describe('pullInfoRequestAnswers picks up preview-minted (unsent) requests', () => {
+  beforeEach(() => {
+    mockBackendConfigured = true;
+    mockFetch.mockReset();
+    mockGetSetting.mockReset().mockResolvedValue(undefined);
+    mockSetSetting.mockReset().mockResolvedValue(undefined);
+    mockListInfoRequests.mockReset().mockResolvedValue([]);
+    mockApplyInfoRequestAnswer.mockReset().mockResolvedValue(undefined);
+  });
+
+  afterAll(() => {
+    mockBackendConfigured = false;
+  });
+
+  it('should apply the answer for a pending request even when it was never sent (sent:false)', async () => {
+    // A preview-minted row: link is live + tracked, but the user never tapped
+    // Send, so `sent` is false. The poll must still watch it (it selects purely
+    // by status:'pending') and flow the friend's answer back.
+    mockListInfoRequests.mockResolvedValue([
+      {
+        id: 'ir1',
+        personId: 'p1',
+        token: 'tok_preview',
+        fields: ['birthday'],
+        medium: 'text',
+        status: 'pending',
+        sent: false,
+        sentAt: 1,
+        expiresAt: 2,
+      },
+    ]);
+    mockFetch.mockImplementation((url: string) =>
+      String(url).endsWith('/answer')
+        ? Promise.resolve({
+            ok: true,
+            json: async () => ({ status: 'received', answers: { birthday: { month: 1, day: 2 } } }),
+          })
+        : Promise.resolve({ ok: true }),
+    );
+
+    await pullInfoRequestAnswers();
+
+    expect(mockListInfoRequests).toHaveBeenCalledWith({ status: 'pending' });
+    expect(mockApplyInfoRequestAnswer).toHaveBeenCalledWith('ir1', { birthday: { month: 1, day: 2 } });
   });
 });
