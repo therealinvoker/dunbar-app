@@ -1,0 +1,253 @@
+import type { BirthdayValue } from '@/data/types';
+
+/**
+ * Desktop-facing WRITE bridge logic (pure + orchestration; no `window`, no React).
+ *
+ * The Electron desktop shell runs an in-app MCP server (in its plain-Node main process). Its
+ * `create_friend` / `update_friend` MCP tools cannot touch the database directly — main is the
+ * single sql.js owner and the real normalization (phone → E.164, email normalization, name →
+ * initials, birthday reschedule) lives in this TypeScript app. So the shell forwards each write
+ * INTO the embedded app view (via `webContents.executeJavaScript` against the `window.__dunbar*`
+ * hooks registered by {@link file://./../components/DesktopWriteBridge.tsx}), which calls the real
+ * repository functions here. This mirrors the read-side `__dunbarImportCsv` / `__dunbarSyncDevices`
+ * bridges.
+ *
+ * SEMANTICS — FILL-EMPTY-ONLY: on `update_friend`, a field is written only when the person's
+ * current value is empty, UNLESS the caller passes `overwrite: true`. This makes an assistant-driven
+ * write safe by default (it can enrich a sparse contact but never silently clobbers data the user
+ * already has). `create_friend` has nothing to overwrite, so every provided field is applied.
+ *
+ * TESTABILITY: all repository access is injected via {@link WriteRepo}, so the decision logic can be
+ * unit-tested with fakes and no database. The `window` registration stays thin (the React component).
+ */
+
+/** Birthday as accepted over the bridge — `year` optional (defaults to null, an unknown year). */
+export type BirthdayInput = { month: number; day: number; year?: number | null };
+
+export type CreateFriendInput = {
+  name: string;
+  phone?: string;
+  email?: string;
+  mailingAddress?: string;
+  birthday?: BirthdayInput;
+  note?: string;
+  circle?: string;
+};
+
+export type UpdateFriendInput = {
+  id: string;
+  phone?: string;
+  email?: string;
+  mailingAddress?: string;
+  birthday?: BirthdayInput;
+  note?: string;
+  /** When true, overwrite fields that already have a non-empty value (default: fill-empty-only). */
+  overwrite?: boolean;
+};
+
+/** The subset of a person the fill-empty gate inspects (note maps to the freeform `contactNote`). */
+export type PersonFieldState = {
+  phone?: string | null;
+  email?: string | null;
+  mailingAddress?: string | null;
+  contactNote?: string | null;
+  birthday?: BirthdayValue | null;
+};
+
+/** Repository surface this bridge composes — injected so the logic is unit-testable without a DB. */
+export type WriteRepo = {
+  getPerson: (id: string) => Promise<PersonFieldState | undefined>;
+  createManualPerson: (input: {
+    name: string;
+    phone?: string;
+    email?: string;
+    circle?: string;
+  }) => Promise<string | undefined>;
+  setContactDetail: (id: string, field: 'phone' | 'email', value: string) => Promise<void>;
+  setMailingAddress: (id: string, value: string) => Promise<void>;
+  setBirthday: (id: string, value: BirthdayValue | null) => Promise<void>;
+  setNote: (id: string, note: string) => Promise<void>;
+};
+
+/** Fields the bridge can write, in a stable order used for summaries. */
+export type WritableField = 'phone' | 'email' | 'mailingAddress' | 'birthday' | 'note';
+
+export type FieldOutcome = {
+  field: WritableField;
+  /** applied = written; skipped = already had a value (fill-empty-only); invalid = bad value ignored. */
+  status: 'applied' | 'skipped' | 'invalid';
+  reason?: string;
+};
+
+export type CreateFriendResult = {
+  ok: true;
+  id: string;
+  name: string;
+  fields: FieldOutcome[];
+};
+
+export type UpdateFriendResult = {
+  ok: true;
+  id: string;
+  fields: FieldOutcome[];
+};
+
+export type WriteError = { ok: false; error: string };
+
+// ── validation helpers (pure) ──────────────────────────────────────────────────────────────────
+
+/** Trim a possibly-undefined string; returns '' for nullish/blank. */
+function clean(value: string | undefined | null): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+/**
+ * Validate a birthday payload. Returns the normalized {@link BirthdayValue} (with `year` coerced to
+ * a finite integer or null) when month/day are in range, else `null` (caller marks the field
+ * invalid). Mirrors the range check in `repository.infoAnswerUpdates`.
+ */
+export function normalizeBirthday(input: BirthdayInput | undefined): BirthdayValue | null {
+  if (!input || typeof input !== 'object') return null;
+  const { month, day, year } = input;
+  const monthOk = Number.isInteger(month) && month >= 1 && month <= 12;
+  const dayOk = Number.isInteger(day) && day >= 1 && day <= 31;
+  if (!monthOk || !dayOk) return null;
+  const y = Number.isInteger(year) ? (year as number) : null;
+  return { month, day, year: y };
+}
+
+/** True when a stored field value counts as "empty" for the fill-empty-only gate. */
+function isEmptyValue(value: string | null | undefined): boolean {
+  return clean(value) === '';
+}
+
+// ── orchestration ───────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Create a new friend. Name is required; phone/email/circle flow through `createManualPerson` (which
+ * normalizes phone → E.164 and email, and derives initials). The remaining fields (mailing address,
+ * birthday, note) are applied via the field setters afterward — the row is brand-new, so there is
+ * nothing to overwrite and every provided, valid field is written.
+ */
+export async function createFriend(
+  input: CreateFriendInput,
+  repo: WriteRepo,
+): Promise<CreateFriendResult | WriteError> {
+  const name = clean(input.name);
+  if (!name) return { ok: false, error: 'name is required' };
+
+  const phone = clean(input.phone);
+  const email = clean(input.email);
+  const id = await repo.createManualPerson({
+    name,
+    phone: phone || undefined,
+    email: email || undefined,
+    circle: clean(input.circle) || undefined,
+  });
+  if (!id) return { ok: false, error: 'failed to create person (no database)' };
+
+  const fields: FieldOutcome[] = [];
+  if (phone) fields.push({ field: 'phone', status: 'applied' });
+  if (email) fields.push({ field: 'email', status: 'applied' });
+
+  const mailingAddress = clean(input.mailingAddress);
+  if (mailingAddress) {
+    await repo.setMailingAddress(id, mailingAddress);
+    fields.push({ field: 'mailingAddress', status: 'applied' });
+  }
+
+  if (input.birthday !== undefined) {
+    const bday = normalizeBirthday(input.birthday);
+    if (bday) {
+      await repo.setBirthday(id, bday);
+      fields.push({ field: 'birthday', status: 'applied' });
+    } else {
+      fields.push({ field: 'birthday', status: 'invalid', reason: 'month must be 1-12 and day 1-31' });
+    }
+  }
+
+  const note = clean(input.note);
+  if (note) {
+    await repo.setNote(id, note);
+    fields.push({ field: 'note', status: 'applied' });
+  }
+
+  return { ok: true, id, name, fields };
+}
+
+/**
+ * Update an existing friend, FILL-EMPTY-ONLY. For each provided field, the person's current value is
+ * read first; the field is written only when that value is empty OR `overwrite === true`, otherwise
+ * it is skipped. Returns a per-field applied/skipped/invalid summary. A missing id → a clear error.
+ */
+export async function updateFriend(
+  input: UpdateFriendInput,
+  repo: WriteRepo,
+): Promise<UpdateFriendResult | WriteError> {
+  const id = clean(input.id);
+  if (!id) return { ok: false, error: 'id is required' };
+
+  const current = await repo.getPerson(id);
+  if (!current) return { ok: false, error: `no person found with id "${id}"` };
+
+  const overwrite = input.overwrite === true;
+  const fields: FieldOutcome[] = [];
+
+  const applyContact = async (field: 'phone' | 'email', raw: string | undefined) => {
+    const value = clean(raw);
+    if (!value) return;
+    if (!overwrite && !isEmptyValue(current[field])) {
+      fields.push({ field, status: 'skipped', reason: 'already set (pass overwrite:true to replace)' });
+      return;
+    }
+    await repo.setContactDetail(id, field, value);
+    fields.push({ field, status: 'applied' });
+  };
+
+  await applyContact('phone', input.phone);
+  await applyContact('email', input.email);
+
+  const mailingAddress = clean(input.mailingAddress);
+  if (mailingAddress) {
+    if (!overwrite && !isEmptyValue(current.mailingAddress)) {
+      fields.push({
+        field: 'mailingAddress',
+        status: 'skipped',
+        reason: 'already set (pass overwrite:true to replace)',
+      });
+    } else {
+      await repo.setMailingAddress(id, mailingAddress);
+      fields.push({ field: 'mailingAddress', status: 'applied' });
+    }
+  }
+
+  if (input.birthday !== undefined) {
+    const bday = normalizeBirthday(input.birthday);
+    if (!bday) {
+      fields.push({ field: 'birthday', status: 'invalid', reason: 'month must be 1-12 and day 1-31' });
+    } else if (!overwrite && current.birthday != null) {
+      fields.push({
+        field: 'birthday',
+        status: 'skipped',
+        reason: 'already set (pass overwrite:true to replace)',
+      });
+    } else {
+      await repo.setBirthday(id, bday);
+      fields.push({ field: 'birthday', status: 'applied' });
+    }
+  }
+
+  const note = clean(input.note);
+  if (note) {
+    // The freeform note is stored as `contactNote` (repository.setNote); the derived rhythm `note`
+    // is NOT the gate here.
+    if (!overwrite && !isEmptyValue(current.contactNote)) {
+      fields.push({ field: 'note', status: 'skipped', reason: 'already set (pass overwrite:true to replace)' });
+    } else {
+      await repo.setNote(id, note);
+      fields.push({ field: 'note', status: 'applied' });
+    }
+  }
+
+  return { ok: true, id, fields };
+}

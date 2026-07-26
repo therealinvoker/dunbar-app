@@ -1,0 +1,226 @@
+import {
+  createFriend,
+  normalizeBirthday,
+  updateFriend,
+  type PersonFieldState,
+  type WriteRepo,
+} from './desktop-write-bridge';
+
+type Call = { fn: string; args: unknown[] };
+
+/**
+ * Build a fake {@link WriteRepo} that records every call and returns a fixed person for `getPerson`.
+ * `createManualPerson` yields a stable id so tests can assert the follow-up setter calls.
+ */
+function makeRepo(current?: PersonFieldState): { repo: WriteRepo; calls: Call[] } {
+  const calls: Call[] = [];
+  const repo: WriteRepo = {
+    getPerson: async (id) => {
+      calls.push({ fn: 'getPerson', args: [id] });
+      return current;
+    },
+    createManualPerson: async (input) => {
+      calls.push({ fn: 'createManualPerson', args: [input] });
+      return 'new_id';
+    },
+    setContactDetail: async (id, field, value) => {
+      calls.push({ fn: 'setContactDetail', args: [id, field, value] });
+    },
+    setMailingAddress: async (id, value) => {
+      calls.push({ fn: 'setMailingAddress', args: [id, value] });
+    },
+    setBirthday: async (id, value) => {
+      calls.push({ fn: 'setBirthday', args: [id, value] });
+    },
+    setNote: async (id, note) => {
+      calls.push({ fn: 'setNote', args: [id, note] });
+    },
+  };
+  return { repo, calls };
+}
+
+describe('normalizeBirthday', () => {
+  it('should accept an in-range month/day and default a missing year to null', () => {
+    const result = normalizeBirthday({ month: 3, day: 14 });
+
+    expect(result).toEqual({ month: 3, day: 14, year: null });
+  });
+
+  it('should keep a provided integer year', () => {
+    const result = normalizeBirthday({ month: 12, day: 25, year: 1990 });
+
+    expect(result).toEqual({ month: 12, day: 25, year: 1990 });
+  });
+
+  it('should reject an out-of-range month or day', () => {
+    const badMonth = normalizeBirthday({ month: 13, day: 1 });
+    const badDay = normalizeBirthday({ month: 1, day: 40 });
+
+    expect(badMonth).toBeNull();
+    expect(badDay).toBeNull();
+  });
+
+  it('should reject a missing/undefined payload', () => {
+    const result = normalizeBirthday(undefined);
+
+    expect(result).toBeNull();
+  });
+});
+
+describe('createFriend', () => {
+  it('should require a non-empty name', async () => {
+    const { repo, calls } = makeRepo();
+
+    const result = await createFriend({ name: '   ' }, repo);
+
+    expect(result).toEqual({ ok: false, error: 'name is required' });
+    expect(calls).toHaveLength(0);
+  });
+
+  it('should create the person and apply every provided field', async () => {
+    const { repo, calls } = makeRepo();
+
+    const result = await createFriend(
+      {
+        name: 'Ada Lovelace',
+        phone: '415-555-0100',
+        email: 'ada@example.com',
+        mailingAddress: '1 Analytical Way',
+        birthday: { month: 12, day: 10, year: 1815 },
+        note: 'met at the symposium',
+        circle: 'network',
+      },
+      repo,
+    );
+
+    expect(result).toEqual({
+      ok: true,
+      id: 'new_id',
+      name: 'Ada Lovelace',
+      fields: [
+        { field: 'phone', status: 'applied' },
+        { field: 'email', status: 'applied' },
+        { field: 'mailingAddress', status: 'applied' },
+        { field: 'birthday', status: 'applied' },
+        { field: 'note', status: 'applied' },
+      ],
+    });
+    const created = calls.find((c) => c.fn === 'createManualPerson');
+    expect(created?.args[0]).toEqual({
+      name: 'Ada Lovelace',
+      phone: '415-555-0100',
+      email: 'ada@example.com',
+      circle: 'network',
+    });
+  });
+
+  it('should mark an out-of-range birthday invalid but still create the person', async () => {
+    const { repo, calls } = makeRepo();
+
+    const result = await createFriend({ name: 'Grace', birthday: { month: 0, day: 0 } }, repo);
+
+    const birthdayOutcome = result.ok ? result.fields.find((f) => f.field === 'birthday') : undefined;
+    expect(birthdayOutcome?.status).toBe('invalid');
+    const setBirthdayCall = calls.find((c) => c.fn === 'setBirthday');
+    expect(setBirthdayCall).toBeUndefined();
+  });
+
+  it('should error when the repository has no database (undefined id)', async () => {
+    const { repo } = makeRepo();
+    const noDbRepo: WriteRepo = { ...repo, createManualPerson: async () => undefined };
+
+    const result = await createFriend({ name: 'Nobody' }, noDbRepo);
+
+    expect(result).toEqual({ ok: false, error: 'failed to create person (no database)' });
+  });
+});
+
+describe('updateFriend', () => {
+  it('should error when id is missing', async () => {
+    const { repo, calls } = makeRepo();
+
+    const result = await updateFriend({ id: '  ' }, repo);
+
+    expect(result).toEqual({ ok: false, error: 'id is required' });
+    expect(calls).toHaveLength(0);
+  });
+
+  it('should error when the person is not found', async () => {
+    const { repo } = makeRepo(undefined);
+
+    const result = await updateFriend({ id: 'ghost', phone: '5551234' }, repo);
+
+    expect(result).toEqual({ ok: false, error: 'no person found with id "ghost"' });
+  });
+
+  it('should fill an empty field but skip one that already has a value', async () => {
+    const { repo, calls } = makeRepo({ phone: '+14155550100', email: null });
+
+    const result = await updateFriend({ id: 'p1', phone: '999', email: 'new@example.com' }, repo);
+
+    const outcomes = result.ok ? result.fields : [];
+    expect(outcomes).toEqual([
+      { field: 'phone', status: 'skipped', reason: 'already set (pass overwrite:true to replace)' },
+      { field: 'email', status: 'applied' },
+    ]);
+    const contactCalls = calls.filter((c) => c.fn === 'setContactDetail');
+    expect(contactCalls).toEqual([{ fn: 'setContactDetail', args: ['p1', 'email', 'new@example.com'] }]);
+  });
+
+  it('should overwrite an already-set field when overwrite is true', async () => {
+    const { repo, calls } = makeRepo({ phone: '+14155550100' });
+
+    const result = await updateFriend({ id: 'p1', phone: '650-555-0111', overwrite: true }, repo);
+
+    const phoneOutcome = result.ok ? result.fields.find((f) => f.field === 'phone') : undefined;
+    expect(phoneOutcome).toEqual({ field: 'phone', status: 'applied' });
+    const contactCall = calls.find((c) => c.fn === 'setContactDetail');
+    expect(contactCall?.args).toEqual(['p1', 'phone', '650-555-0111']);
+  });
+
+  it('should treat a whitespace-only stored value as empty and fill it', async () => {
+    const { repo } = makeRepo({ mailingAddress: '   ' });
+
+    const result = await updateFriend({ id: 'p1', mailingAddress: '5 New St' }, repo);
+
+    const outcome = result.ok ? result.fields.find((f) => f.field === 'mailingAddress') : undefined;
+    expect(outcome).toEqual({ field: 'mailingAddress', status: 'applied' });
+  });
+
+  it('should gate the note field on contactNote, not the derived rhythm note', async () => {
+    const { repo, calls } = makeRepo({ contactNote: 'existing note' });
+
+    const result = await updateFriend({ id: 'p1', note: 'newer note' }, repo);
+
+    const outcome = result.ok ? result.fields.find((f) => f.field === 'note') : undefined;
+    expect(outcome?.status).toBe('skipped');
+    const noteCall = calls.find((c) => c.fn === 'setNote');
+    expect(noteCall).toBeUndefined();
+  });
+
+  it('should skip an already-set birthday and apply an empty one', async () => {
+    const { repo: repoWithBday } = makeRepo({ birthday: { month: 1, day: 1, year: null } });
+    const { repo: repoNoBday, calls: callsNoBday } = makeRepo({ birthday: null });
+
+    const skipped = await updateFriend({ id: 'p1', birthday: { month: 5, day: 5 } }, repoWithBday);
+    const applied = await updateFriend({ id: 'p2', birthday: { month: 5, day: 5 } }, repoNoBday);
+
+    const skippedOutcome = skipped.ok ? skipped.fields[0] : undefined;
+    const appliedOutcome = applied.ok ? applied.fields[0] : undefined;
+    expect(skippedOutcome?.status).toBe('skipped');
+    expect(appliedOutcome?.status).toBe('applied');
+    const bdayCall = callsNoBday.find((c) => c.fn === 'setBirthday');
+    expect(bdayCall?.args).toEqual(['p2', { month: 5, day: 5, year: null }]);
+  });
+
+  it('should ignore fields that were not provided (only read the person once)', async () => {
+    const { repo, calls } = makeRepo({ phone: null });
+
+    const result = await updateFriend({ id: 'p1' }, repo);
+
+    const outcomes = result.ok ? result.fields : [{ field: 'unexpected' }];
+    expect(outcomes).toEqual([]);
+    const getCalls = calls.filter((c) => c.fn === 'getPerson');
+    expect(getCalls).toHaveLength(1);
+  });
+});
