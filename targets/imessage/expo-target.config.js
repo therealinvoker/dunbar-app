@@ -63,4 +63,12 @@ module.exports = {
   frameworks: ['Messages', 'SwiftUI'],
   // Match the app's expo-build-properties ios.deploymentTarget (app.json).
   deploymentTarget: '16.4',
+  // The "Add to circle" mode reads the app's contact/circle snapshots and writes
+  // pending ops through the shared App Group container (see src/lib/imessage-
+  // bridge.ts) — as the header note above anticipated. This requires assigning
+  // `group.com.dunbarapp.mobile` to the `com.dunbarapp.mobile.imessage` App ID in
+  // the Apple developer portal and regenerating EAS credentials.
+  entitlements: {
+    'com.apple.security.application-groups': ['group.com.dunbarapp.mobile'],
+  },
 };
