@@ -4,14 +4,16 @@ import UIKit
 
 /// Host controller for the Dunbar iMessage app (Messages "+" drawer → "Dunbar").
 ///
-/// v1 is intentionally tiny and identity-free: it presents the Conversation
-/// Starter picker (a SwiftUI view) and, on tap, inserts the chosen starter as
-/// plain, editable text into the current message via
-/// `activeConversation.insertText(_:)`. It does NOT auto-send, mint links, read
-/// the recipient, or touch any backend — so there is no network and nothing to
-/// clean up between conversations.
+/// It presents `DunbarRootView`, a SwiftUI view with a segmented mode toggle over
+/// two modes that share this host:
+///  - "Starters": the identity-free Conversation Starter picker — on tap it
+///    inserts the chosen starter as plain, editable text via
+///    `activeConversation.insertText(_:)` (no auto-send, no links, no backend).
+///  - "Add to circle": the sender picks a contact (or types a new name) and a
+///    circle; the choice is queued in the shared App Group container and applied
+///    by the app on its next foreground. Still no network.
 class MessagesViewController: MSMessagesAppViewController {
-    private var hosting: UIHostingController<ConversationStartersView>?
+    private var hosting: UIHostingController<DunbarRootView>?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -20,7 +22,7 @@ class MessagesViewController: MSMessagesAppViewController {
 
     override func willBecomeActive(with conversation: MSConversation) {
         super.willBecomeActive(with: conversation)
-        // The starter list needs room — open expanded when we start compact.
+        // The list/pickers need room — open expanded when we start compact.
         if presentationStyle == .compact {
             requestPresentationStyle(.expanded)
         }
@@ -28,9 +30,16 @@ class MessagesViewController: MSMessagesAppViewController {
 
     private func embedPicker() {
         let library = StarterLibrary.load()
-        let root = ConversationStartersView(library: library) { [weak self] text in
-            self?.insert(text)
-        }
+        let root = DunbarRootView(
+            library: library,
+            onSelectStarter: { [weak self] text in
+                self?.insert(text)
+            },
+            requestExpanded: { [weak self] in
+                guard let self, self.presentationStyle == .compact else { return }
+                self.requestPresentationStyle(.expanded)
+            }
+        )
 
         let controller = UIHostingController(rootView: root)
         addChild(controller)
