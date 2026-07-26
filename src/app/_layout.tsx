@@ -29,6 +29,11 @@ import { runBirthdayBackfill } from '@/lib/birthday-backfill';
 import { primeBirthdayNotifications } from '@/lib/birthday-notifications';
 import { resumeCalendarImport } from '@/lib/calendar-sync';
 import { syncNewContacts } from '@/lib/contact-snapshot';
+import {
+  drainPendingImessageCircleOps,
+  writeImessageCircles,
+  writeImessageContacts,
+} from '@/lib/imessage-bridge';
 import { pullInfoRequestAnswers } from '@/lib/info-request-sync';
 import { syncDailyNudgeFromSettings } from '@/lib/notifications';
 import {
@@ -119,6 +124,13 @@ export default function RootLayout() {
         // silent no-op until the backend secret is configured (feature ships
         // dormant); swallow errors like the contacts sync above.
         void pullInfoRequestAnswers();
+        // Refresh the iMessage extension's App Group snapshots (contacts +
+        // circles) and drain any "Add to circle" choices the sender queued from
+        // inside Messages, applying them match-or-create. Best-effort + native-
+        // only (no-op on web); each fn swallows its own errors.
+        void writeImessageContacts();
+        void writeImessageCircles();
+        void drainPendingImessageCircleOps();
         // Reschedule the in-scope birthday reminders each foreground so the
         // window advances and reflects any newly-added/edited birthdays. Because
         // birthday reminders now default ON, this also requests notification

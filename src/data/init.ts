@@ -17,6 +17,7 @@ import { loadUserContactIdSync } from '@/hooks/use-linked-contact';
 import { loadCircleThemeSync, loadThemePrefSync } from '@/hooks/use-theme';
 import { loadUserDisplayNameSync } from '@/hooks/use-user-display-name';
 import { loadUserProfileSync } from '@/hooks/use-user-profile';
+import { clearImessageCircles, clearImessageContacts } from '@/lib/imessage-bridge';
 
 let initialized = false;
 
@@ -95,6 +96,10 @@ export function initDatabaseSync(): void {
  */
 export function resetDatabaseSync(): void {
   dropAllTables();
+  // Clear the App Group snapshots so a wiped install doesn't leave a stale
+  // contact/circle list in the iMessage extension. Best-effort + native-only.
+  clearImessageContacts();
+  clearImessageCircles();
   createSchema();
   seedCirclesIfNeeded();
   ensureIntakeCircle();
