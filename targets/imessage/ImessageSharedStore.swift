@@ -23,10 +23,17 @@ struct ImessageCircle: Decodable, Identifiable {
 /// One "add to circle" op the extension appends for the app to apply on its next
 /// foreground. `personId` present = an existing Dunbar person; `newName` present
 /// = a name the sender typed (applied match-or-create app-side).
+///
+/// `newCircleLabel` present = the sender chose "New circle" and typed a label
+/// instead of picking an existing one. In that case `circleKey` is left empty
+/// (`""`) and the app resolves the label to a circle key (reuse-by-label, else
+/// create) when it applies the op. For the normal pick-existing path
+/// `newCircleLabel` is nil and `circleKey` carries the chosen circle's key.
 struct CircleOp: Codable {
     let personId: String?
     let newName: String?
     let circleKey: String
+    let newCircleLabel: String?
     let at: Double
 }
 

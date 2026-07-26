@@ -1,6 +1,6 @@
 /// <reference types="jest" />
 import type { Person } from '@/data/types';
-import type { CircleDef } from '@/lib/circles';
+import { CIRCLE_COLOR_PRESETS, type CircleDef } from '@/lib/circles';
 
 // The bridge imports the repository + circles gateway (and thus the SQLite db)
 // and expo-file-system at load time; stub them so the pure logic + op routing
@@ -15,8 +15,12 @@ jest.mock('@/data/repository', () => ({
 }));
 
 const mockListCircles = jest.fn();
+const mockGetCirclesSync = jest.fn();
+const mockAddCircle = jest.fn();
 jest.mock('@/data/circles', () => ({
   listCircles: (...args: unknown[]) => mockListCircles(...args),
+  getCirclesSync: (...args: unknown[]) => mockGetCirclesSync(...args),
+  addCircle: (...args: unknown[]) => mockAddCircle(...args),
 }));
 
 jest.mock('expo-file-system', () => ({
@@ -229,6 +233,21 @@ describe('drainCircleOps', () => {
 
     expect(ops).toEqual([{ personId: 'p1', circleKey: 'inner', at: 0 }]);
   });
+
+  it('should accept newCircleLabel ops with an empty circleKey and still drop untargeted ones', () => {
+    const raw = JSON.stringify([
+      { personId: 'p1', newCircleLabel: 'Gym', circleKey: '', at: 5 },
+      { newName: 'Jo', newCircleLabel: 'Gym', at: 6 },
+      { newCircleLabel: 'Gym', at: 7 },
+    ]);
+
+    const ops = drainCircleOps(raw, ['inner']);
+
+    expect(ops).toEqual([
+      { personId: 'p1', newCircleLabel: 'Gym', at: 5 },
+      { newName: 'Jo', newCircleLabel: 'Gym', at: 6 },
+    ]);
+  });
 });
 
 describe('applyCircleOp', () => {
@@ -236,6 +255,8 @@ describe('applyCircleOp', () => {
     mockListPeople.mockReset().mockResolvedValue([]);
     mockSetCircle.mockReset().mockResolvedValue(undefined);
     mockCreateManualPerson.mockReset().mockResolvedValue('new-id');
+    mockGetCirclesSync.mockReset().mockReturnValue([]);
+    mockAddCircle.mockReset().mockResolvedValue('new-circle-key');
   });
 
   it('should setCircle for an existing personId op', async () => {
@@ -261,5 +282,39 @@ describe('applyCircleOp', () => {
 
     expect(mockCreateManualPerson).toHaveBeenCalledWith({ name: 'Brand New', circle: 'friends' });
     expect(mockSetCircle).not.toHaveBeenCalled();
+  });
+
+  it('should reuse an existing circle key for a newCircleLabel op matched case-insensitively', async () => {
+    mockGetCirclesSync.mockReturnValue([circle({ key: 'work', label: 'Work' })]);
+
+    await applyCircleOp({ personId: 'p1', newCircleLabel: 'work', at: 1 });
+
+    expect(mockAddCircle).not.toHaveBeenCalled();
+    expect(mockSetCircle).toHaveBeenCalledWith('p1', 'work');
+  });
+
+  it('should addCircle with defaults for a novel newCircleLabel then apply the person', async () => {
+    mockGetCirclesSync.mockReturnValue([circle({ key: 'friends', label: 'Friends' })]);
+    mockAddCircle.mockResolvedValue('circle_new');
+
+    await applyCircleOp({ newName: 'Jamie', newCircleLabel: 'Gym', at: 1 });
+
+    expect(mockAddCircle).toHaveBeenCalledWith({
+      label: 'Gym',
+      color: CIRCLE_COLOR_PRESETS[0]!.color,
+      cadenceDays: 30,
+      afterKey: 'friends',
+    });
+    expect(mockCreateManualPerson).toHaveBeenCalledWith({ name: 'Jamie', circle: 'circle_new' });
+  });
+
+  it('should skip a newCircleLabel op when the circle cannot be created', async () => {
+    mockGetCirclesSync.mockReturnValue([]);
+    mockAddCircle.mockResolvedValue(undefined);
+
+    await applyCircleOp({ personId: 'p1', newCircleLabel: 'Gym', at: 1 });
+
+    expect(mockSetCircle).not.toHaveBeenCalled();
+    expect(mockCreateManualPerson).not.toHaveBeenCalled();
   });
 });

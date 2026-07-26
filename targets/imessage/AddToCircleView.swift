@@ -32,6 +32,11 @@ struct AddToCircleView: View {
     @State private var search = ""
     @State private var newName = ""
 
+    /// Circle-picker phase: whether the inline "new circle" name field is shown,
+    /// and the label being typed there.
+    @State private var creatingCircle = false
+    @State private var newCircleName = ""
+
     var body: some View {
         Group {
             if loaded && contacts.isEmpty {
@@ -199,6 +204,8 @@ struct AddToCircleView: View {
 
             ScrollView {
                 LazyVStack(spacing: 8) {
+                    newCircleSection(for: target)
+
                     ForEach(circles) { circle in
                         Button {
                             confirm(target: target, circle: circle)
@@ -215,6 +222,8 @@ struct AddToCircleView: View {
             }
 
             Button {
+                creatingCircle = false
+                newCircleName = ""
                 phase = .pickTarget
             } label: {
                 Text("Back")
@@ -225,6 +234,85 @@ struct AddToCircleView: View {
             .padding(.horizontal, 16)
             .padding(.bottom, 16)
         }
+    }
+
+    /// A "+ New circle" affordance at the top of the circle list: a single row
+    /// that expands into a name field plus a "Create & add" confirm button. On
+    /// confirm we append a new-circle op (see `confirmNewCircle`).
+    private func newCircleSection(for target: Target) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if creatingCircle {
+                HStack(spacing: 8) {
+                    TextField("New circle name", text: $newCircleName)
+                        .textInputAutocapitalization(.words)
+                        .autocorrectionDisabled()
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(Color(.secondarySystemBackground))
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    Button {
+                        confirmNewCircle(for: target)
+                    } label: {
+                        Text("Create & add")
+                            .font(.footnote.weight(.semibold))
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 11)
+                            .background(canCreateCircle ? Color.accentColor : Color(.tertiarySystemBackground))
+                            .foregroundColor(canCreateCircle ? Color.white : Color.secondary)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canCreateCircle)
+                    .accessibilityLabel("Create circle and add \(target.name)")
+                }
+            } else {
+                Button {
+                    creatingCircle = true
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "plus.circle.fill")
+                            .foregroundColor(.accentColor)
+                        Text("New circle")
+                            .font(.callout.weight(.medium))
+                            .foregroundColor(.accentColor)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 14)
+                    .background(Color(.secondarySystemBackground))
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Create a new circle")
+            }
+        }
+        .padding(.bottom, 4)
+    }
+
+    private var canCreateCircle: Bool {
+        !newCircleName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Append a new-circle op: carry the typed label in `newCircleLabel` with an
+    /// empty `circleKey`; the app resolves it (reuse-by-label, else create) when
+    /// it applies the op. Mirrors `confirm` otherwise.
+    private func confirmNewCircle(for target: Target) {
+        let label = newCircleName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !label.isEmpty else { return }
+        let op = CircleOp(
+            personId: target.personId,
+            newName: target.personId == nil ? target.name : nil,
+            circleKey: "",
+            newCircleLabel: label,
+            at: Date().timeIntervalSince1970 * 1000
+        )
+        ImessageSharedStore.appendOp(op)
+        // Reset the inputs for the next add.
+        search = ""
+        newName = ""
+        newCircleName = ""
+        creatingCircle = false
+        phase = .done(name: target.name, circleLabel: label)
     }
 
     private func circleRow(_ circle: ImessageCircle) -> some View {
@@ -248,12 +336,15 @@ struct AddToCircleView: View {
             personId: target.personId,
             newName: target.personId == nil ? target.name : nil,
             circleKey: circle.key,
+            newCircleLabel: nil,
             at: Date().timeIntervalSince1970 * 1000
         )
         ImessageSharedStore.appendOp(op)
         // Reset the inputs for the next add.
         search = ""
         newName = ""
+        newCircleName = ""
+        creatingCircle = false
         phase = .done(name: target.name, circleLabel: circle.label)
     }
 
