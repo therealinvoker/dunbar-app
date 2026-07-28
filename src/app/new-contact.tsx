@@ -14,13 +14,17 @@ import {
   Radius,
   Spacing,
 } from '@/constants/theme';
-import { createManualPerson, setCircle as setPersonCircle } from '@/data/repository';
+import { createOrRestoreManualPerson, setCircle as setPersonCircle } from '@/data/repository';
 import { useAddedLocation } from '@/hooks/use-added-location';
 import { useContactPicker } from '@/hooks/use-contact-picker';
 import { showSuccessToast } from '@/hooks/use-success-toast';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { INTAKE_CIRCLE_KEY } from '@/lib/circles';
-import { importPickedContact, type SharedContactEntry } from '@/lib/incoming-contact';
+import {
+  importPickedContact,
+  restoredContactMessage,
+  type SharedContactEntry,
+} from '@/lib/incoming-contact';
 import { firstParam } from '@/lib/share-intent';
 
 const canPickContacts = Platform.OS === 'ios' || Platform.OS === 'android';
@@ -128,6 +132,12 @@ export default function NewContact() {
         requestAnimationFrame(() => {
           void importPickedContact(entry)
             .then((result) => {
+              // A restore is not a plain add: follow the optimistic "Added X" with
+              // a confirmation that a person the user had DELETED came back, so
+              // re-adding someone never looks like it silently did nothing.
+              if (result.restoredName) {
+                showSuccessToast(restoredContactMessage(result.restoredName));
+              }
               // Apply an explicitly-chosen ring to the resolved survivor (the
               // import path lands everyone in Network); Network is a no-op.
               if (result.personId && chosenCircle !== 'network') {
@@ -140,8 +150,10 @@ export default function NewContact() {
         });
       } else {
         // Manual entry creates a brand-new, uniquely-keyed person with no merge
-        // or rescore, so the insert is cheap — replace straight onto them.
-        const id = await createManualPerson({
+        // or rescore, so the insert is cheap — replace straight onto them. When
+        // the typed phone/email names someone the user had DELETED, this restores
+        // that person (history intact) instead of creating an empty duplicate.
+        const { id, restoredName } = await createOrRestoreManualPerson({
           name,
           phone: phone.trim() || undefined,
           email: email.trim() || undefined,
@@ -149,8 +161,9 @@ export default function NewContact() {
         });
         if (id) {
           // Confirm on the destination person screen; the root-mounted toast
-          // survives the replace navigation.
-          showSuccessToast(addedMessage);
+          // survives the replace navigation. Name the restore explicitly so the
+          // user knows their old history came back with them.
+          showSuccessToast(restoredName ? restoredContactMessage(restoredName) : addedMessage);
           // Best-effort location stamp. The contact ALREADY exists, so this never
           // gates the add — it only (optionally) shows the soft-ask and resolves
           // once the user chooses; the GPS fix itself runs in the background. Only

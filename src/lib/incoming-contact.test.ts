@@ -6,8 +6,10 @@ import {
   contactBirthdayToInput,
   contactToProfileFields,
   formatContactAddress,
+  importPickedContact,
   pickedContactToEntry,
   resolveLinkedName,
+  restoredContactMessage,
   vCardToEntry,
   vCardsToEntries,
 } from './incoming-contact';
@@ -18,6 +20,30 @@ import type { ParsedVCard } from './vcard';
 // Jest). Stub the db to the no-db path so the pure mappers can be exercised in
 // isolation. `jest.mock` is hoisted above the import above by babel.
 jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
+
+// The repository entry points `importPickedContact` orchestrates. Their own
+// behaviour (clearing a tombstone, un-hiding a person, honouring suppression on a
+// bulk import) is proven against a real SQLite in
+// `src/data/repository.explicit-add.test.ts`; here we assert the ORDER, which is
+// what makes the fix work — clearing after the insert would leave the row hidden.
+const mockCalls: string[] = [];
+const mockClearSuppression = jest.fn(async (_parts: unknown) => {
+  mockCalls.push('clearSuppressionForExplicitAdd');
+  return { clearedKeys: [] as string[], restoredName: undefined as string | undefined };
+});
+const mockBulkAddPeople = jest.fn(async (_entries: unknown) => {
+  mockCalls.push('bulkAddPeople');
+  return 1;
+});
+jest.mock('@/data/repository', () => ({
+  clearSuppressionForExplicitAdd: (parts: unknown) => mockClearSuppression(parts),
+  bulkAddPeople: (entries: unknown) => mockBulkAddPeople(entries),
+  recomputeAllScores: async () => undefined,
+  findPersonIdByContact: async () => 'survivor_1',
+}));
+
+// Analytics is fire-and-forget; keep it out of the assertions.
+jest.mock('@/lib/analytics', () => ({ captureEvent: jest.fn() }));
 
 const card = (overrides: Partial<ParsedVCard> = {}): ParsedVCard => ({
   name: '',
@@ -305,5 +331,75 @@ describe('resolveLinkedName', () => {
     const result = resolveLinkedName(pickedContact({ name: '', jobTitle: 'Engineer' }), 'Grace Hopper');
 
     expect(result).toEqual({ name: 'Grace Hopper', changed: false, notFound: false });
+  });
+});
+
+describe('restoredContactMessage', () => {
+  it('should greet by first name so it reads like the ordinary add confirmation', () => {
+    const message = restoredContactMessage('Ron Lake');
+
+    expect(message).toBe('Restored Ron and their history');
+  });
+
+  it('should handle a single-token name', () => {
+    const message = restoredContactMessage('Madonna');
+
+    expect(message).toBe('Restored Madonna and their history');
+  });
+
+  it('should fall back to nameless phrasing when there is no usable token', () => {
+    const blank = restoredContactMessage('   ');
+
+    expect(blank).toBe('Restored this contact and their history');
+  });
+});
+
+describe('importPickedContact', () => {
+  beforeEach(() => {
+    mockCalls.length = 0;
+    mockClearSuppression.mockClear();
+    mockBulkAddPeople.mockClear();
+  });
+
+  it('should clear the tombstone BEFORE creating, so the new row is never re-hidden', async () => {
+    await importPickedContact({ id: 'contact_1', name: 'Ron Lake', phone: '+16045551234' });
+
+    expect(mockCalls).toEqual(['clearSuppressionForExplicitAdd', 'bulkAddPeople']);
+  });
+
+  it('should pass the picked identity through to the suppression clear', async () => {
+    await importPickedContact({
+      id: 'contact_1',
+      name: 'Ron Lake',
+      phone: '+16045551234',
+      email: 'ron@example.com',
+    });
+
+    expect(mockClearSuppression).toHaveBeenCalledWith({
+      name: 'Ron Lake',
+      phone: '+16045551234',
+      email: 'ron@example.com',
+    });
+  });
+
+  it('should surface the restored name so the caller can confirm the restore', async () => {
+    mockClearSuppression.mockResolvedValueOnce({
+      clearedKeys: ['phone:6045551234'],
+      restoredName: 'Ron Lake',
+    });
+
+    const result = await importPickedContact({
+      id: 'contact_1',
+      name: 'Ron Lake',
+      phone: '+16045551234',
+    });
+
+    expect(result.restoredName).toBe('Ron Lake');
+  });
+
+  it('should leave the restored name undefined on an ordinary add', async () => {
+    const result = await importPickedContact({ id: 'contact_2', name: 'Fresh Face' });
+
+    expect(result.restoredName).toBeUndefined();
   });
 });

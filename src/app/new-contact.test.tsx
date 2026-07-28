@@ -27,17 +27,20 @@ jest.mock('expo-router', () => ({
 const mockCreateManual = jest.fn();
 const mockSetCircle = jest.fn();
 jest.mock('@/data/repository', () => ({
-  createManualPerson: (input: unknown) => mockCreateManual(input),
+  createOrRestoreManualPerson: (input: unknown) => mockCreateManual(input),
   setCircle: (id: string, circle: string) => mockSetCircle(id, circle),
   getSettingSync: () => null,
   setSetting: jest.fn(),
 }));
 
 // The import orchestrator (dedupe/merge/suppression) is exercised in its own
-// unit test; here we only assert the picked-save branch routes THROUGH it.
+// unit test; here we only assert the picked-save branch routes THROUGH it. The
+// restore copy is the real pure helper so the assertions below pin the actual
+// user-visible string.
 const mockImportPicked = jest.fn();
 jest.mock('@/lib/incoming-contact', () => ({
   importPickedContact: (entry: unknown) => mockImportPicked(entry),
+  restoredContactMessage: (name: string) => `Restored ${name.trim().split(/\s+/)[0]} and their history`,
 }));
 
 // Control what the native picker hands back without a live picker.
@@ -155,7 +158,7 @@ describe('NewContact', () => {
   });
 
   it('should create a manual person and close the sheet onto the new person', async () => {
-    mockCreateManual.mockResolvedValue('manual_1');
+    mockCreateManual.mockResolvedValue({ id: 'manual_1' });
     const tree = render();
 
     act(() => {
@@ -190,7 +193,7 @@ describe('NewContact', () => {
   });
 
   it('should greet by the single-token name when there is no surname', async () => {
-    mockCreateManual.mockResolvedValue('manual_2');
+    mockCreateManual.mockResolvedValue({ id: 'manual_2' });
     const tree = render();
 
     act(() => {
@@ -204,7 +207,7 @@ describe('NewContact', () => {
   });
 
   it('should NOT fire the success toast when a manual create fails to return an id', async () => {
-    mockCreateManual.mockResolvedValue(undefined);
+    mockCreateManual.mockResolvedValue({});
     const tree = render();
 
     act(() => {
@@ -308,8 +311,69 @@ describe('NewContact', () => {
     expect(mockSetCircle).not.toHaveBeenCalled();
   });
 
+  it('should confirm a RESTORE rather than a plain add when the picked contact was deleted before', async () => {
+    mockPick.mockResolvedValue(pickedEntry);
+    mockImportPicked.mockResolvedValue({
+      parsed: 1,
+      added: 1,
+      personId: 'survivor_1',
+      restoredName: 'Ron Lake',
+    });
+    const tree = render();
+
+    await act(async () => {
+      await pickButton(tree).props.onPress();
+    });
+    await act(async () => {
+      await saveButton(tree).props.onPress();
+    });
+    await act(async () => {
+      deferredTask?.();
+    });
+
+    // Re-adding someone the user had deleted must never look like it did nothing:
+    // the optimistic "Added Jane" is followed by an explicit restore confirmation.
+    expect(mockShowSuccessToast).toHaveBeenNthCalledWith(1, 'Added Jane');
+    expect(mockShowSuccessToast).toHaveBeenNthCalledWith(2, 'Restored Ron and their history');
+  });
+
+  it('should not raise a restore confirmation for an ordinary picked add', async () => {
+    mockPick.mockResolvedValue(pickedEntry);
+    mockImportPicked.mockResolvedValue({ parsed: 1, added: 1, personId: 'survivor_1' });
+    const tree = render();
+
+    await act(async () => {
+      await pickButton(tree).props.onPress();
+    });
+    await act(async () => {
+      await saveButton(tree).props.onPress();
+    });
+    await act(async () => {
+      deferredTask?.();
+    });
+
+    expect(mockShowSuccessToast).toHaveBeenCalledTimes(1);
+    expect(mockShowSuccessToast).toHaveBeenCalledWith('Added Jane');
+  });
+
+  it('should confirm a RESTORE when a manual add brings back a deleted person', async () => {
+    mockCreateManual.mockResolvedValue({ id: 'p1', restoredName: 'Ron Lake' });
+    const tree = render();
+
+    act(() => {
+      nameInput(tree).props.onChangeText('Ron Lake');
+    });
+    await act(async () => {
+      await saveButton(tree).props.onPress();
+    });
+
+    // The restored person's own row is the destination — not an empty duplicate.
+    expect(mockReplace).toHaveBeenCalledWith('/person/p1');
+    expect(mockShowSuccessToast).toHaveBeenCalledWith('Restored Ron and their history');
+  });
+
   it('should re-enable the save button after a save resolves (saving lock released)', async () => {
-    mockCreateManual.mockResolvedValue('manual_1');
+    mockCreateManual.mockResolvedValue({ id: 'manual_1' });
     const tree = render();
 
     act(() => {

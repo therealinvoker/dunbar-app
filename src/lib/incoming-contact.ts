@@ -2,7 +2,12 @@ import type { ExistingContact } from 'expo-contacts/legacy';
 import { File } from 'expo-file-system';
 import { Platform } from 'react-native';
 
-import { bulkAddPeople, findPersonIdByContact, recomputeAllScores } from '@/data/repository';
+import {
+  bulkAddPeople,
+  clearSuppressionForExplicitAdd,
+  findPersonIdByContact,
+  recomputeAllScores,
+} from '@/data/repository';
 import { captureEvent } from '@/lib/analytics';
 import { formatBirthdayInput } from '@/lib/birthday-input';
 import { parseVCards, type ParsedVCard } from '@/lib/vcard';
@@ -24,7 +29,26 @@ export type SharedContactImport = {
   added: number;
   /** the person to open — the first card, resolved to its surviving row. */
   personId?: string;
+  /**
+   * Display name of a previously-DELETED person this explicit add brought back
+   * (with their surviving touchpoints / notes / birthday), so the caller can tell
+   * the user a restore happened rather than silently doing nothing visible.
+   * Undefined on an ordinary add.
+   */
+  restoredName?: string;
 };
+
+/**
+ * PURE: the confirmation shown when an explicit add RESTORED a previously-deleted
+ * person instead of creating someone new. Greets by first name to match the
+ * ordinary "Added <first name>" copy, and says the history came back so the user
+ * learns what actually happened rather than seeing a re-add appear to do nothing.
+ * Falls back to nameless phrasing when the stored name has no usable token.
+ */
+export function restoredContactMessage(restoredName: string): string {
+  const first = restoredName.trim().split(/\s+/)[0];
+  return first ? `Restored ${first} and their history` : 'Restored this contact and their history';
+}
 
 /**
  * Stable, idempotent id basis for a shared contact: email → phone digits →
@@ -102,6 +126,21 @@ export async function importSharedContactFile(uri: string): Promise<SharedContac
   const entries = vCardsToEntries(cards);
   if (entries.length === 0) return { parsed: cards.length, added: 0 };
 
+  // Sharing a card INTO Dunbar names a specific person, so it's an explicit add
+  // and beats a deletion tombstone — clear suppression (and restore a
+  // soft-deleted match) for every shared card before creating, or `bulkAddPeople`
+  // would re-hide them on insert. The first card's restore is the one reported,
+  // matching `personId`'s "open the first card" contract.
+  let restoredName: string | undefined;
+  for (const entry of entries) {
+    const restored = await clearSuppressionForExplicitAdd({
+      name: entry.name,
+      phone: entry.phone,
+      email: entry.email,
+    });
+    restoredName = restoredName ?? restored.restoredName;
+  }
+
   const added = await bulkAddPeople(entries);
   // Fold freshly-imported rows into any existing person sharing a phone/email —
   // the same identity merge every other importer relies on for dedupe.
@@ -122,7 +161,7 @@ export async function importSharedContactFile(uri: string): Promise<SharedContac
     });
   }
 
-  return { parsed: entries.length, added, personId };
+  return { parsed: entries.length, added, personId, restoredName };
 }
 
 /**
@@ -300,8 +339,18 @@ export function pickedContactToEntry(contact: ExistingContact): SharedContactEnt
  * suppression), run the identity merge (`recomputeAllScores`) so a contact you
  * already have folds into the existing person instead of duplicating, and
  * resolve the entry to its surviving row for navigation. Never throws.
+ *
+ * Picking a specific person out of the address book is an EXPLICIT add, so it
+ * beats a deletion tombstone: any suppression on this identity is cleared and a
+ * soft-deleted match is restored FIRST, otherwise `bulkAddPeople` would insert
+ * the row and immediately re-hide it — the person would appear to vanish.
  */
 export async function importPickedContact(entry: SharedContactEntry): Promise<SharedContactImport> {
+  const restored = await clearSuppressionForExplicitAdd({
+    name: entry.name,
+    phone: entry.phone,
+    email: entry.email,
+  });
   const added = await bulkAddPeople([entry]);
   // Fold the freshly-created row into any existing person sharing a phone/email
   // — the same identity merge every other importer relies on for dedupe.
@@ -317,5 +366,5 @@ export async function importPickedContact(entry: SharedContactEntry): Promise<Sh
     void captureEvent('contact_picked_imported', { platform: Platform.OS });
   }
 
-  return { parsed: 1, added, personId };
+  return { parsed: 1, added, personId, restoredName: restored.restoredName };
 }
