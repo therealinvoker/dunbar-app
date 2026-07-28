@@ -15,7 +15,6 @@ import {
   infoAnswerUpdatedPatch,
   infoAnswerUpdates,
   classifyImportedTouchpointRepair,
-  getPersonDebugInfo,
   IMPORT_RUN_STAMP_EPSILON_MS,
   IMPORT_STAMP_ANCHOR_WINDOW_MS,
   importedTouchpointId,
@@ -515,6 +514,7 @@ describe('rowToPerson (skip / anchor decoupling)', () => {
     repsInPerson: 0,
     source: 'manual',
     hidden: 0,
+    hiddenAt: null,
     createdAt: NOW - WEEK_MS,
     enteredNewAt: null,
     infoUpdatedAt: null,
@@ -973,15 +973,6 @@ describe('isUnverifiedContactImportAnchor (re-import stamp the createdAt window 
     });
 
     expect(unverified).toBe(false);
-  });
-});
-
-// TEMPORARY diagnostic — remove alongside the debug panel.
-describe('getPersonDebugInfo', () => {
-  it('should return null when there is no database (web / test env)', () => {
-    const info = getPersonDebugInfo('anyone');
-
-    expect(info).toBeNull();
   });
 });
 

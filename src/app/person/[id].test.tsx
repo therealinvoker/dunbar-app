@@ -5,6 +5,7 @@ import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
 import { Button } from '@/components/Button';
 import { CirclePicker } from '@/components/CirclePicker';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Display } from '@/components/Text';
 import type { InfoRequest, Person } from '@/data/types';
 
@@ -40,9 +41,10 @@ jest.mock('@/lib/avatar-storage', () => ({
   persistContactPhoto: (...args: unknown[]) => mockPersistPhoto(...args),
 }));
 
+const mockRouterBack = jest.fn();
 jest.mock('expo-router', () => ({
   useLocalSearchParams: () => ({ id: 'p1' }),
-  useRouter: () => ({ back: jest.fn(), push: jest.fn() }),
+  useRouter: () => ({ back: mockRouterBack, push: jest.fn() }),
 }));
 
 // Stub the repository entry points the screen and shared hooks call. `mock`-
@@ -50,9 +52,15 @@ jest.mock('expo-router', () => ({
 const mockSetCircle = jest.fn((_id: string, _circle: string) => Promise.resolve());
 const mockSetNote = jest.fn((_id: string, _note: string) => Promise.resolve());
 const mockSetPersonPhoto = jest.fn((_id: string, _photoUri: string | undefined) => Promise.resolve());
+// Deleting from the detail screen goes through the undo-capturing hide, so the
+// root-mounted toast can offer a real reversal after the screen navigates away.
+const mockHideUndo = { personId: 'p1', addedSuppressionKeys: ['phone:5551234567'], wasHidden: false };
+const mockHideContactWithUndo = jest.fn((_id: string) => Promise.resolve(mockHideUndo));
+const mockUndoHide = jest.fn((_undo: unknown) => Promise.resolve());
 jest.mock('@/data/repository', () => ({
   addTouchpoint: jest.fn(),
-  hideContact: jest.fn(),
+  hideContactWithUndo: (id: string) => mockHideContactWithUndo(id),
+  undoHide: (undo: unknown) => mockUndoHide(undo),
   setCircle: (id: string, circle: string) => mockSetCircle(id, circle),
   setContactDetail: jest.fn(),
   setNote: (id: string, note: string) => mockSetNote(id, note),
@@ -62,32 +70,6 @@ jest.mock('@/data/repository', () => ({
   setMailingAddress: jest.fn(),
   getSettingSync: () => undefined,
   setSetting: jest.fn(),
-  // TEMPORARY diagnostic reader — remove with the debug panel.
-  getPersonDebugInfo: jest.fn(() => ({
-    id: 'p1',
-    createdAt: 1_000,
-    lastContactAt: 1_000 + 3 * 24 * 60 * 60 * 1000,
-    contactAnchorReal: 1,
-    anchorPhaseZero: 1,
-    messageCount: 0,
-    circle: 'inner',
-    cadence: 'Monthly',
-    source: 'import',
-    touchpoints: [
-      {
-        id: 'imp_p1',
-        source: 'import',
-        kind: 'Imported',
-        occurredAt: 1_000 + 3 * 24 * 60 * 60 * 1000,
-      },
-    ],
-    touchpointCount: 1,
-    createdVsLastContactDeltaMs: 3 * 24 * 60 * 60 * 1000,
-    createdVsLastContactDeltaDays: 3,
-    demoteWindowMs: 2 * 24 * 60 * 60 * 1000,
-    demoteWindowDays: 2,
-    demoteRuleWouldFire: false,
-  })),
 }));
 
 // Reach-out is exercised in its own hook test; here it's inert except for the
@@ -105,6 +87,13 @@ jest.mock('@/hooks/use-reach-out', () => ({
 // The Assistant launcher has its own hook test; keep it inert here.
 jest.mock('@/hooks/use-assistant', () => ({
   useAssistant: () => ({ startAssistant: jest.fn(), dialog: null }),
+}));
+
+// The Undo offer lives in the ROOT-mounted toast (this screen pops back the
+// moment the delete commits), so capture what the screen hands that store.
+const mockShowUndoToast = jest.fn((_message: string, _undo: () => void) => {});
+jest.mock('@/hooks/use-undo-toast', () => ({
+  showUndoToast: (message: string, undo: () => void) => mockShowUndoToast(message, undo),
 }));
 
 const mockPerson: Person = {
@@ -777,38 +766,94 @@ describe('PersonDetail pending info-request status line', () => {
   });
 });
 
-// TEMPORARY diagnostic — remove alongside the debug panel once the
-// imported-anchor investigation is resolved.
-describe('PersonDetail raw-state debug panel', () => {
-  const debugToggle = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
-    tree.root.find(
+describe('PersonDetail remove + undo', () => {
+  const removeButton = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
+    tree.root.findAll(
       (n) =>
-        n.props.accessibilityLabel === 'Toggle raw debug data' &&
+        n.props.accessibilityLabel === 'Remove Jane Doe from Dunbar' &&
         typeof n.props.onPress === 'function',
-    );
-  const dumpText = (tree: TestRenderer.ReactTestRenderer): string | undefined => {
-    const node = tree.root.findAll((n) => n.props.selectable === true)[0];
-    return node?.props.children as string | undefined;
-  };
+    )[0];
 
-  it('should keep the raw dump hidden until the debug toggle is pressed', () => {
-    const tree = render();
+  const confirmDialog = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
+    tree.root.findByType(ConfirmDialog);
 
-    expect(dumpText(tree)).toBeUndefined();
+  beforeEach(() => {
+    mockHideContactWithUndo.mockClear();
+    mockUndoHide.mockClear();
+    mockShowUndoToast.mockClear();
+    mockRouterBack.mockClear();
+    jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
   });
 
-  it('should dump the raw stored row + touchpoints (no source hidden) with the demote verdict when toggled', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('should describe the removal as recoverable rather than permanent', () => {
     const tree = render();
 
     act(() => {
-      debugToggle(tree).props.onPress();
+      removeButton(tree).props.onPress();
     });
 
-    const text = dumpText(tree);
-    expect(text).toContain('DUNBAR DEBUG');
-    expect(text).toContain('contactAnchorReal: 1');
-    expect(text).toContain('demote rule WOULD fire? FALSE');
-    expect(text).toContain('source=import kind=Imported');
-    expect(text).toContain('touchpoints (1)');
+    const { title, message, confirmLabel } = confirmDialog(tree).props;
+
+    // The old copy claimed "This can't be undone", which was false — the delete
+    // is a soft delete and every row survives it.
+    expect(message).not.toMatch(/can't be undone/i);
+    expect(message).toMatch(/nothing is deleted/i);
+    expect(message).toMatch(/restore them/i);
+    expect(title).toBe('Remove Jane Doe?');
+    expect(confirmLabel).toBe('Remove');
+  });
+
+  it('should commit the hide through the undo-capturing path and navigate back', async () => {
+    const tree = render();
+
+    act(() => {
+      removeButton(tree).props.onPress();
+    });
+    await act(async () => {
+      confirmDialog(tree).props.onConfirm();
+    });
+
+    const hideCalls = mockHideContactWithUndo.mock.calls;
+
+    expect(hideCalls).toEqual([['p1']]);
+    expect(mockRouterBack).toHaveBeenCalledTimes(1);
+  });
+
+  it('should offer the undo through the root-mounted toast, since the screen navigates away', async () => {
+    const tree = render();
+
+    act(() => {
+      removeButton(tree).props.onPress();
+    });
+    await act(async () => {
+      confirmDialog(tree).props.onConfirm();
+    });
+
+    const [message] = mockShowUndoToast.mock.calls[0];
+
+    expect(message).toBe('Removed Jane Doe');
+  });
+
+  it('should reverse the exact captured hide when the toast undo runs', async () => {
+    const tree = render();
+
+    act(() => {
+      removeButton(tree).props.onPress();
+    });
+    await act(async () => {
+      confirmDialog(tree).props.onConfirm();
+    });
+    const [, undo] = mockShowUndoToast.mock.calls[0];
+    act(() => {
+      undo();
+    });
+
+    const undoCalls = mockUndoHide.mock.calls;
+
+    expect(undoCalls).toEqual([[mockHideUndo]]);
   });
 });

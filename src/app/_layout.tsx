@@ -18,6 +18,7 @@ import { DesktopWriteBridge } from '@/components/DesktopWriteBridge';
 import { ImportBanner } from '@/components/ImportBanner';
 import { NewPeopleToast } from '@/components/NewPeopleToast';
 import { SuccessToast } from '@/components/SuccessToast';
+import { UndoToast } from '@/components/UndoToast';
 import { ageOutNewPeople, ensureCirclesSorted } from '@/data/repository';
 import { initDatabaseSync } from '@/data/init';
 import { useIncomingContact } from '@/hooks/use-incoming-contact';
@@ -192,6 +193,7 @@ export default function RootLayout() {
           <Stack.Screen name="new-friends" options={panelScreenOptions} />
           <Stack.Screen name="drifting" options={panelScreenOptions} />
           <Stack.Screen name="duplicates" options={panelScreenOptions} />
+          <Stack.Screen name="recently-removed" options={panelScreenOptions} />
           <Stack.Screen name="new-contact" options={panelScreenOptions} />
           <Stack.Screen name="new-circle" options={panelScreenOptions} />
           <Stack.Screen name="manage-circles" options={panelScreenOptions} />
@@ -221,6 +223,7 @@ export default function RootLayout() {
         <ImportBanner />
         <NewPeopleToast />
         <SuccessToast />
+        <UndoToast />
       </SafeAreaProvider>
     </GestureHandlerRootView>
   );

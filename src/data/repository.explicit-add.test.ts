@@ -128,7 +128,7 @@ function seedPerson(seed: PersonSeed): void {
     .run();
 }
 
-/** Record a deletion tombstone the way `hideContact` would. */
+/** Record a deletion tombstone the way `hideContactWithUndo` would. */
 function seedSuppression(key: string, kind: 'phone' | 'email' | 'name'): void {
   mockDrizzle!.insert(schema.suppressedIdentities).values({ key, kind, createdAt: NOW }).run();
 }

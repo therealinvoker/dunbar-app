@@ -1643,7 +1643,7 @@ export async function clearSuppressionForExplicitAdd(
     if (restored) {
       database
         .update(schema.people)
-        .set({ hidden: 0 })
+        .set({ hidden: 0, hiddenAt: null })
         .where(eq(schema.people.id, restored.id))
         .run();
     }
@@ -1651,29 +1651,6 @@ export async function clearSuppressionForExplicitAdd(
   });
 
   return { restoredPersonId: restored?.id, restoredName: restored?.name, clearedKeys };
-}
-
-/**
- * Permanently remove a person: hide them from every list AND remember their
- * identity keys so the same person never resurfaces if re-imported from any
- * source (contacts / calendar / spreadsheet / messages).
- */
-export async function hideContact(id: string): Promise<void> {
-  if (!db) return;
-  const row = db.select().from(schema.people).where(eq(schema.people.id, id)).get();
-  if (!row) return;
-  const now = Date.now();
-
-  db.update(schema.people).set({ hidden: 1 }).where(eq(schema.people.id, id)).run();
-
-  for (const key of identityKeys(row)) {
-    const kind = key.slice(0, key.indexOf(':')) as 'phone' | 'email' | 'name' | 'namesrc';
-    db.insert(schema.suppressedIdentities)
-      .values({ key, kind, createdAt: now })
-      .onConflictDoNothing()
-      .run();
-  }
-  bumpVersion();
 }
 
 /**
@@ -1706,11 +1683,15 @@ export function newSuppressionKeys(keys: string[], existing: Set<string>): strin
 export type HideUndo = { personId: string; addedSuppressionKeys: string[]; wasHidden: boolean };
 
 /**
- * Permanently remove a person like `hideContact`, but capture a snapshot that
- * `undoHide` can use to fully reverse it. Records only the suppression keys this
- * call newly inserts and whether the person was already hidden, so undo removes
- * exactly those keys and only un-hides someone this action hid. Returns undefined
- * when there's no such person (or no db).
+ * Permanently remove a person: hide them from every list AND remember their
+ * identity keys so the same person never resurfaces if re-imported from any
+ * source (contacts / calendar / spreadsheet / messages). Nothing is destroyed —
+ * only `hidden` flips, so a restore brings the whole history back.
+ *
+ * Captures a snapshot `undoHide` can use to fully reverse it: only the
+ * suppression keys this call newly inserts and whether the person was already
+ * hidden, so undo removes exactly those keys and only un-hides someone this
+ * action hid. Returns undefined when there's no such person (or no db).
  */
 export async function hideContactWithUndo(id: string): Promise<HideUndo | undefined> {
   if (!db) return undefined;
@@ -1736,7 +1717,11 @@ export async function hideContactWithUndo(id: string): Promise<HideUndo | undefi
       : new Set<string>();
   const addedSuppressionKeys = newSuppressionKeys(keys, existing);
 
-  database.update(schema.people).set({ hidden: 1 }).where(eq(schema.people.id, id)).run();
+  database
+    .update(schema.people)
+    .set({ hidden: 1, hiddenAt: now })
+    .where(eq(schema.people.id, id))
+    .run();
 
   for (const key of addedSuppressionKeys) {
     const kind = key.slice(0, key.indexOf(':')) as 'phone' | 'email' | 'name' | 'namesrc';
@@ -1769,7 +1754,7 @@ export async function undoHide(undo: HideUndo): Promise<void> {
       if (!undo.wasHidden) {
         database
           .update(schema.people)
-          .set({ hidden: 0 })
+          .set({ hidden: 0, hiddenAt: null })
           .where(eq(schema.people.id, undo.personId))
           .run();
       }
@@ -1783,6 +1768,208 @@ export async function undoHide(undo: HideUndo): Promise<void> {
 
     bumpVersion();
   });
+}
+
+// --- Recently removed (restore a soft-deleted person) ---------------------
+
+/**
+ * One soft-deleted person as Settings ▸ Recently removed renders them. Deletion
+ * keeps everything (see `hideContactWithUndo` — it only flips `hidden`), so the counts
+ * here describe what a restore would bring BACK, letting the user make an
+ * informed choice instead of restoring blind.
+ */
+export type RemovedPerson = {
+  id: string;
+  name: string;
+  initials: string;
+  circle: CircleKey;
+  photoUri: string | null;
+  /** Epoch ms this person was hidden, or null for rows hidden before we stamped it. */
+  hiddenAt: number | null;
+  /** Epoch ms of their last REAL contact, or null when their anchor is a placeholder import stamp. */
+  lastContactAt: number | null;
+  /** How many touchpoints come back with them. */
+  touchpointCount: number;
+  /** Whether a saved note comes back with them. */
+  hasNote: boolean;
+  /** Whether a birthday comes back with them. */
+  hasBirthday: boolean;
+  /**
+   * Which of their identity kinds currently carry a re-import tombstone. Shown on
+   * the row so a user can SEE that e.g. their phone number is blocked — the
+   * visible half of the recycled-phone-number problem, where a tombstone written
+   * for one person catches a different, unrelated holder of the same number.
+   */
+  blockedBy: ('phone' | 'email' | 'name' | 'namesrc')[];
+};
+
+/** The tombstone kind a namespaced suppression key belongs to. */
+function suppressionKind(key: string): 'phone' | 'email' | 'name' | 'namesrc' {
+  return key.slice(0, key.indexOf(':')) as 'phone' | 'email' | 'name' | 'namesrc';
+}
+
+/**
+ * Which of a restored person's tombstones to delete, given the identity keys
+ * every OTHER still-hidden person holds.
+ *
+ * Two different rules, because the two key classes carry different risk:
+ *
+ *  - STRONG keys (`phone:` / `email:` / `namesrc:`) are always cleared. These are
+ *    the keys the import re-hide sites consult (`anyImportKeySuppressed`), so
+ *    leaving one behind would let the very next contacts sync re-hide the person
+ *    the user just restored — a restore that silently evaporates is worse than no
+ *    restore. Clearing them is also the fix for the recycled-phone-number case:
+ *    the tombstone stops catching an unrelated holder of the same number. It
+ *    un-hides nobody else — the original owner's row keeps `hidden = 1`.
+ *
+ *  - The bare `name:` key is cleared ONLY when no other still-hidden person
+ *    shares it. Names aren't unique, which is exactly why `importSuppressionKeys`
+ *    excludes them; but the device-sync merge (`mergeSnapshots` in `db-merge.ts`)
+ *    DOES re-hide on a bare name match, so keeping the key would make a restore
+ *    non-durable across a Sync devices run. Guarding on other hidden claimants
+ *    gets durability without un-suppressing a genuinely different same-name
+ *    person the user also deleted.
+ *
+ * Pure, so both rules are unit-testable without a database.
+ */
+export function selectRestorableSuppressionKeys(
+  keys: string[],
+  otherHiddenKeys: ReadonlySet<string>,
+): string[] {
+  return keys.filter((key) => !(suppressionKind(key) === 'name' && otherHiddenKeys.has(key)));
+}
+
+/**
+ * How many people are soft-deleted right now. A single `COUNT(*)`, so the
+ * Settings ▸ Recently removed badge never pays for the full row + touchpoint +
+ * tombstone scan `listRemovedPeople` does.
+ */
+export async function countRemovedPeople(): Promise<number> {
+  if (!db) return 0;
+  const row = db
+    .select({ n: count() })
+    .from(schema.people)
+    .where(eq(schema.people.hidden, 1))
+    .get();
+  return row?.n ?? 0;
+}
+
+/**
+ * Every soft-deleted person, most-recently-removed first (undated legacy rows
+ * last, then alphabetical), with the history a restore would bring back.
+ *
+ * Three queries total, joined in JS — the hidden rows, one grouped touchpoint
+ * count, and the tombstone table — so a large removed list (hundreds of people)
+ * costs a constant number of round trips rather than one per person.
+ */
+export async function listRemovedPeople(): Promise<RemovedPerson[]> {
+  if (!db) return [];
+  const database = db;
+  const rows = database.select().from(schema.people).where(eq(schema.people.hidden, 1)).all();
+  if (rows.length === 0) return [];
+
+  const counts = new Map<string, number>();
+  for (const row of database
+    .select({ personId: schema.touchpoints.personId, n: count() })
+    .from(schema.touchpoints)
+    .where(
+      inArray(
+        schema.touchpoints.personId,
+        rows.map((r) => r.id),
+      ),
+    )
+    .groupBy(schema.touchpoints.personId)
+    .all()) {
+    counts.set(row.personId, row.n);
+  }
+
+  const suppressed = suppressedKeySet();
+  const removed: RemovedPerson[] = rows.map((row) => ({
+    id: row.id,
+    name: row.name,
+    initials: row.initials,
+    circle: row.circle,
+    photoUri: row.photoUri,
+    hiddenAt: row.hiddenAt,
+    // A placeholder import stamp is not a real contact date, so don't present it
+    // as one — the row falls back to "Added …" instead of a false "Last spoke …".
+    lastContactAt: row.contactAnchorReal === 1 ? row.lastContactAt : null,
+    touchpointCount: counts.get(row.id) ?? 0,
+    hasNote: !!row.contactNote?.trim(),
+    hasBirthday: row.birthdayMonth != null && row.birthdayDay != null,
+    blockedBy: identityKeys(row)
+      .filter((key) => suppressed.has(key))
+      .map(suppressionKind),
+  }));
+
+  return removed.sort((a, b) => {
+    if (a.hiddenAt !== b.hiddenAt) {
+      if (a.hiddenAt == null) return 1;
+      if (b.hiddenAt == null) return -1;
+      return b.hiddenAt - a.hiddenAt;
+    }
+    return a.name.localeCompare(b.name);
+  });
+}
+
+/**
+ * Bring a soft-deleted person back: un-hide them (their touchpoints, notes,
+ * circle, birthday, address and photo were never deleted, so the whole history
+ * reconnects) and drop the re-import tombstones that would otherwise fold them
+ * straight back out of view.
+ *
+ * Restoring is an EXPLICIT action naming one person, so it beats a tombstone —
+ * the same principle `clearSuppressionForExplicitAdd` applies to an explicit add.
+ * {@link selectRestorableSuppressionKeys} decides exactly which keys go. One
+ * transaction, so a half-restore (visible again but still tombstoned) can't
+ * survive a crash. Returns false when there's no such hidden person.
+ */
+export async function restoreRemovedPerson(id: string): Promise<boolean> {
+  if (!db || !expoDb) return false;
+  const database = db;
+  const edb = expoDb;
+  const row = database
+    .select()
+    .from(schema.people)
+    .where(and(eq(schema.people.id, id), eq(schema.people.hidden, 1)))
+    .get();
+  if (!row) return false;
+
+  // Identity keys still claimed by someone ELSE who stays hidden — the only
+  // reason to leave a bare `name:` tombstone in place.
+  const otherHiddenKeys = new Set(
+    database
+      .select({
+        name: schema.people.name,
+        phone: schema.people.phone,
+        email: schema.people.email,
+        source: schema.people.source,
+      })
+      .from(schema.people)
+      .where(and(eq(schema.people.hidden, 1), ne(schema.people.id, id)))
+      .all()
+      .flatMap((other) => identityKeys(other)),
+  );
+  const clearKeys = selectRestorableSuppressionKeys(identityKeys(row), otherHiddenKeys);
+
+  runBatched(() => {
+    edb.withTransactionSync(() => {
+      database
+        .update(schema.people)
+        .set({ hidden: 0, hiddenAt: null })
+        .where(eq(schema.people.id, id))
+        .run();
+      if (clearKeys.length > 0) {
+        database
+          .delete(schema.suppressedIdentities)
+          .where(inArray(schema.suppressedIdentities.key, clearKeys))
+          .run();
+      }
+    });
+    bumpVersion();
+  });
+
+  return true;
 }
 
 /**
@@ -5248,102 +5435,6 @@ export function restoreDemotedContactAnchors(
   return { restoredPeople: targets.length, restoredTouchpoints };
 }
 
-/** One raw touchpoint row for the temporary person diagnostic (no source hidden). */
-export type PersonDebugTouchpoint = {
-  id: string;
-  source: string;
-  kind: string;
-  occurredAt: number;
-};
-
-/** Raw stored state for the temporary person diagnostic (see `getPersonDebugInfo`). */
-export type PersonDebugInfo = {
-  id: string;
-  createdAt: number;
-  lastContactAt: number;
-  contactAnchorReal: number;
-  anchorPhaseZero: number;
-  messageCount: number;
-  circle: string;
-  cadence: string;
-  source: string;
-  touchpoints: PersonDebugTouchpoint[];
-  touchpointCount: number;
-  /** |lastContactAt - createdAt| in ms — exactly what the demote migration compares. */
-  createdVsLastContactDeltaMs: number;
-  /** the same delta expressed in (unfloored) days, for eyeballing precision. */
-  createdVsLastContactDeltaDays: number;
-  demoteWindowMs: number;
-  demoteWindowDays: number;
-  /** Whether `reconcileImportedTouchpoints`/`repairImportStampAnchors` would demote on these values. */
-  demoteRuleWouldFire: boolean;
-};
-
-/**
- * TEMPORARY DIAGNOSTIC — remove once the imported-anchor investigation is done.
- * Reads a single person's RAW stored row (anchor fields) plus EVERY touchpoint
- * (no source hidden), and computes the exact delta the demote migration compares
- * (`|lastContactAt - createdAt|`) together with whether that demote rule WOULD
- * fire on the stored values. Synchronous (the SQLite driver is sync); returns
- * null with no db (web / tests) or when the person isn't found. Pure read — never
- * mutates.
- */
-export function getPersonDebugInfo(id: string): PersonDebugInfo | null {
-  if (!db) return null;
-  const database = db;
-  const row = database
-    .select({
-      id: schema.people.id,
-      createdAt: schema.people.createdAt,
-      lastContactAt: schema.people.lastContactAt,
-      contactAnchorReal: schema.people.contactAnchorReal,
-      anchorPhaseZero: schema.people.anchorPhaseZero,
-      messageCount: schema.people.messageCount,
-      circle: schema.people.circle,
-      cadence: schema.people.cadence,
-      source: schema.people.source,
-    })
-    .from(schema.people)
-    .where(eq(schema.people.id, id))
-    .get();
-  if (!row) return null;
-  const tps = database
-    .select({
-      id: schema.touchpoints.id,
-      source: schema.touchpoints.source,
-      kind: schema.touchpoints.kind,
-      occurredAt: schema.touchpoints.occurredAt,
-    })
-    .from(schema.touchpoints)
-    .where(eq(schema.touchpoints.personId, id))
-    .all();
-  const deltaMs = Math.abs(row.lastContactAt - row.createdAt);
-  return {
-    id: row.id,
-    createdAt: row.createdAt,
-    lastContactAt: row.lastContactAt,
-    contactAnchorReal: row.contactAnchorReal,
-    anchorPhaseZero: row.anchorPhaseZero,
-    messageCount: row.messageCount,
-    circle: row.circle,
-    cadence: row.cadence,
-    source: row.source,
-    touchpoints: tps.map((t) => ({
-      id: t.id,
-      source: t.source,
-      kind: t.kind,
-      occurredAt: t.occurredAt,
-    })),
-    touchpointCount: tps.length,
-    createdVsLastContactDeltaMs: deltaMs,
-    createdVsLastContactDeltaDays: deltaMs / DAY_MS,
-    demoteWindowMs: IMPORT_STAMP_ANCHOR_WINDOW_MS,
-    demoteWindowDays: IMPORT_STAMP_ANCHOR_WINDOW_MS / DAY_MS,
-    demoteRuleWouldFire:
-      row.contactAnchorReal === 1 && deltaMs <= IMPORT_STAMP_ANCHOR_WINDOW_MS,
-  };
-}
-
 /** How many people currently originate from the calendar import. */
 export async function countCalendarPeople(): Promise<number> {
   if (!db) return 0;
@@ -5491,7 +5582,7 @@ export async function disconnectCalendar({
     // Hard-delete calendar-only people with nothing left. These rows are purely
     // calendar-derived with no user curation, and their calendar touchpoints
     // were already deleted above, so no orphans remain. No suppression key is
-    // written (unlike a user-initiated hideContact), so a later reconnect
+    // written (unlike a user-initiated hideContactWithUndo), so a later reconnect
     // re-creates them fresh via recordCalendarMeetings for a full restore.
     for (let i = 0; i < plan.remove.length; i += 500) {
       const chunk = plan.remove.slice(i, i + 500);
