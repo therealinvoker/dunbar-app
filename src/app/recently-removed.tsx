@@ -29,7 +29,7 @@ import { formatRelative } from '@/lib/format';
  * people.
  *
  * Removing someone in Dunbar sets `hidden = 1` and writes re-import tombstones;
- * it destroys nothing (see `hideContact`). Their touchpoints, notes, circle,
+ * it destroys nothing (see `hideContactWithUndo`). Their touchpoints, notes, circle,
  * birthday, address and photo all sit untouched behind that flag, indefinitely.
  * This screen is the read of that state: who is removed, how much history would
  * come back with them, and a one-tap restore.

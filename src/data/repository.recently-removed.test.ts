@@ -29,7 +29,7 @@ import * as schema from './schema';
 import { createSqlJsClient, type SqlJsClient } from './sqljs-driver';
 import {
   countRemovedPeople,
-  hideContact,
+  hideContactWithUndo,
   listRemovedPeople,
   restoreRemovedPerson,
   selectRestorableSuppressionKeys,
@@ -352,7 +352,7 @@ describe('restoreRemovedPerson', () => {
   it('should end a real hide-then-restore round trip with nothing suppressed', async () => {
     seedPerson({ id: 'p1', name: 'Jane Doe', phone: '+16045551234', hidden: 0 });
 
-    await hideContact('p1');
+    await hideContactWithUndo('p1');
     const afterHide = suppressedKeys();
 
     await restoreRemovedPerson('p1');

@@ -15,7 +15,6 @@ import {
   infoAnswerUpdatedPatch,
   infoAnswerUpdates,
   classifyImportedTouchpointRepair,
-  getPersonDebugInfo,
   IMPORT_RUN_STAMP_EPSILON_MS,
   IMPORT_STAMP_ANCHOR_WINDOW_MS,
   importedTouchpointId,
@@ -922,15 +921,6 @@ describe('isUnverifiedContactImportAnchor (re-import stamp the createdAt window 
     });
 
     expect(unverified).toBe(false);
-  });
-});
-
-// TEMPORARY diagnostic — remove alongside the debug panel.
-describe('getPersonDebugInfo', () => {
-  it('should return null when there is no database (web / test env)', () => {
-    const info = getPersonDebugInfo('anyone');
-
-    expect(info).toBeNull();
   });
 });
 

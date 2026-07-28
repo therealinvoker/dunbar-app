@@ -1641,29 +1641,6 @@ export async function clearSuppressionForExplicitAdd(
 }
 
 /**
- * Permanently remove a person: hide them from every list AND remember their
- * identity keys so the same person never resurfaces if re-imported from any
- * source (contacts / calendar / spreadsheet / messages).
- */
-export async function hideContact(id: string): Promise<void> {
-  if (!db) return;
-  const row = db.select().from(schema.people).where(eq(schema.people.id, id)).get();
-  if (!row) return;
-  const now = Date.now();
-
-  db.update(schema.people).set({ hidden: 1, hiddenAt: now }).where(eq(schema.people.id, id)).run();
-
-  for (const key of identityKeys(row)) {
-    const kind = key.slice(0, key.indexOf(':')) as 'phone' | 'email' | 'name' | 'namesrc';
-    db.insert(schema.suppressedIdentities)
-      .values({ key, kind, createdAt: now })
-      .onConflictDoNothing()
-      .run();
-  }
-  bumpVersion();
-}
-
-/**
  * The suppression keys a hide/merge would NEWLY insert: the given identity keys
  * minus any already present in the suppressed set, de-duplicated in order. Pure
  * so the "only remove what this action added" undo math is unit-testable without
@@ -1693,11 +1670,15 @@ export function newSuppressionKeys(keys: string[], existing: Set<string>): strin
 export type HideUndo = { personId: string; addedSuppressionKeys: string[]; wasHidden: boolean };
 
 /**
- * Permanently remove a person like `hideContact`, but capture a snapshot that
- * `undoHide` can use to fully reverse it. Records only the suppression keys this
- * call newly inserts and whether the person was already hidden, so undo removes
- * exactly those keys and only un-hides someone this action hid. Returns undefined
- * when there's no such person (or no db).
+ * Permanently remove a person: hide them from every list AND remember their
+ * identity keys so the same person never resurfaces if re-imported from any
+ * source (contacts / calendar / spreadsheet / messages). Nothing is destroyed —
+ * only `hidden` flips, so a restore brings the whole history back.
+ *
+ * Captures a snapshot `undoHide` can use to fully reverse it: only the
+ * suppression keys this call newly inserts and whether the person was already
+ * hidden, so undo removes exactly those keys and only un-hides someone this
+ * action hid. Returns undefined when there's no such person (or no db).
  */
 export async function hideContactWithUndo(id: string): Promise<HideUndo | undefined> {
   if (!db) return undefined;
@@ -1780,7 +1761,7 @@ export async function undoHide(undo: HideUndo): Promise<void> {
 
 /**
  * One soft-deleted person as Settings ▸ Recently removed renders them. Deletion
- * keeps everything (see `hideContact` — it only flips `hidden`), so the counts
+ * keeps everything (see `hideContactWithUndo` — it only flips `hidden`), so the counts
  * here describe what a restore would bring BACK, letting the user make an
  * informed choice instead of restoring blind.
  */
@@ -5140,102 +5121,6 @@ export function reconcileImportedTouchpoints(): number {
   return changed;
 }
 
-/** One raw touchpoint row for the temporary person diagnostic (no source hidden). */
-export type PersonDebugTouchpoint = {
-  id: string;
-  source: string;
-  kind: string;
-  occurredAt: number;
-};
-
-/** Raw stored state for the temporary person diagnostic (see `getPersonDebugInfo`). */
-export type PersonDebugInfo = {
-  id: string;
-  createdAt: number;
-  lastContactAt: number;
-  contactAnchorReal: number;
-  anchorPhaseZero: number;
-  messageCount: number;
-  circle: string;
-  cadence: string;
-  source: string;
-  touchpoints: PersonDebugTouchpoint[];
-  touchpointCount: number;
-  /** |lastContactAt - createdAt| in ms — exactly what the demote migration compares. */
-  createdVsLastContactDeltaMs: number;
-  /** the same delta expressed in (unfloored) days, for eyeballing precision. */
-  createdVsLastContactDeltaDays: number;
-  demoteWindowMs: number;
-  demoteWindowDays: number;
-  /** Whether `reconcileImportedTouchpoints`/`repairImportStampAnchors` would demote on these values. */
-  demoteRuleWouldFire: boolean;
-};
-
-/**
- * TEMPORARY DIAGNOSTIC — remove once the imported-anchor investigation is done.
- * Reads a single person's RAW stored row (anchor fields) plus EVERY touchpoint
- * (no source hidden), and computes the exact delta the demote migration compares
- * (`|lastContactAt - createdAt|`) together with whether that demote rule WOULD
- * fire on the stored values. Synchronous (the SQLite driver is sync); returns
- * null with no db (web / tests) or when the person isn't found. Pure read — never
- * mutates.
- */
-export function getPersonDebugInfo(id: string): PersonDebugInfo | null {
-  if (!db) return null;
-  const database = db;
-  const row = database
-    .select({
-      id: schema.people.id,
-      createdAt: schema.people.createdAt,
-      lastContactAt: schema.people.lastContactAt,
-      contactAnchorReal: schema.people.contactAnchorReal,
-      anchorPhaseZero: schema.people.anchorPhaseZero,
-      messageCount: schema.people.messageCount,
-      circle: schema.people.circle,
-      cadence: schema.people.cadence,
-      source: schema.people.source,
-    })
-    .from(schema.people)
-    .where(eq(schema.people.id, id))
-    .get();
-  if (!row) return null;
-  const tps = database
-    .select({
-      id: schema.touchpoints.id,
-      source: schema.touchpoints.source,
-      kind: schema.touchpoints.kind,
-      occurredAt: schema.touchpoints.occurredAt,
-    })
-    .from(schema.touchpoints)
-    .where(eq(schema.touchpoints.personId, id))
-    .all();
-  const deltaMs = Math.abs(row.lastContactAt - row.createdAt);
-  return {
-    id: row.id,
-    createdAt: row.createdAt,
-    lastContactAt: row.lastContactAt,
-    contactAnchorReal: row.contactAnchorReal,
-    anchorPhaseZero: row.anchorPhaseZero,
-    messageCount: row.messageCount,
-    circle: row.circle,
-    cadence: row.cadence,
-    source: row.source,
-    touchpoints: tps.map((t) => ({
-      id: t.id,
-      source: t.source,
-      kind: t.kind,
-      occurredAt: t.occurredAt,
-    })),
-    touchpointCount: tps.length,
-    createdVsLastContactDeltaMs: deltaMs,
-    createdVsLastContactDeltaDays: deltaMs / DAY_MS,
-    demoteWindowMs: IMPORT_STAMP_ANCHOR_WINDOW_MS,
-    demoteWindowDays: IMPORT_STAMP_ANCHOR_WINDOW_MS / DAY_MS,
-    demoteRuleWouldFire:
-      row.contactAnchorReal === 1 && deltaMs <= IMPORT_STAMP_ANCHOR_WINDOW_MS,
-  };
-}
-
 /** How many people currently originate from the calendar import. */
 export async function countCalendarPeople(): Promise<number> {
   if (!db) return 0;
@@ -5383,7 +5268,7 @@ export async function disconnectCalendar({
     // Hard-delete calendar-only people with nothing left. These rows are purely
     // calendar-derived with no user curation, and their calendar touchpoints
     // were already deleted above, so no orphans remain. No suppression key is
-    // written (unlike a user-initiated hideContact), so a later reconnect
+    // written (unlike a user-initiated hideContactWithUndo), so a later reconnect
     // re-creates them fresh via recordCalendarMeetings for a full restore.
     for (let i = 0; i < plan.remove.length; i += 500) {
       const chunk = plan.remove.slice(i, i + 500);

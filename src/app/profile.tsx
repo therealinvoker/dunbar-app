@@ -82,7 +82,7 @@ async function ensureTestContact(): Promise<string | undefined> {
   const storedId = await getSetting(TEST_CONTACT_ID_KEY);
   if (storedId) {
     const existing = await getPerson(storedId);
-    // A deleted test contact is soft-hidden (`hideContact`), so treat a missing
+    // A deleted test contact is soft-hidden (`hideContactWithUndo`), so treat a missing
     // OR hidden row as stale and mint a fresh one.
     if (existing && !existing.hidden) return storedId;
   }

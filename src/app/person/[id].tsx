@@ -7,7 +7,6 @@ import {
   Platform,
   Pressable,
   StyleSheet,
-  Text as RNText,
   TextInput,
   View,
 } from 'react-native';
@@ -29,9 +28,7 @@ import { SidePanel } from '@/components/SidePanel';
 import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
 import {
   addTouchpoint,
-  getPersonDebugInfo,
   hideContactWithUndo,
-  type PersonDebugInfo,
   setBirthday,
   setCircle,
   setContactDetail,
@@ -52,47 +49,7 @@ import { persistContactPhoto } from '@/lib/avatar-storage';
 import { formatBirthday, formatBirthdayInput, parseBirthdayInput } from '@/lib/birthday-input';
 import { FIELD_CHIP_LABELS } from '@/lib/info-request';
 import { formatPhonePretty, relativeDayLabel } from '@/lib/format';
-import { daysOverdue, hashUnit, isOverdue, NUDGE_THRESHOLD, rhythmProgress } from '@/lib/rhythm';
-
-/** Epoch → "raw (human)" for the temporary diagnostic dump. */
-function fmtEpoch(ms: number): string {
-  return `${ms} (${new Date(ms).toString()})`;
-}
-
-/**
- * TEMPORARY — build the copyable raw-state dump for the person debug panel.
- * Pure so it can be exercised by the screen test. Remove with the panel once the
- * imported-anchor investigation is resolved.
- */
-function buildPersonDebugDump(
-  name: string,
-  phase: number,
-  progress: number,
-  info: PersonDebugInfo | null,
-): string {
-  if (!info) return `DUNBAR DEBUG — ${name}\n(no database available — cannot read raw rows)`;
-  const due = progress >= NUDGE_THRESHOLD;
-  const lines = [
-    `DUNBAR DEBUG — ${name}`,
-    `id: ${info.id}`,
-    `source: ${info.source}   circle/cadence: ${info.circle} / ${info.cadence}`,
-    `createdAt:     ${fmtEpoch(info.createdAt)}`,
-    `lastContactAt: ${fmtEpoch(info.lastContactAt)}`,
-    `contactAnchorReal: ${info.contactAnchorReal}   anchorPhaseZero: ${info.anchorPhaseZero}`,
-    `phase: ${phase}   messageCount: ${info.messageCount}`,
-    `rhythmProgress: ${progress.toFixed(3)}   due? ${due ? 'YES' : 'no'} (>= ${NUDGE_THRESHOLD})`,
-    '—',
-    `createdAt↔lastContactAt delta: ${info.createdVsLastContactDeltaMs} ms = ${info.createdVsLastContactDeltaDays.toFixed(3)} d`,
-    `demote window: ${info.demoteWindowMs} ms = ${info.demoteWindowDays} d`,
-    `demote rule WOULD fire? ${info.demoteRuleWouldFire ? 'TRUE' : 'FALSE'}`,
-    '—',
-    `touchpoints (${info.touchpointCount}):`,
-    ...info.touchpoints.map(
-      (t, i) => `  [${i}] source=${t.source} kind=${t.kind} occurredAt=${fmtEpoch(t.occurredAt)}`,
-    ),
-  ];
-  return lines.join('\n');
-}
+import { daysOverdue, hashUnit, isOverdue } from '@/lib/rhythm';
 
 /** Diameter of the placeholder avatar shown in the enlarged photo viewer when
  *  the friend has no photo yet. */
@@ -139,9 +96,6 @@ export default function PersonDetail() {
   // against double taps while the system sheet is open.
   const [photoOverride, setPhotoOverride] = useState<string | undefined>(undefined);
   const [changingPhoto, setChangingPhoto] = useState(false);
-  // TEMPORARY: raw-state diagnostic panel toggle (remove after the
-  // imported-anchor investigation). Reads the raw row on demand while open.
-  const [debugOpen, setDebugOpen] = useState(false);
   const [noteDraft, setNoteDraft] = useState('');
   const [nameDraft, setNameDraft] = useState('');
   const [phoneDraft, setPhoneDraft] = useState('');
@@ -191,13 +145,6 @@ export default function PersonDetail() {
   };
   const overdue = isOverdue(rhythmInput);
   const overdueDays = daysOverdue(rhythmInput);
-
-  // TEMPORARY diagnostic: read the raw row + all touchpoints only while the panel
-  // is open (cheap synchronous read; remove with the panel).
-  const debugInfo = debugOpen ? getPersonDebugInfo(person.id) : null;
-  const debugDump = debugOpen
-    ? buildPersonDebugDump(person.name, phase, rhythmProgress(rhythmInput), debugInfo)
-    : '';
 
   // Choosing a circle from the picker moves them there. The button updates
   // optimistically the instant a new circle is picked; if the write fails we
@@ -644,27 +591,6 @@ export default function PersonDetail() {
         <Body style={styles.removeText}>Remove from Dunbar</Body>
       </Pressable>
 
-      {/* TEMPORARY raw-state diagnostic — remove after the imported-anchor
-          investigation. Dumps this contact's stored row + all touchpoints as
-          selectable text so it can be screenshotted / copied. */}
-      <Pressable
-        onPress={() => setDebugOpen((v) => !v)}
-        style={styles.debugToggle}
-        hitSlop={6}
-        accessibilityRole="button"
-        accessibilityLabel="Toggle raw debug data">
-        <Muted style={styles.debugToggleText}>
-          {debugOpen ? '🔧 Hide debug' : '🔧 Debug raw data'}
-        </Muted>
-      </Pressable>
-      {debugOpen ? (
-        <Card style={styles.debugCard}>
-          <RNText selectable style={styles.debugText}>
-            {debugDump}
-          </RNText>
-        </Card>
-      ) : null}
-
       <ConfirmDialog
         visible={confirmHide}
         title={`Remove ${person.name}?`}
@@ -1054,24 +980,6 @@ const makeStyles = (c: Palette) =>
     color: c.accent,
     fontSize: 14,
     fontWeight: '600',
-  },
-  // TEMPORARY diagnostic styles — remove with the debug panel.
-  debugToggle: {
-    alignItems: 'center',
-    marginTop: Spacing.lg,
-    paddingVertical: 8,
-  },
-  debugToggleText: {
-    fontSize: 12,
-  },
-  debugCard: {
-    marginTop: Spacing.sm,
-    padding: Spacing.md,
-  },
-  debugText: {
-    color: c.ink,
-    fontFamily: 'Courier',
-    fontSize: 11,
   },
   photoViewerBackdrop: {
     flex: 1,

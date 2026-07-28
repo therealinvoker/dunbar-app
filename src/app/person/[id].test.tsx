@@ -70,32 +70,6 @@ jest.mock('@/data/repository', () => ({
   setMailingAddress: jest.fn(),
   getSettingSync: () => undefined,
   setSetting: jest.fn(),
-  // TEMPORARY diagnostic reader — remove with the debug panel.
-  getPersonDebugInfo: jest.fn(() => ({
-    id: 'p1',
-    createdAt: 1_000,
-    lastContactAt: 1_000 + 3 * 24 * 60 * 60 * 1000,
-    contactAnchorReal: 1,
-    anchorPhaseZero: 1,
-    messageCount: 0,
-    circle: 'inner',
-    cadence: 'Monthly',
-    source: 'import',
-    touchpoints: [
-      {
-        id: 'imp_p1',
-        source: 'import',
-        kind: 'Imported',
-        occurredAt: 1_000 + 3 * 24 * 60 * 60 * 1000,
-      },
-    ],
-    touchpointCount: 1,
-    createdVsLastContactDeltaMs: 3 * 24 * 60 * 60 * 1000,
-    createdVsLastContactDeltaDays: 3,
-    demoteWindowMs: 2 * 24 * 60 * 60 * 1000,
-    demoteWindowDays: 2,
-    demoteRuleWouldFire: false,
-  })),
 }));
 
 // Reach-out is exercised in its own hook test; here it's inert except for the
@@ -789,42 +763,6 @@ describe('PersonDetail pending info-request status line', () => {
     const tree = render();
 
     expect(hasText(tree, 'Waiting on')).toBe(false);
-  });
-});
-
-// TEMPORARY diagnostic — remove alongside the debug panel once the
-// imported-anchor investigation is resolved.
-describe('PersonDetail raw-state debug panel', () => {
-  const debugToggle = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
-    tree.root.find(
-      (n) =>
-        n.props.accessibilityLabel === 'Toggle raw debug data' &&
-        typeof n.props.onPress === 'function',
-    );
-  const dumpText = (tree: TestRenderer.ReactTestRenderer): string | undefined => {
-    const node = tree.root.findAll((n) => n.props.selectable === true)[0];
-    return node?.props.children as string | undefined;
-  };
-
-  it('should keep the raw dump hidden until the debug toggle is pressed', () => {
-    const tree = render();
-
-    expect(dumpText(tree)).toBeUndefined();
-  });
-
-  it('should dump the raw stored row + touchpoints (no source hidden) with the demote verdict when toggled', () => {
-    const tree = render();
-
-    act(() => {
-      debugToggle(tree).props.onPress();
-    });
-
-    const text = dumpText(tree);
-    expect(text).toContain('DUNBAR DEBUG');
-    expect(text).toContain('contactAnchorReal: 1');
-    expect(text).toContain('demote rule WOULD fire? FALSE');
-    expect(text).toContain('source=import kind=Imported');
-    expect(text).toContain('touchpoints (1)');
   });
 });
 
