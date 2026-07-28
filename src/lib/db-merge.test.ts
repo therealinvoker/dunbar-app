@@ -55,6 +55,7 @@ function person(over: Partial<PersonRow> = {}): PersonRow {
     repsInPerson: 0,
     source: 'manual',
     hidden: 0,
+    hiddenAt: null,
     createdAt: NOW - 30 * DAY,
     enteredNewAt: null,
     infoUpdatedAt: null,

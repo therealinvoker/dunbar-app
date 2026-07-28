@@ -30,7 +30,7 @@ import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
 import {
   addTouchpoint,
   getPersonDebugInfo,
-  hideContact,
+  hideContactWithUndo,
   type PersonDebugInfo,
   setBirthday,
   setCircle,
@@ -39,6 +39,7 @@ import {
   setNote,
   setPersonName,
   setPersonPhoto,
+  undoHide,
 } from '@/data/repository';
 import { useAssistant } from '@/hooks/use-assistant';
 import { useInfoRequestsForPerson, usePersonStatus } from '@/hooks/use-dunbar-data';
@@ -46,6 +47,7 @@ import { useFirstRunWiggle } from '@/hooks/use-first-run-wiggle';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useReachOut } from '@/hooks/use-reach-out';
 import { useCircleColors, useColors, useThemedStyles } from '@/hooks/use-theme';
+import { showUndoToast } from '@/hooks/use-undo-toast';
 import { persistContactPhoto } from '@/lib/avatar-storage';
 import { formatBirthday, formatBirthdayInput, parseBirthdayInput } from '@/lib/birthday-input';
 import { FIELD_CHIP_LABELS } from '@/lib/info-request';
@@ -638,8 +640,8 @@ export default function PersonDetail() {
         style={styles.removeBtn}
         hitSlop={6}
         accessibilityRole="button"
-        accessibilityLabel={`Remove ${person.name} permanently`}>
-        <Body style={styles.removeText}>Remove permanently</Body>
+        accessibilityLabel={`Remove ${person.name} from Dunbar`}>
+        <Body style={styles.removeText}>Remove from Dunbar</Body>
       </Pressable>
 
       {/* TEMPORARY raw-state diagnostic — remove after the imported-anchor
@@ -665,14 +667,22 @@ export default function PersonDetail() {
 
       <ConfirmDialog
         visible={confirmHide}
-        title={`Remove ${person.name} permanently?`}
-        message="They'll be hidden from every circle and list, and we won't add them back if they turn up again in a future import (contacts, calendar, email, messages or a spreadsheet). This can't be undone."
-        confirmLabel="Remove permanently"
+        title={`Remove ${person.name}?`}
+        message="They'll disappear from your circles and lists, and future imports won't add them back. Nothing is deleted though — you can restore them any time from Settings ▸ Your data ▸ Recently removed."
+        confirmLabel="Remove"
         destructive
         onCancel={() => setConfirmHide(false)}
         onConfirm={() => {
           setConfirmHide(false);
-          void hideContact(person.id);
+          // Commit the hide right away so the person is gone from the list we're
+          // about to land on, then offer the reversal through the ROOT-mounted
+          // undo toast — an inline strip like the multi-select list delete shows
+          // would be torn down by the `router.back()` on the very next line.
+          const name = displayName(person.name);
+          void hideContactWithUndo(person.id).then((undo) => {
+            if (!undo) return;
+            showUndoToast(`Removed ${name}`, () => void undoHide(undo));
+          });
           router.back();
         }}
       />

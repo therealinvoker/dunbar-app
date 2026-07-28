@@ -512,6 +512,7 @@ describe('rowToPerson (skip / anchor decoupling)', () => {
     repsInPerson: 0,
     source: 'manual',
     hidden: 0,
+    hiddenAt: null,
     createdAt: NOW - WEEK_MS,
     enteredNewAt: null,
     infoUpdatedAt: null,

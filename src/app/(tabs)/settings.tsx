@@ -29,6 +29,7 @@ import {
   useCadenceDays,
   useDuplicateCandidates,
   useImportEvents,
+  useRemovedPeopleCount,
   useSetting,
 } from '@/hooks/use-dunbar-data';
 import { formatRelative } from '@/lib/format';
@@ -494,6 +495,8 @@ export default function Settings() {
 
   const duplicateClusters = useDuplicateCandidates().clusters.length;
 
+  const removedCount = useRemovedPeopleCount();
+
   const invitesSent = Number(useSetting('invites_sent') ?? '0');
 
   const [featureRequestOpen, setFeatureRequestOpen] = useState(false);
@@ -717,6 +720,15 @@ export default function Settings() {
                 sub: 'Tidy names and numbers, merge duplicates',
                 value: duplicateClusters > 0 ? String(duplicateClusters) : undefined,
                 onPress: () => router.push('/duplicates'),
+              },
+              // Removing someone is a soft delete, so their history is still
+              // here — this is the surface that brings them (and it) back.
+              {
+                title: 'Recently removed',
+                sub: 'Restore someone you removed — their history came with them',
+                value: removedCount > 0 ? String(removedCount) : undefined,
+                onPress: () => router.push('/recently-removed'),
+                accessibilityLabel: 'Recently removed people',
               },
             ]}
           />

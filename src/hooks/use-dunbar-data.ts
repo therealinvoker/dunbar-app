@@ -2,6 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import { InteractionManager } from 'react-native';
 
 import {
+  countRemovedPeople,
   DEFAULT_CADENCE_DAYS,
   findDuplicateCandidates,
   getCadenceDays,
@@ -20,10 +21,12 @@ import {
   listPeople,
   listPeopleAddedLocations,
   listPlaceCoords,
+  listRemovedPeople,
   type AddedLocationPerson,
   type CadenceDays,
   type DuplicateCluster,
   type InsightsData,
+  type RemovedPerson,
   type TodayData,
 } from '@/data/repository';
 import { getConnectionOverlap } from '@/data/connection-insights';
@@ -181,6 +184,26 @@ export function useNewFriends(): NewFriend[] {
 /** Intake ("New") circle, ranked by closeness — the New people triage list. */
 export function useNewPeople(): Person[] {
   return useDbValue(listNewPeople, []);
+}
+
+const NO_REMOVED_PEOPLE: RemovedPerson[] = [];
+/**
+ * Soft-deleted people for Settings ▸ Recently removed, most-recently-removed
+ * first, plus a `loading` flag so the screen shows a spinner rather than
+ * flashing "Nothing removed" while the scan runs. Reactive, so a restore drops
+ * the person off this list (and back into their circle) immediately.
+ */
+export function useRemovedPeople(): DbValueStatus<RemovedPerson[]> {
+  return useDbValueWithStatus(listRemovedPeople, NO_REMOVED_PEOPLE);
+}
+
+/**
+ * How many people are currently removed — the Settings ▸ Recently removed badge.
+ * A plain count, so the Settings screen never runs the full removed-people scan
+ * just to render a number.
+ */
+export function useRemovedPeopleCount(): number {
+  return useDbValue(countRemovedPeople, 0);
 }
 
 export function useSetting(key: string): string | undefined {

@@ -34,6 +34,7 @@ jest.mock('@/hooks/use-dunbar-data', () => ({
   useDuplicateCandidates: () => ({ clusters: [], loading: false }),
   useImportEvents: () => mockImportEvents,
   usePeople: () => [],
+  useRemovedPeopleCount: () => 0,
 }));
 
 // Persisting settings is I/O; capture the writes so we can assert the Rhythm

@@ -61,6 +61,13 @@ export const people = sqliteTable('people', {
   source: text('source').notNull().default('seed'),
   /** 1 when the user permanently removed this person — hidden from every list and never resurfaced on re-import */
   hidden: integer('hidden').notNull().default(0),
+  /**
+   * Epoch ms the person was last hidden, so Settings ▸ Recently removed can order
+   * by "most recently removed". NULL for anyone who was hidden before this column
+   * existed (they sort last, undated) and for anyone still visible — a restore
+   * clears it so a later re-delete records a fresh stamp.
+   */
+  hiddenAt: integer('hidden_at'),
   createdAt: integer('created_at').notNull(),
   /**
    * Epoch ms the person entered the intake ("New") circle, when known. Drives
