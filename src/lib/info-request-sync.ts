@@ -126,6 +126,8 @@ export async function pullInfoRequestAnswers(): Promise<void> {
           `${FRIEND_UPDATE_BASE_URL}/api/friend-update/${req.token}/answer`,
           { headers: secretHeaders() },
         );
+        // A non-OK HTTP response is per-request (e.g. that one token 404'd or
+        // expired) — skip it and keep polling the rest.
         if (!res.ok) continue;
         const data: unknown = await res.json();
         const payload = data as { status?: string; answers?: InfoAnswers };
@@ -134,7 +136,16 @@ export async function pullInfoRequestAnswers(): Promise<void> {
           await purgeInfoRequest(req.token);
         }
       } catch {
-        // Per-request best effort — a single failure never aborts the batch.
+        // A THROWN fetch is a transport-level failure — offline, DNS, timeout, or
+        // a TLS/cert rejection (e.g. a corporate SSL-inspection proxy whose root
+        // CA the embedded Chromium doesn't trust). Every remaining request targets
+        // the SAME host and would fail identically, so abort the whole batch rather
+        // than emit one failed TLS handshake per pending request: on an inspected
+        // network that turned N pending requests into an ~N-per-3-min flood of
+        // Chromium `ssl_client_socket_impl` errors (ERR_CERT_AUTHORITY_INVALID).
+        // The throttle cursor was already advanced, so a healthy later foreground
+        // retries the full batch; when the network is fine this never trips.
+        break;
       }
     }
   } catch {

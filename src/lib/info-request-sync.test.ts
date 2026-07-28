@@ -213,3 +213,57 @@ describe('pullInfoRequestAnswers picks up preview-minted (unsent) requests', () 
     expect(mockApplyInfoRequestAnswer).toHaveBeenCalledWith('ir1', { birthday: { month: 1, day: 2 } });
   });
 });
+
+describe('pullInfoRequestAnswers aborts the batch on a transport failure', () => {
+  const pendingRow = (n: number) => ({
+    id: `ir${n}`,
+    personId: `p${n}`,
+    token: `tok_${n}`,
+    fields: ['birthday'],
+    medium: 'text',
+    status: 'pending',
+    sent: true,
+    sentAt: 1,
+    expiresAt: 2,
+  });
+
+  beforeEach(() => {
+    mockBackendConfigured = true;
+    mockFetch.mockReset();
+    mockGetSetting.mockReset().mockResolvedValue(undefined);
+    mockSetSetting.mockReset().mockResolvedValue(undefined);
+    mockListInfoRequests.mockReset().mockResolvedValue([]);
+    mockApplyInfoRequestAnswer.mockReset().mockResolvedValue(undefined);
+  });
+
+  afterAll(() => {
+    mockBackendConfigured = false;
+  });
+
+  it('should stop after the first thrown fetch instead of hitting every pending request', async () => {
+    // Many pending requests + a fetch that throws like a TLS/cert rejection does.
+    // Without the circuit-breaker this fired one failed request PER pending row
+    // (the ~5/sec ERR_CERT_AUTHORITY_INVALID flood on an SSL-inspected network).
+    mockListInfoRequests.mockResolvedValue([1, 2, 3, 4, 5].map(pendingRow));
+    mockFetch.mockRejectedValue(new TypeError('Failed to fetch'));
+
+    await pullInfoRequestAnswers();
+
+    const fetchCalls = mockFetch.mock.calls.length;
+
+    expect(fetchCalls).toBe(1);
+  });
+
+  it('should keep polling the remaining requests when one returns a non-OK response', async () => {
+    // A per-request HTTP error (e.g. one expired token 404s) must NOT abort the
+    // batch — only a thrown/transport failure does.
+    mockListInfoRequests.mockResolvedValue([1, 2, 3].map(pendingRow));
+    mockFetch.mockResolvedValue({ ok: false, status: 404 });
+
+    await pullInfoRequestAnswers();
+
+    const fetchCalls = mockFetch.mock.calls.length;
+
+    expect(fetchCalls).toBe(3);
+  });
+});
