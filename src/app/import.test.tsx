@@ -41,6 +41,9 @@ const emptyStats = {
   suppressedMerged: 0,
   touchpointsMerged: 0,
   notesConcatenated: 0,
+  circleDifferences: 0,
+  circlesKeptLocal: 0,
+  circlesFromRemote: 0,
 };
 
 const mockImportMessages = jest.fn().mockResolvedValue({ added: 2, updated: 1 });
@@ -180,6 +183,8 @@ describe('ImportFromMac route', () => {
     expect(mockRequestPeerConverge).toHaveBeenCalledTimes(1);
     expect(hasText(tree, /combined/i)).toBe(true);
     expect(hasText(tree, /Everything's up to date/i)).toBe(false);
+    // Always states what happened to circles, even with nothing to resolve — never a silent mystery.
+    expect(hasText(tree, /Circles: kept this device's grouping/i)).toBe(true);
   });
 
   it('should parse a hosts= candidate list from the QR and forward the routable IPs to the sync', async () => {

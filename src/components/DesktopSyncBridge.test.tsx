@@ -32,6 +32,9 @@ const STATS = {
   suppressedMerged: 0,
   touchpointsMerged: 0,
   notesConcatenated: 0,
+  circleDifferences: 0,
+  circlesKeptLocal: 0,
+  circlesFromRemote: 0,
 };
 
 const REMOTE_JSON = '{"v":1,"people":[]}';

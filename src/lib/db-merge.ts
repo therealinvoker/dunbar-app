@@ -98,9 +98,14 @@ export const CIRCLE_RESOLUTION_ALL = '*' as const;
 /** The outcome of a union merge: the merged snapshot plus the conflicts the user should resolve. */
 export type MergeResult = {
   merged: DbSnapshot;
-  /** Circle conflicts that were auto-resolved (one side locked) — applied, reported, not asked. */
-  autoResolved: CircleConflict[];
-  /** Circle conflicts the UI must ask about (neither/both locked, or an unresolved ambiguity). */
+  /**
+   * EVERY circle disagreement the two devices had (a person in different circles on each). All of them
+   * are surfaced so the user can see + override, INCLUDING people one device had pinned — those used to
+   * be silently auto-resolved to the pinned side and hidden, so the resolver never appeared. Each
+   * carries a `suggested` default (the pinned side, when exactly one side is locked) so accepting is
+   * one tap. A conflict is dropped from this list only once the user has ANSWERED it (per-person pick or
+   * a global "use this device for all").
+   */
   conflicts: CircleConflict[];
   /** Human-facing counts for the summary the UI shows after a sync. */
   stats: MergeStats;
@@ -124,6 +129,12 @@ export type MergeStats = {
   touchpointsMerged: number;
   /** notes preserved by concatenation because both sides had a different non-empty note */
   notesConcatenated: number;
+  /** people who sat in DIFFERENT circles on the two devices (the set the resolver is about) */
+  circleDifferences: number;
+  /** of {@link circleDifferences}, how many ended up with THIS device's (local) circle */
+  circlesKeptLocal: number;
+  /** of {@link circleDifferences}, how many ended up with the OTHER device's (remote) circle */
+  circlesFromRemote: number;
 };
 
 /** Separator used when BOTH devices have a different, non-empty note and we must keep both. */
@@ -334,7 +345,7 @@ function resolveCircle(
   group: SidedPerson[],
   survivorName: string,
   resolution: CircleResolution | undefined,
-): { circle: CircleKey; circleLocked: 0 | 1; conflict?: CircleConflict; auto?: boolean } {
+): { circle: CircleKey; circleLocked: 0 | 1; conflict?: CircleConflict } {
   const local = group.find((g) => g.side === 'local')?.row;
   const remote = group.find((g) => g.side === 'remote')?.row;
 
@@ -347,64 +358,49 @@ function resolveCircle(
     return { circle: local.circle, circleLocked: local.circleLocked || remote.circleLocked ? 1 : 0 };
   }
 
-  // Circles differ — build the conflict descriptor.
+  // Circles differ — build the conflict descriptor. EVERY disagreement is surfaced (never silently
+  // auto-resolved), so the user can see it and a global "use this device for all" can act on it — even
+  // when one side had the person pinned. `suggested` seeds the resolver's default (the pinned side when
+  // exactly one is locked) so accepting the sensible default is a single tap.
   const localLocked = local.circleLocked === 1;
   const remoteLocked = remote.circleLocked === 1;
   const key = conflictKey(group);
   const locked: CircleConflict['locked'] = localLocked && remoteLocked ? 'both' : localLocked ? 'local' : remoteLocked ? 'remote' : null;
-
-  // An EXPLICIT user choice wins over EVERYTHING that follows — including a one-side lock. This is what
-  // "use this device's grouping" means: the chosen side's circle is kept (and pinned) even for a person
-  // the OTHER device had pinned. Priority: a per-person pick, then the GLOBAL "use this device for all"
-  // ({@link CIRCLE_RESOLUTION_ALL}). Without this, a person locked on the other device is auto-resolved
-  // to that device below and never reaches the resolver, so the user's "for all" choice can't touch it.
-  const forced = resolution?.[key] ?? resolution?.[CIRCLE_RESOLUTION_ALL];
-  if (forced === 'local' || forced === 'remote') {
-    const chosen = forced === 'local' ? local : remote;
-    const conflict: CircleConflict = {
-      key,
-      name: survivorName,
-      localCircle: local.circle,
-      remoteCircle: remote.circle,
-      locked,
-      suggested: locked === 'both' || locked === null ? null : locked,
-    };
-    return { circle: chosen.circle, circleLocked: 1, conflict, auto: false };
-  }
-
-  // Exactly one side locked → auto-resolve to it (prefer the user's pin), don't ask.
-  if (localLocked !== remoteLocked) {
-    const side: SyncSide = localLocked ? 'local' : 'remote';
-    const chosen = side === 'local' ? local : remote;
-    const conflict: CircleConflict = {
-      key,
-      name: survivorName,
-      localCircle: local.circle,
-      remoteCircle: remote.circle,
-      locked,
-      suggested: side,
-    };
-    return { circle: chosen.circle, circleLocked: 1, conflict, auto: true };
-  }
-
-  // Neither or both locked, and NO explicit user choice (handled by `forced` above) → surface it. When
-  // both are locked, fall back to the innermost until resolved (never demote); when neither is locked,
-  // keep local for now (idempotent) and let the user decide in the resolver.
+  const suggested: SyncSide | null = localLocked !== remoteLocked ? (localLocked ? 'local' : 'remote') : null;
   const conflict: CircleConflict = {
     key,
     name: survivorName,
     localCircle: local.circle,
     remoteCircle: remote.circle,
     locked,
-    suggested: null,
+    suggested,
   };
+
+  // An EXPLICIT user choice wins over everything — including a one-side lock. Priority: a per-person
+  // pick, then the GLOBAL "use this device for all" ({@link CIRCLE_RESOLUTION_ALL}).
+  const forced = resolution?.[key] ?? resolution?.[CIRCLE_RESOLUTION_ALL];
+  if (forced === 'local' || forced === 'remote') {
+    const chosen = forced === 'local' ? local : remote;
+    return { circle: chosen.circle, circleLocked: 1, conflict };
+  }
+
+  // No explicit choice yet → pick a DETERMINISTIC default and surface the conflict for the user. The
+  // default is byte-identical to the prior behavior (so re-sync/convergence stays deterministic); the
+  // ONLY change is that a one-side-locked disagreement is now SURFACED (in `conflicts`) instead of
+  // hidden in a separate auto-resolved bucket:
+  //   - exactly one side locked → default to (and pin) that side (its `suggested` seeds the resolver),
+  //   - both locked            → innermost circle until resolved (never demote a pinned person),
+  //   - neither locked         → keep local for now (idempotent), unpinned, until the user decides.
+  if (localLocked !== remoteLocked) {
+    const chosen = localLocked ? local : remote;
+    return { circle: chosen.circle, circleLocked: 1, conflict };
+  }
   if (locked === 'both') {
     const inner =
       CIRCLE_MERGE_RANK[local.circle] <= CIRCLE_MERGE_RANK[remote.circle] ? local.circle : remote.circle;
-    return { circle: inner, circleLocked: 1, conflict, auto: false };
+    return { circle: inner, circleLocked: 1, conflict };
   }
-  // Unresolved, neither locked: keep local for now (idempotent) and surface for the user to decide.
-  return { circle: local.circle, circleLocked: 0, conflict, auto: false };
+  return { circle: local.circle, circleLocked: 0, conflict };
 }
 
 /** A stable key for a conflict/resolution: the first grouping key of the survivor, else the id. */
@@ -487,11 +483,13 @@ export function mergeDatabases(
   const mergedPeople: PersonRow[] = [];
   const idRemap = new Map<string, string>();
   const conflicts: CircleConflict[] = [];
-  const autoResolved: CircleConflict[] = [];
   let notesConcatenated = 0;
   let peopleDeduped = 0;
   let peopleAdded = 0;
   let peopleImported = 0;
+  let circleDifferences = 0;
+  let circlesKeptLocal = 0;
+  let circlesFromRemote = 0;
 
   for (const group of groups) {
     const hasLocal = group.some((g) => g.side === 'local');
@@ -506,17 +504,22 @@ export function mergeDatabases(
     const survivor = mergeGroupFields(group, () => {
       notesConcatenated += 1;
     });
-    const { circle, circleLocked, conflict, auto } = resolveCircle(group, survivor.name, resolution);
+    const { circle, circleLocked, conflict } = resolveCircle(group, survivor.name, resolution);
     survivor.circle = circle;
     survivor.circleLocked = circleLocked;
 
     if (conflict) {
-      // A conflict is "answered" when the user pinned it individually OR chose a global "use this
-      // device for all" ({@link CIRCLE_RESOLUTION_ALL}); either way it's resolved, not surfaced.
+      // Tally what happened to this disagreement for the always-on summary (the final circle equals one
+      // of the two sides' circles, since they differ).
+      circleDifferences += 1;
+      if (survivor.circle === conflict.localCircle) circlesKeptLocal += 1;
+      else circlesFromRemote += 1;
+      // A conflict is "answered" (resolved, not surfaced) when the user pinned it individually OR chose
+      // a global "use this device for all" ({@link CIRCLE_RESOLUTION_ALL}). Otherwise surface it — every
+      // disagreement is shown, including one-side-locked ones that used to be hidden.
       const answered =
         !!resolution && (!!resolution[conflict.key] || !!resolution[CIRCLE_RESOLUTION_ALL]);
-      if (auto) autoResolved.push(conflict);
-      else if (!answered) conflicts.push(conflict);
+      if (!answered) conflicts.push(conflict);
     }
 
     for (const { row } of group) idRemap.set(row.id, survivor.id);
@@ -547,7 +550,6 @@ export function mergeDatabases(
 
   return {
     merged,
-    autoResolved,
     conflicts,
     stats: {
       peopleLocal: local.people.length,
@@ -559,6 +561,9 @@ export function mergeDatabases(
       suppressedMerged: mergedSuppressed.length,
       touchpointsMerged: merged.touchpoints.length,
       notesConcatenated,
+      circleDifferences,
+      circlesKeptLocal,
+      circlesFromRemote,
     },
   };
 }

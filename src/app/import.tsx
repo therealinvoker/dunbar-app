@@ -6,7 +6,7 @@ import { Button } from '@/components/Button';
 import { CircleConflictResolver } from '@/components/CircleConflictResolver';
 import { Screen } from '@/components/Screen';
 import { SyncSummary } from '@/components/SyncSummary';
-import { Body, Display, DisplayEm, Eyebrow } from '@/components/Text';
+import { Body, Display, DisplayEm, Eyebrow, Muted } from '@/components/Text';
 import { type Palette, Spacing } from '@/constants/theme';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import type { FullDbServerHandle } from '@/lib/full-db-server.native';
@@ -54,6 +54,22 @@ function resultMessage(added: number, updated: number): string {
   if (added > 0) return `Imported ${added} ${added === 1 ? 'person' : 'people'} from Messages`;
   if (updated > 0) return `Updated ${updated} ${updated === 1 ? 'person' : 'people'}`;
   return 'No new people in that export';
+}
+
+/**
+ * Always state plainly what happened to CIRCLES after a sync — never a silent mystery. When the two
+ * devices never disagreed we kept this device's grouping; otherwise we report how the disagreements
+ * landed (kept here vs. adopted from the other device). Tolerant of older payloads without the counts.
+ */
+function circleSummary(stats: MergeStats): string {
+  const diff = stats.circleDifferences ?? 0;
+  if (diff === 0) return "Circles: kept this device's grouping.";
+  const kept = stats.circlesKeptLocal ?? 0;
+  const fromOther = stats.circlesFromRemote ?? 0;
+  const parts: string[] = [];
+  if (kept > 0) parts.push(`kept this device's grouping for ${kept}`);
+  if (fromOther > 0) parts.push(`updated ${fromOther} from the other device`);
+  return `Circles: ${parts.join(' · ')}.`;
 }
 
 /**
@@ -414,6 +430,7 @@ export default function ImportFromMac() {
                   ? 'The other device now holds the same combined data.'
                   : 'Open Sync devices on the other device to finish combining it there too.'}
             </Body>
+            <Muted style={styles.body}>{circleSummary(phase.stats)}</Muted>
           </View>
         ) : phase.status === 'done-fulldb' ? (
           <View style={styles.copy}>
