@@ -1582,6 +1582,21 @@ function findHiddenPersonByIdentity(
 }
 
 /**
+ * The columns every deliberate "bring them back" writes, shared by all three
+ * routes — undo, Settings ▸ Recently removed ▸ Restore, and an explicit re-add
+ * naming the person.
+ *
+ * Factored out precisely so they cannot drift. `restoredAt` is what lets the
+ * device-sync merge rank a restore against the deletion it reverses; a route
+ * that set `hidden = 0` and forgot the stamp would look correct on the device
+ * and then be silently reverted by the peer's stale `hidden = 1` on the next
+ * sync — the failure mode this column exists to close.
+ */
+function unhideFields(now: number): { hidden: number; hiddenAt: null; restoredAt: number } {
+  return { hidden: 0, hiddenAt: null, restoredAt: now };
+}
+
+/**
  * What an explicit add had to undo to go through:
  *  - `restoredPersonId` / `restoredName` — the previously-deleted person this add
  *    brought back, when one was found. Deletion is a SOFT delete (`hidden = 1`),
@@ -1677,7 +1692,7 @@ export async function clearSuppressionForExplicitAdd(
     if (restored) {
       database
         .update(schema.people)
-        .set({ hidden: 0, hiddenAt: null })
+        .set(unhideFields(Date.now()))
         .where(eq(schema.people.id, restored.id))
         .run();
     }
@@ -1788,7 +1803,7 @@ export async function undoHide(undo: HideUndo): Promise<void> {
       if (!undo.wasHidden) {
         database
           .update(schema.people)
-          .set({ hidden: 0, hiddenAt: null })
+          .set(unhideFields(Date.now()))
           .where(eq(schema.people.id, undo.personId))
           .run();
       }
@@ -1993,7 +2008,7 @@ export async function restoreRemovedPerson(id: string): Promise<boolean> {
     edb.withTransactionSync(() => {
       database
         .update(schema.people)
-        .set({ hidden: 0, hiddenAt: null })
+        .set(unhideFields(Date.now()))
         .where(eq(schema.people.id, id))
         .run();
       if (clearKeys.length > 0) {

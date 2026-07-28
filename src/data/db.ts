@@ -104,6 +104,13 @@ export function createSchema(): void {
   // have no record of when each delete happened, and inventing a stamp would
   // fabricate an ordering. Those rows show no date and sort after the dated ones.
   ensureColumn('people', 'hidden_at', 'INTEGER');
+  // When the person was last deliberately brought back, so the device-sync merge
+  // can tell a restore from "never deleted" and let the LATER intent win. Also
+  // deliberately NOT backfilled, and for a stronger reason than `hidden_at`: a
+  // non-NULL value here is the only thing that can outrank a deletion, so
+  // inventing one would resurrect people the user removed on purpose. Absent
+  // means "no restore on record" and the merge keeps them hidden.
+  ensureColumn('people', 'restored_at', 'INTEGER');
   // Contact birthday (nullable). Older installs get the columns added here; rows
   // stay birthday-less until the next contact import/sync backfills them from the
   // device card. Month is stored 1-12 (human), day 1-31, year optional.

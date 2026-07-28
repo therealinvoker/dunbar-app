@@ -269,9 +269,16 @@ function mergeGroupFields(
 
     out.inContacts = out.inContacts || row.inContacts ? 1 : 0;
     out.circleLocked = out.circleLocked || row.circleLocked ? 1 : 0;
-    // Suppression is applied AFTER the merge from the unioned list; still, never let a merge RESURFACE
-    // a row hidden on either device.
+
+    // Deletion vs restore is settled by WHICHEVER THE USER DID LAST, not by
+    // "hidden anywhere wins" — see `resolveHiddenState`. Fold the raw evidence
+    // here (was anyone hiding them; the newest stamp of each kind) and decide
+    // once, after the whole group is in, so the answer can't depend on the order
+    // rows are visited. `?? null` tolerates a peer on a build predating either
+    // column, which lands on the fail-safe hidden branch.
     out.hidden = out.hidden || row.hidden ? 1 : 0;
+    out.hiddenAt = maxNullable(out.hiddenAt ?? null, row.hiddenAt ?? null);
+    out.restoredAt = maxNullable(out.restoredAt ?? null, row.restoredAt ?? null);
 
     // Prefer the most complete name (real first+last beats a lone token).
     if (isMoreCompleteName(row.name, out.name)) {
@@ -319,6 +326,18 @@ function mergeGroupFields(
     // Upgrade a generic 'import' origin to a more specific one; never clobber a specific source.
     if (out.source === 'import' && row.source && row.source !== 'import') out.source = row.source;
   }
+
+  // Normalize before deciding: a single-row group never enters the loop above, so
+  // a row straight off a peer that predates either column still carries
+  // `undefined` here. Settling on null keeps the row a clean write and the
+  // comparison total.
+  out.hiddenAt = out.hiddenAt ?? null;
+  out.restoredAt = out.restoredAt ?? null;
+
+  // Decided once, on the fully folded evidence, so it cannot depend on the order
+  // the group was walked. `out.hidden` at this point means "someone was hiding
+  // them"; the stamps are the group-wide maxima gathered above.
+  out.hidden = resolveHiddenState(out.hidden === 1, out.hiddenAt, out.restoredAt);
   return out;
 }
 
@@ -358,6 +377,49 @@ function maxNullable(a: number | null, b: number | null): number | null {
   if (a == null) return b;
   if (b == null) return a;
   return Math.max(a, b);
+}
+
+/**
+ * Decide whether a merged person is hidden, by comparing the user's LATEST
+ * INTENT on either device rather than letting a deletion win unconditionally.
+ *
+ * The problem this solves: a deletion is durable state (`hidden = 1` plus
+ * tombstone rows) while a restore used to be merely the ABSENCE of that state.
+ * A union merge cannot tell "never deleted" from "deliberately undeleted", so
+ * the peer's stale `hidden = 1` always won and every restore silently
+ * evaporated on the next sync.
+ *
+ * The rule, in order:
+ *  1. Nobody hidden on either side ⇒ visible. (Unchanged.)
+ *  2. No `restoredAt` anywhere in the group ⇒ HIDDEN. This is the fail-safe, and
+ *     it is the ONLY branch a pre-restoredAt peer can reach: `restored_at` is
+ *     never backfilled and never written by an import, so every person hidden
+ *     before this column shipped — and everyone an old peer knows about — takes
+ *     exactly the behaviour they had before. An old peer can never resurrect.
+ *  3. A restore, but no dated deletion to weigh it against ⇒ visible. An undated
+ *     `hidden = 1` predates the `hidden_at` column, so it necessarily predates
+ *     any `restoredAt`, which could only have been written later still.
+ *  4. Otherwise the newer stamp wins, ties going to HIDDEN. Ties are vanishingly
+ *     unlikely (same millisecond) and resolving them toward hidden keeps the
+ *     function fail-safe and total.
+ *
+ * SYMMETRY / CONVERGENCE: every input is a commutative fold over the group —
+ * `hidden` via OR, both stamps via {@link maxNullable} — so the arguments are
+ * identical whichever device runs the merge and whatever order it walks the
+ * group in. The body is then pure arithmetic on those three values. Swapping
+ * local and remote cannot change the result, which is what makes the two devices
+ * converge. It is also idempotent: re-merging a merged row folds the same
+ * maxima and recomputes the same flag, so syncing twice cannot oscillate.
+ */
+export function resolveHiddenState(
+  eitherHidden: boolean,
+  hiddenAt: number | null,
+  restoredAt: number | null,
+): number {
+  if (!eitherHidden) return 0;
+  if (restoredAt == null) return 1;
+  if (hiddenAt == null) return 0;
+  return restoredAt > hiddenAt ? 0 : 1;
 }
 
 /**
@@ -567,17 +629,41 @@ export function mergeDatabases(
     mergedPeople.push(survivor);
   }
 
-  // Apply the unioned suppression list: anyone whose identity keys hit a suppressed key is hidden on
-  // BOTH devices after sync (deleted on either ⇒ hidden on both).
+  // Apply the unioned suppression list: someone whose identity keys hit a suppressed key is hidden on
+  // BOTH devices after sync (deleted on either ⇒ hidden on both) — UNLESS they were deliberately
+  // restored more recently than the tombstone that would hide them.
+  //
+  // That exception is required, not a nicety. `mergeSuppressed` is a pure union and nothing ever
+  // deletes suppression rows, so the list is grow-only ACROSS DEVICES: the keys a restore removes here
+  // are handed straight back by any peer that still holds them. Without comparing times, a restore
+  // could therefore never survive a sync no matter how thoroughly it cleared its own tombstones.
+  // Comparing instead of deleting also means the peer needs no new behaviour — a stale key is simply
+  // outranked, so it can keep existing harmlessly.
   const mergedSuppressed = mergeSuppressed(local.suppressed, remote.suppressed);
-  const suppressedSet = new Set(mergedSuppressed.map((r) => r.key));
-  if (suppressedSet.size > 0) {
+  const suppressedAt = new Map(mergedSuppressed.map((r) => [r.key, r.createdAt]));
+  if (suppressedAt.size > 0) {
     for (const p of mergedPeople) {
       if (p.hidden === 1) continue;
-      const hit = identityKeys({ phone: p.phone, email: p.email, name: p.name, source: p.source }).some(
-        (k) => suppressedSet.has(k),
-      );
-      if (hit) p.hidden = 1;
+      // The NEWEST tombstone claiming this identity is the one to beat: if the most recent deletion
+      // still predates the restore, none of the older ones can outrank it either.
+      let newestHit: number | null = null;
+      for (const key of identityKeys({
+        phone: p.phone,
+        email: p.email,
+        name: p.name,
+        source: p.source,
+      })) {
+        const at = suppressedAt.get(key);
+        if (at != null) newestHit = newestHit == null ? at : Math.max(newestHit, at);
+      }
+      if (newestHit == null) continue;
+      // No restore on record ⇒ hide, exactly as before this rule existed. Every person hidden before
+      // `restored_at` shipped, and everyone an older peer describes, lands here.
+      if (p.restoredAt != null && p.restoredAt > newestHit) continue;
+      p.hidden = 1;
+      // Record WHEN the deletion that won happened, so a re-merge of this row reaches the same answer
+      // through `resolveHiddenState` instead of depending on the tombstone sweep running again.
+      p.hiddenAt = maxNullable(p.hiddenAt ?? null, newestHit);
     }
   }
 

@@ -75,12 +75,31 @@ export const people = sqliteTable('people', {
   /** 1 when the user permanently removed this person — hidden from every list and never resurfaced on re-import */
   hidden: integer('hidden').notNull().default(0),
   /**
-   * Epoch ms the person was last hidden, so Settings ▸ Recently removed can order
-   * by "most recently removed". NULL for anyone who was hidden before this column
-   * existed (they sort last, undated) and for anyone still visible — a restore
-   * clears it so a later re-delete records a fresh stamp.
+   * Epoch ms the person was last hidden. Orders Settings ▸ Recently removed by
+   * "most recently removed", and is one half of the pair the device-sync merge
+   * compares to decide whether a deletion or a restore is the user's LATER
+   * intent (see `resolveHiddenState` in `db-merge.ts`).
+   *
+   * NULL for anyone hidden before this column existed (they sort last, undated)
+   * and for anyone still visible — a restore clears it so a later re-delete
+   * records a fresh stamp. A sync may re-populate it on a visible person from a
+   * peer that still remembers the deletion; harmless, since every "removed"
+   * read filters on `hidden = 1`.
    */
   hiddenAt: integer('hidden_at'),
+  /**
+   * Epoch ms the person was last DELIBERATELY brought back — undo, Recently
+   * removed ▸ Restore, or an explicit re-add naming them. The counterweight to
+   * `hiddenAt`: without it a restore is merely the ABSENCE of a deletion, and a
+   * union-based sync cannot tell "never deleted" from "deliberately undeleted",
+   * so the peer's stale `hidden = 1` silently wins and the restore evaporates.
+   *
+   * NEVER backfilled and never set by an import: a NULL here means "no evidence
+   * the user ever asked for this person back", which the merge treats as
+   * deletion-wins — the same behaviour as before this column existed. That is
+   * what keeps long-hidden people hidden when syncing with an older peer.
+   */
+  restoredAt: integer('restored_at'),
   createdAt: integer('created_at').notNull(),
   /**
    * Epoch ms the person entered the intake ("New") circle, when known. Drives

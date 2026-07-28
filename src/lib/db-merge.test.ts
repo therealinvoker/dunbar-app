@@ -12,6 +12,7 @@ import {
   type DbSnapshot,
   mergeDatabases,
   NOTE_MERGE_SEPARATOR,
+  resolveHiddenState,
 } from './db-merge';
 
 // The merge engine reuses pure identity/merge primitives from the repository, which imports the
@@ -57,6 +58,7 @@ function person(over: Partial<PersonRow> = {}): PersonRow {
     source: 'manual',
     hidden: 0,
     hiddenAt: null,
+    restoredAt: null,
     createdAt: NOW - 30 * DAY,
     enteredNewAt: null,
     infoUpdatedAt: null,
@@ -375,6 +377,251 @@ describe('mergeDatabases — suppression union (ignore deleted)', () => {
     const merged = mergeDatabases(local, remote).merged.people[0];
 
     expect(merged.hidden).toBe(1);
+  });
+});
+
+describe('resolveHiddenState', () => {
+  it('should keep someone visible when neither device hid them', () => {
+    const state = resolveHiddenState(false, null, null);
+
+    expect(state).toBe(0);
+  });
+
+  it('should hide when there is no restore on record', () => {
+    // The fail-safe, and the ONLY branch data from a peer predating `restored_at`
+    // can reach. Absent evidence of a deliberate restore, a deletion wins exactly
+    // as it always did.
+    const undated = resolveHiddenState(true, null, null);
+    const dated = resolveHiddenState(true, NOW - DAY, null);
+
+    expect(undated).toBe(1);
+    expect(dated).toBe(1);
+  });
+
+  it('should let a dated restore beat an UNDATED deletion', () => {
+    // `hidden = 1` with no stamp predates the `hidden_at` column, so it also
+    // predates any `restored_at`, which could only have been written later.
+    const state = resolveHiddenState(true, null, NOW);
+
+    expect(state).toBe(0);
+  });
+
+  it('should let whichever the user did LAST win', () => {
+    const restoredLater = resolveHiddenState(true, NOW - DAY, NOW);
+    const deletedLater = resolveHiddenState(true, NOW, NOW - DAY);
+
+    expect(restoredLater).toBe(0);
+    expect(deletedLater).toBe(1);
+  });
+
+  it('should resolve an exact tie toward hidden', () => {
+    const state = resolveHiddenState(true, NOW, NOW);
+
+    expect(state).toBe(1);
+  });
+
+  it('should be symmetric: the same inputs decide regardless of which side supplied them', () => {
+    // Convergence depends on this. Both devices fold `hidden` with OR and both
+    // stamps with max, so each computes identical arguments; the body is then
+    // pure arithmetic. Swapping the roles of the two stamps must therefore be the
+    // only thing that can change the answer.
+    const aThenB = resolveHiddenState(true, Math.max(NOW - DAY, NOW - 2 * DAY), NOW);
+    const bThenA = resolveHiddenState(true, Math.max(NOW - 2 * DAY, NOW - DAY), NOW);
+
+    expect(aThenB).toBe(bThenA);
+  });
+});
+
+describe('mergeDatabases — restore vs deletion across devices', () => {
+  /**
+   * THE safety property. The user has ~4,200 people, ~180 of them deliberately
+   * hidden over a long period, and most predate any timestamp column. A rule that
+   * is too permissive would flood the app with hundreds of contacts they removed
+   * on purpose — a far worse bug than the one the time-aware merge fixes.
+   *
+   * Every one of these carries NO restore stamp, which is the whole point: that
+   * is what real long-hidden rows look like, and it must remain the hidden case.
+   */
+  it('should NOT resurrect a large population of long-hidden people with no restore stamp', () => {
+    const HIDDEN_COUNT = 180;
+    const hiddenPeople = Array.from({ length: HIDDEN_COUNT }, (_, i) =>
+      person({
+        id: `hidden_${i}`,
+        name: `Hidden Person ${i}`,
+        email: `hidden${i}@x.com`,
+        hidden: 1,
+        // A realistic spread: most removed long ago with no stamp at all (they
+        // predate `hidden_at`), some with one.
+        hiddenAt: i % 3 === 0 ? NOW - (i + 1) * DAY : null,
+        restoredAt: null,
+      }),
+    );
+    const tombstones = hiddenPeople.map((p) =>
+      suppressed({ key: `email:${p.email}`, createdAt: NOW - 400 * DAY }),
+    );
+    const visiblePeople = Array.from({ length: 20 }, (_, i) =>
+      person({ id: `ok_${i}`, name: `Visible ${i}`, email: `ok${i}@x.com`, hidden: 0 }),
+    );
+
+    const local = snapshot({ people: [...hiddenPeople, ...visiblePeople], suppressed: tombstones });
+    const remote = snapshot({ people: [...hiddenPeople, ...visiblePeople], suppressed: tombstones });
+
+    const { merged } = mergeDatabases(local, remote);
+    const resurrected = merged.people.filter((p) => p.id.startsWith('hidden_') && p.hidden === 0);
+    const stillVisible = merged.people.filter((p) => p.id.startsWith('ok_') && p.hidden === 0);
+
+    expect(resurrected).toEqual([]);
+    expect(stillVisible).toHaveLength(20);
+  });
+
+  it('should not resurrect long-hidden people when only ONE side still knows they are hidden', () => {
+    // The asymmetric case: a peer that somehow dropped the rows entirely. The
+    // surviving side's `hidden = 1` must still carry, since neither side offers
+    // any restore evidence.
+    const hidden = Array.from({ length: 50 }, (_, i) =>
+      person({ id: `h_${i}`, email: `h${i}@x.com`, hidden: 1, hiddenAt: null, restoredAt: null }),
+    );
+
+    const { merged } = mergeDatabases(snapshot({ people: hidden }), snapshot());
+    const resurrected = merged.people.filter((p) => p.hidden === 0);
+
+    expect(resurrected).toEqual([]);
+  });
+
+  it('should keep a restored person visible against a peer that still has them hidden', () => {
+    const local = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', hidden: 0, hiddenAt: null, restoredAt: NOW })],
+    });
+    const remote = snapshot({
+      people: [
+        person({ id: 'a', email: 'a@x.com', hidden: 1, hiddenAt: NOW - DAY, restoredAt: null }),
+      ],
+      suppressed: [suppressed({ key: 'email:a@x.com', createdAt: NOW - DAY })],
+    });
+
+    const merged = mergeDatabases(local, remote).merged.people[0];
+
+    expect(merged.hidden).toBe(0);
+  });
+
+  it('should let a genuinely NEWER deletion beat an earlier restore', () => {
+    const local = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', hidden: 0, hiddenAt: null, restoredAt: NOW - DAY })],
+    });
+    const remote = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', hidden: 1, hiddenAt: NOW, restoredAt: NOW - DAY })],
+    });
+
+    const merged = mergeDatabases(local, remote).merged.people[0];
+
+    expect(merged.hidden).toBe(1);
+  });
+
+  it('should let a tombstone NEWER than the restore re-hide the person', () => {
+    // A re-deletion recorded only as a tombstone (e.g. reaching this device from a
+    // third source) still wins if it happened after the restore.
+    const local = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', hidden: 0, hiddenAt: null, restoredAt: NOW - DAY })],
+    });
+    const remote = snapshot({ suppressed: [suppressed({ key: 'email:a@x.com', createdAt: NOW })] });
+
+    const merged = mergeDatabases(local, remote).merged.people[0];
+
+    expect(merged.hidden).toBe(1);
+  });
+
+  it('should be order-independent: swapping local and remote gives the same answer', () => {
+    const restored = person({ id: 'a', email: 'a@x.com', hidden: 0, hiddenAt: null, restoredAt: NOW });
+    const stale = person({ id: 'a', email: 'a@x.com', hidden: 1, hiddenAt: NOW - DAY });
+    const withRestore = snapshot({ people: [restored] });
+    const withDeletion = snapshot({
+      people: [stale],
+      suppressed: [suppressed({ key: 'email:a@x.com', createdAt: NOW - DAY })],
+    });
+
+    const forward = mergeDatabases(withRestore, withDeletion).merged.people[0];
+    const backward = mergeDatabases(withDeletion, withRestore).merged.people[0];
+
+    expect(forward.hidden).toBe(backward.hidden);
+    expect(forward.hiddenAt).toBe(backward.hiddenAt);
+    expect(forward.restoredAt).toBe(backward.restoredAt);
+  });
+
+  it('should not oscillate when the same merge runs twice', () => {
+    const local = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', hidden: 0, hiddenAt: null, restoredAt: NOW })],
+    });
+    const remote = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', hidden: 1, hiddenAt: NOW - DAY })],
+      suppressed: [suppressed({ key: 'email:a@x.com', createdAt: NOW - DAY })],
+    });
+
+    const first = mergeDatabases(local, remote).merged;
+    const second = mergeDatabases(first, first).merged;
+
+    expect(first.people[0].hidden).toBe(0);
+    expect(second.people[0].hidden).toBe(0);
+  });
+});
+
+describe('mergeDatabases — degradation against a peer predating restored_at', () => {
+  /**
+   * An older desktop web build sends rows with no `restored_at` (and possibly no
+   * `hidden_at`) at all. The requirement is strictly one-directional: such a peer
+   * may leave someone hidden who should be visible, but must NEVER make someone
+   * visible who should be hidden.
+   */
+  const oldPeerRow = (over: Partial<PersonRow> = {}): PersonRow => {
+    const row = person({ id: 'a', email: 'a@x.com', ...over });
+    // Model the wire shape of a build that has neither column.
+    delete (row as Partial<PersonRow>).hiddenAt;
+    delete (row as Partial<PersonRow>).restoredAt;
+    return row;
+  };
+
+  it('should keep the person hidden when the OLD peer is the one holding the deletion', () => {
+    const local = snapshot({ people: [person({ id: 'a', email: 'a@x.com', hidden: 0 })] });
+    const remote = snapshot({ people: [oldPeerRow({ hidden: 1 })] });
+
+    const merged = mergeDatabases(local, remote).merged.people[0];
+
+    expect(merged.hidden).toBe(1);
+  });
+
+  it('should write null rather than undefined for the stamps an old peer never sent', () => {
+    // A row that only the old peer has forms a one-row group, which never enters
+    // the field-merge loop — it must still come out as a clean, writable row.
+    const merged = mergeDatabases(snapshot(), snapshot({ people: [oldPeerRow({ hidden: 0 })] }))
+      .merged.people[0];
+
+    expect(merged.hiddenAt).toBeNull();
+    expect(merged.restoredAt).toBeNull();
+  });
+
+  it('should keep the person hidden when the OLD peer holds a visible row and we hold the deletion', () => {
+    // The mirror direction. The old peer's visible row carries no restore stamp,
+    // so it cannot outrank our deletion.
+    const local = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', hidden: 1, hiddenAt: NOW - DAY })],
+    });
+    const remote = snapshot({ people: [oldPeerRow({ hidden: 0 })] });
+
+    const merged = mergeDatabases(local, remote).merged.people[0];
+
+    expect(merged.hidden).toBe(1);
+  });
+
+  it('should still honour OUR restore when the old peer only supplies a stale deletion', () => {
+    // The new side has real evidence; the old side has none. Our stamped restore
+    // is allowed to win, which is the whole point of the column.
+    const local = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', hidden: 0, hiddenAt: null, restoredAt: NOW })],
+    });
+    const remote = snapshot({ people: [oldPeerRow({ hidden: 1 })] });
+
+    const merged = mergeDatabases(local, remote).merged.people[0];
+
+    expect(merged.hidden).toBe(0);
   });
 });
 

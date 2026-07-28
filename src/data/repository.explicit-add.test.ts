@@ -34,6 +34,10 @@ import {
   bulkAddPeople,
   clearSuppressionForExplicitAdd,
   createOrRestoreManualPerson,
+  findPersonIdByContact,
+  recomputeAllScores,
+  restoreRemovedPerson,
+  setCircle,
 } from './repository';
 
 // Live bindings so the mocked module hands out whichever database the current test
@@ -334,44 +338,192 @@ describe('delete → explicit re-add → sync devices (round trip)', () => {
   });
 
   /**
-   * KNOWN FAILURE — `it.failing` passes while the body throws, and turns RED the
-   * moment the bug is fixed, at which point flip it back to a plain `it`. It is
-   * deliberately not deleted or weakened to match today's behaviour: this is the
-   * exact round trip a user reported losing a contact to, and the suite should
-   * keep saying so until it genuinely works.
-   *
-   * Clearing the local tombstones (the test above) is necessary but NOT
-   * sufficient, because a restore cannot survive `mergeDatabases` at all. Two
-   * independent rules in `db-merge.ts` each re-hide the person on their own:
-   *
-   *  1. `out.hidden = out.hidden || row.hidden` — the peer still holds the row at
-   *     `hidden = 1`, and "hidden on either device wins" makes that stale flag
-   *     beat this device's deliberate un-hide.
-   *  2. `mergeSuppressed` UNIONS the two tombstone lists, so the peer's copies of
-   *     the keys this device just deleted come straight back, and the re-hide
-   *     loop applies them again.
-   *
-   * Both reduce to the same root cause: a deletion is durable state (a flag plus
-   * tombstone rows) while a restore is merely the ABSENCE of that state, and a
-   * union merge cannot tell "never had it" from "deliberately removed it". Fixing
-   * it needs the merge to compare INTENT BY TIME — e.g. a `restoredAt` stamp that
-   * a tombstone older than it can no longer hide — which changes the cross-device
-   * convergence contract and so is not a drive-by fix.
+   * The case that was a known failure until the merge learned to compare intent
+   * by time. Clearing the local tombstones (above) is necessary but not
+   * sufficient on its own: the peer still holds the row at `hidden = 1` and still
+   * holds its own copies of the cleared keys, and a union merge hands both back.
+   * What makes this pass is `restoredAt` — the restore is stamped, so it can
+   * outrank both the stale flag and the resurrected tombstones.
    */
-  it.failing(
-    'should leave the re-added person VISIBLE after syncing with the device that still has them deleted',
-    async () => {
-      const remote = seedDeletedOnBothDevices();
+  it('should leave the re-added person VISIBLE after syncing with the device that still has them deleted', async () => {
+    const remote = seedDeletedOnBothDevices();
 
-      await clearSuppressionForExplicitAdd({ name: 'Jane Doe', phone: '+16045551234' });
-      const local = snapshot();
+    await clearSuppressionForExplicitAdd({ name: 'Jane Doe', phone: '+16045551234' });
+    const local = snapshot();
 
-      const { merged } = mergeDatabases(local, remote);
-      const jane = merged.people.find((p) => p.name === 'Jane Doe');
+    const { merged } = mergeDatabases(local, remote);
+    const jane = merged.people.find((p) => p.name === 'Jane Doe');
 
-      expect(jane?.hidden).toBe(0);
-    },
-  );
+    expect(jane?.hidden).toBe(0);
+  });
+
+  it('should keep the person visible when the same sync runs twice', async () => {
+    const remote = seedDeletedOnBothDevices();
+
+    await clearSuppressionForExplicitAdd({ name: 'Jane Doe', phone: '+16045551234' });
+    const local = snapshot();
+
+    // Re-merging a merged snapshot is what a second "Sync devices" does once both
+    // sides hold the result. It must not flip back — the peer's tombstones are
+    // still in the union, they are simply outranked.
+    const first = mergeDatabases(local, remote).merged;
+    const second = mergeDatabases(first, first).merged;
+    const jane = second.people.find((p) => p.name === 'Jane Doe');
+
+    expect(jane?.hidden).toBe(0);
+  });
+
+  it('should survive a sync when the restore came from Recently removed rather than a re-add', async () => {
+    const remote = seedDeletedOnBothDevices();
+
+    // The other route back from a deletion. Both share
+    // `selectRestorableSuppressionKeys`, so both must be equally durable.
+    await restoreRemovedPerson('p1');
+    const local = snapshot();
+
+    const { merged } = mergeDatabases(local, remote);
+    const jane = merged.people.find((p) => p.name === 'Jane Doe');
+
+    expect(jane?.hidden).toBe(0);
+  });
+
+  it('should still hide the person when the peer deleted them AFTER this device restored them', async () => {
+    seedDeletedOnBothDevices();
+    await clearSuppressionForExplicitAdd({ name: 'Jane Doe', phone: '+16045551234' });
+    const local = snapshot();
+
+    // The peer changed its mind later still: same person, deleted again at a
+    // stamp NEWER than our restore. Later intent wins in BOTH directions — this
+    // rule is "most recent wins", not "restore always wins".
+    const restoredAt = local.people[0].restoredAt ?? 0;
+    const remote: DbSnapshot = {
+      ...local,
+      people: [{ ...local.people[0], hidden: 1, hiddenAt: restoredAt + 60_000 }],
+    };
+
+    const { merged } = mergeDatabases(local, remote);
+    const jane = merged.people.find((p) => p.name === 'Jane Doe');
+
+    expect(jane?.hidden).toBe(1);
+  });
+});
+
+describe('delete → re-add from the contact picker → file into a ring', () => {
+  /**
+   * The picker journey against a real database, in the order
+   * `importPickedContact` runs it. Where the screen test proves the wiring, this
+   * proves the OUTCOME: the ring actually persists on the person who came back,
+   * with their history, rather than on a duplicate or nobody at all.
+   */
+  /**
+   * The production shape: re-picking the SAME address-book card yields the same
+   * `contact_<osId>` id, so `bulkAddPeople` recognises the row and skips it —
+   * which is precisely why the operation wrote nothing at all. Nothing new is
+   * inserted and nothing is folded, so the restore is the ONLY thing that makes
+   * the person resolvable, and it is the only source of an id to file them under.
+   */
+  it('should land the chosen ring on the restored person, history intact', async () => {
+    seedPerson({
+      id: 'contact_OS-1',
+      name: 'Paul Smith',
+      phone: '+12502152668',
+      email: 'paul@example.com',
+      hidden: 1,
+      circle: 'network',
+    });
+    seedTouchpoint('t1', 'contact_OS-1');
+    seedSuppression('phone:2502152668', 'phone');
+    seedSuppression('email:paul@example.com', 'email');
+
+    const restored = await clearSuppressionForExplicitAdd({
+      name: 'Paul Smith',
+      phone: '+12502152668',
+      email: 'paul@example.com',
+    });
+    await bulkAddPeople([
+      { id: 'contact_OS-1', name: 'Paul Smith', phone: '+12502152668', email: 'paul@example.com' },
+    ]);
+    await recomputeAllScores();
+    await setCircle(restored.restoredPersonId!, 'inner');
+
+    const paul = personById('contact_OS-1');
+    const people = mockDrizzle!.select().from(schema.people).all();
+    const touchpoints = mockDrizzle!.select().from(schema.touchpoints).all();
+
+    expect(restored.restoredPersonId).toBe('contact_OS-1');
+    expect(paul?.hidden).toBe(0);
+    expect(paul?.circle).toBe('inner');
+    expect(people).toHaveLength(1);
+    expect(touchpoints).toHaveLength(1);
+  });
+
+  /**
+   * The other shape, and the reason the lookup still leads: when the re-add
+   * arrives under a DIFFERENT id, `recomputeAllScores` folds the two rows
+   * together and deletes one of them. Whichever row loses, the ring must land on
+   * the survivor — an id resolved before the fold would point at a deleted row
+   * and the write would silently go nowhere.
+   */
+  it('should land the chosen ring on the SURVIVOR when the identity merge folds the rows', async () => {
+    seedPerson({
+      id: 'p_old',
+      name: 'Paul Smith',
+      phone: '+12502152668',
+      email: 'paul@example.com',
+      hidden: 1,
+      circle: 'network',
+    });
+    seedSuppression('phone:2502152668', 'phone');
+
+    const restored = await clearSuppressionForExplicitAdd({
+      name: 'Paul Smith',
+      phone: '+12502152668',
+      email: 'paul@example.com',
+    });
+    await bulkAddPeople([
+      { id: 'contact_OS-9', name: 'Paul Smith', phone: '+12502152668', email: 'paul@example.com' },
+    ]);
+    await recomputeAllScores();
+
+    const survivorId = await findPersonIdByContact({
+      id: 'contact_OS-9',
+      phone: '+12502152668',
+      email: 'paul@example.com',
+    });
+    await setCircle((survivorId ?? restored.restoredPersonId)!, 'inner');
+
+    const people = mockDrizzle!.select().from(schema.people).all();
+
+    expect(people).toHaveLength(1);
+    expect(people[0].hidden).toBe(0);
+    expect(people[0].circle).toBe('inner');
+  });
+
+  it('should keep the ring after syncing with a device that still has them deleted', async () => {
+    seedPerson({
+      id: 'p1',
+      name: 'Paul Smith',
+      phone: '+12502152668',
+      hidden: 1,
+      circle: 'network',
+    });
+    seedSuppression('phone:2502152668', 'phone');
+    const remote = snapshot();
+
+    const restored = await clearSuppressionForExplicitAdd({
+      name: 'Paul Smith',
+      phone: '+12502152668',
+    });
+    await setCircle(restored.restoredPersonId!, 'inner');
+
+    const { merged } = mergeDatabases(snapshot(), remote);
+    const paul = merged.people.find((p) => p.id === 'p1');
+
+    // Both halves of tonight's report, together: the person stays back AND the
+    // ring the user picked for them stays applied.
+    expect(paul?.hidden).toBe(0);
+    expect(paul?.circle).toBe('inner');
+  });
 });
 
 describe('createOrRestoreManualPerson', () => {
