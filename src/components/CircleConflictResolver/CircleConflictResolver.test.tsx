@@ -83,6 +83,22 @@ describe('CircleConflictResolver', () => {
     expect(onResolve).toHaveBeenCalledWith({ 'email:a@x.com': 'remote' });
   });
 
+  it('should hand off the resolution only ONCE even if the button is tapped twice', () => {
+    // Submit now advances optimistically and applies the union asynchronously, so a fast second tap
+    // before this screen unmounts must not resolve twice.
+    const onResolve = jest.fn();
+    const tree = render(<CircleConflictResolver conflicts={[conflict()]} onResolve={onResolve} />);
+
+    act(() => button(tree, /other device:/i).props.onPress());
+    act(() => {
+      const keep = button(tree, /keep these choices/i);
+      keep.props.onPress();
+      keep.props.onPress();
+    });
+
+    expect(onResolve).toHaveBeenCalledTimes(1);
+  });
+
   it('should apply a bulk "use this device for all" choice as a GLOBAL preference (wins for auto-resolved people too)', () => {
     const onResolve = jest.fn();
     const conflicts = [

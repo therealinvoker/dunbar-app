@@ -12,7 +12,8 @@ import { type Palette, Spacing } from '@/constants/theme';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import type { FullDbServerHandle } from '@/lib/full-db-server.native';
 import {
-  applyDeviceSync,
+  commitDeviceSync,
+  computeDeviceMerge,
   computeDeviceSync,
   ingestFullDbFromLan,
   requestPeerConverge,
@@ -51,8 +52,14 @@ type Phase =
   | { status: 'sync-summary'; imported: number; enriched: number; conflicts: CircleConflict[] }
   // The upfront circle-structure decision, shown when the two devices grouped some people differently.
   // Choosing a device applies that whole-device grouping and skips the per-person list; "decide per
-  // person" falls through to `sync-resolve`.
-  | { status: 'sync-structure'; conflicts: CircleConflict[] }
+  // person" falls through to `sync-resolve`. Carries each device's circle list so the screen renders
+  // from the phase (never reads the `syncData` ref during render).
+  | {
+      status: 'sync-structure';
+      conflicts: CircleConflict[];
+      localCircles: DbSnapshot['circles'];
+      remoteCircles: DbSnapshot['circles'];
+    }
   | { status: 'sync-resolve'; conflicts: CircleConflict[] }
   | { status: 'sync-done'; stats: MergeStats; converge: ConvergeStatus }
   | { status: 'error'; message: string };
@@ -162,72 +169,100 @@ export default function ImportFromMac() {
     [],
   );
 
+  // Guards the async apply against a double-submit: once an apply path has advanced the UI, a second
+  // tap (the resolver/structure/summary button before it unmounts, or a repeated mount) must NOT
+  // commit the union a second time. Set on the FIRST advance; never reset (no path returns to a
+  // pre-apply screen after advancing).
+  const applying = useRef(false);
+
   /**
-   * Close the loop after THIS device applied the union so the PEER also lands on it:
-   *  - Desktop app view (web): the Electron main process drives convergence; we just ping the bridge
-   *    it installed (`__dunbarSyncApplied`) to serve our union + trigger the phone's re-pull.
-   *  - Phone (native scan): stand up our own LAN server (now serving the union) and call the desktop's
-   *    `/sync-converge`, handing back our coords so it pulls us. Falls back to a guided manual step if
-   *    the peer is unreachable or on an older build without the converge endpoint.
+   * OPTIMISTIC ADVANCE. Split from the old synchronous `closeLoop` so the heavy local write never
+   * blocks the tap:
+   *  1. Advance immediately — land on the "Devices combined" summary with the real (already-computed)
+   *     counts on the very next frame.
+   *  2. AFTER paint (`requestAnimationFrame`, since `InteractionManager` is deprecated in this RN),
+   *     run the heavy synchronous DB commit and then the convergence return hop.
+   * `result` is the PURE merge (see {@link computeDeviceMerge}) — its `.merged` snapshot is what we
+   * commit; nothing has touched the local DB yet when we advance.
    */
-  const closeLoop = (applied: MergeResult) => {
-    // Record the sync in Settings ▸ Import history. HERE is the single choke point every one of the
-    // four apply paths (no-conflict auto-apply, summary advance, whole-device structure choice,
-    // per-person resolution) funnels through, and it runs only once the union has already been
-    // committed — so success only, exactly one row per user-initiated sync, and never the peer's
-    // converge leg (which applies the same union but never reaches this screen). Deltas are measured
-    // against the PRE-merge local snapshot. Fire-and-forget and self-contained: `recordDeviceSync`
-    // swallows its own rejections; the try/catch covers the synchronous half, so neither can disturb
-    // a sync that has already succeeded and been committed.
-    try {
-      void recordDeviceSync(syncData.current?.local, applied.merged);
-    } catch {
-      // Logging is not the sync.
-    }
-    setPhase({ status: 'sync-done', stats: applied.stats, converge: 'pending' });
+  const applyAndCloseLoop = (result: MergeResult) => {
+    if (applying.current) return;
+    applying.current = true;
+    // 1) Optimistic advance BEFORE the write: the user lands on the accurate "combined" summary on the
+    //    next frame instead of staring at a frozen resolver while ~thousands of rows are upserted.
+    setPhase({ status: 'sync-done', stats: result.stats, converge: 'pending' });
     const settle = (converge: ConvergeStatus) =>
       setPhase((p) => (p.status === 'sync-done' ? { ...p, converge } : p));
-    void (async () => {
+    // 2) Defer the heavy commit + converge to after paint.
+    requestAnimationFrame(() => {
       try {
-        if (Platform.OS === 'web') {
-          const bridge = (globalThis as { __dunbarSyncApplied?: () => void }).__dunbarSyncApplied;
-          if (typeof bridge === 'function') {
-            bridge();
-            settle('ok');
-          } else {
-            settle('manual');
-          }
-          return;
-        }
-        const handle = await startFullDbServer();
-        scannerServer.current = handle;
-        if (!handle.host) {
-          settle('manual');
-          return;
-        }
-        const ok = await requestPeerConverge(
-          resolvedCoords.current,
-          { host: handle.host, port: handle.port, token: handle.token },
-        );
-        // The ack (`ok`) only means the desktop RECEIVED the converge trigger — it pulls our union
-        // asynchronously afterwards. Keep serving for a grace window (well past this screen's lifecycle)
-        // so that pull completes even if the user taps Done immediately; the desktop's fetch is a fast
-        // LAN transfer, so this is generous. Then close the server so it doesn't linger on the LAN.
-        if (ok) {
-          console.log(
-            `[sync] converge acked — keeping scanner LAN server alive ${CONVERGE_SERVE_GRACE_MS}ms so the desktop can finish pulling our union`,
-          );
-          scannerStopTimer.current = setTimeout(stopScannerServer, CONVERGE_SERVE_GRACE_MS);
-        } else {
-          console.warn('[sync] converge NOT acked — stopping scanner LAN server now (guide user to finish on the other device)');
-          stopScannerServer();
-        }
-        settle(ok ? 'ok' : 'manual');
-      } catch {
-        stopScannerServer();
-        settle('manual');
+        // The heavy synchronous SQLite transaction — now off the critical path of the tap.
+        commitDeviceSync(result.merged);
+      } catch (err) {
+        // A failed LOCAL commit must never read as "Devices combined": surface it. (This path was
+        // previously unguarded — throwing here used to escape into the void.)
+        const message =
+          err instanceof Error ? err.message : 'Something went wrong saving the combined data.';
+        setPhase({ status: 'error', message });
+        return;
       }
-    })();
+      // Record the sync in Settings ▸ Import history — only once the union is actually committed, so
+      // success only, exactly one row per user-initiated sync, and never the peer's converge leg.
+      // Deltas are measured against the PRE-merge local snapshot. Fire-and-forget and self-contained.
+      try {
+        void recordDeviceSync(syncData.current?.local, result.merged);
+      } catch {
+        // Logging is not the sync.
+      }
+      // Close the loop so the PEER also lands on the union:
+      //  - Desktop app view (web): the Electron main process drives convergence; ping the bridge it
+      //    installed (`__dunbarSyncApplied`) to serve our union + trigger the phone's re-pull.
+      //  - Phone (native scan): stand up our own LAN server (now serving the union) and call the
+      //    desktop's `/sync-converge`, handing back our coords. Falls back to a guided manual step if
+      //    the peer is unreachable or on an older build without the converge endpoint.
+      void (async () => {
+        try {
+          if (Platform.OS === 'web') {
+            const bridge = (globalThis as { __dunbarSyncApplied?: () => void }).__dunbarSyncApplied;
+            if (typeof bridge === 'function') {
+              bridge();
+              settle('ok');
+            } else {
+              settle('manual');
+            }
+            return;
+          }
+          const handle = await startFullDbServer();
+          scannerServer.current = handle;
+          if (!handle.host) {
+            settle('manual');
+            return;
+          }
+          const ok = await requestPeerConverge(
+            resolvedCoords.current,
+            { host: handle.host, port: handle.port, token: handle.token },
+          );
+          // The ack (`ok`) only means the desktop RECEIVED the converge trigger — it pulls our union
+          // asynchronously afterwards. Keep serving for a grace window (well past this screen's
+          // lifecycle) so that pull completes even if the user taps Done immediately; the desktop's
+          // fetch is a fast LAN transfer, so this is generous. Then close the server so it doesn't
+          // linger on the LAN.
+          if (ok) {
+            console.log(
+              `[sync] converge acked — keeping scanner LAN server alive ${CONVERGE_SERVE_GRACE_MS}ms so the desktop can finish pulling our union`,
+            );
+            scannerStopTimer.current = setTimeout(stopScannerServer, CONVERGE_SERVE_GRACE_MS);
+          } else {
+            console.warn('[sync] converge NOT acked — stopping scanner LAN server now (guide user to finish on the other device)');
+            stopScannerServer();
+          }
+          settle(ok ? 'ok' : 'manual');
+        } catch {
+          stopScannerServer();
+          settle('manual');
+        }
+      })();
+    });
   };
 
   // Single-use helper: run the message import exactly once per mount even if the router re-renders
@@ -289,8 +324,9 @@ export default function ImportFromMac() {
             conflicts: result.conflicts,
           });
         } else {
-          const applied = applyDeviceSync(local, remote);
-          closeLoop(applied);
+          // The pure union was already computed by `computeDeviceSync`; advance optimistically and
+          // defer the local commit + converge to after paint (no re-merge needed).
+          applyAndCloseLoop(result);
         }
       } catch (err) {
         const message =
@@ -307,14 +343,21 @@ export default function ImportFromMac() {
   // (which device's grouping wins), which itself can fall through to the per-person resolver. Without
   // → apply the union now and close the convergence loop. Apply happens on every path — never skipped.
   const advanceFromSummary = (conflicts: CircleConflict[]) => {
+    const data = syncData.current;
     if (conflicts.length > 0) {
-      setPhase({ status: 'sync-structure', conflicts });
+      // Carry each device's circle list into the phase so the structure screen renders from state
+      // rather than reading the `syncData` ref during render.
+      setPhase({
+        status: 'sync-structure',
+        conflicts,
+        localCircles: data?.local.circles ?? [],
+        remoteCircles: data?.remote.circles ?? [],
+      });
       return;
     }
-    const data = syncData.current;
     if (!data) return;
-    const applied = applyDeviceSync(data.local, data.remote);
-    closeLoop(applied);
+    // Compute the pure union synchronously (cheap), advance the UI, then commit after paint.
+    applyAndCloseLoop(computeDeviceMerge(data.local, data.remote));
   };
 
   // Apply a whole-device circle grouping from the upfront decision: a GLOBAL resolution forces every
@@ -324,16 +367,17 @@ export default function ImportFromMac() {
   const chooseStructure = (side: SyncSide) => {
     const data = syncData.current;
     if (!data) return;
-    const applied = applyDeviceSync(data.local, data.remote, { [CIRCLE_RESOLUTION_ALL]: side });
-    closeLoop(applied);
+    // Compute the pure union with the whole-device resolution synchronously (cheap), advance the UI,
+    // then commit after paint.
+    applyAndCloseLoop(computeDeviceMerge(data.local, data.remote, { [CIRCLE_RESOLUTION_ALL]: side }));
   };
 
-  // Commit the union with the user's circle choices, then land on the summary.
+  // Commit the union with the user's circle choices, then land on the summary. Advances optimistically:
+  // the pure merge is computed now (cheap) and the UI moves on; the heavy local write runs after paint.
   const resolveSyncConflicts = (resolution: CircleResolution) => {
     const data = syncData.current;
     if (!data) return;
-    const applied = applyDeviceSync(data.local, data.remote, resolution);
-    closeLoop(applied);
+    applyAndCloseLoop(computeDeviceMerge(data.local, data.remote, resolution));
   };
 
   // Kick off the destructive full-DB overwrite, only after the user explicitly confirms. Runs at most
@@ -386,12 +430,11 @@ export default function ImportFromMac() {
   // The upfront circle-structure decision owns the whole screen (its own actions), so short-circuit
   // here. Choosing a device applies + finalizes; "Decide per person" advances to the resolver.
   if (phase.status === 'sync-structure') {
-    const data = syncData.current;
     return (
       <Screen contentStyle={styles.resolveContent}>
         <CircleStructureChoice
-          localCircles={data?.local.circles ?? []}
-          remoteCircles={data?.remote.circles ?? []}
+          localCircles={phase.localCircles}
+          remoteCircles={phase.remoteCircles}
           affected={phase.conflicts.length}
           onChoose={chooseStructure}
           onDecidePerPerson={() => setPhase({ status: 'sync-resolve', conflicts: phase.conflicts })}

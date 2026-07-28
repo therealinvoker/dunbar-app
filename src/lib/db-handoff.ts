@@ -313,6 +313,29 @@ export function applyDeviceSync(
 }
 
 /**
+ * PURE half of {@link applyDeviceSync}: compute the union (merged snapshot + circle conflicts + stats)
+ * WITHOUT touching the local DB. Cheap CPU-only work. Split out so the UI can read the resulting stats
+ * and advance to the "combined" summary on the next frame BEFORE paying for the heavy local commit;
+ * {@link commitDeviceSync} then applies the same merged snapshot after paint.
+ */
+export function computeDeviceMerge(
+  local: DbSnapshot,
+  remote: DbSnapshot,
+  resolution?: CircleResolution,
+): MergeResult {
+  return mergeDatabases(local, remote, resolution);
+}
+
+/**
+ * COMMIT half of {@link applyDeviceSync}: write an already-computed merged snapshot to the live local
+ * DB. This is the heavy synchronous SQLite transaction (one upsert per row over the whole union), so
+ * callers run it AFTER the optimistic UI advance (post-paint) rather than blocking the tap on it.
+ */
+export function commitDeviceSync(merged: DbSnapshot): void {
+  applyMergedSnapshot(merged);
+}
+
+/**
  * Pull the union from the MERGER and apply it to THIS device — the passive-peer half of the
  * closed-loop handshake. Called when the merger triggers our `/sync-converge`. Re-merges (rather than
  * blind-replaces) so it stays non-destructive even against concurrent local edits; because the merger
