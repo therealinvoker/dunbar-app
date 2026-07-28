@@ -38,7 +38,7 @@ export function CircleConflictResolver({
   );
   // A GLOBAL "use this device's grouping" preference, set by the bulk buttons. Unlike per-person picks
   // (which only cover the conflicts SHOWN here), this also wins for people who were auto-resolved to the
-  // OTHER device because it had them pinned — so "use this device for all" truly means every person.
+  // OTHER device because it had them pinned — so "Use this device" truly means every person.
   const [globalSide, setGlobalSide] = useState<SyncSide | null>(null);
 
   const allChosen = useMemo(
@@ -81,14 +81,14 @@ export function CircleConflictResolver({
           accessibilityRole="button"
           accessibilityLabel="Use this device for everyone"
           style={styles.bulkBtn}>
-          <Body style={styles.bulkText}>Use this device for all</Body>
+          <Body style={styles.bulkText}>Use this device</Body>
         </Pressable>
         <Pressable
           onPress={() => pickAll('remote')}
           accessibilityRole="button"
           accessibilityLabel="Use your other device for everyone"
           style={styles.bulkBtn}>
-          <Body style={styles.bulkText}>Use your other device for all</Body>
+          <Body style={styles.bulkText}>Use your other device</Body>
         </Pressable>
       </View>
 

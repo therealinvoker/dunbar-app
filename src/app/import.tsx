@@ -440,7 +440,7 @@ export default function ImportFromMac() {
                 {mode === 'fulldb'
                   ? 'Pulling the full Dunbar database over your Wi-Fi and reloading — this replaces the data on this device.'
                   : isSync
-                    ? 'Pulling your other device over Wi-Fi and combining both — nothing is deleted or duplicated.'
+                    ? 'Pulling your other device over your Wi-Fi and combining both — nothing is deleted or duplicated.'
                     : 'Connecting to the helper on your Wi-Fi and reading your Messages export…'}
               </Body>
             </View>
