@@ -834,7 +834,9 @@ export default function Settings() {
         <Eyebrow style={styles.sectionLabel}>Import history</Eyebrow>
         <ImportHistoryCard />
 
-        <Muted style={styles.footer}>Dunbar v1.0 · made for slow, steady friendship</Muted>
+        <Muted style={styles.footer}>
+          Dunbar v{Constants.expoConfig?.version ?? '1.0'} · made for slow, steady friendship
+        </Muted>
 
         <InputDialog
           visible={featureRequestOpen}
