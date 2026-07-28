@@ -299,21 +299,38 @@ export const infoRequests = sqliteTable('info_requests', {
  * moment `notifyImportComplete(source)` fires). Powers the Settings ▸ Import
  * history section so the user can see what they've imported and when. `source`
  * is the {@link ImportSource} type ('contacts' | 'calendar' | 'spreadsheet' |
- * 'whatsapp' | 'meta' | 'imessage'). `addedCount`/`updatedCount` are best-effort:
- * populated when the import path already knows them (e.g. the spreadsheet
- * pipeline returns added vs updated), and left NULL when a path can't cheaply
- * produce them (contacts/calendar) — the UI simply omits the count summary then.
+ * 'whatsapp' | 'meta' | 'imessage'), plus `'device-sync'` for a completed
+ * device-to-device sync — which brings data in exactly like an import does and
+ * so belongs in the same log (see `DEVICE_SYNC_SOURCE` in `lib/import-history`).
+ * `addedCount`/`updatedCount` are best-effort: populated when the import path
+ * already knows them (e.g. the spreadsheet pipeline returns added vs updated),
+ * and left NULL when a path can't cheaply produce them (contacts/calendar) —
+ * the UI simply omits the count summary then.
+ *
+ * Deliberately NOT part of the sync `DbSnapshot`: history is a per-device record
+ * of what THAT device did, so it never crosses a sync and can never be
+ * duplicated by one.
  */
 export const importEvents = sqliteTable('import_events', {
   id: text('id').primaryKey(),
-  /** the ImportSource type this event was logged for */
+  /** the ImportSource type this event was logged for, or 'device-sync' */
   source: text('source').notNull(),
   /** epoch ms the import completed */
   createdAt: integer('created_at').notNull(),
-  /** contacts newly added by this import, when the path knows it; NULL otherwise */
+  /**
+   * Contacts newly added by this import, when the path knows it; NULL otherwise.
+   * On a 'device-sync' row this is the PEOPLE delta (`after - before`), which can
+   * be negative when the union absorbed local duplicates.
+   */
   addedCount: integer('added_count'),
   /** existing contacts merged/updated by this import, when known; NULL otherwise */
   updatedCount: integer('updated_count'),
+  /** 'device-sync' only: touchpoints delta across the sync; NULL for content imports */
+  touchpointsAdded: integer('touchpoints_added'),
+  /** 'device-sync' only: circles delta across the sync; NULL for content imports */
+  circlesAdded: integer('circles_added'),
+  /** 'device-sync' only: which device was combined with ('your Mac' / 'your phone') */
+  peerLabel: text('peer_label'),
 });
 
 export type PersonRow = typeof people.$inferSelect;

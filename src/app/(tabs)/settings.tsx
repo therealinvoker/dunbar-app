@@ -33,6 +33,12 @@ import {
   useSetting,
 } from '@/hooks/use-dunbar-data';
 import { formatRelative } from '@/lib/format';
+import {
+  buildImportHistoryRows,
+  historyExpanderLabel,
+  importEventSummary,
+  importEventTitle,
+} from '@/lib/import-history';
 import { resetAppRunCount } from '@/hooks/use-onboarding-hints';
 import { showSuccessToast } from '@/hooks/use-success-toast';
 import { advanceTourToClosing, resetTourPhase, useTourPhase } from '@/hooks/use-circles-tour-phase';
@@ -62,38 +68,6 @@ import { useUserDisplayName } from '@/hooks/use-user-display-name';
 import { isBirthdayEnabled } from '@/lib/birthdays';
 import { syncDailyNudge } from '@/lib/notifications';
 import { isRhythmNudgeOn, pausedValueForRhythmNudge, RHYTHM_NUDGE_SETTING } from '@/lib/rhythm-nudge';
-
-/**
- * Friendly labels for the `source` recorded on each import event (the
- * {@link ImportSource} type). `meta` covers the Instagram/Facebook/Messenger
- * archive import, which stores a single 'meta' source, so it reads as the pair.
- * Unknown/legacy sources fall back to a capitalized form.
- */
-const IMPORT_SOURCE_LABELS: Record<string, string> = {
-  contacts: 'Contacts',
-  calendar: 'Calendar',
-  spreadsheet: 'Spreadsheet',
-  whatsapp: 'WhatsApp',
-  meta: 'Instagram & Facebook',
-  imessage: 'Messages',
-};
-
-function importSourceLabel(source: string): string {
-  return IMPORT_SOURCE_LABELS[source] ?? source.charAt(0).toUpperCase() + source.slice(1);
-}
-
-/**
- * Compact "N added · M updated" summary for an import event, dropping any zero
- * or unknown (NULL) count. Returns null when neither count is known/non-zero
- * (e.g. contacts/calendar imports that don't cheaply produce counts), so the row
- * can show just the source + time.
- */
-function importCountSummary(added: number | null, updated: number | null): string | null {
-  const parts: string[] = [];
-  if (typeof added === 'number' && added > 0) parts.push(`${added} added`);
-  if (typeof updated === 'number' && updated > 0) parts.push(`${updated} updated`);
-  return parts.length ? parts.join(' · ') : null;
-}
 
 const THEME_OPTIONS: { key: ThemePref; label: string }[] = [
   { key: 'system', label: 'System' },
@@ -397,31 +371,63 @@ function SettingsGroup({ rows }: { rows: Row[] }) {
 
 /**
  * A read-only log of the user's past imports (Contacts, Calendar, Spreadsheet,
- * WhatsApp, Instagram/Facebook, Messages), most-recent first, plus a one-line
- * reassurance that re-importing is safe — Dunbar merges people by contact
- * (email / phone / name) on every import, so re-running one never duplicates
- * anyone. Counts are shown when the import path knew them; otherwise the row
- * shows just the friendly source and how long ago it happened.
+ * WhatsApp, Instagram/Facebook, Messages) AND completed device syncs, most-recent
+ * first, plus a one-line reassurance that re-importing is safe — Dunbar merges
+ * people by contact (email / phone / name) on every import, so re-running one
+ * never duplicates anyone. Counts are shown when the import path knew them;
+ * otherwise the row shows just the friendly source and how long ago it happened.
+ *
+ * Only the newest few rows show by default (see `buildImportHistoryRows`); the
+ * rest are one tap away. That is a DISPLAY limit only — every row stays in
+ * `import_events`, because a complete record of past syncs is what makes this log
+ * useful for diagnosing a sync that went wrong.
  */
 function ImportHistoryCard() {
   const styles = useThemedStyles(makeStyles);
   const isDark = useIsDark();
+  const c = useColors();
   const events = useImportEvents();
+  const [expanded, setExpanded] = useState(false);
+  const rows = buildImportHistoryRows(events, { expanded });
   return (
     <>
       <Card padded={false} style={[styles.group, !isDark && styles.cardLight]}>
-        {events.length === 0 ? (
+        {rows.length === 0 ? (
           <View style={styles.row}>
             <Muted style={styles.rowSub}>No imports yet.</Muted>
           </View>
         ) : (
-          events.map((event, i) => {
-            const summary = importCountSummary(event.addedCount, event.updatedCount);
+          rows.map((row, i) => {
+            if (row.kind === 'more') {
+              const label = historyExpanderLabel(row.hidden, expanded);
+              return (
+                <Pressable
+                  key="import-history-toggle"
+                  onPress={() => setExpanded((prev) => !prev)}
+                  accessibilityRole="button"
+                  accessibilityLabel={label}
+                  // Announce the fold state itself, so a screen-reader user knows whether the list is
+                  // currently truncated rather than inferring it from the label wording alone.
+                  accessibilityState={{ expanded }}
+                  accessibilityHint={
+                    expanded
+                      ? 'Collapses the import history back to the most recent entries'
+                      : 'Expands the import history to show every recorded import and device sync'
+                  }
+                  style={[styles.row, i > 0 && styles.divider]}>
+                  <View style={styles.rowText}>
+                    <Title style={[styles.rowTitle, { color: c.accent }]}>{label}</Title>
+                  </View>
+                </Pressable>
+              );
+            }
+            const { event } = row;
+            const summary = importEventSummary(event);
             const when = formatRelative(event.createdAt);
             return (
               <View key={event.id} style={[styles.row, i > 0 && styles.divider]}>
                 <View style={styles.rowText}>
-                  <Title style={styles.rowTitle}>{importSourceLabel(event.source)}</Title>
+                  <Title style={styles.rowTitle}>{importEventTitle(event)}</Title>
                   {summary ? <Muted style={styles.rowSub}>{summary}</Muted> : null}
                 </View>
                 <Muted style={styles.rowValue}>{when}</Muted>

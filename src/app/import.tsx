@@ -22,6 +22,7 @@ import { parseHostsParam } from '@/lib/full-db-wire';
 import { CIRCLE_RESOLUTION_ALL } from '@/lib/db-merge';
 import type { CircleConflict, CircleResolution, DbSnapshot, MergeResult, MergeStats, SyncSide } from '@/lib/db-merge';
 import { importMessagesFromMac } from '@/lib/messages-handoff';
+import { recordDeviceSync } from '@/lib/sync-history';
 
 /**
  * Closed-loop convergence status shown on the sync summary:
@@ -170,6 +171,19 @@ export default function ImportFromMac() {
    *    the peer is unreachable or on an older build without the converge endpoint.
    */
   const closeLoop = (applied: MergeResult) => {
+    // Record the sync in Settings ▸ Import history. HERE is the single choke point every one of the
+    // four apply paths (no-conflict auto-apply, summary advance, whole-device structure choice,
+    // per-person resolution) funnels through, and it runs only once the union has already been
+    // committed — so success only, exactly one row per user-initiated sync, and never the peer's
+    // converge leg (which applies the same union but never reaches this screen). Deltas are measured
+    // against the PRE-merge local snapshot. Fire-and-forget and self-contained: `recordDeviceSync`
+    // swallows its own rejections; the try/catch covers the synchronous half, so neither can disturb
+    // a sync that has already succeeded and been committed.
+    try {
+      void recordDeviceSync(syncData.current?.local, applied.merged);
+    } catch {
+      // Logging is not the sync.
+    }
     setPhase({ status: 'sync-done', stats: applied.stats, converge: 'pending' });
     const settle = (converge: ConvergeStatus) =>
       setPhase((p) => (p.status === 'sync-done' ? { ...p, converge } : p));

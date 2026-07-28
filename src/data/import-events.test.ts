@@ -4,11 +4,12 @@
 /// <reference types="jest" />
 
 // Exercises the DB-backed import-history helpers (`recordImportEvent` /
-// `listImportEvents`) against a REAL SQLite via the sql.js sync adapter — the
-// same engine the desktop/web path runs — so the insert, the most-recent-first
-// ordering, the best-effort (nullable) counts, and the cap are all proven end to
-// end rather than mocked. Runs in a Node env so sql.js loads its asm.js build via
-// fs (see `sqljs-driver.test.ts` for the same rationale).
+// `recordDeviceSyncEvent` / `listImportEvents`) against a REAL SQLite via the
+// sql.js sync adapter — the same engine the desktop/web path runs — so the
+// insert, the most-recent-first ordering, the best-effort (nullable) counts, the
+// device-sync delta columns, and the cap are all proven end to end rather than
+// mocked. Runs in a Node env so sql.js loads its asm.js build via fs (see
+// `sqljs-driver.test.ts` for the same rationale).
 
 import { drizzle } from 'drizzle-orm/expo-sqlite';
 import { type SqlJsStatic } from 'sql.js';
@@ -39,7 +40,9 @@ jest.mock('@/data/native-sqlite', () => ({
 
 // Imported AFTER the mocks above are registered (jest hoists the mocks).
 // eslint-disable-next-line import/first
-import { listImportEvents, recordImportEvent } from './repository';
+import { DEVICE_SYNC_SOURCE } from '@/lib/import-history';
+// eslint-disable-next-line import/first
+import { listImportEvents, recordDeviceSyncEvent, recordImportEvent } from './repository';
 
 let SQL: SqlJsStatic;
 let client: SqlJsClient;
@@ -94,8 +97,10 @@ describe('recordImportEvent / listImportEvents', () => {
     expect(sources).toEqual(['spreadsheet', 'calendar', 'contacts']);
   });
 
-  it('should cap the history at 50 most-recent events', async () => {
-    for (let i = 0; i < 55; i += 1) {
+  it('should cap the history at 500 most-recent events', async () => {
+    // Deliberately generous: device syncs are logged here too and happen far more often than content
+    // imports, so a tight cap would evict the user's handful of real imports within weeks.
+    for (let i = 0; i < 505; i += 1) {
       jest.spyOn(Date, 'now').mockReturnValue(10_000 + i);
       await recordImportEvent({ source: 'imessage', added: i });
     }
@@ -104,8 +109,8 @@ describe('recordImportEvent / listImportEvents', () => {
     const newest = events[0];
     const oldest = events[events.length - 1];
 
-    expect(events).toHaveLength(50);
-    expect(newest.addedCount).toBe(54);
+    expect(events).toHaveLength(500);
+    expect(newest.addedCount).toBe(504);
     expect(oldest.addedCount).toBe(5);
   });
 
@@ -113,5 +118,61 @@ describe('recordImportEvent / listImportEvents', () => {
     const events = await listImportEvents();
 
     expect(events).toEqual([]);
+  });
+});
+
+describe('recordDeviceSyncEvent', () => {
+  it('should persist a completed sync as deltas under the device-sync source', async () => {
+    await recordDeviceSyncEvent({
+      peopleAdded: 1,
+      circlesAdded: 0,
+      touchpointsAdded: 645,
+      peerLabel: 'your Mac',
+    });
+
+    const events = await listImportEvents();
+
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      source: DEVICE_SYNC_SOURCE,
+      addedCount: 1,
+      updatedCount: null,
+      circlesAdded: 0,
+      touchpointsAdded: 645,
+      peerLabel: 'your Mac',
+    });
+  });
+
+  it('should store a negative delta verbatim when the union absorbed local duplicates', async () => {
+    await recordDeviceSyncEvent({ peopleAdded: -1, circlesAdded: 0, touchpointsAdded: -645 });
+
+    const events = await listImportEvents();
+    const { addedCount, touchpointsAdded } = events[0];
+
+    expect(addedCount).toBe(-1);
+    expect(touchpointsAdded).toBe(-645);
+  });
+
+  it('should leave the peer label NULL when the sync could not name the other device', async () => {
+    await recordDeviceSyncEvent({ peopleAdded: 0, circlesAdded: 0, touchpointsAdded: 0 });
+
+    const events = await listImportEvents();
+    const { peerLabel } = events[0];
+
+    expect(peerLabel).toBeNull();
+  });
+
+  it('should interleave with content imports in one most-recent-first history', async () => {
+    jest.spyOn(Date, 'now').mockReturnValue(1_000);
+    await recordImportEvent({ source: 'contacts' });
+    jest.spyOn(Date, 'now').mockReturnValue(2_000);
+    await recordDeviceSyncEvent({ peopleAdded: 1, circlesAdded: 0, touchpointsAdded: 645 });
+    jest.spyOn(Date, 'now').mockReturnValue(3_000);
+    await recordImportEvent({ source: 'spreadsheet', added: 5 });
+
+    const events = await listImportEvents();
+    const sources = events.map((e) => e.source);
+
+    expect(sources).toEqual(['spreadsheet', DEVICE_SYNC_SOURCE, 'contacts']);
   });
 });

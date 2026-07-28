@@ -51,6 +51,20 @@ jest.mock('@/lib/messages-handoff', () => ({
   importMessagesFromMac: (...args: unknown[]) => mockImportMessages(...args),
 }));
 
+// A completed sync is logged into Settings ▸ Import history from `closeLoop`. Mock the recorder so
+// these tests can assert WHEN it fires (and that it fires exactly once) without touching the DB.
+const mockRecordDeviceSync = jest.fn<Promise<void>, unknown[]>(() => Promise.resolve());
+jest.mock('@/lib/sync-history', () => ({
+  recordDeviceSync: (...args: unknown[]) => mockRecordDeviceSync(...args),
+}));
+
+/** A local/merged snapshot pair with a known row-count delta. */
+const snapshot = (people: number, circles: number, touchpoints: number) => ({
+  people: new Array(people).fill({}),
+  circles: new Array(circles).fill({}),
+  touchpoints: new Array(touchpoints).fill({}),
+});
+
 const metrics: Metrics = {
   frame: { x: 0, y: 0, width: 390, height: 844 },
   insets: { top: 47, left: 0, right: 0, bottom: 34 },
@@ -105,6 +119,8 @@ describe('ImportFromMac route', () => {
     mockStartFullDbServer.mockClear();
     mockRequestPeerConverge.mockClear();
     mockRequestPeerConverge.mockResolvedValue(true);
+    mockRecordDeviceSync.mockClear();
+    mockRecordDeviceSync.mockResolvedValue(undefined);
     mockParams = {};
     // A no-conflict sync now applies + converges on mount, scheduling the 60s server keep-alive timer.
     // Fake timers keep that pending timer from firing (and logging) after the test ends; afterEach
@@ -384,5 +400,115 @@ describe('ImportFromMac route', () => {
     const keep = findButton(tree, /Keep these choices/i);
     expect(keep).toBeDefined();
     expect(mockApplyDeviceSync).not.toHaveBeenCalled();
+  });
+});
+
+describe('ImportFromMac ▸ recording the sync in Import history', () => {
+  beforeEach(() => {
+    mockComputeDeviceSync.mockReset();
+    mockApplyDeviceSync.mockReset();
+    mockStartFullDbServer.mockClear();
+    mockRequestPeerConverge.mockClear();
+    mockRequestPeerConverge.mockResolvedValue(true);
+    mockRecordDeviceSync.mockClear();
+    mockRecordDeviceSync.mockResolvedValue(undefined);
+    mockParams = {};
+    jest.useFakeTimers();
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('should log the completed sync with the pre-merge snapshot and the applied union', async () => {
+    mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
+    const local = snapshot(4214, 8, 5142);
+    const remote = snapshot(3, 8, 700);
+    const merged = snapshot(4215, 8, 5787);
+    mockComputeDeviceSync.mockResolvedValue({ result: { conflicts: [], stats: emptyStats }, local, remote });
+    mockApplyDeviceSync.mockReturnValue({ stats: emptyStats, merged });
+
+    await renderScreen();
+
+    // Deltas are derived downstream from these two snapshots — "1 person added · 645 new touchpoints".
+    expect(mockRecordDeviceSync).toHaveBeenCalledTimes(1);
+    expect(mockRecordDeviceSync).toHaveBeenCalledWith(local, merged);
+  });
+
+  it('should log exactly one entry for a sync the user resolved conflicts on', async () => {
+    mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
+    const conflicts = [
+      { key: 'k1', name: 'Alex', localCircle: 'inner', remoteCircle: 'middle', locked: null, suggested: null },
+    ];
+    const local = snapshot(10, 8, 20);
+    const merged = snapshot(12, 8, 25);
+    mockComputeDeviceSync.mockResolvedValue({
+      result: { conflicts, stats: emptyStats },
+      local,
+      remote: snapshot(4, 8, 9),
+    });
+    mockApplyDeviceSync.mockReturnValue({ stats: emptyStats, merged });
+
+    const tree = await renderScreen();
+    await act(async () => {
+      findButton(tree, /Review circle choices/i)?.props.onPress();
+    });
+    await act(async () => {
+      findButton(tree, /Keep this phone.s grouping/i)?.props.onPress();
+    });
+
+    // The resolver path re-merges before applying, so the sync passes through `applyDeviceSync` on a
+    // longer route — but it still closes the loop ONCE, so the history gains exactly one row.
+    expect(mockRecordDeviceSync).toHaveBeenCalledTimes(1);
+    expect(mockRecordDeviceSync).toHaveBeenCalledWith(local, merged);
+  });
+
+  it('should record nothing when the sync fails before anything is applied', async () => {
+    mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
+    mockComputeDeviceSync.mockRejectedValue(new Error("Couldn't reach your phone"));
+
+    const tree = await renderScreen();
+
+    expect(mockApplyDeviceSync).not.toHaveBeenCalled();
+    expect(mockRecordDeviceSync).not.toHaveBeenCalled();
+    expect(hasText(tree, /Something went/i)).toBe(true);
+  });
+
+  it('should record nothing while circle conflicts are still unresolved', async () => {
+    mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
+    const conflicts = [
+      { key: 'k1', name: 'Alex', localCircle: 'inner', remoteCircle: 'middle', locked: null, suggested: null },
+    ];
+    mockComputeDeviceSync.mockResolvedValue({
+      result: { conflicts, stats: emptyStats },
+      local: snapshot(1, 1, 1),
+      remote: snapshot(1, 1, 1),
+    });
+
+    await renderScreen();
+
+    // Nothing has been committed yet, so there is nothing to log.
+    expect(mockRecordDeviceSync).not.toHaveBeenCalled();
+  });
+
+  it('should complete the sync even when recording the history entry blows up', async () => {
+    mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
+    mockComputeDeviceSync.mockResolvedValue({
+      result: { conflicts: [], stats: emptyStats },
+      local: snapshot(1, 1, 1),
+      remote: snapshot(1, 1, 1),
+    });
+    mockApplyDeviceSync.mockReturnValue({ stats: emptyStats, merged: snapshot(2, 1, 1) });
+    mockRecordDeviceSync.mockImplementation(() => {
+      throw new Error('history write exploded');
+    });
+
+    const tree = await renderScreen();
+
+    // The merge was already committed before we tried to log it, so the user still lands on the
+    // success screen and the convergence hop still runs.
+    expect(mockApplyDeviceSync).toHaveBeenCalledTimes(1);
+    expect(hasText(tree, /combined/i)).toBe(true);
+    expect(mockRequestPeerConverge).toHaveBeenCalledTimes(1);
   });
 });

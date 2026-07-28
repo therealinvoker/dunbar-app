@@ -66,6 +66,7 @@ import {
   QUOTA_RESERVED_CIRCLES,
   shouldRunCircleRescue,
 } from '@/lib/circle-sort';
+import { DEVICE_SYNC_SOURCE } from '@/lib/import-history';
 import { isRecentlyUpdated, selectNewAndUpdatedMembers } from '@/lib/new-and-updated';
 import { selectAgedOutNewPeople } from '@/lib/new-circle-ageout';
 import type { InteractionPerson, InteractionRow } from '@/lib/top-interactions';
@@ -5771,8 +5772,17 @@ export async function savePlaceCoord(
 
 // --- Import history --------------------------------------------------------
 
-/** Most-recent-first cap for the Settings ▸ Import history list. */
-const IMPORT_EVENTS_LIMIT = 50;
+/**
+ * Most-recent-first cap for the Settings ▸ Import history list.
+ *
+ * Generous on purpose. Device syncs are logged here too and happen far more often than content
+ * imports, so a tight cap would push the user's handful of genuine Contacts/Calendar/Spreadsheet
+ * rows off the end of the query within a few weeks of syncing — the one thing the history exists to
+ * show. The rows are a few dozen bytes each, so keeping the whole practical history in memory costs
+ * nothing, and the SETTINGS UI does the trimming (it folds older syncs behind an expander) rather
+ * than the query throwing data away.
+ */
+const IMPORT_EVENTS_LIMIT = 500;
 
 /**
  * Log one completed import into the append-only `import_events` history, keyed by
@@ -5800,6 +5810,46 @@ export async function recordImportEvent({
       createdAt: Date.now(),
       addedCount: typeof added === 'number' ? added : null,
       updatedCount: typeof updated === 'number' ? updated : null,
+    })
+    .run();
+  bumpVersion();
+}
+
+/**
+ * Log one completed device-to-device sync into the same `import_events` history as content imports,
+ * under the `'device-sync'` source. Kept separate from {@link recordImportEvent} because a sync
+ * records three DELTAS (people / circles / touchpoints changed on THIS device) plus the peer it
+ * combined with, where a content import records an added/updated pair — and because a sync must NOT
+ * pass through `notifyImportComplete`: it is not a connectable source, so it has no business
+ * entering the connected-sources set or raising the "re-sort your circles?" prompt (the sync just
+ * settled circles deliberately).
+ *
+ * Deltas are stored verbatim, including negative ones — a union that absorbed local duplicates
+ * genuinely shrinks a count, and the history says so rather than hiding it behind a clamp.
+ * Bumps the reactive store so the Settings history refreshes immediately.
+ */
+export async function recordDeviceSyncEvent({
+  peopleAdded,
+  circlesAdded,
+  touchpointsAdded,
+  peerLabel,
+}: {
+  peopleAdded: number;
+  circlesAdded: number;
+  touchpointsAdded: number;
+  peerLabel?: string;
+}): Promise<void> {
+  if (!db) return;
+  db.insert(schema.importEvents)
+    .values({
+      id: `ie_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      source: DEVICE_SYNC_SOURCE,
+      createdAt: Date.now(),
+      addedCount: peopleAdded,
+      updatedCount: null,
+      circlesAdded,
+      touchpointsAdded,
+      peerLabel: peerLabel ?? null,
     })
     .run();
   bumpVersion();

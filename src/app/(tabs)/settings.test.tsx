@@ -4,6 +4,7 @@ import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
 import { EMAIL_CLIENT_SETTING_KEY } from '@/lib/email-client';
+import { DEVICE_SYNC_SOURCE } from '@/lib/import-history';
 import { setThemePref } from '@/hooks/use-theme';
 
 import Settings from './settings';
@@ -27,6 +28,9 @@ let mockImportEvents: {
   createdAt: number;
   addedCount: number | null;
   updatedCount: number | null;
+  touchpointsAdded?: number | null;
+  circlesAdded?: number | null;
+  peerLabel?: string | null;
 }[] = [];
 jest.mock('@/hooks/use-dunbar-data', () => ({
   useSetting: (key: string) => mockSettingsMap[key],
@@ -539,6 +543,251 @@ describe('Settings ▸ Import history', () => {
     const empty = textIncludes(tree, 'No imports yet.');
 
     expect(empty).toHaveLength(0);
+  });
+});
+
+/** A completed device sync, as `import_events` stores it (people delta in `addedCount`). */
+const syncEvent = (
+  id: string,
+  over: Partial<(typeof mockImportEvents)[number]> = {},
+): (typeof mockImportEvents)[number] => ({
+  id,
+  source: DEVICE_SYNC_SOURCE,
+  createdAt: Date.now(),
+  addedCount: 0,
+  updatedCount: null,
+  touchpointsAdded: 0,
+  circlesAdded: 0,
+  peerLabel: 'your Mac',
+  ...over,
+});
+
+/**
+ * A content import row used to pad the list. `addedCount` doubles as a UNIQUE marker: source labels
+ * like "Calendar" also appear in the Connections section, so presence/absence of a history row is
+ * asserted on its "N added" summary instead.
+ */
+const contentEvent = (
+  id: string,
+  source: string,
+  addedCount: number | null = null,
+): (typeof mockImportEvents)[number] => ({
+  id,
+  source,
+  createdAt: Date.now(),
+  addedCount,
+  updatedCount: null,
+});
+
+/** The expand/collapse control, found the way assistive tech would. */
+const expanderByLabel = (
+  tree: TestRenderer.ReactTestRenderer,
+  label: string,
+): ReactTestInstance | undefined =>
+  tree.root.findAll((n) => n.props.accessibilityRole === 'button').find((n) => n.props.accessibilityLabel === label);
+
+/** Any button whose accessibility label reads like the history expander. */
+const anyExpander = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
+  tree.root.findAll(
+    (n) =>
+      n.props.accessibilityRole === 'button' &&
+      typeof n.props.accessibilityLabel === 'string' &&
+      /^(Show \d+ more entr|Hide \d+ entr)/.test(n.props.accessibilityLabel),
+  );
+
+describe('Settings ▸ Import history ▸ device syncs', () => {
+  beforeEach(() => {
+    mockImportEvents = [];
+  });
+
+  afterEach(() => {
+    mockImportEvents = [];
+  });
+
+  it('should render a completed sync naming the device and its deltas', () => {
+    mockImportEvents = [
+      syncEvent('ie_sync', { addedCount: 1, touchpointsAdded: 645, circlesAdded: 0 }),
+    ];
+
+    const tree = render();
+
+    const title = textIncludes(tree, 'Synced with your Mac');
+    const summary = textIncludes(tree, '1 person added · 645 new touchpoints');
+
+    expect(title.length).toBeGreaterThan(0);
+    expect(summary.length).toBeGreaterThan(0);
+  });
+
+  it('should render a sync that changed nothing as already up to date', () => {
+    mockImportEvents = [syncEvent('ie_sync')];
+
+    const tree = render();
+
+    const summary = textIncludes(tree, 'Already up to date');
+
+    expect(summary.length).toBeGreaterThan(0);
+  });
+
+  it('should show syncs alongside content imports in one list', () => {
+    mockImportEvents = [
+      syncEvent('ie_sync', { addedCount: 2, touchpointsAdded: 30 }),
+      { id: 'ie_x', source: 'meta', createdAt: Date.now(), addedCount: 42, updatedCount: 3 },
+    ];
+
+    const tree = render();
+
+    const sync = textIncludes(tree, 'Synced with your Mac');
+    const meta = textIncludes(tree, 'Instagram & Facebook');
+
+    expect(sync.length).toBeGreaterThan(0);
+    expect(meta.length).toBeGreaterThan(0);
+  });
+});
+
+describe('Settings ▸ Import history ▸ collapsing a long history', () => {
+  beforeEach(() => {
+    mockImportEvents = [];
+  });
+
+  afterEach(() => {
+    mockImportEvents = [];
+  });
+
+  it('should show no expand control when the whole history fits the default view', () => {
+    mockImportEvents = [syncEvent('s1'), syncEvent('s2'), contentEvent('i1', 'contacts')];
+
+    const tree = render();
+
+    const expanders = anyExpander(tree);
+
+    expect(expanders).toHaveLength(0);
+  });
+
+  it('should show no expand control for exactly four entries with three syncs', () => {
+    mockImportEvents = [
+      syncEvent('s1'),
+      syncEvent('s2'),
+      syncEvent('s3'),
+      contentEvent('i1', 'contacts', 901),
+    ];
+
+    const tree = render();
+
+    const expanders = anyExpander(tree);
+    const contacts = textIncludes(tree, '901 added');
+
+    expect(expanders).toHaveLength(0);
+    expect(contacts.length).toBeGreaterThan(0);
+  });
+
+  it('should collapse to four rows and say exactly how many entries are hidden', () => {
+    // 3 syncs + 5 content imports = 8 entries. The default view keeps 3 syncs + the newest import.
+    mockImportEvents = [
+      syncEvent('s1'),
+      syncEvent('s2'),
+      syncEvent('s3'),
+      contentEvent('i1', 'contacts', 901),
+      contentEvent('i2', 'calendar', 902),
+      contentEvent('i3', 'spreadsheet', 903),
+      contentEvent('i4', 'whatsapp', 904),
+      contentEvent('i5', 'imessage', 905),
+    ];
+
+    const tree = render();
+
+    const expander = expanderByLabel(tree, 'Show 4 more entries');
+    const visibleRow = textIncludes(tree, '901 added');
+    const hiddenRow = textIncludes(tree, '902 added');
+
+    expect(expander).toBeDefined();
+    expect(visibleRow.length).toBeGreaterThan(0);
+    expect(hiddenRow).toHaveLength(0);
+  });
+
+  it('should never let syncs fill the whole default view, keeping a real import visible', () => {
+    // Five syncs are newer than the Contacts import, but the fourth slot is reserved for a
+    // non-sync row — otherwise a burst of syncing would hide every genuine import.
+    mockImportEvents = [
+      syncEvent('s1'),
+      syncEvent('s2'),
+      syncEvent('s3'),
+      syncEvent('s4'),
+      syncEvent('s5'),
+      contentEvent('i1', 'contacts', 901),
+    ];
+
+    const tree = render();
+
+    const contacts = textIncludes(tree, '901 added');
+    const expander = expanderByLabel(tree, 'Show 2 more entries');
+
+    expect(contacts.length).toBeGreaterThan(0);
+    expect(expander).toBeDefined();
+  });
+
+  it('should convey the collapsed state to assistive tech', () => {
+    mockImportEvents = [
+      syncEvent('s1'),
+      syncEvent('s2'),
+      syncEvent('s3'),
+      contentEvent('i1', 'contacts', 901),
+      contentEvent('i2', 'calendar', 902),
+    ];
+
+    const tree = render();
+
+    const expander = expanderByLabel(tree, 'Show 1 more entry');
+
+    expect(expander?.props.accessibilityState).toEqual({ expanded: false });
+    expect(typeof expander?.props.accessibilityHint).toBe('string');
+  });
+
+  it('should reveal the hidden entries when expanded, and flip the control', () => {
+    mockImportEvents = [
+      syncEvent('s1'),
+      syncEvent('s2'),
+      syncEvent('s3'),
+      contentEvent('i1', 'contacts', 901),
+      contentEvent('i2', 'calendar', 902),
+      contentEvent('i3', 'spreadsheet', 903),
+    ];
+
+    const tree = render();
+    act(() => {
+      expanderByLabel(tree, 'Show 2 more entries')?.props.onPress();
+    });
+
+    const calendar = textIncludes(tree, '902 added');
+    const spreadsheet = textIncludes(tree, '903 added');
+    const collapse = expanderByLabel(tree, 'Hide 2 entries');
+
+    expect(calendar.length).toBeGreaterThan(0);
+    expect(spreadsheet.length).toBeGreaterThan(0);
+    expect(collapse?.props.accessibilityState).toEqual({ expanded: true });
+  });
+
+  it('should collapse again when the control is pressed a second time', () => {
+    mockImportEvents = [
+      syncEvent('s1'),
+      syncEvent('s2'),
+      syncEvent('s3'),
+      contentEvent('i1', 'contacts', 901),
+      contentEvent('i2', 'calendar', 902),
+    ];
+
+    const tree = render();
+    act(() => {
+      expanderByLabel(tree, 'Show 1 more entry')?.props.onPress();
+    });
+    act(() => {
+      expanderByLabel(tree, 'Hide 1 entry')?.props.onPress();
+    });
+
+    const calendar = textIncludes(tree, '902 added');
+    const expander = expanderByLabel(tree, 'Show 1 more entry');
+
+    expect(calendar).toHaveLength(0);
+    expect(expander).toBeDefined();
   });
 });
 

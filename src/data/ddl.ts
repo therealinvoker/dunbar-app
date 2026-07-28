@@ -157,7 +157,10 @@ CREATE TABLE IF NOT EXISTS import_events (
   source TEXT NOT NULL,
   created_at INTEGER NOT NULL,
   added_count INTEGER,
-  updated_count INTEGER
+  updated_count INTEGER,
+  touchpoints_added INTEGER,
+  circles_added INTEGER,
+  peer_label TEXT
 );
 
 CREATE INDEX IF NOT EXISTS import_events_created_idx ON import_events (created_at);

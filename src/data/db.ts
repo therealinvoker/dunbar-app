@@ -159,6 +159,13 @@ export function createSchema(): void {
   ensureColumn('people', 'demoted_last_contact_at', 'INTEGER');
   ensureColumn('people', 'demoted_anchor_phase_zero', 'INTEGER');
   ensureColumn('touchpoints', 'demoted_at', 'INTEGER');
+  // Device syncs are now logged into the same import history as content imports, and a sync's
+  // interesting numbers are three DELTAS, not the one added/updated pair a contacts import produces.
+  // Nullable and net-new, so every pre-existing content-import row stays valid reading NULL ("this
+  // path didn't produce that count") and the history UI omits what it doesn't have.
+  ensureColumn('import_events', 'touchpoints_added', 'INTEGER');
+  ensureColumn('import_events', 'circles_added', 'INTEGER');
+  ensureColumn('import_events', 'peer_label', 'TEXT');
   // Confirmed-send flag on info requests (net-new for mint-on-preview). Rows are
   // now created at PREVIEW time so a copied friend-update link resolves
   // immediately and the answer poll watches the token; this column stays 0 until
