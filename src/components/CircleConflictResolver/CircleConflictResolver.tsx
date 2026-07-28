@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 
 import { Button } from '@/components/Button';
@@ -52,8 +52,16 @@ export function CircleConflictResolver({
     setGlobalSide(side);
   };
 
+  // `onResolve` now advances optimistically and applies the union asynchronously (after paint), so a
+  // fast second tap could fire it twice before this screen unmounts. Latch on the first submit so the
+  // union is only ever handed off once; also drives the button's disabled/busy state.
+  const submitting = useRef(false);
+  const [submitted, setSubmitted] = useState(false);
+
   const submit = () => {
-    if (!allChosen) return;
+    if (!allChosen || submitting.current) return;
+    submitting.current = true;
+    setSubmitted(true);
     // Emit the per-person picks PLUS the global default (when the user chose "for all"). A per-person
     // pick still beats the global default in the merge, so mixing (bulk, then tweak one) works.
     const resolution: CircleResolution = { ...(choices as CircleResolution) };
@@ -126,7 +134,7 @@ export function CircleConflictResolver({
       </ScrollView>
 
       <View style={styles.actions}>
-        <Button label="Keep these choices" onPress={submit} disabled={!allChosen} />
+        <Button label="Keep these choices" onPress={submit} disabled={!allChosen || submitted} />
         {onCancel ? <Button label="Cancel" variant="ghost" onPress={onCancel} /> : null}
       </View>
     </View>

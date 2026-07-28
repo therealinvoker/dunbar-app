@@ -18,7 +18,10 @@ jest.mock('expo-router', () => ({
 
 const mockIngestFullDb = jest.fn().mockResolvedValue({ bytes: 10 });
 const mockComputeDeviceSync = jest.fn();
-const mockApplyDeviceSync = jest.fn();
+// The apply is now SPLIT: `computeDeviceMerge` runs the pure union (cheap, up front) and
+// `commitDeviceSync` writes the merged snapshot to the DB (heavy, deferred to after paint).
+const mockComputeDeviceMerge = jest.fn();
+const mockCommitDeviceSync = jest.fn();
 const mockStartFullDbServer = jest
   .fn()
   .mockResolvedValue({ host: '10.0.0.9', port: 6000, token: 'ptok', deepLink: null, stop: jest.fn() });
@@ -26,7 +29,8 @@ const mockRequestPeerConverge = jest.fn().mockResolvedValue(true);
 jest.mock('@/lib/db-handoff', () => ({
   ingestFullDbFromLan: (...args: unknown[]) => mockIngestFullDb(...args),
   computeDeviceSync: (...args: unknown[]) => mockComputeDeviceSync(...args),
-  applyDeviceSync: (...args: unknown[]) => mockApplyDeviceSync(...args),
+  computeDeviceMerge: (...args: unknown[]) => mockComputeDeviceMerge(...args),
+  commitDeviceSync: (...args: unknown[]) => mockCommitDeviceSync(...args),
   startFullDbServer: (...args: unknown[]) => mockStartFullDbServer(...args),
   requestPeerConverge: (...args: unknown[]) => mockRequestPeerConverge(...args),
 }));
@@ -51,8 +55,8 @@ jest.mock('@/lib/messages-handoff', () => ({
   importMessagesFromMac: (...args: unknown[]) => mockImportMessages(...args),
 }));
 
-// A completed sync is logged into Settings ▸ Import history from `closeLoop`. Mock the recorder so
-// these tests can assert WHEN it fires (and that it fires exactly once) without touching the DB.
+// A completed sync is logged into Settings ▸ Import history from the deferred apply. Mock the recorder
+// so these tests can assert WHEN it fires (and that it fires exactly once) without touching the DB.
 const mockRecordDeviceSync = jest.fn<Promise<void>, unknown[]>(() => Promise.resolve());
 jest.mock('@/lib/sync-history', () => ({
   recordDeviceSync: (...args: unknown[]) => mockRecordDeviceSync(...args),
@@ -69,6 +73,27 @@ const metrics: Metrics = {
   frame: { x: 0, y: 0, width: 390, height: 844 },
   insets: { top: 47, left: 0, right: 0, bottom: 34 },
 };
+
+// The optimistic advance defers the heavy commit + converge to `requestAnimationFrame`. Most tests
+// only care about the END state, so by default we run the frame callback SYNCHRONOUSLY (the deferred
+// work completes within the same act()). Tests that assert the OPTIMISTIC GAP (advance visible before
+// the write) install `deferFrames()` instead and drive it explicitly with `flushFrame()`.
+let flushFrame: (() => void) | null = null;
+
+function runFramesSync(): void {
+  jest.spyOn(globalThis, 'requestAnimationFrame').mockImplementation(((cb: FrameRequestCallback) => {
+    cb(0);
+    return 0 as unknown as number;
+  }) as typeof requestAnimationFrame);
+}
+
+function deferFrames(): void {
+  flushFrame = null;
+  jest.spyOn(globalThis, 'requestAnimationFrame').mockImplementation(((cb: FrameRequestCallback) => {
+    flushFrame = () => cb(0);
+    return 0 as unknown as number;
+  }) as typeof requestAnimationFrame);
+}
 
 /** Render the screen inside act(), flushing the mount effect. */
 async function renderScreen(): Promise<TestRenderer.ReactTestRenderer> {
@@ -124,21 +149,25 @@ describe('ImportFromMac route', () => {
     mockIngestFullDb.mockClear();
     mockImportMessages.mockClear();
     mockComputeDeviceSync.mockReset();
-    mockApplyDeviceSync.mockReset();
+    mockComputeDeviceMerge.mockReset();
+    mockCommitDeviceSync.mockReset();
     mockStartFullDbServer.mockClear();
     mockRequestPeerConverge.mockClear();
     mockRequestPeerConverge.mockResolvedValue(true);
     mockRecordDeviceSync.mockClear();
     mockRecordDeviceSync.mockResolvedValue(undefined);
     mockParams = {};
-    // A no-conflict sync now applies + converges on mount, scheduling the 60s server keep-alive timer.
-    // Fake timers keep that pending timer from firing (and logging) after the test ends; afterEach
-    // switches back to real timers, discarding it. Promise microtasks still flush under fake timers.
+    // Default: run the deferred (post-paint) commit + converge synchronously within the same act().
+    runFramesSync();
+    // A no-conflict sync now applies + converges after mount, scheduling the 60s server keep-alive
+    // timer. Fake timers keep that pending timer from firing (and logging) after the test ends;
+    // afterEach switches back to real timers, discarding it. Promise microtasks still flush.
     jest.useFakeTimers();
   });
 
   afterEach(() => {
     jest.useRealTimers();
+    jest.restoreAllMocks();
   });
 
   it('should run the routine message import immediately (no destructive gate)', async () => {
@@ -180,26 +209,32 @@ describe('ImportFromMac route', () => {
     mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
     const local = { people: [] };
     const remote = { people: [] };
-    mockComputeDeviceSync.mockResolvedValue({ result: { conflicts: [], stats: emptyStats }, local, remote });
-    mockApplyDeviceSync.mockReturnValue({ stats: emptyStats });
+    const merged = { people: [] };
+    mockComputeDeviceSync.mockResolvedValue({
+      result: { conflicts: [], stats: emptyStats, merged },
+      local,
+      remote,
+    });
 
-    const tree = await renderScreen();
+    await renderScreen();
 
     // `hosts` is [] here (the QR carried no candidate list), preserving the single-host happy path.
     expect(mockComputeDeviceSync).toHaveBeenCalledWith({ host: '10.0.0.2', port: '5555', token: 'tok', hosts: [] });
-    // A conflict-free sync no longer shows a pre-apply "Everything's up to date" summary followed by a
-    // second "combined" screen — the union is applied on mount and the convergence loop kicks off, so
-    // the user lands on ONE final screen.
-    expect(mockApplyDeviceSync).toHaveBeenCalledWith(local, remote);
+    // A conflict-free sync no longer shows a pre-apply "Everything's up to date" summary. The union
+    // was already computed by `computeDeviceSync`, so we advance and commit its merged snapshot
+    // (no re-merge). The convergence loop then kicks off.
+    expect(mockComputeDeviceMerge).not.toHaveBeenCalled();
+    expect(mockCommitDeviceSync).toHaveBeenCalledWith(merged);
     expect(mockStartFullDbServer).toHaveBeenCalledTimes(1);
   });
 
   it('should land on a single final "combined" screen after a no-conflict sync', async () => {
     mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
-    const local = { people: [] };
-    const remote = { people: [] };
-    mockComputeDeviceSync.mockResolvedValue({ result: { conflicts: [], stats: emptyStats }, local, remote });
-    mockApplyDeviceSync.mockReturnValue({ stats: emptyStats });
+    mockComputeDeviceSync.mockResolvedValue({
+      result: { conflicts: [], stats: emptyStats, merged: { people: [] } },
+      local: { people: [] },
+      remote: { people: [] },
+    });
 
     const tree = await renderScreen();
 
@@ -223,11 +258,10 @@ describe('ImportFromMac route', () => {
       hosts: '10.99.0.1,192.168.1.20,169.254.1.1',
     };
     mockComputeDeviceSync.mockResolvedValue({
-      result: { conflicts: [], stats: emptyStats },
+      result: { conflicts: [], stats: emptyStats, merged: { people: [] } },
       local: { people: [] },
       remote: { people: [] },
     });
-    mockApplyDeviceSync.mockReturnValue({ stats: emptyStats });
 
     await renderScreen();
 
@@ -245,16 +279,15 @@ describe('ImportFromMac route', () => {
     // stale QR host — otherwise a recovered pull would still fail to close the loop.
     mockParams = { host: '10.99.0.1', port: '5555', token: 'tok', mode: 'syncdevices' };
     mockComputeDeviceSync.mockResolvedValue({
-      result: { conflicts: [], stats: emptyStats },
+      result: { conflicts: [], stats: emptyStats, merged: { people: [] } },
       local: { people: [] },
       remote: { people: [] },
       resolved: { host: '192.168.1.42', port: 6060, token: 'tok' },
     });
-    mockApplyDeviceSync.mockReturnValue({ stats: emptyStats });
 
     await renderScreen();
 
-    // A no-conflict sync applies + closes the loop on mount (no summary gate). The scanner stands up
+    // A no-conflict sync applies + closes the loop after mount (no summary gate). The scanner stands up
     // its own LAN server (now serving the union) and calls the peer's /sync-converge with the RESOLVED
     // desktop coords + its own coords so BOTH devices converge.
     expect(mockStartFullDbServer).toHaveBeenCalledTimes(1);
@@ -267,11 +300,10 @@ describe('ImportFromMac route', () => {
   it('should fall back to the QR coords for the converge hop when no resolved coords are reported', async () => {
     mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
     mockComputeDeviceSync.mockResolvedValue({
-      result: { conflicts: [], stats: emptyStats },
+      result: { conflicts: [], stats: emptyStats, merged: { people: [] } },
       local: { people: [] },
       remote: { people: [] },
     });
-    mockApplyDeviceSync.mockReturnValue({ stats: emptyStats });
 
     await renderScreen();
 
@@ -286,22 +318,20 @@ describe('ImportFromMac route', () => {
     // pulls our /db.sqlite ASYNCHRONOUSLY. If we tore the scanner server down when the user taps Done
     // (unmount), that in-flight pull would abort and the desktop would keep its pre-sync DB. So the
     // server must OUTLIVE this screen for a grace window, then close itself.
-    jest.useFakeTimers();
     const stop = jest.fn();
     mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
     mockComputeDeviceSync.mockResolvedValue({
-      result: { conflicts: [], stats: emptyStats },
+      result: { conflicts: [], stats: emptyStats, merged: { people: [] } },
       local: { people: [] },
       remote: { people: [] },
     });
-    mockApplyDeviceSync.mockReturnValue({ stats: emptyStats });
     mockStartFullDbServer.mockResolvedValue({ host: '10.0.0.9', port: 6000, token: 'ptok', deepLink: null, stop });
     mockRequestPeerConverge.mockResolvedValue(true);
 
     const tree = await renderScreen();
 
-    // A no-conflict sync applies + converges on mount. The server is still up. Unmounting (user left the
-    // screen) must NOT stop it while the desktop's pull could still be running.
+    // A no-conflict sync applies + converges after mount. The server is still up. Unmounting (user left
+    // the screen) must NOT stop it while the desktop's pull could still be running.
     expect(mockRequestPeerConverge).toHaveBeenCalledTimes(1);
     await act(async () => {
       tree.unmount();
@@ -329,7 +359,8 @@ describe('ImportFromMac route', () => {
     const tree = await renderScreen();
 
     // Step 1 is the summary; nothing applied yet, and the button advances to the resolver.
-    expect(mockApplyDeviceSync).not.toHaveBeenCalled();
+    expect(mockComputeDeviceMerge).not.toHaveBeenCalled();
+    expect(mockCommitDeviceSync).not.toHaveBeenCalled();
     expect(mockComputeDeviceSync).toHaveBeenCalledTimes(1);
     const review = findButton(tree, /Review circle choices/i);
     expect(review).toBeDefined();
@@ -357,7 +388,8 @@ describe('ImportFromMac route', () => {
     const decidePerPerson = findButton(tree, /Decide per person/i);
     expect(keepThisPhone).toBeDefined();
     expect(decidePerPerson).toBeDefined();
-    expect(mockApplyDeviceSync).not.toHaveBeenCalled();
+    expect(mockComputeDeviceMerge).not.toHaveBeenCalled();
+    expect(mockCommitDeviceSync).not.toHaveBeenCalled();
   });
 
   it('should apply a whole-device grouping and SKIP the per-person list when a structure choice is made', async () => {
@@ -368,7 +400,7 @@ describe('ImportFromMac route', () => {
     const local = { people: [], circles: [{ key: 'inner', label: 'Inner', position: 0 }] };
     const remote = { people: [], circles: [{ key: 'middle', label: 'Middle', position: 1 }] };
     mockComputeDeviceSync.mockResolvedValue({ result: { conflicts, stats: emptyStats }, local, remote });
-    mockApplyDeviceSync.mockReturnValue({ stats: emptyStats });
+    mockComputeDeviceMerge.mockReturnValue({ stats: emptyStats, merged: { people: [] } });
 
     const tree = await renderScreen();
     await act(async () => {
@@ -378,9 +410,9 @@ describe('ImportFromMac route', () => {
       findButton(tree, /Keep this phone.s grouping/i)?.props.onPress();
     });
 
-    // The choice applies a GLOBAL "use this device" resolution and closes the loop — the per-person
+    // The choice computes a GLOBAL "use this device" resolution and closes the loop — the per-person
     // resolver is never shown.
-    expect(mockApplyDeviceSync).toHaveBeenCalledWith(local, remote, { '*': 'local' });
+    expect(mockComputeDeviceMerge).toHaveBeenCalledWith(local, remote, { '*': 'local' });
     const resolver = findButton(tree, /Keep these choices/i);
     expect(resolver).toBeUndefined();
     expect(hasText(tree, /combined/i)).toBe(true);
@@ -408,7 +440,8 @@ describe('ImportFromMac route', () => {
     // Now the per-person resolver is shown; apply still waits on the user's individual choices.
     const keep = findButton(tree, /Keep these choices/i);
     expect(keep).toBeDefined();
-    expect(mockApplyDeviceSync).not.toHaveBeenCalled();
+    expect(mockComputeDeviceMerge).not.toHaveBeenCalled();
+    expect(mockCommitDeviceSync).not.toHaveBeenCalled();
   });
 
   it('should trigger the peer-converge return hop after a WHOLE-DEVICE structure choice (parity with the no-conflict path)', async () => {
@@ -423,7 +456,7 @@ describe('ImportFromMac route', () => {
     const local = { people: [], circles: [] };
     const remote = { people: [], circles: [] };
     mockComputeDeviceSync.mockResolvedValue({ result: { conflicts, stats: emptyStats }, local, remote });
-    mockApplyDeviceSync.mockReturnValue({ stats: emptyStats, merged: { people: [] } });
+    mockComputeDeviceMerge.mockReturnValue({ stats: emptyStats, merged: { people: [] } });
 
     const tree = await renderScreen();
     await act(async () => {
@@ -452,7 +485,7 @@ describe('ImportFromMac route', () => {
     const local = { people: [], circles: [] };
     const remote = { people: [], circles: [] };
     mockComputeDeviceSync.mockResolvedValue({ result: { conflicts, stats: emptyStats }, local, remote });
-    mockApplyDeviceSync.mockReturnValue({ stats: emptyStats, merged: { people: [] } });
+    mockComputeDeviceMerge.mockReturnValue({ stats: emptyStats, merged: { people: [] } });
 
     const tree = await renderScreen();
     await act(async () => {
@@ -470,9 +503,174 @@ describe('ImportFromMac route', () => {
     });
 
     // The user's per-person INNER pick is applied…
-    expect(mockApplyDeviceSync).toHaveBeenCalledWith(local, remote, { 'email:a@x.com': 'local' });
+    expect(mockComputeDeviceMerge).toHaveBeenCalledWith(local, remote, { 'email:a@x.com': 'local' });
     // …AND the return hop fires so the desktop converges (the whole point of the fix).
     expect(mockStartFullDbServer).toHaveBeenCalledTimes(1);
+    expect(mockRequestPeerConverge).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('ImportFromMac ▸ optimistic advance', () => {
+  beforeEach(() => {
+    mockComputeDeviceSync.mockReset();
+    mockComputeDeviceMerge.mockReset();
+    mockCommitDeviceSync.mockReset();
+    mockStartFullDbServer.mockClear();
+    mockRequestPeerConverge.mockClear();
+    mockRequestPeerConverge.mockResolvedValue(true);
+    mockRecordDeviceSync.mockClear();
+    mockRecordDeviceSync.mockResolvedValue(undefined);
+    mockParams = {};
+    // Default to synchronous frames; the gap-observing tests override with `deferFrames()`.
+    runFramesSync();
+    jest.useFakeTimers();
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  /** Drive the per-person resolver to a single submitted choice, deferring the post-paint frame. */
+  async function resolveOneConflict(tree: TestRenderer.ReactTestRenderer): Promise<void> {
+    await act(async () => {
+      findButton(tree, /Review circle choices/i)?.props.onPress();
+    });
+    await act(async () => {
+      findButton(tree, /Decide per person/i)?.props.onPress();
+    });
+    await act(async () => {
+      findByLabel(tree, /^This device:/i)?.props.onPress();
+    });
+    await act(async () => {
+      findButton(tree, /Keep these choices/i)?.props.onPress();
+    });
+  }
+
+  const oneConflict = [
+    { key: 'email:a@x.com', name: 'Alex', localCircle: 'inner', remoteCircle: 'close', locked: null, suggested: null },
+  ];
+
+  it('should advance to the "combined" summary BEFORE the heavy local commit runs', async () => {
+    // The core UX fix: tapping "Keep these choices" must paint the summary on the next frame while the
+    // expensive SQLite write is deferred to AFTER paint — so the tap never freezes.
+    deferFrames();
+    mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
+    mockComputeDeviceSync.mockResolvedValue({
+      result: { conflicts: oneConflict, stats: emptyStats },
+      local: { people: [], circles: [] },
+      remote: { people: [], circles: [] },
+    });
+    mockComputeDeviceMerge.mockReturnValue({ stats: emptyStats, merged: { people: [] } });
+
+    const tree = await resolveThenReturn();
+
+    // Advanced already: the pure merge was computed but the DB write has NOT run yet (it's queued for
+    // the next frame). The user is already looking at the accurate "combined" summary.
+    expect(mockComputeDeviceMerge).toHaveBeenCalledTimes(1);
+    expect(mockCommitDeviceSync).not.toHaveBeenCalled();
+    expect(hasText(tree, /combined/i)).toBe(true);
+
+    // Now the frame fires: the heavy commit runs post-paint.
+    await act(async () => {
+      flushFrame?.();
+    });
+    expect(mockCommitDeviceSync).toHaveBeenCalledTimes(1);
+  });
+
+  /** Set up a per-person resolve and stop with the submit deferred (frame not yet flushed). */
+  async function resolveThenReturn(): Promise<TestRenderer.ReactTestRenderer> {
+    const tree = await renderScreen();
+    await resolveOneConflict(tree);
+    return tree;
+  }
+
+  it('should land on the ERROR phase (never a false "combined") when the deferred commit throws', async () => {
+    deferFrames();
+    mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
+    mockComputeDeviceSync.mockResolvedValue({
+      result: { conflicts: oneConflict, stats: emptyStats },
+      local: { people: [], circles: [] },
+      remote: { people: [], circles: [] },
+    });
+    mockComputeDeviceMerge.mockReturnValue({ stats: emptyStats, merged: { people: [] } });
+    mockCommitDeviceSync.mockImplementation(() => {
+      throw new Error('disk full');
+    });
+
+    const tree = await resolveThenReturn();
+
+    // Optimistically combined for one frame…
+    expect(hasText(tree, /combined/i)).toBe(true);
+
+    // …but the post-paint commit fails, so we correct to the error screen and NEVER leave it reading
+    // as a success. The converge hop must not run against an un-committed DB.
+    await act(async () => {
+      flushFrame?.();
+    });
+    expect(hasText(tree, /Something went/i)).toBe(true);
+    expect(hasText(tree, /combined/i)).toBe(false);
+    expect(mockStartFullDbServer).not.toHaveBeenCalled();
+    expect(mockRequestPeerConverge).not.toHaveBeenCalled();
+  });
+
+  it('should fire the converge return hop AFTER the optimistic advance and settle pending → ok', async () => {
+    deferFrames();
+    mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
+    mockComputeDeviceSync.mockResolvedValue({
+      result: { conflicts: oneConflict, stats: emptyStats },
+      local: { people: [], circles: [] },
+      remote: { people: [], circles: [] },
+    });
+    mockComputeDeviceMerge.mockReturnValue({ stats: emptyStats, merged: { people: [] } });
+    mockRequestPeerConverge.mockResolvedValue(true);
+
+    const tree = await resolveThenReturn();
+
+    // Pending combine shown up front; converge has NOT run yet (deferred with the commit).
+    expect(mockRequestPeerConverge).not.toHaveBeenCalled();
+    expect(hasText(tree, /Combining onto your other device/i)).toBe(true);
+
+    // Frame fires → commit + converge run; the ack settles the screen to the "both devices" copy.
+    await act(async () => {
+      flushFrame?.();
+    });
+    expect(mockCommitDeviceSync).toHaveBeenCalledTimes(1);
+    expect(mockRequestPeerConverge).toHaveBeenCalledTimes(1);
+    expect(hasText(tree, /Both devices combined/i)).toBe(true);
+  });
+
+  it('should NOT apply twice when "Keep these choices" is double-tapped', async () => {
+    // Submit is now async (advance now, write next frame). A fast second tap before the resolver
+    // unmounts must not hand the union off — and must not commit — a second time.
+    mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
+    mockComputeDeviceSync.mockResolvedValue({
+      result: { conflicts: oneConflict, stats: emptyStats },
+      local: { people: [], circles: [] },
+      remote: { people: [], circles: [] },
+    });
+    mockComputeDeviceMerge.mockReturnValue({ stats: emptyStats, merged: { people: [] } });
+
+    const tree = await renderScreen();
+    await act(async () => {
+      findButton(tree, /Review circle choices/i)?.props.onPress();
+    });
+    await act(async () => {
+      findButton(tree, /Decide per person/i)?.props.onPress();
+    });
+    await act(async () => {
+      findByLabel(tree, /^This device:/i)?.props.onPress();
+    });
+    // Two synchronous taps on the same rendered button instance, before the screen re-renders away.
+    await act(async () => {
+      const keep = findButton(tree, /Keep these choices/i);
+      keep?.props.onPress();
+      keep?.props.onPress();
+    });
+
+    // The union is computed + committed exactly once despite the double tap.
+    expect(mockComputeDeviceMerge).toHaveBeenCalledTimes(1);
+    expect(mockCommitDeviceSync).toHaveBeenCalledTimes(1);
     expect(mockRequestPeerConverge).toHaveBeenCalledTimes(1);
   });
 });
@@ -480,18 +678,21 @@ describe('ImportFromMac route', () => {
 describe('ImportFromMac ▸ recording the sync in Import history', () => {
   beforeEach(() => {
     mockComputeDeviceSync.mockReset();
-    mockApplyDeviceSync.mockReset();
+    mockComputeDeviceMerge.mockReset();
+    mockCommitDeviceSync.mockReset();
     mockStartFullDbServer.mockClear();
     mockRequestPeerConverge.mockClear();
     mockRequestPeerConverge.mockResolvedValue(true);
     mockRecordDeviceSync.mockClear();
     mockRecordDeviceSync.mockResolvedValue(undefined);
     mockParams = {};
+    runFramesSync();
     jest.useFakeTimers();
   });
 
   afterEach(() => {
     jest.useRealTimers();
+    jest.restoreAllMocks();
   });
 
   it('should log the completed sync with the pre-merge snapshot and the applied union', async () => {
@@ -499,8 +700,11 @@ describe('ImportFromMac ▸ recording the sync in Import history', () => {
     const local = snapshot(4214, 8, 5142);
     const remote = snapshot(3, 8, 700);
     const merged = snapshot(4215, 8, 5787);
-    mockComputeDeviceSync.mockResolvedValue({ result: { conflicts: [], stats: emptyStats }, local, remote });
-    mockApplyDeviceSync.mockReturnValue({ stats: emptyStats, merged });
+    mockComputeDeviceSync.mockResolvedValue({
+      result: { conflicts: [], stats: emptyStats, merged },
+      local,
+      remote,
+    });
 
     await renderScreen();
 
@@ -521,7 +725,7 @@ describe('ImportFromMac ▸ recording the sync in Import history', () => {
       local,
       remote: snapshot(4, 8, 9),
     });
-    mockApplyDeviceSync.mockReturnValue({ stats: emptyStats, merged });
+    mockComputeDeviceMerge.mockReturnValue({ stats: emptyStats, merged });
 
     const tree = await renderScreen();
     await act(async () => {
@@ -531,8 +735,8 @@ describe('ImportFromMac ▸ recording the sync in Import history', () => {
       findButton(tree, /Keep this phone.s grouping/i)?.props.onPress();
     });
 
-    // The resolver path re-merges before applying, so the sync passes through `applyDeviceSync` on a
-    // longer route — but it still closes the loop ONCE, so the history gains exactly one row.
+    // The resolver path re-merges before applying, so the sync passes through a longer route — but it
+    // still closes the loop ONCE, so the history gains exactly one row.
     expect(mockRecordDeviceSync).toHaveBeenCalledTimes(1);
     expect(mockRecordDeviceSync).toHaveBeenCalledWith(local, merged);
   });
@@ -543,7 +747,8 @@ describe('ImportFromMac ▸ recording the sync in Import history', () => {
 
     const tree = await renderScreen();
 
-    expect(mockApplyDeviceSync).not.toHaveBeenCalled();
+    expect(mockComputeDeviceMerge).not.toHaveBeenCalled();
+    expect(mockCommitDeviceSync).not.toHaveBeenCalled();
     expect(mockRecordDeviceSync).not.toHaveBeenCalled();
     expect(hasText(tree, /Something went/i)).toBe(true);
   });
@@ -568,11 +773,10 @@ describe('ImportFromMac ▸ recording the sync in Import history', () => {
   it('should complete the sync even when recording the history entry blows up', async () => {
     mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
     mockComputeDeviceSync.mockResolvedValue({
-      result: { conflicts: [], stats: emptyStats },
+      result: { conflicts: [], stats: emptyStats, merged: snapshot(2, 1, 1) },
       local: snapshot(1, 1, 1),
       remote: snapshot(1, 1, 1),
     });
-    mockApplyDeviceSync.mockReturnValue({ stats: emptyStats, merged: snapshot(2, 1, 1) });
     mockRecordDeviceSync.mockImplementation(() => {
       throw new Error('history write exploded');
     });
@@ -581,7 +785,7 @@ describe('ImportFromMac ▸ recording the sync in Import history', () => {
 
     // The merge was already committed before we tried to log it, so the user still lands on the
     // success screen and the convergence hop still runs.
-    expect(mockApplyDeviceSync).toHaveBeenCalledTimes(1);
+    expect(mockCommitDeviceSync).toHaveBeenCalledTimes(1);
     expect(hasText(tree, /combined/i)).toBe(true);
     expect(mockRequestPeerConverge).toHaveBeenCalledTimes(1);
   });
