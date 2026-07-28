@@ -464,6 +464,41 @@ describe('mergeDatabases — circle conflict detection & resolution', () => {
     const again = mergeDatabases(useMobile.merged, desktop, { [CIRCLE_RESOLUTION_ALL]: 'local' });
     expect(again.merged.people[0].circle).toBe('close');
   });
+
+  it('should keep the SAME union of circle definitions across every structure choice (non-destructive)', () => {
+    // The upfront "keep this phone's / the other device's / per-person" choice only changes each
+    // person's ASSIGNMENT — never which circles exist. Each device has a circle the other lacks
+    // (`book-club` local, `work` remote); the union must survive all three choices identically.
+    const local = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', circle: 'close' })],
+      circles: [circleRow({ key: 'close', label: 'Close' }), circleRow({ key: 'book-club', label: 'Book Club' })],
+    });
+    const remote = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', circle: 'network' })],
+      circles: [circleRow({ key: 'network', label: 'Network' }), circleRow({ key: 'work', label: 'Work' })],
+    });
+    const first = mergeDatabases(local, remote);
+    const perPerson: CircleResolution = { [first.conflicts[0].key]: 'remote' };
+
+    const keepLocal = mergeDatabases(local, remote, { [CIRCLE_RESOLUTION_ALL]: 'local' });
+    const keepRemote = mergeDatabases(local, remote, { [CIRCLE_RESOLUTION_ALL]: 'remote' });
+    const decidePerPerson = mergeDatabases(local, remote, perPerson);
+
+    const defs = (r: typeof keepLocal) =>
+      r.merged.circles.map((circ) => `${circ.key}:${circ.label}`).sort();
+    const expected = ['book-club:Book Club', 'close:Close', 'network:Network', 'work:Work'];
+
+    const keepLocalDefs = defs(keepLocal);
+    const keepRemoteDefs = defs(keepRemote);
+    const perPersonDefs = defs(decidePerPerson);
+
+    // Identical circle DEFINITIONS regardless of the choice; only the person's assignment differs.
+    expect(keepLocalDefs).toEqual(expected);
+    expect(keepRemoteDefs).toEqual(expected);
+    expect(perPersonDefs).toEqual(expected);
+    expect(keepLocal.merged.people[0].circle).toBe('close');
+    expect(keepRemote.merged.people[0].circle).toBe('network');
+  });
 });
 
 describe('mergeDatabases — touchpoints, circles, settings, convergence', () => {

@@ -4,6 +4,7 @@ import { ActivityIndicator, Platform, StyleSheet, View } from 'react-native';
 
 import { Button } from '@/components/Button';
 import { CircleConflictResolver } from '@/components/CircleConflictResolver';
+import { CircleStructureChoice } from '@/components/CircleStructureChoice';
 import { Screen } from '@/components/Screen';
 import { SyncSummary } from '@/components/SyncSummary';
 import { Body, Display, DisplayEm, Eyebrow, Muted } from '@/components/Text';
@@ -18,7 +19,8 @@ import {
   startFullDbServer,
 } from '@/lib/db-handoff';
 import { parseHostsParam } from '@/lib/full-db-wire';
-import type { CircleConflict, CircleResolution, DbSnapshot, MergeResult, MergeStats } from '@/lib/db-merge';
+import { CIRCLE_RESOLUTION_ALL } from '@/lib/db-merge';
+import type { CircleConflict, CircleResolution, DbSnapshot, MergeResult, MergeStats, SyncSide } from '@/lib/db-merge';
 import { importMessagesFromMac } from '@/lib/messages-handoff';
 
 /**
@@ -46,6 +48,10 @@ type Phase =
   // do, then advance to the resolver (conflicts) or finalize (none). Carries the conflicts so the
   // button can hand them straight to `sync-resolve` without recomputing.
   | { status: 'sync-summary'; imported: number; enriched: number; conflicts: CircleConflict[] }
+  // The upfront circle-structure decision, shown when the two devices grouped some people differently.
+  // Choosing a device applies that whole-device grouping and skips the per-person list; "decide per
+  // person" falls through to `sync-resolve`.
+  | { status: 'sync-structure'; conflicts: CircleConflict[] }
   | { status: 'sync-resolve'; conflicts: CircleConflict[] }
   | { status: 'sync-done'; stats: MergeStats; converge: ConvergeStatus }
   | { status: 'error'; message: string };
@@ -57,19 +63,21 @@ function resultMessage(added: number, updated: number): string {
 }
 
 /**
- * Always state plainly what happened to CIRCLES after a sync — never a silent mystery. When the two
- * devices never disagreed we kept this device's grouping; otherwise we report how the disagreements
- * landed (kept here vs. adopted from the other device). Tolerant of older payloads without the counts.
+ * Always state plainly what happened to CIRCLES after a sync — never a silent mystery — and reflect
+ * WHICH structure choice was applied. The counts make the choice self-evident: all-local reads as
+ * "kept this phone's grouping", all-remote as "used the other device's grouping", and a mix as a
+ * per-person decision. "Every circle kept" reinforces that the union is non-destructive regardless of
+ * the choice. Tolerant of older payloads without the counts.
  */
 function circleSummary(stats: MergeStats): string {
   const diff = stats.circleDifferences ?? 0;
-  if (diff === 0) return "Circles: kept this device's grouping.";
+  if (diff === 0) return 'Circles: both devices already agreed — every circle kept.';
   const kept = stats.circlesKeptLocal ?? 0;
   const fromOther = stats.circlesFromRemote ?? 0;
-  const parts: string[] = [];
-  if (kept > 0) parts.push(`kept this device's grouping for ${kept}`);
-  if (fromOther > 0) parts.push(`updated ${fromOther} from the other device`);
-  return `Circles: ${parts.join(' · ')}.`;
+  const people = (n: number) => `${n} ${n === 1 ? 'person' : 'people'}`;
+  if (fromOther === 0) return `Circles: kept this phone's grouping for ${people(kept)} — every circle kept.`;
+  if (kept === 0) return `Circles: used the other device's grouping for ${people(fromOther)} — every circle kept.`;
+  return `Circles: kept this phone's grouping for ${people(kept)} · used the other device's for ${people(fromOther)} — every circle kept.`;
 }
 
 /**
@@ -281,17 +289,28 @@ export default function ImportFromMac() {
     };
   }, [host, port, token, hosts, isSync]);
 
-  // Advance from the leading summary step. With conflicts → the resolver applies after the user's
-  // circle choices (step 2). Without → apply the union now (the summary replaced the old silent
-  // auto-apply) and close the convergence loop. Apply happens in BOTH paths — never skipped.
+  // Advance from the leading summary step. With circle differences → the UPFRONT structure decision
+  // (which device's grouping wins), which itself can fall through to the per-person resolver. Without
+  // → apply the union now and close the convergence loop. Apply happens on every path — never skipped.
   const advanceFromSummary = (conflicts: CircleConflict[]) => {
     if (conflicts.length > 0) {
-      setPhase({ status: 'sync-resolve', conflicts });
+      setPhase({ status: 'sync-structure', conflicts });
       return;
     }
     const data = syncData.current;
     if (!data) return;
     const applied = applyDeviceSync(data.local, data.remote);
+    closeLoop(applied);
+  };
+
+  // Apply a whole-device circle grouping from the upfront decision: a GLOBAL resolution forces every
+  // disagreement to the chosen side (a per-person pick would still beat it, but there are none here),
+  // so the user never sees the per-person list. The union of circle DEFINITIONS is identical either
+  // way; only assignments differ. Then close the convergence loop.
+  const chooseStructure = (side: SyncSide) => {
+    const data = syncData.current;
+    if (!data) return;
+    const applied = applyDeviceSync(data.local, data.remote, { [CIRCLE_RESOLUTION_ALL]: side });
     closeLoop(applied);
   };
 
@@ -345,6 +364,24 @@ export default function ImportFromMac() {
           primaryLabel={hasConflicts ? 'Review circle choices' : 'Done'}
           trailingArrow={hasConflicts}
           onPrimary={() => advanceFromSummary(phase.conflicts)}
+        />
+      </Screen>
+    );
+  }
+
+  // The upfront circle-structure decision owns the whole screen (its own actions), so short-circuit
+  // here. Choosing a device applies + finalizes; "Decide per person" advances to the resolver.
+  if (phase.status === 'sync-structure') {
+    const data = syncData.current;
+    return (
+      <Screen contentStyle={styles.resolveContent}>
+        <CircleStructureChoice
+          localCircles={data?.local.circles ?? []}
+          remoteCircles={data?.remote.circles ?? []}
+          affected={phase.conflicts.length}
+          onChoose={chooseStructure}
+          onDecidePerPerson={() => setPhase({ status: 'sync-resolve', conflicts: phase.conflicts })}
+          onCancel={done}
         />
       </Screen>
     );

@@ -184,7 +184,7 @@ describe('ImportFromMac route', () => {
     expect(hasText(tree, /combined/i)).toBe(true);
     expect(hasText(tree, /Everything's up to date/i)).toBe(false);
     // Always states what happened to circles, even with nothing to resolve — never a silent mystery.
-    expect(hasText(tree, /Circles: kept this device's grouping/i)).toBe(true);
+    expect(hasText(tree, /Circles: both devices already agreed/i)).toBe(true);
   });
 
   it('should parse a hosts= candidate list from the QR and forward the routable IPs to the sync', async () => {
@@ -310,15 +310,15 @@ describe('ImportFromMac route', () => {
     expect(review).toBeDefined();
   });
 
-  it('should advance from the summary to the resolver (still NOT applying) when conflicts exist', async () => {
+  it('should advance from the summary to the UPFRONT structure choice (still NOT applying) when conflicts exist', async () => {
     mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
     const conflicts = [
       { key: 'k1', name: 'Alex', localCircle: 'inner', remoteCircle: 'middle', locked: null, suggested: null },
     ];
     mockComputeDeviceSync.mockResolvedValue({
       result: { conflicts, stats: emptyStats },
-      local: { people: [] },
-      remote: { people: [] },
+      local: { people: [], circles: [{ key: 'inner', label: 'Inner', position: 0 }] },
+      remote: { people: [], circles: [{ key: 'middle', label: 'Middle', position: 1 }] },
     });
 
     const tree = await renderScreen();
@@ -326,8 +326,61 @@ describe('ImportFromMac route', () => {
       findButton(tree, /Review circle choices/i)?.props.onPress();
     });
 
-    // The resolver is now shown (its bulk "Keep these choices" action exists); apply still waits on
-    // the user's circle choices — it happens only after the resolver resolves.
+    // The upfront circle-structure decision is shown (not the per-person list yet), and nothing is
+    // applied — the whole-device choice or a fall-through to "Decide per person" comes next.
+    const keepThisPhone = findButton(tree, /Keep this phone.s grouping/i);
+    const decidePerPerson = findButton(tree, /Decide per person/i);
+    expect(keepThisPhone).toBeDefined();
+    expect(decidePerPerson).toBeDefined();
+    expect(mockApplyDeviceSync).not.toHaveBeenCalled();
+  });
+
+  it('should apply a whole-device grouping and SKIP the per-person list when a structure choice is made', async () => {
+    mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
+    const conflicts = [
+      { key: 'k1', name: 'Alex', localCircle: 'inner', remoteCircle: 'middle', locked: null, suggested: null },
+    ];
+    const local = { people: [], circles: [{ key: 'inner', label: 'Inner', position: 0 }] };
+    const remote = { people: [], circles: [{ key: 'middle', label: 'Middle', position: 1 }] };
+    mockComputeDeviceSync.mockResolvedValue({ result: { conflicts, stats: emptyStats }, local, remote });
+    mockApplyDeviceSync.mockReturnValue({ stats: emptyStats });
+
+    const tree = await renderScreen();
+    await act(async () => {
+      findButton(tree, /Review circle choices/i)?.props.onPress();
+    });
+    await act(async () => {
+      findButton(tree, /Keep this phone.s grouping/i)?.props.onPress();
+    });
+
+    // The choice applies a GLOBAL "use this device" resolution and closes the loop — the per-person
+    // resolver is never shown.
+    expect(mockApplyDeviceSync).toHaveBeenCalledWith(local, remote, { '*': 'local' });
+    const resolver = findButton(tree, /Keep these choices/i);
+    expect(resolver).toBeUndefined();
+    expect(hasText(tree, /combined/i)).toBe(true);
+  });
+
+  it('should open the per-person resolver only when "Decide per person" is chosen', async () => {
+    mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
+    const conflicts = [
+      { key: 'k1', name: 'Alex', localCircle: 'inner', remoteCircle: 'middle', locked: null, suggested: null },
+    ];
+    mockComputeDeviceSync.mockResolvedValue({
+      result: { conflicts, stats: emptyStats },
+      local: { people: [], circles: [] },
+      remote: { people: [], circles: [] },
+    });
+
+    const tree = await renderScreen();
+    await act(async () => {
+      findButton(tree, /Review circle choices/i)?.props.onPress();
+    });
+    await act(async () => {
+      findButton(tree, /Decide per person/i)?.props.onPress();
+    });
+
+    // Now the per-person resolver is shown; apply still waits on the user's individual choices.
     const keep = findButton(tree, /Keep these choices/i);
     expect(keep).toBeDefined();
     expect(mockApplyDeviceSync).not.toHaveBeenCalled();
