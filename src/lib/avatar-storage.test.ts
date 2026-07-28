@@ -144,15 +144,27 @@ describe('persistContactPhoto (remote)', () => {
     (File.downloadFileAsync as jest.Mock).mockResolvedValue({ uri: '' });
   });
 
-  it('should download a remote photo into contact-avatars/ and return the local file:// uri', async () => {
+  it('should download a remote photo into contact-avatars/ and return the relative reference', async () => {
     (File.downloadFileAsync as jest.Mock).mockImplementationOnce(
       async (_url: string, dest: { uri: string }) => ({ uri: dest.uri }),
     );
 
     const uri = await persistContactPhoto('https://cdn.example/a.png', 'p1');
 
-    expect(uri).toBe(`file:///documents/${CONTACT_AVATARS_DIR}/p1.png`);
+    expect(uri).toBe(`${CONTACT_AVATARS_DIR}/p1.png`);
     expect(File.downloadFileAsync).toHaveBeenCalledTimes(1);
+  });
+
+  // An absolute path from an older build (or a row synced off another device)
+  // must come back as the relative reference, never be re-persisted as-is.
+  it('should reduce an already-persisted absolute uri to the relative reference', async () => {
+    const uri = await persistContactPhoto(
+      `file:///var/mobile/Containers/Data/Application/ABC/Documents/${CONTACT_AVATARS_DIR}/p1.png`,
+      'p1',
+    );
+
+    expect(uri).toBe(`${CONTACT_AVATARS_DIR}/p1.png`);
+    expect(File.downloadFileAsync).not.toHaveBeenCalled();
   });
 
   it('should return undefined when the remote download fails', async () => {

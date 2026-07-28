@@ -14,6 +14,10 @@ import { Avatar, normalizePhotoUri } from './Avatar';
 // by babel, so ordering here is cosmetic.)
 jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
 
+// Pin the document directory the stored `contact-avatars/<file>` reference is
+// resolved against, so these assertions don't depend on the platform mock.
+jest.mock('expo-file-system', () => ({ Paths: { document: { uri: 'file:///documents/' } } }));
+
 function render(element: React.ReactElement): TestRenderer.ReactTestRenderer {
   let tree!: TestRenderer.ReactTestRenderer;
   act(() => {
@@ -23,13 +27,12 @@ function render(element: React.ReactElement): TestRenderer.ReactTestRenderer {
 }
 
 describe('Avatar', () => {
-  it('should render an <Image> for a local file:// photo uri', () => {
-    const tree = render(
-      <Avatar id="p1" initials="JD" photoUri="file:///Documents/contact-avatars/p1.png" />,
-    );
+  it('should render an <Image> for a stored contact-avatars reference', () => {
+    const tree = render(<Avatar id="p1" initials="JD" photoUri="contact-avatars/p1.png" />);
 
     const images = tree.root.findAllByType(Image);
 
+    expect(images[0]?.props.source).toEqual({ uri: 'file:///documents/contact-avatars/p1.png' });
     expect(images).toHaveLength(1);
   });
 
@@ -115,12 +118,20 @@ describe('normalizePhotoUri', () => {
   });
 
   it('should leave already-schemed uris untouched', () => {
-    const file = normalizePhotoUri('file:///Documents/contact-avatars/p1.png');
     const data = normalizePhotoUri('data:image/png;base64,QUJD');
     const https = normalizePhotoUri('https://cdn.example/a.png');
 
-    expect(file).toBe('file:///Documents/contact-avatars/p1.png');
     expect(data).toBe('data:image/png;base64,QUJD');
     expect(https).toBe('https://cdn.example/a.png');
+  });
+
+  // A row written before avatars were stored relatively — or synced from a
+  // phone whose container UUID differs from this one — still has to render.
+  it('should rebase a legacy absolute avatar path onto the current document dir', () => {
+    const normalized = normalizePhotoUri(
+      'file:///var/mobile/Containers/Data/Application/OLD-UUID/Documents/contact-avatars/p1.png',
+    );
+
+    expect(normalized).toBe('file:///documents/contact-avatars/p1.png');
   });
 });

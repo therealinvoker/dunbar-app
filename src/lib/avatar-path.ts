@@ -1,0 +1,85 @@
+import { Paths } from 'expo-file-system';
+import { Platform } from 'react-native';
+
+/** Persistent subfolder under the document directory for contact photos. */
+export const CONTACT_AVATARS_DIR = 'contact-avatars';
+
+/** How the folder appears INSIDE an absolute uri (legacy stored form). */
+const ABSOLUTE_MARKER = `/${CONTACT_AVATARS_DIR}/`;
+/** How the folder appears at the head of the relative reference we persist. */
+const STORED_PREFIX = `${CONTACT_AVATARS_DIR}/`;
+
+/** Sources a browser can actually load: self-contained or browser-owned. */
+const WEB_LOADABLE_RE = /^(data|https?|blob):/i;
+
+/**
+ * The file name of a contact avatar, from either the relative reference we
+ * persist (`contact-avatars/x.png`) or a legacy ABSOLUTE uri pointing into the
+ * avatars folder. `undefined` for anything that isn't one of our avatar files.
+ */
+export function contactAvatarFileName(uri: string | null | undefined): string | undefined {
+  const trimmed = uri?.trim();
+  if (!trimmed) return undefined;
+  const marker = trimmed.lastIndexOf(ABSOLUTE_MARKER);
+  const start =
+    marker >= 0
+      ? marker + ABSOLUTE_MARKER.length
+      : trimmed.startsWith(STORED_PREFIX)
+        ? STORED_PREFIX.length
+        : -1;
+  if (start < 0) return undefined;
+  return trimmed.slice(start) || undefined;
+}
+
+/** True when `uri` names a file in our persistent avatars folder (either form). */
+export function isPersistedContactPhotoUri(uri: string | null | undefined): boolean {
+  return contactAvatarFileName(uri) !== undefined;
+}
+
+/**
+ * The form a photo reference takes in the database. Our own avatar files are
+ * reduced to a device-independent `contact-avatars/<file>` reference; anything
+ * else (a `data:` image, a remote URL, an OS cache path) is returned unchanged.
+ *
+ * Absolute paths must never be persisted: the iOS container UUID in them is
+ * reassigned on reinstall, so a stored absolute path rots on the phone itself,
+ * and it is meaningless on a second device after a QR sync copies the database.
+ */
+export function toStoredPhotoUri(uri: string | null | undefined): string | undefined {
+  const trimmed = uri?.trim();
+  if (!trimmed) return undefined;
+  const file = contactAvatarFileName(trimmed);
+  return file ? `${STORED_PREFIX}${file}` : trimmed;
+}
+
+/** Current document-directory uri without its trailing slash; `''` if unavailable. */
+function documentDirUri(): string {
+  try {
+    const doc = Paths.document as unknown as { uri?: string } | string | undefined;
+    const uri = typeof doc === 'string' ? doc : doc?.uri;
+    return uri ? uri.replace(/\/+$/, '') : '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Turn a stored photo reference into a uri loadable on THIS device, or
+ * `undefined` when there is nothing to load (callers then render initials).
+ *
+ * Avatar files are resolved against the CURRENT document directory, so a row
+ * survives the iOS container UUID changing under it. On web/desktop nothing on
+ * disk is reachable — the device sync copies the SQLite database but not the
+ * image files, and Electron logs `Not allowed to load local resource` for every
+ * `file://` it is handed — so on-disk references are dropped here rather than
+ * being sent to an <Image>/<img> that is guaranteed to fail.
+ */
+export function resolveStoredPhotoUri(stored: string | null | undefined): string | undefined {
+  const trimmed = stored?.trim();
+  if (!trimmed) return undefined;
+  if (Platform.OS === 'web') return WEB_LOADABLE_RE.test(trimmed) ? trimmed : undefined;
+  const file = contactAvatarFileName(trimmed);
+  if (!file) return trimmed;
+  const dir = documentDirUri();
+  return dir ? `${dir}/${CONTACT_AVATARS_DIR}/${file}` : undefined;
+}

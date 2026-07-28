@@ -3,6 +3,7 @@ import { Image, StyleSheet, Text, View } from 'react-native';
 
 import { avatarTint } from '@/data/mock';
 import { useAvatarTints, useColors, useIsDark } from '@/hooks/use-theme';
+import { resolveStoredPhotoUri } from '@/lib/avatar-path';
 
 type Props = {
   id: string;
@@ -17,17 +18,25 @@ type Props = {
 };
 
 /**
- * expo-contacts returns iOS photo URIs as bare absolute paths
- * (`/var/mobile/.../Contacts/…Data.png`) with no scheme. Passed straight to
- * <Image>, RN's file + data request handlers both claim it at equal priority,
- * which redboxes in dev and loads non-deterministically in prod. Prefixing a
- * `file://` scheme makes only the file handler match. Leaves already-schemed
- * URIs (http, data, ph, content, asset, file) untouched.
+ * Turn a STORED photo reference into something an <Image> can load, or
+ * `undefined` when nothing is loadable here (the caller shows initials).
+ *
+ * `resolveStoredPhotoUri` does the platform work: it rebases our relative
+ * `contact-avatars/<file>` reference onto the current document directory, and
+ * drops every on-disk reference on web/desktop, where the files don't exist.
+ *
+ * What's left may still be a bare absolute path — expo-contacts returns iOS
+ * photo URIs with no scheme (`/var/mobile/.../Contacts/…Data.png`). Passed
+ * straight to <Image>, RN's file + data request handlers both claim it at equal
+ * priority, which redboxes in dev and loads non-deterministically in prod;
+ * prefixing a `file://` scheme makes only the file handler match. Leaves
+ * already-schemed URIs (http, data, ph, content, asset, file) untouched.
  */
 export function normalizePhotoUri(uri?: string) {
-  if (!uri) return undefined;
-  if (/^[a-z][a-z0-9+.-]*:/i.test(uri)) return uri;
-  return `file://${uri}`;
+  const resolved = resolveStoredPhotoUri(uri);
+  if (!resolved) return undefined;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(resolved)) return resolved;
+  return `file://${resolved}`;
 }
 
 export function Avatar({ id, initials, size = 46, photoUri, tint: tintOverride, ink: inkOverride }: Props) {

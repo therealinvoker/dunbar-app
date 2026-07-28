@@ -5,6 +5,7 @@ import { drizzle } from 'drizzle-orm/expo-sqlite/driver';
 import { Platform } from 'react-native';
 
 import { DDL } from '@/data/ddl';
+import { NORMALIZE_AVATAR_PATHS_SQL } from '@/data/migrations';
 // Platform-resolved: real `expo-sqlite` opener on native, a no-op stub on web (keeps expo-sqlite's
 // unbundleable web WASM out of the `expo export --platform web` graph — see native-sqlite.web.ts).
 import { openDatabaseSync } from '@/data/native-sqlite';
@@ -142,6 +143,11 @@ export function createSchema(): void {
   if (!infoRequestsHadSent) {
     expoDb.execSync('UPDATE info_requests SET sent = 1');
   }
+  // Contact avatars used to be stored as absolute document-directory paths,
+  // which rot when iOS reassigns the app container UUID and are meaningless on
+  // a second device after a QR sync. Normalize them to the relative reference
+  // resolved against the current document directory at render time.
+  for (const sql of NORMALIZE_AVATAR_PATHS_SQL) expoDb.execSync(sql);
 }
 
 /** Drop every table so the next schema + seed pass behaves like a fresh install. */

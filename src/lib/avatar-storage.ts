@@ -1,8 +1,13 @@
 import { Directory, File, Paths } from 'expo-file-system';
 import { Platform } from 'react-native';
 
-/** Persistent subfolder under the document directory for contact photos. */
-export const CONTACT_AVATARS_DIR = 'contact-avatars';
+import {
+  CONTACT_AVATARS_DIR,
+  isPersistedContactPhotoUri,
+  toStoredPhotoUri,
+} from '@/lib/avatar-path';
+
+export { CONTACT_AVATARS_DIR, isPersistedContactPhotoUri };
 
 const DATA_IMAGE_RE = /^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/i;
 
@@ -22,16 +27,6 @@ const KNOWN_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'heic', 'heif']
 export function sanitizePersonId(personId: string): string {
   const cleaned = personId.replace(/[^a-zA-Z0-9-_]/g, '');
   return cleaned || 'unknown';
-}
-
-/**
- * True when `uri` already lives under our persistent `contact-avatars/` folder
- * (document directory). Idempotent check for `persistContactPhoto`.
- */
-export function isPersistedContactPhotoUri(uri: string): boolean {
-  if (!uri) return false;
-  const marker = `/${CONTACT_AVATARS_DIR}/`;
-  return uri.includes(marker);
 }
 
 /**
@@ -115,12 +110,14 @@ async function downloadRemoteContactPhoto(url: string, dest: File): Promise<stri
 
 /**
  * Copy or decode a contact photo into the persistent document `contact-avatars/`
- * folder and return a stable `file://` uri. Never throws — returns `undefined`
+ * folder and return the stable RELATIVE reference to store in the database
+ * (`contact-avatars/<file>` — see {@link toStoredPhotoUri}; resolve it for
+ * rendering with `resolveStoredPhotoUri`). Never throws — returns `undefined`
  * on empty input or I/O failure so imports are never blocked.
  *
- * - Already under `contact-avatars/` → returned unchanged.
+ * - Already under `contact-avatars/` → returned as the relative reference.
  * - `http(s)://` → downloaded into the document dir (bounded timeout); returns
- *   the local `file://` uri, or `undefined` if the download fails/times out.
+ *   the relative reference, or `undefined` if the download fails/times out.
  * - `data:image/...;base64,...` → decoded and written.
  * - Bare path / `file://` → copied into the document dir.
  */
@@ -142,7 +139,7 @@ export async function persistContactPhoto(
   }
 
   try {
-    if (isPersistedContactPhotoUri(trimmed)) return trimmed;
+    if (isPersistedContactPhotoUri(trimmed)) return toStoredPhotoUri(trimmed);
 
     const safeId = sanitizePersonId(personId);
     const dir = ensureAvatarsDir();
@@ -150,7 +147,7 @@ export async function persistContactPhoto(
     if (isRemoteContactPhotoUri(trimmed)) {
       const ext = extensionFromPhotoUri(trimmed);
       const dest = new File(dir, `${safeId}.${ext}`);
-      return await downloadRemoteContactPhoto(trimmed, dest);
+      return toStoredPhotoUri(await downloadRemoteContactPhoto(trimmed, dest));
     }
 
     const data = parseDataImageUri(trimmed);
@@ -161,11 +158,11 @@ export async function persistContactPhoto(
       // different-bytes is possible but vanishingly rare for photos.)
       const padding = data.base64.endsWith('==') ? 2 : data.base64.endsWith('=') ? 1 : 0;
       const decodedSize = Math.floor(data.base64.length / 4) * 3 - padding;
-      if (dest.exists && dest.size === decodedSize) return dest.uri;
+      if (dest.exists && dest.size === decodedSize) return toStoredPhotoUri(dest.uri);
       if (dest.exists) dest.delete();
       dest.create();
       dest.write(data.base64, { encoding: 'base64' });
-      return dest.uri;
+      return toStoredPhotoUri(dest.uri);
     }
 
     const ext = extensionFromPhotoUri(trimmed);
@@ -174,10 +171,11 @@ export async function persistContactPhoto(
     // Every sync hands us a FRESH cache path even when the photo is unchanged.
     // A byte-size match with the already-persisted copy means the delete+copy
     // below would be pure waste (2,000 photos × every daily sync), so skip it.
-    if (dest.exists && dest.size !== null && dest.size === source.size) return dest.uri;
+    const unchanged = dest.exists && dest.size !== null && dest.size === source.size;
+    if (unchanged) return toStoredPhotoUri(dest.uri);
     if (dest.exists) dest.delete();
     await source.copy(dest);
-    return dest.uri;
+    return toStoredPhotoUri(dest.uri);
   } catch {
     return undefined;
   }
