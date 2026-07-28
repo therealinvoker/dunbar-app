@@ -28,6 +28,7 @@ import {
   selectAddressBackfillUpdates,
   type StoredAddressState,
 } from '@/lib/contact-address';
+import { toStoredPhotoUri } from '@/lib/avatar-path';
 import {
   isEphemeralContactPhotoUri,
   isRemoteContactPhotoUri,
@@ -1645,12 +1646,14 @@ export async function setNote(id: string, note: string): Promise<void> {
  * writes the `photo_uri` column and bumps the reactive store — so the detail
  * header, the enlarged viewer, and the list/card avatars reflect the change at
  * once (and it survives a cold reload, since the row is read back on load).
+ * Normalized through `toStoredPhotoUri` so a caller handing us an absolute
+ * document-directory path can never reintroduce one into the column.
  */
 export async function setPersonPhoto(id: string, photoUri: string | undefined): Promise<void> {
   if (!db) return;
-  const trimmed = photoUri?.trim();
+  const stored = toStoredPhotoUri(photoUri);
   db.update(schema.people)
-    .set({ photoUri: trimmed || null })
+    .set({ photoUri: stored ?? null })
     .where(eq(schema.people.id, id))
     .run();
   bumpVersion();

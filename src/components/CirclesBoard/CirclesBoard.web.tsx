@@ -2,6 +2,7 @@ import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState }
 
 import type { CircleKey } from '@/constants/theme';
 import type { Person } from '@/data/types';
+import { resolveStoredPhotoUri } from '@/lib/avatar-path';
 import { sortDirectionArrow } from '@/lib/circle-member-sort';
 import { INTAKE_CIRCLE_KEY, overdueCardTint } from '@/lib/circles';
 import { cadenceLabel, relativeDayLabel } from '@/lib/format';
@@ -905,6 +906,11 @@ function BoardCard({
   onOpenMenu: (x: number, y: number) => void;
 }) {
   const name = displayName(person.name);
+  // Only a browser-loadable source survives resolution here: the avatar files
+  // themselves live in the phone's document directory and are NOT copied by the
+  // device sync, so handing their path to an <img> would only make Electron log
+  // "Not allowed to load local resource" once per contact. Initials instead.
+  const photoUri = resolveStoredPhotoUri(person.photoUri);
   // Overdue-rhythm signal: when the person is past their circle's cadence
   // interval (reusing the SAME `isPersonOverdue` the native card + rhythm engine
   // use), fill the card with a SOLID tint of that circle's color (`avatarInk` IS
@@ -975,9 +981,9 @@ function BoardCard({
           fontWeight: 600,
           overflow: 'hidden',
         }}>
-        {person.photoUri ? (
+        {photoUri ? (
           <img
-            src={person.photoUri}
+            src={photoUri}
             alt=""
             style={{ width: '100%', height: '100%', objectFit: 'cover' }}
           />
