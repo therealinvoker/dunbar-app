@@ -22,6 +22,22 @@ export function requestOpenConnectSync(): void {
 }
 
 /**
+ * Guest→host signal: ask the desktop Electron shell to open its DEDICATED "Sync devices" overlay (the
+ * native QR + LAN full-DB union surface), separate from the Connect & Sync source-import overlay.
+ *
+ * Mirrors {@link requestOpenConnectSync} but bumps a DISTINCT monotonic counter
+ * `window.__dunbarSyncRequests`; the shell polls it (alongside the Connect-Sync counter) and opens the
+ * Sync overlay whenever it increases (see dunbar-desktop `renderer.js`). A counter — rather than a
+ * boolean — means repeated taps each register and a webview reload resets it cleanly. Web/desktop
+ * only; a no-op on native (callers gate on `Platform.OS` too, keeping the phone's own route).
+ */
+export function requestOpenSync(): void {
+  if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+  const w = window as unknown as { __dunbarSyncRequests?: number };
+  w.__dunbarSyncRequests = (w.__dunbarSyncRequests ?? 0) + 1;
+}
+
+/**
  * Desktop (Electron web) bridge between the Electron top-bar tab icons and expo-router.
  *
  * The desktop shell renders the primary nav (Circles / Today / Insights / Settings) in its top bar,

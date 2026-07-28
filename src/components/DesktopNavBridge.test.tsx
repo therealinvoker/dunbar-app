@@ -1,7 +1,7 @@
 /// <reference types="jest" />
 import TestRenderer, { act } from 'react-test-renderer';
 
-import { DesktopNavBridge, requestOpenConnectSync } from './DesktopNavBridge';
+import { DesktopNavBridge, requestOpenConnectSync, requestOpenSync } from './DesktopNavBridge';
 
 const mockNavigate = jest.fn();
 jest.mock('expo-router', () => ({
@@ -42,6 +42,17 @@ describe('DesktopNavBridge', () => {
     requestOpenConnectSync();
 
     const counter = w.__dunbarConnectSyncRequests;
+
+    expect(counter).toBeUndefined();
+  });
+
+  it('should be a no-op requesting Sync devices on native (never touches the host counter)', () => {
+    const w = window as unknown as { __dunbarSyncRequests?: number };
+    delete w.__dunbarSyncRequests;
+
+    requestOpenSync();
+
+    const counter = w.__dunbarSyncRequests;
 
     expect(counter).toBeUndefined();
   });

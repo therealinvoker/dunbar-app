@@ -318,6 +318,58 @@ describe('Settings ▸ Your data ▸ Connect sources row (desktop consolidation)
   });
 });
 
+describe('Settings ▸ Your data ▸ Sync devices row', () => {
+  const originalOS = Platform.OS;
+
+  beforeEach(() => {
+    mockPush.mockClear();
+    delete (window as unknown as { __dunbarSyncRequests?: number }).__dunbarSyncRequests;
+  });
+
+  afterEach(() => {
+    (Platform as { OS: string }).OS = originalOS;
+  });
+
+  it('should surface the Sync devices row on web (desktop)', () => {
+    (Platform as { OS: string }).OS = 'web';
+
+    const tree = render();
+    const syncDevices = tree.root.findAll(
+      (n) => n.props.accessibilityRole === 'button' && n.props.accessibilityLabel === 'Sync devices',
+    );
+
+    expect(syncDevices.length).toBeGreaterThan(0);
+  });
+
+  it('should request the native Sync overlay (bump the host counter) on web, not navigate', () => {
+    (Platform as { OS: string }).OS = 'web';
+    const tree = render();
+
+    act(() => {
+      buttonByLabel(tree, 'Sync devices').props.onPress();
+    });
+
+    const counter = (window as unknown as { __dunbarSyncRequests?: number }).__dunbarSyncRequests;
+
+    expect(counter).toBe(1);
+    expect(mockPush).not.toHaveBeenCalled();
+  });
+
+  it('should navigate to the /sync-devices route on native (never touches the host counter)', () => {
+    (Platform as { OS: string }).OS = 'ios';
+    const tree = render();
+
+    act(() => {
+      buttonByLabel(tree, 'Sync devices').props.onPress();
+    });
+
+    const counter = (window as unknown as { __dunbarSyncRequests?: number }).__dunbarSyncRequests;
+
+    expect(mockPush).toHaveBeenCalledWith('/sync-devices');
+    expect(counter).toBeUndefined();
+  });
+});
+
 describe('Settings ▸ Replay tips', () => {
   beforeEach(() => {
     mockPush.mockClear();

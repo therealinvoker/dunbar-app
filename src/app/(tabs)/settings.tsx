@@ -5,7 +5,7 @@ import { Alert, Platform, Pressable, type ScrollView, Share, StyleSheet, View } 
 
 import { Card } from '@/components/Card';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
-import { requestOpenConnectSync } from '@/components/DesktopNavBridge';
+import { requestOpenConnectSync, requestOpenSync } from '@/components/DesktopNavBridge';
 import { EmailClientPicker } from '@/components/EmailClientPicker';
 import { InputDialog } from '@/components/InputDialog';
 import { InvitePicker } from '@/components/InvitePicker';
@@ -690,18 +690,21 @@ export default function Settings() {
                 },
               },
               // Two-way "Sync devices": combine this phone with your Mac over Wi-Fi
-              // (non-destructive union). Native-only — the desktop uses its own Connect & Sync
-              // overlay, so this row is hidden on web.
-              ...(Platform.OS === 'web'
-                ? []
-                : [
-                    {
-                      title: 'Sync devices',
-                      sub: 'Combine this phone and your Mac — nothing is deleted or duplicated',
-                      onPress: () => router.push('/sync-devices'),
-                      accessibilityLabel: 'Sync devices',
-                    } as Row,
-                  ]),
+              // (non-destructive union). On desktop (Electron web) this opens the shell's DEDICATED
+              // native Sync devices overlay (QR + paste-link) via the guest→host counter; on native
+              // mobile it keeps its own /sync-devices route (the phone shows the copyable link).
+              {
+                title: 'Sync devices',
+                sub: 'Combine this phone and your Mac — nothing is deleted or duplicated',
+                onPress: () => {
+                  if (Platform.OS === 'web') {
+                    requestOpenSync();
+                    return;
+                  }
+                  router.push('/sync-devices');
+                },
+                accessibilityLabel: 'Sync devices',
+              },
               {
                 title: 'Email',
                 sub: 'Choose which app Dunbar opens to send email',
