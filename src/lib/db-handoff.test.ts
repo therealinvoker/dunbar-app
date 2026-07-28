@@ -381,7 +381,7 @@ describe('db-handoff — mDNS reachability fallback (fetchRemoteSnapshot)', () =
 
     await expect(
       fetchRemoteSnapshot({ host: '10.99.0.1', port: 5051, token: 'tok' }, 3000, { discover }),
-    ).rejects.toThrow(/couldn.t reach the other device/i);
+    ).rejects.toThrow(/couldn.t reach your other device/i);
   });
 
   it('should NOT attempt discovery for a 403 (the peer answered — token refused)', async () => {

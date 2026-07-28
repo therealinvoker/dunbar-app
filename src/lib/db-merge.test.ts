@@ -343,14 +343,17 @@ describe('mergeDatabases — circle conflict detection & resolution', () => {
     expect(c.suggested).toBeNull();
   });
 
-  it('should auto-resolve to the locked side without asking', () => {
+  it('should SURFACE a one-side-locked disagreement (seeded to the pinned side), not hide it', () => {
     const local = snapshot({ people: [person({ id: 'a', email: 'a@x.com', circle: 'close', circleLocked: 1 })] });
     const remote = snapshot({ people: [person({ id: 'a', email: 'a@x.com', circle: 'network', circleLocked: 0 })] });
 
     const result = mergeDatabases(local, remote);
 
-    expect(result.conflicts).toHaveLength(0);
-    expect(result.autoResolved).toHaveLength(1);
+    // It's a REAL, resolvable conflict now — the resolver will show it, seeded to the pinned (local)
+    // side. The deterministic default still keeps the pinned side until the user says otherwise.
+    expect(result.conflicts).toHaveLength(1);
+    expect(result.conflicts[0].suggested).toBe('local');
+    expect(result.conflicts[0].locked).toBe('local');
     expect(result.merged.people[0].circle).toBe('close');
     expect(result.merged.people[0].circleLocked).toBe(1);
   });
@@ -379,26 +382,53 @@ describe('mergeDatabases — circle conflict detection & resolution', () => {
     expect(result.merged.people[0].circle).toBe('close');
   });
 
-  it('should let a GLOBAL "use this device for all" override a person the OTHER device had pinned', () => {
-    // This is the "chose mobile grouping but desktop grouping stuck" bug: the remote (desktop) had the
-    // person PINNED in `network` while local (phone) has an unlocked `close`. Without a global choice
-    // this auto-resolves to the pinned remote side and is NEVER surfaced in the resolver — so the
-    // user's "use this device for all" could not touch it. With the global local preference it must win.
+  it('should SURFACE a person the OTHER device pinned so "use this device for all" can act on it', () => {
+    // REGRESSION for "the circle resolver never appeared": the remote (desktop) had the person PINNED
+    // in `network` while local (phone) has an unlocked `close`. This used to auto-resolve to the pinned
+    // remote side and was NEVER surfaced — so with every disagreement hidden the resolver didn't render,
+    // and "use this device for all" couldn't touch it. It must now be a visible, resolvable conflict.
     const local = snapshot({ people: [person({ id: 'a', email: 'a@x.com', circle: 'close', circleLocked: 0 })] });
     const remote = snapshot({ people: [person({ id: 'a', email: 'a@x.com', circle: 'network', circleLocked: 1 })] });
 
-    const auto = mergeDatabases(local, remote);
+    const surfaced = mergeDatabases(local, remote);
     const forced = mergeDatabases(local, remote, { [CIRCLE_RESOLUTION_ALL]: 'local' });
 
-    // Default (no global choice): the pinned remote side auto-wins and it's never a surfaced conflict.
-    expect(auto.autoResolved).toHaveLength(1);
-    expect(auto.conflicts).toHaveLength(0);
-    expect(auto.merged.people[0].circle).toBe('network');
+    // Now surfaced (not hidden), seeded to the pinned (remote) side; the deterministic default is still
+    // the remote circle until the user chooses otherwise — so accepting matches the prior behavior.
+    expect(surfaced.conflicts).toHaveLength(1);
+    expect(surfaced.conflicts[0].suggested).toBe('remote');
+    expect(surfaced.merged.people[0].circle).toBe('network');
     // Global "use THIS device for all": the local (phone) circle wins despite the remote pin, and is
     // pinned so a later re-sort can't undo it.
     expect(forced.conflicts).toHaveLength(0);
     expect(forced.merged.people[0].circle).toBe('close');
     expect(forced.merged.people[0].circleLocked).toBe(1);
+  });
+
+  it('should report circle-outcome stats for the always-on sync summary', () => {
+    const local = snapshot({
+      people: [
+        person({ id: 'a', email: 'a@x.com', circle: 'close', circleLocked: 1 }), // differs, pinned local
+        person({ id: 'b', email: 'b@x.com', circle: 'friends' }), // agrees → not a difference
+      ],
+    });
+    const remote = snapshot({
+      people: [
+        person({ id: 'a', email: 'a@x.com', circle: 'network', circleLocked: 0 }),
+        person({ id: 'b', email: 'b@x.com', circle: 'friends' }),
+      ],
+    });
+
+    const kept = mergeDatabases(local, remote);
+    const fromOther = mergeDatabases(local, remote, { [CIRCLE_RESOLUTION_ALL]: 'remote' });
+
+    // Default keeps the pinned local side → one difference, kept here.
+    expect(kept.stats.circleDifferences).toBe(1);
+    expect(kept.stats.circlesKeptLocal).toBe(1);
+    expect(kept.stats.circlesFromRemote).toBe(0);
+    // "Use for all → Other device" flips the same difference to the remote side.
+    expect(fromOther.stats.circlesFromRemote).toBe(1);
+    expect(fromOther.stats.circlesKeptLocal).toBe(0);
   });
 
   it('should let a per-person pick override the GLOBAL default (mix bulk + one tweak)', () => {
@@ -433,6 +463,41 @@ describe('mergeDatabases — circle conflict detection & resolution', () => {
     // Re-applying the same choice is idempotent (deterministic convergence) — no drift on re-sync.
     const again = mergeDatabases(useMobile.merged, desktop, { [CIRCLE_RESOLUTION_ALL]: 'local' });
     expect(again.merged.people[0].circle).toBe('close');
+  });
+
+  it('should keep the SAME union of circle definitions across every structure choice (non-destructive)', () => {
+    // The upfront "keep this phone's / the other device's / per-person" choice only changes each
+    // person's ASSIGNMENT — never which circles exist. Each device has a circle the other lacks
+    // (`book-club` local, `work` remote); the union must survive all three choices identically.
+    const local = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', circle: 'close' })],
+      circles: [circleRow({ key: 'close', label: 'Close' }), circleRow({ key: 'book-club', label: 'Book Club' })],
+    });
+    const remote = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', circle: 'network' })],
+      circles: [circleRow({ key: 'network', label: 'Network' }), circleRow({ key: 'work', label: 'Work' })],
+    });
+    const first = mergeDatabases(local, remote);
+    const perPerson: CircleResolution = { [first.conflicts[0].key]: 'remote' };
+
+    const keepLocal = mergeDatabases(local, remote, { [CIRCLE_RESOLUTION_ALL]: 'local' });
+    const keepRemote = mergeDatabases(local, remote, { [CIRCLE_RESOLUTION_ALL]: 'remote' });
+    const decidePerPerson = mergeDatabases(local, remote, perPerson);
+
+    const defs = (r: typeof keepLocal) =>
+      r.merged.circles.map((circ) => `${circ.key}:${circ.label}`).sort();
+    const expected = ['book-club:Book Club', 'close:Close', 'network:Network', 'work:Work'];
+
+    const keepLocalDefs = defs(keepLocal);
+    const keepRemoteDefs = defs(keepRemote);
+    const perPersonDefs = defs(decidePerPerson);
+
+    // Identical circle DEFINITIONS regardless of the choice; only the person's assignment differs.
+    expect(keepLocalDefs).toEqual(expected);
+    expect(keepRemoteDefs).toEqual(expected);
+    expect(perPersonDefs).toEqual(expected);
+    expect(keepLocal.merged.people[0].circle).toBe('close');
+    expect(keepRemote.merged.people[0].circle).toBe('network');
   });
 });
 
@@ -473,10 +538,10 @@ describe('mergeDatabases — touchpoints, circles, settings, convergence', () =>
     expect(settingByKey).toEqual({ theme: 'dark', hour: '9' });
   });
 
-  it('should converge the passive peer with no re-prompt after the merger pinned a circle', () => {
+  it('should converge the passive peer deterministically onto the merger-pinned circle', () => {
     // The merger resolved a close/network conflict to `network` (now pinned). The passive peer still
     // holds its OLD unlocked `close`. Re-merging the peer's old local against the merger's pinned union
-    // must land on `network` with ZERO open conflicts — the closed-loop second hop.
+    // must land DETERMINISTICALLY on `network` (pinned) — the closed-loop second hop.
     const peerOld = snapshot({ people: [person({ id: 'a', email: 'a@x.com', circle: 'close', circleLocked: 0 })] });
     const mergerUnion = snapshot({
       people: [person({ id: 'a', email: 'a@x.com', circle: 'network', circleLocked: 1 })],
@@ -484,7 +549,12 @@ describe('mergeDatabases — touchpoints, circles, settings, convergence', () =>
 
     const converged = mergeDatabases(peerOld, mergerUnion);
 
-    expect(converged.conflicts).toHaveLength(0);
+    // The union now SURFACES this one-side-locked disagreement (seeded to the pinned merger side) rather
+    // than hiding it — but the passive peer re-hydrates via `convergeFromMerger`/`applyDeviceSync`, which
+    // apply `merged` directly and never prompt, so there is still no re-prompt. The default is the pinned
+    // side, so the peer lands on `network` regardless.
+    expect(converged.conflicts).toHaveLength(1);
+    expect(converged.conflicts[0].suggested).toBe('remote');
     expect(converged.merged.people[0].circle).toBe('network');
     expect(converged.merged.people[0].circleLocked).toBe(1);
   });
