@@ -1,5 +1,5 @@
 import { useMemo, useSyncExternalStore } from 'react';
-import { useColorScheme } from 'react-native';
+import { Platform, useColorScheme } from 'react-native';
 
 import {
   type AvatarTint,
@@ -44,12 +44,27 @@ function getSnapshot(): ThemePref {
   return themePref;
 }
 
+/**
+ * Desktop bridge (web-only; a no-op on native): publish the current theme preference on
+ * `window.__dunbarThemePref` so the Electron shell — which polls the app view alongside the route and
+ * overlay-open counters (see dunbar-desktop `renderer.js`) — can flip the native chrome's
+ * `prefers-color-scheme` via `nativeTheme.themeSource` to match the in-app theme. Guarded on
+ * `Platform.OS === 'web'` exactly like `requestOpenSync`/`DesktopNavBridge`, so plain mobile is
+ * unaffected and non-desktop web simply sets an unread global.
+ */
+function publishThemePrefToDesktop(pref: ThemePref): void {
+  if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+  (window as unknown as { __dunbarThemePref?: ThemePref }).__dunbarThemePref = pref;
+}
+
 /** Load the saved preference synchronously, before the first render. */
 export function loadThemePrefSync(): void {
   const saved = getSettingSync(THEME_PREF_KEY);
   if (saved === 'light' || saved === 'dark' || saved === 'system') {
     themePref = saved;
   }
+  // Announce the boot value to the desktop shell so the chrome matches on first load.
+  publishThemePrefToDesktop(themePref);
 }
 
 /** Update the preference, notify subscribers immediately, and persist it. */
@@ -57,6 +72,8 @@ export function setThemePref(pref: ThemePref): void {
   if (pref === themePref) return;
   themePref = pref;
   emit();
+  // Mirror the change to the desktop chrome (no-op off desktop-web) so an in-app toggle flips it live.
+  publishThemePrefToDesktop(pref);
   void setSetting(THEME_PREF_KEY, pref);
 }
 
