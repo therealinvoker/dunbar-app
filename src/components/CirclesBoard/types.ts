@@ -53,9 +53,17 @@ export type CirclesBoardProps = {
   /**
    * Commit a circle move — the SAME optimistic commit the native swipe fires
    * (`onMoveCommit`): writes via the repository and reloads. Called on a valid
-   * cross-circle drop or a "Move to …" menu action.
+   * cross-circle drop or a "Move to …" menu action. Returns the in-flight
+   * repository-write promise so the board can render the move OPTIMISTICALLY and
+   * roll it back only if that write actually rejects (native callers ignore it).
    */
-  onMove: (id: string, from: CircleKey, name: string, target: CircleKey, fromIndex: number) => void;
+  onMove: (
+    id: string,
+    from: CircleKey,
+    name: string,
+    target: CircleKey,
+    fromIndex: number,
+  ) => void | Promise<unknown>;
   /** Open the person detail screen. */
   onOpen: (p: Person) => void;
   /** Open the single-recipient message composer for the person. */

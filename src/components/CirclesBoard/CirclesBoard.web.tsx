@@ -152,6 +152,19 @@ export function CirclesBoard({
   // Both false when the columns all fit (no overflow), so the arrows disable.
   const [canPageLeft, setCanPageLeft] = useState(false);
   const [canPageRight, setCanPageRight] = useState(false);
+  // OPTIMISTIC circle reassignments, keyed by person id → the source/target
+  // circles a just-dropped card should render in IMMEDIATELY, before the async
+  // repository write + coalesced list reload land. Without this the board renders
+  // straight from the parent's `byCircle`, which still reports the OLD circle
+  // (and, once the reload arrives, briefly ALSO shows a source-slot pending-move
+  // "ghost") — so a dropped card visibly snaps back to its origin column for a
+  // frame or more before finally settling in the target. Each entry SURVIVES the
+  // refetch and is cleared only once the authoritative data catches up (the
+  // person is in the target column and nowhere else), or is rolled back if the
+  // write actually fails.
+  const [optimisticMoves, setOptimisticMoves] = useState<
+    Map<string, { from: CircleKey; to: CircleKey }>
+  >(() => new Map());
 
   const targetSet = useMemo(() => new Set(moveTargets), [moveTargets]);
   // A drop is allowed iff the destination is a real move target (never the intake
@@ -287,17 +300,124 @@ export function CirclesBoard({
     // and then early-returns above, so the glide never restarts after a drag.
   }, [isEmptyBoard, query, demoCircleKey, sampleAnim?.travel, sampleInteracted]);
 
+  // The buckets + counts the board actually RENDERS from: the parent's authoritative
+  // `byCircle`/`counts` with any in-flight optimistic move applied on top. For each
+  // pending move we pull the person out of EVERY column that currently lists them
+  // (the parent can transiently show them in both the source — a pending-move ghost
+  // — and the target once the reload lands) and place a single card in the target,
+  // re-stamped to the target circle so its avatar tint/meta match. Counts follow the
+  // card. With no pending moves this is the parent's data verbatim (no extra work).
+  const { byCircle: effectiveByCircle, counts: effectiveCounts } = useMemo(() => {
+    if (optimisticMoves.size === 0) return { byCircle, counts };
+    const nextBy: Record<string, Person[]> = { ...byCircle };
+    const nextCounts: Record<string, number> = { ...counts };
+    optimisticMoves.forEach(({ from, to }, personId) => {
+      // Once the authoritative data has settled the person into the target column
+      // (and nowhere else), applying the overlay would only re-append them out of
+      // their sorted slot — so treat a caught-up entry as a no-op here and let the
+      // reconcile effect prune it. We only relocate while the person is still shown
+      // OUTSIDE the target (the pre-reload circle, or a lingering source ghost).
+      const outsideTarget = Object.keys(nextBy).some(
+        (key) => key !== to && nextBy[key].some((p) => p.id === personId),
+      );
+      if (!outsideTarget) return;
+      let moved: Person | undefined;
+      for (const key of Object.keys(nextBy)) {
+        const bucket = nextBy[key];
+        const found = bucket.find((p) => p.id === personId);
+        if (!found) continue;
+        moved = moved ?? found;
+        nextBy[key] = bucket.filter((p) => p.id !== personId);
+      }
+      if (!moved) return;
+      nextCounts[from] = Math.max(0, (nextCounts[from] ?? 0) - 1);
+      if (nextBy[to]) {
+        nextBy[to] = [...nextBy[to], { ...moved, circle: to }];
+        nextCounts[to] = (nextCounts[to] ?? 0) + 1;
+      }
+    });
+    return { byCircle: nextBy, counts: nextCounts };
+  }, [byCircle, counts, optimisticMoves]);
+
+  // Reconcile (prune) the optimistic overlay against the authoritative data as
+  // reloads arrive: an entry is STALE once the parent no longer lists the person
+  // in any column other than the target (the reload landed them there and any
+  // source-slot ghost dissolved, or they were deleted). Keeping the entry until
+  // then is what makes the optimistic card survive the refetch with no snap-back;
+  // pruning it afterwards keeps the overlay from ever hijacking a LATER move of the
+  // same person. The actual state update is deferred to a microtask so it never
+  // fires a synchronous cascading re-render from the effect body — timing is purely
+  // cosmetic since a settled entry is already a no-op in the derivation above. A
+  // failed write is rolled back eagerly in `commitMove` instead.
+  useEffect(() => {
+    if (optimisticMoves.size === 0) return;
+    const stale: string[] = [];
+    optimisticMoves.forEach(({ to }, personId) => {
+      const outsideTarget = Object.keys(byCircle).some(
+        (key) => key !== to && (byCircle[key] ?? []).some((p) => p.id === personId),
+      );
+      if (!outsideTarget) stale.push(personId);
+    });
+    if (stale.length === 0) return;
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      setOptimisticMoves((prev) => {
+        let changed = false;
+        const next = new Map(prev);
+        for (const id of stale) if (next.delete(id)) changed = true;
+        return changed ? next : prev;
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [byCircle, optimisticMoves]);
+
   const q = query.trim().toLowerCase();
   const membersFor = useCallback(
     (key: CircleKey): Person[] => {
-      const all = byCircle[key] ?? [];
+      const all = effectiveByCircle[key] ?? [];
       if (!q) return all;
       return all.filter((p) => p.name.toLowerCase().includes(q));
     },
-    [byCircle, q],
+    [effectiveByCircle, q],
   );
 
   const closeMenu = useCallback(() => setMenu(null), []);
+
+  // Commit a real (non-sample) DRAG-DROP circle move OPTIMISTICALLY: render the
+  // card in the target column right away, then fire the SAME `onMove` repository
+  // commit the native swipe uses. If that background write actually REJECTS, roll
+  // the card back to its origin circle (dropping the optimistic entry so the
+  // authoritative data — which the failed write never changed — shows through
+  // again) and surface the failure rather than swallowing it. On success we do
+  // nothing here: the reconcile effect clears the entry once the reload confirms
+  // the target, so the card never flashes back to the origin mid-refetch. Only the
+  // drag path is optimistic — the "Move to …" context-menu action keeps calling
+  // `onMove` directly, unchanged.
+  const commitMove = useCallback(
+    (id: string, from: CircleKey, name: string, target: CircleKey, index: number) => {
+      setOptimisticMoves((prev) => {
+        const next = new Map(prev);
+        next.set(id, { from, to: target });
+        return next;
+      });
+      const result = onMove(id, from, name, target, index);
+      if (result && typeof (result as Promise<unknown>).then === 'function') {
+        void (result as Promise<unknown>).then(undefined, (err: unknown) => {
+          setOptimisticMoves((prev) => {
+            if (!prev.has(id)) return prev;
+            const next = new Map(prev);
+            next.delete(id);
+            return next;
+          });
+          console.error('Failed to move contact to a new circle', err);
+        });
+      }
+    },
+    [onMove],
+  );
 
   const handleDrop = useCallback(
     (targetKey: CircleKey) => {
@@ -319,10 +439,10 @@ export function CirclesBoard({
         return;
       }
       if (canDrop(d.from, targetKey)) {
-        onMove(d.id, d.from, d.name, targetKey, d.index);
+        commitMove(d.id, d.from, d.name, targetKey, d.index);
       }
     },
-    [canDrop, onMove],
+    [canDrop, commitMove],
   );
 
   // Start dragging the SAMPLE card: stop the auto-glide, then reuse the exact
@@ -528,7 +648,7 @@ export function CirclesBoard({
           const label = view?.label ?? key;
           const color = view?.color ?? c.faint;
           const tint = view?.tint ?? c.surfaceAlt;
-          const total = counts[key] ?? 0;
+          const total = effectiveCounts[key] ?? 0;
           const members = membersFor(key);
           const isOver = overKey === key;
           const droppable = dragFrom ? canDrop(dragFrom, key) : false;
