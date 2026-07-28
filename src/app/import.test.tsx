@@ -94,6 +94,10 @@ describe('ImportFromMac route', () => {
     mockParams = {};
   });
 
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
   it('should run the routine message import immediately (no destructive gate)', async () => {
     mockParams = { host: '10.0.0.2', port: '5555', token: 'tok' };
 
@@ -237,6 +241,43 @@ describe('ImportFromMac route', () => {
       { host: '10.0.0.2', port: '5555', token: 'tok' },
       { host: '10.0.0.9', port: 6000, token: 'ptok' },
     );
+  });
+
+  it('should keep serving the union after converge (surviving unmount) so the desktop can finish pulling, then stop after the grace window', async () => {
+    // Regression for "nothing reaches the desktop / stuck at N": the desktop ACKs /sync-converge and
+    // pulls our /db.sqlite ASYNCHRONOUSLY. If we tore the scanner server down when the user taps Done
+    // (unmount), that in-flight pull would abort and the desktop would keep its pre-sync DB. So the
+    // server must OUTLIVE this screen for a grace window, then close itself.
+    jest.useFakeTimers();
+    const stop = jest.fn();
+    mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
+    mockComputeDeviceSync.mockResolvedValue({
+      result: { conflicts: [], stats: emptyStats },
+      local: { people: [] },
+      remote: { people: [] },
+    });
+    mockApplyDeviceSync.mockReturnValue({ stats: emptyStats });
+    mockStartFullDbServer.mockResolvedValue({ host: '10.0.0.9', port: 6000, token: 'ptok', deepLink: null, stop });
+    mockRequestPeerConverge.mockResolvedValue(true);
+
+    const tree = await renderScreen();
+    await act(async () => {
+      findButton(tree, /Done/i)?.props.onPress();
+    });
+
+    // Converge was triggered and the server is still up. Unmounting (user left the screen) must NOT
+    // stop it while the desktop's pull could still be running.
+    expect(mockRequestPeerConverge).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      tree.unmount();
+    });
+    expect(stop).not.toHaveBeenCalled();
+
+    // The deferred teardown closes the server only once the grace window elapses.
+    act(() => {
+      jest.advanceTimersByTime(60_000);
+    });
+    expect(stop).toHaveBeenCalledTimes(1);
   });
 
   it('should show the summary with a "Review circle choices" button when a sync scan has conflicts', async () => {

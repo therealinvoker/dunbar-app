@@ -5,7 +5,7 @@ import { Button } from '@/components/Button';
 import { Body, Eyebrow, Muted, Title } from '@/components/Text';
 import { type CircleKey, type Palette, Radius, Spacing } from '@/constants/theme';
 import { useCircleMap, useColors, useThemedStyles } from '@/hooks/use-theme';
-import type { CircleConflict, CircleResolution, SyncSide } from '@/lib/db-merge';
+import { CIRCLE_RESOLUTION_ALL, type CircleConflict, type CircleResolution, type SyncSide } from '@/lib/db-merge';
 
 /**
  * The ONLY thing "Sync devices" ever asks the user about: for each person who sits in a DIFFERENT
@@ -36,6 +36,10 @@ export function CircleConflictResolver({
   const [choices, setChoices] = useState<Record<string, SyncSide | undefined>>(() =>
     Object.fromEntries(conflicts.map((c) => [c.key, c.suggested ?? undefined])),
   );
+  // A GLOBAL "use this device's grouping" preference, set by the bulk buttons. Unlike per-person picks
+  // (which only cover the conflicts SHOWN here), this also wins for people who were auto-resolved to the
+  // OTHER device because it had them pinned — so "use this device for all" truly means every person.
+  const [globalSide, setGlobalSide] = useState<SyncSide | null>(null);
 
   const allChosen = useMemo(
     () => conflicts.every((c) => choices[c.key] === 'local' || choices[c.key] === 'remote'),
@@ -43,12 +47,18 @@ export function CircleConflictResolver({
   );
 
   const pick = (key: string, side: SyncSide) => setChoices((prev) => ({ ...prev, [key]: side }));
-  const pickAll = (side: SyncSide) =>
+  const pickAll = (side: SyncSide) => {
     setChoices(Object.fromEntries(conflicts.map((c) => [c.key, side])));
+    setGlobalSide(side);
+  };
 
   const submit = () => {
     if (!allChosen) return;
-    onResolve(choices as CircleResolution);
+    // Emit the per-person picks PLUS the global default (when the user chose "for all"). A per-person
+    // pick still beats the global default in the merge, so mixing (bulk, then tweak one) works.
+    const resolution: CircleResolution = { ...(choices as CircleResolution) };
+    if (globalSide) resolution[CIRCLE_RESOLUTION_ALL] = globalSide;
+    onResolve(resolution);
   };
 
   return (

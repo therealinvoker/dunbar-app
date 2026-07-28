@@ -7,6 +7,7 @@ import type {
   TouchpointRow,
 } from '@/data/schema';
 import {
+  CIRCLE_RESOLUTION_ALL,
   type CircleResolution,
   type DbSnapshot,
   mergeDatabases,
@@ -376,6 +377,62 @@ describe('mergeDatabases — circle conflict detection & resolution', () => {
     expect(result.conflicts[0].locked).toBe('both');
     // Innermost (close) wins the interim fallback so we never demote a pinned person.
     expect(result.merged.people[0].circle).toBe('close');
+  });
+
+  it('should let a GLOBAL "use this device for all" override a person the OTHER device had pinned', () => {
+    // This is the "chose mobile grouping but desktop grouping stuck" bug: the remote (desktop) had the
+    // person PINNED in `network` while local (phone) has an unlocked `close`. Without a global choice
+    // this auto-resolves to the pinned remote side and is NEVER surfaced in the resolver — so the
+    // user's "use this device for all" could not touch it. With the global local preference it must win.
+    const local = snapshot({ people: [person({ id: 'a', email: 'a@x.com', circle: 'close', circleLocked: 0 })] });
+    const remote = snapshot({ people: [person({ id: 'a', email: 'a@x.com', circle: 'network', circleLocked: 1 })] });
+
+    const auto = mergeDatabases(local, remote);
+    const forced = mergeDatabases(local, remote, { [CIRCLE_RESOLUTION_ALL]: 'local' });
+
+    // Default (no global choice): the pinned remote side auto-wins and it's never a surfaced conflict.
+    expect(auto.autoResolved).toHaveLength(1);
+    expect(auto.conflicts).toHaveLength(0);
+    expect(auto.merged.people[0].circle).toBe('network');
+    // Global "use THIS device for all": the local (phone) circle wins despite the remote pin, and is
+    // pinned so a later re-sort can't undo it.
+    expect(forced.conflicts).toHaveLength(0);
+    expect(forced.merged.people[0].circle).toBe('close');
+    expect(forced.merged.people[0].circleLocked).toBe(1);
+  });
+
+  it('should let a per-person pick override the GLOBAL default (mix bulk + one tweak)', () => {
+    const local = snapshot({ people: [person({ id: 'a', email: 'a@x.com', circle: 'close' })] });
+    const remote = snapshot({ people: [person({ id: 'a', email: 'a@x.com', circle: 'network' })] });
+    const first = mergeDatabases(local, remote);
+    const key = first.conflicts[0].key;
+
+    // Global says "use local" but this one person is individually pinned to remote → remote wins here.
+    const result = mergeDatabases(local, remote, { [CIRCLE_RESOLUTION_ALL]: 'local', [key]: 'remote' });
+
+    expect(result.conflicts).toHaveLength(0);
+    expect(result.merged.people[0].circle).toBe('network');
+  });
+
+  it('should make the CHOSEN device grouping win in the union the desktop then hydrates (end-to-end)', () => {
+    // Phone (A/local) has the person in `close`; desktop (B/remote) pinned them in `network`. The user
+    // syncs on the phone and chooses "use this device for all". The phone's UNION — which the desktop
+    // adopts verbatim via full-DB hydrate (a byte replace, NOT a re-merge) — must carry the phone's
+    // circle. Choosing the other side instead flips the result, proving the choice controls what lands.
+    const phone = snapshot({ people: [person({ id: 'a', email: 'a@x.com', circle: 'close', circleLocked: 0 })] });
+    const desktop = snapshot({ people: [person({ id: 'a', email: 'a@x.com', circle: 'network', circleLocked: 1 })] });
+
+    const useMobile = mergeDatabases(phone, desktop, { [CIRCLE_RESOLUTION_ALL]: 'local' });
+    const useDesktop = mergeDatabases(phone, desktop, { [CIRCLE_RESOLUTION_ALL]: 'remote' });
+
+    // The phone's union (what the desktop hydrates) reflects the chosen device, pinned so a later
+    // re-sort can't undo it. The desktop, hydrating this union, ends up with the SAME circle.
+    expect(useMobile.merged.people[0].circle).toBe('close');
+    expect(useMobile.merged.people[0].circleLocked).toBe(1);
+    expect(useDesktop.merged.people[0].circle).toBe('network');
+    // Re-applying the same choice is idempotent (deterministic convergence) — no drift on re-sync.
+    const again = mergeDatabases(useMobile.merged, desktop, { [CIRCLE_RESOLUTION_ALL]: 'local' });
+    expect(again.merged.people[0].circle).toBe('close');
   });
 });
 

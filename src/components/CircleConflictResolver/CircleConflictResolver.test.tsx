@@ -83,7 +83,7 @@ describe('CircleConflictResolver', () => {
     expect(onResolve).toHaveBeenCalledWith({ 'email:a@x.com': 'remote' });
   });
 
-  it('should apply a bulk "use this device for all" choice', () => {
+  it('should apply a bulk "use this device for all" choice as a GLOBAL preference (wins for auto-resolved people too)', () => {
     const onResolve = jest.fn();
     const conflicts = [
       conflict({ key: 'email:a@x.com', name: 'A' }),
@@ -94,7 +94,10 @@ describe('CircleConflictResolver', () => {
     act(() => button(tree, /use this device for everyone/i).props.onPress());
     act(() => button(tree, /keep these choices/i).props.onPress());
 
-    expect(onResolve).toHaveBeenCalledWith({ 'email:a@x.com': 'local', 'email:b@x.com': 'local' });
+    // Emits the per-person picks AND the reserved global '*' key so the merge applies "this device"
+    // even to people who were auto-resolved to the other device (because it had them pinned) and thus
+    // never shown here — the core of the "chose mobile grouping but it didn't stick" fix.
+    expect(onResolve).toHaveBeenCalledWith({ 'email:a@x.com': 'local', 'email:b@x.com': 'local', '*': 'local' });
   });
 
   it('should pre-select the suggested side for an auto-resolvable (one-side-locked) conflict', () => {

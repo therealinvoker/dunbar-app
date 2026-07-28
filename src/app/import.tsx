@@ -29,6 +29,14 @@ import { importMessagesFromMac } from '@/lib/messages-handoff';
  */
 type ConvergeStatus = 'pending' | 'ok' | 'manual';
 
+/**
+ * How long the scanner keeps serving its merged union AFTER triggering the peer converge, so the
+ * desktop (which ACKs `/sync-converge` and THEN pulls our `/db.sqlite` async) can finish pulling even
+ * once the user has left this screen. A LAN full-DB transfer is fast; this window is deliberately
+ * generous so a large DB (thousands of people) still completes before we stop serving.
+ */
+const CONVERGE_SERVE_GRACE_MS = 60_000;
+
 type Phase =
   | { status: 'confirm-fulldb' }
   | { status: 'connecting' }
@@ -94,8 +102,31 @@ export default function ImportFromMac() {
   // A short-lived LAN server this (scanner) device stands up AFTER merging, so the peer can pull our
   // union and converge. Kept in a ref to stop it on unmount / when the screen is dismissed.
   const scannerServer = useRef<FullDbServerHandle | null>(null);
+  // Deferred teardown timer. The desktop ACKs `/sync-converge` BEFORE it pulls our `/db.sqlite`
+  // (dbServe.js answers 200, then fetches async), so `requestPeerConverge` resolves — and the user may
+  // tap "Done" — while the desktop's pull of our (possibly multi-MB) union is still in flight. Tearing
+  // this server down on unmount would abort that pull and leave the desktop at its PRE-sync count (the
+  // "nothing reaches the desktop / stuck at N" bug). So once we've triggered a converge we keep serving
+  // for a grace window instead of stopping on unmount, and let this timer close it afterward.
+  const scannerStopTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const stopScannerServer = () => {
+    if (scannerStopTimer.current) {
+      clearTimeout(scannerStopTimer.current);
+      scannerStopTimer.current = null;
+    }
+    try {
+      scannerServer.current?.stop();
+    } catch {
+      // already stopped
+    }
+    scannerServer.current = null;
+  };
   useEffect(
     () => () => {
+      // If a converge grace window is active, DON'T stop here — the scheduled timer tears the server
+      // down after the desktop has had time to finish pulling. Only stop immediately when no converge
+      // is in flight (e.g. the user backed out before syncing), so we never leak the server.
+      if (scannerStopTimer.current) return;
       try {
         scannerServer.current?.stop();
       } catch {
@@ -139,8 +170,18 @@ export default function ImportFromMac() {
           resolvedCoords.current,
           { host: handle.host, port: handle.port, token: handle.token },
         );
+        // The ack (`ok`) only means the desktop RECEIVED the converge trigger — it pulls our union
+        // asynchronously afterwards. Keep serving for a grace window (well past this screen's lifecycle)
+        // so that pull completes even if the user taps Done immediately; the desktop's fetch is a fast
+        // LAN transfer, so this is generous. Then close the server so it doesn't linger on the LAN.
+        if (ok) {
+          scannerStopTimer.current = setTimeout(stopScannerServer, CONVERGE_SERVE_GRACE_MS);
+        } else {
+          stopScannerServer();
+        }
         settle(ok ? 'ok' : 'manual');
       } catch {
+        stopScannerServer();
         settle('manual');
       }
     })();
