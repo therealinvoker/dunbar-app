@@ -12,9 +12,9 @@ import type { SyncSide } from '@/lib/db-merge';
  * devices group some people into different circles. It promotes what used to be a buried per-conflict
  * escape hatch ("Use this device for all") into a first-class, always-shown choice:
  *
- *   - "Keep this phone's grouping"      → this device wins every disputed assignment,
- *   - "Keep the other device's grouping" → the other device wins every disputed assignment,
- *   - "Decide per person"                → fall through to {@link CircleConflictResolver}.
+ *   - "Keep this phone's grouping"       → this device wins every disputed assignment,
+ *   - "Keep your other device's grouping" → your other device wins every disputed assignment,
+ *   - "Decide per person"                 → fall through to {@link CircleConflictResolver}.
  *
  * Crucially NON-DESTRUCTIVE: the merge keeps the UNION of both devices' circle DEFINITIONS regardless
  * of the choice (circles unique to either device always survive) — only each person's *assignment*
@@ -65,7 +65,7 @@ export function CircleStructureChoice({
 
       <View style={styles.compare}>
         <CircleColumn title="This phone" circles={localSorted} />
-        <CircleColumn title="The other device" circles={remoteSorted} />
+        <CircleColumn title="Your other device" circles={remoteSorted} />
       </View>
 
       <Body style={styles.affected}>{`${affectedText}.`}</Body>
@@ -73,7 +73,7 @@ export function CircleStructureChoice({
       <View style={styles.actions}>
         <Button label="Keep this phone's grouping" onPress={() => onChoose('local')} />
         <Button
-          label="Keep the other device's grouping"
+          label="Keep your other device's grouping"
           variant="outline"
           onPress={() => onChoose('remote')}
         />

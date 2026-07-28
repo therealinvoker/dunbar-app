@@ -65,7 +65,7 @@ function resultMessage(added: number, updated: number): string {
 /**
  * Always state plainly what happened to CIRCLES after a sync — never a silent mystery — and reflect
  * WHICH structure choice was applied. The counts make the choice self-evident: all-local reads as
- * "kept this phone's grouping", all-remote as "used the other device's grouping", and a mix as a
+ * "kept this phone's grouping", all-remote as "used your other device's grouping", and a mix as a
  * per-person decision. "Every circle kept" reinforces that the union is non-destructive regardless of
  * the choice. Tolerant of older payloads without the counts.
  */
@@ -76,8 +76,8 @@ function circleSummary(stats: MergeStats): string {
   const fromOther = stats.circlesFromRemote ?? 0;
   const people = (n: number) => `${n} ${n === 1 ? 'person' : 'people'}`;
   if (fromOther === 0) return `Circles: kept this phone's grouping for ${people(kept)} — every circle kept.`;
-  if (kept === 0) return `Circles: used the other device's grouping for ${people(fromOther)} — every circle kept.`;
-  return `Circles: kept this phone's grouping for ${people(kept)} · used the other device's for ${people(fromOther)} — every circle kept.`;
+  if (kept === 0) return `Circles: used your other device's grouping for ${people(fromOther)} — every circle kept.`;
+  return `Circles: kept this phone's grouping for ${people(kept)} · used your other device's for ${people(fromOther)} — every circle kept.`;
 }
 
 /**
@@ -462,10 +462,10 @@ export default function ImportFromMac() {
                   : '')}
               .{' '}
               {phase.converge === 'pending'
-                ? 'Combining onto the other device…'
+                ? 'Combining onto your other device…'
                 : phase.converge === 'ok'
-                  ? 'The other device now holds the same combined data.'
-                  : 'Open Sync devices on the other device to finish combining it there too.'}
+                  ? 'Your other device now holds the same combined data.'
+                  : 'Open Sync devices on your other device to finish combining it there too.'}
             </Body>
             <Muted style={styles.body}>{circleSummary(phase.stats)}</Muted>
           </View>

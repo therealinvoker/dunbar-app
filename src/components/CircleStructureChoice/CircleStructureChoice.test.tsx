@@ -92,7 +92,7 @@ describe('CircleStructureChoice', () => {
     const text = screenText(tree);
 
     expect(text).toMatch(/This phone · 3/);
-    expect(text).toMatch(/The other device · 2/);
+    expect(text).toMatch(/Your other device · 2/);
     expect(text).toMatch(/Book Club/);
     expect(text).toMatch(/Network/);
   });
@@ -126,7 +126,7 @@ describe('CircleStructureChoice', () => {
     const onChoose = jest.fn();
     const tree = render(<CircleStructureChoice {...baseProps} onChoose={onChoose} onDecidePerPerson={jest.fn()} />);
 
-    act(() => button(tree, /keep the other device.s grouping/i).props.onPress());
+    act(() => button(tree, /keep your other device.s grouping/i).props.onPress());
 
     expect(onChoose).toHaveBeenCalledWith('remote');
   });
@@ -153,7 +153,7 @@ describe('CircleStructureChoice', () => {
     expect(labels).toEqual(
       expect.arrayContaining([
         expect.stringMatching(/This phone: 3 circles/i),
-        expect.stringMatching(/The other device: 2 circles/i),
+        expect.stringMatching(/Your other device: 2 circles/i),
       ]),
     );
   });
