@@ -1,57 +1,215 @@
 # AGENTS.md
 
+Orientation for engineers and agents working in **dunbar-app**. Read this first, then the
+cross-linked docs in [`docs/`](docs/). Be evidence-based: check the code before changing it.
+
+## What this is
+
+Dunbar is a **local-first** mobile app for tending friendships. It sorts the people you know into
+"rhythm" circles (a runtime registry of built-ins — Inner / Close / Friends / Network — plus
+user-created circles), reads how often you actually stay in touch (touchpoints from Contacts,
+Calendar, manual logs, and imported message history), and surfaces a few gentle "reach out today"
+nudges. Everything stays on the device; there is no always-on backend.
+
+This same source ships three ways:
+
+- **Native iOS/Android** — the primary target (Expo / React Native).
+- **Desktop web bundle** — an Expo Web export (`npm run … expo export --platform web` → `dist/`)
+  that the sibling [`../dunbar-desktop`](../dunbar-desktop) Electron app embeds in a `<webview>`
+  and drives against a `sql.js` database over a synchronous IPC bridge. See that repo's `AGENTS.md`.
+- **iMessage app extension** — an identity-free Conversation-Starter picker (native Swift target).
+  See [`docs/imessage-extension-tech-spec.md`](docs/imessage-extension-tech-spec.md).
+
+## Stack
+
+- **Expo SDK 56** (React Native 0.85, React 19, React Compiler on) + **expo-router** (typed,
+  file-based routing under `src/app/`).
+- **TypeScript** (strict; `npx tsc --noEmit` to check).
+- **Drizzle ORM** over **expo-sqlite** for local-first persistence; **sql.js** for the web/desktop
+  data path (imported web-only so Metro never bundles it into the native app).
+- **react-native-svg** (circles diagram), **expo-maps** (Where tab), **react-native-reanimated** +
+  **gesture-handler** (swipe/pager interactions), **Newsreader** serif for editorial headlines.
+- On-device import sources: **expo-contacts**, **expo-calendar**, plus LAN device-sync and
+  spreadsheet/message-history importers.
+
 ## ⚠️ Expo SDK 56 (Navigation)
+
 - `expo-router` does not use `@react-navigation/*`. Use **`expo-router/js-tabs`** for custom tab bars.
-- Refer to [Expo 56 Docs](https://docs.expo.dev/versions/v56.0.0/) for unfamiliar APIs; do not guess based on previous versions.
+- Refer to [Expo 56 Docs](https://docs.expo.dev/versions/v56.0.0/) for unfamiliar APIs; do not guess
+  based on previous versions.
 
-## Architecture Rules
-1.  **Data Gateway:** All data access must flow through `src/data/repository.ts` and its associated hooks in `src/hooks/use-dunbar-data.ts`. Do **not** import `db`, Drizzle, or `expo-sqlite` in components.
-2.  **Web Fallback:** `src/data/db.ts` is null on web. All repository functions must handle `db === null` by returning mock data (from `@/data/mock`) or a no-op. 
-3.  **Rhythm Logic:** Pure math/logic for calculations must stay in `src/lib/rhythm.ts`. No I/O allowed there.
-4.  **Reactivity:** Updates go through the repository; state updates occur via the `store_v` mechanism in `store.ts`. Do not implement ad-hoc refetching.
-5.  **Styling:** Use defined colors and spacing from `@/constants/theme`. No hardcoded hex values or raw `<Text>` tags (use components in `src/components/Text.tsx`).
+## Architecture rules
 
-## Platform branches (native vs desktop web)
-This codebase now ships a **desktop app** (`../dunbar-desktop`, an Electron shell that loads the Expo Web bundle of this app). Native iOS/Android and desktop web share the same source, so platform-specific behavior MUST be guarded.
+1. **Data gateway.** All data access flows through `src/data/repository.ts` and its hooks in
+   `src/hooks/use-dunbar-data.ts`. Do **not** import `db`, Drizzle, or `expo-sqlite` in components.
+2. **Web fallback.** `src/data/db.ts` is `null` on plain web. Repository functions must tolerate
+   `db === null` (return mock data from `@/data/mock`, or no-op). In the Electron desktop host,
+   `Platform.OS === 'web'` uses a **real sql.js bridge** for live data — so it is not always mock,
+   but repository code MUST still tolerate `db === null` for plain browser web.
+3. **Pure logic stays pure.** Rhythm/scoring/merge math lives in `src/lib/*` with no I/O
+   (`rhythm.ts`, `scoring.ts`, `db-merge.ts`, `import-history.ts`, …) so it is unit-testable in
+   isolation and runs identically on native and web.
+4. **Reactivity.** Updates go through the repository; hooks re-query via the `store.ts`
+   change-listener (`bumpVersion` / `useSyncExternalStore`). Do not implement ad-hoc refetching.
+5. **Styling.** Use tokens/components from `@/constants/theme` and `src/components/Text.tsx`. No
+   hardcoded hex values, no raw `<Text>`.
 
-- **Native is the default; web is the guarded branch.** Gate any desktop/web-only behavior behind `Platform.OS === 'web'` (or a `.web.tsx`/`.native.tsx` file split). Never change the native rendering path when adding desktop behavior — iOS/Android must render exactly as before.
-- **Touch paradigms differ.** The **swipe** interactions (Circles horizontal pager, friend-card swipe-to-reveal) remain the **native default (unguarded)**. Desktop replacements — multi-column circle board + drag-and-drop, and hover / kebab (⋯) / right-click card actions — render **only** under `Platform.OS === 'web'`. Do not remove or restyle the native swipe UI to add the desktop one; branch instead.
-- **Native-only modules must no-op/hide on web.** `expo-maps` (Where tab), `expo-contacts`, `expo-calendar`, `expo-notifications`, `expo-background-task`/`expo-task-manager`, `expo-share-intent`, `expo-sms` have no web support — guard their calls and hide their UI entry points on web rather than letting them throw.
-- **Web-only deps stay out of the native bundle.** Packages used only for the web/desktop data path (e.g. `sql.js`) must be imported **dynamically / web-only** so Metro does not bundle them into the iOS/Android build.
-- **`db.ts` nuance (updates Architecture Rule #2):** in the Electron desktop host, `Platform.OS === 'web'` uses a **real sql.js bridge** for live data — it is not always mock. Plain browser web (no host) still falls back to mock, so repository code MUST continue to tolerate `db === null`.
-- **Verify no mobile regression.** After any change touching shared components, confirm the native path is unchanged (swipe components still render on native) and mobile tests stay green.
+## `src/` layout
 
-## Development Workflow
-- **New Features:** 
-    - Routes: `src/app/`
-    - Data Logic: `src/data/repository.ts` & `src/hooks/use-dunbar-data.ts`
-    - DB Changes: Update both `src/data/schema.ts` and the DDL string in `src/data/db.ts`.
-- **Sync:** Updates to schema require corresponding updates in `src/data/seed.ts`.
-
-## Verification (Mandatory)
-Run these before declaring a task complete:
-```bash
-npx tsc --noEmit
-npx expo export --platform ios --output-dir /tmp/dunbar-export
+```
+src/
+  app/                       # expo-router routes
+    _layout.tsx              # root stack; loads fonts, inits DB, runs foreground syncs/polls
+    (tabs)/                  # today, circles, where, insights, settings + custom tab bar
+    onboarding/              # welcome → connect sources → review circles
+    person/[id].tsx          # person detail
+    friend-update/           # friend-update (info-request) response screens
+  components/                # PersonCard, CirclesBoard, WhereMap, SyncSummary, dialogs, …
+  constants/theme.ts         # design tokens: Light/Dark + Earthtone/Bright palettes, Fonts, Spacing
+  data/                      # persistence layer (see below)
+  hooks/                     # reactive hooks (use-dunbar-data.ts) + feature hooks (use-theme, …)
+  lib/                       # pure logic + platform glue (see key modules below)
+  typings/                   # shared ambient types
 ```
 
-## Publishing / OTA
-- **Never run `eas update` or `expo export` to publish.** They bundle the **working tree, not committed HEAD** — this has caused two production incidents (nearly shipping unrelated WIP; silently reverting a committed fix). The only sanctioned path is:
+### Data layer (`src/data/`)
+
+- `repository.ts` — the single read/write gateway (the only data module screens import).
+- `schema.ts` — Drizzle table definitions (`people`, `touchpoints`, `circles`,
+  `suppressed_identities`, `settings`, `info_requests`, `import_events`, …).
+- `db.ts` — opens the SQLite handle + Drizzle client; `null` on plain web (see rule #2).
+- `ddl.ts` — the raw `CREATE TABLE` DDL string. **DB changes must update BOTH `schema.ts` and the
+  DDL in `ddl.ts`.** The desktop mirrors this DDL in `dunbar-desktop/lib/appdb.js` — keep them aligned.
+- `migrations.ts` — additive, idempotent migrations run after the DDL (e.g. avatar-path
+  normalization). Native + desktop sql.js run the same migrations.
+- `init.ts` — `createSchema` + `seedIfNeeded` (idempotent, guarded by a `seeded` setting).
+- `store.ts` — change-listener → `useSyncExternalStore` reactivity.
+- `mock.ts` / `seed.ts` — seed data (schema changes may require a `seed.ts` update).
+
+### Key `lib/` modules
+
+- `rhythm.ts` — pure rhythm math + nudge selection (interval vs. days-since-contact).
+- `scoring.ts` — cross-source relationship scoring.
+- `db-merge.ts` — the **pure** non-destructive UNION merge behind "Sync devices" (dedupes by strong
+  identity, unions suppression lists, field-merges, surfaces only circle conflicts). Dependency-free
+  so it runs identically on phone and desktop.
+- `sync-devices.ts` — orchestration around `db-merge`: `readLocalSnapshot`, `applyMergedSnapshot`
+  (apply the merged union to the live DB), snapshot wire envelope.
+- `db-handoff.ts` / `full-db-*` / `mdns-discovery.*` — LAN/QR transport for device sync
+  (native/web splits).
+- `contacts.ts` — Contacts + Calendar import (graceful on web/denied). Import dedupes by strong
+  identity (normalized phone/email) in `repository.bulkAddPeople` so sync-merged contacts aren't
+  re-imported as duplicates.
+- `avatar-path.ts` — avatar refs are stored **relative** (`contact-avatars/<file>`) and resolved
+  against the current document dir at render (`resolveStoredPhotoUri`); absolute paths are never
+  persisted (the iOS container UUID rots them). Inline thumbnails win because they survive a sync.
+- `import-history.ts` — pure presentation of the Settings ▸ Import history rows; delta copy mirrors
+  the desktop toast.
+- `config.ts` — friend-update backend config from `expo.extra` (dormant until `MINT_API_SECRET` is
+  non-empty; see the iMessage spec + `app.json`'s `friendUpdateNote`).
+- `info-request*.ts` — the friend-update mint / poll / apply flow.
+
+## Theming / dark mode
+
+Two **orthogonal** axes, both in `src/hooks/use-theme.ts`:
+
+1. **Light/dark appearance** — `ThemePref` = `system | light | dark` (default `system`, follows the
+   OS `userInterfaceStyle: automatic`). Persisted; `useColors()` / `useIsDark()` resolve it.
+2. **Named circle theme** — Earthtone ↔ Bright (default **Bright**), only swaps circle ring colors.
+
+Palettes live in `src/constants/theme.ts` (`LightColors`, `DarkColors`, `BrightColors`,
+`BrightDarkColors`). The desktop chrome reads the same tokens via a generated CSS file — see
+[`docs/architecture.md`](docs/architecture.md). Dark mode has shipped; the plan doc
+([`docs/implementation_plan_dark_mode.md`](docs/implementation_plan_dark_mode.md)) is historical.
+
+## Platform branches (native vs desktop web)
+
+Native iOS/Android and desktop web share this source, so platform-specific behavior MUST be guarded.
+
+- **Native is the default; web is the guarded branch.** Gate desktop/web-only behavior behind
+  `Platform.OS === 'web'` (or a `.web.tsx`/`.native.tsx` split). Never change the native rendering
+  path when adding desktop behavior — iOS/Android must render exactly as before.
+- **Touch paradigms differ.** Swipe interactions (Circles pager, friend-card swipe-to-reveal) stay
+  the native default (unguarded). Desktop replacements — multi-column drag-and-drop board, hover /
+  kebab (⋯) / right-click actions — render **only** under `Platform.OS === 'web'`.
+- **Native-only modules must no-op/hide on web.** `expo-maps`, `expo-contacts`, `expo-calendar`,
+  `expo-notifications`, `expo-background-task`/`expo-task-manager`, `expo-share-intent`, `expo-sms`
+  have no web support — guard their calls and hide their UI entry points on web.
+- **Web-only deps stay out of the native bundle.** `sql.js` and friends must be imported
+  dynamically / web-only so Metro doesn't bundle them into the iOS/Android build.
+- **Verify no mobile regression** after touching shared components (swipe UI still renders on
+  native; mobile tests green).
+
+## Testing
+
+- **Jest** (`jest-expo` preset). Run `npm test` (or `npx jest`). Config + the `@/…` → `src/…` alias
+  live in `package.json`.
+- Tests are **co-located** as `*.test.ts` / `*.test.tsx` next to the code they cover. Most coverage
+  is pure unit tests of `lib/` and `data/` logic; component tests use `react-test-renderer`.
+- Prefer testing pure functions directly; keep new logic in `lib/` so it stays testable without a DB.
+
+## Verification (before declaring a task complete)
+
+```bash
+npx tsc --noEmit
+npx expo export --platform ios --output-dir /tmp/dunbar-export   # validate the production bundle
+npm test
+```
+
+## Release process
+
+**Version source of truth: `app.json` `expo.version`** (currently `1.3.1`). Both mobile and desktop
+ride one unified, monotonic version line — the desktop derives its version from this file. See
+[`docs/architecture.md`](docs/architecture.md) and
+[`../dunbar-desktop/docs/versioning.md`](../dunbar-desktop/docs/versioning.md). `runtimeVersion`
+uses the `appVersion` policy, so the OTA runtime tracks `expo.version`.
+
+### OTA updates
+
+- **Never run `eas update` or `expo export` to publish.** They bundle the **working tree, not
+  committed HEAD** — this has caused two production incidents. The only sanctioned path:
   ```bash
   npm run publish:ota          # publishes HEAD; add --dry-run to rehearse
   ```
-  `scripts/publish-ota.mjs` builds from a throwaway detached worktree at `HEAD`, so uncommitted WIP in the checkout can never reach production, and you do **not** need to stash or commit before publishing. See the README's "Publishing an OTA update" section.
-- **Do not override `--branch` / `--platform` / `--environment`.** They are hardcoded to `production` / `all` / `production` on purpose. `app.config.js` needs the production environment for `MINT_API_SECRET` to be injected, and `--platform all` (Android **and** iOS) matches how production updates are actually published — verify with `eas update:list --branch production`, where every recent group reports `platforms: "android, ios"`.
-- **Production OTAs go to both platforms.** An earlier version of this file claimed iOS-only; that was stale and caused a guard bug that would have silently stranded Android users. Publishing iOS-only leaves Android on an older update with no error anywhere.
+  `scripts/publish-ota.mjs` builds from a throwaway detached worktree at `HEAD`, so uncommitted WIP
+  can never reach production and you needn't stash/commit first. See the README's "Publishing an OTA
+  update" section.
+- **Do not override `--branch` / `--platform` / `--environment`.** They are hardcoded to
+  `production` / `all` / `production` on purpose. `app.config.js` needs the production environment
+  for `MINT_API_SECRET` injection, and `--platform all` (Android **and** iOS) matches how production
+  updates are actually published (verify with `eas update:list --branch production`).
+- **Production OTAs go to both platforms.** Publishing iOS-only silently strands Android users.
+
+### Native builds
+
+Native releases go through EAS with the **`production`** profile → TestFlight (`eas.json`;
+`appVersionSource: "remote"` auto-increments `buildNumber`, so only bump `expo.version` in
+`app.json`). A new native build is required for anything not OTA-able (new native modules/targets,
+`app.json` native config, SDK bumps).
 
 ## Cloudflare / D1 (dunbar-website)
-- **npm 403 is a red herring.** `npx wrangler ...` fails only because the corp registry (`artifactory.hootops.com`) blocks *downloading* wrangler. Wrangler `4.111.0` is already cached, so prefix with `--offline` to skip the download — it still reaches the Cloudflare API normally.
-- **Apply D1 migrations from the CLI** (no dashboard needed) from `dunbar-website/`:
+
+- **npm 403 is a red herring.** `npx wrangler …` fails only because the corp registry blocks
+  *downloading* wrangler; it is already cached, so prefix with `--offline` to skip the download.
+- **Apply D1 migrations from the CLI** (from `dunbar-website/`):
   ```bash
   npx --offline wrangler d1 execute dunbar-friend-updates --remote --yes \
     --command "ALTER TABLE requests ADD COLUMN <col> <type>;"
   ```
-  Use `--remote` to hit production D1 (`24960688-6b2e-436e-aca4-802f583a0bba`); omit it for the local dev DB. Verify with `PRAGMA table_info(requests);`. Auth uses the existing wrangler OAuth login (`~/Library/Preferences/.wrangler/config/default.toml`).
+  Use `--remote` for production D1 (`24960688-6b2e-436e-aca4-802f583a0bba`); omit for local dev.
+  Verify with `PRAGMA table_info(requests);`.
 
-## Stubs (DO NOT ATTEMPT TO FIX)
-- **Apple Authentication:** Intentionally stubbed. Do not attempt to implement unless explicitly asked by the user with provided credentials. (Gmail was removed — the app is Google Calendar + contacts only; do not re-add Gmail.)
+## Stubs (do not "fix")
+
+- **Apple Authentication** is intentionally stubbed. Do not implement unless explicitly asked with
+  provided credentials. (Gmail was removed — the app is Google Calendar + contacts only; do not
+  re-add Gmail.)
+
+## More docs
+
+- [`docs/architecture.md`](docs/architecture.md) — end-to-end overview: data layer, device sync,
+  desktop embedding, versioning.
+- [`docs/imessage-extension-tech-spec.md`](docs/imessage-extension-tech-spec.md) — iMessage target
+  (v1 shipped + the retained friend-update design).
+- [`docs/implementation_plan_dark_mode.md`](docs/implementation_plan_dark_mode.md) — historical dark
+  mode plan (shipped).
