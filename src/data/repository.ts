@@ -1609,28 +1609,62 @@ export type ExplicitAddOutcome = {
  *  2. un-hides the soft-deleted person behind the same strong identity, restoring
  *     their surviving history.
  *
- * Keyed on {@link importSuppressionKeys} — precisely the keys the import re-hide
- * sites consult — so it clears exactly what would block this add and never a
- * bare shared `name:` key that may belong to somebody else. The BULK import paths
- * must NOT call this: honouring suppressions is the entire reason they exist.
- * Null-db safe; no-ops when there is no tombstone and nobody to restore.
+ * Which keys go is {@link selectRestorableSuppressionKeys}'s call — the same
+ * policy the Recently-removed restore uses, because both are the user naming one
+ * person and asking for them back. Strong keys (`phone:` / `email:` / `namesrc:`)
+ * always; the bare `name:` key only when no OTHER still-hidden person claims it.
+ *
+ * That bare-name half is not academic. The import re-hide sites ignore bare names
+ * (see {@link importSuppressionKeys}), but the device-sync merge does NOT — it
+ * re-hides on the full {@link identityKeys} set. Clearing only the strong keys
+ * therefore produced a restore that looked fine on the device and was silently
+ * reverted by the next "Sync devices" run, on BOTH devices. Guarding on other
+ * hidden claimants buys that durability without un-suppressing a genuinely
+ * different same-name person the user also deleted.
+ *
+ * The BULK import paths must NOT call this: honouring suppressions is the entire
+ * reason they exist. Null-db safe; no-ops when there is no tombstone and nobody
+ * to restore.
  */
 export async function clearSuppressionForExplicitAdd(
   parts: IdentityParts,
 ): Promise<ExplicitAddOutcome> {
   if (!db) return { clearedKeys: [] };
   const database = db;
-  const keys = importSuppressionKeys(parts);
+  const keys = identityKeys(parts);
   if (keys.length === 0) return { clearedKeys: [] };
 
-  const clearedKeys = database
-    .select({ key: schema.suppressedIdentities.key })
-    .from(schema.suppressedIdentities)
-    .where(inArray(schema.suppressedIdentities.key, keys))
-    .all()
-    .map((r) => r.key);
-
   const restored = findHiddenPersonByIdentity(parts);
+
+  // Identity keys still claimed by someone ELSE who stays hidden — the only
+  // reason to leave a bare `name:` tombstone in place. The person this add is
+  // bringing back (when there is one) is excluded: their own keys must not veto
+  // their own restore.
+  const otherHidden = database
+    .select({
+      id: schema.people.id,
+      name: schema.people.name,
+      phone: schema.people.phone,
+      email: schema.people.email,
+      source: schema.people.source,
+    })
+    .from(schema.people)
+    .where(eq(schema.people.hidden, 1))
+    .all()
+    .filter((other) => other.id !== restored?.id);
+  const otherHiddenKeys = new Set(otherHidden.flatMap((other) => identityKeys(other)));
+  const clearable = selectRestorableSuppressionKeys(keys, otherHiddenKeys);
+
+  const clearedKeys =
+    clearable.length > 0
+      ? database
+          .select({ key: schema.suppressedIdentities.key })
+          .from(schema.suppressedIdentities)
+          .where(inArray(schema.suppressedIdentities.key, clearable))
+          .all()
+          .map((r) => r.key)
+      : [];
+
   if (clearedKeys.length === 0 && !restored) return { clearedKeys: [] };
 
   runBatched(() => {
@@ -1809,8 +1843,11 @@ function suppressionKind(key: string): 'phone' | 'email' | 'name' | 'namesrc' {
 }
 
 /**
- * Which of a restored person's tombstones to delete, given the identity keys
- * every OTHER still-hidden person holds.
+ * Which of a person's tombstones an explicit "bring them back" may delete, given
+ * the identity keys every OTHER still-hidden person holds. Shared by both routes
+ * back from a deletion — {@link restoreRemovedPerson} and
+ * {@link clearSuppressionForExplicitAdd} — so the two can't drift apart and leave
+ * one of them non-durable.
  *
  * Two different rules, because the two key classes carry different risk:
  *

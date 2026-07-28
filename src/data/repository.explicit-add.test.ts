@@ -25,6 +25,8 @@ import { eq, getTableColumns, getTableName, is } from 'drizzle-orm';
 import { SQLiteTable } from 'drizzle-orm/sqlite-core';
 import { type SqlJsStatic } from 'sql.js';
 
+import { type DbSnapshot, mergeDatabases } from '@/lib/db-merge';
+
 import { DDL } from './ddl';
 import * as schema from './schema';
 import { createSqlJsClient, type SqlJsClient } from './sqljs-driver';
@@ -149,6 +151,19 @@ const suppressedKeys = (): string[] =>
 
 const personById = (id: string) =>
   mockDrizzle!.select().from(schema.people).where(eq(schema.people.id, id)).get();
+
+/**
+ * Everything "Sync devices" ships between machines, read straight out of the live
+ * database. Taking it at two different moments lets a test model two devices that
+ * diverged: snapshot once for the peer, mutate, snapshot again for this device.
+ */
+const snapshot = (): DbSnapshot => ({
+  people: mockDrizzle!.select().from(schema.people).all(),
+  suppressed: mockDrizzle!.select().from(schema.suppressedIdentities).all(),
+  touchpoints: mockDrizzle!.select().from(schema.touchpoints).all(),
+  circles: mockDrizzle!.select().from(schema.circles).all(),
+  settings: mockDrizzle!.select().from(schema.settings).all(),
+});
 
 beforeEach(() => {
   mockClient = createSqlJsClient(SQL, null);
@@ -275,6 +290,88 @@ describe('clearSuppressionForExplicitAdd', () => {
     expect(outcome).toEqual({ clearedKeys: [] });
     expect(untouched?.hidden).toBe(0);
   });
+});
+
+/**
+ * The round trip a user actually performs, end to end: delete someone, change
+ * their mind and add them back by name, then sync their two devices.
+ *
+ * Neither half was covered before — `clearSuppressionForExplicitAdd` was tested
+ * against the database, and `mergeDatabases` against hand-built snapshots, but
+ * nothing ran the real restore THROUGH a real merge. That seam is exactly where
+ * this broke in production: the restore looked right on the device and was gone
+ * again after the next "Sync devices".
+ *
+ * The peer here is modelled the only way it can honestly be modelled — as a
+ * snapshot taken BEFORE the restore. That is precisely what the other device
+ * holds: it saw the deletion, it has not seen the change of mind.
+ */
+describe('delete → explicit re-add → sync devices (round trip)', () => {
+  /**
+   * Put both devices in the post-deletion state and return the peer's snapshot,
+   * frozen there. The caller then performs the re-add on this device.
+   */
+  function seedDeletedOnBothDevices(): DbSnapshot {
+    seedPerson({ id: 'p1', name: 'Jane Doe', phone: '+16045551234', hidden: 1, circle: 'network' });
+    seedTouchpoint('t1', 'p1');
+    // Both keys a delete writes for someone with a phone.
+    seedSuppression('phone:6045551234', 'phone');
+    seedSuppression('name:jane doe', 'name');
+
+    return snapshot();
+  }
+
+  it('should clear the bare name tombstone the sync merge re-hides on, not just the strong one', async () => {
+    seedDeletedOnBothDevices();
+
+    await clearSuppressionForExplicitAdd({ name: 'Jane Doe', phone: '+16045551234' });
+    const remaining = suppressedKeys();
+
+    // `importSuppressionKeys` ignores bare names, so clearing only those keys left
+    // `name:jane doe` behind — invisible to every import path and fatal to the
+    // sync merge, which re-hides on the full `identityKeys` set.
+    expect(remaining).toEqual([]);
+  });
+
+  /**
+   * KNOWN FAILURE — `it.failing` passes while the body throws, and turns RED the
+   * moment the bug is fixed, at which point flip it back to a plain `it`. It is
+   * deliberately not deleted or weakened to match today's behaviour: this is the
+   * exact round trip a user reported losing a contact to, and the suite should
+   * keep saying so until it genuinely works.
+   *
+   * Clearing the local tombstones (the test above) is necessary but NOT
+   * sufficient, because a restore cannot survive `mergeDatabases` at all. Two
+   * independent rules in `db-merge.ts` each re-hide the person on their own:
+   *
+   *  1. `out.hidden = out.hidden || row.hidden` — the peer still holds the row at
+   *     `hidden = 1`, and "hidden on either device wins" makes that stale flag
+   *     beat this device's deliberate un-hide.
+   *  2. `mergeSuppressed` UNIONS the two tombstone lists, so the peer's copies of
+   *     the keys this device just deleted come straight back, and the re-hide
+   *     loop applies them again.
+   *
+   * Both reduce to the same root cause: a deletion is durable state (a flag plus
+   * tombstone rows) while a restore is merely the ABSENCE of that state, and a
+   * union merge cannot tell "never had it" from "deliberately removed it". Fixing
+   * it needs the merge to compare INTENT BY TIME — e.g. a `restoredAt` stamp that
+   * a tombstone older than it can no longer hide — which changes the cross-device
+   * convergence contract and so is not a drive-by fix.
+   */
+  it.failing(
+    'should leave the re-added person VISIBLE after syncing with the device that still has them deleted',
+    async () => {
+      const remote = seedDeletedOnBothDevices();
+
+      await clearSuppressionForExplicitAdd({ name: 'Jane Doe', phone: '+16045551234' });
+      const local = snapshot();
+
+      const { merged } = mergeDatabases(local, remote);
+      const jane = merged.people.find((p) => p.name === 'Jane Doe');
+
+      expect(jane?.hidden).toBe(0);
+    },
+  );
 });
 
 describe('createOrRestoreManualPerson', () => {
