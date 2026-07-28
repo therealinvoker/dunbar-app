@@ -53,6 +53,26 @@ export function toStoredPhotoUri(uri: string | null | undefined): string | undef
 }
 
 /** Current document-directory uri without its trailing slash; `''` if unavailable. */
+/**
+ * Pick which of a row's two photo columns an avatar should render.
+ *
+ * The inline thumbnail wins whenever there is one, because it is the only
+ * source that survives a device sync — the sync copies the database, not the
+ * image files, so a `contact-avatars/…` reference resolves to nothing on the
+ * receiving device. Falling back to the stored reference keeps the importing
+ * device (and rows whose photo is already an inline `data:` uri) working
+ * unchanged, and returning `undefined` lets the caller draw initials.
+ *
+ * An empty `thumb` means "generation was attempted and can't succeed", which
+ * reads the same as absent here.
+ */
+export function displayPhotoUri(
+  thumb: string | null | undefined,
+  full: string | null | undefined,
+): string | undefined {
+  return thumb?.trim() || full?.trim() || undefined;
+}
+
 function documentDirUri(): string {
   try {
     const doc = Paths.document as unknown as { uri?: string } | string | undefined;

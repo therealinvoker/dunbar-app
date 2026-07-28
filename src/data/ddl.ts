@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS people (
   email TEXT,
   phone TEXT,
   photo_uri TEXT,
+  photo_thumb TEXT,
   email_count INTEGER NOT NULL DEFAULT 0,
   message_count INTEGER NOT NULL DEFAULT 0,
   in_contacts INTEGER NOT NULL DEFAULT 0,

@@ -215,7 +215,7 @@ describe('device-contact photo backfill on re-import (rawImage → existing pers
       { photoUri: entry?.photoUri },
     );
 
-    expect(updates).toEqual({ photoUri: 'file:///Caches/full.png' });
+    expect(updates).toEqual({ photoUri: 'file:///Caches/full.png', photoThumb: null });
   });
 
   it('should not clobber a real existing photo when the device card has none', () => {

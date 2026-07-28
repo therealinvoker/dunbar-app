@@ -37,6 +37,7 @@ import {
 } from '@/lib/imessage-bridge';
 import { pullInfoRequestAnswers } from '@/lib/info-request-sync';
 import { syncDailyNudgeFromSettings } from '@/lib/notifications';
+import { backfillContactThumbnails } from '@/lib/thumbnail-backfill';
 import {
   autoSyncContacts,
   backfillEphemeralContactPhotos,
@@ -118,6 +119,12 @@ export default function RootLayout() {
           // One-time mailing-address backfill for existing contacts
           // (permission-gated, idempotent, empty-only so it never clobbers).
           void runAddressBackfill();
+          // Fill in inline photo thumbnails for contacts imported before the
+          // column existed, so their photos survive a device sync. Chunked,
+          // budgeted and resumable — see `thumbnail-backfill`. Runs after the
+          // photo-localizing passes above so freshly downloaded avatars are on
+          // disk and become candidates in the same session.
+          backfillContactThumbnails();
         });
         void syncDailyNudgeFromSettings();
         // Poll the friend-update backend for any answered info requests, apply

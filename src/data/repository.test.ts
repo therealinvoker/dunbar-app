@@ -51,7 +51,9 @@ describe('contactReimportUpdates', () => {
       { photoUri: '/new/path.png' },
     );
 
-    expect(updates).toEqual({ photoUri: '/new/path.png' });
+    // Clearing the thumbnail is what makes the NEW photo actually show up —
+    // it's regenerated from the new file by the backfill.
+    expect(updates).toEqual({ photoUri: '/new/path.png', photoThumb: null });
   });
 
   it('should add the photo when the existing row has none', () => {
@@ -60,7 +62,7 @@ describe('contactReimportUpdates', () => {
       { photoUri: '/added/path.png' },
     );
 
-    expect(updates).toEqual({ photoUri: '/added/path.png' });
+    expect(updates).toEqual({ photoUri: '/added/path.png', photoThumb: null });
   });
 
   it('should not clobber a stored photo when the device provides none', () => {
@@ -87,7 +89,7 @@ describe('contactReimportUpdates', () => {
       { photoUri: '/new.png', note: 'new note' },
     );
 
-    expect(updates).toEqual({ photoUri: '/new.png', contactNote: 'new note' });
+    expect(updates).toEqual({ photoUri: '/new.png', photoThumb: null, contactNote: 'new note' });
   });
 
   it('should not clobber a stored note with an empty incoming note', () => {
@@ -491,6 +493,7 @@ describe('rowToPerson (skip / anchor decoupling)', () => {
     email: null,
     phone: null,
     photoUri: null,
+    photoThumb: null,
     emailCount: 0,
     messageCount: 0,
     inContacts: 0,
@@ -520,6 +523,53 @@ describe('rowToPerson (skip / anchor decoupling)', () => {
     demotedLastContactAt: null,
     demotedAnchorPhaseZero: null,
     ...over,
+  });
+
+  describe('photo precedence', () => {
+    const THUMB = 'data:image/jpeg;base64,AAAA';
+
+    it('should render the inline thumbnail in preference to the on-disk photo', () => {
+      const row = makeRow({ photoUri: 'contact-avatars/p1.png', photoThumb: THUMB });
+
+      const person = rowToPerson(row, NOW, DEFAULT_CADENCE_DAYS);
+
+      // Avatars everywhere read `photoUri`; the thumbnail is the only source
+      // that exists on a device that received this row through a sync.
+      expect(person.photoUri).toBe(THUMB);
+    });
+
+    it('should keep the on-disk original available for the enlarged viewer', () => {
+      const row = makeRow({ photoUri: 'contact-avatars/p1.png', photoThumb: THUMB });
+
+      const person = rowToPerson(row, NOW, DEFAULT_CADENCE_DAYS);
+
+      expect(person.photoFullUri).toBe('contact-avatars/p1.png');
+    });
+
+    it('should fall back to the on-disk photo when no thumbnail has been generated', () => {
+      const row = makeRow({ photoUri: 'contact-avatars/p1.png', photoThumb: null });
+
+      const person = rowToPerson(row, NOW, DEFAULT_CADENCE_DAYS);
+
+      expect(person.photoUri).toBe('contact-avatars/p1.png');
+    });
+
+    it('should treat the "could not encode" marker as no thumbnail at all', () => {
+      const row = makeRow({ photoUri: 'contact-avatars/p1.png', photoThumb: '' });
+
+      const person = rowToPerson(row, NOW, DEFAULT_CADENCE_DAYS);
+
+      expect(person.photoUri).toBe('contact-avatars/p1.png');
+    });
+
+    it('should leave a person with no photo at all on initials', () => {
+      const row = makeRow({ photoUri: null, photoThumb: null });
+
+      const person = rowToPerson(row, NOW, DEFAULT_CADENCE_DAYS);
+
+      expect(person.photoUri).toBeUndefined();
+      expect(person.photoFullUri).toBeUndefined();
+    });
   });
 
   it('should expose the true createdAt, distinct from the rhythm anchor', () => {
@@ -1131,7 +1181,9 @@ describe('setPersonPhoto (db write)', () => {
 
     const [payload] = set.mock.calls[0];
 
-    expect(payload).toEqual({ photoUri: 'file:///persisted.png' });
+    // The thumbnail is cleared alongside the write: it depicts the OLD photo,
+    // and avatars prefer the thumbnail, so leaving it would hide the new one.
+    expect(payload).toEqual({ photoUri: 'file:///persisted.png', photoThumb: null });
     expect(run).toHaveBeenCalledTimes(1);
     expect(getVersion()).toBe(before + 1);
   });
@@ -1144,6 +1196,6 @@ describe('setPersonPhoto (db write)', () => {
 
     const [payload] = set.mock.calls[0];
 
-    expect(payload).toEqual({ photoUri: null });
+    expect(payload).toEqual({ photoUri: null, photoThumb: null });
   });
 });

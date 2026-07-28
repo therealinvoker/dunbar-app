@@ -129,6 +129,57 @@ describe('CirclesBoard (native stub)', () => {
   });
 });
 
+describe('CirclesBoard (web) — synced contact photos', () => {
+  const THUMB = 'data:image/jpeg;base64,AAAA';
+  const imagesIn = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
+    tree.root.findAll((n) => n.type === 'img');
+
+  it('should show the real photo for a person carrying an inline thumbnail', () => {
+    const props = makeProps({
+      byCircle: {
+        new: [],
+        inner: [makePerson('a', 'Ada Lovelace', 'inner', { photoUri: THUMB })],
+        close: [],
+        network: [],
+      },
+      counts: { new: 0, inner: 1, close: 0, network: 0 },
+    });
+
+    const tree = renderWeb(props);
+
+    const images = imagesIn(tree);
+
+    // This is the desktop board that used to be a wall of empty discs: the
+    // thumbnail travels inside the synced database, so it renders here.
+    expect(images).toHaveLength(1);
+    expect(images[0].props.src).toBe(THUMB);
+  });
+
+  it('should fall back to initials when a person has no thumbnail to show', () => {
+    const props = makeProps({
+      byCircle: {
+        new: [],
+        inner: [makePerson('a', 'Ada Lovelace', 'inner', { photoUri: undefined })],
+        close: [],
+        network: [],
+      },
+      counts: { new: 0, inner: 1, close: 0, network: 0 },
+    });
+
+    const tree = renderWeb(props);
+
+    const images = imagesIn(tree);
+    const initials = byText(tree, 'AL');
+
+    // Most contacts have no photo at all, and a card must never render an empty
+    // disc. (That a phone-only FILE path is likewise dropped on web — rather
+    // than making Electron log "Not allowed to load local resource" — is
+    // covered where the platform can be pinned, in `avatar-path.test.ts`.)
+    expect(images).toHaveLength(0);
+    expect(initials.length).toBeGreaterThan(0);
+  });
+});
+
 describe('CirclesBoard (web)', () => {
   it('should render one full-width board root and a column per visible circle', () => {
     const tree = renderWeb(makeProps());

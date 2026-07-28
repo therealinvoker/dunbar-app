@@ -28,7 +28,8 @@ import {
   selectAddressBackfillUpdates,
   type StoredAddressState,
 } from '@/lib/contact-address';
-import { toStoredPhotoUri } from '@/lib/avatar-path';
+import { displayPhotoUri, resolveStoredPhotoUri, toStoredPhotoUri } from '@/lib/avatar-path';
+import { encodeAvatarThumbnail } from '@/lib/avatar-thumbnail';
 import {
   isEphemeralContactPhotoUri,
   isRemoteContactPhotoUri,
@@ -276,7 +277,8 @@ export function rowToPerson(
     channelLabel: row.channelLabel,
     phone: row.phone ?? undefined,
     email: row.email ?? undefined,
-    photoUri: row.photoUri ?? undefined,
+    photoUri: displayPhotoUri(row.photoThumb, row.photoUri),
+    photoFullUri: row.photoUri ?? undefined,
     lastContactDays,
     lastContactAt: row.lastContactAt,
     // The true add date — drives the "Added Nd ago" label so a Skip bumping
@@ -1652,11 +1654,30 @@ export async function setNote(id: string, note: string): Promise<void> {
 export async function setPersonPhoto(id: string, photoUri: string | undefined): Promise<void> {
   if (!db) return;
   const stored = toStoredPhotoUri(photoUri);
+  // Regenerate the inline thumbnail from the NEW photo before writing, so the
+  // row never carries a thumbnail of the previous picture — the avatar renders
+  // the thumbnail first, so a stale one would visibly win over the new photo.
+  // Encoding a single image is quick and the user just picked it, so it's worth
+  // awaiting here rather than leaving a gap until the backfill runs.
+  const thumb = await buildThumbnail(stored);
   db.update(schema.people)
-    .set({ photoUri: stored ?? null })
+    .set({ photoUri: stored ?? null, photoThumb: thumb ?? null })
     .where(eq(schema.people.id, id))
     .run();
   bumpVersion();
+}
+
+/**
+ * Encode the inline thumbnail for a stored photo reference, or `undefined` when
+ * there's nothing to do: no photo, an already-inline `data:` photo (the column
+ * itself is the small image — duplicating it would just double the row), or a
+ * build whose binary can't encode. Never throws.
+ */
+async function buildThumbnail(stored: string | undefined): Promise<string | undefined> {
+  if (!stored || stored.startsWith('data:')) return undefined;
+  const absolute = resolveStoredPhotoUri(stored);
+  if (!absolute) return undefined;
+  return encodeAvatarThumbnail(absolute);
 }
 
 export async function addTouchpoint(personId: string, channel: Channel): Promise<void> {
@@ -1816,6 +1837,7 @@ export async function listInteractionsByYearData(): Promise<InteractionYearData>
       name: schema.people.name,
       initials: schema.people.initials,
       photoUri: schema.people.photoUri,
+      photoThumb: schema.people.photoThumb,
       circle: schema.people.circle,
     })
     .from(schema.people)
@@ -1825,7 +1847,7 @@ export async function listInteractionsByYearData(): Promise<InteractionYearData>
     id: p.id,
     name: p.name,
     initials: p.initials,
-    photoUri: p.photoUri ?? undefined,
+    photoUri: displayPhotoUri(p.photoThumb, p.photoUri),
     circle: p.circle,
   }));
   return { rows, people };
@@ -1908,17 +1930,34 @@ export function contactReimportUpdates(
 ): Partial<
   Pick<
     PersonRow,
-    'photoUri' | 'contactNote' | 'birthdayMonth' | 'birthdayDay' | 'birthdayYear' | 'mailingAddress'
+    | 'photoUri'
+    | 'photoThumb'
+    | 'contactNote'
+    | 'birthdayMonth'
+    | 'birthdayDay'
+    | 'birthdayYear'
+    | 'mailingAddress'
   >
 > {
   const updates: Partial<
     Pick<
       PersonRow,
-      'photoUri' | 'contactNote' | 'birthdayMonth' | 'birthdayDay' | 'birthdayYear' | 'mailingAddress'
+      | 'photoUri'
+      | 'photoThumb'
+      | 'contactNote'
+      | 'birthdayMonth'
+      | 'birthdayDay'
+      | 'birthdayYear'
+      | 'mailingAddress'
     >
   > = {};
   if (incoming.photoUri && incoming.photoUri !== existing.photoUri) {
     updates.photoUri = incoming.photoUri;
+    // The stored thumbnail depicts the OLD photo, and avatars render the
+    // thumbnail in preference to the file — so clearing it is what actually
+    // makes the new picture visible. NULL (not the empty "gave up" marker) puts
+    // the row back in the backfill's queue to be regenerated.
+    updates.photoThumb = null;
   }
   if (incoming.note && incoming.note !== existing.contactNote) {
     updates.contactNote = incoming.note;
@@ -1961,6 +2000,69 @@ export function hasRemoteContactPhotos(): boolean {
   if (!db) return false;
   const rows = db.select({ photoUri: schema.people.photoUri }).from(schema.people).all();
   return rows.some((r) => isRemoteContactPhotoUri(r.photoUri));
+}
+
+/**
+ * The next few people whose on-disk photo has no inline thumbnail yet.
+ *
+ * This query IS the backfill's cursor: a row leaves the result set the moment
+ * its `photo_thumb` is written (with the encoded image, or with an empty string
+ * when the source can't be decoded), so progress is durable in the data itself
+ * and nothing has to be checkpointed separately. Re-running after a crash, a
+ * force-quit, or a fresh launch simply picks up whatever is still NULL, which
+ * makes the whole backfill resumable and idempotent for free.
+ *
+ * Rows whose photo is already an inline `data:` uri are excluded — the column
+ * is itself a small image that syncs fine, so a thumbnail would just duplicate
+ * it. So are remote `http(s)://` rows, which `localizeRemoteContactPhotos`
+ * turns into on-disk photos first; they become candidates on a later pass.
+ *
+ * `LIMIT` is applied in SQL, so a 19k address book never materializes more than
+ * one chunk of rows at a time.
+ */
+export function listThumbnailBackfillCandidates(
+  limit: number,
+): { id: string; photoUri: string }[] {
+  const database = db;
+  if (!database || limit <= 0) return [];
+  return database
+    .select({ id: schema.people.id, photoUri: schema.people.photoUri })
+    .from(schema.people)
+    .where(
+      and(
+        isNull(schema.people.photoThumb),
+        isNotNull(schema.people.photoUri),
+        ne(schema.people.photoUri, ''),
+        notLike(schema.people.photoUri, 'data:%'),
+        notLike(schema.people.photoUri, 'http%'),
+      ),
+    )
+    .limit(limit)
+    .all()
+    .filter((r): r is { id: string; photoUri: string } => !!r.photoUri);
+}
+
+/**
+ * Record the outcome of one thumbnail attempt.
+ *
+ * Storing an empty string for a failure is deliberate: it's how a row that can
+ * never succeed (the file was deleted, or the image won't decode) drops out of
+ * {@link listThumbnailBackfillCandidates} instead of being retried on every
+ * launch forever. Readers treat empty and NULL alike, so the person just keeps
+ * their initials. Does NOT bump the reactive store — the caller bumps once per
+ * chunk rather than re-rendering every list for each individual photo.
+ */
+export function setPersonThumbnail(id: string, thumb: string | undefined): void {
+  if (!db) return;
+  db.update(schema.people)
+    .set({ photoThumb: thumb ?? '' })
+    .where(eq(schema.people.id, id))
+    .run();
+}
+
+/** Publish a batch of thumbnail writes to the reactive store in one go. */
+export function notifyThumbnailsChanged(): void {
+  bumpVersion();
 }
 
 /**
@@ -3073,6 +3175,9 @@ function mergedFields(canon: PersonRow, p: PersonRow): Partial<PersonRow> {
     // side was hidden, the survivor stays hidden.
     hidden: canon.hidden || p.hidden ? 1 : 0,
     photoUri: canon.photoUri ?? p.photoUri ?? null,
+    // Keep whichever side already has an inline thumbnail so the survivor stays
+    // renderable on a synced device; the backfill regenerates it otherwise.
+    photoThumb: canon.photoThumb || p.photoThumb || null,
     // Backfill a contact detail the canonical lacks from the duplicate.
     email: canon.email ?? p.email ?? null,
     phone: canon.phone ?? p.phone ?? null,
@@ -3589,7 +3694,7 @@ function buildCluster(
       circleLocked: p.circleLocked === 1,
       phone: p.phone ?? undefined,
       email: p.email ?? undefined,
-      photoUri: p.photoUri ?? undefined,
+      photoUri: displayPhotoUri(p.photoThumb, p.photoUri),
       source: p.source,
       messageCount: p.messageCount,
       emailCount: p.emailCount,

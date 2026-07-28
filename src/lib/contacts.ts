@@ -10,6 +10,7 @@ import {
   type ContactsPermissionInput,
 } from '@/lib/contacts-permission';
 import { normalizePhone } from '@/lib/format';
+import { backfillContactThumbnails } from '@/lib/thumbnail-backfill';
 
 export type { ContactsPermissionClass, ContactsPermissionInput } from '@/lib/contacts-permission';
 export { classifyContactsPermission } from '@/lib/contacts-permission';
@@ -338,6 +339,12 @@ export async function importContacts(
       circle,
     );
     onProgress?.(1);
+    // Photos just landed on disk with no inline thumbnail yet, and a thumbnail
+    // is what makes them survive a device sync. Kick the backfill now rather
+    // than waiting for the next launch, so someone who imports and immediately
+    // syncs to their desktop still gets real avatars there. Fire-and-forget and
+    // self-throttling — it never delays the import returning.
+    backfillContactThumbnails();
     return { granted: true, count };
   } catch {
     // Permission succeeded; fetch/persist failed — do not mislabel as permission.

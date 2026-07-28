@@ -4,6 +4,7 @@ import { Platform } from 'react-native';
 import {
   CONTACT_AVATARS_DIR,
   contactAvatarFileName,
+  displayPhotoUri,
   isPersistedContactPhotoUri,
   resolveStoredPhotoUri,
   toStoredPhotoUri,
@@ -16,6 +17,46 @@ jest.mock('expo-file-system', () => ({ Paths: { document: { uri: 'file:///docume
 /** A path exactly as older builds persisted it, container UUID and all. */
 const LEGACY_ABSOLUTE =
   'file:///var/mobile/Containers/Data/Application/56100884-6059-4440-B7EB-08D903F24F48/Documents/contact-avatars/contact_65E92BDF.png';
+
+describe('displayPhotoUri', () => {
+  const THUMB = 'data:image/jpeg;base64,AAAA';
+  const ON_DISK = `${CONTACT_AVATARS_DIR}/contact_65E92BDF.png`;
+
+  it('should prefer the inline thumbnail over the on-disk photo', () => {
+    const chosen = displayPhotoUri(THUMB, ON_DISK);
+
+    // The thumbnail is the only one of the two that survives a device sync.
+    expect(chosen).toBe(THUMB);
+  });
+
+  it('should fall back to the on-disk photo when there is no thumbnail yet', () => {
+    const fromNull = displayPhotoUri(null, ON_DISK);
+    const fromUndefined = displayPhotoUri(undefined, ON_DISK);
+
+    expect(fromNull).toBe(ON_DISK);
+    expect(fromUndefined).toBe(ON_DISK);
+  });
+
+  it('should treat the "could not encode" marker as no thumbnail', () => {
+    const chosen = displayPhotoUri('', ON_DISK);
+
+    expect(chosen).toBe(ON_DISK);
+  });
+
+  it('should return nothing when the person has no photo at all, so initials show', () => {
+    const fromNulls = displayPhotoUri(null, null);
+    const fromBlanks = displayPhotoUri('  ', '  ');
+
+    expect(fromNulls).toBeUndefined();
+    expect(fromBlanks).toBeUndefined();
+  });
+
+  it('should still surface a thumbnail when the on-disk original is gone', () => {
+    const chosen = displayPhotoUri(THUMB, null);
+
+    expect(chosen).toBe(THUMB);
+  });
+});
 
 describe('contactAvatarFileName', () => {
   it('should read the file name out of a legacy absolute container path', () => {
