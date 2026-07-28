@@ -133,8 +133,64 @@ npx expo start            # dev server
 npx expo run:ios          # iOS development build
 npx expo run:android      # Android development build
 npx tsc --noEmit          # type-check
+npx jest                  # test suite
 npx expo export --platform ios   # validate the production bundle
 ```
+
+## Publishing an OTA update
+
+> **Always publish with `npm run publish:ota`. Never run `eas update` by hand.**
+
+```bash
+npm run publish:ota                    # publish HEAD to the production branch (iOS)
+npm run publish:ota:dry                # full rehearsal, publishes nothing
+npm run publish:ota -- -m "fix: ..."   # custom update message
+npm run publish:ota -- --help          # all flags
+```
+
+### Why the wrapper exists
+
+`eas update` and `expo export` bundle **your working tree, not the committed
+HEAD**. Running them directly has caused two production incidents here: once by
+nearly shipping unrelated uncommitted WIP, and once by silently reverting a
+committed fix that wasn't present in the tree that got bundled.
+
+`scripts/publish-ota.mjs` makes that impossible. It never reads your working
+tree. Instead it:
+
+1. Warns (but does not stop) if your tree is dirty or HEAD is unpushed, listing
+   exactly what will be excluded.
+2. Creates a throwaway **detached worktree at `HEAD`** in a temp dir and asserts
+   it is clean and at the expected SHA — this is the hard gate.
+3. Runs `npm ci` there, exports an **iOS and an Android** bundle, and verifies
+   each: plausible size, expected marker strings present, no symbols that exist
+   only in your uncommitted files.
+4. Publishes from that worktree with
+   `eas update --branch production --platform all --environment production --non-interactive`.
+5. Removes the worktree.
+
+Because it builds from a separate pristine checkout, you can publish safely
+while holding unrelated WIP — no stashing or throwaway commits required. The
+cost is a full `npm ci` plus two bundles, so a publish takes a few minutes.
+
+`--environment production` is mandatory and hardcoded: `app.config.js` reads
+`MINT_API_SECRET` from the environment, and EAS only injects it for the
+production environment. Publishing without it silently ships an empty
+`extra.mintApiSecret` and disables the friend-update round-trip. This is also
+why the verified local bundle is rebuilt by `eas update` rather than reused —
+a locally exported bundle has no access to that server-side secret.
+
+`--platform all` means **Android and iOS**, matching every recent production
+update group (`eas update:list --branch production`). `--non-interactive`
+matters too: `eas update` runs its own dirty-repo check, and interactively that
+check offers to commit for you with *all files included*. The wrapper's worktree
+is clean, so the check is a no-op — but nothing should ever be able to commit on
+your behalf.
+
+The runtime version comes from `expo.version` at HEAD (`app.json` uses the
+`appVersion` policy) and is printed before publishing. If it doesn't match the
+runtime of installed builds, the update publishes successfully and reaches
+nobody, so check it.
 
 ## Roadmap
 

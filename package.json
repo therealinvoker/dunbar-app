@@ -78,6 +78,8 @@
     "ios": "expo start --ios",
     "web": "expo start --web",
     "lint": "expo lint",
+    "publish:ota": "node ./scripts/publish-ota.mjs",
+    "publish:ota:dry": "node ./scripts/publish-ota.mjs --dry-run",
     "test": "jest",
     "postinstall": "patch-package"
   },
@@ -86,7 +88,11 @@
     "moduleNameMapper": {
       "^@/assets/(.*)$": "<rootDir>/assets/$1",
       "^@/(.*)$": "<rootDir>/src/$1"
-    }
+    },
+    "testPathIgnorePatterns": [
+      "/node_modules/",
+      "/\\.claude/"
+    ]
   },
   "private": true
 }

@@ -36,7 +36,13 @@ npx expo export --platform ios --output-dir /tmp/dunbar-export
 ```
 
 ## Publishing / OTA
-- **iOS only for now.** When publishing OTA updates (`eas update`), publish to iOS only. Do **not** run Android OTA publishes until this note is removed.
+- **Never run `eas update` or `expo export` to publish.** They bundle the **working tree, not committed HEAD** — this has caused two production incidents (nearly shipping unrelated WIP; silently reverting a committed fix). The only sanctioned path is:
+  ```bash
+  npm run publish:ota          # publishes HEAD; add --dry-run to rehearse
+  ```
+  `scripts/publish-ota.mjs` builds from a throwaway detached worktree at `HEAD`, so uncommitted WIP in the checkout can never reach production, and you do **not** need to stash or commit before publishing. See the README's "Publishing an OTA update" section.
+- **Do not override `--branch` / `--platform` / `--environment`.** They are hardcoded to `production` / `all` / `production` on purpose. `app.config.js` needs the production environment for `MINT_API_SECRET` to be injected, and `--platform all` (Android **and** iOS) matches how production updates are actually published — verify with `eas update:list --branch production`, where every recent group reports `platforms: "android, ios"`.
+- **Production OTAs go to both platforms.** An earlier version of this file claimed iOS-only; that was stale and caused a guard bug that would have silently stranded Android users. Publishing iOS-only leaves Android on an older update with no error anywhere.
 
 ## Cloudflare / D1 (dunbar-website)
 - **npm 403 is a red herring.** `npx wrangler ...` fails only because the corp registry (`artifactory.hootops.com`) blocks *downloading* wrangler. Wrangler `4.111.0` is already cached, so prefix with `--offline` to skip the download — it still reaches the Cloudflare API normally.
