@@ -222,6 +222,66 @@ describe('CirclesBoard (web)', () => {
     expect(onMove).toHaveBeenCalledWith('a', 'inner', 'Ada Lovelace', 'close', 0);
   });
 
+  it('should render a dropped card in the TARGET circle immediately (optimistic), before the write resolves', () => {
+    // A move commit whose repository write NEVER resolves: the ONLY way the card
+    // can appear in the target column is the optimistic overlay, not a reload —
+    // so this pins down that the card no longer snaps back to its origin while the
+    // background write is in flight.
+    const onMove = jest.fn(() => new Promise<void>(() => {}));
+    const tree = renderWeb(makeProps({ onMove }));
+
+    const card = byAria(tree, 'Open Ada Lovelace')[0];
+    const closeColumn = byAria(tree, 'Close circle')[0];
+
+    act(() => {
+      card.props.onDragStart(fakeDragEvent());
+    });
+    act(() => {
+      closeColumn.props.onDrop(fakeDragEvent());
+    });
+
+    const closeColumnAfter = byAria(tree, 'Close circle')[0];
+    const innerColumnAfter = byAria(tree, 'Inner circle')[0];
+    const inClose = closeColumnAfter.findAll((n) => n.props?.['aria-label'] === 'Open Ada Lovelace');
+    const inInner = innerColumnAfter.findAll((n) => n.props?.['aria-label'] === 'Open Ada Lovelace');
+
+    // The write fired, and the card is already rendered in the drop TARGET (Close)
+    // and gone from its origin (Inner) — no snap-back — even though it is unresolved.
+    expect(onMove).toHaveBeenCalledWith('a', 'inner', 'Ada Lovelace', 'close', 0);
+    expect(inClose.length).toBeGreaterThan(0);
+    expect(inInner).toHaveLength(0);
+  });
+
+  it('should roll a dropped card back to its origin circle when the background write fails', async () => {
+    // Silence the surfaced-failure log (we assert it fired) so the suite stays clean.
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const onMove = jest.fn(() => Promise.reject(new Error('write failed')));
+    const tree = renderWeb(makeProps({ onMove }));
+
+    const card = byAria(tree, 'Open Ada Lovelace')[0];
+    const closeColumn = byAria(tree, 'Close circle')[0];
+
+    await act(async () => {
+      card.props.onDragStart(fakeDragEvent());
+    });
+    await act(async () => {
+      closeColumn.props.onDrop(fakeDragEvent());
+    });
+
+    const innerColumnAfter = byAria(tree, 'Inner circle')[0];
+    const closeColumnAfter = byAria(tree, 'Close circle')[0];
+    const inInner = innerColumnAfter.findAll((n) => n.props?.['aria-label'] === 'Open Ada Lovelace');
+    const inClose = closeColumnAfter.findAll((n) => n.props?.['aria-label'] === 'Open Ada Lovelace');
+
+    // The rejected write rolls the optimistic move back: Ada returns to her origin
+    // (Inner), is gone from the drop target (Close), and the failure is surfaced.
+    expect(inInner.length).toBeGreaterThan(0);
+    expect(inClose).toHaveLength(0);
+    expect(errorSpy).toHaveBeenCalled();
+
+    errorSpy.mockRestore();
+  });
+
   it('should NOT drop a person back into the same circle (no-op)', () => {
     const onMove = jest.fn();
     const tree = renderWeb(makeProps({ onMove }));

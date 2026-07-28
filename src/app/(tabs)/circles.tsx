@@ -824,8 +824,13 @@ export default function Circles() {
       }, MOVE_SETTLE_MS);
       // Quiet write + coalesced reload: a rapid burst of moves triggers ONE
       // full-list reload instead of one per swipe (the freeze after N swipes).
-      void setCircleQuiet(id, target);
+      // The write promise is RETURNED (not voided) so the desktop board can await
+      // it to render the move optimistically and roll back on a genuine failure;
+      // native swipe callers keep ignoring the return, so their behavior is
+      // unchanged.
+      const write = setCircleQuiet(id, target);
       bumpVersionSoon();
+      return write;
     },
     [settleSV],
   );
