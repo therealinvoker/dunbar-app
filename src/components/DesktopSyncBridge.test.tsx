@@ -15,12 +15,22 @@ jest.mock('@/lib/db-merge', () => ({
 const mockApply = jest.fn();
 jest.mock('@/lib/db-handoff', () => ({ applyDeviceSync: (...a: unknown[]) => mockApply(...a) }));
 
-const mockReadLocal = jest.fn(() => ({ people: [] }));
+type LocalSnapshot = { people: unknown[]; circles?: unknown[]; touchpoints?: unknown[] };
+const mockReadLocal = jest.fn<LocalSnapshot, []>(() => ({ people: [] }));
 const mockParse = jest.fn((s: string) => JSON.parse(s));
 jest.mock('@/lib/sync-devices', () => ({
   readLocalSnapshot: () => mockReadLocal(),
   parseSnapshotPayload: (s: string) => mockParse(s),
 }));
+
+// A Mac-initiated sync must land in the desktop's own Import history — mock the recorder so these tests
+// can assert it fires with the pre-merge local snapshot + the applied union, without touching the DB.
+const mockRecordDeviceSync = jest.fn<Promise<void>, unknown[]>(() => Promise.resolve());
+jest.mock('@/lib/sync-history', () => ({
+  recordDeviceSync: (...a: unknown[]) => mockRecordDeviceSync(...a),
+}));
+
+const MERGED = { people: [{}, {}], circles: [], touchpoints: [] };
 
 const STATS = {
   peopleLocal: 1,
@@ -72,6 +82,8 @@ describe('DesktopSyncBridge', () => {
     mockApply.mockReset();
     mockReadLocal.mockClear();
     mockParse.mockClear();
+    mockRecordDeviceSync.mockClear();
+    mockRecordDeviceSync.mockResolvedValue(undefined);
     delete (window as unknown as { __dunbarSyncDevices?: unknown }).__dunbarSyncDevices;
   });
 
@@ -90,7 +102,7 @@ describe('DesktopSyncBridge', () => {
   it('should apply immediately and resolve with stats when there are no conflicts', async () => {
     Platform.OS = 'web';
     mockMerge.mockReturnValue({ conflicts: [], stats: STATS });
-    mockApply.mockReturnValue({ stats: STATS });
+    mockApply.mockReturnValue({ stats: STATS, merged: MERGED });
     const tree = render();
 
     let resolved: typeof STATS | undefined;
@@ -103,13 +115,50 @@ describe('DesktopSyncBridge', () => {
     expect(tree.toJSON()).toBeNull(); // no overlay when nothing to resolve
   });
 
+  it('should record the completed sync in Import history on a no-conflict Mac-initiated sync', async () => {
+    Platform.OS = 'web';
+    const local = { people: [{}], circles: [], touchpoints: [] };
+    mockReadLocal.mockReturnValue(local);
+    mockMerge.mockReturnValue({ conflicts: [], stats: STATS });
+    mockApply.mockReturnValue({ stats: STATS, merged: MERGED });
+    render();
+
+    await act(async () => {
+      await callBridge()(REMOTE_JSON);
+    });
+
+    expect(mockRecordDeviceSync).toHaveBeenCalledTimes(1);
+    expect(mockRecordDeviceSync).toHaveBeenCalledWith(local, MERGED);
+  });
+
+  it('should complete the Mac-initiated sync even when recording the history entry blows up', async () => {
+    Platform.OS = 'web';
+    mockMerge.mockReturnValue({ conflicts: [], stats: STATS });
+    mockApply.mockReturnValue({ stats: STATS, merged: MERGED });
+    mockRecordDeviceSync.mockImplementation(() => {
+      throw new Error('history write exploded');
+    });
+    render();
+
+    let resolved: typeof STATS | undefined;
+    await act(async () => {
+      resolved = await callBridge()(REMOTE_JSON);
+    });
+
+    // The union was already committed before we tried to log it, so the bridge still resolves with stats
+    // (a logging failure must never reject the bridge or undo the applied sync).
+    expect(resolved).toEqual(STATS);
+  });
+
   it('should show the resolver on conflicts and resolve the promise after the user picks', async () => {
     Platform.OS = 'web';
     const conflicts = [
       { key: 'k1', name: 'Alex', localCircle: 'inner', remoteCircle: 'middle', locked: null, suggested: null },
     ];
+    const local: LocalSnapshot = { people: [], circles: [], touchpoints: [] };
+    mockReadLocal.mockReturnValue(local);
     mockMerge.mockReturnValue({ conflicts, stats: STATS });
-    mockApply.mockReturnValue({ stats: STATS });
+    mockApply.mockReturnValue({ stats: STATS, merged: MERGED });
     const tree = render();
 
     let settled = false;
@@ -136,5 +185,8 @@ describe('DesktopSyncBridge', () => {
 
     expect(mockApply).toHaveBeenCalledTimes(1);
     expect(settled).toBe(true);
+    // The resolved sync is recorded exactly once, just like the no-conflict path.
+    expect(mockRecordDeviceSync).toHaveBeenCalledTimes(1);
+    expect(mockRecordDeviceSync).toHaveBeenCalledWith(local, MERGED);
   });
 });
