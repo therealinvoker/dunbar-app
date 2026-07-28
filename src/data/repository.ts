@@ -1231,23 +1231,43 @@ export async function setPersonName(id: string, name: string): Promise<void> {
   bumpVersion();
 }
 
-/**
- * Create a brand-new person from an in-app form (not from any device import).
- * Mirrors the required-field defaults other creators use so it participates in
- * scoring/rhythm just like an imported person: a placeholder contact anchor
- * (so the rhythm phase fans out), Network by default, and a locked circle when
- * the user explicitly picks a ring so auto-scoring won't move them. Returns the
- * new person's id. Phone is normalized; blank phone/email are stored as NULL.
- */
-export async function createManualPerson(input: {
+export type ManualPersonInput = {
   name: string;
   phone?: string;
   email?: string;
   circle?: CircleKey;
-}): Promise<string | undefined> {
-  if (!db) return undefined;
+};
+
+/**
+ * Outcome of a manual add: the person's `id` (undefined when there was nothing to
+ * create), plus `restoredName` when the add brought a previously-DELETED person
+ * back rather than creating someone new — so the form can confirm the restore
+ * instead of a plain "Added".
+ */
+export type ManualPersonResult = { id?: string; restoredName?: string };
+
+/**
+ * Create a person from an in-app form (not from any device import), OR restore the
+ * one the user is naming if they'd previously deleted them.
+ *
+ * New rows mirror the required-field defaults other creators use so they
+ * participate in scoring/rhythm like an imported person: a placeholder contact
+ * anchor (so the rhythm phase fans out), Network by default, and a locked circle
+ * when the user explicitly picks a ring so auto-scoring won't move them. Phone is
+ * normalized; blank phone/email are stored as NULL.
+ *
+ * Typing someone in by hand is an EXPLICIT add, so it beats a deletion tombstone
+ * (see {@link clearSuppressionForExplicitAdd}): when the named person was only
+ * soft-deleted, this restores THEIR row — history intact — instead of inserting an
+ * empty duplicate beside them. {@link createManualPerson} is the id-only wrapper
+ * for callers that don't surface the restore.
+ */
+export async function createOrRestoreManualPerson(
+  input: ManualPersonInput,
+): Promise<ManualPersonResult> {
+  if (!db) return {};
   const name = input.name.trim();
-  if (!name) return undefined;
+  if (!name) return {};
 
   const now = Date.now();
   const id = `manual_${now}_${Math.random().toString(36).slice(2, 8)}`;
@@ -1257,6 +1277,22 @@ export async function createManualPerson(input: {
   // the name field if the user typed it there (the stored name stays raw —
   // display strips it).
   const email = normalizeEmail(input.email) ?? extractEmbeddedEmail(name).email ?? null;
+
+  // Needs a strong key (phone/email) to match anyone — a name-only add never
+  // resurrects a stranger who happens to share the name.
+  const restored = await clearSuppressionForExplicitAdd({ name, phone, email });
+  if (restored.restoredPersonId) {
+    // Honour a ring the user actively chose; 'network' is the form's default, not
+    // a choice, so it leaves the restored person in whatever circle they had.
+    if (input.circle && input.circle !== 'network') {
+      db.update(schema.people)
+        .set({ circle, cadence: cadenceWordFor(circle), circleLocked: 1 })
+        .where(eq(schema.people.id, restored.restoredPersonId))
+        .run();
+      bumpVersion();
+    }
+    return { id: restored.restoredPersonId, restoredName: restored.restoredName };
+  }
 
   db.insert(schema.people)
     .values({
@@ -1279,7 +1315,19 @@ export async function createManualPerson(input: {
     .run();
 
   bumpVersion();
-  return id;
+  return { id };
+}
+
+/**
+ * {@link createOrRestoreManualPerson} for callers that only need the resulting
+ * person's id — a restore returns the restored person's id, so an explicit manual
+ * add always resolves to a VISIBLE person either way.
+ */
+export async function createManualPerson(
+  input: ManualPersonInput,
+): Promise<string | undefined> {
+  const result = await createOrRestoreManualPerson(input);
+  return result.id;
 }
 
 /** A manually-added person carrying the coordinate stamped at add time. */
@@ -1480,6 +1528,116 @@ export function isSuppressed(keys: string[]): boolean {
   if (!db || keys.length === 0) return false;
   const set = suppressedKeySet();
   return keys.some((k) => set.has(k));
+}
+
+/**
+ * The soft-deleted (`hidden`) person behind a strong identity from `parts`, or
+ * undefined. Email first, then the last-10-digit phone key — the same
+ * strong-identity order `findPersonIdByContact` uses, run over exactly the hidden
+ * rows that function deliberately skips. Phone comparison goes through
+ * `phoneKey` in JS because the stored value is E.164 while an incoming one may be
+ * any local format, so a SQL equality would miss `+16045551234` vs
+ * `(604) 555-1234`. NEVER matches on name alone: names aren't unique, and
+ * resurrecting the wrong person is worse than leaving a duplicate.
+ */
+function findHiddenPersonByIdentity(
+  parts: IdentityParts,
+): { id: string; name: string } | undefined {
+  if (!db) return undefined;
+  const rows = db
+    .select({
+      id: schema.people.id,
+      name: schema.people.name,
+      phone: schema.people.phone,
+      email: schema.people.email,
+    })
+    .from(schema.people)
+    .where(eq(schema.people.hidden, 1))
+    .all();
+
+  const email = normalizeEmail(parts.email);
+  if (email) {
+    const byEmail = rows.find((r) => r.email?.trim().toLowerCase() === email);
+    if (byEmail) return { id: byEmail.id, name: byEmail.name };
+  }
+  const pk = phoneKey(parts.phone ?? '');
+  if (pk) {
+    const byPhone = rows.find((r) => phoneKey(r.phone ?? '') === pk);
+    if (byPhone) return { id: byPhone.id, name: byPhone.name };
+  }
+  return undefined;
+}
+
+/**
+ * What an explicit add had to undo to go through:
+ *  - `restoredPersonId` / `restoredName` — the previously-deleted person this add
+ *    brought back, when one was found. Deletion is a SOFT delete (`hidden = 1`),
+ *    so their touchpoints, notes, circle, birthday and address all survive —
+ *    un-hiding reconnects the whole history instead of stranding it behind a new,
+ *    empty duplicate. Undefined when nothing was restored.
+ *  - `clearedKeys` — the `suppressed_identities` keys actually removed.
+ */
+export type ExplicitAddOutcome = {
+  restoredPersonId?: string;
+  restoredName?: string;
+  clearedKeys: string[];
+};
+
+/**
+ * Make room for an add the user performed DELIBERATELY, naming one specific
+ * person (the contact picker, the manual form, a card they shared in).
+ *
+ * An explicit user action beats a tombstone; an automated import respects it.
+ * Deleting someone means "don't bring them back on your own", not "refuse me
+ * when I ask for them by name" — so this
+ *  1. deletes the suppression keys that would otherwise make `bulkAddPeople`
+ *     re-hide the row it just inserted (and re-hide them again on every later
+ *     address-book sync), and
+ *  2. un-hides the soft-deleted person behind the same strong identity, restoring
+ *     their surviving history.
+ *
+ * Keyed on {@link importSuppressionKeys} — precisely the keys the import re-hide
+ * sites consult — so it clears exactly what would block this add and never a
+ * bare shared `name:` key that may belong to somebody else. The BULK import paths
+ * must NOT call this: honouring suppressions is the entire reason they exist.
+ * Null-db safe; no-ops when there is no tombstone and nobody to restore.
+ */
+export async function clearSuppressionForExplicitAdd(
+  parts: IdentityParts,
+): Promise<ExplicitAddOutcome> {
+  if (!db) return { clearedKeys: [] };
+  const database = db;
+  const keys = importSuppressionKeys(parts);
+  if (keys.length === 0) return { clearedKeys: [] };
+
+  const clearedKeys = database
+    .select({ key: schema.suppressedIdentities.key })
+    .from(schema.suppressedIdentities)
+    .where(inArray(schema.suppressedIdentities.key, keys))
+    .all()
+    .map((r) => r.key);
+
+  const restored = findHiddenPersonByIdentity(parts);
+  if (clearedKeys.length === 0 && !restored) return { clearedKeys: [] };
+
+  runBatched(() => {
+    if (clearedKeys.length > 0) {
+      database
+        .delete(schema.suppressedIdentities)
+        .where(inArray(schema.suppressedIdentities.key, clearedKeys))
+        .run();
+    }
+    if (restored) {
+      database
+        .update(schema.people)
+        .set({ hidden: 0 })
+        .where(eq(schema.people.id, restored.id))
+        .run();
+    }
+    bumpVersion();
+  });
+
+  return { restoredPersonId: restored?.id, restoredName: restored?.name, clearedKeys };
 }
 
 /**
