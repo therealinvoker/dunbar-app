@@ -110,6 +110,15 @@ function findButton(tree: TestRenderer.ReactTestRenderer, label: RegExp): ReactT
     });
 }
 
+/** Find a Pressable (button) by its accessibilityLabel — needed to disambiguate the per-person
+ *  option ("This device: <circle>") from the bulk "Use this device for everyone" button, which share
+ *  the visible text "This device". */
+function findByLabel(tree: TestRenderer.ReactTestRenderer, label: RegExp): ReactTestInstance | undefined {
+  return tree.root
+    .findAll((node) => node.props.accessibilityRole === 'button')
+    .find((node) => typeof node.props.accessibilityLabel === 'string' && label.test(node.props.accessibilityLabel));
+}
+
 describe('ImportFromMac route', () => {
   beforeEach(() => {
     mockIngestFullDb.mockClear();
@@ -400,6 +409,71 @@ describe('ImportFromMac route', () => {
     const keep = findButton(tree, /Keep these choices/i);
     expect(keep).toBeDefined();
     expect(mockApplyDeviceSync).not.toHaveBeenCalled();
+  });
+
+  it('should trigger the peer-converge return hop after a WHOLE-DEVICE structure choice (parity with the no-conflict path)', async () => {
+    // A conflict-resolved sync MUST close the loop back to the desktop exactly like a clean sync does —
+    // otherwise the phone merges locally but the desktop keeps its old circles (the reported bug). This
+    // asserts the structure-choice submit path stands up the scanner's LAN server AND calls the peer's
+    // /sync-converge, mirroring the no-conflict assertions above.
+    mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
+    const conflicts = [
+      { key: 'k1', name: 'Alex', localCircle: 'inner', remoteCircle: 'close', locked: null, suggested: null },
+    ];
+    const local = { people: [], circles: [] };
+    const remote = { people: [], circles: [] };
+    mockComputeDeviceSync.mockResolvedValue({ result: { conflicts, stats: emptyStats }, local, remote });
+    mockApplyDeviceSync.mockReturnValue({ stats: emptyStats, merged: { people: [] } });
+
+    const tree = await renderScreen();
+    await act(async () => {
+      findButton(tree, /Review circle choices/i)?.props.onPress();
+    });
+    await act(async () => {
+      findButton(tree, /Keep this phone.s grouping/i)?.props.onPress();
+    });
+
+    expect(mockStartFullDbServer).toHaveBeenCalledTimes(1);
+    expect(mockRequestPeerConverge).toHaveBeenCalledTimes(1);
+    expect(mockRequestPeerConverge).toHaveBeenCalledWith(
+      { host: '10.0.0.2', port: '5555', token: 'tok' },
+      { host: '10.0.0.9', port: 6000, token: 'ptok' },
+    );
+  });
+
+  it('should trigger the peer-converge return hop after PER-PERSON conflict resolution (parity with the no-conflict path)', async () => {
+    // The exact reported scenario: the user resolves a per-person circle conflict and submits. This must
+    // apply the union with the user's picks AND close the convergence loop (stand up the LAN server +
+    // call /sync-converge) so the desktop pulls the merged DB — identical to a no-conflict sync.
+    mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
+    const conflicts = [
+      { key: 'email:a@x.com', name: 'Alex', localCircle: 'inner', remoteCircle: 'close', locked: null, suggested: null },
+    ];
+    const local = { people: [], circles: [] };
+    const remote = { people: [], circles: [] };
+    mockComputeDeviceSync.mockResolvedValue({ result: { conflicts, stats: emptyStats }, local, remote });
+    mockApplyDeviceSync.mockReturnValue({ stats: emptyStats, merged: { people: [] } });
+
+    const tree = await renderScreen();
+    await act(async () => {
+      findButton(tree, /Review circle choices/i)?.props.onPress();
+    });
+    await act(async () => {
+      findButton(tree, /Decide per person/i)?.props.onPress();
+    });
+    // Pick "This device" (→ 'local' = INNER) for the one conflict, then submit.
+    await act(async () => {
+      findByLabel(tree, /^This device:/i)?.props.onPress();
+    });
+    await act(async () => {
+      findButton(tree, /Keep these choices/i)?.props.onPress();
+    });
+
+    // The user's per-person INNER pick is applied…
+    expect(mockApplyDeviceSync).toHaveBeenCalledWith(local, remote, { 'email:a@x.com': 'local' });
+    // …AND the return hop fires so the desktop converges (the whole point of the fix).
+    expect(mockStartFullDbServer).toHaveBeenCalledTimes(1);
+    expect(mockRequestPeerConverge).toHaveBeenCalledTimes(1);
   });
 });
 

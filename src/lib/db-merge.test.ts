@@ -810,6 +810,105 @@ describe('mergeDatabases — circle conflict detection & resolution', () => {
   });
 });
 
+describe('mergeDatabases — circle choice is authoritative (Inner-on-phone vs Close-on-desktop)', () => {
+  // The reported bug: a friend is INNER on the phone (local) and CLOSE on the desktop (remote); the
+  // user elects to keep them in INNER during sync, but the desktop keeps CLOSE. These tests pin the
+  // contract the fix depends on: the EXPLICIT CircleStructureChoice / per-person pick is authoritative
+  // over the default, over a one-side lock, AND over field-merge recency — and the local↔remote mapping
+  // is not inverted (asserted in BOTH directions).
+
+  /** Phone (local) = Inner, desktop (remote) = Close, with per-side overrides. */
+  const innerVsClose = (over: { local?: Partial<PersonRow>; remote?: Partial<PersonRow> } = {}) => ({
+    local: snapshot({ people: [person({ id: 'a', email: 'a@x.com', circle: 'inner', ...over.local })] }),
+    remote: snapshot({ people: [person({ id: 'a', email: 'a@x.com', circle: 'close', ...over.remote })] }),
+  });
+
+  it('should keep the friend in Inner when the user keeps THIS phone\u2019s grouping (structure choice)', () => {
+    const { local, remote } = innerVsClose();
+
+    const applied = mergeDatabases(local, remote, { [CIRCLE_RESOLUTION_ALL]: 'local' });
+
+    expect(applied.merged.people[0].circle).toBe('inner');
+    expect(applied.merged.people[0].circleLocked).toBe(1);
+    expect(applied.conflicts).toHaveLength(0);
+  });
+
+  it('should move the friend to Close when the user keeps the OTHER device\u2019s grouping (structure choice)', () => {
+    const { local, remote } = innerVsClose();
+
+    const applied = mergeDatabases(local, remote, { [CIRCLE_RESOLUTION_ALL]: 'remote' });
+
+    expect(applied.merged.people[0].circle).toBe('close');
+    expect(applied.merged.people[0].circleLocked).toBe(1);
+  });
+
+  it('should keep Inner via a PER-PERSON pick of this device, and Close via the other device', () => {
+    const { local, remote } = innerVsClose();
+    const key = mergeDatabases(local, remote).conflicts[0].key;
+
+    const keepInner = mergeDatabases(local, remote, { [key]: 'local' });
+    const takeClose = mergeDatabases(local, remote, { [key]: 'remote' });
+
+    expect(keepInner.merged.people[0].circle).toBe('inner');
+    expect(takeClose.merged.people[0].circle).toBe('close');
+  });
+
+  it('should NOT invert the mapping: with the sides swapped, keeping this phone keeps Close', () => {
+    // Guards against an inverted local/remote mapping — the prime suspect. Here the phone holds CLOSE
+    // and the desktop holds INNER, so "keep this phone" must resolve to CLOSE (its local side), the
+    // mirror image of the test above.
+    const local = snapshot({ people: [person({ id: 'a', email: 'a@x.com', circle: 'close' })] });
+    const remote = snapshot({ people: [person({ id: 'a', email: 'a@x.com', circle: 'inner' })] });
+
+    const keepPhone = mergeDatabases(local, remote, { [CIRCLE_RESOLUTION_ALL]: 'local' });
+    const keepOther = mergeDatabases(local, remote, { [CIRCLE_RESOLUTION_ALL]: 'remote' });
+
+    expect(keepPhone.merged.people[0].circle).toBe('close');
+    expect(keepOther.merged.people[0].circle).toBe('inner');
+  });
+
+  it('should let the explicit Inner choice BEAT the desktop having Close pinned (circleLocked)', () => {
+    // The exact real-world shape: the friend is unlocked-Inner on the phone but the desktop had them
+    // PINNED in Close. The default would keep the pinned (remote) Close, but the user\u2019s explicit
+    // "keep this phone" must override the lock and land on Inner — pinned, so a later re-sort can\u2019t
+    // undo it.
+    const { local, remote } = innerVsClose({ remote: { circleLocked: 1 } });
+
+    const surfaced = mergeDatabases(local, remote);
+    const kept = mergeDatabases(local, remote, { [CIRCLE_RESOLUTION_ALL]: 'local' });
+
+    expect(surfaced.conflicts[0].suggested).toBe('remote'); // seeds the resolver to the pinned side
+    expect(kept.merged.people[0].circle).toBe('inner'); // the explicit choice wins anyway
+    expect(kept.merged.people[0].circleLocked).toBe(1);
+  });
+
+  it('should honor the Inner choice even when the desktop\u2019s Close write is the FRESHER one', () => {
+    // Hypothesis 2 (timestamp / last-write-wins): the desktop\u2019s Close has a newer info-update stamp
+    // than the phone\u2019s Inner. Circle assignment must come from the explicit choice, NOT recency, so
+    // the fresher Close must NOT override the chosen Inner.
+    const { local, remote } = innerVsClose({
+      local: { infoUpdatedAt: NOW - 30 * DAY },
+      remote: { infoUpdatedAt: NOW },
+    });
+
+    const kept = mergeDatabases(local, remote, { [CIRCLE_RESOLUTION_ALL]: 'local' });
+
+    expect(kept.merged.people[0].circle).toBe('inner');
+  });
+
+  it('should carry the chosen Inner verbatim through the desktop\u2019s hydrate + a re-sync (idempotent)', () => {
+    // The desktop adopts the phone\u2019s union byte-for-byte (hydrate, not a re-merge), then a later
+    // re-sync re-merges it. The pinned Inner must survive both hops unchanged.
+    const { local, remote } = innerVsClose();
+
+    const union = mergeDatabases(local, remote, { [CIRCLE_RESOLUTION_ALL]: 'local' }).merged;
+    const resynced = mergeDatabases(union, remote, { [CIRCLE_RESOLUTION_ALL]: 'local' });
+
+    expect(union.people[0].circle).toBe('inner');
+    expect(resynced.merged.people[0].circle).toBe('inner');
+  });
+});
+
 describe('mergeDatabases — touchpoints, circles, settings, convergence', () => {
   it('should union touchpoints and re-point them to the survivor id', () => {
     const local = snapshot({
