@@ -2602,6 +2602,51 @@ export async function bulkAddPeople(
     }
   }
 
+  // Strong-identity index for de-duping device re-imports that arrive under a
+  // DIFFERENT id than the row already holding that identity. After a device sync,
+  // the symmetric merge (`db-merge.ts`) can fold an identity group onto the PEER
+  // device's row, deleting the local `contact_<osId>`. The daily contacts re-sync
+  // then sees the local os id as "missing" (absent from `existingById`) and, keyed
+  // only by primary-key id, would RE-INSERT it as a brand-new intake person —
+  // driving the phantom "N new people" toast and a silent duplicate row on every
+  // re-sync. Resolve those entries to the surviving row by strong identity
+  // (normalized phone / email, via the SAME `identityKeys` the merge relies on;
+  // bare `name:` matches are excluded because names aren't unique). Entries with
+  // no phone AND no email produce no strong key and fall through to the existing
+  // id-only new-insert path (they may be genuinely new).
+  const strongIdentityKeys = (parts: IdentityParts): string[] =>
+    identityKeys(parts).filter((k) => k.startsWith('phone:') || k.startsWith('email:'));
+  // identity key → the strongest existing row carrying it (by `mergeRank`, with a
+  // lowest-id tie-break), so an incoming entry that matches several existing rows
+  // resolves deterministically to ONE survivor and never spawns a duplicate. This
+  // never merges two existing people — it only lets an incoming device entry map
+  // onto a row that already exists.
+  const existingByIdentity = new Map<string, { id: string; rank: number }>();
+  for (const row of database.select().from(schema.people).all()) {
+    const rank = mergeRank(row);
+    for (const key of strongIdentityKeys({
+      name: row.name,
+      phone: row.phone ?? undefined,
+      email: row.email ?? undefined,
+    })) {
+      const cur = existingByIdentity.get(key);
+      if (!cur || rank > cur.rank || (rank === cur.rank && row.id < cur.id)) {
+        existingByIdentity.set(key, { id: row.id, rank });
+      }
+    }
+  }
+  const findIdentityMatch = (parts: IdentityParts): string | undefined => {
+    let best: { id: string; rank: number } | undefined;
+    for (const key of strongIdentityKeys(parts)) {
+      const cand = existingByIdentity.get(key);
+      if (!cand) continue;
+      if (!best || cand.rank > best.rank || (cand.rank === best.rank && cand.id < best.id)) {
+        best = cand;
+      }
+    }
+    return best?.id;
+  };
+
   for (let start = 0; start < entries.length; start += IMPORT_TX_CHUNK) {
     const chunk = entries.slice(start, start + IMPORT_TX_CHUNK);
     // Persist cache/data URIs into the document dir before writing SQLite so
@@ -2636,6 +2681,15 @@ export async function bulkAddPeople(
           const photoUri = photoUris[j];
           const existing = existingById.get(e.id);
           if (!existing) {
+            // The id is new, but the IDENTITY may not be: after a sync merge the
+            // matching row can live under the peer device's id. Resolve to that
+            // survivor by normalized phone/email so we neither re-insert a
+            // duplicate nor count it as a "new" person (a pure post-sync re-sync
+            // then yields res.count === 0 and the toast never fires). No strong
+            // key (no phone and no email) ⇒ falls through to the insert below.
+            if (findIdentityMatch({ name: e.name, phone: e.phone, email })) {
+              continue;
+            }
             // onConflictDoNothing stays as a belt-and-braces guard for a repeated
             // id WITHIN this batch (the preload can't see uncommitted siblings).
             const result = database
