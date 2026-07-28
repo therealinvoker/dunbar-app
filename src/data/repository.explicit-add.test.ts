@@ -609,3 +609,116 @@ describe('bulkAddPeople (automated import still respects tombstones)', () => {
     expect(inserted?.hidden).toBe(0);
   });
 });
+
+describe('bulkAddPeople (strong-identity de-dupe of post-sync re-imports)', () => {
+  const peopleCount = (): number =>
+    mockDrizzle!.select().from(schema.people).all().length;
+
+  it('should NOT re-insert a device contact whose identity already exists under a different id', async () => {
+    // The post-sync shape: the surviving row lives under the PEER device's id.
+    seedPerson({
+      id: 'contact_OS-REMOTE',
+      name: 'Paul Smith',
+      phone: '+12502152668',
+      email: 'paul@example.com',
+    });
+
+    // The daily re-sync re-imports the SAME device contact under this device's
+    // (now-orphaned) local os id.
+    const added = await bulkAddPeople([
+      { id: 'contact_OS-LOCAL', name: 'Paul Smith', phone: '+12502152668', email: 'paul@example.com' },
+    ]);
+
+    // Matched to the survivor by phone/email: nothing added, no new row, so
+    // `res.count === 0` and the "N new people" toast never fires.
+    expect(added).toBe(0);
+    expect(peopleCount()).toBe(1);
+    expect(personById('contact_OS-LOCAL')).toBeUndefined();
+  });
+
+  it('should de-dupe on a phone-only identity match', async () => {
+    seedPerson({ id: 'p_survivor', name: 'Paul Smith', phone: '+12502152668' });
+
+    const added = await bulkAddPeople([
+      // Locally formatted, no country code — same person via last-10-digit key.
+      { id: 'contact_OS-LOCAL', name: 'Paul Smith', phone: '(250) 215-2668' },
+    ]);
+
+    expect(added).toBe(0);
+    expect(peopleCount()).toBe(1);
+  });
+
+  it('should de-dupe on an email-only identity match regardless of case', async () => {
+    seedPerson({ id: 'p_survivor', name: 'Jane Doe', email: 'jane@example.com' });
+
+    const added = await bulkAddPeople([
+      { id: 'contact_OS-LOCAL', name: 'Jane Doe', email: 'JANE@EXAMPLE.com' },
+    ]);
+
+    expect(added).toBe(0);
+    expect(peopleCount()).toBe(1);
+  });
+
+  it('should still import a device contact with a brand-new identity', async () => {
+    seedPerson({ id: 'p_existing', name: 'Paul Smith', phone: '+12502152668' });
+
+    const added = await bulkAddPeople([
+      { id: 'contact_OS-NEW', name: 'Fresh Face', phone: '+16045559999' },
+    ]);
+
+    expect(added).toBe(1);
+    expect(peopleCount()).toBe(2);
+    expect(personById('contact_OS-NEW')?.hidden).toBe(0);
+  });
+
+  it('should fall back to id-based insert for an entry with no phone and no email', async () => {
+    // No strong key at all, so it cannot be resolved to anyone — genuinely new.
+    seedPerson({ id: 'p_existing', name: 'Paul Smith', phone: '+12502152668' });
+
+    const added = await bulkAddPeople([{ id: 'contact_OS-NAMEONLY', name: 'Nameless Nomad' }]);
+
+    expect(added).toBe(1);
+    expect(peopleCount()).toBe(2);
+    expect(personById('contact_OS-NAMEONLY')).toBeDefined();
+  });
+
+  it('should resolve to a single survivor (not a duplicate) when several rows share the identity', async () => {
+    // Two existing rows carry the same identity (e.g. mid-merge state). The
+    // import must map onto ONE of them and never create a third row.
+    seedPerson({ id: 'p_weak', name: 'Paul', phone: '+12502152668' });
+    seedPerson({ id: 'p_strong', name: 'Paul Smith', phone: '+12502152668', email: 'paul@example.com' });
+
+    const added = await bulkAddPeople([
+      { id: 'contact_OS-LOCAL', name: 'Paul Smith', phone: '+12502152668', email: 'paul@example.com' },
+    ]);
+
+    expect(added).toBe(0);
+    expect(peopleCount()).toBe(2);
+    expect(personById('contact_OS-LOCAL')).toBeUndefined();
+  });
+
+  it('should mirror the full sync→re-import journey without recreating the folded row', async () => {
+    // Model the two-device union: this device once had `contact_OS-LOCAL`, but a
+    // sync merge folded the identity onto the peer's `contact_OS-REMOTE` and
+    // deleted the local row. Re-importing the same device contact must not
+    // resurrect it.
+    seedPerson({
+      id: 'contact_OS-REMOTE',
+      name: 'Paul Smith',
+      phone: '+12502152668',
+      email: 'paul@example.com',
+    });
+
+    const first = await bulkAddPeople([
+      { id: 'contact_OS-LOCAL', name: 'Paul Smith', phone: '+12502152668', email: 'paul@example.com' },
+    ]);
+    // A second re-sync (the daily cadence) must also stay a no-op.
+    const second = await bulkAddPeople([
+      { id: 'contact_OS-LOCAL', name: 'Paul Smith', phone: '+12502152668', email: 'paul@example.com' },
+    ]);
+
+    expect(first).toBe(0);
+    expect(second).toBe(0);
+    expect(peopleCount()).toBe(1);
+  });
+});
