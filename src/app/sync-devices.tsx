@@ -62,7 +62,7 @@ export default function SyncDevicesServer() {
             active &&
             setPhase({
               status: 'error',
-              message: 'Combined on the other device, but pulling it back here failed. Try Sync devices again.',
+              message: 'Combined on your other device, but pulling it back here failed. Try Sync devices again.',
             }),
         });
         serverRef.current = handle;

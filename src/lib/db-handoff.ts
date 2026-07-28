@@ -120,7 +120,7 @@ export function readSuppressedIdentitiesJson(): string {
 // ── SYNC DEVICES (non-destructive union) ─────────────────────────────────────
 
 /** User-facing message when neither the QR host nor an mDNS-discovered host could be reached. */
-const SYNC_UNREACHABLE_MESSAGE = 'Couldn’t reach the other device — are both on the same Wi-Fi?';
+const SYNC_UNREACHABLE_MESSAGE = 'Couldn’t reach your other device — are both on the same Wi-Fi?';
 
 /**
  * Thrown by {@link fetchSnapshotOnce} for a NETWORK-level failure (host unreachable / timed out), as
@@ -152,7 +152,7 @@ async function fetchSnapshotOnce(
     clearTimeout(timer);
   }
   if (res.status === 403) throw new Error('That code expired or was already used. Create a new one.');
-  if (!res.ok) throw new Error(`The other device responded ${res.status}.`);
+  if (!res.ok) throw new Error(`Your other device responded ${res.status}.`);
   const text = await res.text();
   try {
     return parseSnapshotPayload(text);
@@ -415,12 +415,12 @@ export async function fetchFullDbBytes(
   try {
     res = await fetch(url, { signal: controller.signal, headers: { Accept: 'application/octet-stream' } });
   } catch {
-    throw new Error('Couldn’t reach the other device — are both on the same Wi-Fi?');
+    throw new Error('Couldn’t reach your other device — are both on the same Wi-Fi?');
   } finally {
     clearTimeout(timer);
   }
   if (res.status === 403) throw new Error('That code expired or was already used. Create a new one.');
-  if (!res.ok) throw new Error(`The other device responded ${res.status}.`);
+  if (!res.ok) throw new Error(`Your other device responded ${res.status}.`);
   const bytes = new Uint8Array(await res.arrayBuffer());
   if (!looksLikeSqlite(bytes)) throw new Error('That response wasn’t a Dunbar database.');
   return bytes;

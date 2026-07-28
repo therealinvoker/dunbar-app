@@ -86,9 +86,9 @@ export function CircleConflictResolver({
         <Pressable
           onPress={() => pickAll('remote')}
           accessibilityRole="button"
-          accessibilityLabel="Use the other device for everyone"
+          accessibilityLabel="Use your other device for everyone"
           style={styles.bulkBtn}>
-          <Body style={styles.bulkText}>Use other device for all</Body>
+          <Body style={styles.bulkText}>Use your other device for all</Body>
         </Pressable>
       </View>
 
@@ -107,7 +107,7 @@ export function CircleConflictResolver({
                   onPress={() => pick(c.key, 'local')}
                 />
                 <SideOption
-                  label="Other device"
+                  label="Your other device"
                   circleLabel={labelFor(c.remoteCircle)}
                   locked={c.locked === 'remote' || c.locked === 'both'}
                   selected={chosen === 'remote'}

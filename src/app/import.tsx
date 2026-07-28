@@ -410,7 +410,7 @@ export default function ImportFromMac() {
             </Display>
             <Body style={styles.body}>
               This ERASES the contacts, circles, notes, and touchpoints on this phone and replaces them
-              with the other device&apos;s database. There&apos;s no undo. To just add people from a
+              with your other device&apos;s database. There&apos;s no undo. To just add people from a
               source, use a regular import instead.
             </Body>
           </View>
@@ -440,7 +440,7 @@ export default function ImportFromMac() {
                 {mode === 'fulldb'
                   ? 'Pulling the full Dunbar database over your Wi-Fi and reloading — this replaces the data on this device.'
                   : isSync
-                    ? 'Pulling the other device over your Wi-Fi and combining both — nothing is deleted or duplicated.'
+                    ? 'Pulling your other device over Wi-Fi and combining both — nothing is deleted or duplicated.'
                     : 'Connecting to the helper on your Wi-Fi and reading your Messages export…'}
               </Body>
             </View>

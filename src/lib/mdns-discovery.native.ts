@@ -12,7 +12,7 @@ import {
  *
  * WHY: the QR/deep-link bakes in a single host chosen by the Mac's `detectLanIPv4()` (the FIRST
  * non-internal IPv4), which can be a VPN/Docker/`utun` address the phone can't route to — the cause of
- * the "Couldn't reach the other device" failure. When the direct pull to the QR host fails, the phone
+ * the "Couldn't reach your other device" failure. When the direct pull to the QR host fails, the phone
  * browses for the Mac's `_dunbarsync._tcp` service and resolves its REAL address + port for THIS
  * session (matched by the one-time token in the TXT record), then retries the pull against it.
  *
