@@ -67,6 +67,11 @@ export function createSchema(): void {
   ensureColumn('people', 'email', 'TEXT');
   ensureColumn('people', 'phone', 'TEXT');
   ensureColumn('people', 'photo_uri', 'TEXT');
+  // Inline photo thumbnail (nullable). Older installs get the column added here
+  // and stay NULL until the thumbnail backfill fills them in a few rows at a
+  // time; nothing is generated eagerly, so adding it costs an existing install
+  // nothing at launch.
+  ensureColumn('people', 'photo_thumb', 'TEXT');
   ensureColumn('people', 'email_count', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn('people', 'message_count', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn('people', 'in_contacts', 'INTEGER NOT NULL DEFAULT 0');

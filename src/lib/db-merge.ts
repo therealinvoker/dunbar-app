@@ -255,6 +255,14 @@ function mergeGroupFields(
 
     // Union/fill single-valued contact fields; when both differ, keep the fresher side's value.
     out.photoUri = mergeScalar(out, row, 'photoUri');
+    // The inline thumbnail follows the same rule, which happens to be exactly what this derived field
+    // wants: PRESENT BEATS ABSENT on either side. Unlike a photo or a note it carries no user intent —
+    // both devices derive it from the same picture, so the sides aren't really in conflict; one has
+    // simply computed it and the other hasn't. Taking the present one is the whole point of the
+    // feature: a desktop, which holds no image files and can't encode one, receives working avatars
+    // from the phone. `mergeScalar` also treats the empty-string "couldn't encode" marker as absent,
+    // so a real thumbnail always wins over a device's failed attempt.
+    out.photoThumb = mergeScalar(out, row, 'photoThumb');
     out.email = mergeScalar(out, row, 'email');
     out.phone = mergeScalar(out, row, 'phone');
     out.mailingAddress = mergeScalar(out, row, 'mailingAddress');
@@ -292,7 +300,7 @@ function mergeGroupFields(
 function mergeScalar(
   out: PersonRow,
   row: PersonRow,
-  field: 'photoUri' | 'email' | 'phone' | 'mailingAddress',
+  field: 'photoUri' | 'photoThumb' | 'email' | 'phone' | 'mailingAddress',
 ): string | null {
   const a = out[field];
   const b = row[field];

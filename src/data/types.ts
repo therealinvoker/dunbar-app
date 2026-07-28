@@ -89,8 +89,24 @@ export type Person = {
   /** contact details used to launch the dialer / Messages / Mail, when known */
   phone?: string;
   email?: string;
-  /** local uri of the contact's assigned photo, when available */
+  /**
+   * The photo to DISPLAY, already resolved to the best available source: the
+   * inline `data:` thumbnail when the row has one, otherwise the stored
+   * reference to the on-disk original. Every avatar/list/card renders this, so
+   * a synced device — which received the database but none of the image files —
+   * still shows real photos.
+   *
+   * @see photoFullUri for the full-size original behind the enlarged viewer.
+   */
   photoUri?: string;
+  /**
+   * The full-size original as stored on the row (a `contact-avatars/…` reference
+   * to this device's document directory, or an inline `data:` uri). Present only
+   * for the enlarged/detail viewer, which wants real resolution rather than the
+   * 96px thumbnail. Resolves to nothing on web/desktop when it names a file, so
+   * that viewer must fall back to {@link photoUri}.
+   */
+  photoFullUri?: string;
   /** how many days since last contact */
   lastContactDays: number;
   /**

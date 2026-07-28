@@ -119,6 +119,75 @@ describe('NORMALIZE_AVATAR_PATHS_SQL — people.photo_uri', () => {
   });
 });
 
+describe('thumbnail backfill candidates — SQLite semantics', () => {
+  // Mirrors the predicate in `listThumbnailBackfillCandidates`. The backfill has
+  // no separate checkpoint: this query IS its cursor, so which rows SQLite
+  // includes is the whole resumability and don't-retry-forever contract.
+  const CANDIDATES_SQL = `SELECT id FROM people
+     WHERE photo_thumb IS NULL
+       AND photo_uri IS NOT NULL AND photo_uri != ''
+       AND photo_uri NOT LIKE 'data:%'
+       AND photo_uri NOT LIKE 'http%'
+     ORDER BY id LIMIT ?`;
+
+  function addPersonWithThumb(id: string, photoUri: string | null, thumb: string | null): void {
+    addPerson(id, photoUri);
+    client.runSync('UPDATE people SET photo_thumb = ? WHERE id = ?', [thumb, id]);
+  }
+
+  function candidates(limit = 100): string[] {
+    return client.getAllSync<{ id: string }>(CANDIDATES_SQL, [limit]).map((r) => r.id);
+  }
+
+  it('should offer the column to installs created before it existed', () => {
+    // The DDL is what a fresh install gets; `ensureColumn` covers upgrades.
+    addPersonWithThumb('p1', 'contact-avatars/a.png', null);
+
+    const pending = candidates();
+
+    expect(pending).toEqual(['p1']);
+  });
+
+  it('should skip a row whose thumbnail has already been generated', () => {
+    addPersonWithThumb('done', 'contact-avatars/a.png', 'data:image/jpeg;base64,AAAA');
+
+    const pending = candidates();
+
+    expect(pending).toEqual([]);
+  });
+
+  it('should skip a row marked as permanently unencodable', () => {
+    addPersonWithThumb('failed', 'contact-avatars/gone.png', '');
+
+    const pending = candidates();
+
+    // The empty marker is what stops a deleted or corrupt photo from being
+    // retried on every single launch. SQLite must not confuse it with NULL.
+    expect(pending).toEqual([]);
+  });
+
+  it('should skip photos that are already inline or still remote', () => {
+    addPersonWithThumb('inline', 'data:image/jpeg;base64,AAAA', null);
+    addPersonWithThumb('remote', 'https://cdn.example/a.png', null);
+    addPersonWithThumb('none', null, null);
+    addPersonWithThumb('blank', '', null);
+
+    const pending = candidates();
+
+    // An inline photo already syncs as-is; a remote one is localized first by
+    // `localizeRemoteContactPhotos` and becomes a candidate on a later pass.
+    expect(pending).toEqual([]);
+  });
+
+  it('should hand back no more than one chunk of a large address book', () => {
+    for (let i = 0; i < 50; i++) addPersonWithThumb(`p${i}`, `contact-avatars/p${i}.png`, null);
+
+    const pending = candidates(12);
+
+    expect(pending).toHaveLength(12);
+  });
+});
+
 describe('NORMALIZE_AVATAR_PATHS_SQL — the user profile photo in settings', () => {
   it('should rewrite the stored profile image and leave other settings alone', () => {
     client.runSync('INSERT INTO settings (key, value) VALUES (?, ?)', [

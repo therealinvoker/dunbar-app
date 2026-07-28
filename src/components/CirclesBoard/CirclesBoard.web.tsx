@@ -906,10 +906,13 @@ function BoardCard({
   onOpenMenu: (x: number, y: number) => void;
 }) {
   const name = displayName(person.name);
-  // Only a browser-loadable source survives resolution here: the avatar files
-  // themselves live in the phone's document directory and are NOT copied by the
-  // device sync, so handing their path to an <img> would only make Electron log
-  // "Not allowed to load local resource" once per contact. Initials instead.
+  // `person.photoUri` is already the best available source — the inline `data:`
+  // thumbnail when the row has one, which is what makes real photos show up
+  // here after a sync. Resolution then drops anything a browser can't load:
+  // the full-size avatar FILES live in the phone's document directory and are
+  // not copied by the sync, so handing one of those paths to an <img> would
+  // only make Electron log "Not allowed to load local resource" once per
+  // contact. Those people fall back to initials.
   const photoUri = resolveStoredPhotoUri(person.photoUri);
   // Overdue-rhythm signal: when the person is past their circle's cadence
   // interval (reusing the SAME `isPersonOverdue` the native card + rhythm engine

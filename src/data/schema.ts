@@ -14,6 +14,19 @@ export const people = sqliteTable('people', {
   phone: text('phone'),
   /** local uri of the contact's assigned photo, when available */
   photoUri: text('photo_uri'),
+  /**
+   * Small inline `data:image/jpeg;base64,…` thumbnail (~96px) of the same photo.
+   * Unlike `photoUri` — which usually names a file in this device's document
+   * directory — this travels INSIDE the database, so a device that receives a
+   * sync shows real photos instead of initials. It's what renders in every
+   * avatar/list/card context; `photoUri` remains the full-size original behind
+   * the enlarged viewer on native.
+   *
+   * NULL = not generated yet (the backfill will pick the row up). Empty string =
+   * generation was attempted and can't succeed (missing or undecodable file), so
+   * the row is not retried forever. Readers treat both as "no thumbnail".
+   */
+  photoThumb: text('photo_thumb'),
   /** legacy email-frequency signal — retained for back-compat, no longer populated */
   emailCount: integer('email_count').notNull().default(0),
   /** total messages exchanged over the lookback window (companion export signal) */

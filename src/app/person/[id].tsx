@@ -250,9 +250,18 @@ export default function PersonDetail() {
     if (parsed) void setBirthday(person.id, parsed);
   };
 
-  // The photo shown in the header + enlarged viewer: an in-session pick wins
-  // over the stored value so a just-changed photo shows without a reload.
+  // The photo shown in the header avatar: an in-session pick wins over the
+  // stored value so a just-changed photo shows without a reload. `photoUri` is
+  // already the best small source (inline thumbnail, else the on-disk file).
   const displayedPhoto = photoOverride ?? person.photoUri;
+
+  // The enlarged viewer is the one place that wants real resolution, so it
+  // prefers the full-size original over the 96px thumbnail. That file exists
+  // only on the device that imported it — on a synced desktop it resolves to
+  // nothing — so fall back to the thumbnail, which at least shows the person
+  // rather than initials.
+  const enlargedPhoto =
+    normalizePhotoUri(photoOverride ?? person.photoFullUri) ?? normalizePhotoUri(displayedPhoto);
 
   // "Change photo" reuses the app's existing photo flow: the same
   // `ImagePicker.launchImageLibraryAsync` pick used by the message composers,
@@ -285,9 +294,9 @@ export default function PersonDetail() {
   // on native and web.
   const photoViewerInner = (
     <>
-      {displayedPhoto ? (
+      {enlargedPhoto ? (
         <Image
-          source={{ uri: normalizePhotoUri(displayedPhoto) }}
+          source={{ uri: enlargedPhoto }}
           style={styles.photoViewerImage}
           resizeMode="contain"
           accessibilityIgnoresInvertColors

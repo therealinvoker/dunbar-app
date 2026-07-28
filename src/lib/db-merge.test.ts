@@ -34,6 +34,7 @@ function person(over: Partial<PersonRow> = {}): PersonRow {
     email: null,
     phone: null,
     photoUri: null,
+    photoThumb: null,
     emailCount: 0,
     messageCount: 0,
     inContacts: 0,
@@ -236,6 +237,63 @@ describe('mergeDatabases — field merge precedence', () => {
     expect(merged.messageCount).toBe(9);
     expect(merged.phone).toBe('+15551230000');
     expect(merged.mailingAddress).toBe('1 Main St');
+  });
+
+  describe('inline photo thumbnail', () => {
+    const THUMB = 'data:image/jpeg;base64,AAAA';
+
+    it('should take a thumbnail the remote side has and the local side lacks', () => {
+      const local = snapshot({ people: [person({ id: 'a', email: 'a@x.com', photoThumb: null })] });
+      const remote = snapshot({ people: [person({ id: 'a', email: 'a@x.com', photoThumb: THUMB })] });
+
+      const merged = mergeDatabases(local, remote).merged.people[0];
+
+      // The whole point: a desktop holds no image files and can't encode one,
+      // so it has to be able to inherit the phone's thumbnail.
+      expect(merged.photoThumb).toBe(THUMB);
+    });
+
+    it('should keep a thumbnail the local side has and the remote side lacks', () => {
+      const local = snapshot({ people: [person({ id: 'a', email: 'a@x.com', photoThumb: THUMB })] });
+      const remote = snapshot({ people: [person({ id: 'a', email: 'a@x.com', photoThumb: null })] });
+
+      const merged = mergeDatabases(local, remote).merged.people[0];
+
+      // Present beats absent on EITHER side — unlike a note or a photo choice,
+      // a derived thumbnail carries no user intent for recency to arbitrate.
+      expect(merged.photoThumb).toBe(THUMB);
+    });
+
+    it('should let a real thumbnail beat the other device\u2019s failed attempt', () => {
+      const local = snapshot({ people: [person({ id: 'a', email: 'a@x.com', photoThumb: '' })] });
+      const remote = snapshot({ people: [person({ id: 'a', email: 'a@x.com', photoThumb: THUMB })] });
+
+      const merged = mergeDatabases(local, remote).merged.people[0];
+
+      expect(merged.photoThumb).toBe(THUMB);
+    });
+
+    it('should leave both sides without a thumbnail alone', () => {
+      const local = snapshot({ people: [person({ id: 'a', email: 'a@x.com', photoThumb: null })] });
+      const remote = snapshot({ people: [person({ id: 'a', email: 'a@x.com', photoThumb: null })] });
+
+      const merged = mergeDatabases(local, remote).merged.people[0];
+
+      expect(merged.photoThumb).toBeNull();
+    });
+
+    it('should keep the fresher thumbnail when both sides encoded one', () => {
+      const local = snapshot({
+        people: [person({ id: 'a', email: 'a@x.com', photoThumb: 'data:old', infoUpdatedAt: NOW - 5 * DAY })],
+      });
+      const remote = snapshot({
+        people: [person({ id: 'a', email: 'a@x.com', photoThumb: 'data:new', infoUpdatedAt: NOW })],
+      });
+
+      const merged = mergeDatabases(local, remote).merged.people[0];
+
+      expect(merged.photoThumb).toBe('data:new');
+    });
   });
 
   it('should keep the newest REAL contact anchor and never demote real to placeholder', () => {
