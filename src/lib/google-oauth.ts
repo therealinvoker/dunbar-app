@@ -23,12 +23,11 @@ export type GoogleClient = {
 /**
  * Calendar connector — requests read-only Calendar access only.
  *
- * TODO: create a dedicated "Dunbar Calendar" iOS OAuth client in Google Cloud
- * Console (authorized for calendar.readonly only) and paste its id + reversed id
- * below, then add the reversed id to ios.infoPlist.CFBundleURLTypes in app.json.
- * Until then we reuse the existing client (which already has both scopes
- * registered) but request *only* the calendar scope, so the consent screen still
- * shows calendar access alone and no app.json change is needed yet.
+ * This client is registered in Google Cloud Console for a single scope,
+ * `calendar.readonly`, which is also the only scope requested at runtime
+ * (`GOOGLE_CALENDAR_SCOPES`). The consent screen therefore shows read-only
+ * Calendar access alone, and the Console verification submission matches the
+ * scope the app actually requests.
  */
 export const GOOGLE_CALENDAR_CLIENT: GoogleClient = {
   clientId: GOOGLE_IOS_CLIENT_ID,

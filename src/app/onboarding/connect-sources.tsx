@@ -34,7 +34,7 @@ import {
 } from '@/lib/calendar-accounts';
 import { startCalendarImport, useCalendarSync } from '@/lib/calendar-sync';
 import { notifyImportComplete } from '@/lib/circle-resort';
-import { GOOGLE_CALENDAR_CLIENT, GOOGLE_DISCOVERY } from '@/lib/gmail';
+import { GOOGLE_CALENDAR_CLIENT, GOOGLE_DISCOVERY } from '@/lib/google-oauth';
 import { importGoogleCalendar } from '@/lib/google-calendar';
 import { importFromFile } from '@/lib/import-file';
 import { recordInterest } from '@/lib/interest';

@@ -60,7 +60,7 @@ jest.mock('@/lib/calendar-sync', () => ({
   startCalendarImport: (...args: unknown[]) => mockStartCalendarImport(...args),
 }));
 jest.mock('@/lib/google-calendar', () => ({ importGoogleCalendar: jest.fn() }));
-jest.mock('@/lib/gmail', () => ({
+jest.mock('@/lib/google-oauth', () => ({
   GOOGLE_CALENDAR_CLIENT: { clientId: 'cid', reversedClientId: 'rid', scopes: ['s'] },
   GOOGLE_DISCOVERY: {},
 }));
