@@ -93,6 +93,43 @@ describe('startFullDbServer (native)', () => {
     expect(res.destroyed).toBe(true);
   });
 
+  it('serves GET /db.sqlite from a LIVE per-request read, not a value frozen at server start', async () => {
+    // Regression guard for the phone→desktop "new contact never arrives" bug: the served DB body must
+    // reflect the DB at REQUEST time (post-merge), not a snapshot captured when the server started.
+    let version = 0;
+    await startFullDbServer({
+      // A different byte on each call — the merge/convergence writes land AFTER the server starts, so a
+      // capture-once server would keep serving the first value and a converging peer would miss them.
+      getBytes: () => new Uint8Array([++version]),
+      getSnapshotJson: () => '{"v":1,"people":[]}',
+      token: 'secret',
+      host: '192.168.1.50',
+    });
+
+    const first = request('GET /db.sqlite?token=secret HTTP/1.1\r\nHost: x\r\n\r\n');
+    const second = request('GET /db.sqlite?token=secret HTTP/1.1\r\nHost: x\r\n\r\n');
+
+    expect(first.head).toContain('200');
+    expect(first.body).toBe('\u0001');
+    expect(second.body).toBe('\u0002');
+  });
+
+  it('answers GET /db.sqlite with 500 when the live read throws (no frozen fallback)', async () => {
+    await startFullDbServer({
+      getBytes: () => {
+        throw new Error('snapshot failed');
+      },
+      getSnapshotJson: () => '{"v":1,"people":[]}',
+      token: 'secret',
+      host: '192.168.1.50',
+    });
+
+    const res = request('GET /db.sqlite?token=secret HTTP/1.1\r\nHost: x\r\n\r\n');
+
+    expect(res.head).toContain('500');
+    expect(res.destroyed).toBe(true);
+  });
+
   it('acks GET /sync-converge and fires onConverge with the merger coords', async () => {
     const merger: ConvergeArg[] = [];
     await startFullDbServer({

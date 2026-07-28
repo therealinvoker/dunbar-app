@@ -346,8 +346,14 @@ export async function requestPeerConverge(
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(url, { signal: controller.signal, headers: { Accept: 'application/json' } });
+    // Surface a non-2xx converge ack so a "combined here but not there" outcome isn't invisible. The
+    // caller still degrades gracefully (guides the user to finish on the peer) — this is just a log.
+    if (!res.ok) console.warn('[sync] peer converge returned non-OK', res.status);
     return res.ok;
-  } catch {
+  } catch (err) {
+    // Never throw (a converge hiccup must not undo the already-applied local union), but DON'T stay
+    // silent: log so a genuinely failed return hop is diagnosable instead of vanishing.
+    console.warn('[sync] peer converge request failed', err);
     return false;
   } finally {
     clearTimeout(timer);

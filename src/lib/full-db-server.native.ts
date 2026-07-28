@@ -48,8 +48,12 @@ export async function resolveLanHost(): Promise<string | null> {
  * {@link planLanResponse}, writes the response, and closes. Resolves once listening with the
  * host/port/token and the `dunbar://…&mode=fulldb` deep link to encode into a QR.
  *
- * The full-DB body is captured once at start (a consistent snapshot); the suppressed list is read
- * live per request so it always reflects the latest deletions.
+ * Every body — the full DB, the suppressed list, AND the JSON snapshot — is read LIVE per request
+ * (never captured once at start). This is what keeps device-to-device convergence correct: a peer
+ * that pulls `/db.sqlite` (or the snapshot) AFTER this device applied its own merge must receive the
+ * POST-merge union, not a frozen pre-merge image. Freezing the DB body at server start was the
+ * phone→desktop "new contact never arrives" bug — the desktop hydrated a stale snapshot taken before
+ * the merge, so its people count stayed flat.
  */
 export async function startFullDbServer(opts: {
   getBytes: () => Uint8Array;
@@ -72,7 +76,6 @@ export async function startFullDbServer(opts: {
 }): Promise<FullDbServerHandle> {
   const token = opts.token ?? generateToken();
   const host = opts.host ?? (await resolveLanHost());
-  const body = opts.getBytes();
   const buildDeepLink =
     opts.deepLinkMode === 'syncdevices' ? buildSyncDevicesDeepLink : buildFullDbDeepLink;
 
@@ -86,6 +89,16 @@ export async function startFullDbServer(opts: {
       if (!raw.includes('\r\n\r\n') && !raw.includes('\n\n')) return;
       const plan = planLanResponse(raw, token);
       if (plan.kind === 'fulldb') {
+        // Read the DB bytes LIVE per request (a fresh consistent snapshot), never a value frozen at
+        // server start — so a peer converging AFTER this device merged pulls the post-merge union.
+        let body: Uint8Array;
+        try {
+          body = opts.getBytes();
+        } catch {
+          socket.write(buildHttpResponseHead(500, 0));
+          socket.destroy();
+          return;
+        }
         socket.write(buildHttpResponseHead(200, body.length));
         socket.write(body);
       } else if (plan.kind === 'suppressed') {

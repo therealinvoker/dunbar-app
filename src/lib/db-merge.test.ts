@@ -129,6 +129,26 @@ describe('mergeDatabases — union & dedupe', () => {
     expect(result.stats.peopleDeduped).toBe(0);
   });
 
+  it('should carry a manually-added local-only contact into the union so it reaches the peer', () => {
+    // Regression for phone→desktop sync: a contact just added on the phone (source manual, no
+    // phone/email, a `manual_…` id) must appear in the merged union the peer pulls — otherwise the
+    // desktop hydrates a DB missing it and its people count stays flat.
+    const local = snapshot({
+      people: [
+        person({ id: 'seed', email: 'seed@x.com' }),
+        person({ id: 'manual_1700_abc', name: 'Phone Newbie', source: 'manual', email: null, phone: null }),
+      ],
+    });
+    const remote = snapshot({ people: [person({ id: 'seed', email: 'seed@x.com' })] });
+
+    const result = mergeDatabases(local, remote);
+
+    const ids = result.merged.people.map((p) => p.id).sort();
+
+    expect(ids).toContain('manual_1700_abc');
+    expect(result.merged.people).toHaveLength(2);
+  });
+
   it('should count only REMOTE-only people as imported (not local-only) for the summary', () => {
     // a = both sides (enriched), b = local-only (already here), c & d = remote-only (new imports).
     const local = snapshot({
