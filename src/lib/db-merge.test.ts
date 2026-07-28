@@ -60,6 +60,8 @@ function person(over: Partial<PersonRow> = {}): PersonRow {
     infoUpdatedAt: null,
     addedLat: null,
     addedLng: null,
+    demotedLastContactAt: null,
+    demotedAnchorPhaseZero: null,
     ...over,
   };
 }
@@ -76,6 +78,7 @@ function touchpoint(over: Partial<TouchpointRow> = {}): TouchpointRow {
     location: null,
     title: null,
     description: null,
+    demotedAt: null,
     ...over,
   };
 }
@@ -580,5 +583,118 @@ describe('mergeDatabases — touchpoints, circles, settings, convergence', () =>
 
     expect(sortIds(again.merged)).toEqual(sortIds(ab.merged));
     expect(again.conflicts).toHaveLength(0);
+  });
+});
+
+describe('mergeDatabases — demoted anchors and tombstoned touchpoints', () => {
+  const REAL_DATE = NOW - 200 * DAY;
+  /** A device that has run the demote: placeholder anchor, real date stashed aside. */
+  const demoted = (over: Partial<PersonRow> = {}) =>
+    person({
+      id: 'a',
+      email: 'a@x.com',
+      lastContactAt: NOW - 400 * DAY,
+      createdAt: NOW - 400 * DAY,
+      contactAnchorReal: 0,
+      anchorPhaseZero: 0,
+      demotedLastContactAt: REAL_DATE,
+      demotedAnchorPhaseZero: 1,
+      ...over,
+    });
+
+  it('should carry the stashed real date over from whichever device holds it', () => {
+    // The desktop already ran the destructive build, so it has nothing stashed; the phone is the only
+    // place the real date still exists. The survivor spread must not drop it.
+    const destroyed = snapshot({ people: [person({ id: 'a', email: 'a@x.com', contactAnchorReal: 0 })] });
+    const preserved = snapshot({ people: [demoted()] });
+
+    const result = mergeDatabases(destroyed, preserved);
+    const { demotedLastContactAt, demotedAnchorPhaseZero } = result.merged.people[0];
+
+    expect(demotedLastContactAt).toBe(REAL_DATE);
+    expect(demotedAnchorPhaseZero).toBe(1);
+  });
+
+  it('should keep the stash whichever way round the two devices sync', () => {
+    const destroyed = snapshot({ people: [person({ id: 'a', email: 'a@x.com', contactAnchorReal: 0 })] });
+    const preserved = snapshot({ people: [demoted()] });
+
+    const forward = mergeDatabases(destroyed, preserved);
+    const backward = mergeDatabases(preserved, destroyed);
+
+    expect(forward.merged.people[0].demotedLastContactAt).toBe(REAL_DATE);
+    expect(backward.merged.people[0].demotedLastContactAt).toBe(REAL_DATE);
+  });
+
+  it('should keep the newer stashed date when both devices have one', () => {
+    const older = snapshot({ people: [demoted({ demotedLastContactAt: REAL_DATE - 50 * DAY })] });
+    const newer = snapshot({ people: [demoted({ demotedLastContactAt: REAL_DATE })] });
+
+    const result = mergeDatabases(older, newer);
+    const { demotedLastContactAt } = result.merged.people[0];
+
+    expect(demotedLastContactAt).toBe(REAL_DATE);
+  });
+
+  it('should tolerate a peer on a build that predates the demote columns', () => {
+    // A snapshot from an older build simply has no such keys on the wire.
+    const { demotedLastContactAt: _d, demotedAnchorPhaseZero: _p, ...legacyRow } = person({
+      id: 'a',
+      email: 'a@x.com',
+    });
+    const legacy = snapshot({ people: [legacyRow as PersonRow] });
+    const current = snapshot({ people: [demoted()] });
+
+    const result = mergeDatabases(legacy, current);
+    const { demotedLastContactAt } = result.merged.people[0];
+
+    expect(demotedLastContactAt).toBe(REAL_DATE);
+  });
+
+  it('should keep a tombstone that either device set, so neither resurrects the row', () => {
+    // The old code DELETED the row here, the union pulled it back from the peer, and the next launch
+    // deleted it again — the oscillation this whole change exists to stop.
+    const tombstoned = snapshot({ touchpoints: [touchpoint({ id: 'import_a', demotedAt: NOW })] });
+    const live = snapshot({ touchpoints: [touchpoint({ id: 'import_a', demotedAt: null })] });
+
+    const forward = mergeDatabases(tombstoned, live);
+    const backward = mergeDatabases(live, tombstoned);
+
+    expect(forward.merged.touchpoints[0].demotedAt).toBe(NOW);
+    expect(backward.merged.touchpoints[0].demotedAt).toBe(NOW);
+  });
+
+  it('should settle on the EARLIEST tombstone stamp so both devices compute the same row', () => {
+    const earlier = snapshot({ touchpoints: [touchpoint({ id: 'import_a', demotedAt: NOW - DAY })] });
+    const later = snapshot({ touchpoints: [touchpoint({ id: 'import_a', demotedAt: NOW })] });
+
+    const forward = mergeDatabases(earlier, later);
+    const backward = mergeDatabases(later, earlier);
+
+    expect(forward.merged.touchpoints[0].demotedAt).toBe(NOW - DAY);
+    expect(backward.merged.touchpoints[0].demotedAt).toBe(NOW - DAY);
+  });
+
+  it('should hold the touchpoint count steady across repeated syncs', () => {
+    const tombstoned = snapshot({ touchpoints: [touchpoint({ id: 'import_a', demotedAt: NOW })] });
+    const live = snapshot({ touchpoints: [touchpoint({ id: 'import_a', demotedAt: null })] });
+
+    const first = mergeDatabases(tombstoned, live);
+    const second = mergeDatabases(first.merged, live);
+    const third = mergeDatabases(second.merged, first.merged);
+
+    expect(first.stats.touchpointsMerged).toBe(1);
+    expect(second.stats.touchpointsMerged).toBe(1);
+    expect(third.stats.touchpointsMerged).toBe(1);
+  });
+
+  it('should leave an ordinary touchpoint un-tombstoned', () => {
+    const local = snapshot({ touchpoints: [touchpoint({ id: 't1' })] });
+    const remote = snapshot({ touchpoints: [touchpoint({ id: 't2' })] });
+
+    const result = mergeDatabases(local, remote);
+    const stamps = result.merged.touchpoints.map((t) => t.demotedAt);
+
+    expect(stamps).toEqual([null, null]);
   });
 });

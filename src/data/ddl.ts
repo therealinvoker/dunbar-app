@@ -3,6 +3,31 @@
  * desktop/web synchronous sql.js adapter run byte-for-byte identical `CREATE TABLE` statements.
  * `createSchema()` in `db.ts` applies this plus the additive `ensureColumn` migrations.
  */
+
+/** The two sync methods `addColumnIfMissing` needs — satisfied by expo-sqlite AND the sql.js client. */
+export type SchemaExecutor = {
+  getAllSync<T>(sql: string): T[];
+  execSync(sql: string): void;
+};
+
+/**
+ * The guarded `ALTER TABLE … ADD COLUMN`, extracted here (rather than left inline in `db.ts`) so it
+ * can be exercised against a REAL SQLite engine in a test — `db.ts` opens a database at import time,
+ * so a test can't import it. `createSchema()`'s `ensureColumn` is a thin wrapper over this.
+ *
+ * Idempotent by the `PRAGMA table_info` probe: adding a column that already exists is a no-op, so
+ * repeated launches never re-run the ALTER (which SQLite would reject) and never touch row data.
+ */
+export function addColumnIfMissing(
+  exec: SchemaExecutor,
+  table: string,
+  column: string,
+  decl: string,
+): void {
+  const cols = exec.getAllSync<{ name: string }>(`PRAGMA table_info(${table})`);
+  if (cols.some((c) => c.name === column)) return;
+  exec.execSync(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`);
+}
 export const DDL = `
 CREATE TABLE IF NOT EXISTS people (
   id TEXT PRIMARY KEY NOT NULL,
@@ -38,7 +63,9 @@ CREATE TABLE IF NOT EXISTS people (
   entered_new_at INTEGER,
   info_updated_at INTEGER,
   added_lat REAL,
-  added_lng REAL
+  added_lng REAL,
+  demoted_last_contact_at INTEGER,
+  demoted_anchor_phase_zero INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS suppressed_identities (
@@ -57,7 +84,8 @@ CREATE TABLE IF NOT EXISTS touchpoints (
   source TEXT NOT NULL DEFAULT 'manual',
   location TEXT,
   title TEXT,
-  description TEXT
+  description TEXT,
+  demoted_at INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS touchpoints_person_idx ON touchpoints (person_id);

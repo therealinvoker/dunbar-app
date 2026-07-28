@@ -252,6 +252,21 @@ function mergeGroupFields(
     out.contactAnchorReal = anchor.contactAnchorReal;
     out.anchorPhaseZero = anchor.anchorPhaseZero;
 
+    // The anchor a demote stashed aside (see `demoteContactAnchors`). The survivor spread above would
+    // silently drop it whenever the OTHER side is the one holding it — which is exactly the case that
+    // matters, since the device that has already run the destructive build has nothing stashed and the
+    // one that hasn't is the only place the real date still exists. Keep the newest stashed date and
+    // OR the phase flag, mirroring `mergeContactAnchor`, so `restoreDemotedContactAnchors` can still
+    // undo the demote after a sync. (`?? null` tolerates a peer on a build predating these columns.)
+    out.demotedLastContactAt = maxNullable(
+      out.demotedLastContactAt ?? null,
+      row.demotedLastContactAt ?? null,
+    );
+    out.demotedAnchorPhaseZero = maxNullable(
+      out.demotedAnchorPhaseZero ?? null,
+      row.demotedAnchorPhaseZero ?? null,
+    );
+
     out.inContacts = out.inContacts || row.inContacts ? 1 : 0;
     out.circleLocked = out.circleLocked || row.circleLocked ? 1 : 0;
     // Suppression is applied AFTER the merge from the unioned list; still, never let a merge RESURFACE
@@ -436,6 +451,14 @@ function mergeSuppressed(
 /**
  * Union touchpoints by id, re-pointing each to its person's survivor id so a merged-away duplicate's
  * history follows the survivor. `idRemap` maps every source person id → the survivor id it merged into.
+ *
+ * A demote tombstone (`demotedAt`) is STICKY and resolved to the EARLIEST stamp on either side. That
+ * has to be symmetric, because both devices run this merge independently and only converge if they
+ * compute the same row — and `min` is. Sticky-rather-than-live is what stops the churn that made this
+ * worth fixing: the old code DELETED these rows, the union then resurrected them from the peer, and
+ * the next launch deleted them again, so the desktop's touchpoint count oscillated by ~645 every sync
+ * and the summary reported them all as "new". Nothing is lost by keeping the tombstone — the row is
+ * still there, and `restoreDemotedContactAnchors` lifts it.
  */
 function mergeTouchpoints(
   a: TouchpointRow[],
@@ -446,11 +469,21 @@ function mergeTouchpoints(
   for (const tp of [...a, ...b]) {
     const personId = idRemap.get(tp.personId) ?? tp.personId;
     const existing = byId.get(tp.id);
-    if (!existing) byId.set(tp.id, { ...tp, personId });
-    // On an id collision keep the earlier-seen row but ensure the survivor person id.
-    else existing.personId = personId;
+    if (!existing) byId.set(tp.id, { ...tp, personId, demotedAt: tp.demotedAt ?? null });
+    // On an id collision keep the earlier-seen row but ensure the survivor person id + tombstone.
+    else {
+      existing.personId = personId;
+      existing.demotedAt = minNullable(existing.demotedAt, tp.demotedAt ?? null);
+    }
   }
   return [...byId.values()];
+}
+
+/** Earliest of two nullable stamps, treating null as "absent" rather than as a value. */
+function minNullable(a: number | null, b: number | null): number | null {
+  if (a == null) return b;
+  if (b == null) return a;
+  return Math.min(a, b);
 }
 
 /** Union rows keyed by a string column, preferring the LOCAL side on a key collision. */

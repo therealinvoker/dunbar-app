@@ -517,6 +517,8 @@ describe('rowToPerson (skip / anchor decoupling)', () => {
     infoUpdatedAt: null,
     addedLat: null,
     addedLng: null,
+    demotedLastContactAt: null,
+    demotedAnchorPhaseZero: null,
     ...over,
   });
 

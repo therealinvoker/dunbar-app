@@ -4,7 +4,7 @@
 import { drizzle } from 'drizzle-orm/expo-sqlite/driver';
 import { Platform } from 'react-native';
 
-import { DDL } from '@/data/ddl';
+import { addColumnIfMissing, DDL } from '@/data/ddl';
 // Platform-resolved: real `expo-sqlite` opener on native, a no-op stub on web (keeps expo-sqlite's
 // unbundleable web WASM out of the `expo export --platform web` graph — see native-sqlite.web.ts).
 import { openDatabaseSync } from '@/data/native-sqlite';
@@ -49,13 +49,14 @@ export const db = expoDb ? drizzle(expoDb, { schema }) : null;
 
 export const hasDatabase = db !== null;
 
-/** Add a column to an existing table only if it isn't already present. */
+/**
+ * Add a column to an existing table only if it isn't already present. The guard itself lives in
+ * `ddl.ts` (`addColumnIfMissing`) so it can be tested against a real SQLite engine; this only binds
+ * it to the open database.
+ */
 function ensureColumn(table: string, column: string, decl: string): void {
   if (!expoDb) return;
-  const cols = expoDb.getAllSync<{ name: string }>(`PRAGMA table_info(${table})`);
-  if (!cols.some((c) => c.name === column)) {
-    expoDb.execSync(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`);
-  }
+  addColumnIfMissing(expoDb, table, column, decl);
 }
 
 /** Create tables if they don't exist. Safe to call repeatedly. */
@@ -128,6 +129,18 @@ export function createSchema(): void {
   // Calendar meet-up event description/notes (nullable). Same backfill story as
   // location/title: pre-existing rows gain a description on the next calendar re-scan.
   ensureColumn('touchpoints', 'description', 'TEXT');
+  // Non-destructive demote bookkeeping (nullable, net-new). The import-anchor
+  // reconciliation used to DELETE the offending touchpoint and overwrite the
+  // person's real `last_contact_at` with `created_at`, which made a wrong demote
+  // unrecoverable. It now TOMBSTONES the touchpoint (`touchpoints.demoted_at`)
+  // and stashes the anchor it replaced (`people.demoted_last_contact_at` +
+  // `demoted_anchor_phase_zero`) so `restoreDemotedContactAnchors` can undo it.
+  // NULL everywhere means "not demoted", which is the correct reading for every
+  // pre-existing row: rows demoted by older builds already lost their date, and
+  // nothing local can bring it back — only these columns stop the NEXT one.
+  ensureColumn('people', 'demoted_last_contact_at', 'INTEGER');
+  ensureColumn('people', 'demoted_anchor_phase_zero', 'INTEGER');
+  ensureColumn('touchpoints', 'demoted_at', 'INTEGER');
   // Confirmed-send flag on info requests (net-new for mint-on-preview). Rows are
   // now created at PREVIEW time so a copied friend-update link resolves
   // immediately and the answer poll watches the token; this column stays 0 until

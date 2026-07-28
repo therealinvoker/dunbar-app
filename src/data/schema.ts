@@ -88,6 +88,17 @@ export const people = sqliteTable('people', {
    */
   addedLat: real('added_lat'),
   addedLng: real('added_lng'),
+  /**
+   * The REAL `lastContactAt` that a demote replaced with `createdAt`, kept so the
+   * demote is reversible. NULL means "never demoted" (the overwhelming majority).
+   * Written only by `demoteContactAnchors`; read only by
+   * `restoreDemotedContactAnchors`. Nothing on the rhythm/display path looks at
+   * it — the live anchor columns stay exactly what they were before this column
+   * existed, so a demoted person still reads as never-contacted.
+   */
+  demotedLastContactAt: integer('demoted_last_contact_at'),
+  /** The `anchorPhaseZero` the same demote replaced with 0, so the restore is exact rather than a guess. */
+  demotedAnchorPhaseZero: integer('demoted_anchor_phase_zero'),
 });
 
 /**
@@ -127,6 +138,14 @@ export const touchpoints = sqliteTable('touchpoints', {
   title: text('title'),
   /** event description/notes for calendar meet-ups (event `description`); null when unknown */
   description: text('description'),
+  /**
+   * TOMBSTONE stamp (epoch ms) set when the import-anchor reconciliation judged
+   * this touchpoint bogus. The row is RETAINED as evidence but is treated as
+   * deleted everywhere a deleted row would have been absent — the person's
+   * timeline, the "has a touchpoint" guards, and the reconciliation's own scan.
+   * NULL means a live touchpoint. See `demoteContactAnchors`.
+   */
+  demotedAt: integer('demoted_at'),
 });
 
 /**
