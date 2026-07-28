@@ -166,6 +166,10 @@ export function importedTouchpointId(personId: string): string {
  * a re-import (or a re-run of the backfill) advances `occurredAt` in place, it
  * never inserts a second row. Callers must only invoke this when a REAL date was
  * resolved — never for a date-less placeholder.
+ *
+ * Writing a freshly-resolved real date also LIFTS any tombstone on the row: the
+ * caller has just asserted this date is real, which is precisely the claim the
+ * earlier demote denied.
  */
 function writeImportedTouchpoint(
   database: NonNullable<typeof db>,
@@ -182,7 +186,10 @@ function writeImportedTouchpoint(
       occurredAt,
       source: IMPORT_TOUCHPOINT_SOURCE,
     })
-    .onConflictDoUpdate({ target: schema.touchpoints.id, set: { occurredAt } })
+    .onConflictDoUpdate({
+      target: schema.touchpoints.id,
+      set: { occurredAt, demotedAt: null },
+    })
     .run();
 }
 
@@ -651,10 +658,13 @@ export async function getPerson(id: string): Promise<Person | undefined> {
   // touchpoints — surfacing the "Skipped · rhythm reset" makes the reset visible
   // instead of a silent, invisible clock bump. Skips remain excluded from every
   // stat/rep/scoring query (see `recordSkip`); only this per-person view shows them.
+  // Tombstoned touchpoints are the one exception: they are retained evidence for a
+  // demote, not timeline entries, and the destructive version had deleted them
+  // outright — so the timeline reads exactly as it did before.
   const tps = db
     .select()
     .from(schema.touchpoints)
-    .where(eq(schema.touchpoints.personId, id))
+    .where(and(eq(schema.touchpoints.personId, id), isNull(schema.touchpoints.demotedAt)))
     .orderBy(desc(schema.touchpoints.occurredAt))
     .all();
   return { ...rowToPerson(row, now), touchpoints: tps.map((t) => rowToTouchpoint(t, now)) };
@@ -4446,6 +4456,79 @@ export function selectImportStampAnchorRepairIds(
 }
 
 /**
+ * Mark touchpoints as tombstoned instead of deleting them — the non-destructive
+ * replacement for the reconciliation's `DELETE`. The rows stay in the table (and
+ * therefore in exports and device syncs) as the evidence for a demote, but every
+ * query that would have missed a deleted row filters them out on `demotedAt IS
+ * NULL`, so nothing the user can see changes.
+ *
+ * Guarded on `demotedAt IS NULL` so an already-tombstoned row keeps its ORIGINAL
+ * stamp: re-running the pass can neither re-date a tombstone nor report churn.
+ */
+function tombstoneTouchpoints(
+  database: NonNullable<typeof db>,
+  touchpointIds: readonly string[],
+  at: number,
+): void {
+  for (let i = 0; i < touchpointIds.length; i += SQL_IN_CHUNK) {
+    const chunk = touchpointIds.slice(i, i + SQL_IN_CHUNK);
+    database
+      .update(schema.touchpoints)
+      .set({ demotedAt: at })
+      .where(and(inArray(schema.touchpoints.id, chunk), isNull(schema.touchpoints.demotedAt)))
+      .run();
+  }
+}
+
+/**
+ * Flip a set of people from a real anchor to a placeholder one WITHOUT losing the
+ * date being replaced — the shared write behind every "demote" in this file
+ * (`repairImportStampAnchors` and `reconcileImportedTouchpoints`).
+ *
+ * The three LIVE columns end up exactly as the destructive version left them
+ * (`contactAnchorReal = 0`, `anchorPhaseZero = 0`, `lastContactAt = createdAt`),
+ * so a demoted person still reads "Added Nd ago" and still ages its rhythm from
+ * the add date — user-visible behavior is unchanged by construction. The
+ * difference is that the anchor it replaced is first copied into
+ * `demotedLastContactAt` / `demotedAnchorPhaseZero`, so a later correction to the
+ * demote RULE can put it back (see `restoreDemotedContactAnchors`) instead of the
+ * date being gone for good.
+ *
+ * One statement per chunk: SQLite evaluates every `SET` expression against the
+ * row's ORIGINAL values, so the preserve and the overwrite can't race.
+ *
+ * Guarded three ways so re-runs and re-demotes never destroy anything:
+ *   - `contact_anchor_real = 1` in the WHERE — an already-demoted row is skipped
+ *     entirely, so a second pass can't overwrite the stash with the placeholder.
+ *   - the preserved date takes the MAX of what's already stashed and the current
+ *     anchor, so a re-demote after a sync promoted the person back (see
+ *     `mergeContactAnchor`) keeps the better of the two real dates.
+ *   - the preserved phase flag takes the MAX (= OR) for the same reason, matching
+ *     the "a clean reset on either side survives" rule in `mergeContactAnchor`.
+ */
+function demoteContactAnchors(
+  database: NonNullable<typeof db>,
+  personIds: readonly string[],
+): void {
+  for (let i = 0; i < personIds.length; i += SQL_IN_CHUNK) {
+    const chunk = personIds.slice(i, i + SQL_IN_CHUNK);
+    database
+      .update(schema.people)
+      .set({
+        demotedLastContactAt: sql`MAX(COALESCE(${schema.people.demotedLastContactAt}, 0), ${schema.people.lastContactAt})`,
+        demotedAnchorPhaseZero: sql`MAX(COALESCE(${schema.people.demotedAnchorPhaseZero}, 0), ${schema.people.anchorPhaseZero})`,
+        contactAnchorReal: 0,
+        anchorPhaseZero: 0,
+        // Re-anchor on the true add date so it reads "Added Nd ago" and the
+        // rhythm ages from there.
+        lastContactAt: sql`${schema.people.createdAt}`,
+      })
+      .where(and(inArray(schema.people.id, chunk), eq(schema.people.contactAnchorReal, 1)))
+      .run();
+  }
+}
+
+/**
  * One-time, idempotent repair for installs stranded by the pre-fix import merge,
  * which stamped the import moment as a REAL last-contact for people who were
  * never actually contacted (a date-less Contacts row folded into a dated
@@ -4482,10 +4565,17 @@ export function repairImportStampAnchors(): number {
   if (candidates.length === 0) return 0;
 
   // People with ≥1 REAL touchpoint (anything that isn't a neutral skip / seed).
+  // Tombstoned rows are excluded: a demoted touchpoint must weigh exactly as much
+  // as the deleted row it replaced, i.e. nothing.
   const realTouchpointIds = database
     .selectDistinct({ personId: schema.touchpoints.personId })
     .from(schema.touchpoints)
-    .where(notInArray(schema.touchpoints.source, [...NON_REAL_TOUCHPOINT_SOURCES]))
+    .where(
+      and(
+        notInArray(schema.touchpoints.source, [...NON_REAL_TOUCHPOINT_SOURCES]),
+        isNull(schema.touchpoints.demotedAt),
+      ),
+    )
     .all()
     .map((r) => r.personId);
 
@@ -4496,20 +4586,10 @@ export function repairImportStampAnchors(): number {
   );
   if (toFix.length === 0) return 0;
 
-  for (let i = 0; i < toFix.length; i += SQL_IN_CHUNK) {
-    const chunk = toFix.slice(i, i + SQL_IN_CHUNK);
-    database
-      .update(schema.people)
-      .set({
-        contactAnchorReal: 0,
-        anchorPhaseZero: 0,
-        // Re-anchor on the true add date so it reads "Added Nd ago" and the
-        // rhythm ages from there (createdAt ≈ the old stamp, within the window).
-        lastContactAt: sql`${schema.people.createdAt}`,
-      })
-      .where(inArray(schema.people.id, chunk))
-      .run();
-  }
+  // Same placeholder result as before, but the replaced anchor is stashed first
+  // (createdAt ≈ the old stamp here, so the stash is usually within the window —
+  // it still makes the flip reversible rather than final).
+  demoteContactAnchors(database, toFix);
   console.log(`[dunbar] repaired ${toFix.length} import-stamp last-contact anchors`);
   bumpVersion();
   return toFix.length;
@@ -4569,11 +4649,15 @@ export function backfillImportedContactTouchpoints(): number {
     .all();
   if (candidates.length === 0) return 0;
 
-  // Everyone who already has ≥1 touchpoint of ANY source — the no-double-insert
-  // guard: we only backfill rows whose timeline is genuinely empty.
+  // Everyone who already has ≥1 LIVE touchpoint of ANY source — the
+  // no-double-insert guard: we only backfill rows whose timeline is genuinely
+  // empty. A tombstoned row doesn't count as a timeline entry (the destructive
+  // version had deleted it), so a person left holding only tombstones is
+  // backfilled exactly as they were before.
   const withTouchpoint = database
     .selectDistinct({ personId: schema.touchpoints.personId })
     .from(schema.touchpoints)
+    .where(isNull(schema.touchpoints.demotedAt))
     .all()
     .map((r) => r.personId);
 
@@ -4663,22 +4747,37 @@ export function isUnverifiedContactImportAnchor(row: {
  * init AFTER `repairImportStampAnchors` (which handles the no-touchpoint stamp
  * masquerades) and BEFORE `backfillImportedContactTouchpoints`. Per
  * `classifyImportedTouchpointRepair`:
- *   - `demote`: delete the touchpoint and flip the person to a placeholder
+ *   - `demote`: TOMBSTONE the touchpoint and flip the person to a placeholder
  *     (`contactAnchorReal = 0`, `anchorPhaseZero = 0`, `lastContactAt = createdAt`)
  *     so it reads "Added" and resurfaces as due.
- *   - `delete-orphan`: delete the touchpoint (person already a placeholder).
+ *   - `delete-orphan`: tombstone the touchpoint (person already a placeholder).
  *   - `redate`: move the touchpoint's `occurredAt` onto `lastContactAt`.
  *   - `keep`: no-op.
  * Additionally applies `isUnverifiedContactImportAnchor`: a `source = 'contacts'`
  * person whose real anchor rests solely on this synthetic import touchpoint (no
  * genuine interaction touchpoint) is a re-import stamp the createdAt window can't
  * see — demote it too. Returns the number of touchpoints changed.
+ *
+ * NON-DESTRUCTIVE. Both "delete" paths above now write `touchpoints.demotedAt`
+ * instead of running a DELETE, and the demote stashes the anchor it replaces (see
+ * `demoteContactAnchors`). Nothing the user can see changes — a tombstoned row is
+ * filtered out everywhere the deleted row used to be absent — but the judgement
+ * is now reversible via `restoreDemotedContactAnchors`, which matters because the
+ * `isUnverifiedContactImportAnchor` rule is known to be over-broad.
+ *
+ * That also settles the idempotency story: the scan below only looks at LIVE
+ * import touchpoints, so a row this pass tombstoned is invisible to every later
+ * run. The pass reports 0 changes on the second launch, stops bumping the store
+ * version, and — since no row is removed — the touchpoint count stops oscillating
+ * across device syncs (the deleted rows used to be resurrected by the union in
+ * `mergeTouchpoints` and then re-deleted here, every single sync).
  */
 export function reconcileImportedTouchpoints(): number {
   if (!db) return 0;
   const database = db;
 
-  // Every stored import touchpoint joined to its person's anchor fields.
+  // Every stored LIVE import touchpoint joined to its person's anchor fields.
+  // Already-tombstoned rows are settled business and never reconsidered.
   const rows = database
     .select({
       touchpointId: schema.touchpoints.id,
@@ -4691,28 +4790,38 @@ export function reconcileImportedTouchpoints(): number {
     })
     .from(schema.touchpoints)
     .innerJoin(schema.people, eq(schema.touchpoints.personId, schema.people.id))
-    .where(eq(schema.touchpoints.source, IMPORT_TOUCHPOINT_SOURCE))
+    .where(
+      and(
+        eq(schema.touchpoints.source, IMPORT_TOUCHPOINT_SOURCE),
+        isNull(schema.touchpoints.demotedAt),
+      ),
+    )
     .all();
   if (rows.length === 0) return 0;
 
   // People with a GENUINE interaction touchpoint (a real message/call/meeting/
   // email — anything that isn't the synthetic `import` row or a neutral
   // skip/seed). Their real anchor is corroborated, so it's never demoted below.
+  // Tombstoned rows can't corroborate anything — they weigh exactly as much as
+  // the deleted rows they replaced.
   const genuineTouchpointPersonIds = new Set(
     database
       .selectDistinct({ personId: schema.touchpoints.personId })
       .from(schema.touchpoints)
       .where(
-        notInArray(schema.touchpoints.source, [
-          IMPORT_TOUCHPOINT_SOURCE,
-          ...NON_REAL_TOUCHPOINT_SOURCES,
-        ]),
+        and(
+          notInArray(schema.touchpoints.source, [
+            IMPORT_TOUCHPOINT_SOURCE,
+            ...NON_REAL_TOUCHPOINT_SOURCES,
+          ]),
+          isNull(schema.touchpoints.demotedAt),
+        ),
       )
       .all()
       .map((r) => r.personId),
   );
 
-  const toDeleteTouchpointIds: string[] = [];
+  const toTombstoneTouchpointIds: string[] = [];
   const toDemotePersonIds: string[] = [];
   const toRedate: { touchpointId: string; occurredAt: number }[] = [];
   for (const r of rows) {
@@ -4734,34 +4843,22 @@ export function reconcileImportedTouchpoints(): number {
       hasGenuineTouchpoint: genuineTouchpointPersonIds.has(r.personId),
     });
     if (action === 'demote' || unverifiedContact) {
-      toDeleteTouchpointIds.push(r.touchpointId);
+      toTombstoneTouchpointIds.push(r.touchpointId);
       toDemotePersonIds.push(r.personId);
     } else if (action === 'delete-orphan') {
-      toDeleteTouchpointIds.push(r.touchpointId);
+      toTombstoneTouchpointIds.push(r.touchpointId);
     } else if (action === 'redate') {
       toRedate.push({ touchpointId: r.touchpointId, occurredAt: r.lastContactAt });
     }
   }
 
-  const changed = toDeleteTouchpointIds.length + toRedate.length;
+  const changed = toTombstoneTouchpointIds.length + toRedate.length;
   if (changed === 0) return 0;
 
-  for (let i = 0; i < toDeleteTouchpointIds.length; i += SQL_IN_CHUNK) {
-    const chunk = toDeleteTouchpointIds.slice(i, i + SQL_IN_CHUNK);
-    database.delete(schema.touchpoints).where(inArray(schema.touchpoints.id, chunk)).run();
-  }
-  for (let i = 0; i < toDemotePersonIds.length; i += SQL_IN_CHUNK) {
-    const chunk = toDemotePersonIds.slice(i, i + SQL_IN_CHUNK);
-    database
-      .update(schema.people)
-      .set({
-        contactAnchorReal: 0,
-        anchorPhaseZero: 0,
-        lastContactAt: sql`${schema.people.createdAt}`,
-      })
-      .where(inArray(schema.people.id, chunk))
-      .run();
-  }
+  // Stash the anchors BEFORE the tombstones so a person whose only evidence is
+  // this touchpoint still has their real date copied aside.
+  demoteContactAnchors(database, toDemotePersonIds);
+  tombstoneTouchpoints(database, toTombstoneTouchpointIds, Date.now());
   for (const { touchpointId, occurredAt } of toRedate) {
     database
       .update(schema.touchpoints)
@@ -4770,10 +4867,119 @@ export function reconcileImportedTouchpoints(): number {
       .run();
   }
   console.log(
-    `[dunbar] reconciled ${changed} import touchpoints (${toDemotePersonIds.length} demoted, ${toRedate.length} re-dated)`,
+    `[dunbar] reconciled ${changed} import touchpoints (${toDemotePersonIds.length} demoted, ${toRedate.length} re-dated, 0 deleted)`,
   );
   bumpVersion();
   return changed;
+}
+
+/** What `restoreDemotedContactAnchors` put back. */
+export type DemotedAnchorRestore = {
+  /** People whose real last-contact anchor was reinstated from the stash. */
+  restoredPeople: number;
+  /** Touchpoints whose tombstone was lifted, making them live rows again. */
+  restoredTouchpoints: number;
+};
+
+/**
+ * How many people are currently sitting on a demoted anchor whose real date is
+ * still recoverable — i.e. `reconcileImportedTouchpoints`/`repairImportStampAnchors`
+ * replaced their anchor and stashed the original. This is the number
+ * `restoreDemotedContactAnchors()` would put back.
+ */
+export function countDemotedContactAnchors(): number {
+  if (!db) return 0;
+  return (
+    db
+      .select({ c: count() })
+      .from(schema.people)
+      .where(isNotNull(schema.people.demotedLastContactAt))
+      .get()?.c ?? 0
+  );
+}
+
+/**
+ * UN-DEMOTE: put back the real last-contact anchors that a demote replaced, and
+ * lift the tombstones off the touchpoints that held them. This is the reversal
+ * the destructive version made impossible, and it exists so a future narrowing of
+ * `isUnverifiedContactImportAnchor` (which is currently known to be over-broad —
+ * a CSV/Messages import that resolved a genuine date and later merged into a
+ * device contact is indistinguishable from a bogus import stamp) can be applied
+ * to the EXISTING database without asking the user to re-import anything.
+ *
+ * Pass `personIds` to restore a specific subset — which is what a narrowed rule
+ * will want: re-run the corrected predicate, then hand over the ids it no longer
+ * demotes. Omit it to restore everyone with a stashed anchor.
+ *
+ * The anchor it writes back follows the same promote-safe rule as
+ * `mergeContactAnchor`: the result is REAL, dated at the NEWEST of the stashed
+ * date and any real date the row picked up meanwhile (a device sync can promote a
+ * demoted person back — see `mergeContactAnchor` — and that newer date must not
+ * be thrown away by the restore), with `anchorPhaseZero` OR'd. The stash is then
+ * cleared, so the row is plainly "not demoted" again and a re-run is a no-op.
+ *
+ * Nothing calls this yet; it is the escape hatch that makes the demote safe.
+ */
+export function restoreDemotedContactAnchors(
+  personIds?: readonly string[],
+): DemotedAnchorRestore {
+  if (!db) return { restoredPeople: 0, restoredTouchpoints: 0 };
+  const database = db;
+
+  const scope = personIds
+    ? and(isNotNull(schema.people.demotedLastContactAt), inArray(schema.people.id, [...personIds]))
+    : isNotNull(schema.people.demotedLastContactAt);
+  const targets = database
+    .select({ id: schema.people.id })
+    .from(schema.people)
+    .where(scope)
+    .all()
+    .map((r) => r.id);
+  if (targets.length === 0) return { restoredPeople: 0, restoredTouchpoints: 0 };
+
+  let restoredTouchpoints = 0;
+  for (let i = 0; i < targets.length; i += SQL_IN_CHUNK) {
+    const chunk = targets.slice(i, i + SQL_IN_CHUNK);
+    database
+      .update(schema.people)
+      .set({
+        lastContactAt: sql`CASE WHEN ${schema.people.contactAnchorReal} = 1
+            THEN MAX(${schema.people.lastContactAt}, ${schema.people.demotedLastContactAt})
+            ELSE ${schema.people.demotedLastContactAt} END`,
+        anchorPhaseZero: sql`MAX(COALESCE(${schema.people.demotedAnchorPhaseZero}, 1), ${schema.people.anchorPhaseZero})`,
+        contactAnchorReal: 1,
+        demotedLastContactAt: null,
+        demotedAnchorPhaseZero: null,
+      })
+      .where(inArray(schema.people.id, chunk))
+      .run();
+
+    const lifted = database
+      .select({ id: schema.touchpoints.id })
+      .from(schema.touchpoints)
+      .where(
+        and(
+          inArray(schema.touchpoints.personId, chunk),
+          isNotNull(schema.touchpoints.demotedAt),
+        ),
+      )
+      .all()
+      .map((r) => r.id);
+    if (lifted.length > 0) {
+      database
+        .update(schema.touchpoints)
+        .set({ demotedAt: null })
+        .where(inArray(schema.touchpoints.id, lifted))
+        .run();
+      restoredTouchpoints += lifted.length;
+    }
+  }
+
+  console.log(
+    `[dunbar] restored ${targets.length} demoted contact anchors (${restoredTouchpoints} touchpoints un-tombstoned)`,
+  );
+  bumpVersion();
+  return { restoredPeople: targets.length, restoredTouchpoints };
 }
 
 /** One raw touchpoint row for the temporary person diagnostic (no source hidden). */
@@ -5047,6 +5253,7 @@ export async function disconnectCalendar({
             and(
               eq(schema.touchpoints.personId, id),
               ne(schema.touchpoints.source, SKIP_TOUCHPOINT_SOURCE),
+              isNull(schema.touchpoints.demotedAt),
             ),
           )
           .get()?.last ?? null;
