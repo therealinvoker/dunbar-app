@@ -344,16 +344,25 @@ export async function requestPeerConverge(
   const url = buildConvergeUrl(peer, self);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  // Log the trigger (host/port + whether a ctoken is present — never the raw token) so the phone's
+  // Metro/device log proves it actually called the desktop's /sync-converge and with what coords.
+  console.log(
+    `[sync] peer converge → ${peer.host}:${peer.port}/sync-converge · self=${self.host}:${self.port} · ctoken=${self.token ? 'present' : 'MISSING'}`,
+  );
   try {
     const res = await fetch(url, { signal: controller.signal, headers: { Accept: 'application/json' } });
-    // Surface a non-2xx converge ack so a "combined here but not there" outcome isn't invisible. The
-    // caller still degrades gracefully (guides the user to finish on the peer) — this is just a log.
-    if (!res.ok) console.warn('[sync] peer converge returned non-OK', res.status);
+    // Surface the converge ack — OK or not — so a "combined here but not there" outcome isn't invisible.
+    // The caller still degrades gracefully (guides the user to finish on the peer) if it's not OK.
+    if (res.ok) {
+      console.log(`[sync] peer converge ack ${res.status} from ${peer.host}:${peer.port}`);
+    } else {
+      console.warn(`[sync] peer converge returned non-OK ${res.status} from ${peer.host}:${peer.port}`);
+    }
     return res.ok;
   } catch (err) {
     // Never throw (a converge hiccup must not undo the already-applied local union), but DON'T stay
     // silent: log so a genuinely failed return hop is diagnosable instead of vanishing.
-    console.warn('[sync] peer converge request failed', err);
+    console.warn(`[sync] peer converge request FAILED to ${peer.host}:${peer.port}`, err);
     return false;
   } finally {
     clearTimeout(timer);

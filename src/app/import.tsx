@@ -115,6 +115,7 @@ export default function ImportFromMac() {
       scannerStopTimer.current = null;
     }
     try {
+      if (scannerServer.current) console.log('[sync] scanner LAN server stopping (grace window closed / no converge)');
       scannerServer.current?.stop();
     } catch {
       // already stopped
@@ -175,8 +176,12 @@ export default function ImportFromMac() {
         // so that pull completes even if the user taps Done immediately; the desktop's fetch is a fast
         // LAN transfer, so this is generous. Then close the server so it doesn't linger on the LAN.
         if (ok) {
+          console.log(
+            `[sync] converge acked — keeping scanner LAN server alive ${CONVERGE_SERVE_GRACE_MS}ms so the desktop can finish pulling our union`,
+          );
           scannerStopTimer.current = setTimeout(stopScannerServer, CONVERGE_SERVE_GRACE_MS);
         } else {
+          console.warn('[sync] converge NOT acked — stopping scanner LAN server now (guide user to finish on the other device)');
           stopScannerServer();
         }
         settle(ok ? 'ok' : 'manual');
@@ -233,15 +238,22 @@ export default function ImportFromMac() {
         // when the QR host was unreachable); keep the QR seed if none was reported.
         if (resolved) resolvedCoords.current = resolved;
         if (!active) return;
-        // Always land on the summary first (whether or not there are conflicts) so the user sees what
-        // was imported. Nothing is applied yet — the summary button applies (no-conflict) or hands off
-        // to the resolver (conflicts), which applies after the user's circle choices.
-        setPhase({
-          status: 'sync-summary',
-          imported: result.stats.peopleImported,
-          enriched: result.stats.peopleDeduped,
-          conflicts: result.conflicts,
-        });
+        // ONE final screen, not two. When there are circle conflicts, the summary is a genuine REVIEW
+        // step before the resolver (its button reads "Review circle choices"), so keep it. When there
+        // are NONE, the pre-apply summary ("Everything's up to date") followed by the post-converge
+        // "Both devices combined" screen were two sequential success screens for a single action — so
+        // apply the (non-destructive) union straight away and land only on the accurate final screen.
+        if (result.conflicts.length > 0) {
+          setPhase({
+            status: 'sync-summary',
+            imported: result.stats.peopleImported,
+            enriched: result.stats.peopleDeduped,
+            conflicts: result.conflicts,
+          });
+        } else {
+          const applied = applyDeviceSync(local, remote);
+          closeLoop(applied);
+        }
       } catch (err) {
         const message =
           err instanceof Error ? err.message : 'Something went wrong syncing your devices.';

@@ -66,6 +66,17 @@ async function renderScreen(): Promise<TestRenderer.ReactTestRenderer> {
   return tree;
 }
 
+/** True when any rendered <Text> node's joined string content matches `re`. */
+function hasText(tree: TestRenderer.ReactTestRenderer, re: RegExp): boolean {
+  return tree.root
+    .findAll((node) => typeof node.type === 'string' && (node.type as string) === 'Text')
+    .some((t) => {
+      const kids = t.props.children;
+      const text = Array.isArray(kids) ? kids.join('') : String(kids ?? '');
+      return re.test(text);
+    });
+}
+
 /** Find a Pressable (Button) whose rendered text descendants match `label`. */
 function findButton(tree: TestRenderer.ReactTestRenderer, label: RegExp): ReactTestInstance | undefined {
   return tree.root
@@ -92,6 +103,10 @@ describe('ImportFromMac route', () => {
     mockRequestPeerConverge.mockClear();
     mockRequestPeerConverge.mockResolvedValue(true);
     mockParams = {};
+    // A no-conflict sync now applies + converges on mount, scheduling the 60s server keep-alive timer.
+    // Fake timers keep that pending timer from firing (and logging) after the test ends; afterEach
+    // switches back to real timers, discarding it. Promise microtasks still flush under fake timers.
+    jest.useFakeTimers();
   });
 
   afterEach(() => {
@@ -133,7 +148,7 @@ describe('ImportFromMac route', () => {
     expect(mockIngestFullDb).toHaveBeenCalledWith({ host: '10.0.0.2', port: '5555', token: 'tok' });
   });
 
-  it('should show the summary FIRST (no silent auto-apply) when a mode=syncdevices scan has no conflicts', async () => {
+  it('should apply the union immediately (no redundant review summary) when a no-conflict sync scan mounts', async () => {
     mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
     const local = { people: [] };
     const remote = { people: [] };
@@ -144,13 +159,14 @@ describe('ImportFromMac route', () => {
 
     // `hosts` is [] here (the QR carried no candidate list), preserving the single-host happy path.
     expect(mockComputeDeviceSync).toHaveBeenCalledWith({ host: '10.0.0.2', port: '5555', token: 'tok', hosts: [] });
-    // The merge is NOT applied yet — the summary is shown first with a finalizing "Done" button.
-    expect(mockApplyDeviceSync).not.toHaveBeenCalled();
-    const done = findButton(tree, /Done/i);
-    expect(done).toBeDefined();
+    // A conflict-free sync no longer shows a pre-apply "Everything's up to date" summary followed by a
+    // second "combined" screen — the union is applied on mount and the convergence loop kicks off, so
+    // the user lands on ONE final screen.
+    expect(mockApplyDeviceSync).toHaveBeenCalledWith(local, remote);
+    expect(mockStartFullDbServer).toHaveBeenCalledTimes(1);
   });
 
-  it('should apply the union only after the user taps Done on the no-conflict summary', async () => {
+  it('should land on a single final "combined" screen after a no-conflict sync', async () => {
     mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
     const local = { people: [] };
     const remote = { people: [] };
@@ -158,14 +174,12 @@ describe('ImportFromMac route', () => {
     mockApplyDeviceSync.mockReturnValue({ stats: emptyStats });
 
     const tree = await renderScreen();
-    const done = findButton(tree, /Done/i);
-    await act(async () => {
-      done?.props.onPress();
-    });
 
-    // Apply is not regressed — pressing Done commits the union, then the convergence loop runs.
-    expect(mockApplyDeviceSync).toHaveBeenCalledWith(local, remote);
-    expect(mockStartFullDbServer).toHaveBeenCalledTimes(1);
+    // The convergence return hop ran and the terminal screen is the "combined" one — with no separate
+    // "Everything's up to date" summary preceding it.
+    expect(mockRequestPeerConverge).toHaveBeenCalledTimes(1);
+    expect(hasText(tree, /combined/i)).toBe(true);
+    expect(hasText(tree, /Everything's up to date/i)).toBe(false);
   });
 
   it('should parse a hosts= candidate list from the QR and forward the routable IPs to the sync', async () => {
@@ -208,14 +222,11 @@ describe('ImportFromMac route', () => {
     });
     mockApplyDeviceSync.mockReturnValue({ stats: emptyStats });
 
-    const tree = await renderScreen();
-    // The summary gates the finalize; tapping Done applies + closes the loop.
-    await act(async () => {
-      findButton(tree, /Done/i)?.props.onPress();
-    });
+    await renderScreen();
 
-    // The scanner stands up its own LAN server (now serving the union) and calls the peer's
-    // /sync-converge with the RESOLVED desktop coords + its own coords so BOTH devices converge.
+    // A no-conflict sync applies + closes the loop on mount (no summary gate). The scanner stands up
+    // its own LAN server (now serving the union) and calls the peer's /sync-converge with the RESOLVED
+    // desktop coords + its own coords so BOTH devices converge.
     expect(mockStartFullDbServer).toHaveBeenCalledTimes(1);
     expect(mockRequestPeerConverge).toHaveBeenCalledWith(
       { host: '192.168.1.42', port: 6060, token: 'tok' },
@@ -232,10 +243,7 @@ describe('ImportFromMac route', () => {
     });
     mockApplyDeviceSync.mockReturnValue({ stats: emptyStats });
 
-    const tree = await renderScreen();
-    await act(async () => {
-      findButton(tree, /Done/i)?.props.onPress();
-    });
+    await renderScreen();
 
     expect(mockRequestPeerConverge).toHaveBeenCalledWith(
       { host: '10.0.0.2', port: '5555', token: 'tok' },
@@ -261,12 +269,9 @@ describe('ImportFromMac route', () => {
     mockRequestPeerConverge.mockResolvedValue(true);
 
     const tree = await renderScreen();
-    await act(async () => {
-      findButton(tree, /Done/i)?.props.onPress();
-    });
 
-    // Converge was triggered and the server is still up. Unmounting (user left the screen) must NOT
-    // stop it while the desktop's pull could still be running.
+    // A no-conflict sync applies + converges on mount. The server is still up. Unmounting (user left the
+    // screen) must NOT stop it while the desktop's pull could still be running.
     expect(mockRequestPeerConverge).toHaveBeenCalledTimes(1);
     await act(async () => {
       tree.unmount();
