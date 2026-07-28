@@ -1,7 +1,7 @@
 import * as Clipboard from 'expo-clipboard';
 import { useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Linking, Platform, Pressable, Share, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, Share, StyleSheet, View } from 'react-native';
 
 import { Button } from '@/components/Button';
 import { Screen } from '@/components/Screen';
@@ -45,9 +45,6 @@ export default function SyncDevicesServer() {
   // The paste-link fallback is a disclosure that stays COLLAPSED by default — scanning the Mac's QR is
   // the primary path, so the reverse (phone-shows-a-link) flow only unfolds when the user asks for it.
   const [pasteOpen, setPasteOpen] = useState(false);
-  // iOS has no public URL to launch Camera.app; if the best-effort open fails we surface a short hint
-  // instead of a dead button (the numbered instructions above are always the reliable path).
-  const [cameraHint, setCameraHint] = useState(false);
   const serverRef = useRef<FullDbServerHandle | null>(null);
   const started = useRef(false);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -119,17 +116,6 @@ export default function SyncDevicesServer() {
       // user dismissed the share sheet
     }
   }, [link]);
-
-  // Best-effort: try to jump straight to the Camera. There is no public iOS scheme for Camera.app, so
-  // this generally only succeeds on Android — on failure we reveal the fallback hint rather than a
-  // silent no-op, and the on-screen steps remain the reliable way to scan.
-  const openCamera = useCallback(async () => {
-    try {
-      await Linking.openURL('camera://');
-    } catch {
-      setCameraHint(true);
-    }
-  }, []);
 
   const done = () => {
     if (router.canGoBack()) router.back();
@@ -209,12 +195,12 @@ export default function SyncDevicesServer() {
 
       {phase.status === 'serving' ? (
         <View style={styles.actions}>
-          <Button label="Open Camera" onPress={openCamera} />
-          {cameraHint ? (
-            <Muted style={styles.cameraHint}>
-              Open your Camera app and point it at the QR on your Mac.
-            </Muted>
-          ) : null}
+          {/* iOS exposes no public URL scheme to launch Camera.app, so there's no in-app "Open Camera"
+              button that reliably works — a clear instruction is the honest, dependable path. */}
+          <Muted style={styles.cameraHint}>
+            Open the Camera app on this phone and point it at the QR on your Mac — Dunbar takes it from
+            there.
+          </Muted>
 
           {/* Collapsed-by-default disclosure for the reverse (phone-shows-a-link) fallback. */}
           <View style={styles.disclosure}>

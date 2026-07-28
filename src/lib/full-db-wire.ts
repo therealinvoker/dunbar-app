@@ -328,6 +328,40 @@ export function byteLengthUtf8(str: string): number {
   return bytes;
 }
 
+/**
+ * Encode a string to UTF-8 bytes WITHOUT relying on `TextEncoder`/`Buffer` (neither guaranteed under
+ * Hermes). Pairs with {@link byteLengthUtf8} (same surrogate handling), so the returned array's length
+ * always equals `byteLengthUtf8(str)`. Used to turn JSON response bodies into bytes so the LAN server
+ * can chunk them on exact byte boundaries (never splitting a multi-byte character across two writes).
+ */
+export function utf8ToBytes(str: string): Uint8Array {
+  const out = new Uint8Array(byteLengthUtf8(str));
+  let pos = 0;
+  for (let i = 0; i < str.length; i += 1) {
+    let code = str.charCodeAt(i);
+    if (code < 0x80) {
+      out[pos++] = code;
+    } else if (code < 0x800) {
+      out[pos++] = 0xc0 | (code >> 6);
+      out[pos++] = 0x80 | (code & 0x3f);
+    } else if (code >= 0xd800 && code <= 0xdbff) {
+      // High surrogate — combine with the following low surrogate into one 4-byte code point.
+      const lo = str.charCodeAt(i + 1);
+      code = 0x10000 + ((code - 0xd800) << 10) + (lo - 0xdc00);
+      i += 1;
+      out[pos++] = 0xf0 | (code >> 18);
+      out[pos++] = 0x80 | ((code >> 12) & 0x3f);
+      out[pos++] = 0x80 | ((code >> 6) & 0x3f);
+      out[pos++] = 0x80 | (code & 0x3f);
+    } else {
+      out[pos++] = 0xe0 | (code >> 12);
+      out[pos++] = 0x80 | ((code >> 6) & 0x3f);
+      out[pos++] = 0x80 | (code & 0x3f);
+    }
+  }
+  return out;
+}
+
 /** One `suppressed_identities` row on the wire (phone → desktop). Mirrors the table columns. */
 export type SuppressedIdentityWire = { key: string; kind: string; createdAt: number };
 

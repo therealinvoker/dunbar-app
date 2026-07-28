@@ -101,11 +101,29 @@ describe('SyncDevicesServer screen', () => {
     expect(mockStartSyncDevicesServer).toHaveBeenCalledTimes(1);
     const scanHeadline = hasText(tree, /Scan the QR on your/i);
     const desktopPath = hasText(tree, /Settings ▸ Sync devices/i);
-    const openCamera = findButton(tree, /Open Camera/i);
 
     expect(scanHeadline).toBe(true);
     expect(desktopPath).toBe(true);
-    expect(openCamera).toBeDefined();
+  });
+
+  it('should not render a dead "Open Camera" button, only a clear instruction to use the Camera app', async () => {
+    // The user reported the "Open Camera" button did nothing — iOS has no public URL to launch
+    // Camera.app, so it was a silent no-op. It is replaced by an on-screen instruction instead.
+    mockStartSyncDevicesServer.mockResolvedValue({
+      host: '10.0.0.9',
+      port: 6000,
+      token: 'ptok',
+      deepLink: DEEP_LINK,
+      stop: mockStop,
+    });
+
+    const tree = await renderScreen();
+
+    const openCamera = findButton(tree, /Open Camera/i);
+    const cameraInstruction = hasText(tree, /Open the Camera app on this phone/i);
+
+    expect(openCamera).toBeUndefined();
+    expect(cameraInstruction).toBe(true);
   });
 
   it('should keep the paste-link fallback collapsed by default', async () => {
