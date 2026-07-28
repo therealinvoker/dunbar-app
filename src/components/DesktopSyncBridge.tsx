@@ -9,10 +9,12 @@ import {
   type CircleConflict,
   type CircleResolution,
   type DbSnapshot,
+  type MergeResult,
   type MergeStats,
   mergeDatabases,
 } from '@/lib/db-merge';
 import { parseSnapshotPayload, readLocalSnapshot } from '@/lib/sync-devices';
+import { recordDeviceSync } from '@/lib/sync-history';
 
 /**
  * DESKTOP-AS-PULLER bridge (web-only; a no-op on native). Lets the Electron shell run the SAME
@@ -32,6 +34,28 @@ type Pending = {
 
 type SyncBridge = (remoteJson: string) => Promise<MergeStats>;
 
+/**
+ * Log a completed Mac-initiated sync into Settings ▸ Import history — the desktop-as-MERGER counterpart
+ * of the phone's `closeLoop` recorder (`app/import.tsx`). This bridge is the ONLY place a sync started
+ * from the Mac (the shell pulls the phone's snapshot and unions it HERE) is committed, yet it never
+ * recorded the sync, so a desktop-initiated sync left no trace in the desktop's own history even though
+ * the identical phone-side path did. The phone→desktop direction records on the phone and its row rides
+ * along in the full-DB converge; this Mac→phone direction had no equivalent, which is the missing entry.
+ *
+ * Same contract as `closeLoop`: the union is ALREADY committed by the time we get here, so recording is
+ * strictly best-effort — `recordDeviceSync` swallows its own rejections and the try/catch guards the
+ * synchronous half, so a logging failure can never reject the bridge promise or undo the applied sync.
+ * Deltas are measured against the PRE-merge local snapshot; the peer label resolves to "your phone" on
+ * web, so the row reads "Synced with your phone".
+ */
+function logSyncToHistory(local: DbSnapshot, applied: MergeResult): void {
+  try {
+    void recordDeviceSync(local, applied.merged);
+  } catch {
+    // Logging is not the sync.
+  }
+}
+
 export function DesktopSyncBridge() {
   const styles = useThemedStyles(makeStyles);
   const [pending, setPending] = useState<Pending | null>(null);
@@ -47,6 +71,7 @@ export function DesktopSyncBridge() {
           const result = mergeDatabases(local, remote);
           if (result.conflicts.length === 0) {
             const applied = applyDeviceSync(local, remote);
+            logSyncToHistory(local, applied);
             resolve(applied.stats);
           } else {
             setPending({ conflicts: result.conflicts, local, remote, resolve });
@@ -68,6 +93,7 @@ export function DesktopSyncBridge() {
     const { local, remote, resolve } = pending;
     setPending(null);
     const applied = applyDeviceSync(local, remote, resolution);
+    logSyncToHistory(local, applied);
     resolve(applied.stats);
   };
 
