@@ -87,7 +87,7 @@ describe('SyncDevicesServer screen', () => {
     currentTree = null;
   });
 
-  it('should start the LAN server and show the copyable sync-devices link', async () => {
+  it('should start the LAN server and feature the Scan QR primary with desktop instructions', async () => {
     mockStartSyncDevicesServer.mockResolvedValue({
       host: '10.0.0.9',
       port: 6000,
@@ -99,6 +99,51 @@ describe('SyncDevicesServer screen', () => {
     const tree = await renderScreen();
 
     expect(mockStartSyncDevicesServer).toHaveBeenCalledTimes(1);
+    const scanHeadline = hasText(tree, /Scan the QR on your/i);
+    const desktopPath = hasText(tree, /Settings ▸ Sync devices/i);
+    const openCamera = findButton(tree, /Open Camera/i);
+
+    expect(scanHeadline).toBe(true);
+    expect(desktopPath).toBe(true);
+    expect(openCamera).toBeDefined();
+  });
+
+  it('should keep the paste-link fallback collapsed by default', async () => {
+    mockStartSyncDevicesServer.mockResolvedValue({
+      host: '10.0.0.9',
+      port: 6000,
+      token: 'ptok',
+      deepLink: DEEP_LINK,
+      stop: mockStop,
+    });
+
+    const tree = await renderScreen();
+
+    const disclosure = findButton(tree, /Paste link instead/i);
+    const linkShown = hasText(tree, /mode=syncdevices/);
+    const copy = findButton(tree, /Copy link/i);
+
+    expect(disclosure).toBeDefined();
+    expect(linkShown).toBe(false);
+    expect(copy).toBeUndefined();
+  });
+
+  it('should reveal the copyable link when the paste-link disclosure is expanded', async () => {
+    mockStartSyncDevicesServer.mockResolvedValue({
+      host: '10.0.0.9',
+      port: 6000,
+      token: 'ptok',
+      deepLink: DEEP_LINK,
+      stop: mockStop,
+    });
+
+    const tree = await renderScreen();
+    const disclosure = findButton(tree, /Paste link instead/i);
+
+    await act(async () => {
+      disclosure?.props.onPress();
+    });
+
     const linkShown = hasText(tree, /mode=syncdevices/);
     const copy = findButton(tree, /Copy link/i);
 
@@ -116,6 +161,11 @@ describe('SyncDevicesServer screen', () => {
     });
 
     const tree = await renderScreen();
+    const disclosure = findButton(tree, /Paste link instead/i);
+
+    await act(async () => {
+      disclosure?.props.onPress();
+    });
     const copy = findButton(tree, /Copy link/i);
 
     await act(async () => {
@@ -123,6 +173,30 @@ describe('SyncDevicesServer screen', () => {
     });
 
     expect(mockSetString).toHaveBeenCalledWith(DEEP_LINK);
+  });
+
+  it('should expose the paste-link disclosure as an expandable button (a11y)', async () => {
+    mockStartSyncDevicesServer.mockResolvedValue({
+      host: '10.0.0.9',
+      port: 6000,
+      token: 'ptok',
+      deepLink: DEEP_LINK,
+      stop: mockStop,
+    });
+
+    const tree = await renderScreen();
+    const disclosure = findButton(tree, /Paste link instead/i);
+
+    expect(disclosure?.props.accessibilityRole).toBe('button');
+    expect(disclosure?.props.accessibilityState).toEqual({ expanded: false });
+
+    await act(async () => {
+      disclosure?.props.onPress();
+    });
+
+    const expanded = findButton(tree, /Paste link instead/i);
+
+    expect(expanded?.props.accessibilityState).toEqual({ expanded: true });
   });
 
   it('should show the combined confirmation when the peer converges back', async () => {

@@ -1,7 +1,7 @@
 import * as Clipboard from 'expo-clipboard';
 import { useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Platform, Share, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Linking, Platform, Pressable, Share, StyleSheet, View } from 'react-native';
 
 import { Button } from '@/components/Button';
 import { Screen } from '@/components/Screen';
@@ -12,13 +12,18 @@ import type { FullDbServerHandle } from '@/lib/full-db-server.native';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 
 /**
- * Phase 3 — the PHONE half of two-way "Sync devices". This screen makes the phone a PEER the Mac can
- * pull from: it starts a single-use LAN server that serves the versioned snapshot (`/sync-snapshot.json`)
- * + full DB (`/db.sqlite`) under one one-time token, and shows a copyable `dunbar://import?…&mode=syncdevices`
- * link (the Mac has no camera, so it PASTES the link into its Sync devices box). After the Mac pulls,
- * merges, and resolves any circle conflicts, it calls back on `/sync-converge`; the server then pulls
- * the Mac's union so THIS phone converges too — leaving both devices holding the same combined data
- * from a single handshake.
+ * Phase 3 — the PHONE half of two-way "Sync devices". The PRIMARY, recommended flow is the reverse of
+ * what this screen serves: the Mac DISPLAYS a QR (Dunbar ▸ Settings ▸ Sync devices) and the phone SCANS
+ * it with its Camera, which opens the `dunbar://import?…&mode=syncdevices` deep link on `/import`. This
+ * screen leads with those scan instructions.
+ *
+ * As a fallback (the Mac has no camera, or the phone can't scan), the phone can instead act as a PEER
+ * the Mac pulls from: on mount it starts a LAN server that serves the versioned snapshot
+ * (`/sync-snapshot.json`) + full DB (`/db.sqlite`) under one token and exposes a copyable
+ * `dunbar://import?…&mode=syncdevices` link. That paste-link path lives in a COLLAPSED "Paste link
+ * instead" accordion so it doesn't compete with the scan-first primary. After the Mac pulls, merges,
+ * and resolves any circle conflicts, it calls back on `/sync-converge`; the server then pulls the Mac's
+ * union so THIS phone converges too — both devices end holding the same combined data.
  *
  * NOT OTA-SAFE / native-only: the LAN server needs `react-native-tcp-socket` + `expo-network`, so it
  * requires a dev client / EAS build and is a no-op on web (the desktop uses its own Connect & Sync
@@ -37,6 +42,12 @@ export default function SyncDevicesServer() {
   const router = useRouter();
   const [phase, setPhase] = useState<Phase>({ status: 'starting' });
   const [copied, setCopied] = useState(false);
+  // The paste-link fallback is a disclosure that stays COLLAPSED by default — scanning the Mac's QR is
+  // the primary path, so the reverse (phone-shows-a-link) flow only unfolds when the user asks for it.
+  const [pasteOpen, setPasteOpen] = useState(false);
+  // iOS has no public URL to launch Camera.app; if the best-effort open fails we surface a short hint
+  // instead of a dead button (the numbered instructions above are always the reliable path).
+  const [cameraHint, setCameraHint] = useState(false);
   const serverRef = useRef<FullDbServerHandle | null>(null);
   const started = useRef(false);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -109,6 +120,17 @@ export default function SyncDevicesServer() {
     }
   }, [link]);
 
+  // Best-effort: try to jump straight to the Camera. There is no public iOS scheme for Camera.app, so
+  // this generally only succeeds on Android — on failure we reveal the fallback hint rather than a
+  // silent no-op, and the on-screen steps remain the reliable way to scan.
+  const openCamera = useCallback(async () => {
+    try {
+      await Linking.openURL('camera://');
+    } catch {
+      setCameraHint(true);
+    }
+  }, []);
+
   const done = () => {
     if (router.canGoBack()) router.back();
     else router.replace('/(tabs)/settings');
@@ -121,7 +143,7 @@ export default function SyncDevicesServer() {
           <Eyebrow>Sync devices</Eyebrow>
           <Display style={styles.headline}>Use the desktop panel</Display>
           <Body style={styles.body}>
-            On your Mac, open Connect &amp; Sync and use the Sync devices panel there.
+            On your Mac, open Dunbar ▸ Settings ▸ Sync devices and use the panel there.
           </Body>
         </View>
         <Button label="Done" onPress={done} />
@@ -130,7 +152,7 @@ export default function SyncDevicesServer() {
   }
 
   return (
-    <Screen scroll={false} contentStyle={styles.content}>
+    <Screen scroll contentStyle={styles.content}>
       <View style={styles.top}>
         {phase.status === 'starting' ? (
           <>
@@ -144,17 +166,13 @@ export default function SyncDevicesServer() {
           <View style={styles.copy}>
             <Eyebrow>Sync devices</Eyebrow>
             <Display style={styles.headline}>
-              Combine this phone with your <DisplayEm>Mac.</DisplayEm>
+              Scan the QR on your <DisplayEm>Mac.</DisplayEm>
             </Display>
             <Body style={styles.body}>
-              On your Mac, open Connect &amp; Sync ▸ Sync devices and paste this link. Nothing is deleted
-              or duplicated — you&apos;ll only be asked which circle to keep if the two disagree.
+              On your Mac, open Dunbar ▸ Settings ▸ Sync devices to show the QR code. Point this
+              phone&apos;s Camera at it — Dunbar opens and combines both devices. Nothing is deleted or
+              duplicated; you&apos;ll only be asked which circle to keep if the two disagree.
             </Body>
-            <View style={styles.linkBox}>
-              <Muted style={styles.linkText} selectable numberOfLines={2}>
-                {phase.link}
-              </Muted>
-            </View>
           </View>
         ) : phase.status === 'converging' ? (
           <>
@@ -191,8 +209,42 @@ export default function SyncDevicesServer() {
 
       {phase.status === 'serving' ? (
         <View style={styles.actions}>
-          <Button label={copied ? 'Copied ✓' : 'Copy link'} onPress={copy} />
-          <Button label="Share…" variant="outline" onPress={share} />
+          <Button label="Open Camera" onPress={openCamera} />
+          {cameraHint ? (
+            <Muted style={styles.cameraHint}>
+              Open your Camera app and point it at the QR on your Mac.
+            </Muted>
+          ) : null}
+
+          {/* Collapsed-by-default disclosure for the reverse (phone-shows-a-link) fallback. */}
+          <View style={styles.disclosure}>
+            <Pressable
+              onPress={() => setPasteOpen((open) => !open)}
+              accessibilityRole="button"
+              accessibilityState={{ expanded: pasteOpen }}
+              accessibilityLabel="Paste link instead"
+              hitSlop={8}
+              style={styles.disclosureHeader}>
+              <Muted style={styles.disclosureTitle}>Paste link instead</Muted>
+              <Muted style={styles.disclosureChevron}>{pasteOpen ? '▾' : '▸'}</Muted>
+            </Pressable>
+            {pasteOpen ? (
+              <View style={styles.disclosureBody}>
+                <Body style={styles.disclosureIntro}>
+                  No camera on your Mac? Copy this link, then on your Mac open Dunbar ▸ Settings ▸ Sync
+                  devices ▸ No camera? and paste it there.
+                </Body>
+                <View style={styles.linkBox}>
+                  <Muted style={styles.linkText} selectable numberOfLines={2}>
+                    {phase.link}
+                  </Muted>
+                </View>
+                <Button label={copied ? 'Copied ✓' : 'Copy link'} variant="outline" onPress={copy} />
+                <Button label="Share…" variant="ghost" onPress={share} />
+              </View>
+            ) : null}
+          </View>
+
           <Button label="Cancel" variant="ghost" onPress={done} />
         </View>
       ) : phase.status === 'starting' || phase.status === 'converging' ? null : (
@@ -243,14 +295,45 @@ const makeStyles = (c: Palette) =>
       textAlign: 'center',
       paddingHorizontal: Spacing.md,
     },
+    cameraHint: {
+      textAlign: 'center',
+      paddingHorizontal: Spacing.md,
+    },
+    disclosure: {
+      borderRadius: Radius.md,
+      borderWidth: 1,
+      borderColor: c.borderStrong,
+      backgroundColor: c.surface,
+    },
+    disclosureHeader: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      paddingHorizontal: Spacing.md,
+      paddingVertical: 12,
+    },
+    disclosureTitle: {
+      fontSize: 14,
+      fontWeight: '600',
+    },
+    disclosureChevron: {
+      fontSize: 14,
+    },
+    disclosureBody: {
+      paddingHorizontal: Spacing.md,
+      paddingBottom: Spacing.md,
+      gap: Spacing.sm,
+    },
+    disclosureIntro: {
+      fontSize: 13,
+    },
     linkBox: {
-      marginTop: Spacing.md,
       paddingHorizontal: Spacing.md,
       paddingVertical: Spacing.sm,
       borderRadius: Radius.md,
       borderWidth: 1,
       borderColor: c.borderStrong,
-      backgroundColor: c.surface,
+      backgroundColor: c.bg,
       alignSelf: 'stretch',
     },
     linkText: {
