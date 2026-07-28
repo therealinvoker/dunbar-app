@@ -19,6 +19,12 @@ design below is retained as a documented FUTURE enhancement. · **Target release
 >   file-system-synchronized target group bundles into the extension. The starter text/categories
 >   therefore trace to `conversation-starters.ts` with no hand-retyped copy (a co-located unit test
 >   enforces sync). No App Group is needed for starters.
+> - **Invite section (extension-only):** the extension additionally surfaces an **"Invite"** category
+>   (key `invite`) appended in `buildImessageStartersResource()` and sourced from the shared invite copy
+>   in `src/lib/invite.ts` (`inviteMessage(buildInviteUrl('imessage'))`). Picking it inserts the full
+>   first-person invite note + Dunbar invite link (carrying a `ref=imessage` attribution tag) into the
+>   compose field like any other starter. This category is **deliberately NOT** added to the in-app
+>   picker's `CONVERSATION_STARTER_CATEGORIES` — it exists only in the bundled extension resource.
 > - **`{firstname}` handling:** identity-free ⇒ the token resolves to the shared no-name fallback
 >   `"there"` (`FALLBACK_FIRST_NAME`), exactly like `personalizeStarter(template, "")`. The Swift side
 >   does the same literal, case-insensitive swap, so inserted text never contains a literal

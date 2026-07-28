@@ -114,6 +114,13 @@
         "Who has shaped you the most, and how…",
         "What would make this year feel like a success for you…"
       ]
+    },
+    {
+      "key": "invite",
+      "label": "Invite",
+      "starters": [
+        "I've been using Dunbar to stay close to the people who matter to me — it gently reminds me to reach out so friendships don't drift. Thought of you. Here's the app: https://testflight.apple.com/join/URJj1Fem?ref=imessage"
+      ]
     }
   ]
 }

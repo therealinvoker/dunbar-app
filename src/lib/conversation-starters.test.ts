@@ -32,6 +32,12 @@ describe('conversation starters data', () => {
     expect(STARTER_CATEGORY_KEYS).toEqual(keysFromCategories);
   });
 
+  it('should NOT include the extension-only invite category in the in-app picker', () => {
+    const keys = CONVERSATION_STARTER_CATEGORIES.map((category) => category.key);
+
+    expect(keys).not.toContain('invite');
+  });
+
   it('should provide a healthy number of starters per category', () => {
     const counts = CONVERSATION_STARTER_CATEGORIES.map((category) => category.starters.length);
 
