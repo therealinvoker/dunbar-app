@@ -76,6 +76,51 @@ describe('conversation starters data', () => {
 
     expect(preview).toBe("Hi there, what's something you're proud of lately that you haven't told anyone…");
   });
+
+  it('should never lead a starter with the bare no-name fallback so none render "there …"', () => {
+    const allStarters = CONVERSATION_STARTER_CATEGORIES.flatMap((category) => category.starters);
+
+    const brokenGreetings = allStarters
+      .map((starter) => personalizeStarter(starter, ''))
+      .filter((preview) => /^there\b/i.test(preview));
+
+    expect(brokenGreetings).toEqual([]);
+  });
+
+  it('should not begin any starter with the bare name token (name-leading greetings use "Hi …")', () => {
+    const allStarters = CONVERSATION_STARTER_CATEGORIES.flatMap((category) => category.starters);
+
+    const bareTokenLeads = allStarters.filter((starter) => starter.startsWith(FIRST_NAME_TOKEN));
+
+    expect(bareTokenLeads).toEqual([]);
+  });
+
+  it('should prefix the previously ungreeted starters with "Hi [name],"', () => {
+    const funny = CONVERSATION_STARTER_CATEGORIES.find((category) => category.key === 'funny');
+    const scaleStarter = funny?.starters.find((starter) => starter.includes('on a scale of 1'));
+
+    const preview = personalizeStarter(scaleStarter ?? '', 'Tara');
+
+    expect(scaleStarter?.startsWith(`Hi ${FIRST_NAME_TOKEN},`)).toBe(true);
+    expect(preview).toBe('Hi Tara, on a scale of 1 to "left on read," how alive are you these days…');
+  });
+
+  it('should not contain stray spaced-hyphen or trailing dash artifacts in any starter', () => {
+    const allStarters = CONVERSATION_STARTER_CATEGORIES.flatMap((category) => category.starters);
+
+    const withStrayDash = allStarters.filter(
+      (starter) => / - /.test(starter) || /[-–—]\s*$/.test(starter.trimEnd()),
+    );
+
+    expect(withStrayDash).toEqual([]);
+  });
+
+  it('should render the "checking in" prompt as clean sentences without a stray leading dash', () => {
+    const checkingIn = CONVERSATION_STARTER_CATEGORIES.find((category) => category.key === 'checking-in');
+    const starter = checkingIn?.starters.find((text) => text.startsWith('Checking in'));
+
+    expect(starter).toBe('Checking in. Last we talked you had a lot going on with…');
+  });
 });
 
 describe('isFillInTheBlank', () => {

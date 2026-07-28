@@ -10,7 +10,7 @@
         "Okay {firstname}, important question: pineapple on pizza — yes or absolutely not…",
         "Random, but you popped into my head today and now you have to deal with a text from me.",
         "I just did something that reminded me way too much of you…",
-        "{firstname}, on a scale of 1 to \"left on read,\" how alive are you these days…",
+        "Hi {firstname}, on a scale of 1 to \"left on read,\" how alive are you these days…",
         "Consider this your official reminder that I still exist and think you rule.",
         "I have zero news to report but felt the need to bother you anyway.",
         "Petition to hang out before we're both too old to remember why we like each other…",
@@ -30,7 +30,7 @@
         "Something I really admire about you is…",
         "I feel lucky to have you in my life, especially when…",
         "Just wanted you to know I'm always in your corner.",
-        "{firstname}, you make the world a little warmer, and today I'm grateful for that.",
+        "Hi {firstname}, you make the world a little warmer, and today I'm grateful for that.",
         "I've been meaning to tell you that the way you…",
         "You matter to me more than a text can really say, but here's a start…"
       ]
@@ -46,7 +46,7 @@
         "Long time no talk! The thing that reminded me of you was…",
         "I still think about the time we…",
         "Life got busy and I let too much slip by. I'd love to hear how you're doing with…",
-        "{firstname}, picking this right back up like no time has passed — tell me everything about…",
+        "Hi {firstname}, picking this right back up like no time has passed — tell me everything about…",
         "I owe you a proper catch-up. Are you still…",
         "Confession: I've been meaning to message you for months. How are things with…"
       ]
@@ -61,8 +61,8 @@
         "How did that thing you were nervous about go…",
         "Been wondering how you're feeling about…",
         "Hope today's treating you kindly. What's been on your mind lately…",
-        "Checking in — last we talked you had a lot going on with…",
-        "{firstname}, how's your heart these days…",
+        "Checking in. Last we talked you had a lot going on with…",
+        "Hi {firstname}, how's your heart these days…",
         "Just making sure you’re taking care of yourself. How are you…",
         "Wanted to see how you've been since…"
       ]
@@ -78,7 +78,7 @@
         "You showed up for me when I needed it, and I’ve never forgotten it…",
         "Just a note to say thank you for always…",
         "I’m grateful our paths crossed, especially because…",
-        "{firstname}, you probably don't realize how much it meant when you…",
+        "Hi {firstname}, you probably don't realize how much it meant when you…",
         "Counting my blessings today and you're one of them because…",
         "Thank you for being someone I can always…"
       ]
