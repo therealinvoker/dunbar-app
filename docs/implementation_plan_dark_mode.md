@@ -1,5 +1,12 @@
 # Dark Mode Implementation Plan
 
+> **Status: SHIPPED (historical plan).** Dark mode is implemented. The live behavior went a step
+> beyond this plan: appearance is a user preference (`system | light | dark`, default `system`) in
+> `src/hooks/use-theme.ts`, not only system-driven, and it is orthogonal to the named circle theme
+> (Earthtone / Bright). Palettes live in `src/constants/theme.ts`. See
+> [`architecture.md`](architecture.md) and the theming section of [`../AGENTS.md`](../AGENTS.md).
+> This document is kept for historical context.
+
 ## Overview
 Implement support for system-driven dark mode within the Dunbar app. This involves expanding our theme definitions to include a dark palette and ensuring all components adapt correctly based on the user's device settings.
 

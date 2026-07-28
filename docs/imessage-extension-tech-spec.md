@@ -1,8 +1,10 @@
 # iMessage App Extension — Technical Spec (Friend-Update Link)
 
-**Status:** Rev 3 — v1 SHIPPED as a Conversation-Starter-only extension (identity-free). Friend-update
-design below is retained as a documented FUTURE enhancement. · **Target release:** native `1.2.0`
-(current app is `1.1.0`) · **Not OTA-able** (new native target).
+**Status:** Rev 3 — v1 SHIPPED as a Conversation-Starter-only extension (identity-free), in native
+`1.2.0`. Friend-update design below is retained as a documented FUTURE enhancement. · **Not OTA-able**
+(new native target). · *(The unified product line has since advanced to `1.3.1` — see
+[`architecture.md`](architecture.md); the version notes in this spec describe the state at the time
+the extension was designed.)*
 
 > **Rev 3 — what actually shipped in `1.2.0` (SUPERSEDES the mint architecture below for v1):**
 > The `1.2.0` iMessage extension is an **identity-free Conversation Starter picker**, NOT the
