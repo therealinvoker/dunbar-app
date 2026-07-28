@@ -102,16 +102,34 @@ export default function PersonDetail() {
   const [emailDraft, setEmailDraft] = useState('');
   const [mailingDraft, setMailingDraft] = useState('');
 
+  // Desktop web presents this route as a right-hand side panel. Wrap BOTH the
+  // loading placeholder and the loaded content in the SAME `<SidePanel visible>`
+  // so the drawer slides in the instant the card is clicked and then HYDRATES
+  // in place once the (async, deferred) person lookup resolves — instead of the
+  // panel staying invisible until the data lands, which read as a long open lag.
+  // React reconciles the two returns as the same panel element (same tree
+  // position + component), so the children swap without re-animating or
+  // remounting. On native this is a passthrough (the SidePanel stub is null),
+  // preserving the bottom-sheet behaviour unchanged.
+  const presentWeb = (node: React.ReactNode) =>
+    Platform.OS === 'web' ? (
+      <SidePanel visible onClose={() => router.back()} label="Contact">
+        {node}
+      </SidePanel>
+    ) : (
+      node
+    );
+
   if (!person) {
     // Distinguish "still loading" from "genuinely missing": while the async
     // lookup is in flight, show a neutral placeholder (just the sheet grabber)
     // instead of flashing "Person not found." before the person resolves. Only
     // once the query has actually resolved to nothing do we show the empty copy.
-    return (
+    return presentWeb(
       <Screen scroll={false}>
         <Grabber />
         {personLoading ? null : <Body>Person not found.</Body>}
-      </Screen>
+      </Screen>,
     );
   }
 
@@ -695,16 +713,10 @@ export default function PersonDetail() {
     </Screen>
   );
 
-  // Desktop web: present as a right-hand side panel instead of a bottom sheet.
-  if (Platform.OS === 'web') {
-    return (
-      <SidePanel visible onClose={() => router.back()} label="Contact">
-        {content}
-      </SidePanel>
-    );
-  }
-
-  return content;
+  // Desktop web: present as a right-hand side panel instead of a bottom sheet
+  // (the SAME panel the loading placeholder above already mounted, now filled
+  // with the resolved content). Native returns the bottom-sheet content as-is.
+  return presentWeb(content);
 }
 
 function Rep({ value, label }: { value: number; label: string }) {

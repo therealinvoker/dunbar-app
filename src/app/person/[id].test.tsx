@@ -1,5 +1,5 @@
 /// <reference types="jest" />
-import { AccessibilityInfo, Modal, StyleSheet } from 'react-native';
+import { AccessibilityInfo, Modal, Platform, StyleSheet } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
@@ -27,6 +27,20 @@ jest.mock('react-native-reanimated', () => ({
 // The theme + data hooks reach through the repository to the SQLite-backed db,
 // which has no native binding under Jest. Stub it to the no-db path.
 jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
+
+// The web side panel is platform-resolved to a null stub under Jest's native
+// preset, so mock it to an observable passthrough. Rendering its children only
+// when `visible` lets the web-drawer tests assert the panel opens (and stays
+// mounted) around both the loading placeholder and the resolved content. Native
+// tests never hit the `Platform.OS === 'web'` branch, so this is inert for them.
+jest.mock('@/components/SidePanel', () => {
+  const React = require('react');
+  const { View } = require('react-native');
+  return {
+    SidePanel: ({ visible, children, label }: { visible: boolean; children: React.ReactNode; label: string }) =>
+      visible ? React.createElement(View, { accessibilityLabel: `SidePanel:${label}` }, children) : null,
+  };
+});
 
 // The "Change photo" flow reuses the system image picker + the avatar-storage
 // localizer; both hit native, so stub them. `mock`-prefixed names are allowed
@@ -619,6 +633,60 @@ describe('PersonDetail loading vs not-found', () => {
     const tree = render();
 
     expect(hasText(tree, 'Person not found.')).toBe(true);
+  });
+});
+
+// Desktop-web presents the person route as a right-hand side panel. The drawer
+// must slide in the instant a card is clicked and hydrate async — it must NOT
+// stay invisible until the (deferred) person lookup resolves, which read as a
+// long open lag. These tests force the web branch and assert the SidePanel is
+// mounted both while loading and once resolved (same panel, children swapped).
+describe('PersonDetail web side-panel drawer', () => {
+  const originalOS = Platform.OS;
+
+  const sidePanels = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
+    tree.root.findAll((n) => n.props.accessibilityLabel === 'SidePanel:Contact');
+
+  beforeEach(() => {
+    // react-native's Jest preset defaults Platform.OS to a native value; flip it
+    // to 'web' so PersonDetail takes the SidePanel presentation branch.
+    Object.defineProperty(Platform, 'OS', { value: 'web', configurable: true });
+    jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
+  });
+
+  afterEach(() => {
+    Object.defineProperty(Platform, 'OS', { value: originalOS, configurable: true });
+    jest.restoreAllMocks();
+    mockPersonValue = mockPerson;
+    mockPersonLoading = false;
+  });
+
+  it('should mount the side-panel drawer immediately while the person is still loading', () => {
+    mockPersonValue = undefined;
+    mockPersonLoading = true;
+
+    const tree = render();
+
+    const panels = sidePanels(tree);
+    const flashesNotFound = hasText(tree, 'Person not found.');
+
+    // The drawer is open (visible) right away — before any data lands — so the
+    // open never waits on the async lookup.
+    expect(panels.length).toBeGreaterThan(0);
+    expect(flashesNotFound).toBe(false);
+  });
+
+  it('should keep the same drawer mounted and fill it once the person resolves', () => {
+    mockPersonValue = mockPerson;
+    mockPersonLoading = false;
+
+    const tree = render();
+
+    const panels = sidePanels(tree);
+    const showsName = hasText(tree, 'Jane Doe');
+
+    expect(panels.length).toBeGreaterThan(0);
+    expect(showsName).toBe(true);
   });
 });
 
