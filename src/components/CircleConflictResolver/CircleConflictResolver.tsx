@@ -38,7 +38,7 @@ export function CircleConflictResolver({
   );
   // A GLOBAL "use this device's grouping" preference, set by the bulk buttons. Unlike per-person picks
   // (which only cover the conflicts SHOWN here), this also wins for people who were auto-resolved to the
-  // OTHER device because it had them pinned — so "Use this device" truly means every person.
+  // OTHER device because it had them pinned — so "Use for all → This device" truly means every person.
   const [globalSide, setGlobalSide] = useState<SyncSide | null>(null);
 
   const allChosen = useMemo(
@@ -75,21 +75,27 @@ export function CircleConflictResolver({
         </Muted>
       </View>
 
-      <View style={styles.bulkRow}>
-        <Pressable
-          onPress={() => pickAll('local')}
-          accessibilityRole="button"
-          accessibilityLabel="Use this device for everyone"
-          style={styles.bulkBtn}>
-          <Body style={styles.bulkText}>Use this device</Body>
-        </Pressable>
-        <Pressable
-          onPress={() => pickAll('remote')}
-          accessibilityRole="button"
-          accessibilityLabel="Use your other device for everyone"
-          style={styles.bulkBtn}>
-          <Body style={styles.bulkText}>Use your other device</Body>
-        </Pressable>
+      {/* The label carries the "for all" scope so the buttons can stay short enough to fit the
+          half-width pills on one line; each accessibilityLabel repeats the scope for anyone who
+          lands on a button without having heard the label. */}
+      <View style={styles.bulk}>
+        <Eyebrow>Use for all</Eyebrow>
+        <View style={styles.bulkRow}>
+          <Pressable
+            onPress={() => pickAll('local')}
+            accessibilityRole="button"
+            accessibilityLabel="Use this device for everyone"
+            style={styles.bulkBtn}>
+            <Body style={styles.bulkText}>This device</Body>
+          </Pressable>
+          <Pressable
+            onPress={() => pickAll('remote')}
+            accessibilityRole="button"
+            accessibilityLabel="Use your other device for everyone"
+            style={styles.bulkBtn}>
+            <Body style={styles.bulkText}>Other device</Body>
+          </Pressable>
+        </View>
       </View>
 
       <ScrollView style={styles.list} contentContainerStyle={styles.listContent}>
@@ -177,6 +183,14 @@ const makeStyles = (c: Palette) =>
     sub: {
       fontSize: 13,
     },
+    // Keeps the label tight to its buttons (6pt) while the rule + the root's 12pt gap hold the whole
+    // group away from the per-person cards below, so the pills never read as another person's row.
+    bulk: {
+      gap: 6,
+      paddingBottom: Spacing.md,
+      borderBottomWidth: 1,
+      borderBottomColor: c.border,
+    },
     bulkRow: {
       flexDirection: 'row',
       gap: Spacing.sm,
@@ -185,6 +199,7 @@ const makeStyles = (c: Palette) =>
       flex: 1,
       alignItems: 'center',
       paddingVertical: 8,
+      paddingHorizontal: Spacing.sm,
       borderRadius: Radius.pill,
       borderWidth: 1,
       borderColor: c.borderStrong,

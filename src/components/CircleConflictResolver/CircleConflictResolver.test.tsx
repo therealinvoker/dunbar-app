@@ -100,6 +100,22 @@ describe('CircleConflictResolver', () => {
     expect(onResolve).toHaveBeenCalledWith({ 'email:a@x.com': 'local', 'email:b@x.com': 'local', '*': 'local' });
   });
 
+  it('should scope the bulk buttons with a section label rather than repeating "for all" on each', () => {
+    // The visible labels stay short so they fit the half-width pills on one line; the spoken labels
+    // keep the full scope for anyone who lands on a button without having heard the section label.
+    const tree = render(<CircleConflictResolver conflicts={[conflict()]} onResolve={jest.fn()} />);
+
+    const scopeLabel = tree.root.findAll(
+      (n) => typeof n.props.children === 'string' && n.props.children === 'Use for all',
+    );
+    const thisDevice = button(tree, /use this device for everyone/i);
+    const otherDevice = button(tree, /use your other device for everyone/i);
+
+    expect(scopeLabel.length).toBeGreaterThan(0);
+    expect(textOf(thisDevice)).toBe('This device');
+    expect(textOf(otherDevice)).toBe('Other device');
+  });
+
   it('should pre-select the suggested side for an auto-resolvable (one-side-locked) conflict', () => {
     const onResolve = jest.fn();
     const tree = render(

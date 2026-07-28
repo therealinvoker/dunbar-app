@@ -426,7 +426,7 @@ describe('mergeDatabases — circle conflict detection & resolution', () => {
     expect(kept.stats.circleDifferences).toBe(1);
     expect(kept.stats.circlesKeptLocal).toBe(1);
     expect(kept.stats.circlesFromRemote).toBe(0);
-    // "Use your other device" flips the same difference to the remote side.
+    // "Use for all → Other device" flips the same difference to the remote side.
     expect(fromOther.stats.circlesFromRemote).toBe(1);
     expect(fromOther.stats.circlesKeptLocal).toBe(0);
   });
