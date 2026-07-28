@@ -29,17 +29,24 @@ jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
 const mockCalls: string[] = [];
 const mockClearSuppression = jest.fn(async (_parts: unknown) => {
   mockCalls.push('clearSuppressionForExplicitAdd');
-  return { clearedKeys: [] as string[], restoredName: undefined as string | undefined };
+  return {
+    clearedKeys: [] as string[],
+    restoredName: undefined as string | undefined,
+    restoredPersonId: undefined as string | undefined,
+  };
 });
 const mockBulkAddPeople = jest.fn(async (_entries: unknown) => {
   mockCalls.push('bulkAddPeople');
   return 1;
 });
+// `findPersonIdByContact` only ever sees VISIBLE rows, so tests that model a
+// person the add could not un-hide set this to undefined.
+let mockFoundPersonId: string | undefined = 'survivor_1';
 jest.mock('@/data/repository', () => ({
   clearSuppressionForExplicitAdd: (parts: unknown) => mockClearSuppression(parts),
   bulkAddPeople: (entries: unknown) => mockBulkAddPeople(entries),
   recomputeAllScores: async () => undefined,
-  findPersonIdByContact: async () => 'survivor_1',
+  findPersonIdByContact: async () => mockFoundPersonId,
 }));
 
 // Analytics is fire-and-forget; keep it out of the assertions.
@@ -359,6 +366,7 @@ describe('importPickedContact', () => {
     mockCalls.length = 0;
     mockClearSuppression.mockClear();
     mockBulkAddPeople.mockClear();
+    mockFoundPersonId = 'survivor_1';
   });
 
   it('should clear the tombstone BEFORE creating, so the new row is never re-hidden', async () => {
@@ -386,6 +394,7 @@ describe('importPickedContact', () => {
     mockClearSuppression.mockResolvedValueOnce({
       clearedKeys: ['phone:6045551234'],
       restoredName: 'Ron Lake',
+      restoredPersonId: undefined,
     });
 
     const result = await importPickedContact({
@@ -401,5 +410,49 @@ describe('importPickedContact', () => {
     const result = await importPickedContact({ id: 'contact_2', name: 'Fresh Face' });
 
     expect(result.restoredName).toBeUndefined();
+  });
+
+  it('should return the RESTORED person id even when the visible-row lookup finds nobody', async () => {
+    // The production shape of the bug: `findPersonIdByContact` filters to
+    // `hidden = 0`, so a person the add matched but did not surface resolves to
+    // undefined — and the caller then has no id to apply a chosen circle to.
+    mockFoundPersonId = undefined;
+    mockClearSuppression.mockResolvedValueOnce({
+      clearedKeys: ['phone:6045551234'],
+      restoredName: 'Ron Lake',
+      restoredPersonId: 'person_ron',
+    });
+
+    const result = await importPickedContact({
+      id: 'contact_1',
+      name: 'Ron Lake',
+      phone: '+16045551234',
+    });
+
+    expect(result.personId).toBe('person_ron');
+  });
+
+  it('should prefer the LOOKUP over the restored id when both resolve', async () => {
+    // The lookup is the only one of the two that knows about the identity merge:
+    // when the merge folds the restored row into the freshly-imported one it
+    // deletes the row the restore named, so the restored id can be stale by now.
+    mockFoundPersonId = 'survivor_1';
+    mockClearSuppression.mockResolvedValueOnce({
+      clearedKeys: [],
+      restoredName: 'Ron Lake',
+      restoredPersonId: 'person_ron',
+    });
+
+    const result = await importPickedContact({ id: 'contact_1', name: 'Ron Lake' });
+
+    expect(result.personId).toBe('survivor_1');
+  });
+
+  it('should fall back to the lookup on an ordinary add that restored nobody', async () => {
+    mockFoundPersonId = 'survivor_1';
+
+    const result = await importPickedContact({ id: 'contact_2', name: 'Fresh Face' });
+
+    expect(result.personId).toBe('survivor_1');
   });
 });

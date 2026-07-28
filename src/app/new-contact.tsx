@@ -17,10 +17,11 @@ import {
 import { createOrRestoreManualPerson, setCircle as setPersonCircle } from '@/data/repository';
 import { useAddedLocation } from '@/hooks/use-added-location';
 import { useContactPicker } from '@/hooks/use-contact-picker';
-import { showSuccessToast } from '@/hooks/use-success-toast';
-import { useColors, useThemedStyles } from '@/hooks/use-theme';
+import { showErrorToast, showSuccessToast } from '@/hooks/use-success-toast';
+import { useCircleColors, useColors, useThemedStyles } from '@/hooks/use-theme';
 import { INTAKE_CIRCLE_KEY } from '@/lib/circles';
 import {
+  circleNotAppliedMessage,
   importPickedContact,
   restoredContactMessage,
   type SharedContactEntry,
@@ -37,6 +38,7 @@ const EXCLUDED_CIRCLE_KEYS: readonly CircleKey[] = [INTAKE_CIRCLE_KEY];
 export default function NewContact() {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
+  const circleColors = useCircleColors();
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { pickContact, picking } = useContactPicker();
@@ -124,6 +126,8 @@ export default function NewContact() {
           email: email.trim() || undefined,
         };
         const chosenCircle = circle;
+        // Registry-driven so a user-defined circle reads by its own name too.
+        const chosenCircleLabel = circleColors[chosenCircle]?.label ?? chosenCircle;
         // Confirm optimistically the instant we pop back — the root-mounted
         // toast survives the dismiss and shows on the list, independent of the
         // deferred import resolving.
@@ -140,12 +144,25 @@ export default function NewContact() {
               }
               // Apply an explicitly-chosen ring to the resolved survivor (the
               // import path lands everyone in Network); Network is a no-op.
-              if (result.personId && chosenCircle !== 'network') {
-                return setPersonCircle(result.personId, chosenCircle);
+              if (chosenCircle === 'network') return;
+              // No id means the import couldn't resolve who this became, so the
+              // ring has nowhere to land. Say so: this branch used to fall through
+              // in silence, and the user only discovered days later that the
+              // circle they picked had never applied.
+              if (!result.personId) {
+                showErrorToast(circleNotAppliedMessage(trimmedName, chosenCircleLabel));
+                return;
               }
+              return setPersonCircle(result.personId, chosenCircle);
             })
             .catch(() => {
-              // Best-effort background import: a failure never crashes the app.
+              // Best-effort background import: a failure never crashes the app —
+              // but it must not be invisible either, or a dropped write looks
+              // exactly like a successful one. Only the ring can be reported
+              // here; the add itself was already confirmed optimistically.
+              if (chosenCircle !== 'network') {
+                showErrorToast(circleNotAppliedMessage(trimmedName, chosenCircleLabel));
+              }
             });
         });
       } else {

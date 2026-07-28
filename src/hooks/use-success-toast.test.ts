@@ -4,6 +4,7 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 
 import {
   clearSuccessToast,
+  showErrorToast,
   showSuccessToast,
   type SuccessToast,
   useSuccessToast,
@@ -90,6 +91,28 @@ describe('useSuccessToast', () => {
     });
 
     expect(latest).toBeNull();
+  });
+
+  it('should default to the success tone', () => {
+    mount();
+
+    act(() => {
+      showSuccessToast('Added Jane');
+    });
+
+    expect(latest?.tone).toBe('success');
+  });
+
+  it('should mark a reported failure so it does not read as a confirmation', () => {
+    mount();
+
+    act(() => {
+      showErrorToast("Added Jane, but couldn't move them to Inner");
+    });
+    const { message, tone } = latest ?? {};
+
+    expect(message).toBe("Added Jane, but couldn't move them to Inner");
+    expect(tone).toBe('error');
   });
 
   it('should assign a new id each time so re-firing the same message re-shows it', () => {

@@ -49,8 +49,8 @@ export function SuccessToast() {
         pointerEvents="none"
         accessibilityRole="alert"
         accessibilityLiveRegion="polite">
-        <View style={styles.dot} />
-        <Body style={styles.text} numberOfLines={1}>
+        <View style={[styles.dot, toast.tone === 'error' && styles.dotError]} />
+        <Body style={styles.text} numberOfLines={2}>
           {toast.message}
         </Body>
       </Animated.View>
@@ -87,8 +87,12 @@ const makeStyles = (c: Palette) =>
       borderRadius: 5,
       backgroundColor: c.sage,
     },
+    dotError: {
+      backgroundColor: c.accent,
+    },
     text: {
       color: c.bg,
+      flexShrink: 1,
       fontSize: 13,
       fontWeight: '600',
     },

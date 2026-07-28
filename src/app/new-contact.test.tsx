@@ -41,6 +41,8 @@ const mockImportPicked = jest.fn();
 jest.mock('@/lib/incoming-contact', () => ({
   importPickedContact: (entry: unknown) => mockImportPicked(entry),
   restoredContactMessage: (name: string) => `Restored ${name.trim().split(/\s+/)[0]} and their history`,
+  circleNotAppliedMessage: (name: string, circleLabel: string) =>
+    `Added ${name.trim().split(/\s+/)[0]}, but couldn't move them to ${circleLabel} — try from their profile`,
 }));
 
 // Control what the native picker hands back without a live picker.
@@ -64,8 +66,10 @@ jest.mock('@/hooks/use-added-location', () => ({
 // The real store is a pure module; mocking just the trigger keeps the assertion
 // focused on the save paths (the toast component/hook are tested on their own).
 const mockShowSuccessToast = jest.fn();
+const mockShowErrorToast = jest.fn();
 jest.mock('@/hooks/use-success-toast', () => ({
   showSuccessToast: (message: string) => mockShowSuccessToast(message),
+  showErrorToast: (message: string) => mockShowErrorToast(message),
 }));
 
 const metrics: Metrics = {
@@ -143,6 +147,7 @@ describe('NewContact', () => {
     mockPick.mockReset();
     mockCaptureForNewContact.mockReset().mockResolvedValue(undefined);
     mockShowSuccessToast.mockClear();
+    mockShowErrorToast.mockClear();
 
     deferredTask = null;
     jest
@@ -288,6 +293,113 @@ describe('NewContact', () => {
     });
 
     expect(mockSetCircle).toHaveBeenCalledWith('survivor_1', 'inner');
+  });
+
+  /**
+   * THE journey that failed in production, end to end at the screen: a person the
+   * user had deleted is re-added from the contact picker and filed into Inner.
+   *
+   * It broke because the import resolved the survivor with a lookup that only
+   * sees VISIBLE people, so a matched-but-hidden person came back as `undefined`,
+   * the ring guard fell through, and an empty catch made sure nobody ever found
+   * out. Nothing covered the whole path, so each piece looked fine alone.
+   */
+  it('should apply the chosen ring to a person the add RESTORED, not just an ordinary survivor', async () => {
+    mockPick.mockResolvedValue(pickedEntry);
+    mockImportPicked.mockResolvedValue({
+      parsed: 1,
+      added: 0,
+      // The import path now hands back the restored person's own id — the lookup
+      // that used to run here could not have seen them.
+      personId: 'person_previously_hidden',
+      restoredName: 'Jane Doe',
+    });
+    const tree = render();
+
+    await act(async () => {
+      await pickButton(tree).props.onPress();
+    });
+    act(() => {
+      circleSegments(tree)[0].props.onPress();
+    });
+    await act(async () => {
+      await saveButton(tree).props.onPress();
+    });
+    await act(async () => {
+      deferredTask?.();
+    });
+
+    expect(mockSetCircle).toHaveBeenCalledWith('person_previously_hidden', 'inner');
+    expect(mockShowErrorToast).not.toHaveBeenCalled();
+  });
+
+  it('should TELL the user when a chosen ring could not be applied', async () => {
+    mockPick.mockResolvedValue(pickedEntry);
+    mockImportPicked.mockResolvedValue({ parsed: 1, added: 0, personId: undefined });
+    const tree = render();
+
+    await act(async () => {
+      await pickButton(tree).props.onPress();
+    });
+    act(() => {
+      circleSegments(tree)[0].props.onPress();
+    });
+    await act(async () => {
+      await saveButton(tree).props.onPress();
+    });
+    await act(async () => {
+      deferredTask?.();
+    });
+
+    // Silence here is what let the original bug hide for days.
+    expect(mockSetCircle).not.toHaveBeenCalled();
+    expect(mockShowErrorToast).toHaveBeenCalledWith(
+      "Added Jane, but couldn't move them to Inner — try from their profile",
+    );
+  });
+
+  it('should report a ring write that throws instead of swallowing it', async () => {
+    mockPick.mockResolvedValue(pickedEntry);
+    mockImportPicked.mockResolvedValue({ parsed: 1, added: 1, personId: 'survivor_1' });
+    mockSetCircle.mockRejectedValue(new Error('db is gone'));
+    const tree = render();
+
+    await act(async () => {
+      await pickButton(tree).props.onPress();
+    });
+    act(() => {
+      circleSegments(tree)[0].props.onPress();
+    });
+    await act(async () => {
+      await saveButton(tree).props.onPress();
+    });
+    await act(async () => {
+      deferredTask?.();
+    });
+
+    expect(mockShowErrorToast).toHaveBeenCalledWith(
+      "Added Jane, but couldn't move them to Inner — try from their profile",
+    );
+  });
+
+  it('should stay quiet when the ring was left at the Network default', async () => {
+    mockPick.mockResolvedValue(pickedEntry);
+    mockImportPicked.mockResolvedValue({ parsed: 1, added: 0, personId: undefined });
+    const tree = render();
+
+    await act(async () => {
+      await pickButton(tree).props.onPress();
+    });
+    await act(async () => {
+      await saveButton(tree).props.onPress();
+    });
+    await act(async () => {
+      deferredTask?.();
+    });
+
+    // Network is where the import lands everyone anyway, so there is no failed
+    // choice to report and no reason to alarm the user.
+    expect(mockShowErrorToast).not.toHaveBeenCalled();
   });
 
   it('should still close the sheet when a picked import resolves no survivor', async () => {

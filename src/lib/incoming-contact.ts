@@ -51,6 +51,21 @@ export function restoredContactMessage(restoredName: string): string {
 }
 
 /**
+ * PURE: told to the user when an add succeeded but the circle they picked for it
+ * did NOT get applied. Names the ring so the message is actionable rather than a
+ * vague apology, and points at the fix (open the person and move them).
+ *
+ * This copy exists because the failure used to be completely silent — the write
+ * was skipped or thrown away behind an empty catch, and the contact just quietly
+ * sat in the wrong ring. A background write that can fail needs a voice.
+ */
+export function circleNotAppliedMessage(name: string, circleLabel: string): string {
+  const first = name.trim().split(/\s+/)[0];
+  const who = first ? first : 'this contact';
+  return `Added ${who}, but couldn't move them to ${circleLabel} — try from their profile`;
+}
+
+/**
  * Stable, idempotent id basis for a shared contact: email → phone digits →
  * name slug. Re-sharing the same contact yields the same id, so `bulkAddPeople`
  * (insert-or-ignore by id) never creates a duplicate from a repeat share.
@@ -356,11 +371,25 @@ export async function importPickedContact(entry: SharedContactEntry): Promise<Sh
   // — the same identity merge every other importer relies on for dedupe.
   await recomputeAllScores();
 
-  const personId = await findPersonIdByContact({
-    id: entry.id,
-    phone: entry.phone,
-    email: entry.email,
-  });
+  // Resolve who this contact actually BECAME, for the caller to navigate to and
+  // to apply a chosen circle to.
+  //
+  // The lookup leads because it alone knows about the identity merge above: when
+  // `recomputeAllScores` folds the restored row into the freshly-imported one it
+  // DELETES the row `restoredPersonId` names, so trusting the restore blindly
+  // would hand back an id that no longer exists and the circle write would go
+  // nowhere — the same silent no-op, differently caused.
+  //
+  // The restored id is the fallback for the case that has no visible row at all:
+  // the lookup filters to `hidden = 0`, so a person the add matched but did not
+  // surface resolves to undefined. That is what dropped the user's chosen circle
+  // — the caller had no id to apply it to, and the failure went unreported.
+  const personId =
+    (await findPersonIdByContact({
+      id: entry.id,
+      phone: entry.phone,
+      email: entry.email,
+    })) ?? restored.restoredPersonId;
 
   if (added > 0) {
     void captureEvent('contact_picked_imported', { platform: Platform.OS });
