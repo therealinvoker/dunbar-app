@@ -411,6 +411,29 @@ export function CirclesBoard({
     return map;
   }, [byCircle]);
 
+  // People whose CONTACT keyword matches the active query — surfaced in the search OVERLAY alongside
+  // the message hits (contacts first). Matches primarily on name (case-insensitive substring, the same
+  // signal the column name-filter uses), and additionally on the person's primary phone / email that
+  // already ride on the board's props (no new IPC/DB call is made for this). Deduped by id and walked
+  // in the visible circle `order` (closest circle first) so the list reads closest → most distant.
+  const contactMatches = useMemo(() => {
+    if (!q) return [] as Person[];
+    const seen = new Set<string>();
+    const matches: Person[] = [];
+    const keys = Array.from(new Set([...order, ...Object.keys(byCircle)]));
+    for (const key of keys) {
+      for (const person of byCircle[key] ?? []) {
+        if (!person?.id || seen.has(person.id)) continue;
+        const haystacks = [person.name, person.phone, person.email];
+        if (haystacks.some((v) => typeof v === 'string' && v.toLowerCase().includes(q))) {
+          seen.add(person.id);
+          matches.push(person);
+        }
+      }
+    }
+    return matches;
+  }, [byCircle, order, q]);
+
   // Run the contact-scoped message CONTENT search whenever the query changes (debounced so we don't
   // scan on every keystroke). Blank query → clear. Latest-wins guard drops a stale in-flight result.
   // Additive only: never touches the name-based `membersFor` filtering above.
@@ -881,20 +904,29 @@ export function CirclesBoard({
           onClick={() => pageColumns(1)}
         />
 
-        {/* Floating "Messages" results OVERLAY: when the "Search all contacts"
-            query is non-empty and message-CONTENT hits came back, they render as
-            a frosted-glass panel FLOATING over the circle columns (absolutely
-            positioned within this column-area box, high z-index) rather than an
-            inline band that reflows the columns. The columns keep their name-based
-            filtering underneath — the overlay is purely additive on top. Clicking
-            outside the panel or its close affordance dismisses it without clearing
-            the query, so the filtered columns remain. */}
-        {q && messageResult && messageResult.hits.length > 0 && !messagesDismissed ? (
-          <MessagesOverlay
-            hits={messageResult.hits}
+        {/* Floating combined search-results OVERLAY: when the "Search all
+            contacts" query is non-empty and there is at least one result —
+            matching CONTACTS (by name / phone / email) and/or message-CONTENT
+            hits — they render as a frosted-glass panel FLOATING over the circle
+            columns (absolutely positioned within this column-area box, high
+            z-index) rather than an inline band that reflows the columns. Contacts
+            come first (the most direct match), then message hits. The columns
+            keep their name-based filtering underneath — the overlay is purely
+            additive on top. Clicking outside the panel or its close affordance
+            dismisses it without clearing the query, so the filtered columns
+            remain. When nothing matches we render no overlay (avoiding an empty
+            void); the per-column "No matches here." empty state shows through. */}
+        {q &&
+        !messagesDismissed &&
+        (contactMatches.length > 0 || (messageResult?.hits.length ?? 0) > 0) ? (
+          <ResultsOverlay
+            contacts={contactMatches}
+            hits={messageResult?.hits ?? []}
             query={query.trim()}
             colors={c}
             isDark={isDark}
+            circleColors={circleColors}
+            displayName={displayName}
             personById={personById}
             onOpen={onOpen}
             onDismiss={dismissMessages}
@@ -1074,11 +1106,15 @@ function BoardSortChip({
   );
 }
 
-/** Accessible label for the floating message-results overlay (test/query hook). */
-export const MESSAGES_RESULTS_LABEL = 'Message search results';
+/**
+ * Accessible label for the floating combined search-results overlay (test/query
+ * hook). The overlay now holds BOTH matching contacts and message hits, so the
+ * label reflects the whole result set rather than messages alone.
+ */
+export const MESSAGES_RESULTS_LABEL = 'Search results';
 
 /** Accessible label for the overlay's close affordance (test/query hook). */
-export const MESSAGES_CLOSE_LABEL = 'Close message results';
+export const MESSAGES_CLOSE_LABEL = 'Close search results';
 
 /**
  * Fade a hex color to a semi-transparent `rgba(...)` at `alpha`. Accepts `#rgb`
@@ -1098,42 +1134,60 @@ export function withAlpha(color: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
+/** Muted, subtle subsection caption (test/query hook) shown above each populated group. */
+export const RESULTS_CONTACTS_CAPTION = 'Contacts';
+export const RESULTS_MESSAGES_CAPTION = 'Messages';
+
 /**
- * The floating "Messages" results OVERLAY shown while a search is active and
- * message-CONTENT hits (scoped to the user's own contacts, group chats included)
- * came back from the desktop bridge. It FLOATS over the circle columns — an
- * absolutely-positioned layer within the board's column area — so it never
- * reflows the columns; the name-based column filtering keeps running underneath.
+ * The floating combined search-results OVERLAY shown while a search is active and
+ * at least one result exists. It holds BOTH:
+ *  - matching CONTACTS (people whose name / phone / email matches the query) —
+ *    rendered FIRST, as the most direct match; and
+ *  - message-CONTENT hits (scoped to the user's own contacts, group chats
+ *    included) that came back from the desktop bridge.
+ *
+ * It FLOATS over the circle columns — an absolutely-positioned layer within the
+ * board's column area — so it never reflows the columns; the name-based column
+ * filtering keeps running underneath.
  *
  * The panel is FROSTED GLASS: a semi-transparent themed surface (`withAlpha` of
  * the theme's `surface` token, so it follows light/dark) plus a `backdrop-filter`
  * / `-webkit-backdrop-filter` blur, with fully-opaque themed text over it for
- * legibility. Each hit is a button that opens the friend's profile (via `onOpen`,
- * resolving the hit's `personId`); the matched term is emphasized and group hits
- * carry a "Group" pill with the chat name when present.
+ * legibility. There is NO big "Messages" header anymore — just a clean combined
+ * list with lightweight muted subsection captions ("Contacts" / "Messages"),
+ * each shown only when that group has results. Every row is a button that opens
+ * the friend's profile via the SAME `onOpen` the column cards use; message rows
+ * emphasize the matched term and group hits carry a "Group" pill with the chat
+ * name when present.
  *
- * Dismiss UX: a close (×) affordance in the panel header AND a click on the
- * backdrop OUTSIDE the panel both call `onDismiss` — which hides the overlay
- * without clearing the query, leaving the filtered columns in place.
+ * Dismiss UX: a close (×) affordance in the panel AND a click on the backdrop
+ * OUTSIDE the panel both call `onDismiss` — which hides the overlay without
+ * clearing the query, leaving the filtered columns in place.
  *
  * The scrollable list is theme-correct: it carries the `dbc-scroll` class (so the
  * dark-mode scrollbar CSS injected on the board applies) AND sets `color-scheme`
  * from the resolved app theme, so native scrollbars/controls match light/dark and
  * never render as a bright bar over the dark panel.
  */
-function MessagesOverlay({
+function ResultsOverlay({
+  contacts,
   hits,
   query,
   colors: c,
   isDark,
+  circleColors,
+  displayName,
   personById,
   onOpen,
   onDismiss,
 }: {
+  contacts: readonly Person[];
   hits: readonly MessageHit[];
   query: string;
   colors: CirclesBoardProps['colors'];
   isDark: boolean;
+  circleColors: CirclesBoardProps['circleColors'];
+  displayName: (name: string) => string;
   personById: Map<string, Person>;
   onOpen: (p: Person) => void;
   onDismiss: () => void;
@@ -1161,6 +1215,7 @@ function MessagesOverlay({
         onClick={(e) => e.stopPropagation()}
         style={
           {
+            position: 'relative',
             width: '100%',
             maxWidth: 620,
             maxHeight: '100%',
@@ -1178,47 +1233,34 @@ function MessagesOverlay({
             boxSizing: 'border-box',
           } as CSSProperties
         }>
-        <header
+        {/* No big "Messages" title anymore — just a floating close (×) affordance
+            pinned to the panel's top-right corner so the combined list can start
+            clean at the top. */}
+        <button
+          type="button"
+          className="dbc-hdrlink"
+          aria-label={MESSAGES_CLOSE_LABEL}
+          onClick={onDismiss}
           style={{
+            position: 'absolute',
+            top: 8,
+            right: 8,
+            zIndex: 1,
             display: 'flex',
             alignItems: 'center',
-            gap: 8,
-            padding: '10px 12px 8px 14px',
-            borderBottom: `1px solid ${c.border}`,
+            justifyContent: 'center',
+            width: 26,
+            height: 26,
+            border: 'none',
+            borderRadius: 8,
+            background: 'transparent',
+            color: c.muted,
+            fontSize: 18,
+            lineHeight: '18px',
+            cursor: 'pointer',
           }}>
-          <span
-            style={{
-              fontSize: 11,
-              fontWeight: 700,
-              letterSpacing: 0.4,
-              textTransform: 'uppercase',
-              color: c.faint,
-            }}>
-            Messages
-          </span>
-          <button
-            type="button"
-            className="dbc-hdrlink"
-            aria-label={MESSAGES_CLOSE_LABEL}
-            onClick={onDismiss}
-            style={{
-              marginLeft: 'auto',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              width: 26,
-              height: 26,
-              border: 'none',
-              borderRadius: 8,
-              background: 'transparent',
-              color: c.muted,
-              fontSize: 18,
-              lineHeight: '18px',
-              cursor: 'pointer',
-            }}>
-            <span aria-hidden="true">×</span>
-          </button>
-        </header>
+          <span aria-hidden="true">×</span>
+        </button>
         <div
           className="dbc-scroll"
           style={
@@ -1230,75 +1272,182 @@ function MessagesOverlay({
               // light/dark instead of showing a bright bar over the dark panel.
               colorScheme: isDark ? 'dark' : 'light',
               padding: 12,
+              // Extra right padding on the first row so text never sits under the
+              // floating close button.
+              paddingTop: 14,
               display: 'flex',
               flexDirection: 'column',
               gap: 6,
               boxSizing: 'border-box',
             } as CSSProperties
           }>
-          {hits.map((hit) => {
-            const person = personById.get(hit.personId);
-            const segments = splitSnippet(hit.snippet, query);
-            return (
-              <button
-                key={hit.messageRowId}
-                type="button"
-                className="dbc-menuitem"
-                aria-label={`Open ${hit.personName} — message match`}
-                disabled={!person}
-                onClick={() => {
-                  if (person) onOpen(person);
-                }}
-                style={{
-                  display: 'flex',
-                  flexDirection: 'column',
-                  alignItems: 'flex-start',
-                  gap: 3,
-                  width: '100%',
-                  textAlign: 'left',
-                  padding: '8px 10px',
-                  border: 'none',
-                  borderRadius: 10,
-                  // A translucent themed fill keeps each row legible while still
-                  // letting the frosted blur read through the panel.
-                  background: withAlpha(c.surface, isDark ? 0.55 : 0.66),
-                  cursor: person ? 'pointer' : 'default',
-                  boxSizing: 'border-box',
-                }}>
-                <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <span style={{ fontSize: 13.5, fontWeight: 600, color: c.ink }}>{hit.personName}</span>
-                  {hit.isGroup ? (
+          {/* Matching CONTACTS first (the most direct match). Only rendered when
+              there are any, with a subtle muted caption. */}
+          {contacts.length > 0 ? (
+            <>
+              <ResultsCaption colors={c} text={RESULTS_CONTACTS_CAPTION} />
+              {contacts.map((person) => {
+                const view = circleColors[person.circle];
+                const photoUri = resolveStoredPhotoUri(person.photoUri);
+                return (
+                  <button
+                    key={person.id}
+                    type="button"
+                    className="dbc-menuitem"
+                    aria-label={`Open ${person.name} — contact`}
+                    onClick={() => onOpen(person)}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 10,
+                      width: '100%',
+                      textAlign: 'left',
+                      padding: '8px 10px',
+                      border: 'none',
+                      borderRadius: 10,
+                      background: withAlpha(c.surface, isDark ? 0.55 : 0.66),
+                      cursor: 'pointer',
+                      boxSizing: 'border-box',
+                    }}>
                     <span
+                      aria-hidden="true"
                       style={{
-                        padding: '1px 7px',
-                        borderRadius: 999,
-                        fontSize: 10.5,
-                        fontWeight: 700,
-                        letterSpacing: 0.3,
-                        background: c.accentWash,
-                        color: c.accent,
+                        flex: '0 0 auto',
+                        width: 30,
+                        height: 30,
+                        borderRadius: 15,
+                        background: isDark ? c.surfaceAlt : (view?.tint ?? c.surfaceAlt),
+                        color: view?.color ?? c.faint,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        fontSize: 12,
+                        fontWeight: 600,
+                        overflow: 'hidden',
                       }}>
-                      {hit.chatName ? `Group · ${hit.chatName}` : 'Group'}
+                      {photoUri ? (
+                        <img
+                          src={photoUri}
+                          alt=""
+                          style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                        />
+                      ) : (
+                        person.initials
+                      )}
                     </span>
-                  ) : null}
-                </span>
-                <span style={{ fontSize: 12.5, color: c.muted, lineHeight: '17px' }}>
-                  {segments.map((seg, i) =>
-                    seg.match ? (
-                      <strong key={i} style={{ color: c.ink, fontWeight: 700 }}>
-                        {seg.text}
-                      </strong>
-                    ) : (
-                      <span key={i}>{seg.text}</span>
-                    ),
-                  )}
-                </span>
-              </button>
-            );
-          })}
+                    <span
+                      style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
+                      <span
+                        style={{
+                          fontSize: 13.5,
+                          fontWeight: 600,
+                          color: c.ink,
+                          whiteSpace: 'nowrap',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                        }}>
+                        {displayName(person.name)}
+                      </span>
+                      <span style={{ fontSize: 12, color: c.muted }}>{metaLabel(person)}</span>
+                    </span>
+                  </button>
+                );
+              })}
+            </>
+          ) : null}
+
+          {/* Message-content hits second. Only rendered when there are any, with
+              the same subtle caption treatment. */}
+          {hits.length > 0 ? (
+            <>
+              <ResultsCaption colors={c} text={RESULTS_MESSAGES_CAPTION} />
+              {hits.map((hit) => {
+                const person = personById.get(hit.personId);
+                const segments = splitSnippet(hit.snippet, query);
+                return (
+                  <button
+                    key={hit.messageRowId}
+                    type="button"
+                    className="dbc-menuitem"
+                    aria-label={`Open ${hit.personName} — message match`}
+                    disabled={!person}
+                    onClick={() => {
+                      if (person) onOpen(person);
+                    }}
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'flex-start',
+                      gap: 3,
+                      width: '100%',
+                      textAlign: 'left',
+                      padding: '8px 10px',
+                      border: 'none',
+                      borderRadius: 10,
+                      // A translucent themed fill keeps each row legible while still
+                      // letting the frosted blur read through the panel.
+                      background: withAlpha(c.surface, isDark ? 0.55 : 0.66),
+                      cursor: person ? 'pointer' : 'default',
+                      boxSizing: 'border-box',
+                    }}>
+                    <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <span style={{ fontSize: 13.5, fontWeight: 600, color: c.ink }}>{hit.personName}</span>
+                      {hit.isGroup ? (
+                        <span
+                          style={{
+                            padding: '1px 7px',
+                            borderRadius: 999,
+                            fontSize: 10.5,
+                            fontWeight: 700,
+                            letterSpacing: 0.3,
+                            background: c.accentWash,
+                            color: c.accent,
+                          }}>
+                          {hit.chatName ? `Group · ${hit.chatName}` : 'Group'}
+                        </span>
+                      ) : null}
+                    </span>
+                    <span style={{ fontSize: 12.5, color: c.muted, lineHeight: '17px' }}>
+                      {segments.map((seg, i) =>
+                        seg.match ? (
+                          <strong key={i} style={{ color: c.ink, fontWeight: 700 }}>
+                            {seg.text}
+                          </strong>
+                        ) : (
+                          <span key={i}>{seg.text}</span>
+                        ),
+                      )}
+                    </span>
+                  </button>
+                );
+              })}
+            </>
+          ) : null}
         </div>
       </section>
     </div>
+  );
+}
+
+/**
+ * A lightweight, subtle muted subsection caption ("Contacts" / "Messages") shown
+ * above a populated group in the combined results overlay. Deliberately small and
+ * quiet (uppercase, faint ink) so it orients without competing with the rows —
+ * replacing the old single big "Messages" panel header.
+ */
+function ResultsCaption({ colors: c, text }: { colors: CirclesBoardProps['colors']; text: string }) {
+  return (
+    <span
+      style={{
+        padding: '2px 4px',
+        fontSize: 11,
+        fontWeight: 700,
+        letterSpacing: 0.4,
+        textTransform: 'uppercase',
+        color: c.faint,
+      }}>
+      {text}
+    </span>
   );
 }
 
