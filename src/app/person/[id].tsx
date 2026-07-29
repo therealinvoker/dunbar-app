@@ -1,6 +1,6 @@
 import * as ImagePicker from 'expo-image-picker';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Image,
   Modal,
@@ -16,20 +16,24 @@ import { Avatar, normalizePhotoUri } from '@/components/Avatar';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
 import { CirclePicker } from '@/components/CirclePicker';
+import { ConversationSection } from '@/components/ConversationSection';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Dialog } from '@/components/Dialog';
+import { FamilyMemberPicker, type FamilyMemberChoice } from '@/components/FamilyMemberPicker';
 import { Grabber } from '@/components/Grabber';
 import { InputDialog } from '@/components/InputDialog';
 import { Pill } from '@/components/Pill';
 import { type CircleKey, Fonts, type Palette, Radius, Spacing } from '@/constants/theme';
-import { RhythmBar } from '@/components/RhythmBar';
+import { RelationshipLabelPicker } from '@/components/RelationshipLabelPicker';
 import { Screen } from '@/components/Screen';
 import { SidePanel } from '@/components/SidePanel';
-import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
+import { Body, Display, Eyebrow, Muted } from '@/components/Text';
 import {
+  addRelationship,
   addTouchpoint,
   deleteRelationship,
   hideContactWithUndo,
+  linkRelationship,
   setBirthday,
   setCircle,
   setContactDetail,
@@ -37,12 +41,15 @@ import {
   setNote,
   setPersonName,
   setPersonPhoto,
+  setRelationshipBirthday,
   undoHide,
+  updateRelationshipType,
 } from '@/data/repository';
 import { useAssistant } from '@/hooks/use-assistant';
 import {
   useContactPoints,
   useInfoRequestsForPerson,
+  usePeople,
   usePersonStatus,
   useRelationships,
 } from '@/hooks/use-dunbar-data';
@@ -55,18 +62,58 @@ import { persistContactPhoto } from '@/lib/avatar-storage';
 import { formatBirthday, formatBirthdayInput, parseBirthdayInput } from '@/lib/birthday-input';
 import { FIELD_CHIP_LABELS } from '@/lib/info-request';
 import { formatPhonePretty, relativeDayLabel } from '@/lib/format';
-import { daysOverdue, hashUnit, isOverdue } from '@/lib/rhythm';
 
 /** Diameter of the placeholder avatar shown in the enlarged photo viewer when
  *  the friend has no photo yet. */
 const ENLARGED_AVATAR_SIZE = 200;
 
+/** How many of the most-recent touchpoints the "Recent touchpoints" list shows before the "more"
+ *  toggle. A DISPLAY cap only — the full history stays in the record and is one tap away. */
+const TOUCHPOINTS_PREVIEW = 5;
+
+/**
+ * PURE: label for the "Recent touchpoints" show-more toggle (doubles as its accessibility label).
+ * Collapsed names how many more will appear so the tap is informed ("Show 3 more"); expanded reads as
+ * a straight toggle back ("Show fewer"). Mirrors the import-history expander convention.
+ */
+export function touchpointToggleLabel(hidden: number, expanded: boolean): string {
+  if (expanded) return 'Show fewer';
+  const noun = hidden === 1 ? 'touchpoint' : 'touchpoints';
+  return `Show ${hidden} more ${noun}`;
+}
+
 export default function PersonDetail() {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
   const circleColors = useCircleColors();
-  const { id } = useLocalSearchParams<{ id: string }>();
+  // `id` is the person; the optional `thread*` params are the deep-link context threaded from a
+  // clicked message-search hit (CirclesBoard results → router.push), so the Conversation section can
+  // zero in on the EXACT clicked thread + message. Router params arrive as strings; parse to numbers.
+  const {
+    id,
+    threadChatId,
+    threadMessageRowId,
+    threadMacSeconds,
+  } = useLocalSearchParams<{
+    id: string;
+    threadChatId?: string;
+    threadMessageRowId?: string;
+    threadMacSeconds?: string;
+  }>();
   const router = useRouter();
+  const toFiniteNumber = (v: string | undefined): number | undefined => {
+    if (v == null) return undefined;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : undefined;
+  };
+  const conversationFocus =
+    threadMessageRowId != null || threadChatId != null
+      ? {
+          chatId: toFiniteNumber(threadChatId),
+          messageRowId: toFiniteNumber(threadMessageRowId),
+          macSeconds: toFiniteNumber(threadMacSeconds),
+        }
+      : undefined;
   const { value: person, loading: personLoading } = usePersonStatus(id);
   // The "Waiting on…" badge hinges on a CONFIRMED send (`sent`), not on preview:
   // a link that was previewed (token minted, poll watching) but never sent must
@@ -81,9 +128,12 @@ export default function PersonDetail() {
   const contactPoints = useContactPoints(id);
   const extraPhones = contactPoints.filter((cp) => cp.kind === 'phone' && !cp.isPrimary);
   const extraEmails = contactPoints.filter((cp) => cp.kind === 'email' && !cp.isPrimary);
-  // Family / relationships surfaced by the Assistant (or added manually). v1 shows + deletes;
-  // a manual add-relationship UI is a fast-follow.
+  // Family / relationships surfaced by the Assistant or added manually: show, link an existing
+  // person (auto-creating the reverse row on their card), change the relationship label, set a
+  // birthday, and delete (linked deletes remove the paired reverse too).
   const relationships = useRelationships(id);
+  // The full people list backs the "link an existing person" search in the add flow.
+  const people = usePeople();
   const { reachOut, reachOutCompose, dialog } = useReachOut(person);
   // The Assistant launcher: single-contact request for this person (the user
   // picks which fields to ask for). Handles the first-run explanation + the
@@ -105,6 +155,12 @@ export default function PersonDetail() {
   const [editingName, setEditingName] = useState(false);
   const [editingNote, setEditingNote] = useState(false);
   const [birthdayOpen, setBirthdayOpen] = useState(false);
+  const [showAllTouchpoints, setShowAllTouchpoints] = useState(false);
+  // Family flows: the add-member picker, the per-row relationship-label dropdown (by row id), and
+  // the per-row birthday dialog (by row id).
+  const [familyAddOpen, setFamilyAddOpen] = useState(false);
+  const [familyTypeEditId, setFamilyTypeEditId] = useState<string | null>(null);
+  const [familyBirthdayId, setFamilyBirthdayId] = useState<string | null>(null);
   const [photoViewerOpen, setPhotoViewerOpen] = useState(false);
   // Reflect a freshly-picked photo immediately (before any reload) by overriding
   // the stored `photoUri` for this session. `changingPhoto` guards the picker
@@ -163,21 +219,25 @@ export default function PersonDetail() {
   // otherwise the real stored circle.
   const selectedCircle = pendingCircle ?? person.circle;
   const selectedMeta = circleColors[selectedCircle] ?? { label: selectedCircle };
-  // Mirror `rowToPerson`'s stagger phase so the detail screen's overdue/in-rhythm
-  // status matches the list screens for placeholder-anchor rows: a real anchor is
-  // phase 0, a placeholder import stamp fans out by a deterministic id hash. The
-  // list path applies this via `rowToPerson`; recomputed here from the same inputs
-  // (`hasRealContact` ↔ `contactAnchorReal`, `id`) rather than widening `Person`.
-  const phase = person.hasRealContact ? 0 : hashUnit(person.id);
-  const rhythmInput = {
-    circle: person.circle,
-    cadence: person.cadence,
-    lastContactDays: person.lastContactDays,
-    intervalDays: person.intervalDays,
-    phase,
-  };
-  const overdue = isOverdue(rhythmInput);
-  const overdueDays = daysOverdue(rhythmInput);
+  // Resolve a linked family member's CURRENT name/birthday/avatar from the live people list.
+  const peopleById = useMemo(() => new Map(people.map((p) => [p.id, p])), [people]);
+  // The family row whose birthday dialog is open (for prefilling the M/D input).
+  const familyBirthdayRow = relationships.find((r) => r.id === familyBirthdayId);
+  const familyBirthdayInitial = familyBirthdayRow
+    ? formatBirthdayInput(
+        familyBirthdayRow.relatedPersonId
+          ? peopleById.get(familyBirthdayRow.relatedPersonId)?.birthday
+          : familyBirthdayRow.birthdayMonth != null && familyBirthdayRow.birthdayDay != null
+            ? {
+                month: familyBirthdayRow.birthdayMonth,
+                day: familyBirthdayRow.birthdayDay,
+                year: familyBirthdayRow.birthdayYear ?? null,
+              }
+            : undefined,
+      )
+    : '';
+  // The relationship label the type-dropdown should highlight as current.
+  const familyTypeCurrent = relationships.find((r) => r.id === familyTypeEditId)?.relationship;
 
   // Choosing a circle from the picker moves them there. The button updates
   // optimistically the instant a new circle is picked; if the write fails we
@@ -230,6 +290,33 @@ export default function PersonDetail() {
     const parsed = parseBirthdayInput(value);
     // Ignore unparseable input rather than clobbering a stored birthday with null.
     if (parsed) void setBirthday(person.id, parsed);
+  };
+
+  // Add a family member: LINK an existing person (repository writes the reverse row on their card)
+  // or store a free-text name on this card. Either way the chosen gender-neutral label is applied.
+  const addFamilyMember = (choice: FamilyMemberChoice) => {
+    setFamilyAddOpen(false);
+    if (choice.relatedPersonId) {
+      void linkRelationship(person.id, choice.relatedPersonId, choice.relationship);
+    } else {
+      void addRelationship(person.id, { name: choice.name, relationship: choice.relationship, source: 'manual' });
+    }
+  };
+
+  // Change a family row's relationship label. For a linked row this also updates the reverse.
+  const changeFamilyType = (label: string) => {
+    const rowId = familyTypeEditId;
+    setFamilyTypeEditId(null);
+    if (rowId) void updateRelationshipType(rowId, label);
+  };
+
+  // Set/clear a family member's birthday: onto the linked PERSON (so it feeds reminders) for a
+  // linked row, else onto the relationship row itself. An unparseable entry is ignored.
+  const saveFamilyBirthday = (value: string) => {
+    const rowId = familyBirthdayId;
+    setFamilyBirthdayId(null);
+    const parsed = parseBirthdayInput(value);
+    if (rowId && parsed) void setRelationshipBirthday(rowId, parsed);
   };
 
   // The photo shown in the header avatar: an in-session pick wins over the
@@ -543,28 +630,15 @@ export default function PersonDetail() {
         <Body style={styles.requestInfoText}>Request updated information</Body>
       </Pressable>
 
-      <Card style={styles.rhythmCard}>
-        <View style={styles.rhythmHeader}>
-          <Title style={styles.rhythmTitle}>{person.cadence} rhythm</Title>
-          <Body style={[styles.rhythmStatus, { color: overdue ? c.accent : c.sageInk }]}>
-            {overdue ? `${overdueDays} ${overdueDays === 1 ? 'day' : 'days'} overdue` : 'In rhythm'}
-          </Body>
-        </View>
-        <RhythmBar progress={person.rhythmProgress} color={circle.color} />
-        <Muted style={styles.rhythmSub}>
-          {person.hasRealContact
-            ? `Last connected ${relativeDayLabel(person.lastContactAt)}.`
-            : `Added ${relativeDayLabel(person.createdAt ?? person.lastContactAt)}.`}
-        </Muted>
-      </Card>
-
-      <Card style={[styles.repsCard, styles.repsCardSpacing]}>
-        <Rep value={person.reps.texts} label="texts" />
-        <View style={styles.repDivider} />
-        <Rep value={person.reps.calls} label="calls" />
-        <View style={styles.repDivider} />
-        <Rep value={person.reps.inPerson} label="in person" />
-      </Card>
+      {/* Combined Messages + WhatsApp conversation (desktop web only; renders nothing without the
+          host bridge). When opened from a message-search hit it zeroes in on the clicked thread +
+          message; otherwise it shows the recent conversation. */}
+      <ConversationSection
+        personId={person.id}
+        personName={displayName(person.name)}
+        handle={person.phone ?? person.email ?? undefined}
+        focus={conversationFocus}
+      />
 
       <View style={styles.actions}>
         <Button
@@ -595,43 +669,77 @@ export default function PersonDetail() {
         />
       </View>
 
-      {relationships.length > 0 ? (
-        <>
-          <Eyebrow style={styles.sectionLabel}>Family</Eyebrow>
-          <Card padded={false}>
-            {relationships.map((rel, i) => {
-              const bday =
-                rel.birthdayMonth != null && rel.birthdayDay != null
-                  ? formatBirthday({
-                      month: rel.birthdayMonth,
-                      day: rel.birthdayDay,
-                      year: rel.birthdayYear ?? null,
-                    })
-                  : null;
-              return (
-                <View key={rel.id} style={[styles.contactRow, i > 0 && styles.contactDivider]}>
-                  <View style={styles.familyText}>
-                    <Body style={styles.familyName} numberOfLines={1}>
-                      {rel.name}
-                    </Body>
-                    <Muted style={styles.familyMeta} numberOfLines={1}>
-                      {bday ? `${rel.relationship} · ${bday}` : rel.relationship}
-                    </Muted>
-                  </View>
+      <Eyebrow style={styles.sectionLabel}>Family</Eyebrow>
+      <Card padded={false}>
+        {relationships.map((rel, i) => {
+          // A linked member resolves its CURRENT name/birthday from the live people list (the row
+          // stores a snapshot at link time); an unlinked member reads its own row.
+          const linked = rel.relatedPersonId ? peopleById.get(rel.relatedPersonId) : undefined;
+          const memberName = linked?.name ?? rel.name;
+          const bdayValue = rel.relatedPersonId
+            ? linked?.birthday
+            : rel.birthdayMonth != null && rel.birthdayDay != null
+              ? { month: rel.birthdayMonth, day: rel.birthdayDay, year: rel.birthdayYear ?? null }
+              : undefined;
+          const bday = bdayValue ? formatBirthday(bdayValue) : null;
+          return (
+            <View key={rel.id} style={[styles.contactRow, i > 0 && styles.contactDivider]}>
+              <View style={styles.familyText}>
+                {rel.relatedPersonId ? (
                   <Pressable
-                    onPress={() => void deleteRelationship(rel.id)}
-                    hitSlop={8}
+                    onPress={() => router.push(`/person/${rel.relatedPersonId}`)}
+                    hitSlop={4}
+                    accessibilityRole="link"
+                    accessibilityLabel={`Open ${memberName}'s card`}>
+                    <Body style={[styles.familyName, styles.familyNameLinked]} numberOfLines={1}>
+                      {memberName}
+                    </Body>
+                  </Pressable>
+                ) : (
+                  <Body style={styles.familyName} numberOfLines={1}>
+                    {memberName}
+                  </Body>
+                )}
+                <View style={styles.familyMetaRow}>
+                  <Pressable
+                    onPress={() => setFamilyTypeEditId(rel.id)}
+                    hitSlop={6}
                     accessibilityRole="button"
-                    accessibilityLabel={`Remove ${rel.name} (${rel.relationship})`}
-                    style={styles.familyDelete}>
-                    <Body style={styles.familyDeleteText}>Remove</Body>
+                    accessibilityLabel={`Change relationship for ${memberName}`}>
+                    <Muted style={styles.familyMetaLink} numberOfLines={1}>
+                      {rel.relationship} ▾
+                    </Muted>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => setFamilyBirthdayId(rel.id)}
+                    hitSlop={6}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${bday ? 'Edit' : 'Add'} birthday for ${memberName}`}>
+                    <Muted style={styles.familyMetaLink} numberOfLines={1}>
+                      {bday ? `· ${bday}` : '· Add birthday'}
+                    </Muted>
                   </Pressable>
                 </View>
-              );
-            })}
-          </Card>
-        </>
-      ) : null}
+              </View>
+              <Pressable
+                onPress={() => void deleteRelationship(rel.id)}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel={`Remove ${rel.name} (${rel.relationship})`}
+                style={styles.familyDelete}>
+                <Body style={styles.familyDeleteText}>Remove</Body>
+              </Pressable>
+            </View>
+          );
+        })}
+        <Pressable
+          onPress={() => setFamilyAddOpen(true)}
+          accessibilityRole="button"
+          accessibilityLabel="Add family member"
+          style={[styles.contactRow, relationships.length > 0 && styles.contactDivider]}>
+          <Body style={styles.familyAddText}>＋ Add family member</Body>
+        </Pressable>
+      </Card>
 
       <Eyebrow style={styles.sectionLabel}>Recent touchpoints</Eyebrow>
       <Card padded={false}>
@@ -656,29 +764,55 @@ export default function PersonDetail() {
             </View>
           )
         ) : (
-          person.touchpoints.map((t, i) => {
-            const isSkip = t.kind === 'Skipped';
-            return (
-              <View key={t.id} style={[styles.tpRow, i > 0 && styles.divider]}>
-                <View
-                  style={[styles.tpDot, { backgroundColor: isSkip ? c.faint : circle.color }]}
-                />
-                <Body style={[styles.tpKind, isSkip && styles.tpKindMuted]}>{t.kind}</Body>
-                <View style={styles.tpMiddle}>
-                  {t.source === 'calendar' ? (
-                    <View style={styles.tpTag}>
-                      <Body style={styles.tpTagText}>Calendar</Body>
-                    </View>
-                  ) : isSkip ? (
-                    <Muted numberOfLines={1}>· rhythm reset</Muted>
-                  ) : (
-                    <Muted numberOfLines={1}>· {t.detail}</Muted>
-                  )}
+          <>
+            {(showAllTouchpoints
+              ? person.touchpoints
+              : person.touchpoints.slice(0, TOUCHPOINTS_PREVIEW)
+            ).map((t, i) => {
+              const isSkip = t.kind === 'Skipped';
+              return (
+                <View key={t.id} style={[styles.tpRow, i > 0 && styles.divider]}>
+                  <View
+                    style={[styles.tpDot, { backgroundColor: isSkip ? c.faint : circle.color }]}
+                  />
+                  <Body style={[styles.tpKind, isSkip && styles.tpKindMuted]}>{t.kind}</Body>
+                  <View style={styles.tpMiddle}>
+                    {t.source === 'calendar' ? (
+                      <View style={styles.tpTag}>
+                        <Body style={styles.tpTagText}>Calendar</Body>
+                      </View>
+                    ) : isSkip ? (
+                      <Muted numberOfLines={1}>· rhythm reset</Muted>
+                    ) : (
+                      <Muted numberOfLines={1}>· {t.detail}</Muted>
+                    )}
+                  </View>
+                  <Muted style={styles.tpWhen}>{t.whenLabel}</Muted>
                 </View>
-                <Muted style={styles.tpWhen}>{t.whenLabel}</Muted>
-              </View>
-            );
-          })
+              );
+            })}
+            {/* Cap the list at the most recent few; the rest are one tap away. This is a DISPLAY
+                limit only — every touchpoint stays in the record. Mirrors the import-history "Show N
+                more" convention (see Settings ▸ ImportHistoryCard). */}
+            {person.touchpoints.length > TOUCHPOINTS_PREVIEW ? (
+              <Pressable
+                onPress={() => setShowAllTouchpoints((prev) => !prev)}
+                accessibilityRole="button"
+                accessibilityLabel={touchpointToggleLabel(
+                  person.touchpoints.length - TOUCHPOINTS_PREVIEW,
+                  showAllTouchpoints,
+                )}
+                accessibilityState={{ expanded: showAllTouchpoints }}
+                style={[styles.tpRow, styles.divider]}>
+                <Body style={styles.tpMoreText}>
+                  {touchpointToggleLabel(
+                    person.touchpoints.length - TOUCHPOINTS_PREVIEW,
+                    showAllTouchpoints,
+                  )}
+                </Body>
+              </Pressable>
+            ) : null}
+          </>
         )}
       </Card>
 
@@ -731,6 +865,33 @@ export default function PersonDetail() {
         keyboardType="numbers-and-punctuation"
         onCancel={() => setBirthdayOpen(false)}
         onSubmit={saveBirthday}
+      />
+
+      <FamilyMemberPicker
+        visible={familyAddOpen}
+        people={people}
+        excludePersonId={person.id}
+        onSubmit={addFamilyMember}
+        onCancel={() => setFamilyAddOpen(false)}
+      />
+
+      <RelationshipLabelPicker
+        visible={familyTypeEditId != null}
+        current={familyTypeCurrent}
+        onSelect={changeFamilyType}
+        onCancel={() => setFamilyTypeEditId(null)}
+      />
+
+      <InputDialog
+        visible={familyBirthdayId != null}
+        title="Family member’s birthday"
+        message="Enter as M/D or M/D/Y (year optional)."
+        placeholder="e.g. 3/14 or 3/14/1990"
+        initialValue={familyBirthdayInitial}
+        submitLabel="Save"
+        keyboardType="numbers-and-punctuation"
+        onCancel={() => setFamilyBirthdayId(null)}
+        onSubmit={saveFamilyBirthday}
       />
 
       {/* Enlarged photo viewer: full-screen dark scrim with the photo (or the
@@ -790,16 +951,6 @@ export default function PersonDetail() {
   // (the SAME panel the loading placeholder above already mounted, now filled
   // with the resolved content). Native returns the bottom-sheet content as-is.
   return presentWeb(content);
-}
-
-function Rep({ value, label }: { value: number; label: string }) {
-  const styles = useThemedStyles(makeStyles);
-  return (
-    <View style={styles.rep}>
-      <Display style={styles.repValue}>{value}</Display>
-      <Muted style={styles.repLabel}>{label}</Muted>
-    </View>
-  );
 }
 
 const makeStyles = (c: Palette) =>
@@ -958,25 +1109,6 @@ const makeStyles = (c: Palette) =>
     fontWeight: '600',
     fontSize: 14,
   },
-  rhythmCard: {
-    gap: 10,
-    marginTop: Spacing.xl,
-  },
-  rhythmHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  rhythmTitle: {
-    fontSize: 15,
-  },
-  rhythmStatus: {
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  rhythmSub: {
-    marginTop: 2,
-  },
   sectionLabel: {
     marginTop: Spacing.xl,
     marginBottom: 10,
@@ -995,6 +1127,25 @@ const makeStyles = (c: Palette) =>
     color: c.faint,
     textTransform: 'capitalize',
   },
+  familyNameLinked: {
+    color: c.accent,
+  },
+  familyMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexWrap: 'wrap',
+  },
+  familyMetaLink: {
+    fontSize: 12.5,
+    color: c.faint,
+    textTransform: 'capitalize',
+  },
+  familyAddText: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: c.accent,
+  },
   familyDelete: {
     paddingVertical: 4,
     paddingHorizontal: 8,
@@ -1003,33 +1154,6 @@ const makeStyles = (c: Palette) =>
     fontSize: 13,
     fontWeight: '600',
     color: c.accent,
-  },
-  repsCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 18,
-  },
-  repsCardSpacing: {
-    marginTop: Spacing.xl,
-  },
-  rep: {
-    flex: 1,
-    alignItems: 'center',
-    gap: 3,
-  },
-  repValue: {
-    fontSize: 30,
-    lineHeight: 34,
-  },
-  repLabel: {
-    color: c.ink,
-    fontWeight: '600',
-    fontSize: 12.5,
-  },
-  repDivider: {
-    width: 1,
-    height: 40,
-    backgroundColor: c.border,
   },
   tpRow: {
     flexDirection: 'row',
@@ -1063,6 +1187,11 @@ const makeStyles = (c: Palette) =>
   },
   tpDetail: {
     flex: 1,
+  },
+  tpMoreText: {
+    color: c.accent,
+    fontSize: 14,
+    fontWeight: '600',
   },
   tpTag: {
     alignSelf: 'flex-start',

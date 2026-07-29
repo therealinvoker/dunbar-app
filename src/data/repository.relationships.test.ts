@@ -25,8 +25,12 @@ import {
   addRelationships,
   deleteRelationship,
   getRelationships,
+  linkedRelationshipId,
+  linkRelationship,
   normalizeRelationshipName,
   relationshipId,
+  setRelationshipBirthday,
+  updateRelationshipType,
 } from './repository';
 
 // Live bindings so the mocked module hands out whichever database the current test built.
@@ -91,13 +95,13 @@ function migrateToCurrentSchema(client: SqlJsClient): void {
 }
 
 /** Insert a minimal person row so relationships have a real owner. */
-function seedPerson(id: string): void {
+function seedPerson(id: string, name = 'Owner'): void {
   mockDrizzle!
     .insert(schema.people)
     .values({
       id,
-      name: 'Owner',
-      initials: 'OW',
+      name,
+      initials: name.slice(0, 2).toUpperCase(),
       circle: 'friends' as never,
       cadence: 'Weekly',
       lastContactAt: NOW,
@@ -108,6 +112,18 @@ function seedPerson(id: string): void {
 
 const rowsFor = (personId: string) =>
   mockDrizzle!.select().from(schema.relationships).where(eq(schema.relationships.personId, personId)).all();
+
+/** The stored birthday columns on a person row, for asserting linked-birthday writes. */
+const personBirthday = (id: string) =>
+  mockDrizzle!
+    .select({
+      month: schema.people.birthdayMonth,
+      day: schema.people.birthdayDay,
+      year: schema.people.birthdayYear,
+    })
+    .from(schema.people)
+    .where(eq(schema.people.id, id))
+    .get();
 
 beforeEach(() => {
   mockClient = createSqlJsClient(SQL, null);
@@ -225,5 +241,125 @@ describe('deleteRelationship', () => {
     const rows = await rowsFor('p1');
 
     expect(rows).toHaveLength(0);
+  });
+});
+
+describe('linkRelationship (forward + reverse)', () => {
+  beforeEach(() => {
+    seedPerson('p2', 'Jamie');
+  });
+
+  it('should write a forward row on the owner and the reversed row on the linked person', async () => {
+    const forward = await linkRelationship('p1', 'p2', 'Parent');
+    const ownerRows = await rowsFor('p1');
+    const linkedRows = await rowsFor('p2');
+
+    // Forward: on p1's card, "Jamie is p1's Parent".
+    expect(forward).toMatchObject({ personId: 'p1', relatedPersonId: 'p2', relationship: 'Parent', name: 'Jamie' });
+    expect(ownerRows).toHaveLength(1);
+    // Reverse: on p2's card, "Owner is p2's Child", pointing back at p1.
+    expect(linkedRows).toHaveLength(1);
+    expect(linkedRows[0]).toMatchObject({
+      personId: 'p2',
+      relatedPersonId: 'p1',
+      relationship: 'Child',
+      name: 'Owner',
+    });
+  });
+
+  it('should use a pair-keyed deterministic id (not the free-text name)', async () => {
+    await linkRelationship('p1', 'p2', 'Sibling');
+    const [ownerRow] = await rowsFor('p1');
+
+    expect(ownerRow.id).toBe(linkedRelationshipId('p1', 'p2', 'Sibling'));
+  });
+
+  it('should be idempotent — re-linking the same pair never duplicates', async () => {
+    await linkRelationship('p1', 'p2', 'Parent');
+    await linkRelationship('p1', 'p2', 'Parent');
+    const ownerRows = await rowsFor('p1');
+    const linkedRows = await rowsFor('p2');
+
+    expect(ownerRows).toHaveLength(1);
+    expect(linkedRows).toHaveLength(1);
+  });
+
+  it('should refuse a self-link and a link to a missing person', async () => {
+    const self = await linkRelationship('p1', 'p1', 'Sibling');
+    const missing = await linkRelationship('p1', 'ghost', 'Sibling');
+    const rows = await rowsFor('p1');
+
+    expect(self).toBeNull();
+    expect(missing).toBeNull();
+    expect(rows).toHaveLength(0);
+  });
+});
+
+describe('updateRelationshipType', () => {
+  beforeEach(() => {
+    seedPerson('p2', 'Jamie');
+  });
+
+  it('should rewrite BOTH sides of a linked pair when the label changes', async () => {
+    const forward = await linkRelationship('p1', 'p2', 'Parent');
+    await updateRelationshipType(forward!.id, 'Child');
+    const [ownerRow] = await rowsFor('p1');
+    const [linkedRow] = await rowsFor('p2');
+
+    // Forward flips to Child; the reverse flips to its counterpart Parent.
+    expect(ownerRow).toMatchObject({ relationship: 'Child', relatedPersonId: 'p2' });
+    expect(ownerRow.id).toBe(linkedRelationshipId('p1', 'p2', 'Child'));
+    expect(linkedRow).toMatchObject({ relationship: 'Parent', relatedPersonId: 'p1' });
+  });
+
+  it('should re-key an unlinked free-text row under the new relationship', async () => {
+    const added = await addRelationship('p1', { name: 'Sam', relationship: 'Sibling' });
+    await updateRelationshipType(added!.id, 'Cousin');
+    const rows = await rowsFor('p1');
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ name: 'Sam', relationship: 'Cousin', relatedPersonId: null });
+    expect(rows[0].id).toBe(relationshipId('p1', 'sam', 'Cousin'));
+  });
+});
+
+describe('deleteRelationship (linked pairs)', () => {
+  beforeEach(() => {
+    seedPerson('p2', 'Jamie');
+  });
+
+  it('should remove BOTH the forward and reverse rows when a linked row is deleted', async () => {
+    const forward = await linkRelationship('p1', 'p2', 'Parent');
+    await deleteRelationship(forward!.id);
+    const ownerRows = await rowsFor('p1');
+    const linkedRows = await rowsFor('p2');
+
+    expect(ownerRows).toHaveLength(0);
+    expect(linkedRows).toHaveLength(0);
+  });
+});
+
+describe('setRelationshipBirthday', () => {
+  beforeEach(() => {
+    seedPerson('p2', 'Jamie');
+  });
+
+  it('should write a LINKED member\u2019s birthday onto the linked person (for reminders)', async () => {
+    const forward = await linkRelationship('p1', 'p2', 'Parent');
+    await setRelationshipBirthday(forward!.id, { month: 4, day: 12, year: 1970 });
+    const [ownerRow] = await rowsFor('p1');
+    const bday = personBirthday('p2');
+
+    // Person carries the birthday; the relationship row itself stays birthday-less.
+    expect(bday).toMatchObject({ month: 4, day: 12, year: 1970 });
+    expect(ownerRow).toMatchObject({ birthdayMonth: null, birthdayDay: null });
+  });
+
+  it('should write an UNLINKED member\u2019s birthday onto the relationship row', async () => {
+    const added = await addRelationship('p1', { name: 'Sam', relationship: 'Sibling' });
+    await setRelationshipBirthday(added!.id, { month: 9, day: 1, year: null });
+    const [row] = await rowsFor('p1');
+
+    expect(row).toMatchObject({ birthdayMonth: 9, birthdayDay: 1, birthdayYear: null });
   });
 });

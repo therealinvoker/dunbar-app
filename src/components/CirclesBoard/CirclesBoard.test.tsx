@@ -996,11 +996,13 @@ describe('CirclesBoard (web) — combined search results overlay', () => {
     personId: 'a',
     personName: 'Ada Lovelace',
     handle: '+16045551234',
+    chatId: 100,
     isGroup: false,
     chatName: null,
     snippet: 'grab coffee tomorrow',
     matchCount: 1,
     date: '2026-01-01T00:00:00Z',
+    macSeconds: 1000,
     messageRowId: 1,
     ...over,
   });

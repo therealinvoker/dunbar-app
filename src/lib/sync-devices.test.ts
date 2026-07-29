@@ -24,6 +24,7 @@ describe('toSnapshotPayload / parseSnapshotPayload', () => {
       name: 'Jamie',
       normalizedName: 'jamie',
       relationship: 'wife',
+      relatedPersonId: null,
       birthdayMonth: null,
       birthdayDay: null,
       birthdayYear: null,
@@ -37,6 +38,28 @@ describe('toSnapshotPayload / parseSnapshotPayload', () => {
     expect(parsed.settings).toEqual([{ key: 'theme', value: 'dark' }]);
     // v2 carries the relationships table through the envelope.
     expect(parsed.relationships).toEqual([relationship]);
+  });
+
+  it('should carry a LINKED relationship\u2019s relatedPersonId through the envelope', () => {
+    const linked = {
+      id: 'rel_a_link_b_parent',
+      personId: 'a',
+      name: 'Jamie',
+      normalizedName: 'jamie',
+      relationship: 'Parent',
+      relatedPersonId: 'b',
+      birthdayMonth: null,
+      birthdayDay: null,
+      birthdayYear: null,
+      source: 'manual',
+      createdAt: 1,
+    };
+
+    const parsed = parseSnapshotPayload(
+      JSON.stringify(toSnapshotPayload({ ...emptySnapshot, relationships: [linked] })),
+    );
+
+    expect(parsed.relationships?.[0].relatedPersonId).toBe('b');
   });
 
   it('should tolerate a payload missing whole tables by defaulting to empty arrays', () => {

@@ -147,6 +147,10 @@ export function createSchema(): void {
   // Calendar meet-up event description/notes (nullable). Same backfill story as
   // location/title: pre-existing rows gain a description on the next calendar re-scan.
   ensureColumn('touchpoints', 'description', 'TEXT');
+  // Links a family/relationship row to another person in the system (vs. a free-text-only name),
+  // so linking auto-creates a reverse row and edits/deletes keep the pair consistent. Nullable and
+  // net-new: pre-existing rows read NULL ("unlinked"), which is exactly today's behavior.
+  ensureColumn('relationships', 'related_person_id', 'TEXT');
   // Non-destructive demote bookkeeping (nullable, net-new). The import-anchor
   // reconciliation used to DELETE the offending touchpoint and overwrite the
   // person's real `last_contact_at` with `created_at`, which made a wrong demote

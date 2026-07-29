@@ -23,6 +23,11 @@ export type MessageHit = {
   personName: string;
   /** The matched handle (phone/email) the message came from / to. */
   handle: string;
+  /**
+   * The chat.db chat ROWID this hit belongs to. Threaded into the friend card so it can "zero in" on
+   * the EXACT clicked conversation via {@link getThread}.
+   */
+  chatId: number;
   /** True when the hit is in a group chat a contact participates in. */
   isGroup: boolean;
   /** The group chat's display name when present (null for 1:1 or unnamed groups). */
@@ -33,8 +38,78 @@ export type MessageHit = {
   matchCount: number;
   /** ISO-8601 UTC timestamp of the message. */
   date: string;
+  /** Mac-absolute seconds of the message — seeds the deep-link scan in {@link getThread}. */
+  macSeconds: number;
   /** The chat.db message ROWID (stable key). */
   messageRowId: number;
+};
+
+/** One item in a person's combined Messages + WhatsApp conversation timeline (`messagesThread.js`). */
+export type ThreadItem = {
+  /** Stable id `"<source>:<rowid>"` — also the highlight/scroll target when it is the focus. */
+  id: string;
+  /** Which app the message came from — drives the per-row source badge/logo. */
+  source: 'messages' | 'whatsapp';
+  /** The source's message ROWID. */
+  messageRowId: number;
+  /** The readable body (WhatsApp media rows carry a placeholder like "[Photo]"). */
+  text: string;
+  /** True when the user sent it (right-aligned bubble), false when the friend sent it. */
+  isFromMe: boolean;
+  /** Mac-absolute seconds (sort key + older-page cursor). */
+  macSeconds: number;
+  /** ISO-8601 UTC timestamp. */
+  date: string;
+  /** True when the message belongs to a GROUP chat (drives the group header + sender label). */
+  isGroup?: boolean;
+  /** The source chat/session id the message belongs to. */
+  chatId?: number | null;
+  /** The group's display name / subject (group rows only; may be null for an unnamed group). */
+  chatName?: string | null;
+  /** Who sent a group message (group + inbound only; null for the user's own and 1:1 rows). */
+  senderName?: string | null;
+};
+
+/** The envelope returned by the thread bridge (and the {@link getThread} wrapper). */
+export type MessagesThreadResult = {
+  /** False when the thread couldn't be read (no bridge, no Full Disk Access, or a driver error). */
+  available: boolean;
+  /** The merged, ascending (oldest→newest) conversation page. */
+  items: ThreadItem[];
+  /** Recency cursor for the NEXT (older) page — pass back as `beforeMacSeconds`. Null when exhausted. */
+  nextCursor?: number | null;
+  /** True when older items remain to page in on scroll-up. */
+  hasMore?: boolean;
+  /** False when WhatsApp was unavailable/unreadable (the section shows Messages only). */
+  whatsappAvailable?: boolean;
+  /** False when WhatsApp GROUP threads couldn't be resolved (1:1 WhatsApp may still be shown). */
+  whatsappGroupsAvailable?: boolean;
+  /** The id of the deep-linked message to highlight + scroll to, when one was requested + found. */
+  focusId?: string | null;
+  /** Set by main when Full Disk Access is missing. */
+  needsFullDiskAccess?: boolean;
+  /** Set when a wrong-ABI better-sqlite3 driver blocked the read. */
+  driverError?: string | null;
+  /** Any other error message. */
+  error?: string;
+};
+
+/** Params accepted by the thread bridge. Only `personId` (+ `handle`) is required for a normal open. */
+export type MessagesThreadParams = {
+  /** The person whose conversation to load. */
+  personId: string;
+  /** A handle (phone/email) fallback used when the person can't be resolved from the app DB contacts. */
+  handle?: string;
+  /** Exact clicked chat ROWID (deep-link): zero in on THIS thread. */
+  chatId?: number;
+  /** Clicked message ROWID (deep-link): highlight + scroll to it. */
+  aroundMessageRowId?: number;
+  /** Clicked message mac-seconds (deep-link): seeds the scan so the message + its history load. */
+  aroundMacSeconds?: number;
+  /** Recency cursor for older-page (scroll-up) paging. */
+  beforeMacSeconds?: number;
+  /** Timeline items per page. */
+  limit?: number;
 };
 
 /** The envelope returned by the desktop bridge (and this wrapper). */
@@ -71,6 +146,8 @@ export type MessagesSearchOptions = {
 
 type MessagesBridge = {
   search: (query: string, opts?: MessagesSearchOptions) => Promise<MessagesSearchResult>;
+  /** Optional: older desktop builds may not expose it, so callers must guard before use. */
+  getThread?: (params: MessagesThreadParams) => Promise<MessagesThreadResult>;
 };
 
 /** The desktop-only global the preload installs. Absent on native and in a plain browser export. */
@@ -114,6 +191,49 @@ export async function searchMessages(
       hits: [],
       nextCursor: null,
       hasMore: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+/** True when the desktop thread bridge is present (desktop web build with a `getThread`-capable host). */
+export function isMessagesThreadAvailable(): boolean {
+  const bridge = getMessagesBridge();
+  return !!bridge && typeof bridge.getThread === 'function';
+}
+
+const EMPTY_THREAD: MessagesThreadResult = {
+  available: false,
+  items: [],
+  nextCursor: null,
+  hasMore: false,
+  whatsappAvailable: false,
+  focusId: null,
+};
+
+/**
+ * Fetch one bounded page of a person's combined Messages + WhatsApp conversation. Always resolves:
+ * returns an unavailable envelope (with `items: []`) when there is no bridge, and normalizes a missing
+ * `items` array to `[]`. Pagination (`nextCursor` / `hasMore`), the WhatsApp-availability flag, and the
+ * deep-link `focusId` pass straight through from the desktop envelope. Any bridge rejection is caught
+ * and surfaced as `{ available: false, error }` so the Conversation section never throws.
+ */
+export async function getThread(params: MessagesThreadParams): Promise<MessagesThreadResult> {
+  const bridge = getMessagesBridge();
+  if (!bridge || typeof bridge.getThread !== 'function') return EMPTY_THREAD;
+
+  try {
+    const result = await bridge.getThread(params);
+    if (!result || typeof result !== 'object') return EMPTY_THREAD;
+    return { ...result, items: Array.isArray(result.items) ? result.items : [] };
+  } catch (err) {
+    return {
+      available: false,
+      items: [],
+      nextCursor: null,
+      hasMore: false,
+      whatsappAvailable: false,
+      focusId: null,
       error: err instanceof Error ? err.message : String(err),
     };
   }

@@ -90,6 +90,7 @@ export function CirclesBoard({
   onSelectSortField,
   onMove,
   onOpen,
+  onOpenMessageHit,
   onMessage,
   onDelete,
   onOpenRhythm,
@@ -1032,6 +1033,7 @@ export function CirclesBoard({
             loadingMoreMessages={loadingMoreMessages}
             onResultsScroll={handleResultsScroll}
             onOpen={onOpen}
+            onOpenMessageHit={onOpenMessageHit}
             onDismiss={dismissMessages}
           />
         ) : null}
@@ -1297,6 +1299,7 @@ function ResultsOverlay({
   loadingMoreMessages,
   onResultsScroll,
   onOpen,
+  onOpenMessageHit,
   onDismiss,
 }: {
   contacts: readonly Person[];
@@ -1317,6 +1320,7 @@ function ResultsOverlay({
     currentTarget: { scrollTop: number; scrollHeight: number; clientHeight: number };
   }) => void;
   onOpen: (p: Person) => void;
+  onOpenMessageHit?: (p: Person, hit: MessageHit) => void;
   onDismiss: () => void;
 }) {
   return (
@@ -1500,7 +1504,11 @@ function ResultsOverlay({
                     aria-label={`Open ${hit.personName} — message match`}
                     disabled={!person}
                     onClick={() => {
-                      if (person) onOpen(person);
+                      if (!person) return;
+                      // Deep-link to the clicked thread + message when the host wires it; otherwise
+                      // just open the card normally.
+                      if (onOpenMessageHit) onOpenMessageHit(person, hit);
+                      else onOpen(person);
                     }}
                     style={{
                       display: 'flex',

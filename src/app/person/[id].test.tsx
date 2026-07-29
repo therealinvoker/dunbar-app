@@ -6,7 +6,6 @@ import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 import { Button } from '@/components/Button';
 import { CirclePicker } from '@/components/CirclePicker';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
-import { Display } from '@/components/Text';
 import type { InfoRequest, Person } from '@/data/types';
 
 import PersonDetail from './[id]';
@@ -56,9 +55,10 @@ jest.mock('@/lib/avatar-storage', () => ({
 }));
 
 const mockRouterBack = jest.fn();
+const mockRouterPush = jest.fn();
 jest.mock('expo-router', () => ({
   useLocalSearchParams: () => ({ id: 'p1' }),
-  useRouter: () => ({ back: mockRouterBack, push: jest.fn() }),
+  useRouter: () => ({ back: mockRouterBack, push: mockRouterPush }),
 }));
 
 // Stub the repository entry points the screen and shared hooks call. `mock`-
@@ -83,10 +83,18 @@ jest.mock('@/data/repository', () => ({
   setBirthday: jest.fn(),
   setMailingAddress: jest.fn(),
   deleteRelationship: (id: string) => mockDeleteRelationship(id),
+  addRelationship: (...args: unknown[]) => mockAddRelationship(...args),
+  linkRelationship: (...args: unknown[]) => mockLinkRelationship(...args),
+  updateRelationshipType: (...args: unknown[]) => mockUpdateRelationshipType(...args),
+  setRelationshipBirthday: (...args: unknown[]) => mockSetRelationshipBirthday(...args),
   getSettingSync: () => undefined,
   setSetting: jest.fn(),
 }));
 const mockDeleteRelationship = jest.fn();
+const mockAddRelationship = jest.fn(() => Promise.resolve(null));
+const mockLinkRelationship = jest.fn(() => Promise.resolve(null));
+const mockUpdateRelationshipType = jest.fn(() => Promise.resolve());
+const mockSetRelationshipBirthday = jest.fn(() => Promise.resolve());
 
 // Reach-out is exercised in its own hook test; here it's inert except for the
 // handlers whose wiring the screen owns (long-press → the in-app compose sheet).
@@ -146,11 +154,14 @@ let mockContactPoints: ReturnType<typeof makeContactPoint>[] = [];
 // Family/relationship rows are surfaced from their own hook; default to none so the "Family"
 // section is absent unless a test drives this list explicitly.
 let mockRelationships: ReturnType<typeof makeRelationship>[] = [];
+// The people list backs the "link an existing person" search; default to none.
+let mockPeople: Person[] = [];
 jest.mock('@/hooks/use-dunbar-data', () => ({
   usePersonStatus: () => ({ value: mockPersonValue, loading: mockPersonLoading }),
   useInfoRequestsForPerson: () => mockInfoRequests,
   useContactPoints: () => mockContactPoints,
   useRelationships: () => mockRelationships,
+  usePeople: () => mockPeople,
 }));
 
 const makeRelationship = (overrides: Record<string, unknown> = {}) => ({
@@ -159,6 +170,7 @@ const makeRelationship = (overrides: Record<string, unknown> = {}) => ({
   name: 'Jamie',
   normalizedName: 'jamie',
   relationship: 'wife',
+  relatedPersonId: null as string | null,
   birthdayMonth: null as number | null,
   birthdayDay: null as number | null,
   birthdayYear: null as number | null,
@@ -292,16 +304,6 @@ const hasText = (tree: TestRenderer.ReactTestRenderer, needle: string): boolean 
     (n) => n.children.some((child) => typeof child === 'string' && child.includes(needle)),
   ).length > 0;
 
-// The rep counters (texts / calls / in person) render their numeric value in a
-// `Display`; the name also uses `Display` but with a string child, so filtering
-// to purely-numeric children yields exactly the three counter values.
-const repValues = (tree: TestRenderer.ReactTestRenderer): string[] =>
-  tree.root
-    .findAllByType(Display)
-    .map((n) => n.props.children)
-    .filter((c) => typeof c === 'number' || (typeof c === 'string' && /^\d+$/.test(c)))
-    .map(String);
-
 describe('PersonDetail touchpoints', () => {
   beforeEach(() => {
     jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
@@ -311,7 +313,6 @@ describe('PersonDetail touchpoints', () => {
     jest.restoreAllMocks();
     mockPerson.touchpoints = [];
     mockPerson.hasRealContact = true;
-    mockPerson.reps = { texts: 0, calls: 0, inPerson: 0 };
   });
 
   it('should tag a calendar-sourced met-up as Calendar instead of its raw detail', () => {
@@ -352,21 +353,6 @@ describe('PersonDetail touchpoints', () => {
     expect(showsEmptyState).toBe(false);
   });
 
-  it('should NOT count a skip touchpoint as a text/call/in-person in the counters', () => {
-    mockPerson.reps = { texts: 0, calls: 0, inPerson: 0 };
-    mockPerson.touchpoints = [
-      { id: 'ts', kind: 'Skipped', detail: 'skipped', daysAgo: 3, whenLabel: '3d ago', source: 'skip' },
-    ];
-
-    const tree = render();
-
-    const counters = repValues(tree);
-    const showsSkipped = hasText(tree, 'Skipped');
-
-    expect(showsSkipped).toBe(true);
-    expect(counters).toEqual(['0', '0', '0']);
-  });
-
   it('should keep rendering non-skip touchpoints exactly as before alongside a skip', () => {
     mockPerson.touchpoints = [
       { id: 'ts', kind: 'Skipped', detail: 'skipped', daysAgo: 1, whenLabel: '1d ago', source: 'skip' },
@@ -394,21 +380,6 @@ describe('PersonDetail touchpoints', () => {
     expect(showsImported).toBe(true);
     expect(showsWhen).toBe(true);
     expect(showsEmptyState).toBe(false);
-  });
-
-  it('should NOT count an imported touchpoint as a text/call/in-person in the counters', () => {
-    mockPerson.reps = { texts: 0, calls: 0, inPerson: 0 };
-    mockPerson.touchpoints = [
-      { id: 'ti', kind: 'Imported', detail: 'from your history', daysAgo: 90, whenLabel: '3mo ago', source: 'import' },
-    ];
-
-    const tree = render();
-
-    const counters = repValues(tree);
-    const showsImported = hasText(tree, 'Imported');
-
-    expect(showsImported).toBe(true);
-    expect(counters).toEqual(['0', '0', '0']);
   });
 
   it('should surface the anchoring contact (not an empty state) when it reads "Last connected" but has no touchpoint row', () => {
@@ -778,7 +749,7 @@ describe('PersonDetail reach-out long-press', () => {
   });
 });
 
-describe('PersonDetail rhythm sub-line', () => {
+describe('PersonDetail rhythm/stats block removal', () => {
   beforeEach(() => {
     jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
   });
@@ -788,28 +759,18 @@ describe('PersonDetail rhythm sub-line', () => {
     mockPerson.hasRealContact = true;
   });
 
-  it('should read "Last connected …" when the person has a real contact anchor', () => {
+  it('should no longer render the rhythm label, status pill, or the text/call/in-person counters', () => {
     mockPerson.hasRealContact = true;
 
     const tree = render();
 
-    const hasLastConnected = hasText(tree, 'Last connected');
-    const hasAdded = hasText(tree, 'Added ');
-
-    expect(hasLastConnected).toBe(true);
-    expect(hasAdded).toBe(false);
-  });
-
-  it('should read "Added …" when the person has a placeholder anchor (no real contact)', () => {
-    mockPerson.hasRealContact = false;
-
-    const tree = render();
-
-    const hasAdded = hasText(tree, 'Added ');
-    const hasLastConnected = hasText(tree, 'Last connected');
-
-    expect(hasAdded).toBe(true);
-    expect(hasLastConnected).toBe(false);
+    // The whole rhythm/stats cluster is gone: the "{cadence} rhythm" label, the "In rhythm"
+    // status pill, and the three-up counters row.
+    expect(hasText(tree, 'rhythm')).toBe(false);
+    expect(hasText(tree, 'In rhythm')).toBe(false);
+    expect(hasText(tree, 'texts')).toBe(false);
+    expect(hasText(tree, 'calls')).toBe(false);
+    expect(hasText(tree, 'in person')).toBe(false);
   });
 });
 
@@ -967,18 +928,34 @@ describe('PersonDetail family section', () => {
       (n) => n.props.accessibilityLabel === label && typeof n.props.onPress === 'function',
     )[0];
 
+  // Any element carrying `accessibilityLabel` (the pressables in the pickers set both a label and a
+  // press handler; some assertions just need presence, so allow either).
+  const byLabel = (tree: TestRenderer.ReactTestRenderer, label: string): ReactTestInstance | undefined =>
+    tree.root.findAll((n) => n.props.accessibilityLabel === label)[0];
+
+  const pressLabel = (tree: TestRenderer.ReactTestRenderer, label: string): ReactTestInstance | undefined =>
+    tree.root.findAll(
+      (n) => n.props.accessibilityLabel === label && typeof n.props.onPress === 'function',
+    )[0];
+
   beforeEach(() => {
     mockDeleteRelationship.mockClear();
+    mockAddRelationship.mockClear();
+    mockLinkRelationship.mockClear();
+    mockUpdateRelationshipType.mockClear();
+    mockSetRelationshipBirthday.mockClear();
+    mockRouterPush.mockClear();
     jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
   });
 
   afterEach(() => {
-    // Relationships are shared module state; reset so other suites see the default (none).
+    // Relationships/people are shared module state; reset so other suites see the default (none).
     mockRelationships = [];
+    mockPeople = [];
     jest.restoreAllMocks();
   });
 
-  it('should not render a Family section when the person has no relationships', () => {
+  it('should render the Family section with an Add affordance even when there are no relationships', () => {
     mockRelationships = [];
 
     const tree = render();
@@ -986,8 +963,10 @@ describe('PersonDetail family section', () => {
     const familyHeadings = tree.root.findAll(
       (n) => typeof n.props.children === 'string' && n.props.children === 'Family',
     );
+    const addButton = pressLabel(tree, 'Add family member');
 
-    expect(familyHeadings).toHaveLength(0);
+    expect(familyHeadings.length).toBeGreaterThan(0);
+    expect(addButton).toBeDefined();
   });
 
   it('should surface a labelled Remove affordance for each relationship', () => {
@@ -1017,5 +996,171 @@ describe('PersonDetail family section', () => {
     const deleteCalls = mockDeleteRelationship.mock.calls;
 
     expect(deleteCalls).toEqual([['rel_x']]);
+  });
+
+  it('should link an existing person as a family member (add flow, person + label)', () => {
+    mockPeople = [{ ...mockPerson, id: 'p2', name: 'Jamie Kin' }];
+
+    const tree = render();
+    // Open the add-member picker, choose the person, then the relationship label.
+    act(() => {
+      pressLabel(tree, 'Add family member')!.props.onPress();
+    });
+    act(() => {
+      pressLabel(tree, 'Link Jamie Kin')!.props.onPress();
+    });
+    act(() => {
+      pressLabel(tree, 'Parent')!.props.onPress();
+    });
+
+    expect(mockLinkRelationship.mock.calls).toEqual([['p1', 'p2', 'Parent']]);
+    expect(mockAddRelationship).not.toHaveBeenCalled();
+  });
+
+  it('should add a free-text family member (add flow, typed name + label)', () => {
+    const tree = render();
+
+    act(() => {
+      pressLabel(tree, 'Add family member')!.props.onPress();
+    });
+    // Type a name that matches nobody, then use it as a free-text name.
+    act(() => {
+      byLabel(tree, 'Search people or type a name')!.props.onChangeText('Aunt Val');
+    });
+    act(() => {
+      pressLabel(tree, 'Add "Aunt Val" as a new name')!.props.onPress();
+    });
+    act(() => {
+      pressLabel(tree, 'Sibling')!.props.onPress();
+    });
+
+    expect(mockAddRelationship.mock.calls).toEqual([
+      ['p1', { name: 'Aunt Val', relationship: 'Sibling', source: 'manual' }],
+    ]);
+    expect(mockLinkRelationship).not.toHaveBeenCalled();
+  });
+
+  it('should change a relationship label via the dropdown (updating the reverse for linked rows)', () => {
+    mockRelationships = [
+      makeRelationship({ id: 'rel_link', name: 'Jamie', relationship: 'Parent', relatedPersonId: 'p2' }),
+    ];
+
+    const tree = render();
+    act(() => {
+      pressLabel(tree, 'Change relationship for Jamie')!.props.onPress();
+    });
+    act(() => {
+      pressLabel(tree, 'Child')!.props.onPress();
+    });
+
+    expect(mockUpdateRelationshipType.mock.calls).toEqual([['rel_link', 'Child']]);
+  });
+
+  it('should set a family member\u2019s birthday via the row birthday dialog', () => {
+    mockRelationships = [makeRelationship({ id: 'rel_b', name: 'Sam', relationship: 'Sibling' })];
+
+    const tree = render();
+    act(() => {
+      pressLabel(tree, 'Add birthday for Sam')!.props.onPress();
+    });
+    // The dialog's submit trims + parses; drive its TextInput then submit.
+    const dialogInput = tree.root.findAll(
+      (n) => n.type === 'TextInput' && typeof n.props.onChangeText === 'function',
+    );
+    act(() => {
+      dialogInput[dialogInput.length - 1].props.onChangeText('3/14/1990');
+    });
+    act(() => {
+      dialogInput[dialogInput.length - 1].props.onSubmitEditing?.();
+    });
+
+    expect(mockSetRelationshipBirthday.mock.calls).toEqual([['rel_b', { month: 3, day: 14, year: 1990 }]]);
+  });
+
+  it('should navigate to a linked family member\u2019s card when their name is tapped', () => {
+    mockRelationships = [
+      makeRelationship({ id: 'rel_link', name: 'Jamie', relationship: 'Parent', relatedPersonId: 'p2' }),
+    ];
+    mockPeople = [{ ...mockPerson, id: 'p2', name: 'Jamie Kin' }];
+
+    const tree = render();
+    act(() => {
+      pressLabel(tree, "Open Jamie Kin's card")!.props.onPress();
+    });
+
+    expect(mockRouterPush.mock.calls).toEqual([['/person/p2']]);
+  });
+});
+
+describe('PersonDetail recent-touchpoints limit', () => {
+  // A touchpoint whose `detail` is a unique needle, so a row's presence is easy to assert by text.
+  const makeTouchpoint = (i: number) => ({
+    id: `tp-${i}`,
+    kind: 'Texted' as const,
+    detail: `detail-${i}`,
+    daysAgo: i,
+    whenLabel: `${i}d ago`,
+    source: 'manual' as const,
+  });
+
+  // The single show-more / show-fewer toggle (a button whose label starts with "Show ").
+  const moreToggle = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance | undefined =>
+    tree.root.findAll(
+      (n) =>
+        typeof n.props.accessibilityLabel === 'string' &&
+        n.props.accessibilityLabel.startsWith('Show ') &&
+        typeof n.props.onPress === 'function',
+    )[0];
+
+  beforeEach(() => {
+    jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
+  });
+
+  afterEach(() => {
+    // touchpoints ride on the shared person value; reset so other suites see the default (none).
+    mockPersonValue = mockPerson;
+    jest.restoreAllMocks();
+  });
+
+  it('should show only the 5 most recent touchpoints, with a "show more" toggle, when more exist', () => {
+    mockPersonValue = { ...mockPerson, touchpoints: Array.from({ length: 7 }, (_, i) => makeTouchpoint(i)) };
+
+    const tree = render();
+
+    const toggle = moreToggle(tree);
+    // The first five rows render; the sixth and seventh are withheld behind the toggle.
+    expect(hasText(tree, 'detail-4')).toBe(true);
+    expect(hasText(tree, 'detail-5')).toBe(false);
+    expect(hasText(tree, 'detail-6')).toBe(false);
+    expect(toggle?.props.accessibilityLabel).toBe('Show 2 more touchpoints');
+    expect(toggle?.props.accessibilityState).toEqual({ expanded: false });
+  });
+
+  it('should reveal the remaining touchpoints when the toggle is pressed, and flip the control', () => {
+    mockPersonValue = { ...mockPerson, touchpoints: Array.from({ length: 7 }, (_, i) => makeTouchpoint(i)) };
+
+    const tree = render();
+
+    act(() => {
+      moreToggle(tree)!.props.onPress();
+    });
+
+    const toggle = moreToggle(tree);
+    // Every touchpoint is now visible and the control offers collapsing back.
+    expect(hasText(tree, 'detail-5')).toBe(true);
+    expect(hasText(tree, 'detail-6')).toBe(true);
+    expect(toggle?.props.accessibilityLabel).toBe('Show fewer');
+    expect(toggle?.props.accessibilityState).toEqual({ expanded: true });
+  });
+
+  it('should NOT render the toggle when there are 5 or fewer touchpoints', () => {
+    mockPersonValue = { ...mockPerson, touchpoints: Array.from({ length: 5 }, (_, i) => makeTouchpoint(i)) };
+
+    const tree = render();
+
+    const toggle = moreToggle(tree);
+    // All five show and there is no truncation control at all.
+    expect(hasText(tree, 'detail-4')).toBe(true);
+    expect(toggle).toBeUndefined();
   });
 });
