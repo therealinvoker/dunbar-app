@@ -119,11 +119,17 @@ export async function searchMessages(
   }
 }
 
+// Mirrors the helper's HAS_ALNUM gate: a token carrying at least one letter/number is a real term; a
+// punctuation-only run (a lone "+" in `joel + canada`, "-", "!!!", …) is a separator the user typed
+// and is dropped, so it never becomes a phantom content term the conversation-level AND would demand.
+const HAS_ALNUM = /[\p{L}\p{N}]/u;
+
 /**
  * PURE: split a raw query into search TERMS — mirrors the desktop helper's tokenizer so the overlay's
  * contact matching and snippet emphasis use the SAME term set as the message search. Whitespace-split,
  * lowercased, empties dropped, deduped (first-seen order), with "double-quoted phrases" kept as a
- * single literal term.
+ * single literal term. Punctuation-only tokens (no letter/number, e.g. a lone "+" in `joel + canada`)
+ * are dropped so the query tokenizes exactly like `joel canada`.
  */
 export function tokenizeQuery(query: string | null | undefined): string[] {
   if (typeof query !== 'string') return [];
@@ -132,7 +138,7 @@ export function tokenizeQuery(query: string | null | undefined): string[] {
   let m: RegExpExecArray | null;
   while ((m = re.exec(query)) !== null) {
     const raw = (m[1] !== undefined ? m[1] : m[2]).trim().toLowerCase();
-    if (raw) terms.push(raw);
+    if (raw && HAS_ALNUM.test(raw)) terms.push(raw);
   }
   return Array.from(new Set(terms));
 }

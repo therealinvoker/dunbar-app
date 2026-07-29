@@ -63,6 +63,18 @@ describe('tokenizeQuery', () => {
     expect(terms).toEqual(['surf', 'canada']);
   });
 
+  it('should drop punctuation-only tokens so "joel + canada" tokenizes like "joel canada"', () => {
+    const withPlus = tokenizeQuery('joel + canada');
+    const withDash = tokenizeQuery('canada - surf');
+    const allPunct = tokenizeQuery('!!! ??? +');
+    const alnumWithPunct = tokenizeQuery('+1 c++');
+
+    expect(withPlus).toEqual(['joel', 'canada']);
+    expect(withDash).toEqual(['canada', 'surf']);
+    expect(allPunct).toEqual([]);
+    expect(alnumWithPunct).toEqual(['+1', 'c++']);
+  });
+
   it('should return an empty array for a blank or non-string query', () => {
     const blank = tokenizeQuery('   ');
     const nully = tokenizeQuery(null);
