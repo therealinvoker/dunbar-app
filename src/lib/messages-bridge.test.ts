@@ -1,0 +1,129 @@
+/// <reference types="jest" />
+import { Platform } from 'react-native';
+
+import {
+  getMessagesBridge,
+  isMessagesSearchAvailable,
+  searchMessages,
+  splitSnippet,
+  type MessagesSearchResult,
+} from './messages-bridge';
+
+type BridgeGlobal = { __dunbarMessages?: { search: jest.Mock } };
+
+const g = globalThis as BridgeGlobal;
+
+describe('splitSnippet', () => {
+  it('should split a snippet into non-match and match segments around each occurrence', () => {
+    const segments = splitSnippet('grab coffee, more coffee?', 'coffee');
+
+    expect(segments).toEqual([
+      { text: 'grab ', match: false },
+      { text: 'coffee', match: true },
+      { text: ', more ', match: false },
+      { text: 'coffee', match: true },
+      { text: '?', match: false },
+    ]);
+  });
+
+  it('should be case-insensitive but preserve the original casing in the segment', () => {
+    const segments = splitSnippet('Coffee time', 'coffee');
+    const matched = segments.find((s) => s.match);
+
+    expect(matched?.text).toBe('Coffee');
+  });
+
+  it('should return a single non-match segment when there is no match or no snippet', () => {
+    const noMatch = splitSnippet('nothing here', 'coffee');
+    const noSnippet = splitSnippet(null, 'coffee');
+
+    expect(noMatch).toEqual([{ text: 'nothing here', match: false }]);
+    expect(noSnippet).toEqual([{ text: '', match: false }]);
+  });
+});
+
+describe('getMessagesBridge / isMessagesSearchAvailable', () => {
+  const originalOS = Platform.OS;
+
+  afterEach(() => {
+    Platform.OS = originalOS;
+    delete g.__dunbarMessages;
+  });
+
+  it('should return null on native even if a bridge somehow exists', () => {
+    Platform.OS = 'ios';
+    g.__dunbarMessages = { search: jest.fn() };
+
+    expect(getMessagesBridge()).toBeNull();
+    expect(isMessagesSearchAvailable()).toBe(false);
+  });
+
+  it('should return null on web when no bridge is installed', () => {
+    Platform.OS = 'web';
+
+    expect(getMessagesBridge()).toBeNull();
+    expect(isMessagesSearchAvailable()).toBe(false);
+  });
+
+  it('should pick up the installed bridge on web', () => {
+    Platform.OS = 'web';
+    g.__dunbarMessages = { search: jest.fn() };
+
+    expect(getMessagesBridge()).not.toBeNull();
+    expect(isMessagesSearchAvailable()).toBe(true);
+  });
+});
+
+describe('searchMessages', () => {
+  const originalOS = Platform.OS;
+
+  afterEach(() => {
+    Platform.OS = originalOS;
+    delete g.__dunbarMessages;
+  });
+
+  it('should short-circuit a blank query to an available, empty result (no bridge call)', async () => {
+    Platform.OS = 'web';
+    const search = jest.fn();
+    g.__dunbarMessages = { search };
+
+    const result = await searchMessages('   ');
+
+    expect(result).toEqual({ available: true, hits: [] });
+    expect(search).not.toHaveBeenCalled();
+  });
+
+  it('should return an unavailable envelope when there is no bridge', async () => {
+    Platform.OS = 'web';
+
+    const result = await searchMessages('coffee');
+
+    expect(result.available).toBe(false);
+    expect(result.hits).toEqual([]);
+  });
+
+  it('should forward the trimmed query to the bridge and normalize a missing hits array', async () => {
+    Platform.OS = 'web';
+    const search = jest.fn(async () => ({ available: true }) as MessagesSearchResult);
+    g.__dunbarMessages = { search };
+
+    const result = await searchMessages('  coffee  ');
+
+    expect(search).toHaveBeenCalledWith('coffee', undefined);
+    expect(result.hits).toEqual([]);
+  });
+
+  it('should surface a bridge rejection as an unavailable envelope with the error', async () => {
+    Platform.OS = 'web';
+    g.__dunbarMessages = {
+      search: jest.fn(async () => {
+        throw new Error('ipc blew up');
+      }),
+    };
+
+    const result = await searchMessages('coffee');
+
+    expect(result.available).toBe(false);
+    expect(result.error).toBe('ipc blew up');
+  });
+});
