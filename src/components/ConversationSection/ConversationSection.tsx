@@ -239,8 +239,8 @@ export function ConversationSection({
   const rows = buildConversationRows(state.items);
 
   return (
-    <View style={styles.section} accessibilityLabel={`Conversation with ${personName}`}>
-      <Eyebrow style={styles.sectionLabel}>Conversation</Eyebrow>
+    <View style={styles.section} accessibilityLabel={`Conversations with ${personName}`}>
+      <Eyebrow style={styles.sectionLabel}>Conversations</Eyebrow>
 
       {loading && !state.loaded ? (
         <View style={styles.statusRow} accessibilityRole="text" accessibilityLabel="Loading conversation">

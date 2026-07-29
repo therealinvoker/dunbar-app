@@ -62,6 +62,21 @@ import { daysOverdue, hashUnit, isOverdue } from '@/lib/rhythm';
  *  the friend has no photo yet. */
 const ENLARGED_AVATAR_SIZE = 200;
 
+/** How many of the most-recent touchpoints the "Recent touchpoints" list shows before the "more"
+ *  toggle. A DISPLAY cap only — the full history stays in the record and is one tap away. */
+const TOUCHPOINTS_PREVIEW = 5;
+
+/**
+ * PURE: label for the "Recent touchpoints" show-more toggle (doubles as its accessibility label).
+ * Collapsed names how many more will appear so the tap is informed ("Show 3 more"); expanded reads as
+ * a straight toggle back ("Show fewer"). Mirrors the import-history expander convention.
+ */
+export function touchpointToggleLabel(hidden: number, expanded: boolean): string {
+  if (expanded) return 'Show fewer';
+  const noun = hidden === 1 ? 'touchpoint' : 'touchpoints';
+  return `Show ${hidden} more ${noun}`;
+}
+
 export default function PersonDetail() {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
@@ -132,6 +147,7 @@ export default function PersonDetail() {
   const [editingName, setEditingName] = useState(false);
   const [editingNote, setEditingNote] = useState(false);
   const [birthdayOpen, setBirthdayOpen] = useState(false);
+  const [showAllTouchpoints, setShowAllTouchpoints] = useState(false);
   const [photoViewerOpen, setPhotoViewerOpen] = useState(false);
   // Reflect a freshly-picked photo immediately (before any reload) by overriding
   // the stored `photoUri` for this session. `changingPhoto` guards the picker
@@ -693,29 +709,55 @@ export default function PersonDetail() {
             </View>
           )
         ) : (
-          person.touchpoints.map((t, i) => {
-            const isSkip = t.kind === 'Skipped';
-            return (
-              <View key={t.id} style={[styles.tpRow, i > 0 && styles.divider]}>
-                <View
-                  style={[styles.tpDot, { backgroundColor: isSkip ? c.faint : circle.color }]}
-                />
-                <Body style={[styles.tpKind, isSkip && styles.tpKindMuted]}>{t.kind}</Body>
-                <View style={styles.tpMiddle}>
-                  {t.source === 'calendar' ? (
-                    <View style={styles.tpTag}>
-                      <Body style={styles.tpTagText}>Calendar</Body>
-                    </View>
-                  ) : isSkip ? (
-                    <Muted numberOfLines={1}>· rhythm reset</Muted>
-                  ) : (
-                    <Muted numberOfLines={1}>· {t.detail}</Muted>
-                  )}
+          <>
+            {(showAllTouchpoints
+              ? person.touchpoints
+              : person.touchpoints.slice(0, TOUCHPOINTS_PREVIEW)
+            ).map((t, i) => {
+              const isSkip = t.kind === 'Skipped';
+              return (
+                <View key={t.id} style={[styles.tpRow, i > 0 && styles.divider]}>
+                  <View
+                    style={[styles.tpDot, { backgroundColor: isSkip ? c.faint : circle.color }]}
+                  />
+                  <Body style={[styles.tpKind, isSkip && styles.tpKindMuted]}>{t.kind}</Body>
+                  <View style={styles.tpMiddle}>
+                    {t.source === 'calendar' ? (
+                      <View style={styles.tpTag}>
+                        <Body style={styles.tpTagText}>Calendar</Body>
+                      </View>
+                    ) : isSkip ? (
+                      <Muted numberOfLines={1}>· rhythm reset</Muted>
+                    ) : (
+                      <Muted numberOfLines={1}>· {t.detail}</Muted>
+                    )}
+                  </View>
+                  <Muted style={styles.tpWhen}>{t.whenLabel}</Muted>
                 </View>
-                <Muted style={styles.tpWhen}>{t.whenLabel}</Muted>
-              </View>
-            );
-          })
+              );
+            })}
+            {/* Cap the list at the most recent few; the rest are one tap away. This is a DISPLAY
+                limit only — every touchpoint stays in the record. Mirrors the import-history "Show N
+                more" convention (see Settings ▸ ImportHistoryCard). */}
+            {person.touchpoints.length > TOUCHPOINTS_PREVIEW ? (
+              <Pressable
+                onPress={() => setShowAllTouchpoints((prev) => !prev)}
+                accessibilityRole="button"
+                accessibilityLabel={touchpointToggleLabel(
+                  person.touchpoints.length - TOUCHPOINTS_PREVIEW,
+                  showAllTouchpoints,
+                )}
+                accessibilityState={{ expanded: showAllTouchpoints }}
+                style={[styles.tpRow, styles.divider]}>
+                <Body style={styles.tpMoreText}>
+                  {touchpointToggleLabel(
+                    person.touchpoints.length - TOUCHPOINTS_PREVIEW,
+                    showAllTouchpoints,
+                  )}
+                </Body>
+              </Pressable>
+            ) : null}
+          </>
         )}
       </Card>
 
@@ -1100,6 +1142,11 @@ const makeStyles = (c: Palette) =>
   },
   tpDetail: {
     flex: 1,
+  },
+  tpMoreText: {
+    color: c.accent,
+    fontSize: 14,
+    fontWeight: '600',
   },
   tpTag: {
     alignSelf: 'flex-start',

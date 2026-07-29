@@ -222,4 +222,19 @@ describe('ConversationSection', () => {
 
     expect(hasText(tree, 'No conversation yet.')).toBe(true);
   });
+
+  it('should title the section "Conversations" (plural)', async () => {
+    const fetchThread = jest.fn(async () => makeResult({ items: [item()] }));
+
+    const tree = await renderAsync(
+      <ConversationSection personId="p1" personName="Ada" fetchThread={fetchThread} />,
+    );
+
+    const heading = tree.root.find(
+      (n) => typeof n.type === 'string' && n.props.accessibilityLabel === 'Conversations with Ada',
+    );
+
+    expect(hasText(tree, 'Conversations')).toBe(true);
+    expect(heading).toBeDefined();
+  });
 });

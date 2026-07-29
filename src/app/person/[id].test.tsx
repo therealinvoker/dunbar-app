@@ -1019,3 +1019,76 @@ describe('PersonDetail family section', () => {
     expect(deleteCalls).toEqual([['rel_x']]);
   });
 });
+
+describe('PersonDetail recent-touchpoints limit', () => {
+  // A touchpoint whose `detail` is a unique needle, so a row's presence is easy to assert by text.
+  const makeTouchpoint = (i: number) => ({
+    id: `tp-${i}`,
+    kind: 'Texted' as const,
+    detail: `detail-${i}`,
+    daysAgo: i,
+    whenLabel: `${i}d ago`,
+    source: 'manual' as const,
+  });
+
+  // The single show-more / show-fewer toggle (a button whose label starts with "Show ").
+  const moreToggle = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance | undefined =>
+    tree.root.findAll(
+      (n) =>
+        typeof n.props.accessibilityLabel === 'string' &&
+        n.props.accessibilityLabel.startsWith('Show ') &&
+        typeof n.props.onPress === 'function',
+    )[0];
+
+  beforeEach(() => {
+    jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
+  });
+
+  afterEach(() => {
+    // touchpoints ride on the shared person value; reset so other suites see the default (none).
+    mockPersonValue = mockPerson;
+    jest.restoreAllMocks();
+  });
+
+  it('should show only the 5 most recent touchpoints, with a "show more" toggle, when more exist', () => {
+    mockPersonValue = { ...mockPerson, touchpoints: Array.from({ length: 7 }, (_, i) => makeTouchpoint(i)) };
+
+    const tree = render();
+
+    const toggle = moreToggle(tree);
+    // The first five rows render; the sixth and seventh are withheld behind the toggle.
+    expect(hasText(tree, 'detail-4')).toBe(true);
+    expect(hasText(tree, 'detail-5')).toBe(false);
+    expect(hasText(tree, 'detail-6')).toBe(false);
+    expect(toggle?.props.accessibilityLabel).toBe('Show 2 more touchpoints');
+    expect(toggle?.props.accessibilityState).toEqual({ expanded: false });
+  });
+
+  it('should reveal the remaining touchpoints when the toggle is pressed, and flip the control', () => {
+    mockPersonValue = { ...mockPerson, touchpoints: Array.from({ length: 7 }, (_, i) => makeTouchpoint(i)) };
+
+    const tree = render();
+
+    act(() => {
+      moreToggle(tree)!.props.onPress();
+    });
+
+    const toggle = moreToggle(tree);
+    // Every touchpoint is now visible and the control offers collapsing back.
+    expect(hasText(tree, 'detail-5')).toBe(true);
+    expect(hasText(tree, 'detail-6')).toBe(true);
+    expect(toggle?.props.accessibilityLabel).toBe('Show fewer');
+    expect(toggle?.props.accessibilityState).toEqual({ expanded: true });
+  });
+
+  it('should NOT render the toggle when there are 5 or fewer touchpoints', () => {
+    mockPersonValue = { ...mockPerson, touchpoints: Array.from({ length: 5 }, (_, i) => makeTouchpoint(i)) };
+
+    const tree = render();
+
+    const toggle = moreToggle(tree);
+    // All five show and there is no truncation control at all.
+    expect(hasText(tree, 'detail-4')).toBe(true);
+    expect(toggle).toBeUndefined();
+  });
+});
