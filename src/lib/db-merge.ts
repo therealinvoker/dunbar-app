@@ -626,7 +626,11 @@ function mergeRelationships(
   const byKey = new Map<string, RelationshipRow>();
   for (const rel of [...(local ?? []), ...(remote ?? [])]) {
     const personId = idRemap.get(rel.personId) ?? rel.personId;
-    const row: RelationshipRow = { ...rel, personId };
+    // A LINKED row points at another person; re-point that link through the same survivor map so a
+    // linked family member merged away during dedupe stays linked to their survivor row.
+    const relatedPersonId =
+      rel.relatedPersonId != null ? idRemap.get(rel.relatedPersonId) ?? rel.relatedPersonId : rel.relatedPersonId;
+    const row: RelationshipRow = { ...rel, personId, relatedPersonId };
     const key = `${personId}\u0000${row.normalizedName}\u0000${row.relationship}`;
     const existing = byKey.get(key);
     if (!existing) {

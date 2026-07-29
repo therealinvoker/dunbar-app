@@ -95,6 +95,7 @@ CREATE TABLE IF NOT EXISTS relationships (
   name TEXT NOT NULL,
   normalized_name TEXT NOT NULL,
   relationship TEXT NOT NULL,
+  related_person_id TEXT,
   birthday_month INTEGER,
   birthday_day INTEGER,
   birthday_year INTEGER,

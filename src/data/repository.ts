@@ -38,6 +38,7 @@ import {
   persistContactPhoto,
 } from '@/lib/avatar-storage';
 import { scoreRecomputeFraction } from '@/lib/contacts-import-progress';
+import { reverseRelationship } from '@/lib/relationships';
 import {
   extractEmbeddedEmail,
   formatRelative,
@@ -1636,10 +1637,172 @@ export async function addRelationships(
   return added;
 }
 
-/** Delete a single family/relationship row by id. No-op on a null DB. */
+/**
+ * Deterministic `relationships.id` for a LINKED row, keyed on the (owner, related person,
+ * relationship) triple rather than the free-text name. Keeping the id off the display name means the
+ * forward/reverse pair stays stable across devices and a re-sync dedupes cleanly even when the linked
+ * person's stored name differs slightly between devices.
+ */
+export function linkedRelationshipId(
+  personId: string,
+  relatedPersonId: string,
+  relationship: string,
+): string {
+  return `rel_${personId}_link_${relatedPersonId}_${relationship.trim().toLowerCase()}`;
+}
+
+/** A person's stored display name, for writing the reverse row's `name`. Null-db / unknown → null. */
+function personDisplayName(personId: string): string | null {
+  if (!db) return null;
+  const row = db
+    .select({ name: schema.people.name })
+    .from(schema.people)
+    .where(eq(schema.people.id, personId))
+    .get();
+  return row?.name ?? null;
+}
+
+/**
+ * Link an existing person as a family member and AUTO-CREATE the reverse row on their card. The
+ * forward row (on `personId`'s card) names the related person and stores `relatedPersonId`; the
+ * reverse row (on the related person's card) carries {@link reverseRelationship} of the label and
+ * points back. Idempotent by the deterministic {@link linkedRelationshipId} — re-linking the same
+ * pair+relationship never duplicates. No-op (null) on a null DB, a blank relationship, a self-link,
+ * or when either person is missing. Returns the forward row.
+ */
+export async function linkRelationship(
+  personId: string,
+  relatedPersonId: string,
+  relationship: string,
+): Promise<RelationshipRow | null> {
+  if (!db) return null;
+  const rel = relationship.trim();
+  if (!rel || !personId || !relatedPersonId || personId === relatedPersonId) return null;
+
+  const ownerName = personDisplayName(personId);
+  const relatedName = personDisplayName(relatedPersonId);
+  if (!ownerName || !relatedName) return null;
+
+  const forwardId = linkedRelationshipId(personId, relatedPersonId, rel);
+  const existing = db
+    .select()
+    .from(schema.relationships)
+    .where(eq(schema.relationships.id, forwardId))
+    .get();
+
+  const reverse = reverseRelationship(rel);
+  const now = Date.now();
+  const forward: RelationshipInsert = {
+    id: forwardId,
+    personId,
+    name: relatedName,
+    normalizedName: normalizeRelationshipName(relatedName),
+    relationship: rel,
+    relatedPersonId,
+    birthdayMonth: null,
+    birthdayDay: null,
+    birthdayYear: null,
+    source: 'manual',
+    createdAt: now,
+  };
+  const reverseRow: RelationshipInsert = {
+    id: linkedRelationshipId(relatedPersonId, personId, reverse),
+    personId: relatedPersonId,
+    name: ownerName,
+    normalizedName: normalizeRelationshipName(ownerName),
+    relationship: reverse,
+    relatedPersonId: personId,
+    birthdayMonth: null,
+    birthdayDay: null,
+    birthdayYear: null,
+    source: 'manual',
+    createdAt: now,
+  };
+  // onConflictDoNothing on BOTH sides makes the whole link idempotent and fill-empty-only: a
+  // re-link leaves any existing row untouched, and a half-broken pair (one side deleted) is healed.
+  db.insert(schema.relationships).values(forward).onConflictDoNothing().run();
+  db.insert(schema.relationships).values(reverseRow).onConflictDoNothing().run();
+  bumpVersion();
+  return (existing ?? (forward as RelationshipRow)) as RelationshipRow;
+}
+
+/**
+ * Change a relationship row's label. For a LINKED row this rewrites BOTH the forward and reverse rows
+ * (their ids are keyed on the relationship, so the pair is recomputed to stay deterministic) — the
+ * reverse becomes {@link reverseRelationship} of the new label. For an UNLINKED free-text row the id
+ * is name+relationship-keyed, so the row is re-inserted under the new id (preserving name + birthday)
+ * and the old row dropped. No-op on a null DB, a blank label, or an unknown id.
+ */
+export async function updateRelationshipType(id: string, newRelationship: string): Promise<void> {
+  if (!db) return;
+  const rel = newRelationship.trim();
+  if (!rel) return;
+  const row = db.select().from(schema.relationships).where(eq(schema.relationships.id, id)).get();
+  if (!row || row.relationship === rel) return;
+
+  if (row.relatedPersonId) {
+    // LINKED: drop the old forward+reverse pair (delete is linked-aware) and re-link with the new
+    // label, which writes a fresh, deterministic forward+reverse pair.
+    await deleteRelationship(id);
+    await linkRelationship(row.personId, row.relatedPersonId, rel);
+    return;
+  }
+
+  const newId = relationshipId(row.personId, row.normalizedName, rel);
+  const insert: RelationshipInsert = { ...row, id: newId, relationship: rel };
+  db.insert(schema.relationships).values(insert).onConflictDoNothing().run();
+  if (newId !== id) db.delete(schema.relationships).where(eq(schema.relationships.id, id)).run();
+  bumpVersion();
+}
+
+/**
+ * Set (or clear) a family member's birthday. LINKED rows write onto the linked PERSON
+ * (`people.birthday*` via {@link setBirthday}) so it flows into birthday reminders; UNLINKED rows
+ * store it on the relationship row itself. No-op on a null DB or an unknown id.
+ */
+export async function setRelationshipBirthday(
+  id: string,
+  birthday: BirthdayValue | null,
+): Promise<void> {
+  if (!db) return;
+  const row = db.select().from(schema.relationships).where(eq(schema.relationships.id, id)).get();
+  if (!row) return;
+
+  if (row.relatedPersonId) {
+    await setBirthday(row.relatedPersonId, birthday);
+    return;
+  }
+  db.update(schema.relationships)
+    .set({
+      birthdayMonth: birthday?.month ?? null,
+      birthdayDay: birthday?.day ?? null,
+      birthdayYear: birthday?.year ?? null,
+    })
+    .where(eq(schema.relationships.id, id))
+    .run();
+  bumpVersion();
+}
+
+/**
+ * Delete a family/relationship row by id. For a LINKED row this ALSO removes the paired reverse row
+ * on the other person's card, so the two sides never drift apart — matched by the (other ↔ this)
+ * link, which is robust to any relationship-label drift between the pair. Unlinked rows delete
+ * exactly the one row, as before. No-op on a null DB.
+ */
 export async function deleteRelationship(id: string): Promise<void> {
   if (!db) return;
+  const row = db.select().from(schema.relationships).where(eq(schema.relationships.id, id)).get();
   db.delete(schema.relationships).where(eq(schema.relationships.id, id)).run();
+  if (row?.relatedPersonId) {
+    db.delete(schema.relationships)
+      .where(
+        and(
+          eq(schema.relationships.personId, row.relatedPersonId),
+          eq(schema.relationships.relatedPersonId, row.personId),
+        ),
+      )
+      .run();
+  }
   bumpVersion();
 }
 

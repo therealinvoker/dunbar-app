@@ -99,6 +99,7 @@ function relationship(over: Partial<RelationshipRow> = {}): RelationshipRow {
     name: 'Jamie',
     normalizedName: 'jamie',
     relationship: 'wife',
+    relatedPersonId: null,
     birthdayMonth: null,
     birthdayDay: null,
     birthdayYear: null,
@@ -1235,5 +1236,40 @@ describe('mergeDatabases — relationships (family) union', () => {
     const result = mergeDatabases(snapshot(), snapshot());
 
     expect(result.merged.relationships).toEqual([]);
+  });
+
+  it('should carry the relatedPersonId column of a LINKED row through the union', () => {
+    const local = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com' }), person({ id: 'b', email: 'b@x.com' })],
+      relationships: [
+        relationship({ id: 'rel_a_link_b_parent', personId: 'a', relatedPersonId: 'b', relationship: 'Parent' }),
+      ],
+    });
+    const remote = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com' }), person({ id: 'b', email: 'b@x.com' })],
+    });
+
+    const linked = mergeDatabases(local, remote).merged.relationships?.find((r) => r.id === 'rel_a_link_b_parent');
+
+    expect(linked?.relatedPersonId).toBe('b');
+  });
+
+  it('should re-point a LINKED row\u2019s relatedPersonId to the survivor when the linked person merges away', () => {
+    // The linked person exists as two rows (deduped by email); the link must follow the survivor id.
+    const local = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com' }), person({ id: 'b1', email: 'b@x.com' })],
+      relationships: [
+        relationship({ id: 'rel_a_link_b1_parent', personId: 'a', relatedPersonId: 'b1', relationship: 'Parent' }),
+      ],
+    });
+    const remote = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com' }), person({ id: 'b2', email: 'b@x.com' })],
+    });
+
+    const result = mergeDatabases(local, remote);
+    const survivorB = result.merged.people.find((p) => p.email === 'b@x.com')!.id;
+    const linked = result.merged.relationships?.find((r) => r.personId !== survivorB && r.relatedPersonId != null);
+
+    expect(linked?.relatedPersonId).toBe(survivorB);
   });
 });

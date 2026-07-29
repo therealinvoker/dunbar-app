@@ -218,8 +218,15 @@ export const relationships = sqliteTable('relationships', {
   name: text('name').notNull(),
   /** lowercased/trimmed name — the stable dedupe + sync-union key */
   normalizedName: text('normalized_name').notNull(),
-  /** wife | husband | son | daughter | mom | dad | … */
+  /** wife | husband | son | daughter | mom | dad | … (free text) OR a gender-neutral label for linked rows */
   relationship: text('relationship').notNull(),
+  /**
+   * FK-by-convention to another `people.id` when this family member is a LINKED person in the system
+   * (vs. a free-text-only name). NULL for unlinked rows. A linked row is half of a forward/reverse
+   * pair: the linked person's card carries the reversed relationship (see `@/lib/relationships`).
+   * Nullable + additive so existing DBs upgrade cleanly and unlinked rows behave exactly as before.
+   */
+  relatedPersonId: text('related_person_id'),
   /** optional birthday month (1-12, human-indexed), when the finding carried one */
   birthdayMonth: integer('birthday_month'),
   birthdayDay: integer('birthday_day'),

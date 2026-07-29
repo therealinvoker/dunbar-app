@@ -55,9 +55,10 @@ jest.mock('@/lib/avatar-storage', () => ({
 }));
 
 const mockRouterBack = jest.fn();
+const mockRouterPush = jest.fn();
 jest.mock('expo-router', () => ({
   useLocalSearchParams: () => ({ id: 'p1' }),
-  useRouter: () => ({ back: mockRouterBack, push: jest.fn() }),
+  useRouter: () => ({ back: mockRouterBack, push: mockRouterPush }),
 }));
 
 // Stub the repository entry points the screen and shared hooks call. `mock`-
@@ -82,10 +83,18 @@ jest.mock('@/data/repository', () => ({
   setBirthday: jest.fn(),
   setMailingAddress: jest.fn(),
   deleteRelationship: (id: string) => mockDeleteRelationship(id),
+  addRelationship: (...args: unknown[]) => mockAddRelationship(...args),
+  linkRelationship: (...args: unknown[]) => mockLinkRelationship(...args),
+  updateRelationshipType: (...args: unknown[]) => mockUpdateRelationshipType(...args),
+  setRelationshipBirthday: (...args: unknown[]) => mockSetRelationshipBirthday(...args),
   getSettingSync: () => undefined,
   setSetting: jest.fn(),
 }));
 const mockDeleteRelationship = jest.fn();
+const mockAddRelationship = jest.fn(() => Promise.resolve(null));
+const mockLinkRelationship = jest.fn(() => Promise.resolve(null));
+const mockUpdateRelationshipType = jest.fn(() => Promise.resolve());
+const mockSetRelationshipBirthday = jest.fn(() => Promise.resolve());
 
 // Reach-out is exercised in its own hook test; here it's inert except for the
 // handlers whose wiring the screen owns (long-press → the in-app compose sheet).
@@ -145,11 +154,14 @@ let mockContactPoints: ReturnType<typeof makeContactPoint>[] = [];
 // Family/relationship rows are surfaced from their own hook; default to none so the "Family"
 // section is absent unless a test drives this list explicitly.
 let mockRelationships: ReturnType<typeof makeRelationship>[] = [];
+// The people list backs the "link an existing person" search; default to none.
+let mockPeople: Person[] = [];
 jest.mock('@/hooks/use-dunbar-data', () => ({
   usePersonStatus: () => ({ value: mockPersonValue, loading: mockPersonLoading }),
   useInfoRequestsForPerson: () => mockInfoRequests,
   useContactPoints: () => mockContactPoints,
   useRelationships: () => mockRelationships,
+  usePeople: () => mockPeople,
 }));
 
 const makeRelationship = (overrides: Record<string, unknown> = {}) => ({
@@ -158,6 +170,7 @@ const makeRelationship = (overrides: Record<string, unknown> = {}) => ({
   name: 'Jamie',
   normalizedName: 'jamie',
   relationship: 'wife',
+  relatedPersonId: null as string | null,
   birthdayMonth: null as number | null,
   birthdayDay: null as number | null,
   birthdayYear: null as number | null,
@@ -915,18 +928,34 @@ describe('PersonDetail family section', () => {
       (n) => n.props.accessibilityLabel === label && typeof n.props.onPress === 'function',
     )[0];
 
+  // Any element carrying `accessibilityLabel` (the pressables in the pickers set both a label and a
+  // press handler; some assertions just need presence, so allow either).
+  const byLabel = (tree: TestRenderer.ReactTestRenderer, label: string): ReactTestInstance | undefined =>
+    tree.root.findAll((n) => n.props.accessibilityLabel === label)[0];
+
+  const pressLabel = (tree: TestRenderer.ReactTestRenderer, label: string): ReactTestInstance | undefined =>
+    tree.root.findAll(
+      (n) => n.props.accessibilityLabel === label && typeof n.props.onPress === 'function',
+    )[0];
+
   beforeEach(() => {
     mockDeleteRelationship.mockClear();
+    mockAddRelationship.mockClear();
+    mockLinkRelationship.mockClear();
+    mockUpdateRelationshipType.mockClear();
+    mockSetRelationshipBirthday.mockClear();
+    mockRouterPush.mockClear();
     jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
   });
 
   afterEach(() => {
-    // Relationships are shared module state; reset so other suites see the default (none).
+    // Relationships/people are shared module state; reset so other suites see the default (none).
     mockRelationships = [];
+    mockPeople = [];
     jest.restoreAllMocks();
   });
 
-  it('should not render a Family section when the person has no relationships', () => {
+  it('should render the Family section with an Add affordance even when there are no relationships', () => {
     mockRelationships = [];
 
     const tree = render();
@@ -934,8 +963,10 @@ describe('PersonDetail family section', () => {
     const familyHeadings = tree.root.findAll(
       (n) => typeof n.props.children === 'string' && n.props.children === 'Family',
     );
+    const addButton = pressLabel(tree, 'Add family member');
 
-    expect(familyHeadings).toHaveLength(0);
+    expect(familyHeadings.length).toBeGreaterThan(0);
+    expect(addButton).toBeDefined();
   });
 
   it('should surface a labelled Remove affordance for each relationship', () => {
@@ -965,6 +996,99 @@ describe('PersonDetail family section', () => {
     const deleteCalls = mockDeleteRelationship.mock.calls;
 
     expect(deleteCalls).toEqual([['rel_x']]);
+  });
+
+  it('should link an existing person as a family member (add flow, person + label)', () => {
+    mockPeople = [{ ...mockPerson, id: 'p2', name: 'Jamie Kin' }];
+
+    const tree = render();
+    // Open the add-member picker, choose the person, then the relationship label.
+    act(() => {
+      pressLabel(tree, 'Add family member')!.props.onPress();
+    });
+    act(() => {
+      pressLabel(tree, 'Link Jamie Kin')!.props.onPress();
+    });
+    act(() => {
+      pressLabel(tree, 'Parent')!.props.onPress();
+    });
+
+    expect(mockLinkRelationship.mock.calls).toEqual([['p1', 'p2', 'Parent']]);
+    expect(mockAddRelationship).not.toHaveBeenCalled();
+  });
+
+  it('should add a free-text family member (add flow, typed name + label)', () => {
+    const tree = render();
+
+    act(() => {
+      pressLabel(tree, 'Add family member')!.props.onPress();
+    });
+    // Type a name that matches nobody, then use it as a free-text name.
+    act(() => {
+      byLabel(tree, 'Search people or type a name')!.props.onChangeText('Aunt Val');
+    });
+    act(() => {
+      pressLabel(tree, 'Add "Aunt Val" as a new name')!.props.onPress();
+    });
+    act(() => {
+      pressLabel(tree, 'Sibling')!.props.onPress();
+    });
+
+    expect(mockAddRelationship.mock.calls).toEqual([
+      ['p1', { name: 'Aunt Val', relationship: 'Sibling', source: 'manual' }],
+    ]);
+    expect(mockLinkRelationship).not.toHaveBeenCalled();
+  });
+
+  it('should change a relationship label via the dropdown (updating the reverse for linked rows)', () => {
+    mockRelationships = [
+      makeRelationship({ id: 'rel_link', name: 'Jamie', relationship: 'Parent', relatedPersonId: 'p2' }),
+    ];
+
+    const tree = render();
+    act(() => {
+      pressLabel(tree, 'Change relationship for Jamie')!.props.onPress();
+    });
+    act(() => {
+      pressLabel(tree, 'Child')!.props.onPress();
+    });
+
+    expect(mockUpdateRelationshipType.mock.calls).toEqual([['rel_link', 'Child']]);
+  });
+
+  it('should set a family member\u2019s birthday via the row birthday dialog', () => {
+    mockRelationships = [makeRelationship({ id: 'rel_b', name: 'Sam', relationship: 'Sibling' })];
+
+    const tree = render();
+    act(() => {
+      pressLabel(tree, 'Add birthday for Sam')!.props.onPress();
+    });
+    // The dialog's submit trims + parses; drive its TextInput then submit.
+    const dialogInput = tree.root.findAll(
+      (n) => n.type === 'TextInput' && typeof n.props.onChangeText === 'function',
+    );
+    act(() => {
+      dialogInput[dialogInput.length - 1].props.onChangeText('3/14/1990');
+    });
+    act(() => {
+      dialogInput[dialogInput.length - 1].props.onSubmitEditing?.();
+    });
+
+    expect(mockSetRelationshipBirthday.mock.calls).toEqual([['rel_b', { month: 3, day: 14, year: 1990 }]]);
+  });
+
+  it('should navigate to a linked family member\u2019s card when their name is tapped', () => {
+    mockRelationships = [
+      makeRelationship({ id: 'rel_link', name: 'Jamie', relationship: 'Parent', relatedPersonId: 'p2' }),
+    ];
+    mockPeople = [{ ...mockPerson, id: 'p2', name: 'Jamie Kin' }];
+
+    const tree = render();
+    act(() => {
+      pressLabel(tree, "Open Jamie Kin's card")!.props.onPress();
+    });
+
+    expect(mockRouterPush.mock.calls).toEqual([['/person/p2']]);
   });
 });
 
