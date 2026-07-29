@@ -18,6 +18,8 @@ import {
   MESSAGES_CLOSE_LABEL,
   MESSAGES_RESULTS_LABEL,
   RESULTS_CONTACTS_CAPTION,
+  RESULTS_END_LABEL,
+  RESULTS_LOADING_MORE_LABEL,
   RESULTS_MESSAGES_CAPTION,
   resolveSampleTravel,
   SAMPLE_ADD_CONTACTS_LABEL,
@@ -1376,5 +1378,203 @@ describe('CirclesBoard (web) — combined search results overlay', () => {
     // Both groups render; the contact (most direct match) comes first.
     expect(contactIndex).toBeGreaterThanOrEqual(0);
     expect(messageIndex).toBeGreaterThan(contactIndex);
+  });
+
+  // --- lazy loading / infinite scroll -------------------------------------------------------------
+
+  /** The absolutely-positioned, theme-scoped scrollable results list inside the overlay panel. */
+  const resultsScrollList = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
+    tree.root.findAll(
+      (n) =>
+        n.props?.className === 'dbc-scroll' &&
+        (n.props?.style as { colorScheme?: string })?.colorScheme !== undefined,
+    )[0];
+
+  /** Drive the results list's scroll handler with synthetic geometry (near / far from the bottom). */
+  const scrollResults = (
+    tree: TestRenderer.ReactTestRenderer,
+    metrics: { scrollTop: number; scrollHeight: number; clientHeight: number },
+  ) => {
+    const list = resultsScrollList(tree);
+    act(() => {
+      list.props.onScroll({ currentTarget: metrics });
+    });
+  };
+
+  const NEAR_BOTTOM = { scrollTop: 900, scrollHeight: 1000, clientHeight: 100 };
+  const FAR_FROM_BOTTOM = { scrollTop: 0, scrollHeight: 1000, clientHeight: 100 };
+
+  /** Flush an in-flight (non-debounced) load-more promise + its resulting state update. */
+  const flushLoadMore = async () => {
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+  };
+
+  /** All rendered message-hit rows (by their `— message match` aria-label suffix). */
+  const messageRows = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
+    tree.root.findAll(
+      (n) =>
+        typeof n.props?.['aria-label'] === 'string' &&
+        /— message match$/.test(n.props['aria-label'] as string),
+    );
+
+  it('should append the next page of message hits when the user scrolls near the bottom', async () => {
+    const onSearchMessages = jest
+      .fn()
+      .mockResolvedValueOnce({
+        available: true,
+        hits: [makeHit({ messageRowId: 1, personName: 'Ada Lovelace', personId: 'a' })],
+        nextCursor: 700,
+        hasMore: true,
+      })
+      .mockResolvedValueOnce({
+        available: true,
+        hits: [makeHit({ messageRowId: 2, personName: 'Alan Turing', personId: 'b' })],
+        nextCursor: null,
+        hasMore: false,
+      });
+    const tree = renderWeb(makeProps({ onSearchMessages }));
+
+    typeQuery(tree, 'coffee');
+    await flushSearch(tree);
+
+    // First page: exactly one hit, and no next page has been requested yet.
+    expect(messageRows(tree)).toHaveLength(1);
+    expect(onSearchMessages).toHaveBeenCalledTimes(1);
+
+    scrollResults(tree, NEAR_BOTTOM);
+    await flushLoadMore();
+
+    // The older page is fetched via the recency cursor and APPENDED below the first page (stable
+    // recency order), so both hits now show.
+    expect(onSearchMessages).toHaveBeenNthCalledWith(2, 'coffee', { beforeMacSeconds: 700 });
+    expect(messageRows(tree)).toHaveLength(2);
+    const labels = messageRows(tree).map((r) => r.props['aria-label']);
+    expect(labels).toContain('Open Ada Lovelace — message match');
+    expect(labels).toContain('Open Alan Turing — message match');
+  });
+
+  it('should show a themed loading row while an older page is being fetched', async () => {
+    let resolveSecond: ((r: MessagesSearchResult) => void) | undefined;
+    const onSearchMessages = jest
+      .fn()
+      .mockResolvedValueOnce({
+        available: true,
+        hits: [makeHit({ messageRowId: 1 })],
+        nextCursor: 700,
+        hasMore: true,
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise<MessagesSearchResult>((resolve) => {
+            resolveSecond = resolve;
+          }),
+      );
+    const tree = renderWeb(makeProps({ onSearchMessages }));
+
+    typeQuery(tree, 'coffee');
+    await flushSearch(tree);
+
+    // No loading row before paging.
+    expect(byAria(tree, RESULTS_LOADING_MORE_LABEL)).toHaveLength(0);
+
+    scrollResults(tree, NEAR_BOTTOM);
+
+    // The next-page fetch is in flight (pending promise) → the loading row is shown.
+    const loadingRow = byAria(tree, RESULTS_LOADING_MORE_LABEL);
+    expect(loadingRow.length).toBeGreaterThan(0);
+    expect(loadingRow[0].props.role).toBe('status');
+
+    // Resolve it to keep the test clean.
+    await act(async () => {
+      resolveSecond?.({ available: true, hits: [], nextCursor: null, hasMore: false });
+    });
+  });
+
+  it('should stop paging (no fetch, end-cap shown) once hasMore is false', async () => {
+    const onSearchMessages = jest.fn(async () => ({
+      available: true,
+      hits: [makeHit()],
+      nextCursor: null,
+      hasMore: false,
+    }));
+    const tree = renderWeb(makeProps({ onSearchMessages }));
+
+    typeQuery(tree, 'coffee');
+    await flushSearch(tree);
+
+    // The exhausted end-cap is shown, and there is no loading row.
+    const endCap = byText(tree, RESULTS_END_LABEL);
+    expect(endCap.length).toBeGreaterThan(0);
+    expect(byAria(tree, RESULTS_LOADING_MORE_LABEL)).toHaveLength(0);
+
+    scrollResults(tree, NEAR_BOTTOM);
+    await flushLoadMore();
+
+    // Scrolling to the bottom never triggers another fetch when there's nothing more.
+    expect(onSearchMessages).toHaveBeenCalledTimes(1);
+    expect(messageRows(tree)).toHaveLength(1);
+  });
+
+  it('should NOT fetch a page while still far from the bottom of the list', async () => {
+    const onSearchMessages = jest.fn(async () => ({
+      available: true,
+      hits: [makeHit()],
+      nextCursor: 700,
+      hasMore: true,
+    }));
+    const tree = renderWeb(makeProps({ onSearchMessages }));
+
+    typeQuery(tree, 'coffee');
+    await flushSearch(tree);
+
+    scrollResults(tree, FAR_FROM_BOTTOM);
+    await flushLoadMore();
+
+    // A scroll that isn't near the bottom leaves the first page untouched (only the initial search ran).
+    expect(onSearchMessages).toHaveBeenCalledTimes(1);
+    expect(messageRows(tree)).toHaveLength(1);
+  });
+
+  it('should reset pagination (replace, not append) when the query changes', async () => {
+    const onSearchMessages = jest
+      .fn()
+      .mockResolvedValueOnce({
+        available: true,
+        hits: [makeHit({ messageRowId: 1, personName: 'Ada Lovelace', personId: 'a' })],
+        nextCursor: 700,
+        hasMore: true,
+      })
+      .mockResolvedValueOnce({
+        available: true,
+        hits: [makeHit({ messageRowId: 2, personName: 'Alan Turing', personId: 'b' })],
+        nextCursor: null,
+        hasMore: false,
+      })
+      .mockResolvedValueOnce({
+        available: true,
+        hits: [makeHit({ messageRowId: 3, personName: 'Grace Hopper', personId: 'a' })],
+        nextCursor: null,
+        hasMore: false,
+      });
+    const tree = renderWeb(makeProps({ onSearchMessages }));
+
+    // Page + append on the first query.
+    typeQuery(tree, 'coffee');
+    await flushSearch(tree);
+    scrollResults(tree, NEAR_BOTTOM);
+    await flushLoadMore();
+    expect(messageRows(tree)).toHaveLength(2);
+
+    // A new query resets the accumulated pages: the fresh first page REPLACES them (no leftover hits
+    // from the previous query, no appending onto stale results).
+    typeQuery(tree, 'coffee break');
+    await flushSearch(tree);
+
+    const labels = messageRows(tree).map((r) => r.props['aria-label']);
+    expect(messageRows(tree)).toHaveLength(1);
+    expect(labels).toEqual(['Open Grace Hopper — message match']);
   });
 });

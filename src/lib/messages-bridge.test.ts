@@ -89,7 +89,7 @@ describe('searchMessages', () => {
 
     const result = await searchMessages('   ');
 
-    expect(result).toEqual({ available: true, hits: [] });
+    expect(result).toEqual({ available: true, hits: [], nextCursor: null, hasMore: false });
     expect(search).not.toHaveBeenCalled();
   });
 
@@ -111,6 +111,24 @@ describe('searchMessages', () => {
 
     expect(search).toHaveBeenCalledWith('coffee', undefined);
     expect(result.hits).toEqual([]);
+  });
+
+  it('should forward the beforeMacSeconds cursor and pass nextCursor/hasMore back through', async () => {
+    Platform.OS = 'web';
+    const search = jest.fn(async () => ({
+      available: true,
+      hits: [],
+      nextCursor: 500,
+      hasMore: true,
+    }) as MessagesSearchResult);
+    g.__dunbarMessages = { search };
+
+    const result = await searchMessages('coffee', { beforeMacSeconds: 700 });
+
+    // The recency cursor threads through to the bridge, and the pagination fields ride back out.
+    expect(search).toHaveBeenCalledWith('coffee', { beforeMacSeconds: 700 });
+    expect(result.nextCursor).toBe(500);
+    expect(result.hasMore).toBe(true);
   });
 
   it('should surface a bridge rejection as an unavailable envelope with the error', async () => {

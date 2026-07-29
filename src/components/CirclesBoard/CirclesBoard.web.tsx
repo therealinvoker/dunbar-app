@@ -124,10 +124,24 @@ export function CirclesBoard({
   const [searchFocused, setSearchFocused] = useState(false);
   // Additive "Messages" results: message-content hits for the active search query, scoped to the
   // user's own contacts via the desktop bridge. `null` = not searched / cleared; an object holds the
-  // last resolved result. Independent of the name filtering above (which stays intact).
-  const [messageResult, setMessageResult] = useState<{ hits: MessageHit[]; available: boolean } | null>(
-    null,
-  );
+  // ACCUMULATED page(s) plus the recency cursor (`nextCursor`) and `hasMore` flag that drive lazy
+  // loading (infinite scroll). Independent of the name filtering above (which stays intact).
+  const [messageResult, setMessageResult] = useState<{
+    hits: MessageHit[];
+    available: boolean;
+    nextCursor: number | null;
+    hasMore: boolean;
+  } | null>(null);
+  // True while an older page is being fetched (infinite scroll), so the overlay can show a themed
+  // loading row and we can suppress overlapping fetches.
+  const [loadingMoreMessages, setLoadingMoreMessages] = useState(false);
+  // Monotonic token bumped on every query change. Both the first-page effect and the load-more
+  // handler capture it and drop any result that resolves after the query has moved on — so a slow
+  // page can never append stale hits to a newer search.
+  const messagesQueryToken = useRef(0);
+  // Synchronous re-entrancy guard: a burst of scroll events can fire before React commits
+  // `loadingMoreMessages`, so we also flip this ref immediately to coalesce them into one fetch.
+  const loadingMoreRef = useRef(false);
   // Whether the user has dismissed the floating Messages OVERLAY for the current
   // query (via its close affordance or a click outside the panel). It hides the
   // overlay layer WITHOUT clearing the query, so the name-based column filtering
@@ -435,10 +449,18 @@ export function CirclesBoard({
   }, [byCircle, order, q]);
 
   // Run the contact-scoped message CONTENT search whenever the query changes (debounced so we don't
-  // scan on every keystroke). Blank query → clear. Latest-wins guard drops a stale in-flight result.
-  // Additive only: never touches the name-based `membersFor` filtering above.
+  // scan on every keystroke) — the FIRST page of results. Blank query → clear. Latest-wins guard drops
+  // a stale in-flight result, and the query token is bumped so any older load-more in flight is
+  // orphaned (its append is ignored). This RESETS pagination on every query change. Additive only:
+  // never touches the name-based `membersFor` filtering above.
   useEffect(() => {
     const trimmed = query.trim();
+    messagesQueryToken.current += 1;
+    const token = messagesQueryToken.current;
+    // A new query supersedes any in-flight older-page fetch; clear the guard so the fresh search can
+    // page again from scratch.
+    loadingMoreRef.current = false;
+    setLoadingMoreMessages(false);
     if (!trimmed) {
       setMessageResult(null);
       return;
@@ -446,8 +468,13 @@ export function CirclesBoard({
     let cancelled = false;
     const timer = setTimeout(() => {
       void onSearchMessages(trimmed).then((result) => {
-        if (cancelled) return;
-        setMessageResult({ hits: result.hits ?? [], available: result.available });
+        if (cancelled || token !== messagesQueryToken.current) return;
+        setMessageResult({
+          hits: result.hits ?? [],
+          available: result.available,
+          nextCursor: result.nextCursor ?? null,
+          hasMore: result.hasMore ?? false,
+        });
       });
     }, 250);
     return () => {
@@ -455,6 +482,63 @@ export function CirclesBoard({
       clearTimeout(timer);
     };
   }, [query, onSearchMessages]);
+
+  // Fetch the NEXT (older) page of message hits and APPEND it — the lazy-loading core. Ranking is
+  // stable recency order, so appending is correct. Guards: bails when there's nothing more, when a
+  // fetch is already in flight (both the committed state and the synchronous ref), or when there's no
+  // cursor to page from. The captured query token is re-checked after the async resolve so a page that
+  // lands after the query changed is discarded rather than appended to the newer result. Hits are
+  // de-duped by `messageRowId` as a belt-and-suspenders against any boundary overlap.
+  const loadMoreMessages = useCallback(() => {
+    const trimmed = query.trim();
+    if (!trimmed) return;
+    if (loadingMoreRef.current) return;
+    const current = messageResult;
+    if (!current || !current.hasMore || current.nextCursor == null) return;
+
+    const token = messagesQueryToken.current;
+    const cursor = current.nextCursor;
+    loadingMoreRef.current = true;
+    setLoadingMoreMessages(true);
+
+    void onSearchMessages(trimmed, { beforeMacSeconds: cursor }).then(
+      (result) => {
+        loadingMoreRef.current = false;
+        if (token !== messagesQueryToken.current) {
+          setLoadingMoreMessages(false);
+          return;
+        }
+        setMessageResult((prev) => {
+          if (!prev) return prev;
+          const seen = new Set(prev.hits.map((h) => h.messageRowId));
+          const appended = (result.hits ?? []).filter((h) => !seen.has(h.messageRowId));
+          return {
+            hits: [...prev.hits, ...appended],
+            available: result.available,
+            nextCursor: result.nextCursor ?? null,
+            hasMore: result.hasMore ?? false,
+          };
+        });
+        setLoadingMoreMessages(false);
+      },
+      () => {
+        loadingMoreRef.current = false;
+        setLoadingMoreMessages(false);
+      },
+    );
+  }, [query, messageResult, onSearchMessages]);
+
+  // The results list's scroll handler: when the user nears the bottom, request the next page. The
+  // threshold gives a little runway so the next page starts fetching just before the end is reached.
+  const handleResultsScroll = useCallback(
+    (event: { currentTarget: { scrollTop: number; scrollHeight: number; clientHeight: number } }) => {
+      const el = event.currentTarget;
+      if (!el || typeof el.scrollHeight !== 'number') return;
+      const distanceToBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+      if (distanceToBottom <= RESULTS_LOAD_MORE_THRESHOLD) loadMoreMessages();
+    },
+    [loadMoreMessages],
+  );
 
   const closeMenu = useCallback(() => setMenu(null), []);
 
@@ -928,6 +1012,9 @@ export function CirclesBoard({
             circleColors={circleColors}
             displayName={displayName}
             personById={personById}
+            hasMoreMessages={messageResult?.hasMore ?? false}
+            loadingMoreMessages={loadingMoreMessages}
+            onResultsScroll={handleResultsScroll}
             onOpen={onOpen}
             onDismiss={dismissMessages}
           />
@@ -1138,6 +1225,18 @@ export function withAlpha(color: string, alpha: number): string {
 export const RESULTS_CONTACTS_CAPTION = 'Contacts';
 export const RESULTS_MESSAGES_CAPTION = 'Messages';
 
+/** Accessible label for the infinite-scroll loading row shown while an older page is fetching. */
+export const RESULTS_LOADING_MORE_LABEL = 'Loading more messages';
+
+/** Subtle end-cap text shown once every message page has been loaded (no more results). */
+export const RESULTS_END_LABEL = 'No more results';
+
+/**
+ * How close to the bottom of the message list (in px) the user must scroll before the next page
+ * starts fetching. A little runway so the following page is loading before the end is actually hit.
+ */
+export const RESULTS_LOAD_MORE_THRESHOLD = 120;
+
 /**
  * The floating combined search-results OVERLAY shown while a search is active and
  * at least one result exists. It holds BOTH:
@@ -1178,6 +1277,9 @@ function ResultsOverlay({
   circleColors,
   displayName,
   personById,
+  hasMoreMessages,
+  loadingMoreMessages,
+  onResultsScroll,
   onOpen,
   onDismiss,
 }: {
@@ -1189,6 +1291,14 @@ function ResultsOverlay({
   circleColors: CirclesBoardProps['circleColors'];
   displayName: (name: string) => string;
   personById: Map<string, Person>;
+  /** True when older message pages remain to lazy-load. */
+  hasMoreMessages: boolean;
+  /** True while an older page is being fetched (drives the loading row). */
+  loadingMoreMessages: boolean;
+  /** Scroll handler on the results list — triggers the next page near the bottom. */
+  onResultsScroll: (event: {
+    currentTarget: { scrollTop: number; scrollHeight: number; clientHeight: number };
+  }) => void;
   onOpen: (p: Person) => void;
   onDismiss: () => void;
 }) {
@@ -1263,6 +1373,7 @@ function ResultsOverlay({
         </button>
         <div
           className="dbc-scroll"
+          onScroll={onResultsScroll}
           style={
             {
               flex: 1,
@@ -1422,6 +1533,50 @@ function ResultsOverlay({
                 );
               })}
             </>
+          ) : null}
+
+          {/* Infinite-scroll footer for the Messages section. While an older page is fetching we show
+              a subtle themed loading row (a status region, so it never trips the a11y assertions); once
+              every page has loaded (there are message hits but nothing more) we show a quiet end cap.
+              Neither renders for a contacts-only result (no message hits and nothing to page). */}
+          {loadingMoreMessages ? (
+            <div
+              role="status"
+              aria-label={RESULTS_LOADING_MORE_LABEL}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 8,
+                padding: '10px 8px',
+                fontSize: 12.5,
+                color: c.muted,
+              }}>
+              <span
+                aria-hidden="true"
+                className="dbc-spinner"
+                style={{
+                  width: 14,
+                  height: 14,
+                  borderRadius: 999,
+                  border: `2px solid ${c.border}`,
+                  borderTopColor: c.accent,
+                  display: 'inline-block',
+                }}
+              />
+              {RESULTS_LOADING_MORE_LABEL}
+            </div>
+          ) : hits.length > 0 && !hasMoreMessages ? (
+            <p
+              style={{
+                margin: 0,
+                padding: '8px 8px 4px',
+                textAlign: 'center',
+                fontSize: 11.5,
+                color: c.faint,
+              }}>
+              {RESULTS_END_LABEL}
+            </p>
           ) : null}
         </div>
       </section>
@@ -2109,6 +2264,9 @@ const HOVER_CSS = `
 .dbc-menuitem:hover { background: rgba(127,127,127,0.14); }
 .dbc-hdrbtn:hover,
 .dbc-hdrlink:hover { background: rgba(127,127,127,0.14); }
+@keyframes dbc-spin { to { transform: rotate(360deg); } }
+.dbc-spinner { animation: dbc-spin 0.7s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .dbc-spinner { animation: none; } }
 `;
 
 /**

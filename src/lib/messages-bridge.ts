@@ -42,6 +42,13 @@ export type MessagesSearchResult = {
   /** False when the search couldn't run (no bridge, no Full Disk Access, or a driver error). */
   available: boolean;
   hits: MessageHit[];
+  /**
+   * Recency cursor for the NEXT (older) page: the `macSeconds` of the oldest hit in this page. Pass
+   * it back as `beforeMacSeconds` to fetch deeper. Null when there are no more results to page.
+   */
+  nextCursor?: number | null;
+  /** True when older results remain (the bounded scan filled, or more matches than the page held). */
+  hasMore?: boolean;
   /** Set by main when Full Disk Access is missing (the search never touched chat.db). */
   needsFullDiskAccess?: boolean;
   /** Set when a wrong-ABI better-sqlite3 driver blocked the read (rebuild needed). */
@@ -55,6 +62,11 @@ export type MessagesSearchOptions = {
   lookbackDays?: number;
   scanLimit?: number;
   limit?: number;
+  /**
+   * Recency cursor for lazy loading: only return hits strictly OLDER than this mac-seconds value.
+   * Omit for the first page; pass a prior result's `nextCursor` to page deeper.
+   */
+  beforeMacSeconds?: number;
 };
 
 type MessagesBridge = {
@@ -73,19 +85,21 @@ export function isMessagesSearchAvailable(): boolean {
   return getMessagesBridge() !== null;
 }
 
-const EMPTY_RESULT: MessagesSearchResult = { available: false, hits: [] };
+const EMPTY_RESULT: MessagesSearchResult = { available: false, hits: [], nextCursor: null, hasMore: false };
 
 /**
  * Run a contact-scoped message content search. Always resolves: returns an unavailable envelope when
- * there is no bridge or the query is blank, and normalizes a missing `hits` array to `[]`. Any bridge
- * rejection is caught and surfaced as `{ available: false, error }`.
+ * there is no bridge or the query is blank, and normalizes a missing `hits` array to `[]`. Pagination
+ * fields (`nextCursor` / `hasMore`) pass straight through from the desktop envelope so callers can
+ * lazy-load older pages by threading `opts.beforeMacSeconds`. Any bridge rejection is caught and
+ * surfaced as `{ available: false, error }`.
  */
 export async function searchMessages(
   query: string,
   opts?: MessagesSearchOptions,
 ): Promise<MessagesSearchResult> {
   const trimmed = typeof query === 'string' ? query.trim() : '';
-  if (!trimmed) return { available: true, hits: [] };
+  if (!trimmed) return { available: true, hits: [], nextCursor: null, hasMore: false };
 
   const bridge = getMessagesBridge();
   if (!bridge) return EMPTY_RESULT;
@@ -95,7 +109,13 @@ export async function searchMessages(
     if (!result || typeof result !== 'object') return EMPTY_RESULT;
     return { ...result, hits: Array.isArray(result.hits) ? result.hits : [] };
   } catch (err) {
-    return { available: false, hits: [], error: err instanceof Error ? err.message : String(err) };
+    return {
+      available: false,
+      hits: [],
+      nextCursor: null,
+      hasMore: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
   }
 }
 
