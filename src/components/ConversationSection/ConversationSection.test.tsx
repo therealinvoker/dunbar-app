@@ -59,7 +59,7 @@ const bubbleLabels = (tree: TestRenderer.ReactTestRenderer): string[] =>
       (n) =>
         typeof n.type === 'string' &&
         typeof n.props.accessibilityLabel === 'string' &&
-        / message( from you)?: /.test(n.props.accessibilityLabel),
+        / message(?: from [^:]+)?: /.test(n.props.accessibilityLabel),
     )
     .map((n) => n.props.accessibilityLabel as string);
 
@@ -179,6 +179,38 @@ describe('ConversationSection', () => {
     expect(fetchThread).toHaveBeenCalledWith(
       expect.objectContaining({ personId: 'p1', chatId: 100, aroundMessageRowId: 11, aroundMacSeconds: 1100 }),
     );
+  });
+
+  it('should render a group message with its sender and group name', async () => {
+    const fetchThread = jest.fn(async () =>
+      makeResult({
+        items: [
+          item({ id: 'messages:10', text: 'coffee?', macSeconds: 1000, date: '2026-03-14T17:00:00Z' }),
+          item({
+            id: 'messages:12',
+            text: 'who is driving?',
+            macSeconds: 1100,
+            date: '2026-03-14T17:05:00Z',
+            isGroup: true,
+            chatId: 200,
+            chatName: 'Weekend Trip',
+            senderName: 'Bob',
+          }),
+        ],
+      }),
+    );
+
+    const tree = await renderAsync(
+      <ConversationSection personId="p1" personName="Ada" fetchThread={fetchThread} />,
+    );
+
+    const labels = bubbleLabels(tree);
+
+    // The group row is attributed to its sender + group; the 1:1 row keeps its plain label.
+    expect(labels[0]).toContain('Messages message: coffee?');
+    expect(labels[1]).toBe('Messages group Weekend Trip message from Bob: who is driving?');
+    // The sender · group header is visible in the rendered row.
+    expect(hasText(tree, 'Bob · Weekend Trip')).toBe(true);
   });
 
   it('should show an empty state when the person has no conversation', async () => {

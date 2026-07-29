@@ -304,6 +304,14 @@ function MessageRow({
 }) {
   const isMe = item.isFromMe;
   const sourceLabel = item.source === 'whatsapp' ? 'WhatsApp' : 'Messages';
+  const isGroup = !!item.isGroup;
+  const groupName = item.chatName || 'Group';
+  // Who to attribute an inbound group message to; the user's own messages read as "You".
+  const sender = isMe ? 'You' : item.senderName || 'Someone';
+  // A screen-reader label that names the source, and — for group rows — the group and the sender.
+  const label = isGroup
+    ? `${sourceLabel} group ${groupName} message from ${sender}: ${item.text}`
+    : `${sourceLabel} message${isMe ? ' from you' : ''}: ${item.text}`;
   return (
     <View
       onLayout={onLayout}
@@ -327,8 +335,13 @@ function MessageRow({
           focused && styles.bubbleFocused,
         ]}
         accessibilityRole="text"
-        accessibilityLabel={`${sourceLabel} message${isMe ? ' from you' : ''}: ${item.text}`}
+        accessibilityLabel={label}
         accessibilityState={focused ? { selected: true } : undefined}>
+        {isGroup ? (
+          <Muted style={[styles.groupMeta, isMe && styles.groupMetaMe]}>
+            {isMe ? groupName : `${sender} · ${groupName}`}
+          </Muted>
+        ) : null}
         <Body style={[styles.bubbleText, isMe && styles.bubbleTextMe]}>{item.text}</Body>
         <Muted style={[styles.timeText, isMe && styles.timeTextMe]}>{formatMessageTime(item.date)}</Muted>
       </View>
@@ -409,6 +422,16 @@ const makeStyles = (c: Palette) =>
       borderWidth: 1.5,
       borderColor: c.accent,
       backgroundColor: c.accentWash,
+    },
+    groupMeta: {
+      fontSize: 11,
+      fontWeight: '600',
+      color: c.accent,
+      marginBottom: 2,
+    },
+    groupMetaMe: {
+      color: c.faint,
+      textAlign: 'right',
     },
     bubbleText: {
       fontSize: 14,

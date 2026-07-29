@@ -60,6 +60,14 @@ export type ThreadItem = {
   macSeconds: number;
   /** ISO-8601 UTC timestamp. */
   date: string;
+  /** True when the message belongs to a GROUP chat (drives the group header + sender label). */
+  isGroup?: boolean;
+  /** The source chat/session id the message belongs to. */
+  chatId?: number | null;
+  /** The group's display name / subject (group rows only; may be null for an unnamed group). */
+  chatName?: string | null;
+  /** Who sent a group message (group + inbound only; null for the user's own and 1:1 rows). */
+  senderName?: string | null;
 };
 
 /** The envelope returned by the thread bridge (and the {@link getThread} wrapper). */
@@ -74,6 +82,8 @@ export type MessagesThreadResult = {
   hasMore?: boolean;
   /** False when WhatsApp was unavailable/unreadable (the section shows Messages only). */
   whatsappAvailable?: boolean;
+  /** False when WhatsApp GROUP threads couldn't be resolved (1:1 WhatsApp may still be shown). */
+  whatsappGroupsAvailable?: boolean;
   /** The id of the deep-linked message to highlight + scroll to, when one was requested + found. */
   focusId?: string | null;
   /** Set by main when Full Disk Access is missing. */
