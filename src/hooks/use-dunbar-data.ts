@@ -9,6 +9,7 @@ import {
   getContactPoints,
   getInsights,
   getPerson,
+  getRelationships,
   getSetting,
   getTodayData,
   listBirthdayPeople,
@@ -32,7 +33,7 @@ import {
 } from '@/data/repository';
 import { getConnectionOverlap } from '@/data/connection-insights';
 import { getVersion, subscribe } from '@/data/store';
-import type { ImportEventRow, PlaceCoordRow } from '@/data/schema';
+import type { ImportEventRow, PlaceCoordRow, RelationshipRow } from '@/data/schema';
 import type { ContactPoint, InfoRequest, NewFriend, Person } from '@/data/types';
 import {
   selectUpcomingBirthdayContacts,
@@ -136,6 +137,15 @@ const NO_CONTACT_POINTS: ContactPoint[] = [];
  */
 export function useContactPoints(personId: string): ContactPoint[] {
   return useDbValue(() => getContactPoints(personId), NO_CONTACT_POINTS, [personId]);
+}
+
+const NO_RELATIONSHIPS: RelationshipRow[] = [];
+/**
+ * A person's family/relationship rows, reactive to Assistant writes/edits/syncs.
+ * Surfaced in the "Family" section on the person detail screen (show + delete in v1).
+ */
+export function useRelationships(personId: string): RelationshipRow[] {
+  return useDbValue(() => getRelationships(personId), NO_RELATIONSHIPS, [personId]);
 }
 
 const EMPTY_TODAY: TodayData = { nudges: [], alsoThisWeek: [], drifting: 0 };

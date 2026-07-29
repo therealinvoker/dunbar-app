@@ -89,6 +89,21 @@ CREATE TABLE IF NOT EXISTS contact_points (
 CREATE INDEX IF NOT EXISTS contact_points_person_idx ON contact_points (person_id);
 CREATE INDEX IF NOT EXISTS contact_points_key_idx ON contact_points (kind, normalized_key);
 
+CREATE TABLE IF NOT EXISTS relationships (
+  id TEXT PRIMARY KEY NOT NULL,
+  person_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  normalized_name TEXT NOT NULL,
+  relationship TEXT NOT NULL,
+  birthday_month INTEGER,
+  birthday_day INTEGER,
+  birthday_year INTEGER,
+  source TEXT NOT NULL DEFAULT 'assistant',
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS relationships_person_idx ON relationships (person_id);
+
 CREATE TABLE IF NOT EXISTS touchpoints (
   id TEXT PRIMARY KEY NOT NULL,
   person_id TEXT NOT NULL,

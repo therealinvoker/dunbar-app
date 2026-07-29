@@ -194,6 +194,41 @@ export const contactPoints = sqliteTable('contact_points', {
   createdAt: integer('created_at').notNull(),
 });
 
+/**
+ * Family / relationship records discovered for a person (the Assistant feature) or
+ * added manually. ADDITIVE and sync-friendly, modeled on {@link contactPoints}: one
+ * row per (person, family member, relationship). `people` remains untouched; a
+ * person's family lives entirely here so it can be unioned across devices without
+ * clobbering any single-valued column.
+ *
+ * `normalizedName` (lowercased/trimmed) is the stable dedupe key so the SAME
+ * relationship discovered on two devices collapses cleanly in the sync union, and
+ * the deterministic `id` (`rel_<personId>_<normalizedName>_<relationship>`) makes a
+ * re-sync idempotent — both devices compute the identical id for the identical
+ * fact. `birthday*` are optional (only set when the finding carried a birthday).
+ * `source` records where the row came from (`assistant`, `assistant:imessage`,
+ * `assistant:whatsapp`, `manual`, …) and is free-form TEXT so new sources need no
+ * migration.
+ */
+export const relationships = sqliteTable('relationships', {
+  id: text('id').primaryKey(),
+  /** FK-by-convention to people.id (like touchpoints/contact_points) */
+  personId: text('person_id').notNull(),
+  /** the family member's name, as found/entered */
+  name: text('name').notNull(),
+  /** lowercased/trimmed name — the stable dedupe + sync-union key */
+  normalizedName: text('normalized_name').notNull(),
+  /** wife | husband | son | daughter | mom | dad | … */
+  relationship: text('relationship').notNull(),
+  /** optional birthday month (1-12, human-indexed), when the finding carried one */
+  birthdayMonth: integer('birthday_month'),
+  birthdayDay: integer('birthday_day'),
+  birthdayYear: integer('birthday_year'),
+  /** where the row came from: assistant | assistant:imessage | assistant:whatsapp | manual | … */
+  source: text('source').notNull().default('assistant'),
+  createdAt: integer('created_at').notNull(),
+});
+
 export const touchpoints = sqliteTable('touchpoints', {
   id: text('id').primaryKey(),
   personId: text('person_id').notNull(),
@@ -372,6 +407,8 @@ export type TouchpointRow = typeof touchpoints.$inferSelect;
 export type TouchpointInsert = typeof touchpoints.$inferInsert;
 export type ContactPointRow = typeof contactPoints.$inferSelect;
 export type ContactPointInsert = typeof contactPoints.$inferInsert;
+export type RelationshipRow = typeof relationships.$inferSelect;
+export type RelationshipInsert = typeof relationships.$inferInsert;
 export type NewFriendRow = typeof newFriends.$inferSelect;
 export type SettingRow = typeof settings.$inferSelect;
 export type CircleRow = typeof circles.$inferSelect;

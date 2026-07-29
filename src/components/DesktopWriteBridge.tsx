@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { Platform } from 'react-native';
 
 import {
+  addRelationship,
   createManualPerson,
   getPerson,
   setBirthday,
@@ -10,8 +11,11 @@ import {
   setNote,
 } from '@/data/repository';
 import {
+  addRelationships,
   createFriend,
   updateFriend,
+  type AddRelationshipsInput,
+  type AddRelationshipsResult,
   type CreateFriendInput,
   type CreateFriendResult,
   type PersonFieldState,
@@ -41,10 +45,16 @@ const repo: WriteRepo = {
   setMailingAddress,
   setBirthday,
   setNote,
+  // The repository returns the newly-added row (or null when the identical relationship was already
+  // present); the bridge only needs the boolean added/skipped signal.
+  addRelationship: async (id, input) => (await addRelationship(id, input)) !== null,
 };
 
 type CreateBridge = (input: CreateFriendInput) => Promise<CreateFriendResult | WriteError>;
 type UpdateBridge = (input: UpdateFriendInput) => Promise<UpdateFriendResult | WriteError>;
+type AddRelationshipsBridge = (
+  input: AddRelationshipsInput,
+) => Promise<AddRelationshipsResult | WriteError>;
 
 function toError(err: unknown): WriteError {
   return { ok: false, error: err instanceof Error ? err.message : String(err) };
@@ -56,6 +66,7 @@ export function DesktopWriteBridge() {
     const w = window as unknown as {
       __dunbarCreateFriend?: CreateBridge;
       __dunbarUpdateFriend?: UpdateBridge;
+      __dunbarAddRelationships?: AddRelationshipsBridge;
     };
     w.__dunbarCreateFriend = async (input) => {
       try {
@@ -71,9 +82,17 @@ export function DesktopWriteBridge() {
         return toError(err);
       }
     };
+    w.__dunbarAddRelationships = async (input) => {
+      try {
+        return await addRelationships(input, repo);
+      } catch (err) {
+        return toError(err);
+      }
+    };
     return () => {
       delete w.__dunbarCreateFriend;
       delete w.__dunbarUpdateFriend;
+      delete w.__dunbarAddRelationships;
     };
   }, []);
 

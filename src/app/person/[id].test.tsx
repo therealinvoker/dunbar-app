@@ -82,9 +82,11 @@ jest.mock('@/data/repository', () => ({
   setPersonPhoto: (id: string, photoUri: string | undefined) => mockSetPersonPhoto(id, photoUri),
   setBirthday: jest.fn(),
   setMailingAddress: jest.fn(),
+  deleteRelationship: (id: string) => mockDeleteRelationship(id),
   getSettingSync: () => undefined,
   setSetting: jest.fn(),
 }));
+const mockDeleteRelationship = jest.fn();
 
 // Reach-out is exercised in its own hook test; here it's inert except for the
 // handlers whose wiring the screen owns (long-press → the in-app compose sheet).
@@ -141,11 +143,29 @@ let mockInfoRequests: InfoRequest[] = [];
 // their own hook; default to none so the header/contact card renders the
 // primary rows only. Tests that care drive this list explicitly.
 let mockContactPoints: ReturnType<typeof makeContactPoint>[] = [];
+// Family/relationship rows are surfaced from their own hook; default to none so the "Family"
+// section is absent unless a test drives this list explicitly.
+let mockRelationships: ReturnType<typeof makeRelationship>[] = [];
 jest.mock('@/hooks/use-dunbar-data', () => ({
   usePersonStatus: () => ({ value: mockPersonValue, loading: mockPersonLoading }),
   useInfoRequestsForPerson: () => mockInfoRequests,
   useContactPoints: () => mockContactPoints,
+  useRelationships: () => mockRelationships,
 }));
+
+const makeRelationship = (overrides: Record<string, unknown> = {}) => ({
+  id: 'rel_p1_jamie_wife',
+  personId: 'p1',
+  name: 'Jamie',
+  normalizedName: 'jamie',
+  relationship: 'wife',
+  birthdayMonth: null as number | null,
+  birthdayDay: null as number | null,
+  birthdayYear: null as number | null,
+  source: 'assistant',
+  createdAt: 1,
+  ...overrides,
+});
 
 const makeContactPoint = (overrides: Record<string, unknown> = {}) => ({
   id: 'cp1',
@@ -938,5 +958,64 @@ describe('PersonDetail remove + undo', () => {
     const undoCalls = mockUndoHide.mock.calls;
 
     expect(undoCalls).toEqual([[mockHideUndo]]);
+  });
+});
+
+describe('PersonDetail family section', () => {
+  const familyRemove = (tree: TestRenderer.ReactTestRenderer, label: string): ReactTestInstance =>
+    tree.root.findAll(
+      (n) => n.props.accessibilityLabel === label && typeof n.props.onPress === 'function',
+    )[0];
+
+  beforeEach(() => {
+    mockDeleteRelationship.mockClear();
+    jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
+  });
+
+  afterEach(() => {
+    // Relationships are shared module state; reset so other suites see the default (none).
+    mockRelationships = [];
+    jest.restoreAllMocks();
+  });
+
+  it('should not render a Family section when the person has no relationships', () => {
+    mockRelationships = [];
+
+    const tree = render();
+
+    const familyHeadings = tree.root.findAll(
+      (n) => typeof n.props.children === 'string' && n.props.children === 'Family',
+    );
+
+    expect(familyHeadings).toHaveLength(0);
+  });
+
+  it('should surface a labelled Remove affordance for each relationship', () => {
+    mockRelationships = [
+      makeRelationship({ id: 'r1', name: 'Jamie', relationship: 'wife' }),
+      makeRelationship({ id: 'r2', name: 'Alex', relationship: 'son' }),
+    ];
+
+    const tree = render();
+
+    const removeJamie = familyRemove(tree, 'Remove Jamie (wife)');
+    const removeAlex = familyRemove(tree, 'Remove Alex (son)');
+
+    expect(removeJamie).toBeDefined();
+    expect(removeAlex).toBeDefined();
+  });
+
+  it('should delete the exact relationship row when its Remove button is pressed', () => {
+    mockRelationships = [makeRelationship({ id: 'rel_x', name: 'Jamie', relationship: 'wife' })];
+
+    const tree = render();
+
+    act(() => {
+      familyRemove(tree, 'Remove Jamie (wife)').props.onPress();
+    });
+
+    const deleteCalls = mockDeleteRelationship.mock.calls;
+
+    expect(deleteCalls).toEqual([['rel_x']]);
   });
 });
