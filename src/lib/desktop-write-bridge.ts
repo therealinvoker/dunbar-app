@@ -54,6 +54,18 @@ export type PersonFieldState = {
   birthday?: BirthdayValue | null;
 };
 
+/** A family member as accepted over the relationships bridge. */
+export type RelationshipBridgeItem = {
+  name: string;
+  relationship: string;
+  birthday?: BirthdayInput;
+};
+
+export type AddRelationshipsInput = {
+  id: string;
+  relationships: RelationshipBridgeItem[];
+};
+
 /** Repository surface this bridge composes — injected so the logic is unit-testable without a DB. */
 export type WriteRepo = {
   getPerson: (id: string) => Promise<PersonFieldState | undefined>;
@@ -67,6 +79,16 @@ export type WriteRepo = {
   setMailingAddress: (id: string, value: string) => Promise<void>;
   setBirthday: (id: string, value: BirthdayValue | null) => Promise<void>;
   setNote: (id: string, note: string) => Promise<void>;
+  /**
+   * Add one family/relationship row FILL-EMPTY-ONLY (add-if-not-already-present).
+   * Resolves `true` when the row was newly added, `false` when an identical
+   * (name, relationship) was already present and thus skipped. The repository owns
+   * the normalization + dedupe, so the bridge never has to re-implement it.
+   */
+  addRelationship: (
+    id: string,
+    input: { name: string; relationship: string; birthday?: BirthdayValue | null; source?: string },
+  ) => Promise<boolean>;
 };
 
 /** Fields the bridge can write, in a stable order used for summaries. */
@@ -90,6 +112,21 @@ export type UpdateFriendResult = {
   ok: true;
   id: string;
   fields: FieldOutcome[];
+};
+
+/** Per-relationship outcome mirroring {@link FieldOutcome} (applied/skipped/invalid). */
+export type RelationshipOutcome = {
+  name: string;
+  relationship: string;
+  /** applied = added; skipped = an identical (name, relationship) already present; invalid = bad input. */
+  status: 'applied' | 'skipped' | 'invalid';
+  reason?: string;
+};
+
+export type AddRelationshipsResult = {
+  ok: true;
+  id: string;
+  relationships: RelationshipOutcome[];
 };
 
 export type WriteError = { ok: false; error: string };
@@ -250,4 +287,48 @@ export async function updateFriend(
   }
 
   return { ok: true, id, fields };
+}
+
+/**
+ * Add family/relationship rows to an existing friend, FILL-EMPTY-ONLY: each item is added only
+ * when an identical (name, relationship) isn't already present — never duplicated. The repository
+ * (`repo.addRelationship`) owns the normalization + dedupe and reports whether the row was newly
+ * added, so the bridge simply maps that to an applied/skipped outcome. Blank name/relationship
+ * items are reported `invalid`. Always RESOLVES (never rejects) so the host reads a clean value.
+ */
+export async function addRelationships(
+  input: AddRelationshipsInput,
+  repo: WriteRepo,
+): Promise<AddRelationshipsResult | WriteError> {
+  const id = clean(input.id);
+  if (!id) return { ok: false, error: 'id is required' };
+  if (!Array.isArray(input.relationships)) {
+    return { ok: false, error: 'relationships must be an array' };
+  }
+
+  const relationships: RelationshipOutcome[] = [];
+  for (const item of input.relationships) {
+    const name = clean(item?.name);
+    const relationship = clean(item?.relationship);
+    if (!name || !relationship) {
+      relationships.push({
+        name,
+        relationship,
+        status: 'invalid',
+        reason: 'name and relationship are required',
+      });
+      continue;
+    }
+    // A birthday is optional; an out-of-range one is dropped (the row is still added without it)
+    // rather than rejecting the whole relationship.
+    const birthday = item.birthday !== undefined ? normalizeBirthday(item.birthday) : null;
+    const added = await repo.addRelationship(id, { name, relationship, birthday });
+    relationships.push(
+      added
+        ? { name, relationship, status: 'applied' }
+        : { name, relationship, status: 'skipped', reason: 'already present' },
+    );
+  }
+
+  return { ok: true, id, relationships };
 }

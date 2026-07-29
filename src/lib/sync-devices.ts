@@ -17,6 +17,7 @@ import type {
   CircleRow,
   ContactPointRow,
   PersonRow,
+  RelationshipRow,
   SettingRow,
   SuppressedIdentityRow,
   TouchpointRow,
@@ -24,8 +25,17 @@ import type {
 import { bumpVersion } from '@/data/store';
 import type { DbSnapshot } from '@/lib/db-merge';
 
-/** Current wire version of the sync-snapshot payload (bump on any breaking shape change). */
-export const SYNC_SNAPSHOT_VERSION = 1 as const;
+/**
+ * Current wire version of the sync-snapshot payload (bump on any shape change).
+ *
+ * v1 → v2: added the additive `relationships` table. The envelope is
+ * forward/back-compatible field-by-field ({@link parseSnapshotPayload} tolerates any
+ * missing table), so the bump is INFORMATIONAL: an old (v1) peer simply sends no
+ * `relationships` and receives none — no crash, no data loss. A v2 peer merging a v1
+ * peer's snapshot preserves its own local relationships (the union carries this
+ * device's rows). Kept in lockstep with the desktop mirror's `SYNC_SNAPSHOT_VERSION`.
+ */
+export const SYNC_SNAPSHOT_VERSION = 2 as const;
 
 /** The JSON envelope served at `GET /sync-snapshot.json` and parsed on the peer. */
 export type SyncSnapshotPayload = { v: typeof SYNC_SNAPSHOT_VERSION } & DbSnapshot;
@@ -37,7 +47,15 @@ export type SyncSnapshotPayload = { v: typeof SYNC_SNAPSHOT_VERSION } & DbSnapsh
  */
 export function readLocalSnapshot(): DbSnapshot {
   if (!db) {
-    return { people: [], suppressed: [], touchpoints: [], circles: [], settings: [], contactPoints: [] };
+    return {
+      people: [],
+      suppressed: [],
+      touchpoints: [],
+      circles: [],
+      settings: [],
+      contactPoints: [],
+      relationships: [],
+    };
   }
   return {
     people: db.select().from(schema.people).all(),
@@ -46,6 +64,7 @@ export function readLocalSnapshot(): DbSnapshot {
     circles: db.select().from(schema.circles).all(),
     settings: db.select().from(schema.settings).all(),
     contactPoints: db.select().from(schema.contactPoints).all(),
+    relationships: db.select().from(schema.relationships).all(),
   };
 }
 
@@ -75,6 +94,8 @@ export function parseSnapshotPayload(text: string): DbSnapshot {
     settings: arr<SettingRow>(json?.settings),
     // Absent from a peer predating the table → empty list (never crash the merge).
     contactPoints: arr<ContactPointRow>(json?.contactPoints),
+    // Absent from a v1 peer predating the relationships table → empty list.
+    relationships: arr<RelationshipRow>(json?.relationships),
   };
 }
 
@@ -103,9 +124,12 @@ export function applyMergedSnapshot(merged: DbSnapshot): void {
   const localTpIds = database.select({ id: schema.touchpoints.id }).from(schema.touchpoints).all().map((r) => r.id);
   const mergedContactPoints = merged.contactPoints ?? [];
   const localCpIds = database.select({ id: schema.contactPoints.id }).from(schema.contactPoints).all().map((r) => r.id);
+  const mergedRelationships = merged.relationships ?? [];
+  const localRelIds = database.select({ id: schema.relationships.id }).from(schema.relationships).all().map((r) => r.id);
   const peopleToDelete = staleIds(localPeopleIds, merged.people.map((p) => p.id));
   const tpToDelete = staleIds(localTpIds, merged.touchpoints.map((t) => t.id));
   const cpToDelete = staleIds(localCpIds, mergedContactPoints.map((cp) => cp.id));
+  const relToDelete = staleIds(localRelIds, mergedRelationships.map((r) => r.id));
 
   expoDb.withTransactionSync(() => {
     for (const p of merged.people) {
@@ -134,6 +158,13 @@ export function applyMergedSnapshot(merged: DbSnapshot): void {
         .onConflictDoUpdate({ target: schema.contactPoints.id, set: cp })
         .run();
     }
+    for (const rel of mergedRelationships) {
+      database
+        .insert(schema.relationships)
+        .values(rel)
+        .onConflictDoUpdate({ target: schema.relationships.id, set: rel })
+        .run();
+    }
     for (const id of peopleToDelete) {
       database.delete(schema.people).where(eq(schema.people.id, id)).run();
     }
@@ -142,6 +173,9 @@ export function applyMergedSnapshot(merged: DbSnapshot): void {
     }
     for (const id of cpToDelete) {
       database.delete(schema.contactPoints).where(eq(schema.contactPoints.id, id)).run();
+    }
+    for (const id of relToDelete) {
+      database.delete(schema.relationships).where(eq(schema.relationships.id, id)).run();
     }
   });
 

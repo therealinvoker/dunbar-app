@@ -1,4 +1,5 @@
 import {
+  addRelationships,
   createFriend,
   normalizeBirthday,
   updateFriend,
@@ -11,9 +12,12 @@ type Call = { fn: string; args: unknown[] };
 /**
  * Build a fake {@link WriteRepo} that records every call and returns a fixed person for `getPerson`.
  * `createManualPerson` yields a stable id so tests can assert the follow-up setter calls.
+ * `addRelationship` mimics the repository's fill-empty dedupe: an identical (lowercased name,
+ * relationship) already recorded resolves `false` (skipped), otherwise it records and resolves `true`.
  */
 function makeRepo(current?: PersonFieldState): { repo: WriteRepo; calls: Call[] } {
   const calls: Call[] = [];
+  const existingRelationships = new Set<string>();
   const repo: WriteRepo = {
     getPerson: async (id) => {
       calls.push({ fn: 'getPerson', args: [id] });
@@ -34,6 +38,13 @@ function makeRepo(current?: PersonFieldState): { repo: WriteRepo; calls: Call[] 
     },
     setNote: async (id, note) => {
       calls.push({ fn: 'setNote', args: [id, note] });
+    },
+    addRelationship: async (id, input) => {
+      calls.push({ fn: 'addRelationship', args: [id, input] });
+      const key = `${input.name.trim().toLowerCase()}\u0000${input.relationship.trim().toLowerCase()}`;
+      if (existingRelationships.has(key)) return false;
+      existingRelationships.add(key);
+      return true;
     },
   };
   return { repo, calls };
@@ -222,5 +233,102 @@ describe('updateFriend', () => {
     expect(outcomes).toEqual([]);
     const getCalls = calls.filter((c) => c.fn === 'getPerson');
     expect(getCalls).toHaveLength(1);
+  });
+});
+
+describe('addRelationships', () => {
+  it('should error when id is missing', async () => {
+    const { repo, calls } = makeRepo();
+
+    const result = await addRelationships({ id: '  ', relationships: [] }, repo);
+
+    expect(result).toEqual({ ok: false, error: 'id is required' });
+    expect(calls).toHaveLength(0);
+  });
+
+  it('should add a new relationship and report it applied', async () => {
+    const { repo, calls } = makeRepo();
+
+    const result = await addRelationships(
+      { id: 'p1', relationships: [{ name: 'Jamie Doe', relationship: 'wife' }] },
+      repo,
+    );
+
+    const outcomes = result.ok ? result.relationships : [];
+    expect(outcomes).toEqual([{ name: 'Jamie Doe', relationship: 'wife', status: 'applied' }]);
+    const addCall = calls.find((c) => c.fn === 'addRelationship');
+    expect(addCall?.args).toEqual(['p1', { name: 'Jamie Doe', relationship: 'wife', birthday: null }]);
+  });
+
+  it('should skip an identical (name, relationship) that is already present (fill-empty-only)', async () => {
+    const { repo } = makeRepo();
+
+    // Seed the same relationship first, then add it again — the second is a no-op skip.
+    await addRelationships({ id: 'p1', relationships: [{ name: 'Sam', relationship: 'son' }] }, repo);
+    const result = await addRelationships(
+      // Case/whitespace differences must still dedupe to the same relationship.
+      { id: 'p1', relationships: [{ name: '  sam  ', relationship: 'SON' }] },
+      repo,
+    );
+
+    const outcome = result.ok ? result.relationships[0] : undefined;
+    expect(outcome).toEqual({ name: 'sam', relationship: 'SON', status: 'skipped', reason: 'already present' });
+  });
+
+  it('should dedupe duplicates WITHIN a single payload (applied once, then skipped)', async () => {
+    const { repo } = makeRepo();
+
+    const result = await addRelationships(
+      {
+        id: 'p1',
+        relationships: [
+          { name: 'Alex', relationship: 'daughter' },
+          { name: 'Alex', relationship: 'daughter' },
+        ],
+      },
+      repo,
+    );
+
+    const statuses = result.ok ? result.relationships.map((r) => r.status) : [];
+    expect(statuses).toEqual(['applied', 'skipped']);
+  });
+
+  it('should pass a valid birthday through and drop an out-of-range one (still add the row)', async () => {
+    const { repo, calls } = makeRepo();
+
+    const result = await addRelationships(
+      {
+        id: 'p1',
+        relationships: [
+          { name: 'Mom', relationship: 'mother', birthday: { month: 6, day: 2, year: 1960 } },
+          { name: 'Dad', relationship: 'father', birthday: { month: 13, day: 40 } },
+        ],
+      },
+      repo,
+    );
+
+    const statuses = result.ok ? result.relationships.map((r) => r.status) : [];
+    expect(statuses).toEqual(['applied', 'applied']);
+    const addCalls = calls.filter((c) => c.fn === 'addRelationship');
+    expect(addCalls[0].args[1]).toEqual({
+      name: 'Mom',
+      relationship: 'mother',
+      birthday: { month: 6, day: 2, year: 1960 },
+    });
+    // The invalid birthday is dropped to null; the relationship is still added.
+    expect(addCalls[1].args[1]).toEqual({ name: 'Dad', relationship: 'father', birthday: null });
+  });
+
+  it('should mark a blank name or relationship invalid and not write it', async () => {
+    const { repo, calls } = makeRepo();
+
+    const result = await addRelationships(
+      { id: 'p1', relationships: [{ name: '   ', relationship: 'wife' }] },
+      repo,
+    );
+
+    const outcome = result.ok ? result.relationships[0] : undefined;
+    expect(outcome?.status).toBe('invalid');
+    expect(calls.filter((c) => c.fn === 'addRelationship')).toHaveLength(0);
   });
 });

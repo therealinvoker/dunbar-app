@@ -18,19 +18,36 @@ describe('toSnapshotPayload / parseSnapshotPayload', () => {
       settings: [{ key: 'theme', value: 'dark' }],
     };
 
-    const payload = toSnapshotPayload(snapshot);
+    const relationship = {
+      id: 'rel_p1_jamie_wife',
+      personId: 'p1',
+      name: 'Jamie',
+      normalizedName: 'jamie',
+      relationship: 'wife',
+      birthdayMonth: null,
+      birthdayDay: null,
+      birthdayYear: null,
+      source: 'assistant',
+      createdAt: 1,
+    };
+    const payload = toSnapshotPayload({ ...snapshot, relationships: [relationship] });
     const parsed = parseSnapshotPayload(JSON.stringify(payload));
 
     expect(payload.v).toBe(SYNC_SNAPSHOT_VERSION);
     expect(parsed.settings).toEqual([{ key: 'theme', value: 'dark' }]);
+    // v2 carries the relationships table through the envelope.
+    expect(parsed.relationships).toEqual([relationship]);
   });
 
   it('should tolerate a payload missing whole tables by defaulting to empty arrays', () => {
+    // A v1 peer's body has neither `relationships` nor several other tables.
     const parsed = parseSnapshotPayload(JSON.stringify({ v: 1, settings: [{ key: 'k', value: 'v' }] }));
 
     expect(parsed.people).toEqual([]);
     expect(parsed.touchpoints).toEqual([]);
     expect(parsed.settings).toHaveLength(1);
+    // The new table degrades to an empty list rather than crashing the merge.
+    expect(parsed.relationships).toEqual([]);
   });
 
   it('should throw on a body that is not JSON at all', () => {

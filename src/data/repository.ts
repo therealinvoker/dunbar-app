@@ -77,6 +77,8 @@ import type {
   ImportEventRow,
   PersonRow,
   PlaceCoordRow,
+  RelationshipInsert,
+  RelationshipRow,
   TouchpointRow,
 } from '@/data/schema';
 
@@ -1519,6 +1521,126 @@ export async function getContactPoints(personId: string): Promise<ContactPoint[]
     push(r.kind, r.value, r.isPrimary === 1, r.id, r.label ?? undefined);
   }
   return out;
+}
+
+// ── relationships (family) ──────────────────────────────────────────────────────────────────────
+
+/** A family member / relationship as accepted by the relationship writers. */
+export type RelationshipInput = {
+  name: string;
+  relationship: string;
+  /** optional — set only when the finding/entry carried a birthday */
+  birthday?: BirthdayValue | null;
+  /** where the row came from (assistant | assistant:imessage | manual | …); defaults to 'assistant' */
+  source?: string;
+};
+
+/** Lowercased/trimmed, whitespace-collapsed name — the stable dedupe + sync-union key. */
+export function normalizeRelationshipName(name: string): string {
+  return name.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+/**
+ * Deterministic `relationships.id` so the SAME (person, family member, relationship)
+ * discovered on two devices computes the IDENTICAL id — the device-sync union then
+ * dedupes cleanly and a re-sync is idempotent. Mirrors the contact-points backfill id
+ * scheme (`migrations.ts`).
+ */
+export function relationshipId(personId: string, normalizedName: string, relationship: string): string {
+  return `rel_${personId}_${normalizedName}_${relationship.trim().toLowerCase()}`;
+}
+
+/** A person's family/relationship rows, oldest first. Returns [] on a null DB / unknown person. */
+export async function getRelationships(personId: string): Promise<RelationshipRow[]> {
+  if (!db) return [];
+  return db
+    .select()
+    .from(schema.relationships)
+    .where(eq(schema.relationships.personId, personId))
+    .orderBy(schema.relationships.createdAt)
+    .all();
+}
+
+/**
+ * Add one family/relationship row for a person, FILL-EMPTY-ONLY by default: a row whose
+ * (normalizedName, relationship) is already present is NEVER duplicated. The deterministic
+ * {@link relationshipId} makes that dedupe stable across devices. Returns the row when it was
+ * newly added (or refreshed under `fillEmptyOnly:false`), else `null` when it was skipped as a
+ * duplicate. No-op (returns null) on a null DB or a blank name/relationship.
+ */
+export async function addRelationship(
+  personId: string,
+  input: RelationshipInput,
+  opts: { fillEmptyOnly?: boolean } = {},
+): Promise<RelationshipRow | null> {
+  if (!db) return null;
+  const name = input.name.trim();
+  const relationship = input.relationship.trim();
+  if (!name || !relationship) return null;
+
+  const fillEmptyOnly = opts.fillEmptyOnly !== false;
+  const normalizedName = normalizeRelationshipName(name);
+  const id = relationshipId(personId, normalizedName, relationship);
+
+  const existing = db
+    .select()
+    .from(schema.relationships)
+    .where(eq(schema.relationships.id, id))
+    .get();
+  if (existing) {
+    // fill-empty-only: an identical (name, relationship) is already present — never duplicate.
+    if (fillEmptyOnly) return null;
+    // overwrite: refresh the birthday + source on the existing row.
+    const set = {
+      birthdayMonth: input.birthday?.month ?? null,
+      birthdayDay: input.birthday?.day ?? null,
+      birthdayYear: input.birthday?.year ?? null,
+      source: input.source?.trim() || existing.source,
+    };
+    db.update(schema.relationships).set(set).where(eq(schema.relationships.id, id)).run();
+    bumpVersion();
+    return { ...existing, ...set };
+  }
+
+  const row: RelationshipInsert = {
+    id,
+    personId,
+    name,
+    normalizedName,
+    relationship,
+    birthdayMonth: input.birthday?.month ?? null,
+    birthdayDay: input.birthday?.day ?? null,
+    birthdayYear: input.birthday?.year ?? null,
+    source: input.source?.trim() || 'assistant',
+    createdAt: Date.now(),
+  };
+  db.insert(schema.relationships).values(row).onConflictDoNothing().run();
+  bumpVersion();
+  return row as RelationshipRow;
+}
+
+/**
+ * Bulk {@link addRelationship}. Adds each item fill-empty-only (add-if-not-already-present),
+ * returning ONLY the rows actually written so a caller can report applied vs skipped.
+ */
+export async function addRelationships(
+  personId: string,
+  items: readonly RelationshipInput[],
+  opts: { fillEmptyOnly?: boolean } = {},
+): Promise<RelationshipRow[]> {
+  const added: RelationshipRow[] = [];
+  for (const item of items) {
+    const row = await addRelationship(personId, item, opts);
+    if (row) added.push(row);
+  }
+  return added;
+}
+
+/** Delete a single family/relationship row by id. No-op on a null DB. */
+export async function deleteRelationship(id: string): Promise<void> {
+  if (!db) return;
+  db.delete(schema.relationships).where(eq(schema.relationships.id, id)).run();
+  bumpVersion();
 }
 
 /**

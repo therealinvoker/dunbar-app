@@ -2,6 +2,7 @@ import type { CircleKey } from '@/constants/theme';
 import type {
   CircleRow,
   PersonRow,
+  RelationshipRow,
   SettingRow,
   SuppressedIdentityRow,
   TouchpointRow,
@@ -89,6 +90,22 @@ function touchpoint(over: Partial<TouchpointRow> = {}): TouchpointRow {
 
 function suppressed(over: Partial<SuppressedIdentityRow> = {}): SuppressedIdentityRow {
   return { key: 'email:x@y.com', kind: 'email', createdAt: NOW, ...over };
+}
+
+function relationship(over: Partial<RelationshipRow> = {}): RelationshipRow {
+  return {
+    id: 'rel_p1_jamie_wife',
+    personId: 'p1',
+    name: 'Jamie',
+    normalizedName: 'jamie',
+    relationship: 'wife',
+    birthdayMonth: null,
+    birthdayDay: null,
+    birthdayYear: null,
+    source: 'assistant',
+    createdAt: NOW,
+    ...over,
+  };
 }
 
 function circleRow(over: Partial<CircleRow> = {}): CircleRow {
@@ -1101,5 +1118,122 @@ describe('mergeDatabases — demoted anchors and tombstoned touchpoints', () => 
     const stamps = result.merged.touchpoints.map((t) => t.demotedAt);
 
     expect(stamps).toEqual([null, null]);
+  });
+});
+
+describe('mergeDatabases — relationships (family) union', () => {
+  const relIds = (s: DbSnapshot) => (s.relationships ?? []).map((r) => r.id).sort();
+
+  it('should union a relationship that exists on only one side', () => {
+    const local = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com' })],
+      relationships: [relationship({ id: 'rel_a_jamie_wife', personId: 'a' })],
+    });
+    const remote = snapshot({ people: [person({ id: 'a', email: 'a@x.com' })] });
+
+    const result = mergeDatabases(local, remote);
+
+    expect(result.merged.relationships).toHaveLength(1);
+    expect(result.merged.relationships?.[0].id).toBe('rel_a_jamie_wife');
+  });
+
+  it('should re-point a relationship to the survivor id when its person is merged away (idRemap)', () => {
+    // Two rows for the same real person (deduped by email); their family must follow the survivor.
+    const local = snapshot({
+      people: [person({ id: 'a1', email: 'a@x.com' })],
+      relationships: [relationship({ id: 'rel_a1_jamie_wife', personId: 'a1' })],
+    });
+    const remote = snapshot({
+      people: [person({ id: 'a2', email: 'a@x.com' })],
+      relationships: [
+        relationship({
+          id: 'rel_a2_kid_son',
+          personId: 'a2',
+          name: 'Kid',
+          normalizedName: 'kid',
+          relationship: 'son',
+        }),
+      ],
+    });
+
+    const result = mergeDatabases(local, remote);
+    const survivorId = result.merged.people[0].id;
+    const personIds = new Set((result.merged.relationships ?? []).map((r) => r.personId));
+
+    expect(result.merged.relationships).toHaveLength(2);
+    expect([...personIds]).toEqual([survivorId]);
+  });
+
+  it('should dedupe the SAME relationship found on both devices, deterministic winner (smaller id)', () => {
+    // The same person on both sides (dedup by email) independently discovered the same family member.
+    const local = snapshot({
+      people: [person({ id: 'a1', email: 'a@x.com' })],
+      relationships: [relationship({ id: 'rel_a1_jamie_wife', personId: 'a1' })],
+    });
+    const remote = snapshot({
+      people: [person({ id: 'a2', email: 'a@x.com' })],
+      relationships: [relationship({ id: 'rel_a2_jamie_wife', personId: 'a2' })],
+    });
+
+    const forward = mergeDatabases(local, remote);
+    const backward = mergeDatabases(remote, local);
+
+    expect(forward.merged.relationships).toHaveLength(1);
+    expect(backward.merged.relationships).toHaveLength(1);
+    // The lexicographically smaller id wins regardless of which side initiates → both converge.
+    expect(forward.merged.relationships?.[0].id).toBe('rel_a1_jamie_wife');
+    expect(backward.merged.relationships?.[0].id).toBe('rel_a1_jamie_wife');
+  });
+
+  it('should be idempotent — re-merging the merged result yields the same relationships', () => {
+    const local = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com' })],
+      relationships: [relationship({ id: 'rel_a_jamie_wife', personId: 'a' })],
+    });
+    const remote = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com' })],
+      relationships: [
+        relationship({
+          id: 'rel_a_kid_son',
+          personId: 'a',
+          name: 'Kid',
+          normalizedName: 'kid',
+          relationship: 'son',
+        }),
+      ],
+    });
+
+    const first = mergeDatabases(local, remote).merged;
+    const second = mergeDatabases(first, first).merged;
+
+    expect(relIds(first)).toEqual(['rel_a_jamie_wife', 'rel_a_kid_son']);
+    expect(relIds(second)).toEqual(relIds(first));
+  });
+
+  it('should tolerate a peer predating the table (no relationships field) and preserve local rows', () => {
+    const local = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com' })],
+      relationships: [relationship({ id: 'rel_a_jamie_wife', personId: 'a' })],
+    });
+    // Model a v1 peer: the field is absent entirely from the wire snapshot.
+    const remote: DbSnapshot = {
+      people: [person({ id: 'a', email: 'a@x.com' })],
+      suppressed: [],
+      touchpoints: [],
+      circles: [],
+      settings: [],
+    };
+
+    const result = mergeDatabases(local, remote);
+
+    // No crash, and this device's relationship survives untouched.
+    expect(result.merged.relationships).toHaveLength(1);
+    expect(result.merged.relationships?.[0].id).toBe('rel_a_jamie_wife');
+  });
+
+  it('should emit an empty relationships array when neither side has any (never undefined)', () => {
+    const result = mergeDatabases(snapshot(), snapshot());
+
+    expect(result.merged.relationships).toEqual([]);
   });
 });
