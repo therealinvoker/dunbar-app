@@ -144,9 +144,9 @@ export function CirclesBoard({
   const loadingMoreRef = useRef(false);
   // Whether the user has dismissed the floating Messages OVERLAY for the current
   // query (via its close affordance or a click outside the panel). It hides the
-  // overlay layer WITHOUT clearing the query, so the name-based column filtering
-  // underneath stays intact. Reset to false whenever the query changes (typing),
-  // so a fresh search re-reveals the overlay.
+  // overlay layer WITHOUT clearing the query, so the columns (which show full
+  // membership regardless of the query) stay put. Reset to false whenever the
+  // query changes (typing), so a fresh search re-reveals the overlay.
   const [messagesDismissed, setMessagesDismissed] = useState(false);
   // Measured geometry for the animated empty-state SAMPLE card: where it starts
   // (over the demo circle's first-card slot) and how far it must translate to
@@ -404,13 +404,13 @@ export function CirclesBoard({
   }, [byCircle, optimisticMoves]);
 
   const q = query.trim().toLowerCase();
+  // Columns ALWAYS render their full circle membership — the search query no
+  // longer filters the columns in place. The active query still drives the
+  // frosted search-results OVERLAY (`contactMatches` + message hits) below; the
+  // columns underneath simply keep showing everyone regardless of the query.
   const membersFor = useCallback(
-    (key: CircleKey): Person[] => {
-      const all = effectiveByCircle[key] ?? [];
-      if (!q) return all;
-      return all.filter((p) => p.name.toLowerCase().includes(q));
-    },
-    [effectiveByCircle, q],
+    (key: CircleKey): Person[] => effectiveByCircle[key] ?? [],
+    [effectiveByCircle],
   );
 
   // Resolve a message hit's `personId` back to a real board Person so clicking a result opens their
@@ -426,8 +426,8 @@ export function CirclesBoard({
   }, [byCircle]);
 
   // People whose CONTACT keyword matches the active query — surfaced in the search OVERLAY alongside
-  // the message hits (contacts first). Matches primarily on name (case-insensitive substring, the same
-  // signal the column name-filter uses), and additionally on the person's primary phone / email that
+  // the message hits (contacts first). Matches primarily on name (case-insensitive substring), and
+  // additionally on the person's primary phone / email that
   // already ride on the board's props (no new IPC/DB call is made for this). Deduped by id and walked
   // in the visible circle `order` (closest circle first) so the list reads closest → most distant.
   const contactMatches = useMemo(() => {
@@ -452,7 +452,7 @@ export function CirclesBoard({
   // scan on every keystroke) — the FIRST page of results. Blank query → clear. Latest-wins guard drops
   // a stale in-flight result, and the query token is bumped so any older load-more in flight is
   // orphaned (its append is ignored). This RESETS pagination on every query change. Additive only:
-  // never touches the name-based `membersFor` filtering above.
+  // the columns (`membersFor`) always show full membership regardless of the query.
   useEffect(() => {
     const trimmed = query.trim();
     messagesQueryToken.current += 1;
@@ -543,8 +543,8 @@ export function CirclesBoard({
   const closeMenu = useCallback(() => setMenu(null), []);
 
   // Dismiss the floating Messages overlay without touching the query, so the
-  // name-based column filtering underneath keeps showing. Typing again re-reveals
-  // it (see the search input's `onChange`).
+  // columns underneath (which always show full membership) stay put. Typing again
+  // re-reveals it (see the search input's `onChange`).
   const dismissMessages = useCallback(() => setMessagesDismissed(true), []);
 
   // Commit a real (non-sample) DRAG-DROP circle move OPTIMISTICALLY: render the
@@ -930,8 +930,11 @@ export function CirclesBoard({
                   gap: 10,
                 }}>
                 {members.length === 0 ? (
+                  // Columns no longer filter on the search query, so an empty
+                  // column always means a genuinely empty circle — the normal
+                  // "drag a card here" prompt (never a query-driven "No matches").
                   <p style={{ margin: 0, padding: '8px 4px', fontSize: 13, color: c.faint }}>
-                    {q ? 'No matches here.' : `Drag a card here to move someone to ${label}.`}
+                    {`Drag a card here to move someone to ${label}.`}
                   </p>
                 ) : (
                   members.map((person, index) => (
@@ -993,13 +996,13 @@ export function CirclesBoard({
             matching CONTACTS (by name / phone / email) and/or message-CONTENT
             hits — they render as a frosted-glass panel FLOATING over the circle
             columns (absolutely positioned within this column-area box, high
-            z-index) rather than an inline band that reflows the columns. Contacts
+            z-index)             rather than an inline band that reflows the columns. Contacts
             come first (the most direct match), then message hits. The columns
-            keep their name-based filtering underneath — the overlay is purely
-            additive on top. Clicking outside the panel or its close affordance
-            dismisses it without clearing the query, so the filtered columns
-            remain. When nothing matches we render no overlay (avoiding an empty
-            void); the per-column "No matches here." empty state shows through. */}
+            underneath always show their full membership regardless of the query
+            — the overlay is purely additive on top. Clicking outside the panel
+            or its close affordance dismisses it without clearing the query, so
+            the columns stay put. When nothing matches we render no overlay
+            (avoiding an empty void). */}
         {q &&
         !messagesDismissed &&
         (contactMatches.length > 0 || (messageResult?.hits.length ?? 0) > 0) ? (
@@ -1246,8 +1249,8 @@ export const RESULTS_LOAD_MORE_THRESHOLD = 120;
  *    included) that came back from the desktop bridge.
  *
  * It FLOATS over the circle columns — an absolutely-positioned layer within the
- * board's column area — so it never reflows the columns; the name-based column
- * filtering keeps running underneath.
+ * board's column area — so it never reflows the columns, which keep showing their
+ * full membership underneath regardless of the query.
  *
  * The panel is FROSTED GLASS: a semi-transparent themed surface (`withAlpha` of
  * the theme's `surface` token, so it follows light/dark) plus a `backdrop-filter`

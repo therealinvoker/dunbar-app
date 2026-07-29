@@ -1133,11 +1133,11 @@ describe('CirclesBoard (web) — combined search results overlay', () => {
     expect(scrollStyle.colorScheme).toBe('light');
   });
 
-  it('should dismiss the overlay via its close (×) affordance WITHOUT clearing the query (columns stay filtered)', async () => {
+  it('should dismiss the overlay via its close (×) affordance WITHOUT clearing the query (columns keep full membership)', async () => {
     const onSearchMessages = jest.fn(async () => ({ available: true, hits: [makeHit()] }));
     const tree = renderWeb(makeProps({ onSearchMessages }));
 
-    // "ada" filters the columns by name AND drives the message overlay.
+    // "ada" drives the message overlay; the columns are NOT filtered by it.
     typeQuery(tree, 'ada');
     await flushSearch(tree);
 
@@ -1152,12 +1152,12 @@ describe('CirclesBoard (web) — combined search results overlay', () => {
     const adaCard = byAria(tree, 'Open Ada Lovelace');
     const alanCard = byAria(tree, 'Open Alan Turing');
 
-    // Overlay is gone, but the query is untouched (input still holds it) and the
-    // name-based column filtering it drives keeps running underneath.
+    // Overlay is gone and the query is untouched (input still holds it). The
+    // columns never filtered on the query, so BOTH people stay on the board.
     expect(overlayAfter).toHaveLength(0);
     expect(searchInput.props.value).toBe('ada');
     expect(adaCard.length).toBeGreaterThan(0);
-    expect(alanCard).toHaveLength(0);
+    expect(alanCard.length).toBeGreaterThan(0);
   });
 
   it('should dismiss the overlay when clicking the backdrop OUTSIDE the panel', async () => {
@@ -1253,20 +1253,24 @@ describe('CirclesBoard (web) — combined search results overlay', () => {
     expect(onSearchMessages).not.toHaveBeenCalled();
   });
 
-  it('should keep name-based column filtering intact alongside message results', async () => {
+  it('should keep columns at FULL membership while a query is active, and still show the overlay', async () => {
     const onSearchMessages = jest.fn(async () => ({ available: true, hits: [makeHit()] }));
     const tree = renderWeb(makeProps({ onSearchMessages }));
 
-    // "ada" matches Ada Lovelace by name (column filter) AND drives a message search.
+    // "ada" drives the search overlay but must NOT filter the circle columns.
     typeQuery(tree, 'ada');
     await flushSearch(tree);
 
+    const overlay = byAria(tree, MESSAGES_RESULTS_LABEL);
     const adaCard = byAria(tree, 'Open Ada Lovelace');
     const alanCard = byAria(tree, 'Open Alan Turing');
 
-    // Ada still shows as a filtered card; Alan is filtered out by name — unchanged behavior.
+    // The overlay appears on query as before, and the columns keep their full
+    // membership: BOTH the name-matching (Ada) and non-matching (Alan) cards
+    // remain on the board — the query no longer filters the columns.
+    expect(overlay.length).toBeGreaterThan(0);
     expect(adaCard.length).toBeGreaterThan(0);
-    expect(alanCard).toHaveLength(0);
+    expect(alanCard.length).toBeGreaterThan(0);
   });
 
   it('should surface a name-matching CONTACT in the overlay and open the profile on activation', async () => {
