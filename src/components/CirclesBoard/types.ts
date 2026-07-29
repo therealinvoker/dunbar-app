@@ -2,7 +2,7 @@ import type { CircleKey, Palette } from '@/constants/theme';
 import type { Person } from '@/data/types';
 import type { CircleView } from '@/hooks/use-theme';
 import type { CircleSort, CircleSortField } from '@/lib/circle-member-sort';
-import type { MessagesSearchOptions, MessagesSearchResult } from '@/lib/messages-bridge';
+import type { MessageHit, MessagesSearchOptions, MessagesSearchResult } from '@/lib/messages-bridge';
 
 /**
  * Props for the desktop-web multi-column Circles board.
@@ -67,6 +67,13 @@ export type CirclesBoardProps = {
   ) => void | Promise<unknown>;
   /** Open the person detail screen. */
   onOpen: (p: Person) => void;
+  /**
+   * Open the person detail screen deep-linked to a clicked MESSAGE hit — threads the hit's thread
+   * context (chat id + message row id + timestamp) so the friend card's Conversation section zeroes in
+   * on that exact thread and scrolls/highlights the clicked message. Optional; when absent (or the
+   * person can't be resolved) message-hit rows fall back to a plain `onOpen`.
+   */
+  onOpenMessageHit?: (p: Person, hit: MessageHit) => void;
   /** Open the single-recipient message composer for the person. */
   onMessage: (p: Person) => void;
   /** Remove the contact (with the shared undo flow). */

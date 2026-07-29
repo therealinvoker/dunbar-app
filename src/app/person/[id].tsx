@@ -16,6 +16,7 @@ import { Avatar, normalizePhotoUri } from '@/components/Avatar';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
 import { CirclePicker } from '@/components/CirclePicker';
+import { ConversationSection } from '@/components/ConversationSection';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Dialog } from '@/components/Dialog';
 import { Grabber } from '@/components/Grabber';
@@ -65,8 +66,34 @@ export default function PersonDetail() {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
   const circleColors = useCircleColors();
-  const { id } = useLocalSearchParams<{ id: string }>();
+  // `id` is the person; the optional `thread*` params are the deep-link context threaded from a
+  // clicked message-search hit (CirclesBoard results → router.push), so the Conversation section can
+  // zero in on the EXACT clicked thread + message. Router params arrive as strings; parse to numbers.
+  const {
+    id,
+    threadChatId,
+    threadMessageRowId,
+    threadMacSeconds,
+  } = useLocalSearchParams<{
+    id: string;
+    threadChatId?: string;
+    threadMessageRowId?: string;
+    threadMacSeconds?: string;
+  }>();
   const router = useRouter();
+  const toFiniteNumber = (v: string | undefined): number | undefined => {
+    if (v == null) return undefined;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : undefined;
+  };
+  const conversationFocus =
+    threadMessageRowId != null || threadChatId != null
+      ? {
+          chatId: toFiniteNumber(threadChatId),
+          messageRowId: toFiniteNumber(threadMessageRowId),
+          macSeconds: toFiniteNumber(threadMacSeconds),
+        }
+      : undefined;
   const { value: person, loading: personLoading } = usePersonStatus(id);
   // The "Waiting on…" badge hinges on a CONFIRMED send (`sent`), not on preview:
   // a link that was previewed (token minted, poll watching) but never sent must
@@ -542,6 +569,16 @@ export default function PersonDetail() {
         style={styles.requestInfoBtn}>
         <Body style={styles.requestInfoText}>Request updated information</Body>
       </Pressable>
+
+      {/* Combined Messages + WhatsApp conversation (desktop web only; renders nothing without the
+          host bridge). When opened from a message-search hit it zeroes in on the clicked thread +
+          message; otherwise it shows the recent conversation. */}
+      <ConversationSection
+        personId={person.id}
+        personName={displayName(person.name)}
+        handle={person.phone ?? person.email ?? undefined}
+        focus={conversationFocus}
+      />
 
       <Card style={styles.rhythmCard}>
         <View style={styles.rhythmHeader}>
