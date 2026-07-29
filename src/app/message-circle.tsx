@@ -282,7 +282,7 @@ export default function MessageCircle() {
         </Display>
         <Muted style={styles.subhead}>
           {members.length} {members.length === 1 ? 'person' : 'people'} · one message at a time, each
-          personalized. iOS opens a composer per person — you tap send.
+          personalized. A messenger tab opens a per person message and you tap send.
         </Muted>
 
         {phase === 'compose' ? (
