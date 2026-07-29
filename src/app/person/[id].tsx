@@ -23,10 +23,9 @@ import { Grabber } from '@/components/Grabber';
 import { InputDialog } from '@/components/InputDialog';
 import { Pill } from '@/components/Pill';
 import { type CircleKey, Fonts, type Palette, Radius, Spacing } from '@/constants/theme';
-import { RhythmBar } from '@/components/RhythmBar';
 import { Screen } from '@/components/Screen';
 import { SidePanel } from '@/components/SidePanel';
-import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
+import { Body, Display, Eyebrow, Muted } from '@/components/Text';
 import {
   addTouchpoint,
   deleteRelationship,
@@ -56,7 +55,6 @@ import { persistContactPhoto } from '@/lib/avatar-storage';
 import { formatBirthday, formatBirthdayInput, parseBirthdayInput } from '@/lib/birthday-input';
 import { FIELD_CHIP_LABELS } from '@/lib/info-request';
 import { formatPhonePretty, relativeDayLabel } from '@/lib/format';
-import { daysOverdue, hashUnit, isOverdue } from '@/lib/rhythm';
 
 /** Diameter of the placeholder avatar shown in the enlarged photo viewer when
  *  the friend has no photo yet. */
@@ -206,21 +204,6 @@ export default function PersonDetail() {
   // otherwise the real stored circle.
   const selectedCircle = pendingCircle ?? person.circle;
   const selectedMeta = circleColors[selectedCircle] ?? { label: selectedCircle };
-  // Mirror `rowToPerson`'s stagger phase so the detail screen's overdue/in-rhythm
-  // status matches the list screens for placeholder-anchor rows: a real anchor is
-  // phase 0, a placeholder import stamp fans out by a deterministic id hash. The
-  // list path applies this via `rowToPerson`; recomputed here from the same inputs
-  // (`hasRealContact` ↔ `contactAnchorReal`, `id`) rather than widening `Person`.
-  const phase = person.hasRealContact ? 0 : hashUnit(person.id);
-  const rhythmInput = {
-    circle: person.circle,
-    cadence: person.cadence,
-    lastContactDays: person.lastContactDays,
-    intervalDays: person.intervalDays,
-    phase,
-  };
-  const overdue = isOverdue(rhythmInput);
-  const overdueDays = daysOverdue(rhythmInput);
 
   // Choosing a circle from the picker moves them there. The button updates
   // optimistically the instant a new circle is picked; if the write fails we
@@ -596,29 +579,6 @@ export default function PersonDetail() {
         focus={conversationFocus}
       />
 
-      <Card style={styles.rhythmCard}>
-        <View style={styles.rhythmHeader}>
-          <Title style={styles.rhythmTitle}>{person.cadence} rhythm</Title>
-          <Body style={[styles.rhythmStatus, { color: overdue ? c.accent : c.sageInk }]}>
-            {overdue ? `${overdueDays} ${overdueDays === 1 ? 'day' : 'days'} overdue` : 'In rhythm'}
-          </Body>
-        </View>
-        <RhythmBar progress={person.rhythmProgress} color={circle.color} />
-        <Muted style={styles.rhythmSub}>
-          {person.hasRealContact
-            ? `Last connected ${relativeDayLabel(person.lastContactAt)}.`
-            : `Added ${relativeDayLabel(person.createdAt ?? person.lastContactAt)}.`}
-        </Muted>
-      </Card>
-
-      <Card style={[styles.repsCard, styles.repsCardSpacing]}>
-        <Rep value={person.reps.texts} label="texts" />
-        <View style={styles.repDivider} />
-        <Rep value={person.reps.calls} label="calls" />
-        <View style={styles.repDivider} />
-        <Rep value={person.reps.inPerson} label="in person" />
-      </Card>
-
       <View style={styles.actions}>
         <Button
           label="Text"
@@ -871,16 +831,6 @@ export default function PersonDetail() {
   return presentWeb(content);
 }
 
-function Rep({ value, label }: { value: number; label: string }) {
-  const styles = useThemedStyles(makeStyles);
-  return (
-    <View style={styles.rep}>
-      <Display style={styles.repValue}>{value}</Display>
-      <Muted style={styles.repLabel}>{label}</Muted>
-    </View>
-  );
-}
-
 const makeStyles = (c: Palette) =>
   StyleSheet.create({
   content: {
@@ -1037,25 +987,6 @@ const makeStyles = (c: Palette) =>
     fontWeight: '600',
     fontSize: 14,
   },
-  rhythmCard: {
-    gap: 10,
-    marginTop: Spacing.xl,
-  },
-  rhythmHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  rhythmTitle: {
-    fontSize: 15,
-  },
-  rhythmStatus: {
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  rhythmSub: {
-    marginTop: 2,
-  },
   sectionLabel: {
     marginTop: Spacing.xl,
     marginBottom: 10,
@@ -1082,33 +1013,6 @@ const makeStyles = (c: Palette) =>
     fontSize: 13,
     fontWeight: '600',
     color: c.accent,
-  },
-  repsCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 18,
-  },
-  repsCardSpacing: {
-    marginTop: Spacing.xl,
-  },
-  rep: {
-    flex: 1,
-    alignItems: 'center',
-    gap: 3,
-  },
-  repValue: {
-    fontSize: 30,
-    lineHeight: 34,
-  },
-  repLabel: {
-    color: c.ink,
-    fontWeight: '600',
-    fontSize: 12.5,
-  },
-  repDivider: {
-    width: 1,
-    height: 40,
-    backgroundColor: c.border,
   },
   tpRow: {
     flexDirection: 'row',

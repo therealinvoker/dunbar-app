@@ -6,7 +6,6 @@ import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 import { Button } from '@/components/Button';
 import { CirclePicker } from '@/components/CirclePicker';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
-import { Display } from '@/components/Text';
 import type { InfoRequest, Person } from '@/data/types';
 
 import PersonDetail from './[id]';
@@ -292,16 +291,6 @@ const hasText = (tree: TestRenderer.ReactTestRenderer, needle: string): boolean 
     (n) => n.children.some((child) => typeof child === 'string' && child.includes(needle)),
   ).length > 0;
 
-// The rep counters (texts / calls / in person) render their numeric value in a
-// `Display`; the name also uses `Display` but with a string child, so filtering
-// to purely-numeric children yields exactly the three counter values.
-const repValues = (tree: TestRenderer.ReactTestRenderer): string[] =>
-  tree.root
-    .findAllByType(Display)
-    .map((n) => n.props.children)
-    .filter((c) => typeof c === 'number' || (typeof c === 'string' && /^\d+$/.test(c)))
-    .map(String);
-
 describe('PersonDetail touchpoints', () => {
   beforeEach(() => {
     jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
@@ -311,7 +300,6 @@ describe('PersonDetail touchpoints', () => {
     jest.restoreAllMocks();
     mockPerson.touchpoints = [];
     mockPerson.hasRealContact = true;
-    mockPerson.reps = { texts: 0, calls: 0, inPerson: 0 };
   });
 
   it('should tag a calendar-sourced met-up as Calendar instead of its raw detail', () => {
@@ -352,21 +340,6 @@ describe('PersonDetail touchpoints', () => {
     expect(showsEmptyState).toBe(false);
   });
 
-  it('should NOT count a skip touchpoint as a text/call/in-person in the counters', () => {
-    mockPerson.reps = { texts: 0, calls: 0, inPerson: 0 };
-    mockPerson.touchpoints = [
-      { id: 'ts', kind: 'Skipped', detail: 'skipped', daysAgo: 3, whenLabel: '3d ago', source: 'skip' },
-    ];
-
-    const tree = render();
-
-    const counters = repValues(tree);
-    const showsSkipped = hasText(tree, 'Skipped');
-
-    expect(showsSkipped).toBe(true);
-    expect(counters).toEqual(['0', '0', '0']);
-  });
-
   it('should keep rendering non-skip touchpoints exactly as before alongside a skip', () => {
     mockPerson.touchpoints = [
       { id: 'ts', kind: 'Skipped', detail: 'skipped', daysAgo: 1, whenLabel: '1d ago', source: 'skip' },
@@ -394,21 +367,6 @@ describe('PersonDetail touchpoints', () => {
     expect(showsImported).toBe(true);
     expect(showsWhen).toBe(true);
     expect(showsEmptyState).toBe(false);
-  });
-
-  it('should NOT count an imported touchpoint as a text/call/in-person in the counters', () => {
-    mockPerson.reps = { texts: 0, calls: 0, inPerson: 0 };
-    mockPerson.touchpoints = [
-      { id: 'ti', kind: 'Imported', detail: 'from your history', daysAgo: 90, whenLabel: '3mo ago', source: 'import' },
-    ];
-
-    const tree = render();
-
-    const counters = repValues(tree);
-    const showsImported = hasText(tree, 'Imported');
-
-    expect(showsImported).toBe(true);
-    expect(counters).toEqual(['0', '0', '0']);
   });
 
   it('should surface the anchoring contact (not an empty state) when it reads "Last connected" but has no touchpoint row', () => {
@@ -778,7 +736,7 @@ describe('PersonDetail reach-out long-press', () => {
   });
 });
 
-describe('PersonDetail rhythm sub-line', () => {
+describe('PersonDetail rhythm/stats block removal', () => {
   beforeEach(() => {
     jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
   });
@@ -788,28 +746,18 @@ describe('PersonDetail rhythm sub-line', () => {
     mockPerson.hasRealContact = true;
   });
 
-  it('should read "Last connected …" when the person has a real contact anchor', () => {
+  it('should no longer render the rhythm label, status pill, or the text/call/in-person counters', () => {
     mockPerson.hasRealContact = true;
 
     const tree = render();
 
-    const hasLastConnected = hasText(tree, 'Last connected');
-    const hasAdded = hasText(tree, 'Added ');
-
-    expect(hasLastConnected).toBe(true);
-    expect(hasAdded).toBe(false);
-  });
-
-  it('should read "Added …" when the person has a placeholder anchor (no real contact)', () => {
-    mockPerson.hasRealContact = false;
-
-    const tree = render();
-
-    const hasAdded = hasText(tree, 'Added ');
-    const hasLastConnected = hasText(tree, 'Last connected');
-
-    expect(hasAdded).toBe(true);
-    expect(hasLastConnected).toBe(false);
+    // The whole rhythm/stats cluster is gone: the "{cadence} rhythm" label, the "In rhythm"
+    // status pill, and the three-up counters row.
+    expect(hasText(tree, 'rhythm')).toBe(false);
+    expect(hasText(tree, 'In rhythm')).toBe(false);
+    expect(hasText(tree, 'texts')).toBe(false);
+    expect(hasText(tree, 'calls')).toBe(false);
+    expect(hasText(tree, 'in person')).toBe(false);
   });
 });
 
