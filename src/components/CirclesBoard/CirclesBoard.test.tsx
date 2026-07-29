@@ -1335,6 +1335,90 @@ describe('CirclesBoard (web) — combined search results overlay', () => {
     expect(alanByEmail.length).toBeGreaterThan(0);
   });
 
+  it('should require EVERY query term to match a contact (token-aware AND — no bare person term)', async () => {
+    const onSearchMessages = jest.fn(async () => ({ available: true, hits: [] }));
+    const tree = renderWeb(
+      makeProps({
+        byCircle: {
+          new: [],
+          inner: [makePerson('j', 'Joel Ramirez', 'inner')],
+          close: [makePerson('a', 'Ada Lovelace', 'close')],
+          network: [],
+        },
+        counts: { new: 0, inner: 1, close: 1, network: 0 },
+        onSearchMessages,
+      }),
+    );
+
+    // A single term still lists Joel (his name contains it).
+    typeQuery(tree, 'joel');
+    await flushSearch(tree);
+
+    const joelSingle = byAria(tree, 'Open Joel Ramirez — contact');
+
+    expect(joelSingle.length).toBeGreaterThan(0);
+
+    // "joel surf": "surf" appears in none of Joel's fields → the AND fails, so Joel is NOT listed as a
+    // bare contact (the person term alone no longer surfaces him alongside an unrelated content term).
+    typeQuery(tree, 'joel surf');
+    await flushSearch(tree);
+
+    const joelWithSurf = byAria(tree, 'Open Joel Ramirez — contact');
+
+    expect(joelWithSurf).toHaveLength(0);
+  });
+
+  it('should match a contact when the terms span its name and phone (multi-field AND union)', async () => {
+    const onSearchMessages = jest.fn(async () => ({ available: true, hits: [] }));
+    const tree = renderWeb(
+      makeProps({
+        byCircle: {
+          new: [],
+          inner: [makePerson('a', 'Ada Lovelace', 'inner', { phone: '+1-604-555-0199' })],
+          close: [],
+          network: [],
+        },
+        counts: { new: 0, inner: 1, close: 0, network: 0 },
+        onSearchMessages,
+      }),
+    );
+
+    // "ada" hits her name, "0199" hits her phone — both terms land across the union of her fields.
+    typeQuery(tree, 'ada 0199');
+    await flushSearch(tree);
+
+    const adaAcrossFields = byAria(tree, 'Open Ada Lovelace — contact');
+
+    expect(adaAcrossFields.length).toBeGreaterThan(0);
+
+    // A term present in NO field breaks the AND → no match.
+    typeQuery(tree, 'ada 9999');
+    await flushSearch(tree);
+
+    const adaMissingTerm = byAria(tree, 'Open Ada Lovelace — contact');
+
+    expect(adaMissingTerm).toHaveLength(0);
+  });
+
+  it('should emphasize each matched content term in a multi-term message snippet', async () => {
+    const onSearchMessages = jest.fn(async () => ({
+      available: true,
+      hits: [makeHit({ snippet: 'surf trip to Canada' })],
+    }));
+    const tree = renderWeb(makeProps({ onSearchMessages }));
+
+    typeQuery(tree, 'canada surf');
+    await flushSearch(tree);
+
+    const emphasized = tree.root
+      .findAll((n) => n.type === 'strong')
+      .map((n) => n.props?.children);
+
+    // The whole multi-word query threads through to the bridge, and BOTH content terms are emphasized.
+    expect(onSearchMessages).toHaveBeenCalledWith('canada surf');
+    expect(emphasized).toEqual(expect.arrayContaining(['surf', 'Canada']));
+  });
+
   it('should NOT render the removed big "Messages" header when only contacts match', async () => {
     // A contacts-only result (query matches a name, no message hits): there must be
     // NO "Messages" text at all — the always-present big header is gone, and the
