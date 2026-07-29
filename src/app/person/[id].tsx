@@ -28,6 +28,7 @@ import { SidePanel } from '@/components/SidePanel';
 import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
 import {
   addTouchpoint,
+  deleteRelationship,
   hideContactWithUndo,
   setBirthday,
   setCircle,
@@ -39,7 +40,12 @@ import {
   undoHide,
 } from '@/data/repository';
 import { useAssistant } from '@/hooks/use-assistant';
-import { useContactPoints, useInfoRequestsForPerson, usePersonStatus } from '@/hooks/use-dunbar-data';
+import {
+  useContactPoints,
+  useInfoRequestsForPerson,
+  usePersonStatus,
+  useRelationships,
+} from '@/hooks/use-dunbar-data';
 import { useFirstRunWiggle } from '@/hooks/use-first-run-wiggle';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useReachOut } from '@/hooks/use-reach-out';
@@ -75,6 +81,9 @@ export default function PersonDetail() {
   const contactPoints = useContactPoints(id);
   const extraPhones = contactPoints.filter((cp) => cp.kind === 'phone' && !cp.isPrimary);
   const extraEmails = contactPoints.filter((cp) => cp.kind === 'email' && !cp.isPrimary);
+  // Family / relationships surfaced by the Assistant (or added manually). v1 shows + deletes;
+  // a manual add-relationship UI is a fast-follow.
+  const relationships = useRelationships(id);
   const { reachOut, reachOutCompose, dialog } = useReachOut(person);
   // The Assistant launcher: single-contact request for this person (the user
   // picks which fields to ask for). Handles the first-run explanation + the
@@ -586,6 +595,44 @@ export default function PersonDetail() {
         />
       </View>
 
+      {relationships.length > 0 ? (
+        <>
+          <Eyebrow style={styles.sectionLabel}>Family</Eyebrow>
+          <Card padded={false}>
+            {relationships.map((rel, i) => {
+              const bday =
+                rel.birthdayMonth != null && rel.birthdayDay != null
+                  ? formatBirthday({
+                      month: rel.birthdayMonth,
+                      day: rel.birthdayDay,
+                      year: rel.birthdayYear ?? null,
+                    })
+                  : null;
+              return (
+                <View key={rel.id} style={[styles.contactRow, i > 0 && styles.contactDivider]}>
+                  <View style={styles.familyText}>
+                    <Body style={styles.familyName} numberOfLines={1}>
+                      {rel.name}
+                    </Body>
+                    <Muted style={styles.familyMeta} numberOfLines={1}>
+                      {bday ? `${rel.relationship} · ${bday}` : rel.relationship}
+                    </Muted>
+                  </View>
+                  <Pressable
+                    onPress={() => void deleteRelationship(rel.id)}
+                    hitSlop={8}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Remove ${rel.name} (${rel.relationship})`}
+                    style={styles.familyDelete}>
+                    <Body style={styles.familyDeleteText}>Remove</Body>
+                  </Pressable>
+                </View>
+              );
+            })}
+          </Card>
+        </>
+      ) : null}
+
       <Eyebrow style={styles.sectionLabel}>Recent touchpoints</Eyebrow>
       <Card padded={false}>
         {person.touchpoints.length === 0 ? (
@@ -933,6 +980,29 @@ const makeStyles = (c: Palette) =>
   sectionLabel: {
     marginTop: Spacing.xl,
     marginBottom: 10,
+  },
+  familyText: {
+    flex: 1,
+    gap: 2,
+  },
+  familyName: {
+    fontSize: 14,
+    color: c.ink,
+    fontWeight: '500',
+  },
+  familyMeta: {
+    fontSize: 12.5,
+    color: c.faint,
+    textTransform: 'capitalize',
+  },
+  familyDelete: {
+    paddingVertical: 4,
+    paddingHorizontal: 8,
+  },
+  familyDeleteText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: c.accent,
   },
   repsCard: {
     flexDirection: 'row',
