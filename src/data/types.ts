@@ -174,6 +174,24 @@ export type Person = {
   recentlyUpdated?: boolean;
 };
 
+/**
+ * A single contact point (phone or email) for a person, as surfaced to the UI.
+ * `isPrimary` marks the canonical value the person row holds (the one the
+ * dialer / Messages / Mail actions launch); extras are additional numbers/emails
+ * the friend owns. Read-only in v1 — editing multiple points is a follow-up.
+ */
+export type ContactPoint = {
+  id: string;
+  kind: 'phone' | 'email';
+  /** original stored value: E.164 phone or lowercased email (for display + launch) */
+  value: string;
+  /** stable match key: last-10 digits for a phone, lowercased email */
+  normalizedKey: string;
+  isPrimary: boolean;
+  /** optional user-facing label ("Work", "Mobile"), when known */
+  label?: string;
+};
+
 export type NewFriend = {
   id: string;
   name: string;

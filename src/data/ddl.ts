@@ -75,6 +75,20 @@ CREATE TABLE IF NOT EXISTS suppressed_identities (
   created_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS contact_points (
+  id TEXT PRIMARY KEY NOT NULL,
+  person_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  value TEXT NOT NULL,
+  normalized_key TEXT NOT NULL,
+  is_primary INTEGER NOT NULL DEFAULT 0,
+  label TEXT,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS contact_points_person_idx ON contact_points (person_id);
+CREATE INDEX IF NOT EXISTS contact_points_key_idx ON contact_points (kind, normalized_key);
+
 CREATE TABLE IF NOT EXISTS touchpoints (
   id TEXT PRIMARY KEY NOT NULL,
   person_id TEXT NOT NULL,

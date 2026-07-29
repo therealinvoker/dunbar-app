@@ -161,6 +161,39 @@ export const suppressedIdentities = sqliteTable('suppressed_identities', {
   createdAt: integer('created_at').notNull(),
 });
 
+/**
+ * Multi-value contact points for a person — several phone numbers and/or emails
+ * per friend. ADDITIVE and backward-compatible: `people.phone` / `people.email`
+ * remain the canonical PRIMARY (the value the dialer / Messages / Mail actions
+ * launch), and a migration backfills each existing primary into this table with
+ * `is_primary = 1`. Extra numbers/emails live here as additional rows so a
+ * friend who owns multiple handles (iMessage/SMS on several numbers, work +
+ * personal email) is fully representable — and so message-search / identity
+ * resolution can union across ALL of a friend's handles, not just the primary.
+ *
+ * `normalized_key` is the stable match key (last-10 digits for a phone, lowercased
+ * email) so lookups and the device-sync union can dedupe by (person, kind, key)
+ * without re-normalizing at read time. `value` keeps the original E.164 / email
+ * for display + launching. `label` is an optional user-facing tag ("Work",
+ * "Mobile"), null when unknown. The primary flag mirrors which value the person
+ * row still holds; readers always treat `people.phone`/`email` as authoritative
+ * for the primary and use this table for the EXTRA points.
+ */
+export const contactPoints = sqliteTable('contact_points', {
+  id: text('id').primaryKey(),
+  personId: text('person_id').notNull(),
+  kind: text('kind').$type<'phone' | 'email'>().notNull(),
+  /** original stored value: E.164 phone (`+16045551234`) or a lowercased email */
+  value: text('value').notNull(),
+  /** stable match key: last-10 digits for a phone, lowercased/trimmed email */
+  normalizedKey: text('normalized_key').notNull(),
+  /** 1 when this mirrors the person row's canonical primary phone/email */
+  isPrimary: integer('is_primary').notNull().default(0),
+  /** optional user-facing label ("Work", "Mobile"); null when unknown */
+  label: text('label'),
+  createdAt: integer('created_at').notNull(),
+});
+
 export const touchpoints = sqliteTable('touchpoints', {
   id: text('id').primaryKey(),
   personId: text('person_id').notNull(),
@@ -337,6 +370,8 @@ export type PersonRow = typeof people.$inferSelect;
 export type PersonInsert = typeof people.$inferInsert;
 export type TouchpointRow = typeof touchpoints.$inferSelect;
 export type TouchpointInsert = typeof touchpoints.$inferInsert;
+export type ContactPointRow = typeof contactPoints.$inferSelect;
+export type ContactPointInsert = typeof contactPoints.$inferInsert;
 export type NewFriendRow = typeof newFriends.$inferSelect;
 export type SettingRow = typeof settings.$inferSelect;
 export type CircleRow = typeof circles.$inferSelect;

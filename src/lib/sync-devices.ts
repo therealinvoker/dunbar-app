@@ -15,6 +15,7 @@ import { db, expoDb } from '@/data/db';
 import * as schema from '@/data/schema';
 import type {
   CircleRow,
+  ContactPointRow,
   PersonRow,
   SettingRow,
   SuppressedIdentityRow,
@@ -35,13 +36,16 @@ export type SyncSnapshotPayload = { v: typeof SYNC_SNAPSHOT_VERSION } & DbSnapsh
  * empty arrays when no DB is open (web with no host client), so callers degrade gracefully.
  */
 export function readLocalSnapshot(): DbSnapshot {
-  if (!db) return { people: [], suppressed: [], touchpoints: [], circles: [], settings: [] };
+  if (!db) {
+    return { people: [], suppressed: [], touchpoints: [], circles: [], settings: [], contactPoints: [] };
+  }
   return {
     people: db.select().from(schema.people).all(),
     suppressed: db.select().from(schema.suppressedIdentities).all(),
     touchpoints: db.select().from(schema.touchpoints).all(),
     circles: db.select().from(schema.circles).all(),
     settings: db.select().from(schema.settings).all(),
+    contactPoints: db.select().from(schema.contactPoints).all(),
   };
 }
 
@@ -69,6 +73,8 @@ export function parseSnapshotPayload(text: string): DbSnapshot {
     touchpoints: arr<TouchpointRow>(json?.touchpoints),
     circles: arr<CircleRow>(json?.circles),
     settings: arr<SettingRow>(json?.settings),
+    // Absent from a peer predating the table → empty list (never crash the merge).
+    contactPoints: arr<ContactPointRow>(json?.contactPoints),
   };
 }
 
@@ -95,8 +101,11 @@ export function applyMergedSnapshot(merged: DbSnapshot): void {
 
   const localPeopleIds = database.select({ id: schema.people.id }).from(schema.people).all().map((r) => r.id);
   const localTpIds = database.select({ id: schema.touchpoints.id }).from(schema.touchpoints).all().map((r) => r.id);
+  const mergedContactPoints = merged.contactPoints ?? [];
+  const localCpIds = database.select({ id: schema.contactPoints.id }).from(schema.contactPoints).all().map((r) => r.id);
   const peopleToDelete = staleIds(localPeopleIds, merged.people.map((p) => p.id));
   const tpToDelete = staleIds(localTpIds, merged.touchpoints.map((t) => t.id));
+  const cpToDelete = staleIds(localCpIds, mergedContactPoints.map((cp) => cp.id));
 
   expoDb.withTransactionSync(() => {
     for (const p of merged.people) {
@@ -118,11 +127,21 @@ export function applyMergedSnapshot(merged: DbSnapshot): void {
     for (const s of merged.settings) {
       database.insert(schema.settings).values(s).onConflictDoUpdate({ target: schema.settings.key, set: s }).run();
     }
+    for (const cp of mergedContactPoints) {
+      database
+        .insert(schema.contactPoints)
+        .values(cp)
+        .onConflictDoUpdate({ target: schema.contactPoints.id, set: cp })
+        .run();
+    }
     for (const id of peopleToDelete) {
       database.delete(schema.people).where(eq(schema.people.id, id)).run();
     }
     for (const id of tpToDelete) {
       database.delete(schema.touchpoints).where(eq(schema.touchpoints.id, id)).run();
+    }
+    for (const id of cpToDelete) {
+      database.delete(schema.contactPoints).where(eq(schema.contactPoints.id, id)).run();
     }
   });
 

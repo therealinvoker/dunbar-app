@@ -6,6 +6,7 @@ import {
   DEFAULT_CADENCE_DAYS,
   findDuplicateCandidates,
   getCadenceDays,
+  getContactPoints,
   getInsights,
   getPerson,
   getSetting,
@@ -32,7 +33,7 @@ import {
 import { getConnectionOverlap } from '@/data/connection-insights';
 import { getVersion, subscribe } from '@/data/store';
 import type { ImportEventRow, PlaceCoordRow } from '@/data/schema';
-import type { InfoRequest, NewFriend, Person } from '@/data/types';
+import type { ContactPoint, InfoRequest, NewFriend, Person } from '@/data/types';
 import {
   selectUpcomingBirthdayContacts,
   type UpcomingBirthdayContact,
@@ -125,6 +126,16 @@ export function usePerson(id: string): Person | undefined {
  */
 export function usePersonStatus(id: string): DbValueStatus<Person | undefined> {
   return useDbValueWithStatus(() => getPerson(id), undefined, [id]);
+}
+
+const NO_CONTACT_POINTS: ContactPoint[] = [];
+/**
+ * A person's contact points (canonical primary phone/email + any extra
+ * numbers/emails from `contact_points`), reactive to imports/edits. Read-only in
+ * v1 — surfaced on the person detail screen beneath the primary rows.
+ */
+export function useContactPoints(personId: string): ContactPoint[] {
+  return useDbValue(() => getContactPoints(personId), NO_CONTACT_POINTS, [personId]);
 }
 
 const EMPTY_TODAY: TodayData = { nudges: [], alsoThisWeek: [], drifting: 0 };

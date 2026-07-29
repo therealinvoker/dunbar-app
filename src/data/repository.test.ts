@@ -4,6 +4,7 @@ import type { Person } from '@/data/types';
 import {
   anyImportKeySuppressed,
   compositeSuppressionKey,
+  contactPointKey,
   contactReimportUpdates,
   DEFAULT_CADENCE_DAYS,
   deriveToday,
@@ -24,6 +25,7 @@ import {
   isSocialSource,
   mergeContactAnchor,
   newSuppressionKeys,
+  personKeySet,
   planCalendarPeopleRemoval,
   rowToPerson,
   selectImportedTouchpointBackfillIds,
@@ -42,6 +44,65 @@ import { initialsFromName } from '@/lib/format';
 // pure helper can be imported and tested in isolation. `jest.mock` is hoisted
 // above the import above by babel, so the stub is in place before it loads.
 jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
+
+describe('contactPointKey — normalized identity key for one contact point', () => {
+  it('should key a phone by its last-10 digits regardless of formatting', () => {
+    const formatted = contactPointKey('phone', '+1 (604) 555-1234');
+    const bare = contactPointKey('phone', '6045551234');
+
+    expect(formatted).toBe('phone:6045551234');
+    expect(bare).toBe(formatted);
+  });
+
+  it('should key an email lowercased/trimmed', () => {
+    const key = contactPointKey('email', '  Ada@Example.COM ');
+
+    expect(key).toBe('email:ada@example.com');
+  });
+
+  it('should return null for an unusable value (too-short phone / non-email)', () => {
+    expect(contactPointKey('phone', '123')).toBeNull();
+    expect(contactPointKey('email', 'not-an-email')).toBeNull();
+  });
+});
+
+describe('personKeySet — union of a person\u2019s primary + extra contact points', () => {
+  it('should union the primary phone/email with every extra contact point', () => {
+    const keys = personKeySet(
+      { phone: '+16045551234', email: 'Ada@Example.com' },
+      [
+        { kind: 'phone', value: '(604) 555-9999' },
+        { kind: 'email', value: 'ada.work@example.com' },
+      ],
+    );
+
+    expect(keys).toEqual(
+      new Set(['phone:6045551234', 'email:ada@example.com', 'phone:6045559999', 'email:ada.work@example.com']),
+    );
+  });
+
+  it('should tolerate a person with only extras (no primary) and drop unusable values', () => {
+    const keys = personKeySet(
+      { phone: null, email: null },
+      [
+        { kind: 'phone', value: '416-000-1122' },
+        { kind: 'phone', value: '12' },
+      ],
+    );
+
+    expect(keys).toEqual(new Set(['phone:4160001122']));
+  });
+
+  it('should dedupe when an extra point repeats the primary in a different format', () => {
+    const keys = personKeySet({ phone: '+16045551234', email: null }, [
+      { kind: 'phone', value: '604.555.1234' },
+    ]);
+
+    // Same normalized key → the Set collapses the duplicate: identity matching
+    // never double-counts a friend's number written two ways.
+    expect(keys).toEqual(new Set(['phone:6045551234']));
+  });
+});
 
 describe('contactReimportUpdates', () => {
   it('should refresh the photo when the device provides a changed uri', () => {

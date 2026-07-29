@@ -11,7 +11,7 @@
 import { type SqlJsStatic } from 'sql.js';
 
 import { DDL } from './ddl';
-import { NORMALIZE_AVATAR_PATHS_SQL } from './migrations';
+import { BACKFILL_CONTACT_POINTS_SQL, NORMALIZE_AVATAR_PATHS_SQL } from './migrations';
 import { createSqlJsClient, type SqlJsClient } from './sqljs-driver';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -185,6 +185,79 @@ describe('thumbnail backfill candidates — SQLite semantics', () => {
     const pending = candidates(12);
 
     expect(pending).toHaveLength(12);
+  });
+});
+
+describe('BACKFILL_CONTACT_POINTS_SQL — people.phone/email → contact_points', () => {
+  function addPersonContact(id: string, phone: string | null, email: string | null): void {
+    client.runSync(
+      `INSERT INTO people (id, name, initials, circle, cadence, last_contact_at, created_at, phone, email)
+       VALUES (?, ?, 'XX', 'friends', 'monthly', 0, 100, ?, ?)`,
+      [id, id, phone, email],
+    );
+  }
+
+  function backfill(): void {
+    for (const sql of BACKFILL_CONTACT_POINTS_SQL) client.execSync(sql);
+  }
+
+  function pointsOf(personId: string): { kind: string; value: string; normalized_key: string; is_primary: number; id: string }[] {
+    return client.getAllSync(
+      'SELECT id, kind, value, normalized_key, is_primary FROM contact_points WHERE person_id = ? ORDER BY kind',
+      [personId],
+    );
+  }
+
+  it('should backfill a primary phone + email as is_primary contact points with normalized keys', () => {
+    addPersonContact('p1', '+16045551234', 'Ada@Example.com');
+
+    backfill();
+
+    const points = pointsOf('p1');
+
+    expect(points).toEqual([
+      { id: 'cp_p1_email_primary', kind: 'email', value: 'Ada@Example.com', normalized_key: 'ada@example.com', is_primary: 1 },
+      { id: 'cp_p1_phone_primary', kind: 'phone', value: '+16045551234', normalized_key: '6045551234', is_primary: 1 },
+    ]);
+  });
+
+  it('should skip a person with no phone/email (no empty contact points)', () => {
+    addPersonContact('none', null, null);
+    addPersonContact('blank', '   ', '');
+
+    backfill();
+
+    expect(pointsOf('none')).toEqual([]);
+    expect(pointsOf('blank')).toEqual([]);
+  });
+
+  it('should be idempotent across repeated launches (deterministic id + INSERT OR IGNORE)', () => {
+    addPersonContact('p1', '+16045551234', 'ada@example.com');
+
+    backfill();
+    const afterFirst = pointsOf('p1');
+    backfill();
+    const afterSecond = pointsOf('p1');
+
+    expect(afterFirst).toHaveLength(2);
+    expect(afterSecond).toEqual(afterFirst);
+  });
+
+  it('should not clobber a user-added extra point for the same person', () => {
+    addPersonContact('p1', '+16045551234', null);
+    client.runSync(
+      `INSERT INTO contact_points (id, person_id, kind, value, normalized_key, is_primary, label, created_at)
+       VALUES ('cp_extra', 'p1', 'phone', '+16045559999', '6045559999', 0, 'Work', 100)`,
+    );
+
+    backfill();
+
+    const points = pointsOf('p1');
+    const extra = points.find((p) => p.id === 'cp_extra');
+
+    // The backfilled primary is added ALONGSIDE the pre-existing extra, untouched.
+    expect(points).toHaveLength(2);
+    expect(extra?.is_primary).toBe(0);
   });
 });
 
