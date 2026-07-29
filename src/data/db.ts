@@ -5,7 +5,7 @@ import { drizzle } from 'drizzle-orm/expo-sqlite/driver';
 import { Platform } from 'react-native';
 
 import { addColumnIfMissing, DDL } from '@/data/ddl';
-import { NORMALIZE_AVATAR_PATHS_SQL } from '@/data/migrations';
+import { BACKFILL_CONTACT_POINTS_SQL, NORMALIZE_AVATAR_PATHS_SQL } from '@/data/migrations';
 // Platform-resolved: real `expo-sqlite` opener on native, a no-op stub on web (keeps expo-sqlite's
 // unbundleable web WASM out of the `expo export --platform web` graph — see native-sqlite.web.ts).
 import { openDatabaseSync } from '@/data/native-sqlite';
@@ -185,6 +185,10 @@ export function createSchema(): void {
   // a second device after a QR sync. Normalize them to the relative reference
   // resolved against the current document directory at render time.
   for (const sql of NORMALIZE_AVATAR_PATHS_SQL) expoDb.execSync(sql);
+  // Backfill the canonical phone/email primaries into the additive contact_points
+  // table (idempotent INSERT OR IGNORE with deterministic ids). Runs after the
+  // DDL created the table above; a no-op once every primary is already present.
+  for (const sql of BACKFILL_CONTACT_POINTS_SQL) expoDb.execSync(sql);
 }
 
 /** Drop every table so the next schema + seed pass behaves like a fresh install. */
@@ -192,6 +196,7 @@ export function dropAllTables(): void {
   if (!expoDb) return;
   expoDb.execSync(`
 DROP TABLE IF EXISTS touchpoints;
+DROP TABLE IF EXISTS contact_points;
 DROP TABLE IF EXISTS people;
 DROP TABLE IF EXISTS new_friends;
 DROP TABLE IF EXISTS settings;

@@ -33,6 +33,7 @@ import {
 } from '@/data/repository';
 import type {
   CircleRow,
+  ContactPointRow,
   PersonRow,
   SettingRow,
   SuppressedIdentityRow,
@@ -51,6 +52,13 @@ export type DbSnapshot = {
   touchpoints: TouchpointRow[];
   circles: CircleRow[];
   settings: SettingRow[];
+  /**
+   * Multi-value contact points (phone/email per person). OPTIONAL so a snapshot
+   * from a peer that predates this table (missing field) parses cleanly to an
+   * absent list rather than crashing the merge — the union then just carries this
+   * device's own points. Present on every current local snapshot.
+   */
+  contactPoints?: ContactPointRow[];
 };
 
 /** Which device a value/choice came from. */
@@ -556,6 +564,41 @@ function minNullable(a: number | null, b: number | null): number | null {
   return Math.min(a, b);
 }
 
+/**
+ * Union contact points across both devices, deduped by (survivor person, kind,
+ * normalized key). Each point is re-pointed to its person's survivor id (via
+ * `idRemap`) so a merged-away duplicate's numbers follow the survivor, exactly
+ * like touchpoints. On a (person, kind, key) collision the winner is
+ * DETERMINISTIC — a primary beats a non-primary, then the lexicographically
+ * smaller id — so both devices compute the identical set and converge, and a
+ * re-sync is idempotent. A peer predating the table contributes an empty list,
+ * so the union simply preserves this device's points (never a crash).
+ */
+function mergeContactPoints(
+  local: ContactPointRow[] | undefined,
+  remote: ContactPointRow[] | undefined,
+  idRemap: Map<string, string>,
+): ContactPointRow[] {
+  const byKey = new Map<string, ContactPointRow>();
+  for (const cp of [...(local ?? []), ...(remote ?? [])]) {
+    const personId = idRemap.get(cp.personId) ?? cp.personId;
+    const row: ContactPointRow = { ...cp, personId };
+    const key = `${personId}\u0000${row.kind}\u0000${row.normalizedKey}`;
+    const existing = byKey.get(key);
+    if (!existing) {
+      byKey.set(key, row);
+      continue;
+    }
+    // Deterministic winner: primary beats extra, then the smaller id.
+    const better =
+      row.isPrimary !== existing.isPrimary
+        ? row.isPrimary > existing.isPrimary
+        : row.id < existing.id;
+    if (better) byKey.set(key, row);
+  }
+  return [...byKey.values()];
+}
+
 /** Union rows keyed by a string column, preferring the LOCAL side on a key collision. */
 function unionByKey<T>(local: T[], remote: T[], keyOf: (t: T) => string): T[] {
   const byKey = new Map<string, T>();
@@ -673,6 +716,7 @@ export function mergeDatabases(
     touchpoints: mergeTouchpoints(local.touchpoints, remote.touchpoints, idRemap),
     circles: unionByKey(local.circles, remote.circles, (c) => c.key),
     settings: unionByKey(local.settings, remote.settings, (s) => s.key),
+    contactPoints: mergeContactPoints(local.contactPoints, remote.contactPoints, idRemap),
   };
 
   return {

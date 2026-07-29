@@ -10,6 +10,7 @@ import type {
   BirthdayValue,
   Cadence,
   Channel,
+  ContactPoint,
   InfoAnswers,
   InfoField,
   InfoRequest,
@@ -71,7 +72,13 @@ import { isRecentlyUpdated, selectNewAndUpdatedMembers } from '@/lib/new-and-upd
 import { selectAgedOutNewPeople } from '@/lib/new-circle-ageout';
 import type { InteractionPerson, InteractionRow } from '@/lib/top-interactions';
 import type { MeetupTouchpoint } from '@/lib/where-timeline';
-import type { ImportEventRow, PersonRow, PlaceCoordRow, TouchpointRow } from '@/data/schema';
+import type {
+  ContactPointRow,
+  ImportEventRow,
+  PersonRow,
+  PlaceCoordRow,
+  TouchpointRow,
+} from '@/data/schema';
 
 /**
  * The categorical Cadence WORD for a number of days between reach-outs. Stored
@@ -1402,6 +1409,118 @@ export async function listPeopleAddedLocations(): Promise<AddedLocationPerson[]>
   return out;
 }
 
+// --- Multi-value contact points (phone/email per friend) -----------------
+
+/**
+ * Normalized identity key for a single contact-point value: `phone:<last10>` for
+ * a phone (via {@link phoneKey}) or `email:<lowercased>` for an email (via
+ * {@link normalizeEmail}). Returns null when the value can't form a trustworthy
+ * key (too-short phone, non-email string). The SAME key namespace `identityKeys`
+ * uses, so a contact point and a primary phone/email compare directly.
+ */
+export function contactPointKey(kind: 'phone' | 'email', value: string): string | null {
+  if (kind === 'phone') {
+    const pk = phoneKey(value);
+    return pk ? `phone:${pk}` : null;
+  }
+  const email = normalizeEmail(value);
+  return email ? `email:${email}` : null;
+}
+
+/**
+ * Every normalized identity key a person owns — the canonical PRIMARY
+ * (`people.phone`/`email`) unioned with all their `contact_points` rows — as a
+ * Set of `phone:<last10>` / `email:<lowercased>` strings. This is the "person →
+ * set of normalized keys" union the design brief calls for: identity resolution
+ * and message-search handle matching both ask "does this handle belong to this
+ * friend?" against ALL of a friend's numbers/emails, not just the primary. Pure.
+ */
+export function personKeySet(
+  primary: { phone?: string | null; email?: string | null },
+  points: readonly Pick<ContactPointRow, 'kind' | 'value'>[] = [],
+): Set<string> {
+  const keys = new Set<string>();
+  const pk = phoneKey(primary.phone ?? '');
+  if (pk) keys.add(`phone:${pk}`);
+  const email = normalizeEmail(primary.email ?? undefined);
+  if (email) keys.add(`email:${email}`);
+  for (const cp of points) {
+    const k = contactPointKey(cp.kind, cp.value);
+    if (k) keys.add(k);
+  }
+  return keys;
+}
+
+/**
+ * Map personId → set of normalized keys drawn from `contact_points` (the
+ * backfilled primaries plus any extras). Loaded once per call site so the
+ * identity matchers can consider EVERY contact point without an N+1 query.
+ * Empty on a null DB.
+ */
+function loadContactPointKeys(): Map<string, Set<string>> {
+  const map = new Map<string, Set<string>>();
+  if (!db) return map;
+  const rows = db
+    .select({
+      personId: schema.contactPoints.personId,
+      kind: schema.contactPoints.kind,
+      value: schema.contactPoints.value,
+    })
+    .from(schema.contactPoints)
+    .all();
+  for (const r of rows) {
+    const key = contactPointKey(r.kind, r.value);
+    if (!key) continue;
+    const set = map.get(r.personId);
+    if (set) set.add(key);
+    else map.set(r.personId, new Set([key]));
+  }
+  return map;
+}
+
+/**
+ * A person's contact points for the detail screen: the canonical PRIMARY phone
+ * and email (from the person row — always authoritative) followed by any EXTRA
+ * numbers/emails stored in `contact_points`, deduped by normalized key so a
+ * backfilled primary never shows twice. Read-only in v1. Ordered phones-first,
+ * primaries before extras. Returns [] on a null DB / unknown person.
+ */
+export async function getContactPoints(personId: string): Promise<ContactPoint[]> {
+  if (!db) return [];
+  const person = db
+    .select({ phone: schema.people.phone, email: schema.people.email })
+    .from(schema.people)
+    .where(eq(schema.people.id, personId))
+    .get();
+  if (!person) return [];
+
+  const out: ContactPoint[] = [];
+  const seen = new Set<string>();
+  const push = (kind: 'phone' | 'email', value: string, isPrimary: boolean, id: string, label?: string) => {
+    const key = contactPointKey(kind, value);
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    out.push({ id, kind, value, normalizedKey: key.split(':').slice(1).join(':'), isPrimary, label });
+  };
+
+  // Canonical primaries first — the person row is the source of truth for these.
+  if (person.phone?.trim()) push('phone', person.phone, true, `${personId}:primary-phone`);
+  if (person.email?.trim()) push('email', person.email, true, `${personId}:primary-email`);
+
+  // Extras from contact_points (backfilled primaries dedupe against the above).
+  const rows = db
+    .select()
+    .from(schema.contactPoints)
+    .where(eq(schema.contactPoints.personId, personId))
+    .all();
+  const phones = rows.filter((r) => r.kind === 'phone');
+  const emails = rows.filter((r) => r.kind === 'email');
+  for (const r of [...phones, ...emails]) {
+    push(r.kind, r.value, r.isPrimary === 1, r.id, r.label ?? undefined);
+  }
+  return out;
+}
+
 /**
  * Resolve the visible person a shared / imported contact ended up as, so the
  * caller can open their detail after an import. Matches in strong-identity
@@ -1436,6 +1555,22 @@ export async function findPersonIdByContact(parts: {
   if (pk) {
     const byPhone = rows.find((r) => phoneKey(r.phone ?? '') === pk);
     if (byPhone) return byPhone.id;
+  }
+  // Fall back to ALL contact points: a friend's SECOND number/email (stored only
+  // in contact_points, not on the person row) still resolves to them. Restricted
+  // to the visible rows above so a suppressed person is never resurfaced.
+  const incoming = new Set(
+    [email ? `email:${email}` : null, pk ? `phone:${pk}` : null].filter((k): k is string => !!k),
+  );
+  if (incoming.size > 0) {
+    const visibleIds = new Set(rows.map((r) => r.id));
+    const pointKeys = loadContactPointKeys();
+    for (const [personId, keys] of pointKeys) {
+      if (!visibleIds.has(personId)) continue;
+      for (const k of incoming) {
+        if (keys.has(k)) return personId;
+      }
+    }
   }
   return undefined;
 }
@@ -1578,6 +1713,23 @@ function findHiddenPersonByIdentity(
   if (pk) {
     const byPhone = rows.find((r) => phoneKey(r.phone ?? '') === pk);
     if (byPhone) return { id: byPhone.id, name: byPhone.name };
+  }
+  // Also match a hidden person by ANY of their contact points — a second number
+  // the user removed should still be recognised on an explicit re-add so their
+  // history reconnects instead of stranding behind a fresh duplicate.
+  const incoming = new Set(
+    [email ? `email:${email}` : null, pk ? `phone:${pk}` : null].filter((k): k is string => !!k),
+  );
+  if (incoming.size > 0) {
+    const byId = new Map(rows.map((r) => [r.id, r] as const));
+    const pointKeys = loadContactPointKeys();
+    for (const [personId, keys] of pointKeys) {
+      const row = byId.get(personId);
+      if (!row) continue;
+      for (const k of incoming) {
+        if (keys.has(k)) return { id: row.id, name: row.name };
+      }
+    }
   }
   return undefined;
 }

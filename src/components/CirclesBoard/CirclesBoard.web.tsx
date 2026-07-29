@@ -6,6 +6,8 @@ import { resolveStoredPhotoUri } from '@/lib/avatar-path';
 import { sortDirectionArrow } from '@/lib/circle-member-sort';
 import { INTAKE_CIRCLE_KEY, overdueCardTint } from '@/lib/circles';
 import { cadenceLabel, relativeDayLabel } from '@/lib/format';
+import type { MessageHit } from '@/lib/messages-bridge';
+import { searchMessages as defaultSearchMessages, splitSnippet } from '@/lib/messages-bridge';
 import { isPersonOverdue } from '@/lib/rhythm';
 
 // The gliding-phase caption is single-sourced from the `CirclesDragDemo.web`
@@ -91,6 +93,7 @@ export function CirclesBoard({
   onNewContact,
   onNewCircle,
   onAddContacts,
+  onSearchMessages = defaultSearchMessages,
 }: CirclesBoardProps) {
   const draggingRef = useRef<DragInfo | null>(null);
   // The board root + each column's member-list element, used to measure where the
@@ -119,6 +122,12 @@ export function CirclesBoard({
   // Focus drives the search field's desktop treatment: no outline ring, a drop
   // shadow, and a slightly lighter-grey fill (instead of a border ring).
   const [searchFocused, setSearchFocused] = useState(false);
+  // Additive "Messages" results: message-content hits for the active search query, scoped to the
+  // user's own contacts via the desktop bridge. `null` = not searched / cleared; an object holds the
+  // last resolved result. Independent of the name filtering above (which stays intact).
+  const [messageResult, setMessageResult] = useState<{ hits: MessageHit[]; available: boolean } | null>(
+    null,
+  );
   // Measured geometry for the animated empty-state SAMPLE card: where it starts
   // (over the demo circle's first-card slot) and how far it must translate to
   // land in the same slot of the adjacent circle. Null until measured (e.g. under
@@ -384,6 +393,40 @@ export function CirclesBoard({
     [effectiveByCircle, q],
   );
 
+  // Resolve a message hit's `personId` back to a real board Person so clicking a result opens their
+  // profile via the same `onOpen` the cards use. Built from the authoritative `byCircle` buckets.
+  const personById = useMemo(() => {
+    const map = new Map<string, Person>();
+    for (const list of Object.values(byCircle)) {
+      for (const person of list ?? []) {
+        if (person?.id && !map.has(person.id)) map.set(person.id, person);
+      }
+    }
+    return map;
+  }, [byCircle]);
+
+  // Run the contact-scoped message CONTENT search whenever the query changes (debounced so we don't
+  // scan on every keystroke). Blank query → clear. Latest-wins guard drops a stale in-flight result.
+  // Additive only: never touches the name-based `membersFor` filtering above.
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (!trimmed) {
+      setMessageResult(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      void onSearchMessages(trimmed).then((result) => {
+        if (cancelled) return;
+        setMessageResult({ hits: result.hits ?? [], available: result.available });
+      });
+    }, 250);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [query, onSearchMessages]);
+
   const closeMenu = useCallback(() => setMenu(null), []);
 
   // Commit a real (non-sample) DRAG-DROP circle move OPTIMISTICALLY: render the
@@ -622,6 +665,20 @@ export function CirclesBoard({
           onClick={() => onSelectSortField('recent')}
         />
       </div>
+
+      {/* Additive "Messages" results: when the "Search all contacts" query is non-empty, show
+          message-CONTENT hits (scoped to the user's own contacts, incl. group chats) beneath the
+          controls. Each row links to the friend's profile and emphasizes the matched term. The
+          name-based column filtering above is untouched — this is purely additive. */}
+      {q && messageResult && messageResult.hits.length > 0 ? (
+        <MessagesResults
+          hits={messageResult.hits}
+          query={query.trim()}
+          colors={c}
+          personById={personById}
+          onOpen={onOpen}
+        />
+      ) : null}
 
       {/* Column-scroll area wrapper: a relative box so the ‹ / › edge chevrons can
           be pinned, vertically centered, to its left/right edges over the columns
@@ -992,6 +1049,118 @@ function BoardSortChip({
       }}>
       {active ? `${label} ${sortDirectionArrow(direction)}` : label}
     </button>
+  );
+}
+
+/** Accessible label for the additive message-results region (test/query hook). */
+export const MESSAGES_RESULTS_LABEL = 'Message search results';
+
+/**
+ * The additive "Messages" results band shown beneath the board controls while a search is active. It
+ * lists message-CONTENT hits (scoped to the user's own contacts, group chats included) returned by
+ * the desktop bridge. Each hit is a button that opens the friend's profile (via `onOpen`, resolving
+ * the hit's `personId` against the board's people); the matched term is emphasized in the snippet and
+ * group hits carry a "Group" pill with the chat name when present. Capped-height + scrollable so it
+ * never crowds the circle columns below.
+ */
+function MessagesResults({
+  hits,
+  query,
+  colors: c,
+  personById,
+  onOpen,
+}: {
+  hits: readonly MessageHit[];
+  query: string;
+  colors: CirclesBoardProps['colors'];
+  personById: Map<string, Person>;
+  onOpen: (p: Person) => void;
+}) {
+  return (
+    <section
+      aria-label={MESSAGES_RESULTS_LABEL}
+      style={{
+        margin: '0 20px 8px',
+        padding: '10px 14px',
+        maxHeight: 220,
+        overflowY: 'auto',
+        background: c.surfaceAlt,
+        border: `1px solid ${c.border}`,
+        borderRadius: 14,
+        boxSizing: 'border-box',
+      }}>
+      <p
+        style={{
+          margin: '0 0 8px',
+          fontSize: 11,
+          fontWeight: 700,
+          letterSpacing: 0.4,
+          textTransform: 'uppercase',
+          color: c.faint,
+        }}>
+        Messages
+      </p>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+        {hits.map((hit) => {
+          const person = personById.get(hit.personId);
+          const segments = splitSnippet(hit.snippet, query);
+          return (
+            <button
+              key={hit.messageRowId}
+              type="button"
+              className="dbc-menuitem"
+              aria-label={`Open ${hit.personName} — message match`}
+              disabled={!person}
+              onClick={() => {
+                if (person) onOpen(person);
+              }}
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'flex-start',
+                gap: 3,
+                width: '100%',
+                textAlign: 'left',
+                padding: '8px 10px',
+                border: 'none',
+                borderRadius: 10,
+                background: c.surface,
+                cursor: person ? 'pointer' : 'default',
+                boxSizing: 'border-box',
+              }}>
+              <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span style={{ fontSize: 13.5, fontWeight: 600, color: c.ink }}>{hit.personName}</span>
+                {hit.isGroup ? (
+                  <span
+                    style={{
+                      padding: '1px 7px',
+                      borderRadius: 999,
+                      fontSize: 10.5,
+                      fontWeight: 700,
+                      letterSpacing: 0.3,
+                      background: c.accentWash,
+                      color: c.accent,
+                    }}>
+                    {hit.chatName ? `Group · ${hit.chatName}` : 'Group'}
+                  </span>
+                ) : null}
+              </span>
+              <span style={{ fontSize: 12.5, color: c.muted, lineHeight: '17px' }}>
+                {segments.map((seg, i) =>
+                  seg.match ? (
+                    <strong key={i} style={{ color: c.ink, fontWeight: 700 }}>
+                      {seg.text}
+                    </strong>
+                  ) : (
+                    <span key={i}>{seg.text}</span>
+                  ),
+                )}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </section>
   );
 }
 

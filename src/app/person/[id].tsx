@@ -39,7 +39,7 @@ import {
   undoHide,
 } from '@/data/repository';
 import { useAssistant } from '@/hooks/use-assistant';
-import { useInfoRequestsForPerson, usePersonStatus } from '@/hooks/use-dunbar-data';
+import { useContactPoints, useInfoRequestsForPerson, usePersonStatus } from '@/hooks/use-dunbar-data';
 import { useFirstRunWiggle } from '@/hooks/use-first-run-wiggle';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useReachOut } from '@/hooks/use-reach-out';
@@ -69,6 +69,12 @@ export default function PersonDetail() {
     (r) => r.status === 'pending' && r.sent,
   );
   const displayName = useDisplayName();
+  // All contact points for this friend (primary phone/email + any extras stored
+  // in contact_points). The primary phone/email already render as editable rows
+  // below; we surface only the EXTRA numbers/emails here, read-only (v1).
+  const contactPoints = useContactPoints(id);
+  const extraPhones = contactPoints.filter((cp) => cp.kind === 'phone' && !cp.isPrimary);
+  const extraEmails = contactPoints.filter((cp) => cp.kind === 'email' && !cp.isPrimary);
   const { reachOut, reachOutCompose, dialog } = useReachOut(person);
   // The Assistant launcher: single-contact request for this person (the user
   // picks which fields to ask for). Handles the first-run explanation + the
@@ -375,6 +381,17 @@ export default function PersonDetail() {
             <Body style={styles.contactPlaceholder}>Add phone</Body>
           )}
         </Pressable>
+        {/* Extra numbers (read-only in v1): a friend can own several phones — the
+            primary above launches the dialer; these surface the rest so nothing
+            is hidden. Editing multiple points is a documented follow-up. */}
+        {extraPhones.map((cp) => (
+          <View key={cp.id} style={[styles.contactRow, styles.contactDivider]}>
+            <Muted style={styles.contactLabel}>{cp.label ?? 'Phone'}</Muted>
+            <Body style={styles.contactValue} numberOfLines={1}>
+              {formatPhonePretty(cp.value)}
+            </Body>
+          </View>
+        ))}
         <Pressable
           style={[styles.contactRow, styles.contactDivider]}
           onPress={() => startEditField('email')}
@@ -404,6 +421,15 @@ export default function PersonDetail() {
             <Body style={styles.contactPlaceholder}>Add email</Body>
           )}
         </Pressable>
+        {/* Extra emails (read-only in v1), same rationale as extra phones. */}
+        {extraEmails.map((cp) => (
+          <View key={cp.id} style={[styles.contactRow, styles.contactDivider]}>
+            <Muted style={styles.contactLabel}>{cp.label ?? 'Email'}</Muted>
+            <Body style={styles.contactValue} numberOfLines={1}>
+              {cp.value}
+            </Body>
+          </View>
+        ))}
         <Pressable
           style={[styles.contactRow, styles.contactDivider]}
           onPress={() => startEditField('mailing')}

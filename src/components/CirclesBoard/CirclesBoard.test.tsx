@@ -15,6 +15,7 @@ import {
   CirclesBoard as CirclesBoardWeb,
   CIRCLES_BOARD_TESTID,
   CIRCLES_COLUMN_SCROLL_TESTID,
+  MESSAGES_RESULTS_LABEL,
   resolveSampleTravel,
   SAMPLE_ADD_CONTACTS_LABEL,
   SAMPLE_CARD_LABEL,
@@ -23,6 +24,7 @@ import {
   SAMPLE_TRY_HEADING,
   sampleGlideKeyframes,
 } from './CirclesBoard.web';
+import type { MessagesSearchResult } from '@/lib/messages-bridge';
 import type { CirclesBoardProps } from './types';
 
 const makePerson = (
@@ -980,5 +982,108 @@ describe('CirclesBoard (web)', () => {
     expect(expectedTint.startsWith('#')).toBe(true);
     expect(overdueBg).toBe(expectedTint);
     expect(healthyBg).toBe(BrightColors.surface);
+  });
+});
+
+describe('CirclesBoard (web) — Messages results section', () => {
+  const makeHit = (over: Partial<MessagesSearchResult['hits'][number]> = {}) => ({
+    personId: 'a',
+    personName: 'Ada Lovelace',
+    handle: '+16045551234',
+    isGroup: false,
+    chatName: null,
+    snippet: 'grab coffee tomorrow',
+    matchCount: 1,
+    date: '2026-01-01T00:00:00Z',
+    messageRowId: 1,
+    ...over,
+  });
+
+  const typeQuery = (tree: TestRenderer.ReactTestRenderer, value: string) => {
+    const input = byAria(tree, 'Search all contacts')[0];
+    act(() => {
+      input.props.onChange({ target: { value } });
+    });
+  };
+
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  const flushSearch = async (tree: TestRenderer.ReactTestRenderer) => {
+    await act(async () => {
+      jest.advanceTimersByTime(300);
+    });
+    // Flush the resolved search promise + the resulting state update.
+    await act(async () => {
+      await Promise.resolve();
+    });
+    return tree;
+  };
+
+  it('should render a Messages section with a snippet hit that links to the friend and emphasizes the term', async () => {
+    const onOpen = jest.fn();
+    const onSearchMessages = jest.fn(async () => ({ available: true, hits: [makeHit()] }));
+    const tree = renderWeb(makeProps({ onOpen, onSearchMessages }));
+
+    typeQuery(tree, 'coffee');
+    await flushSearch(tree);
+
+    const section = byAria(tree, MESSAGES_RESULTS_LABEL)[0];
+    const hitButton = byAria(tree, 'Open Ada Lovelace — message match')[0];
+    const emphasized = tree.root.findAll((n) => n.type === 'strong' && n.props?.children === 'coffee');
+
+    expect(section).toBeDefined();
+    expect(onSearchMessages).toHaveBeenCalledWith('coffee');
+    expect(emphasized.length).toBeGreaterThan(0);
+
+    act(() => {
+      hitButton.props.onClick();
+    });
+
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(onOpen.mock.calls[0][0].id).toBe('a');
+  });
+
+  it('should mark a group-chat hit with a Group label carrying the chat name', async () => {
+    const onSearchMessages = jest.fn(async () => ({
+      available: true,
+      hits: [makeHit({ isGroup: true, chatName: 'Weekend Trip', messageRowId: 2 })],
+    }));
+    const tree = renderWeb(makeProps({ onSearchMessages }));
+
+    typeQuery(tree, 'coffee');
+    await flushSearch(tree);
+
+    const groupPill = byText(tree, 'Group · Weekend Trip');
+
+    expect(groupPill.length).toBeGreaterThan(0);
+  });
+
+  it('should NOT render the Messages section when the query is empty', async () => {
+    const onSearchMessages = jest.fn(async () => ({ available: true, hits: [makeHit()] }));
+    const tree = renderWeb(makeProps({ onSearchMessages }));
+
+    await flushSearch(tree);
+
+    const section = byAria(tree, MESSAGES_RESULTS_LABEL);
+
+    expect(section).toHaveLength(0);
+    expect(onSearchMessages).not.toHaveBeenCalled();
+  });
+
+  it('should keep name-based column filtering intact alongside message results', async () => {
+    const onSearchMessages = jest.fn(async () => ({ available: true, hits: [makeHit()] }));
+    const tree = renderWeb(makeProps({ onSearchMessages }));
+
+    // "ada" matches Ada Lovelace by name (column filter) AND drives a message search.
+    typeQuery(tree, 'ada');
+    await flushSearch(tree);
+
+    const adaCard = byAria(tree, 'Open Ada Lovelace');
+    const alanCard = byAria(tree, 'Open Alan Turing');
+
+    // Ada still shows as a filtered card; Alan is filtered out by name — unchanged behavior.
+    expect(adaCard.length).toBeGreaterThan(0);
+    expect(alanCard).toHaveLength(0);
   });
 });

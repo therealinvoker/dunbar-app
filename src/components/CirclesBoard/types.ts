@@ -2,6 +2,7 @@ import type { CircleKey, Palette } from '@/constants/theme';
 import type { Person } from '@/data/types';
 import type { CircleView } from '@/hooks/use-theme';
 import type { CircleSort, CircleSortField } from '@/lib/circle-member-sort';
+import type { MessagesSearchOptions, MessagesSearchResult } from '@/lib/messages-bridge';
 
 /**
  * Props for the desktop-web multi-column Circles board.
@@ -102,4 +103,11 @@ export type CirclesBoardProps = {
    * state ("Add your contacts") to hand the user off into adding real contacts.
    */
   onAddContacts: () => void;
+  /**
+   * Run a contact-scoped message CONTENT search for the active "Search all contacts" query, powering
+   * the additive "Messages" results section (desktop-web only, via the `window.__dunbarMessages`
+   * bridge). Optional + injectable so tests can supply a fake; defaults to the real
+   * `searchMessages` bridge. Absent bridge → resolves `{ available: false, hits: [] }`.
+   */
+  onSearchMessages?: (query: string, opts?: MessagesSearchOptions) => Promise<MessagesSearchResult>;
 };
