@@ -128,6 +128,12 @@ export function CirclesBoard({
   const [messageResult, setMessageResult] = useState<{ hits: MessageHit[]; available: boolean } | null>(
     null,
   );
+  // Whether the user has dismissed the floating Messages OVERLAY for the current
+  // query (via its close affordance or a click outside the panel). It hides the
+  // overlay layer WITHOUT clearing the query, so the name-based column filtering
+  // underneath stays intact. Reset to false whenever the query changes (typing),
+  // so a fresh search re-reveals the overlay.
+  const [messagesDismissed, setMessagesDismissed] = useState(false);
   // Measured geometry for the animated empty-state SAMPLE card: where it starts
   // (over the demo circle's first-card slot) and how far it must translate to
   // land in the same slot of the adjacent circle. Null until measured (e.g. under
@@ -429,6 +435,11 @@ export function CirclesBoard({
 
   const closeMenu = useCallback(() => setMenu(null), []);
 
+  // Dismiss the floating Messages overlay without touching the query, so the
+  // name-based column filtering underneath keeps showing. Typing again re-reveals
+  // it (see the search input's `onChange`).
+  const dismissMessages = useCallback(() => setMessagesDismissed(true), []);
+
   // Commit a real (non-sample) DRAG-DROP circle move OPTIMISTICALLY: render the
   // card in the target column right away, then fire the SAME `onMove` repository
   // commit the native swipe uses. If that background write actually REJECTS, roll
@@ -591,7 +602,12 @@ export function CirclesBoard({
         <h1 style={{ margin: 0, fontSize: 22, fontWeight: 700 }}>Circles</h1>
         <input
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            // A new keystroke re-reveals the floating Messages overlay even if it
+            // was previously dismissed for the prior query.
+            setMessagesDismissed(false);
+          }}
           onFocus={() => setSearchFocused(true)}
           onBlur={() => setSearchFocused(false)}
           placeholder="Search all contacts"
@@ -665,20 +681,6 @@ export function CirclesBoard({
           onClick={() => onSelectSortField('recent')}
         />
       </div>
-
-      {/* Additive "Messages" results: when the "Search all contacts" query is non-empty, show
-          message-CONTENT hits (scoped to the user's own contacts, incl. group chats) beneath the
-          controls. Each row links to the friend's profile and emphasizes the matched term. The
-          name-based column filtering above is untouched — this is purely additive. */}
-      {q && messageResult && messageResult.hits.length > 0 ? (
-        <MessagesResults
-          hits={messageResult.hits}
-          query={query.trim()}
-          colors={c}
-          personById={personById}
-          onOpen={onOpen}
-        />
-      ) : null}
 
       {/* Column-scroll area wrapper: a relative box so the ‹ / › edge chevrons can
           be pinned, vertically centered, to its left/right edges over the columns
@@ -878,6 +880,26 @@ export function CirclesBoard({
           disabled={!canPageRight}
           onClick={() => pageColumns(1)}
         />
+
+        {/* Floating "Messages" results OVERLAY: when the "Search all contacts"
+            query is non-empty and message-CONTENT hits came back, they render as
+            a frosted-glass panel FLOATING over the circle columns (absolutely
+            positioned within this column-area box, high z-index) rather than an
+            inline band that reflows the columns. The columns keep their name-based
+            filtering underneath — the overlay is purely additive on top. Clicking
+            outside the panel or its close affordance dismisses it without clearing
+            the query, so the filtered columns remain. */}
+        {q && messageResult && messageResult.hits.length > 0 && !messagesDismissed ? (
+          <MessagesOverlay
+            hits={messageResult.hits}
+            query={query.trim()}
+            colors={c}
+            isDark={isDark}
+            personById={personById}
+            onOpen={onOpen}
+            onDismiss={dismissMessages}
+          />
+        ) : null}
       </div>
 
       {/* Empty board (no real contacts): a single illustrative SAMPLE friend card
@@ -1052,115 +1074,231 @@ function BoardSortChip({
   );
 }
 
-/** Accessible label for the additive message-results region (test/query hook). */
+/** Accessible label for the floating message-results overlay (test/query hook). */
 export const MESSAGES_RESULTS_LABEL = 'Message search results';
 
+/** Accessible label for the overlay's close affordance (test/query hook). */
+export const MESSAGES_CLOSE_LABEL = 'Close message results';
+
 /**
- * The additive "Messages" results band shown beneath the board controls while a search is active. It
- * lists message-CONTENT hits (scoped to the user's own contacts, group chats included) returned by
- * the desktop bridge. Each hit is a button that opens the friend's profile (via `onOpen`, resolving
- * the hit's `personId` against the board's people); the matched term is emphasized in the snippet and
- * group hits carry a "Group" pill with the chat name when present. Capped-height + scrollable so it
- * never crowds the circle columns below.
+ * Fade a hex color to a semi-transparent `rgba(...)` at `alpha`. Accepts `#rgb`
+ * or `#rrggbb`; any other format (e.g. an already-`rgba()` token) is returned
+ * unchanged. Used to build the frosted-glass overlay surface from the theme's
+ * OPAQUE `surface` token — so the panel color still follows light/dark instead
+ * of being a hardcoded translucent value.
  */
-function MessagesResults({
+export function withAlpha(color: string, alpha: number): string {
+  const match = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(color.trim());
+  if (!match) return color;
+  const hex = match[1];
+  const full = hex.length === 3 ? hex.replace(/(.)/g, '$1$1') : hex;
+  const r = parseInt(full.slice(0, 2), 16);
+  const g = parseInt(full.slice(2, 4), 16);
+  const b = parseInt(full.slice(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+/**
+ * The floating "Messages" results OVERLAY shown while a search is active and
+ * message-CONTENT hits (scoped to the user's own contacts, group chats included)
+ * came back from the desktop bridge. It FLOATS over the circle columns — an
+ * absolutely-positioned layer within the board's column area — so it never
+ * reflows the columns; the name-based column filtering keeps running underneath.
+ *
+ * The panel is FROSTED GLASS: a semi-transparent themed surface (`withAlpha` of
+ * the theme's `surface` token, so it follows light/dark) plus a `backdrop-filter`
+ * / `-webkit-backdrop-filter` blur, with fully-opaque themed text over it for
+ * legibility. Each hit is a button that opens the friend's profile (via `onOpen`,
+ * resolving the hit's `personId`); the matched term is emphasized and group hits
+ * carry a "Group" pill with the chat name when present.
+ *
+ * Dismiss UX: a close (×) affordance in the panel header AND a click on the
+ * backdrop OUTSIDE the panel both call `onDismiss` — which hides the overlay
+ * without clearing the query, leaving the filtered columns in place.
+ *
+ * The scrollable list is theme-correct: it carries the `dbc-scroll` class (so the
+ * dark-mode scrollbar CSS injected on the board applies) AND sets `color-scheme`
+ * from the resolved app theme, so native scrollbars/controls match light/dark and
+ * never render as a bright bar over the dark panel.
+ */
+function MessagesOverlay({
   hits,
   query,
   colors: c,
+  isDark,
   personById,
   onOpen,
+  onDismiss,
 }: {
   hits: readonly MessageHit[];
   query: string;
   colors: CirclesBoardProps['colors'];
+  isDark: boolean;
   personById: Map<string, Person>;
   onOpen: (p: Person) => void;
+  onDismiss: () => void;
 }) {
   return (
-    <section
-      aria-label={MESSAGES_RESULTS_LABEL}
+    <div
+      // Backdrop layer covering the columns. A click anywhere OFF the panel
+      // dismisses; the panel itself stops propagation so clicks inside don't.
+      onClick={onDismiss}
       style={{
-        margin: '0 20px 8px',
-        padding: '10px 14px',
-        maxHeight: 220,
-        overflowY: 'auto',
-        background: c.surfaceAlt,
-        border: `1px solid ${c.border}`,
-        borderRadius: 14,
+        position: 'absolute',
+        inset: 0,
+        // Above the columns and the ‹ / › chevrons (z 6) so it truly floats on top.
+        zIndex: 30,
+        display: 'flex',
+        justifyContent: 'center',
+        alignItems: 'flex-start',
+        // Anchored just under the search bar (top of the column area), inset from
+        // the edges so the frosted panel reads as a floating card over the board.
+        padding: '10px 20px 20px',
         boxSizing: 'border-box',
       }}>
-      <p
-        style={{
-          margin: '0 0 8px',
-          fontSize: 11,
-          fontWeight: 700,
-          letterSpacing: 0.4,
-          textTransform: 'uppercase',
-          color: c.faint,
-        }}>
-        Messages
-      </p>
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-        {hits.map((hit) => {
-          const person = personById.get(hit.personId);
-          const segments = splitSnippet(hit.snippet, query);
-          return (
-            <button
-              key={hit.messageRowId}
-              type="button"
-              className="dbc-menuitem"
-              aria-label={`Open ${hit.personName} — message match`}
-              disabled={!person}
-              onClick={() => {
-                if (person) onOpen(person);
-              }}
-              style={{
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'flex-start',
-                gap: 3,
-                width: '100%',
-                textAlign: 'left',
-                padding: '8px 10px',
-                border: 'none',
-                borderRadius: 10,
-                background: c.surface,
-                cursor: person ? 'pointer' : 'default',
-                boxSizing: 'border-box',
-              }}>
-              <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span style={{ fontSize: 13.5, fontWeight: 600, color: c.ink }}>{hit.personName}</span>
-                {hit.isGroup ? (
-                  <span
-                    style={{
-                      padding: '1px 7px',
-                      borderRadius: 999,
-                      fontSize: 10.5,
-                      fontWeight: 700,
-                      letterSpacing: 0.3,
-                      background: c.accentWash,
-                      color: c.accent,
-                    }}>
-                    {hit.chatName ? `Group · ${hit.chatName}` : 'Group'}
-                  </span>
-                ) : null}
-              </span>
-              <span style={{ fontSize: 12.5, color: c.muted, lineHeight: '17px' }}>
-                {segments.map((seg, i) =>
-                  seg.match ? (
-                    <strong key={i} style={{ color: c.ink, fontWeight: 700 }}>
-                      {seg.text}
-                    </strong>
-                  ) : (
-                    <span key={i}>{seg.text}</span>
-                  ),
-                )}
-              </span>
-            </button>
-          );
-        })}
-      </div>
-    </section>
+      <section
+        aria-label={MESSAGES_RESULTS_LABEL}
+        onClick={(e) => e.stopPropagation()}
+        style={
+          {
+            width: '100%',
+            maxWidth: 620,
+            maxHeight: '100%',
+            display: 'flex',
+            flexDirection: 'column',
+            // Frosted glass: a semi-transparent THEMED surface (not a hardcoded
+            // color) + a background blur so the columns show through softly.
+            background: withAlpha(c.surface, isDark ? 0.72 : 0.78),
+            backdropFilter: 'blur(18px)',
+            WebkitBackdropFilter: 'blur(18px)',
+            border: `1px solid ${c.borderStrong}`,
+            borderRadius: 16,
+            boxShadow: '0 18px 48px rgba(0,0,0,0.28)',
+            overflow: 'hidden',
+            boxSizing: 'border-box',
+          } as CSSProperties
+        }>
+        <header
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+            padding: '10px 12px 8px 14px',
+            borderBottom: `1px solid ${c.border}`,
+          }}>
+          <span
+            style={{
+              fontSize: 11,
+              fontWeight: 700,
+              letterSpacing: 0.4,
+              textTransform: 'uppercase',
+              color: c.faint,
+            }}>
+            Messages
+          </span>
+          <button
+            type="button"
+            className="dbc-hdrlink"
+            aria-label={MESSAGES_CLOSE_LABEL}
+            onClick={onDismiss}
+            style={{
+              marginLeft: 'auto',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              width: 26,
+              height: 26,
+              border: 'none',
+              borderRadius: 8,
+              background: 'transparent',
+              color: c.muted,
+              fontSize: 18,
+              lineHeight: '18px',
+              cursor: 'pointer',
+            }}>
+            <span aria-hidden="true">×</span>
+          </button>
+        </header>
+        <div
+          className="dbc-scroll"
+          style={
+            {
+              flex: 1,
+              overflowY: 'auto',
+              // Match the resolved app theme so native scrollbars/controls (and,
+              // with the injected `.dbc-scroll` CSS, the WebKit scrollbar) follow
+              // light/dark instead of showing a bright bar over the dark panel.
+              colorScheme: isDark ? 'dark' : 'light',
+              padding: 12,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 6,
+              boxSizing: 'border-box',
+            } as CSSProperties
+          }>
+          {hits.map((hit) => {
+            const person = personById.get(hit.personId);
+            const segments = splitSnippet(hit.snippet, query);
+            return (
+              <button
+                key={hit.messageRowId}
+                type="button"
+                className="dbc-menuitem"
+                aria-label={`Open ${hit.personName} — message match`}
+                disabled={!person}
+                onClick={() => {
+                  if (person) onOpen(person);
+                }}
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'flex-start',
+                  gap: 3,
+                  width: '100%',
+                  textAlign: 'left',
+                  padding: '8px 10px',
+                  border: 'none',
+                  borderRadius: 10,
+                  // A translucent themed fill keeps each row legible while still
+                  // letting the frosted blur read through the panel.
+                  background: withAlpha(c.surface, isDark ? 0.55 : 0.66),
+                  cursor: person ? 'pointer' : 'default',
+                  boxSizing: 'border-box',
+                }}>
+                <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <span style={{ fontSize: 13.5, fontWeight: 600, color: c.ink }}>{hit.personName}</span>
+                  {hit.isGroup ? (
+                    <span
+                      style={{
+                        padding: '1px 7px',
+                        borderRadius: 999,
+                        fontSize: 10.5,
+                        fontWeight: 700,
+                        letterSpacing: 0.3,
+                        background: c.accentWash,
+                        color: c.accent,
+                      }}>
+                      {hit.chatName ? `Group · ${hit.chatName}` : 'Group'}
+                    </span>
+                  ) : null}
+                </span>
+                <span style={{ fontSize: 12.5, color: c.muted, lineHeight: '17px' }}>
+                  {segments.map((seg, i) =>
+                    seg.match ? (
+                      <strong key={i} style={{ color: c.ink, fontWeight: 700 }}>
+                        {seg.text}
+                      </strong>
+                    ) : (
+                      <span key={i}>{seg.text}</span>
+                    ),
+                  )}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+    </div>
   );
 }
 

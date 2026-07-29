@@ -15,6 +15,7 @@ import {
   CirclesBoard as CirclesBoardWeb,
   CIRCLES_BOARD_TESTID,
   CIRCLES_COLUMN_SCROLL_TESTID,
+  MESSAGES_CLOSE_LABEL,
   MESSAGES_RESULTS_LABEL,
   resolveSampleTravel,
   SAMPLE_ADD_CONTACTS_LABEL,
@@ -23,6 +24,7 @@ import {
   SAMPLE_TRAVEL_FALLBACK,
   SAMPLE_TRY_HEADING,
   sampleGlideKeyframes,
+  withAlpha,
 } from './CirclesBoard.web';
 import type { MessagesSearchResult } from '@/lib/messages-bridge';
 import type { CirclesBoardProps } from './types';
@@ -985,7 +987,7 @@ describe('CirclesBoard (web)', () => {
   });
 });
 
-describe('CirclesBoard (web) — Messages results section', () => {
+describe('CirclesBoard (web) — Messages results overlay', () => {
   const makeHit = (over: Partial<MessagesSearchResult['hits'][number]> = {}) => ({
     personId: 'a',
     personName: 'Ada Lovelace',
@@ -1020,6 +1022,15 @@ describe('CirclesBoard (web) — Messages results section', () => {
     return tree;
   };
 
+  /** The absolutely-positioned frosted backdrop layer that hosts the panel. */
+  const overlayBackdrop = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance | undefined =>
+    tree.root.findAll(
+      (n) =>
+        typeof n.props?.onClick === 'function' &&
+        (n.props?.style as { position?: string; zIndex?: number })?.position === 'absolute' &&
+        (n.props?.style as { zIndex?: number })?.zIndex === 30,
+    )[0];
+
   it('should render a Messages section with a snippet hit that links to the friend and emphasizes the term', async () => {
     const onOpen = jest.fn();
     const onSearchMessages = jest.fn(async () => ({ available: true, hits: [makeHit()] }));
@@ -1042,6 +1053,173 @@ describe('CirclesBoard (web) — Messages results section', () => {
 
     expect(onOpen).toHaveBeenCalledTimes(1);
     expect(onOpen.mock.calls[0][0].id).toBe('a');
+  });
+
+  it('should float the results as a frosted OVERLAY over the columns (absolute, high z-index, blurred, does not reflow)', async () => {
+    const onSearchMessages = jest.fn(async () => ({ available: true, hits: [makeHit()] }));
+    const tree = renderWeb(makeProps({ onSearchMessages }));
+
+    typeQuery(tree, 'coffee');
+    await flushSearch(tree);
+
+    const backdrop = overlayBackdrop(tree);
+    const section = byAria(tree, MESSAGES_RESULTS_LABEL)[0];
+    const backdropStyle = backdrop?.props.style as { position?: string; zIndex?: number };
+    const panelStyle = section.props.style as {
+      backdropFilter?: string;
+      WebkitBackdropFilter?: string;
+      background?: string;
+      position?: string;
+    };
+
+    // The panel floats over the columns: its host layer is absolutely positioned
+    // with a high z-index (it overlays, never reflows, the column row), and the
+    // panel itself is frosted (translucent themed surface + both blur properties).
+    expect(backdropStyle.position).toBe('absolute');
+    expect(backdropStyle.zIndex).toBe(30);
+    expect(panelStyle.backdropFilter).toContain('blur');
+    expect(panelStyle.WebkitBackdropFilter).toContain('blur');
+    // Semi-transparent (rgba) surface, not an opaque hex — so the columns show through.
+    expect(panelStyle.background).toMatch(/^rgba\(/);
+  });
+
+  it('should theme the overlay for dark mode (dark translucent surface + dark color-scheme on the scroll list)', async () => {
+    const onSearchMessages = jest.fn(async () => ({ available: true, hits: [makeHit()] }));
+    const tree = renderWeb(
+      makeProps({ isDark: true, colors: BrightDarkColors as Palette, onSearchMessages }),
+    );
+
+    typeQuery(tree, 'coffee');
+    await flushSearch(tree);
+
+    const section = byAria(tree, MESSAGES_RESULTS_LABEL)[0];
+    const panelStyle = section.props.style as { background?: string };
+    // The scrollable list under the panel header carries the shared dark-scrollbar
+    // class AND a resolved `color-scheme`, so its scrollbar follows the app theme.
+    const scrollList = section.findAll(
+      (n) =>
+        n.props?.className === 'dbc-scroll' &&
+        (n.props?.style as { colorScheme?: string })?.colorScheme !== undefined,
+    )[0];
+    const scrollStyle = scrollList.props.style as { colorScheme?: string };
+
+    // The frosted surface is derived from the DARK theme's `surface` token (not a
+    // hardcoded palette / OS scheme), so the overlay follows the app's own theme.
+    expect(panelStyle.background).toBe(withAlpha(BrightDarkColors.surface, 0.72));
+    expect(scrollStyle.colorScheme).toBe('dark');
+  });
+
+  it('should use a light color-scheme + light-derived surface for the overlay in light mode', async () => {
+    const onSearchMessages = jest.fn(async () => ({ available: true, hits: [makeHit()] }));
+    const tree = renderWeb(makeProps({ isDark: false, onSearchMessages }));
+
+    typeQuery(tree, 'coffee');
+    await flushSearch(tree);
+
+    const section = byAria(tree, MESSAGES_RESULTS_LABEL)[0];
+    const panelStyle = section.props.style as { background?: string };
+    const scrollList = section.findAll(
+      (n) =>
+        n.props?.className === 'dbc-scroll' &&
+        (n.props?.style as { colorScheme?: string })?.colorScheme !== undefined,
+    )[0];
+    const scrollStyle = scrollList.props.style as { colorScheme?: string };
+
+    expect(panelStyle.background).toBe(withAlpha(BrightColors.surface, 0.78));
+    expect(scrollStyle.colorScheme).toBe('light');
+  });
+
+  it('should dismiss the overlay via its close (×) affordance WITHOUT clearing the query (columns stay filtered)', async () => {
+    const onSearchMessages = jest.fn(async () => ({ available: true, hits: [makeHit()] }));
+    const tree = renderWeb(makeProps({ onSearchMessages }));
+
+    // "ada" filters the columns by name AND drives the message overlay.
+    typeQuery(tree, 'ada');
+    await flushSearch(tree);
+
+    const closeButton = byAria(tree, MESSAGES_CLOSE_LABEL)[0];
+
+    act(() => {
+      closeButton.props.onClick(fakeDragEvent());
+    });
+
+    const overlayAfter = byAria(tree, MESSAGES_RESULTS_LABEL);
+    const searchInput = byAria(tree, 'Search all contacts')[0];
+    const adaCard = byAria(tree, 'Open Ada Lovelace');
+    const alanCard = byAria(tree, 'Open Alan Turing');
+
+    // Overlay is gone, but the query is untouched (input still holds it) and the
+    // name-based column filtering it drives keeps running underneath.
+    expect(overlayAfter).toHaveLength(0);
+    expect(searchInput.props.value).toBe('ada');
+    expect(adaCard.length).toBeGreaterThan(0);
+    expect(alanCard).toHaveLength(0);
+  });
+
+  it('should dismiss the overlay when clicking the backdrop OUTSIDE the panel', async () => {
+    const onSearchMessages = jest.fn(async () => ({ available: true, hits: [makeHit()] }));
+    const tree = renderWeb(makeProps({ onSearchMessages }));
+
+    typeQuery(tree, 'coffee');
+    await flushSearch(tree);
+
+    const backdrop = overlayBackdrop(tree);
+
+    act(() => {
+      backdrop?.props.onClick(fakeDragEvent());
+    });
+
+    const overlayAfter = byAria(tree, MESSAGES_RESULTS_LABEL);
+
+    expect(overlayAfter).toHaveLength(0);
+  });
+
+  it('should re-reveal a dismissed overlay once the query changes (typing again)', async () => {
+    const onSearchMessages = jest.fn(async () => ({ available: true, hits: [makeHit()] }));
+    const tree = renderWeb(makeProps({ onSearchMessages }));
+
+    typeQuery(tree, 'coffee');
+    await flushSearch(tree);
+    act(() => {
+      byAria(tree, MESSAGES_CLOSE_LABEL)[0].props.onClick(fakeDragEvent());
+    });
+
+    expect(byAria(tree, MESSAGES_RESULTS_LABEL)).toHaveLength(0);
+
+    // A fresh keystroke resets the dismissed state and the search re-populates.
+    typeQuery(tree, 'coffee time');
+    await flushSearch(tree);
+
+    expect(byAria(tree, MESSAGES_RESULTS_LABEL).length).toBeGreaterThan(0);
+  });
+
+  it('should convert a hex surface token to a translucent rgba and pass others through unchanged', () => {
+    const fromWhite = withAlpha('#FFFFFF', 0.78);
+    const fromShort = withAlpha('#000', 0.5);
+    const passthrough = withAlpha('rgba(0,0,0,0.1)', 0.5);
+
+    expect(fromWhite).toBe('rgba(255, 255, 255, 0.78)');
+    expect(fromShort).toBe('rgba(0, 0, 0, 0.5)');
+    expect(passthrough).toBe('rgba(0,0,0,0.1)');
+  });
+
+  it('should expose accessible labels on the overlay panel and its close affordance', async () => {
+    const onSearchMessages = jest.fn(async () => ({ available: true, hits: [makeHit()] }));
+    const tree = renderWeb(makeProps({ onSearchMessages }));
+
+    typeQuery(tree, 'coffee');
+    await flushSearch(tree);
+
+    const section = byAria(tree, MESSAGES_RESULTS_LABEL);
+    const closeButton = byAria(tree, MESSAGES_CLOSE_LABEL)[0];
+
+    // A11y: the floating results region is a labelled section and the dismiss
+    // control is an accessibly-labelled button (this suite renders via
+    // react-test-renderer with no DOM container, so a jest-axe pass isn't
+    // applicable here — labels are asserted structurally instead).
+    expect(section).toHaveLength(1);
+    expect(closeButton.props.type).toBe('button');
+    expect(closeButton.props['aria-label']).toBe(MESSAGES_CLOSE_LABEL);
   });
 
   it('should mark a group-chat hit with a Group label carrying the chat name', async () => {
