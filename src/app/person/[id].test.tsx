@@ -137,10 +137,25 @@ let mockPersonLoading = false;
 // The pending-request status line reads every info request for the person; tests
 // drive this list to cover the no-request / outstanding / answered cases.
 let mockInfoRequests: InfoRequest[] = [];
+// Extra contact points (read-only secondary phones/emails) are surfaced from
+// their own hook; default to none so the header/contact card renders the
+// primary rows only. Tests that care drive this list explicitly.
+let mockContactPoints: ReturnType<typeof makeContactPoint>[] = [];
 jest.mock('@/hooks/use-dunbar-data', () => ({
   usePersonStatus: () => ({ value: mockPersonValue, loading: mockPersonLoading }),
   useInfoRequestsForPerson: () => mockInfoRequests,
+  useContactPoints: () => mockContactPoints,
 }));
+
+const makeContactPoint = (overrides: Record<string, unknown> = {}) => ({
+  id: 'cp1',
+  personId: 'p1',
+  kind: 'phone' as const,
+  value: '5559990000',
+  label: undefined as string | undefined,
+  isPrimary: false,
+  ...overrides,
+});
 
 const makeInfoRequest = (overrides: Partial<InfoRequest> = {}): InfoRequest => ({
   id: 'ir1',

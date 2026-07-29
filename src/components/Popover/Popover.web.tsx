@@ -1,4 +1,5 @@
 import { type CSSProperties, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 
 import { Radius, Spacing } from '@/constants/theme';
 import { useColors } from '@/hooks/use-theme';
@@ -95,10 +96,12 @@ export function Popover({ visible, onClose, children, anchorRef }: PopoverProps)
 
   if (!visible) return null;
 
+  // Sit ABOVE the SidePanel drawer (scrim 1000 / panel 1001) so the picker is
+  // never painted behind the drawer it opens over.
   const backdropStyle: CSSProperties = {
     position: 'fixed',
     inset: 0,
-    zIndex: 1000,
+    zIndex: 1100,
     background: 'transparent',
   };
 
@@ -106,7 +109,7 @@ export function Popover({ visible, onClose, children, anchorRef }: PopoverProps)
     position: 'fixed',
     left: pos?.left ?? -9999,
     top: pos?.top ?? -9999,
-    zIndex: 1001,
+    zIndex: 1101,
     minWidth: 240,
     maxWidth: 'min(92vw, 420px)',
     maxHeight: '85vh',
@@ -121,7 +124,7 @@ export function Popover({ visible, onClose, children, anchorRef }: PopoverProps)
     transition: 'opacity 90ms ease-out',
   };
 
-  return (
+  const overlay = (
     <>
       {/* Transparent full-screen backdrop closes on outside-click. */}
       <div aria-hidden onMouseDown={onClose} style={backdropStyle} />
@@ -134,4 +137,17 @@ export function Popover({ visible, onClose, children, anchorRef }: PopoverProps)
       </div>
     </>
   );
+
+  // Portal the overlay to <body> so its `position: fixed` anchors to the VIEWPORT.
+  // The person-detail route renders inside the SidePanel drawer, whose slide-in
+  // `transform` (a non-`none` transform, even `translateX(0)` once settled) makes
+  // that drawer the containing block for any fixed descendant — which would pin
+  // this popover to the ~440px drawer box on the right edge and push it
+  // off-screen. Escaping the transformed subtree keeps our viewport-based
+  // coordinates (lastPointer / window clamp) correct. In non-DOM environments
+  // (Jest's node renderer) `document` is absent, so fall back to inline render.
+  if (typeof document !== 'undefined' && document.body) {
+    return createPortal(overlay, document.body);
+  }
+  return overlay;
 }
