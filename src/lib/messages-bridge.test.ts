@@ -6,6 +6,8 @@ import {
   isMessagesSearchAvailable,
   searchMessages,
   splitSnippet,
+  splitSnippetTerms,
+  tokenizeQuery,
   type MessagesSearchResult,
 } from './messages-bridge';
 
@@ -38,6 +40,63 @@ describe('splitSnippet', () => {
     const noSnippet = splitSnippet(null, 'coffee');
 
     expect(noMatch).toEqual([{ text: 'nothing here', match: false }]);
+    expect(noSnippet).toEqual([{ text: '', match: false }]);
+  });
+});
+
+describe('tokenizeQuery', () => {
+  it('should split on whitespace, lowercase, drop empties, and dedupe (first-seen order)', () => {
+    const terms = tokenizeQuery('  Canada   SURF ');
+
+    expect(terms).toEqual(['canada', 'surf']);
+  });
+
+  it('should keep a double-quoted phrase as a single literal term', () => {
+    const terms = tokenizeQuery('"new york" surf');
+
+    expect(terms).toEqual(['new york', 'surf']);
+  });
+
+  it('should dedupe repeated terms while preserving order', () => {
+    const terms = tokenizeQuery('surf surf canada');
+
+    expect(terms).toEqual(['surf', 'canada']);
+  });
+
+  it('should return an empty array for a blank or non-string query', () => {
+    const blank = tokenizeQuery('   ');
+    const nully = tokenizeQuery(null);
+
+    expect(blank).toEqual([]);
+    expect(nully).toEqual([]);
+  });
+});
+
+describe('splitSnippetTerms', () => {
+  it('should emphasize every occurrence of each matched term', () => {
+    const segments = splitSnippetTerms('surf trip to Canada, more surf', ['canada', 'surf']);
+
+    expect(segments).toEqual([
+      { text: 'surf', match: true },
+      { text: ' trip to ', match: false },
+      { text: 'Canada', match: true },
+      { text: ', more ', match: false },
+      { text: 'surf', match: true },
+    ]);
+  });
+
+  it('should let the earliest-starting term win at each position (no double-emphasis)', () => {
+    const segments = splitSnippetTerms('surfing', ['surf', 'surfing']);
+    const matched = segments.filter((s) => s.match).map((s) => s.text);
+
+    expect(matched).toEqual(['surf']);
+  });
+
+  it('should return a single non-match segment when there are no terms or no snippet', () => {
+    const noTerms = splitSnippetTerms('nothing to mark', []);
+    const noSnippet = splitSnippetTerms(null, ['surf']);
+
+    expect(noTerms).toEqual([{ text: 'nothing to mark', match: false }]);
     expect(noSnippet).toEqual([{ text: '', match: false }]);
   });
 });

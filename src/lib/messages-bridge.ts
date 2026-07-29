@@ -119,30 +119,73 @@ export async function searchMessages(
   }
 }
 
-/** A run of snippet text, flagged when it is the matched query term (for emphasis in the UI). */
+/**
+ * PURE: split a raw query into search TERMS — mirrors the desktop helper's tokenizer so the overlay's
+ * contact matching and snippet emphasis use the SAME term set as the message search. Whitespace-split,
+ * lowercased, empties dropped, deduped (first-seen order), with "double-quoted phrases" kept as a
+ * single literal term.
+ */
+export function tokenizeQuery(query: string | null | undefined): string[] {
+  if (typeof query !== 'string') return [];
+  const terms: string[] = [];
+  const re = /"([^"]+)"|(\S+)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(query)) !== null) {
+    const raw = (m[1] !== undefined ? m[1] : m[2]).trim().toLowerCase();
+    if (raw) terms.push(raw);
+  }
+  return Array.from(new Set(terms));
+}
+
+/** A run of snippet text, flagged when it is a matched query term (for emphasis in the UI). */
 export type SnippetSegment = { text: string; match: boolean };
 
 /**
  * PURE: split `snippet` into alternating non-match / match segments around every case-insensitive
- * occurrence of `query`, so the UI can emphasize the matched term. Returns a single non-match segment
- * when there's no snippet or no match. Never throws on regex-special characters in the query.
+ * occurrence of ANY term in `terms`, so the UI can emphasize each matched (content) term. At every
+ * position the EARLIEST-starting term wins, so overlapping terms never double-emphasize. Returns a
+ * single non-match segment when there's no snippet or no terms. Never throws on special characters.
  */
-export function splitSnippet(snippet: string | null | undefined, query: string): SnippetSegment[] {
+export function splitSnippetTerms(
+  snippet: string | null | undefined,
+  terms: readonly string[],
+): SnippetSegment[] {
   const text = snippet ?? '';
-  const needle = (query ?? '').trim();
-  if (!text || !needle) return [{ text, match: false }];
+  const needles = Array.from(
+    new Set(
+      (terms ?? [])
+        .map((t) => (typeof t === 'string' ? t.trim().toLowerCase() : ''))
+        .filter(Boolean),
+    ),
+  );
+  if (!text || needles.length === 0) return [{ text, match: false }];
 
   const segments: SnippetSegment[] = [];
   const lowerText = text.toLowerCase();
-  const lowerNeedle = needle.toLowerCase();
   let from = 0;
-  for (;;) {
-    const idx = lowerText.indexOf(lowerNeedle, from);
-    if (idx === -1) break;
-    if (idx > from) segments.push({ text: text.slice(from, idx), match: false });
-    segments.push({ text: text.slice(idx, idx + needle.length), match: true });
-    from = idx + needle.length;
+  while (from < text.length) {
+    let bestIdx = -1;
+    let bestLen = 0;
+    for (const needle of needles) {
+      const idx = lowerText.indexOf(needle, from);
+      if (idx !== -1 && (bestIdx === -1 || idx < bestIdx)) {
+        bestIdx = idx;
+        bestLen = needle.length;
+      }
+    }
+    if (bestIdx === -1) break;
+    if (bestIdx > from) segments.push({ text: text.slice(from, bestIdx), match: false });
+    segments.push({ text: text.slice(bestIdx, bestIdx + bestLen), match: true });
+    from = bestIdx + bestLen;
   }
   if (from < text.length) segments.push({ text: text.slice(from), match: false });
   return segments.length > 0 ? segments : [{ text, match: false }];
+}
+
+/**
+ * PURE: single-term convenience wrapper over {@link splitSnippetTerms} — segments `snippet` around
+ * every occurrence of one `query` term. Preserved for callers/tests that emphasize a single term.
+ */
+export function splitSnippet(snippet: string | null | undefined, query: string): SnippetSegment[] {
+  return splitSnippetTerms(snippet, [query ?? '']);
 }

@@ -7,7 +7,11 @@ import { sortDirectionArrow } from '@/lib/circle-member-sort';
 import { INTAKE_CIRCLE_KEY, overdueCardTint } from '@/lib/circles';
 import { cadenceLabel, relativeDayLabel } from '@/lib/format';
 import type { MessageHit } from '@/lib/messages-bridge';
-import { searchMessages as defaultSearchMessages, splitSnippet } from '@/lib/messages-bridge';
+import {
+  searchMessages as defaultSearchMessages,
+  splitSnippetTerms,
+  tokenizeQuery,
+} from '@/lib/messages-bridge';
 import { isPersonOverdue } from '@/lib/rhythm';
 
 // The gliding-phase caption is single-sourced from the `CirclesDragDemo.web`
@@ -404,6 +408,10 @@ export function CirclesBoard({
   }, [byCircle, optimisticMoves]);
 
   const q = query.trim().toLowerCase();
+  // The active query, tokenized into terms (whitespace-split, lowercased, quoted phrases kept whole) —
+  // the SAME tokenizer the desktop message search uses, so contact matching and snippet emphasis stay
+  // in lockstep with the helper's term set. Memoized on the raw query so it's stable across renders.
+  const queryTerms = useMemo(() => tokenizeQuery(query), [query]);
   // Columns ALWAYS render their full circle membership — the search query no
   // longer filters the columns in place. The active query still drives the
   // frosted search-results OVERLAY (`contactMatches` + message hits) below; the
@@ -425,28 +433,33 @@ export function CirclesBoard({
     return map;
   }, [byCircle]);
 
-  // People whose CONTACT keyword matches the active query — surfaced in the search OVERLAY alongside
-  // the message hits (contacts first). Matches primarily on name (case-insensitive substring), and
-  // additionally on the person's primary phone / email that
-  // already ride on the board's props (no new IPC/DB call is made for this). Deduped by id and walked
-  // in the visible circle `order` (closest circle first) so the list reads closest → most distant.
+  // People whose CONTACT fields match the active query — surfaced in the search OVERLAY alongside the
+  // message hits (contacts first). Token-aware AND: a person matches only when EVERY query term is
+  // found somewhere within the UNION of their name + phone + email (case-insensitive substring). So a
+  // single term still lists a name/phone/email match, "joel surf" won't list a bare Joel (his fields
+  // hold no "surf"), and a multi-term query lists a contact only when all terms land across its fields.
+  // No new IPC/DB call is made (these fields already ride on the board's props). Deduped by id and
+  // walked in the visible circle `order` (closest first) so the list reads closest → most distant.
   const contactMatches = useMemo(() => {
-    if (!q) return [] as Person[];
+    if (queryTerms.length === 0) return [] as Person[];
     const seen = new Set<string>();
     const matches: Person[] = [];
     const keys = Array.from(new Set([...order, ...Object.keys(byCircle)]));
     for (const key of keys) {
       for (const person of byCircle[key] ?? []) {
         if (!person?.id || seen.has(person.id)) continue;
-        const haystacks = [person.name, person.phone, person.email];
-        if (haystacks.some((v) => typeof v === 'string' && v.toLowerCase().includes(q))) {
+        const haystack = [person.name, person.phone, person.email]
+          .filter((v): v is string => typeof v === 'string')
+          .join(' ')
+          .toLowerCase();
+        if (queryTerms.every((term) => haystack.includes(term))) {
           seen.add(person.id);
           matches.push(person);
         }
       }
     }
     return matches;
-  }, [byCircle, order, q]);
+  }, [byCircle, order, queryTerms]);
 
   // Run the contact-scoped message CONTENT search whenever the query changes (debounced so we don't
   // scan on every keystroke) — the FIRST page of results. Blank query → clear. Latest-wins guard drops
@@ -1009,7 +1022,7 @@ export function CirclesBoard({
           <ResultsOverlay
             contacts={contactMatches}
             hits={messageResult?.hits ?? []}
-            query={query.trim()}
+            queryTerms={queryTerms}
             colors={c}
             isDark={isDark}
             circleColors={circleColors}
@@ -1274,7 +1287,7 @@ export const RESULTS_LOAD_MORE_THRESHOLD = 120;
 function ResultsOverlay({
   contacts,
   hits,
-  query,
+  queryTerms,
   colors: c,
   isDark,
   circleColors,
@@ -1288,7 +1301,8 @@ function ResultsOverlay({
 }: {
   contacts: readonly Person[];
   hits: readonly MessageHit[];
-  query: string;
+  /** The active query, pre-tokenized into terms — used to emphasize each matched term in snippets. */
+  queryTerms: readonly string[];
   colors: CirclesBoardProps['colors'];
   isDark: boolean;
   circleColors: CirclesBoardProps['circleColors'];
@@ -1477,7 +1491,7 @@ function ResultsOverlay({
               <ResultsCaption colors={c} text={RESULTS_MESSAGES_CAPTION} />
               {hits.map((hit) => {
                 const person = personById.get(hit.personId);
-                const segments = splitSnippet(hit.snippet, query);
+                const segments = splitSnippetTerms(hit.snippet, queryTerms);
                 return (
                   <button
                     key={hit.messageRowId}
