@@ -36,12 +36,13 @@ import {
   verifyMessage,
 } from '@/lib/shared-circles/crypto';
 import {
-  canonicalGetOps,
+  canonicalOp,
   getOps,
   postOps,
   type OpPayload,
   type RelayMember,
   type RelayOp,
+  type RequestSigner,
 } from '@/lib/shared-circles/relay-client';
 import { getSetting, setSetting } from '@/data/repository';
 
@@ -98,10 +99,13 @@ export function contributorIdOf(contributionId: string): string {
 /**
  * PURE: build a signed + encrypted op from a local contribution change, ready to
  * hand to {@link postOps}. The contribution payload is JSON, encrypted with the
- * circle key, and the resulting ciphertext is signed with the author's secret
- * key (the signature is over the raw ciphertext — see `canonicalOp`).
+ * circle key, and the signature binds `circleId` + `contributorId` + the raw
+ * `ciphertext` via {@link canonicalOp} (the backend's `dunbar.circle.op.v1`
+ * parts) — NOT the bare ciphertext — so an op can't be replayed into another
+ * circle or under another contributor.
  */
 export function buildContributionOp(
+  sharedCircleId: string,
   change: LocalContributionChange,
   circleKey: Uint8Array,
   identity: SigningIdentity,
@@ -117,7 +121,10 @@ export function buildContributionOp(
     deleted: change.deleted ? 1 : 0,
   };
   const ciphertext = encryptPayload(payload, circleKey);
-  const sig = signMessage(ciphertext, identity.secretKey);
+  const sig = signMessage(
+    canonicalOp({ circleId: sharedCircleId, contributorId: identity.participantId, ciphertext }),
+    identity.secretKey,
+  );
   return { contributorId: identity.participantId, ciphertext, sig };
 }
 
@@ -137,12 +144,15 @@ export type VerifyResult =
  * PURE: verify + decrypt a pulled op. Returns the decoded contribution on
  * success, or a typed rejection. Enforces, in order:
  *  1. the op's `contributorId` maps to a known member (with a public key),
- *  2. the op signature verifies against THAT member's public key,
+ *  2. the op signature (over the {@link canonicalOp} parts, binding
+ *     `sharedCircleId` + `contributorId` + `ciphertext`) verifies against THAT
+ *     member's public key,
  *  3. the ciphertext decrypts under the circle key,
  *  4. the decoded contribution is OWNED by the signer — its id prefix equals the
  *     `contributorId` — so a member can never mutate another member's row.
  */
 export function verifyAndDecodeOp(
+  sharedCircleId: string,
   op: RelayOp,
   circleKey: Uint8Array,
   members: readonly RelayMember[],
@@ -157,7 +167,12 @@ export function verifyAndDecodeOp(
     return { ok: false, reason: 'unknown-member' };
   }
 
-  if (!verifyMessage(op.ciphertext, op.sig, publicKey)) {
+  const opMessage = canonicalOp({
+    circleId: sharedCircleId,
+    contributorId: op.contributorId,
+    ciphertext: op.ciphertext,
+  });
+  if (!verifyMessage(opMessage, op.sig, publicKey)) {
     return { ok: false, reason: 'bad-signature' };
   }
 
@@ -250,7 +265,7 @@ export async function publishContributionChange(
   } catch {
     return null;
   }
-  const op = buildContributionOp(change, circleKey, {
+  const op = buildContributionOp(sharedCircleId, change, circleKey, {
     participantId: identity.participantId,
     secretKey: identity.secretKey,
   });
@@ -293,14 +308,14 @@ export async function pullAndApply(sharedCircleId: string): Promise<number> {
     }
 
     const since = await getOpCursor(sharedCircleId);
-    const auth = {
+    // The relay client builds the exact read-ops parts (with a fresh timestamp)
+    // and signs them via this injected signer, keeping all canonicalization in
+    // relay-client.ts.
+    const signer: RequestSigner = {
       participantId: identity.participantId,
-      sig: signMessage(
-        canonicalGetOps({ circleId: sharedCircleId, sinceSeq: since }),
-        identity.secretKey,
-      ),
+      sign: (message) => signMessage(message, identity.secretKey),
     };
-    const pulled = await getOps(sharedCircleId, since, auth);
+    const pulled = await getOps(sharedCircleId, since, signer);
     if (!pulled) return 0;
 
     const members = await listSharedCircleMembers(sharedCircleId);
@@ -315,7 +330,7 @@ export async function pullAndApply(sharedCircleId: string): Promise<number> {
 
     let applied = 0;
     for (const op of pulled.ops) {
-      const result = verifyAndDecodeOp(op, circleKey, relayMembers);
+      const result = verifyAndDecodeOp(sharedCircleId, op, circleKey, relayMembers);
       // Rejected ops (bad sig, wrong owner, undecryptable) are skipped, not
       // fatal — a hostile/corrupt op must not stall the log.
       if (!result.ok) continue;

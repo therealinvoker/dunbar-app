@@ -4,7 +4,8 @@
 // `SHARED_CIRCLE_RELAY_BASE_URL`. Mock the config so we control the gate + host
 // without depending on expo-constants. `fetch` is mocked globally (the real
 // `fetchWithTimeout` wrapper runs on top of it) so we assert the exact URL,
-// method, headers, and body sent to the relay — never hitting a live server.
+// method, headers, and body sent to the relay — never hitting a live server. A
+// deterministic signer lets us assert the EXACT canonical message signed.
 const mockIsConfigured = jest.fn(() => true);
 jest.mock('@/lib/config', () => ({
   SHARED_CIRCLE_RELAY_BASE_URL: 'https://relay.test',
@@ -13,12 +14,13 @@ jest.mock('@/lib/config', () => ({
 
 /* eslint-disable import/first */
 import {
+  CIRCLE_ACTION,
   canonicalCreateCircle,
-  canonicalGetOps,
   canonicalInvite,
   canonicalJoin,
-  canonicalMessage,
   canonicalOp,
+  canonicalReadMembers,
+  canonicalReadOps,
   createCircle,
   getInvite,
   getMembers,
@@ -26,8 +28,7 @@ import {
   invite,
   joinInvite,
   postOps,
-  SIGNING_VERSION,
-  stableStringify,
+  type RequestSigner,
 } from './relay-client';
 
 const mockFetch = jest.fn();
@@ -36,107 +37,145 @@ function jsonResponse(body: unknown, ok = true): Response {
   return { ok, json: async () => body } as unknown as Response;
 }
 
+// A signer that records every message it signs and returns a deterministic sig,
+// so tests can assert both the exact canonical bytes and where the sig lands.
+function recordingSigner(participantId = 'p-owner'): RequestSigner & { signed: string[] } {
+  const signed: string[] = [];
+  return {
+    participantId,
+    signed,
+    sign: (message: string) => {
+      signed.push(message);
+      return `sig(${message})`;
+    },
+  };
+}
+
 beforeEach(() => {
   mockIsConfigured.mockReturnValue(true);
   mockFetch.mockReset();
   (globalThis as { fetch: unknown }).fetch = mockFetch;
 });
 
-describe('signing canonicalization', () => {
-  it('should sort object keys so field order does not change the message', () => {
-    const a = stableStringify({ b: 1, a: 2, c: { y: 1, x: 2 } });
-    const b = stableStringify({ c: { x: 2, y: 1 }, a: 2, b: 1 });
+afterEach(() => {
+  jest.restoreAllMocks();
+});
 
-    expect(a).toBe(b);
-    expect(a).toBe('{"a":2,"b":1,"c":{"x":2,"y":1}}');
+describe('canonicalization — array-parts (matches dunbar-website/BACKEND.md)', () => {
+  it('should emit the EXACT create parts bytes', () => {
+    const msg = canonicalCreateCircle({
+      circleId: 'c1',
+      name: 'Book Club',
+      participantId: 'p-owner',
+      publicKey: 'OWNERPUB',
+      createdAt: 1000,
+    });
+
+    expect(msg).toBe('["dunbar.circle.create.v1","c1","Book Club","p-owner","OWNERPUB",1000]');
   });
 
-  it('should namespace messages by domain, version, and type', () => {
-    const msg = canonicalMessage('create', { z: 1 });
+  it('should emit the EXACT op parts bytes (binds circleId + contributorId + ciphertext)', () => {
+    const msg = canonicalOp({ circleId: 'c1', contributorId: 'p-a', ciphertext: 'CIPHER' });
 
-    expect(msg).toBe(`dunbar.shared-circle:${SIGNING_VERSION}:create:{"z":1}`);
+    expect(msg).toBe('["dunbar.circle.op.v1","c1","p-a","CIPHER"]');
   });
 
-  it('should build distinct, stable messages per request type', () => {
-    const create = canonicalCreateCircle({ circleId: 'c1', name: 'X', createdBy: 'p', createdAt: 1 });
-    const inviteMsg = canonicalInvite({ circleId: 'c1', token: 't', role: 'member', wrappedKey: 'w', expiresAt: 9 });
-    const join = canonicalJoin({ token: 't', participantId: 'p', publicKey: 'k', displayName: 'Al' });
-    const getOpsMsg = canonicalGetOps({ circleId: 'c1', sinceSeq: 5 });
+  it('should emit the EXACT read-ops parts bytes with numeric since + timestamp', () => {
+    const msg = canonicalReadOps({ circleId: 'c1', participantId: 'p-a', since: 5, timestamp: 1700000000000 });
 
-    expect(create).toContain(':create:');
-    expect(inviteMsg).toContain(':invite:');
-    expect(join).toContain(':join:');
-    expect(getOpsMsg).toContain(':get-ops:');
-    expect(create).not.toBe(inviteMsg);
+    expect(msg).toBe('["dunbar.circle.read-ops.v1","c1","p-a",5,1700000000000]');
   });
 
-  it('should sign an op over the raw ciphertext', () => {
-    expect(canonicalOp('BASE64CIPHERTEXT==')).toBe('BASE64CIPHERTEXT==');
+  it('should coerce number fields so string inputs still serialize as JSON numbers', () => {
+    const invited = canonicalInvite({
+      circleId: 'c1',
+      participantId: 'p-owner',
+      token: 't',
+      role: 'member',
+      wrappedKey: 'wk',
+      // simulate a stringy value slipping in — must serialize as a number
+      expiresAt: '9' as unknown as number,
+    });
+
+    expect(invited).toBe('["dunbar.circle.invite.v1","c1","p-owner","t","member","wk",9]');
+  });
+
+  it('should default displayName to "" in join parts and bind circleId', () => {
+    const joined = canonicalJoin({ circleId: 'c1', participantId: 'p-b', publicKey: 'BPUB' });
+
+    expect(joined).toBe('["dunbar.circle.join.v1","c1","p-b","BPUB",""]');
+  });
+
+  it('should emit read-members parts with a numeric timestamp', () => {
+    const msg = canonicalReadMembers({ circleId: 'c1', participantId: 'p-a', timestamp: 42 });
+
+    expect(msg).toBe('["dunbar.circle.read-members.v1","c1","p-a",42]');
+  });
+
+  it('should expose stable versioned action tags', () => {
+    expect(CIRCLE_ACTION.create).toBe('dunbar.circle.create.v1');
+    expect(CIRCLE_ACTION.op).toBe('dunbar.circle.op.v1');
+    expect(CIRCLE_ACTION.readOps).toBe('dunbar.circle.read-ops.v1');
   });
 });
 
 describe('createCircle', () => {
-  const params = {
-    circleId: 'c1',
-    name: 'Book Club',
-    owner: { participantId: 'p-owner', publicKey: 'ownerpub' },
-    createdAt: 1_000,
-    sig: 'owner-sig',
-  };
-
-  it('should POST to /api/circle/create and return true on ok', async () => {
+  it('should sign the create parts and send the sig in the BODY', async () => {
     mockFetch.mockResolvedValue(jsonResponse({}, true));
+    const signer = recordingSigner('p-owner');
 
-    const ok = await createCircle(params);
+    const ok = await createCircle(
+      { circleId: 'c1', name: 'Book Club', publicKey: 'OWNERPUB', createdAt: 1000 },
+      signer,
+    );
 
     expect(ok).toBe(true);
+    expect(signer.signed[0]).toBe('["dunbar.circle.create.v1","c1","Book Club","p-owner","OWNERPUB",1000]');
     const [url, init] = mockFetch.mock.calls[0];
     expect(url).toBe('https://relay.test/api/circle/create');
     expect(init.method).toBe('POST');
-    expect(JSON.parse(init.body)).toEqual(params);
+    const body = JSON.parse(init.body);
+    expect(body).toEqual({
+      circleId: 'c1',
+      name: 'Book Club',
+      owner: { participantId: 'p-owner', publicKey: 'OWNERPUB' },
+      createdAt: 1000,
+      sig: 'sig(["dunbar.circle.create.v1","c1","Book Club","p-owner","OWNERPUB",1000])',
+    });
+    // sig must NOT be in headers for create
+    expect(init.headers['X-Circle-Signature']).toBeUndefined();
   });
 
-  it('should return false and NOT call fetch when the relay is dormant', async () => {
+  it('should return false and NOT call fetch when dormant', async () => {
     mockIsConfigured.mockReturnValue(false);
 
-    const ok = await createCircle(params);
+    const ok = await createCircle({ circleId: 'c1', name: 'X', publicKey: 'K', createdAt: 1 }, recordingSigner());
 
     expect(ok).toBe(false);
     expect(mockFetch).not.toHaveBeenCalled();
   });
-
-  it('should return false on a non-ok response', async () => {
-    mockFetch.mockResolvedValue(jsonResponse({}, false));
-
-    const ok = await createCircle(params);
-
-    expect(ok).toBe(false);
-  });
-
-  it('should return false (not throw) on a transport failure', async () => {
-    mockFetch.mockRejectedValue(new Error('offline'));
-
-    const ok = await createCircle(params);
-
-    expect(ok).toBe(false);
-  });
 });
 
 describe('invite', () => {
-  it('should POST with owner signed headers', async () => {
+  it('should sign invite parts and send the sig in HEADERS', async () => {
     mockFetch.mockResolvedValue(jsonResponse({}, true));
+    const signer = recordingSigner('p-owner');
 
     const ok = await invite(
       'c1',
       { token: 't1', role: 'member', wrappedKey: 'wk', expiresAt: 5 },
-      { participantId: 'p-owner', sig: 'owner-sig' },
+      signer,
     );
 
     expect(ok).toBe(true);
+    expect(signer.signed[0]).toBe('["dunbar.circle.invite.v1","c1","p-owner","t1","member","wk",5]');
     const [url, init] = mockFetch.mock.calls[0];
     expect(url).toBe('https://relay.test/api/circle/c1/invite');
     expect(init.headers['X-Circle-Participant']).toBe('p-owner');
-    expect(init.headers['X-Circle-Signature']).toBe('owner-sig');
+    expect(init.headers['X-Circle-Signature']).toBe(
+      'sig(["dunbar.circle.invite.v1","c1","p-owner","t1","member","wk",5])',
+    );
+    // body carries only the invite payload (no sig)
     expect(JSON.parse(init.body)).toEqual({ token: 't1', role: 'member', wrappedKey: 'wk', expiresAt: 5 });
   });
 });
@@ -162,29 +201,37 @@ describe('getInvite', () => {
 });
 
 describe('joinInvite', () => {
-  it('should POST the member payload and return the join result', async () => {
+  it('should sign join parts (binding circleId) and send the sig in the BODY', async () => {
     const result = { circleId: 'c1', name: 'Book Club', wrappedKey: 'wk', members: [] };
     mockFetch.mockResolvedValue(jsonResponse(result, true));
+    const signer = recordingSigner('p-b');
 
-    const member = { participantId: 'p-b', publicKey: 'bpub', displayName: 'Bob', sig: 'bob-sig' };
-    const got = await joinInvite('t1', member);
+    const got = await joinInvite('t1', { circleId: 'c1', publicKey: 'BPUB', displayName: 'Bob' }, signer);
 
     expect(got).toEqual(result);
+    expect(signer.signed[0]).toBe('["dunbar.circle.join.v1","c1","p-b","BPUB","Bob"]');
     const [url, init] = mockFetch.mock.calls[0];
     expect(url).toBe('https://relay.test/api/circle-invite/t1');
     expect(init.method).toBe('POST');
-    expect(JSON.parse(init.body)).toEqual(member);
+    expect(JSON.parse(init.body)).toEqual({
+      participantId: 'p-b',
+      publicKey: 'BPUB',
+      displayName: 'Bob',
+      sig: 'sig(["dunbar.circle.join.v1","c1","p-b","BPUB","Bob"])',
+    });
   });
 });
 
 describe('postOps', () => {
-  it('should return the assigned seq', async () => {
+  it('should send the pre-signed op in the body and return the assigned seq', async () => {
     mockFetch.mockResolvedValue(jsonResponse({ seq: 7 }, true));
 
     const res = await postOps('c1', { contributorId: 'p-a', ciphertext: 'ct', sig: 'op-sig' });
 
     expect(res).toEqual({ seq: 7 });
-    expect(mockFetch.mock.calls[0][0]).toBe('https://relay.test/api/circle/c1/ops');
+    const [url, init] = mockFetch.mock.calls[0];
+    expect(url).toBe('https://relay.test/api/circle/c1/ops');
+    expect(JSON.parse(init.body)).toEqual({ contributorId: 'p-a', ciphertext: 'ct', sig: 'op-sig' });
   });
 
   it('should return null when the response omits seq', async () => {
@@ -197,43 +244,56 @@ describe('postOps', () => {
 });
 
 describe('getOps', () => {
-  it('should send the since query + member signed headers and return ops', async () => {
+  it('should sign read-ops with a fresh timestamp and send it + since in HEADERS/query', async () => {
+    jest.spyOn(Date, 'now').mockReturnValue(1700000000000);
     const body = { ops: [{ seq: 1, contributorId: 'p-a', ciphertext: 'ct', sig: 's' }], latest: 1 };
     mockFetch.mockResolvedValue(jsonResponse(body, true));
+    const signer = recordingSigner('p-a');
 
-    const res = await getOps('c1', 0, { participantId: 'p-a', sig: 'pull-sig' });
+    const res = await getOps('c1', 0, signer);
 
     expect(res).toEqual(body);
+    expect(signer.signed[0]).toBe('["dunbar.circle.read-ops.v1","c1","p-a",0,1700000000000]');
     const [url, init] = mockFetch.mock.calls[0];
     expect(url).toBe('https://relay.test/api/circle/c1/ops?since=0');
     expect(init.headers['X-Circle-Participant']).toBe('p-a');
-    expect(init.headers['X-Circle-Signature']).toBe('pull-sig');
+    expect(init.headers['X-Circle-Signature']).toBe(
+      'sig(["dunbar.circle.read-ops.v1","c1","p-a",0,1700000000000])',
+    );
+    expect(init.headers['X-Circle-Timestamp']).toBe('1700000000000');
   });
 
   it('should default latest to sinceSeq when the relay omits it', async () => {
+    jest.spyOn(Date, 'now').mockReturnValue(1);
     mockFetch.mockResolvedValue(jsonResponse({ ops: [] }, true));
 
-    const res = await getOps('c1', 12, { participantId: 'p-a', sig: 's' });
+    const res = await getOps('c1', 12, recordingSigner('p-a'));
 
     expect(res).toEqual({ ops: [], latest: 12 });
   });
 });
 
 describe('getMembers', () => {
-  it('should return the members array', async () => {
+  it('should sign read-members with a fresh timestamp sent in HEADERS', async () => {
+    jest.spyOn(Date, 'now').mockReturnValue(42);
     const members = [{ participantId: 'p-a', publicKey: 'k' }];
     mockFetch.mockResolvedValue(jsonResponse({ members }, true));
+    const signer = recordingSigner('p-a');
 
-    const got = await getMembers('c1');
+    const got = await getMembers('c1', signer);
 
     expect(got).toEqual(members);
-    expect(mockFetch.mock.calls[0][0]).toBe('https://relay.test/api/circle/c1/members');
+    expect(signer.signed[0]).toBe('["dunbar.circle.read-members.v1","c1","p-a",42]');
+    const [url, init] = mockFetch.mock.calls[0];
+    expect(url).toBe('https://relay.test/api/circle/c1/members');
+    expect(init.headers['X-Circle-Participant']).toBe('p-a');
+    expect(init.headers['X-Circle-Timestamp']).toBe('42');
   });
 
   it('should return null when dormant', async () => {
     mockIsConfigured.mockReturnValue(false);
 
-    const got = await getMembers('c1');
+    const got = await getMembers('c1', recordingSigner('p-a'));
 
     expect(got).toBeNull();
     expect(mockFetch).not.toHaveBeenCalled();

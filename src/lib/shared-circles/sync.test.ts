@@ -58,6 +58,7 @@ import {
 
 const circleKey = new Uint8Array(32).fill(7);
 const circleKeyB64 = toBase64(circleKey);
+const circleId = 'circle-1';
 
 type TestIdentity = SigningIdentity & { publicKey: Uint8Array; member: RelayMember };
 
@@ -91,12 +92,13 @@ describe('buildContributionOp + verifyAndDecodeOp roundtrip', () => {
   it('should build an op that verifies and decrypts back to the original fields', () => {
     const alice = makeIdentity();
     const op = buildContributionOp(
+      circleId,
       { localContribId: 'l1', name: 'Grace Hopper', phone: '+16045551234', updatedAt: 100 },
       circleKey,
       alice,
     );
 
-    const result = verifyAndDecodeOp({ seq: 1, ...op }, circleKey, [alice.member]);
+    const result = verifyAndDecodeOp(circleId, { seq: 1, ...op }, circleKey, [alice.member]);
 
     expect(result.ok).toBe(true);
     if (result.ok) {
@@ -113,11 +115,12 @@ describe('buildContributionOp + verifyAndDecodeOp roundtrip', () => {
   it('should not leak the author-only local person id into the op payload', () => {
     const alice = makeIdentity();
     const op = buildContributionOp(
+      circleId,
       { localContribId: 'l1', name: 'Grace', updatedAt: 100 },
       circleKey,
       alice,
     );
-    const result = verifyAndDecodeOp({ seq: 1, ...op }, circleKey, [alice.member]);
+    const result = verifyAndDecodeOp(circleId, { seq: 1, ...op }, circleKey, [alice.member]);
 
     expect(result.ok).toBe(true);
     if (result.ok) {
@@ -128,12 +131,13 @@ describe('buildContributionOp + verifyAndDecodeOp roundtrip', () => {
   it('should carry a tombstone through the op', () => {
     const alice = makeIdentity();
     const op = buildContributionOp(
+      circleId,
       { localContribId: 'l1', name: 'Grace', updatedAt: 100, deleted: true },
       circleKey,
       alice,
     );
 
-    const result = verifyAndDecodeOp({ seq: 1, ...op }, circleKey, [alice.member]);
+    const result = verifyAndDecodeOp(circleId, { seq: 1, ...op }, circleKey, [alice.member]);
 
     expect(result.ok).toBe(true);
     if (result.ok) expect(result.decoded.payload.deleted).toBe(1);
@@ -143,9 +147,9 @@ describe('buildContributionOp + verifyAndDecodeOp roundtrip', () => {
 describe('verifyAndDecodeOp rejections', () => {
   it('should reject an op from an unknown member', () => {
     const alice = makeIdentity();
-    const op = buildContributionOp({ localContribId: 'l1', name: 'Grace', updatedAt: 1 }, circleKey, alice);
+    const op = buildContributionOp(circleId, { localContribId: 'l1', name: 'Grace', updatedAt: 1 }, circleKey, alice);
 
-    const result = verifyAndDecodeOp({ seq: 1, ...op }, circleKey, []);
+    const result = verifyAndDecodeOp(circleId, { seq: 1, ...op }, circleKey, []);
 
     expect(result).toEqual({ ok: false, reason: 'unknown-member' });
   });
@@ -154,10 +158,10 @@ describe('verifyAndDecodeOp rejections', () => {
     const alice = makeIdentity();
     const bob = makeIdentity();
     // Alice signs, but the op claims to be from Bob (verified against Bob's key).
-    const op = buildContributionOp({ localContribId: 'l1', name: 'Grace', updatedAt: 1 }, circleKey, alice);
+    const op = buildContributionOp(circleId, { localContribId: 'l1', name: 'Grace', updatedAt: 1 }, circleKey, alice);
     const forged: RelayOp = { seq: 1, ...op, contributorId: bob.participantId };
 
-    const result = verifyAndDecodeOp(forged, circleKey, [bob.member]);
+    const result = verifyAndDecodeOp(circleId, forged, circleKey, [bob.member]);
 
     expect(result).toEqual({ ok: false, reason: 'bad-signature' });
   });
@@ -176,20 +180,25 @@ describe('verifyAndDecodeOp rejections', () => {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { encryptPayload, signMessage } = require('@/lib/shared-circles/crypto');
     const ciphertext = encryptPayload(payload, circleKey) as string;
-    const sig = signMessage(ciphertext, bob.secretKey) as string;
+    // Bob signs the CORRECT op parts (binding his own contributorId + circleId),
+    // so the signature is valid — the rejection is purely the ownership check.
+    const sig = signMessage(
+      relay.canonicalOp({ circleId, contributorId: bob.participantId, ciphertext }),
+      bob.secretKey,
+    ) as string;
     const op: RelayOp = { seq: 1, contributorId: bob.participantId, ciphertext, sig };
 
-    const result = verifyAndDecodeOp(op, circleKey, [bob.member]);
+    const result = verifyAndDecodeOp(circleId, op, circleKey, [bob.member]);
 
     expect(result).toEqual({ ok: false, reason: 'contributor-mismatch' });
   });
 
   it('should reject an op that cannot be decrypted with the circle key', () => {
     const alice = makeIdentity();
-    const op = buildContributionOp({ localContribId: 'l1', name: 'Grace', updatedAt: 1 }, circleKey, alice);
+    const op = buildContributionOp(circleId, { localContribId: 'l1', name: 'Grace', updatedAt: 1 }, circleKey, alice);
     const wrongKey = new Uint8Array(32).fill(9);
 
-    const result = verifyAndDecodeOp({ seq: 1, ...op }, wrongKey, [alice.member]);
+    const result = verifyAndDecodeOp(circleId, { seq: 1, ...op }, wrongKey, [alice.member]);
 
     expect(result).toEqual({ ok: false, reason: 'undecryptable' });
   });
@@ -262,6 +271,7 @@ describe('pullAndApply orchestrator', () => {
   it('should verify, decrypt, apply valid ops and advance the cursor', async () => {
     const alice = makeIdentity();
     const op = buildContributionOp(
+      circleId,
       { localContribId: 'l1', name: 'Grace', updatedAt: 100 },
       circleKey,
       alice,
@@ -291,7 +301,7 @@ describe('pullAndApply orchestrator', () => {
   it('should skip a forged op but still advance the cursor past it', async () => {
     const alice = makeIdentity();
     const bob = makeIdentity();
-    const op = buildContributionOp({ localContribId: 'l1', name: 'X', updatedAt: 1 }, circleKey, alice);
+    const op = buildContributionOp(circleId, { localContribId: 'l1', name: 'X', updatedAt: 1 }, circleKey, alice);
     const forged: RelayOp = { seq: 1, ...op, contributorId: bob.participantId };
 
     mockStore.getSharedCircle.mockResolvedValue({ id: 'circle-1', circleKey: circleKeyB64, myRole: 'member' });
