@@ -504,6 +504,47 @@ describe('CirclesBoard (web)', () => {
     expect(onMessageCircle).toHaveBeenCalledWith('inner');
   });
 
+  it('should suppress the pointer-open focus ring on the rhythm + Message all triggers while keeping them keyboard-activatable', () => {
+    // Both header triggers open an Esc-dismissable overlay (the web Popover /
+    // SidePanel) that does NOT move focus, so a mouse open → Esc-close would
+    // otherwise leave the still-focused trigger painting Chromium's
+    // `:focus-visible` ring. Preventing the mousedown default stops the button
+    // from taking focus on a POINTER press (the click — and thus the overlay —
+    // still fires), so no stray ring is left behind, while Tab/Enter keyboard
+    // access is untouched.
+    const onOpenRhythm = jest.fn();
+    const onMessageCircle = jest.fn();
+    const tree = renderWeb(makeProps({ onOpenRhythm, onMessageCircle }));
+
+    const rhythm = byAria(tree, 'Change reach-out rhythm for Inner')[0];
+    const messageAll = byAria(tree, 'Message everyone in Inner')[0];
+    const rhythmMouseDown = fakeDragEvent();
+    const messageMouseDown = fakeDragEvent();
+
+    act(() => {
+      rhythm.props.onMouseDown(rhythmMouseDown);
+    });
+    act(() => {
+      messageAll.props.onMouseDown(messageMouseDown);
+    });
+
+    // A pointer press on either trigger is prevented from focusing the button
+    // (so the Esc-close ring never appears)…
+    expect(rhythmMouseDown.preventDefault).toHaveBeenCalledTimes(1);
+    expect(messageMouseDown.preventDefault).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      rhythm.props.onClick(fakeDragEvent());
+    });
+    act(() => {
+      messageAll.props.onClick(fakeDragEvent());
+    });
+
+    // …yet the click still opens each overlay, so the interaction is unbroken.
+    expect(onOpenRhythm).toHaveBeenCalledWith('inner');
+    expect(onMessageCircle).toHaveBeenCalledWith('inner');
+  });
+
   it('should render Message all as a quiet muted-text button, not a filled pill', () => {
     const tree = renderWeb(makeProps());
 
