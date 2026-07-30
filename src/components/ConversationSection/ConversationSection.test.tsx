@@ -12,10 +12,12 @@ jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
 import {
   buildConversationRows,
   ConversationSection,
+  conversationDeepLinkUrl,
   conversationScrollbarCss,
   CONVERSATION_SCROLL_ID,
   dayHeaderLabel,
   formatMessageTime,
+  formatReactionText,
   sourceAppUrl,
 } from './ConversationSection';
 
@@ -125,6 +127,66 @@ describe('ConversationSection pure helpers', () => {
 
     expect(whatsapp).toBe('whatsapp://');
     expect(messages).toBe('imessage://');
+  });
+
+  it('should map each iMessage tapback verb to its emoji, keeping the quoted context', () => {
+    const loved = formatReactionText('Loved “Will call you right back”');
+    const liked = formatReactionText('Liked “Will call you right back ”');
+    const disliked = formatReactionText('Disliked “nope”');
+    const laughed = formatReactionText('Laughed at “so funny”');
+    const emphasized = formatReactionText('Emphasized “important”');
+    const questioned = formatReactionText('Questioned “really?”');
+
+    expect(loved).toEqual({ emoji: '❤️', quoted: 'Will call you right back' });
+    expect(liked).toEqual({ emoji: '👍', quoted: 'Will call you right back' });
+    expect(disliked).toEqual({ emoji: '👎', quoted: 'nope' });
+    expect(laughed).toEqual({ emoji: '😂', quoted: 'so funny' });
+    expect(emphasized).toEqual({ emoji: '‼️', quoted: 'important' });
+    expect(questioned).toEqual({ emoji: '❓', quoted: 'really?' });
+  });
+
+  it('should parse straight-quote tapbacks and custom emoji reactions', () => {
+    const straight = formatReactionText('Liked "dinner at 7"');
+    const custom = formatReactionText('Reacted 🎉 to “we got it!”');
+
+    expect(straight).toEqual({ emoji: '👍', quoted: 'dinner at 7' });
+    expect(custom).toEqual({ emoji: '🎉', quoted: 'we got it!' });
+  });
+
+  it('should surface a removed tapback as its mapped emoji', () => {
+    const removedLike = formatReactionText('Removed a like from “see you soon”');
+    const removedHeart = formatReactionText('Removed a heart from “miss you”');
+    const removedExclaim = formatReactionText('Removed an exclamation from “wow”');
+
+    expect(removedLike).toEqual({ emoji: '👍', quoted: 'see you soon' });
+    expect(removedHeart).toEqual({ emoji: '❤️', quoted: 'miss you' });
+    expect(removedExclaim).toEqual({ emoji: '‼️', quoted: 'wow' });
+  });
+
+  it('should NOT misdetect a normal message that merely mentions a reaction verb', () => {
+    const mentionsLiked = formatReactionText('I really Liked that movie');
+    const noQuote = formatReactionText('Loved it');
+    const plain = formatReactionText('Will call you right back');
+    const reactedNoQuote = formatReactionText('Reacted well to the news');
+
+    expect(mentionsLiked).toBeNull();
+    expect(noQuote).toBeNull();
+    expect(plain).toBeNull();
+    expect(reactedNoQuote).toBeNull();
+  });
+
+  it('should deep-link a 1:1 row to the person conversation, else fall back to null', () => {
+    const messages = conversationDeepLinkUrl('messages', '+1 (555) 123-4567');
+    const messagesEmail = conversationDeepLinkUrl('messages', 'ada@example.com');
+    const whatsapp = conversationDeepLinkUrl('whatsapp', '+1 (555) 123-4567');
+    const whatsappEmail = conversationDeepLinkUrl('whatsapp', 'ada@example.com');
+    const blank = conversationDeepLinkUrl('messages', '   ');
+
+    expect(messages).toBe('imessage:+1 (555) 123-4567');
+    expect(messagesEmail).toBe('imessage:ada@example.com');
+    expect(whatsapp).toBe('whatsapp://send?phone=15551234567');
+    expect(whatsappEmail).toBeNull();
+    expect(blank).toBeNull();
   });
 
   it('should build themed-scrollbar CSS scoped to the conversation scroll id, following the palette', () => {
@@ -303,17 +365,71 @@ describe('ConversationSection', () => {
     expect(Linking.openURL).toHaveBeenCalledWith('imessage://');
   });
 
-  it('should not turn a 1:1 row into a link', async () => {
+  it('should deep-link a 1:1 Messages row to the person conversation via their handle', async () => {
     const fetchThread = jest.fn(async () =>
-      makeResult({ items: [item({ id: 'messages:50', text: 'just the two of us' })] }),
+      makeResult({ items: [item({ id: 'messages:50', source: 'messages', text: 'just the two of us' })] }),
+    );
+    const tree = await renderAsync(
+      <ConversationSection personId="p1" personName="Ada" handle="+15551234567" fetchThread={fetchThread} />,
+    );
+
+    const link = linkRows(tree)[0];
+    act(() => link.props.onPress());
+
+    expect(link.props.accessibilityLabel).toBe('Open conversation in Messages');
+    expect(Linking.openURL).toHaveBeenCalledWith('imessage:+15551234567');
+  });
+
+  it('should deep-link a 1:1 WhatsApp row to the person chat via their phone', async () => {
+    const fetchThread = jest.fn(async () =>
+      makeResult({
+        items: [item({ id: 'whatsapp:60', source: 'whatsapp', text: 'just the two of us' })],
+      }),
+    );
+    const tree = await renderAsync(
+      <ConversationSection personId="p1" personName="Ada" handle="+1 (555) 123-4567" fetchThread={fetchThread} />,
+    );
+
+    const link = linkRows(tree)[0];
+    act(() => link.props.onPress());
+
+    expect(link.props.accessibilityLabel).toBe('Open conversation in WhatsApp');
+    expect(Linking.openURL).toHaveBeenCalledWith('whatsapp://send?phone=15551234567');
+  });
+
+  it('should fall back to opening the app for a 1:1 row when no usable handle is present', async () => {
+    const fetchThread = jest.fn(async () =>
+      makeResult({ items: [item({ id: 'messages:70', source: 'messages', text: 'just the two of us' })] }),
     );
     const tree = await renderAsync(
       <ConversationSection personId="p1" personName="Ada" fetchThread={fetchThread} />,
     );
 
-    const links = linkRows(tree);
+    const link = linkRows(tree)[0];
+    act(() => link.props.onPress());
 
-    expect(links).toHaveLength(0);
+    expect(link.props.accessibilityLabel).toBe('Open in Messages');
+    expect(Linking.openURL).toHaveBeenCalledWith('imessage://');
+  });
+
+  it('should render an iMessage tapback as its emoji with a natural a11y label', async () => {
+    const fetchThread = jest.fn(async () =>
+      makeResult({
+        items: [item({ id: 'messages:80', text: 'Liked “Will call you right back ”' })],
+      }),
+    );
+    const tree = await renderAsync(
+      <ConversationSection personId="p1" personName="Ada" fetchThread={fetchThread} />,
+    );
+
+    const labels = bubbleLabels(tree);
+
+    // The raw reaction sentence is replaced by the emoji + muted quoted context in the bubble…
+    expect(hasText(tree, '👍')).toBe(true);
+    expect(hasText(tree, '“Will call you right back”')).toBe(true);
+    expect(hasText(tree, 'Liked “Will call you right back')).toBe(false);
+    // …and the accessibility label reads naturally rather than echoing the verbose sentence.
+    expect(labels[0]).toBe('Messages message: Reacted 👍 to: Will call you right back');
   });
 
   it('should show an empty state when the person has no conversation', async () => {
