@@ -9,6 +9,7 @@ import {
   useState,
 } from 'react';
 
+import { BellIcon } from '@/components/BellIcon';
 import type { CircleKey } from '@/constants/theme';
 import { deleteCircle, renameCircle } from '@/data/repository';
 import type { Person } from '@/data/types';
@@ -24,7 +25,7 @@ import {
 } from '@/lib/circle-column-groups';
 import { sortDirectionArrow } from '@/lib/circle-member-sort';
 import { INTAKE_CIRCLE_KEY, overdueCardTint } from '@/lib/circles';
-import { CADENCE_NOTIFICATION_GLYPH, cadenceDaysLabel, relativeDayLabel } from '@/lib/format';
+import { cadenceDaysLabel, relativeDayLabel } from '@/lib/format';
 import type { MessageHit } from '@/lib/messages-bridge';
 import {
   searchMessages as defaultSearchMessages,
@@ -1209,9 +1210,15 @@ export function CirclesBoard({
                             onMouseDown={preventPointerFocus}
                             onClick={() => onOpenRhythm(key)}
                             style={quietHeaderButtonStyle(c)}>
-                            {days > 0
-                              ? `${CADENCE_NOTIFICATION_GLYPH} ${cadenceDaysLabel(days)}`
-                              : 'No Rhythm'}
+                            {days > 0 ? (
+                              <span
+                                style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                                <BellIcon size={13} color={c.muted} />
+                                {cadenceDaysLabel(days)}
+                              </span>
+                            ) : (
+                              'No Rhythm'
+                            )}
                           </button>
                           {total > 0 ? (
                             <button

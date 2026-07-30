@@ -34,6 +34,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AlphabetIndexBar } from '@/components/AlphabetIndexBar';
 import { Avatar } from '@/components/Avatar';
+import { BellIcon } from '@/components/BellIcon';
 import { CirclesBoard } from '@/components/CirclesBoard';
 import { CirclesTour } from '@/components/CirclesTour';
 import { ContactSelectionBar } from '@/components/ContactSelectionBar';
@@ -90,7 +91,7 @@ import {
 } from '@/lib/circle-member-sort';
 import { CIRCLES_TOUR_FLAG_KEY, shouldRunCirclesTour } from '@/lib/circles-tour';
 import type { MessageHit } from '@/lib/messages-bridge';
-import { CADENCE_NOTIFICATION_GLYPH, cadenceDaysLabel, relativeDayLabel } from '@/lib/format';
+import { cadenceDaysLabel, relativeDayLabel } from '@/lib/format';
 import { isPersonOverdue } from '@/lib/rhythm';
 import {
   CONNECTORS,
@@ -1420,11 +1421,14 @@ export default function Circles() {
                 : `Change reach-out rhythm for ${activeLabel}`
             }
             style={styles.pageCadenceBtn}>
-            <Muted style={styles.pageCadence}>
-              {(cadenceDays[activeKey] ?? 0) > 0
-                ? `${CADENCE_NOTIFICATION_GLYPH} ${cadenceDaysLabel(cadenceDays[activeKey])}`
-                : 'No Rhythm'}
-            </Muted>
+            {(cadenceDays[activeKey] ?? 0) > 0 ? (
+              <View style={styles.pageCadenceRow}>
+                <BellIcon size={13} color={c.accent} />
+                <Muted style={styles.pageCadence}>{cadenceDaysLabel(cadenceDays[activeKey])}</Muted>
+              </View>
+            ) : (
+              <Muted style={styles.pageCadence}>No Rhythm</Muted>
+            )}
           </Pressable>
           {(counts[activeKey] ?? 0) > 0 ? (
             <Pressable
@@ -2694,6 +2698,11 @@ const makeStyles = (c: Palette) =>
       // the row is identically 30px tall in both states (centred by the row's
       // alignItems).
       paddingVertical: 6,
+    },
+    pageCadenceRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
     },
     pageCadence: {
       color: c.accent,

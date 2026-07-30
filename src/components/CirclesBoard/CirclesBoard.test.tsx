@@ -127,6 +127,17 @@ const byAria = (tree: TestRenderer.ReactTestRenderer, label: string): ReactTestI
 const byText = (tree: TestRenderer.ReactTestRenderer, text: string): ReactTestInstance[] =>
   tree.root.findAll((n) => typeof n.props?.children === 'string' && n.props.children === text);
 
+/** All rendered react-native-svg <Path> instances within a subtree (the bell). */
+const svgPaths = (node: ReactTestInstance): ReactTestInstance[] =>
+  node.findAll((n) => typeof n.type !== 'string' && n.props?.d !== undefined);
+
+/** The string children of the inline label <span> inside a subtree. */
+const spanText = (node: ReactTestInstance): string[] => {
+  const span = node.find((n) => n.type === 'span');
+  const kids = Array.isArray(span.props.children) ? span.props.children : [span.props.children];
+  return kids.filter((k): k is string => typeof k === 'string');
+};
+
 /** Props for a completely empty board (every circle bucket empty → sample demo). */
 const emptyBoardProps = (overrides: Partial<CirclesBoardProps> = {}): CirclesBoardProps =>
   makeProps({
@@ -503,12 +514,19 @@ describe('CirclesBoard (web)', () => {
     const messageAll = byAria(tree, 'Message everyone in Inner')[0];
     const monthlyRhythm = byAria(tree, 'Change reach-out rhythm for Close, currently every 30 days')[0];
 
-    // Rhythm control shows the circle's cadence as a notification glyph + the
-    // interval normalized to days (Inner = 7d → "🔔 7 days"), never "Weekly".
-    expect(rhythm.props.children).toBe('🔔 7 days');
+    // Rhythm control shows the circle's cadence as a themed vector bell (a
+    // react-native-svg <Path>, tinted to the label's text color) followed by the
+    // interval normalized to days (Inner = 7d → bell + "7 days"), never "Weekly".
+    const innerBell = svgPaths(rhythm);
+    const innerLabel = spanText(rhythm);
+    expect(innerBell.length).toBeGreaterThan(0);
+    expect(innerLabel).toContain('7 days');
     // A conceptually "monthly" circle (Close = 30d) reads uniformly as days too,
     // never "Monthly".
-    expect(monthlyRhythm.props.children).toBe('🔔 30 days');
+    const monthlyBell = svgPaths(monthlyRhythm);
+    const monthlyLabel = spanText(monthlyRhythm);
+    expect(monthlyBell.length).toBeGreaterThan(0);
+    expect(monthlyLabel).toContain('30 days');
     expect(messageAll).toBeDefined();
 
     act(() => {
@@ -729,7 +747,10 @@ describe('CirclesBoard (web)', () => {
     const rhythm = byAria(tree, 'Change reach-out rhythm for Network')[0];
     const messageAll = byAria(tree, 'Message everyone in Network');
 
+    // No-rhythm reads as plain text with no bell (the bell only prefixes an
+    // actual cadence interval).
     expect(rhythm.props.children).toBe('No Rhythm');
+    expect(svgPaths(rhythm)).toHaveLength(0);
     expect(messageAll).toHaveLength(0);
   });
 

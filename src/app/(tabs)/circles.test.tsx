@@ -19,9 +19,13 @@ let mockPeople: Person[] = [];
 // the existing assertions (which don't search on family); a family-search test
 // below sets it explicitly.
 let mockRelationships: RelationshipRow[] = [];
+// Per-circle reach-out cadence in days. Empty by default so the header reads
+// "No Rhythm" for the existing layout assertions; a bell + "N days" test below
+// sets it explicitly.
+let mockCadenceDays: Record<string, number> = {};
 jest.mock('@/hooks/use-dunbar-data', () => ({
   usePeople: () => mockPeople,
-  useCadenceDays: () => ({}),
+  useCadenceDays: () => mockCadenceDays,
   useAllRelationships: () => mockRelationships,
 }));
 
@@ -344,6 +348,47 @@ describe('Circles cadence row height', () => {
     // the optional "Message all" button, so an empty circle's row doesn't collapse
     // and shift the cadence + search block up.
     expect(flat.paddingVertical).toBeGreaterThan(0);
+  });
+});
+
+// The cadence bell is a themed react-native-svg <Path> (no icon library), tinted
+// to the label's text color. Find any rendered path within a subtree.
+const svgPaths = (node: ReactTestInstance): ReactTestInstance[] =>
+  node.findAll((n) => typeof n.type !== 'string' && n.props?.d !== undefined);
+
+describe('Circles cadence bell', () => {
+  afterEach(() => {
+    mockPeople = [];
+    mockSettings = {};
+    mockCadenceDays = {};
+  });
+
+  it('should render a themed bell icon next to the normalized "N days" cadence label', () => {
+    // A stored 14-day rhythm on the active circle: the header reads a vector bell
+    // (not the old emoji) + "14 days", never "No Rhythm".
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
+    mockCadenceDays = { inner: 14, close: 14, friends: 14, acquaintances: 14, network: 14 };
+
+    const tree = render();
+    const [cadenceBtn] = cadenceButtons(tree);
+    const bell = svgPaths(cadenceBtn);
+    const label = tree.root.findAll((n) => n.props.children === '14 days');
+
+    expect(bell.length).toBeGreaterThan(0);
+    expect(label.length).toBeGreaterThan(0);
+  });
+
+  it('should show "No Rhythm" with no bell when the active circle has no cadence', () => {
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
+    mockCadenceDays = {};
+
+    const tree = render();
+    const [cadenceBtn] = cadenceButtons(tree);
+    const bell = svgPaths(cadenceBtn);
+    const label = tree.root.findAll((n) => n.props.children === 'No Rhythm');
+
+    expect(bell).toHaveLength(0);
+    expect(label.length).toBeGreaterThan(0);
   });
 });
 
