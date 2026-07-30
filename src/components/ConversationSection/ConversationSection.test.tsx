@@ -1,6 +1,8 @@
 /// <reference types="jest" />
+import { Linking } from 'react-native';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
+import { DarkColors, LightColors } from '@/constants/theme';
 import type { MessagesThreadResult, ThreadItem } from '@/lib/messages-bridge';
 
 // The theme hook reaches through to the SQLite-backed db (via data/circles → data/db), which has no
@@ -10,8 +12,11 @@ jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
 import {
   buildConversationRows,
   ConversationSection,
+  conversationScrollbarCss,
+  CONVERSATION_SCROLL_ID,
   dayHeaderLabel,
   formatMessageTime,
+  sourceAppUrl,
 } from './ConversationSection';
 
 // A minimal thread item factory.
@@ -66,6 +71,12 @@ const bubbleLabels = (tree: TestRenderer.ReactTestRenderer): string[] =>
 const focusedBubbles = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
   tree.root.findAll((n) => typeof n.type === 'string' && n.props.accessibilityState?.selected === true);
 
+// The pressable "link" rows (group rows only), identified by their link a11y role + press handler.
+const linkRows = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
+  tree.root.findAll(
+    (n) => n.props.accessibilityRole === 'link' && typeof n.props.onPress === 'function',
+  );
+
 describe('ConversationSection pure helpers', () => {
   it('should label day separators as Today / Yesterday / a date', () => {
     const now = new Date('2026-03-14T20:00:00Z').getTime();
@@ -107,9 +118,34 @@ describe('ConversationSection pure helpers', () => {
 
     expect(label).toMatch(/\d/); // locale-dependent, but always carries a numeric time
   });
+
+  it('should map each source to its app-open URL scheme', () => {
+    const whatsapp = sourceAppUrl('whatsapp');
+    const messages = sourceAppUrl('messages');
+
+    expect(whatsapp).toBe('whatsapp://');
+    expect(messages).toBe('imessage://');
+  });
+
+  it('should build themed-scrollbar CSS scoped to the conversation scroll id, following the palette', () => {
+    const darkCss = conversationScrollbarCss(DarkColors);
+    const lightCss = conversationScrollbarCss(LightColors);
+
+    // Scoped by id, both layers present (standard scrollbar-color + WebKit pseudo-elements).
+    expect(darkCss).toContain(`#${CONVERSATION_SCROLL_ID}::-webkit-scrollbar`);
+    expect(darkCss).toContain('scrollbar-width: thin');
+    // Token-driven, so the thumb color follows the active light/dark palette.
+    expect(darkCss).toContain(`scrollbar-color: ${DarkColors.borderStrong} transparent`);
+    expect(lightCss).toContain(`scrollbar-color: ${LightColors.borderStrong} transparent`);
+  });
 });
 
 describe('ConversationSection', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined as never);
+  });
+
   it('should render merged Messages + WhatsApp items in date order with per-source badges', async () => {
     const fetchThread = jest.fn(async () =>
       makeResult({
@@ -211,6 +247,73 @@ describe('ConversationSection', () => {
     expect(labels[1]).toBe('Messages group Weekend Trip message from Bob: who is driving?');
     // The sender · group header is visible in the rendered row.
     expect(hasText(tree, 'Bob · Weekend Trip')).toBe(true);
+  });
+
+  it('should open the source app when a WhatsApp group row is pressed', async () => {
+    const fetchThread = jest.fn(async () =>
+      makeResult({
+        items: [
+          item({
+            id: 'whatsapp:30',
+            source: 'whatsapp',
+            text: 'who is driving?',
+            isGroup: true,
+            chatId: 200,
+            chatName: 'Weekend Trip',
+            senderName: 'Bob',
+          }),
+        ],
+      }),
+    );
+    const tree = await renderAsync(
+      <ConversationSection personId="p1" personName="Ada" fetchThread={fetchThread} />,
+    );
+
+    const link = linkRows(tree)[0];
+    act(() => link.props.onPress());
+
+    expect(link.props.accessibilityLabel).toBe('Open in WhatsApp');
+    expect(Linking.openURL).toHaveBeenCalledWith('whatsapp://');
+  });
+
+  it('should open Messages when a Messages group row is pressed', async () => {
+    const fetchThread = jest.fn(async () =>
+      makeResult({
+        items: [
+          item({
+            id: 'messages:40',
+            source: 'messages',
+            text: 'dinner tonight?',
+            isGroup: true,
+            chatId: 300,
+            chatName: 'Book Club',
+            senderName: 'Cara',
+          }),
+        ],
+      }),
+    );
+    const tree = await renderAsync(
+      <ConversationSection personId="p1" personName="Ada" fetchThread={fetchThread} />,
+    );
+
+    const link = linkRows(tree)[0];
+    act(() => link.props.onPress());
+
+    expect(link.props.accessibilityLabel).toBe('Open in Messages');
+    expect(Linking.openURL).toHaveBeenCalledWith('imessage://');
+  });
+
+  it('should not turn a 1:1 row into a link', async () => {
+    const fetchThread = jest.fn(async () =>
+      makeResult({ items: [item({ id: 'messages:50', text: 'just the two of us' })] }),
+    );
+    const tree = await renderAsync(
+      <ConversationSection personId="p1" personName="Ada" fetchThread={fetchThread} />,
+    );
+
+    const links = linkRows(tree);
+
+    expect(links).toHaveLength(0);
   });
 
   it('should show an empty state when the person has no conversation', async () => {
