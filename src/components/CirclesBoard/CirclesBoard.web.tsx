@@ -98,6 +98,28 @@ export const reachOutFrequencyLabel = (label: string): string =>
   `Reach-out frequency for ${label}`;
 
 /**
+ * PURE: the human copy for a circle's SHARED-with indicator, given the display
+ * names of the OTHER members (the local user is already excluded upstream).
+ *  - nobody yet  → "Shared · waiting for others to join"
+ *  - one member  → "Shared with Ada"
+ *  - two members → "Shared with Ada & Kai"
+ *  - 3+ members  → "Shared with Ada, Kai & 2 others"
+ * Blank/whitespace names are ignored. Exported as the board's test/query hook.
+ */
+export function sharedWithText(withNames: readonly string[]): string {
+  const names = withNames.map((n) => n.trim()).filter((n) => n.length > 0);
+  if (names.length === 0) return 'Shared · waiting for others to join';
+  if (names.length === 1) return `Shared with ${names[0]}`;
+  if (names.length === 2) return `Shared with ${names[0]} & ${names[1]}`;
+  const rest = names.length - 2;
+  return `Shared with ${names[0]}, ${names[1]} & ${rest} ${rest === 1 ? 'other' : 'others'}`;
+}
+
+/** Accessible label + test/query hook for a circle's "Shared with …" indicator. */
+export const sharedIndicatorLabel = (label: string, withNames: readonly string[]): string =>
+  `${label} circle — ${sharedWithText(withNames)}`;
+
+/**
  * Synthetic drag id for the empty-board SAMPLE card. It is deliberately NOT a
  * real person id — the `sample` flag on the in-flight `DragInfo` is what routes
  * its drop to a purely-visual, NON-persistent settle (never `onMove`).
@@ -166,6 +188,8 @@ export function CirclesBoard({
   onOpenRhythm,
   onMessageCircle,
   onShare,
+  sharedByCircle,
+  onOpenSharedCircle,
   onNewContact,
   onNewCircle,
   onAddContacts,
@@ -1362,6 +1386,60 @@ export function CirclesBoard({
                           />
                         ) : null}
                       </div>
+                      {/* Shared-circle indicator — shown only when THIS local circle
+                          has been shared into a pooled shared circle. Names the other
+                          member(s) so the user can see at a glance that the column is
+                          shared and WITH WHOM. Tapping opens the pooled detail view.
+                          Never rendered for the intake inbox or unshared circles. */}
+                      {!isIntake && sharedByCircle?.[key] ? (
+                        (() => {
+                          const shared = sharedByCircle[key];
+                          const text = sharedWithText(shared.withNames);
+                          const a11y = sharedIndicatorLabel(label, shared.withNames);
+                          const interactive = !!onOpenSharedCircle;
+                          return (
+                            <button
+                              type="button"
+                              aria-label={a11y}
+                              title={text}
+                              disabled={!interactive}
+                              onMouseDown={preventPointerFocus}
+                              onClick={
+                                interactive
+                                  ? () => onOpenSharedCircle(shared.sharedCircleId)
+                                  : undefined
+                              }
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 5,
+                                alignSelf: 'flex-start',
+                                maxWidth: '100%',
+                                padding: '2px 8px',
+                                borderRadius: 999,
+                                border: `1px solid ${color}`,
+                                background: 'transparent',
+                                color,
+                                fontSize: 11,
+                                fontWeight: 700,
+                                cursor: interactive ? 'pointer' : 'default',
+                              }}>
+                              <span
+                                aria-hidden="true"
+                                style={{ width: 6, height: 6, borderRadius: 3, background: color }}
+                              />
+                              <span
+                                style={{
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap',
+                                }}>
+                                {text}
+                              </span>
+                            </button>
+                          );
+                        })()
+                      ) : null}
                       {/* Row 2 — reach-out RHYTHM + "Message all", BELOW the name.
                           Real circles only (the intake inbox has neither). Same
                           handlers/props as before; only their placement moved. */}

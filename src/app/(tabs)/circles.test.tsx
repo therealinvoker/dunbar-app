@@ -35,6 +35,9 @@ jest.mock('@/hooks/use-dunbar-data', () => ({
 let mockSettings: Record<string, string | undefined> = {};
 jest.mock('@/data/repository', () => ({
   getSettingSync: (key: string) => mockSettings[key],
+  // Async settings read used by the shared-circle indicator hook — resolve from
+  // the same key-aware map (undefined ⇒ the circle isn't shared ⇒ no indicator).
+  getSetting: (key: string) => Promise.resolve(mockSettings[key]),
   setSetting: jest.fn(),
   // Resolve to an undo fn (its real shape) so the deferred delete-commit timer's
   // `.then((undo) => …)` never throws if it fires during a longer test run.
@@ -48,6 +51,17 @@ jest.mock('@/data/repository', () => ({
 // The theme + repository reach through to the SQLite-backed db, which has no
 // native binding under Jest. Stub it to the no-db path.
 jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
+
+// The shared-circle indicator hook reaches into the shared-circles roster + the
+// device identity. Neither is exercised by these tests (no circle is mapped as
+// shared), so stub them to inert resolutions that keep the hook's async load
+// from touching the (absent) db / native crypto.
+jest.mock('@/data/shared-circles', () => ({
+  listSharedCircleMembers: () => Promise.resolve([]),
+}));
+jest.mock('@/lib/shared-circles/crypto', () => ({
+  getOrCreateParticipantIdentity: () => Promise.resolve(null),
+}));
 
 // Make the intake ("New Friends") circle part of the live registry so the
 // screen can surface it as a page (the no-db fallback otherwise omits it, as it

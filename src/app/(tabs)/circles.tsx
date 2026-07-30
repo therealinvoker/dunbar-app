@@ -64,6 +64,9 @@ import {
 import { useAllRelationships, useCadenceDays, usePeople } from '@/hooks/use-dunbar-data';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useSelfPersonId } from '@/hooks/use-self-person';
+import { useSharedCircleIndicators } from '@/hooks/use-shared-circle-indicators';
+import { useUserDisplayName } from '@/hooks/use-user-display-name';
+import { useUserProfile } from '@/hooks/use-user-profile';
 import {
   useCircleColors,
   useCircleMap,
@@ -94,6 +97,7 @@ import { CIRCLES_TOUR_FLAG_KEY, shouldRunCirclesTour } from '@/lib/circles-tour'
 import { isSharedCircleRelayConfigured } from '@/lib/config';
 import type { MessageHit } from '@/lib/messages-bridge';
 import { cadenceDaysLabel, relativeDayLabel } from '@/lib/format';
+import { buildSelfProfilePerson, SELF_PROFILE_PERSON_ID } from '@/lib/self-profile-person';
 import { isPersonOverdue } from '@/lib/rhythm';
 import {
   CONNECTORS,
@@ -254,10 +258,28 @@ export default function Circles() {
   // shows its "Set up your card" state instead. Web-only: the native swipe pager
   // never renders the board, so this is unused there.
   const selfPersonId = useSelfPersonId();
-  const selfPerson = useMemo(
-    () => (selfPersonId ? (people.find((p) => p.id === selfPersonId) ?? null) : null),
-    [people, selfPersonId],
-  );
+  // The user's own profile (display name + photo) configured in Settings ▸
+  // Profile. This is DISTINCT from a designated self-person row: a user can have
+  // a full profile without ever having pinned one of their imported contacts as
+  // "themselves". When that's the case we still want the "You" card to show
+  // their real profile instead of a "Set up your card" prompt.
+  const { name: userProfileName } = useUserDisplayName();
+  const { profile: userProfile } = useUserProfile();
+  const selfPerson = useMemo(() => {
+    // Prefer an explicitly designated self-person row — tapping it opens their
+    // real `/person/[id]` detail, exactly as before.
+    const designated = selfPersonId ? (people.find((p) => p.id === selfPersonId) ?? null) : null;
+    if (designated) return designated;
+    // Fall back to a synthetic person built from the user's own profile so the
+    // "You" card reflects a configured profile (name/photo). Returns null only
+    // when there is genuinely nothing set up yet (→ "Set up your card").
+    return buildSelfProfilePerson({
+      displayName: userProfileName,
+      image: userProfile.image,
+      phone: userProfile.phone,
+      email: userProfile.email,
+    });
+  }, [people, selfPersonId, userProfileName, userProfile.image, userProfile.phone, userProfile.email]);
   // EVERY family/relationship row across all people, loaded ONCE (reactive to DB
   // changes) so friend-search can fold family names + relationship labels into
   // the match without a per-keystroke / per-person query. Grouped by person id
@@ -586,6 +608,12 @@ export default function Circles() {
   const ORDER = useMemo(() => visibleCircleOrder(allKeys, counts), [allKeys, counts]);
   const N = ORDER.length;
 
+  // Which of the visible circles are SHARED (pooled) and with whom — drives the
+  // board's per-column "Shared with …" indicator. Reloads on focus so returning
+  // from the Share flow lights up the just-shared circle immediately. Empty on
+  // native / no relay, so the indicator is web-desktop only in practice.
+  const sharedByCircle = useSharedCircleIndicators(ORDER);
+
   /**
    * Swipe-to-move target order: the visible pages MINUS the intake ("New and
    * Updated") circle, which is an inbox and must never be a move destination.
@@ -717,6 +745,13 @@ export default function Circles() {
   const onOpen = useCallback(
     (p: Person) => {
       Keyboard.dismiss();
+      // The synthetic "You" card (built from the user's own profile, not a real
+      // imported row) has no `/person/[id]` detail — open the Profile editor so
+      // the user can edit their own name/photo/details there instead.
+      if (p.id === SELF_PROFILE_PERSON_ID) {
+        router.push('/profile');
+        return;
+      }
       router.push(`/person/${p.id}`);
     },
     [router],
@@ -1365,6 +1400,13 @@ export default function Circles() {
               ? (key, label) =>
                   router.push({ pathname: '/share-circle', params: { circle: key, label } })
               : undefined
+          }
+          // Per-column "Shared with …" indicator data + its tap target (the
+          // pooled detail view). Resolved above from the shared-circle mapping;
+          // an unshared circle simply has no entry and shows no indicator.
+          sharedByCircle={sharedByCircle}
+          onOpenSharedCircle={(id) =>
+            router.push({ pathname: '/shared-circle/[id]', params: { id } })
           }
           onNewContact={() => router.push('/new-contact')}
           // The empty-board sample demo's "Next, add your contacts." success button

@@ -31,6 +31,8 @@ import {
   SAMPLE_TRAVEL_FALLBACK,
   SAMPLE_TRY_HEADING,
   sampleGlideKeyframes,
+  sharedIndicatorLabel,
+  sharedWithText,
   withAlpha,
   YOU_COLUMN_LABEL,
   YOU_SETUP_LABEL,
@@ -2693,5 +2695,77 @@ describe('CirclesBoard (web) — "You" docked into Inner by default (visual, web
     expect(JSON.parse(store.get(STORAGE_KEY) as string)).toEqual([['you', 'inner']]);
     expect(store.get(MIGRATION_V2_KEY)).toBe('1');
     expect(store.get(INIT_KEY)).toBe('1');
+  });
+});
+
+describe('sharedWithText (pure copy)', () => {
+  it('should read as waiting when no one else has joined yet', () => {
+    const text = sharedWithText([]);
+
+    expect(text).toBe('Shared · waiting for others to join');
+  });
+
+  it('should name a single other member', () => {
+    const text = sharedWithText(['Ada']);
+
+    expect(text).toBe('Shared with Ada');
+  });
+
+  it('should join two members with an ampersand', () => {
+    const text = sharedWithText(['Ada', 'Kai']);
+
+    expect(text).toBe('Shared with Ada & Kai');
+  });
+
+  it('should summarise three or more members with an "others" tail', () => {
+    const text = sharedWithText(['Ada', 'Kai', 'Sam', 'Lee']);
+
+    expect(text).toBe('Shared with Ada, Kai & 2 others');
+  });
+
+  it('should ignore blank names', () => {
+    const text = sharedWithText(['Ada', '   ', '']);
+
+    expect(text).toBe('Shared with Ada');
+  });
+});
+
+describe('CirclesBoard shared-circle indicator', () => {
+  it('should NOT render a shared indicator for an unshared circle', () => {
+    const tree = renderWeb(makeProps());
+
+    const badges = tree.root.findAll(
+      (n) => typeof n.props?.['aria-label'] === 'string' && n.props['aria-label'].includes('Shared with'),
+    );
+
+    expect(badges).toHaveLength(0);
+  });
+
+  it('should render a "Shared with …" indicator naming the other member when a circle is shared', () => {
+    const tree = renderWeb(
+      makeProps({
+        sharedByCircle: { inner: { sharedCircleId: 'sc-1', withNames: ['Ada'] } },
+      }),
+    );
+
+    const badge = byAria(tree, sharedIndicatorLabel('Inner', ['Ada']));
+
+    expect(badge.length).toBeGreaterThan(0);
+  });
+
+  it('should open the pooled detail view when the indicator is tapped', () => {
+    const onOpenSharedCircle = jest.fn();
+    const tree = renderWeb(
+      makeProps({
+        sharedByCircle: { inner: { sharedCircleId: 'sc-1', withNames: ['Ada'] } },
+        onOpenSharedCircle,
+      }),
+    );
+
+    act(() => {
+      byAria(tree, sharedIndicatorLabel('Inner', ['Ada']))[0].props.onClick();
+    });
+
+    expect(onOpenSharedCircle).toHaveBeenCalledWith('sc-1');
   });
 });

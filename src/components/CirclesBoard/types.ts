@@ -126,6 +126,21 @@ export type CirclesBoardProps = {
    */
   onShare?: (key: CircleKey, label: string) => void;
   /**
+   * Per-circle SHARED (pooled) status: for each local circle key that has been
+   * shared, the shared-circle id plus the display names of the OTHER members
+   * (excluding the local user). Drives the "Shared with …" indicator on the
+   * column header. Absent key → the circle isn't shared (no indicator). The
+   * shared `Circles` screen resolves this from the `shared_circle_for:<key>`
+   * mapping + the shared-circle member roster.
+   */
+  sharedByCircle?: Record<string, { sharedCircleId: string; withNames: string[] }>;
+  /**
+   * Open a shared circle's pooled-detail view (`/shared-circle/[id]`) — used by
+   * the header's "Shared with …" indicator so a tap jumps to the pool. Optional;
+   * absent → the indicator is a non-interactive badge.
+   */
+  onOpenSharedCircle?: (sharedCircleId: string) => void;
+  /**
    * Open the add-contact flow — the SAME `/new-contact` route the native header
    * pushes (a Dialog on web). This is a GLOBAL action (the board's single "+
    * Friend" button beside the search box), so it takes no circle and lands the
