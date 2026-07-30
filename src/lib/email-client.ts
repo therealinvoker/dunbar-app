@@ -1,5 +1,5 @@
 import * as MailComposer from 'expo-mail-composer';
-import { Linking } from 'react-native';
+import { Linking, Platform } from 'react-native';
 
 import { getSetting, getSettingSync, setSetting } from '@/data/repository';
 import { bumpVersion } from '@/data/store';
@@ -167,6 +167,19 @@ export function emailOutcomeCountsAsSent(outcome: EmailSendOutcome): boolean {
  * `mailto:` opens that instead — which is fine.
  */
 async function composeViaSystem(params: EmailComposeParams): Promise<EmailSendResult> {
+  // On web/desktop expo-mail-composer can't present a real composer: its
+  // `isAvailableAsync()` still returns true (any browser) and `composeAsync`
+  // only no-ops through `window.open`, reporting an UNDETERMINED status we'd
+  // treat as `cancelled` — so we'd never fall through to a usable handoff. Open
+  // the standard `mailto:` directly instead; the desktop preload allow-lists and
+  // forwards it, exactly like the conversation deep-link tap path.
+  if (Platform.OS === 'web') {
+    const url = buildMailtoUrl(params.to, params.subject ?? '', params.body ?? '');
+    const opened = await Linking.openURL(url)
+      .then(() => true)
+      .catch(() => false);
+    return { outcome: opened ? 'opened' : 'unavailable', client: 'apple' };
+  }
   const available = await MailComposer.isAvailableAsync().catch(() => false);
   if (available) {
     const { status } = await MailComposer.composeAsync({
