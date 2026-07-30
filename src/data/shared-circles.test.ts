@@ -1,0 +1,259 @@
+/**
+ * @jest-environment node
+ */
+/// <reference types="jest" />
+
+// Exercises the shared-circle repository accessors against a REAL SQLite via the
+// sql.js sync adapter (the same engine the desktop/web path runs), so the
+// inserts, upserts, tombstone filtering, member ordering, and op-cursor
+// read/write are all proven end to end rather than mocked. Node env so sql.js
+// loads its asm.js build via fs (see `sqljs-driver.test.ts` for the rationale).
+
+import { drizzle } from 'drizzle-orm/expo-sqlite';
+import { type SqlJsStatic } from 'sql.js';
+
+import { DDL } from './ddl';
+import * as schema from './schema';
+import { createSqlJsClient, type SqlJsClient } from './sqljs-driver';
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const initSqlJs = require('sql.js/dist/sql-asm.js') as (config?: unknown) => Promise<SqlJsStatic>;
+
+// The accessors read `db` from this module; hand back a mutable holder populated
+// once the sql.js client exists (babel compiles named imports to live reads).
+const dbHolder: { db: unknown; expoDb: unknown; hasDatabase: boolean } = {
+  db: null,
+  expoDb: null,
+  hasDatabase: false,
+};
+jest.mock('@/data/db', () => dbHolder);
+jest.mock('@/data/native-sqlite', () => ({
+  openDatabaseSync: jest.fn(),
+  addDatabaseChangeListener: jest.fn(() => ({ remove: jest.fn() })),
+}));
+
+// eslint-disable-next-line import/first
+import {
+  createSharedCircle,
+  getOpCursor,
+  getSharedCircle,
+  getSharedCircleContribution,
+  listSharedCircleContributions,
+  listSharedCircleMembers,
+  listSharedCircles,
+  setOpCursor,
+  upsertSharedCircleContribution,
+  upsertSharedCircleMember,
+} from './shared-circles';
+
+let SQL: SqlJsStatic;
+let client: SqlJsClient;
+
+beforeAll(async () => {
+  SQL = await initSqlJs();
+});
+
+beforeEach(() => {
+  client = createSqlJsClient(SQL, null);
+  client.execSync(DDL);
+  dbHolder.db = drizzle(client as never, { schema });
+  dbHolder.expoDb = client;
+  dbHolder.hasDatabase = true;
+});
+
+const circleInput = {
+  id: 'circle-1',
+  name: 'Book Club',
+  createdBy: 'owner-participant',
+  createdAt: 1_000,
+  myRole: 'owner' as const,
+  circleKey: 'base64circlekey==',
+};
+
+describe('createSharedCircle / getSharedCircle / listSharedCircles', () => {
+  it('should persist a shared circle and read it back', async () => {
+    await createSharedCircle(circleInput);
+
+    const circle = await getSharedCircle('circle-1');
+
+    expect(circle).toMatchObject({
+      id: 'circle-1',
+      name: 'Book Club',
+      createdBy: 'owner-participant',
+      myRole: 'owner',
+      circleKey: 'base64circlekey==',
+      opCursor: 0,
+    });
+  });
+
+  it('should default opCursor to 0 when not supplied', async () => {
+    await createSharedCircle(circleInput);
+
+    const cursor = await getOpCursor('circle-1');
+
+    expect(cursor).toBe(0);
+  });
+
+  it('should upsert on the same id rather than duplicate', async () => {
+    await createSharedCircle(circleInput);
+    await createSharedCircle({ ...circleInput, name: 'Renamed Club' });
+
+    const circles = await listSharedCircles();
+
+    expect(circles).toHaveLength(1);
+    expect(circles[0].name).toBe('Renamed Club');
+  });
+
+  it('should return null for an unknown circle', async () => {
+    const circle = await getSharedCircle('nope');
+
+    expect(circle).toBeNull();
+  });
+});
+
+describe('op cursor', () => {
+  it('should advance the op cursor', async () => {
+    await createSharedCircle(circleInput);
+
+    await setOpCursor('circle-1', 42);
+    const cursor = await getOpCursor('circle-1');
+
+    expect(cursor).toBe(42);
+  });
+
+  it('should read 0 for an unknown circle', async () => {
+    const cursor = await getOpCursor('nope');
+
+    expect(cursor).toBe(0);
+  });
+});
+
+describe('members', () => {
+  it('should upsert a member with a deterministic composite id', async () => {
+    await upsertSharedCircleMember({
+      sharedCircleId: 'circle-1',
+      participantId: 'p-alice',
+      displayName: 'Alice',
+      publicKey: 'alicepubkey',
+      role: 'owner',
+      status: 'active',
+      joinedAt: 1_000,
+    });
+
+    const members = await listSharedCircleMembers('circle-1');
+
+    expect(members).toHaveLength(1);
+    expect(members[0].id).toBe('circle-1:p-alice');
+    expect(members[0].displayName).toBe('Alice');
+  });
+
+  it('should refresh a member on re-upsert instead of duplicating', async () => {
+    const base = {
+      sharedCircleId: 'circle-1',
+      participantId: 'p-alice',
+      publicKey: 'alicepubkey',
+      role: 'member' as const,
+      joinedAt: 1_000,
+    };
+    await upsertSharedCircleMember({ ...base, displayName: 'Alice', status: 'invited' });
+    await upsertSharedCircleMember({ ...base, displayName: 'Alice B.', status: 'active' });
+
+    const members = await listSharedCircleMembers('circle-1');
+
+    expect(members).toHaveLength(1);
+    expect(members[0].displayName).toBe('Alice B.');
+    expect(members[0].status).toBe('active');
+  });
+
+  it('should list members in join order', async () => {
+    await upsertSharedCircleMember({
+      sharedCircleId: 'circle-1',
+      participantId: 'p-bob',
+      publicKey: 'bob',
+      role: 'member',
+      joinedAt: 3_000,
+    });
+    await upsertSharedCircleMember({
+      sharedCircleId: 'circle-1',
+      participantId: 'p-alice',
+      publicKey: 'alice',
+      role: 'owner',
+      joinedAt: 1_000,
+    });
+
+    const members = await listSharedCircleMembers('circle-1');
+    const ids = members.map((m) => m.participantId);
+
+    expect(ids).toEqual(['p-alice', 'p-bob']);
+  });
+});
+
+describe('contributions', () => {
+  const contribution = {
+    id: 'p-alice:local-1',
+    sharedCircleId: 'circle-1',
+    contributorId: 'p-alice',
+    name: 'Grace Hopper',
+    phone: '+16045551234',
+    email: 'grace@example.com',
+    updatedAt: 2_000,
+  };
+
+  it('should upsert and read back a contribution', async () => {
+    await upsertSharedCircleContribution(contribution);
+
+    const row = await getSharedCircleContribution('p-alice:local-1');
+
+    expect(row).toMatchObject({
+      id: 'p-alice:local-1',
+      contributorId: 'p-alice',
+      name: 'Grace Hopper',
+      phone: '+16045551234',
+      deleted: 0,
+    });
+  });
+
+  it('should update an existing contribution on re-upsert', async () => {
+    await upsertSharedCircleContribution(contribution);
+    await upsertSharedCircleContribution({ ...contribution, name: 'Grace B. Hopper', updatedAt: 3_000 });
+
+    const rows = await listSharedCircleContributions('circle-1');
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0].name).toBe('Grace B. Hopper');
+    expect(rows[0].updatedAt).toBe(3_000);
+  });
+
+  it('should hide tombstoned contributions by default and include them on request', async () => {
+    await upsertSharedCircleContribution(contribution);
+    await upsertSharedCircleContribution({
+      id: 'p-bob:local-9',
+      sharedCircleId: 'circle-1',
+      contributorId: 'p-bob',
+      name: 'Ada Lovelace',
+      updatedAt: 2_500,
+      deleted: 1,
+    });
+
+    const live = await listSharedCircleContributions('circle-1');
+    const all = await listSharedCircleContributions('circle-1', { includeDeleted: true });
+
+    expect(live.map((r) => r.name)).toEqual(['Grace Hopper']);
+    expect(all).toHaveLength(2);
+  });
+
+  it('should scope contributions to their circle', async () => {
+    await upsertSharedCircleContribution(contribution);
+    await upsertSharedCircleContribution({
+      ...contribution,
+      id: 'p-alice:local-2',
+      sharedCircleId: 'circle-2',
+      name: 'Other Circle Person',
+    });
+
+    const rows = await listSharedCircleContributions('circle-1');
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0].name).toBe('Grace Hopper');
+  });
+});

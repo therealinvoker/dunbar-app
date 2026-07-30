@@ -1,0 +1,191 @@
+/**
+ * Repository accessors for the SHARED (pooled) circles feature — a deliberately
+ * SEPARATE data path from the single-owner device sync. Nothing here is routed
+ * through `db-merge.ts` / `sync-devices.ts`: shared circles have their own
+ * tables, per-contributor namespaced ids, membership, and crypto.
+ *
+ * Every accessor mirrors the rest of the repository: it reads the drizzle `db`
+ * from `@/data/db` and no-ops (returns empty / does nothing) when there is no
+ * database (web export / no host DB), so callers can run unguarded.
+ */
+
+import { and, asc, eq } from 'drizzle-orm';
+
+import { db } from '@/data/db';
+import * as schema from '@/data/schema';
+import type {
+  SharedCircleContributionInsert,
+  SharedCircleContributionRow,
+  SharedCircleInsert,
+  SharedCircleMemberInsert,
+  SharedCircleMemberRow,
+  SharedCircleRow,
+} from '@/data/schema';
+
+// --- Circles ---------------------------------------------------------------
+
+/**
+ * Create (or idempotently replace) a local shared-circle row. Keyed by the
+ * global circle `id`, so re-running with the same id overwrites — handy when the
+ * owner re-creates or a join re-materializes the circle locally.
+ */
+export async function createSharedCircle(input: SharedCircleInsert): Promise<void> {
+  if (!db) return;
+  db.insert(schema.sharedCircles)
+    .values(input)
+    .onConflictDoUpdate({
+      target: schema.sharedCircles.id,
+      set: {
+        name: input.name,
+        createdBy: input.createdBy,
+        createdAt: input.createdAt,
+        myRole: input.myRole,
+        circleKey: input.circleKey,
+        ...(input.opCursor !== undefined ? { opCursor: input.opCursor } : {}),
+      },
+    })
+    .run();
+}
+
+/** Every shared circle this device belongs to, most-recently-created first. */
+export async function listSharedCircles(): Promise<SharedCircleRow[]> {
+  if (!db) return [];
+  return db.select().from(schema.sharedCircles).all();
+}
+
+/** One shared circle by id, or `null` when unknown / no database. */
+export async function getSharedCircle(id: string): Promise<SharedCircleRow | null> {
+  if (!db) return null;
+  const row = db.select().from(schema.sharedCircles).where(eq(schema.sharedCircles.id, id)).get();
+  return row ?? null;
+}
+
+/** The last-applied relay op `seq` for a circle (0 when unknown / no database). */
+export async function getOpCursor(sharedCircleId: string): Promise<number> {
+  if (!db) return 0;
+  const row = db
+    .select({ opCursor: schema.sharedCircles.opCursor })
+    .from(schema.sharedCircles)
+    .where(eq(schema.sharedCircles.id, sharedCircleId))
+    .get();
+  return row?.opCursor ?? 0;
+}
+
+/** Advance (or set) the last-applied relay op `seq` for a circle. */
+export async function setOpCursor(sharedCircleId: string, seq: number): Promise<void> {
+  if (!db) return;
+  db.update(schema.sharedCircles)
+    .set({ opCursor: seq })
+    .where(eq(schema.sharedCircles.id, sharedCircleId))
+    .run();
+}
+
+// --- Members ---------------------------------------------------------------
+
+/**
+ * Insert or update a circle member, keyed by the deterministic composite id
+ * `<sharedCircleId>:<participantId>` so re-observing a member (e.g. on every
+ * `getMembers` pull) is idempotent and simply refreshes their mutable fields.
+ */
+export async function upsertSharedCircleMember(
+  input: Omit<SharedCircleMemberInsert, 'id'> & { id?: string },
+): Promise<void> {
+  if (!db) return;
+  const id = input.id ?? `${input.sharedCircleId}:${input.participantId}`;
+  const values: SharedCircleMemberInsert = { ...input, id };
+  db.insert(schema.sharedCircleMembers)
+    .values(values)
+    .onConflictDoUpdate({
+      target: schema.sharedCircleMembers.id,
+      set: {
+        displayName: values.displayName ?? '',
+        publicKey: values.publicKey,
+        role: values.role,
+        status: values.status ?? 'active',
+        joinedAt: values.joinedAt,
+      },
+    })
+    .run();
+}
+
+/** Every member of a circle, in join order. */
+export async function listSharedCircleMembers(
+  sharedCircleId: string,
+): Promise<SharedCircleMemberRow[]> {
+  if (!db) return [];
+  return db
+    .select()
+    .from(schema.sharedCircleMembers)
+    .where(eq(schema.sharedCircleMembers.sharedCircleId, sharedCircleId))
+    .orderBy(asc(schema.sharedCircleMembers.joinedAt))
+    .all();
+}
+
+// --- Contributions (the pooled contacts) -----------------------------------
+
+/**
+ * Insert or update a pooled contribution, keyed by its namespaced
+ * `<participantId>:<localContribId>` id. Callers upstream MUST enforce that only
+ * the row's own `contributorId` may mutate it (see `sync.ts`); this accessor is
+ * the low-level write and does not re-check ownership.
+ */
+export async function upsertSharedCircleContribution(
+  input: SharedCircleContributionInsert,
+): Promise<void> {
+  if (!db) return;
+  db.insert(schema.sharedCircleContributions)
+    .values(input)
+    .onConflictDoUpdate({
+      target: schema.sharedCircleContributions.id,
+      set: {
+        sharedCircleId: input.sharedCircleId,
+        contributorId: input.contributorId,
+        name: input.name,
+        phone: input.phone ?? null,
+        email: input.email ?? null,
+        note: input.note ?? null,
+        photoThumb: input.photoThumb ?? null,
+        updatedAt: input.updatedAt,
+        deleted: input.deleted ?? 0,
+        contributorLocalPersonId: input.contributorLocalPersonId ?? null,
+      },
+    })
+    .run();
+}
+
+/**
+ * All contributions in a circle. By default LIVE rows only (tombstones hidden,
+ * as the pooled display should show); pass `{ includeDeleted: true }` to include
+ * withdrawn rows (e.g. for the sync layer's convergence bookkeeping).
+ */
+export async function listSharedCircleContributions(
+  sharedCircleId: string,
+  opts: { includeDeleted?: boolean } = {},
+): Promise<SharedCircleContributionRow[]> {
+  if (!db) return [];
+  const where = opts.includeDeleted
+    ? eq(schema.sharedCircleContributions.sharedCircleId, sharedCircleId)
+    : and(
+        eq(schema.sharedCircleContributions.sharedCircleId, sharedCircleId),
+        eq(schema.sharedCircleContributions.deleted, 0),
+      );
+  return db
+    .select()
+    .from(schema.sharedCircleContributions)
+    .where(where)
+    .orderBy(asc(schema.sharedCircleContributions.name))
+    .all();
+}
+
+/** One contribution by its namespaced id, or `null`. */
+export async function getSharedCircleContribution(
+  id: string,
+): Promise<SharedCircleContributionRow | null> {
+  if (!db) return null;
+  const row = db
+    .select()
+    .from(schema.sharedCircleContributions)
+    .where(eq(schema.sharedCircleContributions.id, id))
+    .get();
+  return row ?? null;
+}

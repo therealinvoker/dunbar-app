@@ -195,4 +195,44 @@ CREATE TABLE IF NOT EXISTS import_events (
 );
 
 CREATE INDEX IF NOT EXISTS import_events_created_idx ON import_events (created_at);
+
+CREATE TABLE IF NOT EXISTS shared_circles (
+  id TEXT PRIMARY KEY NOT NULL,
+  name TEXT NOT NULL,
+  created_by TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  my_role TEXT NOT NULL,
+  circle_key TEXT NOT NULL,
+  op_cursor INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS shared_circle_members (
+  id TEXT PRIMARY KEY NOT NULL,
+  shared_circle_id TEXT NOT NULL,
+  participant_id TEXT NOT NULL,
+  display_name TEXT NOT NULL DEFAULT '',
+  public_key TEXT NOT NULL,
+  role TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active',
+  joined_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS shared_circle_members_circle_idx ON shared_circle_members (shared_circle_id);
+
+CREATE TABLE IF NOT EXISTS shared_circle_contributions (
+  id TEXT PRIMARY KEY NOT NULL,
+  shared_circle_id TEXT NOT NULL,
+  contributor_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  phone TEXT,
+  email TEXT,
+  note TEXT,
+  photo_thumb TEXT,
+  updated_at INTEGER NOT NULL,
+  deleted INTEGER NOT NULL DEFAULT 0,
+  contributor_local_person_id TEXT
+);
+
+CREATE INDEX IF NOT EXISTS shared_circle_contributions_circle_idx ON shared_circle_contributions (shared_circle_id);
+CREATE INDEX IF NOT EXISTS shared_circle_contributions_contributor_idx ON shared_circle_contributions (contributor_id);
 `;

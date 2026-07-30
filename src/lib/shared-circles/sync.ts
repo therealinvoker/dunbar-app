@@ -1,0 +1,336 @@
+/**
+ * Sync scaffold for the SHARED (pooled) circles feature — the pure, testable
+ * core of the E2E-encrypted op-sync loop, plus a best-effort orchestrator that
+ * mirrors the throttled foreground pull of `info-request-sync.ts`.
+ *
+ * Convergence model:
+ *  - Each local add/edit/delete becomes ONE signed + encrypted op (see
+ *    {@link buildContributionOp}) posted to the relay's append-only log.
+ *  - A pulled op is verified against the signing member's public key and
+ *    decrypted with the circle key (see {@link verifyAndDecodeOp}).
+ *  - Contributions converge by LAST-WRITER-WINS per `(contributorId,
+ *    contributionId)` using `updatedAt`; deletes are tombstones (see
+ *    {@link resolveContributionWrite}).
+ *  - OWNERSHIP is enforced: only a contribution's own author may mutate it. An
+ *    op is rejected unless the signer (verified pubkey) matches BOTH the op's
+ *    `contributorId` AND the participant prefix of the contribution id.
+ *
+ * This is a SEPARATE data path — it never touches `db-merge.ts` /
+ * `sync-devices.ts`.
+ */
+
+import {
+  getOpCursor,
+  getSharedCircle,
+  getSharedCircleContribution,
+  listSharedCircleMembers,
+  setOpCursor,
+  upsertSharedCircleContribution,
+} from '@/data/shared-circles';
+import {
+  decryptPayload,
+  encryptPayload,
+  fromBase64,
+  getOrCreateParticipantIdentity,
+  signMessage,
+  verifyMessage,
+} from '@/lib/shared-circles/crypto';
+import {
+  canonicalGetOps,
+  getOps,
+  postOps,
+  type OpPayload,
+  type RelayMember,
+  type RelayOp,
+} from '@/lib/shared-circles/relay-client';
+import { getSetting, setSetting } from '@/data/repository';
+
+/** Settings key prefix holding the epoch-ms of the last successful pull per circle. */
+export const SHARED_CIRCLE_LAST_PULL_PREFIX = 'shared_circle_last_pull:';
+
+/** Poll at most this often per circle on foreground (mirrors info-request throttle). */
+export const SHARED_CIRCLE_PULL_THROTTLE_MS = 3 * 60 * 1000;
+
+/**
+ * The decrypted contribution payload carried inside an op's ciphertext. It is
+ * the full contribution row MINUS purely-local fields (`sharedCircleId` is known
+ * from the relay route; `contributorLocalPersonId` is meaningful only to the
+ * author and is never shared). The `id` is the namespaced
+ * `<participantId>:<localContribId>`.
+ */
+export type ContributionOpPayload = {
+  id: string;
+  name: string;
+  phone?: string | null;
+  email?: string | null;
+  note?: string | null;
+  photoThumb?: string | null;
+  updatedAt: number;
+  /** 0 = live, 1 = tombstoned (withdrawn). */
+  deleted: 0 | 1;
+};
+
+/** A local contribution change the caller wants to publish as an op. */
+export type LocalContributionChange = {
+  /** the contributor's own local id for this contribution (NOT namespaced) */
+  localContribId: string;
+  name: string;
+  phone?: string | null;
+  email?: string | null;
+  note?: string | null;
+  photoThumb?: string | null;
+  updatedAt: number;
+  deleted?: boolean;
+};
+
+/** The identity fields {@link buildContributionOp} needs (from crypto's identity). */
+export type SigningIdentity = {
+  participantId: string;
+  secretKey: Uint8Array;
+};
+
+/** PURE: the participant prefix of a namespaced contribution id (`<pid>:<local>`). */
+export function contributorIdOf(contributionId: string): string {
+  const idx = contributionId.indexOf(':');
+  return idx === -1 ? contributionId : contributionId.slice(0, idx);
+}
+
+/**
+ * PURE: build a signed + encrypted op from a local contribution change, ready to
+ * hand to {@link postOps}. The contribution payload is JSON, encrypted with the
+ * circle key, and the resulting ciphertext is signed with the author's secret
+ * key (the signature is over the raw ciphertext — see `canonicalOp`).
+ */
+export function buildContributionOp(
+  change: LocalContributionChange,
+  circleKey: Uint8Array,
+  identity: SigningIdentity,
+): OpPayload {
+  const payload: ContributionOpPayload = {
+    id: `${identity.participantId}:${change.localContribId}`,
+    name: change.name,
+    phone: change.phone ?? null,
+    email: change.email ?? null,
+    note: change.note ?? null,
+    photoThumb: change.photoThumb ?? null,
+    updatedAt: change.updatedAt,
+    deleted: change.deleted ? 1 : 0,
+  };
+  const ciphertext = encryptPayload(payload, circleKey);
+  const sig = signMessage(ciphertext, identity.secretKey);
+  return { contributorId: identity.participantId, ciphertext, sig };
+}
+
+/** Why an op was rejected — surfaced for logging/tests, never thrown. */
+export type OpRejectionReason =
+  | 'unknown-member'
+  | 'bad-signature'
+  | 'undecryptable'
+  | 'contributor-mismatch';
+
+export type DecodedOp = { contributorId: string; payload: ContributionOpPayload };
+export type VerifyResult =
+  | { ok: true; decoded: DecodedOp }
+  | { ok: false; reason: OpRejectionReason };
+
+/**
+ * PURE: verify + decrypt a pulled op. Returns the decoded contribution on
+ * success, or a typed rejection. Enforces, in order:
+ *  1. the op's `contributorId` maps to a known member (with a public key),
+ *  2. the op signature verifies against THAT member's public key,
+ *  3. the ciphertext decrypts under the circle key,
+ *  4. the decoded contribution is OWNED by the signer — its id prefix equals the
+ *     `contributorId` — so a member can never mutate another member's row.
+ */
+export function verifyAndDecodeOp(
+  op: RelayOp,
+  circleKey: Uint8Array,
+  members: readonly RelayMember[],
+): VerifyResult {
+  const member = members.find((m) => m.participantId === op.contributorId);
+  if (!member || !member.publicKey) return { ok: false, reason: 'unknown-member' };
+
+  let publicKey: Uint8Array;
+  try {
+    publicKey = fromBase64(member.publicKey);
+  } catch {
+    return { ok: false, reason: 'unknown-member' };
+  }
+
+  if (!verifyMessage(op.ciphertext, op.sig, publicKey)) {
+    return { ok: false, reason: 'bad-signature' };
+  }
+
+  const payload = decryptPayload<ContributionOpPayload>(op.ciphertext, circleKey);
+  if (!payload || typeof payload.id !== 'string' || typeof payload.updatedAt !== 'number') {
+    return { ok: false, reason: 'undecryptable' };
+  }
+
+  if (contributorIdOf(payload.id) !== op.contributorId) {
+    return { ok: false, reason: 'contributor-mismatch' };
+  }
+
+  return { ok: true, decoded: { contributorId: op.contributorId, payload } };
+}
+
+/**
+ * PURE: last-writer-wins decision. Apply the incoming op only when there is no
+ * existing row, or the incoming `updatedAt` is STRICTLY newer. Ties keep the
+ * existing row (idempotent re-pulls are no-ops). Tombstones are ordinary
+ * writes — a newer delete wins, a newer edit resurrects.
+ */
+export function resolveContributionWrite(
+  existing: { updatedAt: number } | null | undefined,
+  incoming: { updatedAt: number },
+): boolean {
+  if (!existing) return true;
+  return incoming.updatedAt > existing.updatedAt;
+}
+
+/**
+ * Apply a decoded op to the contributions store under LWW. Reads the current row
+ * and upserts only when {@link resolveContributionWrite} says the incoming op is
+ * newer. Returns whether a write happened. Best-effort (no throw on no-db).
+ */
+export async function applyDecodedOp(
+  sharedCircleId: string,
+  decoded: DecodedOp,
+): Promise<boolean> {
+  const { payload, contributorId } = decoded;
+  const existing = await getSharedCircleContribution(payload.id);
+  if (!resolveContributionWrite(existing, payload)) return false;
+  await upsertSharedCircleContribution({
+    id: payload.id,
+    sharedCircleId,
+    contributorId,
+    name: payload.name,
+    phone: payload.phone ?? null,
+    email: payload.email ?? null,
+    note: payload.note ?? null,
+    photoThumb: payload.photoThumb ?? null,
+    updatedAt: payload.updatedAt,
+    deleted: payload.deleted ? 1 : 0,
+    // Preserve the existing local-person link (author-only field); a peer's op
+    // never carries it, so keep whatever this device already knew.
+    contributorLocalPersonId: existing?.contributorLocalPersonId ?? null,
+  });
+  return true;
+}
+
+/** PURE: whether a foreground pull is due for a circle (mirrors info-request throttle). */
+export function shouldPull(
+  lastPull: number | undefined,
+  now: number,
+  throttleMs: number = SHARED_CIRCLE_PULL_THROTTLE_MS,
+): boolean {
+  if (lastPull === undefined || !Number.isFinite(lastPull)) return true;
+  return now - lastPull >= throttleMs;
+}
+
+// Coalesce overlapping foreground pulls of the SAME circle into one run.
+const inFlight = new Set<string>();
+
+/**
+ * Publish a local contribution change: build the op and post it. Best-effort —
+ * returns the assigned `seq` on success, else `null` (dormant relay, offline,
+ * rejected). Advancing the local cursor from the returned seq is left to the
+ * caller so it can also fold in whatever it pulls.
+ */
+export async function publishContributionChange(
+  sharedCircleId: string,
+  change: LocalContributionChange,
+): Promise<number | null> {
+  const circle = await getSharedCircle(sharedCircleId);
+  if (!circle) return null;
+  const identity = await getOrCreateParticipantIdentity();
+  if (!identity) return null;
+  let circleKey: Uint8Array;
+  try {
+    circleKey = fromBase64(circle.circleKey);
+  } catch {
+    return null;
+  }
+  const op = buildContributionOp(change, circleKey, {
+    participantId: identity.participantId,
+    secretKey: identity.secretKey,
+  });
+  const result = await postOps(sharedCircleId, op);
+  return result?.seq ?? null;
+}
+
+/**
+ * Throttled, best-effort foreground pull for a single circle: fetch ops after
+ * the local `opCursor`, verify each signature against the member pubkeys,
+ * decrypt with the circle key, apply under LWW, and advance the cursor to the
+ * relay's `latest`. Silently no-ops when the circle/identity/keys are missing.
+ * NEVER throws — like `pullInfoRequestAnswers`.
+ *
+ * Returns the number of ops applied (0 when nothing was due/available), so a
+ * caller/test can assert progress.
+ */
+export async function pullAndApply(sharedCircleId: string): Promise<number> {
+  if (inFlight.has(sharedCircleId)) return 0;
+  inFlight.add(sharedCircleId);
+  try {
+    const lastKey = `${SHARED_CIRCLE_LAST_PULL_PREFIX}${sharedCircleId}`;
+    const lastStr = await getSetting(lastKey);
+    const last = lastStr ? Number(lastStr) : undefined;
+    if (!shouldPull(last, Date.now())) return 0;
+    // Advance the throttle cursor up front so an overlapping foreground doesn't
+    // re-poll within the window even if this run is slow.
+    await setSetting(lastKey, String(Date.now()));
+
+    const circle = await getSharedCircle(sharedCircleId);
+    if (!circle) return 0;
+    const identity = await getOrCreateParticipantIdentity();
+    if (!identity) return 0;
+
+    let circleKey: Uint8Array;
+    try {
+      circleKey = fromBase64(circle.circleKey);
+    } catch {
+      return 0;
+    }
+
+    const since = await getOpCursor(sharedCircleId);
+    const auth = {
+      participantId: identity.participantId,
+      sig: signMessage(
+        canonicalGetOps({ circleId: sharedCircleId, sinceSeq: since }),
+        identity.secretKey,
+      ),
+    };
+    const pulled = await getOps(sharedCircleId, since, auth);
+    if (!pulled) return 0;
+
+    const members = await listSharedCircleMembers(sharedCircleId);
+    const relayMembers: RelayMember[] = members.map((m) => ({
+      participantId: m.participantId,
+      publicKey: m.publicKey,
+      displayName: m.displayName,
+      role: m.role,
+      status: m.status,
+      joinedAt: m.joinedAt,
+    }));
+
+    let applied = 0;
+    for (const op of pulled.ops) {
+      const result = verifyAndDecodeOp(op, circleKey, relayMembers);
+      // Rejected ops (bad sig, wrong owner, undecryptable) are skipped, not
+      // fatal — a hostile/corrupt op must not stall the log.
+      if (!result.ok) continue;
+      if (await applyDecodedOp(sharedCircleId, result.decoded)) applied += 1;
+    }
+
+    // Advance the op cursor to the relay's high-water mark so the next pull only
+    // fetches new ops. Done even when every op was skipped, since those seqs are
+    // permanently rejected and re-fetching them wastes work.
+    if (pulled.latest > since) await setOpCursor(sharedCircleId, pulled.latest);
+    return applied;
+  } catch {
+    // Best-effort background work — never surface an error.
+    return 0;
+  } finally {
+    inFlight.delete(sharedCircleId);
+  }
+}
