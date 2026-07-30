@@ -182,31 +182,104 @@ export function formatReactionText(text: string): ReactionText | null {
   return null;
 }
 
-/** A natural screen-reader phrase for a reaction, e.g. "Reacted 👍 to: Will call you right back". */
-export function reactionAccessibilityText(reaction: ReactionText): string {
-  return `Reacted ${reaction.emoji}${reaction.quoted ? ` to: ${reaction.quoted}` : ''}`;
+// chat.db truncates the quoted text in a tapback sentence to a PREFIX, ending it with an ellipsis
+// (`…` or `...`), sometimes with a stray closing quote. Strip that trailing truncation marker so we
+// can prefix-match against the full target message text.
+function stripTruncation(s: string): string {
+  return s.replace(/["”]?\s*(?:…|\.\.\.)+\s*$/u, '').trim();
 }
 
-/** A render row: either a day separator or a message item. */
-export type ConversationRow =
-  | { kind: 'day'; key: string; label: string }
-  | { kind: 'item'; key: string; item: ThreadItem };
+/**
+ * PURE: does a reaction's `quoted` text refer to `targetText`? True on exact equality, or when either
+ * side is an ellipsized PREFIX of the other (chat.db truncates the quoted clause, and — rarely — a
+ * message body itself can be a truncated placeholder). Empty/blank inputs never match.
+ */
+export function reactionMatchesTarget(quoted: string | undefined, targetText: string | undefined): boolean {
+  const q = (quoted ?? '').trim();
+  const t = (targetText ?? '').trim();
+  if (!q || !t) return false;
+  if (q === t) return true;
+  const qPrefix = stripTruncation(q);
+  if (qPrefix && t.startsWith(qPrefix)) return true;
+  const tPrefix = stripTruncation(t);
+  if (tPrefix && q.startsWith(tPrefix)) return true;
+  return false;
+}
 
 /**
- * PURE: turn an ascending list of thread items into render rows, inserting a day-separator row
- * whenever the local calendar day changes. Deterministic, so the list renders "by date" like a chat.
+ * A message item plus any tapback reactions folded onto it. `reactionOnly` marks a row that is ITSELF
+ * an unmatched reaction (rendered emoji-only, never requoting the target) because no loaded message
+ * could be matched to it.
+ */
+export type FoldedItem = { item: ThreadItem; reactions: string[]; reactionOnly?: boolean };
+
+/**
+ * PURE: fold iMessage tapback reactions INTO the message they react to (iMessage-style), instead of
+ * leaving them as standalone requoting rows. For each reaction item (detected by `formatReactionText`)
+ * we find its target among the loaded NON-reaction items by matching the reaction's `quoted` text to a
+ * message body (exact or ellipsized-prefix, via {@link reactionMatchesTarget}), preferring the CLOSEST
+ * message by position with a tie broken toward the PRECEDING one (a reaction usually immediately
+ * follows its target). The emoji is appended to that message's `reactions` (deduped so the same emoji
+ * never stacks twice) and the reaction row is DROPPED. A reaction that can't be matched to any loaded
+ * message stays as its own minimal `reactionOnly` row (emoji only — never the redundant requote).
+ * Order and identity of the non-reaction items are preserved.
+ */
+export function foldReactions(items: readonly ThreadItem[]): FoldedItem[] {
+  const parsed = items.map((item) => ({ item, reaction: formatReactionText(item.text) }));
+  // Seed a folded slot for every non-reaction message; reaction slots start null and are either
+  // attached to a target (staying null → dropped) or turned into an emoji-only fallback row.
+  const folded: (FoldedItem | null)[] = parsed.map(({ item, reaction }) =>
+    reaction ? null : { item, reactions: [] },
+  );
+
+  parsed.forEach(({ item, reaction }, i) => {
+    if (!reaction) return;
+    let bestIdx = -1;
+    let bestDist = Number.POSITIVE_INFINITY;
+    for (let j = 0; j < parsed.length; j += 1) {
+      if (parsed[j].reaction) continue; // only real messages can receive a badge
+      if (!reactionMatchesTarget(reaction.quoted, parsed[j].item.text)) continue;
+      const dist = Math.abs(j - i);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestIdx = j;
+      }
+      // On an equal distance the earlier (preceding) index is visited first and kept.
+    }
+    if (bestIdx >= 0) {
+      const target = folded[bestIdx];
+      if (target && !target.reactions.includes(reaction.emoji)) target.reactions.push(reaction.emoji);
+    } else {
+      folded[i] = { item, reactions: [reaction.emoji], reactionOnly: true };
+    }
+  });
+
+  return folded.filter((f): f is FoldedItem => f !== null);
+}
+
+/** A render row: either a day separator or a message item (which may carry folded reaction badges). */
+export type ConversationRow =
+  | { kind: 'day'; key: string; label: string }
+  | { kind: 'item'; key: string; item: ThreadItem; reactions: string[]; reactionOnly?: boolean };
+
+/**
+ * PURE: turn an ascending list of thread items into render rows. First folds tapback reactions into
+ * their target message (see {@link foldReactions}) so a reaction shows as a badge on that message
+ * rather than a separate requoting row, then inserts a day-separator row whenever the local calendar
+ * day changes. Deterministic, so the list renders "by date" like a chat.
  */
 export function buildConversationRows(items: readonly ThreadItem[], now: number = Date.now()): ConversationRow[] {
   const rows: ConversationRow[] = [];
   let lastDayKey = '';
-  for (const item of items) {
+  for (const folded of foldReactions(items)) {
+    const { item, reactions, reactionOnly } = folded;
     const d = new Date(item.date);
     const dayKey = Number.isNaN(d.getTime()) ? 'unknown' : `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
     if (dayKey !== lastDayKey) {
       rows.push({ kind: 'day', key: `day:${dayKey}:${item.id}`, label: dayHeaderLabel(item.date, now) });
       lastDayKey = dayKey;
     }
-    rows.push({ kind: 'item', key: item.id, item });
+    rows.push({ kind: 'item', key: item.id, item, reactions, reactionOnly });
   }
   return rows;
 }
@@ -399,6 +472,8 @@ export function ConversationSection({
                   key={row.key}
                   item={row.item}
                   handle={handle}
+                  reactions={row.reactions}
+                  reactionOnly={row.reactionOnly}
                   focused={row.item.id === state.focusId}
                   styles={styles}
                   onLayout={(e) => {
@@ -420,12 +495,18 @@ export function ConversationSection({
 function MessageRow({
   item,
   handle,
+  reactions,
+  reactionOnly,
   focused,
   styles,
   onLayout,
 }: {
   item: ThreadItem;
   handle?: string;
+  /** Tapback emojis folded onto this message (see `foldReactions`); empty when none. */
+  reactions: string[];
+  /** True when this row IS an unmatched reaction, rendered emoji-only (never requoting a target). */
+  reactionOnly?: boolean;
   focused: boolean;
   styles: ReturnType<typeof makeStyles>;
   onLayout: (e: LayoutChangeEvent) => void;
@@ -436,17 +517,19 @@ function MessageRow({
   const groupName = item.chatName || 'Group';
   // Who to attribute an inbound group message to; the user's own messages read as "You".
   const sender = isMe ? 'You' : item.senderName || 'Someone';
-  // A tapback reaction (`Liked “…”`) renders as its emoji, not the verbose sentence; null otherwise.
-  const reaction = formatReactionText(item.text);
-  // The message body as it reads for a screen reader — a natural reaction phrase, else the raw text.
-  const bodyLabel = reaction ? reactionAccessibilityText(reaction) : item.text;
-  // A screen-reader label that names the source, and — for group rows — the group and the sender.
-  const label = isGroup
-    ? `${sourceLabel} group ${groupName} message from ${sender}: ${bodyLabel}`
-    : `${sourceLabel} message${isMe ? ' from you' : ''}: ${bodyLabel}`;
+  const hasReactions = reactions.length > 0;
+  const reactionsText = reactions.join(' ');
+  // A screen-reader label that names the source, and — for group rows — the group and the sender. An
+  // emoji-only fallback row reads as a reaction; a reacted-to message appends its reactions naturally.
+  const label = reactionOnly
+    ? `${sourceLabel} reaction${isMe ? ' from you' : ''}: reacted ${reactionsText}`
+    : (isGroup
+        ? `${sourceLabel} group ${groupName} message from ${sender}: ${item.text}`
+        : `${sourceLabel} message${isMe ? ' from you' : ''}: ${item.text}`) +
+      (hasReactions ? ` · reactions: ${reactionsText}` : '');
 
-  // The badge + bubble are identical for both row kinds; only the row WRAPPER differs (which app/thread
-  // the press opens), so factor the inner content out once.
+  // The source badge + bubble are identical for every row kind; only the row WRAPPER differs (which
+  // app/thread the press opens), so factor the inner content out once.
   const rowInner = (
     <>
       <View
@@ -470,24 +553,28 @@ function MessageRow({
         accessibilityRole="text"
         accessibilityLabel={label}
         accessibilityState={focused ? { selected: true } : undefined}>
-        {isGroup ? (
+        {isGroup && !reactionOnly ? (
           <Muted style={[styles.groupMeta, isMe && styles.groupMetaMe]}>
             {isMe ? groupName : `${sender} · ${groupName}`}
           </Muted>
         ) : null}
-        {reaction ? (
-          // Show the tapback emoji prominently, keeping the quoted message as MUTED context so the
-          // user still knows WHICH message was reacted to (e.g. `👍  “Will call you right back”`).
-          <View style={styles.reactionRow}>
-            <Body style={styles.reactionEmoji}>{reaction.emoji}</Body>
-            {reaction.quoted ? (
-              <Muted style={styles.reactionQuoted}>{`“${reaction.quoted}”`}</Muted>
-            ) : null}
-          </View>
+        {reactionOnly ? (
+          // Unmatched reaction: emoji ONLY, never the redundant requote of the target text.
+          <Body style={styles.reactionEmoji}>{reactionsText}</Body>
         ) : (
           <Body style={[styles.bubbleText, isMe && styles.bubbleTextMe]}>{item.text}</Body>
         )}
         <Muted style={[styles.timeText, isMe && styles.timeTextMe]}>{formatMessageTime(item.date)}</Muted>
+        {hasReactions && !reactionOnly ? (
+          // iMessage-style tapback badge pinned to the bubble's top OUTER corner (toward the reactor's
+          // side): a subtle themed pill so the emoji reads as attached to THIS message. Absolutely
+          // positioned so it never disturbs the bubble's own layout or the left/right row alignment.
+          <View
+            style={[styles.reactionBadge, isMe ? styles.reactionBadgeMe : styles.reactionBadgeThem]}
+            pointerEvents="none">
+            <Body style={styles.reactionBadgeEmoji}>{reactionsText}</Body>
+          </View>
+        ) : null}
       </View>
     </>
   );
@@ -624,20 +711,34 @@ const makeStyles = (c: Palette) =>
     bubbleTextMe: {
       color: c.ink,
     },
-    // A tapback reaction: the emoji reads large, with the quoted referenced message muted beside it.
-    reactionRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 6,
-    },
+    // An unmatched reaction rendered emoji-only (its own minimal row): the emoji reads large.
     reactionEmoji: {
       fontSize: 22,
       lineHeight: 26,
     },
-    reactionQuoted: {
-      flexShrink: 1,
-      fontSize: 12.5,
-      color: c.faint,
+    // iMessage-style tapback badge attached to a message bubble: a small themed pill pinned to the
+    // bubble's top OUTER corner, sitting slightly proud of the edge so it reads as attached.
+    reactionBadge: {
+      position: 'absolute',
+      top: -11,
+      flexDirection: 'row',
+      paddingHorizontal: 4,
+      paddingVertical: 1,
+      borderRadius: 11,
+      borderWidth: 1,
+      borderColor: c.border,
+      backgroundColor: c.surface,
+    },
+    // Friend (left) bubbles: badge toward the top-right edge; user (right) bubbles: top-left edge.
+    reactionBadgeThem: {
+      right: -4,
+    },
+    reactionBadgeMe: {
+      left: -4,
+    },
+    reactionBadgeEmoji: {
+      fontSize: 12,
+      lineHeight: 15,
     },
     timeText: {
       marginTop: 3,
