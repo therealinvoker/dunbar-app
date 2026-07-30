@@ -6,7 +6,13 @@ import ShareCircle from './share-circle';
 
 jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
 
-const mockParams = { value: { circle: 'inner', label: 'Inner' } as { circle?: string; label?: string } };
+const mockParams = {
+  value: { circle: 'inner', label: 'Inner' } as {
+    circle?: string;
+    label?: string;
+    sharedId?: string;
+  },
+};
 const mockBack = jest.fn();
 const mockReplace = jest.fn();
 jest.mock('expo-router', () => ({
@@ -15,6 +21,41 @@ jest.mock('expo-router', () => ({
 }));
 
 jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn().mockResolvedValue(undefined) }));
+
+// Invite delivery: text first, else email. Stub both so tests can assert which
+// channel a chosen contact was reached on.
+const mockSmsAvailable = jest.fn();
+const mockSendSMS = jest.fn();
+jest.mock('expo-sms', () => ({
+  isAvailableAsync: () => mockSmsAvailable(),
+  sendSMSAsync: (...a: unknown[]) => mockSendSMS(...a),
+}));
+
+const mockComposeEmail = jest.fn();
+jest.mock('@/hooks/use-email-composer', () => ({
+  useEmailComposer: () => ({ composeEmail: mockComposeEmail, picker: null }),
+}));
+
+// The invitee picker — capture props so tests can drive its onSelect without
+// rendering the full searchable list.
+const mockPeoplePicker = jest.fn();
+jest.mock('@/components/PeoplePicker', () => ({
+  PeoplePicker: (props: Record<string, unknown>) => {
+    mockPeoplePicker(props);
+    return null;
+  },
+}));
+
+// Shared-circle reads for the withdraw ("Contacts you've added") list.
+const mockListContributions = jest.fn();
+jest.mock('@/data/shared-circles', () => ({
+  listSharedCircleContributions: (...a: unknown[]) => mockListContributions(...a),
+}));
+
+const mockGetIdentity = jest.fn();
+jest.mock('@/lib/shared-circles/crypto', () => ({
+  getOrCreateParticipantIdentity: (...a: unknown[]) => mockGetIdentity(...a),
+}));
 
 const mockPeople = {
   value: [
@@ -51,9 +92,14 @@ jest.mock('@/data/repository', () => ({
 }));
 
 const mockSave = jest.fn();
+const mockWithdraw = jest.fn();
 jest.mock('@/lib/shared-circles/contributions', () => {
   const actual = jest.requireActual('@/lib/shared-circles/contributions');
-  return { ...actual, saveSharedContribution: (...a: unknown[]) => mockSave(...a) };
+  return {
+    ...actual,
+    saveSharedContribution: (...a: unknown[]) => mockSave(...a),
+    withdrawSharedContribution: (...a: unknown[]) => mockWithdraw(...a),
+  };
 });
 
 const mockCreate = jest.fn();
@@ -62,6 +108,9 @@ jest.mock('@/lib/shared-circles/invite-link', () => ({
   createOwnedSharedCircle: (...a: unknown[]) => mockCreate(...a),
   mintCircleInvite: (...a: unknown[]) => mockMint(...a),
   sharedCircleMapKey: (k: string) => `shared_circle_for:${k}`,
+  buildCircleInviteMessage: (label: string, url: string) =>
+    `Join my "${label}" circle on Dunbar:\n${url}`,
+  circleInviteSubject: (label: string) => `Join my "${label}" circle on Dunbar`,
 }));
 
 const metrics: Metrics = {
@@ -86,6 +135,12 @@ async function render(): Promise<TestRenderer.ReactTestRenderer> {
 const byA11yLabel = (tree: TestRenderer.ReactTestRenderer, label: string): ReactTestInstance =>
   tree.root.find((n) => n.props.accessibilityLabel === label);
 
+// Flush a chain of resolved microtasks so an async onPress handler (create →
+// contribute → mint → deliver → reload) fully settles before assertions.
+const flush = async (times = 16): Promise<void> => {
+  for (let i = 0; i < times; i += 1) await Promise.resolve();
+};
+
 beforeEach(() => {
   mockParams.value = { circle: 'inner', label: 'Inner' };
   mockBack.mockReset();
@@ -93,9 +148,19 @@ beforeEach(() => {
   mockGetSetting.mockReset().mockResolvedValue(undefined);
   mockSetSetting.mockReset().mockResolvedValue(undefined);
   mockSave.mockReset().mockResolvedValue(true);
+  mockWithdraw.mockReset().mockResolvedValue(true);
   mockCreate.mockReset().mockResolvedValue({ circleId: 'c1', name: 'Inner' });
   mockMint.mockReset().mockResolvedValue({ token: 'tok', url: 'https://thedunbar.app/circle-invite/tok' });
+  mockSmsAvailable.mockReset().mockResolvedValue(true);
+  mockSendSMS.mockReset().mockResolvedValue({ result: 'sent' });
+  mockComposeEmail.mockReset().mockResolvedValue({ outcome: 'sent', client: 'apple' });
+  mockPeoplePicker.mockClear();
+  mockListContributions.mockReset().mockResolvedValue([]);
+  mockGetIdentity.mockReset().mockResolvedValue({ participantId: 'me-pid' });
 });
+
+const lastPickerProps = (): Record<string, unknown> =>
+  mockPeoplePicker.mock.calls.at(-1)?.[0] ?? {};
 
 describe('ShareCircle', () => {
   it('should contribute only the consented fields (non-selected omitted)', async () => {
@@ -157,5 +222,120 @@ describe('ShareCircle', () => {
 
     const flat = JSON.stringify(tree.toJSON());
     expect(flat).toContain('https://thedunbar.app/circle-invite/tok');
+  });
+
+  it('should offer a sensible empty state (not a bare "No one selected yet")', async () => {
+    const tree = await render();
+
+    const flat = JSON.stringify(tree.toJSON());
+    expect(flat).toContain('Choose contacts above to add them to the shared pool.');
+    expect(flat).not.toContain('No one selected yet');
+  });
+
+  it('should let the user pick a contact to share WITH via the people picker', async () => {
+    const tree = await render();
+
+    await act(async () => {
+      byA11yLabel(tree, 'Choose a contact to share with').props.onPress();
+    });
+
+    const pickerProps = lastPickerProps();
+    expect(pickerProps.visible).toBe(true);
+  });
+
+  it('should TEXT the chosen contact the join link after sharing', async () => {
+    const tree = await render();
+
+    // Choose the invitee (drive the stubbed picker's onSelect).
+    const onSelect = lastPickerProps().onSelect as (p: unknown) => void;
+    await act(async () => {
+      onSelect({ id: 'p1', name: 'Sam Rivera', phone: '+1 555 111 2222', email: 'sam@example.com' });
+    });
+    // Contribute someone, then share.
+    await act(async () => {
+      byA11yLabel(tree, 'Contribute Sam Rivera').props.onPress();
+    });
+    await act(async () => {
+      byA11yLabel(tree, 'Create and share circle').props.onPress();
+      await flush();
+    });
+
+    expect(mockSendSMS).toHaveBeenCalledTimes(1);
+    const [recipients, body] = mockSendSMS.mock.calls[0] as [string[], string];
+    expect(recipients).toEqual(['+1 555 111 2222']);
+    expect(body).toContain('https://thedunbar.app/circle-invite/tok');
+    // A text hand-off means we don't ALSO email.
+    expect(mockComposeEmail).not.toHaveBeenCalled();
+  });
+
+  it('should EMAIL the chosen contact when they have no phone', async () => {
+    const tree = await render();
+
+    const onSelect = lastPickerProps().onSelect as (p: unknown) => void;
+    await act(async () => {
+      onSelect({ id: 'p9', name: 'Email Only', email: 'eo@example.com' });
+    });
+    await act(async () => {
+      byA11yLabel(tree, 'Contribute Sam Rivera').props.onPress();
+    });
+    await act(async () => {
+      byA11yLabel(tree, 'Create and share circle').props.onPress();
+      await flush();
+    });
+
+    expect(mockSendSMS).not.toHaveBeenCalled();
+    expect(mockComposeEmail).toHaveBeenCalledTimes(1);
+    const emailArgs = mockComposeEmail.mock.calls[0][0] as { to: string; body: string };
+    expect(emailArgs.to).toBe('eo@example.com');
+    expect(emailArgs.body).toContain('https://thedunbar.app/circle-invite/tok');
+  });
+});
+
+// Managing an already-shared circle: the share screen lists the user's OWN
+// contributed contacts with a per-owner Withdraw affordance (the removal model),
+// with a sensible empty state — replacing the old dangling "No one selected yet".
+describe('ShareCircle — per-owner removal (add-to-existing)', () => {
+  beforeEach(() => {
+    mockParams.value = { sharedId: 'existing-shared-1', label: 'Inner' };
+  });
+
+  it('should list the user\u2019s own contributions with a Withdraw action', async () => {
+    mockListContributions.mockResolvedValue([
+      { id: 'me-pid:p1', contributorId: 'me-pid', name: 'Sam Rivera', deleted: 0 },
+      { id: 'other-pid:p2', contributorId: 'other-pid', name: 'Not Mine', deleted: 0 },
+    ]);
+
+    const tree = await render();
+
+    // Only the user's OWN contribution is offered for withdrawal.
+    const withdraw = tree.root.findAll((n) => n.props.accessibilityLabel === 'Withdraw Sam Rivera');
+    const notMine = tree.root.findAll((n) => n.props.accessibilityLabel === 'Withdraw Not Mine');
+    expect(withdraw.length).toBeGreaterThan(0);
+    expect(notMine.length).toBe(0);
+  });
+
+  it('should show a sensible empty state when the user has added nobody yet', async () => {
+    mockListContributions.mockResolvedValue([]);
+
+    const tree = await render();
+
+    const flat = JSON.stringify(tree.toJSON());
+    expect(flat).toContain("You haven't added anyone to this shared circle yet.");
+  });
+
+  it('should withdraw the user\u2019s own contribution when tapped', async () => {
+    mockListContributions.mockResolvedValue([
+      { id: 'me-pid:p1', contributorId: 'me-pid', name: 'Sam Rivera', deleted: 0 },
+    ]);
+
+    const tree = await render();
+
+    await act(async () => {
+      byA11yLabel(tree, 'Withdraw Sam Rivera').props.onPress();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(mockWithdraw).toHaveBeenCalledWith('existing-shared-1', 'p1');
   });
 });

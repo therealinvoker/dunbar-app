@@ -43,7 +43,9 @@ jest.mock('@/data/shared-circles', () => ({
 }));
 
 import {
+  buildCircleInviteMessage,
   buildCircleInviteUrl,
+  circleInviteSubject,
   createOwnedSharedCircle,
   joinSharedCircle,
   mintCircleInvite,
@@ -90,6 +92,26 @@ describe('parseCircleInviteToken', () => {
   it('should return null for a non-string / empty input', () => {
     expect(parseCircleInviteToken('')).toBeNull();
     expect(parseCircleInviteToken(undefined as unknown as string)).toBeNull();
+  });
+});
+
+describe('buildCircleInviteMessage', () => {
+  it('should name the circle and put the url on its own line', () => {
+    const message = buildCircleInviteMessage('Inner', 'https://thedunbar.app/circle-invite/tok');
+
+    expect(message).toBe('Join my "Inner" circle on Dunbar:\nhttps://thedunbar.app/circle-invite/tok');
+  });
+
+  it('should fall back to a generic label when none is given', () => {
+    const message = buildCircleInviteMessage('   ', 'https://x/y');
+
+    expect(message).toBe('Join my "circle" circle on Dunbar:\nhttps://x/y');
+  });
+});
+
+describe('circleInviteSubject', () => {
+  it('should build the email subject naming the circle', () => {
+    expect(circleInviteSubject('Inner')).toBe('Join my "Inner" circle on Dunbar');
   });
 });
 

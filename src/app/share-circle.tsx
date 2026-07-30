@@ -1,17 +1,22 @@
 import * as Clipboard from 'expo-clipboard';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useEffect, useMemo, useState } from 'react';
+import * as SMS from 'expo-sms';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, Share, StyleSheet, View } from 'react-native';
 
 import { Grabber } from '@/components/Grabber';
+import { PeoplePicker } from '@/components/PeoplePicker';
 import { Screen } from '@/components/Screen';
 import { SidePanel } from '@/components/SidePanel';
 import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
 import { getSetting, setSetting } from '@/data/repository';
+import { listSharedCircleContributions } from '@/data/shared-circles';
+import type { SharedCircleContributionRow } from '@/data/schema';
 import type { Person } from '@/data/types';
 import { usePeople } from '@/hooks/use-dunbar-data';
 import { useDisplayName } from '@/hooks/use-name-order';
+import { useEmailComposer } from '@/hooks/use-email-composer';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { useUserDisplayName } from '@/hooks/use-user-display-name';
 import { isSharedCircleRelayConfigured } from '@/lib/config';
@@ -19,8 +24,12 @@ import {
   buildConsentedContribution,
   type ContributionConsent,
   saveSharedContribution,
+  withdrawSharedContribution,
 } from '@/lib/shared-circles/contributions';
+import { getOrCreateParticipantIdentity } from '@/lib/shared-circles/crypto';
 import {
+  buildCircleInviteMessage,
+  circleInviteSubject,
   createOwnedSharedCircle,
   mintCircleInvite,
   sharedCircleMapKey,
@@ -42,17 +51,25 @@ function defaultConsent(): ContributionConsent {
 type Phase = 'compose' | 'sharing' | 'shared';
 
 /**
- * SHARE CIRCLE — create (or add to) a shared, pooled circle from a LOCAL circle.
- * The user picks which of their contacts to contribute and, per contact, exactly
- * which fields (name / phone / email / note) leave the device. Nothing is shared
- * unless explicitly selected; the data is end-to-end encrypted to the circle's
- * members through the relay. On confirm it creates the shared circle (owner),
- * writes the consented contributions locally (the sync loop pushes them), and
- * mints an invite link to deliver via the share sheet / copy.
+ * SHARE CIRCLE — turn a LOCAL circle into a SHARED, POOLED circle (or add to one
+ * you already share). The whole circle is shared as a pool: you contribute your
+ * own contacts (choosing exactly which fields leave the device, end-to-end
+ * encrypted), anyone you invite sees the UNION of everyone's contributions and
+ * can add their own, and each member can only withdraw the contacts THEY added
+ * (never the other member's).
  *
- * Entry points are gated by `isSharedCircleRelayConfigured()`, so this screen is
- * only reachable when the relay is live; it still degrades gracefully if opened
- * while dormant (everything persists locally, the network round-trip no-ops).
+ * Two entry shapes:
+ *  - `{ circle, label }` — share a local circle (contribute that circle's
+ *    members; create the shared circle on first share).
+ *  - `{ sharedId, label }` — add contacts to an EXISTING shared circle from any
+ *    of your people (used by the pooled view's "Add contacts", so a joiner can
+ *    contribute too).
+ *
+ * "Share with" reuses the Phase-1 invite/join link: pick a contact and we mint
+ * the single-use join link and deliver it to them over text / email (falling
+ * back to the share sheet), so "share with X" = create the pooled circle + send
+ * X the join link. Gated by `isSharedCircleRelayConfigured()`; degrades
+ * gracefully while dormant (everything persists locally, the round-trip no-ops).
  */
 export default function ShareCircle() {
   const styles = useThemedStyles(makeStyles);
@@ -61,27 +78,50 @@ export default function ShareCircle() {
   const displayName = useDisplayName();
   const people = usePeople();
   const { name: userName } = useUserDisplayName();
-  const params = useLocalSearchParams<{ circle?: string; label?: string }>();
+  const { composeEmail, picker: emailClientPicker } = useEmailComposer();
+  const params = useLocalSearchParams<{ circle?: string; label?: string; sharedId?: string }>();
   const circleKey = typeof params.circle === 'string' ? params.circle : undefined;
+  // Add-to-existing mode: contribute to a shared circle already on this device
+  // (from the pooled view), picking from ALL people rather than one local circle.
+  const sharedIdParam = typeof params.sharedId === 'string' && params.sharedId ? params.sharedId : undefined;
   const label = typeof params.label === 'string' && params.label ? params.label : 'circle';
 
-  const members = useMemo(
-    () => (circleKey ? people.filter((p) => p.circle === circleKey) : []),
-    [people, circleKey],
-  );
+  // The pool of people the user can contribute: a single local circle's members
+  // when sharing a circle, or ALL of their people when adding to an existing
+  // shared circle (the joiner-add path, which has no single local circle).
+  const members = useMemo(() => {
+    if (sharedIdParam) return people;
+    return circleKey ? people.filter((p) => p.circle === circleKey) : [];
+  }, [people, circleKey, sharedIdParam]);
 
   // Per-person consent. Absent = not included (won't be contributed).
   const [consent, setConsent] = useState<Record<string, ContributionConsent>>({});
   const [phase, setPhase] = useState<Phase>('compose');
-  const [existingId, setExistingId] = useState<string | null>(null);
+  const [existingId, setExistingId] = useState<string | null>(sharedIdParam ?? null);
   const [inviteUrl, setInviteUrl] = useState<string | null>(null);
   const [sharedCircleId, setSharedCircleId] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+
+  // The contact to share the circle WITH (the invitee). When set, sharing mints
+  // the join link and delivers it to them (text/email); when null, sharing just
+  // surfaces the link for the share sheet / copy.
+  const [invitee, setInvitee] = useState<Person | null>(null);
+  const [inviteePickerOpen, setInviteePickerOpen] = useState(false);
+  const [deliveredTo, setDeliveredTo] = useState<string | null>(null);
+
+  // The user's OWN live contributions to the already-shared circle, shown with a
+  // per-owner Withdraw affordance (the removal model: you can only withdraw the
+  // contacts YOU added). Loaded for an existing/managed shared circle.
+  const [myContributions, setMyContributions] = useState<SharedCircleContributionRow[]>([]);
 
   // Detect an already-shared local circle so we surface "manage" vs "create".
   useEffect(() => {
     let cancelled = false;
     void (async () => {
+      if (sharedIdParam) {
+        if (!cancelled) setExistingId(sharedIdParam);
+        return;
+      }
       if (!circleKey) return;
       const mapped = await getSetting(sharedCircleMapKey(circleKey));
       if (!cancelled) setExistingId(mapped ?? null);
@@ -89,7 +129,28 @@ export default function ShareCircle() {
     return () => {
       cancelled = true;
     };
-  }, [circleKey]);
+  }, [circleKey, sharedIdParam]);
+
+  // Load the user's own contributions for the shared circle (for the withdraw
+  // list). Re-run whenever the target shared circle changes or after a withdraw.
+  const reloadMyContributions = useCallback(async () => {
+    if (!existingId) {
+      setMyContributions([]);
+      return;
+    }
+    const [rows, identity] = await Promise.all([
+      listSharedCircleContributions(existingId),
+      getOrCreateParticipantIdentity(),
+    ]);
+    const mine = identity ? rows.filter((r) => r.contributorId === identity.participantId) : [];
+    setMyContributions(mine);
+  }, [existingId]);
+
+  useEffect(() => {
+    void (async () => {
+      await reloadMyContributions();
+    })();
+  }, [reloadMyContributions]);
 
   const isIncluded = (id: string) => !!consent[id]?.name;
 
@@ -120,6 +181,15 @@ export default function ShareCircle() {
     [members, consent], // eslint-disable-line react-hooks/exhaustive-deps
   );
 
+  const withdraw = async (contribution: SharedCircleContributionRow) => {
+    if (!existingId) return;
+    // Stored id is `<participantId>:<localContribId>`; withdraw takes the local
+    // half (the owner half is re-derived from the device identity).
+    const localId = contribution.id.slice(contribution.id.indexOf(':') + 1);
+    await withdrawSharedContribution(existingId, localId);
+    await reloadMyContributions();
+  };
+
   const fieldValue = (person: Person, field: keyof ContributionConsent): string | null => {
     switch (field) {
       case 'name':
@@ -131,6 +201,33 @@ export default function ShareCircle() {
       case 'note':
         return person.contactNote ?? null;
     }
+  };
+
+  // Deliver the invite link to the chosen contact via the same messaging/email
+  // reach-out the rest of the app uses: text first (if they have a phone),
+  // otherwise email. Returns the invitee's name on a successful hand-off, else
+  // null (the caller then falls back to the share sheet / copy link). Never
+  // throws.
+  const deliverInvite = async (person: Person, url: string): Promise<string | null> => {
+    const message = buildCircleInviteMessage(label, url);
+    if (person.phone) {
+      const available = await SMS.isAvailableAsync().catch(() => false);
+      if (available) {
+        const { result } = await SMS.sendSMSAsync([person.phone], message).catch(() => ({
+          result: 'error' as const,
+        }));
+        if (result !== 'error') return person.name;
+      }
+    }
+    if (person.email) {
+      const sent = await composeEmail({
+        to: person.email,
+        subject: circleInviteSubject(label),
+        body: message,
+      }).catch(() => null);
+      if (sent && sent.outcome !== 'cancelled') return person.name;
+    }
+    return null;
   };
 
   const share = async () => {
@@ -170,6 +267,12 @@ export default function ShareCircle() {
 
     const minted = await mintCircleInvite(targetId, now);
     setInviteUrl(minted?.url ?? null);
+    // If a contact was chosen, deliver the join link to them directly.
+    if (minted?.url && invitee) {
+      const delivered = await deliverInvite(invitee, minted.url);
+      setDeliveredTo(delivered);
+    }
+    await reloadMyContributions();
     setPhase('shared');
   };
 
@@ -183,9 +286,7 @@ export default function ShareCircle() {
   const shareSheet = async () => {
     if (!inviteUrl) return;
     try {
-      await Share.share({
-        message: `Join my "${label}" circle on Dunbar:\n${inviteUrl}`,
-      });
+      await Share.share({ message: buildCircleInviteMessage(label, inviteUrl) });
     } catch {
       // user dismissed the share sheet
     }
@@ -194,6 +295,9 @@ export default function ShareCircle() {
   const openPooled = () => {
     if (sharedCircleId) router.replace({ pathname: '/shared-circle/[id]', params: { id: sharedCircleId } });
   };
+
+  const primaryLabel = existingId ? 'Update shared circle' : 'Create & share';
+  const primaryA11y = existingId ? 'Update shared circle' : 'Create and share circle';
 
   const content = (
     <View style={styles.root}>
@@ -207,8 +311,9 @@ export default function ShareCircle() {
               <DisplayEm>{label}</DisplayEm> is shared.
             </Display>
             <Muted style={styles.subhead}>
-              Send this invite to the people you want in the pool. They can join, see what you
-              shared, and add their own contacts — all end-to-end encrypted.
+              {deliveredTo
+                ? `We sent ${deliveredTo} a link to join. They'll see everything you pooled and can add their own contacts — all end-to-end encrypted.`
+                : 'Send this invite to the people you want in the pool. They can join, see what you shared, and add their own contacts — all end-to-end encrypted.'}
             </Muted>
             {inviteUrl ? (
               <View style={styles.linkBox}>
@@ -242,11 +347,13 @@ export default function ShareCircle() {
               Share <DisplayEm>{label}</DisplayEm>.
             </Display>
             <Muted style={styles.subhead}>
-              Pick who to contribute and exactly what to share about each of them. Everything you
-              select leaves this device end-to-end encrypted to the circle&apos;s members — nothing
-              else is shared.
+              Share the whole {label} circle as a pool. Everyone you invite sees the combined
+              contacts and can add their own; you can only withdraw the ones you added. Pick who to
+              contribute and exactly what to share about each — everything selected leaves this
+              device end-to-end encrypted.
             </Muted>
 
+            <Eyebrow style={[styles.label, styles.sectionLabel]}>Contacts you&apos;ll add</Eyebrow>
             {members.length === 0 ? (
               <Muted style={styles.hint}>This circle has no contacts to contribute yet.</Muted>
             ) : (
@@ -303,23 +410,87 @@ export default function ShareCircle() {
             <View style={styles.summaryCard}>
               <Muted style={styles.summaryText}>
                 {includedCount === 0
-                  ? 'No one selected yet.'
+                  ? 'Choose contacts above to add them to the shared pool.'
                   : `Contributing ${includedCount} ${includedCount === 1 ? 'contact' : 'contacts'}.`}
               </Muted>
             </View>
+
+            {/* SHARE WITH — pick the contact to invite; the join link is delivered
+                to them directly (text/email). Optional: leave unset to just get a
+                link to share yourself. */}
+            <Eyebrow style={[styles.label, styles.sectionLabel]}>Share with</Eyebrow>
+            {invitee ? (
+              <View style={styles.inviteeCard}>
+                <View style={styles.inviteeText}>
+                  <Title style={styles.inviteeName} numberOfLines={1}>
+                    {displayName(invitee.name)}
+                  </Title>
+                  <Muted style={styles.inviteeSub} numberOfLines={1}>
+                    {invitee.phone
+                      ? `We'll text them the invite`
+                      : invitee.email
+                        ? `We'll email them the invite`
+                        : 'No phone or email — you can still copy the link'}
+                  </Muted>
+                </View>
+                <Pressable
+                  onPress={() => setInvitee(null)}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel="Clear selected contact"
+                  style={styles.inviteeClear}>
+                  <Body style={styles.inviteeClearText}>Clear</Body>
+                </Pressable>
+              </View>
+            ) : (
+              <Pressable
+                onPress={() => setInviteePickerOpen(true)}
+                accessibilityRole="button"
+                accessibilityLabel="Choose a contact to share with"
+                style={styles.chooseBtn}>
+                <Body style={styles.chooseBtnText}>Choose a contact…</Body>
+              </Pressable>
+            )}
+
+            {/* CONTACTS YOU'VE ADDED — per-owner removal for an already-shared
+                circle: withdraw only the contacts YOU contributed. */}
+            {existingId ? (
+              <>
+                <Eyebrow style={[styles.label, styles.sectionLabel]}>Contacts you&apos;ve added</Eyebrow>
+                {myContributions.length === 0 ? (
+                  <Muted style={styles.hint}>
+                    You haven&apos;t added anyone to this shared circle yet.
+                  </Muted>
+                ) : (
+                  myContributions.map((contribution) => (
+                    <View key={contribution.id} style={styles.withdrawRow}>
+                      <Title style={styles.withdrawName} numberOfLines={1}>
+                        {contribution.name}
+                      </Title>
+                      <Pressable
+                        onPress={() => withdraw(contribution)}
+                        hitSlop={8}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Withdraw ${contribution.name}`}
+                        style={styles.withdrawBtn}>
+                        <Body style={styles.withdrawText}>Withdraw</Body>
+                      </Pressable>
+                    </View>
+                  ))
+                )}
+              </>
+            ) : null}
 
             <Pressable
               onPress={share}
               disabled={includedCount === 0 || phase === 'sharing'}
               accessibilityRole="button"
-              accessibilityLabel={existingId ? 'Update shared circle' : 'Create and share circle'}
+              accessibilityLabel={primaryA11y}
               style={[styles.primaryBtn, (includedCount === 0 || phase === 'sharing') && styles.btnDisabled]}>
               {phase === 'sharing' ? (
                 <ActivityIndicator color={c.white} />
               ) : (
-                <Body style={styles.primaryBtnText}>
-                  {existingId ? 'Update shared circle' : 'Create & share'}
-                </Body>
+                <Body style={styles.primaryBtnText}>{primaryLabel}</Body>
               )}
             </Pressable>
             {!isSharedCircleRelayConfigured() ? (
@@ -330,6 +501,21 @@ export default function ShareCircle() {
           </>
         )}
       </Screen>
+
+      <PeoplePicker
+        visible={inviteePickerOpen}
+        onClose={() => setInviteePickerOpen(false)}
+        onSelect={(person) => {
+          setInvitee(person);
+          setInviteePickerOpen(false);
+        }}
+        title="Share with"
+        heading="Who should join this circle?"
+        subtitle="We'll send them a private link to join the pool."
+        emptyText="No people to invite yet."
+        label="Choose a contact to share with"
+      />
+      {emailClientPicker}
     </View>
   );
 
@@ -351,8 +537,10 @@ const makeStyles = (c: Palette) =>
     headline: { marginTop: 4 },
     subhead: { marginTop: 10, marginBottom: Spacing.md },
     hint: { fontSize: 12, color: c.faint, marginTop: 6 },
+    label: { fontSize: 11 },
+    sectionLabel: { marginTop: Spacing.lg, marginBottom: 4 },
     personCard: {
-      marginTop: Spacing.md,
+      marginTop: Spacing.sm,
       padding: 12,
       borderRadius: Radius.md,
       borderWidth: 1,
@@ -388,12 +576,70 @@ const makeStyles = (c: Palette) =>
     fieldChipText: { fontSize: 12.5, fontWeight: '600', color: c.muted },
     fieldChipTextOn: { color: c.white },
     summaryCard: {
-      marginTop: Spacing.xl,
+      marginTop: Spacing.md,
       padding: 14,
       borderRadius: Radius.md,
       backgroundColor: c.surfaceAlt,
     },
     summaryText: { fontSize: 13.5, lineHeight: 20 },
+    chooseBtn: {
+      marginTop: Spacing.sm,
+      alignItems: 'center',
+      justifyContent: 'center',
+      minHeight: 46,
+      paddingVertical: 13,
+      borderRadius: Radius.sm,
+      borderWidth: 1,
+      borderStyle: 'dashed',
+      borderColor: c.borderStrong,
+      backgroundColor: c.surface,
+    },
+    chooseBtnText: { fontSize: 14, fontWeight: '700', color: c.ink },
+    inviteeCard: {
+      marginTop: Spacing.sm,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+      padding: 12,
+      borderRadius: Radius.md,
+      borderWidth: 1,
+      borderColor: c.border,
+      backgroundColor: c.surface,
+    },
+    inviteeText: { flex: 1, gap: 2 },
+    inviteeName: { fontSize: 15 },
+    inviteeSub: { fontSize: 12.5 },
+    inviteeClear: {
+      paddingHorizontal: 10,
+      paddingVertical: 5,
+      borderRadius: Radius.pill,
+      borderWidth: 1,
+      borderColor: c.borderStrong,
+      backgroundColor: c.surface,
+    },
+    inviteeClearText: { fontSize: 12, fontWeight: '600', color: c.muted },
+    withdrawRow: {
+      marginTop: Spacing.sm,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 10,
+      padding: 12,
+      borderRadius: Radius.md,
+      borderWidth: 1,
+      borderColor: c.border,
+      backgroundColor: c.surface,
+    },
+    withdrawName: { flex: 1, fontSize: 15 },
+    withdrawBtn: {
+      paddingHorizontal: 10,
+      paddingVertical: 5,
+      borderRadius: Radius.pill,
+      borderWidth: 1,
+      borderColor: c.borderStrong,
+      backgroundColor: c.surface,
+    },
+    withdrawText: { fontSize: 12, fontWeight: '600', color: c.danger },
     linkBox: {
       marginTop: Spacing.md,
       paddingHorizontal: Spacing.md,

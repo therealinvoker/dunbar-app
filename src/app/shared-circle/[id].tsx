@@ -149,6 +149,22 @@ export default function SharedCircleView() {
               Pooled contacts ({data.contributions.length})
             </Eyebrow>
 
+            {/* Both members can ADD to the pool: contribute your own contacts
+                (choosing exactly what to share) via the same consent flow the
+                owner used. You'll only ever be able to withdraw the ones you add. */}
+            <Pressable
+              onPress={() =>
+                router.push({
+                  pathname: '/share-circle',
+                  params: { sharedId: id ?? '', label: data.circle?.name ?? '' },
+                })
+              }
+              accessibilityRole="button"
+              accessibilityLabel="Add contacts to this circle"
+              style={styles.addBtn}>
+              <Body style={styles.addBtnText}>+ Add your contacts</Body>
+            </Pressable>
+
             {data.contributions.length === 0 ? (
               <Muted style={styles.hint}>
                 Nothing pooled yet. Contributions from every member appear here.
@@ -237,6 +253,19 @@ const makeStyles = (c: Palette) =>
       backgroundColor: c.surface,
       gap: 3,
     },
+    addBtn: {
+      marginTop: Spacing.sm,
+      alignItems: 'center',
+      justifyContent: 'center',
+      minHeight: 44,
+      paddingVertical: 12,
+      borderRadius: Radius.sm,
+      borderWidth: 1,
+      borderStyle: 'dashed',
+      borderColor: c.borderStrong,
+      backgroundColor: c.surface,
+    },
+    addBtnText: { fontSize: 14, fontWeight: '700', color: c.ink },
     contribHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
     contribName: { flex: 1, fontSize: 15 },
     contribDetail: { fontSize: 13 },

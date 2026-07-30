@@ -71,6 +71,22 @@ export function buildCircleInviteUrl(token: string): string {
 }
 
 /**
+ * PURE: the message body used to hand a circle-invite link to a chosen contact
+ * over SMS / email / the share sheet. Names the circle so the recipient knows
+ * what they're joining, then the join URL on its own line.
+ */
+export function buildCircleInviteMessage(label: string, url: string): string {
+  const circle = label?.trim() || 'circle';
+  return `Join my "${circle}" circle on Dunbar:\n${url}`;
+}
+
+/** PURE: the email subject line for an emailed circle invite. */
+export function circleInviteSubject(label: string): string {
+  const circle = label?.trim() || 'circle';
+  return `Join my "${circle}" circle on Dunbar`;
+}
+
+/**
  * PURE: extract a circle-invite token from an incoming deep-link / universal
  * link. Handles the universal link
  * (`https://thedunbar.app/circle-invite/<token>`), the custom-scheme QUERY form

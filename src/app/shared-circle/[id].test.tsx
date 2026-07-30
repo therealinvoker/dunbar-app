@@ -8,9 +8,10 @@ jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
 
 const mockParams = { value: { id: 'c1' } as { id?: string } };
 const mockBack = jest.fn();
+const mockPush = jest.fn();
 jest.mock('expo-router', () => ({
   useLocalSearchParams: () => mockParams.value,
-  useRouter: () => ({ back: mockBack }),
+  useRouter: () => ({ back: mockBack, push: mockPush }),
 }));
 
 const mockGetCircle = jest.fn();
@@ -63,6 +64,7 @@ const byA11yLabel = (tree: TestRenderer.ReactTestRenderer, label: string): React
 beforeEach(() => {
   mockParams.value = { id: 'c1' };
   mockBack.mockReset();
+  mockPush.mockReset();
   mockGetCircle.mockReset().mockResolvedValue({ id: 'c1', name: 'Book club' });
   mockListMembers.mockReset().mockResolvedValue([
     { participantId: 'me', displayName: 'Ryan', role: 'owner' },
@@ -107,6 +109,19 @@ describe('SharedCircleView', () => {
     });
 
     expect(mockWithdraw).toHaveBeenCalledWith('c1', 'p1');
+  });
+
+  it('should let a member ADD their own contacts to the pool (contribution flow)', async () => {
+    const tree = await render();
+
+    await act(async () => {
+      byA11yLabel(tree, 'Add contacts to this circle').props.onPress();
+    });
+
+    expect(mockPush).toHaveBeenCalledWith({
+      pathname: '/share-circle',
+      params: { sharedId: 'c1', label: 'Book club' },
+    });
   });
 
   it('should show the not-found state when the circle is unknown locally', async () => {
