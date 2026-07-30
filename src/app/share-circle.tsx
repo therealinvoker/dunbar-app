@@ -1,7 +1,7 @@
 import * as Clipboard from 'expo-clipboard';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as SMS from 'expo-sms';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, Share, StyleSheet, View } from 'react-native';
 
 import { Grabber } from '@/components/Grabber';
@@ -22,7 +22,7 @@ import { useUserDisplayName } from '@/hooks/use-user-display-name';
 import { isSharedCircleRelayConfigured } from '@/lib/config';
 import {
   buildConsentedContribution,
-  type ContributionConsent,
+  FULL_CONSENT,
   saveSharedContribution,
   withdrawSharedContribution,
 } from '@/lib/shared-circles/contributions';
@@ -35,35 +35,28 @@ import {
   sharedCircleMapKey,
 } from '@/lib/shared-circles/invite-link';
 
-/** The per-field consent fields, in display order (name first — it's mandatory). */
-const CONSENT_FIELDS: { key: keyof ContributionConsent; label: string }[] = [
-  { key: 'name', label: 'Name' },
-  { key: 'phone', label: 'Phone' },
-  { key: 'email', label: 'Email' },
-  { key: 'note', label: 'Note' },
-];
-
-/** A person is "included" (will be contributed) when their name consent is on. */
-function defaultConsent(): ContributionConsent {
-  return { name: true, phone: false, email: false, note: false };
-}
-
 type Phase = 'compose' | 'sharing' | 'shared';
+
+/** Grammar helper for the "N contact(s)" summaries. */
+const contactWord = (n: number): string => (n === 1 ? 'contact' : 'contacts');
 
 /**
  * SHARE CIRCLE — turn a LOCAL circle into a SHARED, POOLED circle (or add to one
- * you already share). The whole circle is shared as a pool: you contribute your
- * own contacts (choosing exactly which fields leave the device, end-to-end
- * encrypted), anyone you invite sees the UNION of everyone's contributions and
- * can add their own, and each member can only withdraw the contacts THEY added
- * (never the other member's).
+ * you already share). Sharing is WHOLE-CIRCLE and shares ALL info: every contact
+ * in the circle is contributed with all of its fields (name, phone, email AND
+ * note), end-to-end encrypted. Anyone you invite sees the UNION of everyone's
+ * contributions and can add their own, and each member can only withdraw the
+ * contacts THEY added (never the other member's). New contacts added to the
+ * circle later auto-join the pool (see `auto-share.ts`).
  *
  * Two entry shapes:
- *  - `{ circle, label }` — share a local circle (contribute that circle's
- *    members; create the shared circle on first share).
+ *  - `{ circle, label }` — share a local circle: contribute the WHOLE circle
+ *    (every member, all fields) and create the shared circle on first share.
  *  - `{ sharedId, label }` — add contacts to an EXISTING shared circle from any
  *    of your people (used by the pooled view's "Add contacts", so a joiner can
- *    contribute too).
+ *    contribute too). There is no single "circle" to share wholesale here, so
+ *    this path keeps a simple people picker — but it also contributes ALL fields
+ *    (no per-field choice).
  *
  * "Share with" reuses the Phase-1 invite/join link: pick a contact and we mint
  * the single-use join link and deliver it to them over text / email (falling
@@ -94,13 +87,11 @@ export default function ShareCircle() {
     return circleKey ? people.filter((p) => p.circle === circleKey) : [];
   }, [people, circleKey, sharedIdParam]);
 
-  // Per-person consent. Absent = not included (won't be contributed).
-  const [consent, setConsent] = useState<Record<string, ContributionConsent>>({});
+  // Add-to-existing (`sharedIdParam`) mode only: which of ALL people the user has
+  // picked to add to the pool. In circle mode there is no picker — the WHOLE
+  // circle is always contributed — so this stays empty and unused.
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [phase, setPhase] = useState<Phase>('compose');
-  // Ids we've already default-seeded, so a deliberate de-selection (which deletes
-  // the id from `consent`) is never re-seeded when the reactive people list
-  // re-renders. Only used in the circle-share (opt-out) path below.
-  const seededIdsRef = useRef<Set<string>>(new Set());
   const [existingId, setExistingId] = useState<string | null>(sharedIdParam ?? null);
   const [inviteUrl, setInviteUrl] = useState<string | null>(null);
   const [sharedCircleId, setSharedCircleId] = useState<string | null>(null);
@@ -156,54 +147,24 @@ export default function ShareCircle() {
     })();
   }, [reloadMyContributions]);
 
-  // Sharing a LOCAL circle shares the WHOLE circle by default (opt-out): seed
-  // every member's consent to included (name on, matching a manual include) so
-  // the user contributes the whole circle unless they uncheck individuals. We
-  // seed each id only once (tracked in `seededIdsRef`) so a deliberate
-  // de-selection isn't clobbered on a reactive people update, and only seed ids
-  // not already present so explicit per-field edits are preserved. The
-  // add-to-existing (`sharedIdParam`) mode stays opt-in — its pool is ALL people,
-  // so we never pre-select everyone there.
-  useEffect(() => {
-    if (sharedIdParam || !circleKey) return;
-    const unseen = members.filter((m) => !seededIdsRef.current.has(m.id));
-    if (unseen.length === 0) return;
-    for (const m of unseen) seededIdsRef.current.add(m.id);
-    setConsent((prev) => {
-      const next = { ...prev };
-      for (const m of unseen) if (!(m.id in next)) next[m.id] = defaultConsent();
-      return next;
-    });
-  }, [members, circleKey, sharedIdParam]);
-
-  const isIncluded = (id: string) => !!consent[id]?.name;
-
-  const toggleInclude = (id: string) => {
-    setConsent((prev) => {
-      const next = { ...prev };
-      if (next[id]?.name) delete next[id];
-      else next[id] = defaultConsent();
+  // Toggle a person in/out of the add-to-existing selection (circle mode never
+  // calls this — it contributes the whole circle).
+  const toggleSelected = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
       return next;
     });
   };
 
-  const toggleField = (id: string, field: keyof ContributionConsent) => {
-    setConsent((prev) => {
-      const current = prev[id] ?? defaultConsent();
-      // Toggling name off removes the person from the contribution set.
-      if (field === 'name' && current.name) {
-        const next = { ...prev };
-        delete next[id];
-        return next;
-      }
-      return { ...prev, [id]: { ...current, [field]: !current[field] } };
-    });
-  };
-
-  const includedCount = useMemo(
-    () => members.filter((m) => isIncluded(m.id)).length,
-    [members, consent], // eslint-disable-line react-hooks/exhaustive-deps
+  // The contacts that will actually be contributed on share: the WHOLE circle in
+  // circle mode, or just the picked people in add-to-existing mode.
+  const contributeMembers = useMemo(
+    () => (sharedIdParam ? members.filter((m) => selectedIds.has(m.id)) : members),
+    [members, sharedIdParam, selectedIds],
   );
+  const includedCount = contributeMembers.length;
 
   const withdraw = async (contribution: SharedCircleContributionRow) => {
     if (!existingId) return;
@@ -212,19 +173,6 @@ export default function ShareCircle() {
     const localId = contribution.id.slice(contribution.id.indexOf(':') + 1);
     await withdrawSharedContribution(existingId, localId);
     await reloadMyContributions();
-  };
-
-  const fieldValue = (person: Person, field: keyof ContributionConsent): string | null => {
-    switch (field) {
-      case 'name':
-        return person.name;
-      case 'phone':
-        return person.phone ?? null;
-      case 'email':
-        return person.email ?? null;
-      case 'note':
-        return person.contactNote ?? null;
-    }
   };
 
   // Deliver the invite link to the chosen contact via the same messaging/email
@@ -272,9 +220,9 @@ export default function ShareCircle() {
     }
     setSharedCircleId(targetId);
 
-    for (const person of members) {
-      if (!isIncluded(person.id)) continue;
-      const selection = consent[person.id];
+    // Whole-circle / all-info: every contributed contact shares ALL of its
+    // fields (name, phone, email AND note). No per-field opt-out.
+    for (const person of contributeMembers) {
       const change = buildConsentedContribution(
         {
           localContribId: person.id,
@@ -283,7 +231,7 @@ export default function ShareCircle() {
           email: person.email ?? null,
           note: person.contactNote ?? null,
         },
-        selection,
+        FULL_CONSENT,
         now,
       );
       if (change) await saveSharedContribution(targetId, change);
@@ -371,75 +319,68 @@ export default function ShareCircle() {
               Share <DisplayEm>{label}</DisplayEm>.
             </Display>
             <Muted style={styles.subhead}>
-              Share the whole {label} circle as a pool. Everyone you invite sees the combined
-              contacts and can add their own; you can only withdraw the ones you added. Pick who to
-              contribute and exactly what to share about each — everything selected leaves this
-              device end-to-end encrypted.
+              {sharedIdParam
+                ? `Add contacts to the ${label} pool. Everyone in the pool sees the combined contacts and can add their own — you can only withdraw the ones you added. All their info (name, phone, email and notes) leaves this device end-to-end encrypted.`
+                : `Share the whole ${label} circle as a pool. Everyone you invite sees the combined contacts and can add their own — you can only withdraw the ones you added. Every contact and all their info (name, phone, email and notes) leaves this device end-to-end encrypted.`}
             </Muted>
 
-            <Eyebrow style={[styles.label, styles.sectionLabel]}>Contacts you&apos;ll add</Eyebrow>
-            {members.length === 0 ? (
-              <Muted style={styles.hint}>This circle has no contacts to contribute yet.</Muted>
+            {sharedIdParam ? (
+              // ADD-TO-EXISTING: there is no single local circle to share
+              // wholesale (the pool is ALL people), so keep a simple people
+              // picker — but every picked contact contributes ALL fields (no
+              // per-field choice).
+              <>
+                <Eyebrow style={[styles.label, styles.sectionLabel]}>Contacts to add</Eyebrow>
+                {members.length === 0 ? (
+                  <Muted style={styles.hint}>You have no contacts to add yet.</Muted>
+                ) : (
+                  members.map((person) => {
+                    const included = selectedIds.has(person.id);
+                    return (
+                      <View key={person.id} style={styles.personCard}>
+                        <Pressable
+                          onPress={() => toggleSelected(person.id)}
+                          accessibilityRole="switch"
+                          accessibilityState={{ checked: included }}
+                          accessibilityLabel={`Contribute ${displayName(person.name)}`}
+                          style={styles.personHeader}>
+                          <View style={[styles.checkbox, included && styles.checkboxOn]}>
+                            {included ? <Body style={styles.checkMark}>✓</Body> : null}
+                          </View>
+                          <Title style={styles.personName} numberOfLines={1}>
+                            {displayName(person.name)}
+                          </Title>
+                        </Pressable>
+                      </View>
+                    );
+                  })
+                )}
+                <View style={styles.summaryCard}>
+                  <Muted style={styles.summaryText}>
+                    {includedCount === 0
+                      ? 'Choose contacts to add to the shared pool. Each one shares all their info (name, phone, email, notes).'
+                      : `Adding ${includedCount} ${contactWord(includedCount)} — all their info (name, phone, email, notes).`}
+                  </Muted>
+                </View>
+              </>
             ) : (
-              members.map((person) => {
-                const included = isIncluded(person.id);
-                const selection = consent[person.id];
-                return (
-                  <View key={person.id} style={styles.personCard}>
-                    <Pressable
-                      onPress={() => toggleInclude(person.id)}
-                      accessibilityRole="switch"
-                      accessibilityState={{ checked: included }}
-                      accessibilityLabel={`Contribute ${displayName(person.name)}`}
-                      style={styles.personHeader}>
-                      <View style={[styles.checkbox, included && styles.checkboxOn]}>
-                        {included ? <Body style={styles.checkMark}>✓</Body> : null}
-                      </View>
-                      <Title style={styles.personName} numberOfLines={1}>
-                        {displayName(person.name)}
-                      </Title>
-                    </Pressable>
-                    {included ? (
-                      <View style={styles.fieldRow}>
-                        {CONSENT_FIELDS.map((f) => {
-                          const value = fieldValue(person, f.key);
-                          const hasValue = f.key === 'name' || !!(value && value.trim());
-                          const on = f.key === 'name' ? true : !!selection?.[f.key];
-                          return (
-                            <Pressable
-                              key={f.key}
-                              onPress={() => hasValue && toggleField(person.id, f.key)}
-                              disabled={!hasValue}
-                              accessibilityRole="switch"
-                              accessibilityState={{ checked: on, disabled: !hasValue }}
-                              accessibilityLabel={`Share ${f.label} for ${displayName(person.name)}`}
-                              style={[
-                                styles.fieldChip,
-                                on && styles.fieldChipOn,
-                                !hasValue && styles.fieldChipDisabled,
-                              ]}>
-                              <Body style={[styles.fieldChipText, on && styles.fieldChipTextOn]}>
-                                {f.label}
-                              </Body>
-                            </Pressable>
-                          );
-                        })}
-                      </View>
-                    ) : null}
-                  </View>
-                );
-              })
+              // CIRCLE MODE: the WHOLE circle is shared — no per-contact list,
+              // no per-field chips. A single card states exactly what leaves.
+              <View style={styles.summaryCard}>
+                {members.length === 0 ? (
+                  <Muted style={styles.summaryText}>
+                    This circle has no contacts to contribute yet. Add someone to {label}, then
+                    share it.
+                  </Muted>
+                ) : (
+                  <Muted style={styles.summaryText}>
+                    Sharing the entire {label} circle — all {members.length}{' '}
+                    {contactWord(members.length)} and all their info (name, phone, email, notes).
+                    Everything leaves this device end-to-end encrypted.
+                  </Muted>
+                )}
+              </View>
             )}
-
-            <View style={styles.summaryCard}>
-              <Muted style={styles.summaryText}>
-                {includedCount === 0
-                  ? circleKey && !sharedIdParam
-                    ? 'Everyone in this circle is included by default — uncheck anyone you\u2019d rather not share, or re-check to add them back.'
-                    : 'Choose contacts above to add them to the shared pool.'
-                  : `Contributing ${includedCount} ${includedCount === 1 ? 'contact' : 'contacts'}.`}
-              </Muted>
-            </View>
 
             {/* SHARE WITH — pick the contact to invite; the join link is delivered
                 to them directly (text/email). Optional: leave unset to just get a
@@ -588,19 +529,6 @@ const makeStyles = (c: Palette) =>
     checkboxOn: { backgroundColor: c.accent, borderColor: c.accent },
     checkMark: { color: c.white, fontSize: 13, fontWeight: '700' },
     personName: { flex: 1, fontSize: 15 },
-    fieldRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingLeft: 32 },
-    fieldChip: {
-      paddingHorizontal: 12,
-      paddingVertical: 6,
-      borderRadius: Radius.pill,
-      borderWidth: 1,
-      borderColor: c.borderStrong,
-      backgroundColor: c.surface,
-    },
-    fieldChipOn: { backgroundColor: c.accent, borderColor: c.accent },
-    fieldChipDisabled: { opacity: 0.35 },
-    fieldChipText: { fontSize: 12.5, fontWeight: '600', color: c.muted },
-    fieldChipTextOn: { color: c.white },
     summaryCard: {
       marginTop: Spacing.md,
       padding: 14,

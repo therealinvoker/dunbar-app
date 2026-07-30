@@ -143,6 +143,16 @@ const flush = async (times = 16): Promise<void> => {
 
 beforeEach(() => {
   mockParams.value = { circle: 'inner', label: 'Inner' };
+  mockPeople.value = [
+    {
+      id: 'p1',
+      name: 'Sam Rivera',
+      circle: 'inner',
+      phone: '+1 555 111 2222',
+      email: 'sam@example.com',
+      contactNote: 'Met at the conference',
+    },
+  ];
   mockBack.mockReset();
   mockReplace.mockReset();
   mockGetSetting.mockReset().mockResolvedValue(undefined);
@@ -163,63 +173,55 @@ const lastPickerProps = (): Record<string, unknown> =>
   mockPeoplePicker.mock.calls.at(-1)?.[0] ?? {};
 
 describe('ShareCircle', () => {
-  it('should contribute only the consented fields (non-selected omitted)', async () => {
+  it('should contribute the WHOLE circle — every member with ALL fields (incl note)', async () => {
     const tree = await render();
 
-    // Sam is included by default (opt-out) with name only; turn ON just Phone.
-    await act(async () => {
-      byA11yLabel(tree, 'Share Phone for Sam Rivera').props.onPress();
-    });
+    // Whole-circle share: no per-contact selection, just Create & share.
     await act(async () => {
       byA11yLabel(tree, 'Create and share circle').props.onPress();
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
+      await flush();
     });
 
     expect(mockCreate).toHaveBeenCalledTimes(1);
+    expect(mockSave).toHaveBeenCalledTimes(1);
     const [circleId, change] = mockSave.mock.calls[0] as [string, Record<string, unknown>];
     expect(circleId).toBe('c1');
+    // ALL fields leave the device — name, phone, email AND note.
     expect(change.name).toBe('Sam Rivera');
     expect(change.phone).toBe('+1 555 111 2222');
-    expect(change.email).toBeNull();
-    expect(change.note).toBeNull();
+    expect(change.email).toBe('sam@example.com');
+    expect(change.note).toBe('Met at the conference');
     // The local circle → shared circle mapping is persisted.
     expect(mockSetSetting).toHaveBeenCalledWith('shared_circle_for:inner', 'c1');
   });
 
-  it('should pre-select every circle member by default (opt-out sharing)', async () => {
+  it('should present the whole circle with NO per-contact list or per-field chips', async () => {
     const tree = await render();
 
-    // Sharing a local circle shares the WHOLE circle: the sole member is checked
-    // on load and the summary reflects the contribution without any user action.
-    const contribute = byA11yLabel(tree, 'Contribute Sam Rivera');
     const flat = JSON.stringify(tree.toJSON());
+    const contributeSwitches = tree.root.findAll(
+      (n) => n.props.accessibilityLabel === 'Contribute Sam Rivera',
+    );
+    const fieldChips = tree.root.findAll(
+      (n) => n.props.accessibilityLabel === 'Share Phone for Sam Rivera',
+    );
 
-    expect(contribute.props.accessibilityState?.checked).toBe(true);
-    expect(flat).toContain('Contributing 1 contact.');
+    expect(flat).toContain('Sharing the entire');
+    expect(flat).toContain('name, phone, email, notes');
+    expect(contributeSwitches).toHaveLength(0);
+    expect(fieldChips).toHaveLength(0);
   });
 
-  it('should let the user deselect a pre-selected member (then blocks create)', async () => {
+  it('should block sharing a circle that has no contacts', async () => {
+    mockPeople.value = [];
+
     const tree = await render();
 
-    // Uncheck the pre-selected member → nothing is contributed and create is
-    // blocked, proving the opt-out default is still per-contact deselectable.
-    await act(async () => {
-      byA11yLabel(tree, 'Contribute Sam Rivera').props.onPress();
-    });
-
-    const contribute = byA11yLabel(tree, 'Contribute Sam Rivera');
     const create = byA11yLabel(tree, 'Create and share circle');
-    await act(async () => {
-      create.props.onPress?.();
-      await Promise.resolve();
-    });
+    const flat = JSON.stringify(tree.toJSON());
 
-    expect(contribute.props.accessibilityState?.checked).toBe(false);
     expect(create.props.accessibilityState?.disabled ?? create.props.disabled).toBeTruthy();
-    expect(mockCreate).not.toHaveBeenCalled();
+    expect(flat).toContain('no contacts to contribute yet');
   });
 
   it('should surface the invite link after sharing', async () => {
@@ -238,17 +240,10 @@ describe('ShareCircle', () => {
     expect(flat).toContain('https://thedunbar.app/circle-invite/tok');
   });
 
-  it('should offer a sensible empty state (not a bare "No one selected yet") when all are deselected', async () => {
+  it('should never render a bare "No one selected yet" empty state', async () => {
     const tree = await render();
 
-    // Deselect the pre-included member to reach the empty state; it explains the
-    // opt-out default rather than reading like a dangling "No one selected yet".
-    await act(async () => {
-      byA11yLabel(tree, 'Contribute Sam Rivera').props.onPress();
-    });
-
     const flat = JSON.stringify(tree.toJSON());
-    expect(flat).toContain('Everyone in this circle is included by default');
     expect(flat).not.toContain('No one selected yet');
   });
 
@@ -326,6 +321,36 @@ describe('ShareCircle — per-owner removal (add-to-existing)', () => {
 
     expect(contribute.props.accessibilityState?.checked).toBe(false);
     expect(create.props.accessibilityState?.disabled ?? create.props.disabled).toBeTruthy();
+  });
+
+  it('should contribute ALL fields for a picked contact (no per-field chips)', async () => {
+    mockListContributions.mockResolvedValue([]);
+
+    const tree = await render();
+
+    // Pick the contact — there are NO per-field chips to configure; picking a
+    // person contributes all of their info.
+    await act(async () => {
+      byA11yLabel(tree, 'Contribute Sam Rivera').props.onPress();
+    });
+    const fieldChips = tree.root.findAll(
+      (n) => n.props.accessibilityLabel === 'Share Phone for Sam Rivera',
+    );
+    await act(async () => {
+      byA11yLabel(tree, 'Update shared circle').props.onPress();
+      await flush();
+    });
+
+    expect(fieldChips).toHaveLength(0);
+    expect(mockSave).toHaveBeenCalledTimes(1);
+    const [circleId, change] = mockSave.mock.calls[0] as [string, Record<string, unknown>];
+    expect(circleId).toBe('existing-shared-1');
+    expect(change).toMatchObject({
+      name: 'Sam Rivera',
+      phone: '+1 555 111 2222',
+      email: 'sam@example.com',
+      note: 'Met at the conference',
+    });
   });
 
   it('should list the user\u2019s own contributions with a Withdraw action', async () => {

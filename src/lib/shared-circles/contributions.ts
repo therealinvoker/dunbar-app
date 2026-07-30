@@ -48,6 +48,20 @@ export const EMPTY_CONSENT: ContributionConsent = {
 };
 
 /**
+ * A consent selection that shares EVERYTHING — name, phone, email AND note. Used
+ * wherever the product model is "share all information": sharing a whole circle
+ * as a pool and auto-joining a contact that enters a shared circle. There is no
+ * per-field opt-out on these paths — the user opted into sharing the entire
+ * circle, so every field of every contributed contact is included.
+ */
+export const FULL_CONSENT: ContributionConsent = {
+  name: true,
+  phone: true,
+  email: true,
+  note: true,
+};
+
+/**
  * PURE: project a contact through a consent selection into a
  * {@link LocalContributionChange}, INCLUDING only the fields the user selected.
  * A non-selected (or empty) field becomes `null` so it is never encoded into
