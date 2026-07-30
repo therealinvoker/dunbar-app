@@ -1060,6 +1060,31 @@ describe('mergeDatabases — demoted anchors and tombstoned touchpoints', () => 
     expect(demotedLastContactAt).toBe(REAL_DATE);
   });
 
+  // The core item-C bug: the phone demoted the anchor (real=0, placeholder,
+  // REAL_DATE stashed) but the DESKTOP peer still carries the stale REAL date as
+  // a LIVE real anchor (real=1, lastContactAt=REAL_DATE). The promote-only merge
+  // re-promoted the phone back to REAL_DATE every sync; the demote must now win.
+  it('should NOT re-promote a demoted anchor from a peer holding the stale real date', () => {
+    const placeholderAt = NOW - 400 * DAY;
+    const phone = snapshot({ people: [demoted({ lastContactAt: placeholderAt, createdAt: placeholderAt })] });
+    const stalePeer = snapshot({
+      people: [
+        person({ id: 'a', email: 'a@x.com', lastContactAt: REAL_DATE, contactAnchorReal: 1, anchorPhaseZero: 1 }),
+      ],
+    });
+
+    const forward = mergeDatabases(phone, stalePeer).merged.people[0];
+    const backward = mergeDatabases(stalePeer, phone).merged.people[0];
+
+    // Both directions converge to the placeholder, never the demoted real date.
+    expect(forward.contactAnchorReal).toBe(0);
+    expect(forward.lastContactAt).toBe(placeholderAt);
+    expect(backward.contactAnchorReal).toBe(0);
+    expect(backward.lastContactAt).toBe(placeholderAt);
+    // The stash is preserved so the demote stays reversible after the sync.
+    expect(forward.demotedLastContactAt).toBe(REAL_DATE);
+  });
+
   it('should tolerate a peer on a build that predates the demote columns', () => {
     // A snapshot from an older build simply has no such keys on the wire.
     const { demotedLastContactAt: _d, demotedAnchorPhaseZero: _p, ...legacyRow } = person({

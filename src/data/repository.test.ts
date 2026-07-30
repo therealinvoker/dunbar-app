@@ -787,6 +787,56 @@ describe('mergeContactAnchor (import/merge anchor semantics)', () => {
     expect(merged.contactAnchorReal).toBe(0);
     expect(merged.anchorPhaseZero).toBe(1);
   });
+
+  // Demote-aware convergence (item C): the phone DEMOTED an unverified import
+  // anchor (real=0, lastContactAt=createdAt, real date D stashed in
+  // demotedLastContactAt); the desktop peer still holds the STALE real date D.
+  // The old promote-only rule re-promoted the phone back to D every sync; the
+  // demote must now win and both sides converge to the placeholder.
+  it('should NOT re-promote a demoted anchor from a peer holding the stale real date', () => {
+    const createdAt = NOW - 20 * DAY;
+    const demoted = { lastContactAt: createdAt, contactAnchorReal: 0, anchorPhaseZero: 0, demotedLastContactAt: realDate };
+    const stalePeer = { lastContactAt: realDate, contactAnchorReal: 1, anchorPhaseZero: 1 };
+
+    const merged = mergeContactAnchor(demoted, stalePeer);
+
+    expect(merged.contactAnchorReal).toBe(0);
+    expect(merged.lastContactAt).toBe(createdAt);
+  });
+
+  it('should be order-independent for the demote-vs-stale-real merge', () => {
+    const createdAt = NOW - 20 * DAY;
+    const demoted = { lastContactAt: createdAt, contactAnchorReal: 0, anchorPhaseZero: 0, demotedLastContactAt: realDate };
+    const stalePeer = { lastContactAt: realDate, contactAnchorReal: 1, anchorPhaseZero: 1 };
+
+    const merged = mergeContactAnchor(stalePeer, demoted);
+
+    expect(merged.contactAnchorReal).toBe(0);
+    expect(merged.lastContactAt).toBe(createdAt);
+  });
+
+  it('should still promote a GENUINE real date that was never demoted', () => {
+    const createdAt = NOW - 20 * DAY;
+    const placeholder = { lastContactAt: createdAt, contactAnchorReal: 0, anchorPhaseZero: 0 };
+    const genuinelyReal = { lastContactAt: realDate, contactAnchorReal: 1, anchorPhaseZero: 1 };
+
+    const merged = mergeContactAnchor(placeholder, genuinelyReal);
+
+    expect(merged.contactAnchorReal).toBe(1);
+    expect(merged.lastContactAt).toBe(realDate);
+  });
+
+  it('should keep a real date that differs from the demoted date (demote only suppresses its OWN date)', () => {
+    const createdAt = NOW - 20 * DAY;
+    const otherRealDate = NOW - 5 * DAY;
+    const demoted = { lastContactAt: createdAt, contactAnchorReal: 0, anchorPhaseZero: 0, demotedLastContactAt: realDate };
+    const peerWithDifferentReal = { lastContactAt: otherRealDate, contactAnchorReal: 1, anchorPhaseZero: 1 };
+
+    const merged = mergeContactAnchor(demoted, peerWithDifferentReal);
+
+    expect(merged.contactAnchorReal).toBe(1);
+    expect(merged.lastContactAt).toBe(otherRealDate);
+  });
 });
 
 describe('selectImportStampAnchorRepairIds (one-time stranded-anchor repair)', () => {

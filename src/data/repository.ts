@@ -4026,48 +4026,83 @@ export function isMoreCompleteName(candidate: string, current: string): boolean 
   return c.length > cur.length;
 }
 
-/** The three last-contact anchor columns, isolated for the merge/promote rule. */
+/**
+ * The last-contact anchor columns, isolated for the merge/promote rule. The two
+ * `demoted*` stash columns are OPTIONAL — a row (or a peer snapshot) that predates
+ * them simply carries `undefined`, which reads as "nothing was demoted" — so the
+ * merge behaves exactly as before for any anchor that was never demoted.
+ */
 type ContactAnchor = {
   lastContactAt: number;
   contactAnchorReal: number;
   anchorPhaseZero: number;
+  /** The real date a deliberate DEMOTE stashed aside (see `demoteContactAnchors`); `null`/absent = none. */
+  demotedLastContactAt?: number | null;
+  /** The pre-demote `anchorPhaseZero` a demote stashed aside; `null`/absent = none. */
+  demotedAnchorPhaseZero?: number | null;
 };
 
 /**
  * Merge the last-contact anchor of two identity-duplicate rows WITHOUT ever
  * letting a placeholder import stamp masquerade as — or overwrite — a real
- * contact date. This is the promote-safe, never-demote anchor rule:
+ * contact date, AND without letting a peer's STALE real date re-promote an anchor
+ * this side deliberately demoted. This is the promote-safe, demote-aware rule:
  *
- *  - The survivor is REAL when EITHER side is real (a real date is never
- *    demoted to a placeholder by a merge).
- *  - When the survivor is real, the anchor is the NEWEST *real* date only.
+ *  - A real date that equals a date EITHER side deliberately DEMOTED
+ *    (`demotedLastContactAt`) is SUPPRESSED — treated as not-real. When one
+ *    device demotes an unverified import anchor (`reconcileImportedTouchpoints`
+ *    sets `contactAnchorReal = 0`, `lastContactAt = createdAt`, and stashes the
+ *    real date in `demotedLastContactAt`) but the peer still holds that same date
+ *    as a live real anchor, the peer's copy is stale: a later demote outranks an
+ *    older real anchor, mirroring `resolveHiddenState`. Both sides then converge
+ *    to the placeholder instead of the phone being re-promoted every sync.
+ *  - Otherwise the survivor is REAL when EITHER side has a (non-suppressed) real
+ *    date; a real date is never demoted to a placeholder by a merge.
+ *  - When the survivor is real, the anchor is the NEWEST *surviving real* date.
  *    Placeholder stamps (e.g. a Contacts import's `now`) are ignored, so a
  *    genuine — but older — interaction date is never overwritten by a newer
- *    import stamp. This is the fix for the bug where merging a date-less
- *    Contacts row (placeholder `now`, real=0) with a dated messages/social row
- *    (real past date, real=1) produced `lastContactAt = now` yet `real = 1` —
- *    "last connected <import date>" with no touchpoints.
- *  - When NEITHER side is real, keep the newest placeholder stamp (both are
- *    add-time anchors).
+ *    import stamp.
+ *  - When NEITHER side has a surviving real date, keep the newest PLACEHOLDER
+ *    stamp — never a suppressed real date (which would silently re-promote the
+ *    very date that was demoted), so the peer's stale real `D` can't leak back in
+ *    as `lastContactAt`.
  *  - `anchorPhaseZero` is OR'd so a clean reset (a real contact OR a neutral
  *    Skip) on either side keeps phase 0; a pure placeholder stays staggered.
  *
  * Pure so both the automatic identity merge and the spreadsheet re-import merge
- * can share it and it stays unit-testable without a database.
+ * can share it and it stays unit-testable without a database. NOTE: convergence
+ * requires BOTH peers to run this demote-aware merge — a peer on an older build
+ * has no `demotedLastContactAt` to contribute, so it keeps re-promoting until it
+ * updates.
  */
 export function mergeContactAnchor(a: ContactAnchor, b: ContactAnchor): ContactAnchor {
-  const aReal = a.contactAnchorReal === 1;
-  const bReal = b.contactAnchorReal === 1;
-  const anyReal = aReal || bReal;
-  let lastContactAt: number;
-  if (anyReal) {
-    const realDates: number[] = [];
-    if (aReal) realDates.push(a.lastContactAt);
-    if (bReal) realDates.push(b.lastContactAt);
-    lastContactAt = Math.max(...realDates);
-  } else {
-    lastContactAt = Math.max(a.lastContactAt, b.lastContactAt);
+  // Dates deliberately demoted on EITHER side. A live real anchor equal to one of
+  // these is a peer's stale copy that hasn't been demoted yet → suppress it.
+  const demoted = new Set<number>();
+  if (a.demotedLastContactAt != null && a.demotedLastContactAt > 0) demoted.add(a.demotedLastContactAt);
+  if (b.demotedLastContactAt != null && b.demotedLastContactAt > 0) demoted.add(b.demotedLastContactAt);
+
+  const isSurvivingReal = (side: ContactAnchor): boolean =>
+    side.contactAnchorReal === 1 && !demoted.has(side.lastContactAt);
+
+  const realDates: number[] = [];
+  const placeholderDates: number[] = [];
+  for (const side of [a, b]) {
+    if (isSurvivingReal(side)) realDates.push(side.lastContactAt);
+    // A SUPPRESSED real date (real=1 but demoted) contributes NOTHING — neither a
+    // real date nor a placeholder — so it can never resurface as `lastContactAt`.
+    else if (side.contactAnchorReal !== 1) placeholderDates.push(side.lastContactAt);
   }
+
+  const anyReal = realDates.length > 0;
+  const lastContactAt = anyReal
+    ? Math.max(...realDates)
+    : placeholderDates.length > 0
+      ? Math.max(...placeholderDates)
+      : // Both sides were suppressed-real (e.g. two peers each demoted the same
+        // date) — fall back to the max stamp so the result stays total.
+        Math.max(a.lastContactAt, b.lastContactAt);
+
   return {
     lastContactAt,
     contactAnchorReal: anyReal ? 1 : 0,
