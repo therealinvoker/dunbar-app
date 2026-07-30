@@ -499,11 +499,16 @@ describe('CirclesBoard (web)', () => {
     const onMessageCircle = jest.fn();
     const tree = renderWeb(makeProps({ onOpenRhythm, onMessageCircle }));
 
-    const rhythm = byAria(tree, 'Change reach-out rhythm for Inner')[0];
+    const rhythm = byAria(tree, 'Change reach-out rhythm for Inner, currently every 7 days')[0];
     const messageAll = byAria(tree, 'Message everyone in Inner')[0];
+    const monthlyRhythm = byAria(tree, 'Change reach-out rhythm for Close, currently every 30 days')[0];
 
-    // Rhythm control shows the circle's cadence (Inner = 7d → "Weekly").
-    expect(rhythm.props.children).toBe('Weekly');
+    // Rhythm control shows the circle's cadence as a notification glyph + the
+    // interval normalized to days (Inner = 7d → "🔔 7 days"), never "Weekly".
+    expect(rhythm.props.children).toBe('🔔 7 days');
+    // A conceptually "monthly" circle (Close = 30d) reads uniformly as days too,
+    // never "Monthly".
+    expect(monthlyRhythm.props.children).toBe('🔔 30 days');
     expect(messageAll).toBeDefined();
 
     act(() => {
@@ -529,7 +534,7 @@ describe('CirclesBoard (web)', () => {
     const onMessageCircle = jest.fn();
     const tree = renderWeb(makeProps({ onOpenRhythm, onMessageCircle }));
 
-    const rhythm = byAria(tree, 'Change reach-out rhythm for Inner')[0];
+    const rhythm = byAria(tree, 'Change reach-out rhythm for Inner, currently every 7 days')[0];
     const messageAll = byAria(tree, 'Message everyone in Inner')[0];
     const rhythmMouseDown = fakeDragEvent();
     const messageMouseDown = fakeDragEvent();
@@ -561,7 +566,7 @@ describe('CirclesBoard (web)', () => {
   it('should render Message all as a quiet muted-text button, not a filled pill', () => {
     const tree = renderWeb(makeProps());
 
-    const rhythm = byAria(tree, 'Change reach-out rhythm for Inner')[0];
+    const rhythm = byAria(tree, 'Change reach-out rhythm for Inner, currently every 7 days')[0];
     const messageAll = byAria(tree, 'Message everyone in Inner')[0];
     const messageAllStyle = messageAll.props.style as {
       background?: string;
@@ -613,7 +618,7 @@ describe('CirclesBoard (web)', () => {
     expect(has(nameRow, groupHandleLabel('Inner'))).toBe(true); // grabber/grip
     expect(has(nameRow, circleOptionsLabel('Inner'))).toBe(true); // kebab ⋮
     expect(nameNodes.length).toBeGreaterThan(0); // circle name
-    expect(has(nameRow, 'Change reach-out rhythm for Inner')).toBe(false);
+    expect(has(nameRow, 'Change reach-out rhythm for Inner, currently every 7 days')).toBe(false);
     expect(has(nameRow, 'Message everyone in Inner')).toBe(false);
 
     // Row 2 (below the name): rhythm first, then Message all.
@@ -621,7 +626,7 @@ describe('CirclesBoard (web)', () => {
       Boolean,
     );
     const rhythmIndex = actionChildren.findIndex(
-      (child) => child?.props?.['aria-label'] === 'Change reach-out rhythm for Inner',
+      (child) => child?.props?.['aria-label'] === 'Change reach-out rhythm for Inner, currently every 7 days',
     );
     const messageIndex = actionChildren.findIndex(
       (child) => child?.props?.['aria-label'] === 'Message everyone in Inner',
@@ -632,7 +637,7 @@ describe('CirclesBoard (web)', () => {
 
     // The rhythm does not push right; Message all is pinned to the far right of
     // its row via marginLeft:auto (unchanged handler/style, only relocated).
-    const rhythm = byAria(tree, 'Change reach-out rhythm for Inner')[0];
+    const rhythm = byAria(tree, 'Change reach-out rhythm for Inner, currently every 7 days')[0];
     const messageAll = byAria(tree, 'Message everyone in Inner')[0];
     const rhythmStyle = rhythm.props.style as { marginLeft?: string };
     const messageStyle = messageAll.props.style as { marginLeft?: string };

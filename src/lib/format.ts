@@ -68,18 +68,29 @@ export function relativeDayLabel(timestampMs: number, now: number = Date.now()):
 }
 
 /**
- * Human label for an effective reach-out interval in days: 1 → "Daily",
- * 7 → "Weekly", 30/31 → "Monthly", any other positive N → "Every N days" (DAYS
- * wording by design — "Every 14 days", never "biweekly"). A non-positive
- * interval means no reach-outs → "Never". Pure; derives purely from the stored
- * interval so the label always tracks the actual rhythm.
+ * Notification glyph rendered immediately before a circle-header reach-out
+ * cadence label. A plain unicode bell: the app renders inline "icons" as text
+ * glyphs (cf. ⌕/⧉/⠿/›) rather than pulling in an icon library, so the bell
+ * inherits the label's font size and sits inline with the "{N} days" text on
+ * BOTH native (`<Text>`) and web (`<span>`/button text).
  */
-export function cadenceLabel(intervalDays: number): string {
+export const CADENCE_NOTIFICATION_GLYPH = '🔔';
+
+/**
+ * Circle-header reach-out cadence label: the effective interval expressed
+ * UNIFORMLY in days — "7 days", "14 days", "30 days" — never the named forms
+ * ("Weekly"/"Monthly") or an "Every …" prefix, so every circle reads the same
+ * way beside the notification glyph. Singular for a 1-day interval. A
+ * non-positive interval means no reach-outs → "Never" (the headers guard that
+ * case with "No Rhythm" before calling this). Pure; derives purely from the
+ * stored interval so the label always tracks the actual rhythm. Pairs with
+ * `CADENCE_NOTIFICATION_GLYPH` in the circle header (see CirclesBoard.web.tsx
+ * and app/(tabs)/circles.tsx).
+ */
+export function cadenceDaysLabel(intervalDays: number): string {
   if (intervalDays <= 0) return 'Never';
-  if (intervalDays === 1) return 'Daily';
-  if (intervalDays === 7) return 'Weekly';
-  if (intervalDays === 30 || intervalDays === 31) return 'Monthly';
-  return `Every ${intervalDays} days`;
+  if (intervalDays === 1) return '1 day';
+  return `${intervalDays} days`;
 }
 
 /** First-letter pair initials for an arbitrary contact name. */

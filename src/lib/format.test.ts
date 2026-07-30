@@ -1,6 +1,6 @@
 /// <reference types="jest" />
 import {
-  cadenceLabel,
+  cadenceDaysLabel,
   calendarDaysBetween,
   formatRelative,
   isNumericOnlyName,
@@ -132,44 +132,42 @@ describe('relativeDayLabel', () => {
   });
 });
 
-describe('cadenceLabel', () => {
-  it('should say "Daily" for a 1-day interval', () => {
-    const result = cadenceLabel(1);
+describe('cadenceDaysLabel', () => {
+  it('should say "1 day" (singular) for a 1-day interval', () => {
+    const result = cadenceDaysLabel(1);
 
-    expect(result).toBe('Daily');
+    expect(result).toBe('1 day');
   });
 
-  it('should say "Weekly" for a 7-day interval', () => {
-    const result = cadenceLabel(7);
+  it('should normalize a weekly (7-day) interval to "7 days"', () => {
+    const result = cadenceDaysLabel(7);
 
-    expect(result).toBe('Weekly');
+    expect(result).toBe('7 days');
   });
 
-  it('should say "Every 14 days" for a 14-day interval (days wording, not "biweekly")', () => {
-    const result = cadenceLabel(14);
+  it('should render a biweekly (14-day) interval as "14 days"', () => {
+    const result = cadenceDaysLabel(14);
 
-    expect(result).toBe('Every 14 days');
+    expect(result).toBe('14 days');
   });
 
-  it('should say "Monthly" for a 30- or 31-day interval', () => {
-    const result30 = cadenceLabel(30);
-    const result31 = cadenceLabel(31);
+  it('should render a monthly (30-day) interval as "30 days"', () => {
+    const result = cadenceDaysLabel(30);
 
-    expect(result30).toBe('Monthly');
-    expect(result31).toBe('Monthly');
+    expect(result).toBe('30 days');
   });
 
-  it('should say "Every N days" for a general interval', () => {
-    const result3 = cadenceLabel(3);
-    const result90 = cadenceLabel(90);
+  it('should render any positive interval uniformly as "N days"', () => {
+    const result3 = cadenceDaysLabel(3);
+    const result90 = cadenceDaysLabel(90);
 
-    expect(result3).toBe('Every 3 days');
-    expect(result90).toBe('Every 90 days');
+    expect(result3).toBe('3 days');
+    expect(result90).toBe('90 days');
   });
 
   it('should say "Never" for a zero or negative interval', () => {
-    const resultZero = cadenceLabel(0);
-    const resultNegative = cadenceLabel(-5);
+    const resultZero = cadenceDaysLabel(0);
+    const resultNegative = cadenceDaysLabel(-5);
 
     expect(resultZero).toBe('Never');
     expect(resultNegative).toBe('Never');

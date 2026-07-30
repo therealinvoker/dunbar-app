@@ -24,7 +24,7 @@ import {
 } from '@/lib/circle-column-groups';
 import { sortDirectionArrow } from '@/lib/circle-member-sort';
 import { INTAKE_CIRCLE_KEY, overdueCardTint } from '@/lib/circles';
-import { cadenceLabel, relativeDayLabel } from '@/lib/format';
+import { CADENCE_NOTIFICATION_GLYPH, cadenceDaysLabel, relativeDayLabel } from '@/lib/format';
 import type { MessageHit } from '@/lib/messages-bridge';
 import {
   searchMessages as defaultSearchMessages,
@@ -1201,11 +1201,17 @@ export function CirclesBoard({
                           <button
                             type="button"
                             className="dbc-hdrlink"
-                            aria-label={`Change reach-out rhythm for ${label}`}
+                            aria-label={
+                              days > 0
+                                ? `Change reach-out rhythm for ${label}, currently every ${cadenceDaysLabel(days)}`
+                                : `Change reach-out rhythm for ${label}`
+                            }
                             onMouseDown={preventPointerFocus}
                             onClick={() => onOpenRhythm(key)}
                             style={quietHeaderButtonStyle(c)}>
-                            {days > 0 ? cadenceLabel(days) : 'No Rhythm'}
+                            {days > 0
+                              ? `${CADENCE_NOTIFICATION_GLYPH} ${cadenceDaysLabel(days)}`
+                              : 'No Rhythm'}
                           </button>
                           {total > 0 ? (
                             <button

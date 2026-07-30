@@ -90,7 +90,7 @@ import {
 } from '@/lib/circle-member-sort';
 import { CIRCLES_TOUR_FLAG_KEY, shouldRunCirclesTour } from '@/lib/circles-tour';
 import type { MessageHit } from '@/lib/messages-bridge';
-import { cadenceLabel, relativeDayLabel } from '@/lib/format';
+import { CADENCE_NOTIFICATION_GLYPH, cadenceDaysLabel, relativeDayLabel } from '@/lib/format';
 import { isPersonOverdue } from '@/lib/rhythm';
 import {
   CONNECTORS,
@@ -1414,10 +1414,16 @@ export default function Circles() {
             onPress={() => setRhythmKey(activeKey)}
             hitSlop={8}
             accessibilityRole="button"
-            accessibilityLabel={`Change reach-out rhythm for ${activeLabel}`}
+            accessibilityLabel={
+              (cadenceDays[activeKey] ?? 0) > 0
+                ? `Change reach-out rhythm for ${activeLabel}, currently every ${cadenceDaysLabel(cadenceDays[activeKey])}`
+                : `Change reach-out rhythm for ${activeLabel}`
+            }
             style={styles.pageCadenceBtn}>
             <Muted style={styles.pageCadence}>
-              {(cadenceDays[activeKey] ?? 0) > 0 ? cadenceLabel(cadenceDays[activeKey]) : 'No Rhythm'}
+              {(cadenceDays[activeKey] ?? 0) > 0
+                ? `${CADENCE_NOTIFICATION_GLYPH} ${cadenceDaysLabel(cadenceDays[activeKey])}`
+                : 'No Rhythm'}
             </Muted>
           </Pressable>
           {(counts[activeKey] ?? 0) > 0 ? (
