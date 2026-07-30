@@ -46,6 +46,13 @@ const urlFor = (channel: 'text' | 'call', value: string) =>
 export function useReachOut(
   person: Person | undefined,
   onSuccess?: (channel: ReachChannel) => void,
+  // A reachable email that lives OFF the person row (the first `contact_points`
+  // email), so a friend whose only address is a SECONDARY email — common for
+  // social/Messenger imports where `people.email` stays empty — still routes to
+  // email instead of dead-ending on the "add a phone" prompt. The primary
+  // `person.email` always wins when set; callers that don't load contact points
+  // simply omit this.
+  fallbackEmail?: string,
 ) {
   const router = useRouter();
   // The Assistant launcher, so the "Add phone/email" prompt can offer a Request
@@ -188,19 +195,24 @@ export function useReachOut(
   // to add it and resume the same mode once saved.
   const reach = (channel: ReachChannel, mode: ReachMode) => {
     if (!person) return;
-    const existing = channel === 'email' ? person.email : person.phone;
+    // Prefer the canonical primary email, but fall back to a contact-point
+    // email so an email reach-out (and the text→email fallback below) works even
+    // when the address only lives in `contact_points`.
+    const email = person.email ?? fallbackEmail;
+    const existing = channel === 'email' ? email : person.phone;
     if (existing) {
       void openAndLog(channel, existing, mode);
       return;
     }
     // Email fallback: a "Message" reach-out on a friend with no phone but a
-    // known email (e.g. a social/Messenger import that carries no number)
-    // routes to the email path instead of dead-ending in the "add a phone
-    // number" prompt. We keep the same mode — `native` opens the chosen email
-    // app, `compose` opens the email compose sheet — and log the email
-    // touchpoint on a real launch, exactly like a normal email reach-out.
-    if (channel === 'text' && person.email) {
-      void openAndLog('email', person.email, mode);
+    // known email (primary OR a `contact_points` extra, e.g. a social/Messenger
+    // import that carries no number) routes to the email path instead of
+    // dead-ending in the "add a phone number" prompt. We keep the same mode —
+    // `native` opens the chosen email app, `compose` opens the email compose
+    // sheet — and log the email touchpoint on a real launch, exactly like a
+    // normal email reach-out.
+    if (channel === 'text' && email) {
+      void openAndLog('email', email, mode);
       return;
     }
     setPrompt({ channel, mode });

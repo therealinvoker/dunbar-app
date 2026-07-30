@@ -3,7 +3,7 @@ import { Linking } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
-import type { Person } from '@/data/types';
+import type { ContactPoint, Person } from '@/data/types';
 
 import MessagePerson from './message-person';
 
@@ -34,10 +34,13 @@ jest.mock('@/lib/attachment', () => ({
 }));
 
 // `mock`-prefixed names are allowed inside a jest.mock factory; drive the person
-// the screen loads (undefined exercises the "not found" fallback).
+// the screen loads (undefined exercises the "not found" fallback) and any extra
+// contact points (a secondary email exercises the contact-point fallback).
 let mockPerson: Person | undefined;
+let mockContactPoints: ContactPoint[] = [];
 jest.mock('@/hooks/use-dunbar-data', () => ({
   usePerson: () => mockPerson,
+  useContactPoints: () => mockContactPoints,
 }));
 
 // Capture the starter picker's props so a test can drive a selection without
@@ -143,6 +146,7 @@ describe('MessagePerson', () => {
   beforeEach(() => {
     mockParams = { id: 'p1' };
     mockPerson = person;
+    mockContactPoints = [];
     mockStarterPicker.props = null;
     jest.clearAllMocks();
   });
@@ -300,6 +304,40 @@ describe('MessagePerson', () => {
 
     expect(mockComposeEmail).toHaveBeenCalledWith({
       to: 'jane@example.com',
+      subject: undefined,
+      body: 'Hope you are well.',
+      attachments: undefined,
+    });
+    expect(mockAddTouchpoint).toHaveBeenCalledWith('p1', 'email');
+  });
+
+  it('should fall back to a contact-point email for a text compose when the primary email is empty', async () => {
+    mockPerson = { ...person, phone: undefined, email: undefined };
+    mockContactPoints = [
+      {
+        id: 'cp1',
+        kind: 'email',
+        value: 'secondary@example.com',
+        normalizedKey: 'secondary@example.com',
+        isPrimary: false,
+      },
+    ];
+
+    const tree = render();
+
+    const send = byLabel(tree, 'Preview email');
+
+    expect(send).toBeDefined();
+
+    act(() => {
+      messageInput(tree).props.onChangeText('Hope you are well.');
+    });
+    await act(async () => {
+      send!.props.onPress();
+    });
+
+    expect(mockComposeEmail).toHaveBeenCalledWith({
+      to: 'secondary@example.com',
       subject: undefined,
       body: 'Hope you are well.',
       attachments: undefined,
