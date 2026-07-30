@@ -1,5 +1,4 @@
 import { useCallback, useRef, useState } from 'react';
-import { Platform } from 'react-native';
 
 import { EmailClientPicker } from '@/components/EmailClientPicker';
 import {
@@ -40,11 +39,12 @@ export function useEmailComposer(): {
 
   const composeEmail = useCallback(
     (params: EmailComposeParams): Promise<EmailSendResult | null> => {
-      // On web/desktop the first-run picker only offers iOS-only compose deep
-      // links (googlegmail://, ms-outlook://, …) that mean nothing here, and the
-      // desktop preload already forwards a plain `mailto:`. Skip the sheet and
-      // hand off straight through the system/`mailto:` path (treated as Apple).
-      if (Platform.OS === 'web') return sendEmailViaPreferredClient(params, { client: 'apple' });
+      // Same first-run flow on native AND web/desktop: send straight through the
+      // already-chosen client, otherwise open the picker to choose one. The picker
+      // shows the platform-appropriate options (native: the iOS mail apps;
+      // web/desktop: Apple Mail + Gmail/Outlook web-compose — see
+      // `emailClientsForPlatform`), and the send path resolves each choice to the
+      // right target for the platform.
       const chosen = getPreferredEmailClientSync();
       if (chosen) return sendEmailViaPreferredClient(params, { client: chosen });
       // First run: defer until the user picks a client from the sheet.

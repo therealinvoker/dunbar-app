@@ -103,20 +103,29 @@ describe('useEmailComposer', () => {
     expect(result).toEqual({ outcome: 'opened', client: 'gmail' });
   });
 
-  it('should skip the first-run picker on web and hand off through the system path', async () => {
+  it('should open the first-run picker on web too (desktop chooses Apple/Gmail/Outlook)', async () => {
     const originalOS = Platform.OS;
     Platform.OS = 'web';
     const { api } = mountHook();
 
-    let result: EmailSendResult | null = null;
-    await act(async () => {
-      result = await api().composeEmail({ to: 'jane@example.com', body: 'Hi' });
+    let pending!: Promise<EmailSendResult | null>;
+    act(() => {
+      pending = api().composeEmail({ to: 'jane@example.com', body: 'Hi' });
     });
 
-    expect(mockSend).toHaveBeenCalledWith({ to: 'jane@example.com', body: 'Hi' }, { client: 'apple' });
-    expect(mockGetPreferredSync).not.toHaveBeenCalled();
+    // Web no longer bypasses the sheet — the desktop picker offers Apple/Gmail/Outlook.
+    expect(mockPicker.props?.visible).toBe(true);
+    expect(mockSend).not.toHaveBeenCalled();
+
+    let result: EmailSendResult | null = null;
+    await act(async () => {
+      mockPicker.props?.onSelect('gmail');
+      result = await pending;
+    });
+
+    expect(mockSetPreferred).toHaveBeenCalledWith('gmail');
+    expect(mockSend).toHaveBeenCalledWith({ to: 'jane@example.com', body: 'Hi' }, { client: 'gmail' });
     expect(mockPicker.props?.visible).toBe(false);
-    expect(mockSetPreferred).not.toHaveBeenCalled();
     expect(result).toEqual({ outcome: 'opened', client: 'gmail' });
 
     Platform.OS = originalOS;

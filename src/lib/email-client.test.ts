@@ -3,15 +3,19 @@ import * as MailComposer from 'expo-mail-composer';
 import { Linking, Platform } from 'react-native';
 
 import {
+  buildGmailComposeUrl,
+  buildOutlookComposeUrl,
   EMAIL_CLIENTS,
   EMAIL_CLIENT_SETTING_KEY,
   emailClientById,
+  emailClientsForPlatform,
   emailOutcomeCountsAsSent,
   getPreferredEmailClient,
   getPreferredEmailClientSync,
   parseEmailClientId,
   sendEmailViaPreferredClient,
   setPreferredEmailClient,
+  WEB_EMAIL_CLIENTS,
 } from './email-client';
 
 const mockGetSetting = jest.fn();
@@ -152,6 +156,62 @@ describe('client compose deep links', () => {
   });
 });
 
+describe('web compose URL builders', () => {
+  const params = { to: 'jane@example.com', subject: 'Hi there', body: 'Line one & two' };
+
+  it('should build a Gmail web-compose URL with encoded to/su/body', () => {
+    const url = buildGmailComposeUrl(params);
+
+    expect(url).toBe(
+      'https://mail.google.com/mail/?view=cm&fs=1&to=jane%40example.com&su=Hi%20there&body=Line%20one%20%26%20two',
+    );
+  });
+
+  it('should build an Outlook web-compose URL with encoded to/subject/body', () => {
+    const url = buildOutlookComposeUrl(params);
+
+    expect(url).toBe(
+      'https://outlook.office.com/mail/deeplink/compose?to=jane%40example.com&subject=Hi%20there&body=Line%20one%20%26%20two',
+    );
+  });
+
+  it('should default subject and body to empty strings when omitted', () => {
+    const gmail = buildGmailComposeUrl({ to: 'jane@example.com' });
+    const outlook = buildOutlookComposeUrl({ to: 'jane@example.com' });
+
+    expect(gmail).toBe('https://mail.google.com/mail/?view=cm&fs=1&to=jane%40example.com&su=&body=');
+    expect(outlook).toBe(
+      'https://outlook.office.com/mail/deeplink/compose?to=jane%40example.com&subject=&body=',
+    );
+  });
+});
+
+describe('emailClientsForPlatform', () => {
+  const originalOS = Platform.OS;
+
+  afterEach(() => {
+    Platform.OS = originalOS;
+  });
+
+  it('should offer the full native list off web', () => {
+    Platform.OS = 'ios';
+
+    const clients = emailClientsForPlatform();
+
+    expect(clients).toBe(EMAIL_CLIENTS);
+  });
+
+  it('should offer exactly Apple Mail, Gmail, and Outlook on web', () => {
+    Platform.OS = 'web';
+
+    const clients = emailClientsForPlatform();
+    const ids = clients.map((c) => c.id);
+
+    expect(clients).toBe(WEB_EMAIL_CLIENTS);
+    expect(ids).toEqual(['apple', 'gmail', 'outlook']);
+  });
+});
+
 describe('sendEmailViaPreferredClient', () => {
   it('should compose through the system Apple Mail composer by default', async () => {
     const result = await sendEmailViaPreferredClient({
@@ -247,6 +307,56 @@ describe('sendEmailViaPreferredClient on web/desktop', () => {
 
     expect(mockedCompose).not.toHaveBeenCalled();
     expect(result).toEqual({ outcome: 'unavailable', client: 'apple' });
+  });
+
+  it('should open the Gmail web-compose URL on web when Gmail is chosen', async () => {
+    Platform.OS = 'web';
+
+    const result = await sendEmailViaPreferredClient(
+      { to: 'jane@example.com', subject: 'Hi', body: 'Body' },
+      { client: 'gmail' },
+    );
+
+    const url = mockedOpenURL.mock.calls[0][0];
+    expect(url).toBe('https://mail.google.com/mail/?view=cm&fs=1&to=jane%40example.com&su=Hi&body=Body');
+    expect(mockedIsAvailable).not.toHaveBeenCalled();
+    expect(result).toEqual({ outcome: 'opened', client: 'gmail' });
+  });
+
+  it('should open the Outlook web-compose URL on web when Outlook is chosen', async () => {
+    Platform.OS = 'web';
+
+    const result = await sendEmailViaPreferredClient(
+      { to: 'jane@example.com', subject: 'Hi', body: 'Body' },
+      { client: 'outlook' },
+    );
+
+    const url = mockedOpenURL.mock.calls[0][0];
+    expect(url).toBe(
+      'https://outlook.office.com/mail/deeplink/compose?to=jane%40example.com&subject=Hi&body=Body',
+    );
+    expect(result).toEqual({ outcome: 'opened', client: 'outlook' });
+  });
+
+  it('should fall back to the mailto handoff on web when the Gmail compose URL fails to open', async () => {
+    Platform.OS = 'web';
+    mockedOpenURL.mockRejectedValueOnce(new Error('blocked')).mockResolvedValueOnce(undefined as never);
+
+    const result = await sendEmailViaPreferredClient({ to: 'jane@example.com', body: 'Body' }, { client: 'gmail' });
+
+    const fallbackUrl = mockedOpenURL.mock.calls[1][0];
+    expect(fallbackUrl.startsWith('mailto:jane@example.com')).toBe(true);
+    expect(result).toEqual({ outcome: 'opened', client: 'apple' });
+  });
+
+  it('should degrade a non-web client (e.g. spark) to the mailto handoff on web', async () => {
+    Platform.OS = 'web';
+
+    const result = await sendEmailViaPreferredClient({ to: 'jane@example.com', body: 'Body' }, { client: 'spark' });
+
+    const url = mockedOpenURL.mock.calls[0][0];
+    expect(url.startsWith('mailto:jane@example.com')).toBe(true);
+    expect(result).toEqual({ outcome: 'opened', client: 'apple' });
   });
 });
 
