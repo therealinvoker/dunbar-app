@@ -34,6 +34,18 @@ export const COLUMN_GROUPS_STORAGE_KEY = 'dunbar.circles.columnGroups';
 export const YOU_DOCK_INIT_STORAGE_KEY = 'dunbar.circles.youDockInitialized';
 
 /**
+ * VERSIONED one-time marker (localStorage) for the "dock You into Inner even
+ * when a stored grouping already exists" migration. Deliberately SEPARATE from
+ * the legacy {@link YOU_DOCK_INIT_STORAGE_KEY}: an earlier build consumed that
+ * legacy marker (set it to '1') on devices with saved groups WITHOUT ever
+ * docking You, so gating the migration on the legacy marker would skip exactly
+ * the users who need it. This fresh key lets the `dockSelfIntoInner` migration
+ * run exactly once regardless of the legacy marker's state; once set, the
+ * stored grouping is always respected verbatim (a later manual SPLIT persists).
+ */
+export const YOU_DOCK_MIGRATION_V2_STORAGE_KEY = 'dunbar.circles.youDockMigratedV2';
+
+/**
  * Reserved, synthetic column id for the fixed leading "You" column. It is NOT a
  * real circle key (never a value in `people.circle`, never in the circle
  * registry / `order` / `moveTargets`) — it exists ONLY so the purely-visual

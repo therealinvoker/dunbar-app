@@ -26,6 +26,7 @@ import {
   serializeColumnGroups,
   splitColumn,
   YOU_DOCK_INIT_STORAGE_KEY,
+  YOU_DOCK_MIGRATION_V2_STORAGE_KEY,
 } from '@/lib/circle-column-groups';
 import { sortDirectionArrow } from '@/lib/circle-member-sort';
 import { INTAKE_CIRCLE_KEY, overdueCardTint } from '@/lib/circles';
@@ -289,44 +290,39 @@ export function CirclesBoard({
     try {
       const ls = window.localStorage;
       const validKeys = [SELF_COLUMN_KEY, ...order];
-      // ONE-TIME default seed: the FIRST time this device shows the board with no
-      // prior grouping preference, dock the "You" column into the Inner ring (You
-      // pinned on top). Guarded by a dedicated init marker so it happens exactly
-      // once — thereafter the STORED grouping is always respected verbatim, so a
-      // user who SPLITS "You" back out keeps that split across reloads (the seed
-      // never re-docks them). Only seeds when there is NO stored grouping at all
-      // (a user who already has column groups keeps them untouched). Purely visual
-      // + web only: it writes ONLY these localStorage keys, never any synced data.
-      const initialized = ls.getItem(YOU_DOCK_INIT_STORAGE_KEY) === '1';
+      // ONE-TIME "dock You into Inner" migration, gated by a VERSIONED marker
+      // (`YOU_DOCK_MIGRATION_V2_STORAGE_KEY`) that is DISTINCT from the legacy
+      // `YOU_DOCK_INIT_STORAGE_KEY`. An earlier build consumed the legacy marker
+      // (set it to '1') on devices with saved groups WITHOUT ever docking You, so
+      // gating on the legacy marker would skip exactly those users. Using a fresh
+      // key runs the dock EXACTLY ONCE regardless of the legacy marker: brand-new
+      // devices get the default seed; devices with saved groups get `dockSelfInto-
+      // Inner` (idempotent — a no-op if You is already docked). Thereafter the
+      // stored grouping is respected verbatim, so a later manual SPLIT of "You"
+      // persists across reloads and is never re-docked. Purely visual + web only:
+      // writes ONLY these localStorage keys, never any synced data.
+      const migratedV2 = ls.getItem(YOU_DOCK_MIGRATION_V2_STORAGE_KEY) === '1';
       const raw = ls.getItem(COLUMN_GROUPS_STORAGE_KEY);
-      if (!initialized && order.length > 0) {
-        if (raw == null) {
-          const seeded = sanitizeColumnGroups(defaultYouDockGroups(order), validKeys);
-          if (seeded.length > 0) {
-            try {
-              ls.setItem(COLUMN_GROUPS_STORAGE_KEY, serializeColumnGroups(seeded));
-            } catch {
-              // Ignore write failures (private mode / quota) — layout still applies.
-            }
-          }
+      if (!migratedV2 && order.length > 0) {
+        // Brand-new device (no saved groups) → default seed; otherwise dock You
+        // into whatever slot holds Inner without disturbing existing groupings.
+        const docked =
+          raw == null
+            ? sanitizeColumnGroups(defaultYouDockGroups(order), validKeys)
+            : dockSelfIntoInner(parseColumnGroups(raw, validKeys), order);
+        if (docked.length > 0) {
           try {
-            ls.setItem(YOU_DOCK_INIT_STORAGE_KEY, '1');
+            ls.setItem(COLUMN_GROUPS_STORAGE_KEY, serializeColumnGroups(docked));
           } catch {
-            // Ignore — the seed still applies for this session.
+            // Ignore write failures (private mode / quota) — layout still applies.
           }
-          return seeded;
         }
-        // Stored grouping already exists (this user has been merging/splitting
-        // circles) but the one-time You-dock has never run. Dock the "You"
-        // column into the Inner ring WITHOUT disturbing any existing groupings,
-        // persist it, and mark init done so this happens exactly once (a future
-        // manual SPLIT of "You" is then always respected across reloads).
-        const stored = parseColumnGroups(raw, validKeys);
-        const docked = dockSelfIntoInner(stored, order);
+        // Set BOTH markers: the v2 marker gates this migration; the legacy marker
+        // stays satisfied so the old seed path can never re-fire on this device.
         try {
-          ls.setItem(COLUMN_GROUPS_STORAGE_KEY, serializeColumnGroups(docked));
+          ls.setItem(YOU_DOCK_MIGRATION_V2_STORAGE_KEY, '1');
         } catch {
-          // Ignore write failures (private mode / quota) — layout still applies.
+          // Ignore — the migration still applies for this session.
         }
         try {
           ls.setItem(YOU_DOCK_INIT_STORAGE_KEY, '1');

@@ -15,6 +15,7 @@ import {
   serializeColumnGroups,
   splitColumn,
   YOU_DOCK_INIT_STORAGE_KEY,
+  YOU_DOCK_MIGRATION_V2_STORAGE_KEY,
 } from './circle-column-groups';
 
 const k = (...keys: string[]): CircleKey[] => keys as CircleKey[];
@@ -154,6 +155,7 @@ describe('circle-column-groups', () => {
       expect(SELF_COLUMN_KEY).toBe('you');
       expect(DEFAULT_YOU_DOCK_KEY).toBe('inner');
       expect(YOU_DOCK_INIT_STORAGE_KEY).toBe('dunbar.circles.youDockInitialized');
+      expect(YOU_DOCK_MIGRATION_V2_STORAGE_KEY).toBe('dunbar.circles.youDockMigratedV2');
     });
 
     it('should seed a {You + Inner} default group when Inner exists (You pinned first)', () => {

@@ -2479,6 +2479,7 @@ describe('CirclesBoard (web) — fixed leading "You" column', () => {
 describe('CirclesBoard (web) — "You" docked into Inner by default (visual, web-only)', () => {
   const STORAGE_KEY = 'dunbar.circles.columnGroups';
   const INIT_KEY = 'dunbar.circles.youDockInitialized';
+  const MIGRATION_V2_KEY = 'dunbar.circles.youDockMigratedV2';
 
   // A minimal in-memory localStorage stand-in on `window` (the RN test env has
   // no DOM storage). The You-dock preference is web-only and lives here — never
@@ -2639,6 +2640,58 @@ describe('CirclesBoard (web) — "You" docked into Inner by default (visual, web
     // grouping value is written (only the one-time marker), so nothing crashes.
     expect(youLane(tree)).toHaveLength(1);
     expect(store.has(STORAGE_KEY)).toBe(false);
+    expect(store.get(INIT_KEY)).toBe('1');
+  });
+
+  // The v2 migration runs INDEPENDENT of the legacy init marker, which an earlier
+  // build may have already consumed (set to '1') without ever docking You.
+  it('should dock You even when the LEGACY init marker was already consumed (v2 migration runs once)', () => {
+    // Legacy marker set by an earlier build; saved groups exist without You; the
+    // fresh v2 marker is ABSENT — so the migration must still run this once.
+    const self = makePerson('me', 'Ada Self', 'network');
+    store.set(INIT_KEY, '1');
+    store.set(STORAGE_KEY, JSON.stringify([['inner', 'close']]));
+
+    const tree = renderWeb(makeProps({ selfPerson: self }));
+
+    const shared = wrapperWith(tree, YOU_COLUMN_LABEL, 'Inner', 'Close');
+    expect(youLane(tree)).toHaveLength(0);
+    expect(shared).toBeDefined();
+    expect(sectionOrderIn(shared!)).toEqual([`${YOU_COLUMN_LABEL} circle`, 'Inner circle', 'Close circle']);
+    // Docked grouping persisted and the v2 marker written so it runs exactly once.
+    expect(JSON.parse(store.get(STORAGE_KEY) as string)).toEqual([['you', 'inner', 'close']]);
+    expect(store.get(MIGRATION_V2_KEY)).toBe('1');
+  });
+
+  it('should respect a stored split verbatim once the v2 marker is set (never re-docks)', () => {
+    // v2 migration already ran (marker set) and the user then SPLIT You back out
+    // (stored grouping has no you-dock) — that split must persist across reloads.
+    const self = makePerson('me', 'Ada Self', 'network');
+    store.set(MIGRATION_V2_KEY, '1');
+    store.set(INIT_KEY, '1');
+    store.set(STORAGE_KEY, JSON.stringify([['inner', 'close']]));
+
+    const tree = renderWeb(makeProps({ selfPerson: self }));
+
+    // You stays standalone; Inner+Close stay grouped exactly as stored.
+    expect(youLane(tree)).toHaveLength(1);
+    expect(wrapperWith(tree, YOU_COLUMN_LABEL, 'Inner')).toBeUndefined();
+    expect(wrapperWith(tree, 'Inner', 'Close')).toBeDefined();
+    // Stored grouping is untouched — no re-dock was written.
+    expect(JSON.parse(store.get(STORAGE_KEY) as string)).toEqual([['inner', 'close']]);
+  });
+
+  it('should seed You docked and set BOTH markers on a brand-new device (no saved groups, no markers)', () => {
+    const self = makePerson('me', 'Ada Self', 'network');
+
+    const tree = renderWeb(makeProps({ selfPerson: self }));
+
+    // You docks into Inner (default seed) and both markers are written.
+    const shared = wrapperWith(tree, YOU_COLUMN_LABEL, 'Inner');
+    expect(youLane(tree)).toHaveLength(0);
+    expect(shared).toBeDefined();
+    expect(JSON.parse(store.get(STORAGE_KEY) as string)).toEqual([['you', 'inner']]);
+    expect(store.get(MIGRATION_V2_KEY)).toBe('1');
     expect(store.get(INIT_KEY)).toBe('1');
   });
 });
