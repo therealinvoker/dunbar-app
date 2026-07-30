@@ -504,6 +504,47 @@ describe('CirclesBoard (web)', () => {
     expect(onMessageCircle).toHaveBeenCalledWith('inner');
   });
 
+  it('should suppress the pointer-open focus ring on the rhythm + Message all triggers while keeping them keyboard-activatable', () => {
+    // Both header triggers open an Esc-dismissable overlay (the web Popover /
+    // SidePanel) that does NOT move focus, so a mouse open → Esc-close would
+    // otherwise leave the still-focused trigger painting Chromium's
+    // `:focus-visible` ring. Preventing the mousedown default stops the button
+    // from taking focus on a POINTER press (the click — and thus the overlay —
+    // still fires), so no stray ring is left behind, while Tab/Enter keyboard
+    // access is untouched.
+    const onOpenRhythm = jest.fn();
+    const onMessageCircle = jest.fn();
+    const tree = renderWeb(makeProps({ onOpenRhythm, onMessageCircle }));
+
+    const rhythm = byAria(tree, 'Change reach-out rhythm for Inner')[0];
+    const messageAll = byAria(tree, 'Message everyone in Inner')[0];
+    const rhythmMouseDown = fakeDragEvent();
+    const messageMouseDown = fakeDragEvent();
+
+    act(() => {
+      rhythm.props.onMouseDown(rhythmMouseDown);
+    });
+    act(() => {
+      messageAll.props.onMouseDown(messageMouseDown);
+    });
+
+    // A pointer press on either trigger is prevented from focusing the button
+    // (so the Esc-close ring never appears)…
+    expect(rhythmMouseDown.preventDefault).toHaveBeenCalledTimes(1);
+    expect(messageMouseDown.preventDefault).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      rhythm.props.onClick(fakeDragEvent());
+    });
+    act(() => {
+      messageAll.props.onClick(fakeDragEvent());
+    });
+
+    // …yet the click still opens each overlay, so the interaction is unbroken.
+    expect(onOpenRhythm).toHaveBeenCalledWith('inner');
+    expect(onMessageCircle).toHaveBeenCalledWith('inner');
+  });
+
   it('should render Message all as a quiet muted-text button, not a filled pill', () => {
     const tree = renderWeb(makeProps());
 
@@ -1702,5 +1743,224 @@ describe('CirclesBoard (web) — combined search results overlay', () => {
     const labels = messageRows(tree).map((r) => r.props['aria-label']);
     expect(messageRows(tree)).toHaveLength(1);
     expect(labels).toEqual(['Open Grace Hopper — message match']);
+  });
+});
+
+describe('CirclesBoard (web) — column grouping (visual, web-only)', () => {
+  const STORAGE_KEY = 'dunbar.circles.columnGroups';
+
+  // A minimal in-memory localStorage stand-in installed on `window` for these
+  // tests (the RN test env has no DOM storage). The grouping preference is
+  // web-only and lives here — never in the synced DB — so mocking it is enough.
+  let store: Map<string, string>;
+  let originalWindow: unknown;
+
+  const makeStorage = (s: Map<string, string>) => ({
+    getItem: (key: string): string | null => (s.has(key) ? (s.get(key) as string) : null),
+    setItem: (key: string, value: string): void => {
+      s.set(key, String(value));
+    },
+    removeItem: (key: string): void => {
+      s.delete(key);
+    },
+    clear: (): void => s.clear(),
+    key: (): string | null => null,
+    length: 0,
+  });
+
+  beforeEach(() => {
+    store = new Map();
+    originalWindow = (globalThis as { window?: unknown }).window;
+    const win = (originalWindow as Record<string, unknown> | undefined) ?? {};
+    (win as Record<string, unknown>).localStorage = makeStorage(store);
+    (globalThis as { window?: unknown }).window = win;
+  });
+
+  afterEach(() => {
+    const win = originalWindow as Record<string, unknown> | undefined;
+    if (win && 'localStorage' in win) delete win.localStorage;
+    (globalThis as { window?: unknown }).window = originalWindow;
+  });
+
+  // All slot wrappers (one per column position); a grouped slot's wrapper holds
+  // more than one circle <section>.
+  const colWrappers = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
+    tree.root.findAll((n) => n.props?.className === 'dbc-col');
+
+  // The slot wrapper whose subtree contains every one of the given circle labels.
+  const wrapperWith = (
+    tree: TestRenderer.ReactTestRenderer,
+    ...labels: string[]
+  ): ReactTestInstance | undefined =>
+    colWrappers(tree).find((w) =>
+      labels.every((l) => w.findAll((n) => n.props?.['aria-label'] === `${l} circle`).length > 0),
+    );
+
+  const openCardsIn = (wrapper: ReactTestInstance): string[] =>
+    wrapper
+      .findAll((n) => typeof n.props?.['aria-label'] === 'string' && n.props['aria-label'].startsWith('Open '))
+      .map((n) => n.props['aria-label'] as string);
+
+  // Drag `sourceLabel`'s header group-handle and drop it onto `targetLabel`'s
+  // column slot — the GROUP gesture (distinct from a person-card drag).
+  const groupInto = (
+    tree: TestRenderer.ReactTestRenderer,
+    sourceLabel: string,
+    targetLabel: string,
+  ): void => {
+    const grip = byAria(tree, `Group ${sourceLabel} column with another`)[0];
+    const targetWrapper = wrapperWith(tree, targetLabel);
+
+    act(() => {
+      grip.props.onDragStart(fakeDragEvent());
+    });
+    act(() => {
+      targetWrapper?.props.onDrop(fakeDragEvent());
+    });
+  };
+
+  it('should stack two circles into one column slot — each keeping its header + people', () => {
+    const onMove = jest.fn();
+    const tree = renderWeb(makeProps({ onMove }));
+
+    // Four standalone columns to start.
+    expect(colWrappers(tree)).toHaveLength(4);
+
+    groupInto(tree, 'Inner', 'Close');
+
+    // One fewer slot: Inner + Close now SHARE a single column slot…
+    const wrappers = colWrappers(tree);
+    const shared = wrapperWith(tree, 'Inner', 'Close');
+    expect(wrappers).toHaveLength(3);
+    expect(shared).toBeDefined();
+
+    // …with BOTH circles' headers and BOTH circles' people inside that one slot.
+    const headersInShared = shared!.findAll(
+      (n) => n.props?.['aria-label'] === 'Inner circle' || n.props?.['aria-label'] === 'Close circle',
+    );
+    const cards = openCardsIn(shared!);
+    expect(headersInShared).toHaveLength(2);
+    expect(cards).toContain('Open Ada Lovelace');
+    expect(cards).toContain('Open Alan Turing');
+
+    // Grouping is layout ONLY — it never fires the person-move commit.
+    expect(onMove).not.toHaveBeenCalled();
+  });
+
+  it('should split a grouped column back into two standalone columns', () => {
+    const tree = renderWeb(makeProps());
+
+    groupInto(tree, 'Inner', 'Close');
+    expect(colWrappers(tree)).toHaveLength(3);
+
+    act(() => {
+      byAria(tree, 'Split Inner into its own column')[0].props.onClick(fakeDragEvent());
+    });
+
+    // Back to four standalone slots; no slot holds both circles anymore.
+    expect(colWrappers(tree)).toHaveLength(4);
+    expect(wrapperWith(tree, 'Inner', 'Close')).toBeUndefined();
+  });
+
+  it('should keep each person in their ORIGINAL circle section after grouping (no reassignment)', () => {
+    const onMove = jest.fn();
+    const tree = renderWeb(makeProps({ onMove }));
+
+    groupInto(tree, 'Inner', 'Close');
+
+    // Ada stays inside the Inner section; Alan inside the Close section — the
+    // stack is purely visual, so nobody changed circles.
+    const innerSection = byAria(tree, 'Inner circle')[0];
+    const closeSection = byAria(tree, 'Close circle')[0];
+    const adaInInner = innerSection.findAll((n) => n.props?.['aria-label'] === 'Open Ada Lovelace');
+    const alanInClose = closeSection.findAll((n) => n.props?.['aria-label'] === 'Open Alan Turing');
+    const adaInClose = closeSection.findAll((n) => n.props?.['aria-label'] === 'Open Ada Lovelace');
+
+    expect(adaInInner.length).toBeGreaterThan(0);
+    expect(alanInClose.length).toBeGreaterThan(0);
+    expect(adaInClose).toHaveLength(0);
+    expect(onMove).not.toHaveBeenCalled();
+  });
+
+  it('should persist the grouping to localStorage and restore it on remount', () => {
+    const tree = renderWeb(makeProps());
+
+    groupInto(tree, 'Inner', 'Close');
+
+    // Written to the web-only localStorage key (and to NO synced store).
+    const raw = store.get(STORAGE_KEY);
+    expect(raw).toBeDefined();
+    const parsed = JSON.parse(raw as string) as string[][];
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0].sort()).toEqual(['close', 'inner']);
+
+    // A fresh mount (same persisted store) restores the grouping from localStorage.
+    const remounted = renderWeb(makeProps());
+    expect(wrapperWith(remounted, 'Inner', 'Close')).toBeDefined();
+    expect(colWrappers(remounted)).toHaveLength(3);
+  });
+
+  it('should restore a saved grouping while IGNORING stale keys for deleted circles', () => {
+    // A saved grouping referencing a circle key that no longer exists ("ghost").
+    store.set(STORAGE_KEY, JSON.stringify([['inner', 'close', 'ghost']]));
+
+    const tree = renderWeb(makeProps());
+
+    // Inner + Close are restored together; the stale "ghost" key is dropped, so
+    // the board still renders cleanly (New + [Inner/Close] + Network = 3 slots).
+    expect(wrapperWith(tree, 'Inner', 'Close')).toBeDefined();
+    expect(colWrappers(tree)).toHaveLength(3);
+  });
+
+  it('should ignore a saved group that has too few valid keys to survive', () => {
+    // Only one valid key remains after pruning "ghost" → the group dissolves.
+    store.set(STORAGE_KEY, JSON.stringify([['inner', 'ghost']]));
+
+    const tree = renderWeb(makeProps());
+
+    expect(wrapperWith(tree, 'Inner', 'Close')).toBeUndefined();
+    expect(colWrappers(tree)).toHaveLength(4);
+  });
+
+  it('should STILL reassign a person via card drag between two grouped sections (gesture stays distinct)', () => {
+    const onMove = jest.fn();
+    const tree = renderWeb(makeProps({ onMove }));
+
+    // Group Inner + Close into one slot, then drag Ada's CARD (not a header) onto
+    // the Close section — the person-card reassignment must work exactly as before.
+    groupInto(tree, 'Inner', 'Close');
+
+    const adaCard = byAria(tree, 'Open Ada Lovelace')[0];
+    const closeSection = byAria(tree, 'Close circle')[0];
+
+    act(() => {
+      adaCard.props.onDragStart(fakeDragEvent());
+    });
+    act(() => {
+      closeSection.props.onDrop(fakeDragEvent());
+    });
+
+    // The card drag changed Ada's circle (inner → close) via the SAME onMove…
+    expect(onMove).toHaveBeenCalledWith('a', 'inner', 'Ada Lovelace', 'close', 0);
+    // …and the visual grouping is untouched by that person move.
+    expect(wrapperWith(tree, 'Inner', 'Close')).toBeDefined();
+  });
+
+  it('should NOT persist anything to localStorage from an ordinary person-card drag', () => {
+    const tree = renderWeb(makeProps({ onMove: jest.fn() }));
+
+    const adaCard = byAria(tree, 'Open Ada Lovelace')[0];
+    const closeSection = byAria(tree, 'Close circle')[0];
+
+    act(() => {
+      adaCard.props.onDragStart(fakeDragEvent());
+    });
+    act(() => {
+      closeSection.props.onDrop(fakeDragEvent());
+    });
+
+    // A person reassignment is synced data — it must never write the web-only
+    // column-grouping key.
+    expect(store.has(STORAGE_KEY)).toBe(false);
   });
 });
