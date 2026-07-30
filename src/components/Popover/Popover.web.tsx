@@ -39,6 +39,11 @@ export function Popover({ visible, onClose, children, anchorRef }: PopoverProps)
   const c = useColors();
   const cardRef = useRef<HTMLDivElement | null>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  // Which side of the anchor we placed on, decided ONCE per open and then kept stable across content
+  // resizes. Without this, a picker whose list shrinks (e.g. the people list filtering down to zero)
+  // can cross the bottom-overflow threshold and flip from ABOVE the anchor to BELOW it — a jarring
+  // jump that reads as the modal "collapsing". Reset on hide/unmount so the next open re-decides.
+  const placedAboveRef = useRef<boolean | null>(null);
 
   ensurePointerTracking();
 
@@ -93,12 +98,15 @@ export function Popover({ visible, onClose, children, anchorRef }: PopoverProps)
       }
 
       let left = anchorX;
-      let top = anchorBottom + EDGE_MARGIN;
-      // Flip above the anchor when the card would overflow the bottom edge.
-      if (top + rect.height + EDGE_MARGIN > vh) {
-        const above = anchorTop - rect.height - EDGE_MARGIN;
-        top = above > EDGE_MARGIN ? above : Math.max(EDGE_MARGIN, vh - rect.height - EDGE_MARGIN);
+      // Decide above/below ONCE per open (from the first measured size) and keep it stable on later
+      // resizes, so a shrinking/growing list can't flip the card to the other side of the anchor
+      // mid-interaction (see placedAboveRef). Below: top pinned to the anchor bottom (constant, so
+      // the card never moves as its height changes). Above: bottom pinned just over the anchor, so
+      // it grows/shrinks upward smoothly instead of jumping.
+      if (placedAboveRef.current === null) {
+        placedAboveRef.current = anchorBottom + EDGE_MARGIN + rect.height + EDGE_MARGIN > vh;
       }
+      let top = placedAboveRef.current ? anchorTop - rect.height - EDGE_MARGIN : anchorBottom + EDGE_MARGIN;
       left = Math.min(Math.max(EDGE_MARGIN, left), Math.max(EDGE_MARGIN, vw - rect.width - EDGE_MARGIN));
       top = Math.min(Math.max(EDGE_MARGIN, top), Math.max(EDGE_MARGIN, vh - rect.height - EDGE_MARGIN));
       // Bail on an unchanged position so a resize callback can't churn state.
@@ -114,6 +122,7 @@ export function Popover({ visible, onClose, children, anchorRef }: PopoverProps)
     observer?.observe(card);
     return () => {
       observer?.disconnect();
+      placedAboveRef.current = null;
       setPos(null);
     };
   }, [visible, anchorRef]);

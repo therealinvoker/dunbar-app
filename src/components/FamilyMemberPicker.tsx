@@ -311,6 +311,10 @@ const makeStyles = (c: Palette) =>
       marginBottom: 6,
     },
     options: {
+      // A stable floor so the results area (and thus the whole popover) keeps a consistent size when
+      // the people list is empty or filters down to zero — otherwise it shrinks to a tiny box and,
+      // combined with the popover's re-measure, reads as the modal "collapsing".
+      minHeight: 132,
       maxHeight: 320,
     },
     option: {
