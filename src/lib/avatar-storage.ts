@@ -77,6 +77,36 @@ export function extensionFromPhotoUri(uri: string): string {
   return ext === 'jpeg' ? 'jpg' : ext;
 }
 
+/**
+ * WEB ONLY: turn a `blob:`/`file:`/http(s) image URI into a self-contained
+ * base64 `data:image/...` URI so it can be STORED durably (a `blob:` object URL
+ * is session-scoped and dead after reload). Uses `fetch` → `Blob` →
+ * `FileReader.readAsDataURL`, all available in the Electron webview. Returns
+ * `undefined` — never throws — when the runtime lacks fetch/FileReader, the blob
+ * isn't an image, or the network/read fails, so callers fall back to initials.
+ */
+async function webUriToDataImageUri(uri: string): Promise<string | undefined> {
+  try {
+    if (typeof fetch !== 'function' || typeof FileReader === 'undefined') return undefined;
+    const res = await fetch(uri);
+    const blob = await res.blob();
+    // Guard against a non-image blob (e.g. a stale/expired object URL that
+    // resolved to something else) slipping into the photo column.
+    if (blob.type && !blob.type.startsWith('image/')) return undefined;
+    const dataUri = await new Promise<string | undefined>((resolve) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : undefined);
+      reader.onerror = () => resolve(undefined);
+      reader.readAsDataURL(blob);
+    });
+    // Only accept a real `data:image/...` result (a typeless blob would yield a
+    // non-image data URI, which an <img> can't render).
+    return dataUri && /^data:image\//i.test(dataUri) ? dataUri : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function ensureAvatarsDir(): Directory {
   const dir = new Directory(Paths.document, CONTACT_AVATARS_DIR);
   dir.create({ intermediates: true, idempotent: true });
@@ -132,10 +162,18 @@ export async function persistContactPhoto(
   // (Directory.create() / File.write() are warn-only and never actually write), so the native
   // localize path below silently DROPS every imported contact photo — the reason data:-URI photos
   // from the helper CSV never appear on the desktop. A `data:` image URI is already self-contained
-  // and renders straight from an <Image>, so on web keep it AS-IS instead of losing it. Native still
-  // localizes to a document-dir file (better for thousands of contacts and remote/ephemeral uris).
+  // and renders straight from an <Image>, so on web keep it AS-IS. Native still localizes to a
+  // document-dir file (better for thousands of contacts and remote/ephemeral uris).
   if (Platform.OS === 'web') {
-    return parseDataImageUri(trimmed) ? trimmed : undefined;
+    // Already self-contained → keep verbatim.
+    if (parseDataImageUri(trimmed)) return trimmed;
+    // Anything else the web image picker hands us (a `blob:` object URL, a
+    // `file:`/http(s) URL) is NOT durable: `blob:` is session-scoped and dies on
+    // reload, and file:/remote URLs aren't guaranteed reachable after a restart
+    // in the desktop webview. Convert to a self-contained base64 `data:` URI so
+    // the stored photo survives a restart. Returns undefined if conversion fails
+    // (no fetch/FileReader, non-image blob, network error) — never throws.
+    return await webUriToDataImageUri(trimmed);
   }
 
   try {

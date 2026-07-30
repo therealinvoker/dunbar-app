@@ -178,9 +178,36 @@ describe('persistContactPhoto (remote)', () => {
 
 describe('persistContactPhoto (web / Mac desktop app-view)', () => {
   const originalOS = Platform.OS;
+  const originalFetch = (globalThis as { fetch?: unknown }).fetch;
+  const originalFileReader = (globalThis as { FileReader?: unknown }).FileReader;
+
+  /**
+   * Minimal FileReader stand-in: jsdom-less jest has no FileReader, so the web
+   * blob→data: path needs one. `readAsDataURL` resolves to a fixed data: URI
+   * (or errors) on the next microtask, mimicking the async browser API.
+   */
+  function installFileReader(result: string | null, shouldError = false): void {
+    (globalThis as { FileReader?: unknown }).FileReader = class {
+      result: string | null = null;
+      onloadend: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      readAsDataURL(): void {
+        queueMicrotask(() => {
+          if (shouldError) {
+            this.onerror?.();
+            return;
+          }
+          this.result = result;
+          this.onloadend?.();
+        });
+      }
+    };
+  }
 
   afterEach(() => {
     (Platform as { OS: string }).OS = originalOS;
+    (globalThis as { fetch?: unknown }).fetch = originalFetch;
+    (globalThis as { FileReader?: unknown }).FileReader = originalFileReader;
   });
 
   it('should keep a data: image URI as-is on web (expo-file-system is a no-op stub there)', async () => {
@@ -192,10 +219,60 @@ describe('persistContactPhoto (web / Mac desktop app-view)', () => {
     expect(uri).toBe(dataUri);
   });
 
-  it('should return undefined on web for a non-data uri it cannot decode', async () => {
+  it('should convert a blob: object URL to a self-contained data: URI on web', async () => {
     (Platform as { OS: string }).OS = 'web';
+    const expected = 'data:image/png;base64,QUJD';
+    (globalThis as { fetch?: unknown }).fetch = jest.fn(async () => ({
+      blob: async () => ({ type: 'image/png' }),
+    }));
+    installFileReader(expected);
 
-    const uri = await persistContactPhoto('https://cdn.example/a.png', 'p-web-2');
+    const uri = await persistContactPhoto('blob:http://localhost/abc-123', 'p-web-blob');
+
+    expect(uri).toBe(expected);
+  });
+
+  it('should convert a file:/http uri to a data: URI on web', async () => {
+    (Platform as { OS: string }).OS = 'web';
+    const expected = 'data:image/jpeg;base64,/9j/AAAA';
+    (globalThis as { fetch?: unknown }).fetch = jest.fn(async () => ({
+      blob: async () => ({ type: 'image/jpeg' }),
+    }));
+    installFileReader(expected);
+
+    const uri = await persistContactPhoto('https://cdn.example/a.png', 'p-web-http');
+
+    expect(uri).toBe(expected);
+  });
+
+  it('should return undefined on web when the blob is not an image', async () => {
+    (Platform as { OS: string }).OS = 'web';
+    (globalThis as { fetch?: unknown }).fetch = jest.fn(async () => ({
+      blob: async () => ({ type: 'application/pdf' }),
+    }));
+    installFileReader('data:application/pdf;base64,QUJD');
+
+    const uri = await persistContactPhoto('blob:http://localhost/not-an-image', 'p-web-pdf');
+
+    expect(uri).toBeUndefined();
+  });
+
+  it('should return undefined on web when the fetch/conversion fails', async () => {
+    (Platform as { OS: string }).OS = 'web';
+    (globalThis as { fetch?: unknown }).fetch = jest.fn(async () => {
+      throw new Error('offline');
+    });
+
+    const uri = await persistContactPhoto('https://cdn.example/a.png', 'p-web-fail');
+
+    expect(uri).toBeUndefined();
+  });
+
+  it('should return undefined on web when the runtime lacks fetch', async () => {
+    (Platform as { OS: string }).OS = 'web';
+    (globalThis as { fetch?: unknown }).fetch = undefined;
+
+    const uri = await persistContactPhoto('blob:http://localhost/no-fetch', 'p-web-nofetch');
 
     expect(uri).toBeUndefined();
   });

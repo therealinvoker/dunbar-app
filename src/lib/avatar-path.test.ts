@@ -192,10 +192,18 @@ describe('resolveStoredPhotoUri (web / Mac desktop app-view)', () => {
   it('should keep sources a browser can actually load', () => {
     const data = resolveStoredPhotoUri('data:image/png;base64,QUJD');
     const remote = resolveStoredPhotoUri('https://cdn.example/a.png');
-    const blob = resolveStoredPhotoUri('blob:http://localhost/abc-123');
 
     expect(data).toBe('data:image/png;base64,QUJD');
     expect(remote).toBe('https://cdn.example/a.png');
-    expect(blob).toBe('blob:http://localhost/abc-123');
+  });
+
+  // A `blob:` object URL is session-scoped: any blob read back out of the synced
+  // database is already revoked, so an <img> pointed at it just fails. Freshly
+  // picked blobs are converted to `data:` before storage (see avatar-storage),
+  // so dropping the STORED blob here only affects the never-loadable case.
+  it('should drop a stored blob: url so the caller falls back to initials', () => {
+    const blob = resolveStoredPhotoUri('blob:http://localhost/abc-123');
+
+    expect(blob).toBeUndefined();
   });
 });

@@ -9,8 +9,15 @@ const ABSOLUTE_MARKER = `/${CONTACT_AVATARS_DIR}/`;
 /** How the folder appears at the head of the relative reference we persist. */
 const STORED_PREFIX = `${CONTACT_AVATARS_DIR}/`;
 
-/** Sources a browser can actually load: self-contained or browser-owned. */
-const WEB_LOADABLE_RE = /^(data|https?|blob):/i;
+/**
+ * Sources a browser can load from a STORED reference: self-contained (`data:`)
+ * or a real remote URL (`https?:`). A `blob:` object URL is deliberately NOT
+ * here — it's session-scoped, so any blob we read back from the database is
+ * stale/dead. Freshly-picked blobs are converted to `data:` by
+ * `persistContactPhoto` BEFORE being stored, so the in-session preview still
+ * works; only the never-loadable stored-blob case is dropped here.
+ */
+const WEB_LOADABLE_RE = /^(data|https?):/i;
 
 /**
  * The file name of a contact avatar, from either the relative reference we
