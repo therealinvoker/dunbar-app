@@ -31,6 +31,7 @@ import { runBirthdayBackfill } from '@/lib/birthday-backfill';
 import { primeBirthdayNotifications } from '@/lib/birthday-notifications';
 import { resumeCalendarImport } from '@/lib/calendar-sync';
 import { syncNewContacts } from '@/lib/contact-snapshot';
+import { windowFrostBg } from '@/lib/desktop-embed';
 import {
   drainPendingImessageCircleOps,
   writeImessageCircles,
@@ -184,7 +185,13 @@ export default function RootLayout() {
         <Stack
           screenOptions={{
             headerShown: false,
-            contentStyle: { backgroundColor: colors.bg },
+            // The main screens' base background. In the desktop Electron embed this is slightly
+            // translucent (windowFrostBg → withAlpha(bg, 0.9)) so the window's macOS vibrancy reads
+            // through the empty page behind cards/columns — subtle, and always MORE opaque than the
+            // desktop sidebar's 60% frost. Opaque themed bg on native + standalone web (no regression).
+            // Every layer painted in front of this (tab-screen roots, the Screen component's bg, the
+            // bottom-tabs scene) is made transparent in the embed so this single tint is what shows.
+            contentStyle: { backgroundColor: windowFrostBg(colors.bg) },
           }}>
           <Stack.Screen name="index" />
           <Stack.Screen name="onboarding" />

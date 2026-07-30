@@ -89,6 +89,7 @@ import {
   sortDirectionArrow,
 } from '@/lib/circle-member-sort';
 import { CIRCLES_TOUR_FLAG_KEY, shouldRunCirclesTour } from '@/lib/circles-tour';
+import { isDesktopEmbed } from '@/lib/desktop-embed';
 import type { MessageHit } from '@/lib/messages-bridge';
 import { cadenceLabel, relativeDayLabel } from '@/lib/format';
 import { isPersonOverdue } from '@/lib/rhythm';
@@ -2506,7 +2507,10 @@ const makeStyles = (c: Palette) =>
   StyleSheet.create({
     root: {
       flex: 1,
-      backgroundColor: c.bg,
+      // Transparent in the desktop embed so the root Stack's frost background (windowFrostBg, ~90%
+      // opaque — see app/_layout.tsx) reads through and the window vibrancy shows subtly behind the
+      // board; opaque themed bg on native + standalone web. Cards/columns keep their own themed fills.
+      backgroundColor: isDesktopEmbed() ? 'transparent' : c.bg,
     },
     searchWrap: {
       flexDirection: 'row',

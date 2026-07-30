@@ -31,6 +31,7 @@ import {
   isBirthdayEnabled,
   selectBirthdaysToday,
 } from '@/lib/birthdays';
+import { isDesktopEmbed } from '@/lib/desktop-embed';
 import { isReachedOutToday } from '@/lib/format';
 import { rhythmIntervalDays, selectFeedEligibleIds, selectReconnectFeed } from '@/lib/rhythm';
 
@@ -1109,7 +1110,10 @@ const makeStyles = (c: Palette) =>
   StyleSheet.create({
     root: {
       flex: 1,
-      backgroundColor: c.bg,
+      // Transparent in the desktop embed so the root Stack's frost background (windowFrostBg, ~90%
+      // opaque — see app/_layout.tsx) reads through and the window vibrancy shows subtly behind the
+      // feed; opaque themed bg on native + standalone web. Cards keep their own themed fills.
+      backgroundColor: isDesktopEmbed() ? 'transparent' : c.bg,
     },
     header: {
       paddingHorizontal: Spacing.xl,
