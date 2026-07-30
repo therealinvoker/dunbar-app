@@ -91,10 +91,10 @@ type Api = ReturnType<typeof useReachOut>;
 
 // Render the hook inside a throwaway component, exposing its latest return value
 // (and the dialog element, which registers the mocked InputDialog's props).
-function mountHook(person: Person | undefined): { api: () => Api } {
+function mountHook(person: Person | undefined, fallbackEmail?: string): { api: () => Api } {
   const ref: { current: Api | null } = { current: null };
   function Harness() {
-    ref.current = useReachOut(person);
+    ref.current = useReachOut(person, undefined, fallbackEmail);
     return ref.current.dialog;
   }
   act(() => {
@@ -276,6 +276,32 @@ describe('useReachOut', () => {
     expect(mockAddTouchpoint).toHaveBeenCalledWith('p1', 'email');
     expect(mockDialog.props?.visible).toBe(false);
     expect(mockTextPicker.props?.visible).toBe(false);
+  });
+
+  it('should fall back to a contact-point email on a text tap when the primary email is empty', async () => {
+    const emailInContactPoints: Person = { ...basePerson, phone: undefined, email: undefined };
+    const { api } = mountHook(emailInContactPoints, 'secondary@example.com');
+
+    await act(async () => {
+      api().reachOut('text');
+    });
+
+    expect(mockComposeEmail).toHaveBeenCalledWith({ to: 'secondary@example.com' });
+    expect(mockAddTouchpoint).toHaveBeenCalledWith('p1', 'email');
+    expect(mockDialog.props?.visible).toBe(false);
+    expect(mockTextPicker.props?.visible).toBe(false);
+  });
+
+  it('should prefer the primary email over a contact-point email on a text tap', async () => {
+    const emailOnly: Person = { ...basePerson, phone: undefined, email: 'primary@example.com' };
+    const { api } = mountHook(emailOnly, 'secondary@example.com');
+
+    await act(async () => {
+      api().reachOut('text');
+    });
+
+    expect(mockComposeEmail).toHaveBeenCalledWith({ to: 'primary@example.com' });
+    expect(mockAddTouchpoint).toHaveBeenCalledWith('p1', 'email');
   });
 
   it('should open the email composer on a text long-press for a friend with an email but no phone', () => {

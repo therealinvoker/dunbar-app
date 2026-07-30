@@ -12,7 +12,7 @@ import { SidePanel } from '@/components/SidePanel';
 import { Body, Eyebrow, Muted, Title } from '@/components/Text';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
 import { addTouchpoint, setPreferredTextChannel } from '@/data/repository';
-import { usePerson } from '@/hooks/use-dunbar-data';
+import { useContactPoints, usePerson } from '@/hooks/use-dunbar-data';
 import { useEmailComposer } from '@/hooks/use-email-composer';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
@@ -72,6 +72,10 @@ export default function MessagePerson() {
     imageUri?: string;
   }>();
   const person = usePerson(id);
+  // Extra contact points (numbers/emails off the person row). Used to resolve a
+  // reachable email when the primary `person.email` is empty — e.g. a
+  // social/Messenger import whose only address is a SECONDARY email.
+  const contactPoints = useContactPoints(id);
   // Content shared into Dunbar via the iOS share sheet (see `/share`): the
   // text/url seeds the body and the image becomes the compose photo, exactly
   // mirroring the Message-all composer. Both are undefined when the sheet is
@@ -85,12 +89,16 @@ export default function MessagePerson() {
 
   // Default to text (matches the Today-card compose, which passes no channel).
   const requestedChannel: ComposeChannel = channelParam === 'email' ? 'email' : 'text';
+  // The best reachable email: the primary (`person.email`) when set, otherwise
+  // the first contact-point email — so the email fallback + composer target work
+  // even when the address only lives in `contact_points`.
+  const resolvedEmail = person?.email ?? contactPoints.find((cp) => cp.kind === 'email')?.value;
   // Email fallback: a text compose opened for a friend with no phone but a
   // known email (e.g. a social/Messenger import) resolves to email so the sheet
   // can't dead-end with a permanently disabled Send. Mirrors the reach-out
   // hook's fallback, and guards on `person` since it may not be loaded yet.
   const channel: ComposeChannel =
-    requestedChannel === 'text' && person && !person.phone && person.email
+    requestedChannel === 'text' && person && !person.phone && resolvedEmail
       ? 'email'
       : requestedChannel;
   const isEmail = channel === 'email';
@@ -192,13 +200,13 @@ export default function MessagePerson() {
   };
 
   const sendEmail = async () => {
-    if (!person.email) return;
+    if (!resolvedEmail) return;
     // The chosen email app opens (Apple Mail via the composer, others via their
     // compose deep link). A launched deep link can't report a real send, so a
     // successful hand-off ('opened') counts as a reach-out. Attachments ride
     // along only on the Apple/system composer path.
     const result = await composeEmail({
-      to: person.email,
+      to: resolvedEmail,
       subject: subject.trim() || undefined,
       body: message,
       attachments: image ? [image.uri] : undefined,
@@ -263,7 +271,7 @@ export default function MessagePerson() {
 
   const send = async () => {
     if (sending) return;
-    if (isEmail ? !person.email : !person.phone) return;
+    if (isEmail ? !resolvedEmail : !person.phone) return;
     setSending(true);
     if (isEmail) await sendEmail();
     else await sendText();
@@ -273,7 +281,7 @@ export default function MessagePerson() {
   // on every platform. Offer the photo field whenever the active channel can
   // actually carry it.
   const showPhoto = isEmail || SMS_ATTACHMENTS_SUPPORTED;
-  const hasDetail = isEmail ? !!person.email : !!person.phone;
+  const hasDetail = isEmail ? !!resolvedEmail : !!person.phone;
   const canSend = hasDetail && message.trim().length > 0 && !sending;
 
   const content = (

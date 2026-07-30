@@ -129,13 +129,23 @@ export default function PersonDetail() {
   const contactPoints = useContactPoints(id);
   const extraPhones = contactPoints.filter((cp) => cp.kind === 'phone' && !cp.isPrimary);
   const extraEmails = contactPoints.filter((cp) => cp.kind === 'email' && !cp.isPrimary);
+  // The best reachable email for a "Text" reach-out fallback: the primary
+  // (`person.email`) when set, otherwise the first contact-point email. Lets a
+  // phone-less friend whose only address is a SECONDARY email still route to
+  // email instead of the "add a phone" prompt. `getContactPoints` lists the
+  // primary email first, so `find` yields the primary when present.
+  const reachOutEmail = contactPoints.find((cp) => cp.kind === 'email')?.value;
   // Family / relationships surfaced by the Assistant or added manually: show, link an existing
   // person (auto-creating the reverse row on their card), change the relationship label, set a
   // birthday, and delete (linked deletes remove the paired reverse too).
   const relationships = useRelationships(id);
   // The full people list backs the "link an existing person" search in the add flow.
   const people = usePeople();
-  const { reachOut, reachOutCompose, dialog, textChannel, changeTextChannel } = useReachOut(person);
+  const { reachOut, reachOutCompose, dialog, textChannel, changeTextChannel } = useReachOut(
+    person,
+    undefined,
+    reachOutEmail,
+  );
   // The Assistant launcher: single-contact request for this person (the user
   // picks which fields to ask for). Handles the first-run explanation + the
   // name prompt before opening `/request-info`.
