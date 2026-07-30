@@ -28,3 +28,34 @@
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
+
+/*
+ * App-wide native scrollbar theming (web/desktop). Native scrollbars ignore the
+ * JS theme, so without this they fall back to the OS light default — e.g. a
+ * WHITE scrollbar on the multiline Address <textarea> in dark mode. A translucent
+ * neutral gray thumb reads acceptably over BOTH light and dark surfaces without
+ * needing to know the active theme, so this is the durable global fix (analogous
+ * to the focus policy above) rather than per-component scrollbar overrides.
+ */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(128, 128, 128, 0.5) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(128, 128, 128, 0.45);
+  border-radius: 8px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(128, 128, 128, 0.6);
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
