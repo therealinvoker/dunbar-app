@@ -18,6 +18,7 @@ import {
   COLUMN_GROUPS_STORAGE_KEY,
   computeColumnSlots,
   defaultYouDockGroups,
+  dockSelfIntoInner,
   groupColumns,
   parseColumnGroups,
   sanitizeColumnGroups,
@@ -315,11 +316,24 @@ export function CirclesBoard({
           }
           return seeded;
         }
+        // Stored grouping already exists (this user has been merging/splitting
+        // circles) but the one-time You-dock has never run. Dock the "You"
+        // column into the Inner ring WITHOUT disturbing any existing groupings,
+        // persist it, and mark init done so this happens exactly once (a future
+        // manual SPLIT of "You" is then always respected across reloads).
+        const stored = parseColumnGroups(raw, validKeys);
+        const docked = dockSelfIntoInner(stored, order);
+        try {
+          ls.setItem(COLUMN_GROUPS_STORAGE_KEY, serializeColumnGroups(docked));
+        } catch {
+          // Ignore write failures (private mode / quota) — layout still applies.
+        }
         try {
           ls.setItem(YOU_DOCK_INIT_STORAGE_KEY, '1');
         } catch {
           // Ignore write failures.
         }
+        return docked;
       }
       return parseColumnGroups(raw, validKeys);
     } catch {

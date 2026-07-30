@@ -2605,17 +2605,23 @@ describe('CirclesBoard (web) — "You" docked into Inner by default (visual, web
     expect(wrapperWith(tree, YOU_COLUMN_LABEL, 'Inner')).toBeUndefined();
   });
 
-  it('should not re-dock You on remount once the stored grouping has no you-dock', () => {
-    // A prior stored grouping (Inner+Close, no you-dock) means the user already
-    // has a preference — the seed must NOT run, so You stays standalone.
+  it('should dock You into the existing Inner group on first init for users with stored groupings', () => {
+    // Existing user who has been merging/splitting circles (Inner+Close grouped)
+    // but predates the You-dock default: the one-time migration docks You into
+    // whatever slot holds Inner, WITHOUT disturbing the existing grouping.
+    const self = makePerson('me', 'Ada Self', 'network');
     store.set(STORAGE_KEY, JSON.stringify([['inner', 'close']]));
 
-    const tree = renderWeb(makeProps());
+    const tree = renderWeb(makeProps({ selfPerson: self }));
 
-    expect(youLane(tree)).toHaveLength(1);
-    expect(wrapperWith(tree, YOU_COLUMN_LABEL, 'Inner')).toBeUndefined();
-    // Inner+Close stay grouped — seeding You never corrupted the existing group.
-    expect(wrapperWith(tree, 'Inner', 'Close')).toBeDefined();
+    // You is no longer standalone — it joined the Inner+Close slot, pinned first.
+    const shared = wrapperWith(tree, YOU_COLUMN_LABEL, 'Inner', 'Close');
+    expect(youLane(tree)).toHaveLength(0);
+    expect(shared).toBeDefined();
+    expect(sectionOrderIn(shared!)).toEqual([`${YOU_COLUMN_LABEL} circle`, 'Inner circle', 'Close circle']);
+    // The migration is persisted and the one-time marker is written so it runs once.
+    expect(JSON.parse(store.get(STORAGE_KEY) as string)).toEqual([['you', 'inner', 'close']]);
+    expect(store.get(INIT_KEY)).toBe('1');
   });
 
   it('should leave You standalone (graceful) when there is no Inner circle to dock into', () => {
