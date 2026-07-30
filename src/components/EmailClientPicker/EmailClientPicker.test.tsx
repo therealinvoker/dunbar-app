@@ -1,9 +1,21 @@
 /// <reference types="jest" />
+import { Platform } from 'react-native';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
 import { EMAIL_CLIENTS } from '@/lib/email-client';
 
 import { EmailClientPicker } from './EmailClientPicker';
+
+// On web the picker renders through the desktop-only Popover, whose native stub
+// (resolved under Jest) renders nothing. Mock it to pass its children through so
+// the web option list is inspectable.
+jest.mock('@/components/Popover', () => {
+  const ReactActual = require('react');
+  const { View } = require('react-native');
+  return {
+    Popover: ({ children }: { children: React.ReactNode }) => ReactActual.createElement(View, null, children),
+  };
+});
 
 // The theme hook reaches through the repository to the SQLite-backed db, which
 // has no native binding under Jest. Stub it to the no-db path so the component
@@ -88,5 +100,26 @@ describe('EmailClientPicker', () => {
     });
 
     expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('EmailClientPicker on web/desktop', () => {
+  const originalOS = Platform.OS;
+
+  afterEach(() => {
+    Platform.OS = originalOS;
+  });
+
+  it('should show only Apple Mail, Gmail, and Outlook on web', () => {
+    Platform.OS = 'web';
+
+    const tree = render();
+
+    expect(byLabel(tree, 'Use Apple Mail')).toBeDefined();
+    expect(byLabel(tree, 'Use Gmail')).toBeDefined();
+    expect(byLabel(tree, 'Use Outlook')).toBeDefined();
+    expect(byLabel(tree, 'Use Spark')).toBeUndefined();
+    expect(byLabel(tree, 'Use Yahoo Mail')).toBeUndefined();
+    expect(byLabel(tree, 'Use Proton Mail')).toBeUndefined();
   });
 });

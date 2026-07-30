@@ -16,6 +16,7 @@ import { Body, Eyebrow, Muted } from '@/components/Text';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { calendarDaysBetween } from '@/lib/format';
+import { buildImessageUrl } from '@/lib/imessage';
 import {
   getThread as defaultGetThread,
   isMessagesThreadAvailable,
@@ -68,7 +69,7 @@ export function conversationDeepLinkUrl(
   if (source === 'whatsapp') {
     return whatsappDigits(h) ? buildWhatsAppUrl(h) : null;
   }
-  return `imessage:${h}`;
+  return buildImessageUrl(h);
 }
 
 /** Deep-link context handed down from a clicked message-search hit, to "zero in" on that thread. */

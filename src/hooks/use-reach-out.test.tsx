@@ -264,7 +264,7 @@ describe('useReachOut', () => {
     expect(mockAddTouchpoint).toHaveBeenCalledWith('p1', 'email');
   });
 
-  it('should fall back to email on a text tap for a friend with an email but no phone', async () => {
+  it('should open the Messages conversation via imessage:<email> on a text tap for a friend with an email but no phone', async () => {
     const emailOnly: Person = { ...basePerson, phone: undefined, email: 'jane@example.com' };
     const { api } = mountHook(emailOnly);
 
@@ -272,13 +272,14 @@ describe('useReachOut', () => {
       api().reachOut('text');
     });
 
-    expect(mockComposeEmail).toHaveBeenCalledWith({ to: 'jane@example.com' });
-    expect(mockAddTouchpoint).toHaveBeenCalledWith('p1', 'email');
+    expect(Linking.openURL).toHaveBeenCalledWith('imessage:jane@example.com');
+    expect(mockComposeEmail).not.toHaveBeenCalled();
+    expect(mockAddTouchpoint).toHaveBeenCalledWith('p1', 'text');
     expect(mockDialog.props?.visible).toBe(false);
     expect(mockTextPicker.props?.visible).toBe(false);
   });
 
-  it('should fall back to a contact-point email on a text tap when the primary email is empty', async () => {
+  it('should open Messages via a contact-point email on a text tap when the primary email is empty', async () => {
     const emailInContactPoints: Person = { ...basePerson, phone: undefined, email: undefined };
     const { api } = mountHook(emailInContactPoints, 'secondary@example.com');
 
@@ -286,13 +287,14 @@ describe('useReachOut', () => {
       api().reachOut('text');
     });
 
-    expect(mockComposeEmail).toHaveBeenCalledWith({ to: 'secondary@example.com' });
-    expect(mockAddTouchpoint).toHaveBeenCalledWith('p1', 'email');
+    expect(Linking.openURL).toHaveBeenCalledWith('imessage:secondary@example.com');
+    expect(mockComposeEmail).not.toHaveBeenCalled();
+    expect(mockAddTouchpoint).toHaveBeenCalledWith('p1', 'text');
     expect(mockDialog.props?.visible).toBe(false);
     expect(mockTextPicker.props?.visible).toBe(false);
   });
 
-  it('should prefer the primary email over a contact-point email on a text tap', async () => {
+  it('should prefer the primary email over a contact-point email when opening Messages on a text tap', async () => {
     const emailOnly: Person = { ...basePerson, phone: undefined, email: 'primary@example.com' };
     const { api } = mountHook(emailOnly, 'secondary@example.com');
 
@@ -300,24 +302,22 @@ describe('useReachOut', () => {
       api().reachOut('text');
     });
 
-    expect(mockComposeEmail).toHaveBeenCalledWith({ to: 'primary@example.com' });
-    expect(mockAddTouchpoint).toHaveBeenCalledWith('p1', 'email');
+    expect(Linking.openURL).toHaveBeenCalledWith('imessage:primary@example.com');
+    expect(mockAddTouchpoint).toHaveBeenCalledWith('p1', 'text');
   });
 
-  it('should open the email composer on a text long-press for a friend with an email but no phone', () => {
+  it('should open Messages via imessage:<email> on a text long-press for a friend with an email but no phone', async () => {
     const emailOnly: Person = { ...basePerson, phone: undefined, email: 'jane@example.com' };
     const { api } = mountHook(emailOnly);
 
-    act(() => {
+    await act(async () => {
       api().reachOutCompose('text');
     });
 
-    expect(mockPush).toHaveBeenCalledWith({
-      pathname: '/message-person',
-      params: { id: 'p1', channel: 'email' },
-    });
-    expect(mockDialog.props?.visible).toBe(false);
+    expect(Linking.openURL).toHaveBeenCalledWith('imessage:jane@example.com');
+    expect(mockPush).not.toHaveBeenCalled();
     expect(mockComposeEmail).not.toHaveBeenCalled();
+    expect(mockAddTouchpoint).toHaveBeenCalledWith('p1', 'text');
   });
 
   it('should still prompt for a phone on a text tap when the friend has neither phone nor email', () => {

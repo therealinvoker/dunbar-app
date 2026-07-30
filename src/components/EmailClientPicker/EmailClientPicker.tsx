@@ -4,7 +4,7 @@ import { Grabber } from '@/components/Grabber';
 import { Popover } from '@/components/Popover';
 import { Body, Eyebrow, Muted, Title } from '@/components/Text';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
-import { EMAIL_CLIENTS, type EmailClientId } from '@/lib/email-client';
+import { emailClientsForPlatform, type EmailClientId } from '@/lib/email-client';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 
 type Props = {
@@ -25,10 +25,11 @@ type Props = {
  * to change the default. Mirrors the app's sheet chrome (`Grabber`, tap-outside
  * / Cancel to dismiss, slide-from-bottom) exactly like `ConversationStarterPicker`.
  *
- * The full curated list is always shown: none of these mail schemes are declared
- * in `LSApplicationQueriesSchemes` (declaring them is a native change we avoid),
- * so we can't reliably detect which are installed — the send path handles a
- * not-installed client with a `mailto:` fallback instead.
+ * The list is platform-aware ({@link emailClientsForPlatform}): native shows the
+ * full curated iOS list (none of those schemes are declared in
+ * `LSApplicationQueriesSchemes`, so we can't detect which are installed — the send
+ * path handles a not-installed client with a `mailto:` fallback), while web/desktop
+ * shows just Apple Mail + Gmail/Outlook web-compose.
  */
 export function EmailClientPicker({ visible, selectedId, onSelect, onCancel }: Props) {
   const styles = useThemedStyles(makeStyles);
@@ -45,7 +46,7 @@ export function EmailClientPicker({ visible, selectedId, onSelect, onCancel }: P
       </Muted>
 
       <View style={styles.list}>
-        {EMAIL_CLIENTS.map((client) => {
+        {emailClientsForPlatform().map((client) => {
           const selected = client.id === selectedId;
           return (
             <Pressable

@@ -66,6 +66,28 @@ function toQuery({ to, subject = '', body = '' }: EmailComposeParams): string {
 }
 
 /**
+ * PURE: Gmail WEB compose URL (desktop). Opens Gmail's "compose new mail" in the
+ * browser with the recipient + subject + body prefilled. Gmail names the subject
+ * param `su` (not `subject`); `view=cm&fs=1` selects full-screen compose. Used on
+ * web/desktop, where the desktop shell forwards this exact compose URL to the OS
+ * default browser (see the desktop `mailCompose` allow-list).
+ */
+export function buildGmailComposeUrl({ to, subject = '', body = '' }: EmailComposeParams): string {
+  return `https://mail.google.com/mail/?view=cm&fs=1&to=${enc(to)}&su=${enc(subject)}&body=${enc(body)}`;
+}
+
+/**
+ * PURE: Outlook WEB compose URL (desktop). Opens Outlook on the web with the
+ * recipient + subject + body prefilled. We target the work/school host
+ * (`outlook.office.com`); the personal host (`outlook.live.com`) accepts the same
+ * `/mail/deeplink/compose` path and is allow-listed on the desktop side too, so a
+ * signed-in personal account still lands on a compose window.
+ */
+export function buildOutlookComposeUrl({ to, subject = '', body = '' }: EmailComposeParams): string {
+  return `https://outlook.office.com/mail/deeplink/compose?to=${enc(to)}&subject=${enc(subject)}&body=${enc(body)}`;
+}
+
+/**
  * The curated client list, in picker order (Apple Mail first / default). Each
  * non-Apple entry maps to its verified iOS compose deep link. We deliberately do
  * NOT gate this list on `canOpenURL`: none of these schemes are declared in
@@ -119,6 +141,40 @@ export const EMAIL_CLIENTS: readonly EmailClient[] = [
       `protonmail://mailto:${enc(to)}?subject=${enc(subject)}&body=${enc(body)}`,
   },
 ];
+
+/**
+ * The DESKTOP (web) email clients, in picker order. Only three make sense in a
+ * browser: Apple Mail (via the system `mailto:` handler, which the desktop
+ * preload forwards to the OS default mail app) and Gmail / Outlook as WEB-COMPOSE
+ * targets that open in the user's default browser. The iOS app deep links
+ * (`googlegmail://`, `ms-outlook://`, …) that fill the native {@link EMAIL_CLIENTS}
+ * list mean nothing on desktop, so they're intentionally excluded here.
+ */
+export const WEB_EMAIL_CLIENTS: readonly EmailClient[] = [
+  {
+    id: 'apple',
+    name: 'Apple Mail',
+    hint: 'Open your default mail app',
+    buildUrl: null,
+  },
+  {
+    id: 'gmail',
+    name: 'Gmail',
+    hint: 'Compose in your browser',
+    buildUrl: buildGmailComposeUrl,
+  },
+  {
+    id: 'outlook',
+    name: 'Outlook',
+    hint: 'Compose in your browser',
+    buildUrl: buildOutlookComposeUrl,
+  },
+];
+
+/** The client list to present + resolve against for the current platform. */
+export function emailClientsForPlatform(): readonly EmailClient[] {
+  return Platform.OS === 'web' ? WEB_EMAIL_CLIENTS : EMAIL_CLIENTS;
+}
 
 const CLIENT_IDS = new Set<EmailClientId>(EMAIL_CLIENTS.map((c) => c.id));
 
@@ -200,21 +256,30 @@ async function composeViaSystem(params: EmailComposeParams): Promise<EmailSendRe
 }
 
 /**
- * Send an email through the user's chosen client.
+ * Send an email through the user's chosen client, resolving the client against
+ * the CURRENT platform's list ({@link emailClientsForPlatform}):
  *
- * Apple Mail (default) goes through {@link composeViaSystem}. Every other client
- * is a custom-scheme deep link opened with `Linking.openURL`; if that rejects
- * (app not installed / scheme unhandled) we fall back to the system `mailto:`
- * composer so email ALWAYS works. `options.client` lets a caller pass an already-
- * resolved choice (e.g. right after the first-run pick); otherwise the stored
- * preference is read synchronously, defaulting to Apple Mail.
+ *  - Native: Apple Mail (default) → {@link composeViaSystem}; every other client
+ *    is an iOS compose deep link.
+ *  - Web/desktop: Apple Mail → the system `mailto:` handoff (forwarded by the
+ *    desktop preload to the OS default mail app); Gmail / Outlook → their
+ *    WEB-COMPOSE URL ({@link buildGmailComposeUrl} / {@link buildOutlookComposeUrl}),
+ *    which the desktop shell opens in the default browser.
+ *
+ * A chosen id that isn't in the current platform's list (e.g. a `spark`
+ * preference synced from the phone, opened on desktop) degrades to Apple Mail.
+ * If `Linking.openURL` rejects (app not installed / scheme unhandled) we fall back
+ * to the system `mailto:` composer so email ALWAYS works. `options.client` lets a
+ * caller pass an already-resolved choice (e.g. right after the first-run pick);
+ * otherwise the stored preference is read synchronously, defaulting to Apple Mail.
  */
 export async function sendEmailViaPreferredClient(
   params: EmailComposeParams,
   options: { client?: EmailClientId } = {},
 ): Promise<EmailSendResult> {
   const id = options.client ?? getPreferredEmailClientSync() ?? 'apple';
-  const client = emailClientById(id);
+  const clients = emailClientsForPlatform();
+  const client = clients.find((c) => c.id === id) ?? clients[0];
 
   if (!client.buildUrl) return composeViaSystem(params);
 

@@ -9,6 +9,7 @@ import type { Person } from '@/data/types';
 import { useAssistant } from '@/hooks/use-assistant';
 import { useEmailComposer } from '@/hooks/use-email-composer';
 import { emailOutcomeCountsAsSent } from '@/lib/email-client';
+import { buildImessageUrl } from '@/lib/imessage';
 import { openText, type TextChannel } from '@/lib/text-client';
 
 /** Channels that hand off to a native composer (Messages / dialer / Mail). */
@@ -116,6 +117,21 @@ export function useReachOut(
     else Alert.alert("WhatsApp isn't available here", 'Try this on a real device.');
   };
 
+  // A phone-less friend whose only identity is an email: open the Messages
+  // conversation directly via `imessage:<email>` (iMessage addresses an email
+  // identity), reusing the exact deep link the ConversationSection 1:1 row uses.
+  // This is a "Text" reach-out — NOT email — so we log the text touchpoint on a
+  // real launch. We don't gate on `canOpenURL`: `imessage:` isn't declared in
+  // `LSApplicationQueriesSchemes` (so it reports false), and on desktop web the
+  // preload forwards the scheme to macOS Messages — matching the conversation row.
+  const openTextViaImessage = async (handle: string) => {
+    if (!person) return;
+    const opened = await Linking.openURL(buildImessageUrl(handle))
+      .then(() => true)
+      .catch(() => false);
+    if (opened) logTouchpoint('text');
+  };
+
   // Resolve the text channel for a native "Text" tap: send straight through the
   // remembered channel, or open the one-time chooser when none is set yet.
   const openTextNative = (value: string) => {
@@ -196,7 +212,7 @@ export function useReachOut(
   const reach = (channel: ReachChannel, mode: ReachMode) => {
     if (!person) return;
     // Prefer the canonical primary email, but fall back to a contact-point
-    // email so an email reach-out (and the text→email fallback below) works even
+    // email so an email reach-out (and the text→Messages path below) works even
     // when the address only lives in `contact_points`.
     const email = person.email ?? fallbackEmail;
     const existing = channel === 'email' ? email : person.phone;
@@ -204,15 +220,16 @@ export function useReachOut(
       void openAndLog(channel, existing, mode);
       return;
     }
-    // Email fallback: a "Message" reach-out on a friend with no phone but a
-    // known email (primary OR a `contact_points` extra, e.g. a social/Messenger
-    // import that carries no number) routes to the email path instead of
-    // dead-ending in the "add a phone number" prompt. We keep the same mode —
-    // `native` opens the chosen email app, `compose` opens the email compose
-    // sheet — and log the email touchpoint on a real launch, exactly like a
-    // normal email reach-out.
+    // Text for a phone-less friend with a known email (primary OR a
+    // `contact_points` extra — e.g. a social/Messenger import that carries no
+    // number) opens the MESSAGES conversation via `imessage:<email>`, reusing the
+    // conversation-row deep link (iMessage addresses an email identity). Text and
+    // Email are cleanly separated now — Text → Messages, Email → the email
+    // picker — so a "Text" tap no longer falls back to email. This holds for both
+    // modes: with no phone there's no SMS to compose in the in-app sheet, so a
+    // long-press opens the same Messages conversation.
     if (channel === 'text' && email) {
-      void openAndLog('email', email, mode);
+      void openTextViaImessage(email);
       return;
     }
     setPrompt({ channel, mode });
