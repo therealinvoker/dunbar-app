@@ -1,4 +1,12 @@
-import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 
 import type { CircleKey } from '@/constants/theme';
 import type { Person } from '@/data/types';
@@ -910,6 +918,7 @@ export function CirclesBoard({
                     type="button"
                     className="dbc-hdrlink"
                     aria-label={`Change reach-out rhythm for ${label}`}
+                    onMouseDown={preventPointerFocus}
                     onClick={() => onOpenRhythm(key)}
                     style={quietHeaderButtonStyle(c)}>
                     {days > 0 ? cadenceLabel(days) : 'No Rhythm'}
@@ -920,6 +929,7 @@ export function CirclesBoard({
                     type="button"
                     className="dbc-hdrlink"
                     aria-label={`Message everyone in ${label}`}
+                    onMouseDown={preventPointerFocus}
                     onClick={() => onMessageCircle(key)}
                     style={{ ...quietHeaderButtonStyle(c), marginLeft: 'auto' }}>
                     Message all
@@ -1142,6 +1152,29 @@ function headerButtonStyle(c: CirclesBoardProps['colors']): CSSProperties {
     cursor: 'pointer',
     whiteSpace: 'nowrap',
   };
+}
+
+/**
+ * `onMouseDown` guard for the column-header trigger buttons — the reach-out
+ * RHYTHM link and "Message all" — that open an Esc-dismissable overlay (the web
+ * `Popover` / `SidePanel`). Those overlays only listen for Escape and do NOT
+ * move focus, so the trigger keeps DOM focus the whole time the overlay is open.
+ * Dismissing with the Esc KEY then flips Chromium's `:focus-visible` heuristic to
+ * true on the still-focused trigger, painting the default focus ring — so a plain
+ * mouse open → Esc-close leaves the button looking "stuck" highlighted.
+ *
+ * Preventing the mousedown default stops the button from taking focus on a
+ * POINTER press (the subsequent `click` still fires, so the overlay still opens),
+ * so a mouse user never ends up focused on the trigger and never sees the stray
+ * ring. Keyboard access is untouched: Tab still focuses the button (showing the
+ * ring) and Enter/Space still activate it — keyboard users keep a visible focus
+ * indicator exactly as before. This mirrors a `:focus-visible` outcome (pointer
+ * focus stays quiet, keyboard focus shows) while also covering the Esc-close case
+ * that a CSS-only `:focus-visible` rule cannot (an Esc keypress genuinely makes
+ * the focused trigger match `:focus-visible`).
+ */
+function preventPointerFocus(event: ReactMouseEvent<HTMLButtonElement>): void {
+  event.preventDefault();
 }
 
 /**
