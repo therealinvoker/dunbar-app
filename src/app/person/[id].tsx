@@ -173,6 +173,13 @@ export default function PersonDetail() {
   const [emailDraft, setEmailDraft] = useState('');
   const [mailingDraft, setMailingDraft] = useState('');
 
+  // Resolve a linked family member's CURRENT name/birthday/avatar from the live people list.
+  // MUST stay with the other hooks (above the early `if (!person)` return): it depends only on
+  // `people`, so it's safe to compute while `person` is still loading, and hoisting it keeps the
+  // hook count stable across the loading→loaded transition (else React #310: "Rendered more hooks
+  // than during the previous render").
+  const peopleById = useMemo(() => new Map(people.map((p) => [p.id, p])), [people]);
+
   // Desktop web presents this route as a right-hand side panel. Wrap BOTH the
   // loading placeholder and the loaded content in the SAME `<SidePanel visible>`
   // so the drawer slides in the instant the card is clicked and then HYDRATES
@@ -219,8 +226,6 @@ export default function PersonDetail() {
   // otherwise the real stored circle.
   const selectedCircle = pendingCircle ?? person.circle;
   const selectedMeta = circleColors[selectedCircle] ?? { label: selectedCircle };
-  // Resolve a linked family member's CURRENT name/birthday/avatar from the live people list.
-  const peopleById = useMemo(() => new Map(people.map((p) => [p.id, p])), [people]);
   // The family row whose birthday dialog is open (for prefilling the M/D input).
   const familyBirthdayRow = relationships.find((r) => r.id === familyBirthdayId);
   const familyBirthdayInitial = familyBirthdayRow

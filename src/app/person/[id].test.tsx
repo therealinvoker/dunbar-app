@@ -640,6 +640,46 @@ describe('PersonDetail loading vs not-found', () => {
 
     expect(hasText(tree, 'Person not found.')).toBe(true);
   });
+
+  it('should not throw a hooks-order error when the SAME screen re-renders from loading to a resolved person', () => {
+    // First render: the async lookup is still in flight, so the component takes
+    // its early `if (!person)` return. Every hook (incl. the `peopleById`
+    // useMemo) must run BEFORE that return, so the hook count is identical to the
+    // resolved render — otherwise the transition below throws "Rendered more
+    // hooks than during the previous render" (minified React error #310).
+    mockPersonValue = undefined;
+    mockPersonLoading = true;
+    let tree!: TestRenderer.ReactTestRenderer;
+    act(() => {
+      tree = TestRenderer.create(
+        <SafeAreaProvider initialMetrics={metrics}>
+          <PersonDetail />
+        </SafeAreaProvider>,
+      );
+    });
+    const whileLoading = hasText(tree, 'Person not found.');
+
+    // The person resolves; re-render the SAME tree (same component instance) so
+    // React compares hook counts across the two renders.
+    mockPersonValue = mockPerson;
+    mockPersonLoading = false;
+    const transition = () =>
+      act(() => {
+        tree.update(
+          <SafeAreaProvider initialMetrics={metrics}>
+            <PersonDetail />
+          </SafeAreaProvider>,
+        );
+      });
+
+    expect(transition).not.toThrow();
+    const afterResolve = hasText(tree, 'Jane Doe');
+
+    // Loading showed the neutral placeholder (no "not found" flash); the resolved
+    // render fills in the person's content — both without a hooks crash.
+    expect(whileLoading).toBe(false);
+    expect(afterResolve).toBe(true);
+  });
 });
 
 // Desktop-web presents the person route as a right-hand side panel. The drawer
