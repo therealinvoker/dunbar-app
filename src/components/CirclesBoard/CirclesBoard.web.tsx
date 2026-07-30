@@ -52,6 +52,18 @@ export const CIRCLES_COLUMN_SCROLL_TESTID = 'circles-column-scroll';
 export const SAMPLE_CARD_LABEL = 'Sample friend card';
 
 /**
+ * Label + accessible name for the fixed, leading "You" column — the synthetic
+ * (never-persisted) column that always sits leftmost, ahead of every real
+ * circle, holding at most the single person the user designated as themselves.
+ * Its `${YOU_COLUMN_LABEL} circle` aria-label mirrors the real columns so it
+ * reads as a peer column to assistive tech / tests.
+ */
+export const YOU_COLUMN_LABEL = 'You';
+
+/** Accessible label for the "You" column's empty setup affordance (test/query hook). */
+export const YOU_SETUP_LABEL = 'Set up your card';
+
+/**
  * Accessible label for a column header's GROUP drag handle — the affordance that
  * stacks this circle's column onto another (purely visual). Distinct from the
  * person-card drag so grouping columns can never be confused with reassigning a
@@ -139,6 +151,8 @@ export function CirclesBoard({
   displayName,
   sort,
   onSelectSortField,
+  selfPerson,
+  onOpenSelfSetup,
   onMove,
   onOpen,
   onOpenMessageHit,
@@ -501,9 +515,16 @@ export function CirclesBoard({
   // longer filters the columns in place. The active query still drives the
   // frosted search-results OVERLAY (`contactMatches` + message hits) below; the
   // columns underneath simply keep showing everyone regardless of the query.
+  // The designated self person is pinned in the fixed "You" column, so keep them
+  // OUT of every real circle column — they only ever appear once (in "You"),
+  // never duplicated in whatever ring their imported row happens to sit in.
+  const selfId = selfPerson?.id ?? null;
   const membersFor = useCallback(
-    (key: CircleKey): Person[] => effectiveByCircle[key] ?? [],
-    [effectiveByCircle],
+    (key: CircleKey): Person[] => {
+      const list = effectiveByCircle[key] ?? [];
+      return selfId ? list.filter((p) => p.id !== selfId) : list;
+    },
+    [effectiveByCircle, selfId],
   );
 
   // Resolve a message hit's `personId` back to a real board Person so clicking a result opens their
@@ -1010,6 +1031,21 @@ export function CirclesBoard({
             background: groupDragKey != null ? withAlpha(c.accent, 0.05) : 'transparent',
             transition: 'background 140ms ease',
           }}>
+          {/* FIXED leading "You" column — a synthetic, never-persisted column
+              that always sits leftmost (ahead of the intake inbox and every real
+              circle). It is NOT part of `order` / `slots`, so it can never be
+              reordered, grouped, split, or made a drop target: it renders here as
+              a standalone element before the real column slots. It holds at most
+              ONE card (the designated self person, pinned + non-draggable); with
+              nobody designated it shows a "Set up your card" affordance. */}
+          <YouColumn
+            colors={c}
+            isDark={isDark}
+            person={selfPerson ?? null}
+            displayName={displayName}
+            onOpen={onOpen}
+            onOpenSetup={onOpenSelfSetup}
+          />
           {slots.map((slot) => {
           // A SLOT is one column position holding either a single circle or a
           // grouped set of circles STACKED vertically (each keeps its own header
@@ -2024,6 +2060,201 @@ function ResultsCaption({ colors: c, text }: { colors: CirclesBoardProps['colors
       }}>
       {text}
     </span>
+  );
+}
+
+/**
+ * The FIXED, leading "You" column. A synthetic column (never a persisted circle)
+ * that always renders leftmost, ahead of the intake inbox and every real ring.
+ * It is deliberately inert as a board target: no group grip, no kebab / rhythm /
+ * "Message all", and no card-drop handler — so it can never be reordered,
+ * grouped, split, or have a person dropped into it (which also matches its
+ * exclusion from `moveTargets`). It holds at most ONE card:
+ *  - when a self person is designated, their card shows PINNED — it is NOT
+ *    `draggable`, so it can't be pulled out into another circle — and tapping it
+ *    opens their detail through the SAME `onOpen` (→ `/person/[id]`) every other
+ *    profile card uses;
+ *  - otherwise it shows a "Set up your card" affordance that opens the Profile
+ *    designate flow (`onOpenSetup`).
+ * Fully theme-token driven (surfaces / ink / border / accent), so it follows the
+ * active light/dark theme with no hardcoded colors.
+ */
+function YouColumn({
+  colors: c,
+  isDark,
+  person,
+  displayName,
+  onOpen,
+  onOpenSetup,
+}: {
+  colors: CirclesBoardProps['colors'];
+  isDark: boolean;
+  person: Person | null;
+  displayName: (name: string) => string;
+  onOpen: (p: Person) => void;
+  onOpenSetup?: () => void;
+}) {
+  const photoUri = person ? resolveStoredPhotoUri(person.photoUri) : null;
+  const name = person ? displayName(person.name) : '';
+  return (
+    <div
+      className="dbc-you-col"
+      style={{
+        // A compact, fixed leading lane (never flexes/squeezes like the real
+        // circle columns) so the pinned self card reads as a distinct, anchored
+        // slot rather than an equal-width ring column.
+        flex: '0 0 auto',
+        width: 244,
+        display: 'flex',
+        flexDirection: 'column',
+        borderRadius: 16,
+      }}>
+      <section
+        aria-label={`${YOU_COLUMN_LABEL} circle`}
+        className="dbc-colsection"
+        style={{
+          flex: '1 1 0',
+          minHeight: 0,
+          display: 'flex',
+          flexDirection: 'column',
+          background: c.surfaceAlt,
+          border: `1px solid ${c.border}`,
+          borderRadius: 16,
+          overflow: 'hidden',
+        }}>
+        <header
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 6,
+            padding: '10px 14px',
+            borderBottom: `1px solid ${c.border}`,
+          }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span
+              aria-hidden="true"
+              style={{ width: 10, height: 10, borderRadius: 5, background: c.accent }}
+            />
+            <span style={{ fontSize: 14, fontWeight: 700, color: c.accent }}>
+              {YOU_COLUMN_LABEL}
+            </span>
+          </div>
+        </header>
+
+        <div
+          className="dbc-scroll"
+          style={{
+            flex: 1,
+            overflowY: 'auto',
+            // Matches the real columns' member-list inset (`LIST_PADDING`).
+            padding: 10,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 10,
+          }}>
+          {person ? (
+            <div
+              className="dbc-card"
+              onClick={() => onOpen(person)}
+              role="button"
+              tabIndex={0}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  onOpen(person);
+                }
+              }}
+              aria-label={`Open ${person.name}`}
+              style={{
+                position: 'relative',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 12,
+                padding: '10px 12px',
+                minHeight: 44,
+                background: c.surface,
+                border: `1px solid ${isDark ? c.border : c.borderStrong}`,
+                borderRadius: 16,
+                boxShadow: isDark ? 'none' : '0 3px 9px rgba(0,0,0,0.14)',
+                cursor: 'pointer',
+                boxSizing: 'border-box',
+              }}>
+              <span
+                aria-hidden="true"
+                style={{
+                  flex: '0 0 auto',
+                  width: 40,
+                  height: 40,
+                  borderRadius: 20,
+                  background: isDark ? c.surfaceAlt : c.accentWash,
+                  color: c.accent,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  fontSize: 14,
+                  fontWeight: 600,
+                  overflow: 'hidden',
+                }}>
+                {photoUri ? (
+                  <img
+                    src={photoUri}
+                    alt=""
+                    style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                  />
+                ) : (
+                  person.initials
+                )}
+              </span>
+              <span
+                style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                <span
+                  style={{
+                    fontSize: 14,
+                    fontWeight: 600,
+                    color: c.ink,
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  }}>
+                  {name}
+                </span>
+                <span
+                  style={{
+                    fontSize: 12,
+                    color: c.muted,
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  }}>
+                  This is you
+                </span>
+              </span>
+            </div>
+          ) : (
+            <button
+              type="button"
+              aria-label={YOU_SETUP_LABEL}
+              onClick={() => onOpenSetup?.()}
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 4,
+                padding: '14px 12px',
+                background: c.surface,
+                border: `1px dashed ${c.borderStrong}`,
+                borderRadius: 16,
+                cursor: 'pointer',
+                textAlign: 'left',
+              }}>
+              <span style={{ fontSize: 13, fontWeight: 700, color: c.ink }}>{YOU_SETUP_LABEL}</span>
+              <span style={{ fontSize: 12, color: c.muted }}>
+                Pick your own contact so it always leads your circles.
+              </span>
+            </button>
+          )}
+        </div>
+      </section>
+    </div>
   );
 }
 
