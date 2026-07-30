@@ -32,7 +32,6 @@ import {
   useRemovedPeopleCount,
   useSetting,
 } from '@/hooks/use-dunbar-data';
-import { isDesktopEmbed } from '@/lib/desktop-embed';
 import { formatRelative } from '@/lib/format';
 import {
   buildImportHistoryRows,
@@ -881,11 +880,7 @@ const makeStyles = (c: Palette) =>
   StyleSheet.create({
   root: {
     flex: 1,
-    // Transparent in the desktop embed so the root Stack's frost background (windowFrostBg, ~90%
-    // opaque — see app/_layout.tsx) reads through: this root sits BEHIND the <Screen> bg (also
-    // transparent in the embed), so keeping it opaque here would block the window vibrancy. Opaque
-    // themed bg on native + standalone web. Setting cards keep their own themed surfaces.
-    backgroundColor: isDesktopEmbed() ? 'transparent' : c.bg,
+    backgroundColor: c.bg,
   },
   content: {
     gap: 0,

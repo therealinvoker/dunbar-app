@@ -10,7 +10,6 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { type Palette, Spacing } from '@/constants/theme';
 import { useThemedStyles } from '@/hooks/use-theme';
-import { isDesktopEmbed } from '@/lib/desktop-embed';
 
 type Props = {
   children: React.ReactNode;
@@ -73,11 +72,7 @@ const makeStyles = (c: Palette) =>
   StyleSheet.create({
     bg: {
       flex: 1,
-      // Transparent in the desktop embed so the root Stack's slightly-translucent frost background
-      // (windowFrostBg, ~90% opaque — see app/_layout.tsx) reads through the empty page and lets the
-      // window vibrancy through; opaque themed bg on native + standalone web. Overlay routes that use
-      // <Screen> inside a SidePanel/Dialog keep their own opaque surface behind this, so they stay solid.
-      backgroundColor: isDesktopEmbed() ? 'transparent' : c.bg,
+      backgroundColor: c.bg,
     },
     content: {
       paddingHorizontal: Spacing.xl,

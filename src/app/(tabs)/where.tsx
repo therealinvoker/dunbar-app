@@ -39,7 +39,6 @@ import {
 } from '@/hooks/use-dunbar-data';
 import { useCircleColors, useColors, useIsDark, useThemedStyles } from '@/hooks/use-theme';
 import { INNER_CIRCLE_KEY, withAlpha } from '@/lib/circles';
-import { isDesktopEmbed } from '@/lib/desktop-embed';
 import { geocodeQuery, requestGeocode } from '@/lib/geocode-places';
 import {
   buildPlaceMarkers,
@@ -936,10 +935,7 @@ const makeStyles = (c: Palette) =>
   StyleSheet.create({
     root: {
       flex: 1,
-      // Transparent in the desktop embed so the root Stack's frost background (windowFrostBg, ~90%
-      // opaque — see app/_layout.tsx) reads through and the window vibrancy shows subtly; opaque
-      // themed bg on native + standalone web. (Where is native-only in practice; kept consistent.)
-      backgroundColor: isDesktopEmbed() ? 'transparent' : c.bg,
+      backgroundColor: c.bg,
     },
     header: {
       paddingHorizontal: Spacing.xl,
