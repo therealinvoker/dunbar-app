@@ -1813,6 +1813,22 @@ function preventPointerFocus(event: ReactMouseEvent<HTMLButtonElement>): void {
 }
 
 /**
+ * `onClick` guard for the focusable `role="button"` CARDS (a friend card, the
+ * "You" card) that open an Esc-dismissable overlay (`/person/[id]` detail,
+ * `/profile`). They are draggable `<div>`s, so — unlike the header buttons — we
+ * can NOT `preventDefault` their mousedown (that would kill HTML5 drag). Instead,
+ * a POINTER click opens the overlay and immediately BLURS the card, so a mouse
+ * user never keeps DOM focus on it; dismissing the overlay with the Esc KEY then
+ * has no focused card to flip `:focus-visible` on, so no stray ring is left
+ * behind. Keyboard opens go through the card's `onKeyDown` (Enter/Space), which
+ * does NOT blur — so a Tab+Enter user keeps their legitimate focus ring after
+ * Esc. a11y preserved; only the mouse-open ring is suppressed.
+ */
+function blurCardOnPointerOpen(event: ReactMouseEvent<HTMLDivElement>): void {
+  event?.currentTarget?.blur?.();
+}
+
+/**
  * Quiet, muted-text styling shared by the column header's right-aligned cluster
  * — the reach-out RHYTHM label and the "Message all" button. Deliberately NOT a
  * filled/bordered pill: transparent background, no border, muted ink, so both
@@ -2372,7 +2388,10 @@ function YouColumnSection({
           {person ? (
             <div
               className="dbc-card"
-              onClick={() => onOpen(person)}
+              onClick={(e) => {
+                blurCardOnPointerOpen(e);
+                onOpen(person);
+              }}
               role="button"
               tabIndex={0}
               onKeyDown={(e) => {
@@ -2537,7 +2556,10 @@ function BoardCard({
         e.preventDefault();
         onOpenMenu(e.clientX, e.clientY);
       }}
-      onClick={() => onOpen(person)}
+      onClick={(e) => {
+        blurCardOnPointerOpen(e);
+        onOpen(person);
+      }}
       role="button"
       tabIndex={0}
       onKeyDown={(e) => {
@@ -3167,13 +3189,25 @@ function CircleHeaderMenu({
   // this escapes the header section's `overflow: hidden`.
   const [anchor, setAnchor] = useState<{ x: number; y: number } | null>(null);
   const open = anchor != null;
+  // Whether the CURRENT open was initiated by a POINTER (mousedown) vs the
+  // KEYBOARD (Enter/Space). Drives Esc-close focus handling below: restoring a
+  // `:focus-visible` ring on the trigger is only desirable when the user opened
+  // via keyboard — a mouse-opener should be left with no ring after Esc.
+  const pointerOpenedRef = useRef(false);
 
-  // Close and RESTORE focus to the trigger — used for KEYBOARD dismissal (Esc), so
-  // a keyboard user isn't stranded with no focus. The restored focus matches
-  // `:focus-visible` (a legitimate keyboard ring), which is the desired outcome.
+  // Close on Esc. When the menu was opened by KEYBOARD, RESTORE focus to the
+  // trigger so the user isn't stranded — the restored focus matches
+  // `:focus-visible` (a legitimate keyboard ring). When it was opened by POINTER,
+  // BLUR instead (the Esc keypress would otherwise flip `:focus-visible` true on
+  // the refocused trigger, leaving a stray ring a mouse user never wanted).
   const close = useCallback(() => {
     setAnchor(null);
-    buttonRef.current?.focus?.();
+    if (pointerOpenedRef.current) {
+      (typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null)?.blur?.();
+      buttonRef.current?.blur?.();
+    } else {
+      buttonRef.current?.focus?.();
+    }
   }, []);
 
   // Close WITHOUT refocusing the trigger — used for POINTER dismissal (outside
@@ -3252,7 +3286,15 @@ function CircleHeaderMenu({
         aria-haspopup="menu"
         aria-expanded={open}
         title="Circle options"
-        onMouseDown={preventPointerFocus}
+        onMouseDown={(e) => {
+          pointerOpenedRef.current = true;
+          preventPointerFocus(e);
+        }}
+        onKeyDown={(e) => {
+          // Keyboard activation (Enter/Space) opens the menu; mark it so Esc-close
+          // restores the trigger's focus ring (a11y) rather than blurring.
+          if (e.key === 'Enter' || e.key === ' ') pointerOpenedRef.current = false;
+        }}
         onClick={() => (open ? close() : openMenu())}
         style={pushRight ? { ...kebabButtonStyle(c), marginLeft: 'auto' } : kebabButtonStyle(c)}>
         <span aria-hidden="true">⋮</span>

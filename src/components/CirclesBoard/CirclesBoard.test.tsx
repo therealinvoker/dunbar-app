@@ -244,6 +244,34 @@ describe('CirclesBoard (web)', () => {
     expect(card.props.draggable).toBe(true);
   });
 
+  it('should BLUR the friend card on a POINTER open (so Esc-closing the detail leaves no ring) but keep focus on a KEYBOARD open', () => {
+    const onOpen = jest.fn();
+    const tree = renderWeb(makeProps({ onOpen }));
+
+    const card = byAria(tree, 'Open Ada Lovelace')[0];
+
+    // POINTER open: the click handler blurs the card element itself, so the card
+    // never keeps DOM focus and an Esc-close of the detail overlay can't flip
+    // `:focus-visible` on to paint a stray ring.
+    const pointerBlur = jest.fn();
+    act(() => {
+      card.props.onClick({ currentTarget: { blur: pointerBlur } });
+    });
+
+    expect(pointerBlur).toHaveBeenCalledTimes(1);
+    expect(onOpen).toHaveBeenCalledTimes(1);
+
+    // KEYBOARD open (Enter): opens WITHOUT blurring, so a Tab+Enter user keeps a
+    // legitimate focus ring restored after Esc — a11y preserved.
+    const keyboardBlur = jest.fn();
+    act(() => {
+      card.props.onKeyDown({ key: 'Enter', preventDefault: jest.fn(), currentTarget: { blur: keyboardBlur } });
+    });
+
+    expect(keyboardBlur).not.toHaveBeenCalled();
+    expect(onOpen).toHaveBeenCalledTimes(2);
+  });
+
   it('should commit a cross-circle drop through the SAME onMove the swipe uses', () => {
     const onMove = jest.fn();
     const tree = renderWeb(makeProps({ onMove }));
