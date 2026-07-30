@@ -20,6 +20,7 @@ import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Te
 import { type Palette, Radius, Spacing } from '@/constants/theme';
 import { deleteCircle, renameCircle, reorderCircles } from '@/data/repository';
 import { INTAKE_CIRCLE_KEY } from '@/lib/circles';
+import { isSharedCircleRelayConfigured } from '@/lib/config';
 import { usePeople } from '@/hooks/use-dunbar-data';
 import { type CircleView, useCircles, useColors, useThemedStyles } from '@/hooks/use-theme';
 
@@ -44,6 +45,7 @@ function DragRow({
   onDrop,
   onDelete,
   onRename,
+  onShare,
 }: {
   view: CircleView;
   positions: SharedValue<Record<string, number>>;
@@ -52,6 +54,8 @@ function DragRow({
   onDrop: (orderedKeys: string[]) => void;
   onDelete: (view: CircleView) => void;
   onRename: (view: CircleView) => void;
+  /** Config-gated share action — absent → no "Share" button is rendered. */
+  onShare?: (view: CircleView) => void;
 }) {
   const styles = useThemedStyles(makeStyles);
   const key = view.key;
@@ -150,6 +154,16 @@ function DragRow({
             accessibilityLabel={`Rename ${view.label}`}>
             <Text style={styles.editGlyph}>✎</Text>
           </Pressable>
+          {onShare ? (
+            <Pressable
+              onPress={() => onShare(view)}
+              hitSlop={8}
+              style={styles.editBtn}
+              accessibilityRole="button"
+              accessibilityLabel={`Share ${view.label}`}>
+              <Text style={styles.editGlyph}>↗</Text>
+            </Pressable>
+          ) : null}
           <Pressable
             onPress={() => onDelete(view)}
             hitSlop={8}
@@ -240,6 +254,14 @@ export default function ManageCircles() {
     void reorderCircles(orderedKeys);
   };
 
+  // Share-circle (SHARED pooled circles) entry point — only wired when the
+  // relay is configured, so the per-row "Share" action stays hidden until the
+  // feature is live.
+  const shareCircle = isSharedCircleRelayConfigured()
+    ? (view: CircleView) =>
+        router.push({ pathname: '/share-circle', params: { circle: view.key, label: view.label } })
+    : undefined;
+
   // Shared delete-circle + reassign card content — identical on native and web.
   const deleteBody = (
     <>
@@ -305,6 +327,7 @@ export default function ManageCircles() {
               onDrop={persistOrder}
               onDelete={setDeleting}
               onRename={setRenaming}
+              onShare={shareCircle}
             />
           ))}
         </View>

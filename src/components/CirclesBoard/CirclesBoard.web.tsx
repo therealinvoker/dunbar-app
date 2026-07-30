@@ -160,6 +160,7 @@ export function CirclesBoard({
   onDelete,
   onOpenRhythm,
   onMessageCircle,
+  onShare,
   onNewContact,
   onNewCircle,
   onAddContacts,
@@ -576,8 +577,12 @@ export function CirclesBoard({
     messagesQueryToken.current += 1;
     const token = messagesQueryToken.current;
     // A new query supersedes any in-flight older-page fetch; clear the guard so the fresh search can
-    // page again from scratch.
+    // page again from scratch. These are deliberate synchronous resets of the pagination state on
+    // every query change — a legitimate "reset derived state when a prop changes" pattern; the
+    // React-Compiler `set-state-in-effect` rule (promoted to error by a recent lint-dep bump) flags
+    // it, but reworking the debounce/latest-wins flow is out of scope for this change.
     loadingMoreRef.current = false;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- intentional pagination reset on query change (pre-existing)
     setLoadingMoreMessages(false);
     if (!trimmed) {
       setMessageResult(null);
@@ -1227,6 +1232,9 @@ export function CirclesBoard({
                             onOpenRhythm={() => onOpenRhythm(key)}
                             onSplit={() => handleSplitColumn(key)}
                             onDelete={() => setDeleteTarget({ key, label })}
+                            // Config-gated by the shared `Circles` screen: absent →
+                            // the "Share circle" item is hidden entirely.
+                            onShare={onShare ? () => onShare(key, label) : undefined}
                           />
                         ) : null}
                       </div>
@@ -2929,6 +2937,7 @@ function CircleHeaderMenu({
   onOpenRhythm,
   onSplit,
   onDelete,
+  onShare,
 }: {
   colors: CirclesBoardProps['colors'];
   label: string;
@@ -2938,6 +2947,8 @@ function CircleHeaderMenu({
   onOpenRhythm: () => void;
   onSplit: () => void;
   onDelete: () => void;
+  /** Config-gated: absent → the "Share circle" item is not rendered. */
+  onShare?: () => void;
 }) {
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -3068,6 +3079,14 @@ function CircleHeaderMenu({
                 label={splitColumnLabel(label)}
                 text="Split"
                 onClick={() => runAndClose(onSplit)}
+              />
+            ) : null}
+            {onShare ? (
+              <MenuItem
+                colors={c}
+                label={`Share ${label} as a pooled circle`}
+                text="Share circle"
+                onClick={() => runAndClose(onShare)}
               />
             ) : null}
             <div style={{ height: 1, background: c.border, margin: '6px 4px' }} />

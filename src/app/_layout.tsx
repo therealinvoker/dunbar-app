@@ -38,6 +38,7 @@ import {
 } from '@/lib/imessage-bridge';
 import { pullInfoRequestAnswers } from '@/lib/info-request-sync';
 import { syncDailyNudgeFromSettings } from '@/lib/notifications';
+import { pullSharedCircles } from '@/lib/shared-circles/scheduler';
 import { backfillContactThumbnails } from '@/lib/thumbnail-backfill';
 import {
   autoSyncContacts,
@@ -133,6 +134,12 @@ export default function RootLayout() {
         // silent no-op until the backend secret is configured (feature ships
         // dormant); swallow errors like the contacts sync above.
         void pullInfoRequestAnswers();
+        // Pull + apply new ops for every joined SHARED (pooled) circle. Mirrors
+        // the friend-update poll above: best-effort, self-throttled per circle,
+        // and a silent no-op until the relay is configured (feature ships
+        // dormant behind `isSharedCircleRelayConfigured`). Swallows its own
+        // errors like the contacts/info-request syncs.
+        void pullSharedCircles();
         // Refresh the iMessage extension's App Group snapshots (contacts +
         // circles) and drain any "Add to circle" choices the sender queued from
         // inside Messages, applying them match-or-create. Best-effort + native-
@@ -211,6 +218,8 @@ export default function RootLayout() {
           <Stack.Screen name="request-info" options={panelScreenOptions} />
           <Stack.Screen name="profile" options={panelScreenOptions} />
           <Stack.Screen name="friend-update/[token]" options={panelScreenOptions} />
+          <Stack.Screen name="circle-invite/[token]" options={panelScreenOptions} />
+          <Stack.Screen name="shared-circle/[id]" options={panelScreenOptions} />
         </Stack>
         {/* Desktop-only: bridges the Electron shell's left-nav taps + deep links
             to expo-router and publishes the active route for tab highlighting;

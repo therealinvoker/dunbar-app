@@ -117,6 +117,15 @@ export type CirclesBoardProps = {
    */
   onMessageCircle: (key: CircleKey) => void;
   /**
+   * Open the SHARE-CIRCLE flow for a circle — creates or manages a shared,
+   * pooled circle from this local circle (opens the `/share-circle` panel).
+   * OPTIONAL + config-gated: the shared-circles feature is dormant until the
+   * relay is configured, so the shared `Circles` screen passes this ONLY when
+   * `isSharedCircleRelayConfigured()` is true. Absent → the header kebab hides
+   * its "Share circle" item entirely, keeping the feature invisible.
+   */
+  onShare?: (key: CircleKey, label: string) => void;
+  /**
    * Open the add-contact flow — the SAME `/new-contact` route the native header
    * pushes (a Dialog on web). This is a GLOBAL action (the board's single "+
    * Friend" button beside the search box), so it takes no circle and lands the

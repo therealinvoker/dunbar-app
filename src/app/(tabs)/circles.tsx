@@ -91,6 +91,7 @@ import {
   sortDirectionArrow,
 } from '@/lib/circle-member-sort';
 import { CIRCLES_TOUR_FLAG_KEY, shouldRunCirclesTour } from '@/lib/circles-tour';
+import { isSharedCircleRelayConfigured } from '@/lib/config';
 import type { MessageHit } from '@/lib/messages-bridge';
 import { cadenceDaysLabel, relativeDayLabel } from '@/lib/format';
 import { isPersonOverdue } from '@/lib/rhythm';
@@ -1355,6 +1356,15 @@ export default function Circles() {
           onOpenRhythm={(key) => setRhythmKey(key)}
           onMessageCircle={(key) =>
             router.push({ pathname: '/message-circle', params: { circle: key } })
+          }
+          // Share-circle entry point — the SHARED (pooled) circles feature.
+          // Passed ONLY when the relay is configured, so the header kebab's
+          // "Share circle" item stays hidden until the feature is live.
+          onShare={
+            isSharedCircleRelayConfigured()
+              ? (key, label) =>
+                  router.push({ pathname: '/share-circle', params: { circle: key, label } })
+              : undefined
           }
           onNewContact={() => router.push('/new-contact')}
           // The empty-board sample demo's "Next, add your contacts." success button
