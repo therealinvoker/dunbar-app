@@ -75,6 +75,23 @@ export type CirclesBoardProps = {
     target: CircleKey,
     fromIndex: number,
   ) => void | Promise<unknown>;
+  /**
+   * The person the user has designated as THEMSELVES — the single, pinned
+   * occupant of the fixed "You" column that always leads (leftmost) the board,
+   * ahead of every real circle. It is a synthetic/virtual column rendered
+   * client-side only: it is NOT a persisted circle, is never part of `order` /
+   * `moveTargets` / `byCircle`, and is never fed into circle merge/sync. Absent
+   * or `null` → the column shows its "Set up your card" state instead. The self
+   * person is also filtered OUT of the real circle columns so they only ever
+   * appear once (in "You"). Tapping the card opens their detail via the SAME
+   * `onOpen` every other profile card uses.
+   */
+  selfPerson?: Person | null;
+  /**
+   * Open the designate-your-card flow (the Profile screen) from the "You"
+   * column's empty setup state. Optional — absent → the setup affordance is inert.
+   */
+  onOpenSelfSetup?: () => void;
   /** Open the person detail screen. */
   onOpen: (p: Person) => void;
   /**
