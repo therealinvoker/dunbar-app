@@ -1,6 +1,6 @@
 /// <reference types="jest" />
 import * as MailComposer from 'expo-mail-composer';
-import { Linking } from 'react-native';
+import { Linking, Platform } from 'react-native';
 
 import {
   EMAIL_CLIENTS,
@@ -213,6 +213,40 @@ describe('sendEmailViaPreferredClient', () => {
 
     expect(mockGetSettingSync).toHaveBeenCalledWith(EMAIL_CLIENT_SETTING_KEY);
     expect(mockedOpenURL).toHaveBeenCalledWith('ms-outlook://compose?to=jane%40example.com&subject=&body=Body');
+  });
+});
+
+describe('sendEmailViaPreferredClient on web/desktop', () => {
+  const originalOS = Platform.OS;
+
+  afterEach(() => {
+    Platform.OS = originalOS;
+  });
+
+  it('should open a mailto: handoff directly and never touch expo-mail-composer', async () => {
+    Platform.OS = 'web';
+
+    const result = await sendEmailViaPreferredClient({
+      to: 'jane@example.com',
+      subject: 'Hi',
+      body: 'Body',
+    });
+
+    const url = mockedOpenURL.mock.calls[0][0];
+    expect(url).toBe('mailto:jane@example.com?subject=Hi&body=Body');
+    expect(mockedIsAvailable).not.toHaveBeenCalled();
+    expect(mockedCompose).not.toHaveBeenCalled();
+    expect(result).toEqual({ outcome: 'opened', client: 'apple' });
+  });
+
+  it('should report unavailable when the mailto: open rejects on web', async () => {
+    Platform.OS = 'web';
+    mockedOpenURL.mockRejectedValue(new Error('no handler'));
+
+    const result = await sendEmailViaPreferredClient({ to: 'jane@example.com' });
+
+    expect(mockedCompose).not.toHaveBeenCalled();
+    expect(result).toEqual({ outcome: 'unavailable', client: 'apple' });
   });
 });
 

@@ -1,4 +1,5 @@
 /// <reference types="jest" />
+import { Platform } from 'react-native';
 import TestRenderer, { act } from 'react-test-renderer';
 
 import type { EmailClientId, EmailSendResult } from '@/lib/email-client';
@@ -100,6 +101,25 @@ describe('useEmailComposer', () => {
     );
     expect(mockPicker.props?.visible).toBe(false);
     expect(result).toEqual({ outcome: 'opened', client: 'gmail' });
+  });
+
+  it('should skip the first-run picker on web and hand off through the system path', async () => {
+    const originalOS = Platform.OS;
+    Platform.OS = 'web';
+    const { api } = mountHook();
+
+    let result: EmailSendResult | null = null;
+    await act(async () => {
+      result = await api().composeEmail({ to: 'jane@example.com', body: 'Hi' });
+    });
+
+    expect(mockSend).toHaveBeenCalledWith({ to: 'jane@example.com', body: 'Hi' }, { client: 'apple' });
+    expect(mockGetPreferredSync).not.toHaveBeenCalled();
+    expect(mockPicker.props?.visible).toBe(false);
+    expect(mockSetPreferred).not.toHaveBeenCalled();
+    expect(result).toEqual({ outcome: 'opened', client: 'gmail' });
+
+    Platform.OS = originalOS;
   });
 
   it('should resolve to null and not send when the first-run picker is dismissed', async () => {
