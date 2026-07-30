@@ -11,6 +11,15 @@ import {
 import type { CircleKey } from '@/constants/theme';
 import type { Person } from '@/data/types';
 import { resolveStoredPhotoUri } from '@/lib/avatar-path';
+import {
+  COLUMN_GROUPS_STORAGE_KEY,
+  computeColumnSlots,
+  groupColumns,
+  parseColumnGroups,
+  sanitizeColumnGroups,
+  serializeColumnGroups,
+  splitColumn,
+} from '@/lib/circle-column-groups';
 import { sortDirectionArrow } from '@/lib/circle-member-sort';
 import { INTAKE_CIRCLE_KEY, overdueCardTint } from '@/lib/circles';
 import { cadenceLabel, relativeDayLabel } from '@/lib/format';
@@ -37,6 +46,20 @@ export const CIRCLES_COLUMN_SCROLL_TESTID = 'circles-column-scroll';
 
 /** Accessible label for the illustrative empty-state SAMPLE card (test/query hook). */
 export const SAMPLE_CARD_LABEL = 'Sample friend card';
+
+/**
+ * Accessible label for a column header's GROUP drag handle — the affordance that
+ * stacks this circle's column onto another (purely visual). Distinct from the
+ * person-card drag so grouping columns can never be confused with reassigning a
+ * person. (test/query hook)
+ */
+export const groupHandleLabel = (label: string): string => `Group ${label} column with another`;
+
+/**
+ * Accessible label for the SPLIT control shown on a grouped column's header,
+ * separating this circle back into its own standalone column. (test/query hook)
+ */
+export const splitColumnLabel = (label: string): string => `Split ${label} into its own column`;
 
 /**
  * Synthetic drag id for the empty-board SAMPLE card. It is deliberately NOT a
@@ -207,6 +230,32 @@ export function CirclesBoard({
   const [optimisticMoves, setOptimisticMoves] = useState<
     Map<string, { from: CircleKey; to: CircleKey }>
   >(() => new Map());
+
+  // PURELY VISUAL, DESKTOP/WEB-ONLY column grouping: sets of circle keys that
+  // share a single column slot (stacked, each keeping its own header + people).
+  // Persisted ONLY in this web view's `localStorage` — NEVER written to the
+  // synced DB and NEVER synced to the phone. This changes layout alone; it never
+  // merges circles, moves people, or touches any circle assignment. Restored
+  // SYNCHRONOUSLY on first render from localStorage (stale keys pruned against
+  // the current `order`), so there's no restore effect to race — guarded for the
+  // DOM-less RN test env and wrapped so unreadable storage can't crash the board.
+  const [columnGroups, setColumnGroups] = useState<CircleKey[][]>(() => {
+    if (typeof window === 'undefined' || !window.localStorage) return [];
+    try {
+      return parseColumnGroups(window.localStorage.getItem(COLUMN_GROUPS_STORAGE_KEY), order);
+    } catch {
+      return [];
+    }
+  });
+  // The circle key whose HEADER is currently being drag-grouped, mirrored in a
+  // ref for the event-time `dragover`/`drop` handlers (which can't read state
+  // mid-gesture) — deliberately SEPARATE from the person-card `draggingRef` so a
+  // column-group gesture and a person-card reassignment never cross wires.
+  const groupDraggingRef = useRef<CircleKey | null>(null);
+  const [groupDragKey, setGroupDragKey] = useState<CircleKey | null>(null);
+  // The lead key of the slot currently hovered during a header drag — drives the
+  // group drop-target highlight (distinct from the card-drop `overKey`).
+  const [groupOverKey, setGroupOverKey] = useState<CircleKey | null>(null);
 
   const targetSet = useMemo(() => new Set(moveTargets), [moveTargets]);
   // A drop is allowed iff the destination is a real move target (never the intake
@@ -657,6 +706,72 @@ export function CirclesBoard({
     setSampleTried(true);
   }, []);
 
+  // Commit a new grouping to BOTH state and localStorage. localStorage is the
+  // sole home for this preference (web-only, never synced) — writing here keeps
+  // it out of any effect that could race the mount-time restore. Failures to
+  // persist (quota / disabled storage) are swallowed so the in-session layout
+  // still updates. This touches NO synced data.
+  const persistColumnGroups = useCallback((next: CircleKey[][]) => {
+    setColumnGroups(next);
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    try {
+      window.localStorage.setItem(COLUMN_GROUPS_STORAGE_KEY, serializeColumnGroups(next));
+    } catch {
+      // Ignore write failures (private mode / quota) — layout still updates.
+    }
+  }, []);
+
+  // Stack `sourceKey`'s column onto `targetKey`'s slot (purely visual). Always
+  // re-sanitized against the live `order` so the stored grouping never carries a
+  // stale key. Never calls `onMove` / touches assignments.
+  const handleGroupColumns = useCallback(
+    (sourceKey: CircleKey, targetKey: CircleKey) => {
+      persistColumnGroups(sanitizeColumnGroups(groupColumns(columnGroups, sourceKey, targetKey), order));
+    },
+    [columnGroups, order, persistColumnGroups],
+  );
+
+  // Split `key` back out of its shared slot into its own column.
+  const handleSplitColumn = useCallback(
+    (key: CircleKey) => {
+      persistColumnGroups(sanitizeColumnGroups(splitColumn(columnGroups, key), order));
+    },
+    [columnGroups, order, persistColumnGroups],
+  );
+
+  // Begin a column-group drag from a header handle. Uses the DEDICATED group ref
+  // (never `draggingRef`), so the columns' person-card drop logic stays inert for
+  // this gesture and vice-versa.
+  const handleGroupDragStart = useCallback((key: CircleKey) => {
+    groupDraggingRef.current = key;
+    setGroupDragKey(key);
+  }, []);
+
+  const handleGroupDragEnd = useCallback(() => {
+    groupDraggingRef.current = null;
+    setGroupDragKey(null);
+    setGroupOverKey(null);
+  }, []);
+
+  // Drop a dragged header onto a column slot → group them. No-op when dropping a
+  // header onto its own slot (source already shares that slot).
+  const handleGroupDrop = useCallback(
+    (targetKey: CircleKey) => {
+      const source = groupDraggingRef.current;
+      groupDraggingRef.current = null;
+      setGroupDragKey(null);
+      setGroupOverKey(null);
+      if (!source || source === targetKey) return;
+      handleGroupColumns(source, targetKey);
+    },
+    [handleGroupColumns],
+  );
+
+  // The visible column SLOTS: each is one circle (its own column) or a grouped
+  // set sharing one slot. Derived purely from the parent `order` + the local
+  // grouping — no synced data involved.
+  const slots = useMemo(() => computeColumnSlots(order, columnGroups), [order, columnGroups]);
+
   // Recompute whether the ‹ / › chevrons can page further. A 1px slack absorbs
   // sub-pixel rounding at the extremes. No-ops without a real element (the
   // DOM-less test renderer), leaving both arrows disabled unless a test provides
@@ -831,45 +946,43 @@ export function CirclesBoard({
             alignItems: 'stretch',
             boxSizing: 'border-box',
           }}>
-          {order.map((key) => {
-          const view = circleColors[key];
-          const label = view?.label ?? key;
-          const color = view?.color ?? c.faint;
-          const tint = view?.tint ?? c.surfaceAlt;
-          const total = effectiveCounts[key] ?? 0;
-          const members = membersFor(key);
-          const isOver = overKey === key;
-          const droppable = dragFrom ? canDrop(dragFrom, key) : false;
-          // Mirror the native header rule: the intake ("New Friends") inbox has no
-          // reach-out rhythm, "Message all", or "+ New" — those belong only to the
-          // real circles you file into and reach out from. Every other column is a
-          // real circle and gets the full set of controls.
-          const isIntake = key === INTAKE_CIRCLE_KEY;
-          const days = cadenceDays[key] ?? 0;
+          {slots.map((slot) => {
+          // A SLOT is one column position holding either a single circle or a
+          // grouped set of circles STACKED vertically (each keeps its own header
+          // + people). The wrapper owns the responsive column width and the GROUP
+          // drop target (header drags); each inner <section> keeps its own
+          // person-card drop target unchanged.
+          const slotKey = slot.join('+');
+          const leadKey = slot[0];
+          const grouped = slot.length > 1;
+          // A slot is a valid group DROP target while a header from a DIFFERENT
+          // slot is being dragged.
+          const isGroupTarget = groupDragKey != null && !slot.includes(groupDragKey);
+          const isGroupOver = isGroupTarget && groupOverKey === leadKey;
           return (
-            <section
-              key={key}
-              aria-label={`${label} circle`}
+            <div
+              key={slotKey}
               className="dbc-col"
+              // GROUP drop target: only reacts to a header (`groupDraggingRef`)
+              // drag — person-card drags (`draggingRef`) are ignored here and
+              // handled by the inner <section>s, so the two gestures never cross.
               onDragOver={(e) => {
-                const d = draggingRef.current;
-                if (d && canDrop(d.from, key)) {
-                  // preventDefault is REQUIRED for the element to be a valid drop target.
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = 'move';
-                  if (overKey !== key) setOverKey(key);
-                }
+                const g = groupDraggingRef.current;
+                if (g == null || slot.includes(g)) return;
+                // preventDefault is REQUIRED for the element to be a valid drop target.
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'move';
+                if (groupOverKey !== leadKey) setGroupOverKey(leadKey);
               }}
               onDragLeave={(e) => {
-                // Only clear when the pointer truly leaves this column (not when moving
-                // between the column's own children).
                 if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-                  setOverKey((cur) => (cur === key ? null : cur));
+                  setGroupOverKey((cur) => (cur === leadKey ? null : cur));
                 }
               }}
               onDrop={(e) => {
+                if (groupDraggingRef.current == null) return;
                 e.preventDefault();
-                handleDrop(key);
+                handleGroupDrop(leadKey);
               }}
               style={{
                 // Columns fill the available width evenly (responsive), but never
@@ -881,118 +994,216 @@ export function CirclesBoard({
                 minWidth: 288,
                 display: 'flex',
                 flexDirection: 'column',
-                background: c.surfaceAlt,
-                border: `1px solid ${isOver && droppable ? color : c.border}`,
-                boxShadow: isOver && droppable ? `inset 0 0 0 1px ${color}` : 'none',
+                // Vertical gap separates the stacked circle sections in a grouped slot.
+                gap: 12,
                 borderRadius: 16,
-                overflow: 'hidden',
-                transition: 'border-color 120ms ease',
+                // Group drop-target hint: a dashed accent ring around the whole slot.
+                outline: isGroupOver ? `2px dashed ${c.accent}` : '2px dashed transparent',
+                outlineOffset: 2,
+                transition: 'outline-color 120ms ease',
               }}>
-              {/* Column header — a SINGLE compact row. Left cluster: the circle's
-                  color dot, label, and (real circles only) the tappable reach-out
-                  RHYTHM text sitting right beside the name — a QUIET muted-text
-                  button that opens the circle-settings / rhythm Popover (the same
-                  destination the native cadence label opens). Right side: "Message
-                  all" alone, pushed to the far right (`marginLeft: 'auto'`) — also a
-                  quiet muted-text button (not a filled pill), shown only when the
-                  circle has members (mirroring native's count>0 rule). Adding a
-                  contact is a GLOBAL action, so it lives beside the search box (see
-                  header above), not per column. The per-circle friend counter is
-                  intentionally gone. The intake ("New Friends") inbox keeps just the
-                  dot + label. */}
-              <header
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 8,
-                  padding: '10px 14px',
-                  borderBottom: `1px solid ${c.border}`,
-                }}>
-                <span
-                  aria-hidden="true"
-                  style={{ width: 10, height: 10, borderRadius: 5, background: color }}
-                />
-                <span style={{ fontSize: 14, fontWeight: 700, color }}>{label}</span>
-                {!isIntake ? (
-                  <button
-                    type="button"
-                    className="dbc-hdrlink"
-                    aria-label={`Change reach-out rhythm for ${label}`}
-                    onMouseDown={preventPointerFocus}
-                    onClick={() => onOpenRhythm(key)}
-                    style={quietHeaderButtonStyle(c)}>
-                    {days > 0 ? cadenceLabel(days) : 'No Rhythm'}
-                  </button>
-                ) : null}
-                {!isIntake && total > 0 ? (
-                  <button
-                    type="button"
-                    className="dbc-hdrlink"
-                    aria-label={`Message everyone in ${label}`}
-                    onMouseDown={preventPointerFocus}
-                    onClick={() => onMessageCircle(key)}
-                    style={{ ...quietHeaderButtonStyle(c), marginLeft: 'auto' }}>
-                    Message all
-                  </button>
-                ) : null}
-              </header>
-
-              <div
-                className="dbc-scroll"
-                ref={(el) => {
-                  // Track each column's list element so the animated empty-state
-                  // sample card can be measured against the demo + target columns.
-                  if (el) columnListRefs.current.set(key, el);
-                  else columnListRefs.current.delete(key);
-                }}
-                style={{
-                  flex: 1,
-                  overflowY: 'auto',
-                  padding: LIST_PADDING,
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 10,
-                }}>
-                {members.length === 0 ? (
-                  // Columns no longer filter on the search query, so an empty
-                  // column always means a genuinely empty circle — the normal
-                  // "drag a card here" prompt (never a query-driven "No matches").
-                  <p style={{ margin: 0, padding: '8px 4px', fontSize: 13, color: c.faint }}>
-                    {`Drag a card here to move someone to ${label}.`}
-                  </p>
-                ) : (
-                  members.map((person, index) => (
-                    <BoardCard
-                      key={person.id}
-                      person={person}
-                      circleKey={key}
-                      index={index}
-                      colors={c}
-                      isDark={isDark}
-                      avatarTint={circleColors[person.circle]?.tint ?? tint}
-                      avatarInk={circleColors[person.circle]?.color ?? color}
-                      displayName={displayName}
-                      dragging={dragId === person.id}
-                      onDragStart={(info) => {
-                        draggingRef.current = info;
-                        setDragId(info.id);
-                        setDragFrom(info.from);
-                      }}
-                      onDragEnd={() => {
-                        draggingRef.current = null;
-                        setDragId(null);
-                        setDragFrom(null);
-                        setOverKey(null);
-                      }}
-                      onOpen={onOpen}
-                      onOpenMenu={(x, y) =>
-                        setMenu({ person, from: key, index, x, y })
+              {slot.map((key) => {
+                const view = circleColors[key];
+                const label = view?.label ?? key;
+                const color = view?.color ?? c.faint;
+                const tint = view?.tint ?? c.surfaceAlt;
+                const total = effectiveCounts[key] ?? 0;
+                const members = membersFor(key);
+                const isOver = overKey === key;
+                const droppable = dragFrom ? canDrop(dragFrom, key) : false;
+                // Mirror the native header rule: the intake ("New Friends") inbox
+                // has no reach-out rhythm, "Message all", or "+ New" — those belong
+                // only to the real circles you file into and reach out from. Every
+                // other column is a real circle and gets the full set of controls.
+                const isIntake = key === INTAKE_CIRCLE_KEY;
+                const days = cadenceDays[key] ?? 0;
+                return (
+                  <section
+                    key={key}
+                    aria-label={`${label} circle`}
+                    className="dbc-colsection"
+                    // PERSON-CARD drop target (reassign a person's circle) — the
+                    // SAME behavior as before, per circle. Guarded on `draggingRef`
+                    // so a column-group header drag falls through to the slot
+                    // wrapper above instead of being treated as a card drop.
+                    onDragOver={(e) => {
+                      const d = draggingRef.current;
+                      if (d && canDrop(d.from, key)) {
+                        // preventDefault is REQUIRED for a valid drop target.
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = 'move';
+                        if (overKey !== key) setOverKey(key);
                       }
-                    />
-                  ))
-                )}
-              </div>
-            </section>
+                    }}
+                    onDragLeave={(e) => {
+                      // Only clear when the pointer truly leaves this column (not when
+                      // moving between the column's own children).
+                      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                        setOverKey((cur) => (cur === key ? null : cur));
+                      }
+                    }}
+                    onDrop={(e) => {
+                      // Ignore header (group) drags here — the slot wrapper handles
+                      // those; only settle real person-card drops.
+                      if (!draggingRef.current) return;
+                      e.preventDefault();
+                      handleDrop(key);
+                    }}
+                    style={{
+                      // Grouped sections SHARE the column's height; a lone section
+                      // fills it. `minHeight: 0` keeps the inner list scrollable.
+                      flex: '1 1 0',
+                      minHeight: 0,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      background: c.surfaceAlt,
+                      border: `1px solid ${isOver && droppable ? color : c.border}`,
+                      boxShadow: isOver && droppable ? `inset 0 0 0 1px ${color}` : 'none',
+                      borderRadius: 16,
+                      overflow: 'hidden',
+                      transition: 'border-color 120ms ease',
+                    }}>
+                    {/* Column header — a SINGLE compact row. Leads with a GROUP
+                        drag handle (stack this column onto another — purely visual,
+                        distinct from dragging a person card), then the circle's
+                        color dot + label and (real circles only) the tappable
+                        reach-out RHYTHM text. Right cluster: "Message all" (members
+                        only) and, when this circle SHARES a slot, a "Split" control
+                        to separate it back into its own column. Adding a contact is
+                        a GLOBAL action beside the search box, not per column. The
+                        intake ("New Friends") inbox keeps just the handle + dot +
+                        label. */}
+                    <header
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 8,
+                        padding: '10px 14px',
+                        borderBottom: `1px solid ${c.border}`,
+                      }}>
+                      <button
+                        type="button"
+                        className="dbc-grip"
+                        aria-label={groupHandleLabel(label)}
+                        title="Drag to stack this circle onto another column"
+                        draggable
+                        onDragStart={(e) => {
+                          e.dataTransfer.effectAllowed = 'move';
+                          // Distinct payload prefix documents intent; the group ref
+                          // (set below) — not this string — routes the drop.
+                          e.dataTransfer.setData('text/plain', `group:${key}`);
+                          handleGroupDragStart(key);
+                        }}
+                        onDragEnd={handleGroupDragEnd}
+                        style={gripStyle(c)}>
+                        <span aria-hidden="true">⠿</span>
+                      </button>
+                      <span
+                        aria-hidden="true"
+                        style={{ width: 10, height: 10, borderRadius: 5, background: color }}
+                      />
+                      <span style={{ fontSize: 14, fontWeight: 700, color }}>{label}</span>
+                      {!isIntake ? (
+                        <button
+                          type="button"
+                          className="dbc-hdrlink"
+                          aria-label={`Change reach-out rhythm for ${label}`}
+                          onMouseDown={preventPointerFocus}
+                          onClick={() => onOpenRhythm(key)}
+                          style={quietHeaderButtonStyle(c)}>
+                          {days > 0 ? cadenceLabel(days) : 'No Rhythm'}
+                        </button>
+                      ) : null}
+                      {!isIntake && total > 0 ? (
+                        <button
+                          type="button"
+                          className="dbc-hdrlink"
+                          aria-label={`Message everyone in ${label}`}
+                          onMouseDown={preventPointerFocus}
+                          onClick={() => onMessageCircle(key)}
+                          style={{ ...quietHeaderButtonStyle(c), marginLeft: 'auto' }}>
+                          Message all
+                        </button>
+                      ) : null}
+                      {grouped ? (
+                        <button
+                          type="button"
+                          className="dbc-hdrlink"
+                          aria-label={splitColumnLabel(label)}
+                          title="Split into its own column"
+                          onMouseDown={preventPointerFocus}
+                          onClick={() => handleSplitColumn(key)}
+                          // Pins to the far right only when "Message all" is absent
+                          // (an empty grouped circle); otherwise sits just after it.
+                          style={
+                            !isIntake && total > 0
+                              ? quietHeaderButtonStyle(c)
+                              : { ...quietHeaderButtonStyle(c), marginLeft: 'auto' }
+                          }>
+                          Split
+                        </button>
+                      ) : null}
+                    </header>
+
+                    <div
+                      className="dbc-scroll"
+                      ref={(el) => {
+                        // Track each column's list element so the animated empty-state
+                        // sample card can be measured against the demo + target columns.
+                        if (el) columnListRefs.current.set(key, el);
+                        else columnListRefs.current.delete(key);
+                      }}
+                      style={{
+                        flex: 1,
+                        overflowY: 'auto',
+                        padding: LIST_PADDING,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 10,
+                      }}>
+                      {members.length === 0 ? (
+                        // Columns no longer filter on the search query, so an empty
+                        // column always means a genuinely empty circle — the normal
+                        // "drag a card here" prompt (never a query-driven "No matches").
+                        <p style={{ margin: 0, padding: '8px 4px', fontSize: 13, color: c.faint }}>
+                          {`Drag a card here to move someone to ${label}.`}
+                        </p>
+                      ) : (
+                        members.map((person, index) => (
+                          <BoardCard
+                            key={person.id}
+                            person={person}
+                            circleKey={key}
+                            index={index}
+                            colors={c}
+                            isDark={isDark}
+                            avatarTint={circleColors[person.circle]?.tint ?? tint}
+                            avatarInk={circleColors[person.circle]?.color ?? color}
+                            displayName={displayName}
+                            dragging={dragId === person.id}
+                            onDragStart={(info) => {
+                              draggingRef.current = info;
+                              setDragId(info.id);
+                              setDragFrom(info.from);
+                            }}
+                            onDragEnd={() => {
+                              draggingRef.current = null;
+                              setDragId(null);
+                              setDragFrom(null);
+                              setOverKey(null);
+                            }}
+                            onOpen={onOpen}
+                            onOpenMenu={(x, y) =>
+                              setMenu({ person, from: key, index, x, y })
+                            }
+                          />
+                        ))
+                      )}
+                    </div>
+                  </section>
+                );
+              })}
+            </div>
           );
           })}
         </div>
@@ -1196,6 +1407,30 @@ function quietHeaderButtonStyle(c: CirclesBoardProps['colors']): CSSProperties {
     color: c.muted,
     cursor: 'pointer',
     whiteSpace: 'nowrap',
+  };
+}
+
+/**
+ * Styling for the column header's GROUP drag handle — a small, quiet grip that
+ * signals the whole column can be dragged onto another to STACK them (a purely
+ * visual grouping, never a person move). A `grab`/`grabbing` cursor (via the
+ * `.dbc-grip` class) mirrors the card grabber so the drag intent reads clearly,
+ * while the distinct handle keeps this gesture separate from person-card drags.
+ */
+function gripStyle(c: CirclesBoardProps['colors']): CSSProperties {
+  return {
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    border: 'none',
+    background: 'transparent',
+    padding: '2px 3px',
+    margin: '-2px 0',
+    borderRadius: 6,
+    color: c.faint,
+    cursor: 'grab',
+    fontSize: 13,
+    lineHeight: 1,
   };
 }
 
@@ -2319,6 +2554,9 @@ function MenuItem({
 const HOVER_CSS = `
 .dbc-card:active,
 .dbc-card:active .dbc-grabber { cursor: grabbing; }
+.dbc-grip { cursor: grab; }
+.dbc-grip:active { cursor: grabbing; }
+.dbc-grip:hover { background: rgba(127,127,127,0.14); }
 .dbc-menuitem:hover { background: rgba(127,127,127,0.14); }
 .dbc-hdrbtn:hover,
 .dbc-hdrlink:hover { background: rgba(127,127,127,0.14); }
