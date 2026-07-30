@@ -1,7 +1,7 @@
 import * as Clipboard from 'expo-clipboard';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as SMS from 'expo-sms';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, Share, StyleSheet, View } from 'react-native';
 
 import { Grabber } from '@/components/Grabber';
@@ -97,6 +97,10 @@ export default function ShareCircle() {
   // Per-person consent. Absent = not included (won't be contributed).
   const [consent, setConsent] = useState<Record<string, ContributionConsent>>({});
   const [phase, setPhase] = useState<Phase>('compose');
+  // Ids we've already default-seeded, so a deliberate de-selection (which deletes
+  // the id from `consent`) is never re-seeded when the reactive people list
+  // re-renders. Only used in the circle-share (opt-out) path below.
+  const seededIdsRef = useRef<Set<string>>(new Set());
   const [existingId, setExistingId] = useState<string | null>(sharedIdParam ?? null);
   const [inviteUrl, setInviteUrl] = useState<string | null>(null);
   const [sharedCircleId, setSharedCircleId] = useState<string | null>(null);
@@ -151,6 +155,26 @@ export default function ShareCircle() {
       await reloadMyContributions();
     })();
   }, [reloadMyContributions]);
+
+  // Sharing a LOCAL circle shares the WHOLE circle by default (opt-out): seed
+  // every member's consent to included (name on, matching a manual include) so
+  // the user contributes the whole circle unless they uncheck individuals. We
+  // seed each id only once (tracked in `seededIdsRef`) so a deliberate
+  // de-selection isn't clobbered on a reactive people update, and only seed ids
+  // not already present so explicit per-field edits are preserved. The
+  // add-to-existing (`sharedIdParam`) mode stays opt-in — its pool is ALL people,
+  // so we never pre-select everyone there.
+  useEffect(() => {
+    if (sharedIdParam || !circleKey) return;
+    const unseen = members.filter((m) => !seededIdsRef.current.has(m.id));
+    if (unseen.length === 0) return;
+    for (const m of unseen) seededIdsRef.current.add(m.id);
+    setConsent((prev) => {
+      const next = { ...prev };
+      for (const m of unseen) if (!(m.id in next)) next[m.id] = defaultConsent();
+      return next;
+    });
+  }, [members, circleKey, sharedIdParam]);
 
   const isIncluded = (id: string) => !!consent[id]?.name;
 
@@ -410,7 +434,9 @@ export default function ShareCircle() {
             <View style={styles.summaryCard}>
               <Muted style={styles.summaryText}>
                 {includedCount === 0
-                  ? 'Choose contacts above to add them to the shared pool.'
+                  ? circleKey && !sharedIdParam
+                    ? 'Everyone in this circle is included by default — uncheck anyone you\u2019d rather not share, or re-check to add them back.'
+                    : 'Choose contacts above to add them to the shared pool.'
                   : `Contributing ${includedCount} ${includedCount === 1 ? 'contact' : 'contacts'}.`}
               </Muted>
             </View>

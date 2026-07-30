@@ -166,10 +166,7 @@ describe('ShareCircle', () => {
   it('should contribute only the consented fields (non-selected omitted)', async () => {
     const tree = await render();
 
-    // Include the contact, then turn ON only the Phone field.
-    await act(async () => {
-      byA11yLabel(tree, 'Contribute Sam Rivera').props.onPress();
-    });
+    // Sam is included by default (opt-out) with name only; turn ON just Phone.
     await act(async () => {
       byA11yLabel(tree, 'Share Phone for Sam Rivera').props.onPress();
     });
@@ -192,16 +189,35 @@ describe('ShareCircle', () => {
     expect(mockSetSetting).toHaveBeenCalledWith('shared_circle_for:inner', 'c1');
   });
 
-  it('should not create anything when no one is selected', async () => {
+  it('should pre-select every circle member by default (opt-out sharing)', async () => {
     const tree = await render();
 
+    // Sharing a local circle shares the WHOLE circle: the sole member is checked
+    // on load and the summary reflects the contribution without any user action.
+    const contribute = byA11yLabel(tree, 'Contribute Sam Rivera');
+    const flat = JSON.stringify(tree.toJSON());
+
+    expect(contribute.props.accessibilityState?.checked).toBe(true);
+    expect(flat).toContain('Contributing 1 contact.');
+  });
+
+  it('should let the user deselect a pre-selected member (then blocks create)', async () => {
+    const tree = await render();
+
+    // Uncheck the pre-selected member → nothing is contributed and create is
+    // blocked, proving the opt-out default is still per-contact deselectable.
+    await act(async () => {
+      byA11yLabel(tree, 'Contribute Sam Rivera').props.onPress();
+    });
+
+    const contribute = byA11yLabel(tree, 'Contribute Sam Rivera');
     const create = byA11yLabel(tree, 'Create and share circle');
-    // The button is disabled with nothing selected; pressing it is a no-op.
     await act(async () => {
       create.props.onPress?.();
       await Promise.resolve();
     });
 
+    expect(contribute.props.accessibilityState?.checked).toBe(false);
     expect(create.props.accessibilityState?.disabled ?? create.props.disabled).toBeTruthy();
     expect(mockCreate).not.toHaveBeenCalled();
   });
@@ -209,9 +225,7 @@ describe('ShareCircle', () => {
   it('should surface the invite link after sharing', async () => {
     const tree = await render();
 
-    await act(async () => {
-      byA11yLabel(tree, 'Contribute Sam Rivera').props.onPress();
-    });
+    // Sam is included by default, so we can share straight away.
     await act(async () => {
       byA11yLabel(tree, 'Create and share circle').props.onPress();
       await Promise.resolve();
@@ -224,11 +238,17 @@ describe('ShareCircle', () => {
     expect(flat).toContain('https://thedunbar.app/circle-invite/tok');
   });
 
-  it('should offer a sensible empty state (not a bare "No one selected yet")', async () => {
+  it('should offer a sensible empty state (not a bare "No one selected yet") when all are deselected', async () => {
     const tree = await render();
 
+    // Deselect the pre-included member to reach the empty state; it explains the
+    // opt-out default rather than reading like a dangling "No one selected yet".
+    await act(async () => {
+      byA11yLabel(tree, 'Contribute Sam Rivera').props.onPress();
+    });
+
     const flat = JSON.stringify(tree.toJSON());
-    expect(flat).toContain('Choose contacts above to add them to the shared pool.');
+    expect(flat).toContain('Everyone in this circle is included by default');
     expect(flat).not.toContain('No one selected yet');
   });
 
@@ -251,10 +271,7 @@ describe('ShareCircle', () => {
     await act(async () => {
       onSelect({ id: 'p1', name: 'Sam Rivera', phone: '+1 555 111 2222', email: 'sam@example.com' });
     });
-    // Contribute someone, then share.
-    await act(async () => {
-      byA11yLabel(tree, 'Contribute Sam Rivera').props.onPress();
-    });
+    // Sam is contributed by default; share directly.
     await act(async () => {
       byA11yLabel(tree, 'Create and share circle').props.onPress();
       await flush();
@@ -275,9 +292,7 @@ describe('ShareCircle', () => {
     await act(async () => {
       onSelect({ id: 'p9', name: 'Email Only', email: 'eo@example.com' });
     });
-    await act(async () => {
-      byA11yLabel(tree, 'Contribute Sam Rivera').props.onPress();
-    });
+    // Sam is contributed by default; share directly.
     await act(async () => {
       byA11yLabel(tree, 'Create and share circle').props.onPress();
       await flush();
@@ -297,6 +312,20 @@ describe('ShareCircle', () => {
 describe('ShareCircle — per-owner removal (add-to-existing)', () => {
   beforeEach(() => {
     mockParams.value = { sharedId: 'existing-shared-1', label: 'Inner' };
+  });
+
+  it('should NOT pre-select anyone in add-to-existing mode (opt-in from all people)', async () => {
+    mockListContributions.mockResolvedValue([]);
+
+    const tree = await render();
+
+    // The pool here is ALL people, not a single circle — so nobody is pre-checked
+    // and there is nothing to contribute until the user opts a contact in.
+    const contribute = byA11yLabel(tree, 'Contribute Sam Rivera');
+    const create = byA11yLabel(tree, 'Update shared circle');
+
+    expect(contribute.props.accessibilityState?.checked).toBe(false);
+    expect(create.props.accessibilityState?.disabled ?? create.props.disabled).toBeTruthy();
   });
 
   it('should list the user\u2019s own contributions with a Withdraw action', async () => {
