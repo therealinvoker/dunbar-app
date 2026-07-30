@@ -612,12 +612,15 @@ describe('Circles Updated badge (updated contacts stay in their circle)', () => 
     expect(textNodes(tree, 'Updated')).toHaveLength(0);
   });
 
-  it('should title the intake page "New Friends"', () => {
+  it('should render the static "Friend" / "Circles" header even when the intake page is active', () => {
     mockPeople = [makePerson('p1', 'Ada Lovelace', 'new')];
 
     const tree = render();
+    const eyebrow = textNodes(tree, 'Friend');
+    const title = textNodes(tree, 'Circles');
 
-    expect(textNodes(tree, 'New Friends').length).toBeGreaterThan(0);
+    expect(eyebrow.length).toBeGreaterThan(0);
+    expect(title.length).toBeGreaterThan(0);
   });
 });
 
