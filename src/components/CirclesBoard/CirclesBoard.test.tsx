@@ -25,7 +25,6 @@ import {
   CIRCLES_COLUMN_SCROLL_TESTID,
   MESSAGES_CLOSE_LABEL,
   MESSAGES_RESULTS_LABEL,
-  RESULTS_CONTACTS_CAPTION,
   RESULTS_END_LABEL,
   RESULTS_LOADING_MORE_LABEL,
   RESULTS_MESSAGES_CAPTION,
@@ -708,17 +707,21 @@ describe('CirclesBoard (web)', () => {
     expect(perColumnAdd).toHaveLength(0);
   });
 
-  it('should render a single GLOBAL "+ Friend" button beside search that opens new-contact', () => {
+  it('should render a single GLOBAL "+ Friend" CHIP in the control row that opens new-contact', () => {
     const onNewContact = jest.fn();
     const tree = renderWeb(makeProps({ onNewContact }));
 
     const addButtons = byAria(tree, 'New friend');
     const friendButton = addButtons[0];
+    const chipStyle = friendButton.props.style as { borderRadius?: number; border?: string };
 
-    // Exactly one global button, labelled "+ Friend", opening new-contact with NO
+    // Exactly one global chip, labelled "+ Friend", opening new-contact with NO
     // circle arg (its handler/behavior is unchanged from the old "+ New contact").
     expect(addButtons).toHaveLength(1);
     expect(friendButton.props.children).toBe('+ Friend');
+    // Styled as a bordered pill to match the neighboring Sort chips.
+    expect(chipStyle.borderRadius).toBeGreaterThan(0);
+    expect(chipStyle.border).toContain('1px solid');
 
     act(() => {
       friendButton.props.onClick(fakeDragEvent());
@@ -728,17 +731,20 @@ describe('CirclesBoard (web)', () => {
     expect(onNewContact).toHaveBeenCalledWith();
   });
 
-  it('should render a single GLOBAL "+ Circle" button beside search that opens the create-circle flow', () => {
+  it('should render a single GLOBAL "+ Circle" CHIP in the control row that opens the create-circle flow', () => {
     const onNewCircle = jest.fn();
     const tree = renderWeb(makeProps({ onNewCircle }));
 
     const addCircleButtons = byAria(tree, 'Add circle');
     const circleButton = addCircleButtons[0];
+    const chipStyle = circleButton.props.style as { borderRadius?: number; border?: string };
 
-    // Exactly one global button, labelled "+ Circle", opening the shared
+    // Exactly one global chip, labelled "+ Circle", opening the shared
     // create-circle flow (`/new-circle`) with NO args.
     expect(addCircleButtons).toHaveLength(1);
     expect(circleButton.props.children).toBe('+ Circle');
+    expect(chipStyle.borderRadius).toBeGreaterThan(0);
+    expect(chipStyle.border).toContain('1px solid');
 
     act(() => {
       circleButton.props.onClick(fakeDragEvent());
@@ -1139,7 +1145,7 @@ describe('CirclesBoard (web) — combined search results overlay', () => {
   });
 
   const typeQuery = (tree: TestRenderer.ReactTestRenderer, value: string) => {
-    const input = byAria(tree, 'Search all contacts')[0];
+    const input = byAria(tree, 'Search messages')[0];
     act(() => {
       input.props.onChange({ target: { value } });
     });
@@ -1281,7 +1287,7 @@ describe('CirclesBoard (web) — combined search results overlay', () => {
     });
 
     const overlayAfter = byAria(tree, MESSAGES_RESULTS_LABEL);
-    const searchInput = byAria(tree, 'Search all contacts')[0];
+    const searchInput = byAria(tree, 'Search messages')[0];
     const adaCard = byAria(tree, 'Open Ada Lovelace');
     const alanCard = byAria(tree, 'Open Alan Turing');
 
@@ -1406,169 +1412,6 @@ describe('CirclesBoard (web) — combined search results overlay', () => {
     expect(alanCard.length).toBeGreaterThan(0);
   });
 
-  it('should surface a name-matching CONTACT in the overlay and open the profile on activation', async () => {
-    const onOpen = jest.fn();
-    // No message hits come back — the overlay is driven purely by the contact match,
-    // proving contacts alone are enough to float the panel (no bridge needed).
-    const onSearchMessages = jest.fn(async () => ({ available: true, hits: [] }));
-    const tree = renderWeb(makeProps({ onOpen, onSearchMessages }));
-
-    typeQuery(tree, 'ada');
-    await flushSearch(tree);
-
-    const section = byAria(tree, MESSAGES_RESULTS_LABEL)[0];
-    const contactRow = byAria(tree, 'Open Ada Lovelace — contact')[0];
-    const alanContact = byAria(tree, 'Open Alan Turing — contact');
-
-    // The overlay shows Ada as a matching contact; Alan (no name match) is absent.
-    expect(section).toBeDefined();
-    expect(contactRow).toBeDefined();
-    expect(alanContact).toHaveLength(0);
-
-    act(() => {
-      contactRow.props.onClick();
-    });
-
-    // Activating the contact row opens the SAME profile the column cards / message
-    // hits open (via `onOpen`).
-    expect(onOpen).toHaveBeenCalledTimes(1);
-    expect(onOpen.mock.calls[0][0].id).toBe('a');
-  });
-
-  it('should match a contact on phone / email values riding on the board props', async () => {
-    const onSearchMessages = jest.fn(async () => ({ available: true, hits: [] }));
-    const tree = renderWeb(
-      makeProps({
-        byCircle: {
-          new: [],
-          inner: [makePerson('a', 'Ada Lovelace', 'inner', { phone: '+1-604-555-0199' })],
-          close: [makePerson('b', 'Alan Turing', 'close', { email: 'alan@bletchley.uk' })],
-          network: [],
-        },
-        counts: { new: 0, inner: 1, close: 1, network: 0 },
-        onSearchMessages,
-      }),
-    );
-
-    // "0199" matches Ada's phone only (no name match), "bletchley" matches Alan's email.
-    typeQuery(tree, '0199');
-    await flushSearch(tree);
-
-    const adaByPhone = byAria(tree, 'Open Ada Lovelace — contact');
-    const alanByPhoneQuery = byAria(tree, 'Open Alan Turing — contact');
-
-    expect(adaByPhone.length).toBeGreaterThan(0);
-    expect(alanByPhoneQuery).toHaveLength(0);
-
-    typeQuery(tree, 'bletchley');
-    await flushSearch(tree);
-
-    const alanByEmail = byAria(tree, 'Open Alan Turing — contact');
-
-    expect(alanByEmail.length).toBeGreaterThan(0);
-  });
-
-  it('should match a contact on a family member name or relationship label via familyByPerson', async () => {
-    const onSearchMessages = jest.fn(async () => ({ available: true, hits: [] }));
-    const tree = renderWeb(
-      makeProps({
-        byCircle: {
-          new: [],
-          inner: [makePerson('a', 'Ada Lovelace', 'inner')],
-          close: [makePerson('b', 'Alan Turing', 'close')],
-          network: [],
-        },
-        counts: { new: 0, inner: 1, close: 1, network: 0 },
-        // Ada's family: a kid "Byron" (Child) — neither string rides on her Person row.
-        familyByPerson: new Map([['a', ['Byron', 'Child']]]),
-        onSearchMessages,
-      }),
-    );
-
-    // Searching the family member's NAME surfaces Ada (and not Alan, who has no such family).
-    typeQuery(tree, 'byron');
-    await flushSearch(tree);
-
-    const adaByFamilyName = byAria(tree, 'Open Ada Lovelace — contact');
-    const alanByFamilyName = byAria(tree, 'Open Alan Turing — contact');
-
-    expect(adaByFamilyName.length).toBeGreaterThan(0);
-    expect(alanByFamilyName).toHaveLength(0);
-
-    // Searching the relationship LABEL likewise surfaces her.
-    typeQuery(tree, 'child');
-    await flushSearch(tree);
-
-    const adaByRelationship = byAria(tree, 'Open Ada Lovelace — contact');
-
-    expect(adaByRelationship.length).toBeGreaterThan(0);
-  });
-
-  it('should require EVERY query term to match a contact (token-aware AND — no bare person term)', async () => {
-    const onSearchMessages = jest.fn(async () => ({ available: true, hits: [] }));
-    const tree = renderWeb(
-      makeProps({
-        byCircle: {
-          new: [],
-          inner: [makePerson('j', 'Joel Ramirez', 'inner')],
-          close: [makePerson('a', 'Ada Lovelace', 'close')],
-          network: [],
-        },
-        counts: { new: 0, inner: 1, close: 1, network: 0 },
-        onSearchMessages,
-      }),
-    );
-
-    // A single term still lists Joel (his name contains it).
-    typeQuery(tree, 'joel');
-    await flushSearch(tree);
-
-    const joelSingle = byAria(tree, 'Open Joel Ramirez — contact');
-
-    expect(joelSingle.length).toBeGreaterThan(0);
-
-    // "joel surf": "surf" appears in none of Joel's fields → the AND fails, so Joel is NOT listed as a
-    // bare contact (the person term alone no longer surfaces him alongside an unrelated content term).
-    typeQuery(tree, 'joel surf');
-    await flushSearch(tree);
-
-    const joelWithSurf = byAria(tree, 'Open Joel Ramirez — contact');
-
-    expect(joelWithSurf).toHaveLength(0);
-  });
-
-  it('should match a contact when the terms span its name and phone (multi-field AND union)', async () => {
-    const onSearchMessages = jest.fn(async () => ({ available: true, hits: [] }));
-    const tree = renderWeb(
-      makeProps({
-        byCircle: {
-          new: [],
-          inner: [makePerson('a', 'Ada Lovelace', 'inner', { phone: '+1-604-555-0199' })],
-          close: [],
-          network: [],
-        },
-        counts: { new: 0, inner: 1, close: 0, network: 0 },
-        onSearchMessages,
-      }),
-    );
-
-    // "ada" hits her name, "0199" hits her phone — both terms land across the union of her fields.
-    typeQuery(tree, 'ada 0199');
-    await flushSearch(tree);
-
-    const adaAcrossFields = byAria(tree, 'Open Ada Lovelace — contact');
-
-    expect(adaAcrossFields.length).toBeGreaterThan(0);
-
-    // A term present in NO field breaks the AND → no match.
-    typeQuery(tree, 'ada 9999');
-    await flushSearch(tree);
-
-    const adaMissingTerm = byAria(tree, 'Open Ada Lovelace — contact');
-
-    expect(adaMissingTerm).toHaveLength(0);
-  });
-
   it('should emphasize each matched content term in a multi-term message snippet', async () => {
     const onSearchMessages = jest.fn(async () => ({
       available: true,
@@ -1588,53 +1431,42 @@ describe('CirclesBoard (web) — combined search results overlay', () => {
     expect(emphasized).toEqual(expect.arrayContaining(['surf', 'Canada']));
   });
 
-  it('should NOT render the removed big "Messages" header when only contacts match', async () => {
-    // A contacts-only result (query matches a name, no message hits): there must be
-    // NO "Messages" text at all — the always-present big header is gone, and the
-    // Messages caption only renders when there ARE message hits.
+  it('should scope the board overlay to MESSAGES only — a name-only query with no message hits shows no overlay', async () => {
+    // People search now lives in the global header box, so the board overlay is
+    // message-only: a query that matches a contact NAME but returns no message
+    // hits must NOT float the overlay (no duplicate contact list on the board).
     const onSearchMessages = jest.fn(async () => ({ available: true, hits: [] }));
     const tree = renderWeb(makeProps({ onSearchMessages }));
 
     typeQuery(tree, 'ada');
     await flushSearch(tree);
 
+    const overlay = byAria(tree, MESSAGES_RESULTS_LABEL);
     const contactRow = byAria(tree, 'Open Ada Lovelace — contact');
-    const messagesText = byText(tree, RESULTS_MESSAGES_CAPTION);
-    const contactsCaption = byText(tree, RESULTS_CONTACTS_CAPTION);
 
-    // The overlay is up (contact present) but carries no "Messages" title/caption;
-    // the subtle "Contacts" caption is shown instead.
-    expect(contactRow.length).toBeGreaterThan(0);
-    expect(messagesText).toHaveLength(0);
-    expect(contactsCaption.length).toBeGreaterThan(0);
+    // The bridge still ran (message search is intact), but with no hits there is no
+    // overlay and — critically — no contact rows on the board.
+    expect(onSearchMessages).toHaveBeenCalledWith('ada');
+    expect(overlay).toHaveLength(0);
+    expect(contactRow).toHaveLength(0);
   });
 
-  it('should render matching contacts ABOVE message hits in the combined list', async () => {
-    // "ada" matches Ada by name (contact) AND returns a message hit for Ada.
+  it('should show ONLY message hits in the overlay (no contact rows) when messages match', async () => {
     const onSearchMessages = jest.fn(async () => ({ available: true, hits: [makeHit()] }));
     const tree = renderWeb(makeProps({ onSearchMessages }));
 
     typeQuery(tree, 'ada');
     await flushSearch(tree);
 
-    const section = byAria(tree, MESSAGES_RESULTS_LABEL)[0];
-    // `findAll` walks the tree in render (document) order, so the index of each
-    // result row reflects its visual order in the panel.
-    const rows = section.findAll(
-      (n) =>
-        typeof n.props?.['aria-label'] === 'string' &&
-        /^Open .+ — (contact|message match)$/.test(n.props['aria-label']),
-    );
-    const contactIndex = rows.findIndex((r) =>
-      (r.props['aria-label'] as string).endsWith('— contact'),
-    );
-    const messageIndex = rows.findIndex((r) =>
-      (r.props['aria-label'] as string).endsWith('— message match'),
-    );
+    const messageHit = byAria(tree, 'Open Ada Lovelace — message match');
+    const contactRow = byAria(tree, 'Open Ada Lovelace — contact');
+    const messagesCaption = byText(tree, RESULTS_MESSAGES_CAPTION);
 
-    // Both groups render; the contact (most direct match) comes first.
-    expect(contactIndex).toBeGreaterThanOrEqual(0);
-    expect(messageIndex).toBeGreaterThan(contactIndex);
+    // The message hit renders under its Messages caption; there is no parallel
+    // "contact" row (people search is the header's job now).
+    expect(messageHit.length).toBeGreaterThan(0);
+    expect(messagesCaption.length).toBeGreaterThan(0);
+    expect(contactRow).toHaveLength(0);
   });
 
   // --- lazy loading / infinite scroll -------------------------------------------------------------

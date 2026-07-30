@@ -198,6 +198,7 @@ export default function RootLayout() {
           <Stack.Screen name="(tabs)" />
           <Stack.Screen name="person/[id]" options={panelScreenOptions} />
           <Stack.Screen name="new-friends" options={panelScreenOptions} />
+          <Stack.Screen name="search" options={panelScreenOptions} />
           <Stack.Screen name="drifting" options={panelScreenOptions} />
           <Stack.Screen name="duplicates" options={panelScreenOptions} />
           <Stack.Screen name="recently-removed" options={panelScreenOptions} />

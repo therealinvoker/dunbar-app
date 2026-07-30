@@ -39,7 +39,6 @@ import {
   tokenizeQuery,
 } from '@/lib/messages-bridge';
 import { isPersonOverdue } from '@/lib/rhythm';
-import { personMatchesAllTerms } from '@/utils/person-search';
 
 // The gliding-phase caption is single-sourced from the `CirclesDragDemo.web`
 // sibling (imported from the `.web` file directly, never the index barrel, which
@@ -215,7 +214,6 @@ function metaLabel(p: Person): string {
 export function CirclesBoard({
   order,
   byCircle,
-  familyByPerson,
   counts,
   cadenceDays,
   circleColors,
@@ -665,33 +663,6 @@ export function CirclesBoard({
     return map;
   }, [byCircle]);
 
-  // People whose CONTACT fields match the active query — surfaced in the search OVERLAY alongside the
-  // message hits (contacts first). Token-aware AND via the shared `personMatchesAllTerms` helper: a
-  // person matches only when EVERY query term is found somewhere within the UNION of their searchable
-  // fields (name, phone, email, note, mailing address) PLUS their FAMILY strings (linked/free-text
-  // family names + relationship labels, from `familyByPerson`) — so searching a kid's name or "sister"
-  // surfaces the friend. Case-insensitive substring, so a single term still lists a name match, "joel
-  // surf" won't list a bare Joel (no field holds "surf"), and a multi-term query lists a contact only
-  // when all terms land across its fields. No new IPC/DB call per keystroke — the family strings are
-  // loaded once by the screen and passed in. Deduped by id and walked in the visible circle `order`
-  // (closest first) so the list reads closest → most distant.
-  const contactMatches = useMemo(() => {
-    if (queryTerms.length === 0) return [] as Person[];
-    const seen = new Set<string>();
-    const matches: Person[] = [];
-    const keys = Array.from(new Set([...order, ...Object.keys(byCircle)]));
-    for (const key of keys) {
-      for (const person of byCircle[key] ?? []) {
-        if (!person?.id || seen.has(person.id)) continue;
-        if (personMatchesAllTerms(person, queryTerms, familyByPerson?.get(person.id))) {
-          seen.add(person.id);
-          matches.push(person);
-        }
-      }
-    }
-    return matches;
-  }, [byCircle, order, queryTerms, familyByPerson]);
-
   // Run the contact-scoped message CONTENT search whenever the query changes (debounced so we don't
   // scan on every keystroke) — the FIRST page of results. Blank query → clear. Latest-wins guard drops
   // a stale in-flight result, and the query token is bumped so any older load-more in flight is
@@ -1044,9 +1015,10 @@ export function CirclesBoard({
       <div style={{ padding: '16px 20px 8px', display: 'flex', alignItems: 'center', gap: 12 }}>
         {/* Page title block — an uppercase tracked Eyebrow "Friend" kicker over a
             Newsreader serif "Circles" title, mirroring the native Circles header
-            and the app's other page titles. Left-aligned at the header gutter; the
-            search box + action buttons still push to the right (`marginLeft:auto`
-            on the input) so this block only claims its intrinsic width. */}
+            and the app's other page titles. Left-aligned at the header gutter. The
+            top-right of the header is intentionally left clear for the GLOBAL
+            people-search box (mounted once in the tabs layout) that floats there
+            on every tab. */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
           <span
             style={{
@@ -1071,6 +1043,22 @@ export function CirclesBoard({
             {BOARD_TITLE}
           </h1>
         </div>
+      </div>
+
+      {/* Board control row: the MESSAGE-content search (people search now lives in
+          the global top-right header box, so this board search is scoped to
+          messages — no duplicate contact list), the within-circle sort chips
+          (A–Z / Last contacted; the actual sort happened upstream, shared with the
+          native pager — these just reflect + toggle it), and the "+ Friend" /
+          "+ Circle" add chips pushed to the right. */}
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: 8,
+          padding: '0 20px 8px',
+          flexWrap: 'wrap',
+        }}>
         <input
           value={query}
           onChange={(e) => {
@@ -1081,12 +1069,10 @@ export function CirclesBoard({
           }}
           onFocus={() => setSearchFocused(true)}
           onBlur={() => setSearchFocused(false)}
-          placeholder="Search all contacts"
-          aria-label="Search all contacts"
+          placeholder="Search messages"
+          aria-label="Search messages"
           style={{
-            // Narrower than the header and right-justified.
-            marginLeft: 'auto',
-            width: 240,
+            width: 220,
             padding: '9px 12px',
             fontSize: 14,
             color: c.ink,
@@ -1102,40 +1088,6 @@ export function CirclesBoard({
             transition: 'background 120ms ease-out, box-shadow 120ms ease-out',
           }}
         />
-        {/* Global add-contact action. Sits immediately to the RIGHT of the search
-            box (a board-wide control, not scoped to any one circle), opening the
-            same `/new-contact` Dialog. Being global it targets the default
-            (Network) destination — it passes NO circle, unlike the per-circle
-            callers the new-contact route still supports. Labelled "+ Friend" to
-            match Dunbar's people-are-friends framing. */}
-        <button
-          type="button"
-          className="dbc-hdrbtn"
-          aria-label="New friend"
-          onClick={() => onNewContact()}
-          style={{ ...headerButtonStyle(c), padding: '9px 14px', fontSize: 14 }}>
-          + Friend
-        </button>
-        {/* Global create-circle action, sitting beside "+ Friend". Both are
-            board-wide controls (not scoped to any column), so they live together
-            beside the search box. Opens the SAME `/new-circle` Dialog the native
-            "manage circles" surface uses; on success the new circle column
-            appears once the Circles screen reloads. */}
-        <button
-          type="button"
-          className="dbc-hdrbtn"
-          aria-label="Add circle"
-          onClick={() => onNewCircle()}
-          style={{ ...headerButtonStyle(c), padding: '9px 14px', fontSize: 14 }}>
-          + Circle
-        </button>
-      </div>
-
-      {/* Within-circle member sort control (A–Z / Last contacted). Applies to
-          the ordering of the cards inside every circle column; the actual sort
-          already happened upstream (shared with the native pager), so this only
-          reflects the active field/direction and toggles it. */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '0 20px 8px' }}>
         <span style={{ fontSize: 12.5, fontWeight: 600, color: c.muted }}>Sort</span>
         <BoardSortChip
           label="A–Z"
@@ -1151,6 +1103,14 @@ export function CirclesBoard({
           colors={c}
           onClick={() => onSelectSortField('recent')}
         />
+        <div style={{ flex: 1 }} />
+        {/* Global add actions, styled as chips to match the Sort chips. Board-wide
+            (not scoped to a column): "+ Friend" opens the `/new-contact` Dialog
+            (no circle → default Network destination), "+ Circle" opens
+            `/new-circle`. Moved here from the header top-right — beneath the
+            (relocated) search — per the control-row layout. */}
+        <BoardAddChip label="+ Friend" ariaLabel="New friend" colors={c} onClick={() => onNewContact()} />
+        <BoardAddChip label="+ Circle" ariaLabel="Add circle" colors={c} onClick={() => onNewCircle()} />
       </div>
 
       {/* Column-scroll area wrapper: a relative box so the ‹ / › edge chevrons can
@@ -1636,23 +1596,20 @@ export function CirclesBoard({
           onClick={() => pageColumns(1)}
         />
 
-        {/* Floating combined search-results OVERLAY: when the "Search all
-            contacts" query is non-empty and there is at least one result —
-            matching CONTACTS (by name / phone / email) and/or message-CONTENT
-            hits — they render as a frosted-glass panel FLOATING over the circle
+        {/* Floating MESSAGE-content search-results OVERLAY: when the "Search
+            messages" query is non-empty and there is at least one message-CONTENT
+            hit, the hits render as a frosted-glass panel FLOATING over the circle
             columns (absolutely positioned within this column-area box, high
-            z-index)             rather than an inline band that reflows the columns. Contacts
-            come first (the most direct match), then message hits. The columns
-            underneath always show their full membership regardless of the query
-            — the overlay is purely additive on top. Clicking outside the panel
-            or its close affordance dismisses it without clearing the query, so
-            the columns stay put. When nothing matches we render no overlay
+            z-index) rather than an inline band that reflows the columns. PEOPLE
+            search now lives in the global top-right header box, so this board
+            overlay is scoped to messages only (no duplicate contact list). The
+            columns underneath always show their full membership regardless of the
+            query — the overlay is purely additive on top. Clicking outside the
+            panel or its close affordance dismisses it without clearing the query,
+            so the columns stay put. When nothing matches we render no overlay
             (avoiding an empty void). */}
-        {q &&
-        !messagesDismissed &&
-        (contactMatches.length > 0 || (messageResult?.hits.length ?? 0) > 0) ? (
+        {q && !messagesDismissed && (messageResult?.hits.length ?? 0) > 0 ? (
           <ResultsOverlay
-            contacts={contactMatches}
             hits={messageResult?.hits ?? []}
             queryTerms={queryTerms}
             colors={c}
@@ -1794,22 +1751,42 @@ export function CirclesBoard({
 }
 
 /**
- * Compact pill styling for the GLOBAL "+ Friend" / "+ Circle" buttons beside the
- * search box. A subtle bordered chip built from theme tokens (dark-mode aware via
- * `c.surface`/`c.borderStrong`).
+ * The GLOBAL "+ Friend" / "+ Circle" add actions, rendered as chips in the board
+ * control row to match the neighboring Sort chips (same pill shape, border,
+ * typography, and hover via the shared `.dbc-hdrbtn` class). Theme-token driven
+ * (dark-mode aware via `c.surface`/`c.borderStrong`).
  */
-function headerButtonStyle(c: CirclesBoardProps['colors']): CSSProperties {
-  return {
-    border: `1px solid ${c.borderStrong}`,
-    background: c.surface,
-    padding: '4px 10px',
-    borderRadius: 999,
-    fontSize: 12,
-    fontWeight: 600,
-    color: c.ink,
-    cursor: 'pointer',
-    whiteSpace: 'nowrap',
-  };
+function BoardAddChip({
+  label,
+  ariaLabel,
+  colors: c,
+  onClick,
+}: {
+  label: string;
+  ariaLabel: string;
+  colors: CirclesBoardProps['colors'];
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      className="dbc-hdrbtn"
+      aria-label={ariaLabel}
+      onClick={onClick}
+      style={{
+        border: `1px solid ${c.borderStrong}`,
+        background: c.surface,
+        padding: '5px 12px',
+        borderRadius: 999,
+        fontSize: 12.5,
+        fontWeight: 600,
+        color: c.muted,
+        cursor: 'pointer',
+        whiteSpace: 'nowrap',
+      }}>
+      {label}
+    </button>
+  );
 }
 
 /**
@@ -1928,9 +1905,9 @@ function BoardSortChip({
 }
 
 /**
- * Accessible label for the floating combined search-results overlay (test/query
- * hook). The overlay now holds BOTH matching contacts and message hits, so the
- * label reflects the whole result set rather than messages alone.
+ * Accessible label for the floating message-search-results overlay (test/query
+ * hook). People search moved to the global header box, so this board overlay now
+ * lists message-content hits only.
  */
 export const MESSAGES_RESULTS_LABEL = 'Search results';
 
@@ -1955,8 +1932,7 @@ export function withAlpha(color: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
-/** Muted, subtle subsection caption (test/query hook) shown above each populated group. */
-export const RESULTS_CONTACTS_CAPTION = 'Contacts';
+/** Muted, subtle subsection caption (test/query hook) shown above the message hits. */
 export const RESULTS_MESSAGES_CAPTION = 'Messages';
 
 /** Accessible label for the infinite-scroll loading row shown while an older page is fetching. */
@@ -2003,7 +1979,6 @@ export const RESULTS_LOAD_MORE_THRESHOLD = 120;
  * never render as a bright bar over the dark panel.
  */
 function ResultsOverlay({
-  contacts,
   hits,
   queryTerms,
   colors: c,
@@ -2018,7 +1993,6 @@ function ResultsOverlay({
   onOpenMessageHit,
   onDismiss,
 }: {
-  contacts: readonly Person[];
   hits: readonly MessageHit[];
   /** The active query, pre-tokenized into terms — used to emphasize each matched term in snippets. */
   queryTerms: readonly string[];
@@ -2129,83 +2103,8 @@ function ResultsOverlay({
               boxSizing: 'border-box',
             } as CSSProperties
           }>
-          {/* Matching CONTACTS first (the most direct match). Only rendered when
-              there are any, with a subtle muted caption. */}
-          {contacts.length > 0 ? (
-            <>
-              <ResultsCaption colors={c} text={RESULTS_CONTACTS_CAPTION} />
-              {contacts.map((person) => {
-                const view = circleColors[person.circle];
-                const photoUri = resolveStoredPhotoUri(person.photoUri);
-                return (
-                  <button
-                    key={person.id}
-                    type="button"
-                    className="dbc-menuitem"
-                    aria-label={`Open ${person.name} — contact`}
-                    onClick={() => onOpen(person)}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 10,
-                      width: '100%',
-                      textAlign: 'left',
-                      padding: '8px 10px',
-                      border: 'none',
-                      borderRadius: 10,
-                      background: withAlpha(c.surface, isDark ? 0.55 : 0.66),
-                      cursor: 'pointer',
-                      boxSizing: 'border-box',
-                    }}>
-                    <span
-                      aria-hidden="true"
-                      style={{
-                        flex: '0 0 auto',
-                        width: 30,
-                        height: 30,
-                        borderRadius: 15,
-                        background: isDark ? c.surfaceAlt : (view?.tint ?? c.surfaceAlt),
-                        color: view?.color ?? c.faint,
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        fontSize: 12,
-                        fontWeight: 600,
-                        overflow: 'hidden',
-                      }}>
-                      {photoUri ? (
-                        <img
-                          src={photoUri}
-                          alt=""
-                          style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-                        />
-                      ) : (
-                        person.initials
-                      )}
-                    </span>
-                    <span
-                      style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
-                      <span
-                        style={{
-                          fontSize: 13.5,
-                          fontWeight: 600,
-                          color: c.ink,
-                          whiteSpace: 'nowrap',
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                        }}>
-                        {displayName(person.name)}
-                      </span>
-                      <span style={{ fontSize: 12, color: c.muted }}>{metaLabel(person)}</span>
-                    </span>
-                  </button>
-                );
-              })}
-            </>
-          ) : null}
-
-          {/* Message-content hits second. Only rendered when there are any, with
-              the same subtle caption treatment. */}
+          {/* Message-content hits. PEOPLE search lives in the global header box
+              now, so this board overlay lists message matches only. */}
           {hits.length > 0 ? (
             <>
               <ResultsCaption colors={c} text={RESULTS_MESSAGES_CAPTION} />
