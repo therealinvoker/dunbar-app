@@ -23,6 +23,7 @@ import {
   type MessagesThreadResult,
   type ThreadItem,
 } from '@/lib/messages-bridge';
+import { buildWhatsAppUrl, whatsappDigits } from '@/lib/text-client';
 
 // Brand accent colors for the tiny per-row source badges. WhatsApp green + a Messages blue; the mark
 // itself is tinted white via BrandLogo so both read crisply in light and dark.
@@ -32,18 +33,42 @@ const SOURCE_COLOR = { messages: '#0A84FF', whatsapp: '#25D366' } as const;
 export const CONVERSATION_SCROLL_ID = 'dunbar-conversation-scroll';
 
 /**
- * The URL that opens a message's SOURCE APP. We open the app itself (WhatsApp / Messages) rather than
- * a specific thread on purpose: the only per-row identifier we carry is `chatId`, which is each
- * source's INTERNAL row id — the chat.db chat ROWID for Messages and the Core Data `Z_PK` for
- * WhatsApp — neither of which is a usable public deep-link identifier. Public deep-links to a specific
- * GROUP thread are also unreliable (Messages exposes no group URL scheme; a WhatsApp group link needs
- * an invite code we don't have), so group rows just open the app and let the user pick the thread up
- * there. On desktop web these schemes are dispatched via react-native-web's `Linking` → `window.open`,
- * which the Electron preload forwards over `dunbar-open-external` → `shell.openExternal` (both
- * `imessage:` and `whatsapp:` are allowlisted there).
+ * The URL that opens a message's SOURCE APP (no specific thread). Used as the reliable fallback: the
+ * only per-row identifier we carry is `chatId`, which is each source's INTERNAL row id — the chat.db
+ * chat ROWID for Messages and the Core Data `Z_PK` for WhatsApp — neither of which is a usable public
+ * deep-link identifier. Public deep-links to a specific GROUP thread are also unreliable (Messages
+ * exposes no group URL scheme; a WhatsApp group link needs an invite code we don't have), so GROUP
+ * rows just open the app and let the user pick the thread up there. A 1:1 row, in contrast, CAN
+ * deep-link to the exact conversation via the person's handle — see {@link conversationDeepLinkUrl}.
+ * On desktop web these schemes are dispatched via react-native-web's `Linking` → `window.open`, which
+ * the Electron preload forwards over `dunbar-open-external` → `shell.openExternal` (both `imessage:`
+ * and `whatsapp:` are allowlisted there).
  */
 export function sourceAppUrl(source: ThreadItem['source']): string {
   return source === 'whatsapp' ? 'whatsapp://' : 'imessage://';
+}
+
+/**
+ * PURE: the URL that deep-links a 1:1 row straight to that PERSON's conversation, using the `handle`
+ * (phone/email) the section already receives — something a group row can't do (no public group id).
+ *  - Messages → `imessage:<handle>`: opens the exact Messages conversation for that handle (phone OR
+ *    email; iMessage addresses both). `imessage:` is allowlisted in the desktop preload.
+ *  - WhatsApp → `whatsapp://send?phone=<digits>` (via {@link buildWhatsAppUrl}), but only when the
+ *    handle yields phone digits — WhatsApp keys chats on the number, so an email handle can't address
+ *    a WhatsApp chat.
+ * Returns null when we have nothing usable (blank handle, or a non-phone handle for WhatsApp); the
+ * caller then falls back to {@link sourceAppUrl} (open the app).
+ */
+export function conversationDeepLinkUrl(
+  source: ThreadItem['source'],
+  handle: string | undefined,
+): string | null {
+  const h = typeof handle === 'string' ? handle.trim() : '';
+  if (!h) return null;
+  if (source === 'whatsapp') {
+    return whatsappDigits(h) ? buildWhatsAppUrl(h) : null;
+  }
+  return `imessage:${h}`;
 }
 
 /** Deep-link context handed down from a clicked message-search hit, to "zero in" on that thread. */
@@ -89,6 +114,77 @@ export function formatMessageTime(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
   return d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+}
+
+/** The parsed form of a tapback/reaction message: the emoji plus the text it reacted to. */
+export type ReactionText = { emoji: string; quoted?: string };
+
+// iMessage renders a tapback as a whole sentence whose ONLY content is the reaction, e.g.
+// `Liked “Will call you right back”`. Map each verb → the emoji it stands for.
+const REACTION_VERB_EMOJI: Record<string, string> = {
+  loved: '❤️',
+  liked: '👍',
+  disliked: '👎',
+  'laughed at': '😂',
+  emphasized: '‼️',
+  questioned: '❓',
+};
+
+// A REMOVED tapback names the thing removed (`Removed a heart from …`). Map the noun → the same emoji
+// so a removal still reads as "that reaction" (cleaner than an empty/negated bubble).
+const REACTION_REMOVAL_EMOJI: Record<string, string> = {
+  heart: '❤️',
+  like: '👍',
+  dislike: '👎',
+  laugh: '😂',
+  exclamation: '‼️',
+  'question mark': '❓',
+};
+
+// Curly “ ” (what iMessage actually emits) OR straight " ". Anchored to the WHOLE string with a
+// REQUIRED trailing quoted clause, so a normal message that merely contains "Liked" is never matched.
+const REACTION_STANDARD_RE = /^(Loved|Liked|Disliked|Laughed at|Emphasized|Questioned) [“"]([\s\S]*)[”"]$/u;
+const REACTION_REMOVAL_RE = /^Removed an? (heart|like|dislike|laugh|exclamation|question mark) from [“"]([\s\S]*)[”"]$/u;
+// Custom sticker/emoji tapback (iOS 17+): `Reacted <emoji> to “…”` → keep the reacted-with emoji.
+const REACTION_CUSTOM_RE = /^Reacted (.+?) to [“"]([\s\S]*)[”"]$/u;
+
+/**
+ * PURE: if `text` is an iMessage tapback/reaction sentence, return the emoji it stands for plus the
+ * quoted message it reacted to; otherwise return null (so a normal message renders unchanged). The
+ * ENTIRE message body is the reaction sentence, so the match is anchored to the whole string and
+ * REQUIRES the trailing quoted clause — a message that merely mentions "Liked" is NOT a false hit.
+ * Handles the standard verbs, custom emoji reactions (`Reacted <emoji> to …`), and removals
+ * (`Removed a like from …`, which we still surface as the mapped emoji). Supports curly “ ” and
+ * straight " " quotes; the quoted context is trimmed and omitted when empty.
+ */
+export function formatReactionText(text: string): ReactionText | null {
+  if (typeof text !== 'string') return null;
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+
+  const standard = REACTION_STANDARD_RE.exec(trimmed);
+  if (standard) {
+    const emoji = REACTION_VERB_EMOJI[standard[1].toLowerCase()];
+    if (emoji) return { emoji, quoted: standard[2].trim() || undefined };
+  }
+
+  const removal = REACTION_REMOVAL_RE.exec(trimmed);
+  if (removal) {
+    const emoji = REACTION_REMOVAL_EMOJI[removal[1].toLowerCase()];
+    if (emoji) return { emoji, quoted: removal[2].trim() || undefined };
+  }
+
+  const custom = REACTION_CUSTOM_RE.exec(trimmed);
+  if (custom && custom[1].trim()) {
+    return { emoji: custom[1].trim(), quoted: custom[2].trim() || undefined };
+  }
+
+  return null;
+}
+
+/** A natural screen-reader phrase for a reaction, e.g. "Reacted 👍 to: Will call you right back". */
+export function reactionAccessibilityText(reaction: ReactionText): string {
+  return `Reacted ${reaction.emoji}${reaction.quoted ? ` to: ${reaction.quoted}` : ''}`;
 }
 
 /** A render row: either a day separator or a message item. */
@@ -175,6 +271,7 @@ export function ConversationSection({
 
   useEffect(() => {
     if (!bridgeUsable) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- resolve the loading state when there's no bridge to fetch from
       setLoading(false);
       return;
     }
@@ -301,6 +398,7 @@ export function ConversationSection({
                 <MessageRow
                   key={row.key}
                   item={row.item}
+                  handle={handle}
                   focused={row.item.id === state.focusId}
                   styles={styles}
                   onLayout={(e) => {
@@ -321,11 +419,13 @@ export function ConversationSection({
 
 function MessageRow({
   item,
+  handle,
   focused,
   styles,
   onLayout,
 }: {
   item: ThreadItem;
+  handle?: string;
   focused: boolean;
   styles: ReturnType<typeof makeStyles>;
   onLayout: (e: LayoutChangeEvent) => void;
@@ -336,13 +436,17 @@ function MessageRow({
   const groupName = item.chatName || 'Group';
   // Who to attribute an inbound group message to; the user's own messages read as "You".
   const sender = isMe ? 'You' : item.senderName || 'Someone';
+  // A tapback reaction (`Liked “…”`) renders as its emoji, not the verbose sentence; null otherwise.
+  const reaction = formatReactionText(item.text);
+  // The message body as it reads for a screen reader — a natural reaction phrase, else the raw text.
+  const bodyLabel = reaction ? reactionAccessibilityText(reaction) : item.text;
   // A screen-reader label that names the source, and — for group rows — the group and the sender.
   const label = isGroup
-    ? `${sourceLabel} group ${groupName} message from ${sender}: ${item.text}`
-    : `${sourceLabel} message${isMe ? ' from you' : ''}: ${item.text}`;
+    ? `${sourceLabel} group ${groupName} message from ${sender}: ${bodyLabel}`
+    : `${sourceLabel} message${isMe ? ' from you' : ''}: ${bodyLabel}`;
 
-  // The badge + bubble are identical for both row kinds; only the row WRAPPER differs (a plain View
-  // for 1:1 rows vs. a Pressable link for group rows), so factor the inner content out once.
+  // The badge + bubble are identical for both row kinds; only the row WRAPPER differs (which app/thread
+  // the press opens), so factor the inner content out once.
   const rowInner = (
     <>
       <View
@@ -371,38 +475,48 @@ function MessageRow({
             {isMe ? groupName : `${sender} · ${groupName}`}
           </Muted>
         ) : null}
-        <Body style={[styles.bubbleText, isMe && styles.bubbleTextMe]}>{item.text}</Body>
+        {reaction ? (
+          // Show the tapback emoji prominently, keeping the quoted message as MUTED context so the
+          // user still knows WHICH message was reacted to (e.g. `👍  “Will call you right back”`).
+          <View style={styles.reactionRow}>
+            <Body style={styles.reactionEmoji}>{reaction.emoji}</Body>
+            {reaction.quoted ? (
+              <Muted style={styles.reactionQuoted}>{`“${reaction.quoted}”`}</Muted>
+            ) : null}
+          </View>
+        ) : (
+          <Body style={[styles.bubbleText, isMe && styles.bubbleTextMe]}>{item.text}</Body>
+        )}
         <Muted style={[styles.timeText, isMe && styles.timeTextMe]}>{formatMessageTime(item.date)}</Muted>
       </View>
     </>
   );
 
-  // GROUP rows link OUT to their source app (WhatsApp / Messages); only opening the app is reliable
-  // (see `sourceAppUrl`). 1:1 rows stay inert (no press handler). Any rejection — scheme unhandled /
-  // app not installed — is swallowed: opening is best-effort, mirroring the app's other openers.
-  if (isGroup) {
-    return (
-      <Pressable
-        onLayout={onLayout}
-        onPress={() => {
-          void Linking.openURL(sourceAppUrl(item.source)).catch(() => {});
-        }}
-        accessibilityRole="link"
-        accessibilityLabel={`Open in ${sourceLabel}`}
-        style={({ pressed }) => [
-          styles.row,
-          isMe ? styles.rowMe : styles.rowThem,
-          pressed && styles.rowPressed,
-        ]}>
-        {rowInner}
-      </Pressable>
-    );
-  }
+  // Every row links OUT on press; any rejection (scheme unhandled / app not installed) is swallowed —
+  // opening is best-effort, mirroring the app's other openers.
+  //  - GROUP rows can only open the source APP: no public group deep-link exists (see `sourceAppUrl`).
+  //  - 1:1 rows deep-link to the PERSON's actual conversation via their handle (`imessage:<handle>` /
+  //    `whatsapp://send?phone=…`, see `conversationDeepLinkUrl`), falling back to the app when we have
+  //    no usable address (blank handle, or a non-phone handle for WhatsApp).
+  const deepLink = isGroup ? null : conversationDeepLinkUrl(item.source, handle);
+  const openUrl = deepLink ?? sourceAppUrl(item.source);
+  const openLabel = deepLink ? `Open conversation in ${sourceLabel}` : `Open in ${sourceLabel}`;
 
   return (
-    <View onLayout={onLayout} style={[styles.row, isMe ? styles.rowMe : styles.rowThem]}>
+    <Pressable
+      onLayout={onLayout}
+      onPress={() => {
+        void Linking.openURL(openUrl).catch(() => {});
+      }}
+      accessibilityRole="link"
+      accessibilityLabel={openLabel}
+      style={({ pressed }) => [
+        styles.row,
+        isMe ? styles.rowMe : styles.rowThem,
+        pressed && styles.rowPressed,
+      ]}>
       {rowInner}
-    </View>
+    </Pressable>
   );
 }
 
@@ -509,6 +623,21 @@ const makeStyles = (c: Palette) =>
     },
     bubbleTextMe: {
       color: c.ink,
+    },
+    // A tapback reaction: the emoji reads large, with the quoted referenced message muted beside it.
+    reactionRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+    },
+    reactionEmoji: {
+      fontSize: 22,
+      lineHeight: 26,
+    },
+    reactionQuoted: {
+      flexShrink: 1,
+      fontSize: 12.5,
+      color: c.faint,
     },
     timeText: {
       marginTop: 3,
