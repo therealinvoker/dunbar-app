@@ -25,8 +25,59 @@ import type { CircleKey } from '@/constants/theme';
  */
 export const COLUMN_GROUPS_STORAGE_KEY = 'dunbar.circles.columnGroups';
 
+/**
+ * One-time init marker (localStorage) recording that the default "dock You into
+ * Inner" seed has already been applied for this device. Once set, the stored
+ * grouping is ALWAYS respected verbatim — so a user who SPLITS You back out
+ * keeps that split across reloads and the seed never re-docks them.
+ */
+export const YOU_DOCK_INIT_STORAGE_KEY = 'dunbar.circles.youDockInitialized';
+
+/**
+ * Reserved, synthetic column id for the fixed leading "You" column. It is NOT a
+ * real circle key (never a value in `people.circle`, never in the circle
+ * registry / `order` / `moveTargets`) — it exists ONLY so the purely-visual
+ * column grouping can dock the "You" column into a circle's slot. Kept distinct
+ * from every real key so it can never collide with a user-created circle.
+ */
+export const SELF_COLUMN_KEY = 'you' as CircleKey;
+
+/**
+ * The circle key the "You" column docks into BY DEFAULT — the "Inner" ring,
+ * resolved by its STABLE registry key (never its display label, which the user
+ * can rename). See `CircleColors.inner` in `@/constants/theme`.
+ */
+export const DEFAULT_YOU_DOCK_KEY = 'inner' as CircleKey;
+
 /** An ordered set of circle keys that share one visual column slot (2+ keys). */
 export type ColumnGroup = CircleKey[];
+
+/**
+ * Move the reserved `SELF_COLUMN_KEY` to the FRONT of a slot's member list so
+ * the "You" column always renders FIRST (pinned top) within any group it joins,
+ * regardless of the order the keys were stored in. A no-op when "You" is absent
+ * or already leading.
+ */
+function pinSelfFirst(members: readonly CircleKey[]): CircleKey[] {
+  const idx = members.indexOf(SELF_COLUMN_KEY);
+  if (idx <= 0) return [...members];
+  return [SELF_COLUMN_KEY, ...members.slice(0, idx), ...members.slice(idx + 1)];
+}
+
+/**
+ * The one-time DEFAULT grouping seed: dock the "You" column into the "Inner"
+ * ring (You pinned first). Resolves "Inner" by its stable key (`DEFAULT_YOU_DOCK_KEY`),
+ * NOT its label. Falls back GRACEFULLY when there is no Inner circle (custom
+ * setups): returns an empty grouping so the "You" column simply stays standalone
+ * (its own leading column) rather than docking into an arbitrary circle. Pure —
+ * the board decides WHEN to apply it (guarded by the one-time init marker).
+ */
+export function defaultYouDockGroups(
+  order: readonly CircleKey[],
+  dockKey: CircleKey = DEFAULT_YOU_DOCK_KEY,
+): ColumnGroup[] {
+  return order.includes(dockKey) ? [[SELF_COLUMN_KEY, dockKey]] : [];
+}
 
 /**
  * Normalize an arbitrary list of key-groups into the canonical form the board
@@ -147,6 +198,12 @@ export function splitColumn(
  * other circle is its own single-key slot. Keys present in the grouping but not
  * in `order` are ignored, and a group with only one visible member degrades
  * gracefully to a plain column.
+ *
+ * The reserved `SELF_COLUMN_KEY` ("You") is treated like any other member EXCEPT
+ * that it is always PINNED FIRST within its slot (so the "You" column renders on
+ * top of whatever ring it docks into). To place the "You" column the caller
+ * includes `SELF_COLUMN_KEY` in `order` at the leading position; a `[you]`-only
+ * slot then simply renders as the standalone leading "You" column.
  */
 export function computeColumnSlots(
   order: readonly CircleKey[],
@@ -165,7 +222,7 @@ export function computeColumnSlots(
     if (group && group.size >= 2) {
       const members = order.filter((k) => group.has(k));
       for (const member of members) emitted.add(member);
-      slots.push(members.length >= 2 ? members : [key]);
+      slots.push(members.length >= 2 ? pinSelfFirst(members) : [key]);
       continue;
     }
     emitted.add(key);
