@@ -16,8 +16,10 @@ import {
   conversationScrollbarCss,
   CONVERSATION_SCROLL_ID,
   dayHeaderLabel,
+  foldReactions,
   formatMessageTime,
   formatReactionText,
+  reactionMatchesTarget,
   sourceAppUrl,
 } from './ConversationSection';
 
@@ -73,11 +75,22 @@ const bubbleLabels = (tree: TestRenderer.ReactTestRenderer): string[] =>
 const focusedBubbles = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
   tree.root.findAll((n) => typeof n.type === 'string' && n.props.accessibilityState?.selected === true);
 
-// The pressable "link" rows (group rows only), identified by their link a11y role + press handler.
+// The pressable "link" rows, identified by their link a11y role + press handler.
 const linkRows = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
   tree.root.findAll(
     (n) => n.props.accessibilityRole === 'link' && typeof n.props.onPress === 'function',
   );
+
+// Every emoji-only fallback reaction bubble, by its "… reaction: reacted …" accessibility label.
+const reactionOnlyLabels = (tree: TestRenderer.ReactTestRenderer): string[] =>
+  tree.root
+    .findAll(
+      (n) =>
+        typeof n.type === 'string' &&
+        typeof n.props.accessibilityLabel === 'string' &&
+        / reaction(?: from you)?: reacted /.test(n.props.accessibilityLabel),
+    )
+    .map((n) => n.props.accessibilityLabel as string);
 
 describe('ConversationSection pure helpers', () => {
   it('should label day separators as Today / Yesterday / a date', () => {
@@ -187,6 +200,82 @@ describe('ConversationSection pure helpers', () => {
     expect(whatsapp).toBe('whatsapp://send?phone=15551234567');
     expect(whatsappEmail).toBeNull();
     expect(blank).toBeNull();
+  });
+
+  it('should match a reaction quote to its target exactly or via an ellipsized prefix', () => {
+    const exact = reactionMatchesTarget('Will call you right back', 'Will call you right back');
+    const truncated = reactionMatchesTarget('Will call you right ba…', 'Will call you right back');
+    const truncatedDots = reactionMatchesTarget('Will call you right ba...', 'Will call you right back');
+    const noMatch = reactionMatchesTarget('totally different', 'Will call you right back');
+    const empty = reactionMatchesTarget(undefined, 'Will call you right back');
+
+    expect(exact).toBe(true);
+    expect(truncated).toBe(true);
+    expect(truncatedDots).toBe(true);
+    expect(noMatch).toBe(false);
+    expect(empty).toBe(false);
+  });
+
+  it('should fold a reaction onto its target message and drop the reaction row', () => {
+    const items = [
+      item({ id: 'messages:1', text: 'Will call you right back', macSeconds: 1000 }),
+      item({ id: 'messages:2', text: 'Liked “Will call you right back”', isFromMe: true, macSeconds: 1100 }),
+    ];
+
+    const folded = foldReactions(items);
+
+    expect(folded).toHaveLength(1);
+    expect(folded[0].item.id).toBe('messages:1');
+    expect(folded[0].reactions).toEqual(['👍']);
+    expect(folded[0].reactionOnly).toBeFalsy();
+  });
+
+  it('should fold a reaction whose quoted text is an ellipsized prefix of the target', () => {
+    const items = [
+      item({ id: 'messages:1', text: 'Will call you right back in five minutes', macSeconds: 1000 }),
+      item({ id: 'messages:2', text: 'Liked “Will call you right back in fi…”', isFromMe: true, macSeconds: 1100 }),
+    ];
+
+    const folded = foldReactions(items);
+
+    expect(folded).toHaveLength(1);
+    expect(folded[0].item.id).toBe('messages:1');
+    expect(folded[0].reactions).toEqual(['👍']);
+  });
+
+  it('should stack multiple distinct reactions on one message and dedupe repeats', () => {
+    const items = [
+      item({ id: 'messages:1', text: 'dinner at 7', macSeconds: 1000 }),
+      item({ id: 'messages:2', text: 'Liked “dinner at 7”', isFromMe: true, macSeconds: 1100 }),
+      item({ id: 'messages:3', text: 'Loved “dinner at 7”', isFromMe: true, macSeconds: 1200 }),
+      item({ id: 'messages:4', text: 'Liked “dinner at 7”', isFromMe: true, macSeconds: 1300 }),
+    ];
+
+    const folded = foldReactions(items);
+
+    expect(folded).toHaveLength(1);
+    expect(folded[0].reactions).toEqual(['👍', '❤️']);
+  });
+
+  it('should keep an unmatchable reaction as an emoji-only fallback row', () => {
+    const items = [item({ id: 'messages:2', text: 'Liked “a message not loaded”', isFromMe: true, macSeconds: 1100 })];
+
+    const folded = foldReactions(items);
+
+    expect(folded).toHaveLength(1);
+    expect(folded[0].reactionOnly).toBe(true);
+    expect(folded[0].reactions).toEqual(['👍']);
+    expect(folded[0].item.id).toBe('messages:2');
+  });
+
+  it('should leave a normal message untouched with no reactions', () => {
+    const items = [item({ id: 'messages:1', text: 'hello there' })];
+
+    const folded = foldReactions(items);
+
+    expect(folded).toHaveLength(1);
+    expect(folded[0].reactions).toEqual([]);
+    expect(folded[0].reactionOnly).toBeFalsy();
   });
 
   it('should build themed-scrollbar CSS scoped to the conversation scroll id, following the palette', () => {
@@ -412,10 +501,19 @@ describe('ConversationSection', () => {
     expect(Linking.openURL).toHaveBeenCalledWith('imessage://');
   });
 
-  it('should render an iMessage tapback as its emoji with a natural a11y label', async () => {
+  it('should fold a tapback onto its target message as a badge with no separate requote row', async () => {
     const fetchThread = jest.fn(async () =>
       makeResult({
-        items: [item({ id: 'messages:80', text: 'Liked “Will call you right back ”' })],
+        items: [
+          item({ id: 'messages:80', text: 'Will call you right back', macSeconds: 1000, date: '2026-03-14T17:00:00Z' }),
+          item({
+            id: 'messages:81',
+            text: 'Liked “Will call you right back ”',
+            isFromMe: true,
+            macSeconds: 1100,
+            date: '2026-03-14T17:05:00Z',
+          }),
+        ],
       }),
     );
     const tree = await renderAsync(
@@ -424,12 +522,94 @@ describe('ConversationSection', () => {
 
     const labels = bubbleLabels(tree);
 
-    // The raw reaction sentence is replaced by the emoji + muted quoted context in the bubble…
+    // The reaction folds into the target: one message bubble, badged with the emoji, and the verbose
+    // requote ("👍 “Will call you right back”") is gone.
+    expect(labels).toHaveLength(1);
+    expect(labels[0]).toBe('Messages message: Will call you right back · reactions: 👍');
     expect(hasText(tree, '👍')).toBe(true);
-    expect(hasText(tree, '“Will call you right back”')).toBe(true);
-    expect(hasText(tree, 'Liked “Will call you right back')).toBe(false);
-    // …and the accessibility label reads naturally rather than echoing the verbose sentence.
-    expect(labels[0]).toBe('Messages message: Reacted 👍 to: Will call you right back');
+    expect(hasText(tree, '“Will call you right back”')).toBe(false);
+  });
+
+  it('should fold a tapback whose quoted text is an ellipsized prefix of the target', async () => {
+    const fetchThread = jest.fn(async () =>
+      makeResult({
+        items: [
+          item({ id: 'messages:82', text: 'Will call you right back in five minutes', macSeconds: 1000, date: '2026-03-14T17:00:00Z' }),
+          item({
+            id: 'messages:83',
+            text: 'Loved “Will call you right back in fi…”',
+            isFromMe: true,
+            macSeconds: 1100,
+            date: '2026-03-14T17:05:00Z',
+          }),
+        ],
+      }),
+    );
+    const tree = await renderAsync(
+      <ConversationSection personId="p1" personName="Ada" fetchThread={fetchThread} />,
+    );
+
+    const labels = bubbleLabels(tree);
+
+    expect(labels).toHaveLength(1);
+    expect(labels[0]).toBe('Messages message: Will call you right back in five minutes · reactions: ❤️');
+    expect(hasText(tree, '❤️')).toBe(true);
+  });
+
+  it('should stack multiple tapbacks as one badge on the target message', async () => {
+    const fetchThread = jest.fn(async () =>
+      makeResult({
+        items: [
+          item({ id: 'messages:84', text: 'dinner at 7', macSeconds: 1000, date: '2026-03-14T17:00:00Z' }),
+          item({ id: 'messages:85', text: 'Liked “dinner at 7”', isFromMe: true, macSeconds: 1100, date: '2026-03-14T17:05:00Z' }),
+          item({ id: 'messages:86', text: 'Loved “dinner at 7”', isFromMe: true, macSeconds: 1200, date: '2026-03-14T17:06:00Z' }),
+        ],
+      }),
+    );
+    const tree = await renderAsync(
+      <ConversationSection personId="p1" personName="Ada" fetchThread={fetchThread} />,
+    );
+
+    const labels = bubbleLabels(tree);
+
+    expect(labels).toHaveLength(1);
+    expect(labels[0]).toBe('Messages message: dinner at 7 · reactions: 👍 ❤️');
+    expect(hasText(tree, '👍 ❤️')).toBe(true);
+  });
+
+  it('should render an unmatchable tapback as an emoji-only row (never a requote)', async () => {
+    const fetchThread = jest.fn(async () =>
+      makeResult({
+        items: [item({ id: 'messages:87', text: 'Liked “a message not loaded”', isFromMe: true })],
+      }),
+    );
+    const tree = await renderAsync(
+      <ConversationSection personId="p1" personName="Ada" fetchThread={fetchThread} />,
+    );
+
+    const messageLabels = bubbleLabels(tree);
+    const reactionLabels = reactionOnlyLabels(tree);
+
+    // No message bubble (nothing to attach to) — just a minimal emoji-only reaction row, no requote.
+    expect(messageLabels).toHaveLength(0);
+    expect(reactionLabels).toEqual(['Messages reaction from you: reacted 👍']);
+    expect(hasText(tree, '👍')).toBe(true);
+    expect(hasText(tree, 'a message not loaded')).toBe(false);
+  });
+
+  it('should leave a normal message with no reactions unbadged', async () => {
+    const fetchThread = jest.fn(async () =>
+      makeResult({ items: [item({ id: 'messages:88', text: 'just a normal message' })] }),
+    );
+    const tree = await renderAsync(
+      <ConversationSection personId="p1" personName="Ada" fetchThread={fetchThread} />,
+    );
+
+    const labels = bubbleLabels(tree);
+
+    expect(labels).toHaveLength(1);
+    expect(labels[0]).toBe('Messages message: just a normal message');
+    expect(labels[0]).not.toContain('reactions:');
   });
 
   it('should show an empty state when the person has no conversation', async () => {
