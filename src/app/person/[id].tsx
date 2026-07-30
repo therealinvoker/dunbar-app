@@ -304,7 +304,14 @@ export default function PersonDetail() {
     if (choice.relatedPersonId) {
       void linkRelationship(person.id, choice.relatedPersonId, choice.relationship);
     } else {
-      void addRelationship(person.id, { name: choice.name, relationship: choice.relationship, source: 'manual' });
+      // A free-text member can carry an optional birthday captured during the add flow, so
+      // "add a kid + their birthday" is one step (stored on the relationship row, no full person).
+      void addRelationship(person.id, {
+        name: choice.name,
+        relationship: choice.relationship,
+        birthday: choice.birthday,
+        source: 'manual',
+      });
     }
   };
 

@@ -52,7 +52,7 @@ describe('FamilyMemberPicker', () => {
     expect(onSubmit).toHaveBeenCalledWith({ relatedPersonId: 'p2', name: 'Jamie Doe', relationship: 'Parent' });
   });
 
-  it('should add a free-text name (no relatedPersonId) when the typed name is used', () => {
+  it('should add a free-text name (no relatedPersonId) when the typed name is used and birthday is skipped', () => {
     const onSubmit = jest.fn();
 
     const tree = render(
@@ -67,8 +67,83 @@ describe('FamilyMemberPicker', () => {
     act(() => {
       byLabel(tree, 'Sibling')!.props.onPress();
     });
+    act(() => {
+      byLabel(tree, 'Skip birthday')!.props.onPress();
+    });
 
-    expect(onSubmit).toHaveBeenCalledWith({ relatedPersonId: undefined, name: 'Aunt Val', relationship: 'Sibling' });
+    expect(onSubmit).toHaveBeenCalledWith({ name: 'Aunt Val', relationship: 'Sibling', birthday: undefined });
+  });
+
+  it('should advance the free-text option from the search field submit (Enter), not only its row tap', () => {
+    const onSubmit = jest.fn();
+
+    const tree = render(
+      <FamilyMemberPicker visible people={PEOPLE} excludePersonId="self" onSubmit={onSubmit} onCancel={jest.fn()} />,
+    );
+    act(() => {
+      searchInput(tree).props.onChangeText('Baby Robin');
+    });
+    act(() => {
+      searchInput(tree).props.onSubmitEditing();
+    });
+    act(() => {
+      byLabel(tree, 'Child')!.props.onPress();
+    });
+    act(() => {
+      byLabel(tree, 'Skip birthday')!.props.onPress();
+    });
+
+    expect(onSubmit).toHaveBeenCalledWith({ name: 'Baby Robin', relationship: 'Child', birthday: undefined });
+  });
+
+  it('should capture an optional birthday during the free-text add flow', () => {
+    const onSubmit = jest.fn();
+
+    const tree = render(
+      <FamilyMemberPicker visible people={PEOPLE} excludePersonId="self" onSubmit={onSubmit} onCancel={jest.fn()} />,
+    );
+    act(() => {
+      searchInput(tree).props.onChangeText('Little Kiddo');
+    });
+    act(() => {
+      byLabel(tree, 'Add "Little Kiddo" as a new name')!.props.onPress();
+    });
+    act(() => {
+      byLabel(tree, 'Child')!.props.onPress();
+    });
+    const birthdayField = tree.root.findAll((n) => n.props.accessibilityLabel === 'Birthday (optional)')[0];
+    act(() => {
+      birthdayField.props.onChangeText('3/14/1990');
+    });
+    act(() => {
+      byLabel(tree, 'Save family member')!.props.onPress();
+    });
+
+    expect(onSubmit).toHaveBeenCalledWith({
+      name: 'Little Kiddo',
+      relationship: 'Child',
+      birthday: { month: 3, day: 14, year: 1990 },
+    });
+  });
+
+  it('should NOT offer the in-flow birthday step when linking an existing person', () => {
+    const onSubmit = jest.fn();
+
+    const tree = render(
+      <FamilyMemberPicker visible people={PEOPLE} excludePersonId="self" onSubmit={onSubmit} onCancel={jest.fn()} />,
+    );
+    act(() => {
+      byLabel(tree, 'Link Jamie Doe')!.props.onPress();
+    });
+    act(() => {
+      byLabel(tree, 'Parent')!.props.onPress();
+    });
+
+    // Linked members submit straight away — no birthday field is shown for them.
+    const birthdayField = tree.root.findAll((n) => n.props.accessibilityLabel === 'Birthday (optional)');
+
+    expect(birthdayField).toHaveLength(0);
+    expect(onSubmit).toHaveBeenCalledWith({ relatedPersonId: 'p2', name: 'Jamie Doe', relationship: 'Parent' });
   });
 
   it('should exclude the current person and hidden people from the link list', () => {
