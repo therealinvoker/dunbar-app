@@ -156,6 +156,27 @@ npx expo export --platform ios --output-dir /tmp/dunbar-export   # validate the 
 npm test
 ```
 
+## Branching & sync
+
+Keep branches short-lived and integrate often. A long-lived catch-all branch that accumulates
+unrelated features while `main` moves is how you end up reconciling a scary divergent merge.
+
+- **Sync before you start.** `git fetch && git switch main && git pull --ff-only`, then branch off a
+  fresh `main`.
+- **One feature, one branch, one merge.** Name the branch for the work (`feat/whatsapp-send`), not a
+  catch-all. Don't pile unrelated features onto the same branch.
+- **Commit in small scoped commits as each piece lands.** Don't let a large uncommitted stack sit in
+  the working tree while `main` advances underneath you.
+- **Re-integrate `main` frequently** (`git merge main` / `git rebase main`) so conflicts stay tiny.
+- **Merge with `--no-ff` and push promptly** when done, so `origin` is the shared truth other
+  sessions/agents build on.
+- **Parallelize with `git worktree`, not a shared tree.** Multiple agents editing one working tree
+  race; give each task its own worktree (as `publish:ota` and the EAS build flow already do).
+- **Don't commit generated artifacts.** `dist/` is gitignored and regenerated — re-export it once at
+  the end of a branch, not per change.
+- **Cross-repo changes land together.** A change that spans this repo and `../dunbar-desktop` should
+  be committed/merged in lockstep so the embedded `dist/` and the shell stay in sync.
+
 ## Release process
 
 **Version source of truth: `app.json` `expo.version`** (currently `1.3.1`). Both mobile and desktop
