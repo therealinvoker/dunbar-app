@@ -14,6 +14,7 @@ import {
 import {
   CirclesBoard as CirclesBoardWeb,
   circleOptionsLabel,
+  reachOutFrequencyLabel,
   CIRCLES_BOARD_TESTID,
   CIRCLES_COLUMN_SCROLL_TESTID,
   MESSAGES_CLOSE_LABEL,
@@ -2094,19 +2095,35 @@ describe('CirclesBoard (web) — column grouping (visual, web-only)', () => {
     expect(intakeKebab).toHaveLength(0);
   });
 
-  it('should offer Rename + Delete (but NOT Split) on an ungrouped circle kebab', () => {
+  it('should offer Rename + Reach-out frequency + Delete (but NOT Split) on an ungrouped circle kebab', () => {
     const tree = renderWeb(makeProps());
 
     openKebab(tree, 'Inner');
 
     const rename = byAria(tree, 'Rename Inner');
+    const rhythm = byAria(tree, reachOutFrequencyLabel('Inner'));
     const del = byAria(tree, 'Delete Inner');
     const split = byAria(tree, 'Split Inner into its own column');
 
     expect(rename).toHaveLength(1);
+    expect(rhythm).toHaveLength(1);
     expect(del).toHaveLength(1);
     // Split is only meaningful when the circle currently shares a column.
     expect(split).toHaveLength(0);
+  });
+
+  it('should open the circle rhythm editor from the kebab "Reach-out frequency" item and close the menu', () => {
+    const onOpenRhythm = jest.fn();
+    const tree = renderWeb(makeProps({ onOpenRhythm }));
+
+    openKebab(tree, 'Inner');
+    clickMenuItem(tree, reachOutFrequencyLabel('Inner'));
+
+    // Opens the SAME rhythm editor the header rhythm label opens (by circle key)…
+    expect(onOpenRhythm).toHaveBeenCalledWith('inner');
+    // …and the menu closes after the action (item no longer rendered).
+    const afterClick = byAria(tree, reachOutFrequencyLabel('Inner'));
+    expect(afterClick).toHaveLength(0);
   });
 
   it('should offer Split in the kebab only once a circle is grouped', () => {
