@@ -66,10 +66,18 @@ export const splitColumnLabel = (label: string): string => `Split ${label} into 
 
 /**
  * Accessible label + test/query hook for a column header's KEBAB (⋮) button — the
- * desktop-only per-circle options menu (Rename / Split / Delete). Distinct per
- * circle so it's individually queryable.
+ * desktop-only per-circle options menu (Rename / Reach-out frequency / Split /
+ * Delete). Distinct per circle so it's individually queryable.
  */
 export const circleOptionsLabel = (label: string): string => `Circle options for ${label}`;
+
+/**
+ * Accessible label + test/query hook for the kebab's "Reach-out frequency" item —
+ * an ADDITIONAL entry point (beside the header's rhythm label) into the same
+ * circle rhythm editor (`onOpenRhythm`). Distinct per circle so it's queryable.
+ */
+export const reachOutFrequencyLabel = (label: string): string =>
+  `Reach-out frequency for ${label}`;
 
 /**
  * Synthetic drag id for the empty-board SAMPLE card. It is deliberately NOT a
@@ -1196,6 +1204,7 @@ export function CirclesBoard({
                           // present the kebab simply trails it at the row's end.
                           pushRight={total === 0}
                           onRename={() => setRenameTarget({ key, label })}
+                          onOpenRhythm={() => onOpenRhythm(key)}
                           onSplit={() => handleSplitColumn(key)}
                           onDelete={() => setDeleteTarget({ key, label })}
                         />
@@ -2612,6 +2621,9 @@ function MenuItem({
       type="button"
       role="menuitem"
       aria-label={label}
+      // Suppress focus on a POINTER press so a mouse click never leaves a ring on
+      // the item (keyboard roving focus still shows one via `:focus-visible`).
+      onMouseDown={preventPointerFocus}
       onClick={onClick}
       className="dbc-menuitem"
       style={{
@@ -2623,6 +2635,8 @@ function MenuItem({
         padding: '8px 10px',
         fontSize: 13.5,
         border: 'none',
+        // No inline outline override — the pointer-path ring is suppressed via the
+        // `.dbc-menuitem:focus:not(:focus-visible)` rule so keyboard focus stays visible.
         borderRadius: 8,
         background: 'transparent',
         cursor: 'pointer',
@@ -2641,13 +2655,14 @@ function MenuItem({
 
 /**
  * Desktop-only per-circle KEBAB (⋮) menu on the RIGHT of each column header.
- * Actions: Rename (real circle mutation), Split (undock a grouped circle — only
- * when it currently shares a column), and Delete (real mutation with member
- * reassignment). A proper `role="menu"` with `role="menuitem"` children: opens on
- * click, is keyboard-navigable (↑/↓/Home/End rove focus), and closes on Escape
- * (restoring focus to the trigger) or an outside click. The pop-out is
- * position:`fixed` (anchored to the button's rect) so the section's
- * `overflow: hidden` never clips it.
+ * Actions: Rename (real circle mutation), Reach-out frequency (an additional entry
+ * point into the same rhythm editor the header's rhythm label opens), Split
+ * (undock a grouped circle — only when it currently shares a column), and Delete
+ * (real mutation with member reassignment). A proper `role="menu"` with
+ * `role="menuitem"` children: opens on click, is keyboard-navigable (↑/↓/Home/End
+ * rove focus), and closes on Escape (restoring focus to the trigger) or an outside
+ * click. The pop-out is position:`fixed` (anchored to the button's rect) so the
+ * section's `overflow: hidden` never clips it.
  */
 function CircleHeaderMenu({
   colors: c,
@@ -2655,6 +2670,7 @@ function CircleHeaderMenu({
   canSplit,
   pushRight,
   onRename,
+  onOpenRhythm,
   onSplit,
   onDelete,
 }: {
@@ -2663,6 +2679,7 @@ function CircleHeaderMenu({
   canSplit: boolean;
   pushRight: boolean;
   onRename: () => void;
+  onOpenRhythm: () => void;
   onSplit: () => void;
   onDelete: () => void;
 }) {
@@ -2782,6 +2799,12 @@ function CircleHeaderMenu({
               label={`Rename ${label}`}
               text="Rename"
               onClick={() => runAndClose(onRename)}
+            />
+            <MenuItem
+              colors={c}
+              label={reachOutFrequencyLabel(label)}
+              text="Reach-out frequency"
+              onClick={() => runAndClose(onOpenRhythm)}
             />
             {canSplit ? (
               <MenuItem
@@ -3103,6 +3126,14 @@ const HOVER_CSS = `
 .dbc-menuitem:hover { background: rgba(127,127,127,0.14); }
 .dbc-hdrbtn:hover,
 .dbc-hdrlink:hover { background: rgba(127,127,127,0.14); }
+/* Suppress the focus ring ONLY on the pointer/programmatic path (mouse click, or
+   the focus restored to the ⋮ trigger after a mouse-driven close). A genuine
+   KEYBOARD focus still matches :focus-visible and keeps the default ring, so
+   keyboard a11y is preserved. This covers the header controls (⋮ kebab, rhythm /
+   "Message all" links) and the role="menu" items (roving focus). */
+.dbc-hdrbtn:focus:not(:focus-visible),
+.dbc-hdrlink:focus:not(:focus-visible),
+.dbc-menuitem:focus:not(:focus-visible) { outline: none; }
 @keyframes dbc-spin { to { transform: rotate(360deg); } }
 .dbc-spinner { animation: dbc-spin 0.7s linear infinite; }
 @media (prefers-reduced-motion: reduce) { .dbc-spinner { animation: none; } }
