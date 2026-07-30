@@ -94,7 +94,6 @@ import {
 import { CIRCLES_TOUR_FLAG_KEY, shouldRunCirclesTour } from '@/lib/circles-tour';
 import { isSharedCircleRelayConfigured } from '@/lib/config';
 import { applyDragShareActions, decideDragShareActions } from '@/lib/shared-circles/auto-share';
-import type { MessageHit } from '@/lib/messages-bridge';
 import { cadenceDaysLabel, relativeDayLabel } from '@/lib/format';
 import { buildSelfProfilePerson, SELF_PROFILE_PERSON_ID } from '@/lib/self-profile-person';
 import { isPersonOverdue } from '@/lib/rhythm';
@@ -697,25 +696,6 @@ export default function Circles() {
     [router],
   );
 
-  // Open the friend card deep-linked to a clicked MESSAGE hit: thread the clicked thread's context
-  // (chat id + message row id + timestamp) as route params so the card's Conversation section zeroes
-  // in on that exact thread and scrolls/highlights the clicked message.
-  const onOpenMessageHit = useCallback(
-    (p: Person, hit: MessageHit) => {
-      Keyboard.dismiss();
-      router.push({
-        pathname: '/person/[id]',
-        params: {
-          id: p.id,
-          threadChatId: String(hit.chatId),
-          threadMessageRowId: String(hit.messageRowId),
-          threadMacSeconds: String(hit.macSeconds),
-        },
-      });
-    },
-    [router],
-  );
-
   // Open the single-recipient message composer. Used by the desktop-web board's
   // card actions (hover / kebab / right-click); the native swipe row exposes the
   // same reach-out via the person detail screen.
@@ -1232,7 +1212,6 @@ export default function Circles() {
           onOpenSelfSetup={() => router.push('/profile')}
           onMove={onMoveCommit}
           onOpen={onOpen}
-          onOpenMessageHit={onOpenMessageHit}
           onMessage={onMessagePerson}
           onDelete={onDelete}
           // Per-column header controls reuse the SAME destinations the native

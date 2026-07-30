@@ -4,8 +4,9 @@ import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
 import type { Person } from '@/data/types';
+import type { MessageHit } from '@/lib/messages-bridge';
 
-import { GlobalSearch } from './GlobalSearch';
+import { FRIENDS_GROUP_LABEL, GlobalSearch, MESSAGES_GROUP_LABEL } from './GlobalSearch';
 
 // The theme hook reaches through the repository to the SQLite-backed db, which
 // has no native binding under Jest. Stub it to the no-db path.
@@ -18,6 +19,23 @@ jest.mock('expo-router', () => ({ useRouter: () => ({ push: mockPush }) }));
 
 const mockPeopleList: Person[] = [];
 jest.mock('@/hooks/use-dunbar-data', () => ({ usePeople: () => mockPeopleList }));
+
+// The message-search state machine is unit-tested on its own; here we mock it so
+// the combined desktop dropdown can be driven deterministically (and so we can
+// assert it is NEVER referenced on native).
+type MessageState = ReturnType<typeof makeMessageState>;
+const makeMessageState = () => ({
+  hits: [] as MessageHit[],
+  available: false,
+  hasMore: false,
+  loadingMore: false,
+  loadMore: jest.fn(),
+});
+let mockMessageState: MessageState = makeMessageState();
+const mockUseMessageSearch = jest.fn((..._args: unknown[]) => mockMessageState);
+jest.mock('@/hooks/use-message-search', () => ({
+  useMessageSearch: (...args: unknown[]) => mockUseMessageSearch(...args),
+}));
 
 const person = (over: Partial<Person> & Pick<Person, 'id' | 'name'>): Person =>
   ({
@@ -33,6 +51,21 @@ const person = (over: Partial<Person> & Pick<Person, 'id' | 'name'>): Person =>
     reps: { texts: 0, calls: 0, inPerson: 0 },
     ...over,
   }) as Person;
+
+const makeHit = (over: Partial<MessageHit> = {}): MessageHit => ({
+  personId: 'a',
+  personName: 'Ada Lovelace',
+  handle: '+15550001111',
+  chatId: 7,
+  isGroup: false,
+  chatName: null,
+  snippet: 'about coffee tomorrow',
+  matchCount: 1,
+  date: '2024-01-01T00:00:00Z',
+  macSeconds: 987,
+  messageRowId: 55,
+  ...over,
+});
 
 const metrics: Metrics = {
   frame: { x: 0, y: 0, width: 390, height: 844 },
@@ -62,6 +95,8 @@ const searchInput = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
 beforeEach(() => {
   mockPeopleList.length = 0;
   mockPush.mockClear();
+  mockMessageState = makeMessageState();
+  mockUseMessageSearch.mockClear();
 });
 
 describe('GlobalSearch (native)', () => {
@@ -73,6 +108,12 @@ describe('GlobalSearch (native)', () => {
 
     expect(button.props.accessibilityRole).toBe('button');
     expect(mockPush).toHaveBeenCalledWith('/search');
+  });
+
+  it('should NOT reference the message-search hook on native (friends-only)', () => {
+    render();
+
+    expect(mockUseMessageSearch).not.toHaveBeenCalled();
   });
 });
 
@@ -87,21 +128,23 @@ describe('GlobalSearch (web)', () => {
     Platform.OS = originalOS;
   });
 
-  it('should filter people by the typed query and show matching results', () => {
+  it('should filter people by the typed query and show matching results under a Friends group', () => {
     mockPeopleList.push(person({ id: '1', name: 'Ada Lovelace' }));
     mockPeopleList.push(person({ id: '2', name: 'Grace Hopper' }));
     const tree = render();
 
     act(() => searchInput(tree).props.onChangeText('grace'));
 
+    const friendsGroup = byLabel(tree, FRIENDS_GROUP_LABEL);
     const graceRow = byLabel(tree, 'Open Grace Hopper');
     const adaRow = byLabel(tree, 'Open Ada Lovelace');
 
+    expect(friendsGroup.length).toBeGreaterThan(0);
     expect(graceRow.length).toBeGreaterThan(0);
     expect(adaRow.length).toBe(0);
   });
 
-  it('should navigate to the person detail when a result is selected', () => {
+  it('should navigate to the person detail when a friend result is selected', () => {
     mockPeopleList.push(person({ id: '42', name: 'Grace Hopper' }));
     const tree = render();
 
@@ -111,7 +154,69 @@ describe('GlobalSearch (web)', () => {
     expect(mockPush).toHaveBeenCalledWith('/person/42');
   });
 
-  it('should show an empty message when nothing matches the query', () => {
+  it('should show BOTH a Friends group and a Messages group of hits for one query', () => {
+    // Friend name and message snippet both contain the query, so one search fills
+    // both groups.
+    mockPeopleList.push(person({ id: 'a', name: 'Ada Coffee' }));
+    mockMessageState.hits = [makeHit({ personId: 'a', personName: 'Ada Lovelace' })];
+    const tree = render();
+
+    act(() => searchInput(tree).props.onChangeText('coffee'));
+
+    const friendsGroup = byLabel(tree, FRIENDS_GROUP_LABEL);
+    const messagesGroup = byLabel(tree, MESSAGES_GROUP_LABEL);
+    const friendRow = byLabel(tree, 'Open Ada Coffee');
+    const messageRow = byLabel(tree, 'Open Ada Lovelace — message match');
+    const emphasized = tree.root.findAll((n) => n.props?.children === 'coffee');
+
+    expect(friendsGroup.length).toBeGreaterThan(0);
+    expect(messagesGroup.length).toBeGreaterThan(0);
+    expect(friendRow.length).toBeGreaterThan(0);
+    expect(messageRow.length).toBeGreaterThan(0);
+    expect(emphasized.length).toBeGreaterThan(0);
+  });
+
+  it('should deep-link to the clicked THREAD when a message hit is selected', () => {
+    mockMessageState.hits = [
+      makeHit({ personId: 'z', personName: 'Zoe Zed', chatId: 12, messageRowId: 99, macSeconds: 555 }),
+    ];
+    const tree = render();
+
+    act(() => searchInput(tree).props.onChangeText('coffee'));
+    act(() => byLabel(tree, 'Open Zoe Zed — message match')[0].props.onPress());
+
+    expect(mockPush).toHaveBeenCalledWith({
+      pathname: '/person/[id]',
+      params: {
+        id: 'z',
+        threadChatId: '12',
+        threadMessageRowId: '99',
+        threadMacSeconds: '555',
+      },
+    });
+  });
+
+  it('should page older message hits when the dropdown is scrolled near the bottom', () => {
+    mockMessageState.hits = [makeHit()];
+    mockMessageState.hasMore = true;
+    const tree = render();
+
+    act(() => searchInput(tree).props.onChangeText('coffee'));
+    const scroll = tree.root.findAll((n) => typeof n.props.onScroll === 'function')[0];
+    act(() =>
+      scroll.props.onScroll({
+        nativeEvent: {
+          contentOffset: { y: 1000 },
+          contentSize: { height: 1050 },
+          layoutMeasurement: { height: 400 },
+        },
+      }),
+    );
+
+    expect(mockMessageState.loadMore).toHaveBeenCalled();
+  });
+
+  it('should show an empty message when neither friends nor messages match', () => {
     mockPeopleList.push(person({ id: '1', name: 'Ada Lovelace' }));
     const tree = render();
 
