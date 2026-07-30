@@ -1,5 +1,6 @@
 import {
   type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   useCallback,
   useEffect,
@@ -9,6 +10,7 @@ import {
 } from 'react';
 
 import type { CircleKey } from '@/constants/theme';
+import { deleteCircle, renameCircle } from '@/data/repository';
 import type { Person } from '@/data/types';
 import { resolveStoredPhotoUri } from '@/lib/avatar-path';
 import {
@@ -63,12 +65,11 @@ export const groupHandleLabel = (label: string): string => `Group ${label} colum
 export const splitColumnLabel = (label: string): string => `Split ${label} into its own column`;
 
 /**
- * Accessible label + test/query hook for the "own column" drop zone — the
- * trailing area (and empty board space) OUTSIDE any column. Dropping a grouped
- * circle's header here un-merges it back into its own standalone column; the
- * gesture is the primary, discoverable counterpart to the header Split button.
+ * Accessible label + test/query hook for a column header's KEBAB (⋮) button — the
+ * desktop-only per-circle options menu (Rename / Split / Delete). Distinct per
+ * circle so it's individually queryable.
  */
-export const UNGROUP_DROP_LABEL = 'Drop here to move a circle into its own column';
+export const circleOptionsLabel = (label: string): string => `Circle options for ${label}`;
 
 /**
  * Synthetic drag id for the empty-board SAMPLE card. It is deliberately NOT a
@@ -266,9 +267,13 @@ export function CirclesBoard({
   // The lead key of the slot currently hovered during a header drag — drives the
   // group drop-target highlight (distinct from the card-drop `overKey`).
   const [groupOverKey, setGroupOverKey] = useState<CircleKey | null>(null);
-  // True while a dragged header hovers the "own column" (un-merge) drop zone —
-  // the trailing zone / empty board area OUTSIDE any column — so it can highlight.
-  const [overUngroupZone, setOverUngroupZone] = useState(false);
+  // The circle whose header-kebab RENAME dialog is open (null = closed). Rename
+  // is a REAL circle mutation (`renameCircle`) that syncs — unlike grouping.
+  const [renameTarget, setRenameTarget] = useState<{ key: CircleKey; label: string } | null>(null);
+  // The circle whose header-kebab DELETE (+ reassign) dialog is open. Delete is a
+  // REAL circle mutation (`deleteCircle`) requiring a reassignment target for its
+  // members — it syncs, unlike the purely-visual grouping.
+  const [deleteTarget, setDeleteTarget] = useState<{ key: CircleKey; label: string } | null>(null);
 
   const targetSet = useMemo(() => new Set(moveTargets), [moveTargets]);
   // A drop is allowed iff the destination is a real move target (never the intake
@@ -763,38 +768,35 @@ export function CirclesBoard({
     groupDraggingRef.current = null;
     setGroupDragKey(null);
     setGroupOverKey(null);
-    setOverUngroupZone(false);
   }, []);
 
   // Drop a dragged header onto a column slot → group them. No-op when dropping a
-  // header onto its own slot (source already shares that slot). Fires BEFORE the
-  // row-level "outside" handler (target before bubbling ancestor) and clears the
-  // group ref, so a drop landing on a real column never also triggers un-merge.
+  // header onto its own slot (source already shares that slot).
   const handleGroupDrop = useCallback(
     (targetKey: CircleKey) => {
       const source = groupDraggingRef.current;
       groupDraggingRef.current = null;
       setGroupDragKey(null);
       setGroupOverKey(null);
-      setOverUngroupZone(false);
       if (!source || source === targetKey) return;
       handleGroupColumns(source, targetKey);
     },
     [handleGroupColumns],
   );
 
-  // Drop a dragged header OUTSIDE any column (the trailing "own column" zone or
-  // the empty board area) → un-merge it back into its own standalone column via
-  // the same `splitColumn` the header's Split button uses. Reads + clears the
-  // group ref first, so if this also fires via bubbling after a slot regroup it
-  // is a harmless no-op (the ref is already null). Splitting a circle that isn't
-  // grouped is itself a no-op, so an accidental "outside" drop is always safe.
+  // Drop a dragged header ANYWHERE that is NOT a column (the scroll row's empty
+  // gaps / padding / trailing space) → un-dock (split) it back into its own
+  // standalone column. This is the IMPLICIT counterpart to grouping: "drop on a
+  // column = group; drop anywhere else = undock" — no dedicated drop zone. Reads
+  // + clears the group ref FIRST, so if a real column already handled the drop
+  // (clearing the ref in `handleGroupDrop`) this bubbled fallback is a harmless
+  // no-op and re-group vs. undock never both fire. Splitting an already-standalone
+  // circle is itself a no-op, so an accidental outside drop is always safe.
   const handleGroupDropOutside = useCallback(() => {
     const source = groupDraggingRef.current;
     groupDraggingRef.current = null;
     setGroupDragKey(null);
     setGroupOverKey(null);
-    setOverUngroupZone(false);
     if (!source) return;
     handleSplitColumn(source);
   }, [handleSplitColumn]);
@@ -803,16 +805,6 @@ export function CirclesBoard({
   // set sharing one slot. Derived purely from the parent `order` + the local
   // grouping — no synced data involved.
   const slots = useMemo(() => computeColumnSlots(order, columnGroups), [order, columnGroups]);
-
-  // Whether the header currently being dragged belongs to a GROUPED slot — i.e.
-  // dropping it "outside" would actually un-merge something. Drives the un-merge
-  // drop zone's copy (un-merge vs. plain "own column") and its appearance.
-  const draggedIsGrouped = useMemo(
-    () =>
-      groupDragKey != null &&
-      slots.some((slot) => slot.length > 1 && slot.includes(groupDragKey)),
-    [groupDragKey, slots],
-  );
 
   // Recompute whether the ‹ / › chevrons can page further. A 1px slack absorbs
   // sub-pixel rounding at the extremes. No-ops without a real element (the
@@ -978,12 +970,12 @@ export function CirclesBoard({
           data-testid={CIRCLES_COLUMN_SCROLL_TESTID}
           ref={scrollRowRef}
           onScroll={updateNavState}
-          // Row-background fallback for the un-merge gesture: a header (group)
-          // drag dropped on the EMPTY row area (gaps / padding / trailing space),
-          // i.e. not on a column slot, splits the dragged circle into its own
-          // column. Only reacts to a header drag (`groupDraggingRef`), so
-          // person-card drags are untouched; a slot drop fires first and clears
-          // the ref, making this a no-op when a real column handled the drop.
+          // Row-background fallback for the IMPLICIT undock: a header (group) drag
+          // dropped on the EMPTY row area (gaps / padding / trailing space), i.e.
+          // not on a column slot, splits the dragged circle into its own column.
+          // Only reacts to a header drag (`groupDraggingRef`), so person-card drags
+          // are untouched; a slot drop fires first and clears the ref, making this a
+          // no-op when a real column already handled the drop.
           onDragOver={(e) => {
             if (groupDraggingRef.current == null) return;
             e.preventDefault();
@@ -1003,6 +995,11 @@ export function CirclesBoard({
             overflowX: 'auto',
             alignItems: 'stretch',
             boxSizing: 'border-box',
+            // Drag-mode cue: while a column header is in flight, wash the board
+            // background with a faint accent tint so it's obvious the board is in
+            // "rearrange columns" mode (paired with the per-slot opacity dim below).
+            background: groupDragKey != null ? withAlpha(c.accent, 0.05) : 'transparent',
+            transition: 'background 140ms ease',
           }}>
           {slots.map((slot) => {
           // A SLOT is one column position holding either a single circle or a
@@ -1017,6 +1014,10 @@ export function CirclesBoard({
           // slot is being dragged.
           const isGroupTarget = groupDragKey != null && !slot.includes(groupDragKey);
           const isGroupOver = isGroupTarget && groupOverKey === leadKey;
+          // Drag-mode dim: while a header is being dragged, fade every OTHER slot so
+          // the dragged column stays visually prominent (and the whole board reads
+          // as "rearrange mode"). The dragged slot itself keeps full opacity.
+          const dimmedForDrag = groupDragKey != null && !slot.includes(groupDragKey);
           return (
             <div
               key={slotKey}
@@ -1058,7 +1059,9 @@ export function CirclesBoard({
                 // Group drop-target hint: a dashed accent ring around the whole slot.
                 outline: isGroupOver ? `2px dashed ${c.accent}` : '2px dashed transparent',
                 outlineOffset: 2,
-                transition: 'outline-color 120ms ease',
+                // Drag-mode opacity cue (see `dimmedForDrag`).
+                opacity: dimmedForDrag ? 0.55 : 1,
+                transition: 'outline-color 120ms ease, opacity 140ms ease',
               }}>
               {slot.map((key) => {
                 const view = circleColors[key];
@@ -1183,25 +1186,19 @@ export function CirclesBoard({
                           Message all
                         </button>
                       ) : null}
-                      {grouped ? (
-                        <button
-                          type="button"
-                          className="dbc-hdrbtn"
-                          aria-label={splitColumnLabel(label)}
-                          title="Un-merge this circle into its own column (or drag its header out)"
-                          onMouseDown={preventPointerFocus}
-                          onClick={() => handleSplitColumn(key)}
-                          // A visible bordered chip (not a quiet muted link) so the
-                          // un-merge control is easy to find on a grouped header.
+                      {!isIntake ? (
+                        <CircleHeaderMenu
+                          colors={c}
+                          label={label}
+                          canSplit={grouped}
                           // Pins to the far right only when "Message all" is absent
-                          // (an empty grouped circle); otherwise sits just after it.
-                          style={
-                            !isIntake && total > 0
-                              ? splitButtonStyle(c)
-                              : { ...splitButtonStyle(c), marginLeft: 'auto' }
-                          }>
-                          ⤝ Unmerge
-                        </button>
+                          // (that button already carries `marginLeft: auto`); when
+                          // present the kebab simply trails it at the row's end.
+                          pushRight={total === 0}
+                          onRename={() => setRenameTarget({ key, label })}
+                          onSplit={() => handleSplitColumn(key)}
+                          onDelete={() => setDeleteTarget({ key, label })}
+                        />
                       ) : null}
                     </header>
 
@@ -1266,55 +1263,6 @@ export function CirclesBoard({
             </div>
           );
           })}
-
-          {/* Trailing "own column" (un-merge) drop zone. Rendered ONLY during a
-              header (group) drag so the normal layout is unchanged; it appears as
-              a dashed target after the last column. Dropping a grouped circle's
-              header here un-merges it into its own standalone column — the primary,
-              discoverable counterpart to the header Split button. Guarded on the
-              group ref, so person-card drags never see it. */}
-          {groupDragKey != null ? (
-            <div
-              aria-label={UNGROUP_DROP_LABEL}
-              className="dbc-ungroupzone"
-              onDragOver={(e) => {
-                if (groupDraggingRef.current == null) return;
-                e.preventDefault();
-                e.dataTransfer.dropEffect = 'move';
-                if (!overUngroupZone) setOverUngroupZone(true);
-              }}
-              onDragLeave={(e) => {
-                if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-                  setOverUngroupZone(false);
-                }
-              }}
-              onDrop={(e) => {
-                if (groupDraggingRef.current == null) return;
-                e.preventDefault();
-                handleGroupDropOutside();
-              }}
-              style={{
-                flex: '0 0 200px',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                textAlign: 'center',
-                padding: '0 16px',
-                borderRadius: 16,
-                border: `2px dashed ${overUngroupZone ? c.accent : c.borderStrong}`,
-                background: overUngroupZone ? c.accentWash : 'transparent',
-                color: overUngroupZone ? c.accent : c.muted,
-                fontSize: 13,
-                fontWeight: 600,
-                transition: 'border-color 120ms ease, background 120ms ease, color 120ms ease',
-              }}>
-              <span>
-                {draggedIsGrouped
-                  ? 'Drop here to un-merge into its own column'
-                  : 'Drop here for its own column'}
-              </span>
-            </div>
-          ) : null}
         </div>
 
         {/* Edge chevrons that page the columns one circle at a time. Pinned to the
@@ -1451,6 +1399,43 @@ export function CirclesBoard({
           }}
         />
       ) : null}
+
+      {/* Circle RENAME dialog (from a header kebab). Rename is a REAL circle
+          mutation that syncs — wired straight to the repository `renameCircle`. */}
+      {renameTarget ? (
+        <RenameCircleDialog
+          colors={c}
+          label={renameTarget.label}
+          onCancel={() => setRenameTarget(null)}
+          onSubmit={(nextLabel) => {
+            void renameCircle(renameTarget.key, nextLabel);
+            setRenameTarget(null);
+          }}
+        />
+      ) : null}
+
+      {/* Circle DELETE + reassign dialog (from a header kebab). Delete is a REAL
+          circle mutation and requires a target circle to reassign this circle's
+          members to (never a silent delete) — mirrors the manage-circles flow. */}
+      {deleteTarget ? (
+        <DeleteCircleDialog
+          colors={c}
+          label={deleteTarget.label}
+          count={counts[deleteTarget.key] ?? 0}
+          targets={order
+            .filter((k) => k !== deleteTarget.key && k !== INTAKE_CIRCLE_KEY)
+            .map((k) => ({
+              key: k,
+              label: circleColors[k]?.label ?? k,
+              color: circleColors[k]?.color ?? c.faint,
+            }))}
+          onCancel={() => setDeleteTarget(null)}
+          onConfirm={(reassignToKey) => {
+            if (reassignToKey) void deleteCircle(deleteTarget.key, reassignToKey);
+            setDeleteTarget(null);
+          }}
+        />
+      ) : null}
     </div>
   );
 }
@@ -1540,25 +1525,6 @@ function gripStyle(c: CirclesBoardProps['colors']): CSSProperties {
     cursor: 'grab',
     fontSize: 13,
     lineHeight: 1,
-  };
-}
-
-/**
- * Styling for a grouped section header's "Unmerge" control — a VISIBLE bordered
- * accent chip (not a quiet muted link) so the un-merge action is easy to spot on
- * a stacked column. It's the explicit counterpart to the drag-header-out gesture.
- */
-function splitButtonStyle(c: CirclesBoardProps['colors']): CSSProperties {
-  return {
-    border: `1px solid ${c.accent}`,
-    background: c.accentWash,
-    padding: '2px 8px',
-    borderRadius: 999,
-    fontSize: 11.5,
-    fontWeight: 700,
-    color: c.accent,
-    cursor: 'pointer',
-    whiteSpace: 'nowrap',
   };
 }
 
@@ -2671,6 +2637,455 @@ function MenuItem({
       {text}
     </button>
   );
+}
+
+/**
+ * Desktop-only per-circle KEBAB (⋮) menu on the RIGHT of each column header.
+ * Actions: Rename (real circle mutation), Split (undock a grouped circle — only
+ * when it currently shares a column), and Delete (real mutation with member
+ * reassignment). A proper `role="menu"` with `role="menuitem"` children: opens on
+ * click, is keyboard-navigable (↑/↓/Home/End rove focus), and closes on Escape
+ * (restoring focus to the trigger) or an outside click. The pop-out is
+ * position:`fixed` (anchored to the button's rect) so the section's
+ * `overflow: hidden` never clips it.
+ */
+function CircleHeaderMenu({
+  colors: c,
+  label,
+  canSplit,
+  pushRight,
+  onRename,
+  onSplit,
+  onDelete,
+}: {
+  colors: CirclesBoardProps['colors'];
+  label: string;
+  canSplit: boolean;
+  pushRight: boolean;
+  onRename: () => void;
+  onSplit: () => void;
+  onDelete: () => void;
+}) {
+  const buttonRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  // The button's viewport rect at open time (null = closed). Fixed positioning off
+  // this escapes the header section's `overflow: hidden`.
+  const [anchor, setAnchor] = useState<{ x: number; y: number } | null>(null);
+  const open = anchor != null;
+
+  const close = useCallback(() => {
+    setAnchor(null);
+    buttonRef.current?.focus?.();
+  }, []);
+
+  // Close on Escape while open, and return focus to the trigger.
+  useEffect(() => {
+    if (!open) return;
+    if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        close();
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [open, close]);
+
+  // Land keyboard focus on the first item when the menu opens.
+  useEffect(() => {
+    if (!open) return;
+    const first = menuRef.current?.querySelector?.('[role="menuitem"]') as HTMLElement | null;
+    first?.focus?.();
+  }, [open]);
+
+  const openMenu = () => {
+    const rect = buttonRef.current?.getBoundingClientRect?.();
+    setAnchor(rect ? { x: rect.right, y: rect.bottom } : { x: 0, y: 0 });
+  };
+
+  // ↑/↓/Home/End roving focus across the menu items.
+  const onMenuKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') return;
+    const items = Array.from(
+      menuRef.current?.querySelectorAll?.('[role="menuitem"]') ?? [],
+    ) as HTMLElement[];
+    if (items.length === 0) return;
+    e.preventDefault();
+    const activeEl =
+      typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
+    const idx = items.findIndex((el) => el === activeEl);
+    let next: number;
+    if (e.key === 'ArrowDown') next = idx < 0 ? 0 : (idx + 1) % items.length;
+    else if (e.key === 'ArrowUp') next = idx <= 0 ? items.length - 1 : idx - 1;
+    else if (e.key === 'Home') next = 0;
+    else next = items.length - 1;
+    items[next]?.focus?.();
+  };
+
+  const runAndClose = (fn: () => void) => {
+    setAnchor(null);
+    fn();
+  };
+
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 0;
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 0;
+
+  return (
+    <>
+      <button
+        ref={buttonRef}
+        type="button"
+        className="dbc-hdrbtn"
+        aria-label={circleOptionsLabel(label)}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        title="Circle options"
+        onMouseDown={preventPointerFocus}
+        onClick={() => (open ? close() : openMenu())}
+        style={pushRight ? { ...kebabButtonStyle(c), marginLeft: 'auto' } : kebabButtonStyle(c)}>
+        <span aria-hidden="true">⋮</span>
+      </button>
+      {anchor ? (
+        <>
+          {/* Full-screen backdrop: an outside click / right-click dismisses the menu. */}
+          <div
+            onClick={close}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              close();
+            }}
+            style={{ position: 'fixed', inset: 0, zIndex: 999 }}
+          />
+          <div
+            ref={menuRef}
+            role="menu"
+            aria-label={circleOptionsLabel(label)}
+            onKeyDown={onMenuKeyDown}
+            style={{
+              position: 'fixed',
+              top: vh ? Math.min(anchor.y + 4, vh - 8) : anchor.y + 4,
+              left: vw ? Math.min(anchor.x, vw - 8) : anchor.x,
+              // Right-align the menu under the ⋮ button.
+              transform: 'translateX(-100%)',
+              minWidth: 160,
+              zIndex: 1000,
+              background: c.surface,
+              border: `1px solid ${c.borderStrong}`,
+              borderRadius: 12,
+              boxShadow: '0 10px 28px rgba(0,0,0,0.28)',
+              padding: 6,
+              color: c.ink,
+            }}>
+            <MenuItem
+              colors={c}
+              label={`Rename ${label}`}
+              text="Rename"
+              onClick={() => runAndClose(onRename)}
+            />
+            {canSplit ? (
+              <MenuItem
+                colors={c}
+                label={splitColumnLabel(label)}
+                text="Split"
+                onClick={() => runAndClose(onSplit)}
+              />
+            ) : null}
+            <div style={{ height: 1, background: c.border, margin: '6px 4px' }} />
+            <MenuItem
+              colors={c}
+              label={`Delete ${label}`}
+              text="Delete"
+              danger
+              onClick={() => runAndClose(onDelete)}
+            />
+          </div>
+        </>
+      ) : null}
+    </>
+  );
+}
+
+/**
+ * Centered modal to RENAME a circle from its header kebab. Mirrors the native
+ * `manage-circles` rename input UX (prefilled name, Save/Cancel). Submits the
+ * trimmed value (empty → cancel). Closes on Escape or a backdrop click.
+ */
+function RenameCircleDialog({
+  colors: c,
+  label,
+  onCancel,
+  onSubmit,
+}: {
+  colors: CirclesBoardProps['colors'];
+  label: string;
+  onCancel: () => void;
+  onSubmit: (label: string) => void;
+}) {
+  const [value, setValue] = useState(label);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    inputRef.current?.focus?.();
+    inputRef.current?.select?.();
+  }, []);
+
+  useEffect(() => {
+    if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onCancel();
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [onCancel]);
+
+  const submit = () => {
+    const trimmed = value.trim();
+    if (trimmed) onSubmit(trimmed);
+    else onCancel();
+  };
+
+  return (
+    <>
+      <div onClick={onCancel} style={dialogBackdropStyle} />
+      <div role="dialog" aria-modal="true" aria-label="Rename circle" style={dialogCardStyle(c)}>
+        <h2 style={{ margin: '0 0 12px', fontSize: 16, fontWeight: 700, color: c.ink }}>
+          Rename circle
+        </h2>
+        <input
+          ref={inputRef}
+          aria-label="Circle name"
+          placeholder="Circle name"
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              submit();
+            }
+          }}
+          style={{
+            width: '100%',
+            boxSizing: 'border-box',
+            padding: '10px 12px',
+            fontSize: 14,
+            borderRadius: 10,
+            border: `1px solid ${c.borderStrong}`,
+            background: c.surfaceAlt,
+            color: c.ink,
+            marginBottom: 16,
+          }}
+        />
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+          <button
+            type="button"
+            onClick={onCancel}
+            onMouseDown={preventPointerFocus}
+            style={dialogButtonStyle(c, false)}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            aria-label="Save circle name"
+            onClick={submit}
+            onMouseDown={preventPointerFocus}
+            style={dialogButtonStyle(c, true)}>
+            Save
+          </button>
+        </div>
+      </div>
+    </>
+  );
+}
+
+/**
+ * Centered modal to DELETE a circle from its header kebab. Mirrors the native
+ * `manage-circles` delete flow: a circle's members must be REASSIGNED to another
+ * circle (never a silent delete). When the circle has members the user picks the
+ * destination; when empty a single confirm deletes it (reassigning to the first
+ * available circle, which has no members to move). Closes on Escape / backdrop.
+ */
+function DeleteCircleDialog({
+  colors: c,
+  label,
+  count,
+  targets,
+  onCancel,
+  onConfirm,
+}: {
+  colors: CirclesBoardProps['colors'];
+  label: string;
+  count: number;
+  targets: { key: CircleKey; label: string; color: string }[];
+  onCancel: () => void;
+  onConfirm: (reassignToKey: string) => void;
+}) {
+  useEffect(() => {
+    if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onCancel();
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [onCancel]);
+
+  return (
+    <>
+      <div onClick={onCancel} style={dialogBackdropStyle} />
+      <div role="dialog" aria-modal="true" aria-label={`Delete ${label}`} style={dialogCardStyle(c)}>
+        <h2 style={{ margin: '0 0 12px', fontSize: 16, fontWeight: 700, color: c.ink }}>
+          Delete {label}?
+        </h2>
+        {count > 0 ? (
+          <>
+            <p style={{ margin: '0 0 12px', fontSize: 13.5, color: c.muted }}>
+              {`Move its ${count} ${count === 1 ? 'contact' : 'contacts'} to:`}
+            </p>
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+                maxHeight: 240,
+                overflowY: 'auto',
+                marginBottom: 4,
+              }}>
+              {targets.map((t) => (
+                <button
+                  key={t.key}
+                  type="button"
+                  aria-label={`Move contacts to ${t.label} and delete`}
+                  onClick={() => onConfirm(t.key)}
+                  onMouseDown={preventPointerFocus}
+                  className="dbc-menuitem"
+                  style={reassignRowStyle(c)}>
+                  <span
+                    aria-hidden="true"
+                    style={{ width: 10, height: 10, borderRadius: 5, background: t.color }}
+                  />
+                  {t.label}
+                </button>
+              ))}
+            </div>
+          </>
+        ) : (
+          <>
+            <p style={{ margin: '0 0 12px', fontSize: 13.5, color: c.muted }}>This circle is empty.</p>
+            <button
+              type="button"
+              aria-label={`Delete ${label} circle`}
+              onClick={() => onConfirm(targets[0]?.key ?? '')}
+              onMouseDown={preventPointerFocus}
+              style={dialogButtonStyle(c, true, true)}>
+              Delete circle
+            </button>
+          </>
+        )}
+        <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 12 }}>
+          <button
+            type="button"
+            onClick={onCancel}
+            onMouseDown={preventPointerFocus}
+            style={dialogButtonStyle(c, false)}>
+            Cancel
+          </button>
+        </div>
+      </div>
+    </>
+  );
+}
+
+/** Styling for the column-header KEBAB (⋮) trigger — a quiet, muted glyph button. */
+function kebabButtonStyle(c: CirclesBoardProps['colors']): CSSProperties {
+  return {
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    border: 'none',
+    background: 'transparent',
+    padding: '2px 6px',
+    borderRadius: 6,
+    fontSize: 16,
+    lineHeight: 1,
+    fontWeight: 700,
+    color: c.muted,
+    cursor: 'pointer',
+    whiteSpace: 'nowrap',
+  };
+}
+
+/** Full-screen dimmed backdrop shared by the circle rename / delete dialogs. */
+const dialogBackdropStyle: CSSProperties = {
+  position: 'fixed',
+  inset: 0,
+  zIndex: 1200,
+  background: 'rgba(0,0,0,0.35)',
+};
+
+/** Centered card container shared by the circle rename / delete dialogs. */
+function dialogCardStyle(c: CirclesBoardProps['colors']): CSSProperties {
+  return {
+    position: 'fixed',
+    top: '50%',
+    left: '50%',
+    transform: 'translate(-50%, -50%)',
+    zIndex: 1201,
+    width: 320,
+    maxWidth: '90vw',
+    background: c.surface,
+    border: `1px solid ${c.borderStrong}`,
+    borderRadius: 16,
+    boxShadow: '0 18px 48px rgba(0,0,0,0.32)',
+    padding: 20,
+    boxSizing: 'border-box',
+  };
+}
+
+/**
+ * Shared button styling for the circle dialogs. `primary` fills with the accent
+ * wash; `danger` overrides it to the danger color (destructive confirm).
+ */
+function dialogButtonStyle(
+  c: CirclesBoardProps['colors'],
+  primary: boolean,
+  danger = false,
+): CSSProperties {
+  const accent = danger ? c.danger : c.accent;
+  return {
+    border: `1px solid ${primary ? accent : c.borderStrong}`,
+    background: primary ? (danger ? c.danger : c.accentWash) : c.surface,
+    padding: '8px 16px',
+    borderRadius: 10,
+    fontSize: 13.5,
+    fontWeight: 700,
+    color: primary ? (danger ? '#fff' : c.accent) : c.ink,
+    cursor: 'pointer',
+    whiteSpace: 'nowrap',
+  };
+}
+
+/** A reassignment-target row in the delete dialog (dot + circle label). */
+function reassignRowStyle(c: CirclesBoardProps['colors']): CSSProperties {
+  return {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 8,
+    width: '100%',
+    textAlign: 'left',
+    padding: '10px 12px',
+    fontSize: 13.5,
+    border: `1px solid ${c.border}`,
+    borderRadius: 10,
+    background: c.surfaceAlt,
+    cursor: 'pointer',
+    color: c.ink,
+  };
 }
 
 /**

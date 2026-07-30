@@ -13,6 +13,7 @@ import {
 } from '../CirclesDragDemo/CirclesDragDemo.web';
 import {
   CirclesBoard as CirclesBoardWeb,
+  circleOptionsLabel,
   CIRCLES_BOARD_TESTID,
   CIRCLES_COLUMN_SCROLL_TESTID,
   MESSAGES_CLOSE_LABEL,
@@ -28,11 +29,20 @@ import {
   SAMPLE_TRAVEL_FALLBACK,
   SAMPLE_TRY_HEADING,
   sampleGlideKeyframes,
-  UNGROUP_DROP_LABEL,
   withAlpha,
 } from './CirclesBoard.web';
 import type { MessagesSearchResult } from '@/lib/messages-bridge';
+import { deleteCircle, renameCircle } from '@/data/repository';
 import type { CirclesBoardProps } from './types';
+
+// The header kebab's Rename / Delete actions call the REAL repository circle
+// mutations (they sync — unlike the purely-visual grouping). Fully replace the
+// repository module with spies so the board never pulls the SQLite-backed graph
+// under Jest, and tests can assert the exact mutation calls.
+jest.mock('@/data/repository', () => ({
+  renameCircle: jest.fn(() => Promise.resolve()),
+  deleteCircle: jest.fn(() => Promise.resolve()),
+}));
 
 const makePerson = (
   id: string,
@@ -1775,6 +1785,8 @@ describe('CirclesBoard (web) — column grouping (visual, web-only)', () => {
     const win = (originalWindow as Record<string, unknown> | undefined) ?? {};
     (win as Record<string, unknown>).localStorage = makeStorage(store);
     (globalThis as { window?: unknown }).window = win;
+    (renameCircle as jest.Mock).mockClear();
+    (deleteCircle as jest.Mock).mockClear();
   });
 
   afterEach(() => {
@@ -1820,23 +1832,35 @@ describe('CirclesBoard (web) — column grouping (visual, web-only)', () => {
     });
   };
 
-  // The trailing "own column" (un-merge) drop zone — only rendered while a header
-  // drag is in flight.
-  const ungroupZone = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance | undefined =>
-    tree.root.findAll((n) => n.props?.['aria-label'] === UNGROUP_DROP_LABEL)[0];
+  // The horizontal scroll row — the row-background fallback that catches a header
+  // drop landing OUTSIDE any column (the implicit undock target).
+  const scrollRow = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
+    tree.root.findAll((n) => n.props?.['data-testid'] === CIRCLES_COLUMN_SCROLL_TESTID)[0];
 
-  // Drag a circle's header grip and drop it OUTSIDE any column, onto the trailing
-  // un-merge zone — the primary un-merge gesture.
-  const dragHeaderOutside = (tree: TestRenderer.ReactTestRenderer, sourceLabel: string): void => {
+  // Start a header (group) drag, then drop it on the scroll-row background (NOT a
+  // column) — the implicit "drop anywhere else = undock" gesture.
+  const dropHeaderOutside = (tree: TestRenderer.ReactTestRenderer, sourceLabel: string): void => {
     const grip = byAria(tree, `Group ${sourceLabel} column with another`)[0];
-
     act(() => {
       grip.props.onDragStart(fakeDragEvent());
     });
-    // The zone only exists once the drag has started.
-    const zone = ungroupZone(tree);
     act(() => {
-      zone?.props.onDrop(fakeDragEvent());
+      scrollRow(tree).props.onDrop(fakeDragEvent());
+    });
+  };
+
+  // Open a circle's header KEBAB (⋮) menu and return its rendered menu items.
+  const openKebab = (tree: TestRenderer.ReactTestRenderer, label: string): void => {
+    const kebab = byAria(tree, circleOptionsLabel(label))[0];
+    act(() => {
+      kebab.props.onClick(fakeDragEvent());
+    });
+  };
+
+  // Click a menu item (by aria-label) inside an already-open kebab menu.
+  const clickMenuItem = (tree: TestRenderer.ReactTestRenderer, ariaLabel: string): void => {
+    act(() => {
+      byAria(tree, ariaLabel)[0].props.onClick(fakeDragEvent());
     });
   };
 
@@ -1868,15 +1892,15 @@ describe('CirclesBoard (web) — column grouping (visual, web-only)', () => {
     expect(onMove).not.toHaveBeenCalled();
   });
 
-  it('should split a grouped column back into two standalone columns', () => {
+  it('should split a grouped column back into two standalone columns via the header kebab', () => {
     const tree = renderWeb(makeProps());
 
     groupInto(tree, 'Inner', 'Close');
     expect(colWrappers(tree)).toHaveLength(3);
 
-    act(() => {
-      byAria(tree, 'Split Inner into its own column')[0].props.onClick(fakeDragEvent());
-    });
+    // Split now lives in the header kebab (⋮) menu, shown only while grouped.
+    openKebab(tree, 'Inner');
+    clickMenuItem(tree, 'Split Inner into its own column');
 
     // Back to four standalone slots; no slot holds both circles anymore.
     expect(colWrappers(tree)).toHaveLength(4);
@@ -1985,118 +2009,197 @@ describe('CirclesBoard (web) — column grouping (visual, web-only)', () => {
     expect(store.has(STORAGE_KEY)).toBe(false);
   });
 
-  it('should NOT show the un-merge drop zone until a header drag is in progress', () => {
-    const tree = renderWeb(makeProps());
-
-    // No group drag → no trailing un-merge zone in the normal layout.
-    const before = ungroupZone(tree);
-    expect(before).toBeUndefined();
-
-    // Starting a header drag reveals the zone as a drop target.
-    const grip = byAria(tree, 'Group Inner column with another')[0];
-    act(() => {
-      grip.props.onDragStart(fakeDragEvent());
-    });
-    const during = ungroupZone(tree);
-    expect(during).toBeDefined();
-  });
-
-  it('should UN-MERGE a grouped circle when its header is dragged OUT onto the drop zone', () => {
+  it('should UNDOCK a grouped circle when its header is dropped OUTSIDE any column (implicit)', () => {
     const onMove = jest.fn();
     const tree = renderWeb(makeProps({ onMove }));
 
-    // Group Inner + Close, then drag Inner's header OUT of the shared column.
+    // Group Inner + Close, then drop Inner's header on the empty row background —
+    // "drop on a column = group; drop anywhere else = undock", no dedicated zone.
     groupInto(tree, 'Inner', 'Close');
     expect(colWrappers(tree)).toHaveLength(3);
 
-    dragHeaderOutside(tree, 'Inner');
+    dropHeaderOutside(tree, 'Inner');
 
-    // Inner splits back into its own standalone column — four slots again, none
-    // holding both circles — purely visual, so no person move fires.
+    // Inner splits back into its own standalone column — purely visual, no move.
     expect(colWrappers(tree)).toHaveLength(4);
     expect(wrapperWith(tree, 'Inner', 'Close')).toBeUndefined();
     expect(onMove).not.toHaveBeenCalled();
   });
 
-  it('should persist the un-merge (dragged out) to localStorage', () => {
+  it('should persist the implicit undock (drop outside) to localStorage', () => {
     const tree = renderWeb(makeProps());
 
     groupInto(tree, 'Inner', 'Close');
     expect(JSON.parse(store.get(STORAGE_KEY) as string)).toHaveLength(1);
 
-    dragHeaderOutside(tree, 'Inner');
+    dropHeaderOutside(tree, 'Inner');
 
-    // The grouping is now empty and that empty state is written through — a fresh
-    // mount restores NO grouping (all standalone columns).
+    // The grouping is now empty and written through — a fresh mount restores none.
     expect(JSON.parse(store.get(STORAGE_KEY) as string)).toEqual([]);
     const remounted = renderWeb(makeProps());
     expect(colWrappers(remounted)).toHaveLength(4);
     expect(wrapperWith(remounted, 'Inner', 'Close')).toBeUndefined();
   });
 
-  it('should still RE-GROUP (not un-merge) when a header is dropped onto another column', () => {
+  it('should still RE-GROUP (not undock) when a header is dropped onto another column', () => {
     const tree = renderWeb(makeProps());
 
-    // Dragging Inner's header onto the Network column groups them — the existing
-    // behavior must survive alongside the new drag-out-to-un-merge gesture.
+    // Dropping Inner's header onto Network groups them — the merge gesture stays
+    // intact alongside the implicit drop-outside undock.
     groupInto(tree, 'Inner', 'Network');
 
     expect(wrapperWith(tree, 'Inner', 'Network')).toBeDefined();
     expect(colWrappers(tree)).toHaveLength(3);
   });
 
-  it('should un-merge only the dragged circle from a 3-circle stack, leaving the rest grouped', () => {
+  it('should dim OTHER columns (drag-mode opacity) only while a header drag is in flight', () => {
     const tree = renderWeb(makeProps());
 
-    // Build a 3-circle stack: Inner + Close + Network.
-    groupInto(tree, 'Close', 'Inner');
-    groupInto(tree, 'Network', 'Inner');
-    expect(wrapperWith(tree, 'Inner', 'Close', 'Network')).toBeDefined();
+    // Before any drag: every slot is fully opaque.
+    const beforeOpacities = colWrappers(tree).map((w) => w.props.style.opacity);
+    expect(beforeOpacities.every((o) => o === 1)).toBe(true);
 
-    // Drag Close's header out — Close leaves, Inner + Network stay stacked.
-    dragHeaderOutside(tree, 'Close');
+    // Start dragging Inner's header.
+    const grip = byAria(tree, 'Group Inner column with another')[0];
+    act(() => {
+      grip.props.onDragStart(fakeDragEvent());
+    });
 
-    const stillGrouped = wrapperWith(tree, 'Inner', 'Network');
-    expect(stillGrouped).toBeDefined();
-    expect(wrapperWith(tree, 'Inner', 'Close')).toBeUndefined();
+    // The dragged column stays fully opaque; every OTHER column dims below 1.
+    const draggedSlot = wrapperWith(tree, 'Inner')!;
+    const otherSlot = wrapperWith(tree, 'Close')!;
+    expect(draggedSlot.props.style.opacity).toBe(1);
+    expect(otherSlot.props.style.opacity).toBeLessThan(1);
+
+    // Ending the drag restores full opacity everywhere.
+    act(() => {
+      grip.props.onDragEnd(fakeDragEvent());
+    });
+    const afterOpacities = colWrappers(tree).map((w) => w.props.style.opacity);
+    expect(afterOpacities.every((o) => o === 1)).toBe(true);
   });
 
-  it('should un-merge via the row-background fallback when dropped outside any slot', () => {
+  it('should expose a kebab (⋮) options menu on each real circle header (not the intake inbox)', () => {
+    const tree = renderWeb(makeProps());
+
+    // Every real circle gets a kebab; the intake "New" inbox does not.
+    const innerKebab = byAria(tree, circleOptionsLabel('Inner'));
+    const closeKebab = byAria(tree, circleOptionsLabel('Close'));
+    const networkKebab = byAria(tree, circleOptionsLabel('Network'));
+    const intakeKebab = byAria(tree, circleOptionsLabel('New'));
+
+    expect(innerKebab).toHaveLength(1);
+    expect(closeKebab).toHaveLength(1);
+    expect(networkKebab).toHaveLength(1);
+    expect(intakeKebab).toHaveLength(0);
+  });
+
+  it('should offer Rename + Delete (but NOT Split) on an ungrouped circle kebab', () => {
+    const tree = renderWeb(makeProps());
+
+    openKebab(tree, 'Inner');
+
+    const rename = byAria(tree, 'Rename Inner');
+    const del = byAria(tree, 'Delete Inner');
+    const split = byAria(tree, 'Split Inner into its own column');
+
+    expect(rename).toHaveLength(1);
+    expect(del).toHaveLength(1);
+    // Split is only meaningful when the circle currently shares a column.
+    expect(split).toHaveLength(0);
+  });
+
+  it('should offer Split in the kebab only once a circle is grouped', () => {
+    const tree = renderWeb(makeProps());
+
+    groupInto(tree, 'Inner', 'Close');
+    openKebab(tree, 'Inner');
+
+    const split = byAria(tree, 'Split Inner into its own column');
+
+    expect(split).toHaveLength(1);
+  });
+
+  it('should undock a grouped circle from its kebab Split action', () => {
     const tree = renderWeb(makeProps());
 
     groupInto(tree, 'Inner', 'Close');
     expect(colWrappers(tree)).toHaveLength(3);
 
-    // Simulate a drop on the empty row background (not on a slot): the scroll row
-    // itself handles it as an un-merge.
-    const grip = byAria(tree, 'Group Inner column with another')[0];
-    const scrollRow = tree.root.findAll(
-      (n) => n.props?.['data-testid'] === CIRCLES_COLUMN_SCROLL_TESTID,
-    )[0];
-
-    act(() => {
-      grip.props.onDragStart(fakeDragEvent());
-    });
-    act(() => {
-      scrollRow.props.onDrop(fakeDragEvent());
-    });
+    openKebab(tree, 'Inner');
+    clickMenuItem(tree, 'Split Inner into its own column');
 
     expect(colWrappers(tree)).toHaveLength(4);
     expect(wrapperWith(tree, 'Inner', 'Close')).toBeUndefined();
   });
 
-  it('should keep the header Split/Unmerge button working on a grouped section', () => {
+  it('should open the rename dialog from the kebab and commit via renameCircle', () => {
     const tree = renderWeb(makeProps());
 
-    groupInto(tree, 'Inner', 'Close');
-    const splitBtn = byAria(tree, 'Split Inner into its own column')[0];
-    expect(splitBtn).toBeDefined();
+    openKebab(tree, 'Inner');
+    clickMenuItem(tree, 'Rename Inner');
 
+    // The rename dialog opens prefilled with the current label…
+    const input = byAria(tree, 'Circle name')[0];
+    expect(input).toBeDefined();
+    expect(input.props.value).toBe('Inner');
+
+    // …editing + Save wires the trimmed value to the REAL repository mutation.
     act(() => {
-      splitBtn.props.onClick(fakeDragEvent());
+      input.props.onChange({ target: { value: 'Best Friends' } });
+    });
+    act(() => {
+      byAria(tree, 'Save circle name')[0].props.onClick(fakeDragEvent());
     });
 
-    expect(colWrappers(tree)).toHaveLength(4);
-    expect(wrapperWith(tree, 'Inner', 'Close')).toBeUndefined();
+    expect(renameCircle).toHaveBeenCalledWith('inner', 'Best Friends');
+    // Rename is a synced mutation — it never writes the visual grouping key.
+    expect(store.has(STORAGE_KEY)).toBe(false);
+  });
+
+  it('should open the delete + reassign dialog from the kebab and delete via deleteCircle with a reassignment target', () => {
+    const tree = renderWeb(makeProps());
+
+    openKebab(tree, 'Inner');
+    clickMenuItem(tree, 'Delete Inner');
+
+    // Inner has a member, so the dialog asks where to reassign — real circles
+    // (Close, Network) but never the intake inbox.
+    const toClose = byAria(tree, 'Move contacts to Close and delete');
+    const toNetwork = byAria(tree, 'Move contacts to Network and delete');
+    const toIntake = byAria(tree, 'Move contacts to New and delete');
+    expect(toClose).toHaveLength(1);
+    expect(toNetwork).toHaveLength(1);
+    expect(toIntake).toHaveLength(0);
+
+    act(() => {
+      toClose[0].props.onClick(fakeDragEvent());
+    });
+
+    // Delete reassigns the members to the picked circle — never a silent delete.
+    expect(deleteCircle).toHaveBeenCalledWith('inner', 'close');
+  });
+
+  it('should let an EMPTY circle be deleted from the kebab without a reassignment picker', () => {
+    const tree = renderWeb(makeProps());
+
+    // Network has no members in the fixture.
+    openKebab(tree, 'Network');
+    clickMenuItem(tree, 'Delete Network');
+
+    // No reassignment list — just a confirm (its members list is empty).
+    const confirm = byAria(tree, 'Delete Network circle');
+    expect(confirm).toHaveLength(1);
+
+    act(() => {
+      confirm[0].props.onClick(fakeDragEvent());
+    });
+
+    // Still reassigns to a valid (real) circle so the repository guard is satisfied.
+    expect(deleteCircle).toHaveBeenCalledTimes(1);
+    const [victimKey, reassignKey] = (deleteCircle as jest.Mock).mock.calls[0];
+    expect(victimKey).toBe('network');
+    expect(reassignKey).not.toBe('network');
+    expect(reassignKey).not.toBe('new');
   });
 });
