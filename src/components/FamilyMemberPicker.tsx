@@ -250,7 +250,7 @@ export function FamilyMemberPicker({ visible, people, excludePersonId, onSubmit,
 
   if (Platform.OS === 'web') {
     return (
-      <Popover visible={visible} onClose={cancel}>
+      <Popover visible={visible} onClose={cancel} width={340} placement="below">
         <View style={styles.webBody}>{body}</View>
       </Popover>
     );

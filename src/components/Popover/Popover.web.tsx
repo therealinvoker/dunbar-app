@@ -35,7 +35,7 @@ function ensurePointerTracking(): void {
  * outside-click or Escape. Provides its own card chrome (surface, border, radius,
  * shadow) and padding, so callers pass just the inner picker body as `children`.
  */
-export function Popover({ visible, onClose, children, anchorRef }: PopoverProps) {
+export function Popover({ visible, onClose, children, anchorRef, width, placement = 'auto' }: PopoverProps) {
   const c = useColors();
   const cardRef = useRef<HTMLDivElement | null>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
@@ -103,7 +103,11 @@ export function Popover({ visible, onClose, children, anchorRef }: PopoverProps)
       // mid-interaction (see placedAboveRef). Below: top pinned to the anchor bottom (constant, so
       // the card never moves as its height changes). Above: bottom pinned just over the anchor, so
       // it grows/shrinks upward smoothly instead of jumping.
-      if (placedAboveRef.current === null) {
+      if (placement === 'below') {
+        // Caller wants it to drop DOWN from the anchor — never flip above (the clamp below still
+        // keeps it on-screen if the anchor sits near the bottom edge).
+        placedAboveRef.current = false;
+      } else if (placedAboveRef.current === null) {
         placedAboveRef.current = anchorBottom + EDGE_MARGIN + rect.height + EDGE_MARGIN > vh;
       }
       let top = placedAboveRef.current ? anchorTop - rect.height - EDGE_MARGIN : anchorBottom + EDGE_MARGIN;
@@ -125,7 +129,7 @@ export function Popover({ visible, onClose, children, anchorRef }: PopoverProps)
       placedAboveRef.current = null;
       setPos(null);
     };
-  }, [visible, anchorRef]);
+  }, [visible, anchorRef, placement]);
 
   if (!visible) return null;
 
@@ -143,8 +147,9 @@ export function Popover({ visible, onClose, children, anchorRef }: PopoverProps)
     left: pos?.left ?? -9999,
     top: pos?.top ?? -9999,
     zIndex: 1101,
-    minWidth: 240,
-    maxWidth: 'min(92vw, 420px)',
+    // A fixed width (when the caller pins one) keeps the card from narrowing and sliding sideways as
+    // its content shrinks; otherwise it sizes to content between a sensible min/max.
+    ...(width != null ? { width, maxWidth: '92vw' } : { minWidth: 240, maxWidth: 'min(92vw, 420px)' }),
     maxHeight: '85vh',
     overflowY: 'auto',
     boxSizing: 'border-box',
