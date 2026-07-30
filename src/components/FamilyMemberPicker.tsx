@@ -4,8 +4,9 @@ import { Modal, Platform, Pressable, ScrollView, StyleSheet, TextInput, View } f
 import { Popover } from '@/components/Popover';
 import { Body, Muted, Title } from '@/components/Text';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
-import type { Person } from '@/data/types';
+import type { BirthdayValue, Person } from '@/data/types';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
+import { parseBirthdayInput } from '@/lib/birthday-input';
 import { RELATIONSHIP_OPTIONS, type RelationshipLabel } from '@/lib/relationships';
 
 /** How many people rows to show at once (the list stays scrollable; typing narrows it). */
@@ -16,6 +17,12 @@ export type FamilyMemberChoice = {
   relatedPersonId?: string;
   name: string;
   relationship: RelationshipLabel;
+  /**
+   * Optional birthday captured DURING the add flow — set only for a free-text (unlinked) member so
+   * the common "add a kid + their birthday" case is one quick step. Linked members keep writing
+   * their birthday onto the linked person via the per-row affordance, so this stays undefined there.
+   */
+  birthday?: BirthdayValue;
 };
 
 type Props = {
@@ -40,14 +47,19 @@ export function FamilyMemberPicker({ visible, people, excludePersonId, onSubmit,
   const c = useColors();
   const [query, setQuery] = useState('');
   const [who, setWho] = useState<Who | null>(null);
+  // The relationship label chosen for a FREE-TEXT member, held while the optional birthday step is
+  // shown. Linked members submit immediately on label pick, so this only drives the unlinked flow.
+  const [pendingRelationship, setPendingRelationship] = useState<RelationshipLabel | null>(null);
+  const [birthdayText, setBirthdayText] = useState('');
 
   // Reset to the first step with an empty query every time the picker (re)opens.
   useEffect(() => {
     if (visible) {
       // eslint-disable-next-line react-hooks/set-state-in-effect -- intentional reset on (re)open
       setQuery('');
-      // eslint-disable-next-line react-hooks/set-state-in-effect -- intentional reset on (re)open
       setWho(null);
+      setPendingRelationship(null);
+      setBirthdayText('');
     }
   }, [visible]);
 
@@ -60,17 +72,46 @@ export function FamilyMemberPicker({ visible, people, excludePersonId, onSubmit,
   const exactMatch = matches.some((p) => p.name.toLowerCase() === q);
   const showFreeText = trimmed.length > 0 && !exactMatch;
 
-  const cancel = () => {
+  const reset = () => {
     setWho(null);
     setQuery('');
+    setPendingRelationship(null);
+    setBirthdayText('');
+  };
+
+  const cancel = () => {
+    reset();
     onCancel();
+  };
+
+  const submit = (choice: FamilyMemberChoice) => {
+    onSubmit(choice);
+    reset();
+  };
+
+  // Advance the WHO step to the free-text option (used by the "Add …" row tap and the search
+  // field's submit/Enter, so a NEW name can be added without hitting a moving popover row).
+  const chooseFreeText = () => {
+    if (showFreeText) setWho({ name: trimmed });
   };
 
   const pickRelationship = (relationship: RelationshipLabel) => {
     if (!who) return;
-    onSubmit({ relatedPersonId: who.relatedPersonId, name: who.name, relationship });
-    setWho(null);
-    setQuery('');
+    // Linked members submit right away (birthday flows onto the linked person via the per-row
+    // affordance). Free-text members get an optional in-flow birthday step first.
+    if (who.relatedPersonId) {
+      submit({ relatedPersonId: who.relatedPersonId, name: who.name, relationship });
+      return;
+    }
+    setPendingRelationship(relationship);
+  };
+
+  // Finish a free-text add. `withBirthday` parses the typed entry (an unparseable/blank value is
+  // simply dropped — the member is still added), so "Save" and "Skip" share one path.
+  const finishFreeText = (withBirthday: boolean) => {
+    if (!who || !pendingRelationship) return;
+    const parsed = withBirthday ? parseBirthdayInput(birthdayText) : null;
+    submit({ name: who.name, relationship: pendingRelationship, birthday: parsed ?? undefined });
   };
 
   const whoStep = (
@@ -79,10 +120,12 @@ export function FamilyMemberPicker({ visible, people, excludePersonId, onSubmit,
       <TextInput
         value={query}
         onChangeText={setQuery}
+        onSubmitEditing={chooseFreeText}
         placeholder="Search people or type a name"
         placeholderTextColor={c.faintest}
         autoCapitalize="words"
         autoFocus
+        returnKeyType="next"
         accessibilityLabel="Search people or type a name"
         style={styles.input}
       />
@@ -102,7 +145,7 @@ export function FamilyMemberPicker({ visible, people, excludePersonId, onSubmit,
         ))}
         {showFreeText ? (
           <Pressable
-            onPress={() => setWho({ name: trimmed })}
+            onPress={chooseFreeText}
             accessibilityRole="button"
             accessibilityLabel={`Add "${trimmed}" as a new name`}
             style={styles.option}>
@@ -155,11 +198,59 @@ export function FamilyMemberPicker({ visible, people, excludePersonId, onSubmit,
     </>
   ) : null;
 
-  const body = who ? labelStep : whoStep;
+  // Optional in-flow birthday for a FREE-TEXT member — reached after picking their relationship.
+  // Keeps "add a kid + their birthday" to one quick flow without creating a full Dunbar person.
+  const birthdayStep =
+    who && pendingRelationship ? (
+      <>
+        <Title style={styles.heading} numberOfLines={1}>
+          {who.name}’s birthday
+        </Title>
+        <Muted style={styles.subheading}>Optional — add it now or skip. Enter as M/D or M/D/Y.</Muted>
+        <TextInput
+          value={birthdayText}
+          onChangeText={setBirthdayText}
+          onSubmitEditing={() => finishFreeText(true)}
+          placeholder="e.g. 3/14 or 3/14/1990"
+          placeholderTextColor={c.faintest}
+          keyboardType="numbers-and-punctuation"
+          autoFocus
+          accessibilityLabel="Birthday (optional)"
+          style={styles.input}
+        />
+        <Pressable
+          onPress={() => finishFreeText(true)}
+          accessibilityRole="button"
+          accessibilityLabel="Save family member"
+          style={styles.primary}>
+          <Body style={styles.primaryText}>Save</Body>
+        </Pressable>
+        <View style={styles.footerRow}>
+          <Pressable
+            onPress={() => setPendingRelationship(null)}
+            style={styles.cancel}
+            hitSlop={6}
+            accessibilityRole="button"
+            accessibilityLabel="Back">
+            <Body style={styles.cancelText}>Back</Body>
+          </Pressable>
+          <Pressable
+            onPress={() => finishFreeText(false)}
+            style={styles.cancel}
+            hitSlop={6}
+            accessibilityRole="button"
+            accessibilityLabel="Skip birthday">
+            <Body style={styles.cancelText}>Skip</Body>
+          </Pressable>
+        </View>
+      </>
+    ) : null;
+
+  const body = who ? (pendingRelationship ? birthdayStep : labelStep) : whoStep;
 
   if (Platform.OS === 'web') {
     return (
-      <Popover visible={visible} onClose={cancel}>
+      <Popover visible={visible} onClose={cancel} width={340} placement="below">
         <View style={styles.webBody}>{body}</View>
       </Popover>
     );
@@ -220,6 +311,10 @@ const makeStyles = (c: Palette) =>
       marginBottom: 6,
     },
     options: {
+      // A stable floor so the results area (and thus the whole popover) keeps a consistent size when
+      // the people list is empty or filters down to zero — otherwise it shrinks to a tiny box and,
+      // combined with the popover's re-measure, reads as the modal "collapsing".
+      minHeight: 132,
       maxHeight: 320,
     },
     option: {
@@ -253,5 +348,21 @@ const makeStyles = (c: Palette) =>
     cancelText: {
       color: c.muted,
       fontWeight: '600',
+    },
+    primary: {
+      alignItems: 'center',
+      paddingVertical: 12,
+      marginHorizontal: 6,
+      marginTop: 4,
+      borderRadius: Radius.md,
+      backgroundColor: c.ink,
+    },
+    primaryText: {
+      color: c.surface,
+      fontWeight: '700',
+    },
+    footerRow: {
+      flexDirection: 'row',
+      justifyContent: 'space-between',
     },
   });

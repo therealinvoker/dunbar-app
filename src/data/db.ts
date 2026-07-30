@@ -93,6 +93,11 @@ export function createSchema(): void {
     expoDb.execSync('UPDATE people SET anchor_phase_zero = 1 WHERE contact_anchor_real = 1');
   }
   ensureColumn('people', 'contact_note', 'TEXT');
+  // Per-friend preferred text channel ('messages' | 'whatsapp'), nullable +
+  // net-new. Older installs get the column added here and read NULL ("not chosen
+  // yet"), so the first "Text" tap shows the one-time channel chooser. Rides the
+  // device-sync full-row snapshot without a merge change.
+  ensureColumn('people', 'preferred_text_channel', 'TEXT');
   // Postal/mailing address (nullable, net-new for the "information assistant"
   // flow). Older installs get the column added here; rows stay address-less
   // until the user fills it in on the person detail screen or a friend submits

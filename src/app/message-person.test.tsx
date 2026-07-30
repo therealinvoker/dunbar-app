@@ -1,4 +1,5 @@
 /// <reference types="jest" />
+import { Linking } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
@@ -70,8 +71,11 @@ jest.mock('expo-sms', () => ({
 }));
 
 const mockAddTouchpoint = jest.fn();
+const mockSetPreferredTextChannel = jest.fn((_id: string, _channel: string) => Promise.resolve());
 jest.mock('@/data/repository', () => ({
   addTouchpoint: (id: string, channel: string) => mockAddTouchpoint(id, channel),
+  setPreferredTextChannel: (id: string, channel: string) =>
+    mockSetPreferredTextChannel(id, channel),
 }));
 
 // The Invite chip resolves a stable anon id to tag the referral link; pin it so
@@ -199,6 +203,52 @@ describe('MessagePerson', () => {
     });
 
     expect(mockSendSMS).toHaveBeenCalledWith(['5551234567'], 'See you Friday!');
+    expect(mockAddTouchpoint).toHaveBeenCalledWith('p1', 'text');
+    expect(mockBack).toHaveBeenCalled();
+  });
+
+  it('should default the text channel to Messages and offer a WhatsApp toggle', () => {
+    const tree = render();
+
+    const messages = byLabel(tree, 'Send by Messages');
+    const whatsapp = byLabel(tree, 'Send by WhatsApp');
+
+    expect(messages?.props.accessibilityState.selected).toBe(true);
+    expect(whatsapp?.props.accessibilityState.selected).toBe(false);
+  });
+
+  it("should seed the toggle from the friend's remembered WhatsApp channel", () => {
+    mockPerson = { ...person, preferredTextChannel: 'whatsapp' };
+
+    const tree = render();
+
+    const whatsapp = byLabel(tree, 'Send by WhatsApp');
+
+    expect(whatsapp?.props.accessibilityState.selected).toBe(true);
+  });
+
+  it('should persist the switch and deep-link WhatsApp with the typed body on send', async () => {
+    jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined as never);
+    const tree = render();
+
+    act(() => {
+      byLabel(tree, 'Send by WhatsApp')!.props.onPress();
+    });
+
+    expect(mockSetPreferredTextChannel).toHaveBeenCalledWith('p1', 'whatsapp');
+
+    act(() => {
+      messageInput(tree).props.onChangeText('See you Friday!');
+    });
+    const send = byLabel(tree, 'Preview message');
+    await act(async () => {
+      send!.props.onPress();
+    });
+    const url = (Linking.openURL as jest.Mock).mock.calls[0][0];
+
+    expect(url).toContain('whatsapp://send?phone=15551234567');
+    expect(url).toContain('text=See%20you%20Friday!');
+    expect(mockSendSMS).not.toHaveBeenCalled();
     expect(mockAddTouchpoint).toHaveBeenCalledWith('p1', 'text');
     expect(mockBack).toHaveBeenCalled();
   });

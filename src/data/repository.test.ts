@@ -564,6 +564,7 @@ describe('rowToPerson (skip / anchor decoupling)', () => {
     anchorPhaseZero: 0,
     note: null,
     noteTone: null,
+    preferredTextChannel: null,
     contactNote: null,
     mailingAddress: null,
     birthdayMonth: null,

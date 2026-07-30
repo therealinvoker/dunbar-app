@@ -21,4 +21,15 @@ export type PopoverProps = {
    * omitted, the popover anchors to the last pointer-down position.
    */
   anchorRef?: RefObject<unknown>;
+  /**
+   * Optional fixed card width (px). When set, the card holds this exact width instead of sizing
+   * to its content between min/max — so a picker whose list filters down can't visibly shrink and
+   * slide sideways. Still clamped to `92vw` on narrow viewports.
+   */
+  width?: number;
+  /**
+   * Placement relative to the anchor. `'auto'` (default) flips above/below to fit the viewport;
+   * `'below'` always drops down from the anchor (still clamped inside the viewport).
+   */
+  placement?: 'auto' | 'below';
 };

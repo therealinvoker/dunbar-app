@@ -35,10 +35,15 @@ function ensurePointerTracking(): void {
  * outside-click or Escape. Provides its own card chrome (surface, border, radius,
  * shadow) and padding, so callers pass just the inner picker body as `children`.
  */
-export function Popover({ visible, onClose, children, anchorRef }: PopoverProps) {
+export function Popover({ visible, onClose, children, anchorRef, width, placement = 'auto' }: PopoverProps) {
   const c = useColors();
   const cardRef = useRef<HTMLDivElement | null>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  // Which side of the anchor we placed on, decided ONCE per open and then kept stable across content
+  // resizes. Without this, a picker whose list shrinks (e.g. the people list filtering down to zero)
+  // can cross the bottom-overflow threshold and flip from ABOVE the anchor to BELOW it — a jarring
+  // jump that reads as the modal "collapsing". Reset on hide/unmount so the next open re-decides.
+  const placedAboveRef = useRef<boolean | null>(null);
 
   ensurePointerTracking();
 
@@ -52,47 +57,79 @@ export function Popover({ visible, onClose, children, anchorRef }: PopoverProps)
     return () => document.removeEventListener('keydown', onKey);
   }, [visible, onClose]);
 
-  // Measure the card and clamp it inside the viewport once it mounts. The
-  // position is reset in the effect cleanup (on hide/unmount) so the next open
-  // re-measures from a hidden state instead of flashing at a stale spot.
+  // Measure the card and clamp it inside the viewport. Runs once on open and
+  // then only when the card's own size actually changes (e.g. a multi-step
+  // picker swapping content) via a ResizeObserver — NOT on every parent
+  // re-render. Keying this effect on `children` (which is a fresh element on
+  // every keystroke of a picker's search field) made it re-run per keystroke,
+  // and its cleanup reset `pos` to null — yanking the portaled card to its
+  // off-screen `-9999`/opacity-0 start between the reset and the re-measure. On
+  // real DOM that shifts the just-typed "Add …" row out from under the pointer,
+  // so the ensuing click lands on the transparent backdrop and dismisses the
+  // popover — which is why typing a NEW name (the only path that requires
+  // typing) failed while linking a pre-listed person kept working. The position
+  // is still reset in the cleanup on hide/unmount so the next open re-measures
+  // from a hidden state instead of flashing at a stale spot.
   useLayoutEffect(() => {
     if (!visible) return;
     const card = cardRef.current;
     if (!card || typeof window === 'undefined') return;
 
-    const rect = card.getBoundingClientRect();
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
+    const measure = () => {
+      const rect = card.getBoundingClientRect();
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
 
-    // Anchor: prefer the anchor element's rect, else the last pointer position,
-    // else the upper-center of the viewport.
-    const anchorEl = anchorRef?.current as { getBoundingClientRect?: () => DOMRect } | null | undefined;
-    const anchorRect = anchorEl?.getBoundingClientRect?.();
-    let anchorX = vw / 2;
-    let anchorBottom = vh / 3;
-    let anchorTop = vh / 3;
-    if (anchorRect) {
-      anchorX = anchorRect.left;
-      anchorBottom = anchorRect.bottom;
-      anchorTop = anchorRect.top;
-    } else if (lastPointer.tracked) {
-      anchorX = lastPointer.x;
-      anchorBottom = lastPointer.y;
-      anchorTop = lastPointer.y;
-    }
+      // Anchor: prefer the anchor element's rect, else the last pointer position,
+      // else the upper-center of the viewport.
+      const anchorEl = anchorRef?.current as { getBoundingClientRect?: () => DOMRect } | null | undefined;
+      const anchorRect = anchorEl?.getBoundingClientRect?.();
+      let anchorX = vw / 2;
+      let anchorBottom = vh / 3;
+      let anchorTop = vh / 3;
+      if (anchorRect) {
+        anchorX = anchorRect.left;
+        anchorBottom = anchorRect.bottom;
+        anchorTop = anchorRect.top;
+      } else if (lastPointer.tracked) {
+        anchorX = lastPointer.x;
+        anchorBottom = lastPointer.y;
+        anchorTop = lastPointer.y;
+      }
 
-    let left = anchorX;
-    let top = anchorBottom + EDGE_MARGIN;
-    // Flip above the anchor when the card would overflow the bottom edge.
-    if (top + rect.height + EDGE_MARGIN > vh) {
-      const above = anchorTop - rect.height - EDGE_MARGIN;
-      top = above > EDGE_MARGIN ? above : Math.max(EDGE_MARGIN, vh - rect.height - EDGE_MARGIN);
-    }
-    left = Math.min(Math.max(EDGE_MARGIN, left), Math.max(EDGE_MARGIN, vw - rect.width - EDGE_MARGIN));
-    top = Math.min(Math.max(EDGE_MARGIN, top), Math.max(EDGE_MARGIN, vh - rect.height - EDGE_MARGIN));
-    setPos({ left, top });
-    return () => setPos(null);
-  }, [visible, anchorRef, children]);
+      let left = anchorX;
+      // Decide above/below ONCE per open (from the first measured size) and keep it stable on later
+      // resizes, so a shrinking/growing list can't flip the card to the other side of the anchor
+      // mid-interaction (see placedAboveRef). Below: top pinned to the anchor bottom (constant, so
+      // the card never moves as its height changes). Above: bottom pinned just over the anchor, so
+      // it grows/shrinks upward smoothly instead of jumping.
+      if (placement === 'below') {
+        // Caller wants it to drop DOWN from the anchor — never flip above (the clamp below still
+        // keeps it on-screen if the anchor sits near the bottom edge).
+        placedAboveRef.current = false;
+      } else if (placedAboveRef.current === null) {
+        placedAboveRef.current = anchorBottom + EDGE_MARGIN + rect.height + EDGE_MARGIN > vh;
+      }
+      let top = placedAboveRef.current ? anchorTop - rect.height - EDGE_MARGIN : anchorBottom + EDGE_MARGIN;
+      left = Math.min(Math.max(EDGE_MARGIN, left), Math.max(EDGE_MARGIN, vw - rect.width - EDGE_MARGIN));
+      top = Math.min(Math.max(EDGE_MARGIN, top), Math.max(EDGE_MARGIN, vh - rect.height - EDGE_MARGIN));
+      // Bail on an unchanged position so a resize callback can't churn state.
+      setPos((prev) => (prev && prev.left === left && prev.top === top ? prev : { left, top }));
+    };
+
+    measure();
+
+    // Re-measure only on real size changes (step swap, list grow/shrink),
+    // guarded for environments without ResizeObserver (the node test renderer).
+    const RO = (window as { ResizeObserver?: typeof ResizeObserver }).ResizeObserver;
+    const observer = RO ? new RO(() => measure()) : null;
+    observer?.observe(card);
+    return () => {
+      observer?.disconnect();
+      placedAboveRef.current = null;
+      setPos(null);
+    };
+  }, [visible, anchorRef, placement]);
 
   if (!visible) return null;
 
@@ -110,8 +147,9 @@ export function Popover({ visible, onClose, children, anchorRef }: PopoverProps)
     left: pos?.left ?? -9999,
     top: pos?.top ?? -9999,
     zIndex: 1101,
-    minWidth: 240,
-    maxWidth: 'min(92vw, 420px)',
+    // A fixed width (when the caller pins one) keeps the card from narrowing and sliding sideways as
+    // its content shrinks; otherwise it sizes to content between a sensible min/max.
+    ...(width != null ? { width, maxWidth: '92vw' } : { minWidth: 240, maxWidth: 'min(92vw, 420px)' }),
     maxHeight: '85vh',
     overflowY: 'auto',
     boxSizing: 'border-box',

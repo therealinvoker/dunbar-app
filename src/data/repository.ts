@@ -302,6 +302,12 @@ export function rowToPerson(
     note: row.note ?? derived?.note,
     noteTone: row.noteTone ?? derived?.tone,
     contactNote: row.contactNote ?? undefined,
+    // Normalize the stored channel to the known union, treating anything else
+    // (including NULL / a legacy stray value) as "not chosen yet".
+    preferredTextChannel:
+      row.preferredTextChannel === 'messages' || row.preferredTextChannel === 'whatsapp'
+        ? row.preferredTextChannel
+        : undefined,
     mailingAddress: row.mailingAddress ?? undefined,
     birthday:
       row.birthdayMonth != null && row.birthdayDay != null
@@ -883,6 +889,23 @@ export async function setMailingAddress(id: string, value: string): Promise<void
   const trimmed = value.trim();
   db.update(schema.people)
     .set({ mailingAddress: trimmed || null })
+    .where(eq(schema.people.id, id))
+    .run();
+  bumpVersion();
+}
+
+/**
+ * Persist the per-friend "Text via …" channel ('messages' | 'whatsapp'). Pass
+ * `null` to clear the choice (back to the one-time chooser). Only writes the
+ * column and nudges reactive readers — the channel doesn't affect scoring.
+ */
+export async function setPreferredTextChannel(
+  id: string,
+  channel: 'messages' | 'whatsapp' | null,
+): Promise<void> {
+  if (!db) return;
+  db.update(schema.people)
+    .set({ preferredTextChannel: channel })
     .where(eq(schema.people.id, id))
     .run();
   bumpVersion();
@@ -1560,6 +1583,18 @@ export async function getRelationships(personId: string): Promise<RelationshipRo
     .where(eq(schema.relationships.personId, personId))
     .orderBy(schema.relationships.createdAt)
     .all();
+}
+
+/**
+ * EVERY family/relationship row across all people, oldest first. Read in a SINGLE
+ * query so the friend-search surfaces can fold family names + relationship labels
+ * into the searchable haystack from one memoized load (reactive to DB changes),
+ * rather than a per-person `getRelationships` call per keystroke. Returns [] on a
+ * null DB.
+ */
+export async function getAllRelationships(): Promise<RelationshipRow[]> {
+  if (!db) return [];
+  return db.select().from(schema.relationships).orderBy(schema.relationships.createdAt).all();
 }
 
 /**

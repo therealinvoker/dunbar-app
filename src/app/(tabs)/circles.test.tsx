@@ -5,6 +5,7 @@ import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
 import { BrightCircleColors, BrightColors } from '@/constants/theme';
 import { setCircleQuiet, setSetting } from '@/data/repository';
+import type { RelationshipRow } from '@/data/schema';
 import type { Person } from '@/data/types';
 import { overdueCardTint } from '@/lib/circles';
 
@@ -14,9 +15,14 @@ import { requestOpenConnectSync } from '@/components/DesktopNavBridge';
 import Circles, { openAddContacts } from './circles';
 
 let mockPeople: Person[] = [];
+// Family/relationship rows backing the mocked `useAllRelationships`. Empty for
+// the existing assertions (which don't search on family); a family-search test
+// below sets it explicitly.
+let mockRelationships: RelationshipRow[] = [];
 jest.mock('@/hooks/use-dunbar-data', () => ({
   usePeople: () => mockPeople,
   useCadenceDays: () => ({}),
+  useAllRelationships: () => mockRelationships,
 }));
 
 // Key-aware settings so the first-run guided-tour trigger stays inert for these
@@ -622,8 +628,49 @@ describe('Circles search results are swipeable (move-to-circle)', () => {
     jest.useRealTimers();
     trees = [];
     mockPeople = [];
+    mockRelationships = [];
     mockSettings = {};
     jest.clearAllMocks();
+  });
+
+  it('should surface a contact whose FAMILY member name or relationship label matches the query', () => {
+    mockPeople = [
+      makePerson('p1', 'Ada Lovelace', 'inner'),
+      makePerson('p2', 'Alan Turing', 'close'),
+    ];
+    // Ada has a kid "Byron" (Child) — neither string rides on her Person row, so
+    // matching relies on the family data loaded via `useAllRelationships`.
+    mockRelationships = [
+      {
+        id: 'rel_p1_byron_child',
+        personId: 'p1',
+        name: 'Byron',
+        normalizedName: 'byron',
+        relationship: 'Child',
+        relatedPersonId: null,
+        birthdayMonth: null,
+        birthdayDay: null,
+        birthdayYear: null,
+        source: 'assistant',
+        createdAt: 0,
+      },
+    ] as RelationshipRow[];
+
+    const tree = renderTracked();
+
+    // The family member's NAME surfaces Ada (and not Alan, who has no such family).
+    typeSearch(tree, 'byron');
+    const adaByName = searchSwipeRows(tree).find((r) => r.props.person.id === 'p1');
+    const alanByName = searchSwipeRows(tree).find((r) => r.props.person.id === 'p2');
+
+    expect(adaByName).toBeDefined();
+    expect(alanByName).toBeUndefined();
+
+    // The relationship LABEL likewise surfaces her.
+    typeSearch(tree, 'child');
+    const adaByRelationship = searchSwipeRows(tree).find((r) => r.props.person.id === 'p1');
+
+    expect(adaByRelationship).toBeDefined();
   });
 
   it('should render matching search results as swipeable rows exposing the shared move-to-circle action', () => {

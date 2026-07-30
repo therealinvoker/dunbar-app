@@ -27,6 +27,20 @@ jest.mock('react-native-reanimated', () => ({
 // which has no native binding under Jest. Stub it to the no-db path.
 jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
 
+// Desktop presents the family picker inside the web Popover (portaled to
+// <body>). Jest's native preset resolves `@/components/Popover` to the null
+// stub, so the web-path family tests below would render nothing. Point the
+// module at the REAL web implementation and stub react-dom's portal to render
+// inline (mirroring Popover.test.tsx) so the node renderer can drive it. Native
+// suites take the Modal branch and never touch Popover, so this is inert there.
+jest.mock('react-dom', () => ({
+  createPortal: (node: React.ReactNode) => node,
+}));
+jest.mock('@/components/Popover', () => ({
+  // eslint-disable-next-line @typescript-eslint/no-require-imports -- resolve the web impl for the desktop-path tests
+  Popover: require('@/components/Popover/Popover.web').Popover,
+}));
+
 // The web side panel is platform-resolved to a null stub under Jest's native
 // preset, so mock it to an observable passthrough. Rendering its children only
 // when `visible` lets the web-drawer tests assert the panel opens (and stays
@@ -1073,9 +1087,13 @@ describe('PersonDetail family section', () => {
     act(() => {
       pressLabel(tree, 'Sibling')!.props.onPress();
     });
+    // Free-text adds now offer an optional in-flow birthday; skip it here.
+    act(() => {
+      pressLabel(tree, 'Skip birthday')!.props.onPress();
+    });
 
     expect(mockAddRelationship.mock.calls).toEqual([
-      ['p1', { name: 'Aunt Val', relationship: 'Sibling', source: 'manual' }],
+      ['p1', { name: 'Aunt Val', relationship: 'Sibling', birthday: undefined, source: 'manual' }],
     ]);
     expect(mockLinkRelationship).not.toHaveBeenCalled();
   });
@@ -1129,6 +1147,122 @@ describe('PersonDetail family section', () => {
     });
 
     expect(mockRouterPush.mock.calls).toEqual([['/person/p2']]);
+  });
+});
+
+// Desktop regression: the family picker renders inside the web Popover, and the
+// FREE-TEXT create path (unlike linking a pre-listed person) requires typing a
+// brand-new name into the picker's search field. These tests force the web
+// branch and drive the full "type a name → Add "…" → pick a label" flow,
+// asserting the repository write — the outcome the user reported as broken.
+describe('PersonDetail family add — web free-text create', () => {
+  const originalOS = Platform.OS;
+
+  const pressLabel = (tree: TestRenderer.ReactTestRenderer, label: string): ReactTestInstance | undefined =>
+    tree.root.findAll(
+      (n) => n.props.accessibilityLabel === label && typeof n.props.onPress === 'function',
+    )[0];
+
+  const searchInput = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
+    tree.root.findAll((n) => n.props.accessibilityLabel === 'Search people or type a name')[0];
+
+  beforeEach(() => {
+    Object.defineProperty(Platform, 'OS', { value: 'web', configurable: true });
+    mockAddRelationship.mockClear();
+    mockLinkRelationship.mockClear();
+    jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
+  });
+
+  afterEach(() => {
+    Object.defineProperty(Platform, 'OS', { value: originalOS, configurable: true });
+    mockRelationships = [];
+    mockPeople = [];
+    jest.restoreAllMocks();
+  });
+
+  it('should create a new free-text family member on the web/desktop path', () => {
+    const tree = render();
+
+    act(() => {
+      pressLabel(tree, 'Add family member')!.props.onPress();
+    });
+    act(() => {
+      searchInput(tree).props.onChangeText('Little Kiddo');
+    });
+    act(() => {
+      pressLabel(tree, 'Add "Little Kiddo" as a new name')!.props.onPress();
+    });
+    act(() => {
+      pressLabel(tree, 'Child')!.props.onPress();
+    });
+    act(() => {
+      pressLabel(tree, 'Skip birthday')!.props.onPress();
+    });
+
+    const addCalls = mockAddRelationship.mock.calls;
+
+    expect(addCalls).toEqual([
+      ['p1', { name: 'Little Kiddo', relationship: 'Child', birthday: undefined, source: 'manual' }],
+    ]);
+    expect(mockLinkRelationship).not.toHaveBeenCalled();
+  });
+
+  it('should add a free-text member WITH an in-flow birthday in one pass ("kid + birthday")', () => {
+    const tree = render();
+
+    act(() => {
+      pressLabel(tree, 'Add family member')!.props.onPress();
+    });
+    act(() => {
+      searchInput(tree).props.onChangeText('Little Kiddo');
+    });
+    act(() => {
+      pressLabel(tree, 'Add "Little Kiddo" as a new name')!.props.onPress();
+    });
+    act(() => {
+      pressLabel(tree, 'Child')!.props.onPress();
+    });
+    const birthdayField = tree.root.findAll((n) => n.props.accessibilityLabel === 'Birthday (optional)')[0];
+    act(() => {
+      birthdayField.props.onChangeText('7/4/2016');
+    });
+    act(() => {
+      pressLabel(tree, 'Save family member')!.props.onPress();
+    });
+
+    const addCalls = mockAddRelationship.mock.calls;
+
+    expect(addCalls).toEqual([
+      [
+        'p1',
+        {
+          name: 'Little Kiddo',
+          relationship: 'Child',
+          birthday: { month: 7, day: 4, year: 2016 },
+          source: 'manual',
+        },
+      ],
+    ]);
+    expect(mockLinkRelationship).not.toHaveBeenCalled();
+  });
+
+  it('should still link an existing person on the web/desktop path (reverse row preserved)', () => {
+    mockPeople = [{ ...mockPerson, id: 'p2', name: 'Jamie Kin' }];
+
+    const tree = render();
+
+    act(() => {
+      pressLabel(tree, 'Add family member')!.props.onPress();
+    });
+    act(() => {
+      pressLabel(tree, 'Link Jamie Kin')!.props.onPress();
+    });
+    act(() => {
+      pressLabel(tree, 'Parent')!.props.onPress();
+    });
+
+    expect(mockLinkRelationship.mock.calls).toEqual([['p1', 'p2', 'Parent']]);
+    expect(mockAddRelationship).not.toHaveBeenCalled();
   });
 });
 

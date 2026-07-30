@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   type LayoutChangeEvent,
+  Linking,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
+  Platform,
+  Pressable,
   ScrollView,
   StyleSheet,
   View,
@@ -24,6 +27,24 @@ import {
 // Brand accent colors for the tiny per-row source badges. WhatsApp green + a Messages blue; the mark
 // itself is tinted white via BrandLogo so both read crisply in light and dark.
 const SOURCE_COLOR = { messages: '#0A84FF', whatsapp: '#25D366' } as const;
+
+/** DOM id set on the conversation ScrollView (web) so the themed-scrollbar CSS can target it. */
+export const CONVERSATION_SCROLL_ID = 'dunbar-conversation-scroll';
+
+/**
+ * The URL that opens a message's SOURCE APP. We open the app itself (WhatsApp / Messages) rather than
+ * a specific thread on purpose: the only per-row identifier we carry is `chatId`, which is each
+ * source's INTERNAL row id — the chat.db chat ROWID for Messages and the Core Data `Z_PK` for
+ * WhatsApp — neither of which is a usable public deep-link identifier. Public deep-links to a specific
+ * GROUP thread are also unreliable (Messages exposes no group URL scheme; a WhatsApp group link needs
+ * an invite code we don't have), so group rows just open the app and let the user pick the thread up
+ * there. On desktop web these schemes are dispatched via react-native-web's `Linking` → `window.open`,
+ * which the Electron preload forwards over `dunbar-open-external` → `shell.openExternal` (both
+ * `imessage:` and `whatsapp:` are allowlisted there).
+ */
+export function sourceAppUrl(source: ThreadItem['source']): string {
+  return source === 'whatsapp' ? 'whatsapp://' : 'imessage://';
+}
 
 /** Deep-link context handed down from a clicked message-search hit, to "zero in" on that thread. */
 export type ConversationFocus = {
@@ -252,8 +273,15 @@ export function ConversationSection({
         </View>
       ) : (
         <>
+          {/* Web-only: theme this scroll container's scrollbar to follow the active light/dark palette,
+              reusing the SAME mechanism the Circles board uses (`darkScrollbarCss` in
+              CirclesBoard.web.tsx) — standard `scrollbar-width`/`scrollbar-color` plus the
+              `::-webkit-scrollbar` pseudo-elements. Scoped by the ScrollView's DOM id. Guarded on web
+              so native (which returns null above anyway) is never handed a raw `<style>` element. */}
+          {Platform.OS === 'web' ? <style>{conversationScrollbarCss(c)}</style> : null}
           <ScrollView
             ref={scrollRef}
+            id={CONVERSATION_SCROLL_ID}
             style={styles.scroll}
             contentContainerStyle={styles.scrollContent}
             onScroll={onScroll}
@@ -312,10 +340,11 @@ function MessageRow({
   const label = isGroup
     ? `${sourceLabel} group ${groupName} message from ${sender}: ${item.text}`
     : `${sourceLabel} message${isMe ? ' from you' : ''}: ${item.text}`;
-  return (
-    <View
-      onLayout={onLayout}
-      style={[styles.row, isMe ? styles.rowMe : styles.rowThem]}>
+
+  // The badge + bubble are identical for both row kinds; only the row WRAPPER differs (a plain View
+  // for 1:1 rows vs. a Pressable link for group rows), so factor the inner content out once.
+  const rowInner = (
+    <>
       <View
         style={[
           styles.sourceBadge,
@@ -345,6 +374,34 @@ function MessageRow({
         <Body style={[styles.bubbleText, isMe && styles.bubbleTextMe]}>{item.text}</Body>
         <Muted style={[styles.timeText, isMe && styles.timeTextMe]}>{formatMessageTime(item.date)}</Muted>
       </View>
+    </>
+  );
+
+  // GROUP rows link OUT to their source app (WhatsApp / Messages); only opening the app is reliable
+  // (see `sourceAppUrl`). 1:1 rows stay inert (no press handler). Any rejection — scheme unhandled /
+  // app not installed — is swallowed: opening is best-effort, mirroring the app's other openers.
+  if (isGroup) {
+    return (
+      <Pressable
+        onLayout={onLayout}
+        onPress={() => {
+          void Linking.openURL(sourceAppUrl(item.source)).catch(() => {});
+        }}
+        accessibilityRole="link"
+        accessibilityLabel={`Open in ${sourceLabel}`}
+        style={({ pressed }) => [
+          styles.row,
+          isMe ? styles.rowMe : styles.rowThem,
+          pressed && styles.rowPressed,
+        ]}>
+        {rowInner}
+      </Pressable>
+    );
+  }
+
+  return (
+    <View onLayout={onLayout} style={[styles.row, isMe ? styles.rowMe : styles.rowThem]}>
+      {rowInner}
     </View>
   );
 }
@@ -366,7 +423,9 @@ const makeStyles = (c: Palette) =>
       borderWidth: 1,
       borderColor: c.border,
       borderRadius: Radius.md,
-      backgroundColor: c.surfaceAlt,
+      // Swapped with the friend bubble: the backdrop is the base `surface` so the (now `surfaceAlt`)
+      // friend bubbles separate cleanly from it in both light and dark.
+      backgroundColor: c.surface,
     },
     scrollContent: {
       padding: 12,
@@ -396,6 +455,10 @@ const makeStyles = (c: Palette) =>
       alignSelf: 'flex-end',
       flexDirection: 'row-reverse',
     },
+    // Press feedback for the group rows that link out to their source app (see MessageRow).
+    rowPressed: {
+      opacity: 0.6,
+    },
     sourceBadge: {
       width: 18,
       height: 18,
@@ -411,11 +474,17 @@ const makeStyles = (c: Palette) =>
       borderRadius: Radius.md,
     },
     bubbleThem: {
-      backgroundColor: c.surface,
+      // Swapped with the scroll backdrop (now `surface`): the elevated `surfaceAlt` lets friend
+      // bubbles read as distinct from the conversation background in both light and dark.
+      backgroundColor: c.surfaceAlt,
       borderTopLeftRadius: 4,
     },
     bubbleMe: {
-      backgroundColor: c.accentWash,
+      // A lighter accent TINT than the near-background `accentWash` used before: in dark mode this
+      // lifts the user bubble off the dark backdrop (more contrast), and in light mode it reads as a
+      // clearly-tinted bubble — with `c.ink` legible on it in both. `bubbleFocused` keeps `accentWash`
+      // so a focused bubble stays visually distinct from a normal user bubble.
+      backgroundColor: c.accentSoft,
       borderTopRightRadius: 4,
     },
     bubbleFocused: {
@@ -455,3 +524,32 @@ const makeStyles = (c: Palette) =>
       color: c.faint,
     },
   });
+
+/**
+ * Themed-scrollbar CSS for the conversation ScrollView (WEB ONLY), reusing the SAME mechanism as the
+ * Circles board scroll containers (`darkScrollbarCss` in CirclesBoard.web.tsx): the STANDARD
+ * `scrollbar-width` / `scrollbar-color` properties (honored by the desktop Electron/Chromium shell and
+ * Firefox) PLUS the `::-webkit-scrollbar` pseudo-elements for older WebKit. Token-driven — a
+ * `borderStrong` thumb on a transparent track, with a `muted` hover — so the thumb/track FOLLOW the
+ * active light/dark palette (the passed `c` is already the resolved palette). Scoped to the
+ * conversation ScrollView by its DOM id (`CONVERSATION_SCROLL_ID`) so it never touches other scrollers.
+ */
+export function conversationScrollbarCss(c: Palette): string {
+  const sel = `#${CONVERSATION_SCROLL_ID}`;
+  return `
+${sel} {
+  scrollbar-width: thin;
+  scrollbar-color: ${c.borderStrong} transparent;
+}
+${sel}::-webkit-scrollbar { width: 10px; height: 10px; }
+${sel}::-webkit-scrollbar-track { background: transparent; }
+${sel}::-webkit-scrollbar-thumb {
+  background: ${c.borderStrong};
+  border-radius: 8px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+${sel}::-webkit-scrollbar-thumb:hover { background: ${c.muted}; }
+${sel}::-webkit-scrollbar-corner { background: transparent; }
+`;
+}

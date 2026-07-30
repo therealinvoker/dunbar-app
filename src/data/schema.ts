@@ -50,6 +50,15 @@ export const people = sqliteTable('people', {
   anchorPhaseZero: integer('anchor_phase_zero').notNull().default(0),
   note: text('note'),
   noteTone: text('note_tone').$type<'warm' | 'calm'>(),
+  /**
+   * Per-friend "Text via …" channel the user chose for this person: 'messages'
+   * (Apple Messages / SMS) or 'whatsapp'. NULL = not chosen yet — the first
+   * "Text" tap opens a small chooser, remembers the pick here, and every later
+   * tap sends straight through it. Additive + nullable so existing rows upgrade
+   * cleanly (they read NULL and get the one-time chooser), and it rides the
+   * device-sync full-row snapshot with no merge change.
+   */
+  preferredTextChannel: text('preferred_text_channel').$type<'messages' | 'whatsapp'>(),
   /** user-authored freeform note about this contact (imported from the device card or edited in-app) */
   contactNote: text('contact_note'),
   /** postal/mailing address (net-new, user-editable on the person detail screen); null when unknown */

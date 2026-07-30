@@ -5,6 +5,7 @@ import {
   countRemovedPeople,
   DEFAULT_CADENCE_DAYS,
   findDuplicateCandidates,
+  getAllRelationships,
   getCadenceDays,
   getContactPoints,
   getInsights,
@@ -146,6 +147,16 @@ const NO_RELATIONSHIPS: RelationshipRow[] = [];
  */
 export function useRelationships(personId: string): RelationshipRow[] {
   return useDbValue(() => getRelationships(personId), NO_RELATIONSHIPS, [personId]);
+}
+
+const NO_ALL_RELATIONSHIPS: RelationshipRow[] = [];
+/**
+ * EVERY family/relationship row across all people, reactive to Assistant
+ * writes/edits/syncs. Powers folding family names + relationship labels into
+ * friend-search — loaded ONCE here (not per keystroke, not per person).
+ */
+export function useAllRelationships(): RelationshipRow[] {
+  return useDbValue(getAllRelationships, NO_ALL_RELATIONSHIPS);
 }
 
 const EMPTY_TODAY: TodayData = { nudges: [], alsoThisWeek: [], drifting: 0 };

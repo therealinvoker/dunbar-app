@@ -60,7 +60,7 @@ import {
   useContactSelection,
   type PendingDelete,
 } from '@/hooks/use-contact-selection';
-import { useCadenceDays, usePeople } from '@/hooks/use-dunbar-data';
+import { useAllRelationships, useCadenceDays, usePeople } from '@/hooks/use-dunbar-data';
 import { useDisplayName } from '@/hooks/use-name-order';
 import {
   useCircleColors,
@@ -116,6 +116,7 @@ import {
   type SectionRow,
 } from '@/lib/section-index';
 import type { Person } from '@/data/types';
+import { personMatchesQuery } from '@/utils/person-search';
 
 /**
  * Handoff for the empty-board sample demo's "Next, add your contacts." success
@@ -243,6 +244,22 @@ export default function Circles() {
   const { focus } = useLocalSearchParams<{ focus?: string }>();
   const displayName = useDisplayName();
   const people = usePeople();
+  // EVERY family/relationship row across all people, loaded ONCE (reactive to DB
+  // changes) so friend-search can fold family names + relationship labels into
+  // the match without a per-keystroke / per-person query. Grouped by person id
+  // into the exact strings the search haystack folds in (see `familyByPerson`).
+  const allRelationships = useAllRelationships();
+  const familyByPerson = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const row of allRelationships) {
+      const list = map.get(row.personId);
+      // Both the family member's NAME and the relationship LABEL are searchable,
+      // so "byron" (a kid's name) and "sister"/"sibling" both surface the friend.
+      if (list) list.push(row.name, row.relationship);
+      else map.set(row.personId, [row.name, row.relationship]);
+    }
+    return map;
+  }, [allRelationships]);
   // Per-circle effective reach-out interval (days), reactive to Settings changes.
   // Drives the header cadence label so it reflects the ACTUAL stored rhythm
   // (e.g. "Every 14 days") instead of a fixed per-circle word.
@@ -672,17 +689,16 @@ export default function Circles() {
     reconcileRemovedIds(new Set(people.map((p) => p.id)));
   }, [people, reconcileRemovedIds]);
 
-  // Matches across every circle on name, note, email, or phone (case-insensitive).
+  // Matches across every circle via the shared `personMatchesQuery` helper —
+  // a case-insensitive substring across name, phone, email, note, and mailing
+  // address, PLUS the person's FAMILY (family-member names + relationship labels
+  // from `familyByPerson`), so searching a kid's name or "sister" surfaces the
+  // friend. The same helper backs the desktop board overlay, so both friend-
+  // search surfaces match the identical set of fields.
   const results = useMemo(() => {
     if (!q) return [];
-    return visiblePeople.filter(
-      (p) =>
-        p.name.toLowerCase().includes(q) ||
-        (p.contactNote ? p.contactNote.toLowerCase().includes(q) : false) ||
-        (p.email ? p.email.toLowerCase().includes(q) : false) ||
-        (p.phone ? p.phone.toLowerCase().includes(q) : false),
-    );
-  }, [visiblePeople, q]);
+    return visiblePeople.filter((p) => personMatchesQuery(p, q, familyByPerson.get(p.id)));
+  }, [visiblePeople, q, familyByPerson]);
 
   const onOpen = useCallback(
     (p: Person) => {
@@ -1286,6 +1302,11 @@ export default function Circles() {
         <CirclesBoard
           order={ORDER}
           byCircle={byCircle}
+          // Family search strings per person id (family-member names +
+          // relationship labels), so the board's search overlay can surface a
+          // friend by a family member's name or a relationship word — the SAME
+          // fields the native cross-circle `results` search folds in.
+          familyByPerson={familyByPerson}
           counts={counts}
           cadenceDays={cadenceDays}
           circleColors={circleColors}

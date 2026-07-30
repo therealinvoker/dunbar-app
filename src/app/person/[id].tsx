@@ -13,6 +13,7 @@ import {
 import Animated from 'react-native-reanimated';
 
 import { Avatar, normalizePhotoUri } from '@/components/Avatar';
+import { BrandLogo } from '@/components/BrandLogo';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
 import { CirclePicker } from '@/components/CirclePicker';
@@ -134,7 +135,7 @@ export default function PersonDetail() {
   const relationships = useRelationships(id);
   // The full people list backs the "link an existing person" search in the add flow.
   const people = usePeople();
-  const { reachOut, reachOutCompose, dialog } = useReachOut(person);
+  const { reachOut, reachOutCompose, dialog, textChannel, changeTextChannel } = useReachOut(person);
   // The Assistant launcher: single-contact request for this person (the user
   // picks which fields to ask for). Handles the first-run explanation + the
   // name prompt before opening `/request-info`.
@@ -304,7 +305,14 @@ export default function PersonDetail() {
     if (choice.relatedPersonId) {
       void linkRelationship(person.id, choice.relatedPersonId, choice.relationship);
     } else {
-      void addRelationship(person.id, { name: choice.name, relationship: choice.relationship, source: 'manual' });
+      // A free-text member can carry an optional birthday captured during the add flow, so
+      // "add a kid + their birthday" is one step (stored on the relationship row, no full person).
+      void addRelationship(person.id, {
+        name: choice.name,
+        relationship: choice.relationship,
+        birthday: choice.birthday,
+        source: 'manual',
+      });
     }
   };
 
@@ -646,13 +654,32 @@ export default function PersonDetail() {
       />
 
       <View style={styles.actions}>
-        <Button
-          label="Text"
-          variant="outline"
-          style={styles.action}
-          onPress={() => reachOut('text')}
-          onLongPress={() => reachOutCompose('text')}
-        />
+        <View style={styles.textAction}>
+          <Button
+            label="Text"
+            variant="outline"
+            style={styles.textActionBtn}
+            onPress={() => reachOut('text')}
+            onLongPress={() => reachOutCompose('text')}
+          />
+          {textChannel ? (
+            <Pressable
+              onPress={changeTextChannel}
+              hitSlop={6}
+              accessibilityRole="button"
+              accessibilityLabel={`Texting via ${
+                textChannel === 'whatsapp' ? 'WhatsApp' : 'Messages'
+              }. Change`}
+              style={styles.textChannelGlyph}>
+              <BrandLogo
+                name={textChannel === 'whatsapp' ? 'whatsapp' : 'imessage'}
+                size={12}
+                color={textChannel === 'whatsapp' ? '#25D366' : '#0A84FF'}
+                accessibilityLabel=""
+              />
+            </Pressable>
+          ) : null}
+        </View>
         <Button
           label="Call"
           variant="outline"
@@ -1221,6 +1248,28 @@ const makeStyles = (c: Palette) =>
   action: {
     flex: 1,
     paddingVertical: 12,
+  },
+  // Wraps the Text button so the chosen-channel glyph can sit in its corner
+  // without disturbing the four-across action grid (the wrapper keeps flex: 1).
+  textAction: {
+    flex: 1,
+    position: 'relative',
+  },
+  textActionBtn: {
+    paddingVertical: 12,
+  },
+  textChannelGlyph: {
+    position: 'absolute',
+    top: -6,
+    right: -6,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: c.surface,
+    borderWidth: 1,
+    borderColor: c.borderStrong,
   },
   removeBtn: {
     alignItems: 'center',

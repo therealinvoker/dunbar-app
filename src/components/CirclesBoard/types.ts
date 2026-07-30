@@ -17,6 +17,16 @@ export type CirclesBoardProps = {
   order: readonly CircleKey[];
   /** People bucketed by circle key (already sorted the same way the native lists show them). */
   byCircle: Record<string, Person[]>;
+  /**
+   * FAMILY search strings per person id — the linked family-member names,
+   * free-text family names, and relationship labels ("Sibling", "Parent", …)
+   * from the `relationships` table — so the search overlay can surface a friend
+   * by a family member's name or a relationship word. Loaded ONCE by the shared
+   * `Circles` screen (memoized, reactive to DB changes), never per keystroke.
+   * Optional: absent → family isn't folded into the match (name/phone/email/
+   * note/address still are).
+   */
+  familyByPerson?: ReadonlyMap<string, readonly string[]>;
   /** Member count per circle key. */
   counts: Record<string, number>;
   /**

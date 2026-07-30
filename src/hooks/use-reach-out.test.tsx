@@ -26,6 +26,16 @@ jest.mock('expo-router', () => ({
   useRouter: () => ({ push: (args: unknown) => mockPush(args) }),
 }));
 
+// Capture the TextClientPicker's props so tests can drive the channel chooser
+// (contextual first-ask + the "change" glyph) without rendering the real sheet.
+const mockTextPicker = { props: null as Record<string, any> | null };
+jest.mock('@/components/TextClientPicker', () => ({
+  TextClientPicker: (props: Record<string, any>) => {
+    mockTextPicker.props = props;
+    return null;
+  },
+}));
+
 // Email now routes through the shared chosen-email-app composer. Capture its
 // calls and resolve to a launched ('sent') hand-off so the touchpoint logs; the
 // first-run picker + per-client routing are covered by dedicated tests.
@@ -50,10 +60,13 @@ const mockAddTouchpoint = jest.fn((_id: string, _channel: string) => undefined);
 const mockSetContactDetail = jest.fn((_id: string, _field: string, _value: string) =>
   Promise.resolve(),
 );
+const mockSetPreferredTextChannel = jest.fn((_id: string, _channel: string) => Promise.resolve());
 jest.mock('@/data/repository', () => ({
   addTouchpoint: (id: string, channel: string) => mockAddTouchpoint(id, channel),
   setContactDetail: (id: string, field: string, value: string) =>
     mockSetContactDetail(id, field, value),
+  setPreferredTextChannel: (id: string, channel: string) =>
+    mockSetPreferredTextChannel(id, channel),
 }));
 
 const basePerson: Person = {
@@ -93,6 +106,7 @@ function mountHook(person: Person | undefined): { api: () => Api } {
 describe('useReachOut', () => {
   beforeEach(() => {
     mockDialog.props = null;
+    mockTextPicker.props = null;
     // jest-expo's Linking mock persists its call log across tests, so clear all
     // mock state before re-establishing the spies for a clean slate.
     jest.clearAllMocks();
@@ -100,16 +114,108 @@ describe('useReachOut', () => {
     jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined as never);
   });
 
-  it('should open native SMS on a text tap', async () => {
+  it('should open the channel chooser on the first text tap (no channel chosen)', async () => {
     const { api } = mountHook(basePerson);
 
     await act(async () => {
       api().reachOut('text');
     });
 
+    const picker = mockTextPicker.props;
+
+    expect(picker?.visible).toBe(true);
+    expect(picker?.selectedId).toBeUndefined();
+    expect(Linking.openURL).not.toHaveBeenCalled();
+    expect(mockAddTouchpoint).not.toHaveBeenCalled();
+  });
+
+  it('should persist the pick and send via Messages when Messages is chosen', async () => {
+    const { api } = mountHook(basePerson);
+
+    act(() => {
+      api().reachOut('text');
+    });
+    await act(async () => {
+      mockTextPicker.props?.onSelect('messages');
+    });
+
+    expect(mockSetPreferredTextChannel).toHaveBeenCalledWith('p1', 'messages');
     expect(Linking.openURL).toHaveBeenCalledWith('sms:5551234567');
-    expect(mockPush).not.toHaveBeenCalled();
     expect(mockAddTouchpoint).toHaveBeenCalledWith('p1', 'text');
+  });
+
+  it('should persist the pick and deep-link WhatsApp when WhatsApp is chosen', async () => {
+    const { api } = mountHook(basePerson);
+
+    act(() => {
+      api().reachOut('text');
+    });
+    await act(async () => {
+      mockTextPicker.props?.onSelect('whatsapp');
+    });
+    const url = (Linking.openURL as jest.Mock).mock.calls[0][0];
+
+    expect(mockSetPreferredTextChannel).toHaveBeenCalledWith('p1', 'whatsapp');
+    expect(url).toContain('whatsapp://send?phone=15551234567');
+    expect(mockAddTouchpoint).toHaveBeenCalledWith('p1', 'text');
+  });
+
+  it('should send straight through a remembered Messages channel without the chooser', async () => {
+    const remembered: Person = { ...basePerson, preferredTextChannel: 'messages' };
+    const { api } = mountHook(remembered);
+
+    await act(async () => {
+      api().reachOut('text');
+    });
+
+    expect(mockTextPicker.props?.visible).toBe(false);
+    expect(Linking.openURL).toHaveBeenCalledWith('sms:5551234567');
+    expect(mockAddTouchpoint).toHaveBeenCalledWith('p1', 'text');
+  });
+
+  it('should deep-link straight through a remembered WhatsApp channel without the chooser', async () => {
+    const remembered: Person = { ...basePerson, preferredTextChannel: 'whatsapp' };
+    const { api } = mountHook(remembered);
+
+    await act(async () => {
+      api().reachOut('text');
+    });
+    const url = (Linking.openURL as jest.Mock).mock.calls[0][0];
+
+    expect(mockTextPicker.props?.visible).toBe(false);
+    expect(url).toContain('whatsapp://send?phone=15551234567');
+    expect(mockAddTouchpoint).toHaveBeenCalledWith('p1', 'text');
+  });
+
+  it('should surface the resolved text channel', () => {
+    const remembered: Person = { ...basePerson, preferredTextChannel: 'whatsapp' };
+    const { api } = mountHook(remembered);
+
+    const { textChannel } = api();
+
+    expect(textChannel).toBe('whatsapp');
+  });
+
+  it('should persist a switched channel from the glyph without sending', async () => {
+    const remembered: Person = { ...basePerson, preferredTextChannel: 'messages' };
+    const { api } = mountHook(remembered);
+
+    act(() => {
+      api().changeTextChannel();
+    });
+
+    const opened = mockTextPicker.props;
+
+    expect(opened?.visible).toBe(true);
+    expect(opened?.selectedId).toBe('messages');
+
+    await act(async () => {
+      mockTextPicker.props?.onSelect('whatsapp');
+    });
+
+    expect(mockSetPreferredTextChannel).toHaveBeenCalledWith('p1', 'whatsapp');
+    expect(Linking.openURL).not.toHaveBeenCalled();
+    expect(mockAddTouchpoint).not.toHaveBeenCalled();
   });
 
   it('should open the in-app composer for the text channel on a text long-press', () => {
@@ -158,7 +264,7 @@ describe('useReachOut', () => {
     expect(mockAddTouchpoint).toHaveBeenCalledWith('p1', 'email');
   });
 
-  it('should resume to native SMS after adding a missing number from a tap', async () => {
+  it('should open the channel chooser after adding a missing number from a tap', async () => {
     const { api } = mountHook({ ...basePerson, phone: undefined });
 
     act(() => {
@@ -172,6 +278,14 @@ describe('useReachOut', () => {
     });
 
     expect(mockSetContactDetail).toHaveBeenCalledWith('p1', 'phone', '5559998888');
+    // No channel chosen yet, so the just-added number routes into the chooser;
+    // picking Messages then sends to it.
+    expect(mockTextPicker.props?.visible).toBe(true);
+
+    await act(async () => {
+      mockTextPicker.props?.onSelect('messages');
+    });
+
     expect(Linking.openURL).toHaveBeenCalledWith('sms:5559998888');
     expect(mockPush).not.toHaveBeenCalled();
   });
