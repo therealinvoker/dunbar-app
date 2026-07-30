@@ -2066,6 +2066,10 @@ describe('CirclesBoard (web) — column grouping (visual, web-only)', () => {
   it('should NOT persist anything to localStorage from an ordinary person-card drag', () => {
     const tree = renderWeb(makeProps({ onMove: jest.fn() }));
 
+    // The board seeds the default You-dock grouping on mount, so the key already
+    // exists; a person-card reassignment (synced data) must leave that web-only
+    // grouping value UNCHANGED — it never writes the grouping key itself.
+    const before = store.get(STORAGE_KEY);
     const adaCard = byAria(tree, 'Open Ada Lovelace')[0];
     const closeSection = byAria(tree, 'Close circle')[0];
 
@@ -2076,9 +2080,7 @@ describe('CirclesBoard (web) — column grouping (visual, web-only)', () => {
       closeSection.props.onDrop(fakeDragEvent());
     });
 
-    // A person reassignment is synced data — it must never write the web-only
-    // column-grouping key.
-    expect(store.has(STORAGE_KEY)).toBe(false);
+    expect(store.get(STORAGE_KEY)).toBe(before);
   });
 
   it('should UNDOCK a grouped circle when its header is dropped OUTSIDE any column (implicit)', () => {
@@ -2169,12 +2171,14 @@ describe('CirclesBoard (web) — column grouping (visual, web-only)', () => {
   it('should offer Rename + Reach-out frequency + Delete (but NOT Split) on an ungrouped circle kebab', () => {
     const tree = renderWeb(makeProps());
 
-    openKebab(tree, 'Inner');
+    // Inner is docked with "You" by default (the seed), so use Close — a circle
+    // that starts ungrouped — to assert the ungrouped kebab has no Split.
+    openKebab(tree, 'Close');
 
-    const rename = byAria(tree, 'Rename Inner');
-    const rhythm = byAria(tree, reachOutFrequencyLabel('Inner'));
-    const del = byAria(tree, 'Delete Inner');
-    const split = byAria(tree, 'Split Inner into its own column');
+    const rename = byAria(tree, 'Rename Close');
+    const rhythm = byAria(tree, reachOutFrequencyLabel('Close'));
+    const del = byAria(tree, 'Delete Close');
+    const split = byAria(tree, 'Split Close into its own column');
 
     expect(rename).toHaveLength(1);
     expect(rhythm).toHaveLength(1);
@@ -2223,6 +2227,7 @@ describe('CirclesBoard (web) — column grouping (visual, web-only)', () => {
 
   it('should open the rename dialog from the kebab and commit via renameCircle', () => {
     const tree = renderWeb(makeProps());
+    const seededGroups = store.get(STORAGE_KEY);
 
     openKebab(tree, 'Inner');
     clickMenuItem(tree, 'Rename Inner');
@@ -2241,8 +2246,9 @@ describe('CirclesBoard (web) — column grouping (visual, web-only)', () => {
     });
 
     expect(renameCircle).toHaveBeenCalledWith('inner', 'Best Friends');
-    // Rename is a synced mutation — it never writes the visual grouping key.
-    expect(store.has(STORAGE_KEY)).toBe(false);
+    // Rename is a synced mutation — it never CHANGES the visual grouping value
+    // (which the default You-dock seed already wrote on mount).
+    expect(store.get(STORAGE_KEY)).toBe(seededGroups);
   });
 
   it('should open the delete + reassign dialog from the kebab and delete via deleteCircle with a reassignment target', () => {
@@ -2322,23 +2328,34 @@ describe('CirclesBoard (web) — fixed leading "You" column', () => {
     expect(youIndex).toBeLessThan(innerIndex);
   });
 
-  it('should NOT be a reorderable/groupable board column (no dbc-col slot, no group grip)', () => {
+  it('should render standalone in its own fixed lane (dbc-you-col), not an equal-width circle slot', () => {
     const self = makePerson('me', 'Ada Self', 'network');
     const tree = renderWeb(makeProps({ selfPerson: self }));
 
-    // It renders in its own fixed lane (`dbc-you-col`), never a real column slot
-    // (`dbc-col`), so the count of reorderable/groupable slots is unchanged (New,
-    // Inner, Close, Network = 4).
+    // With no stored preference in THIS describe (no localStorage installed) the
+    // seed can't run, so "You" is undocked: it renders in its own compact fixed
+    // lane (`dbc-you-col`), never as one of the equal-width circle slots
+    // (`dbc-col`), so the circle-slot count is unchanged (New, Inner, Close,
+    // Network = 4).
     const realSlots = tree.root.findAll((n) => n.props?.className === 'dbc-col');
     const youLane = tree.root.findAll((n) => n.props?.className === 'dbc-you-col');
-    // No group drag handle exists inside the You column (it can't be stacked).
-    const youGrip = youColumn(tree)?.findAll(
-      (n) => n.props?.className === 'dbc-grip' || n.props?.['aria-label'] === groupHandleLabel(YOU_COLUMN_LABEL),
-    );
 
     expect(realSlots).toHaveLength(4);
     expect(youLane).toHaveLength(1);
-    expect(youGrip).toHaveLength(0);
+  });
+
+  it('should expose a header GROUP grip so "You" can be docked/split like any other column', () => {
+    const self = makePerson('me', 'Ada Self', 'network');
+    const tree = renderWeb(makeProps({ selfPerson: self }));
+
+    // The "You" column is now a first-class groupable column: its header carries
+    // the SAME group grip every circle header has, so it can be dragged onto a
+    // circle to dock (and dragged out / split back to its own column).
+    const youGrip = youColumn(tree)!.findAll(
+      (n) => n.props?.['aria-label'] === groupHandleLabel(YOU_COLUMN_LABEL),
+    );
+
+    expect(youGrip.length).toBeGreaterThan(0);
   });
 
   it('should hold exactly ONE profile and open it via the SAME onOpen every other card uses', () => {
@@ -2456,5 +2473,166 @@ describe('CirclesBoard (web) — fixed leading "You" column', () => {
     // The column is FIXED: present and leftmost regardless of whether a self
     // person is set (default makeProps carries no selfPerson).
     expect(order[0]).toBe(`${YOU_COLUMN_LABEL} circle`);
+  });
+});
+
+describe('CirclesBoard (web) — "You" docked into Inner by default (visual, web-only)', () => {
+  const STORAGE_KEY = 'dunbar.circles.columnGroups';
+  const INIT_KEY = 'dunbar.circles.youDockInitialized';
+
+  // A minimal in-memory localStorage stand-in on `window` (the RN test env has
+  // no DOM storage). The You-dock preference is web-only and lives here — never
+  // in the synced DB — so mocking it is enough.
+  let store: Map<string, string>;
+  let originalWindow: unknown;
+
+  const makeStorage = (s: Map<string, string>) => ({
+    getItem: (key: string): string | null => (s.has(key) ? (s.get(key) as string) : null),
+    setItem: (key: string, value: string): void => {
+      s.set(key, String(value));
+    },
+    removeItem: (key: string): void => {
+      s.delete(key);
+    },
+    clear: (): void => s.clear(),
+    key: (): string | null => null,
+    length: 0,
+  });
+
+  beforeEach(() => {
+    store = new Map();
+    originalWindow = (globalThis as { window?: unknown }).window;
+    const win = (originalWindow as Record<string, unknown> | undefined) ?? {};
+    (win as Record<string, unknown>).localStorage = makeStorage(store);
+    (globalThis as { window?: unknown }).window = win;
+  });
+
+  afterEach(() => {
+    const win = originalWindow as Record<string, unknown> | undefined;
+    if (win && 'localStorage' in win) delete win.localStorage;
+    (globalThis as { window?: unknown }).window = originalWindow;
+  });
+
+  const colWrappers = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
+    tree.root.findAll((n) => n.props?.className === 'dbc-col');
+
+  const youLane = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
+    tree.root.findAll((n) => n.props?.className === 'dbc-you-col');
+
+  // The single slot wrapper whose subtree contains every one of the given labels.
+  const wrapperWith = (
+    tree: TestRenderer.ReactTestRenderer,
+    ...labels: string[]
+  ): ReactTestInstance | undefined =>
+    colWrappers(tree).find((w) =>
+      labels.every((l) => w.findAll((n) => n.props?.['aria-label'] === `${l} circle`).length > 0),
+    );
+
+  // The ordered `${label} circle` section labels within a wrapper (document order).
+  const sectionOrderIn = (wrapper: ReactTestInstance): string[] =>
+    wrapper
+      .findAll((n) => n.props?.className === 'dbc-colsection')
+      .map((n) => n.props['aria-label'] as string);
+
+  it('should DOCK the You column into Inner by default with You pinned on top', () => {
+    const self = makePerson('me', 'Ada Self', 'network');
+    const tree = renderWeb(makeProps({ selfPerson: self }));
+
+    // With no prior preference, the one-time seed docks You into the Inner slot:
+    // there is NO standalone You lane, and one shared slot holds both sections…
+    const shared = wrapperWith(tree, YOU_COLUMN_LABEL, 'Inner');
+
+    expect(youLane(tree)).toHaveLength(0);
+    expect(shared).toBeDefined();
+    // …with the You section pinned FIRST (top) above Inner.
+    expect(sectionOrderIn(shared!)).toEqual([`${YOU_COLUMN_LABEL} circle`, 'Inner circle']);
+  });
+
+  it('should resolve Inner by its stable key and write the one-time init marker', () => {
+    renderWeb(makeProps());
+
+    // Inner is resolved by key ('inner'), not label; the seeded group is [you, inner].
+    const parsed = JSON.parse(store.get(STORAGE_KEY) as string) as string[][];
+    expect(parsed).toEqual([['you', 'inner']]);
+    // The init marker is written so the seed only ever runs once.
+    expect(store.get(INIT_KEY)).toBe('1');
+  });
+
+  it('should split the You column back out via its kebab Split control, and persist the split', () => {
+    const self = makePerson('me', 'Ada Self', 'network');
+    const tree = renderWeb(makeProps({ selfPerson: self }));
+
+    // Docked to start.
+    expect(wrapperWith(tree, YOU_COLUMN_LABEL, 'Inner')).toBeDefined();
+
+    // Split via the You header kebab (⋮ → Split), exactly like a grouped circle.
+    act(() => {
+      byAria(tree, circleOptionsLabel(YOU_COLUMN_LABEL))[0].props.onClick(fakeDragEvent());
+    });
+    act(() => {
+      byAria(tree, `Split ${YOU_COLUMN_LABEL} into its own column`)[0].props.onClick(fakeDragEvent());
+    });
+
+    // You is back in its own standalone lane; Inner no longer shares its slot.
+    expect(youLane(tree)).toHaveLength(1);
+    expect(wrapperWith(tree, YOU_COLUMN_LABEL, 'Inner')).toBeUndefined();
+    // The split is persisted (no you-dock remains) and does NOT re-dock on remount.
+    expect(JSON.parse(store.get(STORAGE_KEY) as string)).toEqual([]);
+    const remounted = renderWeb(makeProps({ selfPerson: self }));
+    expect(youLane(remounted)).toHaveLength(1);
+    expect(wrapperWith(remounted, YOU_COLUMN_LABEL, 'Inner')).toBeUndefined();
+  });
+
+  it('should split the You column back out by dragging its header OUT of the column (implicit undock)', () => {
+    const self = makePerson('me', 'Ada Self', 'network');
+    const tree = renderWeb(makeProps({ selfPerson: self }));
+
+    expect(wrapperWith(tree, YOU_COLUMN_LABEL, 'Inner')).toBeDefined();
+
+    // Drag the You header grip and drop it on the empty scroll-row background.
+    const grip = byAria(tree, `Group ${YOU_COLUMN_LABEL} column with another`)[0];
+    const scrollRow = tree.root.findAll(
+      (n) => n.props?.['data-testid'] === CIRCLES_COLUMN_SCROLL_TESTID,
+    )[0];
+    act(() => {
+      grip.props.onDragStart(fakeDragEvent());
+    });
+    act(() => {
+      scrollRow.props.onDrop(fakeDragEvent());
+    });
+
+    expect(youLane(tree)).toHaveLength(1);
+    expect(wrapperWith(tree, YOU_COLUMN_LABEL, 'Inner')).toBeUndefined();
+  });
+
+  it('should not re-dock You on remount once the stored grouping has no you-dock', () => {
+    // A prior stored grouping (Inner+Close, no you-dock) means the user already
+    // has a preference — the seed must NOT run, so You stays standalone.
+    store.set(STORAGE_KEY, JSON.stringify([['inner', 'close']]));
+
+    const tree = renderWeb(makeProps());
+
+    expect(youLane(tree)).toHaveLength(1);
+    expect(wrapperWith(tree, YOU_COLUMN_LABEL, 'Inner')).toBeUndefined();
+    // Inner+Close stay grouped — seeding You never corrupted the existing group.
+    expect(wrapperWith(tree, 'Inner', 'Close')).toBeDefined();
+  });
+
+  it('should leave You standalone (graceful) when there is no Inner circle to dock into', () => {
+    const tree = renderWeb(
+      makeProps({
+        order: ['new', 'close', 'network'],
+        byCircle: { new: [], close: [], network: [] },
+        counts: { new: 0, close: 0, network: 0 },
+        cadenceDays: { new: 0, close: 30, network: 0 },
+        moveTargets: ['close', 'network'],
+      }),
+    );
+
+    // No Inner → nothing to dock into: You stays in its own leading lane, and no
+    // grouping value is written (only the one-time marker), so nothing crashes.
+    expect(youLane(tree)).toHaveLength(1);
+    expect(store.has(STORAGE_KEY)).toBe(false);
+    expect(store.get(INIT_KEY)).toBe('1');
   });
 });

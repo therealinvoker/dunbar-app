@@ -17,11 +17,14 @@ import { resolveStoredPhotoUri } from '@/lib/avatar-path';
 import {
   COLUMN_GROUPS_STORAGE_KEY,
   computeColumnSlots,
+  defaultYouDockGroups,
   groupColumns,
   parseColumnGroups,
   sanitizeColumnGroups,
+  SELF_COLUMN_KEY,
   serializeColumnGroups,
   splitColumn,
+  YOU_DOCK_INIT_STORAGE_KEY,
 } from '@/lib/circle-column-groups';
 import { sortDirectionArrow } from '@/lib/circle-member-sort';
 import { INTAKE_CIRCLE_KEY, overdueCardTint } from '@/lib/circles';
@@ -273,10 +276,51 @@ export function CirclesBoard({
   // SYNCHRONOUSLY on first render from localStorage (stale keys pruned against
   // the current `order`), so there's no restore effect to race — guarded for the
   // DOM-less RN test env and wrapped so unreadable storage can't crash the board.
+  // The valid key set for the grouping model INCLUDES the reserved "You" column
+  // id (`SELF_COLUMN_KEY`) ahead of every real circle, so a stored {You + circle}
+  // dock survives parsing/sanitizing (it would otherwise be pruned as a stale
+  // key) and the "You" column can be placed as the leading slot. `order` is the
+  // real circle order; prepending the self key gives "You" its leading position.
+  const effectiveOrder = useMemo<CircleKey[]>(() => [SELF_COLUMN_KEY, ...order], [order]);
   const [columnGroups, setColumnGroups] = useState<CircleKey[][]>(() => {
     if (typeof window === 'undefined' || !window.localStorage) return [];
     try {
-      return parseColumnGroups(window.localStorage.getItem(COLUMN_GROUPS_STORAGE_KEY), order);
+      const ls = window.localStorage;
+      const validKeys = [SELF_COLUMN_KEY, ...order];
+      // ONE-TIME default seed: the FIRST time this device shows the board with no
+      // prior grouping preference, dock the "You" column into the Inner ring (You
+      // pinned on top). Guarded by a dedicated init marker so it happens exactly
+      // once — thereafter the STORED grouping is always respected verbatim, so a
+      // user who SPLITS "You" back out keeps that split across reloads (the seed
+      // never re-docks them). Only seeds when there is NO stored grouping at all
+      // (a user who already has column groups keeps them untouched). Purely visual
+      // + web only: it writes ONLY these localStorage keys, never any synced data.
+      const initialized = ls.getItem(YOU_DOCK_INIT_STORAGE_KEY) === '1';
+      const raw = ls.getItem(COLUMN_GROUPS_STORAGE_KEY);
+      if (!initialized && order.length > 0) {
+        if (raw == null) {
+          const seeded = sanitizeColumnGroups(defaultYouDockGroups(order), validKeys);
+          if (seeded.length > 0) {
+            try {
+              ls.setItem(COLUMN_GROUPS_STORAGE_KEY, serializeColumnGroups(seeded));
+            } catch {
+              // Ignore write failures (private mode / quota) — layout still applies.
+            }
+          }
+          try {
+            ls.setItem(YOU_DOCK_INIT_STORAGE_KEY, '1');
+          } catch {
+            // Ignore — the seed still applies for this session.
+          }
+          return seeded;
+        }
+        try {
+          ls.setItem(YOU_DOCK_INIT_STORAGE_KEY, '1');
+        } catch {
+          // Ignore write failures.
+        }
+      }
+      return parseColumnGroups(raw, validKeys);
     } catch {
       return [];
     }
@@ -773,17 +817,19 @@ export function CirclesBoard({
   // stale key. Never calls `onMove` / touches assignments.
   const handleGroupColumns = useCallback(
     (sourceKey: CircleKey, targetKey: CircleKey) => {
-      persistColumnGroups(sanitizeColumnGroups(groupColumns(columnGroups, sourceKey, targetKey), order));
+      persistColumnGroups(
+        sanitizeColumnGroups(groupColumns(columnGroups, sourceKey, targetKey), effectiveOrder),
+      );
     },
-    [columnGroups, order, persistColumnGroups],
+    [columnGroups, effectiveOrder, persistColumnGroups],
   );
 
   // Split `key` back out of its shared slot into its own column.
   const handleSplitColumn = useCallback(
     (key: CircleKey) => {
-      persistColumnGroups(sanitizeColumnGroups(splitColumn(columnGroups, key), order));
+      persistColumnGroups(sanitizeColumnGroups(splitColumn(columnGroups, key), effectiveOrder));
     },
-    [columnGroups, order, persistColumnGroups],
+    [columnGroups, effectiveOrder, persistColumnGroups],
   );
 
   // Begin a column-group drag from a header handle. Uses the DEDICATED group ref
@@ -834,7 +880,10 @@ export function CirclesBoard({
   // The visible column SLOTS: each is one circle (its own column) or a grouped
   // set sharing one slot. Derived purely from the parent `order` + the local
   // grouping — no synced data involved.
-  const slots = useMemo(() => computeColumnSlots(order, columnGroups), [order, columnGroups]);
+  const slots = useMemo(
+    () => computeColumnSlots(effectiveOrder, columnGroups),
+    [effectiveOrder, columnGroups],
+  );
 
   // Recompute whether the ‹ / › chevrons can page further. A 1px slack absorbs
   // sub-pixel rounding at the extremes. No-ops without a real element (the
@@ -1031,21 +1080,6 @@ export function CirclesBoard({
             background: groupDragKey != null ? withAlpha(c.accent, 0.05) : 'transparent',
             transition: 'background 140ms ease',
           }}>
-          {/* FIXED leading "You" column — a synthetic, never-persisted column
-              that always sits leftmost (ahead of the intake inbox and every real
-              circle). It is NOT part of `order` / `slots`, so it can never be
-              reordered, grouped, split, or made a drop target: it renders here as
-              a standalone element before the real column slots. It holds at most
-              ONE card (the designated self person, pinned + non-draggable); with
-              nobody designated it shows a "Set up your card" affordance. */}
-          <YouColumn
-            colors={c}
-            isDark={isDark}
-            person={selfPerson ?? null}
-            displayName={displayName}
-            onOpen={onOpen}
-            onOpenSetup={onOpenSelfSetup}
-          />
           {slots.map((slot) => {
           // A SLOT is one column position holding either a single circle or a
           // grouped set of circles STACKED vertically (each keeps its own header
@@ -1055,6 +1089,65 @@ export function CirclesBoard({
           const slotKey = slot.join('+');
           const leadKey = slot[0];
           const grouped = slot.length > 1;
+
+          // STANDALONE (split) "You" lane: the synthetic self column rendered on
+          // its own as the leading, compact fixed lane (`dbc-you-col`, never an
+          // equal-width `dbc-col`). It stays a group SOURCE (its header grip) and
+          // a group DROP target, so it can be docked back onto a circle exactly
+          // like any other column. It is NEVER a person-card drop target.
+          if (slot.length === 1 && slot[0] === SELF_COLUMN_KEY) {
+            const dimmedYou = groupDragKey != null && groupDragKey !== SELF_COLUMN_KEY;
+            const isOverYou = dimmedYou && groupOverKey === SELF_COLUMN_KEY;
+            return (
+              <div
+                key={slotKey}
+                className="dbc-you-col"
+                onDragOver={(e) => {
+                  const g = groupDraggingRef.current;
+                  if (g == null || g === SELF_COLUMN_KEY) return;
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'move';
+                  if (groupOverKey !== SELF_COLUMN_KEY) setGroupOverKey(SELF_COLUMN_KEY);
+                }}
+                onDragLeave={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                    setGroupOverKey((cur) => (cur === SELF_COLUMN_KEY ? null : cur));
+                  }
+                }}
+                onDrop={(e) => {
+                  if (groupDraggingRef.current == null) return;
+                  e.preventDefault();
+                  handleGroupDrop(SELF_COLUMN_KEY);
+                }}
+                style={{
+                  // A compact, fixed leading lane (never flexes/squeezes like the
+                  // real circle columns) so the pinned self card reads as a
+                  // distinct, anchored slot rather than an equal-width ring column.
+                  flex: '0 0 auto',
+                  width: 244,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  borderRadius: 16,
+                  outline: isOverYou ? `2px dashed ${c.accent}` : '2px dashed transparent',
+                  outlineOffset: 2,
+                  opacity: dimmedYou ? 0.55 : 1,
+                  transition: 'outline-color 120ms ease, opacity 140ms ease',
+                }}>
+                <YouColumnSection
+                  colors={c}
+                  isDark={isDark}
+                  person={selfPerson ?? null}
+                  displayName={displayName}
+                  onOpen={onOpen}
+                  onOpenSetup={onOpenSelfSetup}
+                  grouped={false}
+                  onSplit={() => handleSplitColumn(SELF_COLUMN_KEY)}
+                  onGroupDragStart={() => handleGroupDragStart(SELF_COLUMN_KEY)}
+                  onGroupDragEnd={handleGroupDragEnd}
+                />
+              </div>
+            );
+          }
           // A slot is a valid group DROP target while a header from a DIFFERENT
           // slot is being dragged.
           const isGroupTarget = groupDragKey != null && !slot.includes(groupDragKey);
@@ -1109,6 +1202,27 @@ export function CirclesBoard({
                 transition: 'outline-color 120ms ease, opacity 140ms ease',
               }}>
               {slot.map((key) => {
+                // The DOCKED "You" column renders as the first (pinned-top)
+                // section of its shared slot — its own header (with grip + Split
+                // kebab) and pinned self card. It is NEVER a real circle, so it
+                // skips the circle-section rendering below entirely.
+                if (key === SELF_COLUMN_KEY) {
+                  return (
+                    <YouColumnSection
+                      key={key}
+                      colors={c}
+                      isDark={isDark}
+                      person={selfPerson ?? null}
+                      displayName={displayName}
+                      onOpen={onOpen}
+                      onOpenSetup={onOpenSelfSetup}
+                      grouped={grouped}
+                      onSplit={() => handleSplitColumn(SELF_COLUMN_KEY)}
+                      onGroupDragStart={() => handleGroupDragStart(SELF_COLUMN_KEY)}
+                      onGroupDragEnd={handleGroupDragEnd}
+                    />
+                  );
+                }
                 const view = circleColors[key];
                 const label = view?.label ?? key;
                 const color = view?.color ?? c.faint;
@@ -2064,12 +2178,15 @@ function ResultsCaption({ colors: c, text }: { colors: CirclesBoardProps['colors
 }
 
 /**
- * The FIXED, leading "You" column. A synthetic column (never a persisted circle)
- * that always renders leftmost, ahead of the intake inbox and every real ring.
- * It is deliberately inert as a board target: no group grip, no kebab / rhythm /
- * "Message all", and no card-drop handler — so it can never be reordered,
- * grouped, split, or have a person dropped into it (which also matches its
- * exclusion from `moveTargets`). It holds at most ONE card:
+ * The synthetic, never-persisted "You" column section. It is NOT a real circle
+ * (it has the reserved `SELF_COLUMN_KEY` id, is excluded from `order` /
+ * `moveTargets` / `byCircle`, and is never fed into circle merge/sync). By
+ * default it is DOCKED into the Inner ring (stacked on top of it, see the
+ * one-time seed), and the user can SPLIT it back out into its own leading column
+ * with the SAME UX as any grouped circle: the header's group grip (drag it out /
+ * onto another column) and — while docked — the kebab's "Split" control. It is
+ * NEVER a person-card drop target (it isn't a `moveTarget`) and holds at most
+ * ONE card:
  *  - when a self person is designated, their card shows PINNED — it is NOT
  *    `draggable`, so it can't be pulled out into another circle — and tapping it
  *    opens their detail through the SAME `onOpen` (→ `/person/[id]`) every other
@@ -2077,15 +2194,21 @@ function ResultsCaption({ colors: c, text }: { colors: CirclesBoardProps['colors
  *  - otherwise it shows a "Set up your card" affordance that opens the Profile
  *    designate flow (`onOpenSetup`).
  * Fully theme-token driven (surfaces / ink / border / accent), so it follows the
- * active light/dark theme with no hardcoded colors.
+ * active light/dark theme with no hardcoded colors. Rendered EITHER inside a
+ * shared column slot (docked) or wrapped in the standalone `dbc-you-col` lane
+ * (split) — both hand this the same section.
  */
-function YouColumn({
+function YouColumnSection({
   colors: c,
   isDark,
   person,
   displayName,
   onOpen,
   onOpenSetup,
+  grouped,
+  onSplit,
+  onGroupDragStart,
+  onGroupDragEnd,
 }: {
   colors: CirclesBoardProps['colors'];
   isDark: boolean;
@@ -2093,22 +2216,17 @@ function YouColumn({
   displayName: (name: string) => string;
   onOpen: (p: Person) => void;
   onOpenSetup?: () => void;
+  /** True while "You" shares a column slot with a circle → the kebab shows Split. */
+  grouped: boolean;
+  /** Undock "You" back into its own leading column (kebab Split). */
+  onSplit: () => void;
+  /** Begin a header (group) drag of the "You" column — mirrors a circle's grip. */
+  onGroupDragStart: () => void;
+  onGroupDragEnd: () => void;
 }) {
   const photoUri = person ? resolveStoredPhotoUri(person.photoUri) : null;
   const name = person ? displayName(person.name) : '';
   return (
-    <div
-      className="dbc-you-col"
-      style={{
-        // A compact, fixed leading lane (never flexes/squeezes like the real
-        // circle columns) so the pinned self card reads as a distinct, anchored
-        // slot rather than an equal-width ring column.
-        flex: '0 0 auto',
-        width: 244,
-        display: 'flex',
-        flexDirection: 'column',
-        borderRadius: 16,
-      }}>
       <section
         aria-label={`${YOU_COLUMN_LABEL} circle`}
         className="dbc-colsection"
@@ -2131,6 +2249,23 @@ function YouColumn({
             borderBottom: `1px solid ${c.border}`,
           }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            {/* GROUP grip — identical affordance to a circle header, so "You" can
+                be dragged onto a circle to dock, or dragged out to split. */}
+            <button
+              type="button"
+              className="dbc-grip"
+              aria-label={groupHandleLabel(YOU_COLUMN_LABEL)}
+              title="Drag to dock the You column onto a circle (or out to split it)"
+              draggable
+              onDragStart={(e) => {
+                e.dataTransfer.effectAllowed = 'move';
+                e.dataTransfer.setData('text/plain', `group:${SELF_COLUMN_KEY}`);
+                onGroupDragStart();
+              }}
+              onDragEnd={onGroupDragEnd}
+              style={gripStyle(c)}>
+              <span aria-hidden="true">⠿</span>
+            </button>
             <span
               aria-hidden="true"
               style={{ width: 10, height: 10, borderRadius: 5, background: c.accent }}
@@ -2138,6 +2273,16 @@ function YouColumn({
             <span style={{ fontSize: 14, fontWeight: 700, color: c.accent }}>
               {YOU_COLUMN_LABEL}
             </span>
+            {/* Split lives in the kebab only while docked — matching real circles. */}
+            {grouped ? (
+              <CircleHeaderMenu
+                colors={c}
+                label={YOU_COLUMN_LABEL}
+                canSplit
+                pushRight
+                onSplit={onSplit}
+              />
+            ) : null}
           </div>
         </header>
 
@@ -2254,7 +2399,6 @@ function YouColumn({
           )}
         </div>
       </section>
-    </div>
   );
 }
 
@@ -2934,10 +3078,13 @@ function CircleHeaderMenu({
   label: string;
   canSplit: boolean;
   pushRight: boolean;
-  onRename: () => void;
-  onOpenRhythm: () => void;
+  /** Absent → the "Rename" item is not rendered (e.g. the synthetic "You" column). */
+  onRename?: () => void;
+  /** Absent → the "Reach-out frequency" item is not rendered. */
+  onOpenRhythm?: () => void;
   onSplit: () => void;
-  onDelete: () => void;
+  /** Absent → the "Delete" item is not rendered (e.g. the synthetic "You" column). */
+  onDelete?: () => void;
 }) {
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -3050,18 +3197,22 @@ function CircleHeaderMenu({
               padding: 6,
               color: c.ink,
             }}>
-            <MenuItem
-              colors={c}
-              label={`Rename ${label}`}
-              text="Rename"
-              onClick={() => runAndClose(onRename)}
-            />
-            <MenuItem
-              colors={c}
-              label={reachOutFrequencyLabel(label)}
-              text="Reach-out frequency"
-              onClick={() => runAndClose(onOpenRhythm)}
-            />
+            {onRename ? (
+              <MenuItem
+                colors={c}
+                label={`Rename ${label}`}
+                text="Rename"
+                onClick={() => runAndClose(onRename)}
+              />
+            ) : null}
+            {onOpenRhythm ? (
+              <MenuItem
+                colors={c}
+                label={reachOutFrequencyLabel(label)}
+                text="Reach-out frequency"
+                onClick={() => runAndClose(onOpenRhythm)}
+              />
+            ) : null}
             {canSplit ? (
               <MenuItem
                 colors={c}
@@ -3070,14 +3221,18 @@ function CircleHeaderMenu({
                 onClick={() => runAndClose(onSplit)}
               />
             ) : null}
-            <div style={{ height: 1, background: c.border, margin: '6px 4px' }} />
-            <MenuItem
-              colors={c}
-              label={`Delete ${label}`}
-              text="Delete"
-              danger
-              onClick={() => runAndClose(onDelete)}
-            />
+            {onDelete ? (
+              <>
+                <div style={{ height: 1, background: c.border, margin: '6px 4px' }} />
+                <MenuItem
+                  colors={c}
+                  label={`Delete ${label}`}
+                  text="Delete"
+                  danger
+                  onClick={() => runAndClose(onDelete)}
+                />
+              </>
+            ) : null}
           </div>
         </>
       ) : null}

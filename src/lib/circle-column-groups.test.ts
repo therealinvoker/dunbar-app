@@ -4,12 +4,16 @@ import type { CircleKey } from '@/constants/theme';
 import {
   COLUMN_GROUPS_STORAGE_KEY,
   computeColumnSlots,
+  DEFAULT_YOU_DOCK_KEY,
+  defaultYouDockGroups,
   groupColumns,
   normalizeColumnGroups,
   parseColumnGroups,
   sanitizeColumnGroups,
+  SELF_COLUMN_KEY,
   serializeColumnGroups,
   splitColumn,
+  YOU_DOCK_INIT_STORAGE_KEY,
 } from './circle-column-groups';
 
 const k = (...keys: string[]): CircleKey[] => keys as CircleKey[];
@@ -138,6 +142,75 @@ describe('circle-column-groups', () => {
 
       // Only 'inner' is visible from that group → it degrades to a plain column.
       expect(slots).toEqual([k('inner'), k('close')]);
+    });
+  });
+
+  // The reserved "You" column (SELF_COLUMN_KEY) participates in the same grouping
+  // model as any circle, with two extra guarantees: it always renders FIRST
+  // within its slot (pinned top), and a one-time default seed docks it into Inner.
+  describe('"You" column (SELF_COLUMN_KEY) docking', () => {
+    it('should expose the reserved self key, default dock key, and init marker as stable constants', () => {
+      expect(SELF_COLUMN_KEY).toBe('you');
+      expect(DEFAULT_YOU_DOCK_KEY).toBe('inner');
+      expect(YOU_DOCK_INIT_STORAGE_KEY).toBe('dunbar.circles.youDockInitialized');
+    });
+
+    it('should seed a {You + Inner} default group when Inner exists (You pinned first)', () => {
+      const seeded = defaultYouDockGroups(k('new', 'inner', 'close', 'network'));
+
+      expect(seeded).toEqual([[SELF_COLUMN_KEY, 'inner']]);
+    });
+
+    it('should seed NOTHING (You stays standalone) when there is no Inner circle to dock into', () => {
+      const seeded = defaultYouDockGroups(k('close', 'friends', 'network'));
+
+      expect(seeded).toEqual([]);
+    });
+
+    it('should render the You column standalone (leading) when it is not grouped', () => {
+      const slots = computeColumnSlots(k(SELF_COLUMN_KEY, 'inner', 'close'), []);
+
+      expect(slots).toEqual([k(SELF_COLUMN_KEY), k('inner'), k('close')]);
+    });
+
+    it('should dock You into Inner as a single LEADING slot with You pinned on top', () => {
+      const slots = computeColumnSlots(
+        k(SELF_COLUMN_KEY, 'new', 'inner', 'close', 'network'),
+        [k(SELF_COLUMN_KEY, 'inner')],
+      );
+
+      // The You+Inner slot leads (You's position), You pinned first, and neither
+      // 'new' nor the other rings are disturbed.
+      expect(slots).toEqual([k(SELF_COLUMN_KEY, 'inner'), k('new'), k('close'), k('network')]);
+    });
+
+    it('should pin You FIRST even when it was stored last in the group', () => {
+      const slots = computeColumnSlots(k(SELF_COLUMN_KEY, 'inner'), [k('inner', SELF_COLUMN_KEY)]);
+
+      expect(slots).toEqual([k(SELF_COLUMN_KEY, 'inner')]);
+    });
+
+    it('should keep You pinned first even when the group later gains more columns', () => {
+      const slots = computeColumnSlots(
+        k(SELF_COLUMN_KEY, 'inner', 'close'),
+        [k('inner', 'close', SELF_COLUMN_KEY)],
+      );
+
+      expect(slots).toEqual([k(SELF_COLUMN_KEY, 'inner', 'close')]);
+    });
+
+    it('should group and split You like any other column (split dissolves a now-single group)', () => {
+      const grouped = groupColumns([], SELF_COLUMN_KEY, 'inner');
+      expect(grouped).toEqual([k('inner', SELF_COLUMN_KEY)]);
+
+      const split = splitColumn(grouped, SELF_COLUMN_KEY);
+      expect(split).toEqual([]);
+    });
+
+    it('should undock You from a 3-way group WITHOUT corrupting the remaining pair', () => {
+      const split = splitColumn([k(SELF_COLUMN_KEY, 'inner', 'close')], SELF_COLUMN_KEY);
+
+      expect(split).toEqual([k('inner', 'close')]);
     });
   });
 });
