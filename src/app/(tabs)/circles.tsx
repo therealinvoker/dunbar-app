@@ -43,7 +43,7 @@ import { RhythmPicker } from '@/components/RhythmPicker';
 import { CirclesDiagram } from '@/components/CirclesDiagram';
 import { CirclesWatermark } from '@/components/CirclesWatermark';
 import { SwipeGrabber } from '@/components/SwipeGrabber';
-import { Body, Display, Muted, Title } from '@/components/Text';
+import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
 import {
   BrightDarkColors,
   type CircleKey,
@@ -1417,9 +1417,8 @@ export default function Circles() {
             />
           </View>
 
-          <View style={styles.headerTitleWrap}>
-            <Display style={[styles.headerTitle, { color: activeColor }]}>{activeLabel}</Display>
-          </View>
+          <Eyebrow>Friend</Eyebrow>
+          <Display style={styles.headline}>Circles</Display>
         </View>
       </GestureDetector>
 
@@ -2659,17 +2658,10 @@ const makeStyles = (c: Palette) =>
       left: -BULLSEYE_SIZE / 2,
       bottom: -BULLSEYE_SIZE / 2,
     },
-    // The active circle's title (replaces the old page dots), centered in the
-    // header as a pale circle-tinted pill.
-    headerTitleWrap: {
-      alignItems: 'center',
-      justifyContent: 'center',
-      marginVertical: Spacing.sm,
-    },
-    // No fontSize override — matches the standard Display headline size (30)
-    // used elsewhere; the old 26 read noticeably smaller than other titles.
-    headerTitle: {
-      textAlign: 'center',
+    // Static tab headline (Eyebrow "Friend" + Display "Circles"), matching the
+    // other tabs' header so the title font/size lines up across tabs.
+    headline: {
+      marginTop: 2,
     },
     pagerContainer: {
       flex: 1,
