@@ -1586,6 +1586,18 @@ export async function getRelationships(personId: string): Promise<RelationshipRo
 }
 
 /**
+ * EVERY family/relationship row across all people, oldest first. Read in a SINGLE
+ * query so the friend-search surfaces can fold family names + relationship labels
+ * into the searchable haystack from one memoized load (reactive to DB changes),
+ * rather than a per-person `getRelationships` call per keystroke. Returns [] on a
+ * null DB.
+ */
+export async function getAllRelationships(): Promise<RelationshipRow[]> {
+  if (!db) return [];
+  return db.select().from(schema.relationships).orderBy(schema.relationships.createdAt).all();
+}
+
+/**
  * Add one family/relationship row for a person, FILL-EMPTY-ONLY by default: a row whose
  * (normalizedName, relationship) is already present is NEVER duplicated. The deterministic
  * {@link relationshipId} makes that dedupe stable across devices. Returns the row when it was

@@ -13,6 +13,7 @@ import {
   tokenizeQuery,
 } from '@/lib/messages-bridge';
 import { isPersonOverdue } from '@/lib/rhythm';
+import { personMatchesAllTerms } from '@/utils/person-search';
 
 // The gliding-phase caption is single-sourced from the `CirclesDragDemo.web`
 // sibling (imported from the `.web` file directly, never the index barrel, which
@@ -79,6 +80,7 @@ function metaLabel(p: Person): string {
 export function CirclesBoard({
   order,
   byCircle,
+  familyByPerson,
   counts,
   cadenceDays,
   circleColors,
@@ -435,12 +437,15 @@ export function CirclesBoard({
   }, [byCircle]);
 
   // People whose CONTACT fields match the active query — surfaced in the search OVERLAY alongside the
-  // message hits (contacts first). Token-aware AND: a person matches only when EVERY query term is
-  // found somewhere within the UNION of their name + phone + email (case-insensitive substring). So a
-  // single term still lists a name/phone/email match, "joel surf" won't list a bare Joel (his fields
-  // hold no "surf"), and a multi-term query lists a contact only when all terms land across its fields.
-  // No new IPC/DB call is made (these fields already ride on the board's props). Deduped by id and
-  // walked in the visible circle `order` (closest first) so the list reads closest → most distant.
+  // message hits (contacts first). Token-aware AND via the shared `personMatchesAllTerms` helper: a
+  // person matches only when EVERY query term is found somewhere within the UNION of their searchable
+  // fields (name, phone, email, note, mailing address) PLUS their FAMILY strings (linked/free-text
+  // family names + relationship labels, from `familyByPerson`) — so searching a kid's name or "sister"
+  // surfaces the friend. Case-insensitive substring, so a single term still lists a name match, "joel
+  // surf" won't list a bare Joel (no field holds "surf"), and a multi-term query lists a contact only
+  // when all terms land across its fields. No new IPC/DB call per keystroke — the family strings are
+  // loaded once by the screen and passed in. Deduped by id and walked in the visible circle `order`
+  // (closest first) so the list reads closest → most distant.
   const contactMatches = useMemo(() => {
     if (queryTerms.length === 0) return [] as Person[];
     const seen = new Set<string>();
@@ -449,18 +454,14 @@ export function CirclesBoard({
     for (const key of keys) {
       for (const person of byCircle[key] ?? []) {
         if (!person?.id || seen.has(person.id)) continue;
-        const haystack = [person.name, person.phone, person.email]
-          .filter((v): v is string => typeof v === 'string')
-          .join(' ')
-          .toLowerCase();
-        if (queryTerms.every((term) => haystack.includes(term))) {
+        if (personMatchesAllTerms(person, queryTerms, familyByPerson?.get(person.id))) {
           seen.add(person.id);
           matches.push(person);
         }
       }
     }
     return matches;
-  }, [byCircle, order, queryTerms]);
+  }, [byCircle, order, queryTerms, familyByPerson]);
 
   // Run the contact-scoped message CONTENT search whenever the query changes (debounced so we don't
   // scan on every keystroke) — the FIRST page of results. Blank query → clear. Latest-wins guard drops

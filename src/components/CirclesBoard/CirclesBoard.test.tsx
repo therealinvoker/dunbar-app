@@ -1337,6 +1337,42 @@ describe('CirclesBoard (web) — combined search results overlay', () => {
     expect(alanByEmail.length).toBeGreaterThan(0);
   });
 
+  it('should match a contact on a family member name or relationship label via familyByPerson', async () => {
+    const onSearchMessages = jest.fn(async () => ({ available: true, hits: [] }));
+    const tree = renderWeb(
+      makeProps({
+        byCircle: {
+          new: [],
+          inner: [makePerson('a', 'Ada Lovelace', 'inner')],
+          close: [makePerson('b', 'Alan Turing', 'close')],
+          network: [],
+        },
+        counts: { new: 0, inner: 1, close: 1, network: 0 },
+        // Ada's family: a kid "Byron" (Child) — neither string rides on her Person row.
+        familyByPerson: new Map([['a', ['Byron', 'Child']]]),
+        onSearchMessages,
+      }),
+    );
+
+    // Searching the family member's NAME surfaces Ada (and not Alan, who has no such family).
+    typeQuery(tree, 'byron');
+    await flushSearch(tree);
+
+    const adaByFamilyName = byAria(tree, 'Open Ada Lovelace — contact');
+    const alanByFamilyName = byAria(tree, 'Open Alan Turing — contact');
+
+    expect(adaByFamilyName.length).toBeGreaterThan(0);
+    expect(alanByFamilyName).toHaveLength(0);
+
+    // Searching the relationship LABEL likewise surfaces her.
+    typeQuery(tree, 'child');
+    await flushSearch(tree);
+
+    const adaByRelationship = byAria(tree, 'Open Ada Lovelace — contact');
+
+    expect(adaByRelationship.length).toBeGreaterThan(0);
+  });
+
   it('should require EVERY query term to match a contact (token-aware AND — no bare person term)', async () => {
     const onSearchMessages = jest.fn(async () => ({ available: true, hits: [] }));
     const tree = renderWeb(
