@@ -25,6 +25,7 @@ import {
   useLinkedContact,
 } from '@/hooks/use-linked-contact';
 import { useEmailComposer } from '@/hooks/use-email-composer';
+import { setSelfPersonId } from '@/hooks/use-self-person';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { useUserDisplayName } from '@/hooks/use-user-display-name';
 import { usePeople } from '@/hooks/use-dunbar-data';
@@ -217,6 +218,10 @@ export default function Profile() {
   const linkFromPerson = (person: Person) => {
     setSelfPickerOpen(false);
     linkProfileFromPerson(person);
+    // Remember WHICH imported person is the user, so the fixed "You" column on
+    // the desktop circles board can show them and open their `/person/[id]`
+    // detail with the exact same navigation every other profile card uses.
+    setSelfPersonId(person.id);
     const filled = getUserProfile();
     setNameDraft(person.name);
     setPhoneDraft(filled.phone);

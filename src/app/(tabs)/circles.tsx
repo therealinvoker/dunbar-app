@@ -63,6 +63,7 @@ import {
 } from '@/hooks/use-contact-selection';
 import { useAllRelationships, useCadenceDays, usePeople } from '@/hooks/use-dunbar-data';
 import { useDisplayName } from '@/hooks/use-name-order';
+import { useSelfPersonId } from '@/hooks/use-self-person';
 import {
   useCircleColors,
   useCircleMap,
@@ -245,6 +246,17 @@ export default function Circles() {
   const { focus } = useLocalSearchParams<{ focus?: string }>();
   const displayName = useDisplayName();
   const people = usePeople();
+  // The person the user designated as THEMSELVES — the single occupant of the
+  // fixed, leading "You" column on the desktop-web board. Resolved from the SAME
+  // people list the columns are built from (so its card/photo match), or null
+  // when nobody is designated (or the designated row was deleted) → the column
+  // shows its "Set up your card" state instead. Web-only: the native swipe pager
+  // never renders the board, so this is unused there.
+  const selfPersonId = useSelfPersonId();
+  const selfPerson = useMemo(
+    () => (selfPersonId ? (people.find((p) => p.id === selfPersonId) ?? null) : null),
+    [people, selfPersonId],
+  );
   // EVERY family/relationship row across all people, loaded ONCE (reactive to DB
   // changes) so friend-search can fold family names + relationship labels into
   // the match without a per-keystroke / per-person query. Grouped by person id
@@ -1322,6 +1334,13 @@ export default function Circles() {
           // switches + persists exactly as on native.
           sort={circleSort}
           onSelectSortField={selectSortField}
+          // The fixed "You" column's single, pinned occupant + its empty-state
+          // setup affordance. `selfPerson` is filtered out of the real circle
+          // columns by the board so it only appears once (in "You"); tapping it
+          // opens `/person/[id]` through the SAME `onOpen` below. With nobody
+          // designated the column opens the Profile designate flow instead.
+          selfPerson={selfPerson}
+          onOpenSelfSetup={() => router.push('/profile')}
           onMove={onMoveCommit}
           onOpen={onOpen}
           onOpenMessageHit={onOpenMessageHit}

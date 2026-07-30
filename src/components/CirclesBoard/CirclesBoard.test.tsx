@@ -32,6 +32,8 @@ import {
   SAMPLE_TRY_HEADING,
   sampleGlideKeyframes,
   withAlpha,
+  YOU_COLUMN_LABEL,
+  YOU_SETUP_LABEL,
 } from './CirclesBoard.web';
 import type { MessagesSearchResult } from '@/lib/messages-bridge';
 import { deleteCircle, renameCircle } from '@/data/repository';
@@ -2287,5 +2289,172 @@ describe('CirclesBoard (web) — column grouping (visual, web-only)', () => {
     expect(victimKey).toBe('network');
     expect(reassignKey).not.toBe('network');
     expect(reassignKey).not.toBe('new');
+  });
+});
+
+describe('CirclesBoard (web) — fixed leading "You" column', () => {
+  // Every circle column section (real circles AND the synthetic "You" column)
+  // renders as a `dbc-colsection` carrying an `${label} circle` aria-label;
+  // walking them in document order gives their left→right visual order. Scoping
+  // to the section class avoids matching unrelated " circle" labels (e.g. the
+  // global "Add circle" button).
+  const circleSections = (tree: TestRenderer.ReactTestRenderer): string[] =>
+    tree.root
+      .findAll((n) => n.props?.className === 'dbc-colsection')
+      .map((n) => n.props['aria-label'] as string);
+
+  const youColumn = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance | undefined =>
+    tree.root.findAll((n) => n.props?.['aria-label'] === `${YOU_COLUMN_LABEL} circle`)[0];
+
+  it('should render the "You" column as the leading (leftmost) column, ahead of intake + every real circle', () => {
+    const self = makePerson('me', 'Ada Self', 'network');
+    const tree = renderWeb(makeProps({ selfPerson: self }));
+
+    const order = circleSections(tree);
+    const youIndex = order.indexOf(`${YOU_COLUMN_LABEL} circle`);
+    const innerIndex = order.indexOf('Inner circle');
+    const newIndex = order.indexOf('New circle');
+
+    // "You" leads: it sits at index 0, before the intake "New" inbox AND before
+    // the Inner ring (and thus every real circle).
+    expect(youIndex).toBe(0);
+    expect(youIndex).toBeLessThan(newIndex);
+    expect(youIndex).toBeLessThan(innerIndex);
+  });
+
+  it('should NOT be a reorderable/groupable board column (no dbc-col slot, no group grip)', () => {
+    const self = makePerson('me', 'Ada Self', 'network');
+    const tree = renderWeb(makeProps({ selfPerson: self }));
+
+    // It renders in its own fixed lane (`dbc-you-col`), never a real column slot
+    // (`dbc-col`), so the count of reorderable/groupable slots is unchanged (New,
+    // Inner, Close, Network = 4).
+    const realSlots = tree.root.findAll((n) => n.props?.className === 'dbc-col');
+    const youLane = tree.root.findAll((n) => n.props?.className === 'dbc-you-col');
+    // No group drag handle exists inside the You column (it can't be stacked).
+    const youGrip = youColumn(tree)?.findAll(
+      (n) => n.props?.className === 'dbc-grip' || n.props?.['aria-label'] === groupHandleLabel(YOU_COLUMN_LABEL),
+    );
+
+    expect(realSlots).toHaveLength(4);
+    expect(youLane).toHaveLength(1);
+    expect(youGrip).toHaveLength(0);
+  });
+
+  it('should hold exactly ONE profile and open it via the SAME onOpen every other card uses', () => {
+    const onOpen = jest.fn();
+    const self = makePerson('me', 'Ada Self', 'network');
+    const tree = renderWeb(makeProps({ selfPerson: self, onOpen }));
+
+    const you = youColumn(tree)!;
+    const cards = you.findAll(
+      (n) => typeof n.props?.['aria-label'] === 'string' && n.props['aria-label'].startsWith('Open '),
+    );
+    const selfCard = byAria(tree, 'Open Ada Self')[0];
+
+    // Exactly one card lives in the You column: the designated self person, whose
+    // aria-label matches the ordinary card pattern (`Open <name>`).
+    expect(cards).toHaveLength(1);
+
+    act(() => {
+      selfCard.props.onClick();
+    });
+
+    // Tapping fires the SAME `onOpen(person)` the circle cards fire — which the
+    // screen wires to `router.push('/person/[id]')`.
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(onOpen.mock.calls[0][0].id).toBe('me');
+  });
+
+  it('should PIN the self card — it is not draggable and never leaves the column', () => {
+    const self = makePerson('me', 'Ada Self', 'network');
+    const tree = renderWeb(makeProps({ selfPerson: self }));
+
+    const selfCard = byAria(tree, 'Open Ada Self')[0];
+
+    // Unlike a normal BoardCard (draggable === true), the self card has no drag
+    // affordance, so it can never be dragged out into another circle.
+    expect(selfCard.props.draggable).not.toBe(true);
+    expect(selfCard.props.onDragStart).toBeUndefined();
+  });
+
+  it('should NOT accept a person dropped into it (no drop target, never fires onMove)', () => {
+    const onMove = jest.fn();
+    const self = makePerson('me', 'Ada Self', 'network');
+    const tree = renderWeb(makeProps({ selfPerson: self, onMove }));
+
+    const you = youColumn(tree)!;
+    const card = byAria(tree, 'Open Ada Lovelace')[0];
+
+    // The You section wires NO card-drop handler (it isn't a move target), so a
+    // real card drag has nowhere to land here — dragging Ada and "dropping" on
+    // the column can never commit a move.
+    expect(you.props.onDrop).toBeUndefined();
+
+    act(() => {
+      card.props.onDragStart(fakeDragEvent());
+    });
+
+    expect(onMove).not.toHaveBeenCalled();
+  });
+
+  it('should show the self person ONLY in the You column, never duplicated in their real circle', () => {
+    const self = makePerson('me', 'Ada Self', 'network');
+    const tree = renderWeb(
+      makeProps({
+        selfPerson: self,
+        // The self person ALSO appears in the authoritative Network bucket (their
+        // imported row lives there) — the board must fold them out of it.
+        byCircle: {
+          new: [],
+          inner: [makePerson('a', 'Ada Lovelace', 'inner')],
+          close: [],
+          network: [self],
+        },
+        counts: { new: 0, inner: 1, close: 0, network: 1 },
+      }),
+    );
+
+    const you = youColumn(tree)!;
+    const networkSection = byAria(tree, 'Network circle')[0];
+    const selfCards = byAria(tree, 'Open Ada Self');
+    const selfInYou = you.findAll((n) => n.props?.['aria-label'] === 'Open Ada Self');
+    const selfInNetwork = networkSection.findAll((n) => n.props?.['aria-label'] === 'Open Ada Self');
+
+    // The card renders exactly once (in You), never a second time in Network.
+    expect(selfCards).toHaveLength(1);
+    expect(selfInYou).toHaveLength(1);
+    expect(selfInNetwork).toHaveLength(0);
+  });
+
+  it('should show a "Set up your card" affordance (opening the designate flow) when no self person is designated', () => {
+    const onOpenSelfSetup = jest.fn();
+    const tree = renderWeb(makeProps({ selfPerson: null, onOpenSelfSetup }));
+
+    const you = youColumn(tree)!;
+    const setup = byAria(tree, YOU_SETUP_LABEL)[0];
+    const cards = you.findAll(
+      (n) => typeof n.props?.['aria-label'] === 'string' && n.props['aria-label'].startsWith('Open '),
+    );
+
+    // No card without a designated self; instead a setup affordance is shown.
+    expect(cards).toHaveLength(0);
+    expect(setup).toBeDefined();
+
+    act(() => {
+      setup.props.onClick();
+    });
+
+    expect(onOpenSelfSetup).toHaveBeenCalledTimes(1);
+  });
+
+  it('should still render the leading You column (in its setup state) even with no self designated', () => {
+    const tree = renderWeb(makeProps());
+
+    const order = circleSections(tree);
+
+    // The column is FIXED: present and leftmost regardless of whether a self
+    // person is set (default makeProps carries no selfPerson).
+    expect(order[0]).toBe(`${YOU_COLUMN_LABEL} circle`);
   });
 });
