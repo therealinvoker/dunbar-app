@@ -14,6 +14,7 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  type TextStyle,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -51,6 +52,18 @@ const SEARCH_ROW_HEIGHT = 62;
 
 const keyOf = (p: Person) => p.id;
 
+/**
+ * RN Web renders the search `TextInput` as a native `<input>`, which matches
+ * `:focus-visible` even on a mouse click — so the harsh full-width UA outline
+ * would still show. Strip the input's own outline and let the surrounding
+ * container own a subtle, on-brand focus affordance (borderColor) instead.
+ * No-op off web.
+ */
+const webInputNoOutline =
+  Platform.OS === 'web'
+    ? ({ outlineStyle: 'none', outlineWidth: 0 } as unknown as TextStyle)
+    : undefined;
+
 const getRowLayout = (_: ArrayLike<Person> | null | undefined, index: number) => ({
   length: SEARCH_ROW_HEIGHT,
   offset: SEARCH_ROW_HEIGHT * index,
@@ -80,6 +93,9 @@ export function PeoplePicker({
   const people = usePeople();
 
   const [query, setQuery] = useState('');
+  // Drives the search container's on-brand focus affordance (borderColor) so the
+  // input itself needs no UA outline — see `webInputNoOutline`.
+  const [searchFocused, setSearchFocused] = useState(false);
 
   // Defer the heavy filter so each keystroke stays responsive on big lists.
   const deferredQuery = useDeferredValue(query);
@@ -133,18 +149,20 @@ export function PeoplePicker({
       </View>
 
       <View style={styles.searchWrap}>
-        <View style={styles.search}>
+        <View style={[styles.search, searchFocused && styles.searchFocused]}>
           <Text style={styles.searchIcon}>⌕</Text>
           <TextInput
             value={query}
             onChangeText={setQuery}
+            onFocus={() => setSearchFocused(true)}
+            onBlur={() => setSearchFocused(false)}
             placeholder="Search your people"
             placeholderTextColor={styles.searchPlaceholder.color}
             autoCapitalize="none"
             autoCorrect={false}
             returnKeyType="search"
             accessibilityLabel="Search your people"
-            style={styles.searchInput}
+            style={[styles.searchInput, webInputNoOutline]}
           />
           {query.length > 0 ? (
             <Pressable
@@ -277,6 +295,11 @@ const makeStyles = (c: Palette) =>
       borderWidth: 1,
       borderColor: c.borderStrong,
       backgroundColor: c.surface,
+    },
+    // Focused: swap the resting border to the warm accent (borderWidth unchanged,
+    // so nothing shifts) — a clean, on-brand alternative to the UA outline box.
+    searchFocused: {
+      borderColor: c.accent,
     },
     searchIcon: {
       fontSize: 17,

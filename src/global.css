@@ -6,4 +6,25 @@
     ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, Liberation Mono, Courier New, monospace;
   --font-rounded: 'SF Pro Rounded', 'Hiragino Maru Gothic ProN', Meiryo, 'MS PGothic', sans-serif;
   --font-serif: Georgia, 'Times New Roman', serif;
+  /* On-brand keyboard focus ring (warm amber accent), kept subtle. */
+  --focus-ring: rgba(217, 131, 36, 0.9);
+}
+
+/*
+ * App-wide focus policy (web/desktop). Before this, src/global.css only defined
+ * fonts, so every focusable element fell back to the browser's default outline
+ * and each component suppressed it ad-hoc (preventPointerFocus,
+ * :focus:not(:focus-visible) on the kebab, …) — and any NEW focusable element
+ * reintroduced the ring. This makes the policy durable and global:
+ *   - pointer/click focus shows NO ring (matches the ad-hoc suppressions), while
+ *   - keyboard focus (:focus-visible) shows ONE subtle, on-brand amber ring.
+ * A semi-transparent amber reads acceptably over both light and dark surfaces.
+ */
+:focus:not(:focus-visible) {
+  outline: none;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
 }
