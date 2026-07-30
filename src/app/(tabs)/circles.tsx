@@ -95,6 +95,7 @@ import {
 } from '@/lib/circle-member-sort';
 import { CIRCLES_TOUR_FLAG_KEY, shouldRunCirclesTour } from '@/lib/circles-tour';
 import { isSharedCircleRelayConfigured } from '@/lib/config';
+import { applyDragShareActions, decideDragShareActions } from '@/lib/shared-circles/auto-share';
 import type { MessageHit } from '@/lib/messages-bridge';
 import { cadenceDaysLabel, relativeDayLabel } from '@/lib/format';
 import { buildSelfProfilePerson, SELF_PROFILE_PERSON_ID } from '@/lib/self-profile-person';
@@ -614,6 +615,14 @@ export default function Circles() {
   // native / no relay, so the indicator is web-desktop only in practice.
   const sharedByCircle = useSharedCircleIndicators(ORDER);
 
+  // Latest shared-circle map for the drag-drop auto-share side effect, read via a
+  // ref so `onMoveCommit`'s identity never churns as the indicator map reloads
+  // (the memoized board only re-renders when its `onMove` prop changes).
+  const sharedByCircleRef = useRef(sharedByCircle);
+  useEffect(() => {
+    sharedByCircleRef.current = sharedByCircle;
+  }, [sharedByCircle]);
+
   /**
    * Swipe-to-move target order: the visible pages MINUS the intake ("New and
    * Updated") circle, which is an inbox and must never be a move destination.
@@ -915,6 +924,26 @@ export default function Circles() {
       // unchanged.
       const write = setCircleQuiet(id, target);
       bumpVersionSoon();
+      // AUTO-SHARE: after the move actually commits, mirror it into the shared
+      // pool — contribute the contact when it lands in a shared circle, withdraw
+      // it when it leaves one (see decideDragShareActions). Runs on a SEPARATE
+      // chain off `write` so it never alters the returned promise the board
+      // awaits for its optimistic rollback, and only after a successful write so
+      // a rejected move contributes nothing. Best-effort / inert without a db.
+      void Promise.resolve(write).then(
+        () => {
+          const map = sharedByCircleRef.current;
+          const actions = decideDragShareActions({
+            fromKey: from,
+            toKey: target,
+            sharedCircleIdForKey: (key) => map[key]?.sharedCircleId,
+          });
+          if (actions.contribute || actions.withdraw) void applyDragShareActions(actions, id);
+        },
+        () => {
+          // Move failed and rolled back → leave the pool untouched.
+        },
+      );
       return write;
     },
     [settleSV],
