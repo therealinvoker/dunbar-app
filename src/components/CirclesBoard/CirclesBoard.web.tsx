@@ -87,24 +87,31 @@ export const BOARD_TITLE = 'Circles';
 export const SERIF_TITLE_FONT_FAMILY = `${Fonts.serif}, Georgia, 'Times New Roman', serif`;
 
 /**
- * Intrinsic (shrink-to-fit) sizing for the reserved "You" self column/section so
- * it reads as a COMPACT card just big enough for the user's own card — never
- * stretched to a full circle-column width. Applied to both the docked-in-Inner
- * section and the standalone `dbc-you-col` lane. `alignSelf: flex-start` keeps it
- * from stretching to fill its flex parent (the shared slot's height when docked,
- * or the column row's height when standalone), while the width bounds keep it a
- * tidy card (min so a short name still looks like a card; max so a long name
- * ellipsizes instead of ballooning the lane).
+ * Sizing for the reserved "You" self column. The user's own card keeps the SAME
+ * horizontal width as a normal circle column and only collapses VERTICALLY to its
+ * own content height — it must never stretch to the tallest column's height.
+ *
+ * The two mount points put the You surface on different flex axes, so the sizing
+ * is per-context:
+ *   - `lane`    — the standalone `dbc-you-col`, a child of the horizontal column
+ *                 row. Match a circle column horizontally (`flex:'1 1 0'` + the
+ *                 same min width) and collapse vertically via `alignSelf`.
+ *   - `section` — the `dbc-colsection` card (docked atop Inner, or inside the
+ *                 lane), a child of a vertical stack. Fill the column width
+ *                 (`alignSelf:'stretch'`) and take only its content height
+ *                 (`flex:'0 0 auto'`).
  */
-export const YOU_COLUMN_MIN_WIDTH = 200;
-export const YOU_COLUMN_MAX_WIDTH = 260;
-export function youColumnSizingStyle(): CSSProperties {
+export function youColumnSizingStyle(context: 'lane' | 'section'): CSSProperties {
+  if (context === 'lane') {
+    return {
+      flex: '1 1 0',
+      minWidth: SAMPLE_COLUMN_MIN_WIDTH,
+      alignSelf: 'flex-start',
+    };
+  }
   return {
     flex: '0 0 auto',
-    alignSelf: 'flex-start',
-    width: 'fit-content',
-    minWidth: YOU_COLUMN_MIN_WIDTH,
-    maxWidth: YOU_COLUMN_MAX_WIDTH,
+    alignSelf: 'stretch',
   };
 }
 
@@ -1227,11 +1234,10 @@ export function CirclesBoard({
                   handleGroupDrop(SELF_COLUMN_KEY);
                 }}
                 style={{
-                  // A compact leading lane that shrink-wraps to the self card
-                  // (never flexes/squeezes like the real circle columns) so the
-                  // pinned self card reads as a distinct, anchored card rather than
-                  // an equal-width ring column.
-                  ...youColumnSizingStyle(),
+                  // A leading lane the same width as a real circle column, but
+                  // only as tall as the self card (it collapses vertically via
+                  // `alignSelf`, never stretching to the tallest column).
+                  ...youColumnSizingStyle('lane'),
                   display: 'flex',
                   flexDirection: 'column',
                   borderRadius: 16,
@@ -2395,10 +2401,10 @@ function YouColumnSection({
         aria-label={`${YOU_COLUMN_LABEL} circle`}
         className="dbc-colsection"
         style={{
-          // Shrink-wrap to the self card instead of stretching to the shared
-          // slot's height/width — a compact card whether docked atop Inner or
-          // standalone in the `dbc-you-col` lane.
-          ...youColumnSizingStyle(),
+          // Fill the column's width (docked atop Inner, or inside the You lane)
+          // but take only the self card's content height — never stretching to
+          // the shared slot's full height.
+          ...youColumnSizingStyle('section'),
           minHeight: 0,
           display: 'flex',
           flexDirection: 'column',

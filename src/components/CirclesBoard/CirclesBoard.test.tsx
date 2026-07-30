@@ -18,10 +18,9 @@ import {
   circleOptionsLabel,
   groupHandleLabel,
   reachOutFrequencyLabel,
+  SAMPLE_COLUMN_MIN_WIDTH,
   SERIF_TITLE_FONT_FAMILY,
   youColumnSizingStyle,
-  YOU_COLUMN_MAX_WIDTH,
-  YOU_COLUMN_MIN_WIDTH,
   CIRCLES_BOARD_TESTID,
   CIRCLES_COLUMN_SCROLL_TESTID,
   MESSAGES_CLOSE_LABEL,
@@ -2800,24 +2799,27 @@ describe('CirclesBoard desktop header', () => {
   });
 });
 
-describe('youColumnSizingStyle (You column shrink-wrap)', () => {
-  it('should shrink-wrap to its content instead of filling a full column', () => {
-    const style = youColumnSizingStyle();
+describe('youColumnSizingStyle (You column keeps column width, collapses vertically)', () => {
+  it('should keep the standalone lane at a full circle-column width, only collapsing vertically', () => {
+    const style = youColumnSizingStyle('lane');
 
-    expect(style.width).toBe('fit-content');
-    expect(style.flex).toBe('0 0 auto');
-    expect(style.alignSelf).toBe('flex-start');
+    expect(style.flex).toBe('1 1 0');
+    expect(style.minWidth).toBe(SAMPLE_COLUMN_MIN_WIDTH);
+    expect(style.alignSelf).toBe('flex-start'); // content height only, never the tallest column's
+    expect(style.width).toBeUndefined(); // no horizontal shrink-wrap
+    expect(style.maxWidth).toBeUndefined();
   });
 
-  it('should bound the card width so a short name still reads as a card and a long one ellipsizes', () => {
-    const style = youColumnSizingStyle();
+  it('should let the docked section fill the column width and take only its content height', () => {
+    const style = youColumnSizingStyle('section');
 
-    expect(style.minWidth).toBe(YOU_COLUMN_MIN_WIDTH);
-    expect(style.maxWidth).toBe(YOU_COLUMN_MAX_WIDTH);
-    expect(YOU_COLUMN_MIN_WIDTH).toBeLessThan(YOU_COLUMN_MAX_WIDTH);
+    expect(style.flex).toBe('0 0 auto'); // content height, never the slot's full height
+    expect(style.alignSelf).toBe('stretch'); // fill the column width
+    expect(style.width).toBeUndefined(); // no fit-content shrink-wrap
+    expect(style.maxWidth).toBeUndefined();
   });
 
-  it('should size the rendered You section to fit its content, not a full circle column', () => {
+  it('should render the You section filling the column width, not shrink-wrapped', () => {
     const self = makePerson('me', 'Ada Self', 'network');
     const tree = renderWeb(makeProps({ selfPerson: self }));
 
@@ -2827,8 +2829,9 @@ describe('youColumnSizingStyle (You column shrink-wrap)', () => {
         n.props?.className === 'dbc-colsection',
     )[0];
 
-    expect(youSection.props.style.width).toBe('fit-content');
+    expect(youSection.props.style.width).toBeUndefined();
     expect(youSection.props.style.flex).toBe('0 0 auto');
+    expect(youSection.props.style.alignSelf).toBe('stretch');
   });
 });
 
