@@ -3,11 +3,13 @@ import { useState } from 'react';
 import { Alert, Linking } from 'react-native';
 
 import { InputDialog } from '@/components/InputDialog';
-import { addTouchpoint, setContactDetail } from '@/data/repository';
+import { TextClientPicker } from '@/components/TextClientPicker';
+import { addTouchpoint, setContactDetail, setPreferredTextChannel } from '@/data/repository';
 import type { Person } from '@/data/types';
 import { useAssistant } from '@/hooks/use-assistant';
 import { useEmailComposer } from '@/hooks/use-email-composer';
 import { emailOutcomeCountsAsSent } from '@/lib/email-client';
+import { openText, type TextChannel } from '@/lib/text-client';
 
 /** Channels that hand off to a native composer (Messages / dialer / Mail). */
 export type ReachChannel = 'text' | 'call' | 'email';
@@ -56,12 +58,24 @@ export function useReachOut(
   // capture it (works on iOS + Android, unlike Alert.prompt). We remember the
   // requested `mode` so saving resumes to the same path (native vs composer).
   const [prompt, setPrompt] = useState<{ channel: ReachChannel; mode: ReachMode } | null>(null);
+  // Drives the per-friend "Text via …" chooser. `send` is the contextual
+  // first-ask (nothing chosen yet) — on pick we persist AND send to `value`.
+  // `change` is the "switch it later" glyph — on pick we only persist. Null when
+  // the chooser is closed.
+  const [textPicker, setTextPicker] = useState<
+    { mode: 'send'; value: string } | { mode: 'change' } | null
+  >(null);
 
   const logTouchpoint = (channel: ReachChannel) => {
     if (!person) return;
     void addTouchpoint(person.id, channel);
     onSuccess?.(channel);
   };
+
+  // The channel already chosen for this friend, or undefined when unset (which
+  // is what triggers the contextual first-ask). Surfaced so a host can render
+  // the detail-card glyph affordance.
+  const textChannel = person?.preferredTextChannel;
 
   // Text / call hand off via the OS URL scheme. (Email routes through the chosen
   // email app in `openEmail` instead.)
@@ -79,6 +93,50 @@ export function useReachOut(
     }
     const opened = await Linking.openURL(url).then(() => true).catch(() => false);
     if (opened) logTouchpoint(channel);
+  };
+
+  // Send a text through an ALREADY-resolved channel, logging on a real launch.
+  // Messages keeps the native `sms:` hand-off (unchanged); WhatsApp deep-links
+  // through `text-client.openText` with the wa.me fallback baked in.
+  const sendResolvedText = async (channel: TextChannel, value: string) => {
+    if (!person) return;
+    if (channel === 'messages') {
+      await openViaLinking('text', value);
+      return;
+    }
+    const launched = await openText('whatsapp', value);
+    if (launched) logTouchpoint('text');
+    else Alert.alert("WhatsApp isn't available here", 'Try this on a real device.');
+  };
+
+  // Resolve the text channel for a native "Text" tap: send straight through the
+  // remembered channel, or open the one-time chooser when none is set yet.
+  const openTextNative = (value: string) => {
+    if (!person) return;
+    if (textChannel === 'messages' || textChannel === 'whatsapp') {
+      void sendResolvedText(textChannel, value);
+      return;
+    }
+    setTextPicker({ mode: 'send', value });
+  };
+
+  // Reopen the chooser to CHANGE the remembered channel (the detail-card glyph).
+  const changeTextChannel = () => {
+    if (!person) return;
+    setTextPicker({ mode: 'change' });
+  };
+
+  const handleTextChannelPick = (channel: TextChannel) => {
+    if (!person) {
+      setTextPicker(null);
+      return;
+    }
+    const picker = textPicker;
+    setTextPicker(null);
+    void setPreferredTextChannel(person.id, channel);
+    // The contextual first-ask both remembers the pick and sends; the "change"
+    // affordance only persists the new choice.
+    if (picker?.mode === 'send') void sendResolvedText(channel, picker.value);
   };
 
   // Email always goes through the user's chosen email app (the first-run picker
@@ -113,6 +171,12 @@ export function useReachOut(
     }
     if (channel === 'email') {
       void openEmail(value);
+      return;
+    }
+    // A native "Text" tap resolves the per-friend channel (or opens the one-time
+    // chooser); Call keeps the direct `tel:` hand-off.
+    if (channel === 'text') {
+      openTextNative(value);
       return;
     }
     void openViaLinking(channel, value);
@@ -174,8 +238,14 @@ export function useReachOut(
       />
       {assistantDialog}
       {emailClientPicker}
+      <TextClientPicker
+        visible={textPicker !== null}
+        selectedId={textPicker?.mode === 'change' ? textChannel : undefined}
+        onSelect={handleTextChannelPick}
+        onCancel={() => setTextPicker(null)}
+      />
     </>
   );
 
-  return { reachOut, reachOutCompose, dialog };
+  return { reachOut, reachOutCompose, dialog, textChannel, changeTextChannel };
 }

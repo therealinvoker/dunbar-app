@@ -137,6 +137,12 @@ export type Person = {
   noteTone?: 'warm' | 'calm';
   /** user-authored freeform note (imported from the contact card / edited in the detail view) */
   contactNote?: string;
+  /**
+   * The per-friend channel the user chose for the "Text" action — 'messages'
+   * (Apple Messages / SMS) or 'whatsapp'. Undefined when not chosen yet, which
+   * drives the one-time contextual chooser on the first "Text" tap.
+   */
+  preferredTextChannel?: 'messages' | 'whatsapp';
   /** postal/mailing address, when known (net-new, editable on the detail view) */
   mailingAddress?: string;
   /** birthday, when known (month 1-12, day 1-31, year optional) — surfaced + editable on the detail view */

@@ -11,7 +11,7 @@ import { Screen } from '@/components/Screen';
 import { SidePanel } from '@/components/SidePanel';
 import { Body, Eyebrow, Muted, Title } from '@/components/Text';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
-import { addTouchpoint } from '@/data/repository';
+import { addTouchpoint, setPreferredTextChannel } from '@/data/repository';
 import { usePerson } from '@/hooks/use-dunbar-data';
 import { useEmailComposer } from '@/hooks/use-email-composer';
 import { useDisplayName } from '@/hooks/use-name-order';
@@ -24,9 +24,16 @@ import { emailOutcomeCountsAsSent } from '@/lib/email-client';
 import { buildInviteUrl, inviteMessage } from '@/lib/invite';
 import { defaultReachOutMessage } from '@/lib/reach-out-message';
 import { firstParam } from '@/lib/share-intent';
+import { openText, type TextChannel } from '@/lib/text-client';
 
 /** The channels this single-recipient composer can send through. */
 type ComposeChannel = 'text' | 'email';
+
+/** The per-friend text targets, in segmented-toggle order (Messages default). */
+const TEXT_CHANNEL_OPTIONS: { key: TextChannel; label: string }[] = [
+  { key: 'messages', label: 'Messages' },
+  { key: 'whatsapp', label: 'WhatsApp' },
+];
 
 /**
  * A photo chosen for the message, already prepared for the SMS / Mail attachment
@@ -90,6 +97,13 @@ export default function MessagePerson() {
   const [starterVisible, setStarterVisible] = useState(false);
   // Guards against double-taps while the availability probe / composer resolves.
   const [sending, setSending] = useState(false);
+  // The per-friend text target for this send. Seeded from the remembered choice
+  // (defaulting to Messages when unset); switching it here also persists the new
+  // per-friend choice. Only meaningful for the text channel — email ignores it.
+  const [textChannel, setTextChannel] = useState<TextChannel>('messages');
+  useEffect(() => {
+    if (person?.preferredTextChannel) setTextChannel(person.preferredTextChannel);
+  }, [person?.preferredTextChannel]);
 
   // Attach a shared image (iOS share sheet → `/share`) as the compose photo,
   // once on mount. Copy it into the persistent attachment dir so the native
@@ -122,6 +136,14 @@ export default function MessagePerson() {
   const applyStarter = (template: string) => {
     setStarterVisible(false);
     if (person) setMessage(personalizeStarter(template, person.name));
+  };
+
+  // Switching the segmented toggle changes the send target AND persists it as
+  // this friend's per-friend choice, so the detail-card action + a later reopen
+  // agree with what was picked here.
+  const switchTextChannel = (next: TextChannel) => {
+    setTextChannel(next);
+    if (person) void setPreferredTextChannel(person.id, next);
   };
 
   if (!person) {
@@ -189,6 +211,19 @@ export default function MessagePerson() {
 
   const sendText = async () => {
     if (!person.phone) return;
+    // WhatsApp has no in-app compose sheet — hand off to its deep link with the
+    // typed body prefilled (a launched hand-off counts as sent, mirroring the
+    // reach-out path). A pre-attached photo can't ride the deep link, so it's
+    // dropped here; the message text still goes through.
+    if (textChannel === 'whatsapp') {
+      const launched = await openText('whatsapp', person.phone, message);
+      if (launched) finishSent();
+      else {
+        Alert.alert("WhatsApp isn't available here", 'Try this on a real device.');
+        setSending(false);
+      }
+      return;
+    }
     const available = await SMS.isAvailableAsync().catch(() => false);
     // Where the composer isn't available (e.g. the iOS Simulator), degrade
     // gracefully to the sms: URL scheme, mirroring the reach-out hook. The URL
@@ -247,6 +282,32 @@ export default function MessagePerson() {
             </Title>
           </View>
         </View>
+
+        {!isEmail ? (
+          <View style={styles.field}>
+            <Eyebrow style={styles.label}>Send by</Eyebrow>
+            <View style={styles.segments}>
+              {TEXT_CHANNEL_OPTIONS.map((opt) => {
+                const active = textChannel === opt.key;
+                return (
+                  <Pressable
+                    key={opt.key}
+                    onPress={() => switchTextChannel(opt.key)}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: active }}
+                    accessibilityLabel={`Send by ${opt.label}`}
+                    style={[styles.segment, active && styles.segmentActive]}>
+                    <Body
+                      numberOfLines={1}
+                      style={[styles.segmentText, active && styles.segmentTextActive]}>
+                      {opt.label}
+                    </Body>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+        ) : null}
 
         <View style={styles.field}>
           <View style={styles.labelRow}>
@@ -403,6 +464,31 @@ const makeStyles = (c: Palette) =>
       fontSize: 12,
       fontWeight: '600',
       color: c.accent,
+    },
+    segments: {
+      flexDirection: 'row',
+      gap: 6,
+    },
+    segment: {
+      flex: 1,
+      alignItems: 'center',
+      paddingVertical: 9,
+      borderRadius: Radius.sm,
+      borderWidth: 1,
+      borderColor: c.borderStrong,
+      backgroundColor: c.surface,
+    },
+    segmentActive: {
+      backgroundColor: c.accent,
+      borderColor: c.accent,
+    },
+    segmentText: {
+      fontSize: 12.5,
+      fontWeight: '600',
+      color: c.muted,
+    },
+    segmentTextActive: {
+      color: c.white,
     },
     input: {
       borderWidth: 1,

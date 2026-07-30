@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS people (
   anchor_phase_zero INTEGER NOT NULL DEFAULT 0,
   note TEXT,
   note_tone TEXT,
+  preferred_text_channel TEXT,
   contact_note TEXT,
   birthday_month INTEGER,
   birthday_day INTEGER,
