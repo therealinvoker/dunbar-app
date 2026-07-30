@@ -1132,82 +1132,93 @@ export function CirclesBoard({
                       overflow: 'hidden',
                       transition: 'border-color 120ms ease',
                     }}>
-                    {/* Column header — a SINGLE compact row. Leads with a GROUP
-                        drag handle (stack this column onto another — purely visual,
-                        distinct from dragging a person card), then the circle's
-                        color dot + label and (real circles only) the tappable
-                        reach-out RHYTHM text. Right cluster: "Message all" (members
-                        only) and, when this circle SHARES a slot, a "Split" control
-                        to separate it back into its own column. Adding a contact is
-                        a GLOBAL action beside the search box, not per column. The
-                        intake ("New Friends") inbox keeps just the handle + dot +
-                        label. */}
+                    {/* Column header — TWO stacked rows. Row 1 (a single compact
+                        horizontal row, everything vertically centered) leads with a
+                        GROUP drag handle (stack this column onto another — purely
+                        visual, distinct from dragging a person card), then the
+                        circle's color dot + label, and (real circles only) the
+                        kebab (⋮) options menu pinned to the far right. Row 2, BELOW
+                        the name, carries the tappable reach-out RHYTHM text and (when
+                        the circle has members) the "Message all" broadcast. The
+                        kebab's Split control (separate a shared slot back out) and
+                        the global add-contact action are unchanged. The intake
+                        ("New Friends") inbox keeps just the handle + dot + label
+                        (no rhythm, Message all, or kebab), so it renders only Row 1. */}
                     <header
                       style={{
                         display: 'flex',
-                        alignItems: 'center',
-                        gap: 8,
+                        flexDirection: 'column',
+                        gap: 6,
                         padding: '10px 14px',
                         borderBottom: `1px solid ${c.border}`,
                       }}>
-                      <button
-                        type="button"
-                        className="dbc-grip"
-                        aria-label={groupHandleLabel(label)}
-                        title="Drag to stack this circle onto another column"
-                        draggable
-                        onDragStart={(e) => {
-                          e.dataTransfer.effectAllowed = 'move';
-                          // Distinct payload prefix documents intent; the group ref
-                          // (set below) — not this string — routes the drop.
-                          e.dataTransfer.setData('text/plain', `group:${key}`);
-                          handleGroupDragStart(key);
-                        }}
-                        onDragEnd={handleGroupDragEnd}
-                        style={gripStyle(c)}>
-                        <span aria-hidden="true">⠿</span>
-                      </button>
-                      <span
-                        aria-hidden="true"
-                        style={{ width: 10, height: 10, borderRadius: 5, background: color }}
-                      />
-                      <span style={{ fontSize: 14, fontWeight: 700, color }}>{label}</span>
-                      {!isIntake ? (
+                      {/* Row 1 — grip, color dot, circle name, kebab. `alignItems:
+                          center` vertically centers the grabber and the kebab against
+                          the name (no per-control top offset). */}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                         <button
                           type="button"
-                          className="dbc-hdrlink"
-                          aria-label={`Change reach-out rhythm for ${label}`}
-                          onMouseDown={preventPointerFocus}
-                          onClick={() => onOpenRhythm(key)}
-                          style={quietHeaderButtonStyle(c)}>
-                          {days > 0 ? cadenceLabel(days) : 'No Rhythm'}
+                          className="dbc-grip"
+                          aria-label={groupHandleLabel(label)}
+                          title="Drag to stack this circle onto another column"
+                          draggable
+                          onDragStart={(e) => {
+                            e.dataTransfer.effectAllowed = 'move';
+                            // Distinct payload prefix documents intent; the group ref
+                            // (set below) — not this string — routes the drop.
+                            e.dataTransfer.setData('text/plain', `group:${key}`);
+                            handleGroupDragStart(key);
+                          }}
+                          onDragEnd={handleGroupDragEnd}
+                          style={gripStyle(c)}>
+                          <span aria-hidden="true">⠿</span>
                         </button>
-                      ) : null}
-                      {!isIntake && total > 0 ? (
-                        <button
-                          type="button"
-                          className="dbc-hdrlink"
-                          aria-label={`Message everyone in ${label}`}
-                          onMouseDown={preventPointerFocus}
-                          onClick={() => onMessageCircle(key)}
-                          style={{ ...quietHeaderButtonStyle(c), marginLeft: 'auto' }}>
-                          Message all
-                        </button>
-                      ) : null}
-                      {!isIntake ? (
-                        <CircleHeaderMenu
-                          colors={c}
-                          label={label}
-                          canSplit={grouped}
-                          // Pins to the far right only when "Message all" is absent
-                          // (that button already carries `marginLeft: auto`); when
-                          // present the kebab simply trails it at the row's end.
-                          pushRight={total === 0}
-                          onRename={() => setRenameTarget({ key, label })}
-                          onOpenRhythm={() => onOpenRhythm(key)}
-                          onSplit={() => handleSplitColumn(key)}
-                          onDelete={() => setDeleteTarget({ key, label })}
+                        <span
+                          aria-hidden="true"
+                          style={{ width: 10, height: 10, borderRadius: 5, background: color }}
                         />
+                        <span style={{ fontSize: 14, fontWeight: 700, color }}>{label}</span>
+                        {!isIntake ? (
+                          <CircleHeaderMenu
+                            colors={c}
+                            label={label}
+                            canSplit={grouped}
+                            // The kebab is the only trailing control in Row 1, so it
+                            // always pins to the far right (marginLeft: auto).
+                            pushRight
+                            onRename={() => setRenameTarget({ key, label })}
+                            onOpenRhythm={() => onOpenRhythm(key)}
+                            onSplit={() => handleSplitColumn(key)}
+                            onDelete={() => setDeleteTarget({ key, label })}
+                          />
+                        ) : null}
+                      </div>
+                      {/* Row 2 — reach-out RHYTHM + "Message all", BELOW the name.
+                          Real circles only (the intake inbox has neither). Same
+                          handlers/props as before; only their placement moved. */}
+                      {!isIntake ? (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <button
+                            type="button"
+                            className="dbc-hdrlink"
+                            aria-label={`Change reach-out rhythm for ${label}`}
+                            onMouseDown={preventPointerFocus}
+                            onClick={() => onOpenRhythm(key)}
+                            style={quietHeaderButtonStyle(c)}>
+                            {days > 0 ? cadenceLabel(days) : 'No Rhythm'}
+                          </button>
+                          {total > 0 ? (
+                            <button
+                              type="button"
+                              className="dbc-hdrlink"
+                              aria-label={`Message everyone in ${label}`}
+                              onMouseDown={preventPointerFocus}
+                              onClick={() => onMessageCircle(key)}
+                              style={{ ...quietHeaderButtonStyle(c), marginLeft: 'auto' }}>
+                              Message all
+                            </button>
+                          ) : null}
+                        </div>
                       ) : null}
                     </header>
 
@@ -1528,7 +1539,8 @@ function gripStyle(c: CirclesBoardProps['colors']): CSSProperties {
     border: 'none',
     background: 'transparent',
     padding: '2px 3px',
-    margin: '-2px 0',
+    // No vertical margin offset: Row 1's `alignItems: center` handles vertical
+    // alignment, so the grip stays centered against the circle name and kebab.
     borderRadius: 6,
     color: c.faint,
     cursor: 'grab',
@@ -3126,11 +3138,17 @@ const HOVER_CSS = `
 .dbc-menuitem:hover { background: rgba(127,127,127,0.14); }
 .dbc-hdrbtn:hover,
 .dbc-hdrlink:hover { background: rgba(127,127,127,0.14); }
-/* Suppress the focus ring ONLY on the pointer/programmatic path (mouse click, or
-   the focus restored to the ⋮ trigger after a mouse-driven close). A genuine
-   KEYBOARD focus still matches :focus-visible and keeps the default ring, so
-   keyboard a11y is preserved. This covers the header controls (⋮ kebab, rhythm /
-   "Message all" links) and the role="menu" items (roving focus). */
+/* Suppress the focus ring ONLY on the pointer/programmatic path (mouse click, a
+   drag of the group grip, or the focus restored to the kebab trigger after a
+   mouse-driven close). A genuine KEYBOARD focus still matches :focus-visible and
+   keeps the default ring, so keyboard a11y is preserved. This covers EVERY
+   interactive control in the column header: the group drag GRIP (.dbc-grip),
+   the kebab trigger (.dbc-hdrbtn), the rhythm / Message-all links (.dbc-hdrlink),
+   and the role=menu items (.dbc-menuitem, roving focus). The grip is a native
+   draggable handle, so it relies on this CSS alone (no onMouseDown preventDefault,
+   which could interfere with the drag gesture) — the rule still catches the ring
+   left after a click, a drag-end refocus, or a blur. */
+.dbc-grip:focus:not(:focus-visible),
 .dbc-hdrbtn:focus:not(:focus-visible),
 .dbc-hdrlink:focus:not(:focus-visible),
 .dbc-menuitem:focus:not(:focus-visible) { outline: none; }

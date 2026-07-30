@@ -14,6 +14,7 @@ import {
 import {
   CirclesBoard as CirclesBoardWeb,
   circleOptionsLabel,
+  groupHandleLabel,
   reachOutFrequencyLabel,
   CIRCLES_BOARD_TESTID,
   CIRCLES_COLUMN_SCROLL_TESTID,
@@ -582,41 +583,83 @@ describe('CirclesBoard (web)', () => {
     expect(messageAllStyle.borderRadius).not.toBe(999);
   });
 
-  it('should place the rhythm beside the circle name (left) and Message all on the right', () => {
+  it('should stack the rhythm + Message all in a SECOND row below the name row (which keeps grip + name + kebab, vertically centered)', () => {
     const tree = renderWeb(makeProps());
 
+    // The Inner circle's <header> stacks two rows vertically.
     const header = tree.root.find(
       (n) =>
-        Array.isArray(n.props?.children) &&
-        n.props.children.some(
-          (child: { props?: { 'aria-label'?: string } }) =>
-            child?.props?.['aria-label'] === 'Change reach-out rhythm for Inner',
-        ),
+        n.type === 'header' &&
+        n.findAll((d) => d.props?.children === 'Inner').length > 0,
     );
-    const headerChildren = (header.props.children as { props?: Record<string, unknown> }[]).filter(
+    const headerStyle = header.props.style as { flexDirection?: string };
+    const rows = header.children.filter(
+      (c): c is ReactTestInstance => typeof c !== 'string',
+    );
+    const [nameRow, actionRow] = rows;
+
+    const has = (row: ReactTestInstance, label: string): boolean =>
+      row.findAll((n) => n.props?.['aria-label'] === label).length > 0;
+
+    // Header is a column that stacks the two rows.
+    expect(headerStyle.flexDirection).toBe('column');
+
+    // Row 1 (name row): grip + color dot + name + kebab, all vertically centered
+    // — but NOT the rhythm / Message all (those moved to row 2).
+    const nameRowStyle = nameRow.props.style as { alignItems?: string };
+    const nameNodes = nameRow.findAll((n) => n.props?.children === 'Inner');
+
+    expect(nameRowStyle.alignItems).toBe('center');
+    expect(has(nameRow, groupHandleLabel('Inner'))).toBe(true); // grabber/grip
+    expect(has(nameRow, circleOptionsLabel('Inner'))).toBe(true); // kebab ⋮
+    expect(nameNodes.length).toBeGreaterThan(0); // circle name
+    expect(has(nameRow, 'Change reach-out rhythm for Inner')).toBe(false);
+    expect(has(nameRow, 'Message everyone in Inner')).toBe(false);
+
+    // Row 2 (below the name): rhythm first, then Message all.
+    const actionChildren = (actionRow.props.children as { props?: Record<string, unknown> }[]).filter(
       Boolean,
     );
-    const labelIndex = headerChildren.findIndex((child) => child?.props?.children === 'Inner');
-    const rhythmIndex = headerChildren.findIndex(
+    const rhythmIndex = actionChildren.findIndex(
       (child) => child?.props?.['aria-label'] === 'Change reach-out rhythm for Inner',
     );
-    const messageIndex = headerChildren.findIndex(
+    const messageIndex = actionChildren.findIndex(
       (child) => child?.props?.['aria-label'] === 'Message everyone in Inner',
     );
 
+    expect(rhythmIndex).toBeGreaterThanOrEqual(0);
+    expect(messageIndex).toBeGreaterThan(rhythmIndex);
+
+    // The rhythm does not push right; Message all is pinned to the far right of
+    // its row via marginLeft:auto (unchanged handler/style, only relocated).
     const rhythm = byAria(tree, 'Change reach-out rhythm for Inner')[0];
     const messageAll = byAria(tree, 'Message everyone in Inner')[0];
     const rhythmStyle = rhythm.props.style as { marginLeft?: string };
     const messageStyle = messageAll.props.style as { marginLeft?: string };
 
-    // DOM order: dot/label … rhythm sits immediately after the label (left
-    // cluster), Message all comes after it.
-    expect(rhythmIndex).toBe(labelIndex + 1);
-    expect(messageIndex).toBeGreaterThan(rhythmIndex);
-    // The rhythm no longer pushes right; only Message all is pinned to the far
-    // right via marginLeft:auto.
     expect(rhythmStyle.marginLeft).toBeUndefined();
     expect(messageStyle.marginLeft).toBe('auto');
+  });
+
+  it('should suppress the pointer/blur focus ring on the group grip handle too (via the injected :focus:not(:focus-visible) rule)', () => {
+    // The group drag GRIP is a native draggable handle, so — unlike the rhythm /
+    // Message all / kebab controls — it relies on the injected CSS rule alone
+    // (adding an onMouseDown preventDefault could interfere with the drag). Assert
+    // the rule reaches `.dbc-grip` so a click / drag-end / blur never leaves a ring.
+    const tree = renderWeb(makeProps());
+
+    const styleNodes = tree.root.findAll((n) => n.type === 'style');
+    const css = styleNodes
+      .map((s) =>
+        Array.isArray(s.props.children) ? s.props.children.join('') : String(s.props.children ?? ''),
+      )
+      .join('');
+
+    expect(css).toContain('.dbc-grip:focus:not(:focus-visible)');
+    // The previously-covered controls are still in the suppression rule.
+    expect(css).toContain('.dbc-hdrbtn:focus:not(:focus-visible)');
+    expect(css).toContain('.dbc-hdrlink:focus:not(:focus-visible)');
+    expect(css).toContain('.dbc-menuitem:focus:not(:focus-visible)');
   });
 
   it('should NOT render a per-column "+ New contact" button in any circle header', () => {
