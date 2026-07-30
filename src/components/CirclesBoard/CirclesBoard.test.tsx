@@ -28,6 +28,7 @@ import {
   SAMPLE_TRAVEL_FALLBACK,
   SAMPLE_TRY_HEADING,
   sampleGlideKeyframes,
+  UNGROUP_DROP_LABEL,
   withAlpha,
 } from './CirclesBoard.web';
 import type { MessagesSearchResult } from '@/lib/messages-bridge';
@@ -1819,6 +1820,26 @@ describe('CirclesBoard (web) — column grouping (visual, web-only)', () => {
     });
   };
 
+  // The trailing "own column" (un-merge) drop zone — only rendered while a header
+  // drag is in flight.
+  const ungroupZone = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance | undefined =>
+    tree.root.findAll((n) => n.props?.['aria-label'] === UNGROUP_DROP_LABEL)[0];
+
+  // Drag a circle's header grip and drop it OUTSIDE any column, onto the trailing
+  // un-merge zone — the primary un-merge gesture.
+  const dragHeaderOutside = (tree: TestRenderer.ReactTestRenderer, sourceLabel: string): void => {
+    const grip = byAria(tree, `Group ${sourceLabel} column with another`)[0];
+
+    act(() => {
+      grip.props.onDragStart(fakeDragEvent());
+    });
+    // The zone only exists once the drag has started.
+    const zone = ungroupZone(tree);
+    act(() => {
+      zone?.props.onDrop(fakeDragEvent());
+    });
+  };
+
   it('should stack two circles into one column slot — each keeping its header + people', () => {
     const onMove = jest.fn();
     const tree = renderWeb(makeProps({ onMove }));
@@ -1962,5 +1983,120 @@ describe('CirclesBoard (web) — column grouping (visual, web-only)', () => {
     // A person reassignment is synced data — it must never write the web-only
     // column-grouping key.
     expect(store.has(STORAGE_KEY)).toBe(false);
+  });
+
+  it('should NOT show the un-merge drop zone until a header drag is in progress', () => {
+    const tree = renderWeb(makeProps());
+
+    // No group drag → no trailing un-merge zone in the normal layout.
+    const before = ungroupZone(tree);
+    expect(before).toBeUndefined();
+
+    // Starting a header drag reveals the zone as a drop target.
+    const grip = byAria(tree, 'Group Inner column with another')[0];
+    act(() => {
+      grip.props.onDragStart(fakeDragEvent());
+    });
+    const during = ungroupZone(tree);
+    expect(during).toBeDefined();
+  });
+
+  it('should UN-MERGE a grouped circle when its header is dragged OUT onto the drop zone', () => {
+    const onMove = jest.fn();
+    const tree = renderWeb(makeProps({ onMove }));
+
+    // Group Inner + Close, then drag Inner's header OUT of the shared column.
+    groupInto(tree, 'Inner', 'Close');
+    expect(colWrappers(tree)).toHaveLength(3);
+
+    dragHeaderOutside(tree, 'Inner');
+
+    // Inner splits back into its own standalone column — four slots again, none
+    // holding both circles — purely visual, so no person move fires.
+    expect(colWrappers(tree)).toHaveLength(4);
+    expect(wrapperWith(tree, 'Inner', 'Close')).toBeUndefined();
+    expect(onMove).not.toHaveBeenCalled();
+  });
+
+  it('should persist the un-merge (dragged out) to localStorage', () => {
+    const tree = renderWeb(makeProps());
+
+    groupInto(tree, 'Inner', 'Close');
+    expect(JSON.parse(store.get(STORAGE_KEY) as string)).toHaveLength(1);
+
+    dragHeaderOutside(tree, 'Inner');
+
+    // The grouping is now empty and that empty state is written through — a fresh
+    // mount restores NO grouping (all standalone columns).
+    expect(JSON.parse(store.get(STORAGE_KEY) as string)).toEqual([]);
+    const remounted = renderWeb(makeProps());
+    expect(colWrappers(remounted)).toHaveLength(4);
+    expect(wrapperWith(remounted, 'Inner', 'Close')).toBeUndefined();
+  });
+
+  it('should still RE-GROUP (not un-merge) when a header is dropped onto another column', () => {
+    const tree = renderWeb(makeProps());
+
+    // Dragging Inner's header onto the Network column groups them — the existing
+    // behavior must survive alongside the new drag-out-to-un-merge gesture.
+    groupInto(tree, 'Inner', 'Network');
+
+    expect(wrapperWith(tree, 'Inner', 'Network')).toBeDefined();
+    expect(colWrappers(tree)).toHaveLength(3);
+  });
+
+  it('should un-merge only the dragged circle from a 3-circle stack, leaving the rest grouped', () => {
+    const tree = renderWeb(makeProps());
+
+    // Build a 3-circle stack: Inner + Close + Network.
+    groupInto(tree, 'Close', 'Inner');
+    groupInto(tree, 'Network', 'Inner');
+    expect(wrapperWith(tree, 'Inner', 'Close', 'Network')).toBeDefined();
+
+    // Drag Close's header out — Close leaves, Inner + Network stay stacked.
+    dragHeaderOutside(tree, 'Close');
+
+    const stillGrouped = wrapperWith(tree, 'Inner', 'Network');
+    expect(stillGrouped).toBeDefined();
+    expect(wrapperWith(tree, 'Inner', 'Close')).toBeUndefined();
+  });
+
+  it('should un-merge via the row-background fallback when dropped outside any slot', () => {
+    const tree = renderWeb(makeProps());
+
+    groupInto(tree, 'Inner', 'Close');
+    expect(colWrappers(tree)).toHaveLength(3);
+
+    // Simulate a drop on the empty row background (not on a slot): the scroll row
+    // itself handles it as an un-merge.
+    const grip = byAria(tree, 'Group Inner column with another')[0];
+    const scrollRow = tree.root.findAll(
+      (n) => n.props?.['data-testid'] === CIRCLES_COLUMN_SCROLL_TESTID,
+    )[0];
+
+    act(() => {
+      grip.props.onDragStart(fakeDragEvent());
+    });
+    act(() => {
+      scrollRow.props.onDrop(fakeDragEvent());
+    });
+
+    expect(colWrappers(tree)).toHaveLength(4);
+    expect(wrapperWith(tree, 'Inner', 'Close')).toBeUndefined();
+  });
+
+  it('should keep the header Split/Unmerge button working on a grouped section', () => {
+    const tree = renderWeb(makeProps());
+
+    groupInto(tree, 'Inner', 'Close');
+    const splitBtn = byAria(tree, 'Split Inner into its own column')[0];
+    expect(splitBtn).toBeDefined();
+
+    act(() => {
+      splitBtn.props.onClick(fakeDragEvent());
+    });
+
+    expect(colWrappers(tree)).toHaveLength(4);
+    expect(wrapperWith(tree, 'Inner', 'Close')).toBeUndefined();
   });
 });

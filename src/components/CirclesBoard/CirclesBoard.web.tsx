@@ -63,6 +63,14 @@ export const groupHandleLabel = (label: string): string => `Group ${label} colum
 export const splitColumnLabel = (label: string): string => `Split ${label} into its own column`;
 
 /**
+ * Accessible label + test/query hook for the "own column" drop zone — the
+ * trailing area (and empty board space) OUTSIDE any column. Dropping a grouped
+ * circle's header here un-merges it back into its own standalone column; the
+ * gesture is the primary, discoverable counterpart to the header Split button.
+ */
+export const UNGROUP_DROP_LABEL = 'Drop here to move a circle into its own column';
+
+/**
  * Synthetic drag id for the empty-board SAMPLE card. It is deliberately NOT a
  * real person id — the `sample` flag on the in-flight `DragInfo` is what routes
  * its drop to a purely-visual, NON-persistent settle (never `onMove`).
@@ -258,6 +266,9 @@ export function CirclesBoard({
   // The lead key of the slot currently hovered during a header drag — drives the
   // group drop-target highlight (distinct from the card-drop `overKey`).
   const [groupOverKey, setGroupOverKey] = useState<CircleKey | null>(null);
+  // True while a dragged header hovers the "own column" (un-merge) drop zone —
+  // the trailing zone / empty board area OUTSIDE any column — so it can highlight.
+  const [overUngroupZone, setOverUngroupZone] = useState(false);
 
   const targetSet = useMemo(() => new Set(moveTargets), [moveTargets]);
   // A drop is allowed iff the destination is a real move target (never the intake
@@ -752,26 +763,56 @@ export function CirclesBoard({
     groupDraggingRef.current = null;
     setGroupDragKey(null);
     setGroupOverKey(null);
+    setOverUngroupZone(false);
   }, []);
 
   // Drop a dragged header onto a column slot → group them. No-op when dropping a
-  // header onto its own slot (source already shares that slot).
+  // header onto its own slot (source already shares that slot). Fires BEFORE the
+  // row-level "outside" handler (target before bubbling ancestor) and clears the
+  // group ref, so a drop landing on a real column never also triggers un-merge.
   const handleGroupDrop = useCallback(
     (targetKey: CircleKey) => {
       const source = groupDraggingRef.current;
       groupDraggingRef.current = null;
       setGroupDragKey(null);
       setGroupOverKey(null);
+      setOverUngroupZone(false);
       if (!source || source === targetKey) return;
       handleGroupColumns(source, targetKey);
     },
     [handleGroupColumns],
   );
 
+  // Drop a dragged header OUTSIDE any column (the trailing "own column" zone or
+  // the empty board area) → un-merge it back into its own standalone column via
+  // the same `splitColumn` the header's Split button uses. Reads + clears the
+  // group ref first, so if this also fires via bubbling after a slot regroup it
+  // is a harmless no-op (the ref is already null). Splitting a circle that isn't
+  // grouped is itself a no-op, so an accidental "outside" drop is always safe.
+  const handleGroupDropOutside = useCallback(() => {
+    const source = groupDraggingRef.current;
+    groupDraggingRef.current = null;
+    setGroupDragKey(null);
+    setGroupOverKey(null);
+    setOverUngroupZone(false);
+    if (!source) return;
+    handleSplitColumn(source);
+  }, [handleSplitColumn]);
+
   // The visible column SLOTS: each is one circle (its own column) or a grouped
   // set sharing one slot. Derived purely from the parent `order` + the local
   // grouping — no synced data involved.
   const slots = useMemo(() => computeColumnSlots(order, columnGroups), [order, columnGroups]);
+
+  // Whether the header currently being dragged belongs to a GROUPED slot — i.e.
+  // dropping it "outside" would actually un-merge something. Drives the un-merge
+  // drop zone's copy (un-merge vs. plain "own column") and its appearance.
+  const draggedIsGrouped = useMemo(
+    () =>
+      groupDragKey != null &&
+      slots.some((slot) => slot.length > 1 && slot.includes(groupDragKey)),
+    [groupDragKey, slots],
+  );
 
   // Recompute whether the ‹ / › chevrons can page further. A 1px slack absorbs
   // sub-pixel rounding at the extremes. No-ops without a real element (the
@@ -937,6 +978,22 @@ export function CirclesBoard({
           data-testid={CIRCLES_COLUMN_SCROLL_TESTID}
           ref={scrollRowRef}
           onScroll={updateNavState}
+          // Row-background fallback for the un-merge gesture: a header (group)
+          // drag dropped on the EMPTY row area (gaps / padding / trailing space),
+          // i.e. not on a column slot, splits the dragged circle into its own
+          // column. Only reacts to a header drag (`groupDraggingRef`), so
+          // person-card drags are untouched; a slot drop fires first and clears
+          // the ref, making this a no-op when a real column handled the drop.
+          onDragOver={(e) => {
+            if (groupDraggingRef.current == null) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'move';
+          }}
+          onDrop={(e) => {
+            if (groupDraggingRef.current == null) return;
+            e.preventDefault();
+            handleGroupDropOutside();
+          }}
           style={{
             flex: 1,
             display: 'flex',
@@ -1129,19 +1186,21 @@ export function CirclesBoard({
                       {grouped ? (
                         <button
                           type="button"
-                          className="dbc-hdrlink"
+                          className="dbc-hdrbtn"
                           aria-label={splitColumnLabel(label)}
-                          title="Split into its own column"
+                          title="Un-merge this circle into its own column (or drag its header out)"
                           onMouseDown={preventPointerFocus}
                           onClick={() => handleSplitColumn(key)}
+                          // A visible bordered chip (not a quiet muted link) so the
+                          // un-merge control is easy to find on a grouped header.
                           // Pins to the far right only when "Message all" is absent
                           // (an empty grouped circle); otherwise sits just after it.
                           style={
                             !isIntake && total > 0
-                              ? quietHeaderButtonStyle(c)
-                              : { ...quietHeaderButtonStyle(c), marginLeft: 'auto' }
+                              ? splitButtonStyle(c)
+                              : { ...splitButtonStyle(c), marginLeft: 'auto' }
                           }>
-                          Split
+                          ⤝ Unmerge
                         </button>
                       ) : null}
                     </header>
@@ -1207,6 +1266,55 @@ export function CirclesBoard({
             </div>
           );
           })}
+
+          {/* Trailing "own column" (un-merge) drop zone. Rendered ONLY during a
+              header (group) drag so the normal layout is unchanged; it appears as
+              a dashed target after the last column. Dropping a grouped circle's
+              header here un-merges it into its own standalone column — the primary,
+              discoverable counterpart to the header Split button. Guarded on the
+              group ref, so person-card drags never see it. */}
+          {groupDragKey != null ? (
+            <div
+              aria-label={UNGROUP_DROP_LABEL}
+              className="dbc-ungroupzone"
+              onDragOver={(e) => {
+                if (groupDraggingRef.current == null) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'move';
+                if (!overUngroupZone) setOverUngroupZone(true);
+              }}
+              onDragLeave={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                  setOverUngroupZone(false);
+                }
+              }}
+              onDrop={(e) => {
+                if (groupDraggingRef.current == null) return;
+                e.preventDefault();
+                handleGroupDropOutside();
+              }}
+              style={{
+                flex: '0 0 200px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                textAlign: 'center',
+                padding: '0 16px',
+                borderRadius: 16,
+                border: `2px dashed ${overUngroupZone ? c.accent : c.borderStrong}`,
+                background: overUngroupZone ? c.accentWash : 'transparent',
+                color: overUngroupZone ? c.accent : c.muted,
+                fontSize: 13,
+                fontWeight: 600,
+                transition: 'border-color 120ms ease, background 120ms ease, color 120ms ease',
+              }}>
+              <span>
+                {draggedIsGrouped
+                  ? 'Drop here to un-merge into its own column'
+                  : 'Drop here for its own column'}
+              </span>
+            </div>
+          ) : null}
         </div>
 
         {/* Edge chevrons that page the columns one circle at a time. Pinned to the
@@ -1432,6 +1540,25 @@ function gripStyle(c: CirclesBoardProps['colors']): CSSProperties {
     cursor: 'grab',
     fontSize: 13,
     lineHeight: 1,
+  };
+}
+
+/**
+ * Styling for a grouped section header's "Unmerge" control — a VISIBLE bordered
+ * accent chip (not a quiet muted link) so the un-merge action is easy to spot on
+ * a stacked column. It's the explicit counterpart to the drag-header-out gesture.
+ */
+function splitButtonStyle(c: CirclesBoardProps['colors']): CSSProperties {
+  return {
+    border: `1px solid ${c.accent}`,
+    background: c.accentWash,
+    padding: '2px 8px',
+    borderRadius: 999,
+    fontSize: 11.5,
+    fontWeight: 700,
+    color: c.accent,
+    cursor: 'pointer',
+    whiteSpace: 'nowrap',
   };
 }
 
