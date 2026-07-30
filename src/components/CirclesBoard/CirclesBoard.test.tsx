@@ -12,10 +12,16 @@ import {
   CIRCLES_DRAG_DEMO_CAPTION,
 } from '../CirclesDragDemo/CirclesDragDemo.web';
 import {
+  BOARD_EYEBROW,
+  BOARD_TITLE,
   CirclesBoard as CirclesBoardWeb,
   circleOptionsLabel,
   groupHandleLabel,
   reachOutFrequencyLabel,
+  SERIF_TITLE_FONT_FAMILY,
+  youColumnSizingStyle,
+  YOU_COLUMN_MAX_WIDTH,
+  YOU_COLUMN_MIN_WIDTH,
   CIRCLES_BOARD_TESTID,
   CIRCLES_COLUMN_SCROLL_TESTID,
   MESSAGES_CLOSE_LABEL,
@@ -2767,5 +2773,88 @@ describe('CirclesBoard shared-circle indicator', () => {
     });
 
     expect(onOpenSharedCircle).toHaveBeenCalledWith('sc-1');
+  });
+});
+
+describe('CirclesBoard desktop header', () => {
+  it('should render an Eyebrow "Friend" kicker above the title', () => {
+    const tree = renderWeb(makeProps());
+
+    const eyebrow = byText(tree, BOARD_EYEBROW);
+
+    expect(eyebrow.length).toBeGreaterThan(0);
+  });
+
+  it('should render the "Circles" title in the app serif family (matching Display/Today)', () => {
+    const tree = renderWeb(makeProps());
+
+    const title = tree.root.findAll((n) => n.type === 'h1' && n.props?.children === BOARD_TITLE);
+
+    expect(title).toHaveLength(1);
+    expect(title[0].props.style.fontFamily).toBe(SERIF_TITLE_FONT_FAMILY);
+  });
+
+  it('should point the title family at the Newsreader serif with a serif fallback', () => {
+    expect(SERIF_TITLE_FONT_FAMILY).toContain('Newsreader');
+    expect(SERIF_TITLE_FONT_FAMILY).toContain('serif');
+  });
+});
+
+describe('youColumnSizingStyle (You column shrink-wrap)', () => {
+  it('should shrink-wrap to its content instead of filling a full column', () => {
+    const style = youColumnSizingStyle();
+
+    expect(style.width).toBe('fit-content');
+    expect(style.flex).toBe('0 0 auto');
+    expect(style.alignSelf).toBe('flex-start');
+  });
+
+  it('should bound the card width so a short name still reads as a card and a long one ellipsizes', () => {
+    const style = youColumnSizingStyle();
+
+    expect(style.minWidth).toBe(YOU_COLUMN_MIN_WIDTH);
+    expect(style.maxWidth).toBe(YOU_COLUMN_MAX_WIDTH);
+    expect(YOU_COLUMN_MIN_WIDTH).toBeLessThan(YOU_COLUMN_MAX_WIDTH);
+  });
+
+  it('should size the rendered You section to fit its content, not a full circle column', () => {
+    const self = makePerson('me', 'Ada Self', 'network');
+    const tree = renderWeb(makeProps({ selfPerson: self }));
+
+    const youSection = tree.root.findAll(
+      (n) =>
+        n.props?.['aria-label'] === `${YOU_COLUMN_LABEL} circle` &&
+        n.props?.className === 'dbc-colsection',
+    )[0];
+
+    expect(youSection.props.style.width).toBe('fit-content');
+    expect(youSection.props.style.flex).toBe('0 0 auto');
+  });
+});
+
+describe('CirclesBoard kebab menu focus', () => {
+  it('should open with a focusable, ring-suppressed container so no menuitem gets a pointer-induced ring', () => {
+    const tree = renderWeb(makeProps());
+
+    act(() => {
+      byAria(tree, circleOptionsLabel('Inner'))[0].props.onClick(fakeDragEvent());
+    });
+
+    const menu = tree.root.findAll((n) => n.props?.role === 'menu')[0];
+
+    expect(menu.props.tabIndex).toBe(-1);
+    expect(menu.props.style.outline).toBe('none');
+  });
+
+  it('should keep pointer focus off the menu items (they suppress the pointer ring via onMouseDown)', () => {
+    const tree = renderWeb(makeProps());
+
+    act(() => {
+      byAria(tree, circleOptionsLabel('Inner'))[0].props.onClick(fakeDragEvent());
+    });
+
+    const rename = byAria(tree, 'Rename Inner')[0];
+
+    expect(typeof rename.props.onMouseDown).toBe('function');
   });
 });

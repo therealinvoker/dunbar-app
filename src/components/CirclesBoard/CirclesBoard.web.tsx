@@ -10,6 +10,7 @@ import {
 } from 'react';
 
 import { BellIcon } from '@/components/BellIcon';
+import { Fonts } from '@/constants/theme';
 import type { CircleKey } from '@/constants/theme';
 import { deleteCircle, renameCircle } from '@/data/repository';
 import type { Person } from '@/data/types';
@@ -67,6 +68,45 @@ export const YOU_COLUMN_LABEL = 'You';
 
 /** Accessible label for the "You" column's empty setup affordance (test/query hook). */
 export const YOU_SETUP_LABEL = 'Set up your card';
+
+/**
+ * The desktop board's page header text — an Eyebrow "Friend" kicker over a serif
+ * "Circles" title, matching the NATIVE Circles header (`circles.tsx`) and the
+ * app's other page titles (Today etc.). Separate from the native header because
+ * the desktop board renders its own chrome.
+ */
+export const BOARD_EYEBROW = 'Friend';
+export const BOARD_TITLE = 'Circles';
+
+/**
+ * Serif family for the board title. The SAME Newsreader family the app's
+ * `Display` component (and the Today title) uses on web — `Fonts.serif` maps to
+ * the `@font-face` expo-font registers for the loaded Newsreader — with a web
+ * serif fallback (mirrors `--font-serif` in `global.css`) for the pre-load frame.
+ */
+export const SERIF_TITLE_FONT_FAMILY = `${Fonts.serif}, Georgia, 'Times New Roman', serif`;
+
+/**
+ * Intrinsic (shrink-to-fit) sizing for the reserved "You" self column/section so
+ * it reads as a COMPACT card just big enough for the user's own card — never
+ * stretched to a full circle-column width. Applied to both the docked-in-Inner
+ * section and the standalone `dbc-you-col` lane. `alignSelf: flex-start` keeps it
+ * from stretching to fill its flex parent (the shared slot's height when docked,
+ * or the column row's height when standalone), while the width bounds keep it a
+ * tidy card (min so a short name still looks like a card; max so a long name
+ * ellipsizes instead of ballooning the lane).
+ */
+export const YOU_COLUMN_MIN_WIDTH = 200;
+export const YOU_COLUMN_MAX_WIDTH = 260;
+export function youColumnSizingStyle(): CSSProperties {
+  return {
+    flex: '0 0 auto',
+    alignSelf: 'flex-start',
+    width: 'fit-content',
+    minWidth: YOU_COLUMN_MIN_WIDTH,
+    maxWidth: YOU_COLUMN_MAX_WIDTH,
+  };
+}
 
 /**
  * Accessible label for a column header's GROUP drag handle — the affordance that
@@ -995,7 +1035,35 @@ export function CirclesBoard({
       <style>{HOVER_CSS}{isDark ? darkScrollbarCss(c) : ''}</style>
 
       <div style={{ padding: '16px 20px 8px', display: 'flex', alignItems: 'center', gap: 12 }}>
-        <h1 style={{ margin: 0, fontSize: 22, fontWeight: 700 }}>Circles</h1>
+        {/* Page title block — an uppercase tracked Eyebrow "Friend" kicker over a
+            Newsreader serif "Circles" title, mirroring the native Circles header
+            and the app's other page titles. Left-aligned at the header gutter; the
+            search box + action buttons still push to the right (`marginLeft:auto`
+            on the input) so this block only claims its intrinsic width. */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+          <span
+            style={{
+              fontSize: 12,
+              fontWeight: 700,
+              letterSpacing: 0.7,
+              textTransform: 'uppercase',
+              color: c.faint,
+            }}>
+            {BOARD_EYEBROW}
+          </span>
+          <h1
+            style={{
+              margin: 0,
+              fontFamily: SERIF_TITLE_FONT_FAMILY,
+              fontSize: 30,
+              lineHeight: '36px',
+              letterSpacing: -0.3,
+              fontWeight: 500,
+              color: c.ink,
+            }}>
+            {BOARD_TITLE}
+          </h1>
+        </div>
         <input
           value={query}
           onChange={(e) => {
@@ -1159,11 +1227,11 @@ export function CirclesBoard({
                   handleGroupDrop(SELF_COLUMN_KEY);
                 }}
                 style={{
-                  // A compact, fixed leading lane (never flexes/squeezes like the
-                  // real circle columns) so the pinned self card reads as a
-                  // distinct, anchored slot rather than an equal-width ring column.
-                  flex: '0 0 auto',
-                  width: 244,
+                  // A compact leading lane that shrink-wraps to the self card
+                  // (never flexes/squeezes like the real circle columns) so the
+                  // pinned self card reads as a distinct, anchored card rather than
+                  // an equal-width ring column.
+                  ...youColumnSizingStyle(),
                   display: 'flex',
                   flexDirection: 'column',
                   borderRadius: 16,
@@ -2327,7 +2395,10 @@ function YouColumnSection({
         aria-label={`${YOU_COLUMN_LABEL} circle`}
         className="dbc-colsection"
         style={{
-          flex: '1 1 0',
+          // Shrink-wrap to the self card instead of stretching to the shared
+          // slot's height/width — a compact card whether docked atop Inner or
+          // standalone in the `dbc-you-col` lane.
+          ...youColumnSizingStyle(),
           minHeight: 0,
           display: 'flex',
           flexDirection: 'column',
@@ -3192,9 +3263,20 @@ function CircleHeaderMenu({
   const [anchor, setAnchor] = useState<{ x: number; y: number } | null>(null);
   const open = anchor != null;
 
+  // Close and RESTORE focus to the trigger — used for KEYBOARD dismissal (Esc), so
+  // a keyboard user isn't stranded with no focus. The restored focus matches
+  // `:focus-visible` (a legitimate keyboard ring), which is the desired outcome.
   const close = useCallback(() => {
     setAnchor(null);
     buttonRef.current?.focus?.();
+  }, []);
+
+  // Close WITHOUT refocusing the trigger — used for POINTER dismissal (outside
+  // click / right-click). Refocusing on a mouse-driven close is what left the
+  // trigger with a lingering focus ring after blur; a pointer close should leave
+  // nothing focused.
+  const dismiss = useCallback(() => {
+    setAnchor(null);
   }, []);
 
   // Close on Escape while open, and return focus to the trigger.
@@ -3211,11 +3293,16 @@ function CircleHeaderMenu({
     return () => document.removeEventListener('keydown', onKey);
   }, [open, close]);
 
-  // Land keyboard focus on the first item when the menu opens.
+  // On open, move focus to the MENU CONTAINER (not the first item) so a POINTER
+  // open never paints a visible ring on "Rename": programmatic focus of a
+  // menuitem matches Chromium's `:focus-visible` heuristic and the
+  // `.dbc-menuitem:focus:not(:focus-visible)` suppressor can't catch it. The
+  // container carries the roving-focus keydown handler + `tabIndex={-1}` and its
+  // own outline is suppressed, so keyboard users still press ↓ to focus the first
+  // item (which then shows a real `:focus-visible` ring) — a11y is preserved.
   useEffect(() => {
     if (!open) return;
-    const first = menuRef.current?.querySelector?.('[role="menuitem"]') as HTMLElement | null;
-    first?.focus?.();
+    menuRef.current?.focus?.();
   }, [open]);
 
   const openMenu = () => {
@@ -3267,12 +3354,14 @@ function CircleHeaderMenu({
       </button>
       {anchor ? (
         <>
-          {/* Full-screen backdrop: an outside click / right-click dismisses the menu. */}
+          {/* Full-screen backdrop: an outside click / right-click dismisses the menu.
+              Uses `dismiss` (no trigger refocus) so a pointer close leaves no
+              lingering focus ring on the kebab. */}
           <div
-            onClick={close}
+            onClick={dismiss}
             onContextMenu={(e) => {
               e.preventDefault();
-              close();
+              dismiss();
             }}
             style={{ position: 'fixed', inset: 0, zIndex: 999 }}
           />
@@ -3280,6 +3369,10 @@ function CircleHeaderMenu({
             ref={menuRef}
             role="menu"
             aria-label={circleOptionsLabel(label)}
+            // Focusable container (holds focus on open so no menuitem shows a
+            // pointer-induced ring) but never in the Tab order, and its own focus
+            // outline is suppressed since it's a non-interactive wrapper.
+            tabIndex={-1}
             onKeyDown={onMenuKeyDown}
             style={{
               position: 'fixed',
@@ -3295,6 +3388,7 @@ function CircleHeaderMenu({
               boxShadow: '0 10px 28px rgba(0,0,0,0.28)',
               padding: 6,
               color: c.ink,
+              outline: 'none',
             }}>
             {onRename ? (
               <MenuItem
