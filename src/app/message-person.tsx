@@ -84,7 +84,15 @@ export default function MessagePerson() {
   const { composeEmail, picker: emailClientPicker } = useEmailComposer();
 
   // Default to text (matches the Today-card compose, which passes no channel).
-  const channel: ComposeChannel = channelParam === 'email' ? 'email' : 'text';
+  const requestedChannel: ComposeChannel = channelParam === 'email' ? 'email' : 'text';
+  // Email fallback: a text compose opened for a friend with no phone but a
+  // known email (e.g. a social/Messenger import) resolves to email so the sheet
+  // can't dead-end with a permanently disabled Send. Mirrors the reach-out
+  // hook's fallback, and guards on `person` since it may not be loaded yet.
+  const channel: ComposeChannel =
+    requestedChannel === 'text' && person && !person.phone && person.email
+      ? 'email'
+      : requestedChannel;
   const isEmail = channel === 'email';
 
   // Starts empty unless content was shared in: the standard reach-out greeting

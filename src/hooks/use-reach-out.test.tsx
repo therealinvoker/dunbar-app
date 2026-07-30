@@ -264,6 +264,49 @@ describe('useReachOut', () => {
     expect(mockAddTouchpoint).toHaveBeenCalledWith('p1', 'email');
   });
 
+  it('should fall back to email on a text tap for a friend with an email but no phone', async () => {
+    const emailOnly: Person = { ...basePerson, phone: undefined, email: 'jane@example.com' };
+    const { api } = mountHook(emailOnly);
+
+    await act(async () => {
+      api().reachOut('text');
+    });
+
+    expect(mockComposeEmail).toHaveBeenCalledWith({ to: 'jane@example.com' });
+    expect(mockAddTouchpoint).toHaveBeenCalledWith('p1', 'email');
+    expect(mockDialog.props?.visible).toBe(false);
+    expect(mockTextPicker.props?.visible).toBe(false);
+  });
+
+  it('should open the email composer on a text long-press for a friend with an email but no phone', () => {
+    const emailOnly: Person = { ...basePerson, phone: undefined, email: 'jane@example.com' };
+    const { api } = mountHook(emailOnly);
+
+    act(() => {
+      api().reachOutCompose('text');
+    });
+
+    expect(mockPush).toHaveBeenCalledWith({
+      pathname: '/message-person',
+      params: { id: 'p1', channel: 'email' },
+    });
+    expect(mockDialog.props?.visible).toBe(false);
+    expect(mockComposeEmail).not.toHaveBeenCalled();
+  });
+
+  it('should still prompt for a phone on a text tap when the friend has neither phone nor email', () => {
+    const noDetails: Person = { ...basePerson, phone: undefined, email: undefined };
+    const { api } = mountHook(noDetails);
+
+    act(() => {
+      api().reachOut('text');
+    });
+
+    expect(mockDialog.props?.visible).toBe(true);
+    expect(mockDialog.props?.title).toBe('Add phone number');
+    expect(mockComposeEmail).not.toHaveBeenCalled();
+  });
+
   it('should open the channel chooser after adding a missing number from a tap', async () => {
     const { api } = mountHook({ ...basePerson, phone: undefined });
 

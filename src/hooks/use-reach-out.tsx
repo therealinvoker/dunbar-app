@@ -193,6 +193,16 @@ export function useReachOut(
       void openAndLog(channel, existing, mode);
       return;
     }
+    // Email fallback: a "Message" reach-out on a friend with no phone but a
+    // known email (e.g. a social/Messenger import that carries no number)
+    // routes to the email path instead of dead-ending in the "add a phone
+    // number" prompt. We keep the same mode — `native` opens the chosen email
+    // app, `compose` opens the email compose sheet — and log the email
+    // touchpoint on a real launch, exactly like a normal email reach-out.
+    if (channel === 'text' && person.email) {
+      void openAndLog('email', person.email, mode);
+      return;
+    }
     setPrompt({ channel, mode });
   };
 

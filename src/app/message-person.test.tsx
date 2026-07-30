@@ -278,6 +278,35 @@ describe('MessagePerson', () => {
     expect(mockAddTouchpoint).toHaveBeenCalledWith('p1', 'email');
   });
 
+  it('should fall back to the email composer for a text compose on a friend with an email but no phone', async () => {
+    mockPerson = { ...person, phone: undefined };
+
+    const tree = render();
+
+    // The sheet resolves to email mode (Preview email + a subject field) rather
+    // than dead-ending on a phone-less text send.
+    const send = byLabel(tree, 'Preview email');
+    const subject = tree.root.find((n) => n.props.placeholder === 'Optional email subject');
+
+    expect(send).toBeDefined();
+    expect(subject).toBeDefined();
+
+    act(() => {
+      messageInput(tree).props.onChangeText('Hope you are well.');
+    });
+    await act(async () => {
+      send!.props.onPress();
+    });
+
+    expect(mockComposeEmail).toHaveBeenCalledWith({
+      to: 'jane@example.com',
+      subject: undefined,
+      body: 'Hope you are well.',
+      attachments: undefined,
+    });
+    expect(mockAddTouchpoint).toHaveBeenCalledWith('p1', 'email');
+  });
+
   it('should show a not-found fallback when the person is missing', () => {
     mockPerson = undefined;
 
