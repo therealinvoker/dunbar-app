@@ -55,6 +55,13 @@ jest.mock('@/components/SidePanel', () => {
   };
 });
 
+// The per-person "Shared circles" linking section has its own component + hook
+// tests (PersonSharedCircles / usePersonSharedCircles); stub it to an inert null
+// here so this screen suite stays focused and needs no shared-circle/db wiring.
+jest.mock('@/components/PersonSharedCircles', () => ({
+  PersonSharedCircles: () => null,
+}));
+
 // The "Change photo" flow reuses the system image picker + the avatar-storage
 // localizer; both hit native, so stub them. `mock`-prefixed names are allowed
 // inside the hoisted factory.

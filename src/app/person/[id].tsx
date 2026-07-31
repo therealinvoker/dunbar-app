@@ -23,6 +23,7 @@ import { Dialog } from '@/components/Dialog';
 import { FamilyMemberPicker, type FamilyMemberChoice } from '@/components/FamilyMemberPicker';
 import { Grabber } from '@/components/Grabber';
 import { InputDialog } from '@/components/InputDialog';
+import { PersonSharedCircles } from '@/components/PersonSharedCircles';
 import { Pill } from '@/components/Pill';
 import { type CircleKey, Fonts, type Palette, Radius, Spacing } from '@/constants/theme';
 import { RelationshipLabelPicker } from '@/components/RelationshipLabelPicker';
@@ -644,6 +645,12 @@ export default function PersonDetail() {
           </Muted>
         </View>
       ) : null}
+
+      {/* Shared (pooled) circles this friend can be linked to — a per-person
+          affordance to share them with one or MANY shared circles (Case B),
+          independent of their single personal circle. Renders nothing when the
+          device belongs to no shared circles. */}
+      <PersonSharedCircles personId={person.id} personName={displayName(person.name)} />
 
       <Pressable
         onPress={() => startAssistant({ personId: person.id })}
