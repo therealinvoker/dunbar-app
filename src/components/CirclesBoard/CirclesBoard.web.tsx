@@ -711,6 +711,20 @@ export function CirclesBoard({
     [effectiveByCircle, selfId],
   );
 
+  // Flat id→person lookup across every column, so a POOLED card for one of the
+  // local user's OWN contributions (`mine`, keyed by `localContribId` = a local
+  // person id) can resolve that person's avatar from the SAME source the personal
+  // `BoardCard` uses — which demonstrably renders a face on web — instead of
+  // depending on the contribution's stored `photoThumb` (which may be null on
+  // rows contributed before avatars were carried, or from a peer).
+  const peopleById = useMemo(() => {
+    const map = new Map<string, Person>();
+    for (const list of Object.values(byCircle)) {
+      for (const person of list ?? []) map.set(person.id, person);
+    }
+    return map;
+  }, [byCircle]);
+
   const closeMenu = useCallback(() => setMenu(null), []);
 
   // Commit a real (non-sample) DRAG-DROP circle move OPTIMISTICALLY: render the
@@ -1571,6 +1585,16 @@ export function CirclesBoard({
                                   avatarTint={tint}
                                   avatarInk={color}
                                   displayName={displayName}
+                                  // For the local user's OWN card, resolve the avatar
+                                  // from the local person (same as BoardCard); a peer's
+                                  // card has no local person, so it uses the received
+                                  // inline `photoThumb`.
+                                  photoSource={
+                                    contribution.mine
+                                      ? (peopleById.get(contribution.localContribId)?.photoUri ??
+                                        contribution.photoThumb)
+                                      : contribution.photoThumb
+                                  }
                                   dragging={dragId === contribution.id}
                                   onDragStart={(info) => {
                                     draggingRef.current = info;
@@ -2389,6 +2413,7 @@ function PooledCard({
   avatarInk,
   displayName,
   dragging,
+  photoSource,
   onDragStart,
   onDragEnd,
   onOpen,
@@ -2402,6 +2427,11 @@ function PooledCard({
   avatarInk: string;
   displayName: (name: string) => string;
   dragging: boolean;
+  // The best avatar SOURCE for this card, chosen by the parent: the LOCAL
+  // person's photo for the user's own (`mine`) contributions, or the received
+  // inline `photoThumb` for a peer's. Resolved below through the same
+  // `resolveStoredPhotoUri` the personal `BoardCard` uses.
+  photoSource?: string | null;
   onDragStart: (info: DragInfo) => void;
   onDragEnd: () => void;
   onOpen?: () => void;
@@ -2409,11 +2439,12 @@ function PooledCard({
   const name = displayName(contribution.name);
   const meta = contribution.phone || contribution.email || 'Shared contact';
   const draggable = contribution.mine;
-  // Show the real shared face when the contribution carries an inline avatar
-  // (peers' contributions carry one too — see useSharedCircleRosters). Resolved
-  // through the SAME `resolveStoredPhotoUri` the personal `BoardCard` uses, so on
-  // web only a loadable inline `data:` image survives; anything else → initials.
-  const photoUri = resolveStoredPhotoUri(contribution.photoThumb);
+  // Show the real shared face. Resolved through the SAME `resolveStoredPhotoUri`
+  // the personal `BoardCard` uses, so on web only a loadable inline `data:` image
+  // survives; anything else → initials. `mine` cards prefer the local person's
+  // photo (which BoardCard already renders), falling back to the contribution's
+  // stored thumbnail; peers use the received inline thumbnail.
+  const photoUri = resolveStoredPhotoUri(photoSource ?? contribution.photoThumb);
   return (
     <div
       // While dragging OUT (to withdraw), the card emits a subtle smoke wisp —

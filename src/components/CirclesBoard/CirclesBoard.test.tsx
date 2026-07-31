@@ -2384,6 +2384,36 @@ describe('CirclesBoard (web) — pooled shared-circle roster in the column', () 
     expect(img[0].props.src).toBe(thumb);
   });
 
+  it('should render a MINE card’s avatar from the LOCAL person even when the contribution stored no thumbnail', () => {
+    // The real-world regression: a contribution made before avatars were carried
+    // (or one whose file-ref avatar could not be inlined) has photoThumb === null,
+    // yet the local person (in another column, Case B) has a real avatar. The card
+    // must resolve from that local person — the same source BoardCard uses — so
+    // the user's own pooled card shows a face instead of initials.
+    const thumb = 'data:image/jpeg;base64,LOCAL';
+    const tree = renderWeb(
+      makeProps({
+        byCircle: {
+          new: [],
+          // Vera lives in her personal `inner` ring AND is pooled into sc-1 (close).
+          inner: [makePerson('vc1', 'Vera Rubin', 'inner', { photoUri: thumb })],
+          close: [makePerson('b', 'Alan Turing', 'close')],
+          network: [],
+        },
+        sharedByCircle: { close: { sharedCircleId: 'sc-1', withNames: [] } },
+        sharedRosters: {
+          'sc-1': [makePooled('sc-1:me:vc1', 'Vera Rubin', { localContribId: 'vc1', photoThumb: null })],
+        },
+      }),
+    );
+
+    const pooledCard = byAria(tree, 'Open shared contact Vera Rubin')[0];
+    const img = pooledCard.findAll((n) => n.type === 'img');
+
+    expect(img).toHaveLength(1);
+    expect(img[0].props.src).toBe(thumb);
+  });
+
   it('should fall back to initials on a pooled card with no shared avatar', () => {
     const tree = renderWeb(
       makeProps({

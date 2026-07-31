@@ -16,7 +16,7 @@
 
 import { getPerson, getSetting } from '@/data/repository';
 import { getSharedCircleContribution } from '@/data/shared-circles';
-import { shareableAvatarThumb } from '@/lib/avatar-path';
+import { resolveShareableAvatarThumb } from '@/lib/avatar-thumbnail';
 import {
   buildConsentedContribution,
   FULL_CONSENT,
@@ -111,6 +111,11 @@ export async function applyDragShareActions(
       }
       const person = await getPerson(personId);
       if (!person) return result;
+      // Share the avatar so the recipient sees a real face. A peer only ever
+      // receives inline bytes (the DB sync copies no photo FILES), so a
+      // `contact-avatars/…` file ref is encoded to an inline `data:` thumbnail
+      // here; an already-inline thumbnail is shared as-is; web/no-file yields null.
+      const photoThumb = await resolveShareableAvatarThumb(person.photoUri, person.photoFullUri);
       const change = buildConsentedContribution(
         {
           localContribId: personId,
@@ -121,11 +126,7 @@ export async function applyDragShareActions(
           // transient Today status pill); sharing the WHOLE circle shares ALL
           // info, so the note is included.
           note: person.contactNote ?? null,
-          // Share the avatar so the recipient sees a real face. `Person.photoUri`
-          // is already the resolved display source (the inline `data:` thumbnail
-          // when present); `shareableAvatarThumb` keeps ONLY that inline image —
-          // a device-local file path is dropped (it wouldn't load on a peer).
-          photoThumb: shareableAvatarThumb(person.photoUri),
+          photoThumb,
         },
         FULL_CONSENT,
         now,

@@ -22,7 +22,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 import { hasDatabase } from '@/data/db';
 import { getPerson } from '@/data/repository';
 import { getSharedCircleContribution, listSharedCircles } from '@/data/shared-circles';
-import { shareableAvatarThumb } from '@/lib/avatar-path';
+import { resolveShareableAvatarThumb } from '@/lib/avatar-thumbnail';
 import { getVersion, subscribe } from '@/data/store';
 import {
   buildConsentedContribution,
@@ -119,6 +119,13 @@ export function usePersonSharedCircles(personId: string | undefined): PersonShar
             // drag/auto-share path uses (name, phone, email AND the freeform note).
             const person = await getPerson(personId);
             if (person) {
+              // Share the avatar too so the recipient sees a face — same source
+              // and encode-to-inline path the board drag uses (a file ref is
+              // turned into an inline `data:` thumbnail so it loads on a peer).
+              const photoThumb = await resolveShareableAvatarThumb(
+                person.photoUri,
+                person.photoFullUri,
+              );
               const change = buildConsentedContribution(
                 {
                   localContribId: personId,
@@ -126,9 +133,7 @@ export function usePersonSharedCircles(personId: string | undefined): PersonShar
                   phone: person.phone ?? null,
                   email: person.email ?? null,
                   note: person.contactNote ?? null,
-                  // Share the avatar too (inline thumbnail only) so the recipient
-                  // sees a face — same source the board drag path uses.
-                  photoThumb: shareableAvatarThumb(person.photoUri),
+                  photoThumb,
                 },
                 FULL_CONSENT,
                 Date.now(),

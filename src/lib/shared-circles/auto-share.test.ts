@@ -1,6 +1,7 @@
 /// <reference types="jest" />
 import { getPerson, getSetting } from '@/data/repository';
 import { getSharedCircleContribution } from '@/data/shared-circles';
+import { resolveShareableAvatarThumb } from '@/lib/avatar-thumbnail';
 import {
   saveSharedContribution,
   withdrawSharedContribution,
@@ -21,6 +22,11 @@ jest.mock('@/data/store', () => ({
 }));
 jest.mock('@/data/repository', () => ({ getPerson: jest.fn(), getSetting: jest.fn() }));
 jest.mock('@/data/shared-circles', () => ({ getSharedCircleContribution: jest.fn() }));
+// The avatar resolver is exercised in avatar-thumbnail.test.ts (inline pass-through
+// + file-ref→inline encode). Here it's mocked so these tests assert the WIRING:
+// auto-share hands it the person's photo uris and puts whatever it returns onto
+// the contribution's `photoThumb`.
+jest.mock('@/lib/avatar-thumbnail', () => ({ resolveShareableAvatarThumb: jest.fn() }));
 jest.mock('@/lib/shared-circles/contributions', () => ({
   ...jest.requireActual('@/lib/shared-circles/contributions'),
   saveSharedContribution: jest.fn(),
@@ -34,6 +40,7 @@ const mockGetContribution = getSharedCircleContribution as jest.Mock;
 const mockSave = saveSharedContribution as jest.Mock;
 const mockWithdraw = withdrawSharedContribution as jest.Mock;
 const mockIdentity = getOrCreateParticipantIdentity as jest.Mock;
+const mockResolveAvatar = resolveShareableAvatarThumb as jest.Mock;
 
 /** A local→shared mapping matching the `shared_circle_for:<key>` settings. */
 const lookup =
@@ -113,11 +120,14 @@ describe('applyDragShareActions', () => {
       phone: '555',
       email: 'a@b.c',
       contactNote: 'met at PyCon',
-      // `Person.photoUri` is the resolved display source — the inline `data:`
-      // thumbnail when the row has one — which is what should be shared.
-      photoUri: 'data:image/jpeg;base64,AAAA',
+      // A `contact-avatars/…` file ref is how most avatars are actually stored —
+      // the resolver turns it into an inline thumbnail (mocked below).
+      photoUri: 'contact-avatars/ada.jpg',
+      photoFullUri: 'contact-avatars/ada.jpg',
     });
     mockGetContribution.mockResolvedValue(null);
+    // Default: the file ref was encoded to a loadable inline thumbnail.
+    mockResolveAvatar.mockResolvedValue('data:image/jpeg;base64,ENCODED');
     // saveSharedContribution reports whether it actually wrote (it bumps the store
     // version on a real write); applyDragShareActions surfaces that as `contributed`.
     mockSave.mockResolvedValue(true);
@@ -139,19 +149,22 @@ describe('applyDragShareActions', () => {
       phone: '555',
       email: 'a@b.c',
       note: 'met at PyCon',
-      // The inline avatar rides along so the recipient sees a real face.
-      photoThumb: 'data:image/jpeg;base64,AAAA',
+      // The resolver's inline avatar rides along so the recipient sees a real face.
+      photoThumb: 'data:image/jpeg;base64,ENCODED',
     });
     expect(res).toEqual({ contributed: true, alreadyLinked: false, withdrawn: false });
   });
 
-  it('should drop a device-local file avatar (only an inline data: image is shareable)', async () => {
-    mockGetPerson.mockResolvedValue({
-      id: 'x',
-      name: 'Ada',
-      // A `contact-avatars/…` file reference resolves to nothing on a peer.
-      photoUri: 'contact-avatars/ada.jpg',
-    });
+  it('should feed the person BOTH photo uris to the avatar resolver (encode source)', async () => {
+    await applyDragShareActions({ contribute: 'sc-1' }, 'x', 1000);
+
+    // A real-world file-ref avatar must reach the resolver so it can rebase+encode
+    // it — passing only the display uri would leave nothing to encode from.
+    expect(mockResolveAvatar).toHaveBeenCalledWith('contact-avatars/ada.jpg', 'contact-avatars/ada.jpg');
+  });
+
+  it('should carry a null avatar (initials fallback) when nothing shareable resolves', async () => {
+    mockResolveAvatar.mockResolvedValue(null);
 
     await applyDragShareActions({ contribute: 'sc-1' }, 'x', 1000);
 
