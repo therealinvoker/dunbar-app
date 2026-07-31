@@ -62,13 +62,10 @@ jest.mock('@/lib/sync-history', () => ({
   recordDeviceSync: (...args: unknown[]) => mockRecordDeviceSync(...args),
 }));
 
-// The post-sync "Keep devices paired?" prompt persists a pairing record. Mock the helpers so the flow
-// can be asserted without a DB: `isPaired` starts false (so the prompt shows), and `writePairedDesktop`
-// records the persisted coords.
-const mockIsPaired = jest.fn<boolean, unknown[]>(() => false);
+// Pairing is now AUTOMATIC on a successful connect (no opt-in prompt): the screen persists the pairing
+// record unconditionally. Mock the helper so the flow can be asserted without a DB.
 const mockWritePairedDesktop = jest.fn();
 jest.mock('@/lib/paired-desktop', () => ({
-  isPaired: (...args: unknown[]) => mockIsPaired(...args),
   writePairedDesktop: (...args: unknown[]) => mockWritePairedDesktop(...args),
 }));
 
@@ -600,10 +597,10 @@ describe('ImportFromMac ▸ optimistic advance', () => {
     const tree = await resolveThenReturn();
 
     // Advanced already: the pure merge was computed but the DB write has NOT run yet (it's queued for
-    // the next frame). The user is already looking at the accurate "combined" summary.
+    // the next frame). The user is already looking at the accurate "Paired" summary.
     expect(mockComputeDeviceMerge).toHaveBeenCalledTimes(1);
     expect(mockCommitDeviceSync).not.toHaveBeenCalled();
-    expect(hasText(tree, /combined/i)).toBe(true);
+    expect(hasText(tree, /Paired/)).toBe(true);
 
     // Now the frame fires: the heavy commit runs post-paint.
     await act(async () => {
@@ -634,8 +631,8 @@ describe('ImportFromMac ▸ optimistic advance', () => {
 
     const tree = await resolveThenReturn();
 
-    // Optimistically combined for one frame…
-    expect(hasText(tree, /combined/i)).toBe(true);
+    // Optimistically "Paired" for one frame…
+    expect(hasText(tree, /Paired/)).toBe(true);
 
     // …but the post-paint commit fails, so we correct to the error screen and NEVER leave it reading
     // as a success. The converge hop must not run against an un-committed DB.
@@ -643,6 +640,7 @@ describe('ImportFromMac ▸ optimistic advance', () => {
       flushFrame?.();
     });
     expect(hasText(tree, /Something went/i)).toBe(true);
+    expect(hasText(tree, /Paired/)).toBe(false);
     expect(hasText(tree, /combined/i)).toBe(false);
     expect(mockStartFullDbServer).not.toHaveBeenCalled();
     expect(mockRequestPeerConverge).not.toHaveBeenCalled();
@@ -671,7 +669,8 @@ describe('ImportFromMac ▸ optimistic advance', () => {
     });
     expect(mockCommitDeviceSync).toHaveBeenCalledTimes(1);
     expect(mockRequestPeerConverge).toHaveBeenCalledTimes(1);
-    expect(hasText(tree, /Both devices combined/i)).toBe(true);
+    expect(hasText(tree, /^Paired$/)).toBe(true);
+    expect(hasText(tree, /holds the same combined data/i)).toBe(true);
   });
 
   it('should NOT apply twice when "Keep these choices" is double-tapped', async () => {
@@ -825,7 +824,7 @@ describe('ImportFromMac ▸ recording the sync in Import history', () => {
   });
 });
 
-describe('ImportFromMac ▸ "Keep devices paired?" prompt', () => {
+describe('ImportFromMac ▸ automatic pairing on connect', () => {
   beforeEach(() => {
     mockComputeDeviceSync.mockReset();
     mockComputeDeviceMerge.mockReset();
@@ -835,8 +834,6 @@ describe('ImportFromMac ▸ "Keep devices paired?" prompt', () => {
     mockRequestPeerConverge.mockResolvedValue(true);
     mockRecordDeviceSync.mockClear();
     mockRecordDeviceSync.mockResolvedValue(undefined);
-    mockIsPaired.mockReset();
-    mockIsPaired.mockReturnValue(false);
     mockWritePairedDesktop.mockClear();
     mockParams = {};
     runFramesSync();
@@ -848,7 +845,7 @@ describe('ImportFromMac ▸ "Keep devices paired?" prompt', () => {
     jest.restoreAllMocks();
   });
 
-  it('should offer "Keep devices paired?" on the post-sync success screen when not already paired', async () => {
+  it('should ALWAYS persist the pairing (with the connect coords + token) on a successful connect', async () => {
     mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
     mockComputeDeviceSync.mockResolvedValue({
       result: { conflicts: [], stats: emptyStats, merged: { people: [] } },
@@ -856,25 +853,7 @@ describe('ImportFromMac ▸ "Keep devices paired?" prompt', () => {
       remote: { people: [] },
     });
 
-    const tree = await renderScreen();
-
-    const prompt = hasText(tree, /Keep devices paired\?/i);
-
-    expect(prompt).toBe(true);
-  });
-
-  it('should persist the pairing (with the sync coords + token) when the user taps Keep paired', async () => {
-    mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
-    mockComputeDeviceSync.mockResolvedValue({
-      result: { conflicts: [], stats: emptyStats, merged: { people: [] } },
-      local: { people: [] },
-      remote: { people: [] },
-    });
-
-    const tree = await renderScreen();
-    await act(async () => {
-      findPressableByText(tree, /^Keep paired$/i)?.props.onPress();
-    });
+    await renderScreen();
 
     expect(mockWritePairedDesktop).toHaveBeenCalledTimes(1);
     expect(mockWritePairedDesktop).toHaveBeenCalledWith({
@@ -885,24 +864,49 @@ describe('ImportFromMac ▸ "Keep devices paired?" prompt', () => {
     });
   });
 
-  it('should NOT persist a pairing when the user declines with Not now', async () => {
-    mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
+  it('should pair against the RESOLVED coords when the QR host was recovered via mDNS', async () => {
+    mockParams = { host: '10.99.0.1', port: '5555', token: 'tok', mode: 'syncdevices' };
     mockComputeDeviceSync.mockResolvedValue({
       result: { conflicts: [], stats: emptyStats, merged: { people: [] } },
       local: { people: [] },
       remote: { people: [] },
+      resolved: { host: '192.168.1.42', port: 6060, token: 'tok' },
     });
+
+    await renderScreen();
+
+    expect(mockWritePairedDesktop).toHaveBeenCalledWith({
+      host: '192.168.1.42',
+      port: 6060,
+      token: 'tok',
+      peerLabel: 'your Mac',
+    });
+  });
+
+  it('should persist the pairing even after the user resolves a circle conflict', async () => {
+    mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
+    const conflicts = [
+      { key: 'k1', name: 'Alex', localCircle: 'inner', remoteCircle: 'middle', locked: null, suggested: null },
+    ];
+    mockComputeDeviceSync.mockResolvedValue({
+      result: { conflicts, stats: emptyStats },
+      local: { people: [], circles: [] },
+      remote: { people: [], circles: [] },
+    });
+    mockComputeDeviceMerge.mockReturnValue({ stats: emptyStats, merged: { people: [] } });
 
     const tree = await renderScreen();
     await act(async () => {
-      findPressableByText(tree, /^Not now$/i)?.props.onPress();
+      findButton(tree, /Review circle choices/i)?.props.onPress();
+    });
+    await act(async () => {
+      findButton(tree, /Keep this phone.s grouping/i)?.props.onPress();
     });
 
-    expect(mockWritePairedDesktop).not.toHaveBeenCalled();
+    expect(mockWritePairedDesktop).toHaveBeenCalledTimes(1);
   });
 
-  it('should NOT offer to pair again when the devices are already paired', async () => {
-    mockIsPaired.mockReturnValue(true);
+  it('should NOT show any "Keep devices paired?" opt-in prompt (pairing is automatic)', async () => {
     mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
     mockComputeDeviceSync.mockResolvedValue({
       result: { conflicts: [], stats: emptyStats, merged: { people: [] } },
@@ -913,6 +917,32 @@ describe('ImportFromMac ▸ "Keep devices paired?" prompt', () => {
     const tree = await renderScreen();
 
     expect(hasText(tree, /Keep devices paired\?/i)).toBe(false);
+    expect(findPressableByText(tree, /^Keep paired$/i)).toBeUndefined();
+    expect(findPressableByText(tree, /^Not now$/i)).toBeUndefined();
+  });
+
+  it('should NOT persist a pairing when the connect fails before anything is applied', async () => {
+    mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
+    mockComputeDeviceSync.mockRejectedValue(new Error("Couldn't reach your phone"));
+
+    await renderScreen();
+
+    expect(mockWritePairedDesktop).not.toHaveBeenCalled();
+  });
+
+  it('should NOT persist a pairing when the deferred local commit throws', async () => {
+    mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
+    mockComputeDeviceSync.mockResolvedValue({
+      result: { conflicts: [], stats: emptyStats, merged: { people: [] } },
+      local: { people: [] },
+      remote: { people: [] },
+    });
+    mockCommitDeviceSync.mockImplementation(() => {
+      throw new Error('disk full');
+    });
+
+    await renderScreen();
+
     expect(mockWritePairedDesktop).not.toHaveBeenCalled();
   });
 });

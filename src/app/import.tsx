@@ -5,7 +5,6 @@ import { ActivityIndicator, Platform, StyleSheet, View } from 'react-native';
 import { Button } from '@/components/Button';
 import { CircleConflictResolver } from '@/components/CircleConflictResolver';
 import { CircleStructureChoice } from '@/components/CircleStructureChoice';
-import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Screen } from '@/components/Screen';
 import { SyncSummary } from '@/components/SyncSummary';
 import { Body, Display, DisplayEm, Eyebrow, Muted } from '@/components/Text';
@@ -21,7 +20,7 @@ import {
   startFullDbServer,
 } from '@/lib/db-handoff';
 import { parseHostsParam } from '@/lib/full-db-wire';
-import { isPaired, writePairedDesktop } from '@/lib/paired-desktop';
+import { writePairedDesktop } from '@/lib/paired-desktop';
 import { CIRCLE_RESOLUTION_ALL } from '@/lib/db-merge';
 import type { CircleConflict, CircleResolution, DbSnapshot, MergeResult, MergeStats, SyncSide } from '@/lib/db-merge';
 import { importMessagesFromMac } from '@/lib/messages-handoff';
@@ -171,29 +170,15 @@ export default function ImportFromMac() {
     [],
   );
 
-  // "Keep devices paired?" (default YES) — shown once on the post-sync success screen so the phone
-  // can auto-call-home on open from then on (§5). Native-only, and only when NOT already paired (a
-  // re-sync of an already-paired device, or the call-home review entry, must not re-ask). Opened by
-  // an effect when we land on `sync-done`.
-  const [pairPromptOpen, setPairPromptOpen] = useState(false);
-  const pairPromptDecided = useRef(false);
-  useEffect(() => {
-    if (phase.status !== 'sync-done') return;
-    if (pairPromptDecided.current || Platform.OS === 'web') return;
-    if (!resolvedCoords.current.token || isPaired()) return;
-    pairPromptDecided.current = true;
-    setPairPromptOpen(true);
-  }, [phase.status]);
-
-  // Yes → persist the pairing (host/port + the token used for THIS sync + a peer label). From then on
-  // the phone auto-calls-home on open. No → leave unpaired (the manual QR flow still works).
-  const keepPaired = () => {
-    setPairPromptOpen(false);
+  // Pairing is now AUTOMATIC (no opt-in prompt): a successful connect+converge always persists the
+  // pairing so the phone can auto-call-home on open from then on. Native-only (web has no on-device
+  // pairing record) and idempotent — a re-pair of an already-paired device just refreshes the record.
+  const persistPairing = () => {
+    if (Platform.OS === 'web') return;
     const { host, port, token } = resolvedCoords.current;
     if (!token) return;
     writePairedDesktop({ host: host ? String(host) : null, port, token: String(token), peerLabel: 'your Mac' });
   };
-  const declinePaired = () => setPairPromptOpen(false);
 
   // Guards the async apply against a double-submit: once an apply path has advanced the UI, a second
   // tap (the resolver/structure/summary button before it unmounts, or a repeated mount) must NOT
@@ -232,6 +217,9 @@ export default function ImportFromMac() {
         setPhase({ status: 'error', message });
         return;
       }
+      // Pairing is automatic: the connect+converge succeeded and the union is committed, so ALWAYS
+      // persist the pairing now (no separate opt-in). From here the phone auto-calls-home on open.
+      persistPairing();
       // Record the sync in Settings ▸ Import history — only once the union is actually committed, so
       // success only, exactly one row per user-initiated sync, and never the peer's converge leg.
       // Deltas are measured against the PRE-merge local snapshot. Fire-and-forget and self-contained.
@@ -502,7 +490,7 @@ export default function ImportFromMac() {
             <ActivityIndicator size="large" color={c.accent} />
             <View style={styles.copy}>
               <Eyebrow>
-                {mode === 'fulldb' ? 'Full database' : isSync ? 'Sync devices' : 'Messaging and Social'}
+                {mode === 'fulldb' ? 'Full database' : isSync ? 'Pair devices' : 'Messaging and Social'}
               </Eyebrow>
               <Display style={styles.headline}>
                 {mode === 'fulldb' ? (
@@ -511,7 +499,7 @@ export default function ImportFromMac() {
                   </>
                 ) : isSync ? (
                   <>
-                    Combining your <DisplayEm>devices.</DisplayEm>
+                    Pairing your <DisplayEm>devices.</DisplayEm>
                   </>
                 ) : (
                   <>
@@ -523,7 +511,7 @@ export default function ImportFromMac() {
                 {mode === 'fulldb'
                   ? 'Pulling the full Dunbar database over your Wi-Fi and reloading — this replaces the data on this device.'
                   : isSync
-                    ? 'Pulling your other device over Wi-Fi and combining both — nothing is deleted or duplicated.'
+                    ? 'Pairing over Wi-Fi and combining both devices — nothing is deleted or duplicated.'
                     : 'Connecting to the helper on your Wi-Fi and reading your Messages export…'}
               </Body>
             </View>
@@ -533,10 +521,8 @@ export default function ImportFromMac() {
             <View style={[styles.badge, { backgroundColor: c.sage }]}>
               <Display style={styles.badgeMark}>✓</Display>
             </View>
-            <Eyebrow>Sync devices</Eyebrow>
-            <Display style={styles.headline}>
-              {phase.converge === 'ok' ? 'Both devices combined' : 'Devices combined'}
-            </Display>
+            <Eyebrow>Pair devices</Eyebrow>
+            <Display style={styles.headline}>Paired</Display>
             <Body style={styles.body}>
               {`${phase.stats.peopleMerged} ${phase.stats.peopleMerged === 1 ? 'person' : 'people'} now on this device` +
                 (phase.stats.peopleDeduped > 0 ? ` · ${phase.stats.peopleDeduped} matched and merged` : '') +
@@ -548,9 +534,15 @@ export default function ImportFromMac() {
                 ? 'Combining onto your other device…'
                 : phase.converge === 'ok'
                   ? 'Your other device now holds the same combined data.'
-                  : 'Open Sync devices on your other device to finish combining it there too.'}
+                  : 'Open Pair devices on your other device to finish combining it there too.'}
             </Body>
             <Muted style={styles.body}>{circleSummary(phase.stats)}</Muted>
+            {Platform.OS !== 'web' ? (
+              <Muted style={styles.body}>
+                This phone stays paired with your Mac — it updates itself whenever you open it. Unpair
+                anytime in Settings.
+              </Muted>
+            ) : null}
           </View>
         ) : phase.status === 'done-fulldb' ? (
           <View style={styles.copy}>
@@ -599,18 +591,6 @@ export default function ImportFromMac() {
       ) : phase.status !== 'connecting' ? (
         <Button label="Done" onPress={done} />
       ) : null}
-
-      {/* Post-sync "Keep devices paired?" (default YES). Persisting the pairing lets the phone
-          auto-pull from this Mac on every open (§5). ConfirmDialog no-ops when not visible. */}
-      <ConfirmDialog
-        visible={pairPromptOpen}
-        title="Keep devices paired?"
-        message="Stay paired with your Mac so this phone updates itself whenever you open it — no need to scan again. You can unpair anytime in Settings."
-        confirmLabel="Keep paired"
-        cancelLabel="Not now"
-        onConfirm={keepPaired}
-        onCancel={declinePaired}
-      />
     </Screen>
   );
 }

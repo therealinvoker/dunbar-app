@@ -55,7 +55,7 @@ export function CircleStructureChoice({
   return (
     <View style={styles.root}>
       <View style={styles.header}>
-        <Eyebrow>Sync devices</Eyebrow>
+        <Eyebrow>Pair devices</Eyebrow>
         <Title style={styles.headline}>Which circle grouping?</Title>
         <Muted style={styles.sub}>
           Every circle from both devices is kept — nothing is deleted. Pick which device decides where

@@ -41,7 +41,7 @@ export type PairedDesktop = {
   lastSyncedAt: number | null;
 };
 
-/** The fields a caller supplies when persisting a new pairing (the "Keep devices paired?" Yes path). */
+/** The fields a caller supplies when persisting a new pairing (written automatically on a successful connect). */
 export type PairInput = {
   host?: string | null;
   port?: number | string | null;
@@ -99,9 +99,10 @@ export function isPaired(): boolean {
 }
 
 /**
- * Persist (or replace) the singleton pairing. Called from the "Keep devices paired?" Yes path on the
- * post-sync success screen. Idempotent upsert on the constant id, so re-pairing just refreshes the
- * record. Bumps the reactive store so the Settings status row updates. No-op without a DB.
+ * Persist (or replace) the singleton pairing. Called automatically once a device connect+converge
+ * succeeds (no separate opt-in) — pairing IS the connect. Idempotent upsert on the constant id, so
+ * re-pairing just refreshes the record. Bumps the reactive store so the Settings status row updates.
+ * No-op without a DB.
  */
 export function writePairedDesktop(input: PairInput): void {
   if (!expoDb) return;

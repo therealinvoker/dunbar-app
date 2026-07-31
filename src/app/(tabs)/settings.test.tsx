@@ -342,7 +342,7 @@ describe('Settings ▸ Your data ▸ Connect sources row (desktop consolidation)
   });
 });
 
-describe('Settings ▸ Your data ▸ Sync devices row', () => {
+describe('Settings ▸ Your data ▸ Pair devices row', () => {
   const originalOS = Platform.OS;
 
   beforeEach(() => {
@@ -354,15 +354,15 @@ describe('Settings ▸ Your data ▸ Sync devices row', () => {
     (Platform as { OS: string }).OS = originalOS;
   });
 
-  it('should surface the Sync devices row on web (desktop)', () => {
+  it('should surface the Pair devices row on web (desktop)', () => {
     (Platform as { OS: string }).OS = 'web';
 
     const tree = render();
-    const syncDevices = tree.root.findAll(
-      (n) => n.props.accessibilityRole === 'button' && n.props.accessibilityLabel === 'Sync devices',
+    const pairDevices = tree.root.findAll(
+      (n) => n.props.accessibilityRole === 'button' && n.props.accessibilityLabel === 'Pair devices',
     );
 
-    expect(syncDevices.length).toBeGreaterThan(0);
+    expect(pairDevices.length).toBeGreaterThan(0);
   });
 
   it('should request the native Sync overlay (bump the host counter) on web, not navigate', () => {
@@ -370,7 +370,7 @@ describe('Settings ▸ Your data ▸ Sync devices row', () => {
     const tree = render();
 
     act(() => {
-      buttonByLabel(tree, 'Sync devices').props.onPress();
+      buttonByLabel(tree, 'Pair devices').props.onPress();
     });
 
     const counter = (window as unknown as { __dunbarSyncRequests?: number }).__dunbarSyncRequests;
@@ -384,7 +384,7 @@ describe('Settings ▸ Your data ▸ Sync devices row', () => {
     const tree = render();
 
     act(() => {
-      buttonByLabel(tree, 'Sync devices').props.onPress();
+      buttonByLabel(tree, 'Pair devices').props.onPress();
     });
 
     const counter = (window as unknown as { __dunbarSyncRequests?: number }).__dunbarSyncRequests;

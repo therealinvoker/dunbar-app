@@ -716,8 +716,8 @@ export default function Settings() {
               // native Sync devices overlay (QR + paste-link) via the guest→host counter; on native
               // mobile it keeps its own /sync-devices route (the phone shows the copyable link).
               {
-                title: 'Sync devices',
-                sub: 'Combine this phone and your Mac — nothing is deleted or duplicated',
+                title: 'Pair devices',
+                sub: 'Pair this phone with your Mac — nothing is deleted or duplicated',
                 onPress: () => {
                   if (Platform.OS === 'web') {
                     requestOpenSync();
@@ -725,7 +725,7 @@ export default function Settings() {
                   }
                   router.push('/sync-devices');
                 },
-                accessibilityLabel: 'Sync devices',
+                accessibilityLabel: 'Pair devices',
               },
               // Paired devices status + unpair (§5). Only present once paired: shows "Paired · last
               // synced …" and forgets the record on tap → confirm, stopping the auto call-home on open.
@@ -891,7 +891,7 @@ export default function Settings() {
         <ConfirmDialog
           visible={unpairConfirmOpen}
           title="Unpair this device?"
-          message={`Dunbar will stop updating itself from ${pairedDesktop?.peerLabel ?? 'your Mac'} when you open the app. You can re-pair anytime by running Sync devices again.`}
+          message={`Dunbar will stop updating itself from ${pairedDesktop?.peerLabel ?? 'your Mac'} when you open the app. You can re-pair anytime by running Pair devices again.`}
           confirmLabel="Unpair"
           destructive
           onConfirm={confirmUnpair}

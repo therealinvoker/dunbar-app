@@ -62,7 +62,7 @@ export default function SyncDevicesServer() {
             active &&
             setPhase({
               status: 'error',
-              message: 'Combined on your other device, but pulling it back here failed. Try Sync devices again.',
+              message: 'Combined on your other device, but pulling it back here failed. Try Pair devices again.',
             }),
         });
         serverRef.current = handle;
@@ -82,7 +82,7 @@ export default function SyncDevicesServer() {
         if (active) {
           setPhase({
             status: 'error',
-            message: 'Sync devices needs the latest app build on this phone (a dev client / TestFlight build).',
+            message: 'Pair devices needs the latest app build on this phone (a dev client / TestFlight build).',
           });
         }
       }
@@ -126,10 +126,10 @@ export default function SyncDevicesServer() {
     return (
       <Screen contentStyle={styles.content}>
         <View style={styles.copy}>
-          <Eyebrow>Sync devices</Eyebrow>
+          <Eyebrow>Pair devices</Eyebrow>
           <Display style={styles.headline}>Use the desktop panel</Display>
           <Body style={styles.body}>
-            On your Mac, open Dunbar ▸ Settings ▸ Sync devices and use the panel there.
+            On your Mac, open Dunbar ▸ Settings ▸ Pair devices and use the panel there.
           </Body>
         </View>
         <Button label="Done" onPress={done} />
@@ -144,19 +144,19 @@ export default function SyncDevicesServer() {
           <>
             <ActivityIndicator size="large" color={c.accent} />
             <View style={styles.copy}>
-              <Eyebrow>Sync devices</Eyebrow>
+              <Eyebrow>Pair devices</Eyebrow>
               <Display style={styles.headline}>Getting ready…</Display>
             </View>
           </>
         ) : phase.status === 'serving' ? (
           <View style={styles.copy}>
-            <Eyebrow>Sync devices</Eyebrow>
+            <Eyebrow>Pair devices</Eyebrow>
             <Display style={styles.headline}>
               Scan the QR on your <DisplayEm>Mac.</DisplayEm>
             </Display>
             <Body style={styles.body}>
-              On your Mac, open Dunbar ▸ Settings ▸ Sync devices to show the QR code. Point this
-              phone&apos;s Camera at it — Dunbar opens and combines both devices. Nothing is deleted or
+              On your Mac, open Dunbar ▸ Settings ▸ Pair devices to show the QR code. Point this
+              phone&apos;s Camera at it — Dunbar pairs and combines both devices. Nothing is deleted or
               duplicated; you&apos;ll only be asked which circle to keep if the two disagree.
             </Body>
           </View>
@@ -164,7 +164,7 @@ export default function SyncDevicesServer() {
           <>
             <ActivityIndicator size="large" color={c.accent} />
             <View style={styles.copy}>
-              <Eyebrow>Sync devices</Eyebrow>
+              <Eyebrow>Pair devices</Eyebrow>
               <Display style={styles.headline}>Combining…</Display>
             </View>
           </>
@@ -173,10 +173,10 @@ export default function SyncDevicesServer() {
             <View style={[styles.badge, { backgroundColor: c.sage }]}>
               <Display style={styles.badgeMark}>✓</Display>
             </View>
-            <Eyebrow>Sync devices</Eyebrow>
-            <Display style={styles.headline}>Both devices combined</Display>
+            <Eyebrow>Pair devices</Eyebrow>
+            <Display style={styles.headline}>Paired</Display>
             <Body style={styles.body}>
-              This phone and your Mac now hold the same combined data.
+              This phone and your Mac are paired and now hold the same combined data.
             </Body>
           </View>
         ) : (
@@ -184,9 +184,9 @@ export default function SyncDevicesServer() {
             <View style={[styles.badge, { backgroundColor: c.accent }]}>
               <Display style={styles.badgeMark}>!</Display>
             </View>
-            <Eyebrow>Sync devices</Eyebrow>
+            <Eyebrow>Pair devices</Eyebrow>
             <Display style={styles.headline}>
-              Couldn&apos;t <DisplayEm>sync.</DisplayEm>
+              Couldn&apos;t <DisplayEm>pair.</DisplayEm>
             </Display>
             <Body style={styles.body}>{phase.message}</Body>
           </View>
@@ -217,7 +217,7 @@ export default function SyncDevicesServer() {
             {pasteOpen ? (
               <View style={styles.disclosureBody}>
                 <Body style={styles.disclosureIntro}>
-                  No camera on your Mac? Copy this link, then on your Mac open Dunbar ▸ Settings ▸ Sync
+                  No camera on your Mac? Copy this link, then on your Mac open Dunbar ▸ Settings ▸ Pair
                   devices ▸ No camera? and paste it there.
                 </Body>
                 <View style={styles.linkBox}>

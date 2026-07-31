@@ -49,7 +49,7 @@ export function SyncSummary({
           <View style={[styles.badge, { backgroundColor: c.sage }]}>
             <Display style={styles.badgeMark}>✓</Display>
           </View>
-          <Eyebrow>Sync devices</Eyebrow>
+          <Eyebrow>Pair devices</Eyebrow>
           {none ? (
             <Display style={styles.headline}>Everything&apos;s up to date</Display>
           ) : (

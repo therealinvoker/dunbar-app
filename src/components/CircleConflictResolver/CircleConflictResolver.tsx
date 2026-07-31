@@ -72,7 +72,7 @@ export function CircleConflictResolver({
   return (
     <View style={styles.root}>
       <View style={styles.header}>
-        <Eyebrow>Sync devices</Eyebrow>
+        <Eyebrow>Pair devices</Eyebrow>
         <Title style={styles.headline}>
           {conflicts.length === 1
             ? 'One person is in different circles'

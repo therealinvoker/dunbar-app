@@ -100,7 +100,7 @@ describe('SyncDevicesServer screen', () => {
 
     expect(mockStartSyncDevicesServer).toHaveBeenCalledTimes(1);
     const scanHeadline = hasText(tree, /Scan the QR on your/i);
-    const desktopPath = hasText(tree, /Settings ▸ Sync devices/i);
+    const desktopPath = hasText(tree, /Settings ▸ Pair devices/i);
 
     expect(scanHeadline).toBe(true);
     expect(desktopPath).toBe(true);
@@ -217,7 +217,7 @@ describe('SyncDevicesServer screen', () => {
     expect(expanded?.props.accessibilityState).toEqual({ expanded: true });
   });
 
-  it('should show the combined confirmation when the peer converges back', async () => {
+  it('should show the paired confirmation when the peer converges back', async () => {
     mockStartSyncDevicesServer.mockResolvedValue({
       host: '10.0.0.9',
       port: 6000,
@@ -232,9 +232,11 @@ describe('SyncDevicesServer screen', () => {
       serverCallbacks.onConverged?.();
     });
 
-    const combined = hasText(tree, /Both devices combined/i);
+    const paired = hasText(tree, /^Paired$/i);
+    const combinedData = hasText(tree, /hold the same combined data/i);
 
-    expect(combined).toBe(true);
+    expect(paired).toBe(true);
+    expect(combinedData).toBe(true);
   });
 
   it('should surface a helpful error when the LAN server cannot start', async () => {
