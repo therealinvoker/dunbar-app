@@ -2444,6 +2444,54 @@ describe('CirclesBoard (web) — pooled shared-circle roster in the column', () 
     expect(onOpenSharedCircle).not.toHaveBeenCalled();
   });
 
+  it('should emit a smoke wisp on a pooled card while it is being dragged out', () => {
+    const tree = renderWeb(
+      makeProps({
+        sharedByCircle: { close: { sharedCircleId: 'sc-1', withNames: [] } },
+        sharedRosters: { 'sc-1': [makePooled('sc-1:me:vc1', 'Vera Rubin', { localContribId: 'vc1' })] },
+      }),
+    );
+
+    act(() => {
+      byAria(tree, 'Open shared contact Vera Rubin')[0].props.onDragStart(fakeDragEvent());
+    });
+    const dragged = byAria(tree, 'Open shared contact Vera Rubin')[0];
+
+    expect(dragged.props.className).toContain('dbc-smoking');
+  });
+
+  it('should play a poof puff at the release point when a pooled card is withdrawn', () => {
+    const onWithdrawFromShared = jest.fn();
+    const tree = renderWeb(
+      makeProps({
+        onWithdrawFromShared,
+        sharedByCircle: { close: { sharedCircleId: 'sc-1', withNames: [] } },
+        sharedRosters: { 'sc-1': [makePooled('sc-1:me:vc1', 'Vera Rubin', { localContribId: 'vc1' })] },
+      }),
+    );
+    // A drag event carrying a rect so the board can position the poof (the plain
+    // fakeDragEvent has no currentTarget → no rect → no poof, by design).
+    const dragWithRect = {
+      ...fakeDragEvent(),
+      currentTarget: { getBoundingClientRect: () => ({ left: 10, top: 20, width: 40, height: 40 }) },
+    };
+
+    act(() => {
+      byAria(tree, 'Open shared contact Vera Rubin')[0].props.onDragStart(dragWithRect);
+    });
+    act(() => {
+      byAria(tree, 'Inner circle')[0].props.onDrop(fakeDragEvent());
+    });
+    const poof = tree.root.findAll(
+      (n) => typeof n.props?.className === 'string' && n.props.className.includes('dbc-poof'),
+    );
+
+    expect(onWithdrawFromShared).toHaveBeenCalledWith('sc-1', 'vc1');
+    expect(poof).toHaveLength(1);
+    // Unmount to clear the poof's self-dismiss timer (no lingering handle).
+    act(() => tree.unmount());
+  });
+
   it('should let a PEER’s pooled card be tapped to open the read-only shared contact', () => {
     const onOpenSharedContact = jest.fn();
     const peer = makePooled('sc-1:peer:z', 'Grace Hopper', { localContribId: 'z', mine: false });

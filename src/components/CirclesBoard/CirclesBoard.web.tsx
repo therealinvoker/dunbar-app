@@ -191,6 +191,13 @@ type DragInfo = {
    * never a personal-circle move — see `handleDrop`.
    */
   pooled?: { sharedCircleId: string; localContribId: string };
+  /**
+   * Viewport-center of the card when the drag began, so a drag-OUT that removes
+   * the card (a pooled withdraw) can play a POOF puff there on release. Captured
+   * from the card's bounding rect at `dragStart`; absent under the DOM-less test
+   * renderer (no `getBoundingClientRect`), where the poof simply doesn't play.
+   */
+  rect?: { x: number; y: number };
 };
 
 /**
@@ -336,6 +343,23 @@ export function CirclesBoard({
   const [dragFrom, setDragFrom] = useState<CircleKey | null>(null);
   const [overKey, setOverKey] = useState<CircleKey | null>(null);
   const [menu, setMenu] = useState<MenuState | null>(null);
+  // A one-shot POOF puff played at the release point when a card is dragged OUT
+  // to be removed (a pooled withdraw). `id` makes each poof a fresh element so
+  // re-triggering restarts the CSS animation; it self-clears after the puff.
+  const [poof, setPoof] = useState<{ x: number; y: number; id: number } | null>(null);
+  const poofTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const triggerPoof = useCallback((rect: { x: number; y: number } | undefined) => {
+    if (!rect) return;
+    setPoof({ x: rect.x, y: rect.y, id: Date.now() });
+    if (poofTimerRef.current) clearTimeout(poofTimerRef.current);
+    poofTimerRef.current = setTimeout(() => setPoof(null), 640);
+  }, []);
+  useEffect(
+    () => () => {
+      if (poofTimerRef.current) clearTimeout(poofTimerRef.current);
+    },
+    [],
+  );
   // Measured geometry for the animated empty-state SAMPLE card: where it starts
   // (over the demo circle's first-card slot) and how far it must translate to
   // land in the same slot of the adjacent circle. Null until measured (e.g. under
@@ -752,6 +776,9 @@ export function CirclesBoard({
       // ever withdraws a contribution this device owns.
       if (d.pooled) {
         if (targetKey !== d.from) {
+          // The card is leaving the pool → play a POOF puff where it was, then
+          // fire the withdraw. The puff is decorative and never gates the write.
+          triggerPoof(d.rect);
           void Promise.resolve(
             onWithdrawFromShared?.(d.pooled.sharedCircleId, d.pooled.localContribId),
           ).then(undefined, (err: unknown) => {
@@ -775,7 +802,7 @@ export function CirclesBoard({
         commitMove(d.id, d.from, d.name, targetKey, d.index);
       }
     },
-    [canDrop, commitMove, onWithdrawFromShared],
+    [canDrop, commitMove, onWithdrawFromShared, triggerPoof],
   );
 
   // Start dragging the SAMPLE card: stop the auto-glide, then reuse the exact
@@ -1679,6 +1706,19 @@ export function CirclesBoard({
         />
       ) : null}
 
+      {/* Drag-OUT poof: a smoke puff played at the release point when a pooled
+          card is withdrawn. A fresh `key` per trigger restarts the CSS animation;
+          it self-clears (see `triggerPoof`). Decorative only (aria-hidden, no
+          pointer events) so it never sits over or blocks the board. */}
+      {poof ? (
+        <span
+          key={poof.id}
+          aria-hidden="true"
+          className="dbc-poof"
+          style={{ left: poof.x, top: poof.y }}
+        />
+      ) : null}
+
       {/* Circle RENAME dialog (from a header kebab). Rename is a REAL circle
           mutation that syncs — wired straight to the repository `renameCircle`. */}
       {renameTarget ? (
@@ -2376,19 +2416,28 @@ function PooledCard({
   const photoUri = resolveStoredPhotoUri(contribution.photoThumb);
   return (
     <div
-      className="dbc-card"
+      // While dragging OUT (to withdraw), the card emits a subtle smoke wisp —
+      // signalling the "leaving the pool" gesture. Only ever set on a draggable
+      // (your own) pooled card that is currently being dragged.
+      className={dragging ? 'dbc-card dbc-smoking' : 'dbc-card'}
       draggable={draggable}
       onDragStart={
         draggable
           ? (e) => {
               e.dataTransfer.effectAllowed = 'move';
               e.dataTransfer.setData('text/plain', contribution.id);
+              // Capture the card's viewport center so a withdraw can POOF here on
+              // release. `getBoundingClientRect` is absent under the test renderer.
+              const box = e.currentTarget?.getBoundingClientRect?.();
               onDragStart({
                 id: contribution.id,
                 from: circleKey,
                 name: contribution.name,
                 index: 0,
                 pooled: { sharedCircleId, localContribId: contribution.localContribId },
+                rect: box
+                  ? { x: box.left + box.width / 2, y: box.top + box.height / 2 }
+                  : undefined,
               });
             }
           : undefined
@@ -3520,6 +3569,47 @@ const HOVER_CSS = `
 @keyframes dbc-spin { to { transform: rotate(360deg); } }
 .dbc-spinner { animation: dbc-spin 0.7s linear infinite; }
 @media (prefers-reduced-motion: reduce) { .dbc-spinner { animation: none; } }
+/* Drag-OUT feedback: a subtle SMOKE trail on the card while it's being dragged
+   out to be withdrawn, and a POOF puff (smoke + fade/scale) at the release point.
+   Purely decorative + GPU-friendly (opacity/transform/filter only) and never
+   blocks the withdraw — the poof node is aria-hidden and pointer-events:none. */
+.dbc-smoking { position: relative; }
+.dbc-smoking::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: 18px;
+  pointer-events: none;
+  background: radial-gradient(closest-side, rgba(150,150,155,0.34), rgba(150,150,155,0) 72%);
+  animation: dbc-smoke 1.1s ease-in-out infinite;
+}
+@keyframes dbc-smoke {
+  0%   { opacity: 0.15; transform: translateY(0) scale(0.98); filter: blur(1px); }
+  50%  { opacity: 0.5;  transform: translateY(-6px) scale(1.03); filter: blur(3px); }
+  100% { opacity: 0.15; transform: translateY(-12px) scale(1.06); filter: blur(5px); }
+}
+.dbc-poof {
+  position: fixed;
+  pointer-events: none;
+  z-index: 60;
+  width: 76px;
+  height: 76px;
+  margin-left: -38px;
+  margin-top: -38px;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(150,150,155,0.5), rgba(150,150,155,0) 70%);
+  animation: dbc-poof 560ms ease-out forwards;
+}
+@keyframes dbc-poof {
+  0%   { opacity: 0;   transform: scale(0.5); filter: blur(1px); }
+  25%  { opacity: 0.8; transform: scale(1);   filter: blur(2px); }
+  100% { opacity: 0;   transform: scale(1.7); filter: blur(8px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dbc-smoking::after { animation: none; opacity: 0.28; }
+  .dbc-poof { animation: dbc-poof-fade 300ms ease-out forwards; }
+}
+@keyframes dbc-poof-fade { 0% { opacity: 0.6; } 100% { opacity: 0; } }
 `;
 
 /**
