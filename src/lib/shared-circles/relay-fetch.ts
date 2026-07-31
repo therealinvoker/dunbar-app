@@ -97,8 +97,15 @@ function responseFromBridge(result: DesktopRelayResponse): Response {
  */
 export async function relayFetch(input: string, init: RequestInit = {}): Promise<Response> {
   const bridge = getDesktopRelayFetch();
-  if (!bridge) return fetchWithTimeout(input, init);
+  if (!bridge) {
+    // Low-noise diagnostic (forwarded to the desktop terminal as `[appview] …`): on the desktop web
+    // build a missing bridge means detection/preload wiring is broken and we're about to hit the
+    // webview's own (possibly proxy-blocked) fetch — the exact thing the bridge exists to avoid.
+    if (Platform.OS === 'web') console.log(`[relay-fetch] no desktop bridge, using webview fetch: ${input}`);
+    return fetchWithTimeout(input, init);
+  }
 
+  console.log(`[relay-fetch] via desktop bridge: ${input}`);
   const result = await bridge(input, {
     method: typeof init.method === 'string' ? init.method : 'GET',
     headers: toPlainHeaders(init.headers),
