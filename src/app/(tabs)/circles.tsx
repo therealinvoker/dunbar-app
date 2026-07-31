@@ -64,6 +64,7 @@ import { useCadenceDays, usePeople } from '@/hooks/use-dunbar-data';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useSelfPersonId } from '@/hooks/use-self-person';
 import { useSharedCircleIndicators } from '@/hooks/use-shared-circle-indicators';
+import { showSuccessToast } from '@/hooks/use-success-toast';
 import { useUserDisplayName } from '@/hooks/use-user-display-name';
 import { useUserProfile } from '@/hooks/use-user-profile';
 import {
@@ -592,6 +593,13 @@ export default function Circles() {
     sharedByCircleRef.current = sharedByCircle;
   }, [sharedByCircle]);
 
+  // Circle metadata read from the (stable-identity) drop handler for the shared-add
+  // confirmation toast, via a ref so `onMoveCommit` never re-binds as the map reloads.
+  const circleMapRef = useRef(circleMap);
+  useEffect(() => {
+    circleMapRef.current = circleMap;
+  }, [circleMap]);
+
   /**
    * Swipe-to-move target order: the visible pages MINUS the intake ("New and
    * Updated") circle, which is an inbox and must never be a move destination.
@@ -837,18 +845,22 @@ export default function Circles() {
       // contribution to the target pool (mirrors the profile "Shared circles"
       // toggle). So when the destination ring is shared we DELIBERATELY skip the
       // personal-circle write (`setCircleQuiet`) and the pending-move strip, and
-      // only run the auto-share contribute. `bumpVersionSoon` re-buckets the list
-      // so the card returns to its unchanged personal ring while the shared
-      // indicator + pooled view pick up the new contribution. (`sharedByCircle` is
+      // only run the auto-share contribute. The contribute persists the row and
+      // bumps the store version (inside saveSharedContribution), so the board, the
+      // "Shared with …" indicator and the pooled view all re-render on their own;
+      // because the card correctly snaps back to its personal ring, we ALSO raise a
+      // confirmation toast so the add doesn't read as a no-op. (`sharedByCircle` is
       // empty on native, so this branch is web/desktop-only in practice; a normal
       // move onto a NON-shared ring keeps every bit of the behavior below.)
       const map = sharedByCircleRef.current;
       const toShared = map[target]?.sharedCircleId;
       const fromShared = map[from]?.sharedCircleId;
       if (toShared && toShared !== fromShared) {
-        void applyDragShareActions({ contribute: toShared }, id);
-        bumpVersionSoon();
-        return Promise.resolve();
+        const label = circleMapRef.current[target]?.label ?? target;
+        return applyDragShareActions({ contribute: toShared }, id).then((res) => {
+          if (res.contributed) showSuccessToast(`Added ${name} to ${label}`);
+          else if (res.alreadyLinked) showSuccessToast(`${name} is already in ${label}`);
+        });
       }
       setPendingMoves((prev) =>
         upsertPendingMove(prev, {

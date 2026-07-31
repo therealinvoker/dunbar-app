@@ -9,6 +9,16 @@ import { getOrCreateParticipantIdentity } from '@/lib/shared-circles/crypto';
 
 import { applyDragShareActions, autoContributeToSharedCircle, decideDragShareActions } from './auto-share';
 
+// `contributions.ts` (kept real via requireActual below) now imports `@/data/store`
+// for the reactivity bump, which transitively opens the native SQLite db. Stub the
+// store so the suite doesn't touch the (absent) native binding; the save/withdraw
+// writes themselves are mocked, so the real bump is never reached here anyway.
+jest.mock('@/data/store', () => ({
+  bumpVersion: jest.fn(),
+  bumpVersionSoon: jest.fn(),
+  getVersion: () => 0,
+  subscribe: () => () => {},
+}));
 jest.mock('@/data/repository', () => ({ getPerson: jest.fn(), getSetting: jest.fn() }));
 jest.mock('@/data/shared-circles', () => ({ getSharedCircleContribution: jest.fn() }));
 jest.mock('@/lib/shared-circles/contributions', () => ({
@@ -105,11 +115,15 @@ describe('applyDragShareActions', () => {
       contactNote: 'met at PyCon',
     });
     mockGetContribution.mockResolvedValue(null);
+    // saveSharedContribution reports whether it actually wrote (it bumps the store
+    // version on a real write); applyDragShareActions surfaces that as `contributed`.
+    mockSave.mockResolvedValue(true);
+    mockWithdraw.mockResolvedValue(true);
     mockGetSetting.mockReset().mockResolvedValue(undefined);
   });
 
-  it('should save a contribution with ALL fields (incl note) when contributing a contact', async () => {
-    await applyDragShareActions({ contribute: 'sc-1' }, 'x', 1000);
+  it('should save a contribution with ALL fields (incl note) and report contributed', async () => {
+    const res = await applyDragShareActions({ contribute: 'sc-1' }, 'x', 1000);
 
     expect(mockSave).toHaveBeenCalledTimes(1);
     const [circleId, change] = mockSave.mock.calls[0];
@@ -123,37 +137,42 @@ describe('applyDragShareActions', () => {
       email: 'a@b.c',
       note: 'met at PyCon',
     });
+    expect(res).toEqual({ contributed: true, alreadyLinked: false, withdrawn: false });
   });
 
-  it('should be idempotent — skip save when a live contribution already exists', async () => {
+  it('should be idempotent — skip save and report alreadyLinked when a live contribution exists', async () => {
     mockGetContribution.mockResolvedValue({ id: 'p-me:x', deleted: 0, name: 'Ada' });
 
-    await applyDragShareActions({ contribute: 'sc-1' }, 'x', 1000);
+    const res = await applyDragShareActions({ contribute: 'sc-1' }, 'x', 1000);
 
     expect(mockSave).not.toHaveBeenCalled();
+    expect(res).toEqual({ contributed: false, alreadyLinked: true, withdrawn: false });
   });
 
   it('should re-contribute when the existing contribution was withdrawn (tombstoned)', async () => {
     mockGetContribution.mockResolvedValue({ id: 'p-me:x', deleted: 1, name: 'Ada' });
 
-    await applyDragShareActions({ contribute: 'sc-1' }, 'x', 1000);
+    const res = await applyDragShareActions({ contribute: 'sc-1' }, 'x', 1000);
 
     expect(mockSave).toHaveBeenCalledTimes(1);
+    expect(res.contributed).toBe(true);
   });
 
-  it('should withdraw the owner contribution on drag-out', async () => {
-    await applyDragShareActions({ withdraw: 'sc-1' }, 'x', 2000);
+  it('should withdraw the owner contribution on drag-out and report withdrawn', async () => {
+    const res = await applyDragShareActions({ withdraw: 'sc-1' }, 'x', 2000);
 
     expect(mockWithdraw).toHaveBeenCalledWith('sc-1', 'x', 2000);
     expect(mockSave).not.toHaveBeenCalled();
+    expect(res).toEqual({ contributed: false, alreadyLinked: false, withdrawn: true });
   });
 
-  it('should be inert (no write, no throw) without a device identity / db', async () => {
+  it('should be inert (no write, no throw, nothing reported) without a device identity / db', async () => {
     mockIdentity.mockResolvedValue(null);
 
-    await applyDragShareActions({ contribute: 'sc-1' }, 'x', 1000);
+    const res = await applyDragShareActions({ contribute: 'sc-1' }, 'x', 1000);
 
     expect(mockSave).not.toHaveBeenCalled();
+    expect(res).toEqual({ contributed: false, alreadyLinked: false, withdrawn: false });
   });
 });
 

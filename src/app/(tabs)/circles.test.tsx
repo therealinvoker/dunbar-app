@@ -92,6 +92,28 @@ jest.mock('@/lib/shared-circles/crypto', () => ({
   getOrCreateParticipantIdentity: () => Promise.resolve(null),
 }));
 
+// The shared-add drop path delegates the pool write to `applyDragShareActions`
+// (its own suite covers the real write + version bump) — mock it here so the
+// screen test can drive the drop with a device identity present (the crypto stub
+// above returns none) and assert the SCREEN orchestration: that the drop
+// contributes AND surfaces a confirmation toast. `decideDragShareActions` (used
+// by the non-shared branch) is kept real via requireActual.
+const mockApplyDragShareActions = jest.fn((..._a: unknown[]) =>
+  Promise.resolve({ contributed: true, alreadyLinked: false, withdrawn: false }),
+);
+jest.mock('@/lib/shared-circles/auto-share', () => ({
+  ...jest.requireActual('@/lib/shared-circles/auto-share'),
+  applyDragShareActions: (...a: unknown[]) => mockApplyDragShareActions(...a),
+}));
+
+// The app-wide confirmation toast (root-mounted in _layout). Mock it to assert
+// the shared add gives feedback — the card correctly snaps back to its personal
+// ring, so without the toast the add would read as a no-op.
+const mockShowSuccessToast = jest.fn();
+jest.mock('@/hooks/use-success-toast', () => ({
+  showSuccessToast: (...a: unknown[]) => mockShowSuccessToast(...a),
+}));
+
 // Make the intake ("New Friends") circle part of the live registry so the
 // screen can surface it as a page (the no-db fallback otherwise omits it, as it
 // is seeded at runtime). It only shows as a page once it has ≥1 member, so the
@@ -754,6 +776,8 @@ describe('Case B — dropping a friend onto a shared circle is an ADD, not a mov
     mockSettings = {};
     mockSharedByCircle = {};
     (setCircleQuiet as jest.Mock).mockClear();
+    mockApplyDragShareActions.mockClear();
+    mockShowSuccessToast.mockClear();
   });
 
   it('should NOT rewrite the personal circle when the drop TARGET is a shared circle', async () => {
@@ -776,6 +800,28 @@ describe('Case B — dropping a friend onto a shared circle is an ADD, not a mov
 
     // Tear down so the drop's transient timers (settle window / pending-move
     // dismissal) are cleared by their effect cleanups and can't fire into a later test.
+    act(() => tree.unmount());
+  });
+
+  it('should contribute to the shared pool and confirm with a toast (immediate feedback)', async () => {
+    mockPeople = [makePerson('p2', 'Alan Turing', 'inner')];
+    mockSharedByCircle = { close: { sharedCircleId: 'sc-1', withNames: [] } };
+
+    const tree = render();
+    const inner = cardFor(tree, 'inner');
+
+    await act(async () => {
+      await inner!.props.onMove('p2', 'inner', 'Alan Turing', 'close', 0);
+    });
+
+    // (a) the drop runs the shared contribute for the target pool …
+    expect(mockApplyDragShareActions).toHaveBeenCalledWith({ contribute: 'sc-1' }, 'p2');
+    // … and (b) the successful add surfaces a confirmation toast (the write itself
+    // bumps the store version — see contributions.test.ts — so the board, the
+    // shared indicator and the pooled view re-render without a manual refresh).
+    const [message] = mockShowSuccessToast.mock.calls[0] as [string];
+    expect(message).toMatch(/Added Alan Turing to /);
+
     act(() => tree.unmount());
   });
 

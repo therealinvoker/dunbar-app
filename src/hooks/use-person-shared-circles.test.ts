@@ -2,6 +2,8 @@
 import { createElement } from 'react';
 import { act, create } from 'react-test-renderer';
 
+import { bumpVersion } from '@/data/store';
+
 import { type PersonSharedCircles, usePersonSharedCircles } from './use-person-shared-circles';
 
 // The hook short-circuits without a db; report one so the resolve path is tested.
@@ -164,6 +166,21 @@ describe('usePersonSharedCircles', () => {
 
     expect(mockWithdraw).toHaveBeenCalledWith('sc-a', 'p1');
     expect(mockSave).not.toHaveBeenCalled();
+  });
+
+  it('should reload when the store version bumps (a link made on the board drag path)', async () => {
+    await renderPersonSharedCircles('p1');
+    // Ignore the mount/focus loads; only the post-bump reload matters here.
+    mockListCircles.mockClear();
+
+    await act(async () => {
+      bumpVersion();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(mockListCircles).toHaveBeenCalled();
   });
 
   it('should be inert with no database (empty links, ready, no writes)', async () => {

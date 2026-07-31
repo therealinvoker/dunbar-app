@@ -34,6 +34,19 @@ export type DragShareActions = {
 };
 
 /**
+ * Outcome of {@link applyDragShareActions}, so a caller can give accurate
+ * feedback (e.g. a toast). `contributed` is true only when a NEW row was written
+ * this call; `alreadyLinked` is true when the contribute was a no-op because a
+ * live contribution already existed (idempotent re-add). Both are false when the
+ * write was inert (no db / no device identity).
+ */
+export type DragShareResult = {
+  contributed: boolean;
+  alreadyLinked: boolean;
+  withdrawn: boolean;
+};
+
+/**
  * PURE: decide the shared-pool side effects of moving a contact from `fromKey`
  * to `toKey`, given a lookup of which local circle keys map to a shared circle.
  *
@@ -72,14 +85,16 @@ export async function applyDragShareActions(
   actions: DragShareActions,
   personId: string,
   now: number = Date.now(),
-): Promise<void> {
+): Promise<DragShareResult> {
+  const result: DragShareResult = { contributed: false, alreadyLinked: false, withdrawn: false };
   try {
     if (actions.withdraw) {
       await withdrawSharedContribution(actions.withdraw, personId, now);
+      result.withdrawn = true;
     }
     if (actions.contribute) {
       const identity = await getOrCreateParticipantIdentity();
-      if (!identity) return;
+      if (!identity) return result;
       // Idempotency is scoped to THIS shared circle (Case B): the same person can
       // live in several shared circles, so a live row in one must not suppress a
       // contribute to another.
@@ -89,9 +104,12 @@ export async function applyDragShareActions(
       );
       // Idempotent: a live (non-tombstoned) contribution means it's already in
       // the pool. A withdrawn one is fine to re-contribute (the drag re-added it).
-      if (existing && !existing.deleted) return;
+      if (existing && !existing.deleted) {
+        result.alreadyLinked = true;
+        return result;
+      }
       const person = await getPerson(personId);
-      if (!person) return;
+      if (!person) return result;
       const change = buildConsentedContribution(
         {
           localContribId: personId,
@@ -106,11 +124,12 @@ export async function applyDragShareActions(
         FULL_CONSENT,
         now,
       );
-      if (change) await saveSharedContribution(actions.contribute, change);
+      if (change) result.contributed = await saveSharedContribution(actions.contribute, change);
     }
   } catch {
     // Best-effort: a drag must never fail because the pool write did.
   }
+  return result;
 }
 
 /**

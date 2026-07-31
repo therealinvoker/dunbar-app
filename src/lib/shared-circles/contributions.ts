@@ -21,6 +21,7 @@ import {
   sharedContributionRowId,
   upsertSharedCircleContribution,
 } from '@/data/shared-circles';
+import { bumpVersion } from '@/data/store';
 import { getOrCreateParticipantIdentity } from '@/lib/shared-circles/crypto';
 import { type LocalContributionChange, publishContributionChange } from '@/lib/shared-circles/sync';
 
@@ -132,6 +133,15 @@ export async function saveSharedContribution(
     deleted: change.deleted ? 1 : 0,
     contributorLocalPersonId: change.localContribId,
   });
+  // Bump the store version the instant the LOCAL row lands (before the async
+  // relay push) so every version-reactive subscriber — the board, the per-column
+  // "Shared with …" indicator, the per-person profile chips and the pooled
+  // shared-circle view — re-renders immediately. On native an `expo-sqlite`
+  // change listener would bump too, but the web/desktop (sql.js) build has no
+  // such listener, so this explicit bump is what makes a shared add/withdraw
+  // reflect without a manual refresh. It is the single shared refresh trigger for
+  // BOTH the board drag path and the profile "Shared circles" toggle.
+  bumpVersion();
   await publishContributionChange(sharedCircleId, change);
   return true;
 }

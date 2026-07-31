@@ -20,6 +20,14 @@ jest.mock('@/lib/shared-circles/sync', () => ({
   publishContributionChange: (...args: unknown[]) => mockPublish(...args),
 }));
 
+// The store-version bump is the reactivity the board + indicators + pooled view
+// subscribe to; it is the exact mechanism a shared add/withdraw was missing, so
+// it is asserted rather than stubbed away silently.
+const mockBumpVersion = jest.fn();
+jest.mock('@/data/store', () => ({
+  bumpVersion: (...args: unknown[]) => mockBumpVersion(...args),
+}));
+
 import {
   buildConsentedContribution,
   type ContributionConsent,
@@ -95,6 +103,7 @@ describe('saveSharedContribution', () => {
     mockUpsert.mockReset().mockResolvedValue(undefined);
     mockGet.mockReset().mockResolvedValue(null);
     mockPublish.mockReset().mockResolvedValue(1);
+    mockBumpVersion.mockReset();
     mockGetIdentity.mockReset().mockResolvedValue({
       participantId: 'pid-abc',
       publicKey: new Uint8Array(),
@@ -124,7 +133,15 @@ describe('saveSharedContribution', () => {
     expect(mockPublish).toHaveBeenCalledWith('circle-1', change);
   });
 
-  it('should no-op (no write, no publish) when there is no device identity', async () => {
+  it('should bump the store version so subscribers (board, indicator, pooled view) re-render', async () => {
+    const change = buildConsentedContribution(source, { name: true, phone: false, email: false, note: false }, NOW);
+
+    await saveSharedContribution('circle-1', change!);
+
+    expect(mockBumpVersion).toHaveBeenCalledTimes(1);
+  });
+
+  it('should no-op (no write, no publish, no version bump) when there is no device identity', async () => {
     mockGetIdentity.mockResolvedValue(null);
     const change = buildConsentedContribution(source, { name: true, phone: false, email: false, note: false }, NOW);
 
@@ -133,6 +150,7 @@ describe('saveSharedContribution', () => {
     expect(ok).toBe(false);
     expect(mockUpsert).not.toHaveBeenCalled();
     expect(mockPublish).not.toHaveBeenCalled();
+    expect(mockBumpVersion).not.toHaveBeenCalled();
   });
 });
 
@@ -141,6 +159,7 @@ describe('withdrawSharedContribution', () => {
     mockUpsert.mockReset().mockResolvedValue(undefined);
     mockGet.mockReset().mockResolvedValue({ id: 'circle-1:pid-abc:p1', name: 'Sam Rivera' });
     mockPublish.mockReset().mockResolvedValue(2);
+    mockBumpVersion.mockReset();
     mockGetIdentity.mockReset().mockResolvedValue({
       participantId: 'pid-abc',
       publicKey: new Uint8Array(),
@@ -169,5 +188,11 @@ describe('withdrawSharedContribution', () => {
     const [row] = mockUpsert.mock.calls[0] as [Record<string, unknown>];
     expect(row.id).toBe('circle-2:pid-abc:p1');
     expect(row.sharedCircleId).toBe('circle-2');
+  });
+
+  it('should bump the store version so the withdrawal refreshes subscribers', async () => {
+    await withdrawSharedContribution('circle-1', 'p1', NOW);
+
+    expect(mockBumpVersion).toHaveBeenCalledTimes(1);
   });
 });

@@ -17,11 +17,12 @@
  * and reconciles against the store on completion.
  */
 import { useFocusEffect } from 'expo-router';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
 import { hasDatabase } from '@/data/db';
 import { getPerson } from '@/data/repository';
 import { getSharedCircleContribution, listSharedCircles } from '@/data/shared-circles';
+import { getVersion, subscribe } from '@/data/store';
 import {
   buildConsentedContribution,
   FULL_CONSENT,
@@ -52,6 +53,10 @@ export function usePersonSharedCircles(personId: string | undefined): PersonShar
   const [links, setLinks] = useState<PersonSharedCircleLink[]>([]);
   const [ready, setReady] = useState(false);
   const activeRef = useRef(true);
+  // Reload on any store-version bump so a link made on the board (drag onto a
+  // shared circle) is reflected in these chips too — both paths write through
+  // saveSharedContribution, which bumps the version.
+  const version = useSyncExternalStore(subscribe, getVersion, getVersion);
 
   const reload = useCallback(async () => {
     // Shared circles are entirely db-backed: with no local database there is
@@ -89,7 +94,7 @@ export function usePersonSharedCircles(personId: string | undefined): PersonShar
     return () => {
       activeRef.current = false;
     };
-  }, [reload]);
+  }, [reload, version]);
 
   // Refresh on focus so a share made elsewhere (or a background pull) is reflected.
   useFocusEffect(
