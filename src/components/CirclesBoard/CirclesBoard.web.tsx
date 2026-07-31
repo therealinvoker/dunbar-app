@@ -2366,6 +2366,11 @@ function PooledCard({
   const name = displayName(contribution.name);
   const meta = contribution.phone || contribution.email || 'Shared contact';
   const draggable = contribution.mine;
+  // Show the real shared face when the contribution carries an inline avatar
+  // (peers' contributions carry one too — see useSharedCircleRosters). Resolved
+  // through the SAME `resolveStoredPhotoUri` the personal `BoardCard` uses, so on
+  // web only a loadable inline `data:` image survives; anything else → initials.
+  const photoUri = resolveStoredPhotoUri(contribution.photoThumb);
   return (
     <div
       className="dbc-card"
@@ -2434,7 +2439,15 @@ function PooledCard({
           fontWeight: 600,
           overflow: 'hidden',
         }}>
-        {pooledInitials(contribution.name)}
+        {photoUri ? (
+          <img
+            src={photoUri}
+            alt=""
+            style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+          />
+        ) : (
+          pooledInitials(contribution.name)
+        )}
       </span>
 
       <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>

@@ -2247,6 +2247,7 @@ const makePooled = (
   phone: null,
   email: null,
   note: null,
+  photoThumb: null,
   mine: true,
   ...extra,
 });
@@ -2363,6 +2364,44 @@ describe('CirclesBoard (web) — pooled shared-circle roster in the column', () 
     // Dragging a pooled card out withdraws its contribution — never a personal move.
     expect(onWithdrawFromShared).toHaveBeenCalledWith('sc-1', 'vc1');
     expect(onMove).not.toHaveBeenCalled();
+  });
+
+  it('should render the shared avatar image on a pooled card when it carries one', () => {
+    const thumb = 'data:image/jpeg;base64,AAAA';
+    const tree = renderWeb(
+      makeProps({
+        sharedByCircle: { close: { sharedCircleId: 'sc-1', withNames: [] } },
+        sharedRosters: {
+          'sc-1': [makePooled('sc-1:me:vc1', 'Vera Rubin', { localContribId: 'vc1', photoThumb: thumb })],
+        },
+      }),
+    );
+
+    const pooledCard = byAria(tree, 'Open shared contact Vera Rubin')[0];
+    const img = pooledCard.findAll((n) => n.type === 'img');
+
+    expect(img).toHaveLength(1);
+    expect(img[0].props.src).toBe(thumb);
+  });
+
+  it('should fall back to initials on a pooled card with no shared avatar', () => {
+    const tree = renderWeb(
+      makeProps({
+        sharedByCircle: { close: { sharedCircleId: 'sc-1', withNames: [] } },
+        sharedRosters: {
+          'sc-1': [makePooled('sc-1:me:vc1', 'Vera Rubin', { localContribId: 'vc1', photoThumb: null })],
+        },
+      }),
+    );
+
+    const pooledCard = byAria(tree, 'Open shared contact Vera Rubin')[0];
+    const img = pooledCard.findAll((n) => n.type === 'img');
+    const hasInitials = pooledCard.findAll(
+      (n) => typeof n.children?.[0] === 'string' && n.children[0] === 'VR',
+    );
+
+    expect(img).toHaveLength(0);
+    expect(hasInitials.length).toBeGreaterThan(0);
   });
 
   it('should NOT make a peer’s pooled card draggable (you can only withdraw your own)', () => {
