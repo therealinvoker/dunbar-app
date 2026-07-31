@@ -3,7 +3,7 @@ import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
 import type { Person } from '@/data/types';
 
-import { FamilyMemberPicker } from './FamilyMemberPicker';
+import { FamilyMemberPicker, OPTIONS_LIST_HEIGHT } from './FamilyMemberPicker';
 
 // use-theme reaches through to the SQLite-backed db, which has no native binding under Jest.
 jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
@@ -185,5 +185,40 @@ describe('FamilyMemberPicker', () => {
 
     expect(sam).toBeDefined();
     expect(jamie).toBeUndefined();
+  });
+
+  it('should keep a fixed-height options list so the picker does not collapse as results filter', () => {
+    const tree = render(
+      <FamilyMemberPicker visible people={PEOPLE} excludePersonId="self" onSubmit={jest.fn()} onCancel={jest.fn()} />,
+    );
+    // The clip wrapper owns the fixed height (RN Web ScrollView alone grows with content).
+    const wraps = tree.root.findAll(
+      (n) => n.props.style != null && (n.props.style as { height?: number }).height === OPTIONS_LIST_HEIGHT,
+    );
+
+    expect(OPTIONS_LIST_HEIGHT).toBeGreaterThan(0);
+    expect(wraps.length).toBeGreaterThan(0);
+  });
+
+  it('should put the free-text Add row ABOVE any Link matches so a non-friend name is always first', () => {
+    const tree = render(
+      <FamilyMemberPicker visible people={PEOPLE} excludePersonId="self" onSubmit={jest.fn()} onCancel={jest.fn()} />,
+    );
+    // "sam" matches Sam Rivers (Link) AND is not an exact name match → free-text Add also appears.
+    act(() => {
+      searchInput(tree).props.onChangeText('sam');
+    });
+
+    const add = byLabel(tree, 'Add "sam" as a new name');
+    const link = byLabel(tree, 'Link Sam Rivers');
+    // Walk option buttons in document order; Add must precede Link.
+    const optionLabels = tree.root
+      .findAll((n) => typeof n.props.accessibilityLabel === 'string' && typeof n.props.onPress === 'function')
+      .map((n) => n.props.accessibilityLabel as string)
+      .filter((label) => label.startsWith('Add "') || label.startsWith('Link '));
+
+    expect(add).toBeDefined();
+    expect(link).toBeDefined();
+    expect(optionLabels.indexOf('Add "sam" as a new name')).toBeLessThan(optionLabels.indexOf('Link Sam Rivers'));
   });
 });

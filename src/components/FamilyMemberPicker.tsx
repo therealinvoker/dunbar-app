@@ -1,5 +1,15 @@
 import { useEffect, useState } from 'react';
-import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import {
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  TextInput,
+  type TextStyle,
+  View,
+} from 'react-native';
 
 import { Popover } from '@/components/Popover';
 import { Body, Muted, Title } from '@/components/Text';
@@ -11,6 +21,20 @@ import { RELATIONSHIP_OPTIONS, type RelationshipLabel } from '@/lib/relationship
 
 /** How many people rows to show at once (the list stays scrollable; typing narrows it). */
 const MAX_PEOPLE_ROWS = 20;
+
+/** Fixed height for the results / relationship list so the picker doesn't shrink as filters change. */
+export const OPTIONS_LIST_HEIGHT = 280;
+
+/**
+ * RN Web renders `TextInput` as a native `<input>`, which matches `:focus-visible`
+ * even on a mouse click / autofocus — so the amber app-wide focus ring paints a
+ * harsh full-width border around the field. Strip it (matching PeoplePicker /
+ * GlobalSearch) and keep the input's own `borderColor` as the only chrome.
+ */
+const webInputNoOutline =
+  Platform.OS === 'web'
+    ? ({ outlineStyle: 'none', outlineWidth: 0 } as unknown as TextStyle)
+    : undefined;
 
 /** The chosen family member: either a LINKED person (has `relatedPersonId`) or a free-text `name`. */
 export type FamilyMemberChoice = {
@@ -121,44 +145,64 @@ export function FamilyMemberPicker({ visible, people, excludePersonId, onSubmit,
         value={query}
         onChangeText={setQuery}
         onSubmitEditing={chooseFreeText}
+        // Web: Enter in a single-line <input> is the reliable path to create a NEW
+        // name without depending on hitting a moving popover row (see chooseFreeText).
+        onKeyPress={
+          Platform.OS === 'web'
+            ? (event) => {
+                if (event.nativeEvent.key === 'Enter') chooseFreeText();
+              }
+            : undefined
+        }
         placeholder="Search people or type a name"
         placeholderTextColor={c.faintest}
         autoCapitalize="words"
+        // Keep the browser/OS from offering autofill chrome over the popover —
+        // interacting with it can miss the card and dismiss via the backdrop.
+        autoComplete="off"
+        autoCorrect={false}
+        spellCheck={false}
         autoFocus
-        returnKeyType="next"
+        returnKeyType="go"
+        blurOnSubmit={false}
         accessibilityLabel="Search people or type a name"
-        style={styles.input}
+        style={[styles.input, webInputNoOutline]}
       />
-      <ScrollView style={styles.options} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
-        {matches.map((p) => (
-          <Pressable
-            key={p.id}
-            onPress={() => setWho({ relatedPersonId: p.id, name: p.name })}
-            accessibilityRole="button"
-            accessibilityLabel={`Link ${p.name}`}
-            style={styles.option}>
-            <Body style={styles.optionText} numberOfLines={1}>
-              {p.name}
-            </Body>
-            <Muted style={styles.optionHint}>Link</Muted>
-          </Pressable>
-        ))}
-        {showFreeText ? (
-          <Pressable
-            onPress={chooseFreeText}
-            accessibilityRole="button"
-            accessibilityLabel={`Add "${trimmed}" as a new name`}
-            style={styles.option}>
-            <Body style={styles.optionText} numberOfLines={1}>
-              Add “{trimmed}”
-            </Body>
-            <Muted style={styles.optionHint}>Name only</Muted>
-          </Pressable>
-        ) : null}
-        {matches.length === 0 && !showFreeText ? (
-          <Muted style={styles.emptyHint}>Type a name to add a family member.</Muted>
-        ) : null}
-      </ScrollView>
+      <View style={styles.optionsWrap}>
+        <ScrollView
+          style={styles.options}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled">
+          {/* Free-text create sits ABOVE link matches so a typed non-friend name is
+              always the first, tappable row — not buried under a long Link list
+              (and not hidden behind the soft keyboard on mobile). */}
+          {showFreeText ? (
+            <Pressable
+              onPress={chooseFreeText}
+              accessibilityRole="button"
+              accessibilityLabel={`Add "${trimmed}" as a new name`}
+              style={styles.option}>
+              <Body style={styles.optionText} numberOfLines={1}>
+                Add “{trimmed}”
+              </Body>
+              <Muted style={styles.optionHint}>Name only</Muted>
+            </Pressable>
+          ) : null}
+          {matches.map((p) => (
+            <Pressable
+              key={p.id}
+              onPress={() => setWho({ relatedPersonId: p.id, name: p.name })}
+              accessibilityRole="button"
+              accessibilityLabel={`Link ${p.name}`}
+              style={styles.option}>
+              <Body style={styles.optionText} numberOfLines={1}>
+                {p.name}
+              </Body>
+              <Muted style={styles.optionHint}>Link</Muted>
+            </Pressable>
+          ))}
+        </ScrollView>
+      </View>
       <Pressable onPress={cancel} style={styles.cancel} hitSlop={6} accessibilityRole="button">
         <Body style={styles.cancelText}>Cancel</Body>
       </Pressable>
@@ -175,18 +219,20 @@ export function FamilyMemberPicker({ visible, people, excludePersonId, onSubmit,
           ? 'Links them and adds the reverse on their card.'
           : 'Added as a name on this card.'}
       </Muted>
-      <ScrollView style={styles.options} showsVerticalScrollIndicator={false}>
-        {RELATIONSHIP_OPTIONS.map((label) => (
-          <Pressable
-            key={label}
-            onPress={() => pickRelationship(label)}
-            accessibilityRole="button"
-            accessibilityLabel={label}
-            style={styles.option}>
-            <Body style={styles.optionText}>{label}</Body>
-          </Pressable>
-        ))}
-      </ScrollView>
+      <View style={styles.optionsWrap}>
+        <ScrollView style={styles.options} showsVerticalScrollIndicator={false}>
+          {RELATIONSHIP_OPTIONS.map((label) => (
+            <Pressable
+              key={label}
+              onPress={() => pickRelationship(label)}
+              accessibilityRole="button"
+              accessibilityLabel={label}
+              style={styles.option}>
+              <Body style={styles.optionText}>{label}</Body>
+            </Pressable>
+          ))}
+        </ScrollView>
+      </View>
       <Pressable
         onPress={() => setWho(null)}
         style={styles.cancel}
@@ -214,9 +260,10 @@ export function FamilyMemberPicker({ visible, people, excludePersonId, onSubmit,
           placeholder="e.g. 3/14 or 3/14/1990"
           placeholderTextColor={c.faintest}
           keyboardType="numbers-and-punctuation"
+          autoComplete="off"
           autoFocus
           accessibilityLabel="Birthday (optional)"
-          style={styles.input}
+          style={[styles.input, webInputNoOutline]}
         />
         <Pressable
           onPress={() => finishFreeText(true)}
@@ -317,12 +364,15 @@ const makeStyles = (c: Palette) =>
       marginHorizontal: 6,
       marginBottom: 6,
     },
+    // Outer clip box owns the fixed height. RN Web's ScrollView will otherwise grow with
+    // its children (ignoring `height` alone), so a long initial people list makes the
+    // popover tall and then shrinks on the first keystroke as results filter.
+    optionsWrap: {
+      height: OPTIONS_LIST_HEIGHT,
+      overflow: 'hidden',
+    },
     options: {
-      // A stable floor so the results area (and thus the whole popover) keeps a consistent size when
-      // the people list is empty or filters down to zero — otherwise it shrinks to a tiny box and,
-      // combined with the popover's re-measure, reads as the modal "collapsing".
-      minHeight: 132,
-      maxHeight: 320,
+      height: OPTIONS_LIST_HEIGHT,
     },
     option: {
       flexDirection: 'row',
@@ -341,11 +391,6 @@ const makeStyles = (c: Palette) =>
     optionHint: {
       fontSize: 12,
       color: c.faint,
-    },
-    emptyHint: {
-      paddingHorizontal: 12,
-      paddingVertical: 12,
-      fontSize: 13,
     },
     cancel: {
       alignItems: 'center',
