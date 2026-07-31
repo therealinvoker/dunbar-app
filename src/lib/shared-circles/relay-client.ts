@@ -11,8 +11,11 @@
  *  - Every call is BEST-EFFORT: it never throws to its caller. Failures (offline,
  *    non-2xx, TLS rejection, malformed JSON, not configured) resolve to `null`
  *    (or `false`), so the UI / sync loop is never blocked by the network.
- *  - Timeouts use `fetchWithTimeout`. The batch-abort-on-TLS-failure discipline
- *    lives in the sync loop that iterates circles (`sync.ts`).
+ *  - Transport goes through `relayFetch` (see `relay-fetch.ts`): on the desktop
+ *    web build it routes via the Electron main process (Node, system trust
+ *    store) so a local TLS-inspection proxy can't break the webview's HTTPS;
+ *    everywhere else it is a timeout-bounded `fetch`. The batch-abort-on-TLS-
+ *    failure discipline lives in the sync loop that iterates circles (`sync.ts`).
  *
  * SIGNING CANONICALIZATION (see the `canonical*` builders below) is the CLIENT
  * side of the backend's ed25519 scheme and MUST match it byte-for-byte — the
@@ -24,7 +27,7 @@
  */
 
 import { SHARED_CIRCLE_RELAY_BASE_URL, isSharedCircleRelayConfigured } from '@/lib/config';
-import { fetchWithTimeout } from '@/lib/fetch-timeout';
+import { relayFetch } from '@/lib/shared-circles/relay-fetch';
 
 // --- Signing canonicalization (array-parts; matches dunbar-website/BACKEND.md) ---
 
@@ -290,7 +293,7 @@ export async function createCircle(
       createdAt: params.createdAt,
       sig,
     };
-    const res = await fetchWithTimeout(`${baseUrl()}/api/circle/create`, {
+    const res = await relayFetch(`${baseUrl()}/api/circle/create`, {
       method: 'POST',
       headers: JSON_HEADERS,
       body: JSON.stringify(body),
@@ -322,7 +325,7 @@ export async function invite(
         expiresAt: invitePayload.expiresAt,
       }),
     );
-    const res = await fetchWithTimeout(`${baseUrl()}/api/circle/${encodeURIComponent(circleId)}/invite`, {
+    const res = await relayFetch(`${baseUrl()}/api/circle/${encodeURIComponent(circleId)}/invite`, {
       method: 'POST',
       headers: signedHeaders(signer.participantId, sig, undefined, JSON_HEADERS),
       body: JSON.stringify(invitePayload),
@@ -340,7 +343,7 @@ export async function invite(
 export async function getInvite(token: string): Promise<GetInviteResult | null> {
   if (!isSharedCircleRelayConfigured()) return null;
   try {
-    const res = await fetchWithTimeout(
+    const res = await relayFetch(
       `${baseUrl()}/api/circle-invite/${encodeURIComponent(token)}`,
     );
     if (!res.ok) return null;
@@ -378,7 +381,7 @@ export async function joinInvite(
       displayName,
       sig,
     };
-    const res = await fetchWithTimeout(
+    const res = await relayFetch(
       `${baseUrl()}/api/circle-invite/${encodeURIComponent(token)}`,
       {
         method: 'POST',
@@ -405,7 +408,7 @@ export async function postOps(
 ): Promise<{ seq: number } | null> {
   if (!isSharedCircleRelayConfigured()) return null;
   try {
-    const res = await fetchWithTimeout(`${baseUrl()}/api/circle/${encodeURIComponent(circleId)}/ops`, {
+    const res = await relayFetch(`${baseUrl()}/api/circle/${encodeURIComponent(circleId)}/ops`, {
       method: 'POST',
       headers: JSON_HEADERS,
       body: JSON.stringify(op),
@@ -436,7 +439,7 @@ export async function getOps(
     const sig = signer.sign(
       canonicalReadOps({ circleId, participantId: signer.participantId, since: sinceSeq, timestamp }),
     );
-    const res = await fetchWithTimeout(
+    const res = await relayFetch(
       `${baseUrl()}/api/circle/${encodeURIComponent(circleId)}/ops?since=${encodeURIComponent(sinceSeq)}`,
       { headers: signedHeaders(signer.participantId, sig, timestamp) },
     );
@@ -463,7 +466,7 @@ export async function getMembers(
     const sig = signer.sign(
       canonicalReadMembers({ circleId, participantId: signer.participantId, timestamp }),
     );
-    const res = await fetchWithTimeout(
+    const res = await relayFetch(
       `${baseUrl()}/api/circle/${encodeURIComponent(circleId)}/members`,
       { headers: signedHeaders(signer.participantId, sig, timestamp) },
     );
