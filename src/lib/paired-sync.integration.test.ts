@@ -31,8 +31,13 @@ import type {
   TouchpointRow,
 } from '@/data/schema';
 import type { CircleKey } from '@/constants/theme';
-import type { DbSnapshot } from './db-merge';
-import { decideSyncAction, hasEnrichmentDelta, hasSnapshotDelta } from './paired-sync';
+import type { CircleConflict, DbSnapshot } from './db-merge';
+import {
+  decideSyncAction,
+  hasBlockingCircleConflict,
+  hasEnrichmentDelta,
+  hasSnapshotDelta,
+} from './paired-sync';
 
 // db-handoff imports the platform-resolved native LAN server + expo-file-system + the live DB client.
 // The merge helpers under test are pure, so stub those modules to their no-op shape (same pattern as
@@ -180,12 +185,16 @@ function snapshot(over: Partial<DbSnapshot> = {}): DbSnapshot {
   };
 }
 
-/** The full decision the paired call-home would reach for a (paired) dry-run merge. */
-function decideFromMerge(local: DbSnapshot, merged: DbSnapshot, conflicts: number) {
+/**
+ * The full decision the paired call-home would reach for a (paired) dry-run merge — wired EXACTLY like
+ * `paired-callhome.ts`, which feeds `decideSyncAction` a BLOCKING-conflict signal (not the raw count)
+ * so a one-sided circle move auto-applies rather than prompting.
+ */
+function decideFromMerge(local: DbSnapshot, merged: DbSnapshot, conflicts: CircleConflict[]) {
   return decideSyncAction({
     paired: true,
     emptyDelta: !hasSnapshotDelta(local, merged),
-    hasConflicts: conflicts > 0,
+    hasConflicts: hasBlockingCircleConflict(conflicts),
     hasEnrichment: hasEnrichmentDelta(local, merged),
   });
 }
@@ -268,9 +277,9 @@ describe('paired sync integration — desktop → phone (computeDeviceMerge + de
         circles: [circleRow()],
       });
 
-      const { merged, stats } = computeDeviceMerge(local, remote);
+      const { merged, stats, conflicts } = computeDeviceMerge(local, remote);
       const mergedSam = (merged.people ?? []).find((p) => p.id === 'p1');
-      const decision = decideFromMerge(local, merged, /* conflicts */ 0);
+      const decision = decideFromMerge(local, merged, conflicts);
 
       // interactions union dedupes (shared → 1) + adds the remote-only one.
       expect(merged.touchpoints).toHaveLength(2);
@@ -287,11 +296,10 @@ describe('paired sync integration — desktop → phone (computeDeviceMerge + de
   describe('circle-structure disagreement → PROMPT-CONFLICTS (spec §7.2)', () => {
     it('should surface a conflict and route to the resolver (over auto-apply) when the two devices place the same person in different circles', () => {
       // Same person (grouped by shared id + shared email), different circle, neither side pinned.
-      // A conflicting sync realistically also carries an unambiguous delta (here a new desktop contact),
-      // so the merge is genuinely non-empty; the conflict must then take PRECEDENCE over auto-apply.
-      // (Note: a circle disagreement that resolves to the local circle with NO other delta reads as an
-      // empty delta and stays a silent `noop` — the empty-delta guard runs before the conflict check;
-      // see the integration report.)
+      // A neither-pinned divergence is a BLOCKING conflict (the user should confirm), so it routes to
+      // the resolver whether or not the merge also carries an unambiguous delta (here a new desktop
+      // contact). It is no longer hidden by the empty-delta guard — the blocking-conflict check now
+      // runs first (see the "resolves to local" test below).
       const local = snapshot({ people: [person({ id: 'p1', email: 'sam@x.com', circle: 'inner' as CircleKey })] });
       const remote = snapshot({
         people: [
@@ -301,13 +309,63 @@ describe('paired sync integration — desktop → phone (computeDeviceMerge + de
       });
 
       const { merged, conflicts } = computeDeviceMerge(local, remote);
-      const decision = decideFromMerge(local, merged, conflicts.length);
+      const decision = decideFromMerge(local, merged, conflicts);
 
       expect(conflicts).toHaveLength(1);
       expect(conflicts[0].localCircle).toBe('inner');
       expect(conflicts[0].remoteCircle).toBe('friends');
       expect(hasSnapshotDelta(local, merged)).toBe(true);
       expect(decision).toBe('prompt-conflicts');
+    });
+
+    it('should STILL prompt a both-pinned conflict that resolves to the local circle (empty delta, never a silent noop)', () => {
+      // Both devices PINNED the same friend to different circles. The deterministic tie-break keeps the
+      // innermost (local 'inner' over remote 'friends'), so the merged snapshot equals local — an empty
+      // delta. This used to be dropped as a silent `noop`; it must now route to the resolver because the
+      // blocking-conflict check runs before the empty-delta short-circuit.
+      const local = snapshot({
+        people: [person({ id: 'p1', email: 'sam@x.com', circle: 'inner' as CircleKey, circleLocked: 1 })],
+      });
+      const remote = snapshot({
+        people: [person({ id: 'p1', email: 'sam@x.com', circle: 'friends' as CircleKey, circleLocked: 1 })],
+      });
+
+      const { merged, conflicts } = computeDeviceMerge(local, remote);
+      const decision = decideFromMerge(local, merged, conflicts);
+
+      expect(conflicts).toHaveLength(1);
+      expect(conflicts[0].locked).toBe('both');
+      // Tie-break kept the innermost circle, which is the LOCAL one → nothing to write.
+      expect(hasSnapshotDelta(local, merged)).toBe(false);
+      expect(decision).toBe('prompt-conflicts');
+    });
+  });
+
+  describe('desktop-only circle move (one side pinned) → AUTO-APPLY (symptom #2)', () => {
+    it('should silently adopt the mover\u2019s circle when only the desktop pinned the friend', () => {
+      // The user moved a friend to a new circle on the DESKTOP (remote). setCircle pins it
+      // (circleLocked = 1) there; the phone (local) never pinned it. The merge resolves to the mover's
+      // side, producing a one-sided conflict whose `suggested` is the remote side — which is NOT
+      // blocking — so the phone auto-applies the new circle instead of stranding the move behind a prompt.
+      const local = snapshot({
+        people: [person({ id: 'p1', email: 'sam@x.com', circle: 'network' as CircleKey, circleLocked: 0 })],
+      });
+      const remote = snapshot({
+        people: [person({ id: 'p1', email: 'sam@x.com', circle: 'inner' as CircleKey, circleLocked: 1 })],
+      });
+
+      const { merged, conflicts } = computeDeviceMerge(local, remote);
+      const mergedP1 = (merged.people ?? []).find((p) => p.id === 'p1');
+      const decision = decideFromMerge(local, merged, conflicts);
+
+      // The disagreement is surfaced as a conflict, but it is auto-resolvable (one side pinned) …
+      expect(conflicts).toHaveLength(1);
+      expect(conflicts[0].suggested).toBe('remote');
+      expect(hasBlockingCircleConflict(conflicts)).toBe(false);
+      // … so the merged circle is the desktop's, there IS a delta, and the call-home auto-applies it.
+      expect(mergedP1?.circle).toBe('inner');
+      expect(hasSnapshotDelta(local, merged)).toBe(true);
+      expect(decision).toBe('auto-apply');
     });
   });
 
@@ -322,7 +380,7 @@ describe('paired sync integration — desktop → phone (computeDeviceMerge + de
 
       const { merged, conflicts } = computeDeviceMerge(local, remote);
       const enriched = hasEnrichmentDelta(local, merged);
-      const decision = decideFromMerge(local, merged, conflicts.length);
+      const decision = decideFromMerge(local, merged, conflicts);
 
       expect(enriched).toBe(true);
       expect(conflicts).toHaveLength(0);
@@ -344,7 +402,7 @@ describe('paired sync integration — desktop → phone (computeDeviceMerge + de
       });
 
       const { merged, conflicts } = computeDeviceMerge(local, remote);
-      const decision = decideFromMerge(local, merged, conflicts.length);
+      const decision = decideFromMerge(local, merged, conflicts);
 
       expect(hasSnapshotDelta(local, merged)).toBe(false);
       expect(decision).toBe('noop');

@@ -235,6 +235,72 @@ describe('runPairedCallHome', () => {
     expect(deps.navigateToReview).toHaveBeenCalledWith({ host: '10.0.0.5', port: 7000, token: 'tok' });
   });
 
+  it('should AUTO-APPLY a desktop-only circle move (one side pinned) instead of prompting', async () => {
+    // Symptom #2: the user moved a friend to a new circle on the DESKTOP only. The merge surfaces a
+    // one-sided conflict (suggested = the mover's side) and resolves the merged circle to it, so there
+    // IS a delta. This must silently auto-apply + converge — never strand the move behind a prompt.
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    const local = { ...emptySnapshot(), people: [person('p1')] };
+    const merged = {
+      ...emptySnapshot(),
+      people: [{ ...person('p1'), circle: 'friends', circleLocked: 1 } as unknown as DbSnapshot['people'][number]],
+    };
+    const oneSidedConflict = {
+      key: 'k1',
+      name: 'Alex',
+      localCircle: 'inner',
+      remoteCircle: 'friends',
+      locked: 'remote',
+      suggested: 'remote',
+    };
+    const deps = makeDeps({
+      computeSync: jest.fn().mockResolvedValue({
+        result: { merged, conflicts: [oneSidedConflict], stats: emptyStats },
+        remote: emptySnapshot(),
+        local,
+        resolved: { host: '10.0.0.5', port: 7000, token: 'tok' },
+      }),
+    });
+
+    const outcome = await runPairedCallHome(deps);
+
+    expect(outcome).toEqual({ status: 'decided', decision: 'auto-apply' });
+    expect(deps.commit).toHaveBeenCalledWith(merged);
+    expect(deps.requestConverge).toHaveBeenCalledTimes(1);
+    expect(deps.navigateToReview).not.toHaveBeenCalled();
+  });
+
+  it('should STILL prompt a true (both-pinned) conflict even when the merge resolves to local (empty delta)', async () => {
+    // Both devices pinned the same friend to different circles; the deterministic merge lands on the
+    // local circle, so the delta is empty. It must NOT be dropped as a silent noop — the blocking
+    // conflict is decided before the empty-delta short-circuit.
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    const local = { ...emptySnapshot(), people: [person('p1')] };
+    const bothPinnedConflict = {
+      key: 'k1',
+      name: 'Alex',
+      localCircle: 'inner',
+      remoteCircle: 'friends',
+      locked: 'both',
+      suggested: null,
+    };
+    const deps = makeDeps({
+      computeSync: jest.fn().mockResolvedValue({
+        // merged === local ⇒ empty delta.
+        result: { merged: { ...emptySnapshot(), people: [person('p1')] }, conflicts: [bothPinnedConflict], stats: emptyStats },
+        remote: emptySnapshot(),
+        local,
+        resolved: { host: '10.0.0.5', port: 7000, token: 'tok' },
+      }),
+    });
+
+    const outcome = await runPairedCallHome(deps);
+
+    expect(outcome).toEqual({ status: 'decided', decision: 'prompt-conflicts' });
+    expect(deps.commit).not.toHaveBeenCalled();
+    expect(deps.navigateToReview).toHaveBeenCalledWith({ host: '10.0.0.5', port: 7000, token: 'tok' });
+  });
+
   it('should route Assistant enrichment to the review surface WITHOUT committing', async () => {
     writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
     const rel = { id: 'rel_new', personId: 'p1', name: 'Jamie', normalizedName: 'jamie', relationship: 'wife' };

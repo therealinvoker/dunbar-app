@@ -3,11 +3,12 @@
 // Pure decision + delta layer for the paired call-home — no DB, no network, no live peer. The module
 // only type-imports `DbSnapshot`, so nothing is stubbed here.
 
-import type { DbSnapshot } from './db-merge';
+import type { CircleConflict, DbSnapshot } from './db-merge';
 import {
   beginPairedSync,
   decideSyncAction,
   endPairedSync,
+  hasBlockingCircleConflict,
   hasEnrichmentDelta,
   hasSnapshotDelta,
   isPairedSyncing,
@@ -69,6 +70,70 @@ describe('decideSyncAction — selective-apply decision (prompt vs. auto)', () =
     const decision = decideSyncAction({ paired: true, emptyDelta: false, hasConflicts: true, hasEnrichment: true });
 
     expect(decision).toBe('prompt-conflicts');
+  });
+
+  it('should surface a paired conflict EVEN when the delta is empty (a true conflict is never a silent noop)', () => {
+    // A both-sides-pinned disagreement that the deterministic merge resolves back to the local circle
+    // has an empty delta, but it must STILL prompt — the conflict check runs before the empty-delta
+    // short-circuit. This is the regression the reorder fixes.
+    const decision = decideSyncAction({ paired: true, emptyDelta: true, hasConflicts: true, hasEnrichment: false });
+
+    expect(decision).toBe('prompt-conflicts');
+  });
+});
+
+describe('hasBlockingCircleConflict — which disagreements need a human', () => {
+  const conflict = (over: Partial<CircleConflict>): CircleConflict =>
+    ({
+      key: 'k',
+      name: 'Sam',
+      localCircle: 'inner',
+      remoteCircle: 'friends',
+      locked: null,
+      suggested: null,
+      ...over,
+    }) as CircleConflict;
+
+  it('should be false with no conflicts at all', () => {
+    const blocking = hasBlockingCircleConflict([]);
+
+    expect(blocking).toBe(false);
+  });
+
+  it('should NOT block a one-sided move (exactly one side pinned → auto-resolves to the mover)', () => {
+    const remoteMove = conflict({ locked: 'remote', suggested: 'remote' });
+    const localMove = conflict({ locked: 'local', suggested: 'local' });
+
+    const remoteBlocking = hasBlockingCircleConflict([remoteMove]);
+    const localBlocking = hasBlockingCircleConflict([localMove]);
+
+    expect(remoteBlocking).toBe(false);
+    expect(localBlocking).toBe(false);
+  });
+
+  it('should block a both-sides-pinned disagreement (a true user-vs-user conflict)', () => {
+    const bothPinned = conflict({ locked: 'both', suggested: null });
+
+    const blocking = hasBlockingCircleConflict([bothPinned]);
+
+    expect(blocking).toBe(true);
+  });
+
+  it('should block a neither-pinned auto-score divergence (the user should confirm)', () => {
+    const neitherPinned = conflict({ locked: null, suggested: null });
+
+    const blocking = hasBlockingCircleConflict([neitherPinned]);
+
+    expect(blocking).toBe(true);
+  });
+
+  it('should block when ANY conflict in the set is blocking, even alongside auto-resolvable ones', () => {
+    const oneSided = conflict({ key: 'a', locked: 'remote', suggested: 'remote' });
+    const bothPinned = conflict({ key: 'b', locked: 'both', suggested: null });
+
+    const blocking = hasBlockingCircleConflict([oneSided, bothPinned]);
+
+    expect(blocking).toBe(true);
   });
 });
 

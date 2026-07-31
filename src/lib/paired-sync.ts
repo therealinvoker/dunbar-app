@@ -17,7 +17,7 @@
  * re-trigger another outbound sync of the just-applied data.
  */
 
-import type { DbSnapshot } from './db-merge';
+import type { CircleConflict, DbSnapshot } from './db-merge';
 
 /** The action a call-home should take after its dry-run merge. */
 export type SyncDecision =
@@ -38,25 +38,59 @@ export type SyncDecisionInput = {
   paired: boolean;
   /** whether the dry-run merge changes nothing locally (merged === local) */
   emptyDelta: boolean;
-  /** whether the merge surfaced any circle-structure conflicts (`MergeResult.conflicts`) */
+  /**
+   * whether the merge surfaced a BLOCKING circle conflict that genuinely needs a human — i.e. the two
+   * devices disagree AND the disagreement can't be auto-resolved to a single pinned side. A one-sided
+   * move (exactly one device pinned the friend to a new circle) is NOT blocking: it auto-resolves to
+   * the mover's side (see {@link hasBlockingCircleConflict}). Callers pass this via that helper, not the
+   * raw `conflicts.length`, so a desktop-only circle move auto-applies instead of prompting.
+   */
   hasConflicts: boolean;
   /** whether the merge brings NEW Assistant family/relationship rows to review */
   hasEnrichment: boolean;
 };
 
 /**
- * Pure selective-apply decision. Priority is deliberate: an empty delta short-circuits everything;
- * an un-paired device always gets the full preview; a paired device auto-applies unless a genuine
- * human decision is needed, in which case circle conflicts take precedence over enrichment (the
- * resolver is the more consequential, non-destructive-to-defer prompt, and the same call-home can
- * surface enrichment on the next open once conflicts are settled).
+ * Pure selective-apply decision. Priority is deliberate:
+ *   1. A BLOCKING circle conflict on a paired device is decided FIRST — before the empty-delta
+ *      short-circuit — because a true conflict (both devices pinned the same friend to different
+ *      circles) must NEVER be silently resolved, even when the deterministic merge happens to land on
+ *      the local circle (which reads as an empty delta). Previously `emptyDelta` ran first and could
+ *      hide such a conflict as a `noop`, quietly keeping the local circle.
+ *   2. An empty delta then short-circuits to `noop` (nothing to apply, nothing to ask).
+ *   3. An un-paired device always gets the full preview.
+ *   4. A paired device with only enrichment routes to that review; otherwise it auto-applies the
+ *      unambiguous union silently.
+ *
+ * A one-sided circle move is deliberately NOT a blocking conflict (see {@link hasBlockingCircleConflict}),
+ * so a desktop-only move flows through to `auto-apply` and the phone silently adopts the mover's circle.
  */
 export function decideSyncAction(input: SyncDecisionInput): SyncDecision {
+  if (input.paired && input.hasConflicts) return 'prompt-conflicts';
   if (input.emptyDelta) return 'noop';
   if (!input.paired) return 'full-preview';
-  if (input.hasConflicts) return 'prompt-conflicts';
   if (input.hasEnrichment) return 'prompt-enrichment';
   return 'auto-apply';
+}
+
+/**
+ * True when the merge surfaced a circle disagreement that genuinely needs a HUMAN — i.e. it can't be
+ * auto-resolved to a single pinned side. This is the signal the call-home feeds to
+ * {@link decideSyncAction}'s `hasConflicts`, in place of the raw `conflicts.length`.
+ *
+ * A {@link CircleConflict} carries a `suggested` side that is non-null EXACTLY when one — and only one —
+ * device pinned the friend (`circleLocked`). That is a one-sided move (e.g. the user moved a friend to
+ * a new circle on the desktop): there is a single unambiguous winner (the mover's side), the merge has
+ * already resolved to it, and forcing a prompt for it would strand a desktop-only move behind a review
+ * screen — or, when it resolves back to the phone's own circle, drop it as a silent `noop`. So a
+ * one-sided move is NOT blocking.
+ *
+ * A conflict is blocking only when `suggested` is null: neither side pinned (a pure auto-score
+ * divergence the user should confirm) or BOTH sides pinned different circles (a true user-vs-user
+ * conflict). Those still route to the resolver and are never silently resolved.
+ */
+export function hasBlockingCircleConflict(conflicts: CircleConflict[]): boolean {
+  return conflicts.some((conflict) => conflict.suggested === null);
 }
 
 /** Stable per-row key for each snapshot table (id for most; the natural key for keyed tables). */

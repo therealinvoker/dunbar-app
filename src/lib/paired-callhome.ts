@@ -29,6 +29,7 @@ import {
   beginPairedSync,
   decideSyncAction,
   endPairedSync,
+  hasBlockingCircleConflict,
   hasEnrichmentDelta,
   hasSnapshotDelta,
   type SyncDecision,
@@ -156,7 +157,9 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
     const decision = decideSyncAction({
       paired: true,
       emptyDelta: !hasSnapshotDelta(local, result.merged),
-      hasConflicts: result.conflicts.length > 0,
+      // Only a BLOCKING conflict prompts — a one-sided circle move (e.g. moved on the desktop only)
+      // auto-resolves to the mover's side and flows through to auto-apply. See hasBlockingCircleConflict.
+      hasConflicts: hasBlockingCircleConflict(result.conflicts),
       hasEnrichment: hasEnrichmentDelta(local, result.merged),
     });
 
