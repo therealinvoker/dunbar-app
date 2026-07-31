@@ -592,12 +592,11 @@ export default function PersonDetail() {
             <Body style={styles.contactPlaceholder}>Add birthday</Body>
           )}
         </Pressable>
-        {/* Notes sits directly under Birthday and reuses the same expand-on-tap
-            row pattern: the row toggles an open state (like Birthday's dialog
-            toggle) that reveals the editor inline. Collapsed by default; no
-            divider line under this row. */}
+        {/* Notes sits under Birthday and reuses the expand-on-tap row pattern: the row toggles
+            an open state that reveals the editor inline. Collapsed by default. Family rows
+            follow directly below (same card, no separate section header). */}
         <Pressable
-          style={styles.contactRow}
+          style={[styles.contactRow, styles.contactDivider]}
           onPress={() => (editingNote ? cancelNote() : startEditNote())}
           accessibilityRole="button"
           accessibilityLabel={person.contactNote ? 'Edit note' : 'Add note'}>
@@ -633,6 +632,74 @@ export default function PersonDetail() {
             </View>
           </View>
         ) : null}
+        {relationships.map((rel, i) => {
+          // A linked member resolves its CURRENT name/birthday from the live people list (the row
+          // stores a snapshot at link time); an unlinked member reads its own row.
+          const linked = rel.relatedPersonId ? peopleById.get(rel.relatedPersonId) : undefined;
+          const memberName = linked?.name ?? rel.name;
+          const bdayValue = rel.relatedPersonId
+            ? linked?.birthday
+            : rel.birthdayMonth != null && rel.birthdayDay != null
+              ? { month: rel.birthdayMonth, day: rel.birthdayDay, year: rel.birthdayYear ?? null }
+              : undefined;
+          const bday = bdayValue ? formatBirthday(bdayValue) : null;
+          return (
+            <View key={rel.id} style={[styles.contactRow, styles.contactDivider]}>
+              <View style={styles.familyText}>
+                {rel.relatedPersonId ? (
+                  <Pressable
+                    onPress={() => router.push(`/person/${rel.relatedPersonId}`)}
+                    hitSlop={4}
+                    accessibilityRole="link"
+                    accessibilityLabel={`Open ${memberName}'s card`}>
+                    <Body style={[styles.familyName, styles.familyNameLinked]} numberOfLines={1}>
+                      {memberName}
+                    </Body>
+                  </Pressable>
+                ) : (
+                  <Body style={styles.familyName} numberOfLines={1}>
+                    {memberName}
+                  </Body>
+                )}
+                <View style={styles.familyMetaRow}>
+                  <Pressable
+                    onPress={() => setFamilyTypeEditId(rel.id)}
+                    hitSlop={6}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Change relationship for ${memberName}`}>
+                    <Muted style={styles.familyMetaLink} numberOfLines={1}>
+                      {rel.relationship} ▾
+                    </Muted>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => setFamilyBirthdayId(rel.id)}
+                    hitSlop={6}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${bday ? 'Edit' : 'Add'} birthday for ${memberName}`}>
+                    <Muted style={styles.familyMetaLink} numberOfLines={1}>
+                      {bday ? `· ${bday}` : '· Add birthday'}
+                    </Muted>
+                  </Pressable>
+                </View>
+              </View>
+              <Pressable
+                onPress={() => void deleteRelationship(rel.id)}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel={`Remove ${rel.name} (${rel.relationship})`}
+                style={styles.familyDelete}>
+                <Body style={styles.familyDeleteText}>Remove</Body>
+              </Pressable>
+            </View>
+          );
+        })}
+        <Pressable
+          onPress={() => setFamilyAddOpen(true)}
+          accessibilityRole="button"
+          accessibilityLabel="Add family member"
+          style={[styles.contactRow, styles.contactDivider]}>
+          <Body style={styles.familyAddText}>＋ Add family member</Body>
+        </Pressable>
       </Card>
 
       {pendingRequests.length > 0 ? (
@@ -717,78 +784,6 @@ export default function PersonDetail() {
           onPress={() => addTouchpoint(person.id, 'plan')}
         />
       </View>
-
-      <Eyebrow style={styles.sectionLabel}>Family</Eyebrow>
-      <Card padded={false}>
-        {relationships.map((rel, i) => {
-          // A linked member resolves its CURRENT name/birthday from the live people list (the row
-          // stores a snapshot at link time); an unlinked member reads its own row.
-          const linked = rel.relatedPersonId ? peopleById.get(rel.relatedPersonId) : undefined;
-          const memberName = linked?.name ?? rel.name;
-          const bdayValue = rel.relatedPersonId
-            ? linked?.birthday
-            : rel.birthdayMonth != null && rel.birthdayDay != null
-              ? { month: rel.birthdayMonth, day: rel.birthdayDay, year: rel.birthdayYear ?? null }
-              : undefined;
-          const bday = bdayValue ? formatBirthday(bdayValue) : null;
-          return (
-            <View key={rel.id} style={[styles.contactRow, i > 0 && styles.contactDivider]}>
-              <View style={styles.familyText}>
-                {rel.relatedPersonId ? (
-                  <Pressable
-                    onPress={() => router.push(`/person/${rel.relatedPersonId}`)}
-                    hitSlop={4}
-                    accessibilityRole="link"
-                    accessibilityLabel={`Open ${memberName}'s card`}>
-                    <Body style={[styles.familyName, styles.familyNameLinked]} numberOfLines={1}>
-                      {memberName}
-                    </Body>
-                  </Pressable>
-                ) : (
-                  <Body style={styles.familyName} numberOfLines={1}>
-                    {memberName}
-                  </Body>
-                )}
-                <View style={styles.familyMetaRow}>
-                  <Pressable
-                    onPress={() => setFamilyTypeEditId(rel.id)}
-                    hitSlop={6}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Change relationship for ${memberName}`}>
-                    <Muted style={styles.familyMetaLink} numberOfLines={1}>
-                      {rel.relationship} ▾
-                    </Muted>
-                  </Pressable>
-                  <Pressable
-                    onPress={() => setFamilyBirthdayId(rel.id)}
-                    hitSlop={6}
-                    accessibilityRole="button"
-                    accessibilityLabel={`${bday ? 'Edit' : 'Add'} birthday for ${memberName}`}>
-                    <Muted style={styles.familyMetaLink} numberOfLines={1}>
-                      {bday ? `· ${bday}` : '· Add birthday'}
-                    </Muted>
-                  </Pressable>
-                </View>
-              </View>
-              <Pressable
-                onPress={() => void deleteRelationship(rel.id)}
-                hitSlop={8}
-                accessibilityRole="button"
-                accessibilityLabel={`Remove ${rel.name} (${rel.relationship})`}
-                style={styles.familyDelete}>
-                <Body style={styles.familyDeleteText}>Remove</Body>
-              </Pressable>
-            </View>
-          );
-        })}
-        <Pressable
-          onPress={() => setFamilyAddOpen(true)}
-          accessibilityRole="button"
-          accessibilityLabel="Add family member"
-          style={[styles.contactRow, relationships.length > 0 && styles.contactDivider]}>
-          <Body style={styles.familyAddText}>＋ Add family member</Body>
-        </Pressable>
-      </Card>
 
       <Eyebrow style={styles.sectionLabel}>Recent touchpoints</Eyebrow>
       <Card padded={false}>

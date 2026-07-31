@@ -172,8 +172,8 @@ let mockInfoRequests: InfoRequest[] = [];
 // their own hook; default to none so the header/contact card renders the
 // primary rows only. Tests that care drive this list explicitly.
 let mockContactPoints: ReturnType<typeof makeContactPoint>[] = [];
-// Family/relationship rows are surfaced from their own hook; default to none so the "Family"
-// section is absent unless a test drives this list explicitly.
+// Family/relationship rows live in the contact card (below Notes); default to none
+// so the Add affordance alone shows unless a test drives this list explicitly.
 let mockRelationships: ReturnType<typeof makeRelationship>[] = [];
 // The people list backs the "link an existing person" search; default to none.
 let mockPeople: Person[] = [];
@@ -504,7 +504,7 @@ describe('PersonDetail notes field', () => {
     expect(mockSetNote).toHaveBeenCalledWith('p1', 'Met at the conference');
   });
 
-  it('should not render a divider line under the Add a note row', () => {
+  it('should render a divider above the Notes row (Family follows in the same card)', () => {
     const tree = render();
 
     const notesStyle = StyleSheet.flatten(noteRow(tree).props.style);
@@ -512,9 +512,14 @@ describe('PersonDetail notes field', () => {
       (n) => n.props.accessibilityLabel === 'Add birthday' && typeof n.props.onPress === 'function',
     )[0];
     const birthdayStyle = StyleSheet.flatten(birthdayRow.props.style);
+    const addFamily = tree.root.findAll(
+      (n) => n.props.accessibilityLabel === 'Add family member' && typeof n.props.onPress === 'function',
+    )[0];
+    const addFamilyStyle = StyleSheet.flatten(addFamily.props.style);
 
-    expect(notesStyle.borderTopWidth).toBeUndefined();
+    expect(notesStyle.borderTopWidth).toBe(1);
     expect(birthdayStyle.borderTopWidth).toBe(1);
+    expect(addFamilyStyle.borderTopWidth).toBe(1);
   });
 });
 
@@ -1016,7 +1021,7 @@ describe('PersonDetail family section', () => {
     jest.restoreAllMocks();
   });
 
-  it('should render the Family section with an Add affordance even when there are no relationships', () => {
+  it('should render Add family member in the contact card without a Family section header', () => {
     mockRelationships = [];
 
     const tree = render();
@@ -1026,7 +1031,7 @@ describe('PersonDetail family section', () => {
     );
     const addButton = pressLabel(tree, 'Add family member');
 
-    expect(familyHeadings.length).toBeGreaterThan(0);
+    expect(familyHeadings).toHaveLength(0);
     expect(addButton).toBeDefined();
   });
 
