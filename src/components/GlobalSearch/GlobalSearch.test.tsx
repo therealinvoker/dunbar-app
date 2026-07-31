@@ -8,7 +8,12 @@ import type { MessageHit } from '@/lib/messages-bridge';
 
 import { registerOverlayOpen } from '@/components/SidePanel/overlay-registry';
 
-import { FRIENDS_GROUP_LABEL, GlobalSearch, MESSAGES_GROUP_LABEL } from './GlobalSearch';
+import {
+  FRIENDS_GROUP_LABEL,
+  GlobalSearch,
+  MESSAGES_GROUP_LABEL,
+  SEARCH_RESULTS_SCROLL_ID,
+} from './GlobalSearch';
 
 // The theme hook reaches through the repository to the SQLite-backed db, which
 // has no native binding under Jest. Stub it to the no-db path.
@@ -229,6 +234,25 @@ describe('GlobalSearch (web)', () => {
     );
 
     expect(empty.length).toBeGreaterThan(0);
+  });
+
+  it('should theme the results scrollbar for the dropdown scroll container', () => {
+    mockPeopleList.push(person({ id: '1', name: 'Ada Lovelace' }));
+    const tree = render();
+
+    act(() => searchInput(tree).props.onChangeText('ada'));
+
+    const styleTags = tree.root.findAll(
+      (n) =>
+        n.type === 'style' &&
+        typeof n.props.children === 'string' &&
+        n.props.children.includes(`#${SEARCH_RESULTS_SCROLL_ID}`),
+    );
+    const css = styleTags[0]?.props.children as string;
+
+    expect(styleTags.length).toBe(1);
+    expect(css).toContain('scrollbar-color');
+    expect(css).toContain('::-webkit-scrollbar-thumb');
   });
 
   it('should clear the query when the clear affordance is pressed', () => {

@@ -22,7 +22,7 @@ import type { Person } from '@/data/types';
 import { usePeople } from '@/hooks/use-dunbar-data';
 import { useMessageSearch } from '@/hooks/use-message-search';
 import { useDisplayName } from '@/hooks/use-name-order';
-import { useThemedStyles } from '@/hooks/use-theme';
+import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { type MessageHit, splitSnippetTerms, tokenizeQuery } from '@/lib/messages-bridge';
 import { personMatchesQuery } from '@/utils/person-search';
 
@@ -33,6 +33,9 @@ const MAX_RESULTS = 8;
 export const FRIENDS_GROUP_LABEL = 'Friends';
 export const MESSAGES_GROUP_LABEL = 'Messages';
 export const MESSAGES_LOADING_LABEL = 'Loading more messages';
+
+/** DOM id set on the results ScrollView (web) so the themed-scrollbar CSS can target it. */
+export const SEARCH_RESULTS_SCROLL_ID = 'dunbar-search-results-scroll';
 
 /** Fire the next-page fetch a little before the very bottom so it feels seamless. */
 const SCROLL_LOAD_MORE_THRESHOLD = 120;
@@ -106,6 +109,7 @@ export function GlobalSearch() {
 function WebGlobalSearch({ styles, top }: { styles: Styles; top: number }) {
   const router = useRouter();
   const displayName = useDisplayName();
+  const c = useColors();
   const people = usePeople();
   // Hide the header search while any `SidePanel` slide-out is open: an inline
   // overlay (e.g. Share-circle) is trapped in a lower stacking context than
@@ -217,12 +221,20 @@ function WebGlobalSearch({ styles, top }: { styles: Styles; top: number }) {
       </View>
 
       {open ? (
-        <ScrollView
-          style={styles.panel}
-          keyboardShouldPersistTaps="handled"
-          onScroll={onScroll}
-          scrollEventThrottle={16}>
-          {showEmpty ? (
+        <>
+          {/* Theme the dropdown's scrollbar to follow the active light/dark palette,
+              reusing the SAME mechanism the conversation list / Circles board use
+              (standard `scrollbar-width`/`scrollbar-color` plus the `::-webkit-scrollbar`
+              pseudo-elements) so it never falls back to the light OS default in dark
+              mode. Scoped to this ScrollView by its DOM id. */}
+          <style>{searchResultsScrollbarCss(c)}</style>
+          <ScrollView
+            id={SEARCH_RESULTS_SCROLL_ID}
+            style={styles.panel}
+            keyboardShouldPersistTaps="handled"
+            onScroll={onScroll}
+            scrollEventThrottle={16}>
+            {showEmpty ? (
             <Muted style={styles.empty}>{`No matches for “${query.trim()}”.`}</Muted>
           ) : null}
 
@@ -307,7 +319,8 @@ function WebGlobalSearch({ styles, top }: { styles: Styles; top: number }) {
               ) : null}
             </View>
           ) : null}
-        </ScrollView>
+          </ScrollView>
+        </>
       ) : null}
     </View>
   );
@@ -436,3 +449,33 @@ const makeStyles = (c: Palette) =>
       color: c.ink,
     },
   });
+
+/**
+ * Themed-scrollbar CSS for the search-results dropdown (WEB ONLY), mirroring the
+ * conversation list (`conversationScrollbarCss`) and Circles board scrollers: the
+ * STANDARD `scrollbar-width` / `scrollbar-color` (honored by the desktop
+ * Electron/Chromium shell and Firefox) PLUS the `::-webkit-scrollbar`
+ * pseudo-elements for older WebKit. Token-driven — a thin, subtle `borderStrong`
+ * thumb on a transparent track (matching the dropdown's `surface` background),
+ * with a `muted` hover — so it FOLLOWS the active light/dark palette instead of
+ * falling back to the light OS default. Scoped to this ScrollView by its DOM id.
+ */
+export function searchResultsScrollbarCss(c: Palette): string {
+  const sel = `#${SEARCH_RESULTS_SCROLL_ID}`;
+  return `
+${sel} {
+  scrollbar-width: thin;
+  scrollbar-color: ${c.borderStrong} transparent;
+}
+${sel}::-webkit-scrollbar { width: 10px; height: 10px; }
+${sel}::-webkit-scrollbar-track { background: transparent; }
+${sel}::-webkit-scrollbar-thumb {
+  background: ${c.borderStrong};
+  border-radius: 8px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+${sel}::-webkit-scrollbar-thumb:hover { background: ${c.muted}; }
+${sel}::-webkit-scrollbar-corner { background: transparent; }
+`;
+}
