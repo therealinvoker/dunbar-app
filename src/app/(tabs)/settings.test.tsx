@@ -32,6 +32,17 @@ let mockImportEvents: {
   circlesAdded?: number | null;
   peerLabel?: string | null;
 }[] = [];
+// The paired-desktop record drives the "Paired devices" status/Unpair row (§5). Null = unpaired
+// (the row is hidden); set it per-test to exercise the paired path.
+let mockPairedDesktop: {
+  id: string;
+  lastKnownHost: string | null;
+  lastKnownPort: number | null;
+  token: string;
+  peerLabel: string;
+  pairedAt: number;
+  lastSyncedAt: number | null;
+} | null = null;
 jest.mock('@/hooks/use-dunbar-data', () => ({
   useSetting: (key: string) => mockSettingsMap[key],
   useCadenceDays: () => ({}),
@@ -39,6 +50,14 @@ jest.mock('@/hooks/use-dunbar-data', () => ({
   useImportEvents: () => mockImportEvents,
   usePeople: () => [],
   useRemovedPeopleCount: () => 0,
+  usePairedDesktop: () => mockPairedDesktop,
+}));
+
+// Unpairing forgets the record; capture the call so the Unpair-confirm test can assert it fires
+// without touching the DB.
+const mockClearPairedDesktop = jest.fn();
+jest.mock('@/lib/paired-desktop', () => ({
+  clearPairedDesktop: (...args: unknown[]) => mockClearPairedDesktop(...args),
 }));
 
 // Persisting settings is I/O; capture the writes so we can assert the Rhythm
@@ -788,6 +807,121 @@ describe('Settings ▸ Import history ▸ collapsing a long history', () => {
 
     expect(calendar).toHaveLength(0);
     expect(expander).toBeDefined();
+  });
+});
+
+/** Find the most specific Pressable carrying `label` as a Text descendant (see import.test.tsx). */
+function findPressableByText(
+  tree: TestRenderer.ReactTestRenderer,
+  label: RegExp,
+): ReactTestInstance | undefined {
+  const textsOf = (node: ReactTestInstance) =>
+    node.findAll((child) => typeof child.type === 'string' && (child.type as string) === 'Text');
+  const matches = tree.root
+    .findAll((node) => typeof node.props?.onPress === 'function')
+    .filter((node) =>
+      textsOf(node).some((t) => {
+        const kids = t.props.children;
+        const text = Array.isArray(kids) ? kids.join('') : String(kids ?? '');
+        return label.test(text);
+      }),
+    );
+  return matches.sort((a, b) => textsOf(a).length - textsOf(b).length)[0];
+}
+
+describe('Settings ▸ Paired devices (§5)', () => {
+  beforeEach(() => {
+    mockPairedDesktop = null;
+    mockClearPairedDesktop.mockClear();
+  });
+
+  it('should hide the Paired devices row while the phone is unpaired', () => {
+    mockPairedDesktop = null;
+
+    const tree = render();
+
+    const row = tree.root.findAll(
+      (n) => n.props.accessibilityLabel === 'Paired devices — unpair',
+    );
+
+    expect(row).toHaveLength(0);
+  });
+
+  it('should surface a paired status row with the peer label once paired', () => {
+    mockPairedDesktop = {
+      id: 'paired',
+      lastKnownHost: '10.0.0.2',
+      lastKnownPort: 5555,
+      token: 'tok',
+      peerLabel: 'your Mac',
+      pairedAt: 1_000,
+      lastSyncedAt: null,
+    };
+
+    const tree = render();
+
+    const status = textIncludes(tree, 'Paired with your Mac');
+
+    expect(status.length).toBeGreaterThan(0);
+  });
+
+  it('should forget the pairing when the user confirms Unpair', () => {
+    mockPairedDesktop = {
+      id: 'paired',
+      lastKnownHost: '10.0.0.2',
+      lastKnownPort: 5555,
+      token: 'tok',
+      peerLabel: 'your Mac',
+      pairedAt: 1_000,
+      lastSyncedAt: 2_000,
+    };
+
+    const tree = render();
+    act(() => {
+      buttonByLabel(tree, 'Paired devices — unpair').props.onPress();
+    });
+    act(() => {
+      findPressableByText(tree, /^Unpair$/i)?.props.onPress();
+    });
+
+    expect(mockClearPairedDesktop).toHaveBeenCalledTimes(1);
+  });
+
+  it('should NOT forget the pairing until the user confirms (opening the dialog is inert)', () => {
+    mockPairedDesktop = {
+      id: 'paired',
+      lastKnownHost: '10.0.0.2',
+      lastKnownPort: 5555,
+      token: 'tok',
+      peerLabel: 'your Mac',
+      pairedAt: 1_000,
+      lastSyncedAt: 2_000,
+    };
+
+    const tree = render();
+    act(() => {
+      buttonByLabel(tree, 'Paired devices — unpair').props.onPress();
+    });
+
+    expect(mockClearPairedDesktop).not.toHaveBeenCalled();
+  });
+
+  it('should expose the paired status row to assistive tech as a button', () => {
+    mockPairedDesktop = {
+      id: 'paired',
+      lastKnownHost: '10.0.0.2',
+      lastKnownPort: 5555,
+      token: 'tok',
+      peerLabel: 'your Mac',
+      pairedAt: 1_000,
+      lastSyncedAt: 2_000,
+    };
+
+    const tree = render();
+
+    const row = buttonByLabel(tree, 'Paired devices — unpair');
+
+    expect(row.props.accessibilityRole).toBe('button');
   });
 });
 

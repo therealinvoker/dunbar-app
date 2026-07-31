@@ -29,6 +29,7 @@ import {
   useCadenceDays,
   useDuplicateCandidates,
   useImportEvents,
+  usePairedDesktop,
   useRemovedPeopleCount,
   useSetting,
 } from '@/hooks/use-dunbar-data';
@@ -66,6 +67,7 @@ import {
 } from '@/hooks/use-theme';
 import { useUserDisplayName } from '@/hooks/use-user-display-name';
 import { isBirthdayEnabled } from '@/lib/birthdays';
+import { clearPairedDesktop } from '@/lib/paired-desktop';
 import { syncDailyNudge } from '@/lib/notifications';
 import { isRhythmNudgeOn, pausedValueForRhythmNudge, RHYTHM_NUDGE_SETTING } from '@/lib/rhythm-nudge';
 
@@ -509,6 +511,17 @@ export default function Settings() {
   const [inviteOpen, setInviteOpen] = useState(false);
   const [emailClientOpen, setEmailClientOpen] = useState(false);
   const [resortConfirmOpen, setResortConfirmOpen] = useState(false);
+  const [unpairConfirmOpen, setUnpairConfirmOpen] = useState(false);
+
+  // The paired-desktop record (null when unpaired). When paired, the "Your data" group shows a
+  // status + Unpair row (§5); unpairing forgets the record so the phone stops auto-calling-home.
+  const pairedDesktop = usePairedDesktop();
+
+  const confirmUnpair = () => {
+    setUnpairConfirmOpen(false);
+    clearPairedDesktop();
+    showSuccessToast('Devices unpaired');
+  };
 
   // The chosen email app (undefined until picked); drives the Connections ▸ Email
   // row value and the pre-selected item when reopening the picker to change it.
@@ -714,6 +727,22 @@ export default function Settings() {
                 },
                 accessibilityLabel: 'Sync devices',
               },
+              // Paired devices status + unpair (§5). Only present once paired: shows "Paired · last
+              // synced …" and forgets the record on tap → confirm, stopping the auto call-home on open.
+              ...(pairedDesktop
+                ? [
+                    {
+                      title: 'Paired devices',
+                      sub: pairedDesktop.lastSyncedAt
+                        ? `Paired with ${pairedDesktop.peerLabel} · last synced ${formatRelative(pairedDesktop.lastSyncedAt)}`
+                        : `Paired with ${pairedDesktop.peerLabel}`,
+                      value: 'Unpair',
+                      accent: true,
+                      onPress: () => setUnpairConfirmOpen(true),
+                      accessibilityLabel: 'Paired devices — unpair',
+                    },
+                  ]
+                : []),
               {
                 title: 'Email',
                 sub: 'Choose which app Dunbar opens to send email',
@@ -857,6 +886,16 @@ export default function Settings() {
           confirmLabel="Re-sort"
           onConfirm={confirmResort}
           onCancel={() => setResortConfirmOpen(false)}
+        />
+
+        <ConfirmDialog
+          visible={unpairConfirmOpen}
+          title="Unpair this device?"
+          message={`Dunbar will stop updating itself from ${pairedDesktop?.peerLabel ?? 'your Mac'} when you open the app. You can re-pair anytime by running Sync devices again.`}
+          confirmLabel="Unpair"
+          destructive
+          onConfirm={confirmUnpair}
+          onCancel={() => setUnpairConfirmOpen(false)}
         />
 
         <InvitePicker visible={inviteOpen} onClose={() => setInviteOpen(false)} />
