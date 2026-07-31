@@ -363,6 +363,47 @@ export function CirclesBoard({
     },
     [],
   );
+  // A FIXED-position smoke cloud that TRACKS THE POINTER while a pooled card is
+  // being dragged out to withdraw. It exists because native HTML5 DnD renders its
+  // own drag ghost following the cursor — an `::after` pseudo on the source card
+  // stays glued at the origin (the card never physically moves), so the old wisp
+  // looked "stuck". Instead we mount this cloud on drag start and reposition it to
+  // the live pointer via document-level `dragover`/`drag` listeners. It sits BELOW
+  // the browser's drag image (which always paints above page content) and is sized
+  // larger than the card, so it reads as smoke spilling out from UNDERNEATH the
+  // moving card. `id` restarts the CSS billow per drag; `smoke` being non-null is
+  // what mounts/unmounts it (and drives the tracking effect below).
+  const [smoke, setSmoke] = useState<{ x: number; y: number; id: number } | null>(null);
+  const smokeRef = useRef<HTMLSpanElement | null>(null);
+  const startPooledSmoke = useCallback((point: { x: number; y: number } | undefined) => {
+    // Mount even without a start point (the DOM-less test renderer, or a browser
+    // that hasn't reported coords yet) — the tracking effect snaps it to the first
+    // real pointer position. A non-finite start just parks it at 0,0 until then.
+    const x = point && Number.isFinite(point.x) ? point.x : 0;
+    const y = point && Number.isFinite(point.y) ? point.y : 0;
+    setSmoke({ x, y, id: Date.now() });
+  }, []);
+  const stopPooledSmoke = useCallback(() => setSmoke(null), []);
+  // While a pooled drag is live, follow the pointer. We update the element's
+  // transform IMPERATIVELY (no re-render per move) off the document `dragover`
+  // (reliable clientX/Y across browsers) and `drag` events. Coords are guarded:
+  // browsers emit a final `drag`/`dragover` at 0,0 on release, which would snap the
+  // cloud to the top-left corner — we ignore non-finite and 0,0 samples.
+  useEffect(() => {
+    if (!smoke || typeof document === 'undefined') return undefined;
+    const follow = (e: DragEvent) => {
+      const { clientX: x, clientY: y } = e;
+      if (!Number.isFinite(x) || !Number.isFinite(y) || (x === 0 && y === 0)) return;
+      const el = smokeRef.current;
+      if (el?.style) el.style.transform = `translate3d(${x}px, ${y}px, 0) translate(-50%, -50%)`;
+    };
+    document.addEventListener('dragover', follow);
+    document.addEventListener('drag', follow);
+    return () => {
+      document.removeEventListener('dragover', follow);
+      document.removeEventListener('drag', follow);
+    };
+  }, [smoke]);
   // Measured geometry for the animated empty-state SAMPLE card: where it starts
   // (over the demo circle's first-card slot) and how far it must translate to
   // land in the same slot of the adjacent circle. Null until measured (e.g. under
@@ -792,6 +833,10 @@ export function CirclesBoard({
       // no-op. Only the local user's OWN pooled cards are draggable, so this only
       // ever withdraws a contribution this device owns.
       if (d.pooled) {
+        // The drop fires on the target column; `dragend` also fires on the source
+        // and clears the trailing smoke, but stop it here too so the cloud never
+        // lingers if a browser skips/reorders `dragend`.
+        stopPooledSmoke();
         if (targetKey !== d.from) {
           // The card is leaving the pool → play a POOF puff at the RELEASE point
           // (where the cursor actually let go — reliably over the target column
@@ -823,7 +868,7 @@ export function CirclesBoard({
         commitMove(d.id, d.from, d.name, targetKey, d.index);
       }
     },
-    [canDrop, commitMove, onWithdrawFromShared, triggerPoof],
+    [canDrop, commitMove, onWithdrawFromShared, triggerPoof, stopPooledSmoke],
   );
 
   // Start dragging the SAMPLE card: stop the auto-glide, then reuse the exact
@@ -1619,12 +1664,17 @@ export function CirclesBoard({
                                     draggingRef.current = info;
                                     setDragId(info.id);
                                     setDragFrom(info.from);
+                                    // Only pooled cards withdraw on drag-out, so
+                                    // the trailing smoke is scoped to them. Seed it
+                                    // at the card center; the pointer takes over.
+                                    startPooledSmoke(info.rect);
                                   }}
                                   onDragEnd={() => {
                                     draggingRef.current = null;
                                     setDragId(null);
                                     setDragFrom(null);
                                     setOverKey(null);
+                                    stopPooledSmoke();
                                   }}
                                   onOpen={
                                     onOpenSharedContact
@@ -1745,6 +1795,26 @@ export function CirclesBoard({
           onMove={(target) => {
             closeMenu();
             onMove(menu.person.id, menu.from, menu.person.name, target, menu.index);
+          }}
+        />
+      ) : null}
+
+      {/* Drag-OUT trailing smoke: a fixed cloud that FOLLOWS the pointer while a
+          pooled card is dragged out (see `startPooledSmoke` + the tracking effect).
+          Rendered here, at the board root, so it escapes the columns' clipping and
+          can billow freely under the browser's drag ghost. Sized larger than a card
+          so it spills past the card's edges. Decorative only (aria-hidden, no
+          pointer events) — it never gates or delays the withdraw. */}
+      {smoke ? (
+        <span
+          key={smoke.id}
+          ref={smokeRef}
+          aria-hidden="true"
+          className="dbc-smoke-follow"
+          style={{
+            left: 0,
+            top: 0,
+            transform: `translate3d(${smoke.x}px, ${smoke.y}px, 0) translate(-50%, -50%)`,
           }}
         />
       ) : null}
@@ -2466,9 +2536,10 @@ function PooledCard({
   const photoUri = resolveStoredPhotoUri(photoSource ?? contribution.photoThumb);
   return (
     <div
-      // While dragging OUT (to withdraw), the card emits a subtle smoke wisp —
-      // signalling the "leaving the pool" gesture. Only ever set on a draggable
-      // (your own) pooled card that is currently being dragged.
+      // While dragging OUT (to withdraw), mark the source card as "smoking" — it
+      // dims (inline opacity) while the pointer-tracking `.dbc-smoke-follow` cloud
+      // does the visible billow. Only ever set on a draggable (your own) pooled
+      // card that is currently being dragged.
       className={dragging ? 'dbc-card dbc-smoking' : 'dbc-card'}
       draggable={draggable}
       onDragStart={
@@ -3619,26 +3690,43 @@ const HOVER_CSS = `
 @keyframes dbc-spin { to { transform: rotate(360deg); } }
 .dbc-spinner { animation: dbc-spin 0.7s linear infinite; }
 @media (prefers-reduced-motion: reduce) { .dbc-spinner { animation: none; } }
-/* Drag-OUT feedback: a subtle SMOKE trail on the card while it's being dragged
-   out to be withdrawn, and a POOF puff (smoke + fade/scale) at the release point.
-   Purely decorative + GPU-friendly (opacity/transform/filter only) and never
-   blocks the withdraw — the poof node is aria-hidden and pointer-events:none. */
+/* Drag-OUT feedback: a SMOKE cloud that trails the pointer while a pooled card is
+   dragged out to be withdrawn, and a POOF puff at the release point. Purely
+   decorative + GPU-friendly (opacity/transform/filter only) and never blocks the
+   withdraw — both nodes are aria-hidden and pointer-events:none.
+
+   .dbc-smoking just MARKS the source card as being dragged (it dims via inline
+   opacity); the visible smoke is the fixed, pointer-tracking .dbc-smoke-follow
+   cloud below — a pseudo on the source stays glued at the origin under native DnD. */
 .dbc-smoking { position: relative; }
-.dbc-smoking::after {
-  content: '';
-  position: absolute;
-  inset: -4px;
-  border-radius: 18px;
+/* The trailing cloud. Positioned via a JS-driven transform (see the tracking
+   effect); left/top stay 0 and the transform carries it to the pointer. It is
+   LARGER than a card and sits under the browser's drag image (which always paints
+   above page content), so it billows out from underneath the moving card. */
+.dbc-smoke-follow {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 220px;
+  height: 220px;
   pointer-events: none;
-  /* The dragged card sits at reduced opacity, which also dims this pseudo — so
-     the gradient is deliberately strong to still read as a wisp behind the card. */
-  background: radial-gradient(closest-side, rgba(140,140,150,0.8), rgba(140,140,150,0) 72%);
-  animation: dbc-smoke 1.1s ease-in-out infinite;
+  /* High enough to clear the board's own overlays; the native drag ghost still
+     renders above this, keeping the smoke visually BENEATH the card. */
+  z-index: 9998;
+  border-radius: 50%;
+  /* Layered radials → a thick, clearly-visible billow (not a faint wisp) that
+     reads on the dark board, fading to nothing at the perimeter. */
+  background:
+    radial-gradient(closest-side, rgba(205,205,215,0.85), rgba(205,205,215,0) 68%),
+    radial-gradient(closest-side, rgba(160,160,175,0.6) 40%, rgba(160,160,175,0) 78%);
+  filter: blur(7px);
+  will-change: transform, opacity;
+  animation: dbc-smoke-billow 1.15s ease-in-out infinite;
 }
-@keyframes dbc-smoke {
-  0%   { opacity: 0.35; transform: translateY(0) scale(0.98); filter: blur(1px); }
-  50%  { opacity: 0.9;  transform: translateY(-6px) scale(1.04); filter: blur(3px); }
-  100% { opacity: 0.35; transform: translateY(-12px) scale(1.08); filter: blur(5px); }
+@keyframes dbc-smoke-billow {
+  0%   { opacity: 0.55; }
+  50%  { opacity: 0.95; }
+  100% { opacity: 0.6; }
 }
 .dbc-poof {
   position: fixed;
@@ -3646,24 +3734,27 @@ const HOVER_CSS = `
   /* Above every board overlay (rail frost, chevrons, sample card) so the puff is
      never hidden behind another stacked layer at the release point. */
   z-index: 9999;
-  width: 96px;
-  height: 96px;
-  margin-left: -48px;
-  margin-top: -48px;
+  width: 168px;
+  height: 168px;
+  margin-left: -84px;
+  margin-top: -84px;
   border-radius: 50%;
-  background: radial-gradient(closest-side, rgba(150,150,155,0.7), rgba(150,150,155,0) 70%);
-  animation: dbc-poof 560ms ease-out forwards;
+  background:
+    radial-gradient(closest-side, rgba(215,215,225,0.9), rgba(215,215,225,0) 66%),
+    radial-gradient(closest-side, rgba(165,165,180,0.65) 42%, rgba(165,165,180,0) 80%);
+  animation: dbc-poof 760ms ease-out forwards;
 }
 @keyframes dbc-poof {
-  0%   { opacity: 0;   transform: scale(0.5); filter: blur(1px); }
-  25%  { opacity: 0.8; transform: scale(1);   filter: blur(2px); }
-  100% { opacity: 0;   transform: scale(1.7); filter: blur(8px); }
+  0%   { opacity: 0;    transform: scale(0.45); filter: blur(2px); }
+  22%  { opacity: 0.98; transform: scale(1);    filter: blur(4px); }
+  100% { opacity: 0;    transform: scale(2);    filter: blur(14px); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .dbc-smoking::after { animation: none; opacity: 0.28; }
-  .dbc-poof { animation: dbc-poof-fade 300ms ease-out forwards; }
+  /* No motion: keep the cloud steady but visible so the withdraw still reads. */
+  .dbc-smoke-follow { animation: none; opacity: 0.5; filter: blur(5px); }
+  .dbc-poof { animation: dbc-poof-fade 320ms ease-out forwards; }
 }
-@keyframes dbc-poof-fade { 0% { opacity: 0.6; } 100% { opacity: 0; } }
+@keyframes dbc-poof-fade { 0% { opacity: 0.7; } 100% { opacity: 0; } }
 `;
 
 /**
