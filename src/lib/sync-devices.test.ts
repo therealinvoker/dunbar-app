@@ -1,4 +1,5 @@
 import {
+  orphanCirclePersonIds,
   parseSnapshotPayload,
   staleIds,
   SYNC_SNAPSHOT_VERSION,
@@ -91,5 +92,40 @@ describe('staleIds', () => {
     const stale = staleIds(['a', 'b'], ['a', 'b', 'x']);
 
     expect(stale).toEqual([]);
+  });
+});
+
+describe('orphanCirclePersonIds', () => {
+  it('should flag people whose circle is MISSING or TOMBSTONED in the merged registry', () => {
+    const people = [
+      { id: 'a', circle: 'inner' }, // live → kept
+      { id: 'b', circle: 'work' }, // tombstoned → orphan
+      { id: 'c', circle: 'ghost' }, // missing entirely → orphan
+      { id: 'd', circle: 'network' }, // live → kept
+    ];
+    const circles = [
+      { key: 'inner', deletedAt: null },
+      { key: 'work', deletedAt: 1700000000000 },
+      { key: 'network', deletedAt: null },
+    ];
+
+    const orphans = orphanCirclePersonIds(people, circles);
+
+    expect(orphans).toEqual(['b', 'c']);
+  });
+
+  it('should return nothing when every person points at a live circle', () => {
+    const people = [
+      { id: 'a', circle: 'inner' },
+      { id: 'b', circle: 'network' },
+    ];
+    const circles = [
+      { key: 'inner', deletedAt: null },
+      { key: 'network', deletedAt: null },
+    ];
+
+    const orphans = orphanCirclePersonIds(people, circles);
+
+    expect(orphans).toEqual([]);
   });
 });

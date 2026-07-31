@@ -63,6 +63,8 @@ function circle(over: Partial<CircleRow> & { key: string; label: string }): Circ
     isBuiltin: 0,
     isTerminal: 0,
     createdAt: 0,
+    updatedAt: null,
+    deletedAt: null,
     ...over,
   };
 }

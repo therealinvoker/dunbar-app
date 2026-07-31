@@ -40,6 +40,7 @@ import type {
   SuppressedIdentityRow,
   TouchpointRow,
 } from '@/data/schema';
+import { INTAKE_CIRCLE_KEY } from '@/lib/circles';
 import { initialsFromName } from '@/lib/format';
 
 /**
@@ -698,6 +699,124 @@ function unionByKey<T>(local: T[], remote: T[], keyOf: (t: T) => string): T[] {
 }
 
 /**
+ * The last-EDIT time of a circle row: its `updatedAt`, or `createdAt` when it has
+ * never been edited (a legacy/seeded row). A soft-delete stamps `updatedAt` too,
+ * so a deleted row's edit time equals its delete time.
+ */
+function circleEditTime(row: CircleRow): number {
+  return row.updatedAt ?? row.createdAt;
+}
+
+/**
+ * Stable, side-independent comparison of a circle's MUTABLE fields, used only to
+ * break a tie when two sides carry the SAME `updatedAt` but different values. It
+ * must be symmetric (comparing a→b yields the negation of b→a) so both devices
+ * pick the identical survivor regardless of which side is "local".
+ */
+function compareCircleFields(a: CircleRow, b: CircleRow): number {
+  const key = (r: CircleRow): string =>
+    [r.label, r.shortLabel, r.color ?? '', r.tint ?? '', r.cadenceDays, r.softLimit ?? -1, r.position].join('\u0000');
+  const ka = key(a);
+  const kb = key(b);
+  return ka < kb ? -1 : ka > kb ? 1 : 0;
+}
+
+/** The side whose MUTABLE circle fields win: greater `updatedAt` (null = oldest), stable tie-break. */
+function circleFieldWinner(a: CircleRow, b: CircleRow): CircleRow {
+  const au = a.updatedAt ?? -Infinity;
+  const bu = b.updatedAt ?? -Infinity;
+  if (au !== bu) return au > bu ? a : b;
+  return compareCircleFields(a, b) <= 0 ? a : b;
+}
+
+function maxNullableCircle(a: number | null, b: number | null): number | null {
+  if (a == null) return b;
+  if (b == null) return a;
+  return Math.max(a, b);
+}
+
+/**
+ * Resolve ONE circle key from the (optional) local + remote rows to a single
+ * survivor, deciding tombstone-vs-alive by comparing the newest delete time to
+ * the newest edit time. A newer EDIT revives a deletion; a newer (or tied)
+ * DELETE kills it (deletion is safer than a zombie). Symmetric in its two args.
+ */
+function resolveOneCircle(l: CircleRow | undefined, r: CircleRow | undefined): CircleRow {
+  const present = [l, r].filter((x): x is CircleRow => x != null);
+  const base = present.reduce((acc, row) => circleFieldWinner(acc, row));
+
+  const newestEdit = Math.max(...present.map(circleEditTime));
+  const deleteTimes = present.map((c) => c.deletedAt).filter((x): x is number => x != null);
+  const newestDelete = deleteTimes.length ? Math.max(...deleteTimes) : null;
+  // Tombstoned iff a delete is at least as new as the newest edit (ties → deleted).
+  const tombstoned = newestDelete != null && newestDelete >= newestEdit;
+
+  return {
+    ...base,
+    // Stable identity + provenance, independent of which side won the fields.
+    key: base.key,
+    isBuiltin: (l?.isBuiltin ?? 0) || (r?.isBuiltin ?? 0) ? 1 : 0,
+    isTerminal: (l?.isTerminal ?? 0) || (r?.isTerminal ?? 0) ? 1 : 0,
+    createdAt: Math.min(...present.map((c) => c.createdAt)),
+    updatedAt: maxNullableCircle(l?.updatedAt ?? null, r?.updatedAt ?? null),
+    deletedAt: tombstoned ? newestDelete : null,
+  };
+}
+
+/**
+ * Deterministically re-sequence the LIVE (non-tombstoned) circles so positions
+ * stay dense (0..n-1) and unique, with the intake ("new") circle pinned first and
+ * the terminal ("Network") group pinned last — mirroring `sortCircles` in
+ * `@/lib/circles`. Symmetric: same input set → identical positions on both
+ * devices. Tombstoned rows keep whatever position the field-merge chose (they're
+ * hidden), sorted after the live ones by key so the array order is deterministic.
+ */
+function resequenceCircleRows(rows: CircleRow[]): CircleRow[] {
+  const rank = (r: CircleRow): number => (r.key === INTAKE_CIRCLE_KEY ? -1 : r.isTerminal ? 1 : 0);
+  const alive = rows
+    .filter((r) => r.deletedAt == null)
+    .sort((a, b) => {
+      const ra = rank(a);
+      const rb = rank(b);
+      if (ra !== rb) return ra - rb;
+      if (a.position !== b.position) return a.position - b.position;
+      return a.key.localeCompare(b.key);
+    })
+    .map((r, i) => ({ ...r, position: i }));
+  const dead = rows.filter((r) => r.deletedAt != null).sort((a, b) => a.key.localeCompare(b.key));
+  return [...alive, ...dead];
+}
+
+/**
+ * Merge the two devices' circle REGISTRIES (the `circles` table itself) with a
+ * deterministic, last-write-wins policy — replacing the old "local wins" union so
+ * a rename / recolor / reorder / cadence change / DELETE actually propagates
+ * cross-device.
+ *
+ * For every key present on either side we pick a survivor via {@link resolveOneCircle}:
+ *   - Compute each side's edit time (`updatedAt ?? createdAt`) and delete time
+ *     (`deletedAt`). The row is TOMBSTONED iff the newest deletedAt is ≥ the
+ *     newest editTime across both sides (a newer edit REVIVES it; ties → deleted).
+ *   - The survivor's mutable fields (label/shortLabel/color/tint/cadence/softLimit/
+ *     position) come from the side with the greater `updatedAt` (null = oldest);
+ *     `key`, `isBuiltin`, `isTerminal` are stable and the earliest `createdAt` wins.
+ * Live survivors are then re-sequenced to dense positions. The result is
+ * SYMMETRIC/DETERMINISTIC — `resolveCircleRegistry(a, b)` and `(b, a)` yield
+ * byte-identical rows (including `updatedAt`/`deletedAt`) — so both devices
+ * converge without depending on which side is "local".
+ */
+export function resolveCircleRegistry(local: CircleRow[], remote: CircleRow[]): CircleRow[] {
+  const localByKey = new Map(local.map((c) => [c.key, c]));
+  const remoteByKey = new Map(remote.map((c) => [c.key, c]));
+  const keys = new Set<string>([...localByKey.keys(), ...remoteByKey.keys()]);
+  const survivors: CircleRow[] = [];
+  for (const key of keys) {
+    survivors.push(resolveOneCircle(localByKey.get(key), remoteByKey.get(key)));
+  }
+  return resequenceCircleRows(survivors);
+}
+
+/**
  * Compute the non-destructive UNION of `local` and `remote`.
  *
  * Pass `resolution` (from the conflict UI) on the SECOND call to apply the user's circle choices;
@@ -807,7 +926,7 @@ export function mergeDatabases(
     people: mergedPeople,
     suppressed: mergedSuppressed,
     touchpoints: mergeTouchpoints(local.touchpoints, remote.touchpoints, idRemap),
-    circles: unionByKey(local.circles, remote.circles, (c) => c.key),
+    circles: resolveCircleRegistry(local.circles, remote.circles),
     settings: unionByKey(local.settings, remote.settings, (s) => s.key),
     contactPoints: mergeContactPoints(local.contactPoints, remote.contactPoints, idRemap),
     relationships: mergeRelationships(local.relationships, remote.relationships, idRemap),

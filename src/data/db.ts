@@ -184,6 +184,16 @@ export function createSchema(): void {
   ensureColumn('import_events', 'touchpoints_added', 'INTEGER');
   ensureColumn('import_events', 'circles_added', 'INTEGER');
   ensureColumn('import_events', 'peer_label', 'TEXT');
+  // Circle-registry last-write-wins stamps (nullable, net-new). `updated_at` is
+  // stamped on every circle EDIT (rename/reorder/cadence/color/soft-limit/add)
+  // and `deleted_at` is the soft-delete tombstone `deleteCircle` sets instead of
+  // hard-deleting the row, so a rename/recolor/reorder/delete PROPAGATES across a
+  // device sync (see `resolveCircleRegistry` in `db-merge.ts`). Never backfilled:
+  // NULL `updated_at` = "no edit on record" (merge treats it as oldest), NULL
+  // `deleted_at` = "not deleted". Migration-only, so it MUST be added here (and
+  // mirrored in the desktop's appdb.js) or a synced circle's edit/delete is lost.
+  ensureColumn('circles', 'updated_at', 'INTEGER');
+  ensureColumn('circles', 'deleted_at', 'INTEGER');
   // Confirmed-send flag on info requests (net-new for mint-on-preview). Rows are
   // now created at PREVIEW time so a copied friend-update link resolves
   // immediately and the answer poll watches the token; this column stays 0 until

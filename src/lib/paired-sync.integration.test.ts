@@ -161,6 +161,8 @@ function circleRow(over: Partial<CircleRow> = {}): CircleRow {
     isBuiltin: 1,
     isTerminal: 0,
     createdAt: NOW,
+    updatedAt: null,
+    deletedAt: null,
     ...over,
   };
 }

@@ -350,6 +350,24 @@ export const circles = sqliteTable('circles', {
   /** 1 for the unsorted, terminal "Network" group (always last, no cadence) */
   isTerminal: integer('is_terminal').notNull().default(0),
   createdAt: integer('created_at').notNull(),
+  /**
+   * Most-recent EDIT stamp (epoch ms, nullable/net-new) — the last-write-wins
+   * signal the device-sync merge (`resolveCircleRegistry`) uses to pick the
+   * fresher version of a circle's label/color/order/cadence across devices.
+   * Stamped on every registry edit (rename/reorder/cadence/color/soft-limit/add
+   * and on a soft-delete). NULL = "no edit on record" (legacy row), treated as
+   * oldest by the merge so any real edit on a peer wins.
+   */
+  updatedAt: integer('updated_at'),
+  /**
+   * Soft-delete tombstone (epoch ms, nullable/net-new). `deleteCircle` sets this
+   * (instead of hard-deleting the row) so the deletion PROPAGATES across a
+   * device sync without the union re-adding the peer's copy. The row STAYS in the
+   * table (needed for convergence with a third device); reads filter it out. A
+   * newer `updatedAt` on either side REVIVES a tombstoned circle — see
+   * `resolveCircleRegistry`.
+   */
+  deletedAt: integer('deleted_at'),
 });
 
 /**

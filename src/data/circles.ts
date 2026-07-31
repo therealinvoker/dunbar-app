@@ -1,9 +1,10 @@
-import { asc, eq } from 'drizzle-orm';
+import { asc, eq, isNull } from 'drizzle-orm';
 
 import { db, expoDb } from '@/data/db';
 import * as schema from '@/data/schema';
 import type { CircleInsert, CircleRow } from '@/data/schema';
 import { bumpVersion } from '@/data/store';
+import type { Cadence } from '@/data/types';
 import {
   BUILTIN_CIRCLES,
   type CircleDef,
@@ -27,6 +28,22 @@ import {
 
 let cache: CircleDef[] | null = null;
 
+/**
+ * The Cadence word for a per-circle days value (mirrors `cadenceWordForDays` in
+ * repository.ts). Inlined here so `deleteCircle`'s member reassignment can stamp
+ * the same locked/`circleUpdatedAt` patch that {@link manualCircleMovePatch}
+ * writes WITHOUT importing repository.ts — that import would create a
+ * circles ↔ repository cycle that breaks the many test suites which spread
+ * `jest.requireActual('@/data/repository')`.
+ */
+function cadenceWordForDays(days: number): Cadence {
+  if (days <= 0) return 'Yearly';
+  if (days <= 10) return 'Weekly';
+  if (days <= 45) return 'Monthly';
+  if (days <= 135) return 'Quarterly';
+  return 'Yearly';
+}
+
 function rowToDef(r: CircleRow): CircleDef {
   return {
     key: r.key,
@@ -42,7 +59,13 @@ function rowToDef(r: CircleRow): CircleDef {
   };
 }
 
-function defToInsert(def: CircleDef, now: number): CircleInsert {
+/**
+ * Build an insert row. `updatedAt` is left NULL for SEEDED built-ins (a fresh
+ * install's untouched circles must read as "oldest" so any real edit on a peer
+ * wins the last-write-wins merge) and set to `createdAt` for a user-CREATED
+ * circle (`addCircle`), which is itself a real edit that should propagate.
+ */
+function defToInsert(def: CircleDef, now: number, updatedAt: number | null = null): CircleInsert {
   return {
     key: def.key,
     label: def.label,
@@ -55,13 +78,24 @@ function defToInsert(def: CircleDef, now: number): CircleInsert {
     isBuiltin: def.isBuiltin ? 1 : 0,
     isTerminal: def.isTerminal ? 1 : 0,
     createdAt: now,
+    updatedAt,
+    deletedAt: null,
   };
 }
 
-/** Read the ordered registry straight from the DB (or built-ins on web/no-db). */
+/**
+ * Read the ordered registry straight from the DB (or built-ins on web/no-db).
+ * Tombstoned rows (`deletedAt IS NOT NULL`) are filtered out so a soft-deleted
+ * circle disappears from every list while its row lingers for sync convergence.
+ */
 function readFromDb(): CircleDef[] {
   if (!db) return [...BUILTIN_CIRCLES];
-  const rows = db.select().from(schema.circles).orderBy(asc(schema.circles.position)).all();
+  const rows = db
+    .select()
+    .from(schema.circles)
+    .where(isNull(schema.circles.deletedAt))
+    .orderBy(asc(schema.circles.position))
+    .all();
   if (rows.length === 0) return [...BUILTIN_CIRCLES];
   return sortCircles(rows.map(rowToDef));
 }
@@ -177,15 +211,20 @@ function readLegacyCadenceOverrides(): Record<string, number> {
  * (Network) stays pinned last regardless of the incoming order. Refreshes the
  * cache and bumps the store so the pager, pickers, and diagram re-order live.
  */
-export async function reorderCircles(orderedRingKeys: string[]): Promise<void> {
+export async function reorderCircles(orderedRingKeys: string[], now: number = Date.now()): Promise<void> {
   if (!db || !expoDb) return;
+  const current = new Map(getCirclesSync().map((d) => [d.key, d.position]));
   const next = setRingOrder(getCirclesSync(), orderedRingKeys);
   const database = db;
   expoDb.withTransactionSync(() => {
     for (const d of next) {
+      // Only rows whose position actually MOVED are an edit — stamp `updatedAt`
+      // on those so the reorder propagates by last-write-wins; leave untouched
+      // rows unstamped so they don't spuriously win a merge on the other fields.
+      const moved = current.get(d.key) !== d.position;
       database
         .update(schema.circles)
-        .set({ position: d.position })
+        .set(moved ? { position: d.position, updatedAt: now } : { position: d.position })
         .where(eq(schema.circles.key, d.key))
         .run();
     }
@@ -195,13 +234,23 @@ export async function reorderCircles(orderedRingKeys: string[]): Promise<void> {
 }
 
 /**
- * Delete a circle, first reassigning every member (people whose `circle` is the
- * deleted key) to `reassignToKey`. Refuses to delete the terminal (Network)
- * group or reassign into the circle being deleted. Runs in one transaction:
- * repoint members (locked so scoring won't move them), remove the circle row,
- * and re-sequence the remaining positions. Refreshes the cache and bumps.
+ * SOFT-delete a circle: TOMBSTONE the row (`deletedAt`/`updatedAt = now`) instead
+ * of removing it, first reassigning every member (people whose `circle` is the
+ * deleted key) to `reassignToKey`. Refuses to delete the terminal (Network) or
+ * intake (New) special circles, or reassign into the intake inbox. Runs in one
+ * transaction: repoint members with the shared {@link manualCircleMovePatch}
+ * (locked + `circleUpdatedAt = now`, so the reassignment itself SYNCS by
+ * last-write-wins), tombstone the circle row, and re-sequence the remaining
+ * live circles. The tombstoned row STAYS in the table so the deletion converges
+ * across devices (see `resolveCircleRegistry`); reads filter it out. `now` is
+ * injectable for deterministic tests.
+ *
+ * The member reassignment writes the same patch as `manualCircleMovePatch`
+ * (circle + resolved cadence + `circleLocked` + `circleUpdatedAt = now`) so the
+ * reassignment itself SYNCS by last-write-wins; it's inlined (rather than
+ * imported from repository.ts) to avoid a circles ↔ repository import cycle.
  */
-export async function deleteCircle(key: string, reassignToKey: string): Promise<void> {
+export async function deleteCircle(key: string, reassignToKey: string, now: number = Date.now()): Promise<void> {
   if (!db || !expoDb) return;
   const defs = getCirclesSync();
   const victim = defs.find((d) => d.key === key);
@@ -220,18 +269,36 @@ export async function deleteCircle(key: string, reassignToKey: string): Promise<
   }
 
   const database = db;
+  const current = new Map(defs.map((d) => [d.key, d.position]));
+  // Re-sequence only the circles that SURVIVE (the victim is tombstoned, not
+  // removed) so remaining positions stay dense.
   const remaining = resequence(defs.filter((d) => d.key !== key));
   expoDb.withTransactionSync(() => {
+    // Reassign members and stamp each moved person's circle move (last-write-wins)
+    // so the reassignment propagates on the next sync. Mirrors the
+    // `manualCircleMovePatch` shape (locked + `circleUpdatedAt`), inlined to
+    // avoid the circles ↔ repository import cycle.
     database
       .update(schema.people)
-      .set({ circle: reassignToKey, circleLocked: 1 })
+      .set({
+        circle: reassignToKey,
+        cadence: cadenceWordForDays(target.cadenceDays),
+        circleLocked: 1,
+        circleUpdatedAt: now,
+      })
       .where(eq(schema.people.circle, key))
       .run();
-    database.delete(schema.circles).where(eq(schema.circles.key, key)).run();
+    // Tombstone the circle row (keep it for cross-device convergence).
+    database
+      .update(schema.circles)
+      .set({ deletedAt: now, updatedAt: now })
+      .where(eq(schema.circles.key, key))
+      .run();
     for (const d of remaining) {
+      const moved = current.get(d.key) !== d.position;
       database
         .update(schema.circles)
-        .set({ position: d.position })
+        .set(moved ? { position: d.position, updatedAt: now } : { position: d.position })
         .where(eq(schema.circles.key, d.key))
         .run();
     }
@@ -247,13 +314,13 @@ export async function deleteCircle(key: string, reassignToKey: string): Promise<
  * built-in and user circles alike — the label lives on the row, not the key, so
  * `people.circle` links stay intact. No-ops on web/no-db or an empty label.
  */
-export async function renameCircle(key: string, label: string): Promise<void> {
+export async function renameCircle(key: string, label: string, now: number = Date.now()): Promise<void> {
   if (!db) return;
   const trimmed = label.trim();
   if (!trimmed) return;
   const shortLabel = trimmed.length > 12 ? trimmed.slice(0, 12) : trimmed;
   db.update(schema.circles)
-    .set({ label: trimmed, shortLabel })
+    .set({ label: trimmed, shortLabel, updatedAt: now })
     .where(eq(schema.circles.key, key))
     .run();
   refresh();
@@ -261,11 +328,11 @@ export async function renameCircle(key: string, label: string): Promise<void> {
 }
 
 /** Persist a new days-between-reach-outs value for one circle (0 = never). */
-export async function setCircleCadenceDays(key: string, days: number): Promise<void> {
+export async function setCircleCadenceDays(key: string, days: number, now: number = Date.now()): Promise<void> {
   if (!db) return;
   const clamped = Math.max(0, Math.round(days));
   db.update(schema.circles)
-    .set({ cadenceDays: clamped })
+    .set({ cadenceDays: clamped, updatedAt: now })
     .where(eq(schema.circles.key, key))
     .run();
   refresh();
@@ -314,7 +381,9 @@ export async function addCircle(input: AddCircleInput): Promise<string | undefin
     // Upsert the new row, then repoint every position to the re-sequenced value.
     for (const d of next) {
       if (d.key === key) {
-        database.insert(schema.circles).values(defToInsert(d, now)).run();
+        // A newly created circle is itself an edit: stamp updatedAt = createdAt so
+        // it propagates by last-write-wins on the next sync.
+        database.insert(schema.circles).values(defToInsert(d, now, now)).run();
       } else {
         database
           .update(schema.circles)

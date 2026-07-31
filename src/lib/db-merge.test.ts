@@ -13,6 +13,7 @@ import {
   type DbSnapshot,
   mergeDatabases,
   NOTE_MERGE_SEPARATOR,
+  resolveCircleRegistry,
   resolveHiddenState,
 } from './db-merge';
 
@@ -124,6 +125,8 @@ function circleRow(over: Partial<CircleRow> = {}): CircleRow {
     isBuiltin: 1,
     isTerminal: 0,
     createdAt: NOW,
+    updatedAt: null,
+    deletedAt: null,
     ...over,
   };
 }
@@ -1067,13 +1070,17 @@ describe('mergeDatabases — touchpoints, circles, settings, convergence', () =>
     expect([...personIds]).toEqual([survivorId]);
   });
 
-  it('should union circles and settings, preferring local on a key clash', () => {
+  it('should union circles by last-write-wins and settings preferring local on a key clash', () => {
     const local = snapshot({
-      circles: [circleRow({ key: 'friends', label: 'Amigos' })],
+      // Local renamed `friends` MORE recently, so its label wins the registry merge.
+      circles: [circleRow({ key: 'friends', label: 'Amigos', updatedAt: NOW })],
       settings: [setting({ key: 'theme', value: 'dark' })],
     });
     const remote = snapshot({
-      circles: [circleRow({ key: 'work', label: 'Work' }), circleRow({ key: 'friends', label: 'Friends' })],
+      circles: [
+        circleRow({ key: 'work', label: 'Work' }),
+        circleRow({ key: 'friends', label: 'Friends', updatedAt: NOW - DAY }),
+      ],
       settings: [setting({ key: 'theme', value: 'light' }), setting({ key: 'hour', value: '9' })],
     });
 
@@ -1081,6 +1088,7 @@ describe('mergeDatabases — touchpoints, circles, settings, convergence', () =>
     const circleByKey = Object.fromEntries(result.merged.circles.map((c) => [c.key, c.label]));
     const settingByKey = Object.fromEntries(result.merged.settings.map((s) => [s.key, s.value]));
 
+    // Circles: the fresher edit wins (LWW). Settings: still local-wins on a clash.
     expect(circleByKey).toEqual({ friends: 'Amigos', work: 'Work' });
     expect(settingByKey).toEqual({ theme: 'dark', hour: '9' });
   });
@@ -1417,5 +1425,127 @@ describe('mergeDatabases — relationships (family) union', () => {
     const linked = result.merged.relationships?.find((r) => r.personId !== survivorB && r.relatedPersonId != null);
 
     expect(linked?.relatedPersonId).toBe(survivorB);
+  });
+});
+
+describe('resolveCircleRegistry — circle registry last-write-wins + soft-delete', () => {
+  const byKey = (rows: CircleRow[]): Record<string, CircleRow> =>
+    Object.fromEntries(rows.map((c) => [c.key, c]));
+
+  it('should let the fresher RENAME win regardless of which side is local', () => {
+    const older = circleRow({ key: 'friends', label: 'Friends', updatedAt: NOW - DAY });
+    const newer = circleRow({ key: 'friends', label: 'Amigos', updatedAt: NOW });
+
+    const localNewer = byKey(resolveCircleRegistry([newer], [older]));
+    const remoteNewer = byKey(resolveCircleRegistry([older], [newer]));
+
+    expect(localNewer.friends.label).toBe('Amigos');
+    expect(remoteNewer.friends.label).toBe('Amigos');
+  });
+
+  it('should treat a NULL updatedAt as oldest so a real edit on a peer beats a legacy row', () => {
+    const legacy = circleRow({ key: 'friends', label: 'Friends', updatedAt: null });
+    const edited = circleRow({ key: 'friends', label: 'Amigos', updatedAt: NOW });
+
+    const merged = byKey(resolveCircleRegistry([legacy], [edited]));
+
+    expect(merged.friends.label).toBe('Amigos');
+    expect(merged.friends.updatedAt).toBe(NOW);
+  });
+
+  it('should sync a reorder by re-sequencing to dense positions with the terminal group last', () => {
+    const local = [
+      circleRow({ key: 'work', label: 'Work', position: 0, updatedAt: NOW }),
+      circleRow({ key: 'friends', label: 'Friends', position: 1, updatedAt: NOW - DAY }),
+      circleRow({ key: 'network', label: 'Network', position: 2, isTerminal: 1 }),
+    ];
+    const remote = [
+      circleRow({ key: 'friends', label: 'Friends', position: 0, updatedAt: NOW - DAY }),
+      circleRow({ key: 'work', label: 'Work', position: 5, updatedAt: NOW - 2 * DAY }),
+      circleRow({ key: 'network', label: 'Network', position: 9, isTerminal: 1 }),
+    ];
+
+    const merged = resolveCircleRegistry(local, remote);
+    const positions = merged.map((c) => c.position);
+
+    // Dense 0..n-1, and the terminal ("Network") group is pinned last.
+    expect(positions).toEqual([0, 1, 2]);
+    expect(merged[merged.length - 1].key).toBe('network');
+  });
+
+  it('should propagate a soft-delete tombstone and NOT resurrect it from the peer copy', () => {
+    // A deleted circle stamps deletedAt = updatedAt = now; the peer still holds the old live copy.
+    const deleted = circleRow({ key: 'work', label: 'Work', updatedAt: NOW, deletedAt: NOW });
+    const stillLive = circleRow({ key: 'work', label: 'Work', updatedAt: NOW - DAY, deletedAt: null });
+
+    const a = byKey(resolveCircleRegistry([deleted], [stillLive]));
+    const b = byKey(resolveCircleRegistry([stillLive], [deleted]));
+
+    // The row STAYS (needed for convergence) but is tombstoned on BOTH orderings.
+    expect(a.work.deletedAt).toBe(NOW);
+    expect(b.work.deletedAt).toBe(NOW);
+  });
+
+  it('should let a NEWER edit REVIVE a tombstoned circle (edit beats an older delete)', () => {
+    const deletedOld = circleRow({ key: 'work', label: 'Work', updatedAt: NOW - DAY, deletedAt: NOW - DAY });
+    const renamedNew = circleRow({ key: 'work', label: 'Werk', updatedAt: NOW, deletedAt: null });
+
+    const merged = byKey(resolveCircleRegistry([deletedOld], [renamedNew]));
+
+    expect(merged.work.deletedAt).toBeNull(); // revived
+    expect(merged.work.label).toBe('Werk'); // and carries the newer edit's fields
+  });
+
+  it('should let a NEWER delete win over an older edit (delete beats an older edit)', () => {
+    const renamedOld = circleRow({ key: 'work', label: 'Werk', updatedAt: NOW - DAY, deletedAt: null });
+    const deletedNew = circleRow({ key: 'work', label: 'Work', updatedAt: NOW, deletedAt: NOW });
+
+    const merged = byKey(resolveCircleRegistry([renamedOld], [deletedNew]));
+
+    expect(merged.work.deletedAt).toBe(NOW);
+  });
+
+  it('should tombstone on a TIE between delete time and edit time (deletion is safer)', () => {
+    const edited = circleRow({ key: 'work', updatedAt: NOW, deletedAt: null });
+    const deleted = circleRow({ key: 'work', updatedAt: NOW, deletedAt: NOW });
+
+    const merged = byKey(resolveCircleRegistry([edited], [deleted]));
+
+    expect(merged.work.deletedAt).toBe(NOW);
+  });
+
+  it('should keep the earliest createdAt and the max updatedAt on the survivor', () => {
+    const local = circleRow({ key: 'work', createdAt: NOW - 10 * DAY, updatedAt: NOW - DAY });
+    const remote = circleRow({ key: 'work', createdAt: NOW - 5 * DAY, updatedAt: NOW });
+
+    const merged = byKey(resolveCircleRegistry([local], [remote]));
+
+    expect(merged.work.createdAt).toBe(NOW - 10 * DAY);
+    expect(merged.work.updatedAt).toBe(NOW);
+  });
+
+  it('should be symmetric/deterministic — A\u222aB equals B\u222aA byte-for-byte', () => {
+    const local = [
+      circleRow({ key: 'inner', label: 'Inner', position: 0, updatedAt: NOW }),
+      circleRow({ key: 'work', label: 'Work', position: 1, updatedAt: NOW - DAY }),
+      circleRow({ key: 'gone', label: 'Gone', position: 2, updatedAt: NOW, deletedAt: NOW }),
+      circleRow({ key: 'network', label: 'Network', position: 3, isTerminal: 1 }),
+    ];
+    const remote = [
+      circleRow({ key: 'inner', label: 'Inner Circle', position: 0, updatedAt: NOW - 2 * DAY }),
+      circleRow({ key: 'work', label: 'Work', position: 4, updatedAt: NOW - DAY }),
+      circleRow({ key: 'gone', label: 'Gone', position: 9, updatedAt: NOW - DAY, deletedAt: null }),
+      circleRow({ key: 'book', label: 'Book Club', position: 5, updatedAt: NOW - 3 * DAY }),
+      circleRow({ key: 'network', label: 'Network', position: 7, isTerminal: 1 }),
+    ];
+
+    const ab = resolveCircleRegistry(local, remote);
+    const ba = resolveCircleRegistry(remote, local);
+
+    // Byte-identical result regardless of which side is "local" — the convergence guarantee.
+    expect(ab).toEqual(ba);
+    const m = byKey(ab);
+    expect(m.inner.label).toBe('Inner'); // fresher rename on local wins
+    expect(m.gone.deletedAt).toBe(NOW); // stays tombstoned (delete newer than the peer's edit)
   });
 });

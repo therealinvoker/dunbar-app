@@ -23,6 +23,7 @@ import type {
   TouchpointRow,
 } from '@/data/schema';
 import { bumpVersion } from '@/data/store';
+import { TERMINAL_CIRCLE_KEY } from '@/lib/circles';
 import type { DbSnapshot } from '@/lib/db-merge';
 
 /**
@@ -111,6 +112,22 @@ export function staleIds(localIds: readonly string[], mergedIds: readonly string
 }
 
 /**
+ * The ids of people whose `circle` points at a registry key that is MISSING or
+ * TOMBSTONED in the merged circle set — i.e. orphans left behind when a circle was
+ * deleted (soft or otherwise) on the other device. Isolated as a pure function so
+ * the "apply repoints orphans to Network" guarantee is unit-testable. Callers set
+ * these people's circle to the terminal (Network) key, keeping every other field
+ * (lock, `circleUpdatedAt`) untouched. Deterministic: order follows `people`.
+ */
+export function orphanCirclePersonIds(
+  people: readonly { id: string; circle: string }[],
+  circles: readonly { key: string; deletedAt: number | null }[],
+): string[] {
+  const liveKeys = new Set(circles.filter((c) => c.deletedAt == null).map((c) => c.key));
+  return people.filter((p) => !liveKeys.has(p.circle)).map((p) => p.id);
+}
+
+/**
  * Apply a merged snapshot to the live local DB so it exactly equals the union. Upserts every people /
  * suppressed / touchpoint / circle / setting row, then removes local people & touchpoints that were
  * absorbed during dedupe (see {@link staleIds}). Runs in a single transaction so a partial apply can
@@ -130,6 +147,9 @@ export function applyMergedSnapshot(merged: DbSnapshot): void {
   const tpToDelete = staleIds(localTpIds, merged.touchpoints.map((t) => t.id));
   const cpToDelete = staleIds(localCpIds, mergedContactPoints.map((cp) => cp.id));
   const relToDelete = staleIds(localRelIds, mergedRelationships.map((r) => r.id));
+  // People stranded by a circle that was deleted/tombstoned on the peer — repoint
+  // them to the terminal (Network) group so no one references a dead circle key.
+  const orphanIds = orphanCirclePersonIds(merged.people, merged.circles);
 
   expoDb.withTransactionSync(() => {
     for (const p of merged.people) {
@@ -145,6 +165,8 @@ export function applyMergedSnapshot(merged: DbSnapshot): void {
     for (const t of merged.touchpoints) {
       database.insert(schema.touchpoints).values(t).onConflictDoUpdate({ target: schema.touchpoints.id, set: t }).run();
     }
+    // Upsert ALL circles INCLUDING tombstoned ones so a soft-delete persists locally
+    // (and rides the next snapshot onward for convergence with a third device).
     for (const c of merged.circles) {
       database.insert(schema.circles).values(c).onConflictDoUpdate({ target: schema.circles.key, set: c }).run();
     }
@@ -176,6 +198,11 @@ export function applyMergedSnapshot(merged: DbSnapshot): void {
     }
     for (const id of relToDelete) {
       database.delete(schema.relationships).where(eq(schema.relationships.id, id)).run();
+    }
+    // Repoint orphaned members onto Network. Only the circle key changes — the
+    // lock and `circleUpdatedAt` stamp are deliberately left as-is.
+    for (const id of orphanIds) {
+      database.update(schema.people).set({ circle: TERMINAL_CIRCLE_KEY }).where(eq(schema.people.id, id)).run();
     }
   });
 

@@ -164,7 +164,9 @@ CREATE TABLE IF NOT EXISTS circles (
   soft_limit INTEGER,
   is_builtin INTEGER NOT NULL DEFAULT 0,
   is_terminal INTEGER NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER,
+  deleted_at INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS info_requests (
