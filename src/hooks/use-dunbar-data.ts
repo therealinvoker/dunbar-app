@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { InteractionManager } from 'react-native';
 
 import {
@@ -34,6 +34,7 @@ import {
 } from '@/data/repository';
 import { getConnectionOverlap } from '@/data/connection-insights';
 import { getVersion, subscribe } from '@/data/store';
+import { type PairedDesktop, readPairedDesktop } from '@/lib/paired-desktop';
 import type { ImportEventRow, PlaceCoordRow, RelationshipRow } from '@/data/schema';
 import type { ContactPoint, InfoRequest, NewFriend, Person } from '@/data/types';
 import {
@@ -114,6 +115,17 @@ function useDbValueWithStatus<T>(
 
 export function usePeople(): Person[] {
   return useDbValue(listPeople, []);
+}
+
+/**
+ * The paired-desktop record (or null when unpaired), reactive to pair/unpair/connect writes (each
+ * bumps the store). Drives the Settings "Paired devices" status + Unpair row. Read is synchronous
+ * (a tiny singleton), so this reads straight through rather than via the async {@link useDbValue}.
+ */
+export function usePairedDesktop(): PairedDesktop | null {
+  const version = useSyncExternalStore(subscribe, getVersion, getVersion);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- re-read on every store bump
+  return useMemo(() => readPairedDesktop(), [version]);
 }
 
 export function usePerson(id: string): Person | undefined {

@@ -5,6 +5,7 @@ import { ActivityIndicator, Platform, StyleSheet, View } from 'react-native';
 import { Button } from '@/components/Button';
 import { CircleConflictResolver } from '@/components/CircleConflictResolver';
 import { CircleStructureChoice } from '@/components/CircleStructureChoice';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Screen } from '@/components/Screen';
 import { SyncSummary } from '@/components/SyncSummary';
 import { Body, Display, DisplayEm, Eyebrow, Muted } from '@/components/Text';
@@ -20,6 +21,7 @@ import {
   startFullDbServer,
 } from '@/lib/db-handoff';
 import { parseHostsParam } from '@/lib/full-db-wire';
+import { isPaired, writePairedDesktop } from '@/lib/paired-desktop';
 import { CIRCLE_RESOLUTION_ALL } from '@/lib/db-merge';
 import type { CircleConflict, CircleResolution, DbSnapshot, MergeResult, MergeStats, SyncSide } from '@/lib/db-merge';
 import { importMessagesFromMac } from '@/lib/messages-handoff';
@@ -168,6 +170,30 @@ export default function ImportFromMac() {
     },
     [],
   );
+
+  // "Keep devices paired?" (default YES) — shown once on the post-sync success screen so the phone
+  // can auto-call-home on open from then on (§5). Native-only, and only when NOT already paired (a
+  // re-sync of an already-paired device, or the call-home review entry, must not re-ask). Opened by
+  // an effect when we land on `sync-done`.
+  const [pairPromptOpen, setPairPromptOpen] = useState(false);
+  const pairPromptDecided = useRef(false);
+  useEffect(() => {
+    if (phase.status !== 'sync-done') return;
+    if (pairPromptDecided.current || Platform.OS === 'web') return;
+    if (!resolvedCoords.current.token || isPaired()) return;
+    pairPromptDecided.current = true;
+    setPairPromptOpen(true);
+  }, [phase.status]);
+
+  // Yes → persist the pairing (host/port + the token used for THIS sync + a peer label). From then on
+  // the phone auto-calls-home on open. No → leave unpaired (the manual QR flow still works).
+  const keepPaired = () => {
+    setPairPromptOpen(false);
+    const { host, port, token } = resolvedCoords.current;
+    if (!token) return;
+    writePairedDesktop({ host: host ? String(host) : null, port, token: String(token), peerLabel: 'your Mac' });
+  };
+  const declinePaired = () => setPairPromptOpen(false);
 
   // Guards the async apply against a double-submit: once an apply path has advanced the UI, a second
   // tap (the resolver/structure/summary button before it unmounts, or a repeated mount) must NOT
@@ -573,6 +599,18 @@ export default function ImportFromMac() {
       ) : phase.status !== 'connecting' ? (
         <Button label="Done" onPress={done} />
       ) : null}
+
+      {/* Post-sync "Keep devices paired?" (default YES). Persisting the pairing lets the phone
+          auto-pull from this Mac on every open (§5). ConfirmDialog no-ops when not visible. */}
+      <ConfirmDialog
+        visible={pairPromptOpen}
+        title="Keep devices paired?"
+        message="Stay paired with your Mac so this phone updates itself whenever you open it — no need to scan again. You can unpair anytime in Settings."
+        confirmLabel="Keep paired"
+        cancelLabel="Not now"
+        onConfirm={keepPaired}
+        onCancel={declinePaired}
+      />
     </Screen>
   );
 }

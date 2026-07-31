@@ -62,6 +62,16 @@ jest.mock('@/lib/sync-history', () => ({
   recordDeviceSync: (...args: unknown[]) => mockRecordDeviceSync(...args),
 }));
 
+// The post-sync "Keep devices paired?" prompt persists a pairing record. Mock the helpers so the flow
+// can be asserted without a DB: `isPaired` starts false (so the prompt shows), and `writePairedDesktop`
+// records the persisted coords.
+const mockIsPaired = jest.fn<boolean, unknown[]>(() => false);
+const mockWritePairedDesktop = jest.fn();
+jest.mock('@/lib/paired-desktop', () => ({
+  isPaired: (...args: unknown[]) => mockIsPaired(...args),
+  writePairedDesktop: (...args: unknown[]) => mockWritePairedDesktop(...args),
+}));
+
 /** A local/merged snapshot pair with a known row-count delta. */
 const snapshot = (people: number, circles: number, touchpoints: number) => ({
   people: new Array(people).fill({}),
@@ -142,6 +152,30 @@ function findByLabel(tree: TestRenderer.ReactTestRenderer, label: RegExp): React
   return tree.root
     .findAll((node) => node.props.accessibilityRole === 'button')
     .find((node) => typeof node.props.accessibilityLabel === 'string' && label.test(node.props.accessibilityLabel));
+}
+
+/**
+ * Find any Pressable (incl. dialog buttons that don't set accessibilityRole) by its Text label.
+ * Multiple ancestors (e.g. a modal backdrop that also has an onPress) can contain the label as a
+ * descendant, so pick the MOST SPECIFIC pressable — the one with the fewest Text descendants (the
+ * actual button carries just its own label).
+ */
+function findPressableByText(
+  tree: TestRenderer.ReactTestRenderer,
+  label: RegExp,
+): ReactTestInstance | undefined {
+  const textsOf = (node: ReactTestInstance) =>
+    node.findAll((child) => typeof child.type === 'string' && (child.type as string) === 'Text');
+  const matches = tree.root
+    .findAll((node) => typeof node.props?.onPress === 'function')
+    .filter((node) =>
+      textsOf(node).some((t) => {
+        const kids = t.props.children;
+        const text = Array.isArray(kids) ? kids.join('') : String(kids ?? '');
+        return label.test(text);
+      }),
+    );
+  return matches.sort((a, b) => textsOf(a).length - textsOf(b).length)[0];
 }
 
 describe('ImportFromMac route', () => {
@@ -788,5 +822,97 @@ describe('ImportFromMac ▸ recording the sync in Import history', () => {
     expect(mockCommitDeviceSync).toHaveBeenCalledTimes(1);
     expect(hasText(tree, /combined/i)).toBe(true);
     expect(mockRequestPeerConverge).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('ImportFromMac ▸ "Keep devices paired?" prompt', () => {
+  beforeEach(() => {
+    mockComputeDeviceSync.mockReset();
+    mockComputeDeviceMerge.mockReset();
+    mockCommitDeviceSync.mockReset();
+    mockStartFullDbServer.mockClear();
+    mockRequestPeerConverge.mockClear();
+    mockRequestPeerConverge.mockResolvedValue(true);
+    mockRecordDeviceSync.mockClear();
+    mockRecordDeviceSync.mockResolvedValue(undefined);
+    mockIsPaired.mockReset();
+    mockIsPaired.mockReturnValue(false);
+    mockWritePairedDesktop.mockClear();
+    mockParams = {};
+    runFramesSync();
+    jest.useFakeTimers();
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  it('should offer "Keep devices paired?" on the post-sync success screen when not already paired', async () => {
+    mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
+    mockComputeDeviceSync.mockResolvedValue({
+      result: { conflicts: [], stats: emptyStats, merged: { people: [] } },
+      local: { people: [] },
+      remote: { people: [] },
+    });
+
+    const tree = await renderScreen();
+
+    const prompt = hasText(tree, /Keep devices paired\?/i);
+
+    expect(prompt).toBe(true);
+  });
+
+  it('should persist the pairing (with the sync coords + token) when the user taps Keep paired', async () => {
+    mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
+    mockComputeDeviceSync.mockResolvedValue({
+      result: { conflicts: [], stats: emptyStats, merged: { people: [] } },
+      local: { people: [] },
+      remote: { people: [] },
+    });
+
+    const tree = await renderScreen();
+    await act(async () => {
+      findPressableByText(tree, /^Keep paired$/i)?.props.onPress();
+    });
+
+    expect(mockWritePairedDesktop).toHaveBeenCalledTimes(1);
+    expect(mockWritePairedDesktop).toHaveBeenCalledWith({
+      host: '10.0.0.2',
+      port: '5555',
+      token: 'tok',
+      peerLabel: 'your Mac',
+    });
+  });
+
+  it('should NOT persist a pairing when the user declines with Not now', async () => {
+    mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
+    mockComputeDeviceSync.mockResolvedValue({
+      result: { conflicts: [], stats: emptyStats, merged: { people: [] } },
+      local: { people: [] },
+      remote: { people: [] },
+    });
+
+    const tree = await renderScreen();
+    await act(async () => {
+      findPressableByText(tree, /^Not now$/i)?.props.onPress();
+    });
+
+    expect(mockWritePairedDesktop).not.toHaveBeenCalled();
+  });
+
+  it('should NOT offer to pair again when the devices are already paired', async () => {
+    mockIsPaired.mockReturnValue(true);
+    mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
+    mockComputeDeviceSync.mockResolvedValue({
+      result: { conflicts: [], stats: emptyStats, merged: { people: [] } },
+      local: { people: [] },
+      remote: { people: [] },
+    });
+
+    const tree = await renderScreen();
+
+    expect(hasText(tree, /Keep devices paired\?/i)).toBe(false);
+    expect(mockWritePairedDesktop).not.toHaveBeenCalled();
   });
 });

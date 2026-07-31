@@ -1,0 +1,181 @@
+/**
+ * Paired call-home ORCHESTRATION (mechanism B) — glue between "the phone became active" and "pull the
+ * paired desktop's snapshot, decide, apply-or-prompt".
+ *
+ * Reuses the EXISTING sync-devices transport/handoff wholesale (`computeDeviceSync`,
+ * `commitDeviceSync`, `startFullDbServer`, `requestPeerConverge` from `db-handoff.ts`) — no new
+ * transport. The pure decision + delta detection live in `paired-sync.ts`; the pairing record in
+ * `paired-desktop.ts`. This module is the imperative sequence tying them together, with every side
+ * effect injectable so it's unit-testable WITHOUT a live desktop.
+ *
+ * Native-oriented: the closed-loop converge stands up the phone's LAN server (`full-db-server.native`),
+ * so a real converge only happens on a native build. The pull + dry-run merge are pure JS/HTTP and
+ * OTA-safe; the auto-apply commit is pure SQLite (OTA-safe).
+ */
+
+import {
+  commitDeviceSync,
+  computeDeviceSync,
+  requestPeerConverge,
+  startFullDbServer,
+} from './db-handoff';
+import type { DbSnapshot, MergeResult } from './db-merge';
+import type { FullDbServerHandle } from './full-db-server.native';
+import {
+  readPairedDesktop,
+  updatePairedDesktopConnection,
+} from './paired-desktop';
+import {
+  beginPairedSync,
+  decideSyncAction,
+  endPairedSync,
+  hasEnrichmentDelta,
+  hasSnapshotDelta,
+  type SyncDecision,
+} from './paired-sync';
+
+/** The coords a review-prompt navigation needs (fed to the existing `/import?mode=syncdevices` route). */
+export type ReviewCoords = { host: string; port: number | string; token: string };
+
+/** Outcome of a call-home pass, so the caller (hook) can react (e.g. to `unreachable`). */
+export type CallHomeOutcome =
+  | { status: 'not-paired' }
+  | { status: 'already-running' }
+  | { status: 'unreachable' }
+  | { status: 'decided'; decision: SyncDecision };
+
+/** How long the phone keeps serving its union after triggering the desktop converge (mirrors import.tsx). */
+const CONVERGE_SERVE_GRACE_MS = 60_000;
+
+/** Injectable side effects — real implementations by default; mocks in tests. */
+export type CallHomeDeps = {
+  computeSync?: typeof computeDeviceSync;
+  commit?: typeof commitDeviceSync;
+  startServer?: typeof startFullDbServer;
+  requestConverge?: typeof requestPeerConverge;
+  /** Navigate to the existing review surface (import.tsx) for a prompt decision. */
+  navigateToReview: (coords: ReviewCoords) => void;
+  /** epoch-ms clock, injectable for deterministic tests. */
+  now?: () => number;
+  /** deferred teardown scheduler, injectable so tests don't leak real timers. */
+  scheduleServerStop?: (stop: () => void, delayMs: number) => void;
+};
+
+/**
+ * Close the loop so the desktop ends holding the same union: stand up the phone's LAN server (now
+ * serving the merged union) and call the desktop's `/sync-converge` with our coords. Keeps serving for
+ * a grace window so the desktop's async pull can finish, then stops. Never throws — a converge hiccup
+ * must not undo the already-committed local union.
+ */
+async function closeLoop(
+  deps: Required<Pick<CallHomeDeps, 'startServer' | 'requestConverge'>> &
+    Pick<CallHomeDeps, 'scheduleServerStop'>,
+  desktop: ReviewCoords,
+): Promise<void> {
+  let handle: FullDbServerHandle | null = null;
+  const stop = () => {
+    try {
+      handle?.stop();
+    } catch {
+      // already stopped
+    }
+  };
+  try {
+    handle = await deps.startServer();
+    if (!handle.host) {
+      stop();
+      return;
+    }
+    const ok = await deps.requestConverge(desktop, {
+      host: handle.host,
+      port: handle.port,
+      token: handle.token,
+    });
+    // The desktop ACKs then pulls our /db.sqlite asynchronously — keep serving for a grace window so
+    // that pull completes, then stop. On a non-ack, stop now (nothing is coming).
+    if (ok) {
+      const schedule = deps.scheduleServerStop ?? ((fn, ms) => setTimeout(fn, ms));
+      schedule(stop, CONVERGE_SERVE_GRACE_MS);
+    } else {
+      stop();
+    }
+  } catch {
+    stop();
+  }
+}
+
+/**
+ * Run one call-home pass. Called on `AppState` → active when the phone is paired:
+ *   1. read the pairing, connect to the stored host/port (→ mDNS fallback inside `computeDeviceSync`);
+ *   2. dry-run merge (`computeDeviceSync` returns the pure {@link MergeResult} without committing);
+ *   3. refresh the stored host/port + `last_synced_at` on a successful connect;
+ *   4. decide (empty / auto-apply / prompt) and either silently commit + converge, or navigate to the
+ *      existing review surface.
+ *
+ * Guarded by the echo/loop flag so an apply/converge pass can't re-enter. Returns a {@link CallHomeOutcome}.
+ */
+export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOutcome> {
+  const paired = readPairedDesktop();
+  if (!paired) return { status: 'not-paired' };
+  if (!beginPairedSync()) return { status: 'already-running' };
+
+  const computeSync = deps.computeSync ?? computeDeviceSync;
+  const commit = deps.commit ?? commitDeviceSync;
+  const startServer = deps.startServer ?? startFullDbServer;
+  const requestConverge = deps.requestConverge ?? requestPeerConverge;
+  const now = deps.now ?? Date.now;
+
+  try {
+    let synced: {
+      result: MergeResult;
+      remote: DbSnapshot;
+      local: DbSnapshot;
+      resolved: { host: string; port: number | string; token: string };
+    };
+    try {
+      synced = await computeSync({
+        host: paired.lastKnownHost ?? '',
+        port: paired.lastKnownPort ?? '',
+        token: paired.token,
+        // No QR candidate list on a stored pairing — the primary host + mDNS fallback cover it.
+        hosts: [],
+      });
+    } catch {
+      // Truly unreachable AFTER the built-in mDNS fallback. Leave `last_synced_at` stale so Settings'
+      // "Paired · last synced …" row is the gentle re-pair affordance; never pop an interrupting alert
+      // on every open when the Mac is simply asleep/off.
+      return { status: 'unreachable' };
+    }
+
+    const { result, local, resolved } = synced;
+
+    // Refresh the stored coords + last-synced stamp on every successful connect, so the next open
+    // reconnects fast to the address that actually answered.
+    updatePairedDesktopConnection({ host: resolved.host, port: resolved.port, syncedAt: now() });
+
+    const decision = decideSyncAction({
+      paired: true,
+      emptyDelta: !hasSnapshotDelta(local, result.merged),
+      hasConflicts: result.conflicts.length > 0,
+      hasEnrichment: hasEnrichmentDelta(local, result.merged),
+    });
+
+    if (decision === 'auto-apply') {
+      // Silently commit the unambiguous union, then close the loop so the desktop converges too.
+      commit(result.merged);
+      await closeLoop(
+        { startServer, requestConverge, scheduleServerStop: deps.scheduleServerStop },
+        { host: resolved.host, port: resolved.port, token: paired.token },
+      );
+    } else if (decision === 'prompt-conflicts' || decision === 'prompt-enrichment') {
+      // Hand the human-decision cases to the EXISTING review surface (import.tsx re-pulls + shows the
+      // CircleConflictResolver / summary, then applies + converges on confirm).
+      deps.navigateToReview({ host: resolved.host, port: resolved.port, token: paired.token });
+    }
+    // 'noop' → nothing (silent). 'full-preview' can't occur here (paired === true).
+
+    return { status: 'decided', decision };
+  } finally {
+    endPairedSync();
+  }
+}

@@ -1,0 +1,262 @@
+/**
+ * @jest-environment node
+ */
+/// <reference types="jest" />
+
+// Orchestration for the paired call-home. It reads/refreshes the pairing via the raw `expoDb` client
+// (real sql.js here) and drives INJECTED side effects (pull / commit / converge / navigate), so it is
+// unit-testable without a live desktop. `@/lib/db-handoff` is mocked so importing this module never
+// drags the native LAN server / expo-file-system into the Node test.
+
+import { drizzle } from 'drizzle-orm/expo-sqlite/driver';
+import { type SqlJsStatic } from 'sql.js';
+
+import { DDL } from '@/data/ddl';
+import * as schema from '@/data/schema';
+import { createSqlJsClient, type SqlJsClient } from '@/data/sqljs-driver';
+import type { DbSnapshot } from './db-merge';
+import { readPairedDesktop, writePairedDesktop } from './paired-desktop';
+import { runPairedCallHome } from './paired-callhome';
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const initSqlJs = require('sql.js/dist/sql-asm.js') as (config?: unknown) => Promise<SqlJsStatic>;
+
+const mockDb: { client: SqlJsClient | null; drizzle: unknown } = { client: null, drizzle: null };
+jest.mock('@/data/db', () => ({
+  get expoDb() {
+    return mockDb.client;
+  },
+  get db() {
+    return mockDb.drizzle;
+  },
+  hasDatabase: true,
+}));
+jest.mock('@/data/store', () => ({ bumpVersion: jest.fn() }));
+// Stub the transport so importing paired-callhome doesn't load the native server; the tests inject
+// their own deps, so these defaults are never actually invoked. `jest.mock` is hoisted above the
+// imports above by babel-jest, so `paired-callhome` still loads through this stub.
+jest.mock('./db-handoff', () => ({
+  computeDeviceSync: jest.fn(),
+  commitDeviceSync: jest.fn(),
+  startFullDbServer: jest.fn(),
+  requestPeerConverge: jest.fn(),
+}));
+
+let SQL: SqlJsStatic;
+
+beforeAll(async () => {
+  SQL = await initSqlJs();
+});
+
+beforeEach(() => {
+  const client = createSqlJsClient(SQL, null);
+  client.execSync(DDL);
+  mockDb.client = client;
+  mockDb.drizzle = drizzle(client as never, { schema });
+});
+
+const emptySnapshot = (): DbSnapshot => ({
+  people: [],
+  suppressed: [],
+  touchpoints: [],
+  circles: [],
+  settings: [],
+  contactPoints: [],
+  relationships: [],
+});
+
+const person = (id: string) => ({ id, name: id, circle: 'inner' }) as unknown as DbSnapshot['people'][number];
+
+const emptyStats = {
+  peopleLocal: 0,
+  peopleRemote: 0,
+  peopleMerged: 0,
+  peopleAdded: 0,
+  peopleImported: 0,
+  peopleDeduped: 0,
+  suppressedMerged: 0,
+  touchpointsMerged: 0,
+  notesConcatenated: 0,
+  circleDifferences: 0,
+  circlesKeptLocal: 0,
+  circlesFromRemote: 0,
+};
+
+/** Build the injected deps with sensible spies; override per test. */
+function makeDeps(overrides: Partial<Parameters<typeof runPairedCallHome>[0]> = {}) {
+  return {
+    computeSync: jest.fn(),
+    commit: jest.fn(),
+    startServer: jest.fn().mockResolvedValue({ host: '10.0.0.9', port: 6000, token: 'ptok', deepLink: null, stop: jest.fn() }),
+    requestConverge: jest.fn().mockResolvedValue(true),
+    navigateToReview: jest.fn(),
+    now: () => 5000,
+    scheduleServerStop: jest.fn(),
+    ...overrides,
+  } as Parameters<typeof runPairedCallHome>[0] & {
+    computeSync: jest.Mock;
+    commit: jest.Mock;
+    startServer: jest.Mock;
+    requestConverge: jest.Mock;
+    navigateToReview: jest.Mock;
+  };
+}
+
+describe('runPairedCallHome', () => {
+  it('should do nothing (and not connect) when the phone is not paired', async () => {
+    const deps = makeDeps();
+
+    const outcome = await runPairedCallHome(deps);
+
+    expect(outcome).toEqual({ status: 'not-paired' });
+    expect(deps.computeSync).not.toHaveBeenCalled();
+    expect(deps.navigateToReview).not.toHaveBeenCalled();
+  });
+
+  it('should connect using the stored host/port/token when paired', async () => {
+    writePairedDesktop({ host: '192.168.1.42', port: 6060, token: 'lan-token', pairedAt: 1 });
+    const deps = makeDeps({
+      computeSync: jest.fn().mockResolvedValue({
+        result: { merged: emptySnapshot(), conflicts: [], stats: emptyStats },
+        remote: emptySnapshot(),
+        local: emptySnapshot(),
+        resolved: { host: '192.168.1.42', port: 6060, token: 'lan-token' },
+      }),
+    });
+
+    await runPairedCallHome(deps);
+
+    expect(deps.computeSync).toHaveBeenCalledWith({
+      host: '192.168.1.42',
+      port: 6060,
+      token: 'lan-token',
+      hosts: [],
+    });
+  });
+
+  it('should report unreachable (and NOT refresh last_synced_at) when the connect fails', async () => {
+    writePairedDesktop({ host: 'stale', port: 1, token: 'tok', pairedAt: 1 });
+    const deps = makeDeps({ computeSync: jest.fn().mockRejectedValue(new Error('offline')) });
+
+    const outcome = await runPairedCallHome(deps);
+
+    expect(outcome).toEqual({ status: 'unreachable' });
+    expect(deps.commit).not.toHaveBeenCalled();
+    expect(deps.navigateToReview).not.toHaveBeenCalled();
+    // last_synced_at stays at the pair time (1), never advanced by a failed connect.
+    expect(readPairedDesktop()?.lastSyncedAt).toBe(1);
+  });
+
+  it('should refresh the stored host/port + last_synced_at on a successful connect', async () => {
+    writePairedDesktop({ host: 'old', port: 1, token: 'tok', pairedAt: 1 });
+    const deps = makeDeps({
+      computeSync: jest.fn().mockResolvedValue({
+        result: { merged: emptySnapshot(), conflicts: [], stats: emptyStats },
+        remote: emptySnapshot(),
+        local: emptySnapshot(),
+        resolved: { host: '10.0.0.5', port: 7000, token: 'tok' },
+      }),
+    });
+
+    await runPairedCallHome(deps);
+
+    const record = readPairedDesktop();
+    expect(record?.lastKnownHost).toBe('10.0.0.5');
+    expect(record?.lastKnownPort).toBe(7000);
+    expect(record?.lastSyncedAt).toBe(5000);
+  });
+
+  it('should stay silent (noop) when the dry-run delta is empty', async () => {
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    const local = { ...emptySnapshot(), people: [person('p1')] };
+    const deps = makeDeps({
+      computeSync: jest.fn().mockResolvedValue({
+        result: { merged: { ...emptySnapshot(), people: [person('p1')] }, conflicts: [], stats: emptyStats },
+        remote: emptySnapshot(),
+        local,
+        resolved: { host: 'h', port: 1, token: 'tok' },
+      }),
+    });
+
+    const outcome = await runPairedCallHome(deps);
+
+    expect(outcome).toEqual({ status: 'decided', decision: 'noop' });
+    expect(deps.commit).not.toHaveBeenCalled();
+    expect(deps.navigateToReview).not.toHaveBeenCalled();
+  });
+
+  it('should silently commit + close the loop when paired with a non-empty, conflict-free delta', async () => {
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    const local = { ...emptySnapshot(), people: [person('p1')] };
+    const merged = { ...emptySnapshot(), people: [person('p1'), person('p2')] };
+    const deps = makeDeps({
+      computeSync: jest.fn().mockResolvedValue({
+        result: { merged, conflicts: [], stats: emptyStats },
+        remote: emptySnapshot(),
+        local,
+        resolved: { host: '10.0.0.5', port: 7000, token: 'tok' },
+      }),
+    });
+
+    const outcome = await runPairedCallHome(deps);
+
+    expect(outcome).toEqual({ status: 'decided', decision: 'auto-apply' });
+    expect(deps.commit).toHaveBeenCalledWith(merged);
+    // Closed the loop against the RESOLVED desktop coords, carrying the STORED token.
+    expect(deps.startServer).toHaveBeenCalledTimes(1);
+    expect(deps.requestConverge).toHaveBeenCalledWith(
+      { host: '10.0.0.5', port: 7000, token: 'tok' },
+      { host: '10.0.0.9', port: 6000, token: 'ptok' },
+    );
+    // Silent — never navigates the user anywhere.
+    expect(deps.navigateToReview).not.toHaveBeenCalled();
+  });
+
+  it('should route circle conflicts to the review surface WITHOUT committing', async () => {
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    const local = { ...emptySnapshot(), people: [person('p1')] };
+    const merged = { ...emptySnapshot(), people: [person('p1'), person('p2')] };
+    const conflicts = [
+      { key: 'k1', name: 'Alex', localCircle: 'inner', remoteCircle: 'close', locked: null, suggested: null },
+    ];
+    const deps = makeDeps({
+      computeSync: jest.fn().mockResolvedValue({
+        result: { merged, conflicts, stats: emptyStats },
+        remote: emptySnapshot(),
+        local,
+        resolved: { host: '10.0.0.5', port: 7000, token: 'tok' },
+      }),
+    });
+
+    const outcome = await runPairedCallHome(deps);
+
+    expect(outcome).toEqual({ status: 'decided', decision: 'prompt-conflicts' });
+    expect(deps.commit).not.toHaveBeenCalled();
+    expect(deps.navigateToReview).toHaveBeenCalledWith({ host: '10.0.0.5', port: 7000, token: 'tok' });
+  });
+
+  it('should route Assistant enrichment to the review surface WITHOUT committing', async () => {
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    const rel = { id: 'rel_new', personId: 'p1', name: 'Jamie', normalizedName: 'jamie', relationship: 'wife' };
+    const local = { ...emptySnapshot(), people: [person('p1')] };
+    const merged = {
+      ...emptySnapshot(),
+      people: [person('p1')],
+      relationships: [rel as unknown as NonNullable<DbSnapshot['relationships']>[number]],
+    };
+    const deps = makeDeps({
+      computeSync: jest.fn().mockResolvedValue({
+        result: { merged, conflicts: [], stats: emptyStats },
+        remote: emptySnapshot(),
+        local,
+        resolved: { host: '10.0.0.5', port: 7000, token: 'tok' },
+      }),
+    });
+
+    const outcome = await runPairedCallHome(deps);
+
+    expect(outcome).toEqual({ status: 'decided', decision: 'prompt-enrichment' });
+    expect(deps.commit).not.toHaveBeenCalled();
+    expect(deps.navigateToReview).toHaveBeenCalledTimes(1);
+  });
+});

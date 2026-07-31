@@ -418,6 +418,40 @@ export const importEvents = sqliteTable('import_events', {
 });
 
 /**
+ * The single paired-desktop record — the peer the phone remembers so it can
+ * "call home" and pull the desktop's snapshot whenever the app becomes active,
+ * WITHOUT re-scanning a QR each time. A singleton (`id = 'desktop'`): one phone
+ * pairs with one Mac. Stores the desktop's last-known LAN host/port, the shared
+ * LAN token used at pair time, a human label, and the pair/last-synced stamps.
+ *
+ * SECURITY: `token` is the same spike-grade LAN bearer token the QR/deep-link
+ * already carries (see `generateToken` in `full-db-wire.ts`); it is not an auth
+ * secret. It is kept ON-DEVICE only.
+ *
+ * Deliberately NOT part of the sync `DbSnapshot` — exactly like `import_events`,
+ * this is a per-device record of THIS phone's pairing and must never cross a
+ * sync (it is never read into `readLocalSnapshot`, so it can never be
+ * serialized to `/sync-snapshot.json` or applied onto a peer). Losing it on a
+ * device wipe simply means the user re-pairs on the next manual sync.
+ */
+export const pairedDesktop = sqliteTable('paired_desktop', {
+  /** constant singleton id — always {@link PAIRED_DESKTOP_ID} ('desktop') */
+  id: text('id').primaryKey(),
+  /** the desktop's last-known reachable LAN IPv4; null until a connect resolves one */
+  lastKnownHost: text('last_known_host'),
+  /** the desktop's last-known LAN port; null until a connect resolves one */
+  lastKnownPort: integer('last_known_port'),
+  /** the shared LAN token used to pair (same one the QR carried) — on-device only */
+  token: text('token').notNull(),
+  /** human label for the peer shown in Settings ('your Mac' by default) */
+  peerLabel: text('peer_label').notNull().default('your Mac'),
+  /** epoch ms the pairing was established */
+  pairedAt: integer('paired_at').notNull(),
+  /** epoch ms of the most recent successful call-home connect; null until the first */
+  lastSyncedAt: integer('last_synced_at'),
+});
+
+/**
  * SHARED (pooled) CIRCLES — a SEPARATE data path from device sync (never routed
  * through `db-merge.ts` / `sync-devices.ts`). A shared circle is a relay-brokered,
  * end-to-end-encrypted pool that several participants each contribute their own
@@ -511,6 +545,8 @@ export type InfoRequestRow = typeof infoRequests.$inferSelect;
 export type InfoRequestInsert = typeof infoRequests.$inferInsert;
 export type ImportEventRow = typeof importEvents.$inferSelect;
 export type ImportEventInsert = typeof importEvents.$inferInsert;
+export type PairedDesktopRow = typeof pairedDesktop.$inferSelect;
+export type PairedDesktopInsert = typeof pairedDesktop.$inferInsert;
 export type SharedCircleRow = typeof sharedCircles.$inferSelect;
 export type SharedCircleInsert = typeof sharedCircles.$inferInsert;
 export type SharedCircleMemberRow = typeof sharedCircleMembers.$inferSelect;
