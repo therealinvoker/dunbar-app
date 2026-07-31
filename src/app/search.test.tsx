@@ -1,4 +1,5 @@
 /// <reference types="jest" />
+import { InteractionManager } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
@@ -7,6 +8,17 @@ import { setCircleQuiet } from '@/data/repository';
 import type { Person } from '@/data/types';
 
 import Search from './search';
+
+// The overlay defers its heavy results panel behind `InteractionManager` so the
+// open transition stays light. Run interactions synchronously by default so the
+// existing behavioral assertions (type → results) see the panel immediately; the
+// deferred-open test below overrides this once to capture the pending task.
+beforeAll(() => {
+  jest.spyOn(InteractionManager, 'runAfterInteractions').mockImplementation((task) => {
+    if (typeof task === 'function') (task as () => void)();
+    return { then: () => undefined, done: () => undefined, cancel: () => undefined } as never;
+  });
+});
 
 let mockPeople: Person[] = [];
 jest.mock('@/hooks/use-dunbar-data', () => ({
@@ -255,6 +267,35 @@ describe('Search overlay — preserved multi-select', () => {
 
     expect(undo).toBeDefined();
     expect(cancel).toBeUndefined();
+  });
+});
+
+describe('Search overlay — deferred open (perf)', () => {
+  afterEach(() => {
+    mockPeople = [];
+    mockPush.mockClear();
+  });
+
+  it('should defer the heavy results panel until interactions settle, then populate', () => {
+    mockPeople = [makePerson('p1', 'Ada Lovelace')];
+    // Capture (don't run) the first deferred task so we can observe the pre-ready
+    // shell, then release it and confirm results mount.
+    let deferred: (() => void) | null = null;
+    (InteractionManager.runAfterInteractions as jest.Mock).mockImplementationOnce((task) => {
+      deferred = task as () => void;
+      return { then: () => undefined, done: () => undefined, cancel: () => undefined };
+    });
+
+    const tree = render();
+    typeQuery(tree, 'ada');
+
+    // Before interactions settle, the results machinery hasn't mounted — no rows.
+    expect(rowByOpen(tree, 'Ada Lovelace')).toBeUndefined();
+
+    act(() => deferred?.());
+
+    // Once settled, the results populate exactly as before.
+    expect(rowByOpen(tree, 'Ada Lovelace')).toBeDefined();
   });
 });
 

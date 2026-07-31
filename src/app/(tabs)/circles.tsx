@@ -1349,38 +1349,39 @@ export default function Circles() {
 
           <Display style={styles.headline}>{activeLabel}</Display>
 
-          {/* Shared-circle badge pinned to the card's bottom-right corner.
-              SHARED (a `sharedActive` entry) → a "Shared" / "Shared · N" badge
-              that opens the pooled detail; UNSHARED but the relay is configured
-              (`shareActiveCircle`) → a "Share" call-to-action that starts the
-              share flow. Hidden when neither applies (relay off + unshared) and
-              on the intake inbox — an inbox isn't shareable. */}
-          {!isIntakeActive && (sharedActive || shareActiveCircle) ? (
+          {/* Shared-circle affordance pinned to the card's bottom-right corner.
+              SHARED (a `sharedActive` entry) → a solid circle-colored "Shared" /
+              "Shared · N" INDICATOR badge that opens the pooled detail. UNSHARED
+              but the relay is configured (`shareActiveCircle`) → a TEXT-ONLY
+              "Share" call-to-action (plain accent text, no fill/pill) that starts
+              the share flow. Hidden when neither applies (relay off + unshared)
+              and on the intake inbox — an inbox isn't shareable. */}
+          {!isIntakeActive && sharedActive ? (
             <Pressable
-              onPress={
-                sharedActive
-                  ? () =>
-                      router.push({
-                        pathname: '/shared-circle/[id]',
-                        params: { id: sharedActive.sharedCircleId },
-                      })
-                  : (shareActiveCircle ?? undefined)
+              onPress={() =>
+                router.push({
+                  pathname: '/shared-circle/[id]',
+                  params: { id: sharedActive.sharedCircleId },
+                })
               }
               hitSlop={8}
               accessibilityRole="button"
-              accessibilityLabel={
-                sharedActive
-                  ? `View who ${activeLabel} is shared with`
-                  : `Share ${activeLabel}`
-              }
+              accessibilityLabel={`View who ${activeLabel} is shared with`}
               style={[styles.headerBadge, { backgroundColor: badgeFill }]}>
               <Text style={[styles.headerBadgeText, { color: badgeInk }]}>
-                {sharedActive
-                  ? sharedActive.withNames.length > 0
-                    ? `Shared · ${sharedActive.withNames.length}`
-                    : 'Shared'
-                  : 'Share'}
+                {sharedActive.withNames.length > 0
+                  ? `Shared · ${sharedActive.withNames.length}`
+                  : 'Shared'}
               </Text>
+            </Pressable>
+          ) : !isIntakeActive && shareActiveCircle ? (
+            <Pressable
+              onPress={shareActiveCircle}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={`Share ${activeLabel}`}
+              style={styles.headerShareCta}>
+              <Text style={styles.headerShareCtaText}>Share</Text>
             </Pressable>
           ) : null}
         </View>
@@ -1443,32 +1444,34 @@ export default function Circles() {
       {isIntakeActive ? <View style={styles.intakeHeaderGap} /> : null}
 
       {/* Row 2 — the within-circle sort control ("Sort" · A–Z · Last contacted)
-          plus the "Message all" action, all LEFT-ALIGNED in a single flow.
-          Applies to the cards in every circle list; hidden on the intake inbox.
-          Tapping the active sort field flips its direction (arrow shows which
-          way); tapping the other switches to it. "Message all" only shows when
-          the active circle has members. People search now lives in the global
-          top-right search icon → `/search` overlay; "+ Friend" moved up to
-          Row 1, so it no longer sits here. */}
+          on the LEFT and the "Message all" action pushed to the RIGHT (via the
+          row's `space-between`). Applies to the cards in every circle list;
+          hidden on the intake inbox. Tapping the active sort field flips its
+          direction (arrow shows which way); tapping the other switches to it.
+          "Message all" only shows when the active circle has members. People
+          search now lives in the global top-right search icon → `/search`
+          overlay; "+ Friend" moved up to Row 1, so it no longer sits here. */}
       {!isIntakeActive ? (
         <View style={styles.sortRow}>
-          <Muted style={styles.sortLabel}>Sort</Muted>
-          <SortChip
-            label="A–Z"
-            active={circleSort.field === 'name'}
-            direction={circleSort.direction}
-            activeColor={activeColor}
-            styles={styles}
-            onPress={() => selectSortField('name')}
-          />
-          <SortChip
-            label="Last contacted"
-            active={circleSort.field === 'recent'}
-            direction={circleSort.direction}
-            activeColor={activeColor}
-            styles={styles}
-            onPress={() => selectSortField('recent')}
-          />
+          <View style={styles.sortRowLeft}>
+            <Muted style={styles.sortLabel}>Sort</Muted>
+            <SortChip
+              label="A–Z"
+              active={circleSort.field === 'name'}
+              direction={circleSort.direction}
+              activeColor={activeColor}
+              styles={styles}
+              onPress={() => selectSortField('name')}
+            />
+            <SortChip
+              label="Last contacted"
+              active={circleSort.field === 'recent'}
+              direction={circleSort.direction}
+              activeColor={activeColor}
+              styles={styles}
+              onPress={() => selectSortField('recent')}
+            />
+          </View>
           {(counts[activeKey] ?? 0) > 0 ? (
             <Pressable
               onPress={() =>
@@ -2537,6 +2540,21 @@ const makeStyles = (c: Palette) =>
       fontSize: 11.5,
       fontWeight: '700',
     },
+    // UNSHARED "Share" call-to-action: TEXT-ONLY (no fill/pill), pinned to the
+    // same bottom-right corner as the shared indicator badge. Plain accent text
+    // reads as an action rather than a status chip.
+    headerShareCta: {
+      position: 'absolute',
+      right: Spacing.md,
+      bottom: Spacing.sm,
+      paddingHorizontal: 4,
+      paddingVertical: 3,
+    },
+    headerShareCtaText: {
+      fontSize: 12.5,
+      fontWeight: '700',
+      color: c.accent,
+    },
     pagerContainer: {
       flex: 1,
       overflow: 'hidden',
@@ -2565,10 +2583,11 @@ const makeStyles = (c: Palette) =>
       flexDirection: 'row',
       alignItems: 'center',
       gap: 8,
-      // Left-aligned flow (flex-start is the default): rhythm, then the
-      // "+ Friend" / "+ Circle" add chips. Match the sort row's `Spacing.md`
-      // inset so this row lines up vertically with Row 2 — the cadence label
-      // with the "Sort" label, and the add chips with the sort chips.
+      // Rhythm on the LEFT, add chips pushed to the RIGHT: the rhythm button's
+      // `flex: 1` expands to fill the row so the "+ Friend" / "+ Circle" pills
+      // sit at the right edge. Match the sort row's `Spacing.md` inset so this
+      // row lines up vertically with Row 2 — the cadence label with the "Sort"
+      // label, and the right-side add chips with the right-side "Message all".
       paddingHorizontal: Spacing.md,
       paddingBottom: Spacing.md,
     },
@@ -2578,11 +2597,12 @@ const makeStyles = (c: Palette) =>
       height: Spacing.lg,
     },
     pageCadenceBtn: {
-      // No `flex: 1` — the row is left-aligned, so the rhythm control hugs its
-      // content instead of expanding to push the add chips to the right edge.
-      // The vertical padding keeps this always-present cadence label the same
-      // height as the always-present "+ Friend" / "+ Circle" pills beside it, so
-      // the row height stays stable regardless of the circle's rhythm state.
+      // `flex: 1` expands the rhythm control so the following add chips are
+      // pushed to the row's RIGHT edge (right-justified actions). The matching
+      // vertical padding keeps this always-present cadence label the same height
+      // as the always-present "+ Friend" / "+ Circle" pills beside it, so the
+      // row height stays stable regardless of the circle's rhythm state.
+      flex: 1,
       paddingVertical: 6,
     },
     pageCadenceRow: {
@@ -2603,16 +2623,25 @@ const makeStyles = (c: Palette) =>
       fontWeight: '600',
       color: c.accent,
     },
-    // Within-circle sort control row, sitting below the search field. A single
-    // LEFT-ALIGNED flow ("Sort" · A–Z · Last contacted · Message all) with only
-    // a small `Spacing.md` inset — deliberately OUTSIDE the card columns'
-    // `edgeWidth` swipe gutter — so its left edge lines up with Row 1 above.
+    // Within-circle sort control row, sitting below the search field. The sort
+    // cluster ("Sort" · A–Z · Last contacted) sits on the LEFT and "Message all"
+    // is pushed to the RIGHT via `space-between`. Only a small `Spacing.md` inset
+    // — deliberately OUTSIDE the card columns' `edgeWidth` swipe gutter — so its
+    // left edge lines up with Row 1 above.
     sortRow: {
       flexDirection: 'row',
       alignItems: 'center',
+      justifyContent: 'space-between',
       gap: 8,
       paddingHorizontal: Spacing.md,
       marginBottom: Spacing.md,
+    },
+    // Left cluster: the "Sort" label + the A–Z / Last-contacted sort chips.
+    sortRowLeft: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      flexShrink: 1,
     },
     sortLabel: {
       fontSize: 12.5,

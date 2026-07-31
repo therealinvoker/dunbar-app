@@ -1,11 +1,22 @@
 /// <reference types="jest" />
-import { Platform } from 'react-native';
+import { InteractionManager, Platform } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
 import ShareCircle, { ShareCircleView } from './share-circle';
 
 jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
+
+// The share card defers its identity/roster init behind `InteractionManager` so
+// the open transition stays light. Run interactions synchronously in tests so
+// the roster/`existingId` effects settle within the render's `act`, exactly as
+// they did before the deferral.
+beforeAll(() => {
+  jest.spyOn(InteractionManager, 'runAfterInteractions').mockImplementation((task) => {
+    if (typeof task === 'function') (task as () => void)();
+    return { then: () => undefined, done: () => undefined, cancel: () => undefined } as never;
+  });
+});
 
 const mockParams = {
   value: { circle: 'inner', label: 'Inner' } as {
@@ -407,7 +418,11 @@ describe('ShareCircle', () => {
   it('should TEXT the chosen contact the join link after sharing', async () => {
     const tree = await render();
 
-    // Choose the invitee (drive the stubbed picker's onSelect).
+    // Open the invitee picker first (native mounts it lazily), then drive its
+    // onSelect.
+    await act(async () => {
+      byA11yLabel(tree, 'Choose a contact to share with').props.onPress();
+    });
     const onSelect = lastPickerProps().onSelect as (p: unknown) => void;
     await act(async () => {
       onSelect({ id: 'p1', name: 'Sam Rivera', phone: '+1 555 111 2222', email: 'sam@example.com' });
@@ -483,6 +498,11 @@ describe('ShareCircle', () => {
   it('should EMAIL the chosen contact when they have no phone', async () => {
     const tree = await render();
 
+    // Open the invitee picker first (native mounts it lazily), then drive its
+    // onSelect.
+    await act(async () => {
+      byA11yLabel(tree, 'Choose a contact to share with').props.onPress();
+    });
     const onSelect = lastPickerProps().onSelect as (p: unknown) => void;
     await act(async () => {
       onSelect({ id: 'p9', name: 'Email Only', email: 'eo@example.com' });

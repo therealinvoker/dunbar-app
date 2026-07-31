@@ -226,6 +226,7 @@ export default function RootLayout() {
           <Stack.Screen name="profile" options={panelScreenOptions} />
           <Stack.Screen name="friend-update/[token]" options={panelScreenOptions} />
           <Stack.Screen name="circle-invite/[token]" options={panelScreenOptions} />
+          <Stack.Screen name="share-circle" options={panelScreenOptions} />
           <Stack.Screen name="shared-circle/[id]" options={panelScreenOptions} />
         </Stack>
         {/* Desktop-only: bridges the Electron shell's left-nav taps + deep links

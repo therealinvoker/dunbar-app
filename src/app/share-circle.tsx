@@ -2,7 +2,15 @@ import * as Clipboard from 'expo-clipboard';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as SMS from 'expo-sms';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Platform, Pressable, Share, StyleSheet, View } from 'react-native';
+import {
+  ActivityIndicator,
+  InteractionManager,
+  Platform,
+  Pressable,
+  Share,
+  StyleSheet,
+  View,
+} from 'react-native';
 
 import { Grabber } from '@/components/Grabber';
 import { PeoplePicker } from '@/components/PeoplePicker';
@@ -130,19 +138,24 @@ export function ShareCircleView({
   const [sharedWithNames, setSharedWithNames] = useState<string[]>([]);
 
   // Detect an already-shared local circle so we surface "manage" vs "create".
+  // Deferred off the OPEN transition via `InteractionManager` so the settings
+  // read never competes with the card's slide-in animation.
   useEffect(() => {
     let cancelled = false;
-    void (async () => {
-      if (sharedIdParam) {
-        if (!cancelled) setExistingId(sharedIdParam);
-        return;
-      }
-      if (!circleKey) return;
-      const mapped = await getSetting(sharedCircleMapKey(circleKey));
-      if (!cancelled) setExistingId(mapped ?? null);
-    })();
+    const task = InteractionManager.runAfterInteractions(() => {
+      void (async () => {
+        if (sharedIdParam) {
+          if (!cancelled) setExistingId(sharedIdParam);
+          return;
+        }
+        if (!circleKey) return;
+        const mapped = await getSetting(sharedCircleMapKey(circleKey));
+        if (!cancelled) setExistingId(mapped ?? null);
+      })();
+    });
     return () => {
       cancelled = true;
+      task.cancel();
     };
   }, [circleKey, sharedIdParam]);
 
@@ -166,10 +179,16 @@ export function ShareCircleView({
     setSharedWithNames(names);
   }, [existingId]);
 
+  // Load the roster on mount AFTER the open transition: `reloadSharedWith` mints
+  // the device identity (an ed25519 keypair on first use) and reads the member
+  // list, so deferring it via `InteractionManager` keeps that crypto/DB work off
+  // the frame the card is animating in. Post-share refreshes call
+  // `reloadSharedWith` directly (not through here) and stay immediate.
   useEffect(() => {
-    void (async () => {
-      await reloadSharedWith();
-    })();
+    const task = InteractionManager.runAfterInteractions(() => {
+      void reloadSharedWith();
+    });
+    return () => task.cancel();
   }, [reloadSharedWith]);
 
   // Toggle a person in/out of the add-to-existing selection (circle mode never
@@ -547,19 +566,25 @@ export function ShareCircleView({
         )}
       </Screen>
 
-      <PeoplePicker
-        visible={inviteePickerOpen}
-        onClose={() => setInviteePickerOpen(false)}
-        onSelect={(person) => {
-          setInvitee(person);
-          setInviteePickerOpen(false);
-        }}
-        title="Share with"
-        heading="Who should join this circle?"
-        subtitle="We'll send them a private link to join the pool."
-        emptyText="No people to invite yet."
-        label="Choose a contact to share with"
-      />
+      {/* On native, mount the invitee picker only while it's open so its people
+          list / FlatList never builds on the share card's OPEN frame (it's a
+          heavy sheet over ALL people). On web it stays mounted inside its
+          SidePanel exactly as before — the web overlay path is unchanged. */}
+      {Platform.OS === 'web' || inviteePickerOpen ? (
+        <PeoplePicker
+          visible={inviteePickerOpen}
+          onClose={() => setInviteePickerOpen(false)}
+          onSelect={(person) => {
+            setInvitee(person);
+            setInviteePickerOpen(false);
+          }}
+          title="Share with"
+          heading="Who should join this circle?"
+          subtitle="We'll send them a private link to join the pool."
+          emptyText="No people to invite yet."
+          label="Choose a contact to share with"
+        />
+      ) : null}
       {emailClientPicker}
     </View>
   );

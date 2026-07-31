@@ -572,6 +572,31 @@ describe('Circles shared-circle header badge', () => {
     expect(share[0].props.accessibilityRole).toBe('button');
   });
 
+  it('should render the UNSHARED "Share" call-to-action as TEXT-ONLY (no fill/pill)', () => {
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
+
+    const tree = render();
+    const [share] = shareBadges(tree);
+    const flat = StyleSheet.flatten(share.props.style);
+
+    // The unshared CTA is plain accent text — no solid background, no pill radius.
+    expect(flat.backgroundColor).toBeUndefined();
+    expect(flat.borderRadius).toBeUndefined();
+  });
+
+  it('should keep the SHARED indicator as a solid circle-colored pill', () => {
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
+    mockSharedByCircle = { inner: { sharedCircleId: 'sc-1', withNames: ['Kai'] } };
+
+    const tree = render();
+    const [shared] = sharedBadges(tree);
+    const flat = StyleSheet.flatten(shared.props.style);
+
+    // The shared badge stays a filled, pill-shaped chip (the status indicator).
+    expect(typeof flat.backgroundColor).toBe('string');
+    expect(flat.borderRadius).toBeGreaterThan(0);
+  });
+
   it('should start the share flow (/share-circle with the circle key + label) when the "Share" badge is tapped', () => {
     mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
 

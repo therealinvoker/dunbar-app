@@ -2,6 +2,7 @@ import { useRouter } from 'expo-router';
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  InteractionManager,
   Platform,
   Pressable,
   StyleSheet,
@@ -84,20 +85,18 @@ export default function Search() {
   const q = deferredQuery.trim().toLowerCase();
   const searching = q.length > 0;
 
-  // EVERY family/relationship row, grouped by person id into the exact strings
-  // the search haystack folds in — so searching a family member's name or a
-  // relationship label ("sister") surfaces the friend, matching the old in-board
-  // search's recall.
-  const allRelationships = useAllRelationships();
-  const familyByPerson = useMemo(() => {
-    const map = new Map<string, string[]>();
-    for (const row of allRelationships) {
-      const list = map.get(row.personId);
-      if (list) list.push(row.name, row.relationship);
-      else map.set(row.personId, [row.name, row.relationship]);
-    }
-    return map;
-  }, [allRelationships]);
+  // Hold the heavy results machinery (the cross-circle relationship scan, family
+  // haystack map + per-result rows) off the OPEN transition: render the shell
+  // (Grabber, title, search field, hint) instantly, then flip `ready` once the
+  // navigation animation has settled so mounting `SearchResults` — which is what
+  // pulls in `useAllRelationships` (an uncached DB scan) and builds the family
+  // map — can never block the modal appearing. Mirrors the repo's established
+  // `InteractionManager.runAfterInteractions` deferral (see `use-dunbar-data`).
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    const task = InteractionManager.runAfterInteractions(() => setReady(true));
+    return () => task.cancel();
+  }, []);
 
   // The ordered circle keys a swipe walks (closest → most distant), minus the
   // intake ("New") inbox — search results move between real rings + Network.
@@ -139,16 +138,6 @@ export default function Search() {
   useEffect(() => {
     reconcileRemovedIds(new Set(people.map((p) => p.id)));
   }, [people, reconcileRemovedIds]);
-
-  // Matches across every circle via the shared `personMatchesQuery` helper. An
-  // empty query shows nothing (a search overlay lists people only for a real
-  // query), so `removedIds` filtering only matters once results exist.
-  const results = useMemo(() => {
-    if (!q) return [];
-    return people.filter(
-      (p) => !removedIds.has(p.id) && personMatchesQuery(p, q, familyByPerson.get(p.id)),
-    );
-  }, [people, q, removedIds, familyByPerson]);
 
   const openPerson = useCallback((id: string) => router.push(`/person/${id}`), [router]);
   const bottom = insets.bottom + BOTTOM_CLEARANCE;
@@ -195,47 +184,35 @@ export default function Search() {
           select and merge or delete.
         </Muted>
 
-        {searching ? (
-          results.length === 0 ? (
-            <Muted style={styles.empty}>{`No matches for “${query.trim()}”.`}</Muted>
-          ) : (
-            <View style={styles.cards}>
-              {results.map((p) => {
-                const pendingDel = pendingDeletes.get(p.id);
-                if (pendingDel) {
-                  return <PendingDeleteStrip key={p.id} del={pendingDel} onUndo={cancelDelete} />;
-                }
-                const pending = pendingMoves.get(p.id);
-                if (pending) {
-                  return (
-                    <SearchMoveStrip
-                      key={p.id}
-                      move={pending}
-                      undoing={undoingIds.has(p.id)}
-                      onUndo={undoMove}
-                    />
-                  );
-                }
-                return (
-                  <SearchRow
-                    key={p.id}
-                    person={p}
-                    orderKeys={orderKeys}
-                    width={width}
-                    selectionMode={selectionMode}
-                    selected={selected.has(p.id)}
-                    onOpen={openPerson}
-                    onToggle={toggleSelect}
-                    onLongPress={enterSelection}
-                    onMove={handleMove}
-                    onDelete={onDelete}
-                  />
-                );
-              })}
-            </View>
-          )
-        ) : (
+        {!searching ? (
           <Muted style={styles.empty}>Start typing to search your people.</Muted>
+        ) : ready ? (
+          <SearchResults
+            people={people}
+            q={q}
+            rawQuery={query}
+            width={width}
+            orderKeys={orderKeys}
+            removedIds={removedIds}
+            pendingMoves={pendingMoves}
+            undoingIds={undoingIds}
+            pendingDeletes={pendingDeletes}
+            selectionMode={selectionMode}
+            selected={selected}
+            styles={styles}
+            onOpen={openPerson}
+            onToggle={toggleSelect}
+            onLongPress={enterSelection}
+            onMove={handleMove}
+            onDelete={onDelete}
+            onCancelDelete={cancelDelete}
+            onUndoMove={undoMove}
+          />
+        ) : (
+          // Interactions still settling right after open — the results machinery
+          // hasn't mounted yet. A brief spinner instead of a heavy synchronous
+          // filter on the transition frame.
+          <ActivityIndicator style={styles.resultsLoading} />
         )}
       </Screen>
 
@@ -278,6 +255,125 @@ export default function Search() {
   }
 
   return content;
+}
+
+type SearchResultsProps = {
+  people: Person[];
+  /** normalized (trimmed, lowercased) query. */
+  q: string;
+  /** raw query, for the "No matches for …" copy. */
+  rawQuery: string;
+  width: number;
+  orderKeys: readonly CircleKey[];
+  removedIds: Set<string>;
+  pendingMoves: Map<string, PendingMove>;
+  undoingIds: Set<string>;
+  pendingDeletes: Map<string, PendingDelete>;
+  selectionMode: boolean;
+  selected: Set<string>;
+  styles: ReturnType<typeof makeStyles>;
+  onOpen: (id: string) => void;
+  onToggle: (id: string) => void;
+  onLongPress: (id: string) => void;
+  onMove: (id: string, from: CircleKey, name: string, target: CircleKey, fromIndex: number) => void;
+  onDelete: (p: { id: string; name: string }) => void;
+  onCancelDelete: (id: string) => void;
+  onUndoMove: (id: string) => void;
+};
+
+/**
+ * The heavy half of the search overlay, split out so it only mounts AFTER the
+ * open transition (gated on `ready` in `Search`) and only while there's an
+ * active query. This is where the cross-circle recall work lives: the family
+ * haystack map (built from `useAllRelationships`, an uncached DB scan) and the
+ * per-result filter/rows. Keeping it out of the parent means opening the overlay
+ * — and clearing the query — never pays for this on the transition frame.
+ */
+function SearchResults({
+  people,
+  q,
+  rawQuery,
+  width,
+  orderKeys,
+  removedIds,
+  pendingMoves,
+  undoingIds,
+  pendingDeletes,
+  selectionMode,
+  selected,
+  styles,
+  onOpen,
+  onToggle,
+  onLongPress,
+  onMove,
+  onDelete,
+  onCancelDelete,
+  onUndoMove,
+}: SearchResultsProps) {
+  // EVERY family/relationship row, grouped by person id into the exact strings
+  // the search haystack folds in — so searching a family member's name or a
+  // relationship label ("sister") surfaces the friend, matching the old in-board
+  // search's recall. Loaded ONCE here (not per keystroke), and only once this
+  // deferred results panel has mounted.
+  const allRelationships = useAllRelationships();
+  const familyByPerson = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const row of allRelationships) {
+      const list = map.get(row.personId);
+      if (list) list.push(row.name, row.relationship);
+      else map.set(row.personId, [row.name, row.relationship]);
+    }
+    return map;
+  }, [allRelationships]);
+
+  // Matches across every circle via the shared `personMatchesQuery` helper.
+  const results = useMemo(() => {
+    if (!q) return [];
+    return people.filter(
+      (p) => !removedIds.has(p.id) && personMatchesQuery(p, q, familyByPerson.get(p.id)),
+    );
+  }, [people, q, removedIds, familyByPerson]);
+
+  if (results.length === 0) {
+    return <Muted style={styles.empty}>{`No matches for “${rawQuery.trim()}”.`}</Muted>;
+  }
+
+  return (
+    <View style={styles.cards}>
+      {results.map((p) => {
+        const pendingDel = pendingDeletes.get(p.id);
+        if (pendingDel) {
+          return <PendingDeleteStrip key={p.id} del={pendingDel} onUndo={onCancelDelete} />;
+        }
+        const pending = pendingMoves.get(p.id);
+        if (pending) {
+          return (
+            <SearchMoveStrip
+              key={p.id}
+              move={pending}
+              undoing={undoingIds.has(p.id)}
+              onUndo={onUndoMove}
+            />
+          );
+        }
+        return (
+          <SearchRow
+            key={p.id}
+            person={p}
+            orderKeys={orderKeys}
+            width={width}
+            selectionMode={selectionMode}
+            selected={selected.has(p.id)}
+            onOpen={onOpen}
+            onToggle={onToggle}
+            onLongPress={onLongPress}
+            onMove={onMove}
+            onDelete={onDelete}
+          />
+        );
+      })}
+    </View>
+  );
 }
 
 type RowProps = {
@@ -550,6 +646,9 @@ const makeStyles = (c: Palette) =>
       marginTop: Spacing.xl,
       textAlign: 'center',
       fontSize: 13.5,
+    },
+    resultsLoading: {
+      marginTop: Spacing.xl,
     },
     cards: {
       gap: 12,
