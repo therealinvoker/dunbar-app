@@ -2522,6 +2522,31 @@ describe('CirclesBoard (web) — pooled shared-circle roster in the column', () 
     act(() => tree.unmount());
   });
 
+  it('should position the poof at the RELEASE point where the cursor let go', () => {
+    const tree = renderWeb(
+      makeProps({
+        onWithdrawFromShared: jest.fn(),
+        sharedByCircle: { close: { sharedCircleId: 'sc-1', withNames: [] } },
+        sharedRosters: { 'sc-1': [makePooled('sc-1:me:vc1', 'Vera Rubin', { localContribId: 'vc1' })] },
+      }),
+    );
+
+    act(() => {
+      byAria(tree, 'Open shared contact Vera Rubin')[0].props.onDragStart(fakeDragEvent());
+    });
+    // The DROP carries the mouse release coordinates — the poof should land there
+    // (over the target column, guaranteed on-screen), not at the card's origin.
+    act(() => {
+      byAria(tree, 'Inner circle')[0].props.onDrop({ ...fakeDragEvent(), clientX: 321, clientY: 654 });
+    });
+    const poof = tree.root.find(
+      (n) => typeof n.props?.className === 'string' && n.props.className.includes('dbc-poof'),
+    );
+
+    expect(poof.props.style).toMatchObject({ left: 321, top: 654 });
+    act(() => tree.unmount());
+  });
+
   it('should let a PEER’s pooled card be tapped to open the read-only shared contact', () => {
     const onOpenSharedContact = jest.fn();
     const peer = makePooled('sc-1:peer:z', 'Grace Hopper', { localContribId: 'z', mine: false });

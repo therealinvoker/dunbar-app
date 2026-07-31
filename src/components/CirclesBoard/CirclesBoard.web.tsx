@@ -348,9 +348,12 @@ export function CirclesBoard({
   // re-triggering restarts the CSS animation; it self-clears after the puff.
   const [poof, setPoof] = useState<{ x: number; y: number; id: number } | null>(null);
   const poofTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const triggerPoof = useCallback((rect: { x: number; y: number } | undefined) => {
-    if (!rect) return;
-    setPoof({ x: rect.x, y: rect.y, id: Date.now() });
+  const triggerPoof = useCallback((point: { x: number; y: number } | undefined) => {
+    // Guard against a missing/incomplete point (e.g. the test renderer, or a drop
+    // event without client coords) — a poof at `NaN`/`undefined` would render an
+    // invisible, mispositioned node instead of a puff.
+    if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return;
+    setPoof({ x: point.x, y: point.y, id: Date.now() });
     if (poofTimerRef.current) clearTimeout(poofTimerRef.current);
     poofTimerRef.current = setTimeout(() => setPoof(null), 640);
   }, []);
@@ -776,7 +779,7 @@ export function CirclesBoard({
   );
 
   const handleDrop = useCallback(
-    (targetKey: CircleKey) => {
+    (targetKey: CircleKey, releasePoint?: { x: number; y: number }) => {
       const d = draggingRef.current;
       draggingRef.current = null;
       setDragId(null);
@@ -790,9 +793,13 @@ export function CirclesBoard({
       // ever withdraws a contribution this device owns.
       if (d.pooled) {
         if (targetKey !== d.from) {
-          // The card is leaving the pool → play a POOF puff where it was, then
-          // fire the withdraw. The puff is decorative and never gates the write.
-          triggerPoof(d.rect);
+          // The card is leaving the pool → play a POOF puff at the RELEASE point
+          // (where the cursor actually let go — reliably over the target column
+          // and on-screen), falling back to the card's start position under the
+          // test renderer. Decorative; never gates the withdraw write.
+          triggerPoof(
+            releasePoint && Number.isFinite(releasePoint.x) ? releasePoint : d.rect,
+          );
           void Promise.resolve(
             onWithdrawFromShared?.(d.pooled.sharedCircleId, d.pooled.localContribId),
           ).then(undefined, (err: unknown) => {
@@ -1320,7 +1327,17 @@ export function CirclesBoard({
                     // wrapper above instead of being treated as a card drop.
                     onDragOver={(e) => {
                       const d = draggingRef.current;
-                      if (d && canDrop(d.from, key)) {
+                      // A POOLED card can be dropped on ANY column other than its
+                      // own to WITHDRAW (the whole point of "drag out of the pool"),
+                      // so it isn't silently rejected on the intake/self column the
+                      // way a personal move would be. A personal/sample card keeps
+                      // the usual `canDrop` reach rule.
+                      const droppableHere = d
+                        ? d.pooled
+                          ? key !== d.from
+                          : canDrop(d.from, key)
+                        : false;
+                      if (droppableHere) {
                         // preventDefault is REQUIRED for a valid drop target.
                         e.preventDefault();
                         e.dataTransfer.dropEffect = 'move';
@@ -1339,7 +1356,9 @@ export function CirclesBoard({
                       // those; only settle real person-card drops.
                       if (!draggingRef.current) return;
                       e.preventDefault();
-                      handleDrop(key);
+                      // Pass the actual release coordinates so a pooled withdraw
+                      // POOFs exactly where the cursor let go (over this column).
+                      handleDrop(key, { x: e.clientX, y: e.clientY });
                     }}
                     style={{
                       // Grouped sections SHARE the column's height; a lone section
@@ -3608,27 +3627,31 @@ const HOVER_CSS = `
 .dbc-smoking::after {
   content: '';
   position: absolute;
-  inset: -2px;
+  inset: -4px;
   border-radius: 18px;
   pointer-events: none;
-  background: radial-gradient(closest-side, rgba(150,150,155,0.34), rgba(150,150,155,0) 72%);
+  /* The dragged card sits at reduced opacity, which also dims this pseudo — so
+     the gradient is deliberately strong to still read as a wisp behind the card. */
+  background: radial-gradient(closest-side, rgba(140,140,150,0.8), rgba(140,140,150,0) 72%);
   animation: dbc-smoke 1.1s ease-in-out infinite;
 }
 @keyframes dbc-smoke {
-  0%   { opacity: 0.15; transform: translateY(0) scale(0.98); filter: blur(1px); }
-  50%  { opacity: 0.5;  transform: translateY(-6px) scale(1.03); filter: blur(3px); }
-  100% { opacity: 0.15; transform: translateY(-12px) scale(1.06); filter: blur(5px); }
+  0%   { opacity: 0.35; transform: translateY(0) scale(0.98); filter: blur(1px); }
+  50%  { opacity: 0.9;  transform: translateY(-6px) scale(1.04); filter: blur(3px); }
+  100% { opacity: 0.35; transform: translateY(-12px) scale(1.08); filter: blur(5px); }
 }
 .dbc-poof {
   position: fixed;
   pointer-events: none;
-  z-index: 60;
-  width: 76px;
-  height: 76px;
-  margin-left: -38px;
-  margin-top: -38px;
+  /* Above every board overlay (rail frost, chevrons, sample card) so the puff is
+     never hidden behind another stacked layer at the release point. */
+  z-index: 9999;
+  width: 96px;
+  height: 96px;
+  margin-left: -48px;
+  margin-top: -48px;
   border-radius: 50%;
-  background: radial-gradient(closest-side, rgba(150,150,155,0.5), rgba(150,150,155,0) 70%);
+  background: radial-gradient(closest-side, rgba(150,150,155,0.7), rgba(150,150,155,0) 70%);
   animation: dbc-poof 560ms ease-out forwards;
 }
 @keyframes dbc-poof {
