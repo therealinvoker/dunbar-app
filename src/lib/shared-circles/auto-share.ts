@@ -80,8 +80,13 @@ export async function applyDragShareActions(
     if (actions.contribute) {
       const identity = await getOrCreateParticipantIdentity();
       if (!identity) return;
-      const id = `${identity.participantId}:${personId}`;
-      const existing = await getSharedCircleContribution(id);
+      // Idempotency is scoped to THIS shared circle (Case B): the same person can
+      // live in several shared circles, so a live row in one must not suppress a
+      // contribute to another.
+      const existing = await getSharedCircleContribution(
+        actions.contribute,
+        `${identity.participantId}:${personId}`,
+      );
       // Idempotent: a live (non-tombstoned) contribution means it's already in
       // the pool. A withdrawn one is fine to re-contribute (the drag re-added it).
       if (existing && !existing.deleted) return;

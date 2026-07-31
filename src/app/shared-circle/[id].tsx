@@ -11,6 +11,7 @@ import {
   getSharedCircle,
   listSharedCircleContributions,
   listSharedCircleMembers,
+  localContribIdOf,
 } from '@/data/shared-circles';
 import type {
   SharedCircleContributionRow,
@@ -94,9 +95,9 @@ export default function SharedCircleView() {
 
   const withdraw = async (contribution: SharedCircleContributionRow) => {
     if (!id) return;
-    // The stored id is `<participantId>:<localContribId>`; withdraw needs the
-    // local half (the owner half is re-derived from the device identity).
-    const localId = contribution.id.slice(contribution.id.indexOf(':') + 1);
+    // The stored id is circle-scoped `<circle>:<participantId>:<localContribId>`;
+    // withdraw needs the local half (the circle + owner halves are re-derived).
+    const localId = localContribIdOf(contribution.id);
     await withdrawSharedContribution(id, localId);
     await reload();
   };

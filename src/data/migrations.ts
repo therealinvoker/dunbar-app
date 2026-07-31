@@ -59,6 +59,33 @@ export const BACKFILL_CONTACT_POINTS_SQL: readonly string[] = [
     WHERE email IS NOT NULL AND trim(email) <> ''`,
 ];
 
+/**
+ * Case B: rewrite legacy shared-circle contribution ids to be CIRCLE-SCOPED.
+ * The row `id` used to be `<participantId>:<localContribId>` (no circle), which
+ * meant contributing the SAME person to a second shared circle collided on the
+ * primary key and overwrote the first. The new id is
+ * `<sharedCircleId>:<participantId>:<localContribId>` so a person can live in
+ * many shared circles as distinct rows. The PK stays a single TEXT column — only
+ * the VALUE format changes — so no DDL/table rebuild is needed, and the relay
+ * op wire identity is untouched (`<participantId>:<localContribId>`; the circle
+ * is known from the relay route).
+ *
+ * Idempotent WITHOUT a separate guard flag: the `substr(id, 1, …)` prefix check
+ * only matches rows whose id does NOT already start with `<sharedCircleId>:`, so
+ * a second launch rewrites nothing. `sharedCircleId` (base62) and `participantId`
+ * (base64url) never contain a `:`, so the prefix test is unambiguous. Using
+ * `substr` rather than `LIKE` avoids treating `_`/`%` in the id as wildcards.
+ *
+ * `UPDATE OR IGNORE` makes the (astronomically unlikely) case where a rewrite
+ * would collide with an already-3-part row a safe no-op: the pre-existing row
+ * wins and the colliding legacy row is left untouched rather than throwing.
+ */
+export const SCOPE_SHARED_CONTRIBUTION_IDS_SQL: readonly string[] = [
+  `UPDATE OR IGNORE shared_circle_contributions
+      SET id = shared_circle_id || ':' || id
+    WHERE substr(id, 1, length(shared_circle_id) + 1) <> (shared_circle_id || ':')`,
+];
+
 export const NORMALIZE_AVATAR_PATHS_SQL: readonly string[] = [
   `UPDATE people
       SET photo_uri = 'contact-avatars/' ||

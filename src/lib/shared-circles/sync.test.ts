@@ -25,6 +25,10 @@ jest.mock('@/data/shared-circles', () => ({
   listSharedCircleMembers: jest.fn(),
   getSharedCircleContribution: jest.fn(),
   upsertSharedCircleContribution: jest.fn(),
+  // Pure id builder; keep the real 2→3-part prefixing so applyDecodedOp derives
+  // the circle-scoped local row id.
+  sharedContributionRowId: (sharedCircleId: string, wireId: string) =>
+    `${sharedCircleId}:${wireId}`,
 }));
 jest.mock('@/lib/shared-circles/relay-client', () => ({
   ...jest.requireActual('@/lib/shared-circles/relay-client'),
@@ -241,9 +245,23 @@ describe('applyDecodedOp', () => {
     const wrote = await applyDecodedOp('circle-1', decoded);
 
     expect(wrote).toBe(true);
+    // WIRE payload id stays `p-alice:l1`; the LOCAL row is keyed circle-scoped.
     expect(mockStore.upsertSharedCircleContribution).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'p-alice:l1', sharedCircleId: 'circle-1', updatedAt: 100 }),
+      expect.objectContaining({ id: 'circle-1:p-alice:l1', sharedCircleId: 'circle-1', updatedAt: 100 }),
     );
+  });
+
+  it('should key the local row per-circle so the same wire id in two circles is two rows', async () => {
+    mockStore.getSharedCircleContribution.mockResolvedValue(null);
+
+    await applyDecodedOp('circle-1', decoded);
+    await applyDecodedOp('circle-2', decoded);
+
+    const ids = mockStore.upsertSharedCircleContribution.mock.calls.map(
+      ([row]) => (row as { id: string }).id,
+    );
+
+    expect(ids).toEqual(['circle-1:p-alice:l1', 'circle-2:p-alice:l1']);
   });
 
   it('should skip when an equal/older row already exists (LWW)', async () => {

@@ -25,6 +25,7 @@ import {
   getSharedCircleContribution,
   listSharedCircleMembers,
   setOpCursor,
+  sharedContributionRowId,
   upsertSharedCircleContribution,
 } from '@/data/shared-circles';
 import {
@@ -212,10 +213,13 @@ export async function applyDecodedOp(
   decoded: DecodedOp,
 ): Promise<boolean> {
   const { payload, contributorId } = decoded;
-  const existing = await getSharedCircleContribution(payload.id);
+  // The op payload carries the per-circle WIRE id (`<participantId>:<localContribId>`);
+  // the LOCAL row is keyed circle-scoped so the same person across two circles is
+  // two distinct rows. `sharedCircleId` comes from the relay route we pulled from.
+  const existing = await getSharedCircleContribution(sharedCircleId, payload.id);
   if (!resolveContributionWrite(existing, payload)) return false;
   await upsertSharedCircleContribution({
-    id: payload.id,
+    id: sharedContributionRowId(sharedCircleId, payload.id),
     sharedCircleId,
     contributorId,
     name: payload.name,

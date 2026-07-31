@@ -6,6 +6,8 @@ const mockGet = jest.fn();
 jest.mock('@/data/shared-circles', () => ({
   upsertSharedCircleContribution: (...args: unknown[]) => mockUpsert(...args),
   getSharedCircleContribution: (...args: unknown[]) => mockGet(...args),
+  sharedContributionRowId: (sharedCircleId: string, wireId: string) =>
+    `${sharedCircleId}:${wireId}`,
 }));
 
 const mockGetIdentity = jest.fn();
@@ -111,7 +113,8 @@ describe('saveSharedContribution', () => {
 
     expect(ok).toBe(true);
     const [row] = mockUpsert.mock.calls[0] as [Record<string, unknown>];
-    expect(row.id).toBe('pid-abc:p1');
+    // Circle-scoped local id (Case B): `<circle>:<participantId>:<localContribId>`.
+    expect(row.id).toBe('circle-1:pid-abc:p1');
     expect(row.contributorId).toBe('pid-abc');
     expect(row.contributorLocalPersonId).toBe('p1');
     expect(row.phone).toBe('+1 555 111 2222');
@@ -136,7 +139,7 @@ describe('saveSharedContribution', () => {
 describe('withdrawSharedContribution', () => {
   beforeEach(() => {
     mockUpsert.mockReset().mockResolvedValue(undefined);
-    mockGet.mockReset().mockResolvedValue({ id: 'pid-abc:p1', name: 'Sam Rivera' });
+    mockGet.mockReset().mockResolvedValue({ id: 'circle-1:pid-abc:p1', name: 'Sam Rivera' });
     mockPublish.mockReset().mockResolvedValue(2);
     mockGetIdentity.mockReset().mockResolvedValue({
       participantId: 'pid-abc',
@@ -150,7 +153,7 @@ describe('withdrawSharedContribution', () => {
 
     expect(ok).toBe(true);
     const [row] = mockUpsert.mock.calls[0] as [Record<string, unknown>];
-    expect(row.id).toBe('pid-abc:p1');
+    expect(row.id).toBe('circle-1:pid-abc:p1');
     expect(row.deleted).toBe(1);
     expect(row.phone).toBeNull();
     expect(row.email).toBeNull();
@@ -158,5 +161,13 @@ describe('withdrawSharedContribution', () => {
     const [, change] = mockPublish.mock.calls[0] as [string, { deleted?: boolean; updatedAt: number }];
     expect(change.deleted).toBe(true);
     expect(change.updatedAt).toBe(NOW);
+  });
+
+  it('should scope the tombstone to the circle passed (Case B)', async () => {
+    await withdrawSharedContribution('circle-2', 'p1', NOW);
+
+    const [row] = mockUpsert.mock.calls[0] as [Record<string, unknown>];
+    expect(row.id).toBe('circle-2:pid-abc:p1');
+    expect(row.sharedCircleId).toBe('circle-2');
   });
 });

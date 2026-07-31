@@ -41,7 +41,9 @@ import {
   listSharedCircleContributions,
   listSharedCircleMembers,
   listSharedCircles,
+  localContribIdOf,
   setOpCursor,
+  sharedContributionRowId,
   upsertSharedCircleContribution,
   upsertSharedCircleMember,
 } from './shared-circles';
@@ -188,9 +190,35 @@ describe('members', () => {
   });
 });
 
+describe('sharedContributionRowId / localContribIdOf', () => {
+  it('should build a circle-scoped row id from the per-circle wire id', () => {
+    const id = sharedContributionRowId('circle-1', 'p-alice:local-1');
+
+    expect(id).toBe('circle-1:p-alice:local-1');
+  });
+
+  it('should recover the localContribId from a circle-scoped row id', () => {
+    const local = localContribIdOf('circle-1:p-alice:local-1');
+
+    expect(local).toBe('local-1');
+  });
+
+  it('should recover the localContribId from a legacy 2-part row id', () => {
+    const local = localContribIdOf('p-alice:local-1');
+
+    expect(local).toBe('local-1');
+  });
+
+  it('should preserve colons inside the localContribId', () => {
+    const local = localContribIdOf('circle-1:p-alice:weird:local:id');
+
+    expect(local).toBe('weird:local:id');
+  });
+});
+
 describe('contributions', () => {
   const contribution = {
-    id: 'p-alice:local-1',
+    id: 'circle-1:p-alice:local-1',
     sharedCircleId: 'circle-1',
     contributorId: 'p-alice',
     name: 'Grace Hopper',
@@ -199,13 +227,13 @@ describe('contributions', () => {
     updatedAt: 2_000,
   };
 
-  it('should upsert and read back a contribution', async () => {
+  it('should upsert and read back a contribution by circle + wire id', async () => {
     await upsertSharedCircleContribution(contribution);
 
-    const row = await getSharedCircleContribution('p-alice:local-1');
+    const row = await getSharedCircleContribution('circle-1', 'p-alice:local-1');
 
     expect(row).toMatchObject({
-      id: 'p-alice:local-1',
+      id: 'circle-1:p-alice:local-1',
       contributorId: 'p-alice',
       name: 'Grace Hopper',
       phone: '+16045551234',
@@ -227,7 +255,7 @@ describe('contributions', () => {
   it('should hide tombstoned contributions by default and include them on request', async () => {
     await upsertSharedCircleContribution(contribution);
     await upsertSharedCircleContribution({
-      id: 'p-bob:local-9',
+      id: 'circle-1:p-bob:local-9',
       sharedCircleId: 'circle-1',
       contributorId: 'p-bob',
       name: 'Ada Lovelace',
@@ -246,7 +274,7 @@ describe('contributions', () => {
     await upsertSharedCircleContribution(contribution);
     await upsertSharedCircleContribution({
       ...contribution,
-      id: 'p-alice:local-2',
+      id: 'circle-2:p-alice:local-2',
       sharedCircleId: 'circle-2',
       name: 'Other Circle Person',
     });
@@ -255,5 +283,43 @@ describe('contributions', () => {
 
     expect(rows).toHaveLength(1);
     expect(rows[0].name).toBe('Grace Hopper');
+  });
+
+  it('should let the SAME person live in two shared circles as two distinct rows', async () => {
+    // Same contributor (p-alice) + same localContribId (local-1) → two rows, one
+    // per circle, because the row id is circle-scoped (Case B).
+    await upsertSharedCircleContribution(contribution);
+    await upsertSharedCircleContribution({
+      ...contribution,
+      id: sharedContributionRowId('circle-2', 'p-alice:local-1'),
+      sharedCircleId: 'circle-2',
+    });
+
+    const inC1 = await getSharedCircleContribution('circle-1', 'p-alice:local-1');
+    const inC2 = await getSharedCircleContribution('circle-2', 'p-alice:local-1');
+
+    expect(inC1?.id).toBe('circle-1:p-alice:local-1');
+    expect(inC2?.id).toBe('circle-2:p-alice:local-1');
+    expect(await listSharedCircleContributions('circle-1')).toHaveLength(1);
+    expect(await listSharedCircleContributions('circle-2')).toHaveLength(1);
+  });
+
+  it('should tombstone only one circle when the person is withdrawn there', async () => {
+    await upsertSharedCircleContribution(contribution);
+    await upsertSharedCircleContribution({
+      ...contribution,
+      id: sharedContributionRowId('circle-2', 'p-alice:local-1'),
+      sharedCircleId: 'circle-2',
+    });
+
+    // Withdraw from circle-1 only (tombstone that circle's row).
+    await upsertSharedCircleContribution({
+      ...contribution,
+      deleted: 1,
+      updatedAt: 4_000,
+    });
+
+    expect(await listSharedCircleContributions('circle-1')).toHaveLength(0);
+    expect(await listSharedCircleContributions('circle-2')).toHaveLength(1);
   });
 });

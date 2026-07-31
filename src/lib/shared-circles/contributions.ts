@@ -16,7 +16,11 @@
  * `sync-devices.ts`.
  */
 
-import { getSharedCircleContribution, upsertSharedCircleContribution } from '@/data/shared-circles';
+import {
+  getSharedCircleContribution,
+  sharedContributionRowId,
+  upsertSharedCircleContribution,
+} from '@/data/shared-circles';
 import { getOrCreateParticipantIdentity } from '@/lib/shared-circles/crypto';
 import { type LocalContributionChange, publishContributionChange } from '@/lib/shared-circles/sync';
 
@@ -95,12 +99,15 @@ export function buildConsentedContribution(
 }
 
 /**
- * Persist a contribution locally (namespaced `<participantId>:<localContribId>`)
- * and publish it as a signed + encrypted op. Best-effort: returns `false` (no
- * write) when there is no device identity (no database / web export). The local
- * row is written FIRST so the pooled display reflects the contribution
- * immediately even if the relay push is dormant/offline; the sync loop will
- * (re)publish convergence-safely via last-writer-wins.
+ * Persist a contribution locally (circle-scoped
+ * `<sharedCircleId>:<participantId>:<localContribId>`) and publish it as a
+ * signed + encrypted op. Best-effort: returns `false` (no write) when there is
+ * no device identity (no database / web export). The local row is written FIRST
+ * so the pooled display reflects the contribution immediately even if the relay
+ * push is dormant/offline; the sync loop will (re)publish convergence-safely via
+ * last-writer-wins. The circle-scoped id lets the SAME person be contributed to
+ * many shared circles as distinct rows (Case B); the WIRE op identity is
+ * unchanged (`<participantId>:<localContribId>`, resolved per-circle by route).
  */
 export async function saveSharedContribution(
   sharedCircleId: string,
@@ -108,7 +115,10 @@ export async function saveSharedContribution(
 ): Promise<boolean> {
   const identity = await getOrCreateParticipantIdentity();
   if (!identity) return false;
-  const id = `${identity.participantId}:${change.localContribId}`;
+  const id = sharedContributionRowId(
+    sharedCircleId,
+    `${identity.participantId}:${change.localContribId}`,
+  );
   await upsertSharedCircleContribution({
     id,
     sharedCircleId,
@@ -141,8 +151,10 @@ export async function withdrawSharedContribution(
 ): Promise<boolean> {
   const identity = await getOrCreateParticipantIdentity();
   if (!identity) return false;
-  const id = `${identity.participantId}:${localContribId}`;
-  const existing = await getSharedCircleContribution(id);
+  const existing = await getSharedCircleContribution(
+    sharedCircleId,
+    `${identity.participantId}:${localContribId}`,
+  );
   const change: LocalContributionChange = {
     localContribId,
     // Keep the last-known name on the tombstone (the op payload requires one);
