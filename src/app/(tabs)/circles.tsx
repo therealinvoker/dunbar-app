@@ -76,6 +76,7 @@ import {
 } from '@/hooks/use-theme';
 import {
   INTAKE_CIRCLE_KEY,
+  mixHex,
   overdueCardTint,
   TERMINAL_CIRCLE_KEY,
   visibleCircleOrder,
@@ -193,6 +194,26 @@ const INNER_RING_RADIUS = 0.28;
 function ringRadius(i: number, count: number): number {
   if (count <= 1) return 1;
   return INNER_RING_RADIUS + (1 - INNER_RING_RADIUS) * (i / (count - 1));
+}
+
+/**
+ * Pick a legible text ink (near-white or near-black) for text painted ON TOP of
+ * a solid `#rrggbb` fill, by the fill's perceived luminance. Used by the
+ * shared-circle header badge, whose fill is a saturated tone of the active
+ * circle color — light rings (e.g. sandy yellow) need dark ink, dark rings
+ * (e.g. deep blue) need white. Falls back to white for unparseable input.
+ */
+function readableInkOn(hex: string): string {
+  const m = /^#?([0-9a-fA-F]{6})$/.exec(hex.trim());
+  if (!m) return '#ffffff';
+  const n = parseInt(m[1]!, 16);
+  const r = (n >> 16) & 255;
+  const g = (n >> 8) & 255;
+  const b = n & 255;
+  // Perceived (sRGB-weighted) luminance, 0..1; a light fill (>0.6) reads better
+  // with dark ink, a dark fill with white.
+  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return luminance > 0.6 ? '#1b1b1b' : '#ffffff';
 }
 /** Fixed row geometry so the (potentially huge) lists can use getItemLayout. */
 const CARD_HEIGHT = 66;
@@ -1189,6 +1210,19 @@ export default function Circles() {
   // header. Low alpha (lower still in dark mode) so it never reads bright over
   // a dark background — it just subtly tints whatever base palette is behind.
   const headerTint = withAlpha(activeColor, isDark ? 0.1 : 0.14);
+  // The active circle's SHARED (pooled) status, if any. Drives the header-card
+  // badge: present ⇒ the circle IS shared, so show a "Shared" badge that opens
+  // the pooled detail; absent (but the relay is configured, i.e.
+  // `shareActiveCircle` exists) ⇒ show a "Share" call-to-action badge. Hidden
+  // entirely on the intake inbox (handled at the render site).
+  const sharedActive = sharedByCircle[activeKey];
+  // Badge fill: a MUCH more saturated tone of the active circle color than the
+  // faint header wash (`headerTint`, ~0.1–0.14 alpha) so the pill reads clearly
+  // ABOVE that tint. `mixHex` bakes the ring color near-fully over the surface
+  // into a SOLID color (no residual transparency), and `readableInkOn` picks a
+  // white or dark ink for legible contrast on whatever that solid tone is.
+  const badgeFill = mixHex(c.surface, activeColor, isDark ? 0.85 : 0.92);
+  const badgeInk = readableInkOn(badgeFill);
 
   // DESKTOP WEB ONLY: replace the native horizontal swipe pager with a full-width
   // multi-column board (drag-and-drop between circles + hover / kebab / right-click
@@ -1314,14 +1348,52 @@ export default function Circles() {
           </View>
 
           <Display style={styles.headline}>{activeLabel}</Display>
+
+          {/* Shared-circle badge pinned to the card's bottom-right corner.
+              SHARED (a `sharedActive` entry) → a "Shared" / "Shared · N" badge
+              that opens the pooled detail; UNSHARED but the relay is configured
+              (`shareActiveCircle`) → a "Share" call-to-action that starts the
+              share flow. Hidden when neither applies (relay off + unshared) and
+              on the intake inbox — an inbox isn't shareable. */}
+          {!isIntakeActive && (sharedActive || shareActiveCircle) ? (
+            <Pressable
+              onPress={
+                sharedActive
+                  ? () =>
+                      router.push({
+                        pathname: '/shared-circle/[id]',
+                        params: { id: sharedActive.sharedCircleId },
+                      })
+                  : (shareActiveCircle ?? undefined)
+              }
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={
+                sharedActive
+                  ? `View who ${activeLabel} is shared with`
+                  : `Share ${activeLabel}`
+              }
+              style={[styles.headerBadge, { backgroundColor: badgeFill }]}>
+              <Text style={[styles.headerBadgeText, { color: badgeInk }]}>
+                {sharedActive
+                  ? sharedActive.withNames.length > 0
+                    ? `Shared · ${sharedActive.withNames.length}`
+                    : 'Shared'
+                  : 'Share'}
+              </Text>
+            </Pressable>
+          ) : null}
         </View>
       </GestureDetector>
 
-      {/* Active circle's cadence (left) + "↗ Share" and "+ Circle" (right),
-          lifted out of the pager so it stays put while pages slide and sits
-          directly above the search field. Driven by the active page (`activeKey`)
-          so it stays a single row, never duplicated per pager page. Hidden on the
-          intake ("New and Updated") page — an inbox has no reach-out rhythm. */}
+      {/* Row 1 — the active circle's reach-out rhythm (tappable) plus the
+          "+ Friend" and "+ Circle" add chips, all LEFT-ALIGNED. Lifted out of
+          the pager so it stays put while pages slide and sits directly above the
+          search field. Driven by the active page (`activeKey`) so it stays a
+          single row, never duplicated per pager page. The Share affordance now
+          lives as a badge on the header card above; this row is add-only.
+          Hidden on the intake ("New Friends") page — an inbox has no reach-out
+          rhythm and nothing to add here. */}
       {!isIntakeActive ? (
         <View style={styles.pageHeader}>
           <Pressable
@@ -1343,16 +1415,15 @@ export default function Circles() {
               <Muted style={styles.pageCadence}>No Rhythm</Muted>
             )}
           </Pressable>
-          {shareActiveCircle ? (
-            <Pressable
-              onPress={shareActiveCircle}
-              hitSlop={8}
-              accessibilityRole="button"
-              accessibilityLabel={`Share ${activeLabel}`}
-              style={styles.messageAllBtn}>
-              <Text style={styles.messageAllText}>↗ Share</Text>
-            </Pressable>
-          ) : null}
+          <AddChip
+            label="+ Friend"
+            styles={styles}
+            accessibilityLabel="New contact"
+            onPress={() => {
+              Keyboard.dismiss();
+              router.push('/new-contact');
+            }}
+          />
           <AddChip
             label="+ Circle"
             styles={styles}
@@ -1371,56 +1442,45 @@ export default function Circles() {
           row's marginBottom). */}
       {isIntakeActive ? <View style={styles.intakeHeaderGap} /> : null}
 
-      {/* Within-circle sort control (A–Z / Last contacted) + the "Message all"
-          action and "+ Friend" add chip. Applies to the cards in every circle
-          list; hidden on the intake inbox. Tapping the active sort field flips its
-          direction (arrow shows which way); tapping the other switches to it.
-          People search now lives in the global top-right search icon → `/search`
-          overlay, so it no longer sits here. */}
+      {/* Row 2 — the within-circle sort control ("Sort" · A–Z · Last contacted)
+          plus the "Message all" action, all LEFT-ALIGNED in a single flow.
+          Applies to the cards in every circle list; hidden on the intake inbox.
+          Tapping the active sort field flips its direction (arrow shows which
+          way); tapping the other switches to it. "Message all" only shows when
+          the active circle has members. People search now lives in the global
+          top-right search icon → `/search` overlay; "+ Friend" moved up to
+          Row 1, so it no longer sits here. */}
       {!isIntakeActive ? (
         <View style={styles.sortRow}>
-          <View style={styles.sortRowLeft}>
-            <Muted style={styles.sortLabel}>Sort</Muted>
-            <SortChip
-              label="A–Z"
-              active={circleSort.field === 'name'}
-              direction={circleSort.direction}
-              activeColor={activeColor}
-              styles={styles}
-              onPress={() => selectSortField('name')}
-            />
-            <SortChip
-              label="Last contacted"
-              active={circleSort.field === 'recent'}
-              direction={circleSort.direction}
-              activeColor={activeColor}
-              styles={styles}
-              onPress={() => selectSortField('recent')}
-            />
-          </View>
-          <View style={styles.sortRowRight}>
-            {(counts[activeKey] ?? 0) > 0 ? (
-              <Pressable
-                onPress={() =>
-                  router.push({ pathname: '/message-circle', params: { circle: activeKey } })
-                }
-                hitSlop={8}
-                accessibilityRole="button"
-                accessibilityLabel={`Message everyone in ${activeLabel}`}
-                style={styles.messageAllBtn}>
-                <Text style={styles.messageAllText}>Message all</Text>
-              </Pressable>
-            ) : null}
-            <AddChip
-              label="+ Friend"
-              styles={styles}
-              accessibilityLabel="New contact"
-              onPress={() => {
-                Keyboard.dismiss();
-                router.push('/new-contact');
-              }}
-            />
-          </View>
+          <Muted style={styles.sortLabel}>Sort</Muted>
+          <SortChip
+            label="A–Z"
+            active={circleSort.field === 'name'}
+            direction={circleSort.direction}
+            activeColor={activeColor}
+            styles={styles}
+            onPress={() => selectSortField('name')}
+          />
+          <SortChip
+            label="Last contacted"
+            active={circleSort.field === 'recent'}
+            direction={circleSort.direction}
+            activeColor={activeColor}
+            styles={styles}
+            onPress={() => selectSortField('recent')}
+          />
+          {(counts[activeKey] ?? 0) > 0 ? (
+            <Pressable
+              onPress={() =>
+                router.push({ pathname: '/message-circle', params: { circle: activeKey } })
+              }
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={`Message everyone in ${activeLabel}`}
+              style={styles.messageAllBtn}>
+              <Text style={styles.messageAllText}>Message all</Text>
+            </Pressable>
+          ) : null}
         </View>
       ) : null}
 
@@ -2460,6 +2520,23 @@ const makeStyles = (c: Palette) =>
     headline: {
       marginTop: 2,
     },
+    // Shared-circle badge pinned to the header card's bottom-right corner (the
+    // card is `position: 'relative'`; the bullseye already anchors bottom-left).
+    // A compact pill; its fill (`badgeFill`) is a saturated tone of the active
+    // circle color and its text color (`badgeInk`) is applied inline so the
+    // label stays legible on whatever that tone is. Kept clear of the card edges.
+    headerBadge: {
+      position: 'absolute',
+      right: Spacing.md,
+      bottom: Spacing.sm,
+      paddingHorizontal: 8,
+      paddingVertical: 3,
+      borderRadius: Radius.pill,
+    },
+    headerBadgeText: {
+      fontSize: 11.5,
+      fontWeight: '700',
+    },
     pagerContainer: {
       flex: 1,
       overflow: 'hidden',
@@ -2488,9 +2565,10 @@ const makeStyles = (c: Palette) =>
       flexDirection: 'row',
       alignItems: 'center',
       gap: 8,
-      // Match the sort row's `Spacing.md` inset so the top row's right-side
-      // "+ Circle" pill lines up vertically with the lower row's "+ Friend"
-      // pill, and the cadence label lines up with the "Sort" label on the left.
+      // Left-aligned flow (flex-start is the default): rhythm, then the
+      // "+ Friend" / "+ Circle" add chips. Match the sort row's `Spacing.md`
+      // inset so this row lines up vertically with Row 2 — the cadence label
+      // with the "Sort" label, and the add chips with the sort chips.
       paddingHorizontal: Spacing.md,
       paddingBottom: Spacing.md,
     },
@@ -2500,11 +2578,11 @@ const makeStyles = (c: Palette) =>
       height: Spacing.lg,
     },
     pageCadenceBtn: {
-      flex: 1,
-      // `flex: 1` right-aligns whatever follows (↗ Share + the always-present
-      // "+ Circle" pill) via the row's `gap: 8`. The matching vertical padding
-      // keeps this always-present cadence label the same height as the "+ Circle"
-      // pill, so the row height stays stable regardless of the circle's state.
+      // No `flex: 1` — the row is left-aligned, so the rhythm control hugs its
+      // content instead of expanding to push the add chips to the right edge.
+      // The vertical padding keeps this always-present cadence label the same
+      // height as the always-present "+ Friend" / "+ Circle" pills beside it, so
+      // the row height stays stable regardless of the circle's rhythm state.
       paddingVertical: 6,
     },
     pageCadenceRow: {
@@ -2525,31 +2603,16 @@ const makeStyles = (c: Palette) =>
       fontWeight: '600',
       color: c.accent,
     },
-    // Within-circle sort control row, sitting below the search field. Sits at the
-    // screen edge with only a small `Spacing.md` inset — deliberately OUTSIDE the
-    // card columns' `edgeWidth` swipe gutter — so the sort-left / add-right
-    // clusters push out to the physical edges and don't overlap.
+    // Within-circle sort control row, sitting below the search field. A single
+    // LEFT-ALIGNED flow ("Sort" · A–Z · Last contacted · Message all) with only
+    // a small `Spacing.md` inset — deliberately OUTSIDE the card columns'
+    // `edgeWidth` swipe gutter — so its left edge lines up with Row 1 above.
     sortRow: {
       flexDirection: 'row',
       alignItems: 'center',
-      justifyContent: 'space-between',
       gap: 8,
       paddingHorizontal: Spacing.md,
       marginBottom: Spacing.md,
-    },
-    // Left cluster: the "Sort" label + the A–Z / Last-contacted sort chips.
-    sortRowLeft: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 8,
-      flexShrink: 1,
-    },
-    // Right cluster: the "Message all" action + the "+ Friend" add chip, pinned
-    // to the row's right end via the row's `space-between`.
-    sortRowRight: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 8,
     },
     sortLabel: {
       fontSize: 12.5,

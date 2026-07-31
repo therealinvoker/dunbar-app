@@ -52,17 +52,29 @@ jest.mock('@/data/repository', () => ({
 // native binding under Jest. Stub it to the no-db path.
 jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
 
-// Arm the shared-circle relay so the native "Share circle" affordance renders
+// Arm the shared-circle relay so the native header "Share" badge renders
 // (jest-expo doesn't populate app.json's `extra`, so the real config helper
 // would read false). `circles.tsx` only consumes this one symbol from config.
+// Mutable so a test can flip the relay OFF and assert the badge disappears when
+// the circle is also unshared.
+let mockRelayConfigured = true;
 jest.mock('@/lib/config', () => ({
-  isSharedCircleRelayConfigured: () => true,
+  isSharedCircleRelayConfigured: () => mockRelayConfigured,
 }));
 
-// The shared-circle indicator hook reaches into the shared-circles roster + the
-// device identity. Neither is exercised by these tests (no circle is mapped as
-// shared), so stub them to inert resolutions that keep the hook's async load
-// from touching the (absent) db / native crypto.
+// The header badge decides shared vs. unshared from `useSharedCircleIndicators`.
+// Mock it directly (rather than driving the real db-backed hook) so a test can
+// map a circle as shared and assert the "Shared"/detail behavior. Empty by
+// default ⇒ no circle is shared ⇒ the unshared "Share" badge path.
+let mockSharedByCircle: Record<string, { sharedCircleId: string; withNames: string[] }> = {};
+jest.mock('@/hooks/use-shared-circle-indicators', () => ({
+  useSharedCircleIndicators: () => mockSharedByCircle,
+}));
+
+// The shared-circles roster + device identity are pulled in transitively (e.g.
+// by the drag auto-share helper). Neither is exercised here, so stub them to
+// inert resolutions that keep import + any incidental call off the (absent) db /
+// native crypto.
 jest.mock('@/data/shared-circles', () => ({
   listSharedCircleMembers: () => Promise.resolve([]),
 }));
@@ -520,11 +532,12 @@ describe('Circles New Friends (intake) screen', () => {
   });
 });
 
-// The native "Share circle" affordance in the page header, offered for the
-// active circle when the shared-circle relay is configured (armed via app.json
-// extra, which jest-expo loads). Its accessibility label is the only one that
-// starts with "Share ".
-const shareButtons = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
+// The shared-circle badge lives on the header CARD (bottom-right), not in an
+// action row. UNSHARED (but relay configured) ⇒ a "Share <circle>" badge whose
+// a11y label is the only one starting with "Share "; tapping it starts the
+// share flow. SHARED ⇒ a "View who <circle> is shared with" badge that opens
+// the pooled detail.
+const shareBadges = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
   tree.root.findAll(
     (n) =>
       typeof n.props.accessibilityLabel === 'string' &&
@@ -532,28 +545,38 @@ const shareButtons = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[]
       typeof n.props.onPress === 'function',
   );
 
-describe('Circles native Share affordance', () => {
+const sharedBadges = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
+  tree.root.findAll(
+    (n) =>
+      typeof n.props.accessibilityLabel === 'string' &&
+      n.props.accessibilityLabel.startsWith('View who ') &&
+      typeof n.props.onPress === 'function',
+  );
+
+describe('Circles shared-circle header badge', () => {
   afterEach(() => {
     mockPeople = [];
     mockSettings = {};
+    mockSharedByCircle = {};
+    mockRelayConfigured = true;
     mockRouterPush.mockClear();
   });
 
-  it('should render a "Share <circle>" action for the active circle on a normal page', () => {
+  it('should render a "Share <circle>" badge for an UNSHARED active circle when the relay is configured', () => {
     mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
 
     const tree = render();
-    const share = shareButtons(tree);
+    const share = shareBadges(tree);
 
     expect(share.length).toBeGreaterThan(0);
     expect(share[0].props.accessibilityRole).toBe('button');
   });
 
-  it('should push the /share-circle route with the active circle key + label when tapped', () => {
+  it('should start the share flow (/share-circle with the circle key + label) when the "Share" badge is tapped', () => {
     mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
 
     const tree = render();
-    const [share] = shareButtons(tree);
+    const [share] = shareBadges(tree);
 
     act(() => {
       share.props.onPress();
@@ -565,21 +588,66 @@ describe('Circles native Share affordance', () => {
     });
   });
 
-  it('should render the Share action even for an empty circle (no members required to share)', () => {
+  it('should render the "Share" badge even for an empty circle (no members required to share)', () => {
     mockPeople = [];
 
     const tree = render();
-    const share = shareButtons(tree);
+    const share = shareBadges(tree);
 
     expect(share.length).toBeGreaterThan(0);
   });
 
-  it('should NOT render the Share action on the intake ("New Friends") page', () => {
-    mockPeople = [makePerson('p1', 'Ada Lovelace', 'new')];
+  it('should render a "Shared · N" badge for a SHARED active circle and open the pooled detail when tapped', () => {
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
+    mockSharedByCircle = { inner: { sharedCircleId: 'sc-1', withNames: ['Kai'] } };
+
+    const tree = render();
+    const shared = sharedBadges(tree);
+    // The shared badge replaces the "Share" call-to-action…
+    expect(shareBadges(tree)).toHaveLength(0);
+    expect(shared.length).toBeGreaterThan(0);
+    // …and reads "Shared · 1" (one other member).
+    expect(textNodes(tree, 'Shared · 1').length).toBeGreaterThan(0);
+
+    act(() => {
+      shared[0].props.onPress();
+    });
+
+    expect(mockRouterPush).toHaveBeenCalledWith({
+      pathname: '/shared-circle/[id]',
+      params: { id: 'sc-1' },
+    });
+  });
+
+  it('should read plain "Shared" (no count) when a shared circle has no other members yet', () => {
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
+    mockSharedByCircle = { inner: { sharedCircleId: 'sc-2', withNames: [] } };
 
     const tree = render();
 
-    expect(shareButtons(tree)).toHaveLength(0);
+    expect(sharedBadges(tree).length).toBeGreaterThan(0);
+    expect(textNodes(tree, 'Shared').length).toBeGreaterThan(0);
+  });
+
+  it('should render NO badge when the circle is unshared AND the relay is not configured', () => {
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
+    mockRelayConfigured = false;
+
+    const tree = render();
+
+    expect(shareBadges(tree)).toHaveLength(0);
+    expect(sharedBadges(tree)).toHaveLength(0);
+  });
+
+  it('should NOT render any badge on the intake ("New Friends") page', () => {
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'new')];
+    // Even if the intake key were somehow mapped as shared, the badge is hidden.
+    mockSharedByCircle = { new: { sharedCircleId: 'sc-x', withNames: ['Kai'] } };
+
+    const tree = render();
+
+    expect(shareBadges(tree)).toHaveLength(0);
+    expect(sharedBadges(tree)).toHaveLength(0);
   });
 });
 
