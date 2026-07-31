@@ -4939,6 +4939,11 @@ export async function mergePeople(ids: string[]): Promise<string | undefined> {
  *                    overwrites) so undo can restore them verbatim.
  *  - `touchpoints` — each touchpoint in the cluster paired with its ORIGINAL
  *                    `personId`, so undo can re-point the ones the merge moved.
+ *  - `contactPoints` — the FULL `contact_points` snapshot for every id in the
+ *                    cluster. The merge unions absorbed phones/emails onto the
+ *                    survivor (new rows) and deletes the absorbed rows, so undo
+ *                    wipes the cluster's points and re-lays this snapshot to
+ *                    restore each contact's original handles byte-for-byte.
  *  - `addedSuppressionKeys` — only the `suppressed_identities` keys THIS merge
  *                    inserted (keys present after minus keys present before), so
  *                    undo deletes exactly those and never a pre-existing key.
@@ -4947,6 +4952,7 @@ export type MergeUndo = {
   survivorId: string;
   peopleRows: PersonRow[];
   touchpoints: { id: string; personId: string }[];
+  contactPoints: ContactPointRow[];
   addedSuppressionKeys: string[];
 };
 
@@ -4986,6 +4992,15 @@ export async function mergePeopleWithUndo(
     .all()
     .map((t) => ({ id: t.id, personId: t.personId }));
 
+  // Snapshot every contact point in the cluster BEFORE merging (one `IN (...)`
+  // query) — the merge unions absorbed phones/emails onto the survivor and
+  // deletes the absorbed rows, so this is the undo baseline for `contact_points`.
+  const contactPoints = database
+    .select()
+    .from(schema.contactPoints)
+    .where(inArray(schema.contactPoints.personId, uniqueIds))
+    .all();
+
   // Hand the tx a COPY of the fetched rows so it can mutate the survivor in place
   // without corrupting our pristine undo snapshot, and coalesce the merge's
   // per-row change events + explicit bump into a single version bump.
@@ -5002,6 +5017,7 @@ export async function mergePeopleWithUndo(
       survivorId: result.survivorId,
       peopleRows,
       touchpoints,
+      contactPoints,
       // Exactly the suppression keys THIS merge inserted (from the tx), so undo
       // removes only those and never a pre-existing key.
       addedSuppressionKeys: result.insertedKeys,
@@ -5044,6 +5060,17 @@ export async function undoMerge(undo: MergeUndo): Promise<void> {
           .set({ personId: t.personId })
           .where(eq(schema.touchpoints.id, t.id))
           .run();
+      }
+
+      // Restore contact_points: wipe every point currently keyed to a cluster
+      // person (the survivor's originals PLUS the extras the merge unioned in;
+      // the absorbed rows were already deleted by the merge), then re-lay the
+      // pre-merge snapshot so every contact's handles come back exactly as they
+      // were and each absorbed contact reclaims its own emails/phones.
+      const clusterIds = undo.peopleRows.map((row) => row.id);
+      database.delete(schema.contactPoints).where(inArray(schema.contactPoints.personId, clusterIds)).run();
+      for (const cp of undo.contactPoints) {
+        database.insert(schema.contactPoints).values(cp).run();
       }
 
       for (const key of undo.addedSuppressionKeys) {
@@ -5116,6 +5143,84 @@ export async function mergeAllSuggestedCandidates(): Promise<number> {
 type MergeTxResult = { survivorId: string; insertedKeys: string[] };
 
 /**
+ * Union every absorbed contact's phones/emails into the survivor as
+ * `contact_points` rows so the merged survivor keeps ALL distinct handles from
+ * BOTH sides — not just the primary that `mergedFields` backfills. Deduped by
+ * the SAME normalized keys `getContactPoints` reads (`contactPointKey`): emails
+ * case-insensitively, phones by last-10 digits. Each merged-in handle lands as a
+ * NON-primary point (`is_primary = 0`); the survivor's own primary phone/email on
+ * the person row is untouched, so its display identity is preserved exactly.
+ * Finally the absorbed rows' own `contact_points` are deleted so nothing orphans
+ * onto a now-deleted person (which would pollute identity resolution / a sync).
+ *
+ * Runs inside the caller's transaction. `canon` must already hold its FINAL
+ * primary phone/email (post-`mergedFields`) so a backfilled primary isn't
+ * re-added as a duplicate extra point.
+ */
+function unionContactPointsTx(
+  database: NonNullable<typeof db>,
+  canon: PersonRow,
+  absorbed: PersonRow[],
+  now: number,
+): void {
+  // Keys the survivor ALREADY owns: its canonical primary phone/email plus any
+  // extra points already on its row. A handle is only added when absent here.
+  const survivorKeys = new Set<string>();
+  const canonEmail = normalizeEmail(canon.email);
+  if (canonEmail) survivorKeys.add(`email:${canonEmail}`);
+  const canonPhone = phoneKey(canon.phone ?? '');
+  if (canonPhone) survivorKeys.add(`phone:${canonPhone}`);
+  const canonPoints = database
+    .select()
+    .from(schema.contactPoints)
+    .where(eq(schema.contactPoints.personId, canon.id))
+    .all();
+  for (const cp of canonPoints) {
+    const k = contactPointKey(cp.kind, cp.value);
+    if (k) survivorKeys.add(k);
+  }
+
+  for (const p of absorbed) {
+    // Every handle the absorbed contact owns: its own primary phone/email (from
+    // the person row) plus each of its extra contact points.
+    const candidates: { kind: 'phone' | 'email'; value: string; label: string | null }[] = [];
+    if (p.email?.trim()) candidates.push({ kind: 'email', value: p.email, label: null });
+    if (p.phone?.trim()) candidates.push({ kind: 'phone', value: p.phone, label: null });
+    const points = database
+      .select()
+      .from(schema.contactPoints)
+      .where(eq(schema.contactPoints.personId, p.id))
+      .all();
+    for (const cp of points) candidates.push({ kind: cp.kind, value: cp.value, label: cp.label ?? null });
+
+    for (const c of candidates) {
+      const key = contactPointKey(c.kind, c.value);
+      if (!key || survivorKeys.has(key)) continue;
+      survivorKeys.add(key);
+      const normalizedKey = key.slice(key.indexOf(':') + 1);
+      database
+        .insert(schema.contactPoints)
+        .values({
+          id: `cp_${canon.id}_${c.kind}_${normalizedKey}`,
+          personId: canon.id,
+          kind: c.kind,
+          value: c.value,
+          normalizedKey,
+          isPrimary: 0,
+          label: c.label,
+          createdAt: now,
+        })
+        .onConflictDoNothing()
+        .run();
+    }
+
+    // Drop the absorbed contact's own points so they can't orphan onto the
+    // now-deleted person row.
+    database.delete(schema.contactPoints).where(eq(schema.contactPoints.personId, p.id)).run();
+  }
+}
+
+/**
  * The transactional core shared by `mergePeople` and `mergeAllDuplicateCandidates`.
  * Merges a chosen set of people into one survivor using the SAME union/fill
  * precedence as the automatic merge (`mergedFields` + `lockedSurvivorCircle`),
@@ -5172,6 +5277,12 @@ function mergePeopleTx(ids: string[], preloadedRows?: PersonRow[]): MergeTxResul
       database.delete(schema.people).where(eq(schema.people.id, p.id)).run();
       Object.assign(canon, merged);
     }
+
+    // Union ALL distinct phones/emails from both sides onto the survivor (deduped
+    // by normalized key) so no absorbed contact method is lost — `mergedFields`
+    // only backfills the single primary column, which is what dropped the extra
+    // emails/phones before this.
+    unionContactPointsTx(database, canon, absorbed, now);
 
     // Remember the absorbed identities so a later background re-import (calendar
     // / contacts / spreadsheet / messages) folds them back out of view
