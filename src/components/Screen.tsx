@@ -10,6 +10,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { type Palette, Spacing } from '@/constants/theme';
 import { useThemedStyles } from '@/hooks/use-theme';
+import { desktopRailInset } from '@/lib/desktop-shell';
 
 type Props = {
   children: React.ReactNode;
@@ -41,10 +42,20 @@ export function Screen({
   // `tabBarPadding` is kept for call-site compatibility (was for the old floating bar).
   void tabBarPadding;
   const padBottom = Spacing.xl;
+  // Desktop shell (Electron) only: the app <webview> spans the full window with the translucent nav
+  // rail overlaid on its LEFT edge, so inset content past the rail (rail width + the normal gutter)
+  // to keep every screen's header/content visible and clickable. 0 on native/standalone web (no-op).
+  // Applied LAST in each style array so it wins over any caller `contentStyle` paddingLeft.
+  const railInset = desktopRailInset();
+  const railInsetStyle: ViewStyle | null = railInset
+    ? { paddingLeft: railInset + Spacing.xl }
+    : null;
 
   if (!scroll) {
     return (
-      <View style={[styles.bg, { paddingTop: padTop }, contentStyle]}>{children}</View>
+      <View style={[styles.bg, { paddingTop: padTop }, contentStyle, railInsetStyle]}>
+        {children}
+      </View>
     );
   }
 
@@ -56,6 +67,7 @@ export function Screen({
         styles.content,
         { paddingTop: padTop, paddingBottom: padBottom },
         contentStyle,
+        railInsetStyle,
       ]}
       onScroll={onScroll}
       scrollEventThrottle={scrollEventThrottle ?? (onScroll ? 16 : undefined)}

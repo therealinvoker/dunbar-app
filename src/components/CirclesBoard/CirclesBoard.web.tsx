@@ -31,6 +31,7 @@ import {
 } from '@/lib/circle-column-groups';
 import { sortDirectionArrow } from '@/lib/circle-member-sort';
 import { INTAKE_CIRCLE_KEY, overdueCardTint } from '@/lib/circles';
+import { desktopRailInset } from '@/lib/desktop-shell';
 import { cadenceDaysLabel, relativeDayLabel } from '@/lib/format';
 import { isPersonOverdue } from '@/lib/rhythm';
 
@@ -232,6 +233,14 @@ export function CirclesBoard({
   onNewCircle,
   onAddContacts,
 }: CirclesBoardProps) {
+  // Desktop shell: the app <webview> fills the whole window with the translucent nav rail overlaid on
+  // its LEFT edge. The board ROOT stays full-bleed (its transparent background bleeds UNDER the rail,
+  // so columns show through the rail's blur once scrolled), but the HEADER, control row, the
+  // column-scroll START, and the left edge chevron are inset by the rail width + the board's normal
+  // 20px gutter — so no header/label is hidden and the leftmost column is reachable (never trapped)
+  // behind the rail. Both are 0 / 20 on native + standalone web, so those layouts are unchanged.
+  const boardRailInset = desktopRailInset();
+  const boardGutterLeft = boardRailInset + 20;
   const draggingRef = useRef<DragInfo | null>(null);
   // The board root + each column's member-list element, used to measure where the
   // animated empty-state SAMPLE card should sit and how far it glides between the
@@ -877,7 +886,15 @@ export function CirclesBoard({
           that clashes with the dark surfaces. Light mode keeps the platform default. */}
       <style>{HOVER_CSS}{isDark ? darkScrollbarCss(c) : ''}</style>
 
-      <div style={{ padding: '16px 20px 8px', display: 'flex', alignItems: 'center', gap: 12 }}>
+      <div
+        style={{
+          padding: '16px 20px 8px',
+          // Clear the desktop nav rail so the "Friend / Circles" header isn't hidden behind it.
+          paddingLeft: boardGutterLeft,
+          display: 'flex',
+          alignItems: 'center',
+          gap: 12,
+        }}>
         {/* Page title block — an uppercase tracked Eyebrow "Friend" kicker over a
             Newsreader serif "Circles" title, mirroring the native Circles header
             and the app's other page titles. Left-aligned at the header gutter. The
@@ -921,6 +938,8 @@ export function CirclesBoard({
           alignItems: 'center',
           gap: 8,
           padding: '0 20px 8px',
+          // Clear the desktop nav rail so the Sort / add chips aren't hidden behind it.
+          paddingLeft: boardGutterLeft,
           flexWrap: 'wrap',
         }}>
         <span style={{ fontSize: 12.5, fontWeight: 600, color: c.muted }}>Sort</span>
@@ -980,6 +999,11 @@ export function CirclesBoard({
             flexDirection: 'row',
             gap: 14,
             padding: '8px 20px 20px',
+            // Start the columns just RIGHT of the desktop nav rail so the leading "You" column is
+            // reachable (never trapped under the rail) at scrollLeft 0. This padding scrolls WITH the
+            // content, so as the user scrolls, earlier columns pass UNDER the translucent rail and
+            // show through its blur — the effect kept intact — while the first column stays reachable.
+            paddingLeft: boardGutterLeft,
             overflowX: 'auto',
             alignItems: 'stretch',
             boxSizing: 'border-box',
@@ -1423,6 +1447,8 @@ export function CirclesBoard({
           colors={c}
           disabled={!canPageLeft}
           onClick={() => pageColumns(-1)}
+          // Push the ‹ chevron right of the desktop nav rail so it stays visible + clickable.
+          leftInset={boardRailInset}
         />
         <ChevronNav
           direction="next"
@@ -2429,11 +2455,14 @@ function ChevronNav({
   colors: c,
   disabled,
   onClick,
+  leftInset = 0,
 }: {
   direction: 'prev' | 'next';
   colors: CirclesBoardProps['colors'];
   disabled: boolean;
   onClick: () => void;
+  /** Extra px to push the `prev` (‹) chevron right of the desktop nav rail; ignored for `next`. */
+  leftInset?: number;
 }) {
   const isPrev = direction === 'prev';
   return (
@@ -2447,8 +2476,9 @@ function ChevronNav({
         position: 'absolute',
         top: '50%',
         transform: 'translateY(-50%)',
-        // Nudged just inside the scroll area's horizontal padding.
-        ...(isPrev ? { left: 10 } : { right: 10 }),
+        // Nudged just inside the scroll area's horizontal padding; the ‹ chevron is additionally
+        // pushed past the desktop nav rail (leftInset) so it never sits hidden/un-clickable under it.
+        ...(isPrev ? { left: 10 + leftInset } : { right: 10 }),
         width: 36,
         height: 36,
         display: 'flex',

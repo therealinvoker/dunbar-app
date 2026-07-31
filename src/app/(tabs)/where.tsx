@@ -39,6 +39,7 @@ import {
 } from '@/hooks/use-dunbar-data';
 import { useCircleColors, useColors, useIsDark, useThemedStyles } from '@/hooks/use-theme';
 import { INNER_CIRCLE_KEY, withAlpha } from '@/lib/circles';
+import { desktopRailInset } from '@/lib/desktop-shell';
 import { geocodeQuery, requestGeocode } from '@/lib/geocode-places';
 import {
   buildPlaceMarkers,
@@ -517,7 +518,13 @@ export default function Where() {
   }, [searchMarker, locationResults, placeCoords, innerColor, c.faint]);
 
   return (
-    <View style={[styles.root, { paddingTop: insets.top + (landscape ? Spacing.xs : Spacing.lg) }]}>
+    // Desktop shell: inset past the overlaid nav rail (paddingLeft is 0 on native — desktopRailInset).
+    <View
+      style={[
+        styles.root,
+        { paddingTop: insets.top + (landscape ? Spacing.xs : Spacing.lg), paddingLeft: desktopRailInset() },
+      ]}>
+
       {/* Hide the tall title/subhead in landscape to give the map + timeline the
           scarce vertical space (tilt-to-reveal). Portrait keeps the full header. */}
       {landscape ? null : (
