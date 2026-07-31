@@ -216,6 +216,7 @@ DROP TABLE IF EXISTS circles;
 DROP TABLE IF EXISTS place_coords;
 DROP TABLE IF EXISTS info_requests;
 DROP TABLE IF EXISTS import_events;
+DROP TABLE IF EXISTS paired_desktop;
 DROP TABLE IF EXISTS shared_circles;
 DROP TABLE IF EXISTS shared_circle_members;
 DROP TABLE IF EXISTS shared_circle_contributions;
