@@ -52,6 +52,13 @@ jest.mock('@/data/repository', () => ({
 // native binding under Jest. Stub it to the no-db path.
 jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
 
+// Arm the shared-circle relay so the native "Share circle" affordance renders
+// (jest-expo doesn't populate app.json's `extra`, so the real config helper
+// would read false). `circles.tsx` only consumes this one symbol from config.
+jest.mock('@/lib/config', () => ({
+  isSharedCircleRelayConfigured: () => true,
+}));
+
 // The shared-circle indicator hook reaches into the shared-circles roster + the
 // device identity. Neither is exercised by these tests (no circle is mapped as
 // shared), so stub them to inert resolutions that keep the hook's async load
@@ -74,11 +81,14 @@ jest.mock('@/data/circles', () => {
   };
 });
 
+// A stable router push mock so navigation targets (e.g. the Share-circle route)
+// can be asserted across a render. Reset between tests.
+const mockRouterPush = jest.fn();
 jest.mock('expo-router', () => {
   const React = require('react');
   return {
     useRouter: () => ({
-      push: jest.fn(),
+      push: mockRouterPush,
       navigate: jest.fn(),
       back: jest.fn(),
       replace: jest.fn(),
@@ -507,6 +517,69 @@ describe('Circles New Friends (intake) screen', () => {
     expect(circleLabels.length).toBeGreaterThan(0);
     expect(addButtons(tree).length).toBeGreaterThan(0);
     expect(newCircleButtons(tree).length).toBeGreaterThan(0);
+  });
+});
+
+// The native "Share circle" affordance in the page header, offered for the
+// active circle when the shared-circle relay is configured (armed via app.json
+// extra, which jest-expo loads). Its accessibility label is the only one that
+// starts with "Share ".
+const shareButtons = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
+  tree.root.findAll(
+    (n) =>
+      typeof n.props.accessibilityLabel === 'string' &&
+      n.props.accessibilityLabel.startsWith('Share ') &&
+      typeof n.props.onPress === 'function',
+  );
+
+describe('Circles native Share affordance', () => {
+  afterEach(() => {
+    mockPeople = [];
+    mockSettings = {};
+    mockRouterPush.mockClear();
+  });
+
+  it('should render a "Share <circle>" action for the active circle on a normal page', () => {
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
+
+    const tree = render();
+    const share = shareButtons(tree);
+
+    expect(share.length).toBeGreaterThan(0);
+    expect(share[0].props.accessibilityRole).toBe('button');
+  });
+
+  it('should push the /share-circle route with the active circle key + label when tapped', () => {
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
+
+    const tree = render();
+    const [share] = shareButtons(tree);
+
+    act(() => {
+      share.props.onPress();
+    });
+
+    expect(mockRouterPush).toHaveBeenCalledWith({
+      pathname: '/share-circle',
+      params: { circle: 'inner', label: 'Inner' },
+    });
+  });
+
+  it('should render the Share action even for an empty circle (no members required to share)', () => {
+    mockPeople = [];
+
+    const tree = render();
+    const share = shareButtons(tree);
+
+    expect(share.length).toBeGreaterThan(0);
+  });
+
+  it('should NOT render the Share action on the intake ("New Friends") page', () => {
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'new')];
+
+    const tree = render();
+
+    expect(shareButtons(tree)).toHaveLength(0);
   });
 });
 

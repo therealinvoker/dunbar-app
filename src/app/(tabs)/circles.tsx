@@ -1132,6 +1132,16 @@ export default function Circles() {
   const activeKey = ORDER[Math.min(Math.max(activePageIdx, 0), N - 1)] ?? ORDER[0];
   const activeLabel = circleMap[activeKey]?.label ?? activeKey;
   const activeColor = circleColors[activeKey]?.color ?? c.faint;
+  // Share-circle (SHARED pooled circles) entry point for the ACTIVE native page.
+  // Native parity with the desktop board's header-kebab "Share circle" and the
+  // Settings ▸ Manage circles per-row Share — reusing the same
+  // `router.push('/share-circle', { circle, label })` those surfaces use. Only
+  // wired when the relay is configured, so the action stays hidden until the
+  // feature is live.
+  const shareActiveCircle = isSharedCircleRelayConfigured()
+    ? () =>
+        router.push({ pathname: '/share-circle', params: { circle: activeKey, label: activeLabel } })
+    : null;
   // The intake ("New Friends") circle is a transient triage inbox, not a
   // ring you file into or reach out from. When it's the active page we hide the
   // Search field, the "+" add-contact button, the reach-out Rhythm control, and
@@ -1344,6 +1354,16 @@ export default function Circles() {
               accessibilityLabel={`Message everyone in ${activeLabel}`}
               style={styles.messageAllBtn}>
               <Text style={styles.messageAllText}>Message all</Text>
+            </Pressable>
+          ) : null}
+          {shareActiveCircle ? (
+            <Pressable
+              onPress={shareActiveCircle}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={`Share ${activeLabel}`}
+              style={styles.messageAllBtn}>
+              <Text style={styles.messageAllText}>↗ Share</Text>
             </Pressable>
           ) : null}
         </View>
