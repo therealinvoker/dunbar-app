@@ -1,4 +1,5 @@
 import { type CSSProperties, useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 
 import type { DialogProps } from './types';
 
@@ -70,7 +71,7 @@ export function Dialog({ visible, onClose, children, label, fullHeight = false }
         transition: 'transform 160ms cubic-bezier(0.22, 1, 0.36, 1)',
       };
 
-  return (
+  const overlay = (
     <div aria-hidden onMouseDown={onClose} style={scrimStyle}>
       <div
         role="dialog"
@@ -82,4 +83,17 @@ export function Dialog({ visible, onClose, children, label, fullHeight = false }
       </div>
     </div>
   );
+
+  // Portal the scrim to <body> so its `position: fixed` anchors to the VIEWPORT
+  // rather than the nearest transformed ancestor. Settings (and routes like
+  // `/duplicates`) render inside a slide-in `SidePanel`/drawer whose `transform`
+  // makes it the containing block for any fixed descendant — which pinned this
+  // dialog to the drawer box (floating at its top, dimming only that region and
+  // leaving the left rail bright). Escaping the transformed subtree restores a
+  // true full-screen overlay centered in the viewport. In non-DOM environments
+  // (the node test renderer) `document` is absent, so fall back to inline render.
+  if (typeof document !== 'undefined' && document.body) {
+    return createPortal(overlay, document.body);
+  }
+  return overlay;
 }
