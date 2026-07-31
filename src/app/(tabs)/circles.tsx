@@ -1381,7 +1381,7 @@ export default function Circles() {
           now lives in the global top-right search icon → `/search` overlay, so it
           no longer sits here. */}
       {!isIntakeActive ? (
-        <View style={[styles.sortRow, { paddingHorizontal: edgeWidth }]}>
+        <View style={styles.sortRow}>
           <View style={styles.sortRowLeft}>
             <Muted style={styles.sortLabel}>Sort</Muted>
             <SortChip
@@ -2525,14 +2525,16 @@ const makeStyles = (c: Palette) =>
       fontWeight: '600',
       color: c.accent,
     },
-    // Within-circle sort control row, sitting below the search field. Its
-    // horizontal inset matches the search field / cards (`edgeWidth`, applied
-    // inline) so it lines up with them.
+    // Within-circle sort control row, sitting below the search field. Sits at the
+    // screen edge with only a small `Spacing.md` inset — deliberately OUTSIDE the
+    // card columns' `edgeWidth` swipe gutter — so the sort-left / add-right
+    // clusters push out to the physical edges and don't overlap.
     sortRow: {
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
       gap: 8,
+      paddingHorizontal: Spacing.md,
       marginBottom: Spacing.md,
     },
     // Left cluster: the "Sort" label + the A–Z / Last-contacted sort chips.
