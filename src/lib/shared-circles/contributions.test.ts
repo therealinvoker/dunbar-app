@@ -96,6 +96,46 @@ describe('buildConsentedContribution', () => {
     expect(change?.email).toBeNull();
     expect(change?.note).toBe('Met at the conference');
   });
+
+  it('should carry the inline avatar thumbnail alongside the shared fields', () => {
+    const consent: ContributionConsent = { name: true, phone: true, email: true, note: true };
+    const thumb = 'data:image/jpeg;base64,AAAA';
+
+    const change = buildConsentedContribution({ ...source, photoThumb: thumb }, consent, NOW);
+
+    expect(change?.photoThumb).toBe(thumb);
+  });
+
+  it('should null an empty/absent avatar rather than emit an empty string', () => {
+    const consent: ContributionConsent = { name: true, phone: false, email: false, note: false };
+
+    const withEmpty = buildConsentedContribution({ ...source, photoThumb: '  ' }, consent, NOW);
+    const withNone = buildConsentedContribution(source, consent, NOW);
+
+    expect(withEmpty?.photoThumb).toBeNull();
+    expect(withNone?.photoThumb).toBeNull();
+  });
+
+  // PRIVACY: a contribution carries ONLY name/phone/email/note + the avatar and
+  // the sync/bookkeeping fields — NEVER conversations or touchpoints. Assert the
+  // exact key set so a future field addition can't silently start pooling them.
+  it('should never include conversation or touchpoint fields in the built change', () => {
+    const consent: ContributionConsent = { name: true, phone: true, email: true, note: true };
+
+    const change = buildConsentedContribution(
+      { ...source, photoThumb: 'data:image/jpeg;base64,AAAA' },
+      consent,
+      NOW,
+    );
+
+    expect(Object.keys(change ?? {}).sort()).toEqual(
+      ['deleted', 'email', 'localContribId', 'name', 'note', 'phone', 'photoThumb', 'updatedAt'].sort(),
+    );
+    const asRecord = change as unknown as Record<string, unknown>;
+    expect(asRecord.conversations).toBeUndefined();
+    expect(asRecord.touchpoints).toBeUndefined();
+    expect(asRecord.lastContactAt).toBeUndefined();
+  });
 });
 
 describe('saveSharedContribution', () => {
@@ -131,6 +171,20 @@ describe('saveSharedContribution', () => {
     expect(row.note).toBeNull();
     expect(row.deleted).toBe(0);
     expect(mockPublish).toHaveBeenCalledWith('circle-1', change);
+  });
+
+  it('should persist the shared avatar thumbnail on the local row', async () => {
+    const thumb = 'data:image/jpeg;base64,AAAA';
+    const change = buildConsentedContribution(
+      { ...source, photoThumb: thumb },
+      { name: true, phone: false, email: false, note: false },
+      NOW,
+    );
+
+    await saveSharedContribution('circle-1', change!);
+
+    const [row] = mockUpsert.mock.calls[0] as [Record<string, unknown>];
+    expect(row.photoThumb).toBe(thumb);
   });
 
   it('should bump the store version so subscribers (board, indicator, pooled view) re-render', async () => {

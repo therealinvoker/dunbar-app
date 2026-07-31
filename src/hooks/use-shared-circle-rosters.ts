@@ -37,6 +37,12 @@ export type PooledContribution = {
   phone: string | null;
   email: string | null;
   note: string | null;
+  /**
+   * Inline `data:` avatar thumbnail shared with the contribution, or null (draw
+   * initials). Present for peers' contributions too, so a pooled contact shows a
+   * real face on its board card even when it isn't a local person.
+   */
+  photoThumb: string | null;
   /** true when contributed by the LOCAL user — the only contributions this device may withdraw. */
   mine: boolean;
 };
@@ -77,6 +83,7 @@ export function useSharedCircleRosters(
         phone: r.phone ?? null,
         email: r.email ?? null,
         note: r.note ?? null,
+        photoThumb: r.photoThumb ?? null,
         mine: r.contributorId === myId,
       }));
     }

@@ -16,6 +16,7 @@
 
 import { getPerson, getSetting } from '@/data/repository';
 import { getSharedCircleContribution } from '@/data/shared-circles';
+import { shareableAvatarThumb } from '@/lib/avatar-path';
 import {
   buildConsentedContribution,
   FULL_CONSENT,
@@ -120,6 +121,11 @@ export async function applyDragShareActions(
           // transient Today status pill); sharing the WHOLE circle shares ALL
           // info, so the note is included.
           note: person.contactNote ?? null,
+          // Share the avatar so the recipient sees a real face. `Person.photoUri`
+          // is already the resolved display source (the inline `data:` thumbnail
+          // when present); `shareableAvatarThumb` keeps ONLY that inline image —
+          // a device-local file path is dropped (it wouldn't load on a peer).
+          photoThumb: shareableAvatarThumb(person.photoUri),
         },
         FULL_CONSENT,
         now,

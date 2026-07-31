@@ -63,6 +63,7 @@ beforeEach(() => {
       phone: '555-1',
       email: null,
       note: 'note',
+      photoThumb: 'data:image/jpeg;base64,AAAA',
       deleted: 0,
     },
     {
@@ -74,6 +75,7 @@ beforeEach(() => {
       phone: null,
       email: 'grace@navy.mil',
       note: null,
+      photoThumb: null,
       deleted: 0,
     },
   ]);
@@ -93,6 +95,15 @@ describe('useSharedCircleRosters', () => {
       mine: true,
     });
     expect(roster[1]).toMatchObject({ localContribId: 'x9', name: 'Grace Hopper', mine: false });
+  });
+
+  it('should expose the shared avatar thumbnail (for peers too) so cards show a face', async () => {
+    const handle = await renderRosters(['sc-1']);
+
+    const roster = handle.current['sc-1'];
+
+    expect(roster[0].photoThumb).toBe('data:image/jpeg;base64,AAAA');
+    expect(roster[1].photoThumb).toBeNull();
   });
 
   it('should load a roster for every requested shared-circle id', async () => {

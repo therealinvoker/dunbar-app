@@ -42,6 +42,15 @@ export type ConsentSource = {
   phone?: string | null;
   email?: string | null;
   note?: string | null;
+  /**
+   * Inline `data:` avatar thumbnail to share so the recipient sees a real face,
+   * not just initials. Only ever an inline image (a device-independent
+   * self-contained thumbnail — see `shareableAvatarThumb`); a device-local file
+   * reference is resolved to `null` upstream. Carried ALONGSIDE name/phone/email/
+   * note — it is part of the contact's identity — and, like every other field,
+   * NEVER conversations or touchpoints (those are never part of a contribution).
+   */
+  photoThumb?: string | null;
 };
 
 /** A consent selection with nothing shared by default — the safe starting point. */
@@ -94,6 +103,11 @@ export function buildConsentedContribution(
     phone: pick(consent.phone, source.phone),
     email: pick(consent.email, source.email),
     note: pick(consent.note, source.note),
+    // The avatar rides with the contact's identity (like the name), not behind a
+    // per-field consent flag — the whole-circle share model shares ALL info. It
+    // is always an inline `data:` image or null (resolved upstream); an empty
+    // string collapses to null so a "no photo" row never emits one.
+    photoThumb: source.photoThumb?.trim() || null,
     updatedAt: now,
     deleted: false,
   };
@@ -128,7 +142,10 @@ export async function saveSharedContribution(
     phone: change.phone ?? null,
     email: change.email ?? null,
     note: change.note ?? null,
-    photoThumb: null,
+    // Persist the shared avatar locally too so the contributor's own pooled card
+    // shows the face immediately and a re-publish carries it (peers store it via
+    // `applyDecodedOp`). Only ever the inline `data:` thumbnail (or null).
+    photoThumb: change.photoThumb ?? null,
     updatedAt: change.updatedAt,
     deleted: change.deleted ? 1 : 0,
     contributorLocalPersonId: change.localContribId,

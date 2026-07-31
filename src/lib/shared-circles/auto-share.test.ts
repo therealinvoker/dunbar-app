@@ -113,6 +113,9 @@ describe('applyDragShareActions', () => {
       phone: '555',
       email: 'a@b.c',
       contactNote: 'met at PyCon',
+      // `Person.photoUri` is the resolved display source — the inline `data:`
+      // thumbnail when the row has one — which is what should be shared.
+      photoUri: 'data:image/jpeg;base64,AAAA',
     });
     mockGetContribution.mockResolvedValue(null);
     // saveSharedContribution reports whether it actually wrote (it bumps the store
@@ -136,8 +139,24 @@ describe('applyDragShareActions', () => {
       phone: '555',
       email: 'a@b.c',
       note: 'met at PyCon',
+      // The inline avatar rides along so the recipient sees a real face.
+      photoThumb: 'data:image/jpeg;base64,AAAA',
     });
     expect(res).toEqual({ contributed: true, alreadyLinked: false, withdrawn: false });
+  });
+
+  it('should drop a device-local file avatar (only an inline data: image is shareable)', async () => {
+    mockGetPerson.mockResolvedValue({
+      id: 'x',
+      name: 'Ada',
+      // A `contact-avatars/…` file reference resolves to nothing on a peer.
+      photoUri: 'contact-avatars/ada.jpg',
+    });
+
+    await applyDragShareActions({ contribute: 'sc-1' }, 'x', 1000);
+
+    const [, change] = mockSave.mock.calls[0];
+    expect(change.photoThumb).toBeNull();
   });
 
   it('should be idempotent — skip save and report alreadyLinked when a live contribution exists', async () => {

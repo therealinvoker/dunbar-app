@@ -22,6 +22,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 import { hasDatabase } from '@/data/db';
 import { getPerson } from '@/data/repository';
 import { getSharedCircleContribution, listSharedCircles } from '@/data/shared-circles';
+import { shareableAvatarThumb } from '@/lib/avatar-path';
 import { getVersion, subscribe } from '@/data/store';
 import {
   buildConsentedContribution,
@@ -125,6 +126,9 @@ export function usePersonSharedCircles(personId: string | undefined): PersonShar
                   phone: person.phone ?? null,
                   email: person.email ?? null,
                   note: person.contactNote ?? null,
+                  // Share the avatar too (inline thumbnail only) so the recipient
+                  // sees a face — same source the board drag path uses.
+                  photoThumb: shareableAvatarThumb(person.photoUri),
                 },
                 FULL_CONSENT,
                 Date.now(),
