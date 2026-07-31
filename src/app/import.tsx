@@ -62,7 +62,13 @@ type Phase =
       remoteCircles: DbSnapshot['circles'];
     }
   | { status: 'sync-resolve'; conflicts: CircleConflict[] }
-  | { status: 'sync-done'; stats: MergeStats; converge: ConvergeStatus }
+  // `finishing` is true from the optimistic advance UNTIL the deferred heavy commit
+  // (`commitDeviceSync`, a multi-second synchronous SQLite transaction on a large union) has run. The
+  // JS thread is blocked for that whole transaction, so a "Done" tap during it would sit dead in the
+  // queue — the reported "tap Done, nothing happens for ages" freeze. While `finishing`, the primary
+  // action shows a disabled "Finishing…" instead, so the user gets honest feedback and can't dead-tap
+  // it; it flips to an instant "Done" the moment the commit completes and the thread is free again.
+  | { status: 'sync-done'; stats: MergeStats; converge: ConvergeStatus; finishing: boolean }
   | { status: 'error'; message: string };
 
 function resultMessage(added: number, updated: number): string {
@@ -201,7 +207,10 @@ export default function ImportFromMac() {
     applying.current = true;
     // 1) Optimistic advance BEFORE the write: the user lands on the accurate "combined" summary on the
     //    next frame instead of staring at a frozen resolver while ~thousands of rows are upserted.
-    setPhase({ status: 'sync-done', stats: result.stats, converge: 'pending' });
+    //    `finishing: true` marks the commit as still in flight so the primary action renders as a
+    //    disabled "Finishing…" (see the sync-done footer) rather than a "Done" the user can dead-tap
+    //    while the transaction blocks the JS thread.
+    setPhase({ status: 'sync-done', stats: result.stats, converge: 'pending', finishing: true });
     const settle = (converge: ConvergeStatus) =>
       setPhase((p) => (p.status === 'sync-done' ? { ...p, converge } : p));
     // 2) Defer the heavy commit + converge to after paint.
@@ -217,6 +226,10 @@ export default function ImportFromMac() {
         setPhase({ status: 'error', message });
         return;
       }
+      // The heavy transaction is done and the JS thread is free again, so the primary action can flip
+      // from the disabled "Finishing…" to an instant, tappable "Done" (converge continues async in the
+      // background — it's network I/O, never blocks the thread, so it must NOT gate the button).
+      setPhase((p) => (p.status === 'sync-done' ? { ...p, finishing: false } : p));
       // Pairing is automatic: the connect+converge succeeded and the union is committed, so ALWAYS
       // persist the pairing now (no separate opt-in). From here the phone auto-calls-home on open.
       persistPairing();
@@ -588,6 +601,11 @@ export default function ImportFromMac() {
           <Button label="Replace all data on this phone" onPress={runFullDbMirror} />
           <Button label="Cancel" variant="ghost" onPress={done} />
         </View>
+      ) : phase.status === 'sync-done' && phase.finishing ? (
+        // Commit still in flight: the JS thread is (about to be) blocked by the heavy transaction, so
+        // present a disabled "Finishing…" instead of a "Done" that would swallow the tap and feel dead.
+        // It becomes a live "Done" the instant the commit completes.
+        <Button label="Finishing…" disabled />
       ) : phase.status !== 'connecting' ? (
         <Button label="Done" onPress={done} />
       ) : null}

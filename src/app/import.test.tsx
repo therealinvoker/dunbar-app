@@ -706,6 +706,40 @@ describe('ImportFromMac ▸ optimistic advance', () => {
     expect(mockCommitDeviceSync).toHaveBeenCalledTimes(1);
     expect(mockRequestPeerConverge).toHaveBeenCalledTimes(1);
   });
+
+  it('should show a disabled "Finishing…" action while the deferred commit runs, then flip to an instant "Done"', async () => {
+    // The reported freeze: the heavy `commitDeviceSync` transaction blocks the JS thread right as the
+    // "Paired" screen appears, so a "Done" tap during it sits dead in the queue for seconds. While the
+    // commit is still in flight the primary action must be a DISABLED "Finishing…" (honest feedback,
+    // un-tappable) — only becoming a live "Done" once the transaction completes and the thread is free.
+    deferFrames();
+    mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
+    mockComputeDeviceSync.mockResolvedValue({
+      result: { conflicts: [], stats: emptyStats, merged: { people: [] } },
+      local: { people: [] },
+      remote: { people: [] },
+    });
+
+    const tree = await renderScreen();
+
+    // Optimistic "Paired" screen painted, commit still queued for the next frame: the action is a
+    // disabled "Finishing…" and there is no tappable "Done" yet.
+    const finishing = findButton(tree, /Finishing/i);
+    expect(finishing).toBeDefined();
+    expect(finishing?.props.accessibilityState.disabled).toBe(true);
+    expect(findButton(tree, /^Done$/)).toBeUndefined();
+    expect(mockCommitDeviceSync).not.toHaveBeenCalled();
+
+    // Post-paint frame fires → the heavy commit runs and the action flips to an enabled "Done".
+    await act(async () => {
+      flushFrame?.();
+    });
+    expect(mockCommitDeviceSync).toHaveBeenCalledTimes(1);
+    const done = findButton(tree, /^Done$/);
+    expect(done).toBeDefined();
+    expect(done?.props.accessibilityState.disabled).toBeFalsy();
+    expect(findButton(tree, /Finishing/i)).toBeUndefined();
+  });
 });
 
 describe('ImportFromMac ▸ recording the sync in Import history', () => {
