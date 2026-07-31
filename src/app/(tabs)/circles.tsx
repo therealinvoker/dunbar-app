@@ -31,6 +31,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { ShareCircleView } from '@/app/share-circle';
 import { AlphabetIndexBar } from '@/components/AlphabetIndexBar';
 import { Avatar } from '@/components/Avatar';
 import { BellIcon } from '@/components/BellIcon';
@@ -350,6 +351,12 @@ export default function Circles() {
   // The circle whose reach-out rhythm popup is open (tapped from a page's
   // "Every X days" label). Null when closed.
   const [rhythmKey, setRhythmKey] = useState<CircleKey | null>(null);
+
+  // The circle being SHARED via the in-view slide-out (desktop-web only). Null
+  // when closed. Opening this (from the header kebab's "Share circle") renders
+  // `ShareCircleView` in a SidePanel over the board — no navigation — so closing
+  // just clears this state and returns to the board.
+  const [shareTarget, setShareTarget] = useState<{ circle: CircleKey; label: string } | null>(null);
 
   // Within-circle member sort (A–Z or Last contacted), shared by the native
   // pager AND the desktop-web board (this component renders both). Initialized
@@ -1229,8 +1236,7 @@ export default function Circles() {
           // "Share circle" item stays hidden until the feature is live.
           onShare={
             isSharedCircleRelayConfigured()
-              ? (key, label) =>
-                  router.push({ pathname: '/share-circle', params: { circle: key, label } })
+              ? (key, label) => setShareTarget({ circle: key, label })
               : undefined
           }
           // Per-column "Shared with …" indicator data + its tap target (the
@@ -1259,6 +1265,16 @@ export default function Circles() {
           currentDays={rhythmKey ? (cadenceDays[rhythmKey] ?? 0) : 0}
           onClose={() => setRhythmKey(null)}
         />
+        {/* Share circle opens as an in-view slide-out over the board (no
+            navigation). Completion nav (Open pooled circle) is handled inside
+            ShareCircleView; closing just clears this state. */}
+        {shareTarget ? (
+          <ShareCircleView
+            circle={shareTarget.circle}
+            label={shareTarget.label}
+            onClose={() => setShareTarget(null)}
+          />
+        ) : null}
       </>
     );
   }

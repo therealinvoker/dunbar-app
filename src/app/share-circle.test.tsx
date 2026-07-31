@@ -1,8 +1,9 @@
 /// <reference types="jest" />
+import { Platform } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
-import ShareCircle from './share-circle';
+import ShareCircle, { ShareCircleView } from './share-circle';
 
 jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
 
@@ -21,6 +22,22 @@ jest.mock('expo-router', () => ({
 }));
 
 jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn().mockResolvedValue(undefined) }));
+
+// SidePanel resolves to its NATIVE stub (null) under jest's module resolution
+// (the real slide-out is `SidePanel.web.tsx`, picked only by the web bundler).
+// Stand it in with a pass-through that renders its children and captures props,
+// so the web slide-out path (Platform.OS = 'web') and its `onClose` wiring are
+// exercisable in tests.
+const mockSidePanel = jest.fn();
+jest.mock('@/components/SidePanel', () => ({
+  SidePanel: (props: { visible?: boolean; children?: unknown }) => {
+    mockSidePanel(props);
+    return props.visible ? (props.children as never) : null;
+  },
+}));
+
+const lastSidePanelProps = (): { onClose: () => void } =>
+  (mockSidePanel.mock.calls.at(-1)?.[0] ?? {}) as { onClose: () => void };
 
 // Invite delivery: text first, else email. Stub both so tests can assert which
 // channel a chosen contact was reached on.
@@ -391,5 +408,72 @@ describe('ShareCircle — per-owner removal (add-to-existing)', () => {
     });
 
     expect(mockWithdraw).toHaveBeenCalledWith('existing-shared-1', 'p1');
+  });
+});
+
+// The Circles board opens ShareCircle as an in-view SidePanel slide-out (web),
+// driving its inputs by PROPS and closing via `onClose` — no navigation. The
+// `/share-circle` route (default export) keeps working for native / deep-links,
+// wiring `onClose` to `router.back()`.
+describe('ShareCircle — embeddable slide-out (web)', () => {
+  const originalOS = Platform.OS;
+
+  beforeEach(() => {
+    Platform.OS = 'web';
+    mockSidePanel.mockClear();
+  });
+
+  afterEach(() => {
+    Platform.OS = originalOS;
+  });
+
+  const renderView = async (
+    onClose: () => void,
+  ): Promise<TestRenderer.ReactTestRenderer> => {
+    let tree!: TestRenderer.ReactTestRenderer;
+    await act(async () => {
+      tree = TestRenderer.create(
+        <SafeAreaProvider initialMetrics={metrics}>
+          <ShareCircleView circle="inner" label="Inner" onClose={onClose} />
+        </SafeAreaProvider>,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    return tree;
+  };
+
+  it('should render the whole-circle share flow from PROPS inside a slide-out panel', async () => {
+    const tree = await renderView(jest.fn());
+
+    const flat = JSON.stringify(tree.toJSON());
+
+    expect(flat).toContain('Sharing the entire');
+  });
+
+  it('should close via the panel using onClose WITHOUT navigating', async () => {
+    const onClose = jest.fn();
+
+    await renderView(onClose);
+    act(() => {
+      lastSidePanelProps().onClose();
+    });
+
+    expect(onClose).toHaveBeenCalledTimes(1);
+    // Embedded slide-out never pops a route.
+    expect(mockBack).not.toHaveBeenCalled();
+  });
+
+  it('should keep the /share-circle route wrapper working — params in, router.back on close', async () => {
+    const tree = await render();
+
+    const flat = JSON.stringify(tree.toJSON());
+    act(() => {
+      lastSidePanelProps().onClose();
+    });
+
+    // The route reads the same inputs from params and dismisses by popping.
+    expect(flat).toContain('Sharing the entire');
+    expect(mockBack).toHaveBeenCalledTimes(1);
   });
 });

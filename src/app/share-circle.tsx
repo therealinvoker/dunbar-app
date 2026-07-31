@@ -64,20 +64,44 @@ const contactWord = (n: number): string => (n === 1 ? 'contact' : 'contacts');
  * X the join link. Gated by `isSharedCircleRelayConfigured()`; degrades
  * gracefully while dormant (everything persists locally, the round-trip no-ops).
  */
-export default function ShareCircle() {
+/**
+ * Inputs for {@link ShareCircleView}. Passing these as props (rather than only
+ * reading route params) lets the Circles board open the flow as an in-view
+ * `SidePanel` slide-out with no navigation — `onClose` just tears the overlay
+ * down. The `/share-circle` route (see the default export below) supplies the
+ * same inputs from its params for native / deep-link launches.
+ */
+export type ShareCircleProps = {
+  /** local circle key to share wholesale (mutually exclusive with `sharedId`). */
+  circle?: string;
+  /** display label for the circle / pool. */
+  label?: string;
+  /** add-to-existing: contribute to a shared circle already on this device. */
+  sharedId?: string;
+  /** dismiss the flow (pop the route, or close the in-view slide-out). */
+  onClose: () => void;
+};
+
+export function ShareCircleView({
+  circle: circleParam,
+  label: labelParam,
+  sharedId: sharedIdRaw,
+  onClose,
+}: ShareCircleProps) {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
+  // Completion navigation only (Open pooled circle) — the INITIAL launch is a
+  // slide-out / route handled by the caller; dismissal goes through `onClose`.
   const router = useRouter();
   const displayName = useDisplayName();
   const people = usePeople();
   const { name: userName } = useUserDisplayName();
   const { composeEmail, picker: emailClientPicker } = useEmailComposer();
-  const params = useLocalSearchParams<{ circle?: string; label?: string; sharedId?: string }>();
-  const circleKey = typeof params.circle === 'string' ? params.circle : undefined;
+  const circleKey = typeof circleParam === 'string' && circleParam ? circleParam : undefined;
   // Add-to-existing mode: contribute to a shared circle already on this device
   // (from the pooled view), picking from ALL people rather than one local circle.
-  const sharedIdParam = typeof params.sharedId === 'string' && params.sharedId ? params.sharedId : undefined;
-  const label = typeof params.label === 'string' && params.label ? params.label : 'circle';
+  const sharedIdParam = typeof sharedIdRaw === 'string' && sharedIdRaw ? sharedIdRaw : undefined;
+  const label = typeof labelParam === 'string' && labelParam ? labelParam : 'circle';
 
   // The pool of people the user can contribute: a single local circle's members
   // when sharing a circle, or ALL of their people when adding to an existing
@@ -488,13 +512,32 @@ export default function ShareCircle() {
 
   if (Platform.OS === 'web') {
     return (
-      <SidePanel visible onClose={() => router.back()} label="Share circle">
+      <SidePanel visible onClose={onClose} label="Share circle">
         {content}
       </SidePanel>
     );
   }
 
   return content;
+}
+
+/**
+ * Route entry for `/share-circle` — reads the launch inputs from params and
+ * renders the same {@link ShareCircleView}, dismissing by popping the route.
+ * Keeps native and deep-links working; the desktop Circles board opens
+ * `ShareCircleView` directly as an in-view slide-out instead of pushing here.
+ */
+export default function ShareCircle() {
+  const router = useRouter();
+  const params = useLocalSearchParams<{ circle?: string; label?: string; sharedId?: string }>();
+  return (
+    <ShareCircleView
+      circle={typeof params.circle === 'string' ? params.circle : undefined}
+      label={typeof params.label === 'string' ? params.label : undefined}
+      sharedId={typeof params.sharedId === 'string' ? params.sharedId : undefined}
+      onClose={() => router.back()}
+    />
+  );
 }
 
 const makeStyles = (c: Palette) =>

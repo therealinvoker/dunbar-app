@@ -1299,6 +1299,28 @@ describe('CirclesBoard (web) — column grouping (visual, web-only)', () => {
     expect(wrapperWith(tree, 'Inner', 'Close')).toBeUndefined();
   });
 
+  it('should invoke onShare from the header kebab (opens the in-view share flow, not a navigation)', () => {
+    const onShare = jest.fn();
+    const tree = renderWeb(makeProps({ onShare }));
+
+    // Open Inner's header kebab and click "Share circle": the board only reports
+    // the (key, label) up via onShare — the Circles view turns that into the
+    // in-view slide-out panel, so there is no navigation here.
+    openKebab(tree, 'Inner');
+    clickMenuItem(tree, 'Share Inner as a pooled circle');
+
+    expect(onShare).toHaveBeenCalledWith('inner', 'Inner');
+  });
+
+  it('should NOT render the Share circle item when onShare is absent (feature gated off)', () => {
+    const tree = renderWeb(makeProps());
+
+    openKebab(tree, 'Inner');
+    const shareItems = byAria(tree, 'Share Inner as a pooled circle');
+
+    expect(shareItems).toHaveLength(0);
+  });
+
   it('should keep each person in their ORIGINAL circle section after grouping (no reassignment)', () => {
     const onMove = jest.fn();
     const tree = renderWeb(makeProps({ onMove }));
