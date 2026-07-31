@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Modal, Platform, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 
 import { Popover } from '@/components/Popover';
 import { Body, Muted, Title } from '@/components/Text';
@@ -258,19 +258,26 @@ export function FamilyMemberPicker({ visible, people, excludePersonId, onSubmit,
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={cancel}>
-      <Pressable style={styles.backdrop} onPress={cancel}>
-        <View style={styles.sheetWrap}>
-          <Pressable style={styles.sheet} onPress={() => {}}>
-            {body}
-          </Pressable>
-        </View>
-      </Pressable>
+      <KeyboardAvoidingView style={styles.avoider} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+        <Pressable style={styles.backdrop} onPress={cancel}>
+          <View style={styles.sheetWrap}>
+            <Pressable style={styles.sheet} onPress={() => {}}>
+              {body}
+            </Pressable>
+          </View>
+        </Pressable>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
 
 const makeStyles = (c: Palette) =>
   StyleSheet.create({
+    // Lifts the bottom-anchored sheet above the soft keyboard so the (auto-focused) search field and
+    // its options list stay visible instead of being obscured. Native-only; web uses the Popover path.
+    avoider: {
+      flex: 1,
+    },
     backdrop: {
       flex: 1,
       backgroundColor: 'rgba(0,0,0,0.4)',
