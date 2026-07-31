@@ -856,7 +856,15 @@ export function CirclesBoard({
         width: '100%',
         height: '100%',
         boxSizing: 'border-box',
-        background: c.bg,
+        // OPTION-B TRANSPARENCY SPIKE (reversible, desktop/web-only — this is the .web board variant;
+        // the native sibling CirclesBoard.tsx returns null, so mobile is unaffected). The board root
+        // no longer paints an opaque `c.bg` wash: it's transparent so, when embedded full-bleed in the
+        // Electron shell, the leftmost 188px of the board sits UNDER the translucent left rail and the
+        // rail's backdrop-filter (blur) can reveal the rings through it rather than a flat opaque tint.
+        // The page/window still supplies a base background behind the webview; column/card surfaces
+        // below keep their own fills, so ring/text legibility elsewhere is unchanged. To revert:
+        // restore `background: c.bg`.
+        background: 'transparent',
         color: c.ink,
         fontFamily:
           '-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif',
