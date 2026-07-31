@@ -11,8 +11,7 @@ import { SidePanel } from '@/components/SidePanel';
 import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
 import { getSetting, setSetting } from '@/data/repository';
-import { listSharedCircleContributions } from '@/data/shared-circles';
-import type { SharedCircleContributionRow } from '@/data/schema';
+import { listSharedCircleMembers } from '@/data/shared-circles';
 import type { Person } from '@/data/types';
 import { usePeople } from '@/hooks/use-dunbar-data';
 import { useDisplayName } from '@/hooks/use-name-order';
@@ -24,7 +23,6 @@ import {
   buildConsentedContribution,
   FULL_CONSENT,
   saveSharedContribution,
-  withdrawSharedContribution,
 } from '@/lib/shared-circles/contributions';
 import { getOrCreateParticipantIdentity } from '@/lib/shared-circles/crypto';
 import {
@@ -91,9 +89,6 @@ export function ShareCircleView({
 }: ShareCircleProps) {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
-  // Completion navigation only (Open pooled circle) — the INITIAL launch is a
-  // slide-out / route handled by the caller; dismissal goes through `onClose`.
-  const router = useRouter();
   const displayName = useDisplayName();
   const people = usePeople();
   const { name: userName } = useUserDisplayName();
@@ -119,7 +114,6 @@ export function ShareCircleView({
   const [phase, setPhase] = useState<Phase>('compose');
   const [existingId, setExistingId] = useState<string | null>(sharedIdParam ?? null);
   const [inviteUrl, setInviteUrl] = useState<string | null>(null);
-  const [sharedCircleId, setSharedCircleId] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
   // The contact to share the circle WITH (the invitee). When set, sharing mints
@@ -129,10 +123,10 @@ export function ShareCircleView({
   const [inviteePickerOpen, setInviteePickerOpen] = useState(false);
   const [deliveredTo, setDeliveredTo] = useState<string | null>(null);
 
-  // The user's OWN live contributions to the already-shared circle, shown with a
-  // per-owner Withdraw affordance (the removal model: you can only withdraw the
-  // contacts YOU added). Loaded for an existing/managed shared circle.
-  const [myContributions, setMyContributions] = useState<SharedCircleContributionRow[]>([]);
+  // The OTHER members already in the shared circle — "who this circle has been
+  // shared with" (the local user is filtered out). Loaded for an already-shared
+  // circle so the panel can show the current roster next to the invite picker.
+  const [sharedWithNames, setSharedWithNames] = useState<string[]>([]);
 
   // Detect an already-shared local circle so we surface "manage" vs "create".
   useEffect(() => {
@@ -151,26 +145,31 @@ export function ShareCircleView({
     };
   }, [circleKey, sharedIdParam]);
 
-  // Load the user's own contributions for the shared circle (for the withdraw
-  // list). Re-run whenever the target shared circle changes or after a withdraw.
-  const reloadMyContributions = useCallback(async () => {
+  // Load the OTHER members of the shared circle (everyone except the local user)
+  // for the "Already shared with" roster. Re-run whenever the target shared
+  // circle changes or after a successful share.
+  const reloadSharedWith = useCallback(async () => {
     if (!existingId) {
-      setMyContributions([]);
+      setSharedWithNames([]);
       return;
     }
-    const [rows, identity] = await Promise.all([
-      listSharedCircleContributions(existingId),
+    const [roster, identity] = await Promise.all([
+      listSharedCircleMembers(existingId),
       getOrCreateParticipantIdentity(),
     ]);
-    const mine = identity ? rows.filter((r) => r.contributorId === identity.participantId) : [];
-    setMyContributions(mine);
+    const myId = identity?.participantId ?? '';
+    const names = roster
+      .filter((m) => m.participantId !== myId)
+      .map((m) => (m.displayName ?? '').trim())
+      .filter((n) => n.length > 0);
+    setSharedWithNames(names);
   }, [existingId]);
 
   useEffect(() => {
     void (async () => {
-      await reloadMyContributions();
+      await reloadSharedWith();
     })();
-  }, [reloadMyContributions]);
+  }, [reloadSharedWith]);
 
   // Toggle a person in/out of the add-to-existing selection (circle mode never
   // calls this — it contributes the whole circle).
@@ -190,15 +189,6 @@ export function ShareCircleView({
     [members, sharedIdParam, selectedIds],
   );
   const includedCount = contributeMembers.length;
-
-  const withdraw = async (contribution: SharedCircleContributionRow) => {
-    if (!existingId) return;
-    // Stored id is `<participantId>:<localContribId>`; withdraw takes the local
-    // half (the owner half is re-derived from the device identity).
-    const localId = contribution.id.slice(contribution.id.indexOf(':') + 1);
-    await withdrawSharedContribution(existingId, localId);
-    await reloadMyContributions();
-  };
 
   // Deliver the invite link to the chosen contact via the same messaging/email
   // reach-out the rest of the app uses: TEXT first (if they have a phone),
@@ -263,7 +253,6 @@ export function ShareCircleView({
       setPhase('compose');
       return;
     }
-    setSharedCircleId(targetId);
 
     // Whole-circle / all-info: every contributed contact shares ALL of its
     // fields (name, phone, email AND note). No per-field opt-out.
@@ -301,7 +290,7 @@ export function ShareCircleView({
       const delivered = await deliverInvite(invitee, minted.url);
       setDeliveredTo(delivered);
     }
-    await reloadMyContributions();
+    await reloadSharedWith();
     setPhase('shared');
   };
 
@@ -329,10 +318,6 @@ export function ShareCircleView({
     } catch {
       // user dismissed the share sheet
     }
-  };
-
-  const openPooled = () => {
-    if (sharedCircleId) router.replace({ pathname: '/shared-circle/[id]', params: { id: sharedCircleId } });
   };
 
   const primaryLabel = existingId ? 'Update shared circle' : 'Create & share';
@@ -397,9 +382,6 @@ export function ShareCircleView({
                 </Pressable>
               </>
             ) : null}
-            <Pressable onPress={openPooled} accessibilityRole="button" style={styles.secondaryBtn}>
-              <Body style={styles.secondaryBtnText}>Open pooled circle</Body>
-            </Pressable>
           </>
         ) : (
           <>
@@ -507,29 +489,20 @@ export function ShareCircleView({
               </Pressable>
             )}
 
-            {/* CONTACTS YOU'VE ADDED — per-owner removal for an already-shared
-                circle: withdraw only the contacts YOU contributed. */}
+            {/* ALREADY SHARED WITH — the current roster of this pooled circle
+                (everyone except you). Read-only: shows who the circle has been
+                shared with so far. */}
             {existingId ? (
               <>
-                <Eyebrow style={[styles.label, styles.sectionLabel]}>Contacts you&apos;ve added</Eyebrow>
-                {myContributions.length === 0 ? (
-                  <Muted style={styles.hint}>
-                    You haven&apos;t added anyone to this shared circle yet.
-                  </Muted>
+                <Eyebrow style={[styles.label, styles.sectionLabel]}>Already shared with</Eyebrow>
+                {sharedWithNames.length === 0 ? (
+                  <Muted style={styles.hint}>No one has joined this shared circle yet.</Muted>
                 ) : (
-                  myContributions.map((contribution) => (
-                    <View key={contribution.id} style={styles.withdrawRow}>
-                      <Title style={styles.withdrawName} numberOfLines={1}>
-                        {contribution.name}
+                  sharedWithNames.map((name, i) => (
+                    <View key={`${name}:${i}`} style={styles.memberRow}>
+                      <Title style={styles.memberName} numberOfLines={1}>
+                        {displayName(name)}
                       </Title>
-                      <Pressable
-                        onPress={() => withdraw(contribution)}
-                        hitSlop={8}
-                        accessibilityRole="button"
-                        accessibilityLabel={`Withdraw ${contribution.name}`}
-                        style={styles.withdrawBtn}>
-                        <Body style={styles.withdrawText}>Withdraw</Body>
-                      </Pressable>
                     </View>
                   ))
                 )}
@@ -679,11 +652,10 @@ const makeStyles = (c: Palette) =>
       backgroundColor: c.surface,
     },
     inviteeClearText: { fontSize: 12, fontWeight: '600', color: c.muted },
-    withdrawRow: {
+    memberRow: {
       marginTop: Spacing.sm,
       flexDirection: 'row',
       alignItems: 'center',
-      justifyContent: 'space-between',
       gap: 10,
       padding: 12,
       borderRadius: Radius.md,
@@ -691,16 +663,7 @@ const makeStyles = (c: Palette) =>
       borderColor: c.border,
       backgroundColor: c.surface,
     },
-    withdrawName: { flex: 1, fontSize: 15 },
-    withdrawBtn: {
-      paddingHorizontal: 10,
-      paddingVertical: 5,
-      borderRadius: Radius.pill,
-      borderWidth: 1,
-      borderColor: c.borderStrong,
-      backgroundColor: c.surface,
-    },
-    withdrawText: { fontSize: 12, fontWeight: '600', color: c.danger },
+    memberName: { flex: 1, fontSize: 15 },
     linkBox: {
       marginTop: Spacing.md,
       paddingHorizontal: Spacing.md,

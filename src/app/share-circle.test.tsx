@@ -71,10 +71,10 @@ jest.mock('@/components/PeoplePicker', () => ({
   },
 }));
 
-// Shared-circle reads for the withdraw ("Contacts you've added") list.
-const mockListContributions = jest.fn();
+// Shared-circle member reads for the "Already shared with" roster.
+const mockListMembers = jest.fn();
 jest.mock('@/data/shared-circles', () => ({
-  listSharedCircleContributions: (...a: unknown[]) => mockListContributions(...a),
+  listSharedCircleMembers: (...a: unknown[]) => mockListMembers(...a),
 }));
 
 const mockGetIdentity = jest.fn();
@@ -118,13 +118,11 @@ jest.mock('@/data/repository', () => ({
 }));
 
 const mockSave = jest.fn();
-const mockWithdraw = jest.fn();
 jest.mock('@/lib/shared-circles/contributions', () => {
   const actual = jest.requireActual('@/lib/shared-circles/contributions');
   return {
     ...actual,
     saveSharedContribution: (...a: unknown[]) => mockSave(...a),
-    withdrawSharedContribution: (...a: unknown[]) => mockWithdraw(...a),
   };
 });
 
@@ -184,7 +182,6 @@ beforeEach(() => {
   mockGetSetting.mockReset().mockResolvedValue(undefined);
   mockSetSetting.mockReset().mockResolvedValue(undefined);
   mockSave.mockReset().mockResolvedValue(true);
-  mockWithdraw.mockReset().mockResolvedValue(true);
   mockConfigured.value = true;
   mockCreate.mockReset().mockResolvedValue({ circleId: 'c1', name: 'Inner', relayPersisted: true });
   mockMint
@@ -195,7 +192,7 @@ beforeEach(() => {
   mockComposeEmail.mockReset().mockResolvedValue({ outcome: 'sent', client: 'apple' });
   mockOpenText.mockReset().mockResolvedValue(true);
   mockPeoplePicker.mockClear();
-  mockListContributions.mockReset().mockResolvedValue([]);
+  mockListMembers.mockReset().mockResolvedValue([]);
   mockGetIdentity.mockReset().mockResolvedValue({ participantId: 'me-pid' });
 });
 
@@ -268,6 +265,9 @@ describe('ShareCircle', () => {
 
     const flat = JSON.stringify(tree.toJSON());
     expect(flat).toContain('https://thedunbar.app/circle-invite/tok');
+    // The "Open pooled circle" affordance was removed — sharing surfaces the
+    // invite link only, never a link into the pooled circle view.
+    expect(flat).not.toContain('Open pooled circle');
   });
 
   it('should surface an error and NOT a link when the relay fails to persist the invite', async () => {
@@ -448,16 +448,16 @@ describe('ShareCircle', () => {
   });
 });
 
-// Managing an already-shared circle: the share screen lists the user's OWN
-// contributed contacts with a per-owner Withdraw affordance (the removal model),
-// with a sensible empty state — replacing the old dangling "No one selected yet".
-describe('ShareCircle — per-owner removal (add-to-existing)', () => {
+// Managing an already-shared circle: the share panel shows a single "Share with"
+// invite picker plus a read-only "Already shared with" roster of the OTHER
+// members. The old "Contacts you've added" withdraw list has been removed.
+describe('ShareCircle — already-shared circle (add-to-existing)', () => {
   beforeEach(() => {
     mockParams.value = { sharedId: 'existing-shared-1', label: 'Inner' };
   });
 
   it('should NOT pre-select anyone in add-to-existing mode (opt-in from all people)', async () => {
-    mockListContributions.mockResolvedValue([]);
+    mockListMembers.mockResolvedValue([]);
 
     const tree = await render();
 
@@ -471,7 +471,7 @@ describe('ShareCircle — per-owner removal (add-to-existing)', () => {
   });
 
   it('should contribute ALL fields for a picked contact (no per-field chips)', async () => {
-    mockListContributions.mockResolvedValue([]);
+    mockListMembers.mockResolvedValue([]);
 
     const tree = await render();
 
@@ -500,44 +500,43 @@ describe('ShareCircle — per-owner removal (add-to-existing)', () => {
     });
   });
 
-  it('should list the user\u2019s own contributions with a Withdraw action', async () => {
-    mockListContributions.mockResolvedValue([
-      { id: 'me-pid:p1', contributorId: 'me-pid', name: 'Sam Rivera', deleted: 0 },
-      { id: 'other-pid:p2', contributorId: 'other-pid', name: 'Not Mine', deleted: 0 },
+  it('should list the OTHER members the circle has already been shared with', async () => {
+    // The local user (me-pid) is dropped; only the other member's name is shown.
+    mockListMembers.mockResolvedValue([
+      { id: 'existing-shared-1:me-pid', participantId: 'me-pid', displayName: 'Me' },
+      { id: 'existing-shared-1:other-pid', participantId: 'other-pid', displayName: 'Jordan Lee' },
     ]);
-
-    const tree = await render();
-
-    // Only the user's OWN contribution is offered for withdrawal.
-    const withdraw = tree.root.findAll((n) => n.props.accessibilityLabel === 'Withdraw Sam Rivera');
-    const notMine = tree.root.findAll((n) => n.props.accessibilityLabel === 'Withdraw Not Mine');
-    expect(withdraw.length).toBeGreaterThan(0);
-    expect(notMine.length).toBe(0);
-  });
-
-  it('should show a sensible empty state when the user has added nobody yet', async () => {
-    mockListContributions.mockResolvedValue([]);
 
     const tree = await render();
 
     const flat = JSON.stringify(tree.toJSON());
-    expect(flat).toContain("You haven't added anyone to this shared circle yet.");
+    expect(flat).toContain('Already shared with');
+    expect(flat).toContain('Jordan Lee');
+    expect(flat).not.toContain('>Me<');
   });
 
-  it('should withdraw the user\u2019s own contribution when tapped', async () => {
-    mockListContributions.mockResolvedValue([
-      { id: 'me-pid:p1', contributorId: 'me-pid', name: 'Sam Rivera', deleted: 0 },
+  it('should NOT render a withdraw affordance for shared contacts', async () => {
+    mockListMembers.mockResolvedValue([
+      { id: 'existing-shared-1:other-pid', participantId: 'other-pid', displayName: 'Jordan Lee' },
     ]);
 
     const tree = await render();
 
-    await act(async () => {
-      byA11yLabel(tree, 'Withdraw Sam Rivera').props.onPress();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+    const withdraw = tree.root.findAll((n) =>
+      String(n.props.accessibilityLabel ?? '').startsWith('Withdraw '),
+    );
+    expect(withdraw).toHaveLength(0);
+  });
 
-    expect(mockWithdraw).toHaveBeenCalledWith('existing-shared-1', 'p1');
+  it('should show a sensible empty state when no one else has joined yet', async () => {
+    mockListMembers.mockResolvedValue([
+      { id: 'existing-shared-1:me-pid', participantId: 'me-pid', displayName: 'Me' },
+    ]);
+
+    const tree = await render();
+
+    const flat = JSON.stringify(tree.toJSON());
+    expect(flat).toContain('No one has joined this shared circle yet.');
   });
 });
 
