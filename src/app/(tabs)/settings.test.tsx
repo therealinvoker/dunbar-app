@@ -125,6 +125,15 @@ const switchByLabel = (tree: TestRenderer.ReactTestRenderer, label: string): Rea
     (n) => n.props.accessibilityRole === 'switch' && n.props.accessibilityLabel === label,
   );
 
+// The Rhythm Nudge toggle now lives INSIDE the expanded Reach-out rhythm editor
+// (not a standalone always-visible row), so tests that assert on the switch must
+// open the section first by pressing the collapsed "Reach-out rhythm" row.
+const expandRhythm = (tree: TestRenderer.ReactTestRenderer): void => {
+  act(() => {
+    buttonByLabel(tree, 'Reach-out rhythm').props.onPress();
+  });
+};
+
 describe('Settings ▸ Notifications section', () => {
   beforeEach(() => {
     mockPush.mockClear();
@@ -177,8 +186,19 @@ describe('Settings ▸ Notifications section', () => {
     expect(heading.length).toBeGreaterThan(0);
   });
 
-  it('should fold the Rhythm Nudge toggle into the rhythm control as an accessible switch', () => {
+  it('should not show a standalone Rhythm Nudge switch while the rhythm editor is collapsed', () => {
     const tree = render();
+
+    const nudges = tree.root.findAll(
+      (n) => n.props.accessibilityRole === 'switch' && n.props.accessibilityLabel === 'Rhythm Nudge',
+    );
+
+    expect(nudges).toHaveLength(0);
+  });
+
+  it('should fold the Rhythm Nudge toggle into the expanded rhythm control as an accessible switch', () => {
+    const tree = render();
+    expandRhythm(tree);
 
     const nudge = switchByLabel(tree, 'Rhythm Nudge');
 
@@ -187,6 +207,7 @@ describe('Settings ▸ Notifications section', () => {
 
   it('should default Rhythm Nudge to On (checked) for a fresh install with no stored paused flag', () => {
     const tree = render();
+    expandRhythm(tree);
 
     const nudge = switchByLabel(tree, 'Rhythm Nudge');
 
@@ -196,6 +217,7 @@ describe('Settings ▸ Notifications section', () => {
   it('should keep an existing paused user as Rhythm Nudge Off (unchecked)', () => {
     mockSettingsMap.paused = '1';
     const tree = render();
+    expandRhythm(tree);
 
     const nudge = switchByLabel(tree, 'Rhythm Nudge');
 
@@ -213,6 +235,7 @@ describe('Settings ▸ Notifications section', () => {
 
   it('should turn the nudge off by writing the paused flag when toggled on', () => {
     const tree = render();
+    expandRhythm(tree);
 
     act(() => {
       switchByLabel(tree, 'Rhythm Nudge').props.onPress();
