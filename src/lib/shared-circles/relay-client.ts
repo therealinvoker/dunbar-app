@@ -269,7 +269,11 @@ function baseUrl(): string {
 
 /**
  * Create a circle on the relay. Owner-signed over {@link canonicalCreateCircle};
- * the signature is sent in the BODY. Returns `true` on a 2xx.
+ * the signature is sent in the BODY. Returns `true` when the circle is REGISTERED
+ * afterwards: a 2xx (freshly INSERTed) OR a 409 `circle_exists` (the relay already
+ * has it — e.g. a prior successful registration, possibly on another device). The
+ * 409 case makes (re)registration idempotent and self-healing, so callers can
+ * safely re-run this to heal a circle whose original create never persisted.
  */
 export async function createCircle(
   params: CreateCircleParams,
@@ -298,7 +302,10 @@ export async function createCircle(
       headers: JSON_HEADERS,
       body: JSON.stringify(body),
     });
-    return res.ok;
+    // 2xx = created; 409 = the relay already has this circle. Both mean the
+    // circle (and its owner member row) are REGISTERED, so treat 409 as success
+    // to keep (re)registration idempotent.
+    return res.ok || res.status === 409;
   } catch {
     return false;
   }

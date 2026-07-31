@@ -42,14 +42,24 @@ jest.mock('@/data/shared-circles', () => ({
   upsertSharedCircleMember: (...args: unknown[]) => mockUpsertMember(...args),
 }));
 
+const mockGetSetting = jest.fn();
+const mockSetSetting = jest.fn();
+jest.mock('@/data/repository', () => ({
+  getSetting: (...args: unknown[]) => mockGetSetting(...args),
+  setSetting: (...args: unknown[]) => mockSetSetting(...args),
+}));
+
+/* eslint-disable import/first */
 import {
   buildCircleInviteMessage,
   buildCircleInviteUrl,
   circleInviteSubject,
   createOwnedSharedCircle,
+  ensureOwnedCircleRegistered,
   joinSharedCircle,
   mintCircleInvite,
   parseCircleInviteToken,
+  sharedCircleRelayRegisteredKey,
 } from './invite-link';
 
 const IDENTITY = {
@@ -127,7 +137,27 @@ describe('createOwnedSharedCircle', () => {
     mockCreateSharedCircle.mockReset().mockResolvedValue(undefined);
     mockUpsertMember.mockReset().mockResolvedValue(undefined);
     mockCreateCircle.mockReset().mockResolvedValue(true);
+    mockGetSetting.mockReset().mockResolvedValue(undefined);
+    mockSetSetting.mockReset().mockResolvedValue(undefined);
     tokenSeq = 0;
+  });
+
+  it('should record a relay-registered marker when the relay create succeeds', async () => {
+    const created = await createOwnedSharedCircle('Book club', 'Ryan', 1000);
+
+    expect(created?.relayPersisted).toBe(true);
+    const [key, value] = mockSetSetting.mock.calls[0] as [string, string];
+    expect(key).toBe(sharedCircleRelayRegisteredKey(created!.circleId));
+    expect(value).toBe('1000');
+  });
+
+  it('should NOT record a relay-registered marker when the relay create fails', async () => {
+    mockCreateCircle.mockResolvedValue(false);
+
+    const created = await createOwnedSharedCircle('Book club', 'Ryan', 1000);
+
+    expect(created?.relayPersisted).toBe(false);
+    expect(mockSetSetting).not.toHaveBeenCalled();
   });
 
   it('should persist a local owner circle + self-member and register on the relay', async () => {
@@ -170,6 +200,72 @@ describe('createOwnedSharedCircle', () => {
 
     expect(created).toBeNull();
     expect(mockCreateSharedCircle).not.toHaveBeenCalled();
+  });
+});
+
+describe('ensureOwnedCircleRegistered', () => {
+  const OWNER_CIRCLE = { id: 'c1', name: 'VCs', myRole: 'owner', createdAt: 1000, circleKey: 'ck' };
+
+  beforeEach(() => {
+    mockGetIdentity.mockReset().mockResolvedValue(IDENTITY);
+    mockGetSharedCircle.mockReset().mockResolvedValue(OWNER_CIRCLE);
+    mockUpsertMember.mockReset().mockResolvedValue(undefined);
+    mockCreateCircle.mockReset().mockResolvedValue(true);
+    mockGetSetting.mockReset().mockResolvedValue(undefined);
+    mockSetSetting.mockReset().mockResolvedValue(undefined);
+  });
+
+  it('should fast-path (no relay create) when already marked registered', async () => {
+    mockGetSetting.mockResolvedValue('1000');
+
+    const ok = await ensureOwnedCircleRegistered('c1', 'Ryan', 2000);
+
+    expect(ok).toBe(true);
+    expect(mockCreateCircle).not.toHaveBeenCalled();
+    expect(mockSetSetting).not.toHaveBeenCalled();
+  });
+
+  it('should (re)register on the relay and mark it when not yet registered', async () => {
+    const ok = await ensureOwnedCircleRegistered('c1', 'Ryan', 2000);
+
+    expect(ok).toBe(true);
+    // The relay create is (re)run with the circle's stored name + ISO createdAt.
+    expect(mockCreateCircle).toHaveBeenCalledTimes(1);
+    const [relayParams] = mockCreateCircle.mock.calls[0] as [Record<string, unknown>];
+    expect(relayParams.circleId).toBe('c1');
+    expect(relayParams.name).toBe('VCs');
+    expect(relayParams.createdAt).toBe(new Date(1000).toISOString());
+    // The marker is recorded so later shares fast-path.
+    const [key, value] = mockSetSetting.mock.calls[0] as [string, string];
+    expect(key).toBe(sharedCircleRelayRegisteredKey('c1'));
+    expect(value).toBe('2000');
+  });
+
+  it('should NOT mark registered when the relay create fails', async () => {
+    mockCreateCircle.mockResolvedValue(false);
+
+    const ok = await ensureOwnedCircleRegistered('c1', 'Ryan', 2000);
+
+    expect(ok).toBe(false);
+    expect(mockSetSetting).not.toHaveBeenCalled();
+  });
+
+  it('should refuse to register a circle this device does not own', async () => {
+    mockGetSharedCircle.mockResolvedValue({ ...OWNER_CIRCLE, myRole: 'member' });
+
+    const ok = await ensureOwnedCircleRegistered('c1', 'Ryan', 2000);
+
+    expect(ok).toBe(false);
+    expect(mockCreateCircle).not.toHaveBeenCalled();
+  });
+
+  it('should return false when the local circle is unknown', async () => {
+    mockGetSharedCircle.mockResolvedValue(null);
+
+    const ok = await ensureOwnedCircleRegistered('missing', 'Ryan', 2000);
+
+    expect(ok).toBe(false);
+    expect(mockCreateCircle).not.toHaveBeenCalled();
   });
 });
 

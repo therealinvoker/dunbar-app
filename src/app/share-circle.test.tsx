@@ -128,8 +128,10 @@ jest.mock('@/lib/shared-circles/contributions', () => {
 
 const mockCreate = jest.fn();
 const mockMint = jest.fn();
+const mockEnsure = jest.fn();
 jest.mock('@/lib/shared-circles/invite-link', () => ({
   createOwnedSharedCircle: (...a: unknown[]) => mockCreate(...a),
+  ensureOwnedCircleRegistered: (...a: unknown[]) => mockEnsure(...a),
   mintCircleInvite: (...a: unknown[]) => mockMint(...a),
   sharedCircleMapKey: (k: string) => `shared_circle_for:${k}`,
   buildCircleInviteMessage: (label: string, url: string) =>
@@ -184,6 +186,7 @@ beforeEach(() => {
   mockSave.mockReset().mockResolvedValue(true);
   mockConfigured.value = true;
   mockCreate.mockReset().mockResolvedValue({ circleId: 'c1', name: 'Inner', relayPersisted: true });
+  mockEnsure.mockReset().mockResolvedValue(true);
   mockMint
     .mockReset()
     .mockResolvedValue({ token: 'tok', url: 'https://thedunbar.app/circle-invite/tok', relayPersisted: true });
@@ -308,6 +311,56 @@ describe('ShareCircle', () => {
     // A failed share never delivers a link to a chosen contact.
     expect(mockSendSMS).not.toHaveBeenCalled();
     expect(mockComposeEmail).not.toHaveBeenCalled();
+  });
+
+  it('should (re)register a STALE local circle before any ops/invite, not skip create', async () => {
+    // A local mapping exists (an earlier attempt persisted it locally) but the
+    // relay create never went through — registration must be RE-RUN, and when it
+    // still fails we abort BEFORE the contribution loop (no /ops storm, no mint,
+    // no dead link) rather than blindly posting ops that would all 401.
+    mockGetSetting.mockResolvedValue('vRwUnebFHAn4M3HrxW0Bv5G8');
+    mockEnsure.mockResolvedValue(false);
+
+    const tree = await render();
+
+    await act(async () => {
+      byA11yLabel(tree, 'Update shared circle').props.onPress();
+      await flush();
+    });
+
+    // The existing circle is (re)registered — a brand-new create is NOT used.
+    expect(mockEnsure).toHaveBeenCalledTimes(1);
+    const [ensuredId] = mockEnsure.mock.calls[0] as [string];
+    expect(ensuredId).toBe('vRwUnebFHAn4M3HrxW0Bv5G8');
+    expect(mockCreate).not.toHaveBeenCalled();
+    // Gated up front: no contributions posted, no invite minted.
+    expect(mockSave).not.toHaveBeenCalled();
+    expect(mockMint).not.toHaveBeenCalled();
+    const flat = JSON.stringify(tree.toJSON());
+    expect(flat).toContain("Couldn't create the invite.");
+  });
+
+  it('should share an EXISTING circle after registration is confirmed, reusing its id', async () => {
+    mockGetSetting.mockResolvedValue('vRwUnebFHAn4M3HrxW0Bv5G8');
+    mockEnsure.mockResolvedValue(true);
+
+    const tree = await render();
+
+    await act(async () => {
+      byA11yLabel(tree, 'Update shared circle').props.onPress();
+      await flush();
+    });
+
+    // Registration confirmed for the existing id → create skipped, ops + invite
+    // proceed against that SAME circle id.
+    expect(mockEnsure).toHaveBeenCalledTimes(1);
+    expect(mockCreate).not.toHaveBeenCalled();
+    expect(mockSave).toHaveBeenCalledTimes(1);
+    const [savedId] = mockSave.mock.calls[0] as [string];
+    expect(savedId).toBe('vRwUnebFHAn4M3HrxW0Bv5G8');
+    expect(mockMint).toHaveBeenCalledTimes(1);
+    const flat = JSON.stringify(tree.toJSON());
+    expect(flat).toContain('https://thedunbar.app/circle-invite/tok');
   });
 
   it('should still surface the local link when the relay is DORMANT (pre-launch)', async () => {

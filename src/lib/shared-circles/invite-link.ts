@@ -20,6 +20,7 @@
  * `db-merge.ts` / `sync-devices.ts`.
  */
 
+import { getSetting, setSetting } from '@/data/repository';
 import {
   createSharedCircle,
   getSharedCircle,
@@ -58,6 +59,19 @@ export const CIRCLE_INVITE_PATH_PREFIX = 'circle-invite';
  */
 export const sharedCircleMapKey = (localCircleKey: string): string =>
   `shared_circle_for:${localCircleKey}`;
+
+/**
+ * Settings key marking that a shared circle has been durably REGISTERED on the
+ * relay — its `create` returned 2xx (or 409 `circle_exists`), so the relay has
+ * the `circles` row AND the owner's `circle_members` row that `/ops` + `/invite`
+ * verify signatures against. This is DISTINCT from the circle existing locally:
+ * a {@link sharedCircleMapKey} mapping alone is NOT proof the relay knows the
+ * circle (an earlier create may have died at the network before persisting).
+ * Treating the local mapping as "registered" is exactly what let the Share flow
+ * skip `create` and then 401 on every subsequent `/ops` and `/invite` call.
+ */
+export const sharedCircleRelayRegisteredKey = (sharedCircleId: string): string =>
+  `shared_circle_relay_registered:${sharedCircleId}`;
 
 /** How long a circle-invite link stays valid (~30 days — a single-use join link). */
 export const CIRCLE_INVITE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -179,7 +193,78 @@ export async function createOwnedSharedCircle(
     { circleId, name, publicKey, createdAt: new Date(now).toISOString() },
     signerFor(identity),
   );
+  // Record the durable relay registration so later shares can fast-path past
+  // (re)registration — and so we DON'T mistake "local circle exists" for
+  // "relay knows this circle" (the bug that skipped create and 401'd ops/invite).
+  if (relayPersisted) {
+    await setSetting(sharedCircleRelayRegisteredKey(circleId), String(now));
+  }
   return { circleId, name, relayPersisted };
+}
+
+/**
+ * OWNER: make sure a locally-known shared circle is REGISTERED on the relay
+ * (circle row + owner member with the owner's ed25519 public key) BEFORE any
+ * signature-verified `/ops` or `/invite` call. Idempotent + self-healing:
+ *
+ *  - If we've already recorded a successful registration
+ *    ({@link sharedCircleRelayRegisteredKey}) it returns `true` with no network
+ *    round-trip.
+ *  - Otherwise it (re)runs the relay `createCircle`. That is safe both for a
+ *    circleId the relay has NEVER seen (it INSERTs the circle + owner member)
+ *    AND for one it already has (the relay answers 409 `circle_exists`, which
+ *    {@link createCircle} treats as registered). This heals the stale case where
+ *    a local mapping exists but the original create never persisted (e.g. it died
+ *    at TLS). On success it records the marker so later shares fast-path.
+ *
+ * Returns `false` when the circle/identity is unknown, the caller is not the
+ * owner, or the relay create genuinely failed (dormant / offline / rejected) —
+ * the Share flow then gates to its "couldn't create" state instead of storming
+ * the relay with `/ops` posts that would all 401.
+ */
+export async function ensureOwnedCircleRegistered(
+  sharedCircleId: string,
+  displayName: string,
+  now: number = Date.now(),
+): Promise<boolean> {
+  const already = await getSetting(sharedCircleRelayRegisteredKey(sharedCircleId));
+  if (already) return true;
+
+  const circle = await getSharedCircle(sharedCircleId);
+  if (!circle) return false;
+  // Only the owner holds the identity the relay registers as the circle owner;
+  // a member device can neither create the circle nor register the owner key.
+  if (circle.myRole !== 'owner') return false;
+  const identity = await getOrCreateParticipantIdentity();
+  if (!identity) return false;
+  const publicKey = toBase64(identity.publicKey);
+
+  const registered = await createCircle(
+    {
+      circleId: sharedCircleId,
+      name: circle.name,
+      publicKey,
+      // Sign over the circle's stored creation time (ISO-8601 STRING, per the
+      // BACKEND.md contract) so re-registration is deterministic.
+      createdAt: new Date(circle.createdAt).toISOString(),
+    },
+    signerFor(identity),
+  );
+  if (registered) {
+    // Re-assert the local owner-member row so a re-materialized/edge local state
+    // still carries the owner's pubkey for member reads, then mark registered.
+    await upsertSharedCircleMember({
+      sharedCircleId,
+      participantId: identity.participantId,
+      displayName,
+      publicKey,
+      role: 'owner',
+      status: 'active',
+      joinedAt: circle.createdAt,
+    });
+    await setSetting(sharedCircleRelayRegisteredKey(sharedCircleId), String(now));
+  }
+  return registered;
 }
 
 /**

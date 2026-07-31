@@ -150,6 +150,39 @@ describe('createCircle', () => {
     expect(init.headers['X-Circle-Signature']).toBeUndefined();
   });
 
+  it('should treat a 409 circle_exists as registered (idempotent re-create)', async () => {
+    // The relay already has this circle (a prior registration, possibly from
+    // another device). For "is it registered?" that is a YES, so re-running
+    // create is idempotent and self-healing rather than a failure.
+    mockFetch.mockResolvedValue({
+      ok: false,
+      status: 409,
+      json: async () => ({ error: 'circle_exists' }),
+    } as unknown as Response);
+
+    const ok = await createCircle(
+      { circleId: 'c1', name: 'Book Club', publicKey: 'OWNERPUB', createdAt: '2021-01-01T00:00:00.000Z' },
+      recordingSigner('p-owner'),
+    );
+
+    expect(ok).toBe(true);
+  });
+
+  it('should return false on a genuine rejection (e.g. 401 bad signature)', async () => {
+    mockFetch.mockResolvedValue({
+      ok: false,
+      status: 401,
+      json: async () => ({ error: 'bad_signature' }),
+    } as unknown as Response);
+
+    const ok = await createCircle(
+      { circleId: 'c1', name: 'Book Club', publicKey: 'OWNERPUB', createdAt: '2021-01-01T00:00:00.000Z' },
+      recordingSigner('p-owner'),
+    );
+
+    expect(ok).toBe(false);
+  });
+
   it('should return false and NOT call fetch when dormant', async () => {
     mockIsConfigured.mockReturnValue(false);
 

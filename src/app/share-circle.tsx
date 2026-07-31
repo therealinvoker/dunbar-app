@@ -29,6 +29,7 @@ import {
   buildCircleInviteMessage,
   circleInviteSubject,
   createOwnedSharedCircle,
+  ensureOwnedCircleRegistered,
   mintCircleInvite,
   sharedCircleMapKey,
 } from '@/lib/shared-circles/invite-link';
@@ -238,19 +239,35 @@ export function ShareCircleView({
     // (pre-launch) we intentionally still surface the local link with a hint.
     const relayConfigured = isSharedCircleRelayConfigured();
 
-    // Reuse the already-shared circle when managing; otherwise create one. An
-    // existing circle is assumed already registered on the relay (its first
-    // share persisted it, or the mint below will surface the failure).
+    // Reuse the already-shared circle when managing; otherwise create one.
     let targetId = existingId;
-    let circleRelayPersisted = true;
+    let circleRelayPersisted: boolean;
     if (!targetId) {
       const created = await createOwnedSharedCircle(label, userName || 'You', now);
       targetId = created?.circleId ?? null;
       circleRelayPersisted = created?.relayPersisted ?? false;
       if (targetId && circleKey) await setSetting(sharedCircleMapKey(circleKey), targetId);
+    } else {
+      // An existing local mapping is NOT proof the relay knows this circle: an
+      // earlier share may have created it locally but died before the relay
+      // `create` persisted (e.g. at TLS), leaving no owner-member row. So
+      // (re)register it on the relay — idempotent, and a no-op round-trip once
+      // confirmed — BEFORE any ops/invite, which would otherwise all 401.
+      circleRelayPersisted = await ensureOwnedCircleRegistered(targetId, userName || 'You', now);
     }
     if (!targetId) {
       setPhase('compose');
+      return;
+    }
+
+    // With the relay live, if the circle isn't registered we CANNOT contribute
+    // ops or mint an invite — every call would 401. Abort BEFORE the contribution
+    // loop so we neither hammer the relay with doomed /ops posts (the retry
+    // storm) nor hand out a dead link. When the relay is dormant (pre-launch) we
+    // skip this and still persist everything locally as before.
+    if (relayConfigured && !circleRelayPersisted) {
+      setInviteUrl(null);
+      setPhase('error');
       return;
     }
 
