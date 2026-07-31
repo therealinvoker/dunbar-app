@@ -1317,11 +1317,11 @@ export default function Circles() {
         </View>
       </GestureDetector>
 
-      {/* Active circle's cadence + Message-all, lifted out of the pager so it
-          stays put while pages slide and sits directly above the search field.
-          Driven by the active page (`activeKey`) so it stays a single row, never
-          duplicated per pager page. Hidden on the intake ("New and Updated")
-          page — an inbox has no reach-out rhythm or Message-all. */}
+      {/* Active circle's cadence (left) + "↗ Share" and "+ Circle" (right),
+          lifted out of the pager so it stays put while pages slide and sits
+          directly above the search field. Driven by the active page (`activeKey`)
+          so it stays a single row, never duplicated per pager page. Hidden on the
+          intake ("New and Updated") page — an inbox has no reach-out rhythm. */}
       {!isIntakeActive ? (
         <View style={styles.pageHeader}>
           <Pressable
@@ -1343,18 +1343,6 @@ export default function Circles() {
               <Muted style={styles.pageCadence}>No Rhythm</Muted>
             )}
           </Pressable>
-          {(counts[activeKey] ?? 0) > 0 ? (
-            <Pressable
-              onPress={() =>
-                router.push({ pathname: '/message-circle', params: { circle: activeKey } })
-              }
-              hitSlop={8}
-              accessibilityRole="button"
-              accessibilityLabel={`Message everyone in ${activeLabel}`}
-              style={styles.messageAllBtn}>
-              <Text style={styles.messageAllText}>Message all</Text>
-            </Pressable>
-          ) : null}
           {shareActiveCircle ? (
             <Pressable
               onPress={shareActiveCircle}
@@ -1365,21 +1353,30 @@ export default function Circles() {
               <Text style={styles.messageAllText}>↗ Share</Text>
             </Pressable>
           ) : null}
+          <AddChip
+            label="+ Circle"
+            styles={styles}
+            accessibilityLabel="New circle"
+            onPress={() => {
+              Keyboard.dismiss();
+              router.push('/new-circle');
+            }}
+          />
         </View>
       ) : null}
-      {/* The intake ("New Friends") page hides both the cadence/Message-all row
-          AND the search/add row, so its list would otherwise hug the title. Add
+      {/* The intake ("New Friends") page hides both the cadence/Share row
+          AND the sort/add row, so its list would otherwise hug the title. Add
           back a little breathing room between the header and the first card —
           only on the intake page (the other pages get their gap from the search
           row's marginBottom). */}
       {isIntakeActive ? <View style={styles.intakeHeaderGap} /> : null}
 
-      {/* Within-circle sort control (A–Z / Last contacted) + the "+ Friend" /
-          "+ Circle" add chips. Applies to the cards in every circle list; hidden
-          on the intake inbox. Tapping the active sort field flips its direction
-          (arrow shows which way); tapping the other switches to it. People search
-          now lives in the global top-right search icon → `/search` overlay, so it
-          no longer sits here. */}
+      {/* Within-circle sort control (A–Z / Last contacted) + the "Message all"
+          action and "+ Friend" add chip. Applies to the cards in every circle
+          list; hidden on the intake inbox. Tapping the active sort field flips its
+          direction (arrow shows which way); tapping the other switches to it.
+          People search now lives in the global top-right search icon → `/search`
+          overlay, so it no longer sits here. */}
       {!isIntakeActive ? (
         <View style={styles.sortRow}>
           <View style={styles.sortRowLeft}>
@@ -1402,6 +1399,18 @@ export default function Circles() {
             />
           </View>
           <View style={styles.sortRowRight}>
+            {(counts[activeKey] ?? 0) > 0 ? (
+              <Pressable
+                onPress={() =>
+                  router.push({ pathname: '/message-circle', params: { circle: activeKey } })
+                }
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel={`Message everyone in ${activeLabel}`}
+                style={styles.messageAllBtn}>
+                <Text style={styles.messageAllText}>Message all</Text>
+              </Pressable>
+            ) : null}
             <AddChip
               label="+ Friend"
               styles={styles}
@@ -1409,15 +1418,6 @@ export default function Circles() {
               onPress={() => {
                 Keyboard.dismiss();
                 router.push('/new-contact');
-              }}
-            />
-            <AddChip
-              label="+ Circle"
-              styles={styles}
-              accessibilityLabel="New circle"
-              onPress={() => {
-                Keyboard.dismiss();
-                router.push('/new-circle');
               }}
             />
           </View>
@@ -2488,7 +2488,10 @@ const makeStyles = (c: Palette) =>
       flexDirection: 'row',
       alignItems: 'center',
       gap: 8,
-      paddingHorizontal: Spacing.xl,
+      // Match the sort row's `Spacing.md` inset so the top row's right-side
+      // "+ Circle" pill lines up vertically with the lower row's "+ Friend"
+      // pill, and the cadence label lines up with the "Sort" label on the left.
+      paddingHorizontal: Spacing.md,
       paddingBottom: Spacing.md,
     },
     // Header→first-card breathing room on the intake ("New Friends") page, which
@@ -2498,13 +2501,10 @@ const makeStyles = (c: Palette) =>
     },
     pageCadenceBtn: {
       flex: 1,
-      // Match the "Message all" button's vertical padding so this always-present
-      // cadence label defines a STABLE row height whether or not "Message all"
-      // renders. Without it, an empty circle (no "Message all") collapses the row
-      // to the bare label height and the cadence + search block shifts up. The
-      // label's line height (18) + 2×6 padding = 30 ≥ the "Message all" button, so
-      // the row is identically 30px tall in both states (centred by the row's
-      // alignItems).
+      // `flex: 1` right-aligns whatever follows (↗ Share + the always-present
+      // "+ Circle" pill) via the row's `gap: 8`. The matching vertical padding
+      // keeps this always-present cadence label the same height as the "+ Circle"
+      // pill, so the row height stays stable regardless of the circle's state.
       paddingVertical: 6,
     },
     pageCadenceRow: {
@@ -2544,8 +2544,8 @@ const makeStyles = (c: Palette) =>
       gap: 8,
       flexShrink: 1,
     },
-    // Right cluster: the "+ Friend" / "+ Circle" add chips, pinned to the row's
-    // right end via the row's `space-between`.
+    // Right cluster: the "Message all" action + the "+ Friend" add chip, pinned
+    // to the row's right end via the row's `space-between`.
     sortRowRight: {
       flexDirection: 'row',
       alignItems: 'center',
