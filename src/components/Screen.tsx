@@ -8,6 +8,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { useInsideSidePanel } from '@/components/SidePanel/context';
 import { type Palette, Spacing } from '@/constants/theme';
 import { useThemedStyles } from '@/hooks/use-theme';
 import { desktopRailInset } from '@/lib/desktop-shell';
@@ -37,6 +38,11 @@ export function Screen({
 }: Props) {
   const styles = useThemedStyles(makeStyles);
   const insets = useSafeAreaInsets();
+  // A Screen rendered inside a web SidePanel drawer must NOT reserve the rail
+  // inset: the drawer sits on the right, clear of the left nav rail, so the
+  // inset would only strand its content in a narrow right strip (see
+  // SidePanel/context). Outside a drawer this is false and the inset applies.
+  const insideSidePanel = useInsideSidePanel();
   const padTop = insets.top + Spacing.lg;
   // Tab bar sits in document flow under the screen; only need normal content padding.
   // `tabBarPadding` is kept for call-site compatibility (was for the old floating bar).
@@ -46,7 +52,7 @@ export function Screen({
   // rail overlaid on its LEFT edge, so inset content past the rail (rail width + the normal gutter)
   // to keep every screen's header/content visible and clickable. 0 on native/standalone web (no-op).
   // Applied LAST in each style array so it wins over any caller `contentStyle` paddingLeft.
-  const railInset = desktopRailInset();
+  const railInset = insideSidePanel ? 0 : desktopRailInset();
   const railInsetStyle: ViewStyle | null = railInset
     ? { paddingLeft: railInset + Spacing.xl }
     : null;
