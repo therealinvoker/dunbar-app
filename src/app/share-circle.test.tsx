@@ -53,6 +53,14 @@ jest.mock('@/hooks/use-email-composer', () => ({
   useEmailComposer: () => ({ composeEmail: mockComposeEmail, picker: null }),
 }));
 
+// Web/desktop text hand-off: expo-sms is native-only, so the invite text opens
+// Messages through the app's `sms:` deep link (`openText`). Stub it so tests can
+// assert the TEXT-first behavior on web without touching Linking.
+const mockOpenText = jest.fn();
+jest.mock('@/lib/text-client', () => ({
+  openText: (...a: unknown[]) => mockOpenText(...a),
+}));
+
 // The invitee picker — capture props so tests can drive its onSelect without
 // rendering the full searchable list.
 const mockPeoplePicker = jest.fn();
@@ -181,6 +189,7 @@ beforeEach(() => {
   mockSmsAvailable.mockReset().mockResolvedValue(true);
   mockSendSMS.mockReset().mockResolvedValue({ result: 'sent' });
   mockComposeEmail.mockReset().mockResolvedValue({ outcome: 'sent', client: 'apple' });
+  mockOpenText.mockReset().mockResolvedValue(true);
   mockPeoplePicker.mockClear();
   mockListContributions.mockReset().mockResolvedValue([]);
   mockGetIdentity.mockReset().mockResolvedValue({ participantId: 'me-pid' });
@@ -295,6 +304,60 @@ describe('ShareCircle', () => {
     expect(body).toContain('https://thedunbar.app/circle-invite/tok');
     // A text hand-off means we don't ALSO email.
     expect(mockComposeEmail).not.toHaveBeenCalled();
+  });
+
+  it('should TEXT (Messages deep link) a phone+email contact on web/desktop, not email', async () => {
+    const originalOS = Platform.OS;
+    Platform.OS = 'web';
+    try {
+      const tree = await render();
+
+      // A contact with BOTH phone and email must get a TEXT, not an email:
+      // expo-sms is unavailable on web, so we hand off to Messages via openText.
+      const onSelect = lastPickerProps().onSelect as (p: unknown) => void;
+      await act(async () => {
+        onSelect({ id: 'p1', name: 'Sam Rivera', phone: '+1 555 111 2222', email: 'sam@example.com' });
+      });
+      await act(async () => {
+        byA11yLabel(tree, 'Create and share circle').props.onPress();
+        await flush();
+      });
+
+      const [channel, phone, body] = mockOpenText.mock.calls[0] as [string, string, string];
+      expect(mockOpenText).toHaveBeenCalledTimes(1);
+      expect(channel).toBe('messages');
+      expect(phone).toBe('+1 555 111 2222');
+      expect(body).toContain('https://thedunbar.app/circle-invite/tok');
+      // Text-first: neither the native SMS composer nor email is used.
+      expect(mockSendSMS).not.toHaveBeenCalled();
+      expect(mockComposeEmail).not.toHaveBeenCalled();
+    } finally {
+      Platform.OS = originalOS;
+    }
+  });
+
+  it('should EMAIL a phone+email contact on web/desktop only when the text hand-off fails', async () => {
+    const originalOS = Platform.OS;
+    Platform.OS = 'web';
+    mockOpenText.mockResolvedValue(false);
+    try {
+      const tree = await render();
+
+      const onSelect = lastPickerProps().onSelect as (p: unknown) => void;
+      await act(async () => {
+        onSelect({ id: 'p1', name: 'Sam Rivera', phone: '+1 555 111 2222', email: 'sam@example.com' });
+      });
+      await act(async () => {
+        byA11yLabel(tree, 'Create and share circle').props.onPress();
+        await flush();
+      });
+
+      // Text was attempted first; only its failure falls through to email.
+      expect(mockOpenText).toHaveBeenCalledTimes(1);
+      expect(mockComposeEmail).toHaveBeenCalledTimes(1);
+    } finally {
+      Platform.OS = originalOS;
+    }
   });
 
   it('should EMAIL the chosen contact when they have no phone', async () => {

@@ -34,6 +34,7 @@ import {
   mintCircleInvite,
   sharedCircleMapKey,
 } from '@/lib/shared-circles/invite-link';
+import { openText } from '@/lib/text-client';
 
 type Phase = 'compose' | 'sharing' | 'shared';
 
@@ -200,19 +201,30 @@ export function ShareCircleView({
   };
 
   // Deliver the invite link to the chosen contact via the same messaging/email
-  // reach-out the rest of the app uses: text first (if they have a phone),
-  // otherwise email. Returns the invitee's name on a successful hand-off, else
-  // null (the caller then falls back to the share sheet / copy link). Never
-  // throws.
+  // reach-out the rest of the app uses: TEXT first (if they have a phone),
+  // EMAIL only as a fallback. Returns the invitee's name on a successful
+  // hand-off, else null (the caller then falls back to the share sheet / copy
+  // link). Never throws.
   const deliverInvite = async (person: Person, url: string): Promise<string | null> => {
     const message = buildCircleInviteMessage(label, url);
     if (person.phone) {
-      const available = await SMS.isAvailableAsync().catch(() => false);
-      if (available) {
+      // NATIVE with the SMS composer available → use it. `expo-sms` is
+      // native-only, so `isAvailableAsync()` is false on web/desktop (Expo Web
+      // in Electron) — DON'T let that skip the text path and wrongly email a
+      // contact who has a phone. On web/desktop we hand off to Messages through
+      // the app's existing `sms:` deep link (`openText('messages', …)`, the same
+      // helper the reach-out flow uses), prefilled with the invite body. A
+      // successful launch counts as a text hand-off.
+      const smsComposerAvailable =
+        Platform.OS !== 'web' && (await SMS.isAvailableAsync().catch(() => false));
+      if (smsComposerAvailable) {
         const { result } = await SMS.sendSMSAsync([person.phone], message).catch(() => ({
           result: 'error' as const,
         }));
         if (result !== 'error') return person.name;
+      } else {
+        const texted = await openText('messages', person.phone, message).catch(() => false);
+        if (texted) return person.name;
       }
     }
     if (person.email) {
