@@ -27,6 +27,18 @@ jest.mock('expo-router', () => ({ useRouter: () => ({ push: mockPush }) }));
 const mockPeopleList: Person[] = [];
 jest.mock('@/hooks/use-dunbar-data', () => ({ usePeople: () => mockPeopleList }));
 
+// Drag-to-merge reuses the SAME shared merge path as the Clean-up-contacts
+// screen (`mergePeopleWithUndo`). Capture the call so we can assert the dragged
+// + target ids are handed to the real repository routine; keep every other
+// export real so the theme hook's no-db path still resolves.
+const mockMergePeopleWithUndo = jest.fn((..._args: unknown[]) =>
+  Promise.resolve({ survivorId: 'j1', undo: {} as unknown }),
+);
+jest.mock('@/data/repository', () => ({
+  ...jest.requireActual('@/data/repository'),
+  mergePeopleWithUndo: (...args: unknown[]) => mockMergePeopleWithUndo(...args),
+}));
+
 // The message-search state machine is unit-tested on its own; here we mock it so
 // the combined desktop dropdown can be driven deterministically (and so we can
 // assert it is NEVER referenced on native).
@@ -99,11 +111,30 @@ const searchInput = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
     (n) => n.props.accessibilityLabel === 'Search your people' && typeof n.props.onChangeText === 'function',
   )[0];
 
+// The draggable friend-result wrappers are the DOM <div>s carrying `draggable`.
+const dragRows = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
+  tree.root.findAll((n) => n.type === 'div' && n.props.draggable === true);
+
+// A minimal HTML5 DataTransfer stand-in: onDragStart writes the dragged id,
+// onDrop reads it back — the same channel the real drag uses.
+const makeDataTransfer = () => {
+  const store: Record<string, string> = {};
+  return {
+    effectAllowed: '',
+    dropEffect: '',
+    setData: (key: string, value: string) => {
+      store[key] = value;
+    },
+    getData: (key: string) => store[key] ?? '',
+  };
+};
+
 beforeEach(() => {
   mockPeopleList.length = 0;
   mockPush.mockClear();
   mockMessageState = makeMessageState();
   mockUseMessageSearch.mockClear();
+  mockMergePeopleWithUndo.mockClear();
 });
 
 describe('GlobalSearch (native)', () => {
@@ -265,6 +296,49 @@ describe('GlobalSearch (web)', () => {
     const input = searchInput(tree);
 
     expect(input.props.value).toBe('');
+  });
+
+  it('should make friend result rows draggable so they can be merged together', () => {
+    mockPeopleList.push(person({ id: 'j1', name: 'Joel Hansen' }));
+    mockPeopleList.push(person({ id: 'j2', name: 'Joel Hansen' }));
+    const tree = render();
+
+    act(() => searchInput(tree).props.onChangeText('joel'));
+
+    const rows = dragRows(tree);
+
+    expect(rows).toHaveLength(2);
+    expect(typeof rows[0].props.onDragStart).toBe('function');
+    expect(typeof rows[0].props.onDrop).toBe('function');
+  });
+
+  it('should merge the dragged contact into the drop target via the shared merge path', () => {
+    mockPeopleList.push(person({ id: 'j1', name: 'Joel Hansen' }));
+    mockPeopleList.push(person({ id: 'j2', name: 'Joel Hansen' }));
+    const tree = render();
+
+    act(() => searchInput(tree).props.onChangeText('joel'));
+    const dt = makeDataTransfer();
+    act(() => dragRows(tree)[0].props.onDragStart({ dataTransfer: dt, preventDefault() {} }));
+    act(() => dragRows(tree)[1].props.onDrop({ dataTransfer: dt, preventDefault() {} }));
+
+    const ids = mockMergePeopleWithUndo.mock.calls[0]?.[0] as string[];
+
+    expect(mockMergePeopleWithUndo).toHaveBeenCalledTimes(1);
+    expect([...ids].sort()).toEqual(['j1', 'j2']);
+  });
+
+  it('should be a no-op when a contact is dropped onto itself', () => {
+    mockPeopleList.push(person({ id: 'j1', name: 'Joel Hansen' }));
+    mockPeopleList.push(person({ id: 'j2', name: 'Joel Hansen' }));
+    const tree = render();
+
+    act(() => searchInput(tree).props.onChangeText('joel'));
+    const dt = makeDataTransfer();
+    act(() => dragRows(tree)[0].props.onDragStart({ dataTransfer: dt, preventDefault() {} }));
+    act(() => dragRows(tree)[0].props.onDrop({ dataTransfer: dt, preventDefault() {} }));
+
+    expect(mockMergePeopleWithUndo).not.toHaveBeenCalled();
   });
 
   it('should hide the search box while a SidePanel overlay is open, and restore it on close', () => {

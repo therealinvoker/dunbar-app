@@ -18,10 +18,12 @@ import { Avatar } from '@/components/Avatar';
 import { useAnyOverlayOpen } from '@/components/SidePanel/overlay-registry';
 import { Muted, Title } from '@/components/Text';
 import { type Palette, Radius } from '@/constants/theme';
+import { mergePeopleWithUndo } from '@/data/repository';
 import type { Person } from '@/data/types';
 import { usePeople } from '@/hooks/use-dunbar-data';
 import { useMessageSearch } from '@/hooks/use-message-search';
 import { useDisplayName } from '@/hooks/use-name-order';
+import { showSuccessToast } from '@/hooks/use-success-toast';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { type MessageHit, splitSnippetTerms, tokenizeQuery } from '@/lib/messages-bridge';
 import { personMatchesQuery } from '@/utils/person-search';
@@ -120,6 +122,12 @@ function WebGlobalSearch({ styles, top }: { styles: Styles; top: number }) {
   const [query, setQuery] = useState('');
   const [focused, setFocused] = useState(false);
 
+  // Drag-to-merge (desktop-web): the friend result currently being dragged and
+  // the friend result it's hovering over. `dropTargetId` drives the highlight on
+  // the row the dragged contact would merge INTO.
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [dropTargetId, setDropTargetId] = useState<string | null>(null);
+
   const q = query.trim().toLowerCase();
   const open = q.length > 0;
 
@@ -153,6 +161,29 @@ function WebGlobalSearch({ styles, top }: { styles: Styles; top: number }) {
     },
     [router],
   );
+
+  // Merge one dragged friend result INTO another, reusing the EXACT shared merge
+  // path the "Clean up contacts" screen (`duplicates.tsx`) uses —
+  // `mergePeopleWithUndo` — so history, circle and fields are preserved
+  // identically and the survivor is chosen by the same repository rank rule
+  // (never forced by drop order). The version bump inside the merge refreshes the
+  // reactive `usePeople()` list, so the absorbed contact drops out of the results
+  // on its own. A no-op guard skips a contact dropped onto itself.
+  const mergeFriends = useCallback(
+    async (sourceId: string, targetId: string) => {
+      if (!sourceId || sourceId === targetId) return;
+      const result = await mergePeopleWithUndo([targetId, sourceId]);
+      if (!result) return;
+      const survivor = peopleById.get(result.survivorId);
+      showSuccessToast(survivor ? `Merged into ${displayName(survivor.name)}` : 'Contacts merged');
+    },
+    [peopleById, displayName],
+  );
+
+  const clearDrag = useCallback(() => {
+    setDraggingId(null);
+    setDropTargetId(null);
+  }, []);
 
   // Deep-link to the friend's card zeroed in on the clicked THREAD (chat id + message row + timestamp)
   // — the same route params the board's message hits used before this was folded into global search.
@@ -241,26 +272,69 @@ function WebGlobalSearch({ styles, top }: { styles: Styles; top: number }) {
           {hasFriends ? (
             <View accessibilityRole="menu" accessibilityLabel={FRIENDS_GROUP_LABEL}>
               <Muted style={styles.groupCaption}>{FRIENDS_GROUP_LABEL}</Muted>
-              {friendResults.map((p) => (
-                <Pressable
-                  key={p.id}
-                  onPress={() => onSelectFriend(p.id)}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Open ${p.name}`}
-                  style={styles.resultRow}>
-                  <Avatar id={p.id} initials={p.initials} photoUri={p.photoUri} size={34} />
-                  <View style={styles.resultText}>
-                    <Title style={styles.resultName} numberOfLines={1}>
-                      {displayName(p.name)}
-                    </Title>
-                    {p.email || p.phone ? (
-                      <Muted style={styles.resultMeta} numberOfLines={1}>
-                        {p.email || p.phone}
-                      </Muted>
-                    ) : null}
-                  </View>
-                </Pressable>
-              ))}
+              {friendResults.map((p) => {
+                const isDropTarget = dropTargetId === p.id && draggingId !== null && draggingId !== p.id;
+                return (
+                  // Web-only drag-to-merge wrapper: dragging one friend result onto
+                  // another merges them (drop target = the row we merge INTO). The
+                  // inner Pressable keeps its tap-to-open behavior; this presentational
+                  // <div> only carries the HTML5 drag affordance (same DnD mechanism as
+                  // the Circles board). The dragged contact's id rides in `dataTransfer`.
+                  <div
+                    key={p.id}
+                    draggable
+                    onDragStart={(e) => {
+                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.setData('text/plain', p.id);
+                      setDraggingId(p.id);
+                    }}
+                    onDragEnd={clearDrag}
+                    onDragOver={(e) => {
+                      // Only a DIFFERENT dragged row makes this a valid drop target;
+                      // preventDefault lets the drop fire, and dropEffect shows the cue.
+                      if (!draggingId || draggingId === p.id) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      if (dropTargetId !== p.id) setDropTargetId(p.id);
+                    }}
+                    onDragLeave={() => {
+                      setDropTargetId((cur) => (cur === p.id ? null : cur));
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      const sourceId = e.dataTransfer?.getData('text/plain') || draggingId || '';
+                      clearDrag();
+                      if (sourceId && sourceId !== p.id) void mergeFriends(sourceId, p.id);
+                    }}
+                    style={{
+                      borderRadius: Radius.md,
+                      opacity: draggingId === p.id ? 0.4 : 1,
+                      outline: isDropTarget ? `2px solid ${c.accent}` : '2px solid transparent',
+                      outlineOffset: -2,
+                      background: isDropTarget ? c.accentWash : 'transparent',
+                      transition: 'background 100ms ease-out',
+                      cursor: 'grab',
+                    }}>
+                    <Pressable
+                      onPress={() => onSelectFriend(p.id)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Open ${p.name}`}
+                      style={styles.resultRow}>
+                      <Avatar id={p.id} initials={p.initials} photoUri={p.photoUri} size={34} />
+                      <View style={styles.resultText}>
+                        <Title style={styles.resultName} numberOfLines={1}>
+                          {displayName(p.name)}
+                        </Title>
+                        {p.email || p.phone ? (
+                          <Muted style={styles.resultMeta} numberOfLines={1}>
+                            {p.email || p.phone}
+                          </Muted>
+                        ) : null}
+                      </View>
+                    </Pressable>
+                  </div>
+                );
+              })}
             </View>
           ) : null}
 
