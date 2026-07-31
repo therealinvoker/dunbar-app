@@ -16,7 +16,9 @@ import {
   BOARD_TITLE,
   CirclesBoard as CirclesBoardWeb,
   circleOptionsLabel,
+  dedupePooledContributions,
   groupHandleLabel,
+  pooledInitials,
   reachOutFrequencyLabel,
   SAMPLE_COLUMN_MIN_WIDTH,
   SERIF_TITLE_FONT_FAMILY,
@@ -36,6 +38,7 @@ import {
   YOU_SETUP_LABEL,
 } from './CirclesBoard.web';
 import { deleteCircle, renameCircle } from '@/data/repository';
+import type { PooledContribution } from '@/hooks/use-shared-circle-rosters';
 import type { CirclesBoardProps } from './types';
 
 // The header kebab's Rename / Delete actions call the REAL repository circle
@@ -2228,5 +2231,173 @@ describe('CirclesBoard kebab menu focus', () => {
     const rename = byAria(tree, 'Rename Inner')[0];
 
     expect(typeof rename.props.onMouseDown).toBe('function');
+  });
+});
+
+// A pooled contribution as returned by useSharedCircleRosters, for building
+// `sharedRosters` props. `mine` gates drag-out=withdraw (only your own).
+const makePooled = (
+  id: string,
+  name: string,
+  extra: Partial<PooledContribution> = {},
+): PooledContribution => ({
+  id,
+  localContribId: id.split(':').slice(2).join(':') || id,
+  name,
+  phone: null,
+  email: null,
+  note: null,
+  mine: true,
+  ...extra,
+});
+
+describe('dedupePooledContributions', () => {
+  it('should drop a pooled contribution already shown as a personal member (by local id)', () => {
+    const members = [makePerson('b', 'Alan Turing', 'close')];
+    const roster = [
+      makePooled('sc-1:me:b', 'Alan Turing', { localContribId: 'b' }),
+      makePooled('sc-1:me:vc1', 'Vera Rubin', { localContribId: 'vc1' }),
+    ];
+
+    const deduped = dedupePooledContributions(roster, members);
+
+    expect(deduped.map((r) => r.name)).toEqual(['Vera Rubin']);
+  });
+
+  it('should drop a peer contribution matching a member by name + phone (formatting-insensitive)', () => {
+    const members = [makePerson('b', 'Alan Turing', 'close', { phone: '+1 (555) 123-4567' })];
+    const roster = [
+      makePooled('sc-1:peer:z', 'Alan Turing', { localContribId: 'z', phone: '5551234567', mine: false }),
+    ];
+
+    const deduped = dedupePooledContributions(roster, members);
+
+    expect(deduped).toHaveLength(0);
+  });
+
+  it('should keep a pooled contribution that matches no personal member', () => {
+    const members = [makePerson('b', 'Alan Turing', 'close')];
+    const roster = [makePooled('sc-1:me:vc1', 'Vera Rubin', { localContribId: 'vc1' })];
+
+    const deduped = dedupePooledContributions(roster, members);
+
+    expect(deduped.map((r) => r.name)).toEqual(['Vera Rubin']);
+  });
+});
+
+describe('pooledInitials', () => {
+  it('should take the first letter of the first two tokens, uppercased', () => {
+    expect(pooledInitials('vera rubin')).toBe('VR');
+    expect(pooledInitials('  Grace  ')).toBe('G');
+  });
+});
+
+describe('CirclesBoard (web) — pooled shared-circle roster in the column', () => {
+  it('should render every live pooled contribution as a card in the shared column', () => {
+    const tree = renderWeb(
+      makeProps({
+        sharedByCircle: { close: { sharedCircleId: 'sc-1', withNames: [] } },
+        sharedRosters: { 'sc-1': [makePooled('sc-1:me:vc1', 'Vera Rubin', { localContribId: 'vc1' })] },
+      }),
+    );
+
+    const closeSection = byAria(tree, 'Close circle')[0];
+    const pooledCard = closeSection.findAll(
+      (n) => n.props?.['aria-label'] === 'Open shared contact Vera Rubin',
+    );
+
+    expect(pooledCard.length).toBeGreaterThan(0);
+  });
+
+  it('should de-dupe a pooled contribution that is already a personal member of the same column', () => {
+    // Alan (id 'b') is a personal member of `close` AND contributed to sc-1 → he
+    // must render ONCE (his personal card), never a second pooled card.
+    const tree = renderWeb(
+      makeProps({
+        sharedByCircle: { close: { sharedCircleId: 'sc-1', withNames: [] } },
+        sharedRosters: {
+          'sc-1': [
+            makePooled('sc-1:me:b', 'Alan Turing', { localContribId: 'b' }),
+            makePooled('sc-1:me:vc1', 'Vera Rubin', { localContribId: 'vc1' }),
+          ],
+        },
+      }),
+    );
+
+    const closeSection = byAria(tree, 'Close circle')[0];
+    const alanPersonal = closeSection.findAll((n) => n.props?.['aria-label'] === 'Open Alan Turing');
+    const alanPooled = closeSection.findAll(
+      (n) => n.props?.['aria-label'] === 'Open shared contact Alan Turing',
+    );
+    const veraPooled = closeSection.findAll(
+      (n) => n.props?.['aria-label'] === 'Open shared contact Vera Rubin',
+    );
+
+    expect(alanPersonal).toHaveLength(1);
+    expect(alanPooled).toHaveLength(0);
+    expect(veraPooled.length).toBeGreaterThan(0);
+  });
+
+  it('should WITHDRAW (not personal-move) when a pooled card is dragged OUT of the shared column', () => {
+    const onMove = jest.fn();
+    const onWithdrawFromShared = jest.fn();
+    const tree = renderWeb(
+      makeProps({
+        onMove,
+        onWithdrawFromShared,
+        sharedByCircle: { close: { sharedCircleId: 'sc-1', withNames: [] } },
+        sharedRosters: { 'sc-1': [makePooled('sc-1:me:vc1', 'Vera Rubin', { localContribId: 'vc1' })] },
+      }),
+    );
+
+    const pooledCard = byAria(tree, 'Open shared contact Vera Rubin')[0];
+    const innerColumn = byAria(tree, 'Inner circle')[0];
+
+    act(() => {
+      pooledCard.props.onDragStart(fakeDragEvent());
+    });
+    act(() => {
+      innerColumn.props.onDrop(fakeDragEvent());
+    });
+
+    // Dragging a pooled card out withdraws its contribution — never a personal move.
+    expect(onWithdrawFromShared).toHaveBeenCalledWith('sc-1', 'vc1');
+    expect(onMove).not.toHaveBeenCalled();
+  });
+
+  it('should NOT make a peer’s pooled card draggable (you can only withdraw your own)', () => {
+    const tree = renderWeb(
+      makeProps({
+        sharedByCircle: { close: { sharedCircleId: 'sc-1', withNames: [] } },
+        sharedRosters: {
+          'sc-1': [makePooled('sc-1:peer:z', 'Grace Hopper', { localContribId: 'z', mine: false })],
+        },
+      }),
+    );
+
+    const pooledCard = byAria(tree, 'Open shared contact Grace Hopper')[0];
+
+    expect(pooledCard.props.draggable).toBe(false);
+  });
+});
+
+describe('CirclesBoard (web) — themed background (rail-transparency regression)', () => {
+  it('should paint the THEMED background on the board root so the circle view obeys the theme (dark in dark mode)', () => {
+    // The Option-B rail spike had set the root to `transparent`, which exposed a
+    // white layer behind the webview in dark mode. The board must paint `c.bg` —
+    // the rail's backdrop-filter still samples those pixels for its see-through.
+    const treeDark = renderWeb(makeProps({ isDark: true, colors: BrightDarkColors as Palette }));
+    const treeLight = renderWeb(makeProps({ isDark: false, colors: BrightColors as Palette }));
+
+    const rootDark = treeDark.root.findAll(
+      (n) => n.props?.['data-testid'] === CIRCLES_BOARD_TESTID,
+    )[0];
+    const rootLight = treeLight.root.findAll(
+      (n) => n.props?.['data-testid'] === CIRCLES_BOARD_TESTID,
+    )[0];
+
+    expect(rootDark.props.style.background).toBe((BrightDarkColors as Palette).bg);
+    expect(rootDark.props.style.background).not.toBe('transparent');
+    expect(rootLight.props.style.background).toBe((BrightColors as Palette).bg);
   });
 });

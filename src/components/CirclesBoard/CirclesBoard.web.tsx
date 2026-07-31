@@ -14,6 +14,7 @@ import { Fonts } from '@/constants/theme';
 import type { CircleKey } from '@/constants/theme';
 import { deleteCircle, renameCircle } from '@/data/repository';
 import type { Person } from '@/data/types';
+import type { PooledContribution } from '@/hooks/use-shared-circle-rosters';
 import { resolveStoredPhotoUri } from '@/lib/avatar-path';
 import {
   COLUMN_GROUPS_STORAGE_KEY,
@@ -178,7 +179,75 @@ const SAMPLE_PERSON = { name: 'Alex Rivera', initials: 'AR', meta: 'Sample conta
  *  (which can't read `dataTransfer` payload during `dragover`) still knows the source.
  *  `sample` marks the illustrative empty-board card so its drop settles visually
  *  only (never a repository move). */
-type DragInfo = { id: string; from: CircleKey; name: string; index: number; sample?: boolean };
+type DragInfo = {
+  id: string;
+  from: CircleKey;
+  name: string;
+  index: number;
+  sample?: boolean;
+  /**
+   * Set when the dragged card is a POOLED shared-circle contribution (not a
+   * personal-circle member). Its drop is a WITHDRAW from that pool (drag-out),
+   * never a personal-circle move — see `handleDrop`.
+   */
+  pooled?: { sharedCircleId: string; localContribId: string };
+};
+
+/**
+ * PURE: initials for a pooled contact that is NOT a local `Person` (so has no
+ * precomputed `initials`). Mirrors the app's initials convention — first letter
+ * of the first two whitespace-separated tokens, uppercased.
+ */
+export function pooledInitials(name: string): string {
+  return name
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((t) => t[0]?.toUpperCase() ?? '')
+    .join('');
+}
+
+/**
+ * PURE: a light contact match key for de-dupe — the lowercased name plus the
+ * last 10 phone digits or the lowercased email. Formatting differences in the
+ * phone (spaces, +1, dashes) collapse to the same key.
+ */
+function contactMatchKeys(name: string, phone: string | null, email: string | null): string[] {
+  const n = name.trim().toLowerCase();
+  const keys: string[] = [];
+  if (phone) {
+    const digits = phone.replace(/\D/g, '');
+    if (digits) keys.push(`${n}|p:${digits.slice(-10)}`);
+  }
+  if (email) {
+    const e = email.trim().toLowerCase();
+    if (e) keys.push(`${n}|e:${e}`);
+  }
+  return keys;
+}
+
+/**
+ * PURE: drop pooled contributions that are ALREADY shown as a personal-circle
+ * card in the same column, so a person is never double-rendered. A pooled row
+ * matches a member when its contributor local id equals the member's `Person`
+ * id (the local user's own contributions carry that), or by name + phone/email
+ * fallback (covers peers' contributions of someone you also keep locally).
+ */
+export function dedupePooledContributions(
+  roster: readonly PooledContribution[],
+  members: readonly Person[],
+): PooledContribution[] {
+  if (roster.length === 0) return [];
+  const memberIds = new Set(members.map((m) => m.id));
+  const memberContact = new Set(
+    members.flatMap((m) => contactMatchKeys(m.name, m.phone ?? null, m.email ?? null)),
+  );
+  return roster.filter((r) => {
+    if (memberIds.has(r.localContribId)) return false;
+    return !contactMatchKeys(r.name, r.phone, r.email).some((k) => memberContact.has(k));
+  });
+}
 
 /** The open action menu (from the kebab button OR a right-click), anchored at (x, y). */
 type MenuState = { person: Person; from: CircleKey; index: number; x: number; y: number };
@@ -228,6 +297,8 @@ export function CirclesBoard({
   onMessageCircle,
   onShare,
   sharedByCircle,
+  sharedRosters,
+  onWithdrawFromShared,
   onOpenSharedCircle,
   onNewContact,
   onNewCircle,
@@ -673,6 +744,21 @@ export function CirclesBoard({
       setDragFrom(null);
       setOverKey(null);
       if (!d) return;
+      // A POOLED shared-circle card dragged OUT of its shared column WITHDRAWS
+      // that contribution (the card leaving the pool) — never a personal move and
+      // never a delete of any local person. Dropping back on the SAME column is a
+      // no-op. Only the local user's OWN pooled cards are draggable, so this only
+      // ever withdraws a contribution this device owns.
+      if (d.pooled) {
+        if (targetKey !== d.from) {
+          void Promise.resolve(
+            onWithdrawFromShared?.(d.pooled.sharedCircleId, d.pooled.localContribId),
+          ).then(undefined, (err: unknown) => {
+            console.error('Failed to withdraw contact from a shared circle', err);
+          });
+        }
+        return;
+      }
       // The illustrative SAMPLE card is NON-PERSISTENT: a valid drop just settles
       // it into the target column visually (local state) — it is never written to
       // the DB, never becomes a real person, and is never counted. Same drop rules
@@ -688,7 +774,7 @@ export function CirclesBoard({
         commitMove(d.id, d.from, d.name, targetKey, d.index);
       }
     },
-    [canDrop, commitMove],
+    [canDrop, commitMove, onWithdrawFromShared],
   );
 
   // Start dragging the SAMPLE card: stop the auto-glide, then reuse the exact
@@ -865,15 +951,17 @@ export function CirclesBoard({
         width: '100%',
         height: '100%',
         boxSizing: 'border-box',
-        // OPTION-B TRANSPARENCY SPIKE (reversible, desktop/web-only — this is the .web board variant;
-        // the native sibling CirclesBoard.tsx returns null, so mobile is unaffected). The board root
-        // no longer paints an opaque `c.bg` wash: it's transparent so, when embedded full-bleed in the
-        // Electron shell, the leftmost 188px of the board sits UNDER the translucent left rail and the
-        // rail's backdrop-filter (blur) can reveal the rings through it rather than a flat opaque tint.
-        // The page/window still supplies a base background behind the webview; column/card surfaces
-        // below keep their own fills, so ring/text legibility elsewhere is unchanged. To revert:
-        // restore `background: c.bg`.
-        background: 'transparent',
+        // OPTION-B RAIL TRANSPARENCY (desktop/web-only — this is the .web board variant; the native
+        // sibling CirclesBoard.tsx returns null, so mobile is unaffected). The board paints the THEMED
+        // background (`c.bg`) so the main circle view obeys the theme — dark in dark mode, light in
+        // light mode. This does NOT defeat the Electron left rail's see-through: the rail's
+        // backdrop-filter samples whatever pixels the board paints under it, so the columns/cards
+        // scrolling beneath the frosted rail still show through — now over a correct themed backdrop
+        // instead of a white/vibrancy one. (An earlier spike set this to `transparent`, which exposed
+        // a white layer behind the webview in dark mode; restoring `c.bg` is the fix.) The
+        // `desktopRailInset()` left padding on the header/controls/columns keeps their content clear of
+        // the rail; only the background extends under it.
+        background: c.bg,
         color: c.ink,
         fontFamily:
           '-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif',
@@ -1161,6 +1249,16 @@ export function CirclesBoard({
                 const tint = view?.tint ?? c.surfaceAlt;
                 const total = effectiveCounts[key] ?? 0;
                 const members = membersFor(key);
+                // When this column is a SHARED circle, also render its pooled
+                // roster (everyone's live contributions) as cards — de-duped
+                // against the personal members already shown here so a person
+                // contributed to their own column appears once, while one
+                // contributed to a DIFFERENT column shows in both. Empty / not
+                // shared → no pooled cards.
+                const columnShared = sharedByCircle?.[key];
+                const pooled = columnShared
+                  ? dedupePooledContributions(sharedRosters?.[columnShared.sharedCircleId] ?? [], members)
+                  : [];
                 const isOver = overKey === key;
                 const droppable = dragFrom ? canDrop(dragFrom, key) : false;
                 // Mirror the native header rule: the intake ("New Friends") inbox
@@ -1390,7 +1488,7 @@ export function CirclesBoard({
                         flexDirection: 'column',
                         gap: 10,
                       }}>
-                      {members.length === 0 ? (
+                      {members.length === 0 && pooled.length === 0 ? (
                         // Columns no longer filter on the search query, so an empty
                         // column always means a genuinely empty circle — the normal
                         // "drag a card here" prompt (never a query-driven "No matches").
@@ -1398,35 +1496,74 @@ export function CirclesBoard({
                           {`Drag a card here to move someone to ${label}.`}
                         </p>
                       ) : (
-                        members.map((person, index) => (
-                          <BoardCard
-                            key={person.id}
-                            person={person}
-                            circleKey={key}
-                            index={index}
-                            colors={c}
-                            isDark={isDark}
-                            avatarTint={circleColors[person.circle]?.tint ?? tint}
-                            avatarInk={circleColors[person.circle]?.color ?? color}
-                            displayName={displayName}
-                            dragging={dragId === person.id}
-                            onDragStart={(info) => {
-                              draggingRef.current = info;
-                              setDragId(info.id);
-                              setDragFrom(info.from);
-                            }}
-                            onDragEnd={() => {
-                              draggingRef.current = null;
-                              setDragId(null);
-                              setDragFrom(null);
-                              setOverKey(null);
-                            }}
-                            onOpen={onOpen}
-                            onOpenMenu={(x, y) =>
-                              setMenu({ person, from: key, index, x, y })
-                            }
-                          />
-                        ))
+                        <>
+                          {members.map((person, index) => (
+                            <BoardCard
+                              key={person.id}
+                              person={person}
+                              circleKey={key}
+                              index={index}
+                              colors={c}
+                              isDark={isDark}
+                              avatarTint={circleColors[person.circle]?.tint ?? tint}
+                              avatarInk={circleColors[person.circle]?.color ?? color}
+                              displayName={displayName}
+                              dragging={dragId === person.id}
+                              onDragStart={(info) => {
+                                draggingRef.current = info;
+                                setDragId(info.id);
+                                setDragFrom(info.from);
+                              }}
+                              onDragEnd={() => {
+                                draggingRef.current = null;
+                                setDragId(null);
+                                setDragFrom(null);
+                                setOverKey(null);
+                              }}
+                              onOpen={onOpen}
+                              onOpenMenu={(x, y) =>
+                                setMenu({ person, from: key, index, x, y })
+                              }
+                            />
+                          ))}
+                          {/* POOLED shared-circle contributions rendered as cards in
+                              the shared column (Case B): the column truly shows the
+                              pool's contents. Only the local user's OWN cards are
+                              draggable — dragging one OUT of this column WITHDRAWS it
+                              (see handleDrop); a tap opens the pooled detail view. */}
+                          {columnShared
+                            ? pooled.map((contribution) => (
+                                <PooledCard
+                                  key={contribution.id}
+                                  contribution={contribution}
+                                  circleKey={key}
+                                  sharedCircleId={columnShared.sharedCircleId}
+                                  colors={c}
+                                  isDark={isDark}
+                                  avatarTint={tint}
+                                  avatarInk={color}
+                                  displayName={displayName}
+                                  dragging={dragId === contribution.id}
+                                  onDragStart={(info) => {
+                                    draggingRef.current = info;
+                                    setDragId(info.id);
+                                    setDragFrom(info.from);
+                                  }}
+                                  onDragEnd={() => {
+                                    draggingRef.current = null;
+                                    setDragId(null);
+                                    setDragFrom(null);
+                                    setOverKey(null);
+                                  }}
+                                  onOpenPool={
+                                    onOpenSharedCircle
+                                      ? () => onOpenSharedCircle(columnShared.sharedCircleId)
+                                      : undefined
+                                  }
+                                />
+                              ))
+                            : null}
+                        </>
                       )}
                     </div>
                   </section>
@@ -2185,6 +2322,160 @@ function BoardCard({
           cursor: 'grab',
         }}
       />
+    </div>
+  );
+}
+
+/**
+ * A POOLED shared-circle contribution rendered as a card in the shared circle's
+ * column. Visually coherent with {@link BoardCard} (same disc + name + meta
+ * layout, same surface/border) but for a contribution rather than a local
+ * `Person`, with a subtle "Shared" pill so it reads as pooled. Only the local
+ * user's OWN contributions are DRAGGABLE — dragging one OUT of the column
+ * withdraws it (routed via the `pooled` DragInfo in `handleDrop`); a click opens
+ * the pooled detail view. Peers' contributions render the same but are inert
+ * (not draggable — you can't withdraw someone else's contribution).
+ */
+function PooledCard({
+  contribution,
+  circleKey,
+  sharedCircleId,
+  colors: c,
+  isDark,
+  avatarTint,
+  avatarInk,
+  displayName,
+  dragging,
+  onDragStart,
+  onDragEnd,
+  onOpenPool,
+}: {
+  contribution: PooledContribution;
+  circleKey: CircleKey;
+  sharedCircleId: string;
+  colors: CirclesBoardProps['colors'];
+  isDark: boolean;
+  avatarTint: string;
+  avatarInk: string;
+  displayName: (name: string) => string;
+  dragging: boolean;
+  onDragStart: (info: DragInfo) => void;
+  onDragEnd: () => void;
+  onOpenPool?: () => void;
+}) {
+  const name = displayName(contribution.name);
+  const meta = contribution.phone || contribution.email || 'Shared contact';
+  const draggable = contribution.mine;
+  return (
+    <div
+      className="dbc-card"
+      draggable={draggable}
+      onDragStart={
+        draggable
+          ? (e) => {
+              e.dataTransfer.effectAllowed = 'move';
+              e.dataTransfer.setData('text/plain', contribution.id);
+              onDragStart({
+                id: contribution.id,
+                from: circleKey,
+                name: contribution.name,
+                index: 0,
+                pooled: { sharedCircleId, localContribId: contribution.localContribId },
+              });
+            }
+          : undefined
+      }
+      onDragEnd={draggable ? onDragEnd : undefined}
+      onClick={
+        onOpenPool
+          ? (e) => {
+              blurCardOnPointerOpen(e);
+              onOpenPool();
+            }
+          : undefined
+      }
+      role="button"
+      tabIndex={0}
+      onKeyDown={(e) => {
+        if ((e.key === 'Enter' || e.key === ' ') && onOpenPool) {
+          e.preventDefault();
+          onOpenPool();
+        }
+      }}
+      aria-label={`Open shared contact ${contribution.name}`}
+      style={{
+        position: 'relative',
+        display: 'flex',
+        alignItems: 'center',
+        gap: 12,
+        padding: '10px 12px',
+        minHeight: 44,
+        background: c.surface,
+        border: `1px solid ${isDark ? c.border : c.borderStrong}`,
+        borderRadius: 16,
+        boxShadow: isDark ? 'none' : '0 3px 9px rgba(0,0,0,0.14)',
+        cursor: draggable ? 'grab' : 'pointer',
+        opacity: dragging ? 0.4 : 1,
+        boxSizing: 'border-box',
+      }}>
+      <span
+        aria-hidden="true"
+        style={{
+          flex: '0 0 auto',
+          width: 40,
+          height: 40,
+          borderRadius: 20,
+          background: isDark ? c.surfaceAlt : avatarTint,
+          color: avatarInk,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          fontSize: 14,
+          fontWeight: 600,
+          overflow: 'hidden',
+        }}>
+        {pooledInitials(contribution.name)}
+      </span>
+
+      <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+        <span
+          style={{
+            fontSize: 14,
+            fontWeight: 600,
+            color: c.ink,
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+          }}>
+          {name}
+        </span>
+        <span
+          style={{
+            fontSize: 12,
+            color: c.muted,
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+          }}>
+          {meta}
+        </span>
+      </span>
+
+      {/* Subtle "Shared" pill — mirrors the "Updated" badge styling so a pooled
+          card reads as shared without inventing a new design element. */}
+      <span
+        style={{
+          alignSelf: 'flex-start',
+          padding: '2px 8px',
+          borderRadius: 999,
+          fontSize: 10.5,
+          fontWeight: 700,
+          letterSpacing: 0.3,
+          background: c.accentWash,
+          color: c.accent,
+        }}>
+        Shared
+      </span>
     </div>
   );
 }

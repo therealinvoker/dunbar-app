@@ -64,6 +64,7 @@ import { useCadenceDays, usePeople } from '@/hooks/use-dunbar-data';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useSelfPersonId } from '@/hooks/use-self-person';
 import { useSharedCircleIndicators } from '@/hooks/use-shared-circle-indicators';
+import { useSharedCircleRosters } from '@/hooks/use-shared-circle-rosters';
 import { showSuccessToast } from '@/hooks/use-success-toast';
 import { useUserDisplayName } from '@/hooks/use-user-display-name';
 import { useUserProfile } from '@/hooks/use-user-profile';
@@ -584,6 +585,18 @@ export default function Circles() {
   // from the Share flow lights up the just-shared circle immediately. Empty on
   // native / no relay, so the indicator is web-desktop only in practice.
   const sharedByCircle = useSharedCircleIndicators(ORDER);
+
+  // The FULL pooled roster of every shared circle a visible column maps to, so
+  // the board can render pooled contributions as cards IN the shared column (not
+  // just the "Shared with …" header). Version-reactive (a contribute/withdraw
+  // bumps the store version), so cards appear/disappear immediately. Keyed by
+  // shared-circle id; the board de-dupes each column's roster against its
+  // personal members.
+  const sharedCircleIds = useMemo(
+    () => Array.from(new Set(Object.values(sharedByCircle).map((s) => s.sharedCircleId))),
+    [sharedByCircle],
+  );
+  const sharedRosters = useSharedCircleRosters(sharedCircleIds);
 
   // Latest shared-circle map for the drag-drop auto-share side effect, read via a
   // ref so `onMoveCommit`'s identity never churns as the indicator map reloads
@@ -1317,6 +1330,15 @@ export default function Circles() {
           // pooled detail view). Resolved above from the shared-circle mapping;
           // an unshared circle simply has no entry and shows no indicator.
           sharedByCircle={sharedByCircle}
+          // The pooled roster per shared circle → rendered as cards in the shared
+          // column (Case B). Withdraw is the SAME auto-share path the profile
+          // toggle + pooled screen use: it tombstones only that circle's
+          // contribution and bumps the store version, so the card disappears from
+          // every subscriber immediately without changing any personal circle.
+          sharedRosters={sharedRosters}
+          onWithdrawFromShared={(sharedCircleId, localContribId) =>
+            applyDragShareActions({ withdraw: sharedCircleId }, localContribId)
+          }
           onOpenSharedCircle={(id) =>
             router.push({ pathname: '/shared-circle/[id]', params: { id } })
           }

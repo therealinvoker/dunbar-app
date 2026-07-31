@@ -1,5 +1,6 @@
 import type { CircleKey, Palette } from '@/constants/theme';
 import type { Person } from '@/data/types';
+import type { SharedCircleRosterMap } from '@/hooks/use-shared-circle-rosters';
 import type { CircleView } from '@/hooks/use-theme';
 import type { CircleSort, CircleSortField } from '@/lib/circle-member-sort';
 
@@ -126,6 +127,28 @@ export type CirclesBoardProps = {
    * mapping + the shared-circle member roster.
    */
   sharedByCircle?: Record<string, { sharedCircleId: string; withNames: string[] }>;
+  /**
+   * The FULL pooled roster per shared-circle id (every member's live
+   * contributions), so a shared circle's COLUMN renders its pooled contacts as
+   * cards — not just the header's "Shared with …" text. Keyed by
+   * `sharedCircleId` (the value in `sharedByCircle[key].sharedCircleId`). The
+   * board de-dupes each column's roster against the personal-circle members
+   * already shown there, so a local person contributed to a circle mapped to
+   * their OWN column appears once, while one contributed to a DIFFERENT column
+   * shows in both. Loaded by the shared `Circles` screen via
+   * `useSharedCircleRosters` (db-guarded, version-reactive). Absent → no pooled
+   * cards (feature dormant / no db).
+   */
+  sharedRosters?: SharedCircleRosterMap;
+  /**
+   * Withdraw the local user's own pooled contribution when its card is dragged
+   * OUT of the shared column — the SAME `applyDragShareActions` withdraw path the
+   * pooled-detail screen and the profile toggle use. Tombstones only that
+   * circle's contribution; it never deletes the person or changes any personal
+   * `circle`. Only ever called for the local user's own contributions (others'
+   * pooled cards are not draggable). Absent → pooled cards are not withdrawable.
+   */
+  onWithdrawFromShared?: (sharedCircleId: string, localContribId: string) => void | Promise<unknown>;
   /**
    * Open a shared circle's pooled-detail view (`/shared-circle/[id]`) — used by
    * the header's "Shared with …" indicator so a tap jumps to the pool. Optional;
