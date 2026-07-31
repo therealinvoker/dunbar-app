@@ -12,18 +12,17 @@ import {
   CIRCLES_DRAG_DEMO_CAPTION,
 } from '../CirclesDragDemo/CirclesDragDemo.web';
 import {
+  BOARD_EYEBROW,
+  BOARD_TITLE,
   CirclesBoard as CirclesBoardWeb,
   circleOptionsLabel,
   groupHandleLabel,
   reachOutFrequencyLabel,
+  SAMPLE_COLUMN_MIN_WIDTH,
+  SERIF_TITLE_FONT_FAMILY,
+  youColumnSizingStyle,
   CIRCLES_BOARD_TESTID,
   CIRCLES_COLUMN_SCROLL_TESTID,
-  MESSAGES_CLOSE_LABEL,
-  MESSAGES_RESULTS_LABEL,
-  RESULTS_CONTACTS_CAPTION,
-  RESULTS_END_LABEL,
-  RESULTS_LOADING_MORE_LABEL,
-  RESULTS_MESSAGES_CAPTION,
   resolveSampleTravel,
   SAMPLE_ADD_CONTACTS_LABEL,
   SAMPLE_CARD_LABEL,
@@ -31,11 +30,11 @@ import {
   SAMPLE_TRAVEL_FALLBACK,
   SAMPLE_TRY_HEADING,
   sampleGlideKeyframes,
-  withAlpha,
+  sharedIndicatorLabel,
+  sharedWithText,
   YOU_COLUMN_LABEL,
   YOU_SETUP_LABEL,
 } from './CirclesBoard.web';
-import type { MessagesSearchResult } from '@/lib/messages-bridge';
 import { deleteCircle, renameCircle } from '@/data/repository';
 import type { CirclesBoardProps } from './types';
 
@@ -236,6 +235,34 @@ describe('CirclesBoard (web)', () => {
 
     expect(card).toBeDefined();
     expect(card.props.draggable).toBe(true);
+  });
+
+  it('should BLUR the friend card on a POINTER open (so Esc-closing the detail leaves no ring) but keep focus on a KEYBOARD open', () => {
+    const onOpen = jest.fn();
+    const tree = renderWeb(makeProps({ onOpen }));
+
+    const card = byAria(tree, 'Open Ada Lovelace')[0];
+
+    // POINTER open: the click handler blurs the card element itself, so the card
+    // never keeps DOM focus and an Esc-close of the detail overlay can't flip
+    // `:focus-visible` on to paint a stray ring.
+    const pointerBlur = jest.fn();
+    act(() => {
+      card.props.onClick({ currentTarget: { blur: pointerBlur } });
+    });
+
+    expect(pointerBlur).toHaveBeenCalledTimes(1);
+    expect(onOpen).toHaveBeenCalledTimes(1);
+
+    // KEYBOARD open (Enter): opens WITHOUT blurring, so a Tab+Enter user keeps a
+    // legitimate focus ring restored after Esc — a11y preserved.
+    const keyboardBlur = jest.fn();
+    act(() => {
+      card.props.onKeyDown({ key: 'Enter', preventDefault: jest.fn(), currentTarget: { blur: keyboardBlur } });
+    });
+
+    expect(keyboardBlur).not.toHaveBeenCalled();
+    expect(onOpen).toHaveBeenCalledTimes(2);
   });
 
   it('should commit a cross-circle drop through the SAME onMove the swipe uses', () => {
@@ -701,17 +728,21 @@ describe('CirclesBoard (web)', () => {
     expect(perColumnAdd).toHaveLength(0);
   });
 
-  it('should render a single GLOBAL "+ Friend" button beside search that opens new-contact', () => {
+  it('should render a single GLOBAL "+ Friend" CHIP in the control row that opens new-contact', () => {
     const onNewContact = jest.fn();
     const tree = renderWeb(makeProps({ onNewContact }));
 
     const addButtons = byAria(tree, 'New friend');
     const friendButton = addButtons[0];
+    const chipStyle = friendButton.props.style as { borderRadius?: number; border?: string };
 
-    // Exactly one global button, labelled "+ Friend", opening new-contact with NO
+    // Exactly one global chip, labelled "+ Friend", opening new-contact with NO
     // circle arg (its handler/behavior is unchanged from the old "+ New contact").
     expect(addButtons).toHaveLength(1);
     expect(friendButton.props.children).toBe('+ Friend');
+    // Styled as a bordered pill to match the neighboring Sort chips.
+    expect(chipStyle.borderRadius).toBeGreaterThan(0);
+    expect(chipStyle.border).toContain('1px solid');
 
     act(() => {
       friendButton.props.onClick(fakeDragEvent());
@@ -721,17 +752,20 @@ describe('CirclesBoard (web)', () => {
     expect(onNewContact).toHaveBeenCalledWith();
   });
 
-  it('should render a single GLOBAL "+ Circle" button beside search that opens the create-circle flow', () => {
+  it('should render a single GLOBAL "+ Circle" CHIP in the control row that opens the create-circle flow', () => {
     const onNewCircle = jest.fn();
     const tree = renderWeb(makeProps({ onNewCircle }));
 
     const addCircleButtons = byAria(tree, 'Add circle');
     const circleButton = addCircleButtons[0];
+    const chipStyle = circleButton.props.style as { borderRadius?: number; border?: string };
 
-    // Exactly one global button, labelled "+ Circle", opening the shared
+    // Exactly one global chip, labelled "+ Circle", opening the shared
     // create-circle flow (`/new-circle`) with NO args.
     expect(addCircleButtons).toHaveLength(1);
     expect(circleButton.props.children).toBe('+ Circle');
+    expect(chipStyle.borderRadius).toBeGreaterThan(0);
+    expect(chipStyle.border).toContain('1px solid');
 
     act(() => {
       circleButton.props.onClick(fakeDragEvent());
@@ -1115,720 +1149,6 @@ describe('CirclesBoard (web)', () => {
   });
 });
 
-describe('CirclesBoard (web) — combined search results overlay', () => {
-  const makeHit = (over: Partial<MessagesSearchResult['hits'][number]> = {}) => ({
-    personId: 'a',
-    personName: 'Ada Lovelace',
-    handle: '+16045551234',
-    chatId: 100,
-    isGroup: false,
-    chatName: null,
-    snippet: 'grab coffee tomorrow',
-    matchCount: 1,
-    date: '2026-01-01T00:00:00Z',
-    macSeconds: 1000,
-    messageRowId: 1,
-    ...over,
-  });
-
-  const typeQuery = (tree: TestRenderer.ReactTestRenderer, value: string) => {
-    const input = byAria(tree, 'Search all contacts')[0];
-    act(() => {
-      input.props.onChange({ target: { value } });
-    });
-  };
-
-  beforeEach(() => jest.useFakeTimers());
-  afterEach(() => jest.useRealTimers());
-
-  const flushSearch = async (tree: TestRenderer.ReactTestRenderer) => {
-    await act(async () => {
-      jest.advanceTimersByTime(300);
-    });
-    // Flush the resolved search promise + the resulting state update.
-    await act(async () => {
-      await Promise.resolve();
-    });
-    return tree;
-  };
-
-  /** The absolutely-positioned frosted backdrop layer that hosts the panel. */
-  const overlayBackdrop = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance | undefined =>
-    tree.root.findAll(
-      (n) =>
-        typeof n.props?.onClick === 'function' &&
-        (n.props?.style as { position?: string; zIndex?: number })?.position === 'absolute' &&
-        (n.props?.style as { zIndex?: number })?.zIndex === 30,
-    )[0];
-
-  it('should render a Messages section with a snippet hit that links to the friend and emphasizes the term', async () => {
-    const onOpen = jest.fn();
-    const onSearchMessages = jest.fn(async () => ({ available: true, hits: [makeHit()] }));
-    const tree = renderWeb(makeProps({ onOpen, onSearchMessages }));
-
-    typeQuery(tree, 'coffee');
-    await flushSearch(tree);
-
-    const section = byAria(tree, MESSAGES_RESULTS_LABEL)[0];
-    const hitButton = byAria(tree, 'Open Ada Lovelace — message match')[0];
-    const emphasized = tree.root.findAll((n) => n.type === 'strong' && n.props?.children === 'coffee');
-
-    expect(section).toBeDefined();
-    expect(onSearchMessages).toHaveBeenCalledWith('coffee');
-    expect(emphasized.length).toBeGreaterThan(0);
-
-    act(() => {
-      hitButton.props.onClick();
-    });
-
-    expect(onOpen).toHaveBeenCalledTimes(1);
-    expect(onOpen.mock.calls[0][0].id).toBe('a');
-  });
-
-  it('should float the results as a frosted OVERLAY over the columns (absolute, high z-index, blurred, does not reflow)', async () => {
-    const onSearchMessages = jest.fn(async () => ({ available: true, hits: [makeHit()] }));
-    const tree = renderWeb(makeProps({ onSearchMessages }));
-
-    typeQuery(tree, 'coffee');
-    await flushSearch(tree);
-
-    const backdrop = overlayBackdrop(tree);
-    const section = byAria(tree, MESSAGES_RESULTS_LABEL)[0];
-    const backdropStyle = backdrop?.props.style as { position?: string; zIndex?: number };
-    const panelStyle = section.props.style as {
-      backdropFilter?: string;
-      WebkitBackdropFilter?: string;
-      background?: string;
-      position?: string;
-    };
-
-    // The panel floats over the columns: its host layer is absolutely positioned
-    // with a high z-index (it overlays, never reflows, the column row), and the
-    // panel itself is frosted (translucent themed surface + both blur properties).
-    expect(backdropStyle.position).toBe('absolute');
-    expect(backdropStyle.zIndex).toBe(30);
-    expect(panelStyle.backdropFilter).toContain('blur');
-    expect(panelStyle.WebkitBackdropFilter).toContain('blur');
-    // Semi-transparent (rgba) surface, not an opaque hex — so the columns show through.
-    expect(panelStyle.background).toMatch(/^rgba\(/);
-  });
-
-  it('should theme the overlay for dark mode (dark translucent surface + dark color-scheme on the scroll list)', async () => {
-    const onSearchMessages = jest.fn(async () => ({ available: true, hits: [makeHit()] }));
-    const tree = renderWeb(
-      makeProps({ isDark: true, colors: BrightDarkColors as Palette, onSearchMessages }),
-    );
-
-    typeQuery(tree, 'coffee');
-    await flushSearch(tree);
-
-    const section = byAria(tree, MESSAGES_RESULTS_LABEL)[0];
-    const panelStyle = section.props.style as { background?: string };
-    // The scrollable list under the panel header carries the shared dark-scrollbar
-    // class AND a resolved `color-scheme`, so its scrollbar follows the app theme.
-    const scrollList = section.findAll(
-      (n) =>
-        n.props?.className === 'dbc-scroll' &&
-        (n.props?.style as { colorScheme?: string })?.colorScheme !== undefined,
-    )[0];
-    const scrollStyle = scrollList.props.style as { colorScheme?: string };
-
-    // The frosted surface is derived from the DARK theme's `surface` token (not a
-    // hardcoded palette / OS scheme), so the overlay follows the app's own theme.
-    expect(panelStyle.background).toBe(withAlpha(BrightDarkColors.surface, 0.72));
-    expect(scrollStyle.colorScheme).toBe('dark');
-  });
-
-  it('should use a light color-scheme + light-derived surface for the overlay in light mode', async () => {
-    const onSearchMessages = jest.fn(async () => ({ available: true, hits: [makeHit()] }));
-    const tree = renderWeb(makeProps({ isDark: false, onSearchMessages }));
-
-    typeQuery(tree, 'coffee');
-    await flushSearch(tree);
-
-    const section = byAria(tree, MESSAGES_RESULTS_LABEL)[0];
-    const panelStyle = section.props.style as { background?: string };
-    const scrollList = section.findAll(
-      (n) =>
-        n.props?.className === 'dbc-scroll' &&
-        (n.props?.style as { colorScheme?: string })?.colorScheme !== undefined,
-    )[0];
-    const scrollStyle = scrollList.props.style as { colorScheme?: string };
-
-    expect(panelStyle.background).toBe(withAlpha(BrightColors.surface, 0.78));
-    expect(scrollStyle.colorScheme).toBe('light');
-  });
-
-  it('should dismiss the overlay via its close (×) affordance WITHOUT clearing the query (columns keep full membership)', async () => {
-    const onSearchMessages = jest.fn(async () => ({ available: true, hits: [makeHit()] }));
-    const tree = renderWeb(makeProps({ onSearchMessages }));
-
-    // "ada" drives the message overlay; the columns are NOT filtered by it.
-    typeQuery(tree, 'ada');
-    await flushSearch(tree);
-
-    const closeButton = byAria(tree, MESSAGES_CLOSE_LABEL)[0];
-
-    act(() => {
-      closeButton.props.onClick(fakeDragEvent());
-    });
-
-    const overlayAfter = byAria(tree, MESSAGES_RESULTS_LABEL);
-    const searchInput = byAria(tree, 'Search all contacts')[0];
-    const adaCard = byAria(tree, 'Open Ada Lovelace');
-    const alanCard = byAria(tree, 'Open Alan Turing');
-
-    // Overlay is gone and the query is untouched (input still holds it). The
-    // columns never filtered on the query, so BOTH people stay on the board.
-    expect(overlayAfter).toHaveLength(0);
-    expect(searchInput.props.value).toBe('ada');
-    expect(adaCard.length).toBeGreaterThan(0);
-    expect(alanCard.length).toBeGreaterThan(0);
-  });
-
-  it('should dismiss the overlay when clicking the backdrop OUTSIDE the panel', async () => {
-    const onSearchMessages = jest.fn(async () => ({ available: true, hits: [makeHit()] }));
-    const tree = renderWeb(makeProps({ onSearchMessages }));
-
-    typeQuery(tree, 'coffee');
-    await flushSearch(tree);
-
-    const backdrop = overlayBackdrop(tree);
-
-    act(() => {
-      backdrop?.props.onClick(fakeDragEvent());
-    });
-
-    const overlayAfter = byAria(tree, MESSAGES_RESULTS_LABEL);
-
-    expect(overlayAfter).toHaveLength(0);
-  });
-
-  it('should re-reveal a dismissed overlay once the query changes (typing again)', async () => {
-    const onSearchMessages = jest.fn(async () => ({ available: true, hits: [makeHit()] }));
-    const tree = renderWeb(makeProps({ onSearchMessages }));
-
-    typeQuery(tree, 'coffee');
-    await flushSearch(tree);
-    act(() => {
-      byAria(tree, MESSAGES_CLOSE_LABEL)[0].props.onClick(fakeDragEvent());
-    });
-
-    expect(byAria(tree, MESSAGES_RESULTS_LABEL)).toHaveLength(0);
-
-    // A fresh keystroke resets the dismissed state and the search re-populates.
-    typeQuery(tree, 'coffee time');
-    await flushSearch(tree);
-
-    expect(byAria(tree, MESSAGES_RESULTS_LABEL).length).toBeGreaterThan(0);
-  });
-
-  it('should convert a hex surface token to a translucent rgba and pass others through unchanged', () => {
-    const fromWhite = withAlpha('#FFFFFF', 0.78);
-    const fromShort = withAlpha('#000', 0.5);
-    const passthrough = withAlpha('rgba(0,0,0,0.1)', 0.5);
-
-    expect(fromWhite).toBe('rgba(255, 255, 255, 0.78)');
-    expect(fromShort).toBe('rgba(0, 0, 0, 0.5)');
-    expect(passthrough).toBe('rgba(0,0,0,0.1)');
-  });
-
-  it('should expose accessible labels on the overlay panel and its close affordance', async () => {
-    const onSearchMessages = jest.fn(async () => ({ available: true, hits: [makeHit()] }));
-    const tree = renderWeb(makeProps({ onSearchMessages }));
-
-    typeQuery(tree, 'coffee');
-    await flushSearch(tree);
-
-    const section = byAria(tree, MESSAGES_RESULTS_LABEL);
-    const closeButton = byAria(tree, MESSAGES_CLOSE_LABEL)[0];
-
-    // A11y: the floating results region is a labelled section and the dismiss
-    // control is an accessibly-labelled button (this suite renders via
-    // react-test-renderer with no DOM container, so a jest-axe pass isn't
-    // applicable here — labels are asserted structurally instead).
-    expect(section).toHaveLength(1);
-    expect(closeButton.props.type).toBe('button');
-    expect(closeButton.props['aria-label']).toBe(MESSAGES_CLOSE_LABEL);
-  });
-
-  it('should mark a group-chat hit with a Group label carrying the chat name', async () => {
-    const onSearchMessages = jest.fn(async () => ({
-      available: true,
-      hits: [makeHit({ isGroup: true, chatName: 'Weekend Trip', messageRowId: 2 })],
-    }));
-    const tree = renderWeb(makeProps({ onSearchMessages }));
-
-    typeQuery(tree, 'coffee');
-    await flushSearch(tree);
-
-    const groupPill = byText(tree, 'Group · Weekend Trip');
-
-    expect(groupPill.length).toBeGreaterThan(0);
-  });
-
-  it('should NOT render the Messages section when the query is empty', async () => {
-    const onSearchMessages = jest.fn(async () => ({ available: true, hits: [makeHit()] }));
-    const tree = renderWeb(makeProps({ onSearchMessages }));
-
-    await flushSearch(tree);
-
-    const section = byAria(tree, MESSAGES_RESULTS_LABEL);
-
-    expect(section).toHaveLength(0);
-    expect(onSearchMessages).not.toHaveBeenCalled();
-  });
-
-  it('should keep columns at FULL membership while a query is active, and still show the overlay', async () => {
-    const onSearchMessages = jest.fn(async () => ({ available: true, hits: [makeHit()] }));
-    const tree = renderWeb(makeProps({ onSearchMessages }));
-
-    // "ada" drives the search overlay but must NOT filter the circle columns.
-    typeQuery(tree, 'ada');
-    await flushSearch(tree);
-
-    const overlay = byAria(tree, MESSAGES_RESULTS_LABEL);
-    const adaCard = byAria(tree, 'Open Ada Lovelace');
-    const alanCard = byAria(tree, 'Open Alan Turing');
-
-    // The overlay appears on query as before, and the columns keep their full
-    // membership: BOTH the name-matching (Ada) and non-matching (Alan) cards
-    // remain on the board — the query no longer filters the columns.
-    expect(overlay.length).toBeGreaterThan(0);
-    expect(adaCard.length).toBeGreaterThan(0);
-    expect(alanCard.length).toBeGreaterThan(0);
-  });
-
-  it('should surface a name-matching CONTACT in the overlay and open the profile on activation', async () => {
-    const onOpen = jest.fn();
-    // No message hits come back — the overlay is driven purely by the contact match,
-    // proving contacts alone are enough to float the panel (no bridge needed).
-    const onSearchMessages = jest.fn(async () => ({ available: true, hits: [] }));
-    const tree = renderWeb(makeProps({ onOpen, onSearchMessages }));
-
-    typeQuery(tree, 'ada');
-    await flushSearch(tree);
-
-    const section = byAria(tree, MESSAGES_RESULTS_LABEL)[0];
-    const contactRow = byAria(tree, 'Open Ada Lovelace — contact')[0];
-    const alanContact = byAria(tree, 'Open Alan Turing — contact');
-
-    // The overlay shows Ada as a matching contact; Alan (no name match) is absent.
-    expect(section).toBeDefined();
-    expect(contactRow).toBeDefined();
-    expect(alanContact).toHaveLength(0);
-
-    act(() => {
-      contactRow.props.onClick();
-    });
-
-    // Activating the contact row opens the SAME profile the column cards / message
-    // hits open (via `onOpen`).
-    expect(onOpen).toHaveBeenCalledTimes(1);
-    expect(onOpen.mock.calls[0][0].id).toBe('a');
-  });
-
-  it('should match a contact on phone / email values riding on the board props', async () => {
-    const onSearchMessages = jest.fn(async () => ({ available: true, hits: [] }));
-    const tree = renderWeb(
-      makeProps({
-        byCircle: {
-          new: [],
-          inner: [makePerson('a', 'Ada Lovelace', 'inner', { phone: '+1-604-555-0199' })],
-          close: [makePerson('b', 'Alan Turing', 'close', { email: 'alan@bletchley.uk' })],
-          network: [],
-        },
-        counts: { new: 0, inner: 1, close: 1, network: 0 },
-        onSearchMessages,
-      }),
-    );
-
-    // "0199" matches Ada's phone only (no name match), "bletchley" matches Alan's email.
-    typeQuery(tree, '0199');
-    await flushSearch(tree);
-
-    const adaByPhone = byAria(tree, 'Open Ada Lovelace — contact');
-    const alanByPhoneQuery = byAria(tree, 'Open Alan Turing — contact');
-
-    expect(adaByPhone.length).toBeGreaterThan(0);
-    expect(alanByPhoneQuery).toHaveLength(0);
-
-    typeQuery(tree, 'bletchley');
-    await flushSearch(tree);
-
-    const alanByEmail = byAria(tree, 'Open Alan Turing — contact');
-
-    expect(alanByEmail.length).toBeGreaterThan(0);
-  });
-
-  it('should match a contact on a family member name or relationship label via familyByPerson', async () => {
-    const onSearchMessages = jest.fn(async () => ({ available: true, hits: [] }));
-    const tree = renderWeb(
-      makeProps({
-        byCircle: {
-          new: [],
-          inner: [makePerson('a', 'Ada Lovelace', 'inner')],
-          close: [makePerson('b', 'Alan Turing', 'close')],
-          network: [],
-        },
-        counts: { new: 0, inner: 1, close: 1, network: 0 },
-        // Ada's family: a kid "Byron" (Child) — neither string rides on her Person row.
-        familyByPerson: new Map([['a', ['Byron', 'Child']]]),
-        onSearchMessages,
-      }),
-    );
-
-    // Searching the family member's NAME surfaces Ada (and not Alan, who has no such family).
-    typeQuery(tree, 'byron');
-    await flushSearch(tree);
-
-    const adaByFamilyName = byAria(tree, 'Open Ada Lovelace — contact');
-    const alanByFamilyName = byAria(tree, 'Open Alan Turing — contact');
-
-    expect(adaByFamilyName.length).toBeGreaterThan(0);
-    expect(alanByFamilyName).toHaveLength(0);
-
-    // Searching the relationship LABEL likewise surfaces her.
-    typeQuery(tree, 'child');
-    await flushSearch(tree);
-
-    const adaByRelationship = byAria(tree, 'Open Ada Lovelace — contact');
-
-    expect(adaByRelationship.length).toBeGreaterThan(0);
-  });
-
-  it('should require EVERY query term to match a contact (token-aware AND — no bare person term)', async () => {
-    const onSearchMessages = jest.fn(async () => ({ available: true, hits: [] }));
-    const tree = renderWeb(
-      makeProps({
-        byCircle: {
-          new: [],
-          inner: [makePerson('j', 'Joel Ramirez', 'inner')],
-          close: [makePerson('a', 'Ada Lovelace', 'close')],
-          network: [],
-        },
-        counts: { new: 0, inner: 1, close: 1, network: 0 },
-        onSearchMessages,
-      }),
-    );
-
-    // A single term still lists Joel (his name contains it).
-    typeQuery(tree, 'joel');
-    await flushSearch(tree);
-
-    const joelSingle = byAria(tree, 'Open Joel Ramirez — contact');
-
-    expect(joelSingle.length).toBeGreaterThan(0);
-
-    // "joel surf": "surf" appears in none of Joel's fields → the AND fails, so Joel is NOT listed as a
-    // bare contact (the person term alone no longer surfaces him alongside an unrelated content term).
-    typeQuery(tree, 'joel surf');
-    await flushSearch(tree);
-
-    const joelWithSurf = byAria(tree, 'Open Joel Ramirez — contact');
-
-    expect(joelWithSurf).toHaveLength(0);
-  });
-
-  it('should match a contact when the terms span its name and phone (multi-field AND union)', async () => {
-    const onSearchMessages = jest.fn(async () => ({ available: true, hits: [] }));
-    const tree = renderWeb(
-      makeProps({
-        byCircle: {
-          new: [],
-          inner: [makePerson('a', 'Ada Lovelace', 'inner', { phone: '+1-604-555-0199' })],
-          close: [],
-          network: [],
-        },
-        counts: { new: 0, inner: 1, close: 0, network: 0 },
-        onSearchMessages,
-      }),
-    );
-
-    // "ada" hits her name, "0199" hits her phone — both terms land across the union of her fields.
-    typeQuery(tree, 'ada 0199');
-    await flushSearch(tree);
-
-    const adaAcrossFields = byAria(tree, 'Open Ada Lovelace — contact');
-
-    expect(adaAcrossFields.length).toBeGreaterThan(0);
-
-    // A term present in NO field breaks the AND → no match.
-    typeQuery(tree, 'ada 9999');
-    await flushSearch(tree);
-
-    const adaMissingTerm = byAria(tree, 'Open Ada Lovelace — contact');
-
-    expect(adaMissingTerm).toHaveLength(0);
-  });
-
-  it('should emphasize each matched content term in a multi-term message snippet', async () => {
-    const onSearchMessages = jest.fn(async () => ({
-      available: true,
-      hits: [makeHit({ snippet: 'surf trip to Canada' })],
-    }));
-    const tree = renderWeb(makeProps({ onSearchMessages }));
-
-    typeQuery(tree, 'canada surf');
-    await flushSearch(tree);
-
-    const emphasized = tree.root
-      .findAll((n) => n.type === 'strong')
-      .map((n) => n.props?.children);
-
-    // The whole multi-word query threads through to the bridge, and BOTH content terms are emphasized.
-    expect(onSearchMessages).toHaveBeenCalledWith('canada surf');
-    expect(emphasized).toEqual(expect.arrayContaining(['surf', 'Canada']));
-  });
-
-  it('should NOT render the removed big "Messages" header when only contacts match', async () => {
-    // A contacts-only result (query matches a name, no message hits): there must be
-    // NO "Messages" text at all — the always-present big header is gone, and the
-    // Messages caption only renders when there ARE message hits.
-    const onSearchMessages = jest.fn(async () => ({ available: true, hits: [] }));
-    const tree = renderWeb(makeProps({ onSearchMessages }));
-
-    typeQuery(tree, 'ada');
-    await flushSearch(tree);
-
-    const contactRow = byAria(tree, 'Open Ada Lovelace — contact');
-    const messagesText = byText(tree, RESULTS_MESSAGES_CAPTION);
-    const contactsCaption = byText(tree, RESULTS_CONTACTS_CAPTION);
-
-    // The overlay is up (contact present) but carries no "Messages" title/caption;
-    // the subtle "Contacts" caption is shown instead.
-    expect(contactRow.length).toBeGreaterThan(0);
-    expect(messagesText).toHaveLength(0);
-    expect(contactsCaption.length).toBeGreaterThan(0);
-  });
-
-  it('should render matching contacts ABOVE message hits in the combined list', async () => {
-    // "ada" matches Ada by name (contact) AND returns a message hit for Ada.
-    const onSearchMessages = jest.fn(async () => ({ available: true, hits: [makeHit()] }));
-    const tree = renderWeb(makeProps({ onSearchMessages }));
-
-    typeQuery(tree, 'ada');
-    await flushSearch(tree);
-
-    const section = byAria(tree, MESSAGES_RESULTS_LABEL)[0];
-    // `findAll` walks the tree in render (document) order, so the index of each
-    // result row reflects its visual order in the panel.
-    const rows = section.findAll(
-      (n) =>
-        typeof n.props?.['aria-label'] === 'string' &&
-        /^Open .+ — (contact|message match)$/.test(n.props['aria-label']),
-    );
-    const contactIndex = rows.findIndex((r) =>
-      (r.props['aria-label'] as string).endsWith('— contact'),
-    );
-    const messageIndex = rows.findIndex((r) =>
-      (r.props['aria-label'] as string).endsWith('— message match'),
-    );
-
-    // Both groups render; the contact (most direct match) comes first.
-    expect(contactIndex).toBeGreaterThanOrEqual(0);
-    expect(messageIndex).toBeGreaterThan(contactIndex);
-  });
-
-  // --- lazy loading / infinite scroll -------------------------------------------------------------
-
-  /** The absolutely-positioned, theme-scoped scrollable results list inside the overlay panel. */
-  const resultsScrollList = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
-    tree.root.findAll(
-      (n) =>
-        n.props?.className === 'dbc-scroll' &&
-        (n.props?.style as { colorScheme?: string })?.colorScheme !== undefined,
-    )[0];
-
-  /** Drive the results list's scroll handler with synthetic geometry (near / far from the bottom). */
-  const scrollResults = (
-    tree: TestRenderer.ReactTestRenderer,
-    metrics: { scrollTop: number; scrollHeight: number; clientHeight: number },
-  ) => {
-    const list = resultsScrollList(tree);
-    act(() => {
-      list.props.onScroll({ currentTarget: metrics });
-    });
-  };
-
-  const NEAR_BOTTOM = { scrollTop: 900, scrollHeight: 1000, clientHeight: 100 };
-  const FAR_FROM_BOTTOM = { scrollTop: 0, scrollHeight: 1000, clientHeight: 100 };
-
-  /** Flush an in-flight (non-debounced) load-more promise + its resulting state update. */
-  const flushLoadMore = async () => {
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-  };
-
-  /** All rendered message-hit rows (by their `— message match` aria-label suffix). */
-  const messageRows = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
-    tree.root.findAll(
-      (n) =>
-        typeof n.props?.['aria-label'] === 'string' &&
-        /— message match$/.test(n.props['aria-label'] as string),
-    );
-
-  it('should append the next page of message hits when the user scrolls near the bottom', async () => {
-    const onSearchMessages = jest
-      .fn()
-      .mockResolvedValueOnce({
-        available: true,
-        hits: [makeHit({ messageRowId: 1, personName: 'Ada Lovelace', personId: 'a' })],
-        nextCursor: 700,
-        hasMore: true,
-      })
-      .mockResolvedValueOnce({
-        available: true,
-        hits: [makeHit({ messageRowId: 2, personName: 'Alan Turing', personId: 'b' })],
-        nextCursor: null,
-        hasMore: false,
-      });
-    const tree = renderWeb(makeProps({ onSearchMessages }));
-
-    typeQuery(tree, 'coffee');
-    await flushSearch(tree);
-
-    // First page: exactly one hit, and no next page has been requested yet.
-    expect(messageRows(tree)).toHaveLength(1);
-    expect(onSearchMessages).toHaveBeenCalledTimes(1);
-
-    scrollResults(tree, NEAR_BOTTOM);
-    await flushLoadMore();
-
-    // The older page is fetched via the recency cursor and APPENDED below the first page (stable
-    // recency order), so both hits now show.
-    expect(onSearchMessages).toHaveBeenNthCalledWith(2, 'coffee', { beforeMacSeconds: 700 });
-    expect(messageRows(tree)).toHaveLength(2);
-    const labels = messageRows(tree).map((r) => r.props['aria-label']);
-    expect(labels).toContain('Open Ada Lovelace — message match');
-    expect(labels).toContain('Open Alan Turing — message match');
-  });
-
-  it('should show a themed loading row while an older page is being fetched', async () => {
-    let resolveSecond: ((r: MessagesSearchResult) => void) | undefined;
-    const onSearchMessages = jest
-      .fn()
-      .mockResolvedValueOnce({
-        available: true,
-        hits: [makeHit({ messageRowId: 1 })],
-        nextCursor: 700,
-        hasMore: true,
-      })
-      .mockImplementationOnce(
-        () =>
-          new Promise<MessagesSearchResult>((resolve) => {
-            resolveSecond = resolve;
-          }),
-      );
-    const tree = renderWeb(makeProps({ onSearchMessages }));
-
-    typeQuery(tree, 'coffee');
-    await flushSearch(tree);
-
-    // No loading row before paging.
-    expect(byAria(tree, RESULTS_LOADING_MORE_LABEL)).toHaveLength(0);
-
-    scrollResults(tree, NEAR_BOTTOM);
-
-    // The next-page fetch is in flight (pending promise) → the loading row is shown.
-    const loadingRow = byAria(tree, RESULTS_LOADING_MORE_LABEL);
-    expect(loadingRow.length).toBeGreaterThan(0);
-    expect(loadingRow[0].props.role).toBe('status');
-
-    // Resolve it to keep the test clean.
-    await act(async () => {
-      resolveSecond?.({ available: true, hits: [], nextCursor: null, hasMore: false });
-    });
-  });
-
-  it('should stop paging (no fetch, end-cap shown) once hasMore is false', async () => {
-    const onSearchMessages = jest.fn(async () => ({
-      available: true,
-      hits: [makeHit()],
-      nextCursor: null,
-      hasMore: false,
-    }));
-    const tree = renderWeb(makeProps({ onSearchMessages }));
-
-    typeQuery(tree, 'coffee');
-    await flushSearch(tree);
-
-    // The exhausted end-cap is shown, and there is no loading row.
-    const endCap = byText(tree, RESULTS_END_LABEL);
-    expect(endCap.length).toBeGreaterThan(0);
-    expect(byAria(tree, RESULTS_LOADING_MORE_LABEL)).toHaveLength(0);
-
-    scrollResults(tree, NEAR_BOTTOM);
-    await flushLoadMore();
-
-    // Scrolling to the bottom never triggers another fetch when there's nothing more.
-    expect(onSearchMessages).toHaveBeenCalledTimes(1);
-    expect(messageRows(tree)).toHaveLength(1);
-  });
-
-  it('should NOT fetch a page while still far from the bottom of the list', async () => {
-    const onSearchMessages = jest.fn(async () => ({
-      available: true,
-      hits: [makeHit()],
-      nextCursor: 700,
-      hasMore: true,
-    }));
-    const tree = renderWeb(makeProps({ onSearchMessages }));
-
-    typeQuery(tree, 'coffee');
-    await flushSearch(tree);
-
-    scrollResults(tree, FAR_FROM_BOTTOM);
-    await flushLoadMore();
-
-    // A scroll that isn't near the bottom leaves the first page untouched (only the initial search ran).
-    expect(onSearchMessages).toHaveBeenCalledTimes(1);
-    expect(messageRows(tree)).toHaveLength(1);
-  });
-
-  it('should reset pagination (replace, not append) when the query changes', async () => {
-    const onSearchMessages = jest
-      .fn()
-      .mockResolvedValueOnce({
-        available: true,
-        hits: [makeHit({ messageRowId: 1, personName: 'Ada Lovelace', personId: 'a' })],
-        nextCursor: 700,
-        hasMore: true,
-      })
-      .mockResolvedValueOnce({
-        available: true,
-        hits: [makeHit({ messageRowId: 2, personName: 'Alan Turing', personId: 'b' })],
-        nextCursor: null,
-        hasMore: false,
-      })
-      .mockResolvedValueOnce({
-        available: true,
-        hits: [makeHit({ messageRowId: 3, personName: 'Grace Hopper', personId: 'a' })],
-        nextCursor: null,
-        hasMore: false,
-      });
-    const tree = renderWeb(makeProps({ onSearchMessages }));
-
-    // Page + append on the first query.
-    typeQuery(tree, 'coffee');
-    await flushSearch(tree);
-    scrollResults(tree, NEAR_BOTTOM);
-    await flushLoadMore();
-    expect(messageRows(tree)).toHaveLength(2);
-
-    // A new query resets the accumulated pages: the fresh first page REPLACES them (no leftover hits
-    // from the previous query, no appending onto stale results).
-    typeQuery(tree, 'coffee break');
-    await flushSearch(tree);
-
-    const labels = messageRows(tree).map((r) => r.props['aria-label']);
-    expect(messageRows(tree)).toHaveLength(1);
-    expect(labels).toEqual(['Open Grace Hopper — message match']);
-  });
-});
-
 describe('CirclesBoard (web) — column grouping (visual, web-only)', () => {
   const STORAGE_KEY = 'dunbar.circles.columnGroups';
 
@@ -1977,6 +1297,28 @@ describe('CirclesBoard (web) — column grouping (visual, web-only)', () => {
     // Back to four standalone slots; no slot holds both circles anymore.
     expect(colWrappers(tree)).toHaveLength(4);
     expect(wrapperWith(tree, 'Inner', 'Close')).toBeUndefined();
+  });
+
+  it('should invoke onShare from the header kebab (opens the in-view share flow, not a navigation)', () => {
+    const onShare = jest.fn();
+    const tree = renderWeb(makeProps({ onShare }));
+
+    // Open Inner's header kebab and click "Share circle": the board only reports
+    // the (key, label) up via onShare — the Circles view turns that into the
+    // in-view slide-out panel, so there is no navigation here.
+    openKebab(tree, 'Inner');
+    clickMenuItem(tree, 'Share Inner as a pooled circle');
+
+    expect(onShare).toHaveBeenCalledWith('inner', 'Inner');
+  });
+
+  it('should NOT render the Share circle item when onShare is absent (feature gated off)', () => {
+    const tree = renderWeb(makeProps());
+
+    openKebab(tree, 'Inner');
+    const shareItems = byAria(tree, 'Share Inner as a pooled circle');
+
+    expect(shareItems).toHaveLength(0);
   });
 
   it('should keep each person in their ORIGINAL circle section after grouping (no reassignment)', () => {
@@ -2479,6 +1821,7 @@ describe('CirclesBoard (web) — fixed leading "You" column', () => {
 describe('CirclesBoard (web) — "You" docked into Inner by default (visual, web-only)', () => {
   const STORAGE_KEY = 'dunbar.circles.columnGroups';
   const INIT_KEY = 'dunbar.circles.youDockInitialized';
+  const MIGRATION_V2_KEY = 'dunbar.circles.youDockMigratedV2';
 
   // A minimal in-memory localStorage stand-in on `window` (the RN test env has
   // no DOM storage). The You-dock preference is web-only and lives here — never
@@ -2605,17 +1948,23 @@ describe('CirclesBoard (web) — "You" docked into Inner by default (visual, web
     expect(wrapperWith(tree, YOU_COLUMN_LABEL, 'Inner')).toBeUndefined();
   });
 
-  it('should not re-dock You on remount once the stored grouping has no you-dock', () => {
-    // A prior stored grouping (Inner+Close, no you-dock) means the user already
-    // has a preference — the seed must NOT run, so You stays standalone.
+  it('should dock You into the existing Inner group on first init for users with stored groupings', () => {
+    // Existing user who has been merging/splitting circles (Inner+Close grouped)
+    // but predates the You-dock default: the one-time migration docks You into
+    // whatever slot holds Inner, WITHOUT disturbing the existing grouping.
+    const self = makePerson('me', 'Ada Self', 'network');
     store.set(STORAGE_KEY, JSON.stringify([['inner', 'close']]));
 
-    const tree = renderWeb(makeProps());
+    const tree = renderWeb(makeProps({ selfPerson: self }));
 
-    expect(youLane(tree)).toHaveLength(1);
-    expect(wrapperWith(tree, YOU_COLUMN_LABEL, 'Inner')).toBeUndefined();
-    // Inner+Close stay grouped — seeding You never corrupted the existing group.
-    expect(wrapperWith(tree, 'Inner', 'Close')).toBeDefined();
+    // You is no longer standalone — it joined the Inner+Close slot, pinned first.
+    const shared = wrapperWith(tree, YOU_COLUMN_LABEL, 'Inner', 'Close');
+    expect(youLane(tree)).toHaveLength(0);
+    expect(shared).toBeDefined();
+    expect(sectionOrderIn(shared!)).toEqual([`${YOU_COLUMN_LABEL} circle`, 'Inner circle', 'Close circle']);
+    // The migration is persisted and the one-time marker is written so it runs once.
+    expect(JSON.parse(store.get(STORAGE_KEY) as string)).toEqual([['you', 'inner', 'close']]);
+    expect(store.get(INIT_KEY)).toBe('1');
   });
 
   it('should leave You standalone (graceful) when there is no Inner circle to dock into', () => {
@@ -2634,5 +1983,216 @@ describe('CirclesBoard (web) — "You" docked into Inner by default (visual, web
     expect(youLane(tree)).toHaveLength(1);
     expect(store.has(STORAGE_KEY)).toBe(false);
     expect(store.get(INIT_KEY)).toBe('1');
+  });
+
+  // The v2 migration runs INDEPENDENT of the legacy init marker, which an earlier
+  // build may have already consumed (set to '1') without ever docking You.
+  it('should dock You even when the LEGACY init marker was already consumed (v2 migration runs once)', () => {
+    // Legacy marker set by an earlier build; saved groups exist without You; the
+    // fresh v2 marker is ABSENT — so the migration must still run this once.
+    const self = makePerson('me', 'Ada Self', 'network');
+    store.set(INIT_KEY, '1');
+    store.set(STORAGE_KEY, JSON.stringify([['inner', 'close']]));
+
+    const tree = renderWeb(makeProps({ selfPerson: self }));
+
+    const shared = wrapperWith(tree, YOU_COLUMN_LABEL, 'Inner', 'Close');
+    expect(youLane(tree)).toHaveLength(0);
+    expect(shared).toBeDefined();
+    expect(sectionOrderIn(shared!)).toEqual([`${YOU_COLUMN_LABEL} circle`, 'Inner circle', 'Close circle']);
+    // Docked grouping persisted and the v2 marker written so it runs exactly once.
+    expect(JSON.parse(store.get(STORAGE_KEY) as string)).toEqual([['you', 'inner', 'close']]);
+    expect(store.get(MIGRATION_V2_KEY)).toBe('1');
+  });
+
+  it('should respect a stored split verbatim once the v2 marker is set (never re-docks)', () => {
+    // v2 migration already ran (marker set) and the user then SPLIT You back out
+    // (stored grouping has no you-dock) — that split must persist across reloads.
+    const self = makePerson('me', 'Ada Self', 'network');
+    store.set(MIGRATION_V2_KEY, '1');
+    store.set(INIT_KEY, '1');
+    store.set(STORAGE_KEY, JSON.stringify([['inner', 'close']]));
+
+    const tree = renderWeb(makeProps({ selfPerson: self }));
+
+    // You stays standalone; Inner+Close stay grouped exactly as stored.
+    expect(youLane(tree)).toHaveLength(1);
+    expect(wrapperWith(tree, YOU_COLUMN_LABEL, 'Inner')).toBeUndefined();
+    expect(wrapperWith(tree, 'Inner', 'Close')).toBeDefined();
+    // Stored grouping is untouched — no re-dock was written.
+    expect(JSON.parse(store.get(STORAGE_KEY) as string)).toEqual([['inner', 'close']]);
+  });
+
+  it('should seed You docked and set BOTH markers on a brand-new device (no saved groups, no markers)', () => {
+    const self = makePerson('me', 'Ada Self', 'network');
+
+    const tree = renderWeb(makeProps({ selfPerson: self }));
+
+    // You docks into Inner (default seed) and both markers are written.
+    const shared = wrapperWith(tree, YOU_COLUMN_LABEL, 'Inner');
+    expect(youLane(tree)).toHaveLength(0);
+    expect(shared).toBeDefined();
+    expect(JSON.parse(store.get(STORAGE_KEY) as string)).toEqual([['you', 'inner']]);
+    expect(store.get(MIGRATION_V2_KEY)).toBe('1');
+    expect(store.get(INIT_KEY)).toBe('1');
+  });
+});
+
+describe('sharedWithText (pure copy)', () => {
+  it('should read as waiting when no one else has joined yet', () => {
+    const text = sharedWithText([]);
+
+    expect(text).toBe('Shared · waiting for others to join');
+  });
+
+  it('should name a single other member', () => {
+    const text = sharedWithText(['Ada']);
+
+    expect(text).toBe('Shared with Ada');
+  });
+
+  it('should join two members with an ampersand', () => {
+    const text = sharedWithText(['Ada', 'Kai']);
+
+    expect(text).toBe('Shared with Ada & Kai');
+  });
+
+  it('should summarise three or more members with an "others" tail', () => {
+    const text = sharedWithText(['Ada', 'Kai', 'Sam', 'Lee']);
+
+    expect(text).toBe('Shared with Ada, Kai & 2 others');
+  });
+
+  it('should ignore blank names', () => {
+    const text = sharedWithText(['Ada', '   ', '']);
+
+    expect(text).toBe('Shared with Ada');
+  });
+});
+
+describe('CirclesBoard shared-circle indicator', () => {
+  it('should NOT render a shared indicator for an unshared circle', () => {
+    const tree = renderWeb(makeProps());
+
+    const badges = tree.root.findAll(
+      (n) => typeof n.props?.['aria-label'] === 'string' && n.props['aria-label'].includes('Shared with'),
+    );
+
+    expect(badges).toHaveLength(0);
+  });
+
+  it('should render a "Shared with …" indicator naming the other member when a circle is shared', () => {
+    const tree = renderWeb(
+      makeProps({
+        sharedByCircle: { inner: { sharedCircleId: 'sc-1', withNames: ['Ada'] } },
+      }),
+    );
+
+    const badge = byAria(tree, sharedIndicatorLabel('Inner', ['Ada']));
+
+    expect(badge.length).toBeGreaterThan(0);
+  });
+
+  it('should open the pooled detail view when the indicator is tapped', () => {
+    const onOpenSharedCircle = jest.fn();
+    const tree = renderWeb(
+      makeProps({
+        sharedByCircle: { inner: { sharedCircleId: 'sc-1', withNames: ['Ada'] } },
+        onOpenSharedCircle,
+      }),
+    );
+
+    act(() => {
+      byAria(tree, sharedIndicatorLabel('Inner', ['Ada']))[0].props.onClick();
+    });
+
+    expect(onOpenSharedCircle).toHaveBeenCalledWith('sc-1');
+  });
+});
+
+describe('CirclesBoard desktop header', () => {
+  it('should render an Eyebrow "Friend" kicker above the title', () => {
+    const tree = renderWeb(makeProps());
+
+    const eyebrow = byText(tree, BOARD_EYEBROW);
+
+    expect(eyebrow.length).toBeGreaterThan(0);
+  });
+
+  it('should render the "Circles" title in the app serif family (matching Display/Today)', () => {
+    const tree = renderWeb(makeProps());
+
+    const title = tree.root.findAll((n) => n.type === 'h1' && n.props?.children === BOARD_TITLE);
+
+    expect(title).toHaveLength(1);
+    expect(title[0].props.style.fontFamily).toBe(SERIF_TITLE_FONT_FAMILY);
+  });
+
+  it('should point the title family at the Newsreader serif with a serif fallback', () => {
+    expect(SERIF_TITLE_FONT_FAMILY).toContain('Newsreader');
+    expect(SERIF_TITLE_FONT_FAMILY).toContain('serif');
+  });
+});
+
+describe('youColumnSizingStyle (You column keeps column width, collapses vertically)', () => {
+  it('should keep the standalone lane at a full circle-column width, only collapsing vertically', () => {
+    const style = youColumnSizingStyle('lane');
+
+    expect(style.flex).toBe('1 1 0');
+    expect(style.minWidth).toBe(SAMPLE_COLUMN_MIN_WIDTH);
+    expect(style.alignSelf).toBe('flex-start'); // content height only, never the tallest column's
+    expect(style.width).toBeUndefined(); // no horizontal shrink-wrap
+    expect(style.maxWidth).toBeUndefined();
+  });
+
+  it('should let the docked section fill the column width and take only its content height', () => {
+    const style = youColumnSizingStyle('section');
+
+    expect(style.flex).toBe('0 0 auto'); // content height, never the slot's full height
+    expect(style.alignSelf).toBe('stretch'); // fill the column width
+    expect(style.width).toBeUndefined(); // no fit-content shrink-wrap
+    expect(style.maxWidth).toBeUndefined();
+  });
+
+  it('should render the You section filling the column width, not shrink-wrapped', () => {
+    const self = makePerson('me', 'Ada Self', 'network');
+    const tree = renderWeb(makeProps({ selfPerson: self }));
+
+    const youSection = tree.root.findAll(
+      (n) =>
+        n.props?.['aria-label'] === `${YOU_COLUMN_LABEL} circle` &&
+        n.props?.className === 'dbc-colsection',
+    )[0];
+
+    expect(youSection.props.style.width).toBeUndefined();
+    expect(youSection.props.style.flex).toBe('0 0 auto');
+    expect(youSection.props.style.alignSelf).toBe('stretch');
+  });
+});
+
+describe('CirclesBoard kebab menu focus', () => {
+  it('should open with a focusable, ring-suppressed container so no menuitem gets a pointer-induced ring', () => {
+    const tree = renderWeb(makeProps());
+
+    act(() => {
+      byAria(tree, circleOptionsLabel('Inner'))[0].props.onClick(fakeDragEvent());
+    });
+
+    const menu = tree.root.findAll((n) => n.props?.role === 'menu')[0];
+
+    expect(menu.props.tabIndex).toBe(-1);
+    expect(menu.props.style.outline).toBe('none');
+  });
+
+  it('should keep pointer focus off the menu items (they suppress the pointer ring via onMouseDown)', () => {
+    const tree = renderWeb(makeProps());
+
+    act(() => {
+      byAria(tree, circleOptionsLabel('Inner'))[0].props.onClick(fakeDragEvent());
+    });
+
+    const rename = byAria(tree, 'Rename Inner')[0];
+
+    expect(typeof rename.props.onMouseDown).toBe('function');
   });
 });

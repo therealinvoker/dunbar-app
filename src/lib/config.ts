@@ -37,3 +37,33 @@ export const MINT_API_SECRET =
 export function isFriendUpdateBackendConfigured(): boolean {
   return MINT_API_SECRET.length > 0;
 }
+
+/**
+ * Base URL for the SHARED (pooled) circles relay (the Cloudflare Worker built in
+ * parallel). Defaults to the production host and can be overridden via
+ * `expo.extra.sharedCircleRelayBaseUrl` (e.g. to point at a staging worker)
+ * without a native rebuild.
+ */
+export const SHARED_CIRCLE_RELAY_BASE_URL =
+  typeof extra.sharedCircleRelayBaseUrl === 'string' && extra.sharedCircleRelayBaseUrl.trim()
+    ? extra.sharedCircleRelayBaseUrl.trim()
+    : 'https://thedunbar.app';
+
+/**
+ * OTA flag that arms the shared-circle relay. Unlike the friend-update flow,
+ * shared circles authenticate every request with per-member ed25519 signatures
+ * rather than a single app-wide secret, so there is no secret to gate on —
+ * instead an explicit `expo.extra.sharedCircleRelayEnabled` boolean keeps the
+ * ENTIRE network path dormant (every relay call silently no-ops) until the
+ * backend is live and the feature is switched on via an OTA update.
+ */
+export const SHARED_CIRCLE_RELAY_ENABLED = extra.sharedCircleRelayEnabled === true;
+
+/**
+ * Whether the shared-circle relay round-trip is active. When false, every
+ * networked call must silently no-op so the feature ships safely before the
+ * backend is configured (mirrors {@link isFriendUpdateBackendConfigured}).
+ */
+export function isSharedCircleRelayConfigured(): boolean {
+  return SHARED_CIRCLE_RELAY_ENABLED;
+}

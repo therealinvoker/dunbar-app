@@ -1,0 +1,135 @@
+/// <reference types="jest" />
+import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
+import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
+
+import SharedCircleView from './[id]';
+
+jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
+
+const mockParams = { value: { id: 'c1' } as { id?: string } };
+const mockBack = jest.fn();
+const mockPush = jest.fn();
+jest.mock('expo-router', () => ({
+  useLocalSearchParams: () => mockParams.value,
+  useRouter: () => ({ back: mockBack, push: mockPush }),
+}));
+
+const mockGetCircle = jest.fn();
+const mockListMembers = jest.fn();
+const mockListContributions = jest.fn();
+jest.mock('@/data/shared-circles', () => ({
+  getSharedCircle: (...a: unknown[]) => mockGetCircle(...a),
+  listSharedCircleMembers: (...a: unknown[]) => mockListMembers(...a),
+  listSharedCircleContributions: (...a: unknown[]) => mockListContributions(...a),
+}));
+
+const mockGetIdentity = jest.fn();
+jest.mock('@/lib/shared-circles/crypto', () => ({
+  getOrCreateParticipantIdentity: (...a: unknown[]) => mockGetIdentity(...a),
+}));
+
+const mockWithdraw = jest.fn();
+jest.mock('@/lib/shared-circles/contributions', () => ({
+  withdrawSharedContribution: (...a: unknown[]) => mockWithdraw(...a),
+}));
+
+const mockPull = jest.fn();
+jest.mock('@/lib/shared-circles/scheduler', () => ({
+  pullSharedCircles: (...a: unknown[]) => mockPull(...a),
+}));
+
+const metrics: Metrics = {
+  frame: { x: 0, y: 0, width: 390, height: 844 },
+  insets: { top: 47, left: 0, right: 0, bottom: 34 },
+};
+
+async function render(): Promise<TestRenderer.ReactTestRenderer> {
+  let tree!: TestRenderer.ReactTestRenderer;
+  await act(async () => {
+    tree = TestRenderer.create(
+      <SafeAreaProvider initialMetrics={metrics}>
+        <SharedCircleView />
+      </SafeAreaProvider>,
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  return tree;
+}
+
+const byA11yLabel = (tree: TestRenderer.ReactTestRenderer, label: string): ReactTestInstance =>
+  tree.root.find((n) => n.props.accessibilityLabel === label);
+
+beforeEach(() => {
+  mockParams.value = { id: 'c1' };
+  mockBack.mockReset();
+  mockPush.mockReset();
+  mockGetCircle.mockReset().mockResolvedValue({ id: 'c1', name: 'Book club' });
+  mockListMembers.mockReset().mockResolvedValue([
+    { participantId: 'me', displayName: 'Ryan', role: 'owner' },
+    { participantId: 'other', displayName: 'Ada', role: 'member' },
+  ]);
+  mockListContributions.mockReset().mockResolvedValue([
+    { id: 'me:p1', contributorId: 'me', name: 'Sam', phone: '555', email: null, note: null },
+    { id: 'other:p9', contributorId: 'other', name: 'Kai', phone: null, email: 'kai@x.io', note: null },
+  ]);
+  mockGetIdentity.mockReset().mockResolvedValue({ participantId: 'me' });
+  mockWithdraw.mockReset().mockResolvedValue(true);
+  mockPull.mockReset().mockResolvedValue(0);
+});
+
+describe('SharedCircleView', () => {
+  it('should render pooled contributions with contributor attribution', async () => {
+    const tree = await render();
+
+    const flat = JSON.stringify(tree.toJSON());
+    expect(flat).toContain('Sam');
+    expect(flat).toContain('Kai');
+    expect(flat).toContain('Shared by you');
+    expect(flat).toContain('Shared by Ada');
+  });
+
+  it('should offer a withdraw affordance only on the viewer’s own contributions', async () => {
+    const tree = await render();
+
+    const mine = byA11yLabel(tree, 'Withdraw Sam');
+    expect(mine.props.accessibilityRole).toBe('button');
+    const others = tree.root.findAll((n) => n.props.accessibilityLabel === 'Withdraw Kai');
+    expect(others).toHaveLength(0);
+  });
+
+  it('should tombstone via withdrawSharedContribution using the local id half', async () => {
+    const tree = await render();
+
+    await act(async () => {
+      byA11yLabel(tree, 'Withdraw Sam').props.onPress();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(mockWithdraw).toHaveBeenCalledWith('c1', 'p1');
+  });
+
+  it('should let a member ADD their own contacts to the pool (contribution flow)', async () => {
+    const tree = await render();
+
+    await act(async () => {
+      byA11yLabel(tree, 'Add contacts to this circle').props.onPress();
+    });
+
+    expect(mockPush).toHaveBeenCalledWith({
+      pathname: '/share-circle',
+      params: { sharedId: 'c1', label: 'Book club' },
+    });
+  });
+
+  it('should show the not-found state when the circle is unknown locally', async () => {
+    mockGetCircle.mockResolvedValue(null);
+
+    const tree = await render();
+
+    const flat = JSON.stringify(tree.toJSON());
+    expect(flat).toContain('Circle not found');
+  });
+});

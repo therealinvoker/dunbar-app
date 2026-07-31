@@ -34,6 +34,18 @@ export const COLUMN_GROUPS_STORAGE_KEY = 'dunbar.circles.columnGroups';
 export const YOU_DOCK_INIT_STORAGE_KEY = 'dunbar.circles.youDockInitialized';
 
 /**
+ * VERSIONED one-time marker (localStorage) for the "dock You into Inner even
+ * when a stored grouping already exists" migration. Deliberately SEPARATE from
+ * the legacy {@link YOU_DOCK_INIT_STORAGE_KEY}: an earlier build consumed that
+ * legacy marker (set it to '1') on devices with saved groups WITHOUT ever
+ * docking You, so gating the migration on the legacy marker would skip exactly
+ * the users who need it. This fresh key lets the `dockSelfIntoInner` migration
+ * run exactly once regardless of the legacy marker's state; once set, the
+ * stored grouping is always respected verbatim (a later manual SPLIT persists).
+ */
+export const YOU_DOCK_MIGRATION_V2_STORAGE_KEY = 'dunbar.circles.youDockMigratedV2';
+
+/**
  * Reserved, synthetic column id for the fixed leading "You" column. It is NOT a
  * real circle key (never a value in `people.circle`, never in the circle
  * registry / `order` / `moveTargets`) — it exists ONLY so the purely-visual
@@ -77,6 +89,42 @@ export function defaultYouDockGroups(
   dockKey: CircleKey = DEFAULT_YOU_DOCK_KEY,
 ): ColumnGroup[] {
   return order.includes(dockKey) ? [[SELF_COLUMN_KEY, dockKey]] : [];
+}
+
+/**
+ * One-time MIGRATION for devices that ALREADY have a stored grouping (from
+ * merging/splitting circles before the "dock You into Inner" default existed):
+ * dock the reserved `SELF_COLUMN_KEY` ("You") column into whatever slot holds
+ * the "Inner" ring (resolved by its stable `DEFAULT_YOU_DOCK_KEY`, never its
+ * label), WITHOUT disturbing any existing groupings. Pure — the board decides
+ * WHEN to apply it (guarded by the one-time init marker), so a future manual
+ * SPLIT of "You" is always respected.
+ *
+ * Behavior:
+ * - If "You" is already present in any group, returns the (normalized) input
+ *   unchanged — idempotent, so re-running can never double-dock.
+ * - If there is no Inner ring in `order` (custom setups), returns the input
+ *   unchanged so "You" simply stays a standalone leading column.
+ * - If Inner already shares a slot with other circles, "You" joins that same
+ *   group; if Inner is standalone, a fresh `[you, inner]` group is created.
+ *   Every other group is preserved untouched. "You" is placed first in its
+ *   slot for clarity; rendering pins it first regardless (see `pinSelfFirst`).
+ */
+export function dockSelfIntoInner(
+  groups: readonly (readonly CircleKey[])[],
+  order: readonly CircleKey[],
+  dockKey: CircleKey = DEFAULT_YOU_DOCK_KEY,
+): ColumnGroup[] {
+  const normalized = normalizeColumnGroups(groups);
+  if (normalized.some((group) => group.includes(SELF_COLUMN_KEY))) return normalized;
+  if (!order.includes(dockKey)) return normalized;
+  const dockGroupIndex = normalized.findIndex((group) => group.includes(dockKey));
+  if (dockGroupIndex >= 0) {
+    const next = normalized.map((group) => [...group]);
+    next[dockGroupIndex] = [SELF_COLUMN_KEY, ...next[dockGroupIndex]];
+    return normalizeColumnGroups(next);
+  }
+  return normalizeColumnGroups([...normalized.map((group) => [...group]), [SELF_COLUMN_KEY, dockKey]]);
 }
 
 /**

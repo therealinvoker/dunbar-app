@@ -417,6 +417,78 @@ export const importEvents = sqliteTable('import_events', {
   peerLabel: text('peer_label'),
 });
 
+/**
+ * SHARED (pooled) CIRCLES — a SEPARATE data path from device sync (never routed
+ * through `db-merge.ts` / `sync-devices.ts`). A shared circle is a relay-brokered,
+ * end-to-end-encrypted pool that several participants each contribute their own
+ * contacts to. This table holds the local view of a circle the user created or
+ * joined. `circleKey` is the E2E symmetric content key and is LOCAL-ONLY — it is
+ * never uploaded to the relay in the clear (only wrapped to invite tokens).
+ */
+export const sharedCircles = sqliteTable('shared_circles', {
+  /** globally-unique random circle id (shared across all participants) */
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  /** participantId (base64url ed25519 pubkey) of the circle owner */
+  createdBy: text('created_by').notNull(),
+  createdAt: integer('created_at').notNull(),
+  /** this device's role in the circle */
+  myRole: text('my_role').$type<'owner' | 'member'>().notNull(),
+  /**
+   * base64 of the 32-byte symmetric content key. LOCAL ONLY — every contribution
+   * payload is encrypted with it before upload; the relay never sees it.
+   */
+  circleKey: text('circle_key').notNull(),
+  /** last-applied relay op `seq`; 0 before the first pull. Advances monotonically. */
+  opCursor: integer('op_cursor').notNull().default(0),
+});
+
+/**
+ * Members of a shared circle (the union of everyone who created or joined it),
+ * with the ed25519 public key used to verify their signed ops. `status` tracks
+ * invite lifecycle (`invited` → `active`, later `revoked` in Phase 2).
+ */
+export const sharedCircleMembers = sqliteTable('shared_circle_members', {
+  /** composite id `<sharedCircleId>:<participantId>` — deterministic + idempotent */
+  id: text('id').primaryKey(),
+  sharedCircleId: text('shared_circle_id').notNull(),
+  /** base64url ed25519 pubkey — the member's stable participant id */
+  participantId: text('participant_id').notNull(),
+  displayName: text('display_name').notNull().default(''),
+  /** base64 ed25519 public key used to verify this member's signatures */
+  publicKey: text('public_key').notNull(),
+  role: text('role').$type<'owner' | 'member'>().notNull(),
+  status: text('status').$type<'invited' | 'active' | 'revoked'>().notNull().default('active'),
+  joinedAt: integer('joined_at').notNull(),
+});
+
+/**
+ * The pooled contacts themselves — the decrypted, applied contributions from
+ * every member. The `id` is NAMESPACED `<participantId>:<localContribId>` so two
+ * members can never collide (the cross-user fusion the device-sync merge would
+ * cause is impossible here). Each contributor OWNS their own rows: only their
+ * signed ops may mutate a row whose `contributorId` matches them. `deleted` is a
+ * tombstone (withdrawal), and `updatedAt` drives last-writer-wins convergence.
+ */
+export const sharedCircleContributions = sqliteTable('shared_circle_contributions', {
+  /** `<participantId>:<localContribId>` — globally unique across contributors */
+  id: text('id').primaryKey(),
+  sharedCircleId: text('shared_circle_id').notNull(),
+  /** participantId of the contributor who owns (and alone may edit) this row */
+  contributorId: text('contributor_id').notNull(),
+  name: text('name').notNull(),
+  phone: text('phone'),
+  email: text('email'),
+  note: text('note'),
+  /** small inline `data:image/jpeg;base64,…` thumbnail, when shared */
+  photoThumb: text('photo_thumb'),
+  updatedAt: integer('updated_at').notNull(),
+  /** 1 = tombstoned (withdrawn); hidden everywhere a deleted row would be absent */
+  deleted: integer('deleted').notNull().default(0),
+  /** the contributor's OWN local person id — meaningful only to them; null otherwise */
+  contributorLocalPersonId: text('contributor_local_person_id'),
+});
+
 export type PersonRow = typeof people.$inferSelect;
 export type PersonInsert = typeof people.$inferInsert;
 export type TouchpointRow = typeof touchpoints.$inferSelect;
@@ -439,3 +511,9 @@ export type InfoRequestRow = typeof infoRequests.$inferSelect;
 export type InfoRequestInsert = typeof infoRequests.$inferInsert;
 export type ImportEventRow = typeof importEvents.$inferSelect;
 export type ImportEventInsert = typeof importEvents.$inferInsert;
+export type SharedCircleRow = typeof sharedCircles.$inferSelect;
+export type SharedCircleInsert = typeof sharedCircles.$inferInsert;
+export type SharedCircleMemberRow = typeof sharedCircleMembers.$inferSelect;
+export type SharedCircleMemberInsert = typeof sharedCircleMembers.$inferInsert;
+export type SharedCircleContributionRow = typeof sharedCircleContributions.$inferSelect;
+export type SharedCircleContributionInsert = typeof sharedCircleContributions.$inferInsert;

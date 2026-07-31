@@ -27,6 +27,7 @@ import {
   type SharedContactEntry,
 } from '@/lib/incoming-contact';
 import { firstParam } from '@/lib/share-intent';
+import { autoContributeToSharedCircle } from '@/lib/shared-circles/auto-share';
 
 const canPickContacts = Platform.OS === 'ios' || Platform.OS === 'android';
 
@@ -135,7 +136,7 @@ export default function NewContact() {
         router.back();
         requestAnimationFrame(() => {
           void importPickedContact(entry)
-            .then((result) => {
+            .then(async (result) => {
               // A restore is not a plain add: follow the optimistic "Added X" with
               // a confirmation that a person the user had DELETED came back, so
               // re-adding someone never looks like it silently did nothing.
@@ -153,7 +154,12 @@ export default function NewContact() {
                 showErrorToast(circleNotAppliedMessage(trimmedName, chosenCircleLabel));
                 return;
               }
-              return setPersonCircle(result.personId, chosenCircle);
+              await setPersonCircle(result.personId, chosenCircle);
+              // If the chosen circle is already SHARED (pooled), a new contact
+              // dropped into it auto-joins the pool with all its info — same as
+              // dragging a contact into a shared circle on the board.
+              await autoContributeToSharedCircle(result.personId, chosenCircle);
+              return;
             })
             .catch(() => {
               // Best-effort background import: a failure never crashes the app —
@@ -186,6 +192,9 @@ export default function NewContact() {
           // once the user chooses; the GPS fix itself runs in the background. Only
           // the manual add path captures; the picked-from-Contacts branch doesn't.
           await captureForNewContact(id);
+          // Auto-join the shared pool when the contact was created directly into
+          // an already-shared circle (all info, idempotent, inert if not shared).
+          await autoContributeToSharedCircle(id, circle);
           router.replace(`/person/${id}`);
         } else {
           router.back();

@@ -4,7 +4,7 @@ import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
 import { BrightCircleColors, BrightColors } from '@/constants/theme';
-import { setCircleQuiet, setSetting } from '@/data/repository';
+import { setSetting } from '@/data/repository';
 import type { RelationshipRow } from '@/data/schema';
 import type { Person } from '@/data/types';
 import { overdueCardTint } from '@/lib/circles';
@@ -35,6 +35,9 @@ jest.mock('@/hooks/use-dunbar-data', () => ({
 let mockSettings: Record<string, string | undefined> = {};
 jest.mock('@/data/repository', () => ({
   getSettingSync: (key: string) => mockSettings[key],
+  // Async settings read used by the shared-circle indicator hook — resolve from
+  // the same key-aware map (undefined ⇒ the circle isn't shared ⇒ no indicator).
+  getSetting: (key: string) => Promise.resolve(mockSettings[key]),
   setSetting: jest.fn(),
   // Resolve to an undo fn (its real shape) so the deferred delete-commit timer's
   // `.then((undo) => …)` never throws if it fires during a longer test run.
@@ -49,6 +52,24 @@ jest.mock('@/data/repository', () => ({
 // native binding under Jest. Stub it to the no-db path.
 jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
 
+// Arm the shared-circle relay so the native "Share circle" affordance renders
+// (jest-expo doesn't populate app.json's `extra`, so the real config helper
+// would read false). `circles.tsx` only consumes this one symbol from config.
+jest.mock('@/lib/config', () => ({
+  isSharedCircleRelayConfigured: () => true,
+}));
+
+// The shared-circle indicator hook reaches into the shared-circles roster + the
+// device identity. Neither is exercised by these tests (no circle is mapped as
+// shared), so stub them to inert resolutions that keep the hook's async load
+// from touching the (absent) db / native crypto.
+jest.mock('@/data/shared-circles', () => ({
+  listSharedCircleMembers: () => Promise.resolve([]),
+}));
+jest.mock('@/lib/shared-circles/crypto', () => ({
+  getOrCreateParticipantIdentity: () => Promise.resolve(null),
+}));
+
 // Make the intake ("New Friends") circle part of the live registry so the
 // screen can surface it as a page (the no-db fallback otherwise omits it, as it
 // is seeded at runtime). It only shows as a page once it has ≥1 member, so the
@@ -60,11 +81,14 @@ jest.mock('@/data/circles', () => {
   };
 });
 
+// A stable router push mock so navigation targets (e.g. the Share-circle route)
+// can be asserted across a render. Reset between tests.
+const mockRouterPush = jest.fn();
 jest.mock('expo-router', () => {
   const React = require('react');
   return {
     useRouter: () => ({
-      push: jest.fn(),
+      push: mockRouterPush,
       navigate: jest.fn(),
       back: jest.fn(),
       replace: jest.fn(),
@@ -225,100 +249,85 @@ function render(): TestRenderer.ReactTestRenderer {
 }
 
 // The screen renders via react-test-renderer (no RTL), so match on the rendered
-// props like the other screen tests. The cross-circle contact search field is
-// the only input carrying this placeholder. It now renders BELOW the active
-// circle's cadence + Message-all row (which was lifted out of the pager) and
-// above the contact list, but remains a single always-mounted global control.
+// props like the other screen tests. People search moved to the GLOBAL top-right
+// icon → `/search` overlay, so the Circles body no longer renders an in-board
+// search field. This finder asserts its ABSENCE (nothing carries the old
+// placeholder anymore).
 const searchInputs = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
   tree.root.findAll((n) => n.props.placeholder === 'Search all Contacts');
 
-// The lifted-out cadence row shows "No Rhythm" for the active circle when no
-// cadence is stored (the mocked `useCadenceDays` returns `{}`). Finding it
-// alongside the search input locks in the new "cadence row above search" layout.
-const cadenceLabels = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
-  tree.root.findAll((n) => n.props.children === 'No Rhythm');
-
-// The "+ New" add-contact button carries this accessibility label; it now lives
-// in the header action row (as a text button, to the left of "Message all"),
-// not beside the search field.
+// The "+ Friend" add-contact chip carries this accessibility label; it now lives
+// in the Circles control row (styled like a SortChip), below the header — no
+// longer beside a search field.
 const addButtons = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
   tree.root.findAll(
     (n) =>
-      typeof n.props.accessibilityLabel === 'string' &&
-      n.props.accessibilityLabel === 'New contact',
+      typeof n.props.accessibilityLabel === 'string' && n.props.accessibilityLabel === 'New contact',
   );
 
-describe('Circles search bar', () => {
+// The "+ Circle" add chip, beside "+ Friend" in the control row.
+const newCircleButtons = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
+  tree.root.findAll(
+    (n) =>
+      typeof n.props.accessibilityLabel === 'string' && n.props.accessibilityLabel === 'New circle',
+  );
+
+describe('Circles control row (people search relocated to the global overlay)', () => {
   afterEach(() => {
     mockPeople = [];
     mockSettings = {};
   });
 
-  it('should render the cross-circle contact search input below the cadence row when there are no contacts', () => {
-    mockPeople = [];
-
-    const tree = render();
-    const inputs = searchInputs(tree);
-    const cadence = cadenceLabels(tree);
-
-    expect(inputs.length).toBeGreaterThan(0);
-    expect(cadence.length).toBeGreaterThan(0);
-  });
-
-  it('should render the cross-circle contact search input when contacts are present', () => {
+  it('should NOT render an in-board people-search field (it moved to the global search overlay)', () => {
     mockPeople = [
       makePerson('p1', 'Ada Lovelace', 'inner'),
       makePerson('p2', 'Alan Turing', 'close'),
-      makePerson('p3', 'Grace Hopper', 'friends'),
-      makePerson('p4', 'Katherine Johnson', 'network'),
     ];
 
     const tree = render();
-    const inputs = searchInputs(tree);
 
-    expect(inputs.length).toBeGreaterThan(0);
+    expect(searchInputs(tree)).toHaveLength(0);
   });
 
-  it('should render both the search input and the "+ New" action in the resting (not searching) state', () => {
+  it('should render the "+ Friend" and "+ Circle" add chips on a normal circle', () => {
     mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
 
     const tree = render();
-    const inputs = searchInputs(tree);
-    const adds = addButtons(tree);
+    const friend = addButtons(tree);
+    const circle = newCircleButtons(tree);
 
-    expect(inputs.length).toBeGreaterThan(0);
-    expect(adds.length).toBeGreaterThan(0);
+    expect(friend.length).toBeGreaterThan(0);
+    expect(circle.length).toBeGreaterThan(0);
   });
 
-  it('should render "+ New" as a header text action immediately to the RIGHT of "Message all"', () => {
+  it('should render the add actions as chips (pill shape + border), matching the Sort chip style', () => {
     mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
 
     const tree = render();
-    // In tree (document) order the header action row renders the cadence label,
-    // then "Message all", then "+ New". Assert both actions are present and the
-    // first "Message all" occurrence precedes the first "+ New", proving "+ New"
-    // sits to its right. (Each label yields a composite + host instance, hence
-    // first-occurrence indices rather than an exact array match.)
-    const actionLabels = tree.root
-      .findAll((n) => n.props.children === '+ New' || n.props.children === 'Message all')
-      .map((n) => n.props.children);
-    const messageAllIndex = actionLabels.indexOf('Message all');
-    const addIndex = actionLabels.indexOf('+ New');
+    // Scan the "New contact" instances (composite + host) for the one carrying
+    // the chip style, then assert it uses the SortChip pill base (bordered pill).
+    const chipStyle = addButtons(tree)
+      .map((n) => StyleSheet.flatten(n.props.style))
+      .find((s) => s && s.borderWidth != null);
 
-    expect(messageAllIndex).toBeGreaterThanOrEqual(0);
-    expect(addIndex).toBeGreaterThan(messageAllIndex);
+    expect(chipStyle?.borderWidth).toBe(1);
+    expect(chipStyle?.borderRadius).toBeGreaterThan(0);
   });
 
-  it('should style "+ New" as a text action using the same styling as "Message all"', () => {
+  it('should keep the add chips pressable so they can open the new-contact / new-circle routes', () => {
     mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
 
     const tree = render();
-    const [addText] = tree.root.findAll((n) => n.props.children === '+ New');
-    const [messageAllText] = tree.root.findAll((n) => n.props.children === 'Message all');
-    const addStyle = StyleSheet.flatten(addText.props.style);
-    const messageAllStyle = StyleSheet.flatten(messageAllText.props.style);
+    const [addFriend] = addButtons(tree);
+    const [addCircle] = newCircleButtons(tree);
 
-    expect(addStyle).toEqual(messageAllStyle);
+    expect(typeof addFriend.props.onPress).toBe('function');
+    expect(typeof addCircle.props.onPress).toBe('function');
+
+    act(() => {
+      addFriend.props.onPress();
+      addCircle.props.onPress();
+    });
   });
 });
 
@@ -471,37 +480,106 @@ describe('Circles New Friends (intake) screen', () => {
     mockSettings = {};
   });
 
-  it('should hide Search, the "+" add button, the Rhythm control, and Message-all when the intake page is active', () => {
+  it('should hide the add chips, the Rhythm control, and Message-all when the intake page is active', () => {
     // A contact stored in the intake circle makes "New Friends" the visible,
     // pinned-first (and therefore active) page.
     mockPeople = [makePerson('p1', 'Ada Lovelace', 'new')];
 
     const tree = render();
 
+    // Search never renders in the body anymore (global overlay), and the control
+    // row (Sort + add chips) is hidden on the intake inbox.
     expect(searchInputs(tree)).toHaveLength(0);
     expect(addButtons(tree)).toHaveLength(0);
+    expect(newCircleButtons(tree)).toHaveLength(0);
     expect(cadenceButtons(tree)).toHaveLength(0);
     expect(messageAllButtons(tree)).toHaveLength(0);
   });
 
-  it('should keep Search, the add button, and the Rhythm control on a normal circle', () => {
+  it('should keep the add chips and the Rhythm control on a normal circle', () => {
     mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
 
     const tree = render();
 
-    expect(searchInputs(tree).length).toBeGreaterThan(0);
     expect(addButtons(tree).length).toBeGreaterThan(0);
+    expect(newCircleButtons(tree).length).toBeGreaterThan(0);
     expect(cadenceButtons(tree).length).toBeGreaterThan(0);
   });
 
-  it('should label the add-contact button "+ New" while keeping its "New contact" accessibility label', () => {
+  it('should label the add chips "+ Friend" / "+ Circle" while keeping their "New contact" / "New circle" accessibility labels', () => {
     mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
 
     const tree = render();
-    const addLabels = tree.root.findAll((n) => n.props.children === '+ New');
+    const friendLabels = tree.root.findAll((n) => n.props.children === '+ Friend');
+    const circleLabels = tree.root.findAll((n) => n.props.children === '+ Circle');
 
-    expect(addLabels.length).toBeGreaterThan(0);
+    expect(friendLabels.length).toBeGreaterThan(0);
+    expect(circleLabels.length).toBeGreaterThan(0);
     expect(addButtons(tree).length).toBeGreaterThan(0);
+    expect(newCircleButtons(tree).length).toBeGreaterThan(0);
+  });
+});
+
+// The native "Share circle" affordance in the page header, offered for the
+// active circle when the shared-circle relay is configured (armed via app.json
+// extra, which jest-expo loads). Its accessibility label is the only one that
+// starts with "Share ".
+const shareButtons = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
+  tree.root.findAll(
+    (n) =>
+      typeof n.props.accessibilityLabel === 'string' &&
+      n.props.accessibilityLabel.startsWith('Share ') &&
+      typeof n.props.onPress === 'function',
+  );
+
+describe('Circles native Share affordance', () => {
+  afterEach(() => {
+    mockPeople = [];
+    mockSettings = {};
+    mockRouterPush.mockClear();
+  });
+
+  it('should render a "Share <circle>" action for the active circle on a normal page', () => {
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
+
+    const tree = render();
+    const share = shareButtons(tree);
+
+    expect(share.length).toBeGreaterThan(0);
+    expect(share[0].props.accessibilityRole).toBe('button');
+  });
+
+  it('should push the /share-circle route with the active circle key + label when tapped', () => {
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
+
+    const tree = render();
+    const [share] = shareButtons(tree);
+
+    act(() => {
+      share.props.onPress();
+    });
+
+    expect(mockRouterPush).toHaveBeenCalledWith({
+      pathname: '/share-circle',
+      params: { circle: 'inner', label: 'Inner' },
+    });
+  });
+
+  it('should render the Share action even for an empty circle (no members required to share)', () => {
+    mockPeople = [];
+
+    const tree = render();
+    const share = shareButtons(tree);
+
+    expect(share.length).toBeGreaterThan(0);
+  });
+
+  it('should NOT render the Share action on the intake ("New Friends") page', () => {
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'new')];
+
+    const tree = render();
+
+    expect(shareButtons(tree)).toHaveLength(0);
   });
 });
 
@@ -624,222 +702,12 @@ describe('Circles Updated badge (updated contacts stay in their circle)', () => 
   });
 });
 
-// Type into the always-mounted cross-circle search field to flip the screen into
-// the results view. The TextInput host node carries `onChangeText` (= setQuery).
-const typeSearch = (tree: TestRenderer.ReactTestRenderer, text: string): void => {
-  const input = searchInputs(tree).find((n) => typeof n.props.onChangeText === 'function');
-  act(() => {
-    input!.props.onChangeText(text);
-  });
-};
-
-// While searching, the pager is unmounted, so every contact card in the tree is
-// a search result. A search row is now the FULL `CircleContactCard` the
-// per-circle lists render: it forwards the shared move-to-circle geometry
-// (`orderKeys` + `onMove`), a terminal-circle `onDelete`, AND the friend-card
-// props the old compact search row never had (`onRevealActiveChange`, `pagerRef`,
-// `listIndex`).
-const searchSwipeRows = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
-  tree.root.findAll(
-    (n) =>
-      Array.isArray(n.props.orderKeys) &&
-      typeof n.props.onMove === 'function' &&
-      typeof n.props.onDelete === 'function' &&
-      typeof n.props.onRevealActiveChange === 'function' &&
-      n.props.pagerRef != null &&
-      n.props.person != null,
-  );
-
-describe('Circles search results are swipeable (move-to-circle)', () => {
-  // The results view is a FlatList and a committed move schedules deferred timers
-  // (VirtualizedList cell batching, the coalesced version bump, the settle
-  // freeze). Fake timers keep all of that inside the test: flush + unmount in
-  // afterEach so nothing logs/updates after the test finishes.
-  let trees: TestRenderer.ReactTestRenderer[] = [];
-  const renderTracked = (): TestRenderer.ReactTestRenderer => {
-    const t = render();
-    trees.push(t);
-    return t;
-  };
-
-  beforeEach(() => {
-    jest.useFakeTimers();
-  });
-
-  afterEach(() => {
-    act(() => {
-      jest.runOnlyPendingTimers();
-    });
-    act(() => {
-      trees.forEach((t) => t.unmount());
-    });
-    jest.useRealTimers();
-    trees = [];
-    mockPeople = [];
-    mockRelationships = [];
-    mockSettings = {};
-    jest.clearAllMocks();
-  });
-
-  it('should surface a contact whose FAMILY member name or relationship label matches the query', () => {
-    mockPeople = [
-      makePerson('p1', 'Ada Lovelace', 'inner'),
-      makePerson('p2', 'Alan Turing', 'close'),
-    ];
-    // Ada has a kid "Byron" (Child) — neither string rides on her Person row, so
-    // matching relies on the family data loaded via `useAllRelationships`.
-    mockRelationships = [
-      {
-        id: 'rel_p1_byron_child',
-        personId: 'p1',
-        name: 'Byron',
-        normalizedName: 'byron',
-        relationship: 'Child',
-        relatedPersonId: null,
-        birthdayMonth: null,
-        birthdayDay: null,
-        birthdayYear: null,
-        source: 'assistant',
-        createdAt: 0,
-      },
-    ] as RelationshipRow[];
-
-    const tree = renderTracked();
-
-    // The family member's NAME surfaces Ada (and not Alan, who has no such family).
-    typeSearch(tree, 'byron');
-    const adaByName = searchSwipeRows(tree).find((r) => r.props.person.id === 'p1');
-    const alanByName = searchSwipeRows(tree).find((r) => r.props.person.id === 'p2');
-
-    expect(adaByName).toBeDefined();
-    expect(alanByName).toBeUndefined();
-
-    // The relationship LABEL likewise surfaces her.
-    typeSearch(tree, 'child');
-    const adaByRelationship = searchSwipeRows(tree).find((r) => r.props.person.id === 'p1');
-
-    expect(adaByRelationship).toBeDefined();
-  });
-
-  it('should render matching search results as swipeable rows exposing the shared move-to-circle action', () => {
-    mockPeople = [
-      makePerson('p1', 'Ada Lovelace', 'inner'),
-      makePerson('p2', 'Alan Turing', 'close'),
-    ];
-
-    const tree = renderTracked();
-    typeSearch(tree, 'ada');
-    const ada = searchSwipeRows(tree).find((r) => r.props.person.id === 'p1');
-
-    expect(ada).toBeDefined();
-    expect(typeof ada!.props.onMove).toBe('function');
-    expect(Array.isArray(ada!.props.orderKeys)).toBe(true);
-    expect(ada!.props.orderKeys.length).toBeGreaterThan(0);
-  });
-
-  it('should render each search result as a full friend card (CircleContactCard) showing the last-contact meta the compact row never did', () => {
-    mockPeople = [
-      // hasRealContact:false ⇒ the friend card's meta reads "Added <when>" — a
-      // line the old compact row (email/phone + circle badge) never rendered.
-      makePerson('p1', 'Ada Lovelace', 'inner', { hasRealContact: false }),
-      makePerson('p2', 'Alan Turing', 'close'),
-    ];
-
-    const tree = renderTracked();
-    typeSearch(tree, 'ada');
-    const ada = searchSwipeRows(tree).find((r) => r.props.person.id === 'p1');
-
-    // Same component the per-circle lists render (full friend-card props)…
-    expect(ada).toBeDefined();
-    expect(typeof ada!.props.onRevealActiveChange).toBe('function');
-    expect(ada!.props.pagerRef).toBeDefined();
-    expect(ada!.props.listIndex).toBe(0);
-
-    // …so it displays the friend-card meta line, which the compact row didn't.
-    const meta = tree.root.findAll(
-      (n) => typeof n.props.children === 'string' && n.props.children.startsWith('Added '),
-    );
-
-    expect(meta.length).toBeGreaterThan(0);
-  });
-
-  it('should never offer the intake "New Friends" circle as a swipe destination for a search result', () => {
-    // The intake ("New") circle is in the registry but must never be a move
-    // target. No intake member is needed to prove the exclusion — the search
-    // row's `swipeOrderFor` drops it either way (and adding one would flip the
-    // intake page active, hiding the search field entirely).
-    mockPeople = [
-      makePerson('p1', 'Ada Lovelace', 'inner'),
-      makePerson('p2', 'Alan Turing', 'close'),
-    ];
-
-    const tree = renderTracked();
-    typeSearch(tree, 'ada');
-    const ada = searchSwipeRows(tree).find((r) => r.props.person.id === 'p1');
-
-    expect(ada).toBeDefined();
-    expect(ada!.props.orderKeys).not.toContain('new');
-    expect(ada!.props.closerKey).not.toBe('new');
-    expect(ada!.props.distantKey).not.toBe('new');
-  });
-
-  it('should move a searched contact through the same commit + inline Undo path as a circle card', () => {
-    mockPeople = [
-      makePerson('p1', 'Ada Lovelace', 'inner'),
-      makePerson('p2', 'Alan Turing', 'close'),
-    ];
-
-    const tree = renderTracked();
-    typeSearch(tree, 'ada');
-    const ada = searchSwipeRows(tree).find((r) => r.props.person.id === 'p1');
-
-    expect(ada).toBeDefined();
-
-    act(() => {
-      ada!.props.onMove('p1', 'inner', 'Ada Lovelace', 'close', 0);
-    });
-
-    // The move goes through the SAME quiet DB write the circle cards use.
-    expect(setCircleQuiet).toHaveBeenCalledWith('p1', 'close');
-
-    // …and the moved search row swaps to the same inline "Moving to … / Undo"
-    // confirm strip a per-circle move shows.
-    const undoStrip = tree.root.findAll(
-      (n) =>
-        typeof n.props.accessibilityLabel === 'string' &&
-        n.props.accessibilityLabel.startsWith('Moving to'),
-    );
-
-    expect(undoStrip.length).toBeGreaterThan(0);
-  });
-
-  it('should keep the header/chrome above the search field mounted while a query is active', () => {
-    mockPeople = [
-      makePerson('p1', 'Ada Lovelace', 'inner'),
-      makePerson('p2', 'Alan Turing', 'close'),
-    ];
-
-    const tree = renderTracked();
-    const cadenceBefore = cadenceButtons(tree);
-    const addBefore = addButtons(tree);
-
-    // Baseline: the resting (browsing) state shows the cadence rhythm control and
-    // the "+ New" header action above the search field.
-    expect(cadenceBefore.length).toBeGreaterThan(0);
-    expect(addBefore.length).toBeGreaterThan(0);
-
-    typeSearch(tree, 'ada');
-    const results = searchSwipeRows(tree);
-    const cadenceWhileSearching = cadenceButtons(tree);
-    const addWhileSearching = addButtons(tree);
-
-    // Only the region BELOW the search swaps to results — the above-search
-    // header/chrome (cadence rhythm control + "+ New") stays mounted.
-    expect(results.length).toBeGreaterThan(0);
-    expect(cadenceWhileSearching.length).toBeGreaterThan(0);
-    expect(addWhileSearching.length).toBeGreaterThan(0);
-  });
-});
+// NOTE: The cross-circle people search + its swipeable, multi-selectable results
+// moved OUT of the Circles body into the global `/search` overlay (reachable from
+// every tab's top-right search icon). That surface — people filtering, tap-to-
+// open, swipe-to-move-between-circles, and long-press Merge/Delete — is now
+// covered by `src/app/search.test.tsx`. The Circles tab keeps only its per-circle
+// pager + multi-select (exercised elsewhere in this file).
 
 describe('Circles swipe-affordance grabbers', () => {
   afterEach(() => {

@@ -6,4 +6,56 @@
     ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, Liberation Mono, Courier New, monospace;
   --font-rounded: 'SF Pro Rounded', 'Hiragino Maru Gothic ProN', Meiryo, 'MS PGothic', sans-serif;
   --font-serif: Georgia, 'Times New Roman', serif;
+  /* On-brand keyboard focus ring (warm amber accent), kept subtle. */
+  --focus-ring: rgba(217, 131, 36, 0.9);
+}
+
+/*
+ * App-wide focus policy (web/desktop). Before this, src/global.css only defined
+ * fonts, so every focusable element fell back to the browser's default outline
+ * and each component suppressed it ad-hoc (preventPointerFocus,
+ * :focus:not(:focus-visible) on the kebab, …) — and any NEW focusable element
+ * reintroduced the ring. This makes the policy durable and global:
+ *   - pointer/click focus shows NO ring (matches the ad-hoc suppressions), while
+ *   - keyboard focus (:focus-visible) shows ONE subtle, on-brand amber ring.
+ * A semi-transparent amber reads acceptably over both light and dark surfaces.
+ */
+:focus:not(:focus-visible) {
+  outline: none;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/*
+ * App-wide native scrollbar theming (web/desktop). Native scrollbars ignore the
+ * JS theme, so without this they fall back to the OS light default — e.g. a
+ * WHITE scrollbar on the multiline Address <textarea> in dark mode. A translucent
+ * neutral gray thumb reads acceptably over BOTH light and dark surfaces without
+ * needing to know the active theme, so this is the durable global fix (analogous
+ * to the focus policy above) rather than per-component scrollbar overrides.
+ */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(128, 128, 128, 0.5) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(128, 128, 128, 0.45);
+  border-radius: 8px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(128, 128, 128, 0.6);
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
 }

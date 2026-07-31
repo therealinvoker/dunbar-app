@@ -177,7 +177,10 @@
       },
       "friendUpdateBaseUrl": "https://thedunbar.app",
       "mintApiSecret": "",
-      "friendUpdateNote": "Information-assistant backend config. mintApiSecret stays an EMPTY STRING until the Cloudflare backend is live; while empty the app composes+sends friend-update links and tracks requests locally but makes NO server calls (mint/poll/purge are dormant). Set mintApiSecret (and, if the host changes, friendUpdateBaseUrl) then ship an OTA update to activate the round-trip."
+      "friendUpdateNote": "Information-assistant backend config. mintApiSecret stays an EMPTY STRING until the Cloudflare backend is live; while empty the app composes+sends friend-update links and tracks requests locally but makes NO server calls (mint/poll/purge are dormant). Set mintApiSecret (and, if the host changes, friendUpdateBaseUrl) then ship an OTA update to activate the round-trip.",
+      "sharedCircleRelayEnabled": true,
+      "sharedCircleRelayBaseUrl": "https://thedunbar.app",
+      "sharedCircleRelayNote": "Shared (pooled) circles relay config, read by isSharedCircleRelayConfigured() in src/lib/config.ts. sharedCircleRelayEnabled=true ARMS the entire relay network path (per-member ed25519-signed requests); until the Cloudflare Worker is live at sharedCircleRelayBaseUrl the calls simply fail/no-op. Enabling this arms the mobile app on its next OTA/build too."
     }
   }
 }

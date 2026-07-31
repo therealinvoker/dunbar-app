@@ -10,6 +10,7 @@ import {
 } from 'react';
 
 import { BellIcon } from '@/components/BellIcon';
+import { Fonts } from '@/constants/theme';
 import type { CircleKey } from '@/constants/theme';
 import { deleteCircle, renameCircle } from '@/data/repository';
 import type { Person } from '@/data/types';
@@ -18,6 +19,7 @@ import {
   COLUMN_GROUPS_STORAGE_KEY,
   computeColumnSlots,
   defaultYouDockGroups,
+  dockSelfIntoInner,
   groupColumns,
   parseColumnGroups,
   sanitizeColumnGroups,
@@ -25,18 +27,12 @@ import {
   serializeColumnGroups,
   splitColumn,
   YOU_DOCK_INIT_STORAGE_KEY,
+  YOU_DOCK_MIGRATION_V2_STORAGE_KEY,
 } from '@/lib/circle-column-groups';
 import { sortDirectionArrow } from '@/lib/circle-member-sort';
 import { INTAKE_CIRCLE_KEY, overdueCardTint } from '@/lib/circles';
 import { cadenceDaysLabel, relativeDayLabel } from '@/lib/format';
-import type { MessageHit } from '@/lib/messages-bridge';
-import {
-  searchMessages as defaultSearchMessages,
-  splitSnippetTerms,
-  tokenizeQuery,
-} from '@/lib/messages-bridge';
 import { isPersonOverdue } from '@/lib/rhythm';
-import { personMatchesAllTerms } from '@/utils/person-search';
 
 // The gliding-phase caption is single-sourced from the `CirclesDragDemo.web`
 // sibling (imported from the `.web` file directly, never the index barrel, which
@@ -67,6 +63,52 @@ export const YOU_COLUMN_LABEL = 'You';
 export const YOU_SETUP_LABEL = 'Set up your card';
 
 /**
+ * The desktop board's page header text — an Eyebrow "Friend" kicker over a serif
+ * "Circles" title, matching the NATIVE Circles header (`circles.tsx`) and the
+ * app's other page titles (Today etc.). Separate from the native header because
+ * the desktop board renders its own chrome.
+ */
+export const BOARD_EYEBROW = 'Friend';
+export const BOARD_TITLE = 'Circles';
+
+/**
+ * Serif family for the board title. The SAME Newsreader family the app's
+ * `Display` component (and the Today title) uses on web — `Fonts.serif` maps to
+ * the `@font-face` expo-font registers for the loaded Newsreader — with a web
+ * serif fallback (mirrors `--font-serif` in `global.css`) for the pre-load frame.
+ */
+export const SERIF_TITLE_FONT_FAMILY = `${Fonts.serif}, Georgia, 'Times New Roman', serif`;
+
+/**
+ * Sizing for the reserved "You" self column. The user's own card keeps the SAME
+ * horizontal width as a normal circle column and only collapses VERTICALLY to its
+ * own content height — it must never stretch to the tallest column's height.
+ *
+ * The two mount points put the You surface on different flex axes, so the sizing
+ * is per-context:
+ *   - `lane`    — the standalone `dbc-you-col`, a child of the horizontal column
+ *                 row. Match a circle column horizontally (`flex:'1 1 0'` + the
+ *                 same min width) and collapse vertically via `alignSelf`.
+ *   - `section` — the `dbc-colsection` card (docked atop Inner, or inside the
+ *                 lane), a child of a vertical stack. Fill the column width
+ *                 (`alignSelf:'stretch'`) and take only its content height
+ *                 (`flex:'0 0 auto'`).
+ */
+export function youColumnSizingStyle(context: 'lane' | 'section'): CSSProperties {
+  if (context === 'lane') {
+    return {
+      flex: '1 1 0',
+      minWidth: SAMPLE_COLUMN_MIN_WIDTH,
+      alignSelf: 'flex-start',
+    };
+  }
+  return {
+    flex: '0 0 auto',
+    alignSelf: 'stretch',
+  };
+}
+
+/**
  * Accessible label for a column header's GROUP drag handle — the affordance that
  * stacks this circle's column onto another (purely visual). Distinct from the
  * person-card drag so grouping columns can never be confused with reassigning a
@@ -94,6 +136,28 @@ export const circleOptionsLabel = (label: string): string => `Circle options for
  */
 export const reachOutFrequencyLabel = (label: string): string =>
   `Reach-out frequency for ${label}`;
+
+/**
+ * PURE: the human copy for a circle's SHARED-with indicator, given the display
+ * names of the OTHER members (the local user is already excluded upstream).
+ *  - nobody yet  → "Shared · waiting for others to join"
+ *  - one member  → "Shared with Ada"
+ *  - two members → "Shared with Ada & Kai"
+ *  - 3+ members  → "Shared with Ada, Kai & 2 others"
+ * Blank/whitespace names are ignored. Exported as the board's test/query hook.
+ */
+export function sharedWithText(withNames: readonly string[]): string {
+  const names = withNames.map((n) => n.trim()).filter((n) => n.length > 0);
+  if (names.length === 0) return 'Shared · waiting for others to join';
+  if (names.length === 1) return `Shared with ${names[0]}`;
+  if (names.length === 2) return `Shared with ${names[0]} & ${names[1]}`;
+  const rest = names.length - 2;
+  return `Shared with ${names[0]}, ${names[1]} & ${rest} ${rest === 1 ? 'other' : 'others'}`;
+}
+
+/** Accessible label + test/query hook for a circle's "Shared with …" indicator. */
+export const sharedIndicatorLabel = (label: string, withNames: readonly string[]): string =>
+  `${label} circle — ${sharedWithText(withNames)}`;
 
 /**
  * Synthetic drag id for the empty-board SAMPLE card. It is deliberately NOT a
@@ -144,7 +208,6 @@ function metaLabel(p: Person): string {
 export function CirclesBoard({
   order,
   byCircle,
-  familyByPerson,
   counts,
   cadenceDays,
   circleColors,
@@ -158,15 +221,16 @@ export function CirclesBoard({
   onOpenSelfSetup,
   onMove,
   onOpen,
-  onOpenMessageHit,
   onMessage,
   onDelete,
   onOpenRhythm,
   onMessageCircle,
+  onShare,
+  sharedByCircle,
+  onOpenSharedCircle,
   onNewContact,
   onNewCircle,
   onAddContacts,
-  onSearchMessages = defaultSearchMessages,
 }: CirclesBoardProps) {
   const draggingRef = useRef<DragInfo | null>(null);
   // The board root + each column's member-list element, used to measure where the
@@ -191,36 +255,6 @@ export function CirclesBoard({
   const [dragFrom, setDragFrom] = useState<CircleKey | null>(null);
   const [overKey, setOverKey] = useState<CircleKey | null>(null);
   const [menu, setMenu] = useState<MenuState | null>(null);
-  const [query, setQuery] = useState('');
-  // Focus drives the search field's desktop treatment: no outline ring, a drop
-  // shadow, and a slightly lighter-grey fill (instead of a border ring).
-  const [searchFocused, setSearchFocused] = useState(false);
-  // Additive "Messages" results: message-content hits for the active search query, scoped to the
-  // user's own contacts via the desktop bridge. `null` = not searched / cleared; an object holds the
-  // ACCUMULATED page(s) plus the recency cursor (`nextCursor`) and `hasMore` flag that drive lazy
-  // loading (infinite scroll). Independent of the name filtering above (which stays intact).
-  const [messageResult, setMessageResult] = useState<{
-    hits: MessageHit[];
-    available: boolean;
-    nextCursor: number | null;
-    hasMore: boolean;
-  } | null>(null);
-  // True while an older page is being fetched (infinite scroll), so the overlay can show a themed
-  // loading row and we can suppress overlapping fetches.
-  const [loadingMoreMessages, setLoadingMoreMessages] = useState(false);
-  // Monotonic token bumped on every query change. Both the first-page effect and the load-more
-  // handler capture it and drop any result that resolves after the query has moved on — so a slow
-  // page can never append stale hits to a newer search.
-  const messagesQueryToken = useRef(0);
-  // Synchronous re-entrancy guard: a burst of scroll events can fire before React commits
-  // `loadingMoreMessages`, so we also flip this ref immediately to coalesce them into one fetch.
-  const loadingMoreRef = useRef(false);
-  // Whether the user has dismissed the floating Messages OVERLAY for the current
-  // query (via its close affordance or a click outside the panel). It hides the
-  // overlay layer WITHOUT clearing the query, so the columns (which show full
-  // membership regardless of the query) stay put. Reset to false whenever the
-  // query changes (typing), so a fresh search re-reveals the overlay.
-  const [messagesDismissed, setMessagesDismissed] = useState(false);
   // Measured geometry for the animated empty-state SAMPLE card: where it starts
   // (over the demo circle's first-card slot) and how far it must translate to
   // land in the same slot of the adjacent circle. Null until measured (e.g. under
@@ -287,38 +321,46 @@ export function CirclesBoard({
     try {
       const ls = window.localStorage;
       const validKeys = [SELF_COLUMN_KEY, ...order];
-      // ONE-TIME default seed: the FIRST time this device shows the board with no
-      // prior grouping preference, dock the "You" column into the Inner ring (You
-      // pinned on top). Guarded by a dedicated init marker so it happens exactly
-      // once — thereafter the STORED grouping is always respected verbatim, so a
-      // user who SPLITS "You" back out keeps that split across reloads (the seed
-      // never re-docks them). Only seeds when there is NO stored grouping at all
-      // (a user who already has column groups keeps them untouched). Purely visual
-      // + web only: it writes ONLY these localStorage keys, never any synced data.
-      const initialized = ls.getItem(YOU_DOCK_INIT_STORAGE_KEY) === '1';
+      // ONE-TIME "dock You into Inner" migration, gated by a VERSIONED marker
+      // (`YOU_DOCK_MIGRATION_V2_STORAGE_KEY`) that is DISTINCT from the legacy
+      // `YOU_DOCK_INIT_STORAGE_KEY`. An earlier build consumed the legacy marker
+      // (set it to '1') on devices with saved groups WITHOUT ever docking You, so
+      // gating on the legacy marker would skip exactly those users. Using a fresh
+      // key runs the dock EXACTLY ONCE regardless of the legacy marker: brand-new
+      // devices get the default seed; devices with saved groups get `dockSelfInto-
+      // Inner` (idempotent — a no-op if You is already docked). Thereafter the
+      // stored grouping is respected verbatim, so a later manual SPLIT of "You"
+      // persists across reloads and is never re-docked. Purely visual + web only:
+      // writes ONLY these localStorage keys, never any synced data.
+      const migratedV2 = ls.getItem(YOU_DOCK_MIGRATION_V2_STORAGE_KEY) === '1';
       const raw = ls.getItem(COLUMN_GROUPS_STORAGE_KEY);
-      if (!initialized && order.length > 0) {
-        if (raw == null) {
-          const seeded = sanitizeColumnGroups(defaultYouDockGroups(order), validKeys);
-          if (seeded.length > 0) {
-            try {
-              ls.setItem(COLUMN_GROUPS_STORAGE_KEY, serializeColumnGroups(seeded));
-            } catch {
-              // Ignore write failures (private mode / quota) — layout still applies.
-            }
-          }
+      if (!migratedV2 && order.length > 0) {
+        // Brand-new device (no saved groups) → default seed; otherwise dock You
+        // into whatever slot holds Inner without disturbing existing groupings.
+        const docked =
+          raw == null
+            ? sanitizeColumnGroups(defaultYouDockGroups(order), validKeys)
+            : dockSelfIntoInner(parseColumnGroups(raw, validKeys), order);
+        if (docked.length > 0) {
           try {
-            ls.setItem(YOU_DOCK_INIT_STORAGE_KEY, '1');
+            ls.setItem(COLUMN_GROUPS_STORAGE_KEY, serializeColumnGroups(docked));
           } catch {
-            // Ignore — the seed still applies for this session.
+            // Ignore write failures (private mode / quota) — layout still applies.
           }
-          return seeded;
+        }
+        // Set BOTH markers: the v2 marker gates this migration; the legacy marker
+        // stays satisfied so the old seed path can never re-fire on this device.
+        try {
+          ls.setItem(YOU_DOCK_MIGRATION_V2_STORAGE_KEY, '1');
+        } catch {
+          // Ignore — the migration still applies for this session.
         }
         try {
           ls.setItem(YOU_DOCK_INIT_STORAGE_KEY, '1');
         } catch {
           // Ignore write failures.
         }
+        return docked;
       }
       return parseColumnGroups(raw, validKeys);
     } catch {
@@ -445,8 +487,8 @@ export function CirclesBoard({
   // (re-run whenever the measured travel changes) guarantees visible motion in the
   // desktop shell, and it uses the fallback distance even before measurement lands.
   useEffect(() => {
-    // Only while the overlay is actually mounted: empty board, no active search.
-    if (!isEmptyBoard || query.trim() !== '' || !demoCircleKey) return;
+    // Only while the sample card is actually mounted: an empty board with a demo circle.
+    if (!isEmptyBoard || !demoCircleKey) return;
     // Once the user grabs the sample, stop auto-gliding for good so the animation
     // never fights the drag; the card simply stays where it's dropped.
     if (sampleInteracted) return;
@@ -470,11 +512,12 @@ export function CirclesBoard({
     const animation = el.animate(sampleGlideKeyframes(travel), SAMPLE_GLIDE_TIMING);
     animation.onfinish = () => setGlideDone(true);
     return () => animation.cancel();
-    // `query`/`demoCircleKey` gate the overlay's existence; `sampleAnim?.travel`
-    // re-runs the animation with the real measured pitch once layout is committed.
-    // `sampleInteracted` flipping true tears the animation down (cleanup cancel)
-    // and then early-returns above, so the glide never restarts after a drag.
-  }, [isEmptyBoard, query, demoCircleKey, sampleAnim?.travel, sampleInteracted]);
+    // `isEmptyBoard`/`demoCircleKey` gate the sample card's existence;
+    // `sampleAnim?.travel` re-runs the animation with the real measured pitch once
+    // layout is committed. `sampleInteracted` flipping true tears the animation
+    // down (cleanup cancel) and then early-returns above, so the glide never
+    // restarts after a drag.
+  }, [isEmptyBoard, demoCircleKey, sampleAnim?.travel, sampleInteracted]);
 
   // The buckets + counts the board actually RENDERS from: the parent's authoritative
   // `byCircle`/`counts` with any in-flight optimistic move applied on top. For each
@@ -550,18 +593,10 @@ export function CirclesBoard({
     };
   }, [byCircle, optimisticMoves]);
 
-  const q = query.trim().toLowerCase();
-  // The active query, tokenized into terms (whitespace-split, lowercased, quoted phrases kept whole) —
-  // the SAME tokenizer the desktop message search uses, so contact matching and snippet emphasis stay
-  // in lockstep with the helper's term set. Memoized on the raw query so it's stable across renders.
-  const queryTerms = useMemo(() => tokenizeQuery(query), [query]);
-  // Columns ALWAYS render their full circle membership — the search query no
-  // longer filters the columns in place. The active query still drives the
-  // frosted search-results OVERLAY (`contactMatches` + message hits) below; the
-  // columns underneath simply keep showing everyone regardless of the query.
-  // The designated self person is pinned in the fixed "You" column, so keep them
-  // OUT of every real circle column — they only ever appear once (in "You"),
-  // never duplicated in whatever ring their imported row happens to sit in.
+  // Columns ALWAYS render their full circle membership. The designated self
+  // person is pinned in the fixed "You" column, so keep them OUT of every real
+  // circle column — they only ever appear once (in "You"), never duplicated in
+  // whatever ring their imported row happens to sit in.
   const selfId = selfPerson?.id ?? null;
   const membersFor = useCallback(
     (key: CircleKey): Person[] => {
@@ -571,143 +606,7 @@ export function CirclesBoard({
     [effectiveByCircle, selfId],
   );
 
-  // Resolve a message hit's `personId` back to a real board Person so clicking a result opens their
-  // profile via the same `onOpen` the cards use. Built from the authoritative `byCircle` buckets.
-  const personById = useMemo(() => {
-    const map = new Map<string, Person>();
-    for (const list of Object.values(byCircle)) {
-      for (const person of list ?? []) {
-        if (person?.id && !map.has(person.id)) map.set(person.id, person);
-      }
-    }
-    return map;
-  }, [byCircle]);
-
-  // People whose CONTACT fields match the active query — surfaced in the search OVERLAY alongside the
-  // message hits (contacts first). Token-aware AND via the shared `personMatchesAllTerms` helper: a
-  // person matches only when EVERY query term is found somewhere within the UNION of their searchable
-  // fields (name, phone, email, note, mailing address) PLUS their FAMILY strings (linked/free-text
-  // family names + relationship labels, from `familyByPerson`) — so searching a kid's name or "sister"
-  // surfaces the friend. Case-insensitive substring, so a single term still lists a name match, "joel
-  // surf" won't list a bare Joel (no field holds "surf"), and a multi-term query lists a contact only
-  // when all terms land across its fields. No new IPC/DB call per keystroke — the family strings are
-  // loaded once by the screen and passed in. Deduped by id and walked in the visible circle `order`
-  // (closest first) so the list reads closest → most distant.
-  const contactMatches = useMemo(() => {
-    if (queryTerms.length === 0) return [] as Person[];
-    const seen = new Set<string>();
-    const matches: Person[] = [];
-    const keys = Array.from(new Set([...order, ...Object.keys(byCircle)]));
-    for (const key of keys) {
-      for (const person of byCircle[key] ?? []) {
-        if (!person?.id || seen.has(person.id)) continue;
-        if (personMatchesAllTerms(person, queryTerms, familyByPerson?.get(person.id))) {
-          seen.add(person.id);
-          matches.push(person);
-        }
-      }
-    }
-    return matches;
-  }, [byCircle, order, queryTerms, familyByPerson]);
-
-  // Run the contact-scoped message CONTENT search whenever the query changes (debounced so we don't
-  // scan on every keystroke) — the FIRST page of results. Blank query → clear. Latest-wins guard drops
-  // a stale in-flight result, and the query token is bumped so any older load-more in flight is
-  // orphaned (its append is ignored). This RESETS pagination on every query change. Additive only:
-  // the columns (`membersFor`) always show full membership regardless of the query.
-  useEffect(() => {
-    const trimmed = query.trim();
-    messagesQueryToken.current += 1;
-    const token = messagesQueryToken.current;
-    // A new query supersedes any in-flight older-page fetch; clear the guard so the fresh search can
-    // page again from scratch.
-    loadingMoreRef.current = false;
-    setLoadingMoreMessages(false);
-    if (!trimmed) {
-      setMessageResult(null);
-      return;
-    }
-    let cancelled = false;
-    const timer = setTimeout(() => {
-      void onSearchMessages(trimmed).then((result) => {
-        if (cancelled || token !== messagesQueryToken.current) return;
-        setMessageResult({
-          hits: result.hits ?? [],
-          available: result.available,
-          nextCursor: result.nextCursor ?? null,
-          hasMore: result.hasMore ?? false,
-        });
-      });
-    }, 250);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [query, onSearchMessages]);
-
-  // Fetch the NEXT (older) page of message hits and APPEND it — the lazy-loading core. Ranking is
-  // stable recency order, so appending is correct. Guards: bails when there's nothing more, when a
-  // fetch is already in flight (both the committed state and the synchronous ref), or when there's no
-  // cursor to page from. The captured query token is re-checked after the async resolve so a page that
-  // lands after the query changed is discarded rather than appended to the newer result. Hits are
-  // de-duped by `messageRowId` as a belt-and-suspenders against any boundary overlap.
-  const loadMoreMessages = useCallback(() => {
-    const trimmed = query.trim();
-    if (!trimmed) return;
-    if (loadingMoreRef.current) return;
-    const current = messageResult;
-    if (!current || !current.hasMore || current.nextCursor == null) return;
-
-    const token = messagesQueryToken.current;
-    const cursor = current.nextCursor;
-    loadingMoreRef.current = true;
-    setLoadingMoreMessages(true);
-
-    void onSearchMessages(trimmed, { beforeMacSeconds: cursor }).then(
-      (result) => {
-        loadingMoreRef.current = false;
-        if (token !== messagesQueryToken.current) {
-          setLoadingMoreMessages(false);
-          return;
-        }
-        setMessageResult((prev) => {
-          if (!prev) return prev;
-          const seen = new Set(prev.hits.map((h) => h.messageRowId));
-          const appended = (result.hits ?? []).filter((h) => !seen.has(h.messageRowId));
-          return {
-            hits: [...prev.hits, ...appended],
-            available: result.available,
-            nextCursor: result.nextCursor ?? null,
-            hasMore: result.hasMore ?? false,
-          };
-        });
-        setLoadingMoreMessages(false);
-      },
-      () => {
-        loadingMoreRef.current = false;
-        setLoadingMoreMessages(false);
-      },
-    );
-  }, [query, messageResult, onSearchMessages]);
-
-  // The results list's scroll handler: when the user nears the bottom, request the next page. The
-  // threshold gives a little runway so the next page starts fetching just before the end is reached.
-  const handleResultsScroll = useCallback(
-    (event: { currentTarget: { scrollTop: number; scrollHeight: number; clientHeight: number } }) => {
-      const el = event.currentTarget;
-      if (!el || typeof el.scrollHeight !== 'number') return;
-      const distanceToBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-      if (distanceToBottom <= RESULTS_LOAD_MORE_THRESHOLD) loadMoreMessages();
-    },
-    [loadMoreMessages],
-  );
-
   const closeMenu = useCallback(() => setMenu(null), []);
-
-  // Dismiss the floating Messages overlay without touching the query, so the
-  // columns underneath (which always show full membership) stay put. Typing again
-  // re-reveals it (see the search input's `onChange`).
-  const dismissMessages = useCallback(() => setMessagesDismissed(true), []);
 
   // Commit a real (non-sample) DRAG-DROP circle move OPTIMISTICALLY: render the
   // card in the target column right away, then fire the SAME `onMove` repository
@@ -956,72 +855,51 @@ export function CirclesBoard({
       <style>{HOVER_CSS}{isDark ? darkScrollbarCss(c) : ''}</style>
 
       <div style={{ padding: '16px 20px 8px', display: 'flex', alignItems: 'center', gap: 12 }}>
-        <h1 style={{ margin: 0, fontSize: 22, fontWeight: 700 }}>Circles</h1>
-        <input
-          value={query}
-          onChange={(e) => {
-            setQuery(e.target.value);
-            // A new keystroke re-reveals the floating Messages overlay even if it
-            // was previously dismissed for the prior query.
-            setMessagesDismissed(false);
-          }}
-          onFocus={() => setSearchFocused(true)}
-          onBlur={() => setSearchFocused(false)}
-          placeholder="Search all contacts"
-          aria-label="Search all contacts"
-          style={{
-            // Narrower than the header and right-justified.
-            marginLeft: 'auto',
-            width: 240,
-            padding: '9px 12px',
-            fontSize: 14,
-            color: c.ink,
-            // No focus outline/ring; on focus swap to a lighter-grey fill and a
-            // drop shadow instead of a border ring.
-            outline: 'none',
-            border: '1px solid transparent',
-            borderRadius: 11,
-            background: searchFocused ? c.surfaceAlt : c.surface,
-            boxShadow: searchFocused
-              ? '0 2px 10px rgba(0,0,0,0.18)'
-              : `inset 0 0 0 1px ${c.borderStrong}`,
-            transition: 'background 120ms ease-out, box-shadow 120ms ease-out',
-          }}
-        />
-        {/* Global add-contact action. Sits immediately to the RIGHT of the search
-            box (a board-wide control, not scoped to any one circle), opening the
-            same `/new-contact` Dialog. Being global it targets the default
-            (Network) destination — it passes NO circle, unlike the per-circle
-            callers the new-contact route still supports. Labelled "+ Friend" to
-            match Dunbar's people-are-friends framing. */}
-        <button
-          type="button"
-          className="dbc-hdrbtn"
-          aria-label="New friend"
-          onClick={() => onNewContact()}
-          style={{ ...headerButtonStyle(c), padding: '9px 14px', fontSize: 14 }}>
-          + Friend
-        </button>
-        {/* Global create-circle action, sitting beside "+ Friend". Both are
-            board-wide controls (not scoped to any column), so they live together
-            beside the search box. Opens the SAME `/new-circle` Dialog the native
-            "manage circles" surface uses; on success the new circle column
-            appears once the Circles screen reloads. */}
-        <button
-          type="button"
-          className="dbc-hdrbtn"
-          aria-label="Add circle"
-          onClick={() => onNewCircle()}
-          style={{ ...headerButtonStyle(c), padding: '9px 14px', fontSize: 14 }}>
-          + Circle
-        </button>
+        {/* Page title block — an uppercase tracked Eyebrow "Friend" kicker over a
+            Newsreader serif "Circles" title, mirroring the native Circles header
+            and the app's other page titles. Left-aligned at the header gutter. The
+            top-right of the header is intentionally left clear for the GLOBAL
+            people-search box (mounted once in the tabs layout) that floats there
+            on every tab. */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+          <span
+            style={{
+              fontSize: 12,
+              fontWeight: 700,
+              letterSpacing: 0.7,
+              textTransform: 'uppercase',
+              color: c.faint,
+            }}>
+            {BOARD_EYEBROW}
+          </span>
+          <h1
+            style={{
+              margin: 0,
+              fontFamily: SERIF_TITLE_FONT_FAMILY,
+              fontSize: 30,
+              lineHeight: '36px',
+              letterSpacing: -0.3,
+              fontWeight: 500,
+              color: c.ink,
+            }}>
+            {BOARD_TITLE}
+          </h1>
+        </div>
       </div>
 
-      {/* Within-circle member sort control (A–Z / Last contacted). Applies to
-          the ordering of the cards inside every circle column; the actual sort
-          already happened upstream (shared with the native pager), so this only
-          reflects the active field/direction and toggles it. */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '0 20px 8px' }}>
+      {/* Board control row: the within-circle sort chips (A–Z / Last contacted; the
+          actual sort happened upstream, shared with the native pager — these just
+          reflect + toggle it) and the "+ Friend" / "+ Circle" add chips pushed to
+          the right. Search (both PEOPLE and MESSAGES) now lives entirely in the
+          global top-right header box, so the board no longer owns a search field. */}
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: 8,
+          padding: '0 20px 8px',
+          flexWrap: 'wrap',
+        }}>
         <span style={{ fontSize: 12.5, fontWeight: 600, color: c.muted }}>Sort</span>
         <BoardSortChip
           label="A–Z"
@@ -1037,6 +915,14 @@ export function CirclesBoard({
           colors={c}
           onClick={() => onSelectSortField('recent')}
         />
+        <div style={{ flex: 1 }} />
+        {/* Global add actions, styled as chips to match the Sort chips. Board-wide
+            (not scoped to a column): "+ Friend" opens the `/new-contact` Dialog
+            (no circle → default Network destination), "+ Circle" opens
+            `/new-circle`. Moved here from the header top-right — beneath the
+            (relocated) search — per the control-row layout. */}
+        <BoardAddChip label="+ Friend" ariaLabel="New friend" colors={c} onClick={() => onNewContact()} />
+        <BoardAddChip label="+ Circle" ariaLabel="Add circle" colors={c} onClick={() => onNewCircle()} />
       </div>
 
       {/* Column-scroll area wrapper: a relative box so the ‹ / › edge chevrons can
@@ -1120,11 +1006,10 @@ export function CirclesBoard({
                   handleGroupDrop(SELF_COLUMN_KEY);
                 }}
                 style={{
-                  // A compact, fixed leading lane (never flexes/squeezes like the
-                  // real circle columns) so the pinned self card reads as a
-                  // distinct, anchored slot rather than an equal-width ring column.
-                  flex: '0 0 auto',
-                  width: 244,
+                  // A leading lane the same width as a real circle column, but
+                  // only as tall as the self card (it collapses vertically via
+                  // `alignSelf`, never stretching to the tallest column).
+                  ...youColumnSizingStyle('lane'),
                   display: 'flex',
                   flexDirection: 'column',
                   borderRadius: 16,
@@ -1341,9 +1226,66 @@ export function CirclesBoard({
                             onOpenRhythm={() => onOpenRhythm(key)}
                             onSplit={() => handleSplitColumn(key)}
                             onDelete={() => setDeleteTarget({ key, label })}
+                            // Config-gated by the shared `Circles` screen: absent →
+                            // the "Share circle" item is hidden entirely.
+                            onShare={onShare ? () => onShare(key, label) : undefined}
                           />
                         ) : null}
                       </div>
+                      {/* Shared-circle indicator — shown only when THIS local circle
+                          has been shared into a pooled shared circle. Names the other
+                          member(s) so the user can see at a glance that the column is
+                          shared and WITH WHOM. Tapping opens the pooled detail view.
+                          Never rendered for the intake inbox or unshared circles. */}
+                      {!isIntake && sharedByCircle?.[key] ? (
+                        (() => {
+                          const shared = sharedByCircle[key];
+                          const text = sharedWithText(shared.withNames);
+                          const a11y = sharedIndicatorLabel(label, shared.withNames);
+                          const interactive = !!onOpenSharedCircle;
+                          return (
+                            <button
+                              type="button"
+                              aria-label={a11y}
+                              title={text}
+                              disabled={!interactive}
+                              onMouseDown={preventPointerFocus}
+                              onClick={
+                                interactive
+                                  ? () => onOpenSharedCircle(shared.sharedCircleId)
+                                  : undefined
+                              }
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 5,
+                                alignSelf: 'flex-start',
+                                maxWidth: '100%',
+                                padding: '2px 8px',
+                                borderRadius: 999,
+                                border: `1px solid ${color}`,
+                                background: 'transparent',
+                                color,
+                                fontSize: 11,
+                                fontWeight: 700,
+                                cursor: interactive ? 'pointer' : 'default',
+                              }}>
+                              <span
+                                aria-hidden="true"
+                                style={{ width: 6, height: 6, borderRadius: 3, background: color }}
+                              />
+                              <span
+                                style={{
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap',
+                                }}>
+                                {text}
+                              </span>
+                            </button>
+                          );
+                        })()
+                      ) : null}
                       {/* Row 2 — reach-out RHYTHM + "Message all", BELOW the name.
                           Real circles only (the intake inbox has neither). Same
                           handlers/props as before; only their placement moved. */}
@@ -1465,39 +1407,6 @@ export function CirclesBoard({
           disabled={!canPageRight}
           onClick={() => pageColumns(1)}
         />
-
-        {/* Floating combined search-results OVERLAY: when the "Search all
-            contacts" query is non-empty and there is at least one result —
-            matching CONTACTS (by name / phone / email) and/or message-CONTENT
-            hits — they render as a frosted-glass panel FLOATING over the circle
-            columns (absolutely positioned within this column-area box, high
-            z-index)             rather than an inline band that reflows the columns. Contacts
-            come first (the most direct match), then message hits. The columns
-            underneath always show their full membership regardless of the query
-            — the overlay is purely additive on top. Clicking outside the panel
-            or its close affordance dismisses it without clearing the query, so
-            the columns stay put. When nothing matches we render no overlay
-            (avoiding an empty void). */}
-        {q &&
-        !messagesDismissed &&
-        (contactMatches.length > 0 || (messageResult?.hits.length ?? 0) > 0) ? (
-          <ResultsOverlay
-            contacts={contactMatches}
-            hits={messageResult?.hits ?? []}
-            queryTerms={queryTerms}
-            colors={c}
-            isDark={isDark}
-            circleColors={circleColors}
-            displayName={displayName}
-            personById={personById}
-            hasMoreMessages={messageResult?.hasMore ?? false}
-            loadingMoreMessages={loadingMoreMessages}
-            onResultsScroll={handleResultsScroll}
-            onOpen={onOpen}
-            onOpenMessageHit={onOpenMessageHit}
-            onDismiss={dismissMessages}
-          />
-        ) : null}
       </div>
 
       {/* Empty board (no real contacts): a single illustrative SAMPLE friend card
@@ -1508,10 +1417,10 @@ export function CirclesBoard({
           being clipped by any column's `overflow: hidden`. It is DRAGGABLE (so
           the user can try the demo) but NON-PERSISTENT — never counted or written
           to the DB — and it disappears the instant a real person exists
-          (isEmptyBoard) or a search is active. The travel distance + resting
-          position are measured from the demo + target columns (`sampleAnim`); the
-          glide + reduced-motion handling live in the glide effect above. */}
-      {isEmptyBoard && !q && demoCircleKey && activeSampleKey ? (
+          (isEmptyBoard). The travel distance + resting position are measured from
+          the demo + target columns (`sampleAnim`); the glide + reduced-motion
+          handling live in the glide effect above. */}
+      {isEmptyBoard && demoCircleKey && activeSampleKey ? (
         <div
           className="dbc-sample"
           ref={sampleRef}
@@ -1548,7 +1457,7 @@ export function CirclesBoard({
           gliding (teaching copy) → the glide finishes its 3 runs → "Try it now"
           → the user drags the sample → success. Fully non-blocking (no
           interactive children) so it never blocks the sample card or ‹ / › arrows. */}
-      {isEmptyBoard && !q && demoCircleKey ? (
+      {isEmptyBoard && demoCircleKey ? (
         <SampleInstructions
           colors={c}
           phase={sampleTried ? 'success' : glideDone ? 'try' : 'gliding'}
@@ -1624,22 +1533,42 @@ export function CirclesBoard({
 }
 
 /**
- * Compact pill styling for the GLOBAL "+ Friend" / "+ Circle" buttons beside the
- * search box. A subtle bordered chip built from theme tokens (dark-mode aware via
- * `c.surface`/`c.borderStrong`).
+ * The GLOBAL "+ Friend" / "+ Circle" add actions, rendered as chips in the board
+ * control row to match the neighboring Sort chips (same pill shape, border,
+ * typography, and hover via the shared `.dbc-hdrbtn` class). Theme-token driven
+ * (dark-mode aware via `c.surface`/`c.borderStrong`).
  */
-function headerButtonStyle(c: CirclesBoardProps['colors']): CSSProperties {
-  return {
-    border: `1px solid ${c.borderStrong}`,
-    background: c.surface,
-    padding: '4px 10px',
-    borderRadius: 999,
-    fontSize: 12,
-    fontWeight: 600,
-    color: c.ink,
-    cursor: 'pointer',
-    whiteSpace: 'nowrap',
-  };
+function BoardAddChip({
+  label,
+  ariaLabel,
+  colors: c,
+  onClick,
+}: {
+  label: string;
+  ariaLabel: string;
+  colors: CirclesBoardProps['colors'];
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      className="dbc-hdrbtn"
+      aria-label={ariaLabel}
+      onClick={onClick}
+      style={{
+        border: `1px solid ${c.borderStrong}`,
+        background: c.surface,
+        padding: '5px 12px',
+        borderRadius: 999,
+        fontSize: 12.5,
+        fontWeight: 600,
+        color: c.muted,
+        cursor: 'pointer',
+        whiteSpace: 'nowrap',
+      }}>
+      {label}
+    </button>
+  );
 }
 
 /**
@@ -1663,6 +1592,22 @@ function headerButtonStyle(c: CirclesBoardProps['colors']): CSSProperties {
  */
 function preventPointerFocus(event: ReactMouseEvent<HTMLButtonElement>): void {
   event.preventDefault();
+}
+
+/**
+ * `onClick` guard for the focusable `role="button"` CARDS (a friend card, the
+ * "You" card) that open an Esc-dismissable overlay (`/person/[id]` detail,
+ * `/profile`). They are draggable `<div>`s, so — unlike the header buttons — we
+ * can NOT `preventDefault` their mousedown (that would kill HTML5 drag). Instead,
+ * a POINTER click opens the overlay and immediately BLURS the card, so a mouse
+ * user never keeps DOM focus on it; dismissing the overlay with the Esc KEY then
+ * has no focused card to flip `:focus-visible` on, so no stray ring is left
+ * behind. Keyboard opens go through the card's `onKeyDown` (Enter/Space), which
+ * does NOT blur — so a Tab+Enter user keeps their legitimate focus ring after
+ * Esc. a11y preserved; only the mouse-open ring is suppressed.
+ */
+function blurCardOnPointerOpen(event: ReactMouseEvent<HTMLDivElement>): void {
+  event?.currentTarget?.blur?.();
 }
 
 /**
@@ -1758,16 +1703,6 @@ function BoardSortChip({
 }
 
 /**
- * Accessible label for the floating combined search-results overlay (test/query
- * hook). The overlay now holds BOTH matching contacts and message hits, so the
- * label reflects the whole result set rather than messages alone.
- */
-export const MESSAGES_RESULTS_LABEL = 'Search results';
-
-/** Accessible label for the overlay's close affordance (test/query hook). */
-export const MESSAGES_CLOSE_LABEL = 'Close search results';
-
-/**
  * Fade a hex color to a semi-transparent `rgba(...)` at `alpha`. Accepts `#rgb`
  * or `#rrggbb`; any other format (e.g. an already-`rgba()` token) is returned
  * unchanged. Used to build the frosted-glass overlay surface from the theme's
@@ -1783,398 +1718,6 @@ export function withAlpha(color: string, alpha: number): string {
   const g = parseInt(full.slice(2, 4), 16);
   const b = parseInt(full.slice(4, 6), 16);
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-}
-
-/** Muted, subtle subsection caption (test/query hook) shown above each populated group. */
-export const RESULTS_CONTACTS_CAPTION = 'Contacts';
-export const RESULTS_MESSAGES_CAPTION = 'Messages';
-
-/** Accessible label for the infinite-scroll loading row shown while an older page is fetching. */
-export const RESULTS_LOADING_MORE_LABEL = 'Loading more messages';
-
-/** Subtle end-cap text shown once every message page has been loaded (no more results). */
-export const RESULTS_END_LABEL = 'No more results';
-
-/**
- * How close to the bottom of the message list (in px) the user must scroll before the next page
- * starts fetching. A little runway so the following page is loading before the end is actually hit.
- */
-export const RESULTS_LOAD_MORE_THRESHOLD = 120;
-
-/**
- * The floating combined search-results OVERLAY shown while a search is active and
- * at least one result exists. It holds BOTH:
- *  - matching CONTACTS (people whose name / phone / email matches the query) —
- *    rendered FIRST, as the most direct match; and
- *  - message-CONTENT hits (scoped to the user's own contacts, group chats
- *    included) that came back from the desktop bridge.
- *
- * It FLOATS over the circle columns — an absolutely-positioned layer within the
- * board's column area — so it never reflows the columns, which keep showing their
- * full membership underneath regardless of the query.
- *
- * The panel is FROSTED GLASS: a semi-transparent themed surface (`withAlpha` of
- * the theme's `surface` token, so it follows light/dark) plus a `backdrop-filter`
- * / `-webkit-backdrop-filter` blur, with fully-opaque themed text over it for
- * legibility. There is NO big "Messages" header anymore — just a clean combined
- * list with lightweight muted subsection captions ("Contacts" / "Messages"),
- * each shown only when that group has results. Every row is a button that opens
- * the friend's profile via the SAME `onOpen` the column cards use; message rows
- * emphasize the matched term and group hits carry a "Group" pill with the chat
- * name when present.
- *
- * Dismiss UX: a close (×) affordance in the panel AND a click on the backdrop
- * OUTSIDE the panel both call `onDismiss` — which hides the overlay without
- * clearing the query, leaving the filtered columns in place.
- *
- * The scrollable list is theme-correct: it carries the `dbc-scroll` class (so the
- * dark-mode scrollbar CSS injected on the board applies) AND sets `color-scheme`
- * from the resolved app theme, so native scrollbars/controls match light/dark and
- * never render as a bright bar over the dark panel.
- */
-function ResultsOverlay({
-  contacts,
-  hits,
-  queryTerms,
-  colors: c,
-  isDark,
-  circleColors,
-  displayName,
-  personById,
-  hasMoreMessages,
-  loadingMoreMessages,
-  onResultsScroll,
-  onOpen,
-  onOpenMessageHit,
-  onDismiss,
-}: {
-  contacts: readonly Person[];
-  hits: readonly MessageHit[];
-  /** The active query, pre-tokenized into terms — used to emphasize each matched term in snippets. */
-  queryTerms: readonly string[];
-  colors: CirclesBoardProps['colors'];
-  isDark: boolean;
-  circleColors: CirclesBoardProps['circleColors'];
-  displayName: (name: string) => string;
-  personById: Map<string, Person>;
-  /** True when older message pages remain to lazy-load. */
-  hasMoreMessages: boolean;
-  /** True while an older page is being fetched (drives the loading row). */
-  loadingMoreMessages: boolean;
-  /** Scroll handler on the results list — triggers the next page near the bottom. */
-  onResultsScroll: (event: {
-    currentTarget: { scrollTop: number; scrollHeight: number; clientHeight: number };
-  }) => void;
-  onOpen: (p: Person) => void;
-  onOpenMessageHit?: (p: Person, hit: MessageHit) => void;
-  onDismiss: () => void;
-}) {
-  return (
-    <div
-      // Backdrop layer covering the columns. A click anywhere OFF the panel
-      // dismisses; the panel itself stops propagation so clicks inside don't.
-      onClick={onDismiss}
-      style={{
-        position: 'absolute',
-        inset: 0,
-        // Above the columns and the ‹ / › chevrons (z 6) so it truly floats on top.
-        zIndex: 30,
-        display: 'flex',
-        justifyContent: 'center',
-        alignItems: 'flex-start',
-        // Anchored just under the search bar (top of the column area), inset from
-        // the edges so the frosted panel reads as a floating card over the board.
-        padding: '10px 20px 20px',
-        boxSizing: 'border-box',
-      }}>
-      <section
-        aria-label={MESSAGES_RESULTS_LABEL}
-        onClick={(e) => e.stopPropagation()}
-        style={
-          {
-            position: 'relative',
-            width: '100%',
-            maxWidth: 620,
-            maxHeight: '100%',
-            display: 'flex',
-            flexDirection: 'column',
-            // Frosted glass: a semi-transparent THEMED surface (not a hardcoded
-            // color) + a background blur so the columns show through softly.
-            background: withAlpha(c.surface, isDark ? 0.72 : 0.78),
-            backdropFilter: 'blur(18px)',
-            WebkitBackdropFilter: 'blur(18px)',
-            border: `1px solid ${c.borderStrong}`,
-            borderRadius: 16,
-            boxShadow: '0 18px 48px rgba(0,0,0,0.28)',
-            overflow: 'hidden',
-            boxSizing: 'border-box',
-          } as CSSProperties
-        }>
-        {/* No big "Messages" title anymore — just a floating close (×) affordance
-            pinned to the panel's top-right corner so the combined list can start
-            clean at the top. */}
-        <button
-          type="button"
-          className="dbc-hdrlink"
-          aria-label={MESSAGES_CLOSE_LABEL}
-          onClick={onDismiss}
-          style={{
-            position: 'absolute',
-            top: 8,
-            right: 8,
-            zIndex: 1,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            width: 26,
-            height: 26,
-            border: 'none',
-            borderRadius: 8,
-            background: 'transparent',
-            color: c.muted,
-            fontSize: 18,
-            lineHeight: '18px',
-            cursor: 'pointer',
-          }}>
-          <span aria-hidden="true">×</span>
-        </button>
-        <div
-          className="dbc-scroll"
-          onScroll={onResultsScroll}
-          style={
-            {
-              flex: 1,
-              overflowY: 'auto',
-              // Match the resolved app theme so native scrollbars/controls (and,
-              // with the injected `.dbc-scroll` CSS, the WebKit scrollbar) follow
-              // light/dark instead of showing a bright bar over the dark panel.
-              colorScheme: isDark ? 'dark' : 'light',
-              padding: 12,
-              // Extra right padding on the first row so text never sits under the
-              // floating close button.
-              paddingTop: 14,
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 6,
-              boxSizing: 'border-box',
-            } as CSSProperties
-          }>
-          {/* Matching CONTACTS first (the most direct match). Only rendered when
-              there are any, with a subtle muted caption. */}
-          {contacts.length > 0 ? (
-            <>
-              <ResultsCaption colors={c} text={RESULTS_CONTACTS_CAPTION} />
-              {contacts.map((person) => {
-                const view = circleColors[person.circle];
-                const photoUri = resolveStoredPhotoUri(person.photoUri);
-                return (
-                  <button
-                    key={person.id}
-                    type="button"
-                    className="dbc-menuitem"
-                    aria-label={`Open ${person.name} — contact`}
-                    onClick={() => onOpen(person)}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 10,
-                      width: '100%',
-                      textAlign: 'left',
-                      padding: '8px 10px',
-                      border: 'none',
-                      borderRadius: 10,
-                      background: withAlpha(c.surface, isDark ? 0.55 : 0.66),
-                      cursor: 'pointer',
-                      boxSizing: 'border-box',
-                    }}>
-                    <span
-                      aria-hidden="true"
-                      style={{
-                        flex: '0 0 auto',
-                        width: 30,
-                        height: 30,
-                        borderRadius: 15,
-                        background: isDark ? c.surfaceAlt : (view?.tint ?? c.surfaceAlt),
-                        color: view?.color ?? c.faint,
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        fontSize: 12,
-                        fontWeight: 600,
-                        overflow: 'hidden',
-                      }}>
-                      {photoUri ? (
-                        <img
-                          src={photoUri}
-                          alt=""
-                          style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-                        />
-                      ) : (
-                        person.initials
-                      )}
-                    </span>
-                    <span
-                      style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
-                      <span
-                        style={{
-                          fontSize: 13.5,
-                          fontWeight: 600,
-                          color: c.ink,
-                          whiteSpace: 'nowrap',
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                        }}>
-                        {displayName(person.name)}
-                      </span>
-                      <span style={{ fontSize: 12, color: c.muted }}>{metaLabel(person)}</span>
-                    </span>
-                  </button>
-                );
-              })}
-            </>
-          ) : null}
-
-          {/* Message-content hits second. Only rendered when there are any, with
-              the same subtle caption treatment. */}
-          {hits.length > 0 ? (
-            <>
-              <ResultsCaption colors={c} text={RESULTS_MESSAGES_CAPTION} />
-              {hits.map((hit) => {
-                const person = personById.get(hit.personId);
-                const segments = splitSnippetTerms(hit.snippet, queryTerms);
-                return (
-                  <button
-                    key={hit.messageRowId}
-                    type="button"
-                    className="dbc-menuitem"
-                    aria-label={`Open ${hit.personName} — message match`}
-                    disabled={!person}
-                    onClick={() => {
-                      if (!person) return;
-                      // Deep-link to the clicked thread + message when the host wires it; otherwise
-                      // just open the card normally.
-                      if (onOpenMessageHit) onOpenMessageHit(person, hit);
-                      else onOpen(person);
-                    }}
-                    style={{
-                      display: 'flex',
-                      flexDirection: 'column',
-                      alignItems: 'flex-start',
-                      gap: 3,
-                      width: '100%',
-                      textAlign: 'left',
-                      padding: '8px 10px',
-                      border: 'none',
-                      borderRadius: 10,
-                      // A translucent themed fill keeps each row legible while still
-                      // letting the frosted blur read through the panel.
-                      background: withAlpha(c.surface, isDark ? 0.55 : 0.66),
-                      cursor: person ? 'pointer' : 'default',
-                      boxSizing: 'border-box',
-                    }}>
-                    <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <span style={{ fontSize: 13.5, fontWeight: 600, color: c.ink }}>{hit.personName}</span>
-                      {hit.isGroup ? (
-                        <span
-                          style={{
-                            padding: '1px 7px',
-                            borderRadius: 999,
-                            fontSize: 10.5,
-                            fontWeight: 700,
-                            letterSpacing: 0.3,
-                            background: c.accentWash,
-                            color: c.accent,
-                          }}>
-                          {hit.chatName ? `Group · ${hit.chatName}` : 'Group'}
-                        </span>
-                      ) : null}
-                    </span>
-                    <span style={{ fontSize: 12.5, color: c.muted, lineHeight: '17px' }}>
-                      {segments.map((seg, i) =>
-                        seg.match ? (
-                          <strong key={i} style={{ color: c.ink, fontWeight: 700 }}>
-                            {seg.text}
-                          </strong>
-                        ) : (
-                          <span key={i}>{seg.text}</span>
-                        ),
-                      )}
-                    </span>
-                  </button>
-                );
-              })}
-            </>
-          ) : null}
-
-          {/* Infinite-scroll footer for the Messages section. While an older page is fetching we show
-              a subtle themed loading row (a status region, so it never trips the a11y assertions); once
-              every page has loaded (there are message hits but nothing more) we show a quiet end cap.
-              Neither renders for a contacts-only result (no message hits and nothing to page). */}
-          {loadingMoreMessages ? (
-            <div
-              role="status"
-              aria-label={RESULTS_LOADING_MORE_LABEL}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: 8,
-                padding: '10px 8px',
-                fontSize: 12.5,
-                color: c.muted,
-              }}>
-              <span
-                aria-hidden="true"
-                className="dbc-spinner"
-                style={{
-                  width: 14,
-                  height: 14,
-                  borderRadius: 999,
-                  border: `2px solid ${c.border}`,
-                  borderTopColor: c.accent,
-                  display: 'inline-block',
-                }}
-              />
-              {RESULTS_LOADING_MORE_LABEL}
-            </div>
-          ) : hits.length > 0 && !hasMoreMessages ? (
-            <p
-              style={{
-                margin: 0,
-                padding: '8px 8px 4px',
-                textAlign: 'center',
-                fontSize: 11.5,
-                color: c.faint,
-              }}>
-              {RESULTS_END_LABEL}
-            </p>
-          ) : null}
-        </div>
-      </section>
-    </div>
-  );
-}
-
-/**
- * A lightweight, subtle muted subsection caption ("Contacts" / "Messages") shown
- * above a populated group in the combined results overlay. Deliberately small and
- * quiet (uppercase, faint ink) so it orients without competing with the rows —
- * replacing the old single big "Messages" panel header.
- */
-function ResultsCaption({ colors: c, text }: { colors: CirclesBoardProps['colors']; text: string }) {
-  return (
-    <span
-      style={{
-        padding: '2px 4px',
-        fontSize: 11,
-        fontWeight: 700,
-        letterSpacing: 0.4,
-        textTransform: 'uppercase',
-        color: c.faint,
-      }}>
-      {text}
-    </span>
-  );
 }
 
 /**
@@ -2231,7 +1774,10 @@ function YouColumnSection({
         aria-label={`${YOU_COLUMN_LABEL} circle`}
         className="dbc-colsection"
         style={{
-          flex: '1 1 0',
+          // Fill the column's width (docked atop Inner, or inside the You lane)
+          // but take only the self card's content height — never stretching to
+          // the shared slot's full height.
+          ...youColumnSizingStyle('section'),
           minHeight: 0,
           display: 'flex',
           flexDirection: 'column',
@@ -2300,7 +1846,10 @@ function YouColumnSection({
           {person ? (
             <div
               className="dbc-card"
-              onClick={() => onOpen(person)}
+              onClick={(e) => {
+                blurCardOnPointerOpen(e);
+                onOpen(person);
+              }}
               role="button"
               tabIndex={0}
               onKeyDown={(e) => {
@@ -2465,7 +2014,10 @@ function BoardCard({
         e.preventDefault();
         onOpenMenu(e.clientX, e.clientY);
       }}
-      onClick={() => onOpen(person)}
+      onClick={(e) => {
+        blurCardOnPointerOpen(e);
+        onOpen(person);
+      }}
       role="button"
       tabIndex={0}
       onKeyDown={(e) => {
@@ -3073,6 +2625,7 @@ function CircleHeaderMenu({
   onOpenRhythm,
   onSplit,
   onDelete,
+  onShare,
 }: {
   colors: CirclesBoardProps['colors'];
   label: string;
@@ -3085,6 +2638,8 @@ function CircleHeaderMenu({
   onSplit: () => void;
   /** Absent → the "Delete" item is not rendered (e.g. the synthetic "You" column). */
   onDelete?: () => void;
+  /** Config-gated: absent → the "Share circle" item is not rendered. */
+  onShare?: () => void;
 }) {
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -3092,10 +2647,33 @@ function CircleHeaderMenu({
   // this escapes the header section's `overflow: hidden`.
   const [anchor, setAnchor] = useState<{ x: number; y: number } | null>(null);
   const open = anchor != null;
+  // Whether the CURRENT open was initiated by a POINTER (mousedown) vs the
+  // KEYBOARD (Enter/Space). Drives Esc-close focus handling below: restoring a
+  // `:focus-visible` ring on the trigger is only desirable when the user opened
+  // via keyboard — a mouse-opener should be left with no ring after Esc.
+  const pointerOpenedRef = useRef(false);
 
+  // Close on Esc. When the menu was opened by KEYBOARD, RESTORE focus to the
+  // trigger so the user isn't stranded — the restored focus matches
+  // `:focus-visible` (a legitimate keyboard ring). When it was opened by POINTER,
+  // BLUR instead (the Esc keypress would otherwise flip `:focus-visible` true on
+  // the refocused trigger, leaving a stray ring a mouse user never wanted).
   const close = useCallback(() => {
     setAnchor(null);
-    buttonRef.current?.focus?.();
+    if (pointerOpenedRef.current) {
+      (typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null)?.blur?.();
+      buttonRef.current?.blur?.();
+    } else {
+      buttonRef.current?.focus?.();
+    }
+  }, []);
+
+  // Close WITHOUT refocusing the trigger — used for POINTER dismissal (outside
+  // click / right-click). Refocusing on a mouse-driven close is what left the
+  // trigger with a lingering focus ring after blur; a pointer close should leave
+  // nothing focused.
+  const dismiss = useCallback(() => {
+    setAnchor(null);
   }, []);
 
   // Close on Escape while open, and return focus to the trigger.
@@ -3112,11 +2690,16 @@ function CircleHeaderMenu({
     return () => document.removeEventListener('keydown', onKey);
   }, [open, close]);
 
-  // Land keyboard focus on the first item when the menu opens.
+  // On open, move focus to the MENU CONTAINER (not the first item) so a POINTER
+  // open never paints a visible ring on "Rename": programmatic focus of a
+  // menuitem matches Chromium's `:focus-visible` heuristic and the
+  // `.dbc-menuitem:focus:not(:focus-visible)` suppressor can't catch it. The
+  // container carries the roving-focus keydown handler + `tabIndex={-1}` and its
+  // own outline is suppressed, so keyboard users still press ↓ to focus the first
+  // item (which then shows a real `:focus-visible` ring) — a11y is preserved.
   useEffect(() => {
     if (!open) return;
-    const first = menuRef.current?.querySelector?.('[role="menuitem"]') as HTMLElement | null;
-    first?.focus?.();
+    menuRef.current?.focus?.();
   }, [open]);
 
   const openMenu = () => {
@@ -3161,19 +2744,29 @@ function CircleHeaderMenu({
         aria-haspopup="menu"
         aria-expanded={open}
         title="Circle options"
-        onMouseDown={preventPointerFocus}
+        onMouseDown={(e) => {
+          pointerOpenedRef.current = true;
+          preventPointerFocus(e);
+        }}
+        onKeyDown={(e) => {
+          // Keyboard activation (Enter/Space) opens the menu; mark it so Esc-close
+          // restores the trigger's focus ring (a11y) rather than blurring.
+          if (e.key === 'Enter' || e.key === ' ') pointerOpenedRef.current = false;
+        }}
         onClick={() => (open ? close() : openMenu())}
         style={pushRight ? { ...kebabButtonStyle(c), marginLeft: 'auto' } : kebabButtonStyle(c)}>
         <span aria-hidden="true">⋮</span>
       </button>
       {anchor ? (
         <>
-          {/* Full-screen backdrop: an outside click / right-click dismisses the menu. */}
+          {/* Full-screen backdrop: an outside click / right-click dismisses the menu.
+              Uses `dismiss` (no trigger refocus) so a pointer close leaves no
+              lingering focus ring on the kebab. */}
           <div
-            onClick={close}
+            onClick={dismiss}
             onContextMenu={(e) => {
               e.preventDefault();
-              close();
+              dismiss();
             }}
             style={{ position: 'fixed', inset: 0, zIndex: 999 }}
           />
@@ -3181,6 +2774,10 @@ function CircleHeaderMenu({
             ref={menuRef}
             role="menu"
             aria-label={circleOptionsLabel(label)}
+            // Focusable container (holds focus on open so no menuitem shows a
+            // pointer-induced ring) but never in the Tab order, and its own focus
+            // outline is suppressed since it's a non-interactive wrapper.
+            tabIndex={-1}
             onKeyDown={onMenuKeyDown}
             style={{
               position: 'fixed',
@@ -3196,6 +2793,7 @@ function CircleHeaderMenu({
               boxShadow: '0 10px 28px rgba(0,0,0,0.28)',
               padding: 6,
               color: c.ink,
+              outline: 'none',
             }}>
             {onRename ? (
               <MenuItem
@@ -3219,6 +2817,14 @@ function CircleHeaderMenu({
                 label={splitColumnLabel(label)}
                 text="Split"
                 onClick={() => runAndClose(onSplit)}
+              />
+            ) : null}
+            {onShare ? (
+              <MenuItem
+                colors={c}
+                label={`Share ${label} as a pooled circle`}
+                text="Share circle"
+                onClick={() => runAndClose(onShare)}
               />
             ) : null}
             {onDelete ? (

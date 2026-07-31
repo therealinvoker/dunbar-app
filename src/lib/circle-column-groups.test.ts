@@ -6,6 +6,7 @@ import {
   computeColumnSlots,
   DEFAULT_YOU_DOCK_KEY,
   defaultYouDockGroups,
+  dockSelfIntoInner,
   groupColumns,
   normalizeColumnGroups,
   parseColumnGroups,
@@ -14,6 +15,7 @@ import {
   serializeColumnGroups,
   splitColumn,
   YOU_DOCK_INIT_STORAGE_KEY,
+  YOU_DOCK_MIGRATION_V2_STORAGE_KEY,
 } from './circle-column-groups';
 
 const k = (...keys: string[]): CircleKey[] => keys as CircleKey[];
@@ -153,6 +155,7 @@ describe('circle-column-groups', () => {
       expect(SELF_COLUMN_KEY).toBe('you');
       expect(DEFAULT_YOU_DOCK_KEY).toBe('inner');
       expect(YOU_DOCK_INIT_STORAGE_KEY).toBe('dunbar.circles.youDockInitialized');
+      expect(YOU_DOCK_MIGRATION_V2_STORAGE_KEY).toBe('dunbar.circles.youDockMigratedV2');
     });
 
     it('should seed a {You + Inner} default group when Inner exists (You pinned first)', () => {
@@ -211,6 +214,44 @@ describe('circle-column-groups', () => {
       const split = splitColumn([k(SELF_COLUMN_KEY, 'inner', 'close')], SELF_COLUMN_KEY);
 
       expect(split).toEqual([k('inner', 'close')]);
+    });
+  });
+
+  // The one-time migration that docks "You" into Inner for devices that ALREADY
+  // have a stored grouping (existing users who have been merging / splitting).
+  describe('dockSelfIntoInner', () => {
+    it('should create a [you, inner] group when Inner is a standalone column', () => {
+      const docked = dockSelfIntoInner([], k('new', 'inner', 'close', 'network'));
+
+      expect(docked).toEqual([k(SELF_COLUMN_KEY, 'inner')]);
+    });
+
+    it('should have You join the existing group when Inner is already grouped with another circle', () => {
+      const docked = dockSelfIntoInner([k('inner', 'close')], k('new', 'inner', 'close', 'network'));
+
+      expect(docked).toEqual([k(SELF_COLUMN_KEY, 'inner', 'close')]);
+    });
+
+    it('should be a no-op when You is already present in a group (idempotent)', () => {
+      const existing = [k(SELF_COLUMN_KEY, 'inner'), k('close', 'network')];
+
+      const docked = dockSelfIntoInner(existing, k('inner', 'close', 'network'));
+
+      expect(docked).toEqual(existing);
+    });
+
+    it('should preserve all other groups untouched while docking You into Inner', () => {
+      const docked = dockSelfIntoInner([k('close', 'network'), k('inner', 'friends')], k('inner', 'close', 'network', 'friends'));
+
+      expect(docked).toEqual([k('close', 'network'), k(SELF_COLUMN_KEY, 'inner', 'friends')]);
+    });
+
+    it('should leave the grouping unchanged when there is no Inner ring to dock into', () => {
+      const existing = [k('close', 'network')];
+
+      const docked = dockSelfIntoInner(existing, k('close', 'friends', 'network'));
+
+      expect(docked).toEqual(existing);
     });
   });
 });

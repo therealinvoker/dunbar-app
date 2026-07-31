@@ -97,4 +97,33 @@ describe('PeoplePicker', () => {
 
     expect(empty.length).toBeGreaterThan(0);
   });
+
+  // The search field owns its focus affordance via the CONTAINER's borderColor
+  // (the input's UA outline is stripped on web). The container style is
+  // `[styles.search, searchFocused && styles.searchFocused]`, so the optional
+  // second entry is falsey when unfocused and the focused style when focused.
+  it('should apply the focused container style on focus and clear it on blur', () => {
+    const tree = render({});
+    const input = tree.root.findAll(
+      (n) => n.props.accessibilityLabel === 'Search your people' && typeof n.props.onFocus === 'function',
+    )[0];
+    // The search icon sits directly inside the search container View, so its
+    // parent is that container. The container style is
+    // `[styles.search, searchFocused && styles.searchFocused]` — the [1] entry is
+    // falsey when unfocused and the focused style once the input gains focus.
+    const icon = tree.root.findAll(
+      (n) => typeof n.props.children === 'string' && n.props.children === '⌕',
+    )[0];
+    const focusEntry = (): unknown => (icon.parent!.props.style as unknown[])[1];
+
+    expect(focusEntry()).toBeFalsy();
+
+    act(() => input.props.onFocus());
+
+    expect(focusEntry()).toBeTruthy();
+
+    act(() => input.props.onBlur());
+
+    expect(focusEntry()).toBeFalsy();
+  });
 });

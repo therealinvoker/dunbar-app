@@ -1,0 +1,438 @@
+import { useRouter } from 'expo-router';
+import { useCallback, useMemo, useState } from 'react';
+import {
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  type TextStyle,
+  View,
+} from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { Avatar } from '@/components/Avatar';
+import { useAnyOverlayOpen } from '@/components/SidePanel/overlay-registry';
+import { Muted, Title } from '@/components/Text';
+import { type Palette, Radius } from '@/constants/theme';
+import type { Person } from '@/data/types';
+import { usePeople } from '@/hooks/use-dunbar-data';
+import { useMessageSearch } from '@/hooks/use-message-search';
+import { useDisplayName } from '@/hooks/use-name-order';
+import { useThemedStyles } from '@/hooks/use-theme';
+import { type MessageHit, splitSnippetTerms, tokenizeQuery } from '@/lib/messages-bridge';
+import { personMatchesQuery } from '@/utils/person-search';
+
+/** Most people to list in the web dropdown at once — a scannable slice, not the whole book. */
+const MAX_RESULTS = 8;
+
+/** Group headings in the combined desktop dropdown. Exported so tests assert them. */
+export const FRIENDS_GROUP_LABEL = 'Friends';
+export const MESSAGES_GROUP_LABEL = 'Messages';
+export const MESSAGES_LOADING_LABEL = 'Loading more messages';
+
+/** Fire the next-page fetch a little before the very bottom so it feels seamless. */
+const SCROLL_LOAD_MORE_THRESHOLD = 120;
+
+/**
+ * RN Web renders the search `TextInput` as a native `<input>`; strip its UA focus
+ * outline so the container border owns the (accent) focus affordance — matching
+ * the app-wide focus policy. No-op off web.
+ */
+const webInputNoOutline =
+  Platform.OS === 'web'
+    ? ({ outlineStyle: 'none', outlineWidth: 0 } as unknown as TextStyle)
+    : undefined;
+
+/** Fallback initials from a display name when a hit's person isn't in the local book. */
+function initialsFrom(name: string): string {
+  return (
+    name
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((t) => t[0])
+      .slice(0, 2)
+      .join('')
+      .toUpperCase() || '?'
+  );
+}
+
+/**
+ * The GLOBAL search entry point, mounted once (top-right) for every tab.
+ *
+ * - DESKTOP/web: an always-visible inline search box with a COMBINED results
+ *   dropdown — a "Friends" group (people via `personMatchesQuery`) and a
+ *   "Messages" group (contact-scoped message-content hits via the desktop
+ *   `searchMessages` bridge). Selecting a friend navigates to `/person/[id]`;
+ *   selecting a message hit deep-links to that person's card zeroed in on the
+ *   clicked thread. Message search is gated to desktop-web (the bridge is absent
+ *   on native / plain browser), with debounce + infinite-scroll paging.
+ * - MOBILE/native: a search ICON that opens the full `/search` overlay, which is
+ *   FRIENDS-ONLY (no chat.db on device) and preserves the cross-circle results
+ *   surface (swipe-to-move + long-press multi-select). The heavy list machinery
+ *   only mounts when the overlay is actually opened.
+ */
+export function GlobalSearch() {
+  const styles = useThemedStyles(makeStyles);
+  const insets = useSafeAreaInsets();
+  const router = useRouter();
+
+  if (Platform.OS !== 'web') {
+    return (
+      <View style={[styles.nativeAnchor, { top: insets.top + 6 }]} pointerEvents="box-none">
+        <Pressable
+          onPress={() => router.push('/search')}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel="Search your people"
+          style={styles.iconButton}>
+          <Text style={styles.iconGlyph}>⌕</Text>
+        </Pressable>
+      </View>
+    );
+  }
+
+  return <WebGlobalSearch styles={styles} top={insets.top + 10} />;
+}
+
+/**
+ * Web-only inline search box + combined results dropdown. Split out so the people
+ * list / query state (and the message-search machinery) only exist on web, where
+ * this UI actually renders.
+ */
+function WebGlobalSearch({ styles, top }: { styles: Styles; top: number }) {
+  const router = useRouter();
+  const displayName = useDisplayName();
+  const people = usePeople();
+  // Hide the header search while any `SidePanel` slide-out is open: an inline
+  // overlay (e.g. Share-circle) is trapped in a lower stacking context than
+  // this box, so suppressing it is the durable fix for the search bleeding over
+  // the panel — and searching under a full-height panel isn't meaningful.
+  const overlayOpen = useAnyOverlayOpen();
+
+  const [query, setQuery] = useState('');
+  const [focused, setFocused] = useState(false);
+
+  const q = query.trim().toLowerCase();
+  const open = q.length > 0;
+
+  const peopleById = useMemo(() => {
+    const map = new Map<string, Person>();
+    for (const p of people) if (p?.id && !map.has(p.id)) map.set(p.id, p);
+    return map;
+  }, [people]);
+
+  const friendResults = useMemo(() => {
+    if (!q) return [];
+    const matches: Person[] = [];
+    for (const p of people) {
+      if (personMatchesQuery(p, q)) {
+        matches.push(p);
+        if (matches.length >= MAX_RESULTS) break;
+      }
+    }
+    return matches;
+  }, [people, q]);
+
+  // Message-content hits (desktop-web only — the hook is inert off web / without the bridge).
+  const messages = useMessageSearch(query);
+  const terms = useMemo(() => tokenizeQuery(query), [query]);
+
+  const onSelectFriend = useCallback(
+    (id: string) => {
+      setQuery('');
+      setFocused(false);
+      router.push(`/person/${id}`);
+    },
+    [router],
+  );
+
+  // Deep-link to the friend's card zeroed in on the clicked THREAD (chat id + message row + timestamp)
+  // — the same route params the board's message hits used before this was folded into global search.
+  const onSelectMessage = useCallback(
+    (hit: MessageHit) => {
+      setQuery('');
+      setFocused(false);
+      router.push({
+        pathname: '/person/[id]',
+        params: {
+          id: hit.personId,
+          threadChatId: String(hit.chatId),
+          threadMessageRowId: String(hit.messageRowId),
+          threadMacSeconds: String(hit.macSeconds),
+        },
+      });
+    },
+    [router],
+  );
+
+  // Near-bottom of the dropdown → lazy-load the next (older) page of message hits.
+  const onScroll = useCallback(
+    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+      const ne = event?.nativeEvent;
+      if (!ne?.contentSize || !ne.layoutMeasurement) return;
+      const distance = ne.contentSize.height - ne.contentOffset.y - ne.layoutMeasurement.height;
+      if (distance <= SCROLL_LOAD_MORE_THRESHOLD) messages.loadMore();
+    },
+    [messages],
+  );
+
+  const hasFriends = friendResults.length > 0;
+  const hasMessages = messages.hits.length > 0;
+  const showEmpty = open && !hasFriends && !hasMessages && !messages.loadingMore;
+
+  // Occluded by an open slide-out: don't render the box (all hooks above still
+  // run, so this stays a valid conditional render).
+  if (overlayOpen) return null;
+
+  return (
+    <View style={[styles.webAnchor, { top }]}>
+      <View style={[styles.search, focused && styles.searchFocused]}>
+        <Text style={styles.searchIcon}>⌕</Text>
+        <TextInput
+          value={query}
+          onChangeText={setQuery}
+          onFocus={() => setFocused(true)}
+          onBlur={() => setFocused(false)}
+          placeholder="Search friends & messages"
+          placeholderTextColor={styles.searchPlaceholder.color}
+          autoCapitalize="none"
+          autoCorrect={false}
+          returnKeyType="search"
+          accessibilityLabel="Search your people"
+          style={[styles.searchInput, webInputNoOutline]}
+        />
+        {query.length > 0 ? (
+          <Pressable
+            onPress={() => setQuery('')}
+            hitSlop={10}
+            accessibilityRole="button"
+            accessibilityLabel="Clear search">
+            <Text style={styles.searchClear}>✕</Text>
+          </Pressable>
+        ) : null}
+      </View>
+
+      {open ? (
+        <ScrollView
+          style={styles.panel}
+          keyboardShouldPersistTaps="handled"
+          onScroll={onScroll}
+          scrollEventThrottle={16}>
+          {showEmpty ? (
+            <Muted style={styles.empty}>{`No matches for “${query.trim()}”.`}</Muted>
+          ) : null}
+
+          {hasFriends ? (
+            <View accessibilityRole="menu" accessibilityLabel={FRIENDS_GROUP_LABEL}>
+              <Muted style={styles.groupCaption}>{FRIENDS_GROUP_LABEL}</Muted>
+              {friendResults.map((p) => (
+                <Pressable
+                  key={p.id}
+                  onPress={() => onSelectFriend(p.id)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Open ${p.name}`}
+                  style={styles.resultRow}>
+                  <Avatar id={p.id} initials={p.initials} photoUri={p.photoUri} size={34} />
+                  <View style={styles.resultText}>
+                    <Title style={styles.resultName} numberOfLines={1}>
+                      {displayName(p.name)}
+                    </Title>
+                    {p.email || p.phone ? (
+                      <Muted style={styles.resultMeta} numberOfLines={1}>
+                        {p.email || p.phone}
+                      </Muted>
+                    ) : null}
+                  </View>
+                </Pressable>
+              ))}
+            </View>
+          ) : null}
+
+          {hasMessages ? (
+            <View accessibilityRole="menu" accessibilityLabel={MESSAGES_GROUP_LABEL}>
+              <Muted style={styles.groupCaption}>{MESSAGES_GROUP_LABEL}</Muted>
+              {messages.hits.map((hit) => {
+                const person = peopleById.get(hit.personId);
+                const segments = splitSnippetTerms(hit.snippet, terms);
+                const groupLabel = hit.isGroup
+                  ? `Group · ${hit.chatName ?? 'Group chat'}`
+                  : null;
+                return (
+                  <Pressable
+                    key={`${hit.chatId}:${hit.messageRowId}`}
+                    onPress={() => onSelectMessage(hit)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Open ${hit.personName} — message match`}
+                    style={styles.resultRow}>
+                    <Avatar
+                      id={hit.personId}
+                      initials={person?.initials ?? initialsFrom(hit.personName)}
+                      photoUri={person?.photoUri}
+                      size={34}
+                    />
+                    <View style={styles.resultText}>
+                      <Title style={styles.resultName} numberOfLines={1}>
+                        {displayName(hit.personName)}
+                      </Title>
+                      {groupLabel ? (
+                        <Muted style={styles.resultGroup} numberOfLines={1}>
+                          {groupLabel}
+                        </Muted>
+                      ) : null}
+                      {hit.snippet ? (
+                        <Muted style={styles.resultMeta} numberOfLines={1}>
+                          {segments.map((seg, i) =>
+                            seg.match ? (
+                              <Text key={i} style={styles.snippetMatch}>
+                                {seg.text}
+                              </Text>
+                            ) : (
+                              seg.text
+                            ),
+                          )}
+                        </Muted>
+                      ) : null}
+                    </View>
+                  </Pressable>
+                );
+              })}
+              {messages.loadingMore ? (
+                <Muted style={styles.loadingRow} accessibilityLabel={MESSAGES_LOADING_LABEL}>
+                  {`${MESSAGES_LOADING_LABEL}…`}
+                </Muted>
+              ) : null}
+            </View>
+          ) : null}
+        </ScrollView>
+      ) : null}
+    </View>
+  );
+}
+
+type Styles = ReturnType<typeof makeStyles>;
+
+const makeStyles = (c: Palette) =>
+  StyleSheet.create({
+    // Native: a small floating search icon pinned to the top-right corner.
+    nativeAnchor: {
+      position: 'absolute',
+      right: 12,
+      zIndex: 50,
+    },
+    iconButton: {
+      width: 38,
+      height: 38,
+      borderRadius: 19,
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: c.surface,
+      borderWidth: 1,
+      borderColor: c.borderStrong,
+    },
+    iconGlyph: {
+      fontSize: 19,
+      color: c.faint,
+    },
+    // Web: an inline search box + dropdown pinned to the top-right of the header.
+    webAnchor: {
+      position: 'absolute',
+      right: 16,
+      width: 300,
+      zIndex: 50,
+    },
+    search: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      paddingHorizontal: 12,
+      borderRadius: Radius.md,
+      borderWidth: 1,
+      borderColor: c.borderStrong,
+      backgroundColor: c.surface,
+    },
+    searchFocused: {
+      borderColor: c.accent,
+    },
+    searchIcon: {
+      fontSize: 16,
+      color: c.faint,
+    },
+    searchPlaceholder: {
+      color: c.faintest,
+    },
+    searchInput: {
+      flex: 1,
+      paddingVertical: 9,
+      fontSize: 14,
+      color: c.ink,
+    },
+    searchClear: {
+      fontSize: 13,
+      fontWeight: '700',
+      color: c.faint,
+      paddingHorizontal: 2,
+    },
+    panel: {
+      marginTop: 6,
+      maxHeight: 440,
+      paddingVertical: 6,
+      borderRadius: Radius.md,
+      borderWidth: 1,
+      borderColor: c.border,
+      backgroundColor: c.surface,
+      shadowColor: '#000',
+      shadowOpacity: 0.18,
+      shadowRadius: 14,
+      shadowOffset: { width: 0, height: 6 },
+      elevation: 8,
+    },
+    groupCaption: {
+      paddingTop: 6,
+      paddingBottom: 2,
+      paddingHorizontal: 12,
+      fontSize: 11,
+      fontWeight: '700',
+      letterSpacing: 0.6,
+      textTransform: 'uppercase',
+      color: c.faint,
+    },
+    empty: {
+      paddingVertical: 10,
+      paddingHorizontal: 12,
+      fontSize: 13,
+    },
+    loadingRow: {
+      paddingVertical: 8,
+      paddingHorizontal: 12,
+      fontSize: 12,
+    },
+    resultRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+      paddingVertical: 8,
+      paddingHorizontal: 12,
+    },
+    resultText: {
+      flex: 1,
+      gap: 1,
+    },
+    resultName: {
+      fontSize: 14,
+    },
+    resultGroup: {
+      fontSize: 11,
+      color: c.faint,
+    },
+    resultMeta: {
+      fontSize: 12,
+    },
+    snippetMatch: {
+      fontWeight: '700',
+      color: c.ink,
+    },
+  });

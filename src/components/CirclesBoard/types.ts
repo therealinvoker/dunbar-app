@@ -2,7 +2,6 @@ import type { CircleKey, Palette } from '@/constants/theme';
 import type { Person } from '@/data/types';
 import type { CircleView } from '@/hooks/use-theme';
 import type { CircleSort, CircleSortField } from '@/lib/circle-member-sort';
-import type { MessageHit, MessagesSearchOptions, MessagesSearchResult } from '@/lib/messages-bridge';
 
 /**
  * Props for the desktop-web multi-column Circles board.
@@ -94,13 +93,6 @@ export type CirclesBoardProps = {
   onOpenSelfSetup?: () => void;
   /** Open the person detail screen. */
   onOpen: (p: Person) => void;
-  /**
-   * Open the person detail screen deep-linked to a clicked MESSAGE hit — threads the hit's thread
-   * context (chat id + message row id + timestamp) so the friend card's Conversation section zeroes in
-   * on that exact thread and scrolls/highlights the clicked message. Optional; when absent (or the
-   * person can't be resolved) message-hit rows fall back to a plain `onOpen`.
-   */
-  onOpenMessageHit?: (p: Person, hit: MessageHit) => void;
   /** Open the single-recipient message composer for the person. */
   onMessage: (p: Person) => void;
   /** Remove the contact (with the shared undo flow). */
@@ -116,6 +108,30 @@ export type CirclesBoardProps = {
    * `/message-circle` route the native header pushes (a SidePanel on web).
    */
   onMessageCircle: (key: CircleKey) => void;
+  /**
+   * Open the SHARE-CIRCLE flow for a circle — creates or manages a shared,
+   * pooled circle from this local circle (opens the `/share-circle` panel).
+   * OPTIONAL + config-gated: the shared-circles feature is dormant until the
+   * relay is configured, so the shared `Circles` screen passes this ONLY when
+   * `isSharedCircleRelayConfigured()` is true. Absent → the header kebab hides
+   * its "Share circle" item entirely, keeping the feature invisible.
+   */
+  onShare?: (key: CircleKey, label: string) => void;
+  /**
+   * Per-circle SHARED (pooled) status: for each local circle key that has been
+   * shared, the shared-circle id plus the display names of the OTHER members
+   * (excluding the local user). Drives the "Shared with …" indicator on the
+   * column header. Absent key → the circle isn't shared (no indicator). The
+   * shared `Circles` screen resolves this from the `shared_circle_for:<key>`
+   * mapping + the shared-circle member roster.
+   */
+  sharedByCircle?: Record<string, { sharedCircleId: string; withNames: string[] }>;
+  /**
+   * Open a shared circle's pooled-detail view (`/shared-circle/[id]`) — used by
+   * the header's "Shared with …" indicator so a tap jumps to the pool. Optional;
+   * absent → the indicator is a non-interactive badge.
+   */
+  onOpenSharedCircle?: (sharedCircleId: string) => void;
   /**
    * Open the add-contact flow — the SAME `/new-contact` route the native header
    * pushes (a Dialog on web). This is a GLOBAL action (the board's single "+
@@ -137,11 +153,4 @@ export type CirclesBoardProps = {
    * state ("Add your contacts") to hand the user off into adding real contacts.
    */
   onAddContacts: () => void;
-  /**
-   * Run a contact-scoped message CONTENT search for the active "Search all contacts" query, powering
-   * the additive "Messages" results section (desktop-web only, via the `window.__dunbarMessages`
-   * bridge). Optional + injectable so tests can supply a fake; defaults to the real
-   * `searchMessages` bridge. Absent bridge → resolves `{ available: false, hits: [] }`.
-   */
-  onSearchMessages?: (query: string, opts?: MessagesSearchOptions) => Promise<MessagesSearchResult>;
 };

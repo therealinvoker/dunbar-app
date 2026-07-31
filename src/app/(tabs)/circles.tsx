@@ -1,5 +1,5 @@
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
-import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -10,7 +10,6 @@ import {
   Pressable,
   StyleSheet,
   Text,
-  TextInput,
   useWindowDimensions,
   View,
 } from 'react-native';
@@ -32,6 +31,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { ShareCircleView } from '@/app/share-circle';
 import { AlphabetIndexBar } from '@/components/AlphabetIndexBar';
 import { Avatar } from '@/components/Avatar';
 import { BellIcon } from '@/components/BellIcon';
@@ -45,7 +45,6 @@ import { CirclesWatermark } from '@/components/CirclesWatermark';
 import { SwipeGrabber } from '@/components/SwipeGrabber';
 import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
 import {
-  BrightDarkColors,
   type CircleKey,
   lightCardLift,
   type Palette,
@@ -61,9 +60,12 @@ import {
   useContactSelection,
   type PendingDelete,
 } from '@/hooks/use-contact-selection';
-import { useAllRelationships, useCadenceDays, usePeople } from '@/hooks/use-dunbar-data';
+import { useCadenceDays, usePeople } from '@/hooks/use-dunbar-data';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useSelfPersonId } from '@/hooks/use-self-person';
+import { useSharedCircleIndicators } from '@/hooks/use-shared-circle-indicators';
+import { useUserDisplayName } from '@/hooks/use-user-display-name';
+import { useUserProfile } from '@/hooks/use-user-profile';
 import {
   useCircleColors,
   useCircleMap,
@@ -91,8 +93,10 @@ import {
   sortDirectionArrow,
 } from '@/lib/circle-member-sort';
 import { CIRCLES_TOUR_FLAG_KEY, shouldRunCirclesTour } from '@/lib/circles-tour';
-import type { MessageHit } from '@/lib/messages-bridge';
+import { isSharedCircleRelayConfigured } from '@/lib/config';
+import { applyDragShareActions, decideDragShareActions } from '@/lib/shared-circles/auto-share';
 import { cadenceDaysLabel, relativeDayLabel } from '@/lib/format';
+import { buildSelfProfilePerson, SELF_PROFILE_PERSON_ID } from '@/lib/self-profile-person';
 import { isPersonOverdue } from '@/lib/rhythm';
 import {
   CONNECTORS,
@@ -118,7 +122,6 @@ import {
   type SectionRow,
 } from '@/lib/section-index';
 import type { Person } from '@/data/types';
-import { personMatchesQuery } from '@/utils/person-search';
 
 /**
  * Handoff for the empty-board sample demo's "Next, add your contacts." success
@@ -208,12 +211,6 @@ const SECTION_THRESHOLD = 200;
  */
 const FILTER_ROW_HEIGHT = 44;
 /**
- * Stable no-op for a `CircleContactCard`'s reveal-active callback on surfaces
- * with no A-Z index bar to yield (the cross-circle search results). Module-level
- * so its identity never changes — the card's memo compares this by reference.
- */
-const noopRevealActive = (_active: boolean): void => {};
-/**
  * Rubber-band factor applied to drag past the first/last circle: only this
  * fraction of the overscroll distance is honoured, so the carousel resists the
  * pull (iOS-style) and springs back on release. Lower = stiffer edge.
@@ -225,9 +222,6 @@ const OVERSCROLL_RESISTANCE = 0.22;
  * Undo button calls. Below it the strip springs back.
  */
 const UNDO_SWIPE_THRESHOLD = 56;
-
-/** Which surface started the current multi-select: the search results or a circle list. */
-type SelectionSource = 'search' | 'circle';
 
 export default function Circles() {
   const styles = useThemedStyles(makeStyles);
@@ -253,26 +247,28 @@ export default function Circles() {
   // shows its "Set up your card" state instead. Web-only: the native swipe pager
   // never renders the board, so this is unused there.
   const selfPersonId = useSelfPersonId();
-  const selfPerson = useMemo(
-    () => (selfPersonId ? (people.find((p) => p.id === selfPersonId) ?? null) : null),
-    [people, selfPersonId],
-  );
-  // EVERY family/relationship row across all people, loaded ONCE (reactive to DB
-  // changes) so friend-search can fold family names + relationship labels into
-  // the match without a per-keystroke / per-person query. Grouped by person id
-  // into the exact strings the search haystack folds in (see `familyByPerson`).
-  const allRelationships = useAllRelationships();
-  const familyByPerson = useMemo(() => {
-    const map = new Map<string, string[]>();
-    for (const row of allRelationships) {
-      const list = map.get(row.personId);
-      // Both the family member's NAME and the relationship LABEL are searchable,
-      // so "byron" (a kid's name) and "sister"/"sibling" both surface the friend.
-      if (list) list.push(row.name, row.relationship);
-      else map.set(row.personId, [row.name, row.relationship]);
-    }
-    return map;
-  }, [allRelationships]);
+  // The user's own profile (display name + photo) configured in Settings ▸
+  // Profile. This is DISTINCT from a designated self-person row: a user can have
+  // a full profile without ever having pinned one of their imported contacts as
+  // "themselves". When that's the case we still want the "You" card to show
+  // their real profile instead of a "Set up your card" prompt.
+  const { name: userProfileName } = useUserDisplayName();
+  const { profile: userProfile } = useUserProfile();
+  const selfPerson = useMemo(() => {
+    // Prefer an explicitly designated self-person row — tapping it opens their
+    // real `/person/[id]` detail, exactly as before.
+    const designated = selfPersonId ? (people.find((p) => p.id === selfPersonId) ?? null) : null;
+    if (designated) return designated;
+    // Fall back to a synthetic person built from the user's own profile so the
+    // "You" card reflects a configured profile (name/photo). Returns null only
+    // when there is genuinely nothing set up yet (→ "Set up your card").
+    return buildSelfProfilePerson({
+      displayName: userProfileName,
+      image: userProfile.image,
+      phone: userProfile.phone,
+      email: userProfile.email,
+    });
+  }, [people, selfPersonId, userProfileName, userProfile.image, userProfile.phone, userProfile.email]);
   // Per-circle effective reach-out interval (days), reactive to Settings changes.
   // Drives the header cadence label so it reflects the ACTUAL stored rhythm
   // (e.g. "Every 14 days") instead of a fixed per-circle word.
@@ -352,15 +348,15 @@ export default function Circles() {
   // to the real card.
   const [undoingIds, setUndoingIds] = useState<Set<string>>(() => new Set());
 
-  // `selectionSource` records which surface (cross-circle search vs a circle
-  // list) started the selection, so the reset effect only tears it down when
-  // THAT surface closes (search → when the query clears; circle → when a search
-  // opens). The selection state itself lives in the shared hook above.
-  const [selectionSource, setSelectionSource] = useState<SelectionSource>('search');
-
   // The circle whose reach-out rhythm popup is open (tapped from a page's
   // "Every X days" label). Null when closed.
   const [rhythmKey, setRhythmKey] = useState<CircleKey | null>(null);
+
+  // The circle being SHARED via the in-view slide-out (desktop-web only). Null
+  // when closed. Opening this (from the header kebab's "Share circle") renders
+  // `ShareCircleView` in a SidePanel over the board — no navigation — so closing
+  // just clears this state and returns to the board.
+  const [shareTarget, setShareTarget] = useState<{ circle: CircleKey; label: string } | null>(null);
 
   // Within-circle member sort (A–Z or Last contacted), shared by the native
   // pager AND the desktop-web board (this component renders both). Initialized
@@ -396,28 +392,6 @@ export default function Circles() {
     });
   }, []);
 
-  // Cross-circle search. Defer the heavy filter so each keystroke stays snappy.
-  const [query, setQuery] = useState('');
-  const deferredQuery = useDeferredValue(query);
-  const q = deferredQuery.trim().toLowerCase();
-  const searching = q.length > 0;
-  const searchInputRef = useRef<TextInput>(null);
-  // Tracks whether the search field holds focus (keyboard up). Used only to gate
-  // the root's tap-to-dismiss responder so it intercepts taps on blank screen
-  // areas ONLY while the keyboard is showing. When the keyboard is down the root
-  // never claims a touch, leaving the pager/header pan gestures fully untouched.
-  const [searchFocused, setSearchFocused] = useState(false);
-
-  // Clear the query, blur the field, and drop the keyboard together — otherwise
-  // clearing collapses the results while the input keeps focus and the keyboard
-  // lingers with nothing to type into.
-  const dismissSearch = useCallback(() => {
-    setQuery('');
-    searchInputRef.current?.blur();
-    Keyboard.dismiss();
-    exitSelection();
-  }, [exitSelection]);
-
   // First-run guided tour trigger. Onboarding is completed synchronously before
   // this screen mounts, and the one-time completion flag is read synchronously so
   // returning users never flash the tour. `useFocusEffect` re-reads the flag when
@@ -431,14 +405,12 @@ export default function Circles() {
       setTourFlag(getSettingSync(CIRCLES_TOUR_FLAG_KEY));
     }, []),
   );
-  // Leaving the Circles tab must drop the keyboard. The search field is always
-  // mounted and the tabs stay mounted, so a field left focused would otherwise
-  // keep the keyboard up over the next tab. Blur + dismiss on screen blur (the
-  // effect cleanup); nothing runs on focus, so typing is never interrupted.
+  // Leaving the Circles tab must drop the keyboard so it can't linger over the
+  // next tab (the tabs stay mounted). Dismiss on screen blur (the effect
+  // cleanup); nothing runs on focus, so nothing is interrupted.
   useFocusEffect(
     useCallback(() => {
       return () => {
-        searchInputRef.current?.blur();
         Keyboard.dismiss();
       };
     }, []),
@@ -585,6 +557,20 @@ export default function Circles() {
   const ORDER = useMemo(() => visibleCircleOrder(allKeys, counts), [allKeys, counts]);
   const N = ORDER.length;
 
+  // Which of the visible circles are SHARED (pooled) and with whom — drives the
+  // board's per-column "Shared with …" indicator. Reloads on focus so returning
+  // from the Share flow lights up the just-shared circle immediately. Empty on
+  // native / no relay, so the indicator is web-desktop only in practice.
+  const sharedByCircle = useSharedCircleIndicators(ORDER);
+
+  // Latest shared-circle map for the drag-drop auto-share side effect, read via a
+  // ref so `onMoveCommit`'s identity never churns as the indicator map reloads
+  // (the memoized board only re-renders when its `onMove` prop changes).
+  const sharedByCircleRef = useRef(sharedByCircle);
+  useEffect(() => {
+    sharedByCircleRef.current = sharedByCircle;
+  }, [sharedByCircle]);
+
   /**
    * Swipe-to-move target order: the visible pages MINUS the intake ("New and
    * Updated") circle, which is an inbox and must never be a move destination.
@@ -702,40 +688,17 @@ export default function Circles() {
     reconcileRemovedIds(new Set(people.map((p) => p.id)));
   }, [people, reconcileRemovedIds]);
 
-  // Matches across every circle via the shared `personMatchesQuery` helper —
-  // a case-insensitive substring across name, phone, email, note, and mailing
-  // address, PLUS the person's FAMILY (family-member names + relationship labels
-  // from `familyByPerson`), so searching a kid's name or "sister" surfaces the
-  // friend. The same helper backs the desktop board overlay, so both friend-
-  // search surfaces match the identical set of fields.
-  const results = useMemo(() => {
-    if (!q) return [];
-    return visiblePeople.filter((p) => personMatchesQuery(p, q, familyByPerson.get(p.id)));
-  }, [visiblePeople, q, familyByPerson]);
-
   const onOpen = useCallback(
     (p: Person) => {
       Keyboard.dismiss();
+      // The synthetic "You" card (built from the user's own profile, not a real
+      // imported row) has no `/person/[id]` detail — open the Profile editor so
+      // the user can edit their own name/photo/details there instead.
+      if (p.id === SELF_PROFILE_PERSON_ID) {
+        router.push('/profile');
+        return;
+      }
       router.push(`/person/${p.id}`);
-    },
-    [router],
-  );
-
-  // Open the friend card deep-linked to a clicked MESSAGE hit: thread the clicked thread's context
-  // (chat id + message row id + timestamp) as route params so the card's Conversation section zeroes
-  // in on that exact thread and scrolls/highlights the clicked message.
-  const onOpenMessageHit = useCallback(
-    (p: Person, hit: MessageHit) => {
-      Keyboard.dismiss();
-      router.push({
-        pathname: '/person/[id]',
-        params: {
-          id: p.id,
-          threadChatId: String(hit.chatId),
-          threadMessageRowId: String(hit.messageRowId),
-          threadMacSeconds: String(hit.macSeconds),
-        },
-      });
     },
     [router],
   );
@@ -751,23 +714,18 @@ export default function Circles() {
     [router],
   );
 
-  // Long-press: enter selection mode (if not already) and select the pressed row.
-  // Drop the keyboard so it can't cover the "Merge (N)" selection bar at the
-  // bottom, and record which surface started the selection. The selection state
-  // itself is owned by the shared hook.
-  const enterSelection = useCallback(
-    (p: Person, source: SelectionSource) => {
+  // Circle-card long-press: enter merge multi-select on the circle surface. Drop
+  // the keyboard so it can't cover the "Merge (N)" selection bar at the bottom.
+  // Moving a person to another circle stays available via swipe-to-move and the
+  // person detail screen, so long-press is reserved for selecting + merging. The
+  // selection state itself is owned by the shared hook.
+  const enterCircleSelection = useCallback(
+    (p: Person) => {
       Keyboard.dismiss();
-      setSelectionSource(source);
       enterContactSelection(p.id);
     },
     [enterContactSelection],
   );
-  const enterSearchSelection = useCallback((p: Person) => enterSelection(p, 'search'), [enterSelection]);
-  // Circle-card long-press: enter merge multi-select on the circle surface.
-  // Moving a person to another circle stays available via swipe-to-move and the
-  // person detail screen, so long-press is reserved for selecting + merging.
-  const enterCircleSelection = useCallback((p: Person) => enterSelection(p, 'circle'), [enterSelection]);
 
   // Drop the confirm strip UI (DB already updated on swipe).
   const clearPendingStrip = useCallback((id: string) => {
@@ -879,6 +837,26 @@ export default function Circles() {
       // unchanged.
       const write = setCircleQuiet(id, target);
       bumpVersionSoon();
+      // AUTO-SHARE: after the move actually commits, mirror it into the shared
+      // pool — contribute the contact when it lands in a shared circle, withdraw
+      // it when it leaves one (see decideDragShareActions). Runs on a SEPARATE
+      // chain off `write` so it never alters the returned promise the board
+      // awaits for its optimistic rollback, and only after a successful write so
+      // a rejected move contributes nothing. Best-effort / inert without a db.
+      void Promise.resolve(write).then(
+        () => {
+          const map = sharedByCircleRef.current;
+          const actions = decideDragShareActions({
+            fromKey: from,
+            toKey: target,
+            sharedCircleIdForKey: (key) => map[key]?.sharedCircleId,
+          });
+          if (actions.contribute || actions.withdraw) void applyDragShareActions(actions, id);
+        },
+        () => {
+          // Move failed and rolled back → leave the pool untouched.
+        },
+      );
       return write;
     },
     [settleSV],
@@ -890,19 +868,6 @@ export default function Circles() {
     },
     [],
   );
-
-  // A selection only lives on the surface that started it: a search selection is
-  // meaningful only while the search view is open, and a circle selection only
-  // while the carousel is showing. When the query flips the visible surface,
-  // drop the other surface's selection so a stale one can't reappear.
-  useEffect(() => {
-    if (!selectionMode) return;
-    const stale =
-      (selectionSource === 'search' && !searching) ||
-      (selectionSource === 'circle' && searching);
-    if (!stale) return;
-    exitSelection();
-  }, [searching, selectionMode, selectionSource, exitSelection]);
 
   // Builds the carousel pan handlers. Reused for the pager row, the header, and
   // the left/right edge strips over each list (so paging wins near the screen
@@ -1035,89 +1000,6 @@ export default function Circles() {
     transform: [{ translateX: tx.value }],
   }));
 
-  // Cross-circle search result renderer. A searched row IS a full
-  // `CircleContactCard` — the exact component the per-circle lists use — so it
-  // shows the same information (name, last-contact/"Added" meta, "Updated" pill)
-  // at the same card width / padding as a friend card in a circle, and the
-  // card's own circle-colored avatar (tint/ink from `circleColors[person.circle]`)
-  // is the retained cross-circle indicator. The swipe geometry comes from
-  // `swipeOrderFor(person.circle)` (which already drops the intake "New" circle as
-  // a destination) and a commit / delete feeds the exact same `onMoveCommit` /
-  // `onDelete` handlers — so a move from search shows the same inline Undo strip
-  // (`PendingMoveRow`) and, at the terminal circle, the same swipe-to-delete strip
-  // (`PendingDeleteRow`) it would from a circle list. There's no A-Z index bar
-  // over the results, so the card's reveal-active callback is a no-op here.
-  const renderResult = useCallback(
-    (info: ListRenderItemInfo<Person>) => {
-      const person = info.item;
-      const pendingDel = pendingDeletes.get(person.id);
-      if (pendingDel) {
-        return (
-          <PendingDeleteRow
-            del={pendingDel}
-            edgeInset={edgeWidth}
-            pagerRef={pagerRef}
-            onUndo={cancelDelete}
-            holdOpen={holdUndoOpen}
-          />
-        );
-      }
-      const pending = pendingMoves.get(person.id);
-      if (pending) {
-        return (
-          <PendingMoveRow
-            move={pending}
-            undoing={undoingIds.has(pending.id)}
-            edgeInset={edgeWidth}
-            pagerRef={pagerRef}
-            onUndo={cancelPendingMove}
-            holdOpen={holdUndoOpen}
-          />
-        );
-      }
-      const { orderKeys, closerKey, distantKey } = swipeOrderFor(person.circle);
-      return (
-        <CircleContactCard
-          person={person}
-          listIndex={0}
-          closerKey={closerKey}
-          distantKey={distantKey}
-          orderKeys={orderKeys}
-          pagerRef={pagerRef}
-          width={W}
-          edgeInset={edgeWidth}
-          onOpen={onOpen}
-          onMove={onMoveCommit}
-          onDelete={onDelete}
-          onRevealActiveChange={noopRevealActive}
-          selectionMode={selectionMode && selectionSource === 'search'}
-          selected={selected.has(person.id)}
-          onToggle={toggleSelect}
-          onLongPress={enterSearchSelection}
-        />
-      );
-    },
-    [
-      W,
-      edgeWidth,
-      onOpen,
-      onMoveCommit,
-      onDelete,
-      selectionMode,
-      selectionSource,
-      selected,
-      toggleSelect,
-      enterSearchSelection,
-      swipeOrderFor,
-      pendingMoves,
-      pendingDeletes,
-      undoingIds,
-      cancelPendingMove,
-      cancelDelete,
-      holdUndoOpen,
-    ],
-  );
-
   const renderCard = useCallback(
     (
       info: ListRenderItemInfo<Person>,
@@ -1166,7 +1048,7 @@ export default function Circles() {
           onMove={onMoveCommit}
           onDelete={onDelete}
           onRevealActiveChange={setCardRevealActive}
-          selectionMode={selectionMode && selectionSource === 'circle'}
+          selectionMode={selectionMode}
           selected={selected.has(info.item.id)}
           onToggle={toggleSelect}
           onLongPress={enterCircleSelection}
@@ -1180,7 +1062,6 @@ export default function Circles() {
       onMoveCommit,
       onDelete,
       selectionMode,
-      selectionSource,
       selected,
       toggleSelect,
       enterCircleSelection,
@@ -1251,6 +1132,16 @@ export default function Circles() {
   const activeKey = ORDER[Math.min(Math.max(activePageIdx, 0), N - 1)] ?? ORDER[0];
   const activeLabel = circleMap[activeKey]?.label ?? activeKey;
   const activeColor = circleColors[activeKey]?.color ?? c.faint;
+  // Share-circle (SHARED pooled circles) entry point for the ACTIVE native page.
+  // Native parity with the desktop board's header-kebab "Share circle" and the
+  // Settings ▸ Manage circles per-row Share — reusing the same
+  // `router.push('/share-circle', { circle, label })` those surfaces use. Only
+  // wired when the relay is configured, so the action stays hidden until the
+  // feature is live.
+  const shareActiveCircle = isSharedCircleRelayConfigured()
+    ? () =>
+        router.push({ pathname: '/share-circle', params: { circle: activeKey, label: activeLabel } })
+    : null;
   // The intake ("New Friends") circle is a transient triage inbox, not a
   // ring you file into or reach out from. When it's the active page we hide the
   // Search field, the "+" add-contact button, the reach-out Rhythm control, and
@@ -1315,11 +1206,6 @@ export default function Circles() {
         <CirclesBoard
           order={ORDER}
           byCircle={byCircle}
-          // Family search strings per person id (family-member names +
-          // relationship labels), so the board's search overlay can surface a
-          // friend by a family member's name or a relationship word — the SAME
-          // fields the native cross-circle `results` search folds in.
-          familyByPerson={familyByPerson}
           counts={counts}
           cadenceDays={cadenceDays}
           circleColors={circleColors}
@@ -1343,7 +1229,6 @@ export default function Circles() {
           onOpenSelfSetup={() => router.push('/profile')}
           onMove={onMoveCommit}
           onOpen={onOpen}
-          onOpenMessageHit={onOpenMessageHit}
           onMessage={onMessagePerson}
           onDelete={onDelete}
           // Per-column header controls reuse the SAME destinations the native
@@ -1355,6 +1240,21 @@ export default function Circles() {
           onOpenRhythm={(key) => setRhythmKey(key)}
           onMessageCircle={(key) =>
             router.push({ pathname: '/message-circle', params: { circle: key } })
+          }
+          // Share-circle entry point — the SHARED (pooled) circles feature.
+          // Passed ONLY when the relay is configured, so the header kebab's
+          // "Share circle" item stays hidden until the feature is live.
+          onShare={
+            isSharedCircleRelayConfigured()
+              ? (key, label) => setShareTarget({ circle: key, label })
+              : undefined
+          }
+          // Per-column "Shared with …" indicator data + its tap target (the
+          // pooled detail view). Resolved above from the shared-circle mapping;
+          // an unshared circle simply has no entry and shows no indicator.
+          sharedByCircle={sharedByCircle}
+          onOpenSharedCircle={(id) =>
+            router.push({ pathname: '/shared-circle/[id]', params: { id } })
           }
           onNewContact={() => router.push('/new-contact')}
           // The empty-board sample demo's "Next, add your contacts." success button
@@ -1375,26 +1275,22 @@ export default function Circles() {
           currentDays={rhythmKey ? (cadenceDays[rhythmKey] ?? 0) : 0}
           onClose={() => setRhythmKey(null)}
         />
+        {/* Share circle opens as an in-view slide-out over the board (no
+            navigation). Completion nav (Open pooled circle) is handled inside
+            ShareCircleView; closing just clears this state. */}
+        {shareTarget ? (
+          <ShareCircleView
+            circle={shareTarget.circle}
+            label={shareTarget.label}
+            onClose={() => setShareTarget(null)}
+          />
+        ) : null}
       </>
     );
   }
 
   return (
-    <View
-      style={[styles.root, { paddingTop: insets.top + Spacing.lg }]}
-      // Tap-to-dismiss: while the search field is focused, a tap that lands on a
-      // blank (non-interactive) area bubbles up to the root and drops the
-      // keyboard. Only blank taps reach here — buttons / cards / the text input
-      // claim their own touch, and the lists dismiss their own taps via
-      // `keyboardShouldPersistTaps="handled"`. Gated on focus so paging / header
-      // pans are never intercepted while the keyboard is down; even while up, an
-      // RNGH pan still wins mid-gesture via the default responder-termination
-      // handoff (a stationary tap stays with the root and dismisses on release).
-      onStartShouldSetResponder={() => searchFocused}
-      onResponderRelease={() => {
-        searchInputRef.current?.blur();
-        Keyboard.dismiss();
-      }}>
+    <View style={[styles.root, { paddingTop: insets.top + Spacing.lg }]}>
       {/* Top matter: the circle title/bullseye and the active circle's cadence +
           Message-all row. Kept mounted in BOTH the browsing and searching views,
           so entering a query never drops the header/chrome above the search field
@@ -1460,22 +1356,16 @@ export default function Circles() {
               <Text style={styles.messageAllText}>Message all</Text>
             </Pressable>
           ) : null}
-          {/* "+ New" add-contact action, rendered as a text button (styled like
-              "Message all") as the right-most action in the header, immediately
-              to the RIGHT of "Message all". Always visible here on non-intake
-              pages — it no longer lives beside the search field, so there's no
-              hide-while-typing coupling. */}
-          <Pressable
-            onPress={() => {
-              Keyboard.dismiss();
-              router.push('/new-contact');
-            }}
-            hitSlop={8}
-            accessibilityRole="button"
-            accessibilityLabel="New contact"
-            style={styles.messageAllBtn}>
-            <Text style={styles.messageAllText}>+ New</Text>
-          </Pressable>
+          {shareActiveCircle ? (
+            <Pressable
+              onPress={shareActiveCircle}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={`Share ${activeLabel}`}
+              style={styles.messageAllBtn}>
+              <Text style={styles.messageAllText}>↗ Share</Text>
+            </Pressable>
+          ) : null}
         </View>
       ) : null}
       {/* The intake ("New Friends") page hides both the cadence/Message-all row
@@ -1485,50 +1375,13 @@ export default function Circles() {
           row's marginBottom). */}
       {isIntakeActive ? <View style={styles.intakeHeaderGap} /> : null}
 
-      {/* Cross-circle search — a SINGLE global control kept mounted in both the
-          browsing and searching views (a stable sibling), so typing (which flips
-          `searching`) never remounts the field or drops keyboard focus. The field
-          now spans the full row width, centered with symmetric horizontal margins
-          ("+ New" moved up into the header). Hidden on the intake ("New Friends")
-          page: you don't search-from or add-into an inbox, you file its contacts
-          out. */}
+      {/* Within-circle sort control (A–Z / Last contacted) + the "+ Friend" /
+          "+ Circle" add chips. Applies to the cards in every circle list; hidden
+          on the intake inbox. Tapping the active sort field flips its direction
+          (arrow shows which way); tapping the other switches to it. People search
+          now lives in the global top-right search icon → `/search` overlay, so it
+          no longer sits here. */}
       {!isIntakeActive ? (
-        <View style={[styles.searchWrap, { paddingHorizontal: edgeWidth }]}>
-          <View style={[styles.search, isDark ? styles.searchDark : null]}>
-            <Text style={styles.searchIcon}>⌕</Text>
-            <TextInput
-              ref={searchInputRef}
-              value={query}
-              onChangeText={setQuery}
-              onFocus={() => setSearchFocused(true)}
-              onBlur={() => setSearchFocused(false)}
-              placeholder="Search all Contacts"
-              placeholderTextColor={styles.searchPlaceholder.color}
-              autoCapitalize="none"
-              autoCorrect={false}
-              returnKeyType="search"
-              onSubmitEditing={() => Keyboard.dismiss()}
-              style={styles.searchInput}
-            />
-            {query.length > 0 ? (
-              <Pressable
-                onPress={dismissSearch}
-                hitSlop={10}
-                accessibilityRole="button"
-                accessibilityLabel="Clear search">
-                <Text style={styles.searchClear}>✕</Text>
-              </Pressable>
-            ) : null}
-          </View>
-        </View>
-      ) : null}
-
-      {/* Within-circle sort control (A–Z / Last contacted). Applies to the cards
-          in every circle list; hidden on the intake inbox and while searching
-          (search results have their own relevance order). Tapping the active
-          field flips its direction (arrow shows which way); tapping the other
-          switches to it. */}
-      {!isIntakeActive && !searching ? (
         <View style={[styles.sortRow, { paddingHorizontal: edgeWidth }]}>
           <Muted style={styles.sortLabel}>Sort</Muted>
           <SortChip
@@ -1547,49 +1400,28 @@ export default function Circles() {
             styles={styles}
             onPress={() => selectSortField('recent')}
           />
+          <View style={styles.sortSpacer} />
+          <AddChip
+            label="+ Friend"
+            styles={styles}
+            accessibilityLabel="New contact"
+            onPress={() => {
+              Keyboard.dismiss();
+              router.push('/new-contact');
+            }}
+          />
+          <AddChip
+            label="+ Circle"
+            styles={styles}
+            accessibilityLabel="New circle"
+            onPress={() => {
+              Keyboard.dismiss();
+              router.push('/new-circle');
+            }}
+          />
         </View>
       ) : null}
 
-      {searching ? (
-        <FlatList
-          style={styles.results}
-          data={results}
-          extraData={
-            selectionMode || pendingMoves.size > 0 || pendingDeletes.size > 0
-              ? { selected, pendingMoves, pendingDeletes }
-              : null
-          }
-          keyExtractor={(p) =>
-            pendingDeletes.has(p.id)
-              ? `del:${p.id}`
-              : pendingMoves.has(p.id)
-                ? `pending:${p.id}`
-                : p.id
-          }
-          renderItem={renderResult}
-          // Search rows are now full `CircleContactCard`s (and their confirm
-          // strips) — all a uniform `ROW_HEIGHT` — so the same fixed-height fast
-          // layout the per-circle lists use applies here unconditionally.
-          getItemLayout={getItemLayout}
-          initialNumToRender={12}
-          maxToRenderPerBatch={12}
-          windowSize={9}
-          // Off so a scrolled-in row keeps its native view (and its swipe-to-move
-          // gesture) attached for hit-testing — clipping would drop the handler,
-          // exactly as the per-circle lists document. windowSize bounds mounted
-          // rows for large result sets.
-          removeClippedSubviews={false}
-          keyboardShouldPersistTaps="handled"
-          keyboardDismissMode="on-drag"
-          showsVerticalScrollIndicator={false}
-          // Match the per-circle lists' horizontal inset (the edge-swipe gutter)
-          // so a search result is the SAME width as a friend card in a circle.
-          contentContainerStyle={{ paddingHorizontal: edgeWidth, paddingBottom: Spacing.xl }}
-          ListEmptyComponent={
-            <Muted style={styles.noMatch}>No matches for “{query.trim()}”.</Muted>
-          }
-        />
-      ) : (
       <View style={styles.pagerContainer}>
         <View style={styles.watermark} pointerEvents="none">
           <CirclesWatermark />
@@ -1830,11 +1662,8 @@ export default function Circles() {
           </>
         ) : null}
       </View>
-      )}
 
-      {selectionMode &&
-      ((selectionSource === 'search' && searching) ||
-        (selectionSource === 'circle' && !searching)) ? (
+      {selectionMode ? (
         <ContactSelectionBar
           count={selected.size}
           onCancel={exitSelection}
@@ -1872,7 +1701,7 @@ export default function Circles() {
         onClose={() => setRhythmKey(null)}
       />
 
-      {tourActive && !searching && (tourPhase === 'circles' || tourPhase === 'closing') ? (
+      {tourActive && (tourPhase === 'circles' || tourPhase === 'closing') ? (
         <CirclesTour
           order={ORDER}
           animateToPage={animateToPage}
@@ -1929,6 +1758,36 @@ function SortChip({
         style={[styles.sortChipText, active ? [styles.sortChipTextActive, { color: activeColor }] : null]}>
         {active ? `${label} ${sortDirectionArrow(direction)}` : label}
       </Text>
+    </Pressable>
+  );
+}
+
+/**
+ * The "+ Friend" / "+ Circle" add actions, styled as chips to match `SortChip`
+ * (same pill shape, border, and surface) so the Circles control row reads as one
+ * consistent strip. The label is accent-colored to signal an additive action.
+ * These used to sit beside the (now-removed) in-board search / in the header; the
+ * global people search lives in the top-right icon, so they moved down here.
+ */
+function AddChip({
+  label,
+  accessibilityLabel,
+  styles,
+  onPress,
+}: {
+  label: string;
+  accessibilityLabel: string;
+  styles: ReturnType<typeof makeStyles>;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      onPress={onPress}
+      hitSlop={8}
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      style={[styles.sortChip, styles.addChip]}>
+      <Text style={[styles.sortChipText, styles.addChipText]}>{label}</Text>
     </Pressable>
   );
 }
@@ -2557,66 +2416,6 @@ const makeStyles = (c: Palette) =>
       flex: 1,
       backgroundColor: c.bg,
     },
-    searchWrap: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      // The search field is the row's only child and spans the full width. Its
-      // horizontal inset is applied inline as `edgeWidth` (the edge-swipe gutter,
-      // `edgeSwipeWidth(W)`) — the SAME inset the contact list/cards use below —
-      // so the field's left/right edges line up exactly with the friend cards and
-      // it reads as one card-width control.
-      marginBottom: Spacing.md,
-    },
-    // `flex: 1` makes the field fill the full row width within the symmetric
-    // `searchWrap` margins, so it reads as a single centered, full-width control.
-    search: {
-      flex: 1,
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: Spacing.sm,
-      paddingHorizontal: Spacing.md,
-      borderRadius: Radius.md,
-      borderWidth: 1,
-      borderColor: c.borderStrong,
-      backgroundColor: c.surface,
-    },
-    // Dark-mode fill for the search field, applied at ALL times (resting AND
-    // focused): a deep, palette-tinted grey — pulled back toward the surrounding
-    // `surface` (much darker than the old lighter fill) but still a step lighter
-    // than the page background so the field stays visibly distinct, warm for
-    // Earthtone-dark / cool for Bright-dark. Still well short of white so the
-    // light ink / faint placeholder / faint ⌕ icon all keep good contrast. Only
-    // applied when `isDark` (see the render), so the light palettes are unchanged.
-    //   Earthtone-dark: surface #252422 → field #33302C (was #413D37)
-    //   Bright-dark:    surface #171B22 → field #242B35 (was #343B45)
-    searchDark: {
-      backgroundColor: c === BrightDarkColors ? '#242B35' : '#33302C',
-    },
-    searchIcon: {
-      fontSize: 24,
-      lineHeight: 26,
-      color: c.faint,
-    },
-    searchPlaceholder: {
-      color: c.faintest,
-    },
-    // Taller field with slightly larger type — a more comfortable tap target and
-    // a visual match for the enlarged add button.
-    searchInput: {
-      flex: 1,
-      paddingVertical: 14,
-      fontSize: 16,
-      color: c.ink,
-    },
-    searchClear: {
-      fontSize: 14,
-      fontWeight: '700',
-      color: c.faint,
-      paddingHorizontal: 2,
-    },
-    results: {
-      flex: 1,
-    },
     selectDot: {
       width: 22,
       height: 22,
@@ -2636,11 +2435,6 @@ const makeStyles = (c: Palette) =>
       fontSize: 13,
       lineHeight: 16,
       fontWeight: '700',
-    },
-    noMatch: {
-      marginTop: Spacing.xl,
-      textAlign: 'center',
-      fontSize: 13.5,
     },
     // Relative + clipped so the decorative bullseye can be anchored off the
     // bottom-left corner and only its top-right quarter shows. Content (tip +
@@ -2760,6 +2554,20 @@ const makeStyles = (c: Palette) =>
       color: c.inkSecondary,
     },
     sortChipTextActive: {
+      fontWeight: '700',
+    },
+    // Pushes the "+ Friend" / "+ Circle" add chips to the right end of the sort
+    // control row, past the Sort chips.
+    sortSpacer: {
+      flex: 1,
+    },
+    // Add chips ("+ Friend" / "+ Circle"): same pill shape as a SortChip, but the
+    // label takes the warm accent to read as an additive action.
+    addChip: {
+      backgroundColor: c.surface,
+    },
+    addChipText: {
+      color: c.accent,
       fontWeight: '700',
     },
     // Network-only connector filter chip row, under the page header. Its

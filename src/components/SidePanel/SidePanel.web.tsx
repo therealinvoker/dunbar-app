@@ -2,6 +2,7 @@ import { type CSSProperties, useEffect, useState } from 'react';
 
 import { useColors } from '@/hooks/use-theme';
 
+import { registerOverlayOpen } from './overlay-registry';
 import type { SidePanelProps } from './types';
 
 /**
@@ -35,6 +36,15 @@ export function SidePanel({ visible, onClose, children, label }: SidePanelProps)
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, [visible, onClose]);
+
+  // While this panel is open, suppress the global header search — an inline
+  // slide-out (e.g. the Share-circle panel mounted in the Circles tab screen)
+  // sits in a lower stacking context than the search box, so hiding the search
+  // is the durable fix (see `overlay-registry`).
+  useEffect(() => {
+    if (!visible) return;
+    return registerOverlayOpen();
+  }, [visible]);
 
   if (!visible) return null;
 

@@ -1,4 +1,5 @@
 import { useFocusEffect, useRouter } from 'expo-router';
+import * as ImagePicker from 'expo-image-picker';
 import * as SMS from 'expo-sms';
 import { useCallback, useEffect, useState } from 'react';
 import { Alert, Linking, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
@@ -39,6 +40,7 @@ import {
 } from '@/hooks/use-user-profile';
 import { showSuccessToast } from '@/hooks/use-success-toast';
 import { getOrCreateAnonId } from '@/lib/analytics';
+import { persistContactPhoto } from '@/lib/avatar-storage';
 import { formatBirthdayInput, parseBirthdayInput } from '@/lib/birthday-input';
 import { firstNameOf, personalize } from '@/lib/broadcast';
 import { INTAKE_CIRCLE_KEY } from '@/lib/circles';
@@ -100,7 +102,7 @@ export default function Profile() {
   const router = useRouter();
 
   const { name, setName } = useUserDisplayName();
-  const { profile, setPhone, setEmail, setMailingAddress, setBirthday } = useUserProfile();
+  const { profile, setPhone, setEmail, setMailingAddress, setBirthday, setImage } = useUserProfile();
   const { contactId, notFound: linkedContactMissing } = useLinkedContact();
   const contactLinked = contactId !== '';
 
@@ -118,6 +120,8 @@ export default function Profile() {
 
   const [linking, setLinking] = useState(false);
   const [testing, setTesting] = useState(false);
+  // Guards the image picker against double taps while the system sheet is open.
+  const [changingPhoto, setChangingPhoto] = useState(false);
 
   // Routes the self-test email through the user's chosen email app (opening the
   // first-run picker if they haven't chosen one yet), with a system fallback.
@@ -156,6 +160,32 @@ export default function Profile() {
     // behavior — linked auto-fills, manual wins and detaches).
     if (contactLinked) clearUserContactId();
     setName(trimmed);
+  };
+
+  // Set/replace the profile photo directly from the photo library — the SAME
+  // flow the person-detail "Change photo" and message composers use: pick an
+  // image, localize it through `persistContactPhoto` (relative `contact-avatars/`
+  // path on native so it syncs to desktop; the self-contained `data:` uri on
+  // web), then store it as the profile image. Manually setting a photo detaches
+  // the linked contact so the card sync can't later stomp it, matching the
+  // manual name-edit behavior. Never throws — a cancel/failure is a no-op.
+  const changePhoto = async () => {
+    if (changingPhoto) return;
+    setChangingPhoto(true);
+    try {
+      const res = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        quality: 0.8,
+      }).catch(() => null);
+      const asset = res && !res.canceled ? res.assets?.[0] : undefined;
+      if (!asset) return;
+      const persisted = await persistContactPhoto(asset.uri, 'user').catch(() => undefined);
+      const persistedUri = persisted ?? asset.uri;
+      if (contactLinked) clearUserContactId();
+      setImage(persistedUri);
+    } finally {
+      setChangingPhoto(false);
+    }
   };
 
   const saveBirthday = () => {
@@ -359,12 +389,30 @@ export default function Profile() {
         <Grabber />
 
         <View style={styles.avatarWrap}>
-          <Avatar
-            id={contactId || 'me'}
-            initials={initialsFromName(name || '')}
-            photoUri={profile.image || undefined}
-            size={96}
-          />
+          <Pressable
+            onPress={changePhoto}
+            disabled={changingPhoto}
+            hitSlop={6}
+            accessibilityRole="button"
+            accessibilityLabel={profile.image ? 'Change photo' : 'Add photo'}>
+            <Avatar
+              id={contactId || 'me'}
+              initials={initialsFromName(name || '')}
+              photoUri={profile.image || undefined}
+              size={96}
+            />
+          </Pressable>
+          <Pressable
+            onPress={changePhoto}
+            disabled={changingPhoto}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={profile.image ? 'Change photo' : 'Add photo'}
+            style={[styles.changePhotoBtn, changingPhoto && styles.changePhotoBtnDisabled]}>
+            <Body style={styles.changePhotoText}>
+              {changingPhoto ? 'Opening…' : profile.image ? 'Change photo' : 'Add photo'}
+            </Body>
+          </Pressable>
         </View>
 
         <Eyebrow style={styles.eyebrow}>Profile</Eyebrow>
@@ -547,6 +595,23 @@ const makeStyles = (c: Palette) =>
     avatarWrap: {
       alignItems: 'center',
       marginTop: Spacing.xs,
+      gap: Spacing.sm,
+    },
+    changePhotoBtn: {
+      paddingVertical: Spacing.xs,
+      paddingHorizontal: Spacing.md,
+      borderRadius: Radius.pill,
+      borderWidth: 1,
+      borderColor: c.borderStrong,
+      backgroundColor: c.surface,
+    },
+    changePhotoBtnDisabled: {
+      opacity: 0.45,
+    },
+    changePhotoText: {
+      color: c.ink,
+      fontSize: 13,
+      fontWeight: '700',
     },
     eyebrow: {
       marginTop: Spacing.lg,

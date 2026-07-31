@@ -1,0 +1,133 @@
+/**
+ * Auto-contribution glue for the SHARED (pooled) circles feature: when a contact
+ * is dragged INTO a circle that is already shared, it is automatically added to
+ * that pool (owner-owned, withdrawable) with ALL of its info (name, phone, email
+ * AND note) — no separate "+ Add your contacts" step. Dragged OUT of a shared
+ * circle, the owner's contribution is withdrawn (natural symmetry — the contact
+ * is no longer in the shared circle). {@link autoContributeToSharedCircle}
+ * covers non-drag entry points (e.g. creating a contact into a shared circle).
+ *
+ * The decision ({@link decideDragShareActions}) is a PURE function of the drag's
+ * source/target circle keys and the local→shared mapping, so it is trivially
+ * testable. The side effects ({@link applyDragShareActions}) reuse the exact same
+ * contribution/withdraw path as the Share screen and are DB-guarded — inert (no
+ * throw, no write) when there is no device identity (plain web export / no db).
+ */
+
+import { getPerson, getSetting } from '@/data/repository';
+import { getSharedCircleContribution } from '@/data/shared-circles';
+import {
+  buildConsentedContribution,
+  FULL_CONSENT,
+  saveSharedContribution,
+  withdrawSharedContribution,
+} from '@/lib/shared-circles/contributions';
+import { getOrCreateParticipantIdentity } from '@/lib/shared-circles/crypto';
+import { sharedCircleMapKey } from '@/lib/shared-circles/invite-link';
+
+/** What a drag should do to the shared pool(s): contribute and/or withdraw. */
+export type DragShareActions = {
+  /** shared-circle id the contact should be CONTRIBUTED to (dropped INTO it). */
+  contribute?: string;
+  /** shared-circle id the contact should be WITHDRAWN from (dragged OUT of it). */
+  withdraw?: string;
+};
+
+/**
+ * PURE: decide the shared-pool side effects of moving a contact from `fromKey`
+ * to `toKey`, given a lookup of which local circle keys map to a shared circle.
+ *
+ * - Dropped into a shared circle (and it wasn't already in that same pool via the
+ *   source) → contribute to it.
+ * - Dragged out of a shared circle into somewhere that is NOT that same pool →
+ *   withdraw from it.
+ * - Both endpoints the same pool (or neither shared, or a no-move) → nothing.
+ *
+ * Moving between two DIFFERENT shared circles yields BOTH a withdraw (from the
+ * source pool) and a contribute (to the target pool).
+ */
+export function decideDragShareActions(params: {
+  fromKey: string;
+  toKey: string;
+  sharedCircleIdForKey: (key: string) => string | undefined;
+}): DragShareActions {
+  const { fromKey, toKey, sharedCircleIdForKey } = params;
+  if (fromKey === toKey) return {};
+  const fromShared = sharedCircleIdForKey(fromKey);
+  const toShared = sharedCircleIdForKey(toKey);
+  const actions: DragShareActions = {};
+  if (toShared && toShared !== fromShared) actions.contribute = toShared;
+  if (fromShared && fromShared !== toShared) actions.withdraw = fromShared;
+  return actions;
+}
+
+/**
+ * Apply the {@link DragShareActions} for a moved contact. Best-effort and
+ * DB-guarded: without a device identity (no db / web export) it writes nothing
+ * and never throws, so the drag itself is unaffected. The CONTRIBUTE branch is
+ * idempotent — if a LIVE contribution already exists for this contact it does
+ * nothing (no duplicate op, no churned `updatedAt`).
+ */
+export async function applyDragShareActions(
+  actions: DragShareActions,
+  personId: string,
+  now: number = Date.now(),
+): Promise<void> {
+  try {
+    if (actions.withdraw) {
+      await withdrawSharedContribution(actions.withdraw, personId, now);
+    }
+    if (actions.contribute) {
+      const identity = await getOrCreateParticipantIdentity();
+      if (!identity) return;
+      const id = `${identity.participantId}:${personId}`;
+      const existing = await getSharedCircleContribution(id);
+      // Idempotent: a live (non-tombstoned) contribution means it's already in
+      // the pool. A withdrawn one is fine to re-contribute (the drag re-added it).
+      if (existing && !existing.deleted) return;
+      const person = await getPerson(personId);
+      if (!person) return;
+      const change = buildConsentedContribution(
+        {
+          localContribId: personId,
+          name: person.name,
+          phone: person.phone ?? null,
+          email: person.email ?? null,
+          // `contactNote` is the user-authored freeform note (Person.note is the
+          // transient Today status pill); sharing the WHOLE circle shares ALL
+          // info, so the note is included.
+          note: person.contactNote ?? null,
+        },
+        FULL_CONSENT,
+        now,
+      );
+      if (change) await saveSharedContribution(actions.contribute, change);
+    }
+  } catch {
+    // Best-effort: a drag must never fail because the pool write did.
+  }
+}
+
+/**
+ * NON-drag auto-join: contribute a contact to the shared pool for `circleKey`
+ * when (and only when) that local circle is currently shared. Used by entry
+ * points that add or assign a contact to a circle WITHOUT going through the
+ * board drag/swipe — e.g. creating a new contact directly into a shared circle.
+ * Resolves the local→shared mapping from settings so callers don't need the
+ * in-memory indicator map. Idempotent (delegates to {@link applyDragShareActions})
+ * and best-effort / inert without a db (no mapped shared circle, no identity →
+ * writes nothing, never throws).
+ */
+export async function autoContributeToSharedCircle(
+  personId: string,
+  circleKey: string,
+  now: number = Date.now(),
+): Promise<void> {
+  try {
+    const sharedCircleId = await getSetting(sharedCircleMapKey(circleKey));
+    if (!sharedCircleId) return;
+    await applyDragShareActions({ contribute: sharedCircleId }, personId, now);
+  } catch {
+    // Best-effort: adding/assigning a contact must never fail on a pool write.
+  }
+}

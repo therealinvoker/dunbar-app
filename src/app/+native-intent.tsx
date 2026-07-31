@@ -1,6 +1,7 @@
 import { getShareExtensionKey } from 'expo-share-intent';
 
 import { parseFriendUpdateToken } from '@/lib/info-request';
+import { parseCircleInviteToken } from '@/lib/shared-circles/invite-link';
 
 /**
  * Expo Router's deep-link interception hook. It runs BEFORE the router tries to
@@ -46,6 +47,15 @@ export function redirectSystemPath({ path }: { path: string; initial: boolean })
     const friendUpdateToken = parseFriendUpdateToken(path);
     if (friendUpdateToken) {
       return `/friend-update/${friendUpdateToken}`;
+    }
+    // Shared (pooled) circle invite: `https://thedunbar.app/circle-invite/<token>`
+    // (and the `dunbar://circle-invite?token=…` custom-scheme forms) is
+    // normalised to the in-app join route so the join screen opens with the
+    // token param. Only a well-formed token routes here (see
+    // `parseCircleInviteToken`); unrelated links pass straight through.
+    const circleInviteToken = parseCircleInviteToken(path);
+    if (circleInviteToken) {
+      return `/circle-invite/${circleInviteToken}`;
     }
     return path;
   } catch {

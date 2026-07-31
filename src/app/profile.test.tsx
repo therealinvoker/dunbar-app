@@ -101,6 +101,7 @@ const mockProfile = { phone: '', email: '', mailingAddress: '', birthday: '', im
 const mockLinkMyContactCard = jest.fn();
 const mockLinkProfileFromPerson = jest.fn();
 const mockUnlinkMyContactCard = jest.fn();
+const mockSetImage = jest.fn();
 jest.mock('@/hooks/use-user-profile', () => ({
   useUserProfile: () => ({
     profile: mockProfile,
@@ -108,12 +109,25 @@ jest.mock('@/hooks/use-user-profile', () => ({
     setEmail: jest.fn(),
     setMailingAddress: jest.fn(),
     setBirthday: jest.fn(),
-    setImage: jest.fn(),
+    setImage: (...args: unknown[]) => mockSetImage(...args),
   }),
   getUserProfile: () => mockProfile,
   linkMyContactCard: (...args: unknown[]) => mockLinkMyContactCard(...args),
   linkProfileFromPerson: (...args: unknown[]) => mockLinkProfileFromPerson(...args),
   unlinkMyContactCard: (...args: unknown[]) => mockUnlinkMyContactCard(...args),
+}));
+
+// The profile photo picker reuses the system image picker + the avatar-storage
+// localizer (the SAME flow the person-detail "Change photo" uses); both hit
+// native, so stub them. `mock`-prefixed names are allowed in the hoisted factory.
+const mockLaunchImageLibrary = jest.fn();
+jest.mock('expo-image-picker', () => ({
+  launchImageLibraryAsync: (...args: unknown[]) => mockLaunchImageLibrary(...args),
+}));
+
+const mockPersistPhoto = jest.fn();
+jest.mock('@/lib/avatar-storage', () => ({
+  persistContactPhoto: (...args: unknown[]) => mockPersistPhoto(...args),
 }));
 
 const mockLinked = { contactId: '', notFound: false };
@@ -168,6 +182,11 @@ beforeEach(() => {
   mockLinkProfileFromPerson.mockReset();
   mockUnlinkMyContactCard.mockReset();
   mockShowSuccessToast.mockReset();
+  mockSetImage.mockReset();
+  mockLaunchImageLibrary
+    .mockReset()
+    .mockResolvedValue({ canceled: false, assets: [{ uri: 'file:///picked.jpg' }] });
+  mockPersistPhoto.mockReset().mockResolvedValue('contact-avatars/user.jpg');
   mockPeoplePicker.mockClear();
   mockPeopleList.length = 0;
   mockMint.mockClear();
@@ -424,5 +443,80 @@ describe('Profile modal', () => {
     expect(reqArgs.personId).toBe('test-person-1');
     // No phone/email on file → the local request falls back to email.
     expect(reqArgs.medium).toBe('email');
+  });
+});
+
+// The user can set/replace their OWN profile photo directly from the library —
+// the SAME picker + avatar-storage localize flow the person-detail screen uses —
+// without having to link a contact card. Works on native and desktop web.
+describe('Profile photo picker', () => {
+  // Both the avatar itself and the text button carry the same label, so grab the
+  // first pressable match rather than `buttonByLabel` (which requires exactly one).
+  const firstButton = (tree: TestRenderer.ReactTestRenderer, label: string): ReactTestInstance =>
+    tree.root.findAll(
+      (n) => n.props.accessibilityRole === 'button' && n.props.accessibilityLabel === label,
+    )[0];
+
+  it('should offer "Add photo" when no profile image is set', () => {
+    mockProfile.image = '';
+    const tree = render();
+
+    const add = tree.root.findAll(
+      (n) => n.props.accessibilityRole === 'button' && n.props.accessibilityLabel === 'Add photo',
+    );
+
+    expect(add.length).toBeGreaterThan(0);
+  });
+
+  it('should offer "Change photo" when a profile image is already set', () => {
+    mockProfile.image = 'contact-avatars/existing.jpg';
+    const tree = render();
+
+    const change = tree.root.findAll(
+      (n) => n.props.accessibilityRole === 'button' && n.props.accessibilityLabel === 'Change photo',
+    );
+
+    expect(change.length).toBeGreaterThan(0);
+  });
+
+  it('should pick, localize, and persist the profile photo', async () => {
+    mockProfile.image = '';
+    const tree = render();
+    const addButton = firstButton(tree, 'Add photo');
+
+    await act(async () => {
+      await addButton.props.onPress();
+    });
+
+    expect(mockLaunchImageLibrary).toHaveBeenCalledTimes(1);
+    expect(mockPersistPhoto).toHaveBeenCalledWith('file:///picked.jpg', 'user');
+    expect(mockSetImage).toHaveBeenCalledWith('contact-avatars/user.jpg');
+  });
+
+  it('should fall back to the picked uri when localization fails', async () => {
+    mockProfile.image = '';
+    mockPersistPhoto.mockResolvedValue(undefined);
+    const tree = render();
+    const addButton = firstButton(tree, 'Add photo');
+
+    await act(async () => {
+      await addButton.props.onPress();
+    });
+
+    expect(mockSetImage).toHaveBeenCalledWith('file:///picked.jpg');
+  });
+
+  it('should no-op when the picker is cancelled', async () => {
+    mockProfile.image = '';
+    mockLaunchImageLibrary.mockResolvedValue({ canceled: true, assets: [] });
+    const tree = render();
+    const addButton = firstButton(tree, 'Add photo');
+
+    await act(async () => {
+      await addButton.props.onPress();
+    });
+
+    expect(mockPersistPhoto).not.toHaveBeenCalled();
+    expect(mockSetImage).not.toHaveBeenCalled();
   });
 });
