@@ -2588,6 +2588,7 @@ const makeStyles = (c: Palette) =>
       // sit at the right edge. Match the sort row's `Spacing.md` inset so this
       // row lines up vertically with Row 2 — the cadence label with the "Sort"
       // label, and the right-side add chips with the right-side "Message all".
+      marginTop: Spacing.sm,
       paddingHorizontal: Spacing.md,
       paddingBottom: Spacing.md,
     },
