@@ -1,6 +1,6 @@
 import type { CircleKey, Palette } from '@/constants/theme';
 import type { Person } from '@/data/types';
-import type { SharedCircleRosterMap } from '@/hooks/use-shared-circle-rosters';
+import type { PooledContribution, SharedCircleRosterMap } from '@/hooks/use-shared-circle-rosters';
 import type { CircleView } from '@/hooks/use-theme';
 import type { CircleSort, CircleSortField } from '@/lib/circle-member-sort';
 
@@ -155,6 +155,17 @@ export type CirclesBoardProps = {
    * absent → the indicator is a non-interactive badge.
    */
   onOpenSharedCircle?: (sharedCircleId: string) => void;
+  /**
+   * Open the CONTACT behind a pooled card (a tap on a pooled contact card, NOT
+   * the "Shared with …" indicator). The shared `Circles` screen routes it: the
+   * local user's OWN contribution (`mine`, whose `localContribId` is a local
+   * person id) opens that person's normal `/person/[id]` profile; a PEER's
+   * contribution opens a READ-ONLY `/shared-contact/[id]` view of just the shared
+   * fields (name/phone/email/note/avatar — never conversations). Never routes to
+   * `/shared-circle/[id]` (that "Circle not found" bug is why this exists).
+   * Absent → pooled cards are not tappable.
+   */
+  onOpenSharedContact?: (contribution: PooledContribution) => void;
   /**
    * Open the add-contact flow — the SAME `/new-contact` route the native header
    * pushes (a Dialog on web). This is a GLOBAL action (the board's single "+

@@ -300,6 +300,7 @@ export function CirclesBoard({
   sharedRosters,
   onWithdrawFromShared,
   onOpenSharedCircle,
+  onOpenSharedContact,
   onNewContact,
   onNewCircle,
   onAddContacts,
@@ -1555,9 +1556,9 @@ export function CirclesBoard({
                                     setDragFrom(null);
                                     setOverKey(null);
                                   }}
-                                  onOpenPool={
-                                    onOpenSharedCircle
-                                      ? () => onOpenSharedCircle(columnShared.sharedCircleId)
+                                  onOpen={
+                                    onOpenSharedContact
+                                      ? () => onOpenSharedContact(contribution)
                                       : undefined
                                   }
                                 />
@@ -2333,8 +2334,10 @@ function BoardCard({
  * `Person`, with a subtle "Shared" pill so it reads as pooled. Only the local
  * user's OWN contributions are DRAGGABLE — dragging one OUT of the column
  * withdraws it (routed via the `pooled` DragInfo in `handleDrop`); a click opens
- * the pooled detail view. Peers' contributions render the same but are inert
- * (not draggable — you can't withdraw someone else's contribution).
+ * the CONTACT (the local person for your own, a read-only shared-contact view
+ * for a peer's — see `onOpenSharedContact`), NOT the pooled-circle detail. Peers'
+ * contributions render the same but are inert (not draggable — you can't
+ * withdraw someone else's contribution).
  */
 function PooledCard({
   contribution,
@@ -2348,7 +2351,7 @@ function PooledCard({
   dragging,
   onDragStart,
   onDragEnd,
-  onOpenPool,
+  onOpen,
 }: {
   contribution: PooledContribution;
   circleKey: CircleKey;
@@ -2361,7 +2364,7 @@ function PooledCard({
   dragging: boolean;
   onDragStart: (info: DragInfo) => void;
   onDragEnd: () => void;
-  onOpenPool?: () => void;
+  onOpen?: () => void;
 }) {
   const name = displayName(contribution.name);
   const meta = contribution.phone || contribution.email || 'Shared contact';
@@ -2392,19 +2395,19 @@ function PooledCard({
       }
       onDragEnd={draggable ? onDragEnd : undefined}
       onClick={
-        onOpenPool
+        onOpen
           ? (e) => {
               blurCardOnPointerOpen(e);
-              onOpenPool();
+              onOpen();
             }
           : undefined
       }
       role="button"
       tabIndex={0}
       onKeyDown={(e) => {
-        if ((e.key === 'Enter' || e.key === ' ') && onOpenPool) {
+        if ((e.key === 'Enter' || e.key === ' ') && onOpen) {
           e.preventDefault();
-          onOpenPool();
+          onOpen();
         }
       }}
       aria-label={`Open shared contact ${contribution.name}`}

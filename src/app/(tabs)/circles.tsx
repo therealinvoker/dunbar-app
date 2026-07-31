@@ -1342,6 +1342,18 @@ export default function Circles() {
           onOpenSharedCircle={(id) =>
             router.push({ pathname: '/shared-circle/[id]', params: { id } })
           }
+          // Tapping a pooled CONTACT card opens the contact, never the pool: your
+          // OWN contribution (localContribId = a local person id) opens their
+          // normal profile; a PEER's opens a read-only shared-contact view of only
+          // the shared fields (never conversations). This avoids the "Circle not
+          // found" error you'd hit routing a contact tap to /shared-circle/[id].
+          onOpenSharedContact={(contribution) => {
+            if (contribution.mine) {
+              router.push(`/person/${contribution.localContribId}`);
+            } else {
+              router.push({ pathname: '/shared-contact/[id]', params: { id: contribution.id } });
+            }
+          }}
           onNewContact={() => router.push('/new-contact')}
           // The empty-board sample demo's "Next, add your contacts." success button
           // hands off to adding real contacts — see openAddContacts (desktop shell

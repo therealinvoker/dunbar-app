@@ -2418,6 +2418,50 @@ describe('CirclesBoard (web) — pooled shared-circle roster in the column', () 
 
     expect(pooledCard.props.draggable).toBe(false);
   });
+
+  it('should open the CONTACT (not the pool) when a pooled card is tapped', () => {
+    // Tapping a pooled contact must route to the contact via onOpenSharedContact —
+    // never onOpenSharedCircle (that /shared-circle/[id] route is the "Circle not
+    // found" bug for a contact tap). The screen decides person vs read-only view.
+    const onOpenSharedContact = jest.fn();
+    const onOpenSharedCircle = jest.fn();
+    const mine = makePooled('sc-1:me:vc1', 'Vera Rubin', { localContribId: 'vc1' });
+    const tree = renderWeb(
+      makeProps({
+        onOpenSharedContact,
+        onOpenSharedCircle,
+        sharedByCircle: { close: { sharedCircleId: 'sc-1', withNames: [] } },
+        sharedRosters: { 'sc-1': [mine] },
+      }),
+    );
+
+    const pooledCard = byAria(tree, 'Open shared contact Vera Rubin')[0];
+    act(() => {
+      pooledCard.props.onClick({ currentTarget: { blur: jest.fn() } });
+    });
+
+    expect(onOpenSharedContact).toHaveBeenCalledWith(mine);
+    expect(onOpenSharedCircle).not.toHaveBeenCalled();
+  });
+
+  it('should let a PEER’s pooled card be tapped to open the read-only shared contact', () => {
+    const onOpenSharedContact = jest.fn();
+    const peer = makePooled('sc-1:peer:z', 'Grace Hopper', { localContribId: 'z', mine: false });
+    const tree = renderWeb(
+      makeProps({
+        onOpenSharedContact,
+        sharedByCircle: { close: { sharedCircleId: 'sc-1', withNames: [] } },
+        sharedRosters: { 'sc-1': [peer] },
+      }),
+    );
+
+    const pooledCard = byAria(tree, 'Open shared contact Grace Hopper')[0];
+    act(() => {
+      pooledCard.props.onClick({ currentTarget: { blur: jest.fn() } });
+    });
+
+    expect(onOpenSharedContact).toHaveBeenCalledWith(peer);
+  });
 });
 
 describe('CirclesBoard (web) — themed background (rail-transparency regression)', () => {
