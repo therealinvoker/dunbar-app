@@ -1382,42 +1382,45 @@ export default function Circles() {
           no longer sits here. */}
       {!isIntakeActive ? (
         <View style={[styles.sortRow, { paddingHorizontal: edgeWidth }]}>
-          <Muted style={styles.sortLabel}>Sort</Muted>
-          <SortChip
-            label="A–Z"
-            active={circleSort.field === 'name'}
-            direction={circleSort.direction}
-            activeColor={activeColor}
-            styles={styles}
-            onPress={() => selectSortField('name')}
-          />
-          <SortChip
-            label="Last contacted"
-            active={circleSort.field === 'recent'}
-            direction={circleSort.direction}
-            activeColor={activeColor}
-            styles={styles}
-            onPress={() => selectSortField('recent')}
-          />
-          <View style={styles.sortSpacer} />
-          <AddChip
-            label="+ Friend"
-            styles={styles}
-            accessibilityLabel="New contact"
-            onPress={() => {
-              Keyboard.dismiss();
-              router.push('/new-contact');
-            }}
-          />
-          <AddChip
-            label="+ Circle"
-            styles={styles}
-            accessibilityLabel="New circle"
-            onPress={() => {
-              Keyboard.dismiss();
-              router.push('/new-circle');
-            }}
-          />
+          <View style={styles.sortRowLeft}>
+            <Muted style={styles.sortLabel}>Sort</Muted>
+            <SortChip
+              label="A–Z"
+              active={circleSort.field === 'name'}
+              direction={circleSort.direction}
+              activeColor={activeColor}
+              styles={styles}
+              onPress={() => selectSortField('name')}
+            />
+            <SortChip
+              label="Last contacted"
+              active={circleSort.field === 'recent'}
+              direction={circleSort.direction}
+              activeColor={activeColor}
+              styles={styles}
+              onPress={() => selectSortField('recent')}
+            />
+          </View>
+          <View style={styles.sortRowRight}>
+            <AddChip
+              label="+ Friend"
+              styles={styles}
+              accessibilityLabel="New contact"
+              onPress={() => {
+                Keyboard.dismiss();
+                router.push('/new-contact');
+              }}
+            />
+            <AddChip
+              label="+ Circle"
+              styles={styles}
+              accessibilityLabel="New circle"
+              onPress={() => {
+                Keyboard.dismiss();
+                router.push('/new-circle');
+              }}
+            />
+          </View>
         </View>
       ) : null}
 
@@ -2528,8 +2531,23 @@ const makeStyles = (c: Palette) =>
     sortRow: {
       flexDirection: 'row',
       alignItems: 'center',
+      justifyContent: 'space-between',
       gap: 8,
       marginBottom: Spacing.md,
+    },
+    // Left cluster: the "Sort" label + the A–Z / Last-contacted sort chips.
+    sortRowLeft: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      flexShrink: 1,
+    },
+    // Right cluster: the "+ Friend" / "+ Circle" add chips, pinned to the row's
+    // right end via the row's `space-between`.
+    sortRowRight: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
     },
     sortLabel: {
       fontSize: 12.5,
@@ -2555,11 +2573,6 @@ const makeStyles = (c: Palette) =>
     },
     sortChipTextActive: {
       fontWeight: '700',
-    },
-    // Pushes the "+ Friend" / "+ Circle" add chips to the right end of the sort
-    // control row, past the Sort chips.
-    sortSpacer: {
-      flex: 1,
     },
     // Add chips ("+ Friend" / "+ Circle"): same pill shape as a SortChip, but the
     // label takes the warm accent to read as an additive action.

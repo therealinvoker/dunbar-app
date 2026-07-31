@@ -324,9 +324,9 @@ const makeStyles = (c: Palette) =>
       zIndex: 50,
     },
     iconButton: {
-      width: 38,
-      height: 38,
-      borderRadius: 19,
+      width: 42,
+      height: 42,
+      borderRadius: 21,
       alignItems: 'center',
       justifyContent: 'center',
       backgroundColor: c.surface,
@@ -334,7 +334,7 @@ const makeStyles = (c: Palette) =>
       borderColor: c.borderStrong,
     },
     iconGlyph: {
-      fontSize: 19,
+      fontSize: 23,
       color: c.faint,
     },
     // Web: an inline search box + dropdown pinned to the top-right of the header.
