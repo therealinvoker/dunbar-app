@@ -2474,7 +2474,15 @@ describe('CirclesBoard (web) — pooled shared-circle roster in the column', () 
     expect(onOpenSharedCircle).not.toHaveBeenCalled();
   });
 
-  it('should emit a smoke wisp on a pooled card while it is being dragged out', () => {
+  // Finds the pointer-tracking smoke cloud (the FOLLOWING element that replaced the
+  // origin-stuck `::after` wisp). Rendered at the board root while a pooled drag is
+  // live; absent otherwise.
+  const smokeFollow = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
+    tree.root.findAll(
+      (n) => typeof n.props?.className === 'string' && n.props.className.includes('dbc-smoke-follow'),
+    );
+
+  it('should mount a pointer-following smoke cloud on a pooled card while it is being dragged out', () => {
     const tree = renderWeb(
       makeProps({
         sharedByCircle: { close: { sharedCircleId: 'sc-1', withNames: [] } },
@@ -2486,8 +2494,41 @@ describe('CirclesBoard (web) — pooled shared-circle roster in the column', () 
       byAria(tree, 'Open shared contact Vera Rubin')[0].props.onDragStart(fakeDragEvent());
     });
     const dragged = byAria(tree, 'Open shared contact Vera Rubin')[0];
+    const clouds = smokeFollow(tree);
 
+    // The source card is marked as dragging, and a single following cloud mounts.
     expect(dragged.props.className).toContain('dbc-smoking');
+    expect(clouds).toHaveLength(1);
+
+    act(() => tree.unmount());
+  });
+
+  it('should clean up the following smoke cloud on release AND still withdraw the contribution', () => {
+    const onWithdrawFromShared = jest.fn();
+    const tree = renderWeb(
+      makeProps({
+        onWithdrawFromShared,
+        sharedByCircle: { close: { sharedCircleId: 'sc-1', withNames: [] } },
+        sharedRosters: { 'sc-1': [makePooled('sc-1:me:vc1', 'Vera Rubin', { localContribId: 'vc1' })] },
+      }),
+    );
+
+    act(() => {
+      byAria(tree, 'Open shared contact Vera Rubin')[0].props.onDragStart(fakeDragEvent());
+    });
+
+    // Mounted during the drag…
+    expect(smokeFollow(tree)).toHaveLength(1);
+
+    act(() => {
+      byAria(tree, 'Inner circle')[0].props.onDrop({ ...fakeDragEvent(), clientX: 120, clientY: 240 });
+    });
+
+    // …and gone once the card is dropped, while the withdraw still fires immediately.
+    expect(smokeFollow(tree)).toHaveLength(0);
+    expect(onWithdrawFromShared).toHaveBeenCalledWith('sc-1', 'vc1');
+
+    act(() => tree.unmount());
   });
 
   it('should play a poof puff at the release point when a pooled card is withdrawn', () => {
