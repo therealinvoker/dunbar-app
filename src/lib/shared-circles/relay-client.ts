@@ -49,16 +49,18 @@ function canonicalParts(parts: readonly (string | number)[]): string {
 }
 
 /**
- * OWNER, creating a circle. `createdAt` is signed as the SAME JS number sent in
- * the body (client send-value === signed-value), so the backend's verbatim echo
- * verifies. Sig is sent in the BODY.
+ * OWNER, creating a circle. `createdAt` is an ISO-8601 STRING (per BACKEND.md
+ * §"Signing": the create parts are all strings unless noted, and only
+ * `expiresAt`/`since`/`timestamp` are numbers). It is signed as the SAME string
+ * sent in the body (client send-value === signed-value), so the backend's
+ * verbatim echo verifies. Sig is sent in the BODY.
  */
 export function canonicalCreateCircle(fields: {
   circleId: string;
   name: string;
   participantId: string;
   publicKey: string;
-  createdAt: number;
+  createdAt: string;
 }): string {
   return canonicalParts([
     CIRCLE_ACTION.create,
@@ -201,7 +203,8 @@ export type CreateCircleParams = {
   circleId: string;
   name: string;
   publicKey: string;
-  createdAt: number;
+  /** ISO-8601 string — matches the backend's create `parts` contract (a string, not a number). */
+  createdAt: string;
 };
 
 export type InvitePayload = {

@@ -36,7 +36,7 @@ import {
 } from '@/lib/shared-circles/invite-link';
 import { openText } from '@/lib/text-client';
 
-type Phase = 'compose' | 'sharing' | 'shared';
+type Phase = 'compose' | 'sharing' | 'shared' | 'error';
 
 /** Grammar helper for the "N contact(s)" summaries. */
 const contactWord = (n: number): string => (n === 1 ? 'contact' : 'contacts');
@@ -242,12 +242,21 @@ export function ShareCircleView({
     if (includedCount === 0 || phase !== 'compose') return;
     setPhase('sharing');
     const now = Date.now();
+    // When the relay is live we MUST confirm the invite was durably stored
+    // server-side before handing the user a link — otherwise they copy a link
+    // whose `GET /api/circle-invite/<token>` 404s. When the relay is dormant
+    // (pre-launch) we intentionally still surface the local link with a hint.
+    const relayConfigured = isSharedCircleRelayConfigured();
 
-    // Reuse the already-shared circle when managing; otherwise create one.
+    // Reuse the already-shared circle when managing; otherwise create one. An
+    // existing circle is assumed already registered on the relay (its first
+    // share persisted it, or the mint below will surface the failure).
     let targetId = existingId;
+    let circleRelayPersisted = true;
     if (!targetId) {
       const created = await createOwnedSharedCircle(label, userName || 'You', now);
       targetId = created?.circleId ?? null;
+      circleRelayPersisted = created?.relayPersisted ?? false;
       if (targetId && circleKey) await setSetting(sharedCircleMapKey(circleKey), targetId);
     }
     if (!targetId) {
@@ -273,7 +282,19 @@ export function ShareCircleView({
       if (change) await saveSharedContribution(targetId, change);
     }
 
+    // Mint the invite EAGERLY (not deferred to send/deliver): the copy button,
+    // the displayed URL and any deliver path all reference this same invite.
     const minted = await mintCircleInvite(targetId, now);
+
+    // With the relay live, refuse to expose a link unless BOTH the circle and
+    // the invite row actually persisted — a swallowed failure here is exactly
+    // what left `circle_invites` empty and handed the user a dead link.
+    if (relayConfigured && (!circleRelayPersisted || !minted || !minted.relayPersisted)) {
+      setInviteUrl(null);
+      setPhase('error');
+      return;
+    }
+
     setInviteUrl(minted?.url ?? null);
     // If a contact was chosen, deliver the join link to them directly.
     if (minted?.url && invitee) {
@@ -282,6 +303,16 @@ export function ShareCircleView({
     }
     await reloadMyContributions();
     setPhase('shared');
+  };
+
+  // Retry a failed share: reset back to the compose step so the user can tap
+  // the primary action again (a fresh mint attempt), never leaving them on a
+  // dead link.
+  const retry = () => {
+    if (phase !== 'error') return;
+    setInviteUrl(null);
+    setDeliveredTo(null);
+    setPhase('compose');
   };
 
   const copy = async () => {
@@ -313,7 +344,28 @@ export function ShareCircleView({
         <Grabber />
         <Eyebrow>Shared circle</Eyebrow>
 
-        {phase === 'shared' ? (
+        {phase === 'error' ? (
+          <>
+            <Display style={styles.headline}>
+              Couldn&apos;t create the invite.
+            </Display>
+            <Muted style={styles.subhead}>
+              We couldn&apos;t reach the sharing service, so no invite link was created — nothing
+              was shared. Your contacts stayed on this device. Please check your connection and try
+              again.
+            </Muted>
+            <Pressable
+              onPress={retry}
+              accessibilityRole="button"
+              accessibilityLabel="Try again"
+              style={styles.primaryBtn}>
+              <Body style={styles.primaryBtnText}>Try again</Body>
+            </Pressable>
+            <Pressable onPress={onClose} accessibilityRole="button" style={styles.secondaryBtn}>
+              <Body style={styles.secondaryBtnText}>Cancel</Body>
+            </Pressable>
+          </>
+        ) : phase === 'shared' ? (
           <>
             <Display style={styles.headline}>
               <DisplayEm>{label}</DisplayEm> is shared.

@@ -134,14 +134,33 @@ describe('createOwnedSharedCircle', () => {
     const created = await createOwnedSharedCircle('Book club', 'Ryan', 1000);
 
     expect(created).not.toBeNull();
+    expect(created?.relayPersisted).toBe(true);
     const [circleRow] = mockCreateSharedCircle.mock.calls[0] as [Record<string, unknown>];
     expect(circleRow.myRole).toBe('owner');
     expect(circleRow.createdBy).toBe('me-pid');
     expect(circleRow.name).toBe('Book club');
+    // The LOCAL row keeps the numeric epoch...
+    expect(circleRow.createdAt).toBe(1000);
     const [member] = mockUpsertMember.mock.calls[0] as [Record<string, unknown>];
     expect(member.role).toBe('owner');
     expect(member.displayName).toBe('Ryan');
+    // ...but the RELAY create is sent an ISO-8601 STRING (BACKEND.md contract);
+    // sending a number was the bug that made the worker 400 and persist nothing.
     expect(mockCreateCircle).toHaveBeenCalledTimes(1);
+    const [relayParams] = mockCreateCircle.mock.calls[0] as [Record<string, unknown>];
+    expect(relayParams.createdAt).toBe(new Date(1000).toISOString());
+    expect(typeof relayParams.createdAt).toBe('string');
+  });
+
+  it('should report relayPersisted=false when the relay create fails', async () => {
+    mockCreateCircle.mockResolvedValue(false);
+
+    const created = await createOwnedSharedCircle('Book club', 'Ryan', 1000);
+
+    expect(created).not.toBeNull();
+    expect(created?.relayPersisted).toBe(false);
+    // The local circle is still persisted so a later retry can re-register it.
+    expect(mockCreateSharedCircle).toHaveBeenCalledTimes(1);
   });
 
   it('should return null when there is no device identity', async () => {
@@ -167,10 +186,22 @@ describe('mintCircleInvite', () => {
 
     expect(minted).not.toBeNull();
     expect(minted?.url).toBe(`https://thedunbar.app/circle-invite/${minted?.token}`);
+    expect(minted?.relayPersisted).toBe(true);
     const [circleId, payload] = mockInvite.mock.calls[0] as [string, Record<string, unknown>];
     expect(circleId).toBe('c1');
     expect(payload.wrappedKey).toBe('wrapped-key');
     expect(payload.role).toBe('member');
+  });
+
+  it('should report relayPersisted=false when the relay invite fails', async () => {
+    mockInvite.mockResolvedValue(false);
+
+    const minted = await mintCircleInvite('c1', 1000);
+
+    expect(minted).not.toBeNull();
+    expect(minted?.relayPersisted).toBe(false);
+    // A token/url is still returned, but the caller must not present it as live.
+    expect(minted?.token).toBeTruthy();
   });
 
   it('should return null when the circle is unknown', async () => {

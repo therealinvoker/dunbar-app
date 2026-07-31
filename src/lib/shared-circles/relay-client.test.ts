@@ -62,16 +62,18 @@ afterEach(() => {
 });
 
 describe('canonicalization — array-parts (matches dunbar-website/BACKEND.md)', () => {
-  it('should emit the EXACT create parts bytes', () => {
+  it('should emit the EXACT create parts bytes (createdAt is an ISO STRING, not a number)', () => {
     const msg = canonicalCreateCircle({
       circleId: 'c1',
       name: 'Book Club',
       participantId: 'p-owner',
       publicKey: 'OWNERPUB',
-      createdAt: 1000,
+      createdAt: '2021-01-01T00:00:00.000Z',
     });
 
-    expect(msg).toBe('["dunbar.circle.create.v1","c1","Book Club","p-owner","OWNERPUB",1000]');
+    expect(msg).toBe(
+      '["dunbar.circle.create.v1","c1","Book Club","p-owner","OWNERPUB","2021-01-01T00:00:00.000Z"]',
+    );
   });
 
   it('should emit the EXACT op parts bytes (binds circleId + contributorId + ciphertext)', () => {
@@ -125,12 +127,14 @@ describe('createCircle', () => {
     const signer = recordingSigner('p-owner');
 
     const ok = await createCircle(
-      { circleId: 'c1', name: 'Book Club', publicKey: 'OWNERPUB', createdAt: 1000 },
+      { circleId: 'c1', name: 'Book Club', publicKey: 'OWNERPUB', createdAt: '2021-01-01T00:00:00.000Z' },
       signer,
     );
 
     expect(ok).toBe(true);
-    expect(signer.signed[0]).toBe('["dunbar.circle.create.v1","c1","Book Club","p-owner","OWNERPUB",1000]');
+    expect(signer.signed[0]).toBe(
+      '["dunbar.circle.create.v1","c1","Book Club","p-owner","OWNERPUB","2021-01-01T00:00:00.000Z"]',
+    );
     const [url, init] = mockFetch.mock.calls[0];
     expect(url).toBe('https://relay.test/api/circle/create');
     expect(init.method).toBe('POST');
@@ -139,8 +143,8 @@ describe('createCircle', () => {
       circleId: 'c1',
       name: 'Book Club',
       owner: { participantId: 'p-owner', publicKey: 'OWNERPUB' },
-      createdAt: 1000,
-      sig: 'sig(["dunbar.circle.create.v1","c1","Book Club","p-owner","OWNERPUB",1000])',
+      createdAt: '2021-01-01T00:00:00.000Z',
+      sig: 'sig(["dunbar.circle.create.v1","c1","Book Club","p-owner","OWNERPUB","2021-01-01T00:00:00.000Z"])',
     });
     // sig must NOT be in headers for create
     expect(init.headers['X-Circle-Signature']).toBeUndefined();
@@ -149,7 +153,10 @@ describe('createCircle', () => {
   it('should return false and NOT call fetch when dormant', async () => {
     mockIsConfigured.mockReturnValue(false);
 
-    const ok = await createCircle({ circleId: 'c1', name: 'X', publicKey: 'K', createdAt: 1 }, recordingSigner());
+    const ok = await createCircle(
+      { circleId: 'c1', name: 'X', publicKey: 'K', createdAt: '2021-01-01T00:00:00.000Z' },
+      recordingSigner(),
+    );
 
     expect(ok).toBe(false);
     expect(mockFetch).not.toHaveBeenCalled();

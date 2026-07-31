@@ -124,8 +124,13 @@ function signerFor(identity: ParticipantIdentity): RequestSigner {
   };
 }
 
-/** The owner's newly-created circle (or `null` when there is no device identity). */
-export type CreatedSharedCircle = { circleId: string; name: string };
+/**
+ * The owner's newly-created circle (or `null` when there is no device identity).
+ * `relayPersisted` is `true` only when the relay accepted the `createCircle`
+ * call (2xx); it is `false` when the relay is dormant/unreachable or rejected
+ * the create, so the UI can refuse to hand out an invite link that would 404.
+ */
+export type CreatedSharedCircle = { circleId: string; name: string; relayPersisted: boolean };
 
 /**
  * OWNER: create a brand-new shared circle. Generates the circle id + content
@@ -165,12 +170,26 @@ export async function createOwnedSharedCircle(
     joinedAt: now,
   });
 
-  await createCircle({ circleId, name, publicKey, createdAt: now }, signerFor(identity));
-  return { circleId, name };
+  // The relay's create `parts`/body take `createdAt` as an ISO-8601 STRING (see
+  // BACKEND.md + relay-client's canonicalCreateCircle); the LOCAL row above
+  // keeps the numeric epoch `now`. Sending a number here made the worker reject
+  // create with 400 invalid_created_at, so the owner row (and every later
+  // invite) never persisted server-side.
+  const relayPersisted = await createCircle(
+    { circleId, name, publicKey, createdAt: new Date(now).toISOString() },
+    signerFor(identity),
+  );
+  return { circleId, name, relayPersisted };
 }
 
-/** A freshly-minted invite: the token plus the shareable universal link. */
-export type MintedInvite = { token: string; url: string };
+/**
+ * A freshly-minted invite: the token plus the shareable universal link.
+ * `relayPersisted` is `true` only when the relay durably stored the invite row
+ * (token + wrappedKey), i.e. the `POST /api/circle/:id/invite` returned 2xx.
+ * When `false` (dormant/unreachable/rejected relay) `GET /api/circle-invite/
+ * <token>` would 404, so the caller must not present the link as if it works.
+ */
+export type MintedInvite = { token: string; url: string; relayPersisted: boolean };
 
 /**
  * OWNER: mint a single-use invite for an existing circle. Wraps the circle's
@@ -197,12 +216,12 @@ export async function mintCircleInvite(
   const token = generateFriendUpdateToken(24);
   const expiresAt = now + CIRCLE_INVITE_TTL_MS;
   const wrappedKey = wrapCircleKey(circleKey, token);
-  await relayInvite(
+  const relayPersisted = await relayInvite(
     sharedCircleId,
     { token, role: 'member', wrappedKey, expiresAt },
     signerFor(identity),
   );
-  return { token, url: buildCircleInviteUrl(token) };
+  return { token, url: buildCircleInviteUrl(token), relayPersisted };
 }
 
 /** A preview of a circle an invitee is about to join (from {@link getInvite}). */

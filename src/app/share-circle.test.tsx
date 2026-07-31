@@ -104,9 +104,10 @@ jest.mock('@/hooks/use-name-order', () => ({
   useDisplayName: () => (name: string) => name,
 }));
 
+const mockConfigured = { value: true };
 jest.mock('@/lib/config', () => ({
   SHARED_CIRCLE_RELAY_BASE_URL: 'https://thedunbar.app',
-  isSharedCircleRelayConfigured: () => true,
+  isSharedCircleRelayConfigured: () => mockConfigured.value,
 }));
 
 const mockGetSetting = jest.fn();
@@ -184,8 +185,11 @@ beforeEach(() => {
   mockSetSetting.mockReset().mockResolvedValue(undefined);
   mockSave.mockReset().mockResolvedValue(true);
   mockWithdraw.mockReset().mockResolvedValue(true);
-  mockCreate.mockReset().mockResolvedValue({ circleId: 'c1', name: 'Inner' });
-  mockMint.mockReset().mockResolvedValue({ token: 'tok', url: 'https://thedunbar.app/circle-invite/tok' });
+  mockConfigured.value = true;
+  mockCreate.mockReset().mockResolvedValue({ circleId: 'c1', name: 'Inner', relayPersisted: true });
+  mockMint
+    .mockReset()
+    .mockResolvedValue({ token: 'tok', url: 'https://thedunbar.app/circle-invite/tok', relayPersisted: true });
   mockSmsAvailable.mockReset().mockResolvedValue(true);
   mockSendSMS.mockReset().mockResolvedValue({ result: 'sent' });
   mockComposeEmail.mockReset().mockResolvedValue({ outcome: 'sent', client: 'apple' });
@@ -264,6 +268,69 @@ describe('ShareCircle', () => {
 
     const flat = JSON.stringify(tree.toJSON());
     expect(flat).toContain('https://thedunbar.app/circle-invite/tok');
+  });
+
+  it('should surface an error and NOT a link when the relay fails to persist the invite', async () => {
+    // Relay is live but the invite POST did not persist server-side — the exact
+    // condition that used to leave circle_invites empty and hand out a dead link.
+    mockMint.mockResolvedValue({
+      token: 'tok',
+      url: 'https://thedunbar.app/circle-invite/tok',
+      relayPersisted: false,
+    });
+
+    const tree = await render();
+
+    await act(async () => {
+      byA11yLabel(tree, 'Create and share circle').props.onPress();
+      await flush();
+    });
+
+    const flat = JSON.stringify(tree.toJSON());
+    // No dead link is exposed, and an actionable error + retry is shown instead.
+    expect(flat).not.toContain('https://thedunbar.app/circle-invite/tok');
+    expect(flat).toContain("Couldn't create the invite.");
+    expect(byA11yLabel(tree, 'Try again')).toBeTruthy();
+  });
+
+  it('should surface an error when the circle fails to register on a live relay', async () => {
+    mockCreate.mockResolvedValue({ circleId: 'c1', name: 'Inner', relayPersisted: false });
+
+    const tree = await render();
+
+    await act(async () => {
+      byA11yLabel(tree, 'Create and share circle').props.onPress();
+      await flush();
+    });
+
+    const flat = JSON.stringify(tree.toJSON());
+    expect(flat).toContain("Couldn't create the invite.");
+    // A failed share never delivers a link to a chosen contact.
+    expect(mockSendSMS).not.toHaveBeenCalled();
+    expect(mockComposeEmail).not.toHaveBeenCalled();
+  });
+
+  it('should still surface the local link when the relay is DORMANT (pre-launch)', async () => {
+    // Dormant relay: the invite is intentionally local-only; we still show the
+    // link with a "works once enabled" hint rather than an error.
+    mockConfigured.value = false;
+    mockCreate.mockResolvedValue({ circleId: 'c1', name: 'Inner', relayPersisted: false });
+    mockMint.mockResolvedValue({
+      token: 'tok',
+      url: 'https://thedunbar.app/circle-invite/tok',
+      relayPersisted: false,
+    });
+
+    const tree = await render();
+
+    await act(async () => {
+      byA11yLabel(tree, 'Create and share circle').props.onPress();
+      await flush();
+    });
+
+    const flat = JSON.stringify(tree.toJSON());
+    expect(flat).toContain('https://thedunbar.app/circle-invite/tok');
+    expect(flat).not.toContain("Couldn't create the invite.");
   });
 
   it('should never render a bare "No one selected yet" empty state', async () => {
