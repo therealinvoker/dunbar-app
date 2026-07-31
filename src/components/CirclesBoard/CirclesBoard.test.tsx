@@ -343,6 +343,40 @@ describe('CirclesBoard (web)', () => {
     errorSpy.mockRestore();
   });
 
+  it('should treat a drop onto a SHARED circle as an ADD/overlay — fire onMove but keep the card in its personal circle (Case B)', () => {
+    // Case B: dropping onto a shared ring contributes the friend to that pool
+    // WITHOUT moving their personal circle, so the board must NOT apply the
+    // optimistic move overlay (which would relocate the card to the target and
+    // hide it from its personal ring). The repository contribute still fires
+    // through onMove; the card simply stays put in its personal column.
+    const onMove = jest.fn();
+    const tree = renderWeb(
+      makeProps({ onMove, sharedByCircle: { close: { sharedCircleId: 'sc-1', withNames: ['Bea'] } } }),
+    );
+
+    const card = byAria(tree, 'Open Ada Lovelace')[0];
+    const closeColumn = byAria(tree, 'Close circle')[0];
+
+    act(() => {
+      card.props.onDragStart(fakeDragEvent());
+    });
+    act(() => {
+      closeColumn.props.onDrop(fakeDragEvent());
+    });
+
+    const innerColumnAfter = byAria(tree, 'Inner circle')[0];
+    const closeColumnAfter = byAria(tree, 'Close circle')[0];
+    const inInner = innerColumnAfter.findAll((n) => n.props?.['aria-label'] === 'Open Ada Lovelace');
+    const inClose = closeColumnAfter.findAll((n) => n.props?.['aria-label'] === 'Open Ada Lovelace');
+
+    // The repository handler still fires (it contributes to the pool)…
+    expect(onMove).toHaveBeenCalledWith('a', 'inner', 'Ada Lovelace', 'close', 0);
+    // …but there is NO optimistic move: Ada stays in her personal ring (Inner) and
+    // does NOT appear in the shared target column (Close).
+    expect(inInner.length).toBeGreaterThan(0);
+    expect(inClose).toHaveLength(0);
+  });
+
   it('should NOT drop a person back into the same circle (no-op)', () => {
     const onMove = jest.fn();
     const tree = renderWeb(makeProps({ onMove }));

@@ -832,6 +832,24 @@ export default function Circles() {
   const onMoveCommit = useCallback(
     (id: string, from: CircleKey, name: string, target: CircleKey, fromIndex: number) => {
       setTourMoveCount((n) => n + 1);
+      // CASE B — dropping onto a SHARED circle is an ADD/overlay, NOT a move: the
+      // friend keeps their existing personal circle and merely gains a
+      // contribution to the target pool (mirrors the profile "Shared circles"
+      // toggle). So when the destination ring is shared we DELIBERATELY skip the
+      // personal-circle write (`setCircleQuiet`) and the pending-move strip, and
+      // only run the auto-share contribute. `bumpVersionSoon` re-buckets the list
+      // so the card returns to its unchanged personal ring while the shared
+      // indicator + pooled view pick up the new contribution. (`sharedByCircle` is
+      // empty on native, so this branch is web/desktop-only in practice; a normal
+      // move onto a NON-shared ring keeps every bit of the behavior below.)
+      const map = sharedByCircleRef.current;
+      const toShared = map[target]?.sharedCircleId;
+      const fromShared = map[from]?.sharedCircleId;
+      if (toShared && toShared !== fromShared) {
+        void applyDragShareActions({ contribute: toShared }, id);
+        bumpVersionSoon();
+        return Promise.resolve();
+      }
       setPendingMoves((prev) =>
         upsertPendingMove(prev, {
           id,

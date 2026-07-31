@@ -620,6 +620,21 @@ export function CirclesBoard({
   // `onMove` directly, unchanged.
   const commitMove = useCallback(
     (id: string, from: CircleKey, name: string, target: CircleKey, index: number) => {
+      // CASE B: dropping onto a SHARED circle is an ADD/overlay — the parent's
+      // `onMove` contributes the friend to that pool WITHOUT changing their
+      // personal `circle`. Skip the optimistic move overlay entirely so the card
+      // snaps back to its personal column (the authoritative `byCircle` never
+      // moves the person), and don't misread the resolved write as a rollback.
+      // A drop onto a NON-shared ring is a genuine personal move and keeps the
+      // optimistic overlay below unchanged.
+      const toShared = sharedByCircle?.[target]?.sharedCircleId;
+      const fromShared = sharedByCircle?.[from]?.sharedCircleId;
+      if (toShared && toShared !== fromShared) {
+        void Promise.resolve(onMove(id, from, name, target, index)).then(undefined, (err: unknown) => {
+          console.error('Failed to add contact to a shared circle', err);
+        });
+        return;
+      }
       setOptimisticMoves((prev) => {
         const next = new Map(prev);
         next.set(id, { from, to: target });
@@ -638,7 +653,7 @@ export function CirclesBoard({
         });
       }
     },
-    [onMove],
+    [onMove, sharedByCircle],
   );
 
   const handleDrop = useCallback(
