@@ -7,7 +7,7 @@ import { BrightCircleColors, BrightColors } from '@/constants/theme';
 import { setSetting } from '@/data/repository';
 import type { RelationshipRow } from '@/data/schema';
 import type { Person } from '@/data/types';
-import { overdueCardTint } from '@/lib/circles';
+import { INTAKE_CIRCLE, overdueCardTint } from '@/lib/circles';
 
 import { SwipeGrabber } from '@/components/SwipeGrabber';
 import { requestOpenConnectSync } from '@/components/DesktopNavBridge';
@@ -690,14 +690,14 @@ describe('Circles Updated badge (updated contacts stay in their circle)', () => 
     expect(textNodes(tree, 'Updated')).toHaveLength(0);
   });
 
-  it('should render the static "Friend" / "Circles" header even when the intake page is active', () => {
+  it('should render the active circle name as the header (no "Friend" eyebrow) when the intake page is active', () => {
     mockPeople = [makePerson('p1', 'Ada Lovelace', 'new')];
 
     const tree = render();
     const eyebrow = textNodes(tree, 'Friend');
-    const title = textNodes(tree, 'Circles');
+    const title = textNodes(tree, INTAKE_CIRCLE.label);
 
-    expect(eyebrow.length).toBeGreaterThan(0);
+    expect(eyebrow).toHaveLength(0);
     expect(title.length).toBeGreaterThan(0);
   });
 });

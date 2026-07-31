@@ -43,7 +43,7 @@ import { RhythmPicker } from '@/components/RhythmPicker';
 import { CirclesDiagram } from '@/components/CirclesDiagram';
 import { CirclesWatermark } from '@/components/CirclesWatermark';
 import { SwipeGrabber } from '@/components/SwipeGrabber';
-import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
+import { Body, Display, Muted, Title } from '@/components/Text';
 import {
   type CircleKey,
   lightCardLift,
@@ -1313,8 +1313,7 @@ export default function Circles() {
             />
           </View>
 
-          <Eyebrow>Friend</Eyebrow>
-          <Display style={styles.headline}>Circles</Display>
+          <Display style={styles.headline}>{activeLabel}</Display>
         </View>
       </GestureDetector>
 
@@ -2452,8 +2451,9 @@ const makeStyles = (c: Palette) =>
       left: -BULLSEYE_SIZE / 2,
       bottom: -BULLSEYE_SIZE / 2,
     },
-    // Static tab headline (Eyebrow "Friend" + Display "Circles"), matching the
-    // other tabs' header so the title font/size lines up across tabs.
+    // Tab headline showing the active circle's name (updates as the user swipes
+    // between circles), matching the other tabs' header so the title font/size
+    // lines up across tabs.
     headline: {
       marginTop: 2,
     },
