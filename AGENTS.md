@@ -185,6 +185,25 @@ ride one unified, monotonic version line — the desktop derives its version fro
 [`../dunbar-desktop/docs/versioning.md`](../dunbar-desktop/docs/versioning.md). `runtimeVersion`
 uses the `appVersion` policy, so the OTA runtime tracks `expo.version`.
 
+### Version sync (app ↔ desktop)
+
+`expo.version` is the single source of truth; desktop **derives** its version from it (gated by
+`../dunbar-desktop/scripts/sync-version.mjs`). Two update paths read it differently and conflict
+*between* native builds:
+
+- **Mobile OTA (EAS Update) matches on RUNTIME version** = `expo.version` at the **last native build**.
+  Bumping `app.json` changes the runtime and **strands current-build devices** (they stop getting OTAs
+  until a new native build ships at the bumped version).
+- **Desktop `electron-updater` needs a STRICTLY INCREASING version** to auto-notify existing users.
+- **Policy:** don't bump `app.json` just to cut a desktop update mid-cycle — **batch bumps to MAJOR
+  native builds**, when a new mobile native build ALSO ships at the bumped version and everything
+  re-aligns. Between native builds: ship JS-only to mobile via OTA at the current runtime, and (if
+  needed) desktop via a fresh DMG at the **same** version — a temporary app/desktop mismatch is OK.
+
+Full policy + current snapshot:
+[`../dunbar-desktop/docs/versioning.md`](../dunbar-desktop/docs/versioning.md) ▸ "OTA runtime vs
+desktop auto-update".
+
 ### OTA updates
 
 - **Never run `eas update` or `expo export` to publish.** They bundle the **working tree, not
