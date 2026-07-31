@@ -160,6 +160,18 @@ describe('FamilyMemberPicker', () => {
     expect(jamie).toBeDefined();
   });
 
+  it('should wrap the native sheet in a keyboard-aware view so the list stays above the keyboard', () => {
+    const tree = render(
+      <FamilyMemberPicker visible people={PEOPLE} excludePersonId="self" onSubmit={jest.fn()} onCancel={jest.fn()} />,
+    );
+
+    const avoider = tree.root.findAll((n) => n.props.behavior === 'padding' || n.props.behavior === 'height');
+    const search = searchInput(tree);
+
+    expect(avoider.length).toBeGreaterThan(0);
+    expect(search).toBeDefined();
+  });
+
   it('should filter the link list by the typed query', () => {
     const tree = render(
       <FamilyMemberPicker visible people={PEOPLE} excludePersonId="self" onSubmit={jest.fn()} onCancel={jest.fn()} />,
