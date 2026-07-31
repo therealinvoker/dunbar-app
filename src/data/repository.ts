@@ -806,18 +806,55 @@ export async function recordSkip(personId: string): Promise<void> {
   bumpVersion();
 }
 
+/** The people-row patch for a MANUAL circle move, keyed by the injectable `now`. */
+export type ManualCircleMovePatch = {
+  circle: CircleKey;
+  cadence: Cadence;
+  circleLocked: 1;
+  circleUpdatedAt: number;
+  enteredNewAt?: number;
+};
+
+/**
+ * PURE: the people-row patch every MANUAL circle move writes. A manual choice
+ * LOCKS the circle (so auto-scoring never overrides it) and stamps
+ * `circleUpdatedAt` with `now` — the signal the device-sync merge uses to resolve
+ * a cross-device circle disagreement by LAST-WRITE-WINS (the more recent manual
+ * move wins, silently — see `resolveCircle` in `db-merge.ts`). Moving INTO the
+ * intake ('new') circle also stamps `enteredNewAt` so the 7-day age-out clock
+ * measures time-in-'new', not the original import date. Injectable `now` keeps it
+ * deterministically testable.
+ */
+export function manualCircleMovePatch(circle: CircleKey, now: number = Date.now()): ManualCircleMovePatch {
+  return {
+    circle,
+    cadence: cadenceWordFor(circle),
+    circleLocked: 1,
+    circleUpdatedAt: now,
+    ...(circle === INTAKE_CIRCLE_KEY ? { enteredNewAt: now } : {}),
+  };
+}
+
+/**
+ * PURE: the people-row patch an AUTO-SCORING re-sort (`resortCirclesByQuota`)
+ * writes. DELIBERATELY carries NEITHER `circleLocked` NOR `circleUpdatedAt`: an
+ * auto move is not a user choice, so it must never pin the row and must never
+ * count as a manual "move" for the last-write-wins merge. This is the
+ * counterpart to {@link manualCircleMovePatch} and exists so the "auto resort
+ * does not stamp" invariant is unit-testable.
+ */
+export function resortCirclePatch(circle: CircleKey): { circle: CircleKey; cadence: Cadence } {
+  return { circle, cadence: cadenceWordFor(circle) };
+}
+
 export async function setCircle(id: string, circle: CircleKey): Promise<void> {
   if (!db) return;
-  // A manual choice locks the circle so auto-scoring never overrides it. Stamp
-  // the intake-entry time when moving INTO 'new' so the 7-day age-out clock
-  // measures time-in-'new', not the original import date.
+  // A manual choice locks the circle so auto-scoring never overrides it, and
+  // stamps `circleUpdatedAt` so the device-sync merge can pick the most recent
+  // move (last-write-wins). Moving into 'new' also stamps the intake-entry time
+  // so the 7-day age-out measures time-in-'new'.
   db.update(schema.people)
-    .set({
-      circle,
-      cadence: cadenceWordFor(circle),
-      circleLocked: 1,
-      ...(circle === INTAKE_CIRCLE_KEY ? { enteredNewAt: Date.now() } : {}),
-    })
+    .set(manualCircleMovePatch(circle))
     .where(eq(schema.people.id, id))
     .run();
   // Match recordSkip / addTouchpoint: don't rely solely on the native SQLite
@@ -834,12 +871,7 @@ export async function setCircle(id: string, circle: CircleKey): Promise<void> {
 export async function setCircleQuiet(id: string, circle: CircleKey): Promise<void> {
   if (!db) return;
   db.update(schema.people)
-    .set({
-      circle,
-      cadence: cadenceWordFor(circle),
-      circleLocked: 1,
-      ...(circle === INTAKE_CIRCLE_KEY ? { enteredNewAt: Date.now() } : {}),
-    })
+    .set(manualCircleMovePatch(circle))
     .where(eq(schema.people.id, id))
     .run();
 }
@@ -851,8 +883,10 @@ export async function setCircleQuiet(id: string, circle: CircleKey): Promise<voi
  */
 export async function removeFromCircle(id: string): Promise<void> {
   if (!db) return;
+  // De-circling back to Network is itself a manual move: stamp it so a peer that
+  // still has the person in a curated circle loses to this more-recent choice.
   db.update(schema.people)
-    .set({ circle: 'network', cadence: cadenceWordFor('network'), circleLocked: 1 })
+    .set(manualCircleMovePatch('network'))
     .where(eq(schema.people.id, id))
     .run();
   bumpVersion();
@@ -1332,8 +1366,9 @@ export async function createOrRestoreManualPerson(
     // Honour a ring the user actively chose; 'network' is the form's default, not
     // a choice, so it leaves the restored person in whatever circle they had.
     if (input.circle && input.circle !== 'network') {
+      // A restore into a chosen ring is a manual move — stamp it (last-write-wins).
       db.update(schema.people)
-        .set({ circle, cadence: cadenceWordFor(circle), circleLocked: 1 })
+        .set(manualCircleMovePatch(circle, now))
         .where(eq(schema.people.id, restored.restoredPersonId))
         .run();
       bumpVersion();
@@ -1351,8 +1386,11 @@ export async function createOrRestoreManualPerson(
       channelLabel: 'Added by you',
       phone,
       email,
-      // A user-chosen ring is a manual choice — lock it so scoring won't refile.
+      // A user-chosen ring is a manual choice — lock it so scoring won't refile,
+      // and stamp `circleUpdatedAt` so it wins last-write-wins against a peer's
+      // older placement. The 'network' default is not a choice, so it's unstamped.
       circleLocked: circle !== 'network' ? 1 : 0,
+      circleUpdatedAt: circle !== 'network' ? now : null,
       lastContactAt: now,
       // No real contact date yet — placeholder anchor spreads the rhythm phase.
       contactAnchorReal: 0,
@@ -2747,6 +2785,8 @@ export async function addNewFriendToCircle(id: string, circle: CircleKey): Promi
       cadence: cadenceWordFor(circle),
       channelLabel: nf.meta,
       circleLocked: 1,
+      // Placing a suggested new friend into a ring is a manual move — stamp it.
+      circleUpdatedAt: now,
       lastContactAt: now,
       source: 'seed',
       createdAt: now,
@@ -4130,6 +4170,14 @@ function mergedFields(canon: PersonRow, p: PersonRow): Partial<PersonRow> {
     anchorPhaseZero: anchor.anchorPhaseZero,
     inContacts: canon.inContacts || p.inContacts ? 1 : 0,
     circleLocked: canon.circleLocked || p.circleLocked ? 1 : 0,
+    // Keep the most recent manual-move stamp so a duplicate-merge never drops the
+    // freshest circle intent (null = "no manual move on record" on either side).
+    circleUpdatedAt:
+      canon.circleUpdatedAt == null
+        ? p.circleUpdatedAt ?? null
+        : p.circleUpdatedAt == null
+          ? canon.circleUpdatedAt
+          : Math.max(canon.circleUpdatedAt, p.circleUpdatedAt),
     // A merge must never resurface a permanently-removed person: if either
     // side was hidden, the survivor stays hidden.
     hidden: canon.hidden || p.hidden ? 1 : 0,
@@ -4482,10 +4530,12 @@ export async function resortCirclesByQuota(): Promise<number> {
   for (const p of rows) {
     const nextCircle = assignments.get(p.id);
     if (!nextCircle || nextCircle === p.circle) continue;
-    const nextCadence = cadenceWordFor(nextCircle);
+    // Auto-scoring resort: write ONLY circle + cadence (no lock, no
+    // `circleUpdatedAt` stamp) so an auto move never counts as a manual "move"
+    // for the last-write-wins merge — see `resortCirclePatch`.
     database
       .update(schema.people)
-      .set({ circle: nextCircle, cadence: nextCadence })
+      .set(resortCirclePatch(nextCircle))
       .where(and(eq(schema.people.id, p.id), eq(schema.people.circleLocked, 0)))
       .run();
     moved += 1;

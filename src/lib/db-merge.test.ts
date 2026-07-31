@@ -42,6 +42,7 @@ function person(over: Partial<PersonRow> = {}): PersonRow {
     inContacts: 0,
     score: 0,
     circleLocked: 0,
+    circleUpdatedAt: null,
     lastContactAt: NOW,
     contactAnchorReal: 0,
     anchorPhaseZero: 0,
@@ -826,6 +827,125 @@ describe('mergeDatabases — circle conflict detection & resolution', () => {
     expect(perPersonDefs).toEqual(expected);
     expect(keepLocal.merged.people[0].circle).toBe('close');
     expect(keepRemote.merged.people[0].circle).toBe('network');
+  });
+});
+
+describe('mergeDatabases — circle last-write-wins (newer manual move wins, silently)', () => {
+  const MOVE_A = NOW - 10 * DAY; // older manual move
+  const MOVE_B = NOW - DAY; // newer manual move
+
+  // Same person on both devices, different circles, each a manual move (locked) at a different time.
+  const movedApart = (
+    localCircle: CircleKey,
+    remoteCircle: CircleKey,
+    localTs: number | null,
+    remoteTs: number | null,
+  ) => ({
+    local: snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', circle: localCircle, circleLocked: 1, circleUpdatedAt: localTs })],
+    }),
+    remote: snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', circle: remoteCircle, circleLocked: 1, circleUpdatedAt: remoteTs })],
+    }),
+  });
+
+  it('should let the NEWER local move win silently (no conflict) and carry its stamp', () => {
+    const { local, remote } = movedApart('inner', 'network', MOVE_B, MOVE_A);
+
+    const result = mergeDatabases(local, remote);
+    const [survivor] = result.merged.people;
+
+    expect(result.conflicts).toHaveLength(0);
+    expect(survivor.circle).toBe('inner');
+    expect(survivor.circleLocked).toBe(1);
+    expect(survivor.circleUpdatedAt).toBe(MOVE_B);
+  });
+
+  it('should let the NEWER remote move win silently (no conflict) and carry its stamp', () => {
+    const { local, remote } = movedApart('inner', 'network', MOVE_A, MOVE_B);
+
+    const result = mergeDatabases(local, remote);
+    const [survivor] = result.merged.people;
+
+    expect(result.conflicts).toHaveLength(0);
+    expect(survivor.circle).toBe('network');
+    expect(survivor.circleLocked).toBe(1);
+    expect(survivor.circleUpdatedAt).toBe(MOVE_B);
+  });
+
+  it('should let a stamped side beat a NULL (legacy) side — remote stamped wins (self-heals one-sided)', () => {
+    // The important case: local is a legacy row with no stamp; the user re-moved on the desktop only.
+    // The stamped side is "newest" vs the NULL side ("oldest"), so it wins with a single re-move.
+    const { local, remote } = movedApart('close', 'inner', null, MOVE_A);
+
+    const result = mergeDatabases(local, remote);
+    const [survivor] = result.merged.people;
+
+    expect(result.conflicts).toHaveLength(0);
+    expect(survivor.circle).toBe('inner');
+    expect(survivor.circleUpdatedAt).toBe(MOVE_A);
+  });
+
+  it('should let a stamped side beat a NULL (legacy) side — local stamped wins (other direction)', () => {
+    const { local, remote } = movedApart('inner', 'close', MOVE_A, null);
+
+    const result = mergeDatabases(local, remote);
+    const [survivor] = result.merged.people;
+
+    expect(result.conflicts).toHaveLength(0);
+    expect(survivor.circle).toBe('inner');
+    expect(survivor.circleUpdatedAt).toBe(MOVE_A);
+  });
+
+  it('should FALL BACK to the deterministic default (and surface a conflict) when both stamps are equal', () => {
+    // Equal stamps are undecidable by recency → today's default (both locked → innermost) + a legacy
+    // conflict for the resolver. Innermost of inner/network is inner.
+    const { local, remote } = movedApart('network', 'inner', MOVE_A, MOVE_A);
+
+    const result = mergeDatabases(local, remote);
+    const [survivor] = result.merged.people;
+
+    expect(result.conflicts).toHaveLength(1);
+    expect(result.conflicts[0].locked).toBe('both');
+    expect(survivor.circle).toBe('inner');
+  });
+
+  it('should FALL BACK to the deterministic default (and surface a conflict) when BOTH stamps are NULL (pure legacy)', () => {
+    const { local, remote } = movedApart('network', 'inner', null, null);
+
+    const result = mergeDatabases(local, remote);
+
+    expect(result.conflicts).toHaveLength(1);
+    expect(result.conflicts[0].locked).toBe('both');
+    expect(result.merged.people[0].circle).toBe('inner');
+  });
+
+  it('should be DETERMINISTIC: A∪B yields the identical survivor whichever device runs the merge', () => {
+    const { local, remote } = movedApart('inner', 'friends', MOVE_A, MOVE_B);
+
+    const onDeviceA = mergeDatabases(local, remote);
+    const onDeviceB = mergeDatabases(remote, local); // sides swapped
+    const a = onDeviceA.merged.people[0];
+    const b = onDeviceB.merged.people[0];
+
+    // Byte-identical circle + stamp regardless of which side is "local" — this is what converges.
+    expect(a.circle).toBe('friends');
+    expect(b.circle).toBe('friends');
+    expect(a.circleUpdatedAt).toBe(MOVE_B);
+    expect(b.circleUpdatedAt).toBe(MOVE_B);
+    expect(onDeviceA.conflicts).toHaveLength(0);
+    expect(onDeviceB.conflicts).toHaveLength(0);
+  });
+
+  it('should stay idempotent: re-merging the union with the loser produces no drift', () => {
+    const { local, remote } = movedApart('inner', 'network', MOVE_B, MOVE_A);
+
+    const union = mergeDatabases(local, remote).merged;
+    const resynced = mergeDatabases(union, remote);
+
+    expect(resynced.conflicts).toHaveLength(0);
+    expect(resynced.merged.people[0].circle).toBe('inner');
+    expect(resynced.merged.people[0].circleUpdatedAt).toBe(MOVE_B);
   });
 });
 

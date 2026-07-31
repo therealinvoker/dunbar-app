@@ -83,6 +83,7 @@ function person(over: Partial<PersonRow> = {}): PersonRow {
     inContacts: 0,
     score: 0,
     circleLocked: 0,
+    circleUpdatedAt: null,
     lastContactAt: NOW,
     contactAnchorReal: 0,
     anchorPhaseZero: 0,
@@ -364,6 +365,35 @@ describe('paired sync integration — desktop → phone (computeDeviceMerge + de
       expect(hasBlockingCircleConflict(conflicts)).toBe(false);
       // … so the merged circle is the desktop's, there IS a delta, and the call-home auto-applies it.
       expect(mergedP1?.circle).toBe('inner');
+      expect(hasSnapshotDelta(local, merged)).toBe(true);
+      expect(decision).toBe('auto-apply');
+    });
+  });
+
+  describe('both-sides circle move (last-write-wins) → AUTO-APPLY (no prompt)', () => {
+    it('should silently adopt the more-recent manual move when BOTH devices moved the same friend', () => {
+      // The user moved the friend to different circles on BOTH devices, each a manual move stamped at a
+      // different time. Last-write-wins resolves to the more-recent side with NO conflict, so the phone
+      // auto-applies it instead of prompting — the whole point of the change.
+      const olderMove = NOW - 5 * DAY;
+      const newerMove = NOW - DAY;
+      const local = snapshot({
+        people: [person({ id: 'p1', email: 'sam@x.com', circle: 'network' as CircleKey, circleLocked: 1, circleUpdatedAt: olderMove })],
+      });
+      const remote = snapshot({
+        people: [person({ id: 'p1', email: 'sam@x.com', circle: 'inner' as CircleKey, circleLocked: 1, circleUpdatedAt: newerMove })],
+      });
+
+      const { merged, conflicts } = computeDeviceMerge(local, remote);
+      const mergedP1 = (merged.people ?? []).find((p) => p.id === 'p1');
+      const decision = decideFromMerge(local, merged, conflicts);
+
+      // Decidable by recency → NO conflict at all, so nothing is blocking …
+      expect(conflicts).toHaveLength(0);
+      expect(hasBlockingCircleConflict(conflicts)).toBe(false);
+      // … the newer (remote) move wins, there IS a delta, and the call-home auto-applies it silently.
+      expect(mergedP1?.circle).toBe('inner');
+      expect(mergedP1?.circleUpdatedAt).toBe(newerMove);
       expect(hasSnapshotDelta(local, merged)).toBe(true);
       expect(decision).toBe('auto-apply');
     });

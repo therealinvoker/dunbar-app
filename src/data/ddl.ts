@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS people (
   in_contacts INTEGER NOT NULL DEFAULT 0,
   score INTEGER NOT NULL DEFAULT 0,
   circle_locked INTEGER NOT NULL DEFAULT 0,
+  circle_updated_at INTEGER,
   last_contact_at INTEGER NOT NULL,
   contact_anchor_real INTEGER NOT NULL DEFAULT 0,
   anchor_phase_zero INTEGER NOT NULL DEFAULT 0,

@@ -37,6 +37,17 @@ export const people = sqliteTable('people', {
   score: integer('score').notNull().default(0),
   /** 1 once the user manually set the circle — auto-scoring won't override it */
   circleLocked: integer('circle_locked').notNull().default(0),
+  /**
+   * Epoch ms of the most recent MANUAL circle move (set/remove/restore-with-ring
+   * or a manual add into a chosen ring). Stamped ONLY by user moves — never by the
+   * auto-scoring `resortCirclesByQuota` resort — so the device-sync merge can
+   * resolve a cross-device circle disagreement by LAST-WRITE-WINS: the side whose
+   * manual move is more recent wins, silently (see `resolveCircle` in
+   * `db-merge.ts`). NULL = no manual move on record (a legacy row, or a contact
+   * that only ever sat in an auto-assigned circle); the merge treats a NULL as
+   * "oldest" so any real move on the other device beats it.
+   */
+  circleUpdatedAt: integer('circle_updated_at'),
   /** epoch ms of the most recent touchpoint */
   lastContactAt: integer('last_contact_at').notNull(),
   /** 1 when lastContactAt is a real contact date, 0 when it's a placeholder import stamp */

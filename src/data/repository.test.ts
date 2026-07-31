@@ -23,10 +23,12 @@ import {
   isUnverifiedContactImportAnchor,
   isSkipTouchpoint,
   isSocialSource,
+  manualCircleMovePatch,
   mergeContactAnchor,
   newSuppressionKeys,
   personKeySet,
   planCalendarPeopleRemoval,
+  resortCirclePatch,
   rowToPerson,
   selectImportedTouchpointBackfillIds,
   selectImportStampAnchorRepairIds,
@@ -36,6 +38,7 @@ import {
 } from './repository';
 import type { PersonRow } from '@/data/schema';
 import { getVersion } from '@/data/store';
+import { INTAKE_CIRCLE_KEY } from '@/lib/circles';
 import { initialsFromName } from '@/lib/format';
 
 // The repository module imports the SQLite-backed db at load time, which has no
@@ -101,6 +104,48 @@ describe('personKeySet — union of a person\u2019s primary + extra contact poin
     // Same normalized key → the Set collapses the duplicate: identity matching
     // never double-counts a friend's number written two ways.
     expect(keys).toEqual(new Set(['phone:6045551234']));
+  });
+});
+
+describe('manualCircleMovePatch / resortCirclePatch — circle last-write-wins stamping', () => {
+  const NOW = 1_700_000_000_000;
+
+  it('should stamp circleUpdatedAt and lock the circle on a manual move', () => {
+    const patch = manualCircleMovePatch('inner', NOW);
+
+    expect(patch.circle).toBe('inner');
+    expect(patch.circleLocked).toBe(1);
+    expect(patch.circleUpdatedAt).toBe(NOW);
+  });
+
+  it('should also stamp enteredNewAt when the manual move targets the intake (new) circle', () => {
+    const patch = manualCircleMovePatch(INTAKE_CIRCLE_KEY, NOW);
+
+    expect(patch.circleUpdatedAt).toBe(NOW);
+    expect(patch.enteredNewAt).toBe(NOW);
+  });
+
+  it('should NOT stamp enteredNewAt for a non-intake manual move', () => {
+    const patch = manualCircleMovePatch('close', NOW);
+
+    expect(patch).not.toHaveProperty('enteredNewAt');
+  });
+
+  it('should default now to Date.now() when omitted', () => {
+    const before = Date.now();
+    const patch = manualCircleMovePatch('friends');
+    const after = Date.now();
+
+    expect(patch.circleUpdatedAt).toBeGreaterThanOrEqual(before);
+    expect(patch.circleUpdatedAt).toBeLessThanOrEqual(after);
+  });
+
+  it('should NEVER stamp circleUpdatedAt nor lock in the auto-scoring resort patch', () => {
+    const patch = resortCirclePatch('acquaintances');
+
+    expect(patch.circle).toBe('acquaintances');
+    expect(patch).not.toHaveProperty('circleUpdatedAt');
+    expect(patch).not.toHaveProperty('circleLocked');
   });
 });
 

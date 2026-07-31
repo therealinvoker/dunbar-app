@@ -439,31 +439,68 @@ export function resolveHiddenState(
   return restoredAt > hiddenAt ? 0 : 1;
 }
 
+/** The circle decision for a merged group: the chosen circle, its lock, the carried stamp, and — only
+ *  for a genuinely undecidable legacy disagreement — the {@link CircleConflict} to surface. */
+type CircleDecision = {
+  circle: CircleKey;
+  circleLocked: 0 | 1;
+  /** The winning side's `circleUpdatedAt`, carried onto the survivor so future merges keep converging. */
+  circleUpdatedAt: number | null;
+  conflict?: CircleConflict;
+};
+
 /**
- * Decide the circle for a merged group, and whether it's a conflict the user must resolve.
- * Returns the chosen circle and (when the two sides disagree) a describing {@link CircleConflict}.
+ * Decide the circle for a merged group by LAST-WRITE-WINS on the manual-move stamp `circleUpdatedAt`.
+ *
+ * The product intent is "never ask": a cross-device circle disagreement is resolved SILENTLY by
+ * whichever side moved the contact most recently. A missing/NULL `circleUpdatedAt` is treated as
+ * −Infinity ("oldest"), so a present stamp ALWAYS beats an absent one — a legacy row that never moved
+ * since upgrade LOSES to a real move on the other device, and one re-move on EITHER device self-heals
+ * the pair (both devices need not move).
+ *
+ * Decision table when both rows exist and their circles DIFFER:
+ *   1. Both sides stamped, stamps differ            → greater stamp wins (silent, no conflict).
+ *   2. Exactly one side stamped                     → the stamped side wins (silent, no conflict);
+ *                                                      the NULL side is "oldest".
+ *   3. Both NULL, or the two stamps are exactly equal → fall back to today's DETERMINISTIC default and
+ *      surface the disagreement as a legacy {@link CircleConflict} (one-side-locked → that side; both
+ *      locked → innermost; neither → local). This is the ONLY branch that can still prompt, and only
+ *      for pure-legacy rows that have never been re-moved since the upgrade.
+ *
+ * Determinism/convergence: cases 1–2 pick the winner from the DATA (the larger stamp), independent of
+ * which snapshot is labelled "local", so both devices compute the identical survivor (circle + stamp).
+ * Case 3 reuses the pre-existing symmetric default. An EXPLICIT user resolution still overrides
+ * everything (a per-person pick, then the global "use this device for all").
  */
 function resolveCircle(
   group: SidedPerson[],
   survivorName: string,
   resolution: CircleResolution | undefined,
-): { circle: CircleKey; circleLocked: 0 | 1; conflict?: CircleConflict } {
+): CircleDecision {
   const local = group.find((g) => g.side === 'local')?.row;
   const remote = group.find((g) => g.side === 'remote')?.row;
 
-  // Only-one-side people: no conflict, keep their circle as-is.
+  // Only-one-side people: no conflict, keep their circle + stamp as-is.
   if (!local || !remote) {
     const only = (local ?? remote) as PersonRow;
-    return { circle: only.circle, circleLocked: only.circleLocked ? 1 : 0 };
+    return {
+      circle: only.circle,
+      circleLocked: only.circleLocked ? 1 : 0,
+      circleUpdatedAt: only.circleUpdatedAt ?? null,
+    };
   }
   if (local.circle === remote.circle) {
-    return { circle: local.circle, circleLocked: local.circleLocked || remote.circleLocked ? 1 : 0 };
+    // Agree on the circle — carry the fresher stamp (symmetric max) so a later merge still converges.
+    return {
+      circle: local.circle,
+      circleLocked: local.circleLocked || remote.circleLocked ? 1 : 0,
+      circleUpdatedAt: maxNullable(local.circleUpdatedAt ?? null, remote.circleUpdatedAt ?? null),
+    };
   }
 
-  // Circles differ — build the conflict descriptor. EVERY disagreement is surfaced (never silently
-  // auto-resolved), so the user can see it and a global "use this device for all" can act on it — even
-  // when one side had the person pinned. `suggested` seeds the resolver's default (the pinned side when
-  // exactly one is locked) so accepting the sensible default is a single tap.
+  // Circles differ. An EXPLICIT user choice still wins over everything — a per-person pick, then the
+  // GLOBAL "use this device for all". We compute the conflict descriptor first so an override can carry
+  // it (the caller uses it only for stats; it's not pushed to `conflicts` once answered).
   const localLocked = local.circleLocked === 1;
   const remoteLocked = remote.circleLocked === 1;
   const key = conflictKey(group);
@@ -478,31 +515,40 @@ function resolveCircle(
     suggested,
   };
 
-  // An EXPLICIT user choice wins over everything — including a one-side lock. Priority: a per-person
-  // pick, then the GLOBAL "use this device for all" ({@link CIRCLE_RESOLUTION_ALL}).
   const forced = resolution?.[key] ?? resolution?.[CIRCLE_RESOLUTION_ALL];
   if (forced === 'local' || forced === 'remote') {
     const chosen = forced === 'local' ? local : remote;
-    return { circle: chosen.circle, circleLocked: 1, conflict };
+    return { circle: chosen.circle, circleLocked: 1, circleUpdatedAt: chosen.circleUpdatedAt ?? null, conflict };
   }
 
-  // No explicit choice yet → pick a DETERMINISTIC default and surface the conflict for the user. The
-  // default is byte-identical to the prior behavior (so re-sync/convergence stays deterministic); the
-  // ONLY change is that a one-side-locked disagreement is now SURFACED (in `conflicts`) instead of
-  // hidden in a separate auto-resolved bucket:
-  //   - exactly one side locked → default to (and pin) that side (its `suggested` seeds the resolver),
-  //   - both locked            → innermost circle until resolved (never demote a pinned person),
+  // LAST-WRITE-WINS (cases 1 & 2). NULL is treated as −Infinity, so any present stamp beats an absent
+  // one. Decidable whenever the two effective values differ — i.e. NOT (both NULL) and NOT (equal).
+  const localTs = local.circleUpdatedAt ?? null;
+  const remoteTs = remote.circleUpdatedAt ?? null;
+  const localValue = localTs ?? -Infinity;
+  const remoteValue = remoteTs ?? -Infinity;
+  if (localValue !== remoteValue) {
+    const winner = localValue > remoteValue ? local : remote;
+    // The winning move was manual, so keep the row pinned; carry the winner's (non-null) stamp. NO
+    // conflict is surfaced — this is applied silently on both devices.
+    return { circle: winner.circle, circleLocked: 1, circleUpdatedAt: winner.circleUpdatedAt ?? null };
+  }
+
+  // Case 3 — undecidable by timestamp (both NULL, or equal stamps): fall back to the pre-existing
+  // DETERMINISTIC default and SURFACE the legacy conflict. Determinism is preserved byte-for-byte:
+  //   - exactly one side locked → that (pinned) side,
+  //   - both locked            → the innermost circle (never demote a pinned person),
   //   - neither locked         → keep local for now (idempotent), unpinned, until the user decides.
   if (localLocked !== remoteLocked) {
     const chosen = localLocked ? local : remote;
-    return { circle: chosen.circle, circleLocked: 1, conflict };
+    return { circle: chosen.circle, circleLocked: 1, circleUpdatedAt: chosen.circleUpdatedAt ?? null, conflict };
   }
   if (locked === 'both') {
     const inner =
-      CIRCLE_MERGE_RANK[local.circle] <= CIRCLE_MERGE_RANK[remote.circle] ? local.circle : remote.circle;
-    return { circle: inner, circleLocked: 1, conflict };
+      CIRCLE_MERGE_RANK[local.circle] <= CIRCLE_MERGE_RANK[remote.circle] ? local : remote;
+    return { circle: inner.circle, circleLocked: 1, circleUpdatedAt: inner.circleUpdatedAt ?? null, conflict };
   }
-  return { circle: local.circle, circleLocked: 0, conflict };
+  return { circle: local.circle, circleLocked: 0, circleUpdatedAt: localTs, conflict };
 }
 
 /** A stable key for a conflict/resolution: the first grouping key of the survivor, else the id. */
@@ -694,9 +740,12 @@ export function mergeDatabases(
     const survivor = mergeGroupFields(group, () => {
       notesConcatenated += 1;
     });
-    const { circle, circleLocked, conflict } = resolveCircle(group, survivor.name, resolution);
+    const { circle, circleLocked, circleUpdatedAt, conflict } = resolveCircle(group, survivor.name, resolution);
     survivor.circle = circle;
     survivor.circleLocked = circleLocked;
+    // Carry the WINNING side's manual-move stamp so the row round-trips through the snapshot and a
+    // future merge keeps resolving by last-write-wins (and re-syncs stay idempotent/convergent).
+    survivor.circleUpdatedAt = circleUpdatedAt;
 
     if (conflict) {
       // Tally what happened to this disagreement for the always-on summary (the final circle equals one

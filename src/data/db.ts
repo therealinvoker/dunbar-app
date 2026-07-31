@@ -78,6 +78,15 @@ export function createSchema(): void {
   ensureColumn('people', 'in_contacts', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn('people', 'score', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn('people', 'circle_locked', 'INTEGER NOT NULL DEFAULT 0');
+  // Most-recent MANUAL circle-move stamp (nullable, net-new). Older installs get
+  // the column added here and read NULL ("no manual move on record"), which the
+  // device-sync merge treats as "oldest" — so any real move on a peer beats a
+  // legacy row and the last-write-wins resolution self-heals after one re-move.
+  // NEVER backfilled: inventing a stamp would make a legacy circle look like a
+  // fresh manual move and could wrongly win a merge. Only genuine manual moves
+  // (setCircle/removeFromCircle/restore-with-ring/manual-add-with-ring) write it;
+  // the auto-scoring resort deliberately does not.
+  ensureColumn('people', 'circle_updated_at', 'INTEGER');
   ensureColumn('people', 'contact_anchor_real', 'INTEGER NOT NULL DEFAULT 0');
   // Phase-zero anchor, decoupled from "real contact". Brand-new column defaults
   // to 0, so on the migration launch (only) backfill it to preserve today's
