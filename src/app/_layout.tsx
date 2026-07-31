@@ -24,6 +24,7 @@ import { initDatabaseSync } from '@/data/init';
 import { useIncomingContact } from '@/hooks/use-incoming-contact';
 import { refreshLinkedContactName } from '@/hooks/use-linked-contact';
 import { useNotificationRouting } from '@/hooks/use-notification-routing';
+import { usePairedCallHome } from '@/hooks/use-paired-call-home';
 import { useShareIntentRouting } from '@/hooks/use-share-intent-routing';
 import { useColors, useIsDark } from '@/hooks/use-theme';
 import { runAddressBackfill } from '@/lib/address-backfill';
@@ -75,6 +76,11 @@ export default function RootLayout() {
   // circle picker (handles both cold-launch and warm shares). Gated on `ready`
   // so the router is mounted first.
   useShareIntentRouting(ready);
+
+  // "Paired devices" call-home: when the app becomes active and a desktop is
+  // paired, pull its snapshot over the LAN and either silently apply the union
+  // or route to the existing review surface. Native-only; inert on web/desktop.
+  usePairedCallHome(ready);
 
   useEffect(() => {
     if (ready) SplashScreen.hideAsync();
