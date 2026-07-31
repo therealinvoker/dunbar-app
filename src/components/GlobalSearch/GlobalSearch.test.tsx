@@ -6,6 +6,8 @@ import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 import type { Person } from '@/data/types';
 import type { MessageHit } from '@/lib/messages-bridge';
 
+import { registerOverlayOpen } from '@/components/SidePanel/overlay-registry';
+
 import { FRIENDS_GROUP_LABEL, GlobalSearch, MESSAGES_GROUP_LABEL } from './GlobalSearch';
 
 // The theme hook reaches through the repository to the SQLite-backed db, which
@@ -239,5 +241,23 @@ describe('GlobalSearch (web)', () => {
     const input = searchInput(tree);
 
     expect(input.props.value).toBe('');
+  });
+
+  it('should hide the search box while a SidePanel overlay is open, and restore it on close', () => {
+    let release!: () => void;
+    act(() => {
+      release = registerOverlayOpen();
+    });
+    const tree = render();
+
+    const hiddenWhileOpen = byLabel(tree, 'Search your people');
+
+    expect(hiddenWhileOpen.length).toBe(0);
+
+    act(() => release());
+
+    const restoredAfterClose = byLabel(tree, 'Search your people');
+
+    expect(restoredAfterClose.length).toBeGreaterThan(0);
   });
 });

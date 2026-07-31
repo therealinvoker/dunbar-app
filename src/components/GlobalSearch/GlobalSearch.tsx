@@ -15,6 +15,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Avatar } from '@/components/Avatar';
+import { useAnyOverlayOpen } from '@/components/SidePanel/overlay-registry';
 import { Muted, Title } from '@/components/Text';
 import { type Palette, Radius } from '@/constants/theme';
 import type { Person } from '@/data/types';
@@ -106,6 +107,11 @@ function WebGlobalSearch({ styles, top }: { styles: Styles; top: number }) {
   const router = useRouter();
   const displayName = useDisplayName();
   const people = usePeople();
+  // Hide the header search while any `SidePanel` slide-out is open: an inline
+  // overlay (e.g. Share-circle) is trapped in a lower stacking context than
+  // this box, so suppressing it is the durable fix for the search bleeding over
+  // the panel — and searching under a full-height panel isn't meaningful.
+  const overlayOpen = useAnyOverlayOpen();
 
   const [query, setQuery] = useState('');
   const [focused, setFocused] = useState(false);
@@ -177,6 +183,10 @@ function WebGlobalSearch({ styles, top }: { styles: Styles; top: number }) {
   const hasFriends = friendResults.length > 0;
   const hasMessages = messages.hits.length > 0;
   const showEmpty = open && !hasFriends && !hasMessages && !messages.loadingMore;
+
+  // Occluded by an open slide-out: don't render the box (all hooks above still
+  // run, so this stays a valid conditional render).
+  if (overlayOpen) return null;
 
   return (
     <View style={[styles.webAnchor, { top }]}>
