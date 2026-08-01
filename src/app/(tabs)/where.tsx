@@ -39,7 +39,7 @@ import {
 } from '@/hooks/use-dunbar-data';
 import { useCircleColors, useColors, useIsDark, useThemedStyles } from '@/hooks/use-theme';
 import { INNER_CIRCLE_KEY, withAlpha } from '@/lib/circles';
-import { desktopRailInset } from '@/lib/desktop-shell';
+import { desktopRailInset, isDesktopShell } from '@/lib/desktop-shell';
 import { geocodeQuery, requestGeocode } from '@/lib/geocode-places';
 import {
   buildPlaceMarkers,
@@ -96,6 +96,7 @@ export default function Where() {
   const circleColors = useCircleColors();
   const innerColor = circleColors[INNER_CIRCLE_KEY]?.color ?? c.accent;
   const isDark = useIsDark();
+  const desktop = isDesktopShell();
   const mapText = isDark ? styles.textShadowDark : styles.textShadowLight;
   const router = useRouter();
   const insets = useSafeAreaInsets();
@@ -541,16 +542,16 @@ export default function Where() {
 
       {total > 0 ? (
         <View
-          style={[styles.searchWrap, landscape && styles.searchWrapLandscape]}
+          style={[styles.searchWrap, landscape && styles.searchWrapLandscape, desktop && styles.searchWrapDesktop]}
           onLayout={(e) => setSearchBottom(e.nativeEvent.layout.y + e.nativeEvent.layout.height)}>
-          <View style={[styles.search, isDark && styles.searchDark]}>
-            <Text style={[styles.searchIcon, isDark && styles.searchIconDark]}>⌕</Text>
+          <View style={[styles.search, !desktop && isDark && styles.searchDark]}>
+            <Text style={[styles.searchIcon, !desktop && isDark && styles.searchIconDark]}>⌕</Text>
             <TextInput
               value={searchQuery}
               onChangeText={onSearchChange}
               placeholder="Search by person, place, or date"
               placeholderTextColor={
-                isDark ? styles.searchPlaceholderDark.color : styles.searchPlaceholder.color
+                !desktop && isDark ? styles.searchPlaceholderDark.color : styles.searchPlaceholder.color
               }
               autoCapitalize="none"
               autoCorrect={false}
@@ -558,7 +559,7 @@ export default function Where() {
               onSubmitEditing={() => {
                 void handleSearchSubmit();
               }}
-              style={[styles.searchInput, isDark && styles.searchInputDark]}
+              style={[styles.searchInput, !desktop && isDark && styles.searchInputDark]}
             />
             {searchQuery.length > 0 ? (
               <Pressable
@@ -570,7 +571,7 @@ export default function Where() {
                 hitSlop={10}
                 accessibilityRole="button"
                 accessibilityLabel="Clear search">
-                <Text style={[styles.searchClear, isDark && styles.searchClearDark]}>✕</Text>
+                <Text style={[styles.searchClear, !desktop && isDark && styles.searchClearDark]}>✕</Text>
               </Pressable>
             ) : null}
           </View>
@@ -963,6 +964,10 @@ const makeStyles = (c: Palette) =>
     searchWrapLandscape: {
       marginTop: Spacing.sm,
       marginBottom: Spacing.sm,
+    },
+    searchWrapDesktop: {
+      maxWidth: 460,
+      alignSelf: 'flex-start',
     },
     search: {
       flexDirection: 'row',
