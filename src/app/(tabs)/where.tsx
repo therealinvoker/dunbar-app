@@ -251,7 +251,9 @@ export default function Where() {
   const nodeRadius = landscape ? 6 : 5;
   const thumbSize = landscape ? 24 : 22;
 
-  const trackWidth = width - Spacing.xl * 2;
+  const railInset = desktop ? desktopRailInset() : 0;
+  const availableTrackWidth = width - railInset - Spacing.xl * 2;
+  const trackWidth = desktop ? Math.min(availableTrackWidth, 640) : availableTrackWidth;
   const span = Math.max(0, trackWidth - TRACK_INSET * 2);
   const step = n > 1 ? span / (n - 1) : 0;
   const posX = (i: number): number => TRACK_INSET + (n === 1 ? span / 2 : i * step);
