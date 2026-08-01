@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Keyboard,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -11,6 +12,7 @@ import {
   TextInput,
   useWindowDimensions,
   View,
+  type ViewStyle,
 } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
@@ -46,6 +48,7 @@ import {
   usePlaceCoords,
   useSetting,
 } from '@/hooks/use-dunbar-data';
+import { useFocusedCity } from '@/hooks/use-focused-city';
 import { useFriendsHere } from '@/hooks/use-friends-here';
 import { showSuccessToast, showErrorToast } from '@/hooks/use-success-toast';
 import { showUndoToast } from '@/hooks/use-undo-toast';
@@ -104,6 +107,18 @@ const FRIENDS_LIST_MAX_HEIGHT = 300;
  * fixed BRAND color that must read as LinkedIn in both light and dark mode.
  */
 const LINKEDIN_BLUE = '#0A66C2';
+
+/**
+ * On web, a `Pressable` renders a focusable element that picks up the app-wide
+ * amber focus ring (see `global.css`). The event-detail card is a large tap
+ * target where that ring reads as an unwanted gold OUTLINE/border on click, which
+ * violates the "no borders in UI" rule — so we strip the outline for that control
+ * specifically. No-op off web (the props don't exist in native ViewStyle).
+ */
+const webNoOutline =
+  Platform.OS === 'web'
+    ? ({ outlineStyle: 'none', outlineWidth: 0 } as unknown as ViewStyle)
+    : undefined;
 
 function formatWhen(ms: number): string {
   return new Date(ms).toLocaleDateString('en-US', {
@@ -283,6 +298,12 @@ export default function Where() {
   const thumbSize = landscape ? 24 : 22;
 
   const railInset = desktop ? desktopRailInset() : 0;
+  // Full-bleed map (mirrors the Circles board): the MAP background extends under
+  // the translucent nav rail, while the interactive chrome (header, search box,
+  // scrubber, event card, empty state, results panel) is inset PAST the rail so it
+  // stays clear + usable. `undefined` off desktop, so those layouts keep their
+  // normal gutters unchanged (mobile is untouched).
+  const contentLeftInset: number | undefined = desktop ? railInset + Spacing.xl : undefined;
   // On desktop also keep the scrubber clear of the right-side "Friends here" rail
   // (reserved whether or not it's currently populated, so the track never reflows).
   const friendsRailReserve = desktop ? FRIENDS_RAIL_WIDTH + Spacing.xl * 2 : 0;
@@ -490,15 +511,28 @@ export default function Where() {
     }
     return null;
   }, [searchMarker, focusedMarker]);
+  // Resolve the focused pin's COORDINATE to a city/locality ("Whistler") so the
+  // rail works at city scale even when the pinned string is a bare street address
+  // (e.g. "8999B Trudy's Landing", which has no city token). Reverse geocode is
+  // desktop-only and async; it returns null until (or unless) a locality resolves.
+  const resolvedCity = useFocusedCity(focusedCoord, desktop);
+  // The CITY/locality in focus — the single value the rail's header, its LinkedIn
+  // search, its matching, and the group-circle name all use. Prefer the
+  // reverse-geocoded locality; fall back to the comma-derived city component, then
+  // the raw pinned string, so it ALWAYS degrades gracefully when the city is
+  // unknown (offline / no coord / provider miss) and nothing breaks.
+  const focusedCityName = useMemo<string | undefined>(
+    () => resolvedCity ?? (broadAreaSearchTerm(focusedLocationName) || focusedLocationName || undefined),
+    [resolvedCity, focusedLocationName],
+  );
   const { people: friendsHereList, knownHomeCount } = useFriendsHere(
-    focusedLocationName,
+    // Match on the CITY (so the exact-`source:'location'`-tag fast path — friends
+    // tagged "Whistler" — hits); coordinate proximity (focusedCoord) still gathers
+    // the surrounding area regardless of the name.
+    focusedCityName ?? focusedLocationName,
     focusedCoord,
     desktop,
   );
-  // The broadened CITY name the LinkedIn enrichment searches — the same term the
-  // rail broadens around (Workstream A), not the raw pinned street address. Empty
-  // when no city resolves (the button then reads "Find friends on LinkedIn").
-  const enrichCity = useMemo(() => broadAreaSearchTerm(focusedLocationName), [focusedLocationName]);
 
   // "Group all as <place>" — create a real, named GROUP CIRCLE that every matched
   // friend JOINS in addition to their closeness ring (multi-membership; nobody's
@@ -532,9 +566,11 @@ export default function Where() {
   }, [groupDraft, groupBusy, friendsHereList]);
 
   const openGroup = useCallback((): void => {
-    setGroupDraft(focusedLocationName ?? '');
+    // Prefill the editable group name with the resolved CITY ("Whistler"), not the
+    // raw pinned street — the group circle should be named after the place.
+    setGroupDraft(focusedCityName ?? focusedLocationName ?? '');
     setGrouping(true);
-  }, [focusedLocationName]);
+  }, [focusedCityName, focusedLocationName]);
 
   // Desktop-only: enrich the CITY/area currently in focus from LinkedIn. We search
   // the broadened city term (matching Workstream A), not the raw pinned address, so
@@ -544,7 +580,8 @@ export default function Where() {
   // Single-flight: the button is disabled while a run is in progress.
   const enrichWithLinkedin = useCallback(async (): Promise<void> => {
     if (enriching) return;
-    const term = broadAreaSearchTerm(focusedLocationName);
+    // Search the resolved CITY ("Whistler"), matching the rail header + matching.
+    const term = (focusedCityName ?? '').trim();
     if (!term) return;
     setEnriching(true);
     try {
@@ -585,7 +622,7 @@ export default function Where() {
     } finally {
       setEnriching(false);
     }
-  }, [enriching, focusedLocationName]);
+  }, [enriching, focusedCityName]);
 
   // When the focused meet-up has no usable place (virtual / TBD / not geocoded),
   // zoom OUT to frame the ~3 nearest located pins instead of sitting still. The
@@ -671,17 +708,17 @@ export default function Where() {
   }, [searchMarker, locationResults, placeCoords, innerColor, c.faint]);
 
   return (
-    // Desktop shell: inset past the overlaid nav rail (paddingLeft is 0 on native — desktopRailInset).
+    // Desktop shell: the ROOT is full-bleed (left:0) so the map slides UNDER the
+    // translucent nav rail like the Circles board; the interactive chrome below is
+    // individually inset by `contentLeftInset` to clear the rail. Mobile is
+    // unaffected (contentLeftInset is undefined, root keeps no left padding).
     <View
-      style={[
-        styles.root,
-        { paddingTop: insets.top + (landscape ? Spacing.xs : Spacing.lg), paddingLeft: desktopRailInset() },
-      ]}>
+      style={[styles.root, { paddingTop: insets.top + (landscape ? Spacing.xs : Spacing.lg) }]}>
 
       {/* Hide the tall title/subhead in landscape to give the map + timeline the
           scarce vertical space (tilt-to-reveal). Portrait keeps the full header. */}
       {landscape ? null : (
-        <View style={styles.header}>
+        <View style={[styles.header, contentLeftInset != null && { paddingLeft: contentLeftInset }]}>
           <Eyebrow>Where</Eyebrow>
           <Display style={styles.headline}>
             Where and <DisplayEm>When</DisplayEm>
@@ -694,7 +731,12 @@ export default function Where() {
 
       {total > 0 ? (
         <View
-          style={[styles.searchWrap, landscape && styles.searchWrapLandscape, desktop && styles.searchWrapDesktop]}
+          style={[
+            styles.searchWrap,
+            landscape && styles.searchWrapLandscape,
+            desktop && styles.searchWrapDesktop,
+            contentLeftInset != null && { paddingLeft: contentLeftInset },
+          ]}
           onLayout={(e) => setSearchBottom(e.nativeEvent.layout.y + e.nativeEvent.layout.height)}>
           <View style={[styles.search, !desktop && isDark && styles.searchDark]}>
             <Text style={[styles.searchIcon, !desktop && isDark && styles.searchIconDark]}>⌕</Text>
@@ -743,7 +785,11 @@ export default function Where() {
             />
           ) : null}
           <ScrollView
-            style={[styles.resultsPanel, { maxHeight: resultsPanelMaxHeight }]}
+            style={[
+              styles.resultsPanel,
+              { maxHeight: resultsPanelMaxHeight },
+              contentLeftInset != null && { paddingLeft: contentLeftInset },
+            ]}
             contentContainerStyle={[
               styles.resultsPanelContent,
               { paddingBottom: insets.bottom + Spacing.md },
@@ -829,7 +875,17 @@ export default function Where() {
               followMarker={searchMarker ?? undefined}
               followZoom={SEARCHED_PLACE_ZOOM}
             />
-            <View style={[styles.cardDock, styles.cardDockOverlay]}>
+            <View
+              style={[
+                styles.cardDock,
+                styles.cardDockOverlay,
+                // Sit in the corridor between the two desktop rails (see the focused
+                // card dock below for the rationale).
+                desktop && {
+                  paddingLeft: desktopRailInset() + Spacing.xl,
+                  paddingRight: friendsRailReserve,
+                },
+              ]}>
               <Card style={styles.card}>
                 <View style={styles.cardBody}>
                   <Eyebrow style={[styles.cardWhen, mapText]} numberOfLines={1}>
@@ -849,7 +905,7 @@ export default function Where() {
             </View>
           </View>
         ) : (
-          <View style={styles.empty}>
+          <View style={[styles.empty, contentLeftInset != null && { paddingLeft: contentLeftInset }]}>
             <Muted style={styles.emptyText}>
               {searchNotFound
                 ? `No places found for “${searchQuery.trim()}”.`
@@ -876,15 +932,22 @@ export default function Where() {
               style={[
                 styles.cardDock,
                 showMap && styles.cardDockOverlay,
-                // The overlay is absolutely positioned at left:0, so (unlike the
-                // in-flow root) it ignores the root's rail paddingLeft and would
-                // hide under the desktop nav rail — inset it clear on desktop.
-                desktop && showMap && { paddingLeft: desktopRailInset() + Spacing.xl },
+                // The overlay is absolutely positioned at left:0/right:0, so it sits
+                // in the corridor BETWEEN the two desktop rails: inset its left past
+                // the nav rail and its right past the "Friends here" rail, so the
+                // card is neither hidden under the nav rail nor clipped by the
+                // friends rail. Mobile keeps the full-width dock.
+                desktop &&
+                  showMap && {
+                    paddingLeft: desktopRailInset() + Spacing.xl,
+                    paddingRight: friendsRailReserve,
+                  },
               ]}>
               <Pressable
                 onPress={openExpanded}
                 accessibilityRole="button"
-                accessibilityLabel="Show full meeting details">
+                accessibilityLabel="Show full meeting details"
+                style={webNoOutline}>
                 <Card style={styles.card}>
                   {/* Fixed four single-row slots (date / title / description /
                       location) so the card never reflows; empty slots hold a blank
@@ -950,7 +1013,12 @@ export default function Where() {
             </View>
           </View>
 
-          <View style={[styles.scrubWrap, landscape && styles.scrubWrapLandscape]}>
+          <View
+            style={[
+              styles.scrubWrap,
+              landscape && styles.scrubWrapLandscape,
+              contentLeftInset != null && { paddingLeft: contentLeftInset },
+            ]}>
             {n > 1 ? (
               <View style={[styles.axis, { width: trackWidth }]}>
                 <Muted>{formatMeetupSliderDate(meetups[0].when)}</Muted>
@@ -1033,11 +1101,18 @@ export default function Where() {
               accessibilityRole="button"
               accessibilityLabel="Dismiss meeting details"
             />
-            {/* Panel opens upward and docks with its top just below the search box. */}
+            {/* Panel opens upward and docks with its top just below the search box.
+                On desktop the translucent nav rail is a shell overlay that always
+                composites ABOVE the webview, so the panel can't be z-ordered over
+                it — instead we INSET the panel into the corridor between the two
+                rails (left past the nav rail, right past the "Friends here" rail),
+                matching how the other desktop overlays clear the rail, so it's
+                fully visible and clickable rather than hidden under either rail. */}
             <Animated.View
               style={[
                 styles.expandPanel,
                 { top: (searchBottom > 0 ? searchBottom : insets.top + 120) + Spacing.lg },
+                desktop && { left: railInset + Spacing.xl, right: friendsRailReserve },
                 panelStyle,
               ]}>
               <GestureDetector gesture={grabberGesture}>
@@ -1087,7 +1162,7 @@ export default function Where() {
           </Modal>
         </>
       ) : (
-        <View style={styles.empty}>
+        <View style={[styles.empty, contentLeftInset != null && { paddingLeft: contentLeftInset }]}>
           <Muted style={styles.emptyText}>
             {emptyState === 'no-meetups'
               ? "No meet-ups yet — once you share calendar events with people, they'll show up here."
@@ -1104,8 +1179,16 @@ export default function Where() {
         <View style={[styles.friendsRail, { top: insets.top + Spacing.xxl }]}>
           <Eyebrow style={styles.friendsRailEyebrow}>Friends here</Eyebrow>
           <Title style={styles.friendsRailPlace} numberOfLines={1}>
-            {focusedLocationName}
+            {focusedCityName ?? focusedLocationName}
           </Title>
+          {/* Keep the precise pinned place as subtext when it differs from the
+              resolved city (a street address rolls up to its city as the title). */}
+          {focusedCityName &&
+          focusedCityName.trim().toLowerCase() !== (focusedLocationName ?? '').trim().toLowerCase() ? (
+            <Muted style={styles.friendsRailSub} numberOfLines={1}>
+              {focusedLocationName}
+            </Muted>
+          ) : null}
 
           {friendsHereList.length > 0 ? (
             <>
@@ -1170,10 +1253,12 @@ export default function Where() {
                 <Pressable
                   onPress={openGroup}
                   accessibilityRole="button"
-                  accessibilityLabel={`Group all as ${focusedLocationName}`}
+                  accessibilityLabel={
+                    focusedCityName ? `Create a ${focusedCityName} circle` : 'Create a circle here'
+                  }
                   style={styles.groupAction}>
                   <Body style={styles.groupActionText} numberOfLines={1}>
-                    Group all as “{focusedLocationName}”
+                    {focusedCityName ? `Create a ${focusedCityName} circle` : 'Create a circle here'}
                   </Body>
                 </Pressable>
               )}
@@ -1181,7 +1266,7 @@ export default function Where() {
           ) : (
             <Muted style={styles.friendsRailEmpty}>
               {knownHomeCount > 0
-                ? `No friends match “${focusedLocationName}” yet. Home location known for ${knownHomeCount} ${
+                ? `No friends match “${focusedCityName ?? focusedLocationName}” yet. Home location known for ${knownHomeCount} ${
                     knownHomeCount === 1 ? 'friend' : 'friends'
                   }.`
                 : 'No home locations known yet.'}
@@ -1191,8 +1276,8 @@ export default function Where() {
           {/* Enrich the focused city/area from LinkedIn (desktop channel). Available
               whether or not there are matches, so users can always find more. Reads
               "Find friends in <CITY> on" over a LinkedIn brand mark — one tappable
-              affordance. `enrichCity` is the broadened city (Workstream A), so the
-              copy and the search agree on the area in focus. */}
+              affordance. `focusedCityName` is the resolved city, so the copy and
+              the search agree on the area in focus. */}
           <Pressable
             onPress={() => {
               void enrichWithLinkedin();
@@ -1200,15 +1285,15 @@ export default function Where() {
             disabled={enriching}
             accessibilityRole="button"
             accessibilityLabel={
-              enrichCity ? `Find friends in ${enrichCity} on LinkedIn` : 'Find friends on LinkedIn'
+              focusedCityName ? `Find friends in ${focusedCityName} on LinkedIn` : 'Find friends on LinkedIn'
             }
             accessibilityState={{ disabled: enriching }}
             style={[styles.enrichAction, enriching && styles.enrichActionDisabled]}>
             <Body style={styles.enrichActionText} numberOfLines={1}>
               {enriching
                 ? 'Finding…'
-                : enrichCity
-                  ? `Find friends in ${enrichCity} on`
+                : focusedCityName
+                  ? `Find friends in ${focusedCityName} on`
                   : 'Find friends on'}
             </Body>
             <View style={styles.linkedinMark}>
@@ -1573,6 +1658,9 @@ const makeStyles = (c: Palette) =>
     },
     friendsRailPlace: {
       fontSize: 18,
+    },
+    friendsRailSub: {
+      fontSize: 12,
       marginBottom: Spacing.xs,
     },
     friendsRailList: {

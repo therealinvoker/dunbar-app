@@ -31,6 +31,7 @@ import { useEffect, useRef } from 'react';
 import { StyleSheet, View, type ViewStyle } from 'react-native';
 
 import { type Palette } from '@/constants/theme';
+import { desktopRailInset } from '@/lib/desktop-shell';
 import { useColors, useIsDark } from '@/hooks/use-theme';
 import {
   isUsableCoord,
@@ -108,6 +109,9 @@ function ensureZoomControlStyles(): void {
 .${MAP_HOST_CLASS} .maplibregl-ctrl-group button:not(:disabled):hover {
   background: var(--dbc-zoom-bg-hover);
 }
+.${MAP_HOST_CLASS} .maplibregl-ctrl-top-left {
+  margin-left: var(--dbc-map-ctrl-left, 0);
+}
 `;
   document.head.appendChild(style);
 }
@@ -120,6 +124,11 @@ function applyZoomControlTheme(host: HTMLElement | null, c: Palette, isDark: boo
   host.style.setProperty('--dbc-zoom-border', c.border);
   // The +/- glyphs are near-black SVGs; invert them to read on a dark control.
   host.style.setProperty('--dbc-zoom-icon-filter', isDark ? 'invert(1)' : 'none');
+  // The Where map is now FULL-BLEED under the desktop nav rail, so the top-left
+  // zoom control would otherwise hide behind it. Push it right by the rail width
+  // so it sits in the visible corridor. 0 off desktop (no rail), so the control
+  // keeps MapLibre's default 10px inset in a plain browser / native.
+  host.style.setProperty('--dbc-map-ctrl-left', `${desktopRailInset()}px`);
 }
 
 type CameraTarget = {
@@ -235,11 +244,12 @@ function WhereMapInner({
         zoom: initialCamera?.zoom ?? DEFAULT_ZOOM,
         attributionControl: { compact: true },
       });
-      // Zoom in/out buttons. Placed top-left: the friends rail spans the full
-      // right side and the attribution sits bottom, while the map's left edge
-      // already clears the desktop nav rail (the Where root insets it). Compass
-      // and pitch visualizer are off (2-D map). Scroll-wheel and double-click
-      // zoom stay on the MapLibre defaults.
+      // Zoom in/out buttons. Placed top-left (the friends rail spans the right
+      // side, attribution sits bottom). The map is full-bleed UNDER the desktop
+      // nav rail, so the top-left control is pushed right past the rail via the
+      // `--dbc-map-ctrl-left` CSS var (see applyZoomControlTheme) to stay visible.
+      // Compass and pitch visualizer are off (2-D map). Scroll-wheel and
+      // double-click zoom stay on the MapLibre defaults.
       map.addControl(
         new NavigationControl({ showCompass: false, showZoom: true, visualizePitch: false }),
         'top-left',
