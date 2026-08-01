@@ -63,7 +63,6 @@ import {
   initialCameraTarget,
   isUsableCoord,
   type MapViewport,
-  nearestMarkersRegion,
   type PlaceMarker,
 } from '@/lib/place-markers';
 import {
@@ -276,17 +275,22 @@ export default function Where() {
       if (seq !== searchSeq.current) return;
 
       const textMatches = filterMeetups(allMeetups, q).length > 0;
+      // Only treat the geocode as a real hit when it resolves to a USABLE coordinate
+      // (finite, not Null Island). A missing or (0,0) result must never move the map
+      // — it falls through to the text-filter timeline or the definitive not-found
+      // state instead of flying the camera to a bogus/remote point.
+      const usableCoord = coord && isUsableCoord(coord.lat, coord.lng) ? coord : null;
 
-      if (coord) {
+      if (usableCoord) {
         const results = locationSearchResults({
           query: q,
-          coord,
+          coord: usableCoord,
           meetups: allMeetups,
           placeCoords,
           people: addedLocations,
         });
         if (results.meetups.length > 0 || results.people.length > 0) {
-          resetToSearchedPlace({ location: q, lat: coord.lat, lng: coord.lng });
+          resetToSearchedPlace({ location: q, lat: usableCoord.lat, lng: usableCoord.lng });
           setLocationResults(results);
           setSearchNotFound(false);
           return;
@@ -294,7 +298,7 @@ export default function Where() {
         // A valid place with nothing tied to it: only take over the view when the
         // text doesn't otherwise match (so a person/date search still filters).
         if (!textMatches) {
-          resetToSearchedPlace({ location: q, lat: coord.lat, lng: coord.lng });
+          resetToSearchedPlace({ location: q, lat: usableCoord.lat, lng: usableCoord.lng });
           setLocationResults(null);
           setSearchNotFound(false);
           return;
@@ -302,9 +306,10 @@ export default function Where() {
       }
 
       // No usable place (or a place with no activity but a text match): fall back
-      // to the text-filter timeline, or "no places found" when nothing matches.
+      // to the text-filter timeline, or "no places found" when nothing resolves.
+      // Treat an UNUSABLE coord like a miss so the auto-fly can't re-geocode forever.
       clearSearchResults();
-      if (!coord && !textMatches) setSearchNotFound(true);
+      if (!usableCoord && !textMatches) setSearchNotFound(true);
     },
     [allMeetups, placeCoords, addedLocations, clearSearchResults, resetToSearchedPlace],
   );
@@ -337,19 +342,31 @@ export default function Where() {
   const places = useMemo(() => locatedPlaces(meetups), [meetups]);
   const markers = useMemo(() => buildPlaceMarkers(places, placeCoords), [places, placeCoords]);
 
+  // Base map pins from ALL meet-ups (unfiltered by the current query). These keep a
+  // live, populated map behind the card in EVERY search/filter state — so a query
+  // that matches only a virtual / no-coordinate event (e.g. a Zoom "call") still has
+  // a real map behind its detail card instead of a blank/remote background — and
+  // they anchor the initial camera to a real place regardless of the active filter.
+  const basePlaces = useMemo(() => locatedPlaces(allMeetups), [allMeetups]);
+  const baseMarkers = useMemo(
+    () => buildPlaceMarkers(basePlaces, placeCoords, { mutedColor: c.faint }),
+    [basePlaces, placeCoords, c.faint],
+  );
+  const showBaseMap = mapAvailable && baseMarkers.length > 0;
+
   useEffect(() => {
     if (places.length > 0) requestGeocode(places);
   }, [places]);
 
-  // Open the map on the user's most-common meet-up place (never Null Island).
-  // Uses all meet-ups for frequency so the initial view is stable regardless of
-  // any active place filter; falls back to the first geocoded marker, then a
-  // neutral non-(0,0) default before geocoding resolves.
+  // Open the map on the user's most-common meet-up place (never Null Island). Uses
+  // ALL meet-ups (via `baseMarkers`) so the initial / re-mount view is a real place
+  // regardless of any active place filter — never the neutral continental default
+  // just because the current filter happens to have no located pins.
   const initialCamera = useMemo(() => {
     const preferred = mostFrequentLocatedPlace(allMeetups);
-    const cam = initialCameraTarget(preferred, markers);
+    const cam = initialCameraTarget(preferred, baseMarkers);
     return { coordinates: { latitude: cam.latitude, longitude: cam.longitude }, zoom: cam.zoom };
-  }, [allMeetups, markers]);
+  }, [allMeetups, baseMarkers]);
 
   const calConnectedSetting = useSetting(CAL_CONNECTED_SETTING_KEY) !== undefined;
   const connected = calConnectedSetting || total > 0;
@@ -730,42 +747,6 @@ export default function Where() {
     }
   }, [enriching, focusedCityName]);
 
-  // When the focused meet-up has no usable place (virtual / TBD / not geocoded),
-  // zoom OUT to frame the ~3 nearest located pins instead of sitting still. The
-  // "origin" we measure nearness from is the located meet-up closest in the
-  // timeline to the focused one (where the user physically was around then),
-  // falling back to the initial camera center before any pin is known.
-  const followFallback = useMemo(() => {
-    if (!focused || focusedUsable) return undefined;
-
-    let origin: { latitude: number; longitude: number } | undefined;
-    for (let d = 1; d < meetups.length && !origin; d += 1) {
-      for (const j of [idx - d, idx + d]) {
-        if (j < 0 || j >= meetups.length) continue;
-        const loc = meetups[j].location;
-        if (!loc) continue;
-        const mk = markers.find((m) => m.location === loc && isUsableCoord(m.lat, m.lng));
-        if (mk) {
-          origin = { latitude: mk.lat, longitude: mk.lng };
-          break;
-        }
-      }
-    }
-
-    const region = nearestMarkersRegion(
-      markers,
-      origin ?? {
-        latitude: initialCamera.coordinates.latitude,
-        longitude: initialCamera.coordinates.longitude,
-      },
-    );
-    if (!region) return undefined;
-    return {
-      coordinates: { latitude: region.latitude, longitude: region.longitude },
-      zoom: region.zoom,
-    };
-  }, [focused, focusedUsable, idx, meetups, markers, initialCamera]);
-
   const displayMarkers = useMemo(
     () =>
       buildPlaceMarkers(places, placeCoords, {
@@ -776,18 +757,14 @@ export default function Where() {
     [places, placeCoords, focused?.location, innerColor, c.faint],
   );
 
-  const showMap = mapAvailable && markers.length > 0;
+  // Keep a live map behind the event-detail card in the focused (timeline) view:
+  // prefer the filtered pins, but when the current filter has NO located pins (e.g.
+  // the only match is a virtual / Zoom event) fall back to the base pins so the card
+  // never floats over a blank/remote background. The focused-pin follow is gated on
+  // a usable coordinate below, so falling back to base pins never moves the camera.
+  const focusedMapMarkers = displayMarkers.length > 0 ? displayMarkers : baseMarkers;
+  const showMap = mapAvailable && focusedMapMarkers.length > 0;
   const filteredEmpty = total > 0 && n === 0;
-
-  // Base map pins from ALL meet-ups (unfiltered by the current query) — used to
-  // keep the map on screen while a typed place search is still resolving, so the
-  // empty timeline never flashes underneath it.
-  const basePlaces = useMemo(() => locatedPlaces(allMeetups), [allMeetups]);
-  const baseMarkers = useMemo(
-    () => buildPlaceMarkers(basePlaces, placeCoords, { mutedColor: c.faint }),
-    [basePlaces, placeCoords, c.faint],
-  );
-  const showBaseMap = mapAvailable && baseMarkers.length > 0;
 
   // A place search is IN-FLIGHT when the live query has NO local matches and the
   // debounced forward-geocode auto-fly hasn't resolved yet: no searched pin, no
@@ -1072,12 +1049,11 @@ export default function Where() {
             {showMap ? (
               <WhereMap
                 style={whereMapWrapStyle(c)}
-                markers={displayMarkers}
+                markers={focusedMapMarkers}
                 initialCamera={initialCamera}
                 onMarkerClick={onMarkerClick}
                 followMarker={followMarker}
                 followZoom={SELECTED_PLACE_ZOOM}
-                followFallback={followFallback}
                 onViewportChange={desktop ? handleViewportChange : undefined}
               />
             ) : null}

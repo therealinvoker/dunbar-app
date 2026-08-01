@@ -551,3 +551,111 @@ describe('Where ▸ no empty-state flash while a place search resolves', () => {
     expect(textContent(tree)).toContain('No places found');
   });
 });
+
+// A virtual (no physical coordinate) meet-up — e.g. a Zoom call. Its location is a
+// URL, so it is never geocoded and never produces a map pin.
+const makeVirtualMeetup = (over: Partial<Meetup> = {}): Meetup =>
+  makeMeetup({
+    when: Date.UTC(2026, 1, 10),
+    location: 'https://us02web.zoom.us/j/98765432100',
+    titles: ['Calgary sync call'],
+    people: [{ id: 'pv', name: 'Vera Virtual', initials: 'VV' }],
+    ...over,
+  });
+
+describe('Where ▸ keep a live map behind the card / never move to unusable coords', () => {
+  afterEach(() => {
+    mockMeetups = [];
+    mockPlaceCoords = [];
+    mockAddedLocations = [];
+    mockGeocodeQuery.mockReset();
+    mockWhereMap.props = null;
+    mockWhereMap.renderCount = 0;
+    jest.useRealTimers();
+  });
+
+  it('should keep a populated map and NOT move the camera when the matched meet-up has no usable coordinate', () => {
+    // A located Portland meet-up (so base pins exist) plus a virtual Zoom call whose
+    // only attendee is "Vera Virtual" — searching her name filters to the coord-less
+    // meeting (filterMeetups matches on person/location/date, not the URL title).
+    mockMeetups = [makeMeetup({ location: 'Portland, OR', titles: ['Coffee'] }), makeVirtualMeetup()];
+    mockPlaceCoords = [okCoord('Portland, OR', PORTLAND)];
+
+    const tree = render();
+    const input = tree.root.findByType(TextInput);
+
+    act(() => {
+      input.props.onChangeText('Vera'); // filters to the virtual (coord-less) meeting only
+    });
+
+    const props = mockWhereMap.props;
+
+    // The virtual focus has no usable coord → the camera is given nothing to move to.
+    expect(props?.followMarker).toBeUndefined();
+    expect(props?.followFallback).toBeUndefined();
+    // …but the card still sits over a live, populated base map (the Portland pin).
+    expect((props?.markers ?? []).length).toBeGreaterThan(0);
+    expect(props?.initialCamera?.coordinates).toEqual({
+      latitude: PORTLAND.lat,
+      longitude: PORTLAND.lng,
+    });
+  });
+
+  it('should keep the current map (real place, no camera-follow) for a partial query with no geocode hit', async () => {
+    jest.useFakeTimers();
+    mockMeetups = [makeMeetup({ location: 'Portland, OR' })]; // "cal" matches nothing locally
+    mockPlaceCoords = [okCoord('Portland, OR', PORTLAND)];
+    mockGeocodeQuery.mockResolvedValue(null); // "cal" doesn't geocode to a place
+
+    const tree = render();
+    const input = tree.root.findByType(TextInput);
+
+    act(() => {
+      input.props.onChangeText('cal');
+    });
+
+    // Pending: a base map anchored to a REAL place (not a remote/default), and no
+    // camera-follow target — so the map stays put.
+    const pending = mockWhereMap.props;
+    expect(pending?.followMarker).toBeUndefined();
+    expect((pending?.markers ?? []).length).toBeGreaterThan(0);
+    expect(pending?.initialCamera?.coordinates).toEqual({
+      latitude: PORTLAND.lat,
+      longitude: PORTLAND.lng,
+    });
+
+    await act(async () => {
+      jest.advanceTimersByTime(AUTOFLY_DEBOUNCE_MS);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Resolved to no place → still never a fly (no follow marker was ever set).
+    expect(mockGeocodeQuery).toHaveBeenCalledWith('cal');
+    expect(mockWhereMap.props?.followMarker).toBeUndefined();
+  });
+
+  it('should fly the map when a query resolves to a usable coordinate', async () => {
+    mockMeetups = [makeMeetup()];
+    mockGeocodeQuery.mockResolvedValue(CALGARY);
+
+    const tree = render();
+    await search(tree, 'Calgary');
+
+    // A real geocode hit IS an actual move: the camera follows the searched coord.
+    expect(mockWhereMap.props?.followMarker).toMatchObject(CALGARY);
+  });
+
+  it('should NOT fly when a query geocodes to an unusable (0,0) coordinate', async () => {
+    mockMeetups = [makeMeetup()];
+    mockGeocodeQuery.mockResolvedValue({ lat: 0, lng: 0 }); // Null Island — unusable
+
+    const tree = render();
+    await search(tree, 'Nullville');
+
+    // (0,0) is not a usable coord → treated as a miss: no searched pin, no fly.
+    expect(mockWhereMap.props?.followMarker).toBeUndefined();
+    expect(textContent(tree)).not.toContain('Around “');
+    expect(textContent(tree)).toContain('No places found');
+  });
+});
