@@ -799,21 +799,8 @@ export default function PersonDetail() {
         <Body style={styles.requestInfoText}>Request updated information</Body>
       </Pressable>
 
-      {/* Combined Messages + WhatsApp conversation (desktop web only; renders nothing without the
-          host bridge). When opened from a message-search hit it zeroes in on the clicked thread +
-          message; otherwise it shows the recent conversation. */}
-      <ConversationSection
-        personId={person.id}
-        personName={displayName(person.name)}
-        handle={person.phone ?? person.email ?? undefined}
-        focus={conversationFocus}
-        linkedin={{
-          url: person.linkedinUrl,
-          messageCount: linkedinSummary.messageCount,
-          lastAt: linkedinSummary.lastAt,
-        }}
-      />
-
+      {/* Reach-out cluster sits ABOVE the conversation so the primary actions
+          (Text/Call/Email/Meeting) are the first thing in reach on the profile. */}
       <View style={styles.actions}>
         <View style={styles.textAction}>
           <Button
@@ -861,6 +848,21 @@ export default function PersonDetail() {
           onPress={() => addTouchpoint(person.id, 'plan')}
         />
       </View>
+
+      {/* Combined Messages + WhatsApp conversation (desktop web only; renders nothing without the
+          host bridge). When opened from a message-search hit it zeroes in on the clicked thread +
+          message; otherwise it shows the recent conversation. */}
+      <ConversationSection
+        personId={person.id}
+        personName={displayName(person.name)}
+        handle={person.phone ?? person.email ?? undefined}
+        focus={conversationFocus}
+        linkedin={{
+          url: person.linkedinUrl,
+          messageCount: linkedinSummary.messageCount,
+          lastAt: linkedinSummary.lastAt,
+        }}
+      />
 
       <Eyebrow style={styles.sectionLabel}>Recent touchpoints</Eyebrow>
       <Card padded={false}>
