@@ -1,0 +1,293 @@
+/**
+ * WEB-ONLY WhereMap — the desktop/browser counterpart of the native
+ * (iOS/Android) `WhereMap.tsx`. React Native Web / Metro resolve `.web.tsx` over
+ * `.tsx` on web, so the Electron desktop (which loads the Expo web build) picks
+ * this up while phones keep the `expo-maps` path in `WhereMap.tsx`, untouched.
+ *
+ * It renders an interactive MapLibre GL JS map with the same public API the app
+ * already consumes: `WhereMap`, `isWhereMapAvailable`, `whereMapWrapStyle`, and
+ * `LAST_KNOWN_MARKER_ID`, plus the identical `WhereMapProps` shape.
+ *
+ * Tile provider: CARTO's free, no-API-key GL basemaps — `positron` (light) and
+ * `dark-matter` (dark) — selected by the app theme so the map obeys light/dark
+ * exactly like the native AUTOMATIC color scheme.
+ *   Privacy: Map tiles are fetched from CARTO (basemaps.cartocdn.com); the map
+ *   viewport coordinates are sent to that tile host as tiles are requested. No
+ *   API key/account is used, and these styles are self-hostable later if we want
+ *   to stop sending viewport data to a third party. (OpenFreeMap —
+ *   https://tiles.openfreemap.org/styles/positron — is a drop-in fallback, but it
+ *   has no true dark style, so we use CARTO for a real light/dark pair.)
+ */
+
+import 'maplibre-gl/dist/maplibre-gl.css';
+
+import { Map as MapLibreMap, Marker as MapLibreMarker } from 'maplibre-gl';
+import { useEffect, useRef } from 'react';
+import { StyleSheet, View, type ViewStyle } from 'react-native';
+
+import { type Palette } from '@/constants/theme';
+import { useColors, useIsDark } from '@/hooks/use-theme';
+import {
+  isUsableCoord,
+  partitionFocusedMarkers,
+  type PlaceMarker,
+} from '@/lib/place-markers';
+
+/** CARTO no-key GL basemap styles, one per app appearance (see file header). */
+const STYLE_LIGHT = 'https://basemaps.cartocdn.com/gl/positron-gl-style/style.json';
+const STYLE_DARK = 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json';
+
+/** Default zoom when a camera target omits one (mirrors the native fallback). */
+const DEFAULT_ZOOM = 11;
+/** Duration of a camera-follow ease, in ms. */
+const FOLLOW_DURATION_MS = 400;
+
+/**
+ * Marker id for the fallback (last-known / approximate) pin — kept byte-for-byte
+ * identical to the native constant so anything comparing against it (e.g.
+ * `focusIndexForPlace` treating it as "no meet-up") behaves the same on web.
+ */
+export const LAST_KNOWN_MARKER_ID = '__dunbar_last_known__';
+/** Title/tooltip for the fallback pin, marking it as approximate. */
+const LAST_KNOWN_MARKER_TITLE = 'Approximate location';
+
+/** The web map is always available (unlike native, which needs expo-maps). */
+export function isWhereMapAvailable(): boolean {
+  return true;
+}
+
+type CameraTarget = {
+  coordinates: { latitude: number; longitude: number };
+  zoom: number;
+};
+
+export type WhereMapProps = {
+  style?: ViewStyle;
+  markers: readonly PlaceMarker[];
+  initialCamera?: CameraTarget;
+  onMarkerClick: (place: string) => void;
+  followMarker?: PlaceMarker;
+  followZoom: number;
+  /**
+   * Where to move the camera when there is NO located pin to follow (the focused
+   * meet-up is virtual / placeholder / not-yet-geocoded) — a region framing the
+   * nearest located pins, so the map zooms out instead of sitting still.
+   */
+  followFallback?: CameraTarget;
+};
+
+/** Build the DOM element for a normal (base or focused) place pin. */
+function buildPinElement(
+  m: PlaceMarker,
+  c: Palette,
+  onClick: (place: string) => void,
+): HTMLDivElement {
+  const focused = Boolean(m.focused);
+  const size = focused ? 20 : 14;
+  // Focused pins use their explicit tint (or the danger token); base pins are a
+  // white body ringed by their muted tint (or the faint token), matching native.
+  const tint = m.color ?? (focused ? c.danger : c.faint);
+  const el = document.createElement('div');
+  el.style.width = `${size}px`;
+  el.style.height = `${size}px`;
+  el.style.borderRadius = '50%';
+  el.style.boxSizing = 'border-box';
+  el.style.cursor = 'pointer';
+  if (focused) {
+    el.style.background = tint;
+    el.style.border = `2px solid ${c.white}`;
+    el.style.boxShadow = '0 0 0 1px rgba(0,0,0,0.25)';
+  } else {
+    el.style.background = c.white;
+    el.style.border = `3px solid ${tint}`;
+  }
+  el.setAttribute('title', m.location);
+  el.addEventListener('click', (event) => {
+    event.stopPropagation();
+    onClick(m.location);
+  });
+  return el;
+}
+
+/** Build the DOM element for the red fallback (last-known / approximate) pin. */
+function buildFallbackElement(c: Palette): HTMLDivElement {
+  const el = document.createElement('div');
+  el.style.width = '20px';
+  el.style.height = '20px';
+  el.style.borderRadius = '50%';
+  el.style.boxSizing = 'border-box';
+  el.style.background = c.danger;
+  el.style.border = `2px solid ${c.white}`;
+  el.style.boxShadow = '0 0 0 1px rgba(0,0,0,0.25)';
+  el.setAttribute('title', LAST_KNOWN_MARKER_TITLE);
+  el.setAttribute('data-marker-id', LAST_KNOWN_MARKER_ID);
+  return el;
+}
+
+function WhereMapInner({
+  style,
+  markers,
+  initialCamera,
+  onMarkerClick,
+  followMarker,
+  followZoom,
+  followFallback,
+}: WhereMapProps): React.ReactNode {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const mapRef = useRef<MapLibreMap | null>(null);
+  const markerObjsRef = useRef<MapLibreMarker[]>([]);
+  const fallbackObjRef = useRef<MapLibreMarker | null>(null);
+  // Track the applied style URL so the theme effect can skip the redundant
+  // setStyle on first mount (init already set the correct one).
+  const styleUrlRef = useRef<string>('');
+  // Keep the latest click handler in a ref so a new callback identity (it depends
+  // on the timeline in where.tsx) doesn't force every marker to be recreated.
+  const onMarkerClickRef = useRef(onMarkerClick);
+
+  const c = useColors();
+  const isDark = useIsDark();
+
+  useEffect(() => {
+    onMarkerClickRef.current = onMarkerClick;
+  }, [onMarkerClick]);
+
+  // Initialize the MapLibre map once. WebGL/init failures degrade to an empty
+  // container so the rest of the Where screen keeps working. Effects below run
+  // after this one on mount (declaration order), so they see the created map.
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const url = isDark ? STYLE_DARK : STYLE_LIGHT;
+    try {
+      const map = new MapLibreMap({
+        container,
+        style: url,
+        center: [
+          initialCamera?.coordinates.longitude ?? 0,
+          initialCamera?.coordinates.latitude ?? 0,
+        ],
+        zoom: initialCamera?.zoom ?? DEFAULT_ZOOM,
+        attributionControl: { compact: true },
+      });
+      mapRef.current = map;
+      styleUrlRef.current = url;
+    } catch {
+      // WebGL unavailable (or map init threw) — leave the empty container.
+      mapRef.current = null;
+    }
+    return () => {
+      mapRef.current?.remove();
+      mapRef.current = null;
+    };
+    // Init-once: initialCamera/isDark are read as their first-render values on
+    // purpose; later changes flow through the theme/camera effects below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Follow the app theme. DOM `MapLibreMarker`s are overlays that survive a
+  // setStyle (only style-layer sources are cleared), so pins are left in place.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    const url = isDark ? STYLE_DARK : STYLE_LIGHT;
+    if (url === styleUrlRef.current) return;
+    styleUrlRef.current = url;
+    map.setStyle(url);
+  }, [isDark]);
+
+  // Rebuild the place pins whenever the marker set (or theme colors) changes.
+  // Base pins are added before focused ones so the focused pin's DOM overlay
+  // composites on top.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    const { base, focused } = partitionFocusedMarkers(markers);
+    const objs: MapLibreMarker[] = [];
+    for (const m of [...base, ...focused]) {
+      if (!isUsableCoord(m.lat, m.lng)) continue;
+      const el = buildPinElement(m, c, (place) => onMarkerClickRef.current(place));
+      const marker = new MapLibreMarker({ element: el })
+        .setLngLat([m.lng, m.lat])
+        .addTo(map);
+      objs.push(marker);
+    }
+    markerObjsRef.current = objs;
+    return () => {
+      objs.forEach((marker) => marker.remove());
+      markerObjsRef.current = [];
+    };
+  }, [markers, c]);
+
+  // The fallback (last-known / approximate) red pin — dropped at the same point
+  // the camera falls back to when there's no located pin to follow, mirroring
+  // native so the map is never pin-less in that case.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    const followingLocated =
+      Boolean(followMarker) && isUsableCoord(followMarker?.lat, followMarker?.lng);
+    const fallbackCoord =
+      !followingLocated && followFallback ? followFallback.coordinates : undefined;
+    if (fallbackCoord) {
+      fallbackObjRef.current = new MapLibreMarker({ element: buildFallbackElement(c) })
+        .setLngLat([fallbackCoord.longitude, fallbackCoord.latitude])
+        .addTo(map);
+    }
+    return () => {
+      fallbackObjRef.current?.remove();
+      fallbackObjRef.current = null;
+    };
+  }, [followMarker, followFallback, c]);
+
+  // Camera follow: prefer the focused located pin, else the framing fallback.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    if (followMarker && isUsableCoord(followMarker.lat, followMarker.lng)) {
+      map.easeTo({
+        center: [followMarker.lng, followMarker.lat],
+        zoom: followZoom,
+        duration: FOLLOW_DURATION_MS,
+      });
+    } else if (followFallback) {
+      map.easeTo({
+        center: [
+          followFallback.coordinates.longitude,
+          followFallback.coordinates.latitude,
+        ],
+        zoom: followFallback.zoom,
+        duration: FOLLOW_DURATION_MS,
+      });
+    }
+  }, [followMarker, followZoom, followFallback]);
+
+  return (
+    <View style={[styles.wrap, style]}>
+      {/* Raw DOM host for MapLibre (Expo web runs on react-dom). Absolutely
+          fills the flex:1 wrapper so the map takes all available space. */}
+      <div ref={containerRef} style={{ position: 'absolute', inset: 0 }} />
+    </View>
+  );
+}
+
+export function WhereMap(props: WhereMapProps): React.ReactNode {
+  // Match native: render nothing when there are no markers to show.
+  if (props.markers.length === 0) return null;
+  return <WhereMapInner {...props} />;
+}
+
+export function whereMapWrapStyle(c: Palette): ViewStyle {
+  return {
+    flex: 1,
+    width: '100%',
+    backgroundColor: c.surfaceAlt,
+  };
+}
+
+const styles = StyleSheet.create({
+  wrap: {
+    flex: 1,
+    width: '100%',
+    overflow: 'hidden',
+  },
+});
