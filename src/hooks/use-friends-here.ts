@@ -1,0 +1,125 @@
+/**
+ * Data behind the desktop Where "Friends here" rail: the friends whose known
+ * home matches the place currently in focus on the map, plus how many friends
+ * have ANY known home location (for the rail's honest partial-state copy).
+ *
+ * Reads `listPeople` + `listLocationTags` (a single `source:'location'` query,
+ * NOT a per-person `getTags` loop — there are thousands of people) plus
+ * `listPlaceCoords` (the shared geocode cache) and re-runs on every store-version
+ * bump, so applying the "Group all as <place>" tag — or a desktop LinkedIn
+ * enrichment that wrote tags straight to the DB followed by a `bumpVersion()` —
+ * refreshes the rail immediately. Gated by `enabled`: the rail is desktop-only,
+ * so on native/standalone web this reads nothing and stays an inert empty result
+ * rather than scanning the whole people table for a surface that never renders.
+ *
+ * BROADENING (Workstream A): the pure matcher matches friends by CITY-scale
+ * coordinate proximity to the focused pin, not just an exact string. We resolve
+ * each candidate home string to a coordinate HERE (the hook), from the shared
+ * `place_coords` cache, and pass the focused coordinate + that resolver map into
+ * the pure `friendsHere`. We do NOT live-geocode here: the rail only runs on
+ * desktop web, where expo-location's geocoder throws (`geocodeAsync` /
+ * `reverseGeocodeAsync` are unavailable in the browser). The cache is filled by
+ * the mobile app's background geocoder and mirrored to desktop by paired sync, so
+ * the same home cities that were geocoded for the map are available here for free.
+ */
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+
+import { listLocationTags, listPeople, listPlaceCoords } from '@/data/repository';
+import type { PlaceCoordRow } from '@/data/schema';
+import { getVersion, subscribe } from '@/data/store';
+import type { Person } from '@/data/types';
+import { friendsHere, knownHomeLocationCount, type LatLng } from '@/lib/friends-here';
+import { isUsableCoord, normalizePlaceKey } from '@/lib/place-markers';
+
+export type FriendsHere = {
+  /** friends whose known home matches the focused place — tag matches first */
+  people: Person[];
+  /** how many friends have ANY known home location (a location tag or a mailing address) */
+  knownHomeCount: number;
+};
+
+const EMPTY: FriendsHere = { people: [], knownHomeCount: 0 };
+
+type LocationTag = { personId: string; value: string };
+const NO_PEOPLE: Person[] = [];
+const NO_TAGS: LocationTag[] = [];
+const NO_COORDS: PlaceCoordRow[] = [];
+
+export function useFriendsHere(
+  focusedName: string | null | undefined,
+  focusedCoord: LatLng | null | undefined,
+  enabled: boolean,
+): FriendsHere {
+  const version = useSyncExternalStore(subscribe, getVersion, getVersion);
+  const [people, setPeople] = useState<Person[]>(NO_PEOPLE);
+  const [locationTags, setLocationTags] = useState<LocationTag[]>(NO_TAGS);
+  const [placeCoords, setPlaceCoords] = useState<PlaceCoordRow[]>(NO_COORDS);
+
+  useEffect(() => {
+    if (!enabled) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- clear stale data when the rail is disabled (native/web)
+      setPeople(NO_PEOPLE);
+      setLocationTags(NO_TAGS);
+      setPlaceCoords(NO_COORDS);
+      return;
+    }
+    let alive = true;
+    void Promise.all([listPeople(), listLocationTags(), listPlaceCoords()]).then(
+      ([nextPeople, nextTags, nextCoords]) => {
+        if (!alive) return;
+        setPeople(nextPeople);
+        setLocationTags(nextTags);
+        setPlaceCoords(nextCoords);
+      },
+    );
+    return () => {
+      alive = false;
+    };
+  }, [enabled, version]);
+
+  const locationTagsByPersonId = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const { personId, value } of locationTags) {
+      const list = map.get(personId);
+      if (list) list.push(value);
+      else map.set(personId, [value]);
+    }
+    return map;
+  }, [locationTags]);
+
+  // normalized-place-key → usable coordinate, from the shared geocode cache. This
+  // is the home-coordinate resolver the pure matcher uses for city-scale proximity
+  // (distinct home strings collapse by key, so cities that repeat resolve once).
+  const homeCoordsByKey = useMemo(() => {
+    const map = new Map<string, LatLng>();
+    for (const row of placeCoords) {
+      if (row.status !== 'ok') continue;
+      if (!isUsableCoord(row.lat, row.lng)) continue;
+      map.set(normalizePlaceKey(row.location), { lat: row.lat as number, lng: row.lng as number });
+    }
+    return map;
+  }, [placeCoords]);
+
+  // Depend on the primitive lat/lng so a fresh coord object with equal values
+  // doesn't needlessly re-run the matcher.
+  const coordLat = focusedCoord?.lat;
+  const coordLng = focusedCoord?.lng;
+
+  return useMemo(() => {
+    if (!enabled) return EMPTY;
+    const coord =
+      typeof coordLat === 'number' && typeof coordLng === 'number'
+        ? { lat: coordLat, lng: coordLng }
+        : null;
+    return {
+      people: friendsHere({
+        focusedName,
+        people,
+        locationTagsByPersonId,
+        focusedCoord: coord,
+        homeCoordsByKey,
+      }),
+      knownHomeCount: knownHomeLocationCount({ people, locationTagsByPersonId }),
+    };
+  }, [enabled, focusedName, coordLat, coordLng, people, locationTagsByPersonId, homeCoordsByKey]);
+}

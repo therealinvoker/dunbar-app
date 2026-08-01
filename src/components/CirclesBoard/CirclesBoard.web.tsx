@@ -1,5 +1,6 @@
 import {
   type CSSProperties,
+  type DragEvent as ReactDragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   useCallback,
@@ -14,6 +15,7 @@ import { Fonts } from '@/constants/theme';
 import type { CircleKey } from '@/constants/theme';
 import { deleteCircle, renameCircle } from '@/data/repository';
 import type { Person } from '@/data/types';
+import type { GroupColumn } from '@/hooks/use-group-circles';
 import type { PooledContribution } from '@/hooks/use-shared-circle-rosters';
 import { resolveStoredPhotoUri } from '@/lib/avatar-path';
 import {
@@ -21,7 +23,7 @@ import {
   computeColumnSlots,
   defaultYouDockGroups,
   dockSelfIntoInner,
-  groupColumns,
+  groupColumns as groupColumnsLayout,
   parseColumnGroups,
   sanitizeColumnGroups,
   SELF_COLUMN_KEY,
@@ -175,6 +177,9 @@ export const SAMPLE_DRAG_ID = '__sample__';
  */
 const SAMPLE_PERSON = { name: 'Alex Rivera', initials: 'AR', meta: 'Sample contact' } as const;
 
+/** Stable empty default for the optional `groupColumns` prop (referential identity). */
+const NO_GROUP_COLUMNS: readonly GroupColumn[] = [];
+
 /** What we're currently dragging — held in a ref so the native DnD `dragover`/`drop`
  *  (which can't read `dataTransfer` payload during `dragover`) still knows the source.
  *  `sample` marks the illustrative empty-board card so its drop settles visually
@@ -311,6 +316,8 @@ export function CirclesBoard({
   onNewContact,
   onNewCircle,
   onAddContacts,
+  groupColumns = NO_GROUP_COLUMNS,
+  onRemoveFromGroup,
 }: CirclesBoardProps) {
   // Desktop shell: the app <webview> fills the whole window with the translucent nav rail overlaid on
   // its LEFT edge. The board ROOT stays full-bleed (its transparent background bleeds UNDER the rail,
@@ -464,7 +471,22 @@ export function CirclesBoard({
   // dock survives parsing/sanitizing (it would otherwise be pruned as a stale
   // key) and the "You" column can be placed as the leading slot. `order` is the
   // real circle order; prepending the self key gives "You" its leading position.
-  const effectiveOrder = useMemo<CircleKey[]>(() => [SELF_COLUMN_KEY, ...order], [order]);
+  // GROUP-circle columns (local, multi-membership) are appended AFTER every
+  // closeness column. They are kept OUT of `byCircle`/`counts`/`circleColors`/
+  // `moveTargets` on purpose (see the `groupColumns` prop doc), so the closeness
+  // drag/optimistic/empty-board machinery ignores them entirely — only the column
+  // ITERATION (`effectiveOrder` → `slots`) and the group-scoped drag branches know
+  // about them.
+  const groupKeySet = useMemo(() => new Set(groupColumns.map((g) => g.key)), [groupColumns]);
+  const groupViewByKey = useMemo(() => {
+    const map = new Map<CircleKey, GroupColumn>();
+    for (const g of groupColumns) map.set(g.key, g);
+    return map;
+  }, [groupColumns]);
+  const effectiveOrder = useMemo<CircleKey[]>(
+    () => [SELF_COLUMN_KEY, ...order, ...groupColumns.map((g) => g.key)],
+    [order, groupColumns],
+  );
   const [columnGroups, setColumnGroups] = useState<CircleKey[][]>(() => {
     if (typeof window === 'undefined' || !window.localStorage) return [];
     try {
@@ -853,6 +875,24 @@ export function CirclesBoard({
         }
         return;
       }
+      // A GROUP-circle member dragged OUT of its group column REMOVES that
+      // membership — never a closeness move and never a delete of the person.
+      // Dropping back on the SAME group column is a no-op. Mirrors the pooled
+      // withdraw: a POOF at the release point, then the membership delete (which
+      // leaves `people.circle` untouched, so their ring is preserved).
+      if (groupKeySet.has(d.from)) {
+        stopPooledSmoke();
+        if (targetKey !== d.from) {
+          triggerPoof(releasePoint && Number.isFinite(releasePoint.x) ? releasePoint : d.rect);
+          void Promise.resolve(onRemoveFromGroup?.(d.from, d.id)).then(
+            undefined,
+            (err: unknown) => {
+              console.error('Failed to remove contact from a group circle', err);
+            },
+          );
+        }
+        return;
+      }
       // The illustrative SAMPLE card is NON-PERSISTENT: a valid drop just settles
       // it into the target column visually (local state) — it is never written to
       // the DB, never becomes a real person, and is never counted. Same drop rules
@@ -868,7 +908,15 @@ export function CirclesBoard({
         commitMove(d.id, d.from, d.name, targetKey, d.index);
       }
     },
-    [canDrop, commitMove, onWithdrawFromShared, triggerPoof, stopPooledSmoke],
+    [
+      canDrop,
+      commitMove,
+      onWithdrawFromShared,
+      triggerPoof,
+      stopPooledSmoke,
+      groupKeySet,
+      onRemoveFromGroup,
+    ],
   );
 
   // Start dragging the SAMPLE card: stop the auto-glide, then reuse the exact
@@ -921,7 +969,7 @@ export function CirclesBoard({
   const handleGroupColumns = useCallback(
     (sourceKey: CircleKey, targetKey: CircleKey) => {
       persistColumnGroups(
-        sanitizeColumnGroups(groupColumns(columnGroups, sourceKey, targetKey), effectiveOrder),
+        sanitizeColumnGroups(groupColumnsLayout(columnGroups, sourceKey, targetKey), effectiveOrder),
       );
     },
     [columnGroups, effectiveOrder, persistColumnGroups],
@@ -957,10 +1005,13 @@ export function CirclesBoard({
       groupDraggingRef.current = null;
       setGroupDragKey(null);
       setGroupOverKey(null);
-      if (!source || source === targetKey) return;
+      // Group-circle columns are standalone and never participate in the visual
+      // column-grouping (they render no grip, so they're never a source; guard the
+      // target too so a closeness header can't be stacked onto one).
+      if (!source || source === targetKey || groupKeySet.has(targetKey)) return;
       handleGroupColumns(source, targetKey);
     },
-    [handleGroupColumns],
+    [handleGroupColumns, groupKeySet],
   );
 
   // Drop a dragged header ANYWHERE that is NOT a column (the scroll row's empty
@@ -1337,6 +1388,70 @@ export function CirclesBoard({
                     />
                   );
                 }
+                // A GROUP-circle column (local, multi-membership). Rendered from the
+                // separate `groupColumns` data (never `byCircle`), with a simplified
+                // header (no rhythm/kebab/share/grip) and member cards whose drag-OUT
+                // removes the membership only (routed via `handleDrop`'s group branch,
+                // which never touches closeness). It IS a drop target so a member
+                // released here (its own group) is a harmless no-op.
+                const groupView = groupViewByKey.get(key);
+                if (groupView) {
+                  return (
+                    <GroupColumnSection
+                      key={key}
+                      groupKey={key}
+                      label={groupView.label}
+                      members={groupView.members}
+                      colors={c}
+                      isDark={isDark}
+                      circleColors={circleColors}
+                      displayName={displayName}
+                      dragId={dragId}
+                      isOver={overKey === key}
+                      onCardDragStart={(info) => {
+                        draggingRef.current = info;
+                        setDragId(info.id);
+                        setDragFrom(info.from);
+                        // Drag-OUT of a group removes the member — reuse the pooled
+                        // trailing smoke so it reads as "leaving".
+                        startPooledSmoke(info.rect);
+                      }}
+                      onCardDragEnd={() => {
+                        draggingRef.current = null;
+                        setDragId(null);
+                        setDragFrom(null);
+                        setOverKey(null);
+                        stopPooledSmoke();
+                      }}
+                      onColumnDragOver={(e) => {
+                        const d = draggingRef.current;
+                        // A pooled or group-sourced card can be released on any
+                        // OTHER column; nothing can be dropped INTO a group.
+                        const droppableHere = d
+                          ? d.pooled || groupKeySet.has(d.from)
+                            ? key !== d.from
+                            : false
+                          : false;
+                        if (droppableHere) {
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = 'move';
+                          if (overKey !== key) setOverKey(key);
+                        }
+                      }}
+                      onColumnDragLeave={(e) => {
+                        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                          setOverKey((cur) => (cur === key ? null : cur));
+                        }
+                      }}
+                      onColumnDrop={(e) => {
+                        if (!draggingRef.current) return;
+                        e.preventDefault();
+                        handleDrop(key, { x: e.clientX, y: e.clientY });
+                      }}
+                      onOpen={onOpen}
+                    />
+                  );
+                }
                 const view = circleColors[key];
                 const label = view?.label ?? key;
                 const color = view?.color ?? c.faint;
@@ -1378,7 +1493,7 @@ export function CirclesBoard({
                       // way a personal move would be. A personal/sample card keeps
                       // the usual `canDrop` reach rule.
                       const droppableHere = d
-                        ? d.pooled
+                        ? d.pooled || groupKeySet.has(d.from)
                           ? key !== d.from
                           : canDrop(d.from, key)
                         : false;
@@ -2477,6 +2592,132 @@ function BoardCard({
         }}
       />
     </div>
+  );
+}
+
+/** Stable no-op for group-card context menus (group cards expose no kebab menu). */
+const noopOpenMenu = (): void => {};
+
+/**
+ * A GROUP-circle column (local, multi-membership) — e.g. "Vancouver". Rendered as
+ * a simplified circle column: a color dot + name + member-count header (no rhythm
+ * / kebab / share / grip), then the member cards. Members render with
+ * {@link BoardCard} — identical to their closeness card, and each keeps its OWN
+ * ring color on the avatar so you can see which circle they belong to. Dragging a
+ * card OUT of this column removes the group membership only (the parent routes the
+ * drop through `handleDrop`'s group branch, which never touches `people.circle`).
+ * Nothing can be dropped INTO a group here — membership is added via the Where
+ * "Group all as <place>" rail action.
+ */
+function GroupColumnSection({
+  groupKey,
+  label,
+  members,
+  colors: c,
+  isDark,
+  circleColors,
+  displayName,
+  dragId,
+  isOver,
+  onCardDragStart,
+  onCardDragEnd,
+  onColumnDragOver,
+  onColumnDragLeave,
+  onColumnDrop,
+  onOpen,
+}: {
+  groupKey: CircleKey;
+  label: string;
+  members: readonly Person[];
+  colors: CirclesBoardProps['colors'];
+  isDark: boolean;
+  circleColors: CirclesBoardProps['circleColors'];
+  displayName: (name: string) => string;
+  dragId: string | null;
+  isOver: boolean;
+  onCardDragStart: (info: DragInfo) => void;
+  onCardDragEnd: () => void;
+  onColumnDragOver: (e: ReactDragEvent) => void;
+  onColumnDragLeave: (e: ReactDragEvent) => void;
+  onColumnDrop: (e: ReactDragEvent) => void;
+  onOpen: (p: Person) => void;
+}) {
+  return (
+    <section
+      aria-label={`${label} group`}
+      className="dbc-colsection"
+      onDragOver={onColumnDragOver}
+      onDragLeave={onColumnDragLeave}
+      onDrop={onColumnDrop}
+      style={{
+        flex: '1 1 0',
+        minHeight: 0,
+        display: 'flex',
+        flexDirection: 'column',
+        background: c.surfaceAlt,
+        border: `1px solid ${isOver ? c.accent : c.border}`,
+        boxShadow: isOver ? `inset 0 0 0 1px ${c.accent}` : 'none',
+        borderRadius: 16,
+        overflow: 'hidden',
+        transition: 'border-color 120ms ease',
+      }}>
+      {/* Simplified header: color dot + group name + member count (no closeness
+          controls — a group is a roster, not a reach-out ring). */}
+      <header
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: 8,
+          padding: '10px 14px',
+          borderBottom: `1px solid ${c.border}`,
+        }}>
+        <span
+          aria-hidden="true"
+          style={{ width: 10, height: 10, borderRadius: 5, background: c.accent }}
+        />
+        <span style={{ fontSize: 14, fontWeight: 700, color: c.accent }}>{label}</span>
+        <span style={{ marginLeft: 'auto', fontSize: 12, fontWeight: 600, color: c.muted }}>
+          {members.length}
+        </span>
+      </header>
+      <div
+        className="dbc-scroll"
+        style={{
+          flex: 1,
+          overflowY: 'auto',
+          padding: 10,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 10,
+        }}>
+        {members.length === 0 ? (
+          <p style={{ margin: 0, padding: '8px 4px', fontSize: 13, color: c.faint }}>
+            {`Drag a member out to remove them from ${label}.`}
+          </p>
+        ) : (
+          members.map((person, index) => (
+            <BoardCard
+              key={person.id}
+              person={person}
+              circleKey={groupKey}
+              index={index}
+              colors={c}
+              isDark={isDark}
+              // Keep the member's OWN closeness ring color on the avatar so the
+              // group roster still reads which ring each person is in.
+              avatarTint={circleColors[person.circle]?.tint ?? c.surfaceAlt}
+              avatarInk={circleColors[person.circle]?.color ?? c.accent}
+              displayName={displayName}
+              dragging={dragId === person.id}
+              onDragStart={onCardDragStart}
+              onDragEnd={onCardDragEnd}
+              onOpen={onOpen}
+              onOpenMenu={noopOpenMenu}
+            />
+          ))
+        )}
+      </div>
+    </section>
   );
 }
 

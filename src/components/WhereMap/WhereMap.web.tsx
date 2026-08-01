@@ -21,7 +21,12 @@
 
 import 'maplibre-gl/dist/maplibre-gl.css';
 
-import { Map as MapLibreMap, Marker as MapLibreMarker } from 'maplibre-gl';
+import {
+  Map as MapLibreMap,
+  Marker as MapLibreMarker,
+  NavigationControl,
+  setWorkerUrl,
+} from 'maplibre-gl';
 import { useEffect, useRef } from 'react';
 import { StyleSheet, View, type ViewStyle } from 'react-native';
 
@@ -32,6 +37,20 @@ import {
   partitionFocusedMarkers,
   type PlaceMarker,
 } from '@/lib/place-markers';
+
+// maplibre-gl@6 (ESM-only) resolves its tile-decode Web Worker from
+// `import.meta.url` (`new Worker(new URL('./maplibre-gl-worker.mjs', ...))`).
+// Metro bundles maplibre into the app entry chunk, so that URL points at a
+// worker file Metro never emits — the request 404s, the desktop SPA fallback
+// returns index.html (text/html), the module worker refuses to load, and no
+// tiles decode (map paints only the basemap background). We ship the worker
+// (and the shared chunk it imports) verbatim from public/, served at the site
+// root, and point maplibre at it. The worker's own `./maplibre-gl-shared.mjs`
+// import then resolves to /maplibre-gl-shared.mjs (the second copied file).
+// COUPLING: public/maplibre-gl-worker.mjs and public/maplibre-gl-shared.mjs are
+// copies of node_modules/maplibre-gl/dist/*; any maplibre upgrade MUST re-copy
+// both so they match the installed version.
+setWorkerUrl('/maplibre-gl-worker.mjs');
 
 /** CARTO no-key GL basemap styles, one per app appearance (see file header). */
 const STYLE_LIGHT = 'https://basemaps.cartocdn.com/gl/positron-gl-style/style.json';
@@ -54,6 +73,53 @@ const LAST_KNOWN_MARKER_TITLE = 'Approximate location';
 /** The web map is always available (unlike native, which needs expo-maps). */
 export function isWhereMapAvailable(): boolean {
   return true;
+}
+
+/** Class on the MapLibre host div — scopes the zoom-control theme CSS below. */
+const MAP_HOST_CLASS = 'dunbar-where-map';
+/** <style> id so the scoped zoom-control theme is injected exactly once. */
+const ZOOM_STYLE_ELEMENT_ID = 'dunbar-zoom-ctrl-style';
+
+/**
+ * Inject (once) the CSS that themes MapLibre's `NavigationControl` (+/- zoom
+ * buttons). MapLibre's own stylesheet hard-codes a white group with dark SVG
+ * glyphs, which clashes with the app's dark basemap/chrome. We scope overrides
+ * to our host class and drive the actual colors from CSS custom properties that
+ * {@link applyZoomControlTheme} sets per-theme on the host element — so a single
+ * static rule set follows light ↔ dark without re-injecting. The glyphs are SVG
+ * background-images (not text), so dark mode recolors them with `invert(1)`.
+ */
+function ensureZoomControlStyles(): void {
+  if (typeof document === 'undefined') return;
+  if (document.getElementById(ZOOM_STYLE_ELEMENT_ID)) return;
+  const style = document.createElement('style');
+  style.id = ZOOM_STYLE_ELEMENT_ID;
+  style.textContent = `
+.${MAP_HOST_CLASS} .maplibregl-ctrl-group {
+  background: var(--dbc-zoom-bg);
+  box-shadow: 0 0 0 1px var(--dbc-zoom-border);
+}
+.${MAP_HOST_CLASS} .maplibregl-ctrl-group button + button {
+  border-top: 1px solid var(--dbc-zoom-border);
+}
+.${MAP_HOST_CLASS} .maplibregl-ctrl-group button .maplibregl-ctrl-icon {
+  filter: var(--dbc-zoom-icon-filter);
+}
+.${MAP_HOST_CLASS} .maplibregl-ctrl-group button:not(:disabled):hover {
+  background: var(--dbc-zoom-bg-hover);
+}
+`;
+  document.head.appendChild(style);
+}
+
+/** Set the per-theme zoom-control color variables on the map host element. */
+function applyZoomControlTheme(host: HTMLElement | null, c: Palette, isDark: boolean): void {
+  if (!host) return;
+  host.style.setProperty('--dbc-zoom-bg', c.surface);
+  host.style.setProperty('--dbc-zoom-bg-hover', c.surfaceAlt);
+  host.style.setProperty('--dbc-zoom-border', c.border);
+  // The +/- glyphs are near-black SVGs; invert them to read on a dark control.
+  host.style.setProperty('--dbc-zoom-icon-filter', isDark ? 'invert(1)' : 'none');
 }
 
 type CameraTarget = {
@@ -169,6 +235,18 @@ function WhereMapInner({
         zoom: initialCamera?.zoom ?? DEFAULT_ZOOM,
         attributionControl: { compact: true },
       });
+      // Zoom in/out buttons. Placed top-left: the friends rail spans the full
+      // right side and the attribution sits bottom, while the map's left edge
+      // already clears the desktop nav rail (the Where root insets it). Compass
+      // and pitch visualizer are off (2-D map). Scroll-wheel and double-click
+      // zoom stay on the MapLibre defaults.
+      map.addControl(
+        new NavigationControl({ showCompass: false, showZoom: true, visualizePitch: false }),
+        'top-left',
+      );
+      // Clicking the canvas gives it a focus outline (a visible border); the UI
+      // rule forbids added borders, so suppress it inline (no global CSS bleed).
+      map.getCanvas().style.outline = 'none';
       mapRef.current = map;
       styleUrlRef.current = url;
     } catch {
@@ -194,6 +272,14 @@ function WhereMapInner({
     styleUrlRef.current = url;
     map.setStyle(url);
   }, [isDark]);
+
+  // Theme the NavigationControl (+/- zoom buttons) to the current palette: inject
+  // the scoped rules once, then push the per-theme color variables onto the host
+  // so the control's background, borders, glyphs, and hover follow light ↔ dark.
+  useEffect(() => {
+    ensureZoomControlStyles();
+    applyZoomControlTheme(containerRef.current, c, isDark);
+  }, [c, isDark]);
 
   // Rebuild the place pins whenever the marker set (or theme colors) changes.
   // Base pins are added before focused ones so the focused pin's DOM overlay
@@ -264,8 +350,9 @@ function WhereMapInner({
   return (
     <View style={[styles.wrap, style]}>
       {/* Raw DOM host for MapLibre (Expo web runs on react-dom). Absolutely
-          fills the flex:1 wrapper so the map takes all available space. */}
-      <div ref={containerRef} style={{ position: 'absolute', inset: 0 }} />
+          fills the flex:1 wrapper so the map takes all available space. The host
+          class scopes the zoom-control theme CSS (see `ensureZoomControlStyles`). */}
+      <div ref={containerRef} className={MAP_HOST_CLASS} style={{ position: 'absolute', inset: 0 }} />
     </View>
   );
 }

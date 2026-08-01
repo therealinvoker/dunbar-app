@@ -580,6 +580,56 @@ export const sharedCircleContributions = sqliteTable('shared_circle_contribution
   contributorLocalPersonId: text('contributor_local_person_id'),
 });
 
+/**
+ * LOCAL-ONLY group circles — the durable, user-visible grouping created by the
+ * desktop Where "Group all as <place>" action. A group circle gathers friends
+ * under a named label (e.g. "Vancouver") that they JOIN **in addition to** their
+ * closeness ring: membership here NEVER reads or writes `people.circle`, so a
+ * person keeps their Inner/Outer ring AND appears in the group column
+ * (multi-membership), exactly the coexistence the shared-circle pool gives — but
+ * without any of its E2E-crypto / relay machinery, because this grouping is
+ * purely on-device.
+ *
+ * Deliberately DEVICE-LOCAL: unlike `people`/`person_tags` it is NOT part of the
+ * device-sync `DbSnapshot`, so it never crosses a sync (it stays on the device
+ * that made it). This is why it can be a brand-new pair of tables with zero merge
+ * changes. The companion `source:'location'` person tag (which powers the Where
+ * rail matching) is written SEPARATELY and independently — the tag drives
+ * "Friends here"; this group circle is the durable board column.
+ *
+ * `normalizedKey` (lowercased/trimmed/whitespace-collapsed name) is the stable
+ * dedupe key and the deterministic `id` (`gc_<normalizedKey>`) makes "Group all
+ * as Vancouver" a create-OR-find: re-running finds the same row instead of making
+ * a duplicate.
+ */
+export const groupCircles = sqliteTable('group_circles', {
+  /** deterministic `gc_<normalizedKey>` so re-grouping the same place is create-or-find */
+  id: text('id').primaryKey(),
+  /** display name, as entered (e.g. "Vancouver") */
+  name: text('name').notNull(),
+  /** lowercased/trimmed, whitespace-collapsed name — the stable dedupe key */
+  normalizedKey: text('normalized_key').notNull(),
+  createdAt: integer('created_at').notNull(),
+  /** most-recent membership-change stamp (epoch ms); null until first edited */
+  updatedAt: integer('updated_at'),
+});
+
+/**
+ * Membership rows for {@link groupCircles}. The composite `id`
+ * `<groupId>:<personId>` makes re-adding a person IDEMPOTENT (a no-op via
+ * `onConflictDoNothing`) and a removal a single deterministic delete. Removing a
+ * membership row NEVER touches `people.circle` — a member dragged out of the
+ * group column leaves the group only, keeping their closeness ring intact.
+ */
+export const groupCircleMembers = sqliteTable('group_circle_members', {
+  /** `<groupId>:<personId>` — deterministic + idempotent */
+  id: text('id').primaryKey(),
+  groupId: text('group_id').notNull(),
+  /** FK-by-convention to people.id */
+  personId: text('person_id').notNull(),
+  createdAt: integer('created_at').notNull(),
+});
+
 export type PersonRow = typeof people.$inferSelect;
 export type PersonInsert = typeof people.$inferInsert;
 export type TouchpointRow = typeof touchpoints.$inferSelect;
@@ -612,3 +662,7 @@ export type SharedCircleMemberRow = typeof sharedCircleMembers.$inferSelect;
 export type SharedCircleMemberInsert = typeof sharedCircleMembers.$inferInsert;
 export type SharedCircleContributionRow = typeof sharedCircleContributions.$inferSelect;
 export type SharedCircleContributionInsert = typeof sharedCircleContributions.$inferInsert;
+export type GroupCircleRow = typeof groupCircles.$inferSelect;
+export type GroupCircleInsert = typeof groupCircles.$inferInsert;
+export type GroupCircleMemberRow = typeof groupCircleMembers.$inferSelect;
+export type GroupCircleMemberInsert = typeof groupCircleMembers.$inferInsert;

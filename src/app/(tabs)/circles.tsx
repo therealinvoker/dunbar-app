@@ -51,7 +51,12 @@ import {
   Radius,
   Spacing,
 } from '@/constants/theme';
-import { getSettingSync, setCircleQuiet, setSetting } from '@/data/repository';
+import {
+  getSettingSync,
+  removePersonFromGroupCircle,
+  setCircleQuiet,
+  setSetting,
+} from '@/data/repository';
 import { bumpVersionSoon } from '@/data/store';
 import { useCircleSwipeMove } from '@/hooks/use-circle-swipe-move';
 import { advanceTourToSettings, resetTourPhase, useTourPhase } from '@/hooks/use-circles-tour-phase';
@@ -61,6 +66,7 @@ import {
   type PendingDelete,
 } from '@/hooks/use-contact-selection';
 import { useCadenceDays, usePeople } from '@/hooks/use-dunbar-data';
+import { useGroupCircles } from '@/hooks/use-group-circles';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useSelfPersonId } from '@/hooks/use-self-person';
 import { useSharedCircleIndicators } from '@/hooks/use-shared-circle-indicators';
@@ -597,6 +603,13 @@ export default function Circles() {
     [sharedByCircle],
   );
   const sharedRosters = useSharedCircleRosters(sharedCircleIds);
+
+  // Local, multi-membership GROUP circles (e.g. "Vancouver") created by the Where
+  // "Group all as <place>" rail action. Members resolve against the same `people`
+  // list the board already renders and re-appear on every store bump (create /
+  // drag-out). Web-only surface — the desktop board is the only place they render,
+  // and the native board is a null stub — so it's inert everywhere else.
+  const groupColumns = useGroupCircles(people, Platform.OS === 'web');
 
   // Latest shared-circle map for the drag-drop auto-share side effect, read via a
   // ref so `onMoveCommit`'s identity never churns as the indicator map reloads
@@ -1364,6 +1377,13 @@ export default function Circles() {
           // surface uses. On success the screen reloads its circles and the new
           // column appears.
           onNewCircle={() => router.push('/new-circle')}
+          // Local GROUP-circle columns (e.g. "Vancouver") + their drag-OUT remove.
+          // `onRemoveFromGroup` deletes ONLY the membership row (never the person's
+          // closeness ring) and bumps the store, so the card leaves immediately.
+          groupColumns={groupColumns}
+          onRemoveFromGroup={(groupKey, personId) =>
+            removePersonFromGroupCircle(groupKey, personId)
+          }
         />
         <RhythmPicker
           visible={rhythmKey !== null}

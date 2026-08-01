@@ -1,5 +1,6 @@
 import type { CircleKey, Palette } from '@/constants/theme';
 import type { Person } from '@/data/types';
+import type { GroupColumn } from '@/hooks/use-group-circles';
 import type { PooledContribution, SharedCircleRosterMap } from '@/hooks/use-shared-circle-rosters';
 import type { CircleView } from '@/hooks/use-theme';
 import type { CircleSort, CircleSortField } from '@/lib/circle-member-sort';
@@ -187,4 +188,22 @@ export type CirclesBoardProps = {
    * state ("Add your contacts") to hand the user off into adding real contacts.
    */
   onAddContacts: () => void;
+  /**
+   * LOCAL group-circle columns (e.g. "Vancouver"), appended AFTER the closeness
+   * columns. Each is a named, multi-membership grouping whose members ALSO keep
+   * their closeness ring — created by the Where "Group all as <place>" action and
+   * resolved by `useGroupCircles`. Deliberately SEPARATE from `byCircle` / `order`
+   * / `moveTargets` / `counts` / `circleColors`, so the closeness drag/optimistic
+   * machinery never treats a group column as a ring: a normal card can't be
+   * dropped into a group (add is via the rail), and dragging a member OUT of a
+   * group column removes them from the group ONLY (see `onRemoveFromGroup`).
+   * Absent / empty → no group columns render.
+   */
+  groupColumns?: readonly GroupColumn[];
+  /**
+   * Remove a person from a group circle — fired when their card is dragged OUT of
+   * the group column. Deletes only that membership; it NEVER changes the person's
+   * closeness `circle`. Absent → group cards are not removable by drag.
+   */
+  onRemoveFromGroup?: (groupKey: CircleKey, personId: string) => void | Promise<unknown>;
 };

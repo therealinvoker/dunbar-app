@@ -2608,6 +2608,56 @@ describe('CirclesBoard (web) — pooled shared-circle roster in the column', () 
   });
 });
 
+describe('CirclesBoard (web) — local group-circle columns', () => {
+  it('should render every group member as a card in the group column', () => {
+    // Alan (id 'b') is a personal member of `close` AND grouped into "Vancouver"
+    // (multi-membership) — his group card renders in the group column regardless.
+    const tree = renderWeb(
+      makeProps({
+        groupColumns: [
+          { key: 'grp-van', label: 'Vancouver', members: [makePerson('b', 'Alan Turing', 'close')] },
+        ],
+      }),
+    );
+
+    const groupSection = byAria(tree, 'Vancouver group')[0];
+    const memberCard = groupSection.findAll((n) => n.props?.['aria-label'] === 'Open Alan Turing');
+
+    expect(memberCard.length).toBeGreaterThan(0);
+  });
+
+  it('should REMOVE from the group only (never a personal move) when a member is dragged OUT', () => {
+    const onMove = jest.fn();
+    const onRemoveFromGroup = jest.fn();
+    const tree = renderWeb(
+      makeProps({
+        onMove,
+        onRemoveFromGroup,
+        groupColumns: [
+          { key: 'grp-van', label: 'Vancouver', members: [makePerson('b', 'Alan Turing', 'close')] },
+        ],
+      }),
+    );
+
+    const groupSection = byAria(tree, 'Vancouver group')[0];
+    const memberCard = groupSection.findAll(
+      (n) => n.props?.['aria-label'] === 'Open Alan Turing',
+    )[0];
+    const innerColumn = byAria(tree, 'Inner circle')[0];
+
+    act(() => {
+      memberCard.props.onDragStart(fakeDragEvent());
+    });
+    act(() => {
+      innerColumn.props.onDrop(fakeDragEvent());
+    });
+
+    // Dragging a group card out removes the membership — never a closeness move.
+    expect(onRemoveFromGroup).toHaveBeenCalledWith('grp-van', 'b');
+    expect(onMove).not.toHaveBeenCalled();
+  });
+});
+
 describe('CirclesBoard (web) — themed background (rail-transparency regression)', () => {
   it('should paint the THEMED background on the board root so the circle view obeys the theme (dark in dark mode)', () => {
     // The Option-B rail spike had set the root to `transparent`, which exposed a

@@ -30,17 +30,31 @@ import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Te
 import { isWhereMapAvailable, WhereMap, whereMapWrapStyle } from '@/components/WhereMap/WhereMap';
 import { WhereSliderHint } from '@/components/WhereSliderHint';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
-import { CAL_CONNECTED_SETTING_KEY, getSettingSync, setSetting } from '@/data/repository';
+import {
+  addLocationTagToPeople,
+  CAL_CONNECTED_SETTING_KEY,
+  getSettingSync,
+  groupPeopleAs,
+  removeLocationTagFromPeople,
+  removePersonFromGroupCircle,
+  setSetting,
+} from '@/data/repository';
+import { bumpVersion } from '@/data/store';
 import {
   useCalendarMeetups,
   usePeopleAddedLocations,
   usePlaceCoords,
   useSetting,
 } from '@/hooks/use-dunbar-data';
+import { useFriendsHere } from '@/hooks/use-friends-here';
+import { showSuccessToast, showErrorToast } from '@/hooks/use-success-toast';
+import { showUndoToast } from '@/hooks/use-undo-toast';
 import { useCircleColors, useColors, useIsDark, useThemedStyles } from '@/hooks/use-theme';
 import { INNER_CIRCLE_KEY, withAlpha } from '@/lib/circles';
 import { desktopRailInset, isDesktopShell } from '@/lib/desktop-shell';
+import { broadAreaSearchTerm } from '@/lib/friends-here';
 import { geocodeQuery, requestGeocode } from '@/lib/geocode-places';
+import { linkedinAuthOpen, linkedinGeoSearch } from '@/lib/linkedin-geo-bridge';
 import {
   buildPlaceMarkers,
   initialCameraTarget,
@@ -80,6 +94,16 @@ const TRACK_INSET = 18;
 const CARD_MAX_HEIGHT = 190;
 /** Width used to center the thumb date label under the scrubber thumb. */
 const THUMB_LABEL_WIDTH = 108;
+/** Width (px) of the desktop-only "Friends here" right rail. */
+const FRIENDS_RAIL_WIDTH = 320;
+/** Cap the scrollable friends list so the rail never runs off a short window. */
+const FRIENDS_LIST_MAX_HEIGHT = 300;
+/**
+ * LinkedIn's official brand blue (#0A66C2) for the rail's "Find friends … on
+ * LinkedIn" brand mark. Hard-coded rather than a theme token because it is a
+ * fixed BRAND color that must read as LinkedIn in both light and dark mode.
+ */
+const LINKEDIN_BLUE = '#0A66C2';
 
 function formatWhen(ms: number): string {
   return new Date(ms).toLocaleDateString('en-US', {
@@ -120,6 +144,13 @@ export default function Where() {
   // True after a submitted place search that the geocoder couldn't resolve, so
   // the empty state can say "no places found" instead of "no meet-ups".
   const [searchNotFound, setSearchNotFound] = useState(false);
+  // Desktop "Group all as <place>" confirm state: `grouping` opens the small
+  // prefilled editor on the Friends-here rail; `groupDraft` is the editable place.
+  const [grouping, setGrouping] = useState(false);
+  const [groupDraft, setGroupDraft] = useState('');
+  const [groupBusy, setGroupBusy] = useState(false);
+  // Single-flight guard for the desktop "Enrich with LinkedIn" rail action.
+  const [enriching, setEnriching] = useState(false);
   const meetups = useMemo(
     () => filterMeetups(allMeetups, searchQuery),
     [allMeetups, searchQuery],
@@ -252,8 +283,14 @@ export default function Where() {
   const thumbSize = landscape ? 24 : 22;
 
   const railInset = desktop ? desktopRailInset() : 0;
-  const availableTrackWidth = width - railInset - Spacing.xl * 2;
-  const trackWidth = desktop ? Math.min(availableTrackWidth, 640) : availableTrackWidth;
+  // On desktop also keep the scrubber clear of the right-side "Friends here" rail
+  // (reserved whether or not it's currently populated, so the track never reflows).
+  const friendsRailReserve = desktop ? FRIENDS_RAIL_WIDTH + Spacing.xl * 2 : 0;
+  // availableTrackWidth already subtracts the left rail inset, the reserved
+  // friends rail, and horizontal padding, so the scrubber fills the space
+  // between the two rails on desktop (no fixed cap) and the full width on mobile.
+  const availableTrackWidth = width - railInset - friendsRailReserve - Spacing.xl * 2;
+  const trackWidth = availableTrackWidth;
   const span = Math.max(0, trackWidth - TRACK_INSET * 2);
   const step = n > 1 ? span / (n - 1) : 0;
   const posX = (i: number): number => TRACK_INSET + (n === 1 ? span / 2 : i * step);
@@ -436,6 +473,119 @@ export default function Where() {
   }, [focused, markers]);
   const focusedUsable = !!focusedMarker && isUsableCoord(focusedMarker.lat, focusedMarker.lng);
   const followMarker = focusedUsable ? focusedMarker : undefined;
+
+  // The place the "Friends here" rail gathers around: a live place-search takes
+  // precedence over the scrubbed meet-up's place. Desktop-only surface.
+  const focusedLocationName = searchMarker?.location ?? focused?.location;
+  // The focused COORDINATE for city-scale rail broadening (Workstream A): the
+  // searched pin's coord when place-searching, else the scrubbed meet-up's
+  // geocoded pin. `null` when the focus has no usable coordinate (the rail then
+  // falls back to exact-tag + address-component matching only).
+  const focusedCoord = useMemo<{ lat: number; lng: number } | null>(() => {
+    if (searchMarker && isUsableCoord(searchMarker.lat, searchMarker.lng)) {
+      return { lat: searchMarker.lat, lng: searchMarker.lng };
+    }
+    if (focusedMarker && isUsableCoord(focusedMarker.lat, focusedMarker.lng)) {
+      return { lat: focusedMarker.lat, lng: focusedMarker.lng };
+    }
+    return null;
+  }, [searchMarker, focusedMarker]);
+  const { people: friendsHereList, knownHomeCount } = useFriendsHere(
+    focusedLocationName,
+    focusedCoord,
+    desktop,
+  );
+  // The broadened CITY name the LinkedIn enrichment searches — the same term the
+  // rail broadens around (Workstream A), not the raw pinned street address. Empty
+  // when no city resolves (the button then reads "Find friends on LinkedIn").
+  const enrichCity = useMemo(() => broadAreaSearchTerm(focusedLocationName), [focusedLocationName]);
+
+  // "Group all as <place>" — create a real, named GROUP CIRCLE that every matched
+  // friend JOINS in addition to their closeness ring (multi-membership; nobody's
+  // ring changes). We keep writing the NON-DESTRUCTIVE `source:'location'` tag too:
+  // the tag powers the rail's "Friends here" matching, while the group circle is
+  // the durable, user-visible grouping on the Circles board. Both are idempotent,
+  // so re-running as more friends are enriched only adds the newcomers. On success
+  // we offer an Undo that removes exactly what THIS run added — the newly-tagged
+  // rows AND the newly-added group memberships (never touching closeness).
+  const applyGroup = useCallback(async (): Promise<void> => {
+    const place = groupDraft.trim();
+    if (!place || groupBusy) return;
+    setGroupBusy(true);
+    const ids = friendsHereList.map((p) => p.id);
+    const changed = await addLocationTagToPeople(ids, place);
+    const grouped = await groupPeopleAs(place, ids);
+    setGroupBusy(false);
+    setGrouping(false);
+    if (ids.length === 0) return;
+    showUndoToast(
+      `Grouped ${ids.length} ${ids.length === 1 ? 'friend' : 'friends'} as “${place}”`,
+      () => {
+        void removeLocationTagFromPeople(changed, place);
+        if (grouped) {
+          for (const personId of grouped.added) {
+            void removePersonFromGroupCircle(grouped.group.id, personId);
+          }
+        }
+      },
+    );
+  }, [groupDraft, groupBusy, friendsHereList]);
+
+  const openGroup = useCallback((): void => {
+    setGroupDraft(focusedLocationName ?? '');
+    setGrouping(true);
+  }, [focusedLocationName]);
+
+  // Desktop-only: enrich the CITY/area currently in focus from LinkedIn. We search
+  // the broadened city term (matching Workstream A), not the raw pinned address, so
+  // enrichment and the rail agree on "the area in focus". The desktop writes the
+  // resulting `source:'location'` tags straight to the shared DB, so on success we
+  // bump the store to force the rail's `useFriendsHere` to re-read and fill in.
+  // Single-flight: the button is disabled while a run is in progress.
+  const enrichWithLinkedin = useCallback(async (): Promise<void> => {
+    if (enriching) return;
+    const term = broadAreaSearchTerm(focusedLocationName);
+    if (!term) return;
+    setEnriching(true);
+    try {
+      // Ensure auth first; when already signed in the shell resolves immediately.
+      const auth = await linkedinAuthOpen();
+      if (auth.ok && auth.authenticated === false) {
+        showErrorToast(`Sign in to LinkedIn to enrich “${term}”.`);
+        return;
+      }
+      const result = await linkedinGeoSearch(term);
+      if (!result.ok) {
+        showErrorToast(
+          result.needsAuth
+            ? `Sign in to LinkedIn to enrich “${result.searched || term}”.`
+            : result.canceled
+              ? 'LinkedIn enrichment canceled.'
+              : `Couldn’t enrich “${result.searched || term}”. ${result.error}`.trim(),
+        );
+        return;
+      }
+      if (result.needsAuth) {
+        showErrorToast(`Sign in to LinkedIn to enrich “${result.searched || term}”.`);
+        return;
+      }
+      if (result.canceled) {
+        showErrorToast('LinkedIn enrichment canceled.');
+        return;
+      }
+      const n = result.enriched ?? result.matched ?? 0;
+      const place = result.searched || term;
+      showSuccessToast(
+        n > 0
+          ? `Enriched ${n} ${n === 1 ? 'friend' : 'friends'} in “${place}”.`
+          : `No new friends found in “${place}”.`,
+      );
+      // The desktop wrote tags directly to the DB — bump so the rail re-reads.
+      bumpVersion();
+    } finally {
+      setEnriching(false);
+    }
+  }, [enriching, focusedLocationName]);
 
   // When the focused meet-up has no usable place (virtual / TBD / not geocoded),
   // zoom OUT to frame the ~3 nearest located pins instead of sitting still. The
@@ -722,7 +872,15 @@ export default function Where() {
               />
             ) : null}
 
-            <View style={[styles.cardDock, showMap && styles.cardDockOverlay]}>
+            <View
+              style={[
+                styles.cardDock,
+                showMap && styles.cardDockOverlay,
+                // The overlay is absolutely positioned at left:0, so (unlike the
+                // in-flow root) it ignores the root's rail paddingLeft and would
+                // hide under the desktop nav rail — inset it clear on desktop.
+                desktop && showMap && { paddingLeft: desktopRailInset() + Spacing.xl },
+              ]}>
               <Pressable
                 onPress={openExpanded}
                 accessibilityRole="button"
@@ -937,6 +1095,129 @@ export default function Where() {
           </Muted>
         </View>
       )}
+
+      {/* Desktop-only right rail: the friends whose known home matches the place
+          in focus, plus a non-destructive "Group all as <place>" action. Absolutely
+          positioned so it floats over the map without disturbing the layout, and
+          the scrubber already reserves its width (friendsRailReserve). */}
+      {desktop && focusedLocationName ? (
+        <View style={[styles.friendsRail, { top: insets.top + Spacing.xxl }]}>
+          <Eyebrow style={styles.friendsRailEyebrow}>Friends here</Eyebrow>
+          <Title style={styles.friendsRailPlace} numberOfLines={1}>
+            {focusedLocationName}
+          </Title>
+
+          {friendsHereList.length > 0 ? (
+            <>
+              <ScrollView
+                style={styles.friendsRailList}
+                contentContainerStyle={styles.friendsRailListContent}
+                showsVerticalScrollIndicator={false}>
+                {friendsHereList.map((p) => (
+                  <Pressable
+                    key={p.id}
+                    onPress={() => router.push(`/person/${p.id}`)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Open ${p.name}`}
+                    style={styles.friendsRailRow}>
+                    <Avatar id={p.id} initials={p.initials} size={36} />
+                    <Body style={styles.friendsRailName} numberOfLines={1}>
+                      {p.name}
+                    </Body>
+                  </Pressable>
+                ))}
+              </ScrollView>
+
+              {grouping ? (
+                <View style={styles.groupConfirm}>
+                  <Muted style={styles.groupConfirmLabel}>
+                    Tag these {friendsHereList.length}{' '}
+                    {friendsHereList.length === 1 ? 'friend' : 'friends'} as living in:
+                  </Muted>
+                  <TextInput
+                    value={groupDraft}
+                    onChangeText={setGroupDraft}
+                    placeholder="Place"
+                    placeholderTextColor={styles.searchPlaceholder.color}
+                    autoCapitalize="words"
+                    autoCorrect={false}
+                    style={styles.groupInput}
+                  />
+                  <View style={styles.groupButtons}>
+                    <Pressable
+                      onPress={() => setGrouping(false)}
+                      accessibilityRole="button"
+                      accessibilityLabel="Cancel grouping"
+                      style={styles.groupCancel}>
+                      <Body style={styles.groupCancelText}>Cancel</Body>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => {
+                        void applyGroup();
+                      }}
+                      disabled={groupBusy || groupDraft.trim().length === 0}
+                      accessibilityRole="button"
+                      accessibilityLabel="Confirm grouping"
+                      style={[
+                        styles.groupConfirmBtn,
+                        (groupBusy || groupDraft.trim().length === 0) && styles.groupConfirmBtnDisabled,
+                      ]}>
+                      <Body style={styles.groupConfirmBtnText}>Group</Body>
+                    </Pressable>
+                  </View>
+                </View>
+              ) : (
+                <Pressable
+                  onPress={openGroup}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Group all as ${focusedLocationName}`}
+                  style={styles.groupAction}>
+                  <Body style={styles.groupActionText} numberOfLines={1}>
+                    Group all as “{focusedLocationName}”
+                  </Body>
+                </Pressable>
+              )}
+            </>
+          ) : (
+            <Muted style={styles.friendsRailEmpty}>
+              {knownHomeCount > 0
+                ? `No friends match “${focusedLocationName}” yet. Home location known for ${knownHomeCount} ${
+                    knownHomeCount === 1 ? 'friend' : 'friends'
+                  }.`
+                : 'No home locations known yet.'}
+            </Muted>
+          )}
+
+          {/* Enrich the focused city/area from LinkedIn (desktop channel). Available
+              whether or not there are matches, so users can always find more. Reads
+              "Find friends in <CITY> on" over a LinkedIn brand mark — one tappable
+              affordance. `enrichCity` is the broadened city (Workstream A), so the
+              copy and the search agree on the area in focus. */}
+          <Pressable
+            onPress={() => {
+              void enrichWithLinkedin();
+            }}
+            disabled={enriching}
+            accessibilityRole="button"
+            accessibilityLabel={
+              enrichCity ? `Find friends in ${enrichCity} on LinkedIn` : 'Find friends on LinkedIn'
+            }
+            accessibilityState={{ disabled: enriching }}
+            style={[styles.enrichAction, enriching && styles.enrichActionDisabled]}>
+            <Body style={styles.enrichActionText} numberOfLines={1}>
+              {enriching
+                ? 'Finding…'
+                : enrichCity
+                  ? `Find friends in ${enrichCity} on`
+                  : 'Find friends on'}
+            </Body>
+            <View style={styles.linkedinMark}>
+              <Text style={styles.linkedinInBadge}>in</Text>
+              <Text style={styles.linkedinWordmark}>LinkedIn</Text>
+            </View>
+          </Pressable>
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -1272,5 +1553,153 @@ const makeStyles = (c: Palette) =>
     modalPersonName: {
       color: c.ink,
       fontWeight: '600',
+    },
+    // ── Desktop "Friends here" right rail ──────────────────────────────────
+    friendsRail: {
+      position: 'absolute',
+      right: Spacing.lg,
+      width: FRIENDS_RAIL_WIDTH,
+      bottom: Spacing.xxl,
+      backgroundColor: withAlpha(c.surface, 0.9),
+      borderRadius: Radius.xl,
+      borderWidth: 1,
+      borderColor: c.border,
+      paddingHorizontal: Spacing.lg,
+      paddingVertical: Spacing.lg,
+      gap: Spacing.xs,
+    },
+    friendsRailEyebrow: {
+      color: c.inkSecondary,
+    },
+    friendsRailPlace: {
+      fontSize: 18,
+      marginBottom: Spacing.xs,
+    },
+    friendsRailList: {
+      maxHeight: FRIENDS_LIST_MAX_HEIGHT,
+    },
+    friendsRailListContent: {
+      gap: Spacing.sm,
+      paddingVertical: Spacing.xs,
+    },
+    friendsRailRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: Spacing.md,
+    },
+    friendsRailName: {
+      color: c.ink,
+      fontWeight: '600',
+      flexShrink: 1,
+    },
+    friendsRailEmpty: {
+      fontSize: 13,
+      lineHeight: 19,
+    },
+    groupAction: {
+      marginTop: Spacing.sm,
+      paddingVertical: 10,
+      paddingHorizontal: Spacing.md,
+      borderRadius: Radius.md,
+      borderWidth: 1,
+      borderColor: c.borderStrong,
+      alignItems: 'center',
+    },
+    enrichAction: {
+      marginTop: Spacing.sm,
+      paddingVertical: 10,
+      paddingHorizontal: Spacing.md,
+      borderRadius: Radius.md,
+      borderWidth: 1,
+      borderColor: c.borderStrong,
+      alignItems: 'center',
+      gap: 6,
+    },
+    enrichActionDisabled: {
+      opacity: 0.5,
+    },
+    enrichActionText: {
+      color: c.inkSecondary,
+      fontWeight: '600',
+      fontSize: 13,
+      textAlign: 'center',
+    },
+    // The LinkedIn brand mark: a brand-blue pill with the "in" badge + wordmark so
+    // the control unmistakably reads as LinkedIn (sits below the "Find friends…" line).
+    linkedinMark: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      backgroundColor: LINKEDIN_BLUE,
+      borderRadius: 5,
+      paddingVertical: 5,
+      paddingHorizontal: 10,
+    },
+    linkedinInBadge: {
+      color: LINKEDIN_BLUE,
+      backgroundColor: c.white,
+      fontWeight: '800',
+      fontSize: 11,
+      lineHeight: 14,
+      paddingHorizontal: 3,
+      borderRadius: 3,
+      overflow: 'hidden',
+    },
+    linkedinWordmark: {
+      color: c.white,
+      fontWeight: '700',
+      fontSize: 13,
+    },
+    groupActionText: {
+      color: c.accent,
+      fontWeight: '600',
+      fontSize: 13,
+    },
+    groupConfirm: {
+      marginTop: Spacing.sm,
+      gap: Spacing.sm,
+    },
+    groupConfirmLabel: {
+      fontSize: 12,
+      lineHeight: 17,
+    },
+    groupInput: {
+      borderWidth: 1,
+      borderColor: c.borderStrong,
+      borderRadius: Radius.md,
+      paddingHorizontal: 12,
+      paddingVertical: 9,
+      fontSize: 14,
+      color: c.ink,
+      backgroundColor: c.surface,
+    },
+    groupButtons: {
+      flexDirection: 'row',
+      justifyContent: 'flex-end',
+      gap: Spacing.sm,
+    },
+    groupCancel: {
+      paddingVertical: 8,
+      paddingHorizontal: Spacing.md,
+      borderRadius: Radius.md,
+    },
+    groupCancelText: {
+      color: c.inkSecondary,
+      fontWeight: '600',
+      fontSize: 13,
+    },
+    groupConfirmBtn: {
+      paddingVertical: 8,
+      paddingHorizontal: Spacing.lg,
+      borderRadius: Radius.md,
+      backgroundColor: c.accent,
+    },
+    groupConfirmBtnDisabled: {
+      opacity: 0.5,
+    },
+    groupConfirmBtnText: {
+      color: c.surface,
+      fontWeight: '700',
+      fontSize: 13,
     },
   });

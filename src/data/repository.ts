@@ -75,6 +75,8 @@ import type { InteractionPerson, InteractionRow } from '@/lib/top-interactions';
 import type { MeetupTouchpoint } from '@/lib/where-timeline';
 import type {
   ContactPointRow,
+  GroupCircleMemberRow,
+  GroupCircleRow,
   ImportEventRow,
   PersonRow,
   PersonTagRow,
@@ -1972,6 +1974,212 @@ export async function removeTag(personId: string, tag: string): Promise<void> {
   if (!normalizedKey) return;
   const id = personTagId(personId, normalizedKey);
   const result = db.delete(schema.personTags).where(eq(schema.personTags.id, id)).run();
+  if (result.changes > 0) bumpVersion();
+}
+
+/**
+ * Provenance label for a "lives in <place>" tag. Location grouping is
+ * NON-DESTRUCTIVE: it never touches a person's closeness circle — it just stamps
+ * them with a `source:'location'` tag whose display value is the place, so the
+ * desktop Where "Friends here" rail can gather everyone who lives somewhere
+ * without moving anyone between rings.
+ */
+export const LOCATION_TAG_SOURCE = 'location';
+
+/**
+ * Every `source:'location'` person tag in ONE query — `{ personId, value }` where
+ * `value` is the display place text. The desktop "Friends here" rail matches these
+ * against the focused place, so this deliberately avoids a per-person `getTags`
+ * loop (there are thousands of people). Returns [] on a null DB.
+ */
+export async function listLocationTags(): Promise<{ personId: string; value: string }[]> {
+  if (!db) return [];
+  return db
+    .select({ personId: schema.personTags.personId, value: schema.personTags.tag })
+    .from(schema.personTags)
+    .where(eq(schema.personTags.source, LOCATION_TAG_SOURCE))
+    .all();
+}
+
+/**
+ * Stamp a `source:'location'` tag (value = `place`) onto MANY people at once — the
+ * "Group all as <place>" action. NON-DESTRUCTIVE: it only inserts tag rows, never
+ * calls `setCircle` or moves anyone between closeness rings. Idempotent and
+ * sync-safe: it reuses the SAME deterministic {@link personTagId} + normalized key
+ * as {@link addTags} (`onConflictDoNothing`), so re-applying the same place to
+ * someone who already has it is a no-op and a device-sync union dedupes cleanly.
+ * Every insert runs inside a single {@link runBatched}, so the whole group is ONE
+ * reactive bump rather than one per person. Returns the personIds that NEWLY got
+ * the tag (skipping duplicates) so the caller can offer a precise Undo. No-op
+ * (returns []) on a null DB or a blank place.
+ */
+export async function addLocationTagToPeople(
+  personIds: readonly string[],
+  place: string,
+): Promise<string[]> {
+  if (!db) return [];
+  const tag = place.trim();
+  if (!tag) return [];
+  const normalizedKey = normalizeTagKey(tag);
+  if (!normalizedKey) return [];
+  const now = Date.now();
+  const changed: string[] = [];
+  const seen = new Set<string>();
+  runBatched(() => {
+    for (const personId of personIds) {
+      if (seen.has(personId)) continue;
+      seen.add(personId);
+      const id = personTagId(personId, normalizedKey);
+      const result = db!
+        .insert(schema.personTags)
+        .values({ id, personId, tag, normalizedKey, source: LOCATION_TAG_SOURCE, createdAt: now })
+        .onConflictDoNothing()
+        .run();
+      // `changes === 0` ⇒ the deterministic id already existed → already grouped.
+      if (result.changes > 0) {
+        changed.push(personId);
+        bumpVersion(); // coalesced by runBatched into one emit.
+      }
+    }
+  });
+  return changed;
+}
+
+/**
+ * Reverse {@link addLocationTagToPeople} for a specific set of people — the Undo
+ * behind the "Group all as <place>" toast. Removes ONLY the `place` tag from the
+ * given personIds (matched case-insensitively by the deterministic id), so a
+ * person's pre-existing location tags are untouched. One coalesced bump; no-op on
+ * a null DB or blank place.
+ */
+export async function removeLocationTagFromPeople(
+  personIds: readonly string[],
+  place: string,
+): Promise<void> {
+  if (!db) return;
+  const normalizedKey = normalizeTagKey(place ?? '');
+  if (!normalizedKey) return;
+  runBatched(() => {
+    for (const personId of personIds) {
+      const id = personTagId(personId, normalizedKey);
+      const result = db!.delete(schema.personTags).where(eq(schema.personTags.id, id)).run();
+      if (result.changes > 0) bumpVersion();
+    }
+  });
+}
+
+// ─── Group circles (local-only, multi-membership) ──────────────────────────────
+//
+// A group circle is a named, durable, DEVICE-LOCAL grouping (e.g. "Vancouver")
+// that friends JOIN in addition to their closeness ring — see the `groupCircles`
+// / `groupCircleMembers` schema docs. Nothing here ever reads or writes
+// `people.circle`, so membership coexists with the closeness rings and a removal
+// only leaves the group. The `source:'location'` tag (rail matching) is written
+// separately by {@link addLocationTagToPeople}; these two artifacts are
+// independent.
+
+/**
+ * Deterministic {@link groupCircles} id from a normalized name so "Group all as
+ * Vancouver" is create-or-find (re-running resolves the SAME group row). Mirrors
+ * {@link personTagId}'s deterministic-id convention.
+ */
+export function groupCircleId(normalizedKey: string): string {
+  return `gc_${normalizedKey}`;
+}
+
+/**
+ * Deterministic {@link groupCircleMembers} id — `<groupId>:<personId>` — so a
+ * re-add is idempotent (`onConflictDoNothing`) and a remove is one exact delete.
+ */
+export function groupMemberId(groupId: string, personId: string): string {
+  return `${groupId}:${personId}`;
+}
+
+/** Every group circle, oldest first. Returns [] on a null DB. */
+export async function listGroupCircles(): Promise<GroupCircleRow[]> {
+  if (!db) return [];
+  return db.select().from(schema.groupCircles).orderBy(schema.groupCircles.createdAt).all();
+}
+
+/** Every group-circle membership row (all groups). Returns [] on a null DB. */
+export async function listGroupCircleMembers(): Promise<GroupCircleMemberRow[]> {
+  if (!db) return [];
+  return db.select().from(schema.groupCircleMembers).all();
+}
+
+/**
+ * Create-or-find the group circle named `name` (dedupe by normalized key via the
+ * deterministic {@link groupCircleId}), then add every `personId` to it as a
+ * membership that does NOT touch their closeness ring. Idempotent + safe to run
+ * repeatedly: people already in the group are skipped (`onConflictDoNothing`), so
+ * re-running as more friends are enriched only adds the new ones. All writes run
+ * in ONE {@link runBatched} (a single reactive bump). Returns the resolved group
+ * plus the personIds NEWLY added (skipping those already in it). No-op (returns
+ * null) on a null DB or a blank name.
+ */
+export async function groupPeopleAs(
+  name: string,
+  personIds: readonly string[],
+): Promise<{ group: GroupCircleRow; added: string[] } | null> {
+  if (!db) return null;
+  const displayName = name.trim();
+  if (!displayName) return null;
+  const normalizedKey = normalizeTagKey(displayName);
+  if (!normalizedKey) return null;
+  const id = groupCircleId(normalizedKey);
+  const now = Date.now();
+  const added: string[] = [];
+  const seen = new Set<string>();
+  const group = runBatched<GroupCircleRow>(() => {
+    db!
+      .insert(schema.groupCircles)
+      .values({ id, name: displayName, normalizedKey, createdAt: now, updatedAt: now })
+      .onConflictDoNothing()
+      .run();
+    for (const personId of personIds) {
+      if (!personId || seen.has(personId)) continue;
+      seen.add(personId);
+      const memberId = groupMemberId(id, personId);
+      const result = db!
+        .insert(schema.groupCircleMembers)
+        .values({ id: memberId, groupId: id, personId, createdAt: now })
+        .onConflictDoNothing()
+        .run();
+      if (result.changes > 0) {
+        added.push(personId);
+        bumpVersion(); // coalesced by runBatched into one emit.
+      }
+    }
+    // Reflect the latest membership change on the group row (touch even on a
+    // create-or-find so a re-group re-stamps recency); bump once for the group row.
+    db!
+      .update(schema.groupCircles)
+      .set({ updatedAt: now })
+      .where(eq(schema.groupCircles.id, id))
+      .run();
+    bumpVersion();
+    return db!.select().from(schema.groupCircles).where(eq(schema.groupCircles.id, id)).get()!;
+  });
+  return { group, added };
+}
+
+/**
+ * Remove ONE person from a group circle — the "drag a member out of the group
+ * column" action. Deletes only the membership row (matched by the deterministic
+ * {@link groupMemberId}); it NEVER touches `people.circle`, so the person keeps
+ * their closeness ring and simply leaves the group. Bumps only when a row was
+ * actually deleted. No-op on a null DB.
+ */
+export async function removePersonFromGroupCircle(
+  groupId: string,
+  personId: string,
+): Promise<void> {
+  if (!db) return;
+  const memberId = groupMemberId(groupId, personId);
+  const result = db
+    .delete(schema.groupCircleMembers)
+    .where(eq(schema.groupCircleMembers.id, memberId))
+    .run();
   if (result.changes > 0) bumpVersion();
 }
 

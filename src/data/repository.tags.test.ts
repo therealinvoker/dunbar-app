@@ -20,7 +20,17 @@ import { type SqlJsStatic } from 'sql.js';
 import { DDL } from './ddl';
 import * as schema from './schema';
 import { createSqlJsClient, type SqlJsClient } from './sqljs-driver';
-import { addTags, getTags, normalizeTagKey, personTagId, removeTag } from './repository';
+import {
+  addLocationTagToPeople,
+  addTags,
+  getTags,
+  listLocationTags,
+  LOCATION_TAG_SOURCE,
+  normalizeTagKey,
+  personTagId,
+  removeLocationTagFromPeople,
+  removeTag,
+} from './repository';
 
 // Live bindings so the mocked module hands out whichever database the current test built.
 let mockClient: SqlJsClient | null = null;
@@ -200,5 +210,66 @@ describe('removeTag', () => {
     const rows = rowsFor('p1');
 
     expect(rows).toHaveLength(1);
+  });
+});
+
+describe('location tags (non-destructive grouping)', () => {
+  beforeEach(() => {
+    seedPerson('p2', 'Second');
+    seedPerson('p3', 'Third');
+  });
+
+  it('should return only source:location tags across all people in one query', async () => {
+    await addTags('p1', ['Engineer']); // manual tag (source null) — must be excluded
+    await addLocationTagToPeople(['p1', 'p2'], 'Vancouver');
+
+    const rows = await listLocationTags();
+
+    expect(rows).toEqual(
+      expect.arrayContaining([
+        { personId: 'p1', value: 'Vancouver' },
+        { personId: 'p2', value: 'Vancouver' },
+      ]),
+    );
+    expect(rows).toHaveLength(2);
+  });
+
+  it('should stamp the location tag on every listed person and record its source', async () => {
+    const changed = await addLocationTagToPeople(['p1', 'p2', 'p3'], 'Vancouver');
+
+    expect(changed).toEqual(['p1', 'p2', 'p3']);
+    expect(rowsFor('p1')[0]).toMatchObject({ tag: 'Vancouver', source: LOCATION_TAG_SOURCE });
+  });
+
+  it('should be idempotent — re-applying the same place adds nobody new', async () => {
+    await addLocationTagToPeople(['p1', 'p2'], 'Vancouver');
+    const changed = await addLocationTagToPeople(['p1', 'p2'], '  vancouver  ');
+
+    expect(changed).toEqual([]);
+    expect(rowsFor('p1')).toHaveLength(1);
+  });
+
+  it('should keep a person in their existing circle (grouping never moves rings)', async () => {
+    // seedPerson placed p1 in the 'friends' circle; grouping must not touch it.
+    await addLocationTagToPeople(['p1'], 'Vancouver');
+
+    const [personRow] = mockDrizzle!
+      .select()
+      .from(schema.people)
+      .where(eq(schema.people.id, 'p1'))
+      .all();
+    expect(personRow.circle).toBe('friends');
+  });
+
+  it('should remove only the given place from the given people on undo', async () => {
+    await addTags('p1', ['Vancouver'], LOCATION_TAG_SOURCE);
+    await addTags('p1', ['Investor']); // an unrelated manual tag that must survive
+    await addLocationTagToPeople(['p2'], 'Vancouver');
+
+    await removeLocationTagFromPeople(['p1', 'p2'], 'Vancouver');
+
+    expect(await listLocationTags()).toEqual([]);
+    // The unrelated manual tag on p1 is untouched.
+    expect(rowsFor('p1').map((r) => r.tag)).toEqual(['Investor']);
   });
 });

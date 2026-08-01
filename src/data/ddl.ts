@@ -260,4 +260,22 @@ CREATE TABLE IF NOT EXISTS shared_circle_contributions (
 
 CREATE INDEX IF NOT EXISTS shared_circle_contributions_circle_idx ON shared_circle_contributions (shared_circle_id);
 CREATE INDEX IF NOT EXISTS shared_circle_contributions_contributor_idx ON shared_circle_contributions (contributor_id);
+
+CREATE TABLE IF NOT EXISTS group_circles (
+  id TEXT PRIMARY KEY NOT NULL,
+  name TEXT NOT NULL,
+  normalized_key TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS group_circle_members (
+  id TEXT PRIMARY KEY NOT NULL,
+  group_id TEXT NOT NULL,
+  person_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS group_circle_members_group_idx ON group_circle_members (group_id);
+CREATE INDEX IF NOT EXISTS group_circle_members_person_idx ON group_circle_members (person_id);
 `;
