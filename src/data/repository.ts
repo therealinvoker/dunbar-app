@@ -77,6 +77,7 @@ import type {
   ContactPointRow,
   ImportEventRow,
   PersonRow,
+  PersonTagRow,
   PlaceCoordRow,
   RelationshipInsert,
   RelationshipRow,
@@ -1877,6 +1878,101 @@ export async function deleteRelationship(id: string): Promise<void> {
       .run();
   }
   bumpVersion();
+}
+
+// ── tags ──────────────────────────────────────────────────────────────────────────────────────
+
+/** A person's tag as returned by {@link getTags}: the display text plus its provenance. */
+export type PersonTag = {
+  /** the tag text, as entered/imported (display form) */
+  tag: string;
+  /** 'linkedin' for the import, null for a manual add */
+  source: string | null;
+};
+
+/**
+ * Lowercased/trimmed, whitespace-collapsed tag — the stable dedupe + sync-union key.
+ * Case-insensitive so "Product Manager" and "product manager" are the SAME tag. Mirrors
+ * {@link normalizeRelationshipName}. Returns '' for a blank/nullish tag (callers skip those).
+ */
+export function normalizeTagKey(tag: string): string {
+  return tag.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+/**
+ * Deterministic `person_tags.id` so the SAME (person, tag) added on two devices — or
+ * re-imported from LinkedIn — computes the IDENTICAL id: the device-sync union then
+ * dedupes cleanly and a re-add/re-import is idempotent. Mirrors {@link relationshipId}.
+ */
+export function personTagId(personId: string, normalizedKey: string): string {
+  return `pt_${personId}_${normalizedKey}`;
+}
+
+/**
+ * A person's tags, oldest first. Returns the display `tag` plus its `source` so the
+ * profile can render chips and future features can tell an imported (`linkedin`) tag
+ * from a manual one. Returns [] on a null DB / unknown person.
+ */
+export async function getTags(personId: string): Promise<PersonTag[]> {
+  if (!db) return [];
+  return db
+    .select({ tag: schema.personTags.tag, source: schema.personTags.source })
+    .from(schema.personTags)
+    .where(eq(schema.personTags.personId, personId))
+    .orderBy(schema.personTags.createdAt)
+    .all();
+}
+
+/**
+ * Add one or more free-form tags to a person, UNION + dedupe (case-insensitive): a tag
+ * whose normalized key is already present is NEVER duplicated (deterministic
+ * {@link personTagId} + `onConflictDoNothing`). Blank tags are skipped, and an empty /
+ * all-blank list is a no-op (no write, no version bump). Duplicates WITHIN the same call
+ * collapse too. `source` records provenance ('linkedin' for the import, undefined/null for a
+ * manual add). Returns the rows that were newly added (skipped duplicates are omitted).
+ * No-op (returns []) on a null DB.
+ */
+export async function addTags(
+  personId: string,
+  tags: string[],
+  source?: string | null,
+): Promise<PersonTag[]> {
+  if (!db) return [];
+  const src = source?.trim() ? source.trim() : null;
+  const now = Date.now();
+  const added: PersonTag[] = [];
+  const seen = new Set<string>();
+  for (const raw of tags ?? []) {
+    const tag = typeof raw === 'string' ? raw.trim() : '';
+    if (!tag) continue;
+    const normalizedKey = normalizeTagKey(tag);
+    if (!normalizedKey || seen.has(normalizedKey)) continue;
+    seen.add(normalizedKey);
+    const id = personTagId(personId, normalizedKey);
+    const result = db
+      .insert(schema.personTags)
+      .values({ id, personId, tag, normalizedKey, source: src, createdAt: now })
+      .onConflictDoNothing()
+      .run();
+    // `changes === 0` means the deterministic id already existed → skipped as a duplicate.
+    if (result.changes > 0) added.push({ tag, source: src });
+  }
+  if (added.length > 0) bumpVersion();
+  return added;
+}
+
+/**
+ * Remove a single tag from a person, matched case-insensitively by its normalized key via
+ * the deterministic {@link personTagId}. No-op on a null DB, a blank tag, or a tag the
+ * person doesn't have. Bumps the reactive store only when a row was actually deleted.
+ */
+export async function removeTag(personId: string, tag: string): Promise<void> {
+  if (!db) return;
+  const normalizedKey = normalizeTagKey(tag ?? '');
+  if (!normalizedKey) return;
+  const id = personTagId(personId, normalizedKey);
+  const result = db.delete(schema.personTags).where(eq(schema.personTags.id, id)).run();
+  if (result.changes > 0) bumpVersion();
 }
 
 /**
@@ -4953,6 +5049,13 @@ export type MergeUndo = {
   peopleRows: PersonRow[];
   touchpoints: { id: string; personId: string }[];
   contactPoints: ContactPointRow[];
+  /**
+   * The FULL `person_tags` snapshot for every id in the cluster. Exactly like
+   * {@link contactPoints}: the merge unions absorbed tags onto the survivor (new rows)
+   * and deletes the absorbed rows, so undo wipes the cluster's tags and re-lays this
+   * snapshot to restore each contact's original tags byte-for-byte.
+   */
+  personTags: PersonTagRow[];
   addedSuppressionKeys: string[];
 };
 
@@ -5001,6 +5104,15 @@ export async function mergePeopleWithUndo(
     .where(inArray(schema.contactPoints.personId, uniqueIds))
     .all();
 
+  // Snapshot every tag in the cluster BEFORE merging (one `IN (...)` query) — the
+  // merge unions absorbed tags onto the survivor and deletes the absorbed rows, so
+  // this is the undo baseline for `person_tags`.
+  const personTags = database
+    .select()
+    .from(schema.personTags)
+    .where(inArray(schema.personTags.personId, uniqueIds))
+    .all();
+
   // Hand the tx a COPY of the fetched rows so it can mutate the survivor in place
   // without corrupting our pristine undo snapshot, and coalesce the merge's
   // per-row change events + explicit bump into a single version bump.
@@ -5018,6 +5130,7 @@ export async function mergePeopleWithUndo(
       peopleRows,
       touchpoints,
       contactPoints,
+      personTags,
       // Exactly the suppression keys THIS merge inserted (from the tx), so undo
       // removes only those and never a pre-existing key.
       addedSuppressionKeys: result.insertedKeys,
@@ -5071,6 +5184,15 @@ export async function undoMerge(undo: MergeUndo): Promise<void> {
       database.delete(schema.contactPoints).where(inArray(schema.contactPoints.personId, clusterIds)).run();
       for (const cp of undo.contactPoints) {
         database.insert(schema.contactPoints).values(cp).run();
+      }
+
+      // Restore person_tags the same way: wipe every tag currently keyed to a
+      // cluster person (the survivor's originals PLUS the tags the merge unioned in;
+      // the absorbed rows were already deleted by the merge), then re-lay the
+      // pre-merge snapshot so each contact reclaims its own tags exactly.
+      database.delete(schema.personTags).where(inArray(schema.personTags.personId, clusterIds)).run();
+      for (const pt of undo.personTags) {
+        database.insert(schema.personTags).values(pt).run();
       }
 
       for (const key of undo.addedSuppressionKeys) {
@@ -5221,6 +5343,59 @@ function unionContactPointsTx(
 }
 
 /**
+ * Union every absorbed contact's `person_tags` onto the survivor so the merged
+ * survivor keeps ALL distinct tags from BOTH sides. Deduped case-insensitively by
+ * the SAME `normalizeTagKey` the profile/import path uses, and repointed under the
+ * survivor's deterministic {@link personTagId} so a re-merge/re-sync stays
+ * idempotent. Each merged-in tag preserves its original display text + `source`.
+ * Finally the absorbed rows' own tags are deleted so nothing orphans onto a
+ * now-deleted person (mirrors {@link unionContactPointsTx}). Runs inside the
+ * caller's transaction.
+ */
+function unionPersonTagsTx(
+  database: NonNullable<typeof db>,
+  canon: PersonRow,
+  absorbed: PersonRow[],
+  now: number,
+): void {
+  // Normalized keys the survivor ALREADY owns — a tag is only added when absent here.
+  const survivorKeys = new Set<string>(
+    database
+      .select({ normalizedKey: schema.personTags.normalizedKey })
+      .from(schema.personTags)
+      .where(eq(schema.personTags.personId, canon.id))
+      .all()
+      .map((r) => r.normalizedKey),
+  );
+
+  for (const p of absorbed) {
+    const tags = database
+      .select()
+      .from(schema.personTags)
+      .where(eq(schema.personTags.personId, p.id))
+      .all();
+    for (const t of tags) {
+      if (survivorKeys.has(t.normalizedKey)) continue;
+      survivorKeys.add(t.normalizedKey);
+      database
+        .insert(schema.personTags)
+        .values({
+          id: personTagId(canon.id, t.normalizedKey),
+          personId: canon.id,
+          tag: t.tag,
+          normalizedKey: t.normalizedKey,
+          source: t.source,
+          createdAt: now,
+        })
+        .onConflictDoNothing()
+        .run();
+    }
+    // Drop the absorbed contact's own tags so they can't orphan onto the deleted row.
+    database.delete(schema.personTags).where(eq(schema.personTags.personId, p.id)).run();
+  }
+}
+
+/**
  * The transactional core shared by `mergePeople` and `mergeAllDuplicateCandidates`.
  * Merges a chosen set of people into one survivor using the SAME union/fill
  * precedence as the automatic merge (`mergedFields` + `lockedSurvivorCircle`),
@@ -5283,6 +5458,11 @@ function mergePeopleTx(ids: string[], preloadedRows?: PersonRow[]): MergeTxResul
     // only backfills the single primary column, which is what dropped the extra
     // emails/phones before this.
     unionContactPointsTx(database, canon, absorbed, now);
+
+    // Union every distinct tag from both sides onto the survivor (deduped
+    // case-insensitively) and drop the absorbed rows, so a merge never loses tags —
+    // consistent with the contact_points union above.
+    unionPersonTagsTx(database, canon, absorbed, now);
 
     // Remember the absorbed identities so a later background re-import (calendar
     // / contacts / spreadsheet / messages) folds them back out of view

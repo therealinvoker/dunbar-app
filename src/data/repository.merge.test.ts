@@ -25,7 +25,7 @@ import { type SqlJsStatic } from 'sql.js';
 import { DDL } from './ddl';
 import * as schema from './schema';
 import { createSqlJsClient, type SqlJsClient } from './sqljs-driver';
-import { getContactPoints, mergePeopleWithUndo, undoMerge } from './repository';
+import { addTags, getContactPoints, getTags, mergePeopleWithUndo, undoMerge } from './repository';
 
 // Live bindings so the mocked module hands out whichever database the current test built.
 let mockClient: SqlJsClient | null = null;
@@ -136,8 +136,16 @@ async function phonesOf(personId: string): Promise<string[]> {
   return points.filter((p) => p.kind === 'phone').map((p) => p.value).sort();
 }
 
+/** The set of tag strings on a person, via the same reader the profile screen uses. */
+async function tagsOf(personId: string): Promise<string[]> {
+  const tags = await getTags(personId);
+  return tags.map((t) => t.tag).sort();
+}
+
 const contactPointRowCount = (): number =>
   mockDrizzle!.select().from(schema.contactPoints).all().length;
+
+const tagRowCount = (): number => mockDrizzle!.select().from(schema.personTags).all().length;
 
 const personCount = (): number => mockDrizzle!.select().from(schema.people).all().length;
 
@@ -231,6 +239,56 @@ describe('mergePeopleWithUndo — unions contact methods onto the survivor', () 
     expect(personCount()).toBe(1);
     expect(orphaned).toHaveLength(0);
     expect(survivorId).toBe('p1');
+  });
+});
+
+describe('mergePeopleWithUndo — unions tags onto the survivor', () => {
+  it('should keep ALL distinct tags from every merged contact, deduped case-insensitively', async () => {
+    seedPerson('p1', { email: 'a@x.com' });
+    seedPerson('p2', { email: 'b@x.com' });
+    await addTags('p1', ['Engineer', 'Investor']);
+    // A case-variant duplicate must collapse; a genuinely new tag must be unioned in.
+    await addTags('p2', ['engineer', 'Rock climbing'], 'linkedin');
+
+    const result = await mergePeopleWithUndo(['p1', 'p2']);
+
+    const survivorTags = await tagsOf(result!.survivorId);
+
+    expect(survivorTags).toEqual(['Engineer', 'Investor', 'Rock climbing']);
+  });
+
+  it('should not orphan an absorbed contact\u2019s tags onto the deleted person', async () => {
+    seedPerson('p1', { email: 'a@x.com' });
+    seedPerson('p2', { email: 'b@x.com' });
+    await addTags('p2', ['Founder']);
+
+    const result = await mergePeopleWithUndo(['p1', 'p2']);
+
+    const orphaned = mockDrizzle!
+      .select()
+      .from(schema.personTags)
+      .where(eq(schema.personTags.personId, 'p2'))
+      .all();
+
+    expect(orphaned).toHaveLength(0);
+    expect(await tagsOf(result!.survivorId)).toEqual(['Founder']);
+  });
+});
+
+describe('undoMerge — restores each contact and its original tags', () => {
+  it('should bring both contacts back with only their own pre-merge tags', async () => {
+    seedPerson('p1', { email: 'a@x.com' });
+    seedPerson('p2', { email: 'b@x.com' });
+    await addTags('p1', ['Engineer']);
+    await addTags('p2', ['Investor']);
+    const beforeRows = tagRowCount();
+
+    const result = await mergePeopleWithUndo(['p1', 'p2']);
+    await undoMerge(result!.undo);
+
+    expect(await tagsOf('p1')).toEqual(['Engineer']);
+    expect(await tagsOf('p2')).toEqual(['Investor']);
+    expect(tagRowCount()).toBe(beforeRows);
   });
 });
 
