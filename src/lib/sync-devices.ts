@@ -17,6 +17,7 @@ import type {
   CircleRow,
   ContactPointRow,
   PersonRow,
+  PersonTagRow,
   RelationshipRow,
   SettingRow,
   SuppressedIdentityRow,
@@ -29,14 +30,15 @@ import type { DbSnapshot } from '@/lib/db-merge';
 /**
  * Current wire version of the sync-snapshot payload (bump on any shape change).
  *
- * v1 → v2: added the additive `relationships` table. The envelope is
+ * v1 → v2: added the additive `relationships` table.
+ * v2 → v3: added the additive `personTags` table. The envelope is
  * forward/back-compatible field-by-field ({@link parseSnapshotPayload} tolerates any
- * missing table), so the bump is INFORMATIONAL: an old (v1) peer simply sends no
- * `relationships` and receives none — no crash, no data loss. A v2 peer merging a v1
- * peer's snapshot preserves its own local relationships (the union carries this
- * device's rows). Kept in lockstep with the desktop mirror's `SYNC_SNAPSHOT_VERSION`.
+ * missing table), so each bump is INFORMATIONAL: an older peer simply sends no
+ * `personTags` and receives none — no crash, no data loss. A v3 peer merging an older
+ * peer's snapshot preserves its own local tags (the union carries this device's rows).
+ * Kept in lockstep with the desktop mirror's `SYNC_SNAPSHOT_VERSION`.
  */
-export const SYNC_SNAPSHOT_VERSION = 2 as const;
+export const SYNC_SNAPSHOT_VERSION = 3 as const;
 
 /** The JSON envelope served at `GET /sync-snapshot.json` and parsed on the peer. */
 export type SyncSnapshotPayload = { v: typeof SYNC_SNAPSHOT_VERSION } & DbSnapshot;
@@ -56,6 +58,7 @@ export function readLocalSnapshot(): DbSnapshot {
       settings: [],
       contactPoints: [],
       relationships: [],
+      personTags: [],
     };
   }
   return {
@@ -66,6 +69,7 @@ export function readLocalSnapshot(): DbSnapshot {
     settings: db.select().from(schema.settings).all(),
     contactPoints: db.select().from(schema.contactPoints).all(),
     relationships: db.select().from(schema.relationships).all(),
+    personTags: db.select().from(schema.personTags).all(),
   };
 }
 
@@ -97,6 +101,8 @@ export function parseSnapshotPayload(text: string): DbSnapshot {
     contactPoints: arr<ContactPointRow>(json?.contactPoints),
     // Absent from a v1 peer predating the relationships table → empty list.
     relationships: arr<RelationshipRow>(json?.relationships),
+    // Absent from a peer predating the person_tags table → empty list.
+    personTags: arr<PersonTagRow>(json?.personTags),
   };
 }
 
@@ -143,10 +149,13 @@ export function applyMergedSnapshot(merged: DbSnapshot): void {
   const localCpIds = database.select({ id: schema.contactPoints.id }).from(schema.contactPoints).all().map((r) => r.id);
   const mergedRelationships = merged.relationships ?? [];
   const localRelIds = database.select({ id: schema.relationships.id }).from(schema.relationships).all().map((r) => r.id);
+  const mergedPersonTags = merged.personTags ?? [];
+  const localTagIds = database.select({ id: schema.personTags.id }).from(schema.personTags).all().map((r) => r.id);
   const peopleToDelete = staleIds(localPeopleIds, merged.people.map((p) => p.id));
   const tpToDelete = staleIds(localTpIds, merged.touchpoints.map((t) => t.id));
   const cpToDelete = staleIds(localCpIds, mergedContactPoints.map((cp) => cp.id));
   const relToDelete = staleIds(localRelIds, mergedRelationships.map((r) => r.id));
+  const tagToDelete = staleIds(localTagIds, mergedPersonTags.map((t) => t.id));
   // People stranded by a circle that was deleted/tombstoned on the peer — repoint
   // them to the terminal (Network) group so no one references a dead circle key.
   const orphanIds = orphanCirclePersonIds(merged.people, merged.circles);
@@ -187,6 +196,13 @@ export function applyMergedSnapshot(merged: DbSnapshot): void {
         .onConflictDoUpdate({ target: schema.relationships.id, set: rel })
         .run();
     }
+    for (const pt of mergedPersonTags) {
+      database
+        .insert(schema.personTags)
+        .values(pt)
+        .onConflictDoUpdate({ target: schema.personTags.id, set: pt })
+        .run();
+    }
     for (const id of peopleToDelete) {
       database.delete(schema.people).where(eq(schema.people.id, id)).run();
     }
@@ -198,6 +214,9 @@ export function applyMergedSnapshot(merged: DbSnapshot): void {
     }
     for (const id of relToDelete) {
       database.delete(schema.relationships).where(eq(schema.relationships.id, id)).run();
+    }
+    for (const id of tagToDelete) {
+      database.delete(schema.personTags).where(eq(schema.personTags.id, id)).run();
     }
     // Repoint orphaned members onto Network. Only the circle key changes — the
     // lock and `circleUpdatedAt` stamp are deliberately left as-is.
