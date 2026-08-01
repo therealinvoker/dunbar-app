@@ -524,6 +524,28 @@ describe('NewContact', () => {
     expect(nameInput(tree).props.value).toBe('');
   });
 
+  it('should render the name/phone/email fields and a save action that is reachable once named', () => {
+    const tree = render();
+
+    const inputs = tree.root.findAll(
+      (n) => typeof n.props.onChangeText === 'function' && typeof n.props.placeholder === 'string',
+    );
+    const placeholders = inputs.map((n) => n.props.placeholder);
+    const disabledBeforeName = saveButton(tree).props.disabled;
+
+    act(() => {
+      nameInput(tree).props.onChangeText('New Person');
+    });
+
+    const disabledAfterName = saveButton(tree).props.disabled;
+
+    // Name, Phone, and Email inputs are all present (matched by their placeholders).
+    expect(placeholders).toEqual(expect.arrayContaining(['Full name', 'Add phone', 'Add email']));
+    // The primary "Add contact" action gates on a name, then becomes reachable.
+    expect(disabledBeforeName).toBe(true);
+    expect(disabledAfterName).toBe(false);
+  });
+
   it('should render every circle as a row in the vertical picker', () => {
     const tree = render();
 

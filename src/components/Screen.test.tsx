@@ -6,6 +6,7 @@ import TestRenderer, { act } from 'react-test-renderer';
 import { Spacing } from '@/constants/theme';
 import { DESKTOP_RAIL_WIDTH } from '@/lib/desktop-shell';
 
+import { DialogContext } from './Dialog/context';
 import { Screen } from './Screen';
 import { SidePanelContext } from './SidePanel/context';
 
@@ -79,6 +80,30 @@ describe('Screen ▸ desktop rail inset', () => {
       <SidePanelContext.Provider value>
         <Screen>{child}</Screen>
       </SidePanelContext.Provider>,
+    );
+
+    const style = contentStyle(tree);
+
+    expect(style.paddingHorizontal).toBe(Spacing.xl);
+  });
+
+  it('should drop the rail inset inside a centered Dialog so the form fills the card', () => {
+    const tree = renderScreen(
+      <DialogContext.Provider value>
+        <Screen>{child}</Screen>
+      </DialogContext.Provider>,
+    );
+
+    const style = contentStyle(tree);
+
+    expect(style.paddingLeft).toBeUndefined();
+  });
+
+  it('should keep only the standard horizontal gutter inside a Dialog', () => {
+    const tree = renderScreen(
+      <DialogContext.Provider value>
+        <Screen>{child}</Screen>
+      </DialogContext.Provider>,
     );
 
     const style = contentStyle(tree);

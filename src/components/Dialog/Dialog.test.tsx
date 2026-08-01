@@ -15,6 +15,11 @@ jest.mock('react-dom', () => ({
   createPortal: (node: React.ReactNode, container: unknown) => mockCreatePortal(node, container),
 }));
 
+// Dialog.web reads theme tokens via `use-theme`, which imports the SQLite-backed
+// db (no native binding under Jest). Stub it to the no-db path so the module
+// graph loads (mirrors the sibling screen/component tests).
+jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
+
 const child = <View accessibilityLabel="dialog-child" />;
 
 // Run the fade-in rAF synchronously so `entered` settles inside the render's

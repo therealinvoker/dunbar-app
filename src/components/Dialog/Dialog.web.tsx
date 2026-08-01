@@ -1,7 +1,39 @@
 import { type CSSProperties, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 
+import { useColors } from '@/hooks/use-theme';
+
+import { DialogContext } from './context';
 import type { DialogProps } from './types';
+
+/**
+ * Themed, thin scrollbar for the fullHeight dialog's scrollable body — the same
+ * treatment the Circles board uses for its desktop scroll regions (`.dbc-scroll`).
+ * Scoped to `.dbc-dialog-body` (the portaled card) and its descendants so it never
+ * touches the rest of the page. `!important` is required because the form's inner
+ * React Native `ScrollView` renders with `showsVerticalScrollIndicator={false}`
+ * (right for the native bottom sheet), which otherwise hides the bar on web too.
+ * Built from theme tokens (no magic hex); the bar only appears when content
+ * actually overflows.
+ */
+function dialogScrollbarCss(borderStrong: string, muted: string): string {
+  return `
+.dbc-dialog-body, .dbc-dialog-body * {
+  scrollbar-width: thin !important;
+  scrollbar-color: ${borderStrong} transparent !important;
+}
+.dbc-dialog-body *::-webkit-scrollbar { width: 10px !important; height: 10px !important; display: block !important; }
+.dbc-dialog-body *::-webkit-scrollbar-track { background: transparent !important; }
+.dbc-dialog-body *::-webkit-scrollbar-thumb {
+  background: ${borderStrong} !important;
+  border-radius: 8px !important;
+  border: 2px solid transparent !important;
+  background-clip: padding-box !important;
+}
+.dbc-dialog-body *::-webkit-scrollbar-thumb:hover { background: ${muted} !important; }
+.dbc-dialog-body *::-webkit-scrollbar-corner { background: transparent !important; }
+`;
+}
 
 /**
  * Web-only dialog: centers its children over a dimmed scrim. Dismissed by
@@ -13,6 +45,7 @@ import type { DialogProps } from './types';
  * it the card sizes to its content (compact confirmations / inputs).
  */
 export function Dialog({ visible, onClose, children, label, fullHeight = false }: DialogProps) {
+  const c = useColors();
   // Drives the fade-in: mount transparent, then animate to 1 on the next frame.
   const [entered, setEntered] = useState(false);
 
@@ -52,9 +85,12 @@ export function Dialog({ visible, onClose, children, label, fullHeight = false }
 
   const cardWrapStyle: CSSProperties = fullHeight
     ? {
-        // A definite-height card so an inner `flex: 1` Screen fills & scrolls.
+        // A definite-height card (capped to the viewport) so an inner `flex: 1`
+        // Screen fills & scrolls. It stays a definite `height` — not `max-height`
+        // — because RN-Web flex children default to `min-height: 0` and would
+        // collapse an auto-height card's body to zero.
         width: 'min(94vw, 520px)',
-        height: 'min(88vh, 760px)',
+        height: 'min(85vh, 760px)',
         display: 'flex',
         flexDirection: 'column',
         borderRadius: 16,
@@ -73,13 +109,18 @@ export function Dialog({ visible, onClose, children, label, fullHeight = false }
 
   const overlay = (
     <div aria-hidden onMouseDown={onClose} style={scrimStyle}>
+      {/* Themed thin scrollbar for the fullHeight card's scrollable body. */}
+      {fullHeight ? <style>{dialogScrollbarCss(c.borderStrong, c.muted)}</style> : null}
       <div
         role="dialog"
         aria-modal
         aria-label={label}
+        className={fullHeight ? 'dbc-dialog-body' : undefined}
         onMouseDown={(event) => event.stopPropagation()}
         style={cardWrapStyle}>
-        {children}
+        {/* Signal to descendant Screens that they're inside a centered dialog (not
+            behind the nav rail) so they skip the desktop rail inset. */}
+        <DialogContext.Provider value>{children}</DialogContext.Provider>
       </div>
     </div>
   );
