@@ -361,3 +361,68 @@ describe('Where ▸ place search geocode + pan', () => {
     expect(textContent(tree)).toContain('No places found');
   });
 });
+
+// The debounce (ms) the screen waits before auto-flying a typed no-local-match query. Mirrors
+// SEARCH_AUTOFLY_DEBOUNCE_MS in where.tsx (not exported); kept in sync here.
+const AUTOFLY_DEBOUNCE_MS = 600;
+const CALGARY = { lat: 51.0453, lng: -114.0581 };
+
+describe('Where ▸ debounced auto-fly on a typed place (no submit)', () => {
+  afterEach(() => {
+    mockMeetups = [];
+    mockPlaceCoords = [];
+    mockAddedLocations = [];
+    mockGeocodeQuery.mockReset();
+    mockWhereMap.props = null;
+    mockWhereMap.renderCount = 0;
+    jest.useRealTimers();
+  });
+
+  it('should recenter the map after the debounce when a typed query has no local match', async () => {
+    jest.useFakeTimers();
+    mockMeetups = [makeMeetup()]; // a Portland meet-up, unrelated to Calgary
+    mockGeocodeQuery.mockResolvedValue(CALGARY);
+
+    const tree = render();
+    const input = tree.root.findByType(TextInput);
+
+    act(() => {
+      input.props.onChangeText('Calgary'); // type only — never submit
+    });
+
+    // Nothing geocodes until the debounce elapses (intermediate keystrokes are skipped).
+    expect(mockGeocodeQuery).not.toHaveBeenCalled();
+
+    await act(async () => {
+      jest.advanceTimersByTime(AUTOFLY_DEBOUNCE_MS);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const props = mockWhereMap.props;
+
+    expect(mockGeocodeQuery).toHaveBeenCalledWith('Calgary');
+    expect(props?.followMarker).toMatchObject(CALGARY);
+  });
+
+  it('should NOT auto-fly while a typed query still matches local meet-ups by text', async () => {
+    jest.useFakeTimers();
+    mockMeetups = [makeMeetup()]; // person "Alice Example" matches the text filter
+    mockGeocodeQuery.mockResolvedValue(CALGARY);
+
+    const tree = render();
+    const input = tree.root.findByType(TextInput);
+
+    act(() => {
+      input.props.onChangeText('Alice');
+    });
+
+    await act(async () => {
+      jest.advanceTimersByTime(AUTOFLY_DEBOUNCE_MS);
+      await Promise.resolve();
+    });
+
+    // A text match keeps the timeline; the map is never geocoded on keystrokes.
+    expect(mockGeocodeQuery).not.toHaveBeenCalled();
+  });
+});

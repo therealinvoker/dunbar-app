@@ -92,6 +92,13 @@ const SELECTED_PLACE_ZOOM = 15;
  * that isn't one of the existing meet-up pins — closer than a country, wide
  * enough to frame a town/neighborhood the user searched. */
 const SEARCHED_PLACE_ZOOM = 11;
+/**
+ * Debounce (ms) before a live query with NO local text/place matches is
+ * forward-geocoded and flown to. This is what makes typing "calgary" recenter
+ * the map WITHOUT pressing Enter — long enough to skip intermediate keystrokes
+ * ("c", "ca", …) but short enough to feel immediate once typing settles.
+ */
+const SEARCH_AUTOFLY_DEBOUNCE_MS = 600;
 /** Horizontal inset so edge nodes and the thumb never clip the track bounds. */
 const TRACK_INSET = 18;
 /** Meet-up card stays above the slider; scroll when content overflows. One row
@@ -223,7 +230,8 @@ export default function Where() {
   // result of a newer submit (last-write-wins by submit order).
   const searchSeq = useRef(0);
 
-  // On submit, forward-geocode the query and decide the interaction by priority:
+  // Forward-geocode `q` and decide the interaction by priority (shared by the
+  // Enter submit AND the debounced auto-fly effect below):
   //   1. Geocodes to a place WITH associated activity → LOCATION results: list the
   //      meet-ups at/near that coord (+ text matches) and the people involved, and
   //      pan the map there. This is the "show everything tied to this place" path.
@@ -233,50 +241,76 @@ export default function Where() {
   //      the red searched pin ("no meet-ups here yet").
   //   4. Doesn't geocode but matches meet-ups by text → text-filter timeline.
   //   5. Neither → "no places found".
+  const runPlaceSearch = useCallback(
+    async (q: string): Promise<void> => {
+      if (!q) {
+        clearSearchResults();
+        return;
+      }
+      searchSeq.current += 1;
+      const seq = searchSeq.current;
+      const coord = await geocodeQuery(q);
+      // Drop a stale result if a newer query superseded this one while in flight.
+      if (seq !== searchSeq.current) return;
+
+      const textMatches = filterMeetups(allMeetups, q).length > 0;
+
+      if (coord) {
+        const results = locationSearchResults({
+          query: q,
+          coord,
+          meetups: allMeetups,
+          placeCoords,
+          people: addedLocations,
+        });
+        if (results.meetups.length > 0 || results.people.length > 0) {
+          resetToSearchedPlace({ location: q, lat: coord.lat, lng: coord.lng });
+          setLocationResults(results);
+          setSearchNotFound(false);
+          return;
+        }
+        // A valid place with nothing tied to it: only take over the view when the
+        // text doesn't otherwise match (so a person/date search still filters).
+        if (!textMatches) {
+          resetToSearchedPlace({ location: q, lat: coord.lat, lng: coord.lng });
+          setLocationResults(null);
+          setSearchNotFound(false);
+          return;
+        }
+      }
+
+      // No usable place (or a place with no activity but a text match): fall back
+      // to the text-filter timeline, or "no places found" when nothing matches.
+      clearSearchResults();
+      if (!coord && !textMatches) setSearchNotFound(true);
+    },
+    [allMeetups, placeCoords, addedLocations, clearSearchResults, resetToSearchedPlace],
+  );
+
+  // Enter / "search" key: dismiss the keyboard and resolve the query immediately.
   const handleSearchSubmit = useCallback(async (): Promise<void> => {
     Keyboard.dismiss();
+    await runPlaceSearch(searchQuery.trim());
+  }, [runPlaceSearch, searchQuery]);
+
+  // AUTO-FLY: recenter the map on a typed place WITHOUT requiring Enter. When the
+  // live query has NO local text/place matches (`n === 0`) and hasn't already
+  // resolved this query, DEBOUNCE a forward-geocode-and-fly through the SAME
+  // `runPlaceSearch` path — so typing "calgary" flies the map even if the user
+  // never submits. We only do this for the no-local-match case: when the query
+  // DOES match meet-ups (person/date/place-with-activity) the text-filter timeline
+  // already answers, so we don't geocode on every keystroke or disturb those.
+  // `runPlaceSearch`'s `searchSeq` token guards against out-of-order resolves, and
+  // the guard below prevents re-geocoding once a marker / results / not-found has
+  // been set for the current query (those are cleared on the next keystroke).
+  useEffect(() => {
     const q = searchQuery.trim();
-    if (!q) {
-      clearSearchResults();
-      return;
-    }
-    searchSeq.current += 1;
-    const seq = searchSeq.current;
-    const coord = await geocodeQuery(q);
-    // Drop a stale result if a newer query was submitted while this was in flight.
-    if (seq !== searchSeq.current) return;
-
-    const textMatches = filterMeetups(allMeetups, q).length > 0;
-
-    if (coord) {
-      const results = locationSearchResults({
-        query: q,
-        coord,
-        meetups: allMeetups,
-        placeCoords,
-        people: addedLocations,
-      });
-      if (results.meetups.length > 0 || results.people.length > 0) {
-        resetToSearchedPlace({ location: q, lat: coord.lat, lng: coord.lng });
-        setLocationResults(results);
-        setSearchNotFound(false);
-        return;
-      }
-      // A valid place with nothing tied to it: only take over the view when the
-      // text doesn't otherwise match (so a person/date search still filters).
-      if (!textMatches) {
-        resetToSearchedPlace({ location: q, lat: coord.lat, lng: coord.lng });
-        setLocationResults(null);
-        setSearchNotFound(false);
-        return;
-      }
-    }
-
-    // No usable place (or a place with no activity but a text match): fall back to
-    // the text-filter timeline, or show "no places found" when nothing matches.
-    clearSearchResults();
-    if (!coord && !textMatches) setSearchNotFound(true);
-  }, [searchQuery, allMeetups, placeCoords, addedLocations, clearSearchResults, resetToSearchedPlace]);
+    if (!q || n > 0 || searchMarker || locationResults || searchNotFound) return;
+    const timer = setTimeout(() => {
+      void runPlaceSearch(q);
+    }, SEARCH_AUTOFLY_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [searchQuery, n, searchMarker, locationResults, searchNotFound, runPlaceSearch]);
 
   const places = useMemo(() => locatedPlaces(meetups), [meetups]);
   const markers = useMemo(() => buildPlaceMarkers(places, placeCoords), [places, placeCoords]);

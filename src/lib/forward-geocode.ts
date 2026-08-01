@@ -28,6 +28,8 @@
  * so the caller degrades to "no places found" rather than throwing.
  */
 
+import { isDesktopShell } from '@/lib/desktop-shell';
+
 import { isUsableCoord, type LatLngBounds } from './place-markers';
 
 /** Nominatim's no-key, CORS-enabled forward geocoder. */
@@ -81,17 +83,93 @@ export function parseForwardGeocode(payload: unknown): ForwardGeocode | null {
 }
 
 /**
+ * The desktop shell's main-process forward-geocode bridge (installed by
+ * dunbar-desktop/preload-app.js). It returns an already-parsed `{ lat, lng, bounds }`
+ * (or null) so we don't re-run the Nominatim-array `parseForwardGeocode` on it —
+ * we just validate the shape defensively below since it crosses the IPC boundary.
+ */
+type ForwardGeocodeBridge = (
+  query: string,
+) => Promise<{ lat?: unknown; lng?: unknown; bounds?: unknown } | null | undefined>;
+
+/**
+ * The desktop bridge when running inside the Electron shell (and it's actually
+ * installed), or undefined off-desktop / in a plain browser — where we fall back
+ * to the browser `fetch` path below.
+ */
+function desktopForwardGeocodeBridge(): ForwardGeocodeBridge | undefined {
+  if (!isDesktopShell() || typeof window === 'undefined') return undefined;
+  const fn = (window as unknown as { __dunbarForwardGeocode?: ForwardGeocodeBridge })
+    .__dunbarForwardGeocode;
+  return typeof fn === 'function' ? fn : undefined;
+}
+
+/** Validate the desktop bridge's `bounds` object, or null when it's missing/malformed. */
+function normalizeBridgeBounds(value: unknown): LatLngBounds | null {
+  if (!value || typeof value !== 'object') return null;
+  const b = value as Record<string, unknown>;
+  const south = toNumber(b.south);
+  const north = toNumber(b.north);
+  const west = toNumber(b.west);
+  const east = toNumber(b.east);
+  if (south === null || north === null || west === null || east === null) return null;
+  return { south, north, west, east };
+}
+
+/** Validate the desktop bridge's already-parsed `{ lat, lng, bounds }`, or null. */
+function normalizeBridgeResult(raw: unknown): ForwardGeocode | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as { lat?: unknown; lng?: unknown; bounds?: unknown };
+  const lat = toNumber(r.lat);
+  const lng = toNumber(r.lng);
+  if (lat === null || lng === null || !isUsableCoord(lat, lng)) return null;
+  return { lat, lng, bounds: normalizeBridgeBounds(r.bounds) };
+}
+
+/**
  * Forward-geocode a free-text query to a {@link ForwardGeocode}, or null when it
- * can't be resolved (empty query / no `fetch` / offline / non-200 / no match).
+ * can't be resolved (empty query / no transport / offline / non-200 / no match).
  * In-memory cached per normalized query (see the module header). Never throws.
+ *
+ * On the desktop shell it prefers the main-process bridge (compliant User-Agent +
+ * system CA set — see dunbar-desktop/lib/forwardGeocode.js), which avoids the
+ * webview's Nominatim throttling / CORS / TLS-proxy failures. Everywhere else it
+ * uses the browser `fetch` path.
  */
 export async function forwardGeocode(query: string): Promise<ForwardGeocode | null> {
-  if (typeof fetch === 'undefined') return null;
   const q = query.trim();
   if (!q) return null;
   const key = q.toLowerCase();
   const cached = cache.get(key);
   if (cached !== undefined) return cached;
+  const bridge = desktopForwardGeocodeBridge();
+  return bridge ? forwardGeocodeViaBridge(bridge, q, key) : forwardGeocodeViaFetch(q, key);
+}
+
+/**
+ * Desktop path: resolve via the main-process bridge. Only a POSITIVE result is
+ * cached — the bridge collapses "no match" and transient failures both to null, so
+ * caching null would stick on a failure; leaving it uncached lets a later search
+ * retry. Never throws.
+ */
+async function forwardGeocodeViaBridge(
+  bridge: ForwardGeocodeBridge,
+  q: string,
+  key: string,
+): Promise<ForwardGeocode | null> {
+  try {
+    const parsed = normalizeBridgeResult(await bridge(q));
+    if (parsed) cache.set(key, parsed);
+    return parsed;
+  } catch {
+    // The bridge is defensive and shouldn't reject, but never let it throw here.
+    return null;
+  }
+}
+
+/** Browser path: `fetch` Nominatim directly (native / standalone web). Never throws. */
+async function forwardGeocodeViaFetch(q: string, key: string): Promise<ForwardGeocode | null> {
+  if (typeof fetch === 'undefined') return null;
   try {
     const url = `${ENDPOINT}?format=json&limit=1&addressdetails=0&q=${encodeURIComponent(q)}`;
     const response = await fetch(url, { headers: { Accept: 'application/json' } });
