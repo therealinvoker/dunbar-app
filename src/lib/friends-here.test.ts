@@ -131,6 +131,36 @@ describe('friendsHere', () => {
     expect(result.map((p) => p.id)).toEqual(['downtown', 'suburb']);
   });
 
+  it('should text-match a coordless friend on the specific city names it is given', () => {
+    // With no coordinates to bounds-check, a coordless friend matches when a tag
+    // equals ANY specific focused name the caller supplies (city + heuristic + raw).
+    const people = [person('city'), person('other')];
+    const locationTagsByPersonId = tagMap({ city: ['Vancouver'], other: ['Toronto'] });
+
+    const result = friendsHere({
+      // Caller passes SPECIFIC names only (never the broad region/province).
+      focusedNames: ['Vancouver'],
+      people,
+      locationTagsByPersonId,
+    });
+
+    expect(result.map((p) => p.id)).toEqual(['city']);
+  });
+
+  it('should fall back to the single focusedName when focusedNames is empty', () => {
+    const people = [person('a')];
+    const locationTagsByPersonId = tagMap({ a: ['Vancouver'] });
+
+    const result = friendsHere({
+      focusedNames: [],
+      focusedName: 'Vancouver',
+      people,
+      locationTagsByPersonId,
+    });
+
+    expect(result.map((p) => p.id)).toEqual(['a']);
+  });
+
   it('should keep the exact-tag FAST PATH working with no coordinate at all', () => {
     // No focusedCoord / homeCoordsByKey — an exact tag still matches (LinkedIn
     // enrichment wrote the clean city string; nothing has been geocoded yet).
@@ -197,6 +227,213 @@ describe('friendsHere', () => {
     });
 
     expect(result.map((p) => p.id)).toEqual(['addr']);
+  });
+
+  it('should include homes inside the viewport bounds and exclude those outside', () => {
+    // A Metro-Vancouver viewport frames Vancouver + Burnaby but not Seattle.
+    const bounds = { west: -123.4, south: 49.1, east: -122.8, north: 49.4 };
+    const people = [person('downtown'), person('suburb'), person('faraway')];
+    const locationTagsByPersonId = tagMap({
+      downtown: ['Vancouver'],
+      suburb: ['Burnaby'],
+      faraway: ['Seattle'],
+    });
+    const homeCoordsByKey = coordMap({
+      vancouver: VANCOUVER,
+      burnaby: BURNABY,
+      seattle: SEATTLE,
+    });
+
+    const result = friendsHere({
+      focusedNames: ['Vancouver'],
+      people,
+      locationTagsByPersonId,
+      bounds,
+      homeCoordsByKey,
+    });
+
+    expect(result.map((p) => p.id)).toEqual(['downtown', 'suburb']);
+  });
+
+  it('should match by viewport bounds even with NO focused name (viewport-only)', () => {
+    const bounds = { west: -123.4, south: 49.1, east: -122.8, north: 49.4 };
+    const people = [person('in'), person('out')];
+    const locationTagsByPersonId = tagMap({ in: ['Burnaby'], out: ['Seattle'] });
+    const homeCoordsByKey = coordMap({ burnaby: BURNABY, seattle: SEATTLE });
+
+    const result = friendsHere({
+      focusedNames: [],
+      people,
+      locationTagsByPersonId,
+      bounds,
+      homeCoordsByKey,
+    });
+
+    expect(result.map((p) => p.id)).toEqual(['in']);
+  });
+
+  it('should prefer bounds over radius: a home outside bounds is excluded even if within 40km', () => {
+    // Burnaby is ~12 km from Vancouver (inside the radius) but this tight downtown
+    // viewport excludes it — bounds, when present, REPLACE the radius matcher.
+    const tightBounds = { west: -123.2, south: 49.26, east: -123.05, north: 49.31 };
+    const people = [person('downtown'), person('suburb')];
+    const locationTagsByPersonId = tagMap({ downtown: ['Vancouver'], suburb: ['Burnaby'] });
+    const homeCoordsByKey = coordMap({ vancouver: VANCOUVER, burnaby: BURNABY });
+
+    const result = friendsHere({
+      focusedNames: [],
+      people,
+      locationTagsByPersonId,
+      focusedCoord: VANCOUVER,
+      bounds: tightBounds,
+      homeCoordsByKey,
+    });
+
+    expect(result.map((p) => p.id)).toEqual(['downtown']);
+  });
+
+  it('should EXCLUDE a friend whose home coordinate is outside the viewport even when tagged the city or province', () => {
+    // The exact regression: a Whistler viewport that does NOT include Vancouver. A
+    // friend tagged "Vancouver" AND "British Columbia" whose home RESOLVES to a
+    // Vancouver coordinate (~100 km outside the bounds) must NOT show — the
+    // coordinate is authoritative, so no name/tag match can re-include them.
+    const WHISTLER_BOUNDS = { west: -123.2, south: 50.05, east: -122.8, north: 50.2 };
+    const people = [person('vanFriend')];
+    const locationTagsByPersonId = tagMap({ vanFriend: ['Vancouver', 'British Columbia'] });
+    const homeCoordsByKey = coordMap({ vancouver: VANCOUVER, 'british columbia': VANCOUVER });
+
+    const result = friendsHere({
+      focusedNames: ['Whistler', 'Vancouver', 'British Columbia'],
+      people,
+      locationTagsByPersonId,
+      bounds: WHISTLER_BOUNDS,
+      homeCoordsByKey,
+    });
+
+    expect(result).toEqual([]);
+  });
+
+  it('should INCLUDE a friend whose home coordinate is inside the viewport', () => {
+    const WHISTLER = { lat: 50.1163, lng: -122.9574 };
+    const WHISTLER_BOUNDS = { west: -123.2, south: 50.05, east: -122.8, north: 50.2 };
+    const people = [person('whisFriend')];
+    const locationTagsByPersonId = tagMap({ whisFriend: ['Whistler'] });
+    const homeCoordsByKey = coordMap({ whistler: WHISTLER });
+
+    const result = friendsHere({
+      focusedNames: ['Whistler'],
+      people,
+      locationTagsByPersonId,
+      bounds: WHISTLER_BOUNDS,
+      homeCoordsByKey,
+    });
+
+    expect(result.map((p) => p.id)).toEqual(['whisFriend']);
+  });
+
+  it('should text-match a COORDLESS friend on the specific city only, not the province/region', () => {
+    // No coordinates → the coordless fallback applies. The friend tagged the exact
+    // focused city matches; the friend tagged only the province does NOT (the
+    // caller passes specific names only).
+    const WHISTLER_BOUNDS = { west: -123.2, south: 50.05, east: -122.8, north: 50.2 };
+    const people = [person('cityTagged'), person('provinceTagged')];
+    const locationTagsByPersonId = tagMap({
+      cityTagged: ['Whistler'],
+      provinceTagged: ['British Columbia'],
+    });
+
+    const result = friendsHere({
+      focusedNames: ['Whistler'],
+      people,
+      locationTagsByPersonId,
+      bounds: WHISTLER_BOUNDS,
+    });
+
+    expect(result.map((p) => p.id)).toEqual(['cityTagged']);
+  });
+
+  it('should still honor the exact-tag fast path alongside bounds (uncached home)', () => {
+    // A friend tagged with the focused city matches by name even though their home
+    // coordinate isn't cached and can't be bounds-tested.
+    const bounds = { west: -123.4, south: 49.1, east: -122.8, north: 49.4 };
+    const people = [person('tagged'), person('other')];
+    const locationTagsByPersonId = tagMap({ tagged: ['Vancouver'], other: ['Toronto'] });
+
+    const result = friendsHere({
+      focusedNames: ['Vancouver'],
+      people,
+      locationTagsByPersonId,
+      bounds,
+    });
+
+    expect(result.map((p) => p.id)).toEqual(['tagged']);
+  });
+
+  it('should return coord friends from EVERY municipality inside the bounds, not just the center', () => {
+    // The reported bug: a metro viewport spanning Vancouver, Burnaby, North & West
+    // Vancouver named itself after the center only and (for coord friends) the
+    // bounds are authoritative, so friends in ALL four municipalities must return.
+    const NORTH_VAN = { lat: 49.32, lng: -123.07 };
+    const WEST_VAN = { lat: 49.33, lng: -123.16 };
+    const METRO_BOUNDS = { west: -123.3, south: 49.2, east: -122.9, north: 49.4 };
+    const people = [
+      person('van'),
+      person('burnaby'),
+      person('northVan'),
+      person('westVan'),
+      person('seattle'),
+    ];
+    const locationTagsByPersonId = tagMap({
+      van: ['Vancouver'],
+      burnaby: ['Burnaby'],
+      northVan: ['North Vancouver'],
+      westVan: ['West Vancouver'],
+      seattle: ['Seattle'],
+    });
+    const homeCoordsByKey = coordMap({
+      vancouver: VANCOUVER,
+      burnaby: BURNABY,
+      'north vancouver': NORTH_VAN,
+      'west vancouver': WEST_VAN,
+      seattle: SEATTLE,
+    });
+
+    const result = friendsHere({
+      // Even naming ONLY the center municipality, the bounds gather every city's
+      // coord friends; Seattle (outside the bounds) is excluded.
+      focusedNames: ['North Vancouver'],
+      people,
+      locationTagsByPersonId,
+      bounds: METRO_BOUNDS,
+      homeCoordsByKey,
+    });
+
+    expect(result.map((p) => p.id)).toEqual(['van', 'burnaby', 'northVan', 'westVan']);
+  });
+
+  it('should include a COORDLESS friend whose city matches a NON-center in-view municipality', () => {
+    // A coordless friend (no cached home coord) tagged with a municipality that is
+    // in view but is NOT the viewport center must still show — the caller now
+    // passes every in-view municipality as a focused name, so the coordless
+    // fallback is no longer gated to the single center city.
+    const METRO_BOUNDS = { west: -123.3, south: 49.2, east: -122.9, north: 49.4 };
+    const people = [person('centerCoordless'), person('burnabyCoordless'), person('torontoCoordless')];
+    const locationTagsByPersonId = tagMap({
+      centerCoordless: ['North Vancouver'],
+      burnabyCoordless: ['Burnaby'],
+      torontoCoordless: ['Toronto'],
+    });
+
+    const result = friendsHere({
+      // Center is North Vancouver, but Burnaby is also in view.
+      focusedNames: ['North Vancouver', 'Vancouver', 'Burnaby', 'West Vancouver'],
+      people,
+      locationTagsByPersonId,
+      bounds: METRO_BOUNDS,
+    });
+
+    // Both in-view municipalities match; the out-of-area Toronto friend does not.
+    expect(result.map((p) => p.id)).toEqual(['centerCoordless', 'burnabyCoordless']);
   });
 });
 

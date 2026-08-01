@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS people (
   created_at INTEGER NOT NULL,
   entered_new_at INTEGER,
   info_updated_at INTEGER,
+  linkedin_url TEXT,
   added_lat REAL,
   added_lng REAL,
   demoted_last_contact_at INTEGER,

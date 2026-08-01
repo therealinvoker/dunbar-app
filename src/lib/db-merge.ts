@@ -326,6 +326,8 @@ function mergeGroupFields(
     out.email = mergeScalar(out, row, 'email');
     out.phone = mergeScalar(out, row, 'phone');
     out.mailingAddress = mergeScalar(out, row, 'mailingAddress');
+    // LinkedIn URL: same fill-empty / fresher-wins rule as email/phone/address (never clobbers a set value).
+    out.linkedinUrl = mergeScalar(out, row, 'linkedinUrl');
 
     // Birthday: prefer whichever side actually has month+day; if both differ, keep the fresher.
     const outHasBday = out.birthdayMonth != null && out.birthdayDay != null;
@@ -372,7 +374,7 @@ function mergeGroupFields(
 function mergeScalar(
   out: PersonRow,
   row: PersonRow,
-  field: 'photoUri' | 'photoThumb' | 'email' | 'phone' | 'mailingAddress',
+  field: 'photoUri' | 'photoThumb' | 'email' | 'phone' | 'mailingAddress' | 'linkedinUrl',
 ): string | null {
   const a = out[field];
   const b = row[field];

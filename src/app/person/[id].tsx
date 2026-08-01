@@ -53,6 +53,7 @@ import { useAssistant } from '@/hooks/use-assistant';
 import {
   useContactPoints,
   useInfoRequestsForPerson,
+  useLinkedinSummary,
   usePeople,
   usePersonStatus,
   useRelationships,
@@ -146,6 +147,9 @@ export default function PersonDetail() {
   // Free-form tags (skills/experience/job title/company/interests) — added manually here or
   // populated by the LinkedIn desktop import. Rendered as removable chips + an add affordance.
   const tags = useTags(id);
+  // LinkedIn surface: profile URL (from the person row) + a message-touchpoint summary, feeding the
+  // Conversations LinkedIn row. Reactive to LinkedIn-import writes/syncs.
+  const linkedinSummary = useLinkedinSummary(id);
   // The full people list backs the "link an existing person" search in the add flow.
   const people = usePeople();
   const { reachOut, reachOutCompose, dialog, textChannel, changeTextChannel } = useReachOut(
@@ -803,6 +807,11 @@ export default function PersonDetail() {
         personName={displayName(person.name)}
         handle={person.phone ?? person.email ?? undefined}
         focus={conversationFocus}
+        linkedin={{
+          url: person.linkedinUrl,
+          messageCount: linkedinSummary.messageCount,
+          lastAt: linkedinSummary.lastAt,
+        }}
       />
 
       <View style={styles.actions}>

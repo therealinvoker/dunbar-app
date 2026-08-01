@@ -145,6 +145,8 @@ export type Person = {
   preferredTextChannel?: 'messages' | 'whatsapp';
   /** postal/mailing address, when known (net-new, editable on the detail view) */
   mailingAddress?: string;
+  /** normalized LinkedIn profile URL (e.g. `linkedin.com/in/<slug>`), when known — filled from the LinkedIn import */
+  linkedinUrl?: string;
   /** birthday, when known (month 1-12, day 1-31, year optional) — surfaced + editable on the detail view */
   birthday?: BirthdayValue;
   touchpoints: Touchpoint[];

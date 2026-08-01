@@ -211,27 +211,19 @@ export function useReachOut(
   // to add it and resume the same mode once saved.
   const reach = (channel: ReachChannel, mode: ReachMode) => {
     if (!person) return;
-    // Prefer the canonical primary email, but fall back to a contact-point
-    // email so an email reach-out (and the text→Messages path below) works even
-    // when the address only lives in `contact_points`.
+    // Prefer the canonical primary email, but fall back to a contact-point email
+    // so an email reach-out (and the text→Messages OPTION below) works even when
+    // the address only lives in `contact_points`.
     const email = person.email ?? fallbackEmail;
     const existing = channel === 'email' ? email : person.phone;
     if (existing) {
       void openAndLog(channel, existing, mode);
       return;
     }
-    // Text for a phone-less friend with a known email (primary OR a
-    // `contact_points` extra — e.g. a social/Messenger import that carries no
-    // number) opens the MESSAGES conversation via `imessage:<email>`, reusing the
-    // conversation-row deep link (iMessage addresses an email identity). Text and
-    // Email are cleanly separated now — Text → Messages, Email → the email
-    // picker — so a "Text" tap no longer falls back to email. This holds for both
-    // modes: with no phone there's no SMS to compose in the in-app sheet, so a
-    // long-press opens the same Messages conversation.
-    if (channel === 'text' && email) {
-      void openTextViaImessage(email);
-      return;
-    }
+    // Missing the needed detail: open the add-detail prompt. For a phone-less
+    // friend who DOES have an email, that prompt additionally offers "Try email
+    // in Messages" (imessage:<email>) as an alternative to adding a number — the
+    // user chooses. Wired up where the dialog is rendered (see `promptEmail`).
     setPrompt({ channel, mode });
   };
 
@@ -250,6 +242,19 @@ export function useReachOut(
 
   const promptIsEmail = prompt?.channel === 'email';
   const promptWhat = promptIsEmail ? 'email address' : 'phone number';
+
+  // For a phone-less friend who has an email (primary OR a `contact_points`
+  // extra), the "Add phone number" prompt also offers to text that email through
+  // Messages via `imessage:<email>` — an alternative to entering a number. Only a
+  // TEXT prompt with a known email qualifies (email prompts already collect the
+  // email; a phone-less/email-less friend keeps add-phone-only).
+  const promptEmail = person?.email ?? fallbackEmail;
+  const canTryEmailInMessages = prompt?.channel === 'text' && !!promptEmail;
+  const tryEmailInMessages = () => {
+    if (!promptEmail) return;
+    setPrompt(null);
+    void openTextViaImessage(promptEmail);
+  };
 
   // "Request" hands off to the Assistant to ask the friend for the exact field
   // that's missing (email vs phone) instead of typing it in ourselves. This
@@ -272,6 +277,8 @@ export function useReachOut(
         keyboardType={promptIsEmail ? 'email-address' : 'phone-pad'}
         secondaryLabel="Request"
         onSecondary={requestMissingField}
+        tertiaryLabel={canTryEmailInMessages ? 'Try email in Messages' : undefined}
+        onTertiary={canTryEmailInMessages ? tryEmailInMessages : undefined}
         onCancel={() => setPrompt(null)}
         onSubmit={savePromptValue}
       />

@@ -8,6 +8,7 @@ import {
   getPerson,
   setBirthday,
   setContactDetail,
+  setLinkedinUrl,
   setMailingAddress,
   setNote,
 } from '@/data/repository';
@@ -44,6 +45,7 @@ const repo: WriteRepo = {
   createManualPerson,
   setContactDetail,
   setMailingAddress,
+  setLinkedinUrl,
   setBirthday,
   setNote,
   // The repository returns the newly-added row (or null when the identical relationship was already

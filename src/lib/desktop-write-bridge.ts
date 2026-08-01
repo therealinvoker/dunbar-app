@@ -1,3 +1,5 @@
+import { normalizeLinkedinUrl } from '@/lib/linkedin';
+
 import type { BirthdayValue } from '@/data/types';
 
 /**
@@ -29,6 +31,8 @@ export type CreateFriendInput = {
   phone?: string;
   email?: string;
   mailingAddress?: string;
+  /** normalized LinkedIn profile URL from the importer (fill-empty; `create` always applies it) */
+  linkedinUrl?: string;
   birthday?: BirthdayInput;
   note?: string;
   circle?: string;
@@ -45,6 +49,8 @@ export type UpdateFriendInput = {
   phone?: string;
   email?: string;
   mailingAddress?: string;
+  /** normalized LinkedIn profile URL from the importer (fill-empty unless `overwrite:true`) */
+  linkedinUrl?: string;
   birthday?: BirthdayInput;
   note?: string;
   /** When true, overwrite fields that already have a non-empty value (default: fill-empty-only). */
@@ -62,6 +68,7 @@ export type PersonFieldState = {
   phone?: string | null;
   email?: string | null;
   mailingAddress?: string | null;
+  linkedinUrl?: string | null;
   contactNote?: string | null;
   birthday?: BirthdayValue | null;
 };
@@ -89,6 +96,8 @@ export type WriteRepo = {
   }) => Promise<string | undefined>;
   setContactDetail: (id: string, field: 'phone' | 'email', value: string) => Promise<void>;
   setMailingAddress: (id: string, value: string) => Promise<void>;
+  /** Store the normalized LinkedIn profile URL (the fill-empty gate lives in `updateFriend`). */
+  setLinkedinUrl: (id: string, value: string) => Promise<void>;
   setBirthday: (id: string, value: BirthdayValue | null) => Promise<void>;
   setNote: (id: string, note: string) => Promise<void>;
   /**
@@ -110,7 +119,14 @@ export type WriteRepo = {
 };
 
 /** Fields the bridge can write, in a stable order used for summaries. */
-export type WritableField = 'phone' | 'email' | 'mailingAddress' | 'birthday' | 'note' | 'tags';
+export type WritableField =
+  | 'phone'
+  | 'email'
+  | 'mailingAddress'
+  | 'linkedinUrl'
+  | 'birthday'
+  | 'note'
+  | 'tags';
 
 export type FieldOutcome = {
   field: WritableField;
@@ -242,6 +258,12 @@ export async function createFriend(
     fields.push({ field: 'mailingAddress', status: 'applied' });
   }
 
+  const linkedinUrl = normalizeLinkedinUrl(input.linkedinUrl);
+  if (linkedinUrl) {
+    await repo.setLinkedinUrl(id, linkedinUrl);
+    fields.push({ field: 'linkedinUrl', status: 'applied' });
+  }
+
   if (input.birthday !== undefined) {
     const bday = normalizeBirthday(input.birthday);
     if (bday) {
@@ -307,6 +329,20 @@ export async function updateFriend(
     } else {
       await repo.setMailingAddress(id, mailingAddress);
       fields.push({ field: 'mailingAddress', status: 'applied' });
+    }
+  }
+
+  const linkedinUrl = normalizeLinkedinUrl(input.linkedinUrl);
+  if (linkedinUrl) {
+    if (!overwrite && !isEmptyValue(current.linkedinUrl)) {
+      fields.push({
+        field: 'linkedinUrl',
+        status: 'skipped',
+        reason: 'already set (pass overwrite:true to replace)',
+      });
+    } else {
+      await repo.setLinkedinUrl(id, linkedinUrl);
+      fields.push({ field: 'linkedinUrl', status: 'applied' });
     }
   }
 

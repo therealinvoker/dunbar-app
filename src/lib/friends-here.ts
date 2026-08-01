@@ -29,7 +29,7 @@
  * mailing-address within the radius. Each person is listed at most once.
  */
 
-import { normalizePlaceKey } from './place-markers';
+import { type LatLngBounds, normalizePlaceKey } from './place-markers';
 import { haversineMeters } from './where-location-search';
 
 /** The minimal shape the matcher needs from a person — the real `Person` satisfies it. */
@@ -100,39 +100,58 @@ function addressMatchesFocus(
     .some((component) => componentMatchesFocus(component, focusTokens));
 }
 
-/** A home string resolves to a coordinate within `radius` of the focus. */
-function coordWithinRadius(
-  homeKey: string,
-  focusedCoord: LatLng | null | undefined,
-  homeCoordsByKey: ReadonlyMap<string, LatLng> | undefined,
-  radius: number,
-): boolean {
-  if (!focusedCoord || !homeCoordsByKey || !homeKey) return false;
-  const home = homeCoordsByKey.get(homeKey);
-  if (!home) return false;
-  return haversineMeters(focusedCoord, home) <= radius;
+/** Longitude membership, tolerant of a viewport that crosses the antimeridian. */
+function lngInBounds(lng: number, west: number, east: number): boolean {
+  if (west <= east) return lng >= west && lng <= east;
+  // Wraps past ±180 (e.g. west=170, east=-170): inside if beyond either edge.
+  return lng >= west || lng <= east;
+}
+
+/** A coordinate lies inside the visible map `bounds`. */
+function pointInBounds(point: LatLng, bounds: LatLngBounds): boolean {
+  return (
+    point.lat >= bounds.south &&
+    point.lat <= bounds.north &&
+    lngInBounds(point.lng, bounds.west, bounds.east)
+  );
 }
 
 /**
- * The friends whose known home matches the focused place, ranked so the
- * higher-signal matches come first:
- *   1. an explicit `source:'location'` tag whose value EQUALS the focused place
- *      (normalized) OR whose value resolves to a coordinate within the radius, then
- *   2. a mailing-address fallback — a prefix-anchored component match OR the
- *      address resolving to a coordinate within the radius.
- * Input `people` order is preserved within each rank, and a person is listed at
- * most once (a tag match wins over an address match). Returns [] for a blank
- * focused name. Pure — no React, no IO (coordinates are passed IN, resolved by
- * the caller from the shared `place_coords` cache).
+ * The friends whose known home is in the focused AREA. The geographic area is
+ * AUTHORITATIVE and coordinate-based: the visible viewport `bounds` when present
+ * (so the rail reflects exactly what's on screen), else a radius around the
+ * focused pin (the pre-viewport first-frame fallback).
  *
- * The exact-tag equality is a FAST PATH: it needs no coordinate at all, so a
- * friend already tagged with the focused city (e.g. LinkedIn enrichment wrote
- * "Vancouver") matches even when nothing has been geocoded. Proximity is the
- * BROADENING path: it turns a focused street address into a whole-city match
- * whenever both the focus and the friend's home are present in the coord cache.
+ * MATCHING RULE (why a Vancouver friend never shows on a Whistler-focused rail):
+ *   1. If ANY of a person's home strings (a `source:'location'` tag OR their
+ *      mailing address) resolves to a cached coordinate, that COORDINATE is the
+ *      source of truth: the person matches iff a resolved coordinate is inside the
+ *      area. A name/tag/address TEXT match can NOT re-include someone whose known
+ *      home coordinate is outside the area.
+ *   2. Only a person we CANNOT geolocate (no cached coordinate for any home
+ *      string) falls back to a text match — and only against the SPECIFIC focused
+ *      city/locality names in `focusedNames`. Broad region/province/country names
+ *      must be excluded by the caller (they're for DISPLAY generosity, not
+ *      matching), so a coordless friend tagged only "British Columbia" never
+ *      matches a Whistler rail.
+ *
+ * Ranking: tag matches come before address-only matches; input `people` order is
+ * preserved within each rank and a person is listed at most once. Returns [] when
+ * there is neither a focused name nor a viewport. Pure — no React, no IO
+ * (coordinates are passed IN, resolved by the caller from `place_coords`).
  */
 export function friendsHere<P extends FriendsHerePerson>(args: {
-  focusedName: string | null | undefined;
+  /** A single focused place name (back-compat). Prefer `focusedNames` for generous matching. */
+  focusedName?: string | null | undefined;
+  /**
+   * The SPECIFIC focused city/locality names — used to text-match ONLY the friends
+   * we can't geolocate (no cached coordinate). The caller must pass specific
+   * municipality/locality names here and EXCLUDE broad region/province/country
+   * names (those are for display generosity, not matching), so a coordless friend
+   * tagged only "British Columbia" doesn't match a Whistler rail. Falls back to
+   * `focusedName` when omitted/empty.
+   */
+  focusedNames?: readonly (string | null | undefined)[];
   people: readonly P[];
   locationTagsByPersonId: ReadonlyMap<string, readonly string[]>;
   /** The focused pin's coordinate, when known — enables city-scale proximity matching. */
@@ -143,36 +162,83 @@ export function friendsHere<P extends FriendsHerePerson>(args: {
    * tag + address-component matching still apply).
    */
   homeCoordsByKey?: ReadonlyMap<string, LatLng>;
+  /**
+   * The visible map viewport. When provided it is the AUTHORITATIVE geographic
+   * filter: a person we can geolocate matches iff a resolved home coordinate is
+   * inside these bounds (zoom out → bounds grow → more friends; pan away from a
+   * city → its friends drop off). Falls back to `focusedCoord` + `radiusMeters`
+   * (the pre-viewport first frame) when omitted.
+   */
+  bounds?: LatLngBounds | null;
   /** Proximity radius in meters; defaults to {@link FRIENDS_HERE_RADIUS_M} (40 km). */
   radiusMeters?: number;
 }): P[] {
-  const focusedKey = normalizePlaceKey(args.focusedName);
-  if (!focusedKey) return [];
-  const focusTokens = tokens(focusedKey);
+  // Normalize every candidate name to a unique, non-blank key. `focusedNames` (the
+  // generous list) wins; `focusedName` is the single-name back-compat fallback.
+  const rawNames =
+    args.focusedNames && args.focusedNames.length > 0 ? args.focusedNames : [args.focusedName];
+  const focusedKeys: string[] = [];
+  const seenKeys = new Set<string>();
+  for (const name of rawNames) {
+    const key = normalizePlaceKey(name);
+    if (!key || seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    focusedKeys.push(key);
+  }
+  const { bounds, focusedCoord, homeCoordsByKey } = args;
+  // Nothing to match against — neither a specific name nor a viewport.
+  if (focusedKeys.length === 0 && !bounds) return [];
+  const focusTokensList = focusedKeys.map(tokens);
   const radius = args.radiusMeters ?? FRIENDS_HERE_RADIUS_M;
-  const { focusedCoord, homeCoordsByKey } = args;
+
+  // Resolve a normalized home key to its cached coordinate (undefined when uncached).
+  const coordFor = (key: string): LatLng | undefined =>
+    key && homeCoordsByKey ? homeCoordsByKey.get(key) : undefined;
+
+  // Is a coordinate inside the focused AREA? Viewport bounds are authoritative when
+  // present; otherwise fall back to a radius around the focused pin (first frame).
+  const pointInArea = (point: LatLng): boolean =>
+    bounds
+      ? pointInBounds(point, bounds)
+      : !!focusedCoord && haversineMeters(focusedCoord, point) <= radius;
 
   const tagMatches: P[] = [];
   const addressMatches: P[] = [];
 
   for (const person of args.people) {
     const tagValues = args.locationTagsByPersonId.get(person.id) ?? [];
-    const hasTagMatch = tagValues.some((value) => {
+    const tagKeys: string[] = [];
+    for (const value of tagValues) {
       const key = normalizePlaceKey(value);
-      // Fast path: the tag already equals the focused place — no geocode needed.
-      if (key === focusedKey) return true;
-      // Broadening: the tagged city sits within the focused city's radius.
-      return coordWithinRadius(key, focusedCoord, homeCoordsByKey, radius);
-    });
-    if (hasTagMatch) {
+      if (key) tagKeys.push(key);
+    }
+    const addressKey = normalizePlaceKey(person.mailingAddress);
+
+    // If we can geolocate this person (any home string has a cached coordinate),
+    // the COORDINATE is authoritative: they match only when a resolved coordinate
+    // is inside the area — never via a name/address text match.
+    const tagCoords = tagKeys.map(coordFor).filter((c): c is LatLng => !!c);
+    const addressCoord = coordFor(addressKey);
+    const hasResolvableCoord = tagCoords.length > 0 || !!addressCoord;
+
+    if (hasResolvableCoord) {
+      if (tagCoords.some(pointInArea)) {
+        tagMatches.push(person);
+      } else if (addressCoord && pointInArea(addressCoord)) {
+        addressMatches.push(person);
+      }
+      // Resolvable but outside the area → excluded (the whole point of the fix).
+      continue;
+    }
+
+    // COORDLESS FALLBACK (can't be bounds-checked): text-match ONLY the specific
+    // focused city/locality names — broad region/province names are excluded by the
+    // caller, so this never pulls in a far-away friend on a province-level tag.
+    if (tagKeys.some((key) => focusedKeys.includes(key))) {
       tagMatches.push(person);
       continue;
     }
-    const addressKey = normalizePlaceKey(person.mailingAddress);
-    const hasAddressMatch =
-      addressMatchesFocus(person.mailingAddress, focusTokens) ||
-      coordWithinRadius(addressKey, focusedCoord, homeCoordsByKey, radius);
-    if (hasAddressMatch) {
+    if (focusTokensList.some((focusTokens) => addressMatchesFocus(person.mailingAddress, focusTokens))) {
       addressMatches.push(person);
     }
   }

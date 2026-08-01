@@ -43,6 +43,25 @@ export type MapCamera = {
   zoom: number;
 };
 
+/** A geographic bounding box (the visible map rectangle). */
+export type LatLngBounds = {
+  west: number;
+  south: number;
+  east: number;
+  north: number;
+};
+
+/**
+ * A map viewport snapshot emitted as the user pans/zooms — its visible `bounds`,
+ * `center`, and `zoom`. Drives the desktop "Friends here" rail (which friends are
+ * in view + the header city from the center). Shared by both WhereMap platforms.
+ */
+export type MapViewport = {
+  bounds: LatLngBounds;
+  center: { lat: number; lng: number };
+  zoom: number;
+};
+
 /** Default window before a `failed` geocode is worth retrying (7 days). */
 export const RETRY_FAILED_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 

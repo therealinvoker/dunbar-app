@@ -1,7 +1,9 @@
 /// <reference types="jest" />
 import {
   isRecentlyUpdated,
+  isRecentlyUpdatedForBadge,
   NEW_UPDATE_RECENCY_DAYS,
+  RECENTLY_UPDATED_BADGE_MS,
   selectNewAndUpdatedMembers,
   selectRecentlyUpdatedMembers,
   type UpdatableMember,
@@ -10,6 +12,7 @@ import { DAY_MS } from '@/lib/rhythm';
 
 const NOW = 1_700_000_000_000;
 const WINDOW_MS = NEW_UPDATE_RECENCY_DAYS * DAY_MS;
+const HOUR_MS = 60 * 60 * 1000;
 
 const member = (over: Partial<UpdatableMember> & { id: string }): UpdatableMember => ({
   circle: 'inner',
@@ -47,6 +50,48 @@ describe('isRecentlyUpdated', () => {
     const missing = isRecentlyUpdated(null, NOW);
     const undef = isRecentlyUpdated(undefined, NOW);
     const nan = isRecentlyUpdated(Number.NaN, NOW);
+
+    expect(missing).toBe(false);
+    expect(undef).toBe(false);
+    expect(nan).toBe(false);
+  });
+});
+
+describe('isRecentlyUpdatedForBadge', () => {
+  it('should use a ~1-hour window (constant is 60 minutes)', () => {
+    expect(RECENTLY_UPDATED_BADGE_MS).toBe(HOUR_MS);
+  });
+
+  it('should show the badge for a stamp within the last hour', () => {
+    const withinHour = isRecentlyUpdatedForBadge(NOW - (HOUR_MS - 60_000), NOW);
+
+    expect(withinHour).toBe(true);
+  });
+
+  it('should be inclusive exactly at the one-hour boundary', () => {
+    const atBoundary = isRecentlyUpdatedForBadge(NOW - HOUR_MS, NOW);
+
+    expect(atBoundary).toBe(true);
+  });
+
+  it('should NOT show the badge once past the hour (the yesterday bug)', () => {
+    const justOverAnHour = isRecentlyUpdatedForBadge(NOW - HOUR_MS - 1, NOW);
+    const yesterday = isRecentlyUpdatedForBadge(NOW - DAY_MS, NOW);
+
+    expect(justOverAnHour).toBe(false);
+    expect(yesterday).toBe(false);
+  });
+
+  it('should treat a future stamp as recent (clock-skew safe)', () => {
+    const future = isRecentlyUpdatedForBadge(NOW + HOUR_MS, NOW);
+
+    expect(future).toBe(true);
+  });
+
+  it('should treat missing / non-finite stamps as not updated', () => {
+    const missing = isRecentlyUpdatedForBadge(null, NOW);
+    const undef = isRecentlyUpdatedForBadge(undefined, NOW);
+    const nan = isRecentlyUpdatedForBadge(Number.NaN, NOW);
 
     expect(missing).toBe(false);
     expect(undef).toBe(false);

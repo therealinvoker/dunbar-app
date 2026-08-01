@@ -69,7 +69,8 @@ import {
   shouldRunCircleRescue,
 } from '@/lib/circle-sort';
 import { DEVICE_SYNC_SOURCE } from '@/lib/import-history';
-import { isRecentlyUpdated, selectNewAndUpdatedMembers } from '@/lib/new-and-updated';
+import { normalizeLinkedinUrl } from '@/lib/linkedin';
+import { isRecentlyUpdatedForBadge, selectNewAndUpdatedMembers } from '@/lib/new-and-updated';
 import { selectAgedOutNewPeople } from '@/lib/new-circle-ageout';
 import type { InteractionPerson, InteractionRow } from '@/lib/top-interactions';
 import type { MeetupTouchpoint } from '@/lib/where-timeline';
@@ -312,6 +313,7 @@ export function rowToPerson(
         ? row.preferredTextChannel
         : undefined,
     mailingAddress: row.mailingAddress ?? undefined,
+    linkedinUrl: row.linkedinUrl ?? undefined,
     birthday:
       row.birthdayMonth != null && row.birthdayDay != null
         ? { month: row.birthdayMonth, day: row.birthdayDay, year: row.birthdayYear ?? null }
@@ -327,10 +329,11 @@ export function rowToPerson(
     // caller gets it for free.
     hasSocial: isSocialSource(row.source),
     hidden: row.hidden === 1,
-    // Recency flag derived at query time (mirrors how lastContactDays etc. are
-    // computed) so the "New and Updated" view can surface a recently-updated
-    // contact WITHOUT the render doing an impure time read.
-    recentlyUpdated: isRecentlyUpdated(row.infoUpdatedAt, now),
+    // Card "Updated" badge: derived at query time (like lastContactDays) so the
+    // render never does an impure time read. Uses the SHORT ~1-hour badge window
+    // (not the multi-day New & Updated intake window) so the badge means "just
+    // updated" and clears within the hour.
+    recentlyUpdated: isRecentlyUpdatedForBadge(row.infoUpdatedAt, now),
   };
   // Attach the stagger phase for the nudge selectors without widening the public
   // Person type (display fields stay the real "days ago").
@@ -926,6 +929,23 @@ export async function setMailingAddress(id: string, value: string): Promise<void
   const trimmed = value.trim();
   db.update(schema.people)
     .set({ mailingAddress: trimmed || null })
+    .where(eq(schema.people.id, id))
+    .run();
+  bumpVersion();
+}
+
+/**
+ * Save (or clear) a person's normalized LinkedIn profile URL. The value is normalized through
+ * `normalizeLinkedinUrl` so the stored key is canonical regardless of caller; an empty/whitespace
+ * value clears it (stored as NULL). The fill-empty-only gate lives in the desktop write bridge
+ * (`updateFriend`), so this is a plain setter (like `setMailingAddress`) that also honours an
+ * `overwrite` write. LinkedIn URL doesn't affect scoring, so it only writes the column + bumps.
+ */
+export async function setLinkedinUrl(id: string, value: string): Promise<void> {
+  if (!db) return;
+  const normalized = normalizeLinkedinUrl(value);
+  db.update(schema.people)
+    .set({ linkedinUrl: normalized || null })
     .where(eq(schema.people.id, id))
     .run();
   bumpVersion();
@@ -1923,6 +1943,37 @@ export async function getTags(personId: string): Promise<PersonTag[]> {
     .where(eq(schema.personTags.personId, personId))
     .orderBy(schema.personTags.createdAt)
     .all();
+}
+
+/** Summary of a person's LinkedIn message touchpoints — backs the Conversations LinkedIn row. */
+export type LinkedinSummary = { messageCount: number; lastAt: number | null };
+
+/**
+ * Count a person's LinkedIn message touchpoints and find the most-recent one. A LinkedIn touchpoint is
+ * the deterministic row the desktop importer writes (`channel:'linkedin'`, `source:'linkedin-import'`);
+ * we match either marker so a build/type drift on one column still resolves. Tombstoned (demoted) rows
+ * are excluded. Returns `{ messageCount: 0, lastAt: null }` on a null DB / no LinkedIn touchpoints.
+ */
+export async function getLinkedinSummary(personId: string): Promise<LinkedinSummary> {
+  if (!db) return { messageCount: 0, lastAt: null };
+  const rows = db
+    .select({
+      occurredAt: schema.touchpoints.occurredAt,
+      channel: schema.touchpoints.channel,
+      source: schema.touchpoints.source,
+    })
+    .from(schema.touchpoints)
+    .where(and(eq(schema.touchpoints.personId, personId), isNull(schema.touchpoints.demotedAt)))
+    .all();
+  let messageCount = 0;
+  let lastAt: number | null = null;
+  for (const r of rows) {
+    const isLinkedin = String(r.channel) === 'linkedin' || String(r.source) === 'linkedin-import';
+    if (!isLinkedin) continue;
+    messageCount += 1;
+    if (r.occurredAt != null && (lastAt === null || r.occurredAt > lastAt)) lastAt = r.occurredAt;
+  }
+  return { messageCount, lastAt };
 }
 
 /**

@@ -116,6 +116,11 @@ export function createSchema(): void {
   // until the user fills it in on the person detail screen or a friend submits
   // it through a friend-update link.
   ensureColumn('people', 'mailing_address', 'TEXT');
+  // Normalized LinkedIn profile URL (nullable, net-new). Filled-empty by the
+  // desktop LinkedIn importer (connection URL + message profile URLs) and
+  // merged fill-empty across device sync; never overwritten once set. Older
+  // installs get the column added here; rows stay URL-less until an import fills it.
+  ensureColumn('people', 'linkedin_url', 'TEXT');
   ensureColumn('people', 'hidden', 'INTEGER NOT NULL DEFAULT 0');
   // When the person was hidden, so Settings ▸ Recently removed can order by
   // recency. Deliberately NOT backfilled: installs that already hold hidden rows

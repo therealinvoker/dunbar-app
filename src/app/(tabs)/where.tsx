@@ -1,5 +1,4 @@
 import { useFocusEffect, useRouter } from 'expo-router';
-import * as ScreenOrientation from 'expo-screen-orientation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Keyboard,
@@ -12,6 +11,7 @@ import {
   TextInput,
   useWindowDimensions,
   View,
+  type TextStyle,
   type ViewStyle,
 } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
@@ -50,18 +50,19 @@ import {
 } from '@/hooks/use-dunbar-data';
 import { useFocusedCity } from '@/hooks/use-focused-city';
 import { useFriendsHere } from '@/hooks/use-friends-here';
+import { useViewportCities } from '@/hooks/use-viewport-cities';
 import { showSuccessToast, showErrorToast } from '@/hooks/use-success-toast';
 import { showUndoToast } from '@/hooks/use-undo-toast';
 import { useCircleColors, useColors, useIsDark, useThemedStyles } from '@/hooks/use-theme';
 import { INNER_CIRCLE_KEY, withAlpha } from '@/lib/circles';
 import { desktopRailInset, isDesktopShell } from '@/lib/desktop-shell';
-import { broadAreaSearchTerm } from '@/lib/friends-here';
 import { geocodeQuery, requestGeocode } from '@/lib/geocode-places';
 import { linkedinAuthOpen, linkedinGeoSearch } from '@/lib/linkedin-geo-bridge';
 import {
   buildPlaceMarkers,
   initialCameraTarget,
   isUsableCoord,
+  type MapViewport,
   nearestMarkersRegion,
   type PlaceMarker,
 } from '@/lib/place-markers';
@@ -83,6 +84,7 @@ import {
   shouldShowWhereSliderHint,
   WHERE_SLIDER_HINT_FLAG_KEY,
 } from '@/lib/where-slider-hint';
+import { viewportCityLabel } from '@/lib/viewport-cities';
 
 /** Zoom used when the camera follows the focused meet-up's place. */
 const SELECTED_PLACE_ZOOM = 15;
@@ -99,8 +101,9 @@ const CARD_MAX_HEIGHT = 190;
 const THUMB_LABEL_WIDTH = 108;
 /** Width (px) of the desktop-only "Friends here" right rail. */
 const FRIENDS_RAIL_WIDTH = 320;
-/** Cap the scrollable friends list so the rail never runs off a short window. */
-const FRIENDS_LIST_MAX_HEIGHT = 300;
+/** DOM id on the rail's roster ScrollView (web) so the themed-scrollbar CSS can
+ * target JUST that scroll container (the global default wasn't applying here). */
+const FRIENDS_RAIL_SCROLL_ID = 'dunbar-friends-rail-scroll';
 /**
  * LinkedIn's official brand blue (#0A66C2) for the rail's "Find friends … on
  * LinkedIn" brand mark. Hard-coded rather than a theme token because it is a
@@ -109,15 +112,18 @@ const FRIENDS_LIST_MAX_HEIGHT = 300;
 const LINKEDIN_BLUE = '#0A66C2';
 
 /**
- * On web, a `Pressable` renders a focusable element that picks up the app-wide
- * amber focus ring (see `global.css`). The event-detail card is a large tap
- * target where that ring reads as an unwanted gold OUTLINE/border on click, which
- * violates the "no borders in UI" rule — so we strip the outline for that control
- * specifically. No-op off web (the props don't exist in native ViewStyle).
+ * On web, a focusable element (a `Pressable` card, or the search `<input>`) picks
+ * up the app-wide amber focus ring (see `global.css`). On the large event-detail
+ * card and the search box that ring reads as an unwanted gold OUTLINE/border,
+ * which violates the "no borders in UI" rule — so we strip the outline for those
+ * controls specifically (their resting background/border still owns the affordance).
+ * Typed as the intersection so it drops into both `View`/`Pressable` (ViewStyle)
+ * and `TextInput` (TextStyle) style arrays. No-op off web (the props don't exist
+ * in native styles).
  */
 const webNoOutline =
   Platform.OS === 'web'
-    ? ({ outlineStyle: 'none', outlineWidth: 0 } as unknown as ViewStyle)
+    ? ({ outlineStyle: 'none', outlineWidth: 0 } as unknown as ViewStyle & TextStyle)
     : undefined;
 
 function formatWhen(ms: number): string {
@@ -159,6 +165,11 @@ export default function Where() {
   // True after a submitted place search that the geocoder couldn't resolve, so
   // the empty state can say "no places found" instead of "no meet-ups".
   const [searchNotFound, setSearchNotFound] = useState(false);
+  // The current map viewport (bounds + center + zoom), fed by WhereMap's debounced
+  // `onViewportChange`. AUTHORITATIVE for the desktop rail: friends whose home
+  // falls in the visible bounds, and the header city resolved from the CENTER.
+  // Declared here (before the search handler) so a place search can RESET it.
+  const [viewport, setViewport] = useState<MapViewport | null>(null);
   // Desktop "Group all as <place>" confirm state: `grouping` opens the small
   // prefilled editor on the Friends-here rail; `groupDraft` is the editable place.
   const [grouping, setGrouping] = useState(false);
@@ -191,6 +202,21 @@ export default function Where() {
       clearSearchResults();
     },
     [clearSearchResults],
+  );
+
+  // A place search RESETS the Where view: drop the red pin on the searched place
+  // (the map flies to it), and CLEAR the previous anchor so the rail follows the
+  // fresh area instead of whatever event/pin was last focused. Nulling `viewport`
+  // makes the rail fall back to the searched coordinate immediately; the map's next
+  // `moveend` then feeds the real bounds/center back in. Also dismiss the expanded
+  // event popup so the reset map isn't left covered.
+  const resetToSearchedPlace = useCallback(
+    (marker: { location: string; lat: number; lng: number }): void => {
+      setSearchMarker({ location: marker.location, lat: marker.lat, lng: marker.lng, focused: true });
+      setViewport(null);
+      setExpanded(false);
+    },
+    [],
   );
 
   // Monotonic token so a slow geocode for a superseded query can't overwrite the
@@ -231,7 +257,7 @@ export default function Where() {
         people: addedLocations,
       });
       if (results.meetups.length > 0 || results.people.length > 0) {
-        setSearchMarker({ location: q, lat: coord.lat, lng: coord.lng, focused: true });
+        resetToSearchedPlace({ location: q, lat: coord.lat, lng: coord.lng });
         setLocationResults(results);
         setSearchNotFound(false);
         return;
@@ -239,7 +265,7 @@ export default function Where() {
       // A valid place with nothing tied to it: only take over the view when the
       // text doesn't otherwise match (so a person/date search still filters).
       if (!textMatches) {
-        setSearchMarker({ location: q, lat: coord.lat, lng: coord.lng, focused: true });
+        resetToSearchedPlace({ location: q, lat: coord.lat, lng: coord.lng });
         setLocationResults(null);
         setSearchNotFound(false);
         return;
@@ -250,7 +276,7 @@ export default function Where() {
     // the text-filter timeline, or show "no places found" when nothing matches.
     clearSearchResults();
     if (!coord && !textMatches) setSearchNotFound(true);
-  }, [searchQuery, allMeetups, placeCoords, addedLocations, clearSearchResults]);
+  }, [searchQuery, allMeetups, placeCoords, addedLocations, clearSearchResults, resetToSearchedPlace]);
 
   const places = useMemo(() => locatedPlaces(meetups), [meetups]);
   const markers = useMemo(() => buildPlaceMarkers(places, placeCoords), [places, placeCoords]);
@@ -258,20 +284,6 @@ export default function Where() {
   useEffect(() => {
     if (places.length > 0) requestGeocode(places);
   }, [places]);
-
-  // Landscape is unlocked ONLY while the Where screen is focused, so tilting the
-  // device reveals the timeline in landscape. The rest of the app stays portrait:
-  // the default orientation mask is PORTRAIT (app.json plugin), and we re-lock
-  // portrait on blur. Best-effort/optional-chained so a build without the native
-  // module (or web) never crashes.
-  useFocusEffect(
-    useCallback(() => {
-      void ScreenOrientation.lockAsync?.(ScreenOrientation.OrientationLock.ALL);
-      return () => {
-        void ScreenOrientation.lockAsync?.(ScreenOrientation.OrientationLock.PORTRAIT_UP);
-      };
-    }, []),
-  );
 
   // Open the map on the user's most-common meet-up place (never Null Island).
   // Uses all meet-ups for frequency so the initial view is stable regardless of
@@ -511,26 +523,64 @@ export default function Where() {
     }
     return null;
   }, [searchMarker, focusedMarker]);
-  // Resolve the focused pin's COORDINATE to a city/locality ("Whistler") so the
-  // rail works at city scale even when the pinned string is a bare street address
-  // (e.g. "8999B Trudy's Landing", which has no city token). Reverse geocode is
-  // desktop-only and async; it returns null until (or unless) a locality resolves.
-  const resolvedCity = useFocusedCity(focusedCoord, desktop);
-  // The CITY/locality in focus — the single value the rail's header, its LinkedIn
-  // search, its matching, and the group-circle name all use. Prefer the
-  // reverse-geocoded locality; fall back to the comma-derived city component, then
-  // the raw pinned string, so it ALWAYS degrades gracefully when the city is
-  // unknown (offline / no coord / provider miss) and nothing breaks.
+  const handleViewportChange = useCallback((next: MapViewport): void => {
+    setViewport(next);
+  }, []);
+  // Prefer the viewport center for city resolution (so panning to Vancouver names
+  // the rail "Vancouver"); fall back to the focused pin before the first viewport.
+  const cityCoord = viewport?.center ?? focusedCoord;
+  // Resolve the coordinate to place names so the rail works at city scale even when
+  // the pinned string is a bare street address (e.g. "8999B Trudy's Landing", which
+  // has no city token). Reverse geocode is desktop-only and async; it returns EMPTY
+  // until (or unless) a place resolves. `city` is the municipality for DISPLAY
+  // ("Vancouver"), `region` the broader aggregate ("Metro Vancouver Regional
+  // District"), and `candidates` the generous match list.
+  const focusedPlace = useFocusedCity(cityCoord, desktop);
+  // The DISTINCT municipalities the viewport currently spans (resolved from its
+  // center + corners). When the visible area covers Vancouver + Burnaby + North &
+  // West Vancouver this holds all four — driving both the header ("In this area"
+  // when >1) and the coordless matcher fallback (so a coordless friend in ANY of
+  // them is included, not just the center city). [] until bounds/geocode resolve.
+  const viewportCities = useViewportCities(viewport?.bounds ?? null, desktop);
+  // The concrete city NAME the rail uses for its CTAs ("Create a <City> circle",
+  // "Find friends in <City> on LinkedIn") and the prefilled group-circle name: the
+  // municipality resolved from the viewport CENTER, then the broader region. When
+  // the viewport spans several municipalities we deliberately keep this CENTER
+  // municipality (not "In this area", which is not a real place to name a circle)
+  // — a single sensible representative — while the header reads "In this area".
+  // Deliberately NOT the focused event's street address. `undefined` until a place
+  // resolves, so the callers degrade to their generic "…here" copy.
   const focusedCityName = useMemo<string | undefined>(
-    () => resolvedCity ?? (broadAreaSearchTerm(focusedLocationName) || focusedLocationName || undefined),
-    [resolvedCity, focusedLocationName],
+    () => focusedPlace.city ?? focusedPlace.region ?? undefined,
+    [focusedPlace.city, focusedPlace.region],
   );
+  // The header city LINE: "In this area" when the viewport spans more than one
+  // municipality, the single city name when exactly one is in view, else the
+  // center city as it resolves. Ties the label directly to what's on screen.
+  const railCityLabel = useMemo<string | undefined>(
+    () => viewportCityLabel({ cities: viewportCities, fallback: focusedCityName }),
+    [viewportCities, focusedCityName],
+  );
+  // SPECIFIC matching names only — EVERY in-view municipality plus the raw search
+  // term the user typed (e.g. "vancouver"). Deliberately EXCLUDES the broad
+  // region/province and the focused event's street: matching is coordinate-
+  // authoritative (the viewport bounds), so these names only ever match a friend
+  // we CAN'T geolocate, and then on ANY specific city currently in view — so a
+  // coordless friend in a non-center in-view municipality still shows.
+  const viewportCitiesKey = viewportCities.join('\u0001');
+  const matchNames = useMemo<string[]>(() => {
+    const names = [...viewportCities];
+    // Before the sample points resolve, still match on the center city.
+    if (focusedPlace.city && !names.includes(focusedPlace.city)) names.push(focusedPlace.city);
+    const term = searchMarker?.location?.trim();
+    if (term) names.push(term);
+    return names;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- viewportCities identity varies; viewportCitiesKey captures its content
+  }, [viewportCitiesKey, focusedPlace.city, searchMarker]);
   const { people: friendsHereList, knownHomeCount } = useFriendsHere(
-    // Match on the CITY (so the exact-`source:'location'`-tag fast path — friends
-    // tagged "Whistler" — hits); coordinate proximity (focusedCoord) still gathers
-    // the surrounding area regardless of the name.
-    focusedCityName ?? focusedLocationName,
+    matchNames,
     focusedCoord,
+    viewport?.bounds ?? null,
     desktop,
   );
 
@@ -566,11 +616,11 @@ export default function Where() {
   }, [groupDraft, groupBusy, friendsHereList]);
 
   const openGroup = useCallback((): void => {
-    // Prefill the editable group name with the resolved CITY ("Whistler"), not the
-    // raw pinned street — the group circle should be named after the place.
-    setGroupDraft(focusedCityName ?? focusedLocationName ?? '');
+    // Prefill the editable group name with the viewport-resolved CITY ("Vancouver"),
+    // never the raw pinned street — the group circle is named after the area in view.
+    setGroupDraft(focusedCityName ?? '');
     setGrouping(true);
-  }, [focusedCityName, focusedLocationName]);
+  }, [focusedCityName]);
 
   // Desktop-only: enrich the CITY/area currently in focus from LinkedIn. We search
   // the broadened city term (matching Workstream A), not the raw pinned address, so
@@ -753,7 +803,7 @@ export default function Where() {
               onSubmitEditing={() => {
                 void handleSearchSubmit();
               }}
-              style={[styles.searchInput, !desktop && isDark && styles.searchInputDark]}
+              style={[styles.searchInput, !desktop && isDark && styles.searchInputDark, webNoOutline]}
             />
             {searchQuery.length > 0 ? (
               <Pressable
@@ -782,6 +832,7 @@ export default function Where() {
               onMarkerClick={onMarkerClick}
               followMarker={searchMarker ?? undefined}
               followZoom={SEARCHED_PLACE_ZOOM}
+              onViewportChange={desktop ? handleViewportChange : undefined}
             />
           ) : null}
           <ScrollView
@@ -874,6 +925,7 @@ export default function Where() {
               onMarkerClick={onMarkerClick}
               followMarker={searchMarker ?? undefined}
               followZoom={SEARCHED_PLACE_ZOOM}
+              onViewportChange={desktop ? handleViewportChange : undefined}
             />
             <View
               style={[
@@ -925,6 +977,7 @@ export default function Where() {
                 followMarker={followMarker}
                 followZoom={SELECTED_PLACE_ZOOM}
                 followFallback={followFallback}
+                onViewportChange={desktop ? handleViewportChange : undefined}
               />
             ) : null}
 
@@ -1171,113 +1224,126 @@ export default function Where() {
         </View>
       )}
 
-      {/* Desktop-only right rail: the friends whose known home matches the place
-          in focus, plus a non-destructive "Group all as <place>" action. Absolutely
-          positioned so it floats over the map without disturbing the layout, and
-          the scrubber already reserves its width (friendsRailReserve). */}
-      {desktop && focusedLocationName ? (
+      {/* Desktop-only right rail, STRICTLY viewport-driven: the city is resolved
+          from the map's CENTER and the roster is every friend whose home falls in
+          the visible BOUNDS — not whatever event pin was last focused. Absolutely
+          positioned so it floats over the map; the scrubber already reserves its
+          width (friendsRailReserve). Three fixed zones: a pinned HEADER, a single
+          scrollable ROSTER (flex:1), and PINNED action buttons at the bottom that
+          are always reachable without scrolling. */}
+      {desktop && (viewport !== null || focusedLocationName) ? (
         <View style={[styles.friendsRail, { top: insets.top + Spacing.xxl }]}>
+          {/* Theme THIS roster's scrollbar to the thin dark/translucent desktop
+              style (same mechanism as the Global Search dropdown), scoped by id so
+              it never falls back to the bright OS-default bar. */}
+          {Platform.OS === 'web' ? <style>{friendsRailScrollbarCss(c)}</style> : null}
+
+          {/* ZONE 1 — pinned header. City from the viewport center (neighborhoods
+              roll up to the municipality); a simple "N in view" count as subtext,
+              never a specific event's street address. */}
           <Eyebrow style={styles.friendsRailEyebrow}>Friends here</Eyebrow>
           <Title style={styles.friendsRailPlace} numberOfLines={1}>
-            {focusedCityName ?? focusedLocationName}
+            {railCityLabel ?? 'This area'}
           </Title>
-          {/* Keep the precise pinned place as subtext when it differs from the
-              resolved city (a street address rolls up to its city as the title). */}
-          {focusedCityName &&
-          focusedCityName.trim().toLowerCase() !== (focusedLocationName ?? '').trim().toLowerCase() ? (
+          {friendsHereList.length > 0 ? (
             <Muted style={styles.friendsRailSub} numberOfLines={1}>
-              {focusedLocationName}
+              {friendsHereList.length} {friendsHereList.length === 1 ? 'friend' : 'friends'} in view
             </Muted>
           ) : null}
 
-          {friendsHereList.length > 0 ? (
-            <>
-              <ScrollView
-                style={styles.friendsRailList}
-                contentContainerStyle={styles.friendsRailListContent}
-                showsVerticalScrollIndicator={false}>
-                {friendsHereList.map((p) => (
-                  <Pressable
-                    key={p.id}
-                    onPress={() => router.push(`/person/${p.id}`)}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Open ${p.name}`}
-                    style={styles.friendsRailRow}>
-                    <Avatar id={p.id} initials={p.initials} size={36} />
-                    <Body style={styles.friendsRailName} numberOfLines={1}>
-                      {p.name}
-                    </Body>
-                  </Pressable>
-                ))}
-              </ScrollView>
-
-              {grouping ? (
-                <View style={styles.groupConfirm}>
-                  <Muted style={styles.groupConfirmLabel}>
-                    Tag these {friendsHereList.length}{' '}
-                    {friendsHereList.length === 1 ? 'friend' : 'friends'} as living in:
-                  </Muted>
-                  <TextInput
-                    value={groupDraft}
-                    onChangeText={setGroupDraft}
-                    placeholder="Place"
-                    placeholderTextColor={styles.searchPlaceholder.color}
-                    autoCapitalize="words"
-                    autoCorrect={false}
-                    style={styles.groupInput}
-                  />
-                  <View style={styles.groupButtons}>
-                    <Pressable
-                      onPress={() => setGrouping(false)}
-                      accessibilityRole="button"
-                      accessibilityLabel="Cancel grouping"
-                      style={styles.groupCancel}>
-                      <Body style={styles.groupCancelText}>Cancel</Body>
-                    </Pressable>
-                    <Pressable
-                      onPress={() => {
-                        void applyGroup();
-                      }}
-                      disabled={groupBusy || groupDraft.trim().length === 0}
-                      accessibilityRole="button"
-                      accessibilityLabel="Confirm grouping"
-                      style={[
-                        styles.groupConfirmBtn,
-                        (groupBusy || groupDraft.trim().length === 0) && styles.groupConfirmBtnDisabled,
-                      ]}>
-                      <Body style={styles.groupConfirmBtnText}>Group</Body>
-                    </Pressable>
-                  </View>
-                </View>
-              ) : (
+          {/* ZONE 2 — the ONLY scrollable zone. flex:1 takes the space between the
+              header and the pinned buttons; a long roster scrolls here while the
+              buttons below stay put. */}
+          <ScrollView
+            id={FRIENDS_RAIL_SCROLL_ID}
+            style={styles.friendsRailScroll}
+            contentContainerStyle={styles.friendsRailScrollContent}>
+            {friendsHereList.length > 0 ? (
+              friendsHereList.map((p) => (
                 <Pressable
-                  onPress={openGroup}
+                  key={p.id}
+                  onPress={() => router.push(`/person/${p.id}`)}
                   accessibilityRole="button"
-                  accessibilityLabel={
-                    focusedCityName ? `Create a ${focusedCityName} circle` : 'Create a circle here'
-                  }
-                  style={styles.groupAction}>
-                  <Body style={styles.groupActionText} numberOfLines={1}>
-                    {focusedCityName ? `Create a ${focusedCityName} circle` : 'Create a circle here'}
+                  accessibilityLabel={`Open ${p.name}`}
+                  style={styles.friendsRailRow}>
+                  <Avatar id={p.id} initials={p.initials} size={36} />
+                  <Body style={styles.friendsRailName} numberOfLines={1}>
+                    {p.name}
                   </Body>
                 </Pressable>
-              )}
-            </>
-          ) : (
-            <Muted style={styles.friendsRailEmpty}>
-              {knownHomeCount > 0
-                ? `No friends match “${focusedCityName ?? focusedLocationName}” yet. Home location known for ${knownHomeCount} ${
-                    knownHomeCount === 1 ? 'friend' : 'friends'
-                  }.`
-                : 'No home locations known yet.'}
-            </Muted>
-          )}
+              ))
+            ) : (
+              <Muted style={styles.friendsRailEmpty}>
+                {knownHomeCount > 0
+                  ? `No friends match “${focusedCityName ?? 'this area'}” yet. Home location known for ${knownHomeCount} ${
+                      knownHomeCount === 1 ? 'friend' : 'friends'
+                    }.`
+                  : 'No home locations known yet.'}
+              </Muted>
+            )}
+          </ScrollView>
 
-          {/* Enrich the focused city/area from LinkedIn (desktop channel). Available
+          {/* ZONE 3 — action buttons PINNED at the bottom of the rail, always
+              visible (never require scrolling). The group action only makes sense
+              with matched friends; the LinkedIn CTA is always offered. */}
+          {friendsHereList.length > 0 ? (
+            grouping ? (
+              <View style={styles.groupConfirm}>
+                <Muted style={styles.groupConfirmLabel}>
+                  Tag these {friendsHereList.length}{' '}
+                  {friendsHereList.length === 1 ? 'friend' : 'friends'} as living in:
+                </Muted>
+                <TextInput
+                  value={groupDraft}
+                  onChangeText={setGroupDraft}
+                  placeholder="Place"
+                  placeholderTextColor={styles.searchPlaceholder.color}
+                  autoCapitalize="words"
+                  autoCorrect={false}
+                  style={styles.groupInput}
+                />
+                <View style={styles.groupButtons}>
+                  <Pressable
+                    onPress={() => setGrouping(false)}
+                    accessibilityRole="button"
+                    accessibilityLabel="Cancel grouping"
+                    style={styles.groupCancel}>
+                    <Body style={styles.groupCancelText}>Cancel</Body>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => {
+                      void applyGroup();
+                    }}
+                    disabled={groupBusy || groupDraft.trim().length === 0}
+                    accessibilityRole="button"
+                    accessibilityLabel="Confirm grouping"
+                    style={[
+                      styles.groupConfirmBtn,
+                      (groupBusy || groupDraft.trim().length === 0) && styles.groupConfirmBtnDisabled,
+                    ]}>
+                    <Body style={styles.groupConfirmBtnText}>Group</Body>
+                  </Pressable>
+                </View>
+              </View>
+            ) : (
+              <Pressable
+                onPress={openGroup}
+                accessibilityRole="button"
+                accessibilityLabel={
+                  focusedCityName ? `Create a ${focusedCityName} circle` : 'Create a circle here'
+                }
+                style={styles.groupAction}>
+                <Body style={styles.groupActionText} numberOfLines={1}>
+                  {focusedCityName ? `Create a ${focusedCityName} circle` : 'Create a circle here'}
+                </Body>
+              </Pressable>
+            )
+          ) : null}
+
+          {/* Enrich the in-view city/area from LinkedIn (desktop channel). Available
               whether or not there are matches, so users can always find more. Reads
               "Find friends in <CITY> on" over a LinkedIn brand mark — one tappable
-              affordance. `focusedCityName` is the resolved city, so the copy and
-              the search agree on the area in focus. */}
+              affordance. `focusedCityName` is the viewport-resolved city. */}
           <Pressable
             onPress={() => {
               void enrichWithLinkedin();
@@ -1305,6 +1371,36 @@ export default function Where() {
       ) : null}
     </View>
   );
+}
+
+/**
+ * Themed-scrollbar CSS for the "Friends here" roster ScrollView (WEB ONLY),
+ * mirroring the desktop Global Search results dropdown (`searchResultsScrollbarCss`)
+ * and the Circles board scrollers: the STANDARD `scrollbar-width` / `scrollbar-color`
+ * (honored by the desktop Electron/Chromium shell + Firefox) PLUS the
+ * `::-webkit-scrollbar` pseudo-elements. Token-driven — a thin, subtle `borderStrong`
+ * thumb on a transparent track with a `muted` hover — scoped to this scroll
+ * container by its DOM id so it follows the active light/dark palette instead of
+ * rendering the bright OS-default bar.
+ */
+function friendsRailScrollbarCss(c: Palette): string {
+  const sel = `#${FRIENDS_RAIL_SCROLL_ID}`;
+  return `
+${sel} {
+  scrollbar-width: thin;
+  scrollbar-color: ${c.borderStrong} transparent;
+}
+${sel}::-webkit-scrollbar { width: 10px; height: 10px; }
+${sel}::-webkit-scrollbar-track { background: transparent; }
+${sel}::-webkit-scrollbar-thumb {
+  background: ${c.borderStrong};
+  border-radius: 8px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+${sel}::-webkit-scrollbar-thumb:hover { background: ${c.muted}; }
+${sel}::-webkit-scrollbar-corner { background: transparent; }
+`;
 }
 
 const makeStyles = (c: Palette) =>
@@ -1663,10 +1759,14 @@ const makeStyles = (c: Palette) =>
       fontSize: 12,
       marginBottom: Spacing.xs,
     },
-    friendsRailList: {
-      maxHeight: FRIENDS_LIST_MAX_HEIGHT,
+    // The single scroll column that holds the roster AND the trailing action
+    // buttons. flex:1 bounds it to the rail's remaining height (below the pinned
+    // header) so it scrolls as a unit instead of letting a long roster push the
+    // buttons off-screen or overlap them.
+    friendsRailScroll: {
+      flex: 1,
     },
-    friendsRailListContent: {
+    friendsRailScrollContent: {
       gap: Spacing.sm,
       paddingVertical: Spacing.xs,
     },

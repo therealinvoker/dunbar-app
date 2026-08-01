@@ -36,6 +36,9 @@ function makeRepo(current?: PersonFieldState): { repo: WriteRepo; calls: Call[] 
     setMailingAddress: async (id, value) => {
       calls.push({ fn: 'setMailingAddress', args: [id, value] });
     },
+    setLinkedinUrl: async (id, value) => {
+      calls.push({ fn: 'setLinkedinUrl', args: [id, value] });
+    },
     setBirthday: async (id, value) => {
       calls.push({ fn: 'setBirthday', args: [id, value] });
     },
@@ -228,6 +231,37 @@ describe('updateFriend', () => {
     expect(phoneOutcome).toEqual({ field: 'phone', status: 'applied' });
     const contactCall = calls.find((c) => c.fn === 'setContactDetail');
     expect(contactCall?.args).toEqual(['p1', 'phone', '650-555-0111']);
+  });
+
+  it('should normalize and store a linkedin url on create', async () => {
+    const { repo, calls } = makeRepo();
+
+    const result = await createFriend(
+      { name: 'Ada Lovelace', linkedinUrl: 'https://www.linkedin.com/in/ada/?trk=x' },
+      repo,
+    );
+
+    const setCall = calls.find((c) => c.fn === 'setLinkedinUrl');
+    expect(setCall?.args[1]).toBe('linkedin.com/in/ada');
+    expect(result).toMatchObject({ ok: true });
+    expect((result as { fields: unknown[] }).fields).toContainEqual({ field: 'linkedinUrl', status: 'applied' });
+  });
+
+  it('should fill an empty linkedin url but skip one already set (fill-empty-only)', async () => {
+    const { repo: emptyRepo, calls: emptyCalls } = makeRepo({ linkedinUrl: null });
+    const { repo: setRepo, calls: setCalls } = makeRepo({ linkedinUrl: 'linkedin.com/in/existing' });
+
+    const filled = await updateFriend({ id: 'p1', linkedinUrl: 'https://ca.linkedin.com/in/ada' }, emptyRepo);
+    const skipped = await updateFriend({ id: 'p1', linkedinUrl: 'https://www.linkedin.com/in/other' }, setRepo);
+
+    expect((filled as { fields: unknown[] }).fields).toContainEqual({ field: 'linkedinUrl', status: 'applied' });
+    expect(emptyCalls.find((c) => c.fn === 'setLinkedinUrl')?.args[1]).toBe('linkedin.com/in/ada');
+    expect((skipped as { fields: unknown[] }).fields).toContainEqual({
+      field: 'linkedinUrl',
+      status: 'skipped',
+      reason: 'already set (pass overwrite:true to replace)',
+    });
+    expect(setCalls.find((c) => c.fn === 'setLinkedinUrl')).toBeUndefined();
   });
 
   it('should treat a whitespace-only stored value as empty and fill it', async () => {

@@ -35,6 +35,7 @@ import { desktopRailInset } from '@/lib/desktop-shell';
 import { useColors, useIsDark } from '@/hooks/use-theme';
 import {
   isUsableCoord,
+  type MapViewport,
   partitionFocusedMarkers,
   type PlaceMarker,
 } from '@/lib/place-markers';
@@ -61,6 +62,13 @@ const STYLE_DARK = 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.
 const DEFAULT_ZOOM = 11;
 /** Duration of a camera-follow ease, in ms. */
 const FOLLOW_DURATION_MS = 400;
+/**
+ * Debounce (ms) for viewport emits: MapLibre fires `moveend` after every pan/zoom
+ * (and after each camera ease), so we coalesce bursts to one emit ~this long after
+ * motion settles — enough to keep the rail responsive without recomputing on every
+ * animation step.
+ */
+const VIEWPORT_DEBOUNCE_MS = 275;
 
 /**
  * Marker id for the fallback (last-known / approximate) pin — kept byte-for-byte
@@ -149,6 +157,12 @@ export type WhereMapProps = {
    * nearest located pins, so the map zooms out instead of sitting still.
    */
   followFallback?: CameraTarget;
+  /**
+   * Called (debounced) with the current viewport whenever the map settles after a
+   * pan/zoom, and once after initial load. Drives the desktop viewport-based
+   * "Friends here" rail. Omit off desktop / when not needed.
+   */
+  onViewportChange?: (viewport: MapViewport) => void;
 };
 
 /** Build the DOM element for a normal (base or focused) place pin. */
@@ -207,6 +221,7 @@ function WhereMapInner({
   followMarker,
   followZoom,
   followFallback,
+  onViewportChange,
 }: WhereMapProps): React.ReactNode {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
@@ -218,6 +233,9 @@ function WhereMapInner({
   // Keep the latest click handler in a ref so a new callback identity (it depends
   // on the timeline in where.tsx) doesn't force every marker to be recreated.
   const onMarkerClickRef = useRef(onMarkerClick);
+  // Same for the viewport callback: the map listener is bound once (init effect),
+  // so it reads the latest handler through this ref.
+  const onViewportChangeRef = useRef(onViewportChange);
 
   const c = useColors();
   const isDark = useIsDark();
@@ -226,6 +244,10 @@ function WhereMapInner({
     onMarkerClickRef.current = onMarkerClick;
   }, [onMarkerClick]);
 
+  useEffect(() => {
+    onViewportChangeRef.current = onViewportChange;
+  }, [onViewportChange]);
+
   // Initialize the MapLibre map once. WebGL/init failures degrade to an empty
   // container so the rest of the Where screen keeps working. Effects below run
   // after this one on mount (declaration order), so they see the created map.
@@ -233,6 +255,8 @@ function WhereMapInner({
     const container = containerRef.current;
     if (!container) return;
     const url = isDark ? STYLE_DARK : STYLE_LIGHT;
+    // Debounce timer for viewport emits; cleared on unmount.
+    let viewportTimer: ReturnType<typeof setTimeout> | null = null;
     try {
       const map = new MapLibreMap({
         container,
@@ -257,6 +281,30 @@ function WhereMapInner({
       // Clicking the canvas gives it a focus outline (a visible border); the UI
       // rule forbids added borders, so suppress it inline (no global CSS bleed).
       map.getCanvas().style.outline = 'none';
+
+      // Emit the current viewport (bounds + center + zoom) so the desktop rail can
+      // track what's on screen. Debounced: MapLibre fires `moveend` after every
+      // pan/zoom AND after each camera ease, so coalesce bursts. Fired once on
+      // `load` for the initial frame. The handler is read through a ref so it stays
+      // current without re-binding.
+      const emitViewport = (): void => {
+        const cb = onViewportChangeRef.current;
+        if (!cb) return;
+        const b = map.getBounds();
+        const center = map.getCenter();
+        cb({
+          bounds: { west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth() },
+          center: { lat: center.lat, lng: center.lng },
+          zoom: map.getZoom(),
+        });
+      };
+      const debouncedEmitViewport = (): void => {
+        if (viewportTimer) clearTimeout(viewportTimer);
+        viewportTimer = setTimeout(emitViewport, VIEWPORT_DEBOUNCE_MS);
+      };
+      map.on('moveend', debouncedEmitViewport);
+      map.on('load', emitViewport);
+
       mapRef.current = map;
       styleUrlRef.current = url;
     } catch {
@@ -264,6 +312,7 @@ function WhereMapInner({
       mapRef.current = null;
     }
     return () => {
+      if (viewportTimer) clearTimeout(viewportTimer);
       mapRef.current?.remove();
       mapRef.current = null;
     };

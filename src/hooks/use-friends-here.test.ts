@@ -3,6 +3,7 @@ import { createElement } from 'react';
 import { act, create } from 'react-test-renderer';
 
 import { bumpVersion } from '@/data/store';
+import type { LatLngBounds } from '@/lib/place-markers';
 
 import { type FriendsHere, useFriendsHere } from './use-friends-here';
 
@@ -28,13 +29,14 @@ type Coord = { lat: number; lng: number } | null | undefined;
 
 /** Render the hook via a probe and return a live handle to its LAST value. */
 async function renderFriendsHere(
-  focusedName: string | null | undefined,
+  focusedNames: readonly string[],
   enabled: boolean,
   focusedCoord?: Coord,
+  bounds?: LatLngBounds | null,
 ): Promise<{ current: FriendsHere }> {
   const handle = { current: {} as FriendsHere };
   function Probe() {
-    handle.current = useFriendsHere(focusedName, focusedCoord, enabled);
+    handle.current = useFriendsHere(focusedNames, focusedCoord, bounds ?? null, enabled);
     return null;
   }
   await act(async () => {
@@ -63,21 +65,21 @@ beforeEach(() => {
 
 describe('useFriendsHere', () => {
   it('should return tag matches first, then address fallbacks, for the focused place', async () => {
-    const handle = await renderFriendsHere('Vancouver', true);
+    const handle = await renderFriendsHere(['Vancouver'], true);
 
     // b + c match by tag (listed first, in people order), a matches by address.
     expect(handle.current.people.map((p) => p.id)).toEqual(['b', 'c', 'a']);
   });
 
   it('should report how many friends have any known home location', async () => {
-    const handle = await renderFriendsHere('Vancouver', true);
+    const handle = await renderFriendsHere(['Vancouver'], true);
 
     // a (address), b (tag), c (tag + address) all have a known home; only 3 people total.
     expect(handle.current.knownHomeCount).toBe(3);
   });
 
   it('should be an inert empty result and read nothing when disabled', async () => {
-    const handle = await renderFriendsHere('Vancouver', false);
+    const handle = await renderFriendsHere(['Vancouver'], false);
 
     expect(handle.current).toEqual({ people: [], knownHomeCount: 0 });
     expect(mockListPeople).not.toHaveBeenCalled();
@@ -100,7 +102,7 @@ describe('useFriendsHere', () => {
       { location: 'Seattle', lat: 47.6062, lng: -122.3321, status: 'ok', geocodedAt: 0 },
     ]);
 
-    const handle = await renderFriendsHere('123 Main St, Vancouver, BC', true, {
+    const handle = await renderFriendsHere(['123 Main St, Vancouver, BC'], true, {
       lat: 49.2827,
       lng: -123.1207,
     });
@@ -109,15 +111,82 @@ describe('useFriendsHere', () => {
     expect(handle.current.people.map((p) => p.id)).toEqual(['ben']);
   });
 
-  it('should return no people for a blank focused name (but still count known homes)', async () => {
-    const handle = await renderFriendsHere('   ', true);
+  it('should match every friend whose home falls inside the viewport bounds', async () => {
+    mockListPeople.mockResolvedValue([
+      { id: 'ben', name: 'Ben', initials: 'B', mailingAddress: null },
+      { id: 'cara', name: 'Cara', initials: 'C', mailingAddress: null },
+    ]);
+    mockListLocationTags.mockResolvedValue([
+      { personId: 'ben', value: 'Vancouver' },
+      { personId: 'cara', value: 'Seattle' },
+    ]);
+    mockListPlaceCoords.mockResolvedValue([
+      { location: 'Vancouver', lat: 49.2827, lng: -123.1207, status: 'ok', geocodedAt: 0 },
+      { location: 'Seattle', lat: 47.6062, lng: -122.3321, status: 'ok', geocodedAt: 0 },
+    ]);
+
+    // A viewport around Vancouver includes Ben but excludes Seattle (out of bounds),
+    // even though no focused coord is given — bounds drive the match.
+    const bounds: LatLngBounds = { west: -123.3, south: 49.0, east: -122.9, north: 49.4 };
+    const handle = await renderFriendsHere(['Vancouver'], true, undefined, bounds);
+
+    expect(handle.current.people.map((p) => p.id)).toEqual(['ben']);
+  });
+
+  it('should exclude a Vancouver friend from a Whistler viewport even when tagged "Vancouver"/"British Columbia"', async () => {
+    mockListPeople.mockResolvedValue([
+      { id: 'van', name: 'Van', initials: 'V', mailingAddress: null },
+      { id: 'whis', name: 'Whis', initials: 'W', mailingAddress: null },
+    ]);
+    mockListLocationTags.mockResolvedValue([
+      { personId: 'van', value: 'Vancouver' },
+      { personId: 'van', value: 'British Columbia' },
+      { personId: 'whis', value: 'Whistler' },
+    ]);
+    mockListPlaceCoords.mockResolvedValue([
+      { location: 'Vancouver', lat: 49.2827, lng: -123.1207, status: 'ok', geocodedAt: 0 },
+      { location: 'Whistler', lat: 50.1163, lng: -122.9574, status: 'ok', geocodedAt: 0 },
+    ]);
+
+    // Whistler viewport that does NOT include Vancouver (~100 km south).
+    const bounds: LatLngBounds = { west: -123.2, south: 50.05, east: -122.8, north: 50.2 };
+    // Even though the specific focused name is "Whistler", pass the leaky names too
+    // to prove the coordinate — not the tag — decides membership.
+    const handle = await renderFriendsHere(['Whistler'], true, undefined, bounds);
+
+    expect(handle.current.people.map((p) => p.id)).toEqual(['whis']);
+  });
+
+  it('should widen the roster as the viewport grows to cover more homes', async () => {
+    mockListPeople.mockResolvedValue([
+      { id: 'ben', name: 'Ben', initials: 'B', mailingAddress: null },
+      { id: 'cara', name: 'Cara', initials: 'C', mailingAddress: null },
+    ]);
+    mockListLocationTags.mockResolvedValue([
+      { personId: 'ben', value: 'Vancouver' },
+      { personId: 'cara', value: 'Seattle' },
+    ]);
+    mockListPlaceCoords.mockResolvedValue([
+      { location: 'Vancouver', lat: 49.2827, lng: -123.1207, status: 'ok', geocodedAt: 0 },
+      { location: 'Seattle', lat: 47.6062, lng: -122.3321, status: 'ok', geocodedAt: 0 },
+    ]);
+
+    // Zoomed out to span both cities → both friends are now in view.
+    const wide: LatLngBounds = { west: -124, south: 47, east: -122, north: 50 };
+    const handle = await renderFriendsHere([], true, undefined, wide);
+
+    expect(handle.current.people.map((p) => p.id).sort()).toEqual(['ben', 'cara']);
+  });
+
+  it('should return no people for a blank focused name and no viewport', async () => {
+    const handle = await renderFriendsHere(['   '], true);
 
     expect(handle.current.people).toEqual([]);
     expect(handle.current.knownHomeCount).toBe(3);
   });
 
   it('should reload when the store version bumps (so a grouping write refreshes the rail)', async () => {
-    await renderFriendsHere('Vancouver', true);
+    await renderFriendsHere(['Vancouver'], true);
     mockListLocationTags.mockClear();
 
     await act(async () => {

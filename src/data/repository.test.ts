@@ -612,6 +612,7 @@ describe('rowToPerson (skip / anchor decoupling)', () => {
     preferredTextChannel: null,
     contactNote: null,
     mailingAddress: null,
+    linkedinUrl: null,
     birthdayMonth: null,
     birthdayDay: null,
     birthdayYear: null,

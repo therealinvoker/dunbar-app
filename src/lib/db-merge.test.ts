@@ -53,6 +53,7 @@ function person(over: Partial<PersonRow> = {}): PersonRow {
     preferredTextChannel: null,
     contactNote: null,
     mailingAddress: null,
+    linkedinUrl: null,
     birthdayMonth: null,
     birthdayDay: null,
     birthdayYear: null,
@@ -366,6 +367,32 @@ describe('mergeDatabases — field merge precedence', () => {
     const merged = mergeDatabases(local, remote).merged.people[0];
 
     expect(merged.mailingAddress).toBe('New Ave');
+  });
+
+  it('should backfill an empty linkedin_url from the other side (fill-empty) without clobbering a set one', () => {
+    const local = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', linkedinUrl: null })],
+    });
+    const remote = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', linkedinUrl: 'linkedin.com/in/ada' })],
+    });
+
+    const merged = mergeDatabases(local, remote).merged.people[0];
+
+    expect(merged.linkedinUrl).toBe('linkedin.com/in/ada');
+  });
+
+  it('should keep the fresher linkedin_url when both sides differ (never silently mixes)', () => {
+    const local = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', linkedinUrl: 'linkedin.com/in/old', infoUpdatedAt: NOW - 5 * DAY })],
+    });
+    const remote = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', linkedinUrl: 'linkedin.com/in/new', infoUpdatedAt: NOW })],
+    });
+
+    const merged = mergeDatabases(local, remote).merged.people[0];
+
+    expect(merged.linkedinUrl).toBe('linkedin.com/in/new');
   });
 
   it('should preserve BOTH notes by concatenation when both differ, and count it', () => {

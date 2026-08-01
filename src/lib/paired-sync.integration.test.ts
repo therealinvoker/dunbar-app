@@ -92,6 +92,7 @@ function person(over: Partial<PersonRow> = {}): PersonRow {
     preferredTextChannel: null,
     contactNote: null,
     mailingAddress: null,
+    linkedinUrl: null,
     birthdayMonth: null,
     birthdayDay: null,
     birthdayYear: null,

@@ -29,7 +29,7 @@ import type { PlaceCoordRow } from '@/data/schema';
 import { getVersion, subscribe } from '@/data/store';
 import type { Person } from '@/data/types';
 import { friendsHere, knownHomeLocationCount, type LatLng } from '@/lib/friends-here';
-import { isUsableCoord, normalizePlaceKey } from '@/lib/place-markers';
+import { isUsableCoord, type LatLngBounds, normalizePlaceKey } from '@/lib/place-markers';
 
 export type FriendsHere = {
   /** friends whose known home matches the focused place — tag matches first */
@@ -45,9 +45,23 @@ const NO_PEOPLE: Person[] = [];
 const NO_TAGS: LocationTag[] = [];
 const NO_COORDS: PlaceCoordRow[] = [];
 
+const NO_NAMES: readonly string[] = [];
+
 export function useFriendsHere(
-  focusedName: string | null | undefined,
+  /**
+   * Generous candidate names for the focused place — the municipality, its region,
+   * the province, and any heuristic/raw name (from `useFocusedCity`). A friend
+   * whose `source:'location'` tag equals ANY of these matches; proximity broadens
+   * further via `focusedCoord`.
+   */
+  focusedNames: readonly string[],
   focusedCoord: LatLng | null | undefined,
+  /**
+   * The visible map viewport bounds — when present, matching tracks what's on
+   * screen (generous, zoom-driven). Falls back to `focusedCoord` + radius before
+   * the first viewport event.
+   */
+  bounds: LatLngBounds | null | undefined,
   enabled: boolean,
 ): FriendsHere {
   const version = useSyncExternalStore(subscribe, getVersion, getVersion);
@@ -104,6 +118,14 @@ export function useFriendsHere(
   // doesn't needlessly re-run the matcher.
   const coordLat = focusedCoord?.lat;
   const coordLng = focusedCoord?.lng;
+  // The candidate-name array gets a fresh identity each render; key the memo on its
+  // CONTENT so equal candidate lists don't re-run the matcher.
+  const namesKey = (focusedNames ?? NO_NAMES).join('\u0001');
+  // Same for the viewport bounds object — key the memo on its numeric edges so an
+  // equal viewport doesn't re-run the matcher.
+  const boundsKey = bounds
+    ? `${bounds.west},${bounds.south},${bounds.east},${bounds.north}`
+    : '';
 
   return useMemo(() => {
     if (!enabled) return EMPTY;
@@ -113,13 +135,15 @@ export function useFriendsHere(
         : null;
     return {
       people: friendsHere({
-        focusedName,
+        focusedNames,
         people,
         locationTagsByPersonId,
         focusedCoord: coord,
+        bounds,
         homeCoordsByKey,
       }),
       knownHomeCount: knownHomeLocationCount({ people, locationTagsByPersonId }),
     };
-  }, [enabled, focusedName, coordLat, coordLng, people, locationTagsByPersonId, homeCoordsByKey]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- focusedNames/bounds identity varies; namesKey+boundsKey capture their content
+  }, [enabled, namesKey, boundsKey, coordLat, coordLng, people, locationTagsByPersonId, homeCoordsByKey]);
 }

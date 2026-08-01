@@ -74,6 +74,8 @@ export const people = sqliteTable('people', {
   contactNote: text('contact_note'),
   /** postal/mailing address (net-new, user-editable on the person detail screen); null when unknown */
   mailingAddress: text('mailing_address'),
+  /** normalized LinkedIn profile URL (e.g. `linkedin.com/in/<slug>`); filled-empty from the LinkedIn import, null when unknown */
+  linkedinUrl: text('linkedin_url'),
   /** birthday month (1-12, human-indexed), when known from the device contact card */
   birthdayMonth: integer('birthday_month'),
   /** birthday day of month (1-31), when known from the device contact card */

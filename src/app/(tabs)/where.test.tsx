@@ -81,11 +81,6 @@ jest.mock('expo-router', () => {
   };
 });
 
-jest.mock('expo-screen-orientation', () => ({
-  lockAsync: jest.fn(),
-  OrientationLock: { ALL: 'all', PORTRAIT_UP: 'portrait' },
-}));
-
 // No worklets runtime under Jest — stub the reanimated surface the screen touches.
 jest.mock('react-native-reanimated', () => {
   const React = require('react');
