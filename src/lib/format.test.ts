@@ -2,11 +2,15 @@
 import {
   cadenceDaysLabel,
   calendarDaysBetween,
+  formatPhonePretty,
   formatRelative,
   isNumericOnlyName,
   isReachedOutToday,
+  normalizePhone,
+  phoneKey,
   prettifyLocalPartName,
   relativeDayLabel,
+  toE164,
 } from './format';
 
 /** Local-time timestamp for a given calendar date + clock, so tests are deterministic. */
@@ -265,5 +269,130 @@ describe('isNumericOnlyName', () => {
     const result = isNumericOnlyName('李伟');
 
     expect(result).toBe(false);
+  });
+});
+
+// Every representation of the SAME NANP number must canonicalize to one E.164
+// value, key to ONE match key, and never lose a digit. The corrupt "+1415844053"
+// (the friend-detail bug: a digit-short row) must round-trip untouched AND
+// display with every digit visible — never a fake 3-3-3 group.
+describe('phone canonicalization + display', () => {
+  const NANP_VARIANTS = [
+    '+1 415 844 0539',
+    '+14158440539',
+    '(415) 844-0539',
+    '415-844-0539',
+  ];
+
+  describe('toE164', () => {
+    it.each(NANP_VARIANTS)('should canonicalize NANP variant %s to +14158440539', (raw) => {
+      const result = toE164(raw);
+
+      expect(result).toBe('+14158440539');
+    });
+
+    it('should keep every digit of a "+" international number', () => {
+      const result = toE164('+44 20 7946 0958');
+
+      expect(result).toBe('+442079460958');
+    });
+
+    it('should keep every digit of another "+" international number', () => {
+      const result = toE164('+91 98765 43210');
+
+      expect(result).toBe('+919876543210');
+    });
+
+    it('should convert a "00" international prefix to "+" without dropping a national digit', () => {
+      const result = toE164('0044 20 7946 0958');
+
+      expect(result).toBe('+442079460958');
+    });
+
+    it('should drop a trailing extension from the canonical number, not a real digit', () => {
+      const result = toE164('+1 415 844 0539 x123');
+
+      expect(result).toBe('+14158440539');
+    });
+
+    it('should preserve a corrupt digit-short value untouched (never invent a digit)', () => {
+      const result = toE164('+1415844053');
+
+      expect(result).toBe('+1415844053');
+    });
+  });
+
+  describe('phoneKey', () => {
+    it('should derive ONE stable match key across every NANP variant', () => {
+      const keys = new Set(NANP_VARIANTS.map((raw) => phoneKey(raw)));
+
+      expect([...keys]).toEqual(['4158440539']);
+    });
+
+    it('should ignore a trailing extension so the key stays stable', () => {
+      const withExt = phoneKey('+1 415 844 0539 x123');
+      const withoutExt = phoneKey('+14158440539');
+
+      expect(withExt).toBe('4158440539');
+      expect(withoutExt).toBe('4158440539');
+    });
+
+    it('should key "+44" and "0044" forms of the same UK number identically', () => {
+      const plus = phoneKey('+44 20 7946 0958');
+      const zeros = phoneKey('0044 20 7946 0958');
+
+      expect(plus).toBe('2079460958');
+      expect(zeros).toBe('2079460958');
+    });
+
+    it('should give the corrupt row a DIFFERENT key than the correct number', () => {
+      const corrupt = phoneKey('+1415844053');
+      const correct = phoneKey('+14158440539');
+
+      expect(corrupt).toBe('1415844053');
+      expect(correct).toBe('4158440539');
+      expect(corrupt).not.toBe(correct);
+    });
+  });
+
+  describe('normalizePhone', () => {
+    it('should keep the "+" and all digits', () => {
+      const result = normalizePhone('+1 (415) 844-0539');
+
+      expect(result).toBe('+14158440539');
+    });
+
+    it('should drop a trailing extension rather than merge its digits into the number', () => {
+      const result = normalizePhone('+1 415 844 0539 ext. 12');
+
+      expect(result).toBe('+14158440539');
+    });
+  });
+
+  describe('formatPhonePretty', () => {
+    it.each(NANP_VARIANTS)('should render NANP variant %s as +1 (415) 844-0539', (raw) => {
+      const result = formatPhonePretty(toE164(raw));
+
+      expect(result).toBe('+1 (415) 844-0539');
+    });
+
+    it('should show every digit of an international number without inventing groups', () => {
+      const uk = formatPhonePretty(toE164('+44 20 7946 0958'));
+      const india = formatPhonePretty(toE164('+91 98765 43210'));
+      const ukFromZeros = formatPhonePretty(toE164('0044 20 7946 0958'));
+
+      expect(uk).toBe('+442079460958');
+      expect(india).toBe('+919876543210');
+      expect(ukFromZeros).toBe('+442079460958');
+    });
+
+    it('should display a corrupt "+1415844053" with ALL digits visible, not a fake 3-3-3 group', () => {
+      const result = formatPhonePretty('+1415844053');
+
+      expect(result).toBe('+1415844053');
+      expect(result).not.toBe('+1415 844 053');
+      expect(result).not.toMatch(/\s/);
+      expect(result.replace(/\D/g, '')).toBe('1415844053');
+    });
   });
 });

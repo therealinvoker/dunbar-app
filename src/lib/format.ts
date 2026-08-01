@@ -95,26 +95,44 @@ export function initialsFromName(name: string): string {
 }
 
 /**
- * Cleaned display/storage form of a phone number: strip spaces and punctuation,
- * keep a single leading "+" when present. Returns '' when there are no digits.
+ * Strip a trailing dialing EXTENSION ("x123", "ext 4", "ext. 12", "extension 9",
+ * "#123", ";123") from a raw phone string so its digits can never bleed into the
+ * number itself. Left un-stripped, an extension LENGTHENS the value (so a
+ * `slice(-10)` match key silently shifts off the real trailing digits, and an
+ * E.164 canonical grows a bogus suffix) — the exact "extra/missing digit" class
+ * of corruption these helpers exist to prevent. Only a trailing marker + digits
+ * is removed; the dialable number itself is untouched. Pure.
+ */
+function stripPhoneExtension(raw: string): string {
+  return raw.replace(/\s*(?:ext(?:ension)?\.?|x|#|;)\s*\.?\s*\d+\s*$/i, '');
+}
+
+/**
+ * Cleaned display/storage form of a phone number: drop any trailing extension,
+ * strip spaces and punctuation, keep a single leading "+" when present. Returns
+ * '' when there are no digits. Never truncates the number's own digits.
  */
 export function normalizePhone(raw: string): string {
   if (!raw) return '';
-  const hasPlus = raw.trim().startsWith('+');
-  const digits = raw.replace(/\D/g, '');
+  const base = stripPhoneExtension(raw.trim());
+  const hasPlus = base.startsWith('+');
+  const digits = base.replace(/\D/g, '');
   if (!digits) return '';
   return hasPlus ? `+${digits}` : digits;
 }
 
 /**
  * Canonical MATCH key for identity resolution, robust to country-code
- * differences: digits only, then the last 10. So "+1 (555) 123-4567",
- * "15551234567", and "555-123-4567" all collapse to "5551234567". Returns ''
- * for fewer than 7 digits (too short to trust). Never invents a country code.
+ * differences: drop any extension, digits only, then the last 10. So
+ * "+1 (555) 123-4567", "15551234567", "555-123-4567", and
+ * "+1 555 123 4567 x88" all collapse to "5551234567". Returns '' for fewer than
+ * 7 digits (too short to trust). Never invents a country code. This is a KEY
+ * used ONLY for matching — it must NEVER be written back as a person's stored
+ * phone value (that is what produced the "+1415844053" digit-short row).
  */
 export function phoneKey(raw: string): string {
   if (!raw) return '';
-  const digits = raw.replace(/\D/g, '');
+  const digits = stripPhoneExtension(raw).replace(/\D/g, '');
   if (digits.length < 7) return '';
   return digits.slice(-10);
 }
@@ -130,45 +148,50 @@ export function phoneKey(raw: string): string {
  */
 export function toE164(raw: string): string {
   if (!raw) return '';
-  const trimmed = raw.trim();
+  const trimmed = stripPhoneExtension(raw.trim());
   const digits = trimmed.replace(/\D/g, '');
   if (!digits) return normalizePhone(trimmed);
   if (trimmed.startsWith('+')) return `+${digits}`;
+  // "00" is the international call prefix across much of the world (e.g. UK
+  // "0044 20 …" → "+44 20 …"): swap it for a leading "+" WITHOUT dropping any
+  // national digit. Guarded on length so a bare "00" is left to the fallback.
+  if (trimmed.startsWith('00') && digits.length > 2) return `+${digits.slice(2)}`;
   if (digits.length === 10) return `+1${digits}`;
   if (digits.length === 11 && digits.startsWith('1')) return `+${digits}`;
   return normalizePhone(trimmed);
 }
 
 /**
- * Prettify a stored phone for DISPLAY. NANP E.164 ("+16046267072") and bare
- * 10-digit numbers render as "+1 (604) 626-7072". Other "+" international
- * numbers get a light space-grouped format; anything else falls back to the raw
- * string unchanged.
+ * Prettify a stored phone for DISPLAY. Digit-safe by construction — it NEVER
+ * drops a digit and NEVER invents grouping that could disguise a corrupt value:
+ *  - NANP ("+16046267072" or a bare 10-digit number) → "+1 (604) 626-7072".
+ *  - Any OTHER "+"-prefixed value — a non-NANP international number, OR a "+1"
+ *    value whose length is NOT a valid 11-digit NANP number (i.e. a corrupt /
+ *    digit-short row like "+1415844053") — renders as the canonical
+ *    "+<all digits>" so EVERY digit stays visible. We deliberately do NOT apply
+ *    3-3-3 grouping here: that is exactly what turned the digit-short
+ *    "+1415844053" into a plausible-looking "+1415 844 053" and hid the
+ *    corruption. When we can't CONFIDENTLY group, we fall back to the raw
+ *    canonical string.
+ *  - Anything plus-less/local/unknown is returned cleaned but unchanged.
  */
 export function formatPhonePretty(value: string): string {
   if (!value) return value;
   const trimmed = value.trim();
   const digits = trimmed.replace(/\D/g, '');
+  if (!digits) return trimmed;
 
-  const nanp =
+  const nanpNational =
     trimmed.startsWith('+1') && digits.length === 11
       ? digits.slice(1)
       : !trimmed.startsWith('+') && digits.length === 10
         ? digits
         : '';
-  if (nanp) return `+1 (${nanp.slice(0, 3)}) ${nanp.slice(3, 6)}-${nanp.slice(6)}`;
-
-  // Other international E.164: group the trailing digits in threes for legibility.
-  if (trimmed.startsWith('+') && digits.length >= 8 && digits.length <= 15) {
-    const groups: string[] = [];
-    let rest = digits;
-    while (rest.length > 4) {
-      groups.unshift(rest.slice(-3));
-      rest = rest.slice(0, -3);
-    }
-    groups.unshift(rest);
-    return `+${groups.join(' ')}`;
+  if (nanpNational) {
+    return `+1 (${nanpNational.slice(0, 3)}) ${nanpNational.slice(3, 6)}-${nanpNational.slice(6)}`;
   }
+
+  if (trimmed.startsWith('+')) return `+${digits}`;
 
   return trimmed;
 }
