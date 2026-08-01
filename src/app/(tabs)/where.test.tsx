@@ -1,5 +1,5 @@
 /// <reference types="jest" />
-import { TextInput } from 'react-native';
+import { StyleSheet, TextInput } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act } from 'react-test-renderer';
 
@@ -424,5 +424,130 @@ describe('Where ▸ debounced auto-fly on a typed place (no submit)', () => {
 
     // A text match keeps the timeline; the map is never geocoded on keystrokes.
     expect(mockGeocodeQuery).not.toHaveBeenCalled();
+  });
+});
+
+// A long meet-up title that is a full URL (e.g. a Zoom join link) — the kind of
+// unbroken string that, without a width cap + wrapping/clamp, would blow out the
+// event-detail card/popup across the desktop corridor.
+const LONG_URL_TITLE =
+  'https://us02web.zoom.us/j/89123456789?pwd=aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789';
+const EVENT_DETAIL_MAX_WIDTH = 640; // mirrors the (non-exported) cap in where.tsx
+
+/** True when any node in the tree is width-bounded to the given maxWidth. */
+function hasWidthBoundedNode(
+  tree: TestRenderer.ReactTestRenderer,
+  maxWidth: number,
+): boolean {
+  return tree.root.findAll((n) => {
+    const flat = StyleSheet.flatten(n.props?.style) as { maxWidth?: number } | undefined;
+    return !!flat && flat.maxWidth === maxWidth;
+  }).length > 0;
+}
+
+describe('Where ▸ long URL title does not blow out the event detail', () => {
+  afterEach(() => {
+    mockMeetups = [];
+    mockPlaceCoords = [];
+    mockAddedLocations = [];
+    mockGeocodeQuery.mockReset();
+    mockWhereMap.props = null;
+    mockWhereMap.renderCount = 0;
+  });
+
+  it('should clamp the docked title and bound the card width for a long URL title', () => {
+    mockMeetups = [makeMeetup({ titles: [LONG_URL_TITLE] })];
+
+    const tree = render();
+
+    const urlNodes = tree.root.findAll((n) => n.props?.children === LONG_URL_TITLE);
+
+    // The docked detail card clamps the title to a single line (ellipsis), so an
+    // unbroken URL can't force horizontal overflow.
+    expect(urlNodes.some((n) => n.props.numberOfLines === 1)).toBe(true);
+    // …and the card container is width-bounded so it can't stretch to fit the URL.
+    expect(hasWidthBoundedNode(tree, EVENT_DETAIL_MAX_WIDTH)).toBe(true);
+  });
+
+  it('should show the full URL title (wrapped, not clamped) in the bounded expanded popup', () => {
+    mockMeetups = [makeMeetup({ titles: [LONG_URL_TITLE] })];
+
+    const tree = render();
+    const opener = tree.root.find(
+      (n) => n.props?.accessibilityLabel === 'Show full meeting details',
+    );
+    act(() => {
+      opener.props.onPress();
+    });
+
+    const urlNodes = tree.root.findAll((n) => n.props?.children === LONG_URL_TITLE);
+
+    // The expanded popup keeps the full URL (no single-line clamp) so it can wrap,
+    // while the popup surface itself is width-bounded.
+    expect(urlNodes.some((n) => n.props.numberOfLines === undefined)).toBe(true);
+    expect(hasWidthBoundedNode(tree, EVENT_DETAIL_MAX_WIDTH)).toBe(true);
+  });
+});
+
+const PORTLAND = { lat: 45.5152, lng: -122.6784 };
+
+describe('Where ▸ no empty-state flash while a place search resolves', () => {
+  afterEach(() => {
+    mockMeetups = [];
+    mockPlaceCoords = [];
+    mockAddedLocations = [];
+    mockGeocodeQuery.mockReset();
+    mockWhereMap.props = null;
+    mockWhereMap.renderCount = 0;
+    jest.useRealTimers();
+  });
+
+  it('should keep the map (not flash "No meet-ups match your search.") while the geocode is pending', () => {
+    jest.useFakeTimers();
+    // One Portland meet-up (geocoded, so a base pin exists); "calg" matches none
+    // of it locally, and the auto-fly geocode has not resolved yet.
+    mockMeetups = [makeMeetup()];
+    mockPlaceCoords = [okCoord('Portland, OR', PORTLAND)];
+    mockGeocodeQuery.mockResolvedValue(CALGARY);
+
+    const tree = render();
+    const input = tree.root.findByType(TextInput);
+
+    act(() => {
+      input.props.onChangeText('calg'); // type only — debounce still pending
+    });
+
+    // The geocode hasn't fired, and we must NOT flash the empty timeline.
+    expect(mockGeocodeQuery).not.toHaveBeenCalled();
+    expect(textContent(tree)).not.toContain('No meet-ups match your search.');
+    // The map stays on screen instead of the empty state.
+    expect(tree.root.findAllByProps({ testID: 'where-map' }).length).toBeGreaterThan(0);
+  });
+
+  it('should show the not-found empty state only once the place search definitively fails', async () => {
+    jest.useFakeTimers();
+    mockMeetups = [makeMeetup()];
+    mockPlaceCoords = [okCoord('Portland, OR', PORTLAND)];
+    mockGeocodeQuery.mockResolvedValue(null); // "zzzz" is neither a place nor a text match
+
+    const tree = render();
+    const input = tree.root.findByType(TextInput);
+
+    act(() => {
+      input.props.onChangeText('zzzz');
+    });
+
+    // Mid-search: no flash of the "no meet-ups" empty state.
+    expect(textContent(tree)).not.toContain('No meet-ups match your search.');
+
+    await act(async () => {
+      jest.advanceTimersByTime(AUTOFLY_DEBOUNCE_MS);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Resolved to a definitive miss (`searchNotFound`) → the empty message shows.
+    expect(mockGeocodeQuery).toHaveBeenCalledWith('zzzz');
+    expect(textContent(tree)).toContain('No places found');
   });
 });

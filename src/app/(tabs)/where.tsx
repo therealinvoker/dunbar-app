@@ -106,6 +106,14 @@ const TRACK_INSET = 18;
 const CARD_MAX_HEIGHT = 190;
 /** Width used to center the thumb date label under the scrubber thumb. */
 const THUMB_LABEL_WIDTH = 108;
+/**
+ * Max width (px) for the event-detail card + expanded popup. Long meet-up titles
+ * are sometimes full URLs (e.g. a Zoom join link); without a cap the unbroken URL
+ * would stretch the detail surface across the whole corridor between the desktop
+ * rails. Phones are narrower than this, so the cap is effectively desktop-only —
+ * on mobile the card/modal (already full-bleed) stays exactly as before.
+ */
+const EVENT_DETAIL_MAX_WIDTH = 640;
 /** Width (px) of the desktop-only "Friends here" right rail. */
 const FRIENDS_RAIL_WIDTH = 320;
 /** DOM id on the rail's roster ScrollView (web) so the themed-scrollbar CSS can
@@ -131,6 +139,20 @@ const LINKEDIN_BLUE = '#0A66C2';
 const webNoOutline =
   Platform.OS === 'web'
     ? ({ outlineStyle: 'none', outlineWidth: 0 } as unknown as ViewStyle & TextStyle)
+    : undefined;
+
+/**
+ * Web-only text style that lets a long, unbroken string (typically a URL used as a
+ * meet-up title/location) WRAP inside its container instead of forcing horizontal
+ * overflow. `overflow-wrap: anywhere` + `word-break: break-word` break the URL at
+ * any point when there's no natural break opportunity. No-op off web (RN native
+ * has no such style keys), so it's only applied where wrapping is wanted (the
+ * expanded popup, which shows the full value; the docked card still clamps to one
+ * line with an ellipsis).
+ */
+const webBreakWord =
+  Platform.OS === 'web'
+    ? ({ overflowWrap: 'anywhere', wordBreak: 'break-word' } as unknown as TextStyle)
     : undefined;
 
 function formatWhen(ms: number): string {
@@ -757,6 +779,31 @@ export default function Where() {
   const showMap = mapAvailable && markers.length > 0;
   const filteredEmpty = total > 0 && n === 0;
 
+  // Base map pins from ALL meet-ups (unfiltered by the current query) — used to
+  // keep the map on screen while a typed place search is still resolving, so the
+  // empty timeline never flashes underneath it.
+  const basePlaces = useMemo(() => locatedPlaces(allMeetups), [allMeetups]);
+  const baseMarkers = useMemo(
+    () => buildPlaceMarkers(basePlaces, placeCoords, { mutedColor: c.faint }),
+    [basePlaces, placeCoords, c.faint],
+  );
+  const showBaseMap = mapAvailable && baseMarkers.length > 0;
+
+  // A place search is IN-FLIGHT when the live query has NO local matches and the
+  // debounced forward-geocode auto-fly hasn't resolved yet: no searched pin, no
+  // location results, and not yet a definitive miss. This is exactly the guard the
+  // auto-fly effect uses to (re)schedule a geocode, so the auto-fly is guaranteed
+  // to resolve this to a marker / results / `searchNotFound` — making it always
+  // transient. While it holds we keep the MAP visible instead of flashing the
+  // "No meet-ups match your search." empty state (which would otherwise appear for
+  // the whole debounce + geocode window before the map recenters).
+  const placeSearchPending =
+    searchQuery.trim().length > 0 &&
+    n === 0 &&
+    searchMarker === null &&
+    locationResults === null &&
+    !searchNotFound;
+
   // A place search that geocoded successfully pans the map to the searched point,
   // with the searched pin drawn as the red/active pin (rendered last → on top).
   // Only when the native map is available.
@@ -990,13 +1037,33 @@ export default function Where() {
               </Card>
             </View>
           </View>
-        ) : (
+        ) : searchNotFound ? (
           <View style={[styles.empty, contentLeftInset != null && { paddingLeft: contentLeftInset }]}>
             <Muted style={styles.emptyText}>
-              {searchNotFound
-                ? `No places found for “${searchQuery.trim()}”.`
-                : 'No meet-ups match your search.'}
+              {`No places found for “${searchQuery.trim()}”.`}
             </Muted>
+          </View>
+        ) : placeSearchPending ? (
+          // The typed query has no local matches and the auto-fly geocode hasn't
+          // resolved yet: keep the map on screen (base pins) rather than flashing
+          // "No meet-ups match your search." before the map recenters. Once the
+          // geocode resolves this branch gives way to the searched-place map,
+          // the results panel, or the definitive "No places found" state.
+          <View style={styles.main}>
+            {showBaseMap ? (
+              <WhereMap
+                style={whereMapWrapStyle(c)}
+                markers={baseMarkers}
+                initialCamera={initialCamera}
+                onMarkerClick={onMarkerClick}
+                followZoom={SELECTED_PLACE_ZOOM}
+                onViewportChange={desktop ? handleViewportChange : undefined}
+              />
+            ) : null}
+          </View>
+        ) : (
+          <View style={[styles.empty, contentLeftInset != null && { paddingLeft: contentLeftInset }]}>
+            <Muted style={styles.emptyText}>No meet-ups match your search.</Muted>
           </View>
         )
       ) : focused ? (
@@ -1213,10 +1280,10 @@ export default function Where() {
               </GestureDetector>
 
               <Eyebrow style={styles.modalDate}>{formatWhen(focused.when)}</Eyebrow>
-              <Title style={styles.modalTitle}>
+              <Title style={[styles.modalTitle, webBreakWord]}>
                 {focused.titles.length > 0 ? focused.titles.join(' · ') : 'Meeting'}
               </Title>
-              <Muted style={styles.modalLocation}>{placeLabel(focused)}</Muted>
+              <Muted style={[styles.modalLocation, webBreakWord]}>{placeLabel(focused)}</Muted>
 
               <ScrollView
                 style={styles.modalScroll}
@@ -1226,7 +1293,9 @@ export default function Where() {
                 ]}
                 showsVerticalScrollIndicator={false}>
                 {focused.descriptions.length > 0 ? (
-                  <Body style={styles.modalDescription}>{focused.descriptions.join('\n\n')}</Body>
+                  <Body style={[styles.modalDescription, webBreakWord]}>
+                    {focused.descriptions.join('\n\n')}
+                  </Body>
                 ) : null}
 
                 <Muted style={styles.modalSectionLabel}>Who you were with</Muted>
@@ -1533,6 +1602,9 @@ const makeStyles = (c: Palette) =>
     },
     card: {
       maxHeight: CARD_MAX_HEIGHT,
+      // Bound the detail card so a long URL title can't stretch it across the
+      // desktop corridor (phones are narrower than this, so it's a no-op there).
+      maxWidth: EVENT_DETAIL_MAX_WIDTH,
       gap: 0,
       backgroundColor: withAlpha(c.surface, 0.72),
       borderRadius: Radius.xl,
@@ -1712,6 +1784,10 @@ const makeStyles = (c: Palette) =>
       left: 0,
       right: 0,
       bottom: 0,
+      // Bound the expanded popup so a long URL title wraps within a sensible width
+      // rather than stretching the surface across the desktop corridor. Phones are
+      // narrower than this cap, so mobile is unaffected.
+      maxWidth: EVENT_DETAIL_MAX_WIDTH,
       // Match the condensed card's translucent surface so the expanded view reads
       // as the same material lifting off the map.
       backgroundColor: withAlpha(c.surface, 0.72),
