@@ -898,6 +898,71 @@ export async function removeFromCircle(id: string): Promise<void> {
   bumpVersion();
 }
 
+/**
+ * The canonical field keys that carry FIELD-LEVEL manual-edit protection (see
+ * `people.manual_edited_at`). Editing one of these in-app stamps its key so a
+ * later re-import/enrichment never overwrites it and the device-sync merge lets
+ * the manual edit win a per-field conflict.
+ */
+export type ManualEditField =
+  | 'phone'
+  | 'email'
+  | 'name'
+  | 'birthday'
+  | 'contactNote'
+  | 'mailingAddress';
+
+/**
+ * PURE: parse the `people.manual_edited_at` JSON blob into a `field → epoch-ms`
+ * map, tolerating NULL / malformed JSON / non-numeric values (all → `{}`), so a
+ * legacy row or an older peer's snapshot reads as "no manual edit on record".
+ */
+export function parseManualEdits(raw: string | null | undefined): Record<string, number> {
+  if (!raw) return {};
+  try {
+    const obj = JSON.parse(raw) as unknown;
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return {};
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+      if (typeof v === 'number' && Number.isFinite(v)) out[k] = v;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+/** PURE: stamp `fields` at `now` onto a parsed-then-reserialized manual-edit blob. */
+export function withManualEdits(
+  raw: string | null | undefined,
+  fields: readonly ManualEditField[],
+  now: number,
+): string {
+  const map = parseManualEdits(raw);
+  for (const f of fields) map[f] = now;
+  return JSON.stringify(map);
+}
+
+/**
+ * Build the `{ manual_edited_at }` patch that records a manual edit of `fields`
+ * on person `id` — reads the current blob so the stamp MERGES with any existing
+ * per-field stamps rather than clobbering them. Returns `{}` (a no-op patch) when
+ * there's no db or the person is gone, so callers can always spread it.
+ */
+function manualEditPatch(
+  id: string,
+  fields: readonly ManualEditField[],
+): { manualEditedAt: string } | Record<string, never> {
+  if (!db) return {};
+  const row = db
+    .select({ manualEditedAt: schema.people.manualEditedAt })
+    .from(schema.people)
+    .where(eq(schema.people.id, id))
+    .get();
+  if (!row) return {};
+  return { manualEditedAt: withManualEdits(row.manualEditedAt, fields, Date.now()) };
+}
+
 /** Save (or overwrite) a person's phone number or email address. */
 export async function setContactDetail(
   id: string,
@@ -911,8 +976,13 @@ export async function setContactDetail(
   // strip any `Display Name <addr>` / bracket wrapper from a pasted email but
   // keep the user's literal input when it isn't a parseable address.
   const stored = field === 'phone' ? toE164(trimmed) : (normalizeEmail(trimmed) ?? trimmed);
+  // Stamp the manual edit so a re-import of the (now-stale) source value can't
+  // overwrite it, and a device sync lets this edit win the per-field conflict.
   db.update(schema.people)
-    .set(field === 'phone' ? { phone: stored } : { email: stored })
+    .set({
+      ...(field === 'phone' ? { phone: stored } : { email: stored }),
+      ...manualEditPatch(id, [field]),
+    })
     .where(eq(schema.people.id, id))
     .run();
   // Nudge reactive stores so the detail view + search reflect the edit at once.
@@ -928,7 +998,7 @@ export async function setMailingAddress(id: string, value: string): Promise<void
   if (!db) return;
   const trimmed = value.trim();
   db.update(schema.people)
-    .set({ mailingAddress: trimmed || null })
+    .set({ mailingAddress: trimmed || null, ...manualEditPatch(id, ['mailingAddress']) })
     .where(eq(schema.people.id, id))
     .run();
   bumpVersion();
@@ -982,6 +1052,7 @@ export async function setBirthday(id: string, value: BirthdayValue | null): Prom
       birthdayMonth: value?.month ?? null,
       birthdayDay: value?.day ?? null,
       birthdayYear: value?.year ?? null,
+      ...manualEditPatch(id, ['birthday']),
     })
     .where(eq(schema.people.id, id))
     .run();
@@ -1329,7 +1400,11 @@ export async function setPersonName(id: string, name: string): Promise<void> {
   const trimmed = name.trim();
   if (!trimmed) return;
   db.update(schema.people)
-    .set({ name: trimmed, initials: initialsFromName(trimmed) })
+    .set({
+      name: trimmed,
+      initials: initialsFromName(trimmed),
+      ...manualEditPatch(id, ['name']),
+    })
     .where(eq(schema.people.id, id))
     .run();
   bumpVersion();
@@ -1505,13 +1580,32 @@ export async function listPeopleAddedLocations(): Promise<AddedLocationPerson[]>
  * key (too-short phone, non-email string). The SAME key namespace `identityKeys`
  * uses, so a contact point and a primary phone/email compare directly.
  */
-export function contactPointKey(kind: 'phone' | 'email', value: string): string | null {
+export function contactPointKey(
+  kind: 'phone' | 'email' | 'contacts-id',
+  value: string,
+): string | null {
   if (kind === 'phone') {
     const pk = phoneKey(value);
     return pk ? `phone:${pk}` : null;
   }
+  if (kind === 'contacts-id') {
+    return contactsIdKey(value);
+  }
   const email = normalizeEmail(value);
   return email ? `email:${email}` : null;
+}
+
+/**
+ * The STABLE source-identity match key for a macOS Contacts record identifier
+ * (ZUNIQUEID), namespaced `contacts-id:<raw id>`, or null for an empty id. Stored
+ * verbatim (the id is already opaque + stable) in the SAME `contact_points`
+ * keyspace `identityKeys` uses, so a `contacts-id` point can never collide with a
+ * `phone:`/`email:` handle. This is the anchor that makes a re-import idempotent
+ * after the user edited a phone/email inside Dunbar (the duplicate-on-edit fix).
+ */
+export function contactsIdKey(rawId: string | null | undefined): string | null {
+  const id = (rawId ?? '').trim();
+  return id ? `contacts-id:${id}` : null;
 }
 
 /**
@@ -1566,6 +1660,86 @@ function loadContactPointKeys(): Map<string, Set<string>> {
 }
 
 /**
+ * personId that already owns the stable-source-identity key `cidKey`
+ * (`contacts-id:<raw id>`), or undefined. Looks it up directly in
+ * `contact_points` (kind `contacts-id`) so re-import matching is O(1)-ish per id
+ * without scanning every person. Null-db safe.
+ */
+function personIdByContactsId(cidKey: string): string | undefined {
+  if (!db) return undefined;
+  const rawId = cidKey.slice('contacts-id:'.length);
+  const row = db
+    .select({ personId: schema.contactPoints.personId })
+    .from(schema.contactPoints)
+    .where(
+      and(
+        eq(schema.contactPoints.kind, 'contacts-id'),
+        eq(schema.contactPoints.normalizedKey, rawId),
+      ),
+    )
+    .get();
+  return row?.personId;
+}
+
+/**
+ * Map every stable-source-identity key (`contacts-id:<raw id>`) currently stored
+ * to the personId that owns it. Loaded once per import so the matcher can resolve
+ * a whole batch without an N+1 query. Empty on a null db.
+ */
+function loadContactsIdOwners(): Map<string, string> {
+  const map = new Map<string, string>();
+  if (!db) return map;
+  const rows = db
+    .select({
+      personId: schema.contactPoints.personId,
+      normalizedKey: schema.contactPoints.normalizedKey,
+    })
+    .from(schema.contactPoints)
+    .where(eq(schema.contactPoints.kind, 'contacts-id'))
+    .all();
+  for (const r of rows) {
+    const key = contactsIdKey(r.normalizedKey);
+    if (key && !map.has(key)) map.set(key, r.personId);
+  }
+  return map;
+}
+
+/**
+ * Attach a stable source-identity anchor (`contacts-id`) to `personId` if it
+ * isn't already recorded, so subsequent re-imports of the SAME source card
+ * resolve to this person idempotently (and the first-run backfill can retro-fit
+ * the anchor onto a person originally matched by phone/email). Deterministic id
+ * (`cp_<personId>_contacts-id_<rawId>`) + `onConflictDoNothing` make it a safe
+ * no-op on repeat, and both sync peers derive the same id so the union dedupes.
+ * No-op for an empty id. Runs on the given `database` handle (inside a caller tx
+ * when provided).
+ */
+function attachContactsIdPoint(
+  database: NonNullable<typeof db>,
+  personId: string,
+  rawId: string | null | undefined,
+  now: number,
+): void {
+  const key = contactsIdKey(rawId);
+  if (!key) return;
+  const value = (rawId ?? '').trim();
+  database
+    .insert(schema.contactPoints)
+    .values({
+      id: `cp_${personId}_contacts-id_${value}`,
+      personId,
+      kind: 'contacts-id',
+      value,
+      normalizedKey: value,
+      isPrimary: 0,
+      label: null,
+      createdAt: now,
+    })
+    .onConflictDoNothing()
+    .run();
+}
+
+/**
  * A person's contact points for the detail screen: the canonical PRIMARY phone
  * and email (from the person row — always authoritative) followed by any EXTRA
  * numbers/emails stored in `contact_points`, deduped by normalized key so a
@@ -1600,8 +1774,10 @@ export async function getContactPoints(personId: string): Promise<ContactPoint[]
     .from(schema.contactPoints)
     .where(eq(schema.contactPoints.personId, personId))
     .all();
-  const phones = rows.filter((r) => r.kind === 'phone');
-  const emails = rows.filter((r) => r.kind === 'email');
+  // Only phone/email render as handles; the `contacts-id` anchor is a re-import key,
+  // never a displayed contact point, so it's filtered out here.
+  const phones = rows.filter((r): r is typeof r & { kind: 'phone' } => r.kind === 'phone');
+  const emails = rows.filter((r): r is typeof r & { kind: 'email' } => r.kind === 'email');
   for (const r of [...phones, ...emails]) {
     push(r.kind, r.value, r.isPrimary === 1, r.id, r.label ?? undefined);
   }
@@ -2247,6 +2423,8 @@ export async function findPersonIdByContact(parts: {
   id?: string;
   phone?: string | null;
   email?: string | null;
+  /** Stable source identity (macOS Contacts ZUNIQUEID) — matched FIRST, before phone/email. */
+  contactsId?: string | null;
 }): Promise<string | undefined> {
   if (!db) return undefined;
   const rows = db
@@ -2255,6 +2433,15 @@ export async function findPersonIdByContact(parts: {
     .where(eq(schema.people.hidden, 0))
     .all();
 
+  // Stable source identity wins over everything: an idempotent re-import resolves
+  // to the SAME person even after the user edited a phone/email/name in Dunbar,
+  // which is exactly what stops the edit-then-reimport duplicate.
+  const cidKey = contactsIdKey(parts.contactsId);
+  if (cidKey) {
+    const visibleIds = new Set(rows.map((r) => r.id));
+    const owner = personIdByContactsId(cidKey);
+    if (owner && visibleIds.has(owner)) return owner;
+  }
   if (parts.id) {
     const byId = rows.find((r) => r.id === parts.id);
     if (byId) return byId.id;
@@ -2899,7 +3086,7 @@ export async function setNote(id: string, note: string): Promise<void> {
   if (!db) return;
   const trimmed = note.trim();
   db.update(schema.people)
-    .set({ contactNote: trimmed || null })
+    .set({ contactNote: trimmed || null, ...manualEditPatch(id, ['contactNote']) })
     .where(eq(schema.people.id, id))
     .run();
   bumpVersion();
@@ -3192,6 +3379,14 @@ export function contactReimportUpdates(
     birthday?: { month: number; day: number; year?: number };
     mailingAddress?: string;
   },
+  /**
+   * Fields the user has MANUALLY edited in-app (from `people.manual_edited_at`).
+   * A field listed here is never overwritten by a re-import, so the user's edit of
+   * a note / birthday / address wins over the (now-stale) device-card value. The
+   * import is already backfill-only for address, and this makes note + birthday —
+   * which otherwise update on any change — respect the edit too.
+   */
+  manualEdits: Record<string, number> = {},
 ): Partial<
   Pick<
     PersonRow,
@@ -3224,7 +3419,8 @@ export function contactReimportUpdates(
     // the row back in the backfill's queue to be regenerated.
     updates.photoThumb = null;
   }
-  if (incoming.note && incoming.note !== existing.contactNote) {
+  // Never overwrite a note the user manually edited in-app (stale device card loses to the edit).
+  if (!manualEdits.contactNote && incoming.note && incoming.note !== existing.contactNote) {
     updates.contactNote = incoming.note;
   }
   // Mailing address is filled ONLY when the stored value is empty — a device
@@ -3239,8 +3435,10 @@ export function contactReimportUpdates(
   // Backfill the birthday from the device card when it's newly available or has
   // changed — non-destructive (an absent incoming birthday never clears a stored
   // one), so existing installs populate on the next import/sync going forward.
+  // A birthday the user manually edited in-app is left untouched.
   const bday = incoming.birthday;
   if (
+    !manualEdits.birthday &&
     bday &&
     (bday.month !== existing.birthdayMonth ||
       bday.day !== existing.birthdayDay ||
@@ -3412,6 +3610,13 @@ export async function bulkAddPeople(
     /** first postal address from the device card, formatted to one line */
     mailingAddress?: string;
     lastContactAt?: number;
+    /**
+     * STABLE source identity (e.g. macOS Contacts ZUNIQUEID). When present it is
+     * persisted as a `contacts-id` contact point and matched FIRST, so a
+     * re-import recognises the SAME person even after the user corrected a
+     * phone/email/name in Dunbar. Absent for sources with no stable id.
+     */
+    contactsId?: string;
   }[],
   onProgress?: (fraction: number) => void,
   circle: CircleKey = 'network',
@@ -3431,6 +3636,32 @@ export async function bulkAddPeople(
   // Preload every already-imported row's photo/note in a few IN(...) queries so
   // the loop below never does a per-row existence SELECT. Also serves as the
   // insert-vs-refresh branch: absent from the map ⇒ new person.
+  // Stable-source-identity match-first: an entry whose stable id is already
+  // anchored to a person is routed onto that SAME person (rewrite the entry id),
+  // so an edit-then-reimport updates instead of duplicating. Only entries that
+  // carry a `contactsId` are affected; every other source is unchanged. Records
+  // the anchor to (idempotently) attach per resolved id for backfill/new rows.
+  const contactIdToAttach = new Map<string, string>();
+  if (entries.some((e) => e.contactsId)) {
+    const owners = loadContactsIdOwners();
+    const visibleIds = new Set(
+      database
+        .select({ id: schema.people.id })
+        .from(schema.people)
+        .where(eq(schema.people.hidden, 0))
+        .all()
+        .map((r) => r.id),
+    );
+    for (const e of entries) {
+      if (!e.contactsId) continue;
+      const key = contactsIdKey(e.contactsId);
+      if (!key) continue;
+      const owner = owners.get(key);
+      if (owner && visibleIds.has(owner)) e.id = owner;
+      contactIdToAttach.set(e.id, e.contactsId);
+    }
+  }
+
   const existingById = new Map<
     string,
     {
@@ -3440,6 +3671,7 @@ export async function bulkAddPeople(
       birthdayDay: number | null;
       birthdayYear: number | null;
       mailingAddress: string | null;
+      manualEditedAt: string | null;
     }
   >();
   for (let i = 0; i < entries.length; i += SQL_IN_CHUNK) {
@@ -3453,6 +3685,7 @@ export async function bulkAddPeople(
         birthdayDay: schema.people.birthdayDay,
         birthdayYear: schema.people.birthdayYear,
         mailingAddress: schema.people.mailingAddress,
+        manualEditedAt: schema.people.manualEditedAt,
       })
       .from(schema.people)
       .where(inArray(schema.people.id, ids))
@@ -3465,6 +3698,7 @@ export async function bulkAddPeople(
         birthdayDay: row.birthdayDay,
         birthdayYear: row.birthdayYear,
         mailingAddress: row.mailingAddress,
+        manualEditedAt: row.manualEditedAt,
       });
     }
   }
@@ -3554,7 +3788,13 @@ export async function bulkAddPeople(
             // duplicate nor count it as a "new" person (a pure post-sync re-sync
             // then yields res.count === 0 and the toast never fires). No strong
             // key (no phone and no email) ⇒ falls through to the insert below.
-            if (findIdentityMatch({ name: e.name, phone: e.phone, email })) {
+            const identityMatchId = findIdentityMatch({ name: e.name, phone: e.phone, email });
+            if (identityMatchId) {
+              // Backfill the stable-id anchor onto the person this entry matched by
+              // phone/email, so future re-imports resolve by stable id even after
+              // the user edits a handle. Inert unless the entry carried a stable id.
+              const anchorId = contactIdToAttach.get(e.id);
+              if (anchorId) attachContactsIdPoint(database, identityMatchId, anchorId, now);
               continue;
             }
             // onConflictDoNothing stays as a belt-and-braces guard for a repeated
@@ -3596,7 +3836,14 @@ export async function bulkAddPeople(
                 birthdayDay: e.birthday?.day ?? null,
                 birthdayYear: e.birthday?.year ?? null,
                 mailingAddress: e.mailingAddress?.trim() || null,
+                manualEditedAt: null,
               });
+              // Anchor the new person to its stable source id (inert unless the
+              // entry carried one) so a later re-import is idempotent.
+              {
+                const anchorId = contactIdToAttach.get(e.id);
+                if (anchorId) attachContactsIdPoint(database, e.id, anchorId, now);
+              }
               // Re-hide a permanently-removed person the moment they're
               // re-imported — only on a strong phone/email match, never a bare
               // shared name. (Device contacts are phone/email-keyed, so no
@@ -3616,12 +3863,16 @@ export async function bulkAddPeople(
             // Never clobbers a stored value with an empty import, and does
             // nothing when nothing changed (so a re-sync of an unchanged address
             // book writes nothing).
-            const updates = contactReimportUpdates(existing, {
-              photoUri,
-              note,
-              birthday: e.birthday,
-              mailingAddress: e.mailingAddress,
-            });
+            const updates = contactReimportUpdates(
+              existing,
+              {
+                photoUri,
+                note,
+                birthday: e.birthday,
+                mailingAddress: e.mailingAddress,
+              },
+              parseManualEdits(existing.manualEditedAt),
+            );
             if (Object.keys(updates).length > 0) {
               database.update(schema.people).set(updates).where(eq(schema.people.id, e.id)).run();
               existingById.set(e.id, {
@@ -3631,8 +3882,15 @@ export async function bulkAddPeople(
                 birthdayDay: updates.birthdayDay ?? existing.birthdayDay,
                 birthdayYear: updates.birthdayYear ?? existing.birthdayYear,
                 mailingAddress: updates.mailingAddress ?? existing.mailingAddress,
+                manualEditedAt: existing.manualEditedAt,
               });
               refreshed += 1;
+            }
+            // Backfill the stable-id anchor onto this matched person (inert unless
+            // the entry carried a stable id) so future re-imports stay idempotent.
+            {
+              const anchorId = contactIdToAttach.get(e.id);
+              if (anchorId) attachContactsIdPoint(database, e.id, anchorId, now);
             }
           }
         } catch {
@@ -3679,6 +3937,13 @@ export type SpreadsheetPerson = {
    * helper embeds an AddressBook thumbnail here). Localized via `persistContactPhoto` on import.
    */
   photoUri?: string;
+  /**
+   * STABLE source identity (macOS Contacts ZUNIQUEID), when the export carried one (the `contact_id`
+   * column). Persisted as a `contacts-id` contact point and matched FIRST on re-import so a person
+   * whose phone/email the user corrected inside Dunbar is recognised instead of duplicated. Absent
+   * for every non-Contacts source.
+   */
+  contactId?: string;
 };
 
 /**
@@ -3724,6 +3989,8 @@ export async function importSpreadsheetPeople(
     notes?: string;
     /** `data:` contact-photo URI from the sheet, when present (localized before insert) */
     photoUri?: string;
+    /** stable source identity (macOS Contacts ZUNIQUEID), when the sheet carried a `contact_id` */
+    contactId?: string;
   };
   const prepared: Prepared[] = [];
   for (const r of rows) {
@@ -3765,7 +4032,66 @@ export async function importSpreadsheetPeople(
       // the filesystem/network for a photo it didn't decode itself.
       photoUri:
         r.photoUri && parseDataImageUri(r.photoUri) ? r.photoUri.trim() : undefined,
+      contactId: r.contactId?.trim() || undefined,
     });
+  }
+
+  // STABLE-SOURCE-IDENTITY resolution (macOS Contacts re-import idempotency). Only touches entries
+  // that carry a `contactId`, so every other source (iMessage/WhatsApp/generic CSV) is unchanged.
+  // Precedence, mirroring the brief: (1) an existing person already anchored to this stable id wins —
+  // so a re-import after the user edited a phone/email/name resolves to the SAME person; (2) else the
+  // legacy phone/email match, which both catches an already-imported person that predates the anchor
+  // AND is the first-run BACKFILL that retro-fits the anchor so future re-imports are idempotent.
+  // Resolving rewrites the entry's id to the matched person so the write loop UPDATES (backfill-only)
+  // instead of inserting a duplicate. Only visible (non-hidden) people are eligible so a suppressed
+  // person is never silently resurrected. `contactIdToAttach` records the anchor to write per id.
+  const contactIdToAttach = new Map<string, string>();
+  const preparedHasContactId = prepared.some((p) => p.contactId);
+  if (preparedHasContactId) {
+    const visible = database
+      .select({
+        id: schema.people.id,
+        phone: schema.people.phone,
+        email: schema.people.email,
+      })
+      .from(schema.people)
+      .where(eq(schema.people.hidden, 0))
+      .all();
+    const visibleIds = new Set(visible.map((r) => r.id));
+    const identityToId = new Map<string, string>();
+    for (const r of visible) {
+      for (const key of [
+        contactPointKey('phone', r.phone ?? ''),
+        contactPointKey('email', r.email ?? ''),
+      ]) {
+        if (key && !identityToId.has(key)) identityToId.set(key, r.id);
+      }
+    }
+    const contactsIdOwners = loadContactsIdOwners();
+    for (const p of prepared) {
+      if (!p.contactId) continue;
+      const cidKey = contactsIdKey(p.contactId);
+      if (!cidKey) continue;
+      let targetId: string | undefined;
+      const owner = contactsIdOwners.get(cidKey);
+      if (owner && visibleIds.has(owner)) {
+        targetId = owner;
+      } else {
+        for (const key of [
+          contactPointKey('email', p.email ?? ''),
+          contactPointKey('phone', p.phone ?? ''),
+        ]) {
+          if (key && identityToId.has(key)) {
+            targetId = identityToId.get(key);
+            break;
+          }
+        }
+      }
+      if (targetId && targetId !== p.id) p.id = targetId;
+      // Record the anchor to (idempotently) attach — on the resolved existing person for backfill, or
+      // on the freshly-inserted row otherwise. Keyed by the (possibly rewritten) id.
+      contactIdToAttach.set(p.id, p.contactId);
+    }
   }
 
   // Preload the signal fields of every row we might merge into, in a few
@@ -3980,6 +4306,14 @@ export async function importSpreadsheetPeople(
           // never the import moment. Idempotent upsert, so re-imports refresh the
           // one row instead of stacking duplicates.
           if (hasLastContact) writeImportedTouchpoint(database, p.id, nextLastContact);
+          // First-run BACKFILL: retro-fit the stable-id anchor onto a person this
+          // re-import matched by phone/email, so every SUBSEQUENT re-import (even
+          // after the user edits a phone/email) resolves by stable id and never
+          // duplicates. Idempotent (deterministic id + onConflictDoNothing).
+          {
+            const anchorId = contactIdToAttach.get(p.id);
+            if (anchorId) attachContactsIdPoint(database, p.id, anchorId, now);
+          }
           continue;
         }
 
@@ -4034,6 +4368,13 @@ export async function importSpreadsheetPeople(
           birthdayYear: p.birthday?.year ?? null,
           photoUri: persistedPhoto ?? null,
         });
+        // Anchor the freshly-created person to its stable source id so a later
+        // re-import (even after the user corrects a phone/email/name) recognises
+        // this SAME row instead of inserting a duplicate.
+        {
+          const anchorId = contactIdToAttach.get(p.id);
+          if (anchorId) attachContactsIdPoint(database, p.id, anchorId, now);
+        }
         // A real-dated import (`insertAnchorReal === 1`) reads "Last connected"
         // — persist that date as a neutral Imported touchpoint so the timeline
         // is never empty for it. A placeholder ("Added") import writes nothing.
@@ -5563,8 +5904,14 @@ function unionContactPointsTx(
 
   for (const p of absorbed) {
     // Every handle the absorbed contact owns: its own primary phone/email (from
-    // the person row) plus each of its extra contact points.
-    const candidates: { kind: 'phone' | 'email'; value: string; label: string | null }[] = [];
+    // the person row) plus each of its extra contact points AND its stable-id
+    // anchor(s) — carrying `contacts-id` points onto the survivor is what keeps a
+    // post-dedup re-import idempotent (it resolves to the survivor by stable id).
+    const candidates: {
+      kind: 'phone' | 'email' | 'contacts-id';
+      value: string;
+      label: string | null;
+    }[] = [];
     if (p.email?.trim()) candidates.push({ kind: 'email', value: p.email, label: null });
     if (p.phone?.trim()) candidates.push({ kind: 'phone', value: p.phone, label: null });
     const points = database

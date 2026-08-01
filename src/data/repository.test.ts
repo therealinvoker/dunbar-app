@@ -5,6 +5,7 @@ import {
   anyImportKeySuppressed,
   compositeSuppressionKey,
   contactPointKey,
+  contactsIdKey,
   contactReimportUpdates,
   DEFAULT_CADENCE_DAYS,
   deriveToday,
@@ -26,6 +27,7 @@ import {
   manualCircleMovePatch,
   mergeContactAnchor,
   newSuppressionKeys,
+  parseManualEdits,
   personKeySet,
   planCalendarPeopleRemoval,
   resortCirclePatch,
@@ -35,6 +37,7 @@ import {
   selectSkipMasqueradeCorrectionIds,
   setPersonPhoto,
   SKIP_TOUCHPOINT_SOURCE,
+  withManualEdits,
 } from './repository';
 import type { PersonRow } from '@/data/schema';
 import { getVersion } from '@/data/store';
@@ -66,6 +69,55 @@ describe('contactPointKey — normalized identity key for one contact point', ()
   it('should return null for an unusable value (too-short phone / non-email)', () => {
     expect(contactPointKey('phone', '123')).toBeNull();
     expect(contactPointKey('email', 'not-an-email')).toBeNull();
+  });
+
+  it('should key a contacts-id verbatim in its own namespace (never collides with a handle)', () => {
+    const key = contactPointKey('contacts-id', 'ABC-123:ABPerson');
+
+    // Stored verbatim (the id is already opaque + stable), namespaced so it can
+    // never match a phone:/email: handle — this is the idempotent re-import anchor.
+    expect(key).toBe('contacts-id:ABC-123:ABPerson');
+  });
+});
+
+describe('contactsIdKey — stable source-identity match key', () => {
+  it('should namespace a trimmed identifier and reject an empty one', () => {
+    expect(contactsIdKey('  ABC-123  ')).toBe('contacts-id:ABC-123');
+    expect(contactsIdKey('')).toBeNull();
+    expect(contactsIdKey('   ')).toBeNull();
+    expect(contactsIdKey(null)).toBeNull();
+    expect(contactsIdKey(undefined)).toBeNull();
+  });
+});
+
+describe('parseManualEdits / withManualEdits — field-level manual-edit stamps', () => {
+  const NOW = 1_700_000_000_000;
+
+  it('should read a legacy/empty/malformed blob as no manual edits', () => {
+    expect(parseManualEdits(null)).toEqual({});
+    expect(parseManualEdits(undefined)).toEqual({});
+    expect(parseManualEdits('')).toEqual({});
+    expect(parseManualEdits('not json')).toEqual({});
+    expect(parseManualEdits('[1,2,3]')).toEqual({}); // non-object JSON
+  });
+
+  it('should keep only numeric field stamps', () => {
+    const map = parseManualEdits(JSON.stringify({ phone: NOW, name: 'nope', email: NOW - 1 }));
+
+    expect(map).toEqual({ phone: NOW, email: NOW - 1 });
+  });
+
+  it('should MERGE new stamps into an existing blob rather than clobbering it', () => {
+    const first = withManualEdits(null, ['phone'], NOW - 10);
+    const second = withManualEdits(first, ['email'], NOW);
+
+    expect(parseManualEdits(second)).toEqual({ phone: NOW - 10, email: NOW });
+  });
+
+  it('should overwrite the same field with the newer stamp', () => {
+    const blob = withManualEdits(JSON.stringify({ phone: NOW - 100 }), ['phone'], NOW);
+
+    expect(parseManualEdits(blob).phone).toBe(NOW);
   });
 });
 
@@ -276,6 +328,47 @@ describe('contactReimportUpdates', () => {
     );
 
     expect(updates).toEqual({});
+  });
+
+  // A2: a field the user manually edited in-app must not be overwritten by a (now-stale) re-import.
+  it('should NOT overwrite a note the user manually edited, even when the device value differs', () => {
+    const updates = contactReimportUpdates(
+      { photoUri: null, contactNote: 'my edited note' },
+      { note: 'stale device note' },
+      { contactNote: 1_700_000_000_000 },
+    );
+
+    expect(updates).toEqual({});
+  });
+
+  it('should still refresh a note the user has NOT manually edited', () => {
+    const updates = contactReimportUpdates(
+      { photoUri: null, contactNote: 'old note' },
+      { note: 'new device note' },
+      {},
+    );
+
+    expect(updates).toEqual({ contactNote: 'new device note' });
+  });
+
+  it('should NOT overwrite a birthday the user manually edited', () => {
+    const updates = contactReimportUpdates(
+      { photoUri: null, contactNote: null, birthdayMonth: 3, birthdayDay: 14, birthdayYear: 1990 },
+      { birthday: { month: 12, day: 25, year: 1990 } },
+      { birthday: 1_700_000_000_000 },
+    );
+
+    expect(updates).toEqual({});
+  });
+
+  it('should still update a birthday the user has NOT manually edited', () => {
+    const updates = contactReimportUpdates(
+      { photoUri: null, contactNote: null, birthdayMonth: 3, birthdayDay: 14, birthdayYear: 1990 },
+      { birthday: { month: 12, day: 25, year: 1990 } },
+      {},
+    );
+
+    expect(updates).toEqual({ birthdayMonth: 12, birthdayDay: 25, birthdayYear: 1990 });
   });
 });
 
@@ -631,6 +724,7 @@ describe('rowToPerson (skip / anchor decoupling)', () => {
     addedLng: null,
     demotedLastContactAt: null,
     demotedAnchorPhaseZero: null,
+    manualEditedAt: null,
     ...over,
   });
 

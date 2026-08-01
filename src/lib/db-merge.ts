@@ -30,6 +30,7 @@ import {
   isMoreCompleteName,
   mergeContactAnchor,
   mergeRank,
+  parseManualEdits,
 } from '@/data/repository';
 import type {
   CircleRow,
@@ -246,6 +247,41 @@ function recencyOf(row: PersonRow): number {
   return Math.max(row.infoUpdatedAt ?? 0, row.createdAt ?? 0);
 }
 
+/** Epoch-ms of the user's last MANUAL edit of `field` on this row, or undefined if none. */
+function manualStamp(row: PersonRow, field: string): number | undefined {
+  return parseManualEdits(row.manualEditedAt)[field];
+}
+
+/**
+ * Which side owns a conflicting field. A MANUAL edit is authoritative: it beats a
+ * non-manual (imported/enriched) value on the peer REGARDLESS of row recency — this
+ * is the whole point of A2, since a stale re-import can sit on a fresher-created row
+ * and would otherwise win plain-recency LWW. Two manual edits → the later one wins;
+ * two non-manual values → fall back to the existing `recencyOf` LWW. Returns true
+ * when `row` should win over `out`.
+ */
+function rowWinsField(out: PersonRow, row: PersonRow, field: string): boolean {
+  const outManual = manualStamp(out, field);
+  const rowManual = manualStamp(row, field);
+  if (rowManual != null && outManual == null) return true;
+  if (outManual != null && rowManual == null) return false;
+  if (outManual != null && rowManual != null) return rowManual > outManual;
+  return recencyOf(row) > recencyOf(out);
+}
+
+/**
+ * Union two `manual_edited_at` JSON maps, keeping the LATEST stamp per field, so the
+ * survivor carries every device's manual-edit provenance forward (subsequent syncs and
+ * re-imports keep protecting the edited field). Returns a JSON string or null when empty.
+ */
+function mergeManualEditMaps(a: string | null, b: string | null): string | null {
+  const merged: Record<string, number> = { ...parseManualEdits(a) };
+  for (const [field, ts] of Object.entries(parseManualEdits(b))) {
+    if (merged[field] == null || ts > merged[field]) merged[field] = ts;
+  }
+  return Object.keys(merged).length ? JSON.stringify(merged) : null;
+}
+
 /**
  * Field-merge one identity group into a single survivor row, WITHOUT deciding the circle (that's the
  * conflict step). Non-conflicting data is unioned; when both sides differ on a single-valued field we
@@ -307,8 +343,16 @@ function mergeGroupFields(
     out.hiddenAt = maxNullable(out.hiddenAt ?? null, row.hiddenAt ?? null);
     out.restoredAt = maxNullable(out.restoredAt ?? null, row.restoredAt ?? null);
 
-    // Prefer the most complete name (real first+last beats a lone token).
-    if (isMoreCompleteName(row.name, out.name)) {
+    // Name: a MANUAL rename is authoritative over the peer (A2) — a user who fixed a
+    // name in Dunbar must not have it reverted by a peer's imported/auto value. When
+    // exactly one side manually edited the name, that side wins; otherwise fall back to
+    // the "most complete name" rule (real first+last beats a lone token).
+    const outNameManual = manualStamp(out, 'name') != null;
+    const rowNameManual = manualStamp(row, 'name') != null;
+    if (rowNameManual && !outNameManual) {
+      out.name = row.name;
+      out.initials = initialsFromName(row.name);
+    } else if (!(outNameManual && !rowNameManual) && isMoreCompleteName(row.name, out.name)) {
       out.name = row.name;
       out.initials = initialsFromName(row.name);
     }
@@ -336,7 +380,7 @@ function mergeGroupFields(
       out.birthdayMonth = row.birthdayMonth;
       out.birthdayDay = row.birthdayDay;
       out.birthdayYear = row.birthdayYear;
-    } else if (outHasBday && rowHasBday && recencyOf(row) > recencyOf(out)) {
+    } else if (outHasBday && rowHasBday && rowWinsField(out, row, 'birthday')) {
       out.birthdayMonth = row.birthdayMonth;
       out.birthdayDay = row.birthdayDay;
       out.birthdayYear = row.birthdayYear;
@@ -344,9 +388,22 @@ function mergeGroupFields(
 
     // Notes: prefer non-empty; if BOTH sides have a different non-empty note, PRESERVE BOTH by
     // concatenation rather than lose one (the fresher one leads).
-    out.contactNote = mergeNote(out.contactNote, row.contactNote, recencyOf(out), recencyOf(row), onNoteConcat);
+    // contactNote is the manually-editable note (setNote): let a manual edit lead the
+    // concatenation ordering so the user's text comes first (data is never dropped —
+    // both notes are preserved either way).
+    out.contactNote = mergeNote(
+      out.contactNote,
+      row.contactNote,
+      Math.max(manualStamp(out, 'contactNote') ?? 0, recencyOf(out)),
+      Math.max(manualStamp(row, 'contactNote') ?? 0, recencyOf(row)),
+      onNoteConcat,
+    );
     out.note = mergeNote(out.note, row.note, recencyOf(out), recencyOf(row), onNoteConcat);
     out.noteTone = out.noteTone ?? row.noteTone ?? null;
+
+    // Carry every device's manual-edit provenance onto the survivor (latest stamp per
+    // field) so protection persists through subsequent syncs and re-imports.
+    out.manualEditedAt = mergeManualEditMaps(out.manualEditedAt, row.manualEditedAt);
 
     // Keep the most informative created-at / entered-new / info-updated stamps.
     out.createdAt = Math.min(out.createdAt || row.createdAt, row.createdAt || out.createdAt);
@@ -380,7 +437,7 @@ function mergeScalar(
   const b = row[field];
   const an = a?.trim() ? a : null;
   const bn = b?.trim() ? b : null;
-  if (an && bn && an !== bn) return recencyOf(row) > recencyOf(out) ? bn : an;
+  if (an && bn && an !== bn) return rowWinsField(out, row, field) ? bn : an;
   return an ?? bn;
 }
 

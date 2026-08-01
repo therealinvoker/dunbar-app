@@ -98,6 +98,13 @@ function mapRows(rows: Record<string, unknown>[]): {
     keys,
     (n) => n === 'photo' || n === 'photouri' || n === 'avatar' || n === 'image' || n === 'picture',
   );
+  // Optional STABLE source-identity column (the macOS helper appends `contact_id` = the Contacts
+  // ZUNIQUEID). Lets a re-import recognise the SAME person even after the user corrected a
+  // phone/email inside Dunbar, instead of inserting a duplicate. Absent for every other source.
+  const contactIdKey = findKey(
+    keys,
+    (n) => n === 'contactid' || n === 'sourceid' || n === 'sourceref' || n === 'externalid',
+  );
 
   const cell = (row: Record<string, unknown>, key?: string) =>
     key && row[key] != null ? String(row[key]).trim() : '';
@@ -126,6 +133,7 @@ function mapRows(rows: Record<string, unknown>[]): {
     // (a bare path, a URL, a stray value) is dropped here; `importSpreadsheetPeople` re-validates.
     const photo = cell(row, photoKey);
     const photoUri = photo.startsWith('data:image/') ? photo : undefined;
+    const contactId = cell(row, contactIdKey);
 
     people.push({
       name,
@@ -138,6 +146,7 @@ function mapRows(rows: Record<string, unknown>[]): {
       mailingAddress: mailingAddress || undefined,
       notes: notes || undefined,
       photoUri,
+      contactId: contactId || undefined,
     });
   }
   return { people, skipped };

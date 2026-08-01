@@ -111,6 +111,7 @@ function person(over: Partial<PersonRow> = {}): PersonRow {
     addedLng: null,
     demotedLastContactAt: null,
     demotedAnchorPhaseZero: null,
+    manualEditedAt: null,
     ...over,
   };
 }

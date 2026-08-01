@@ -69,7 +69,8 @@ CREATE TABLE IF NOT EXISTS people (
   added_lat REAL,
   added_lng REAL,
   demoted_last_contact_at INTEGER,
-  demoted_anchor_phase_zero INTEGER
+  demoted_anchor_phase_zero INTEGER,
+  manual_edited_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS suppressed_identities (

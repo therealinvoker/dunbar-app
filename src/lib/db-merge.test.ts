@@ -72,6 +72,7 @@ function person(over: Partial<PersonRow> = {}): PersonRow {
     addedLng: null,
     demotedLastContactAt: null,
     demotedAnchorPhaseZero: null,
+    manualEditedAt: null,
     ...over,
   };
 }
@@ -1689,5 +1690,110 @@ describe('resolveCircleRegistry — circle registry last-write-wins + soft-delet
     const m = byKey(ab);
     expect(m.inner.label).toBe('Inner'); // fresher rename on local wins
     expect(m.gone.deletedAt).toBe(NOW); // stays tombstoned (delete newer than the peer's edit)
+  });
+});
+
+// A2 companion fix: a field the user MANUALLY edited in Dunbar must survive a device sync even when
+// the peer holds a value that sits on a fresher-created / freshly-reimported row (which plain
+// row-recency LWW would otherwise let win). The two rows share the person `id` (same person edited
+// on one device, re-imported on the other) so they land in ONE identity group and the per-FIELD
+// winner is what's under test.
+describe('mergeDatabases — manual-edit protection (per-field, A2)', () => {
+  const CORRECTED = '+15550001111';
+  const STALE = '+15559998888';
+
+  it('should keep a manually-edited phone over a peer\u2019s fresher re-imported value', () => {
+    // Local: user corrected the phone (manual stamp), on an OLDER row.
+    const local = snapshot({
+      people: [
+        person({
+          id: 'p1',
+          phone: CORRECTED,
+          createdAt: NOW - 10 * DAY,
+          infoUpdatedAt: null,
+          manualEditedAt: JSON.stringify({ phone: NOW - 5 * DAY }),
+        }),
+      ],
+    });
+    // Remote: same person id, stale imported phone, but a FRESHER row (would win plain LWW).
+    const remote = snapshot({
+      people: [
+        person({ id: 'p1', phone: STALE, createdAt: NOW, infoUpdatedAt: NOW, manualEditedAt: null }),
+      ],
+    });
+
+    const merged = mergeDatabases(local, remote).merged.people[0];
+
+    expect(merged.phone).toBe(CORRECTED);
+  });
+
+  it('should be symmetric — manual edit wins regardless of which side is local', () => {
+    const edited = person({
+      id: 'p1',
+      phone: CORRECTED,
+      createdAt: NOW - 10 * DAY,
+      manualEditedAt: JSON.stringify({ phone: NOW - 5 * DAY }),
+    });
+    const reimported = person({ id: 'p1', phone: STALE, createdAt: NOW, infoUpdatedAt: NOW });
+
+    const ab = mergeDatabases(snapshot({ people: [edited] }), snapshot({ people: [reimported] }))
+      .merged.people[0];
+    const ba = mergeDatabases(snapshot({ people: [reimported] }), snapshot({ people: [edited] }))
+      .merged.people[0];
+
+    expect(ab.phone).toBe(CORRECTED);
+    expect(ba.phone).toBe(CORRECTED);
+  });
+
+  it('should let the LATER manual edit win when BOTH sides edited the field', () => {
+    const local = snapshot({
+      people: [person({ id: 'p1', phone: CORRECTED, manualEditedAt: JSON.stringify({ phone: NOW - 2 * DAY }) })],
+    });
+    const remote = snapshot({
+      people: [person({ id: 'p1', phone: STALE, manualEditedAt: JSON.stringify({ phone: NOW }) })],
+    });
+
+    const merged = mergeDatabases(local, remote).merged.people[0];
+
+    expect(merged.phone).toBe(STALE); // the more-recent manual edit
+  });
+
+  it('should protect a manually-renamed name from a peer\u2019s \u201cmore complete\u201d auto value', () => {
+    // Without protection, isMoreCompleteName('Bob Brown', 'Bob') would replace the manual 'Bob'.
+    const local = snapshot({
+      people: [person({ id: 'p1', name: 'Bob', manualEditedAt: JSON.stringify({ name: NOW }) })],
+    });
+    const remote = snapshot({
+      people: [person({ id: 'p1', name: 'Bob Brown', createdAt: NOW, infoUpdatedAt: NOW })],
+    });
+
+    const merged = mergeDatabases(local, remote).merged.people[0];
+
+    expect(merged.name).toBe('Bob');
+  });
+
+  it('should carry the union of manual-edit stamps (latest per field) onto the survivor', () => {
+    const local = snapshot({
+      people: [person({ id: 'p1', manualEditedAt: JSON.stringify({ phone: NOW - 3 * DAY, name: NOW }) })],
+    });
+    const remote = snapshot({
+      people: [person({ id: 'p1', manualEditedAt: JSON.stringify({ phone: NOW, birthday: NOW - DAY }) })],
+    });
+
+    const merged = mergeDatabases(local, remote).merged.people[0];
+    const stamps = JSON.parse(merged.manualEditedAt as string) as Record<string, number>;
+
+    expect(stamps.phone).toBe(NOW); // latest of the two phone stamps
+    expect(stamps.name).toBe(NOW);
+    expect(stamps.birthday).toBe(NOW - DAY);
+  });
+
+  it('should fall back to plain recency LWW when NEITHER side manually edited the field', () => {
+    const local = snapshot({ people: [person({ id: 'p1', phone: CORRECTED, createdAt: NOW - 10 * DAY })] });
+    const remote = snapshot({ people: [person({ id: 'p1', phone: STALE, createdAt: NOW, infoUpdatedAt: NOW })] });
+
+    const merged = mergeDatabases(local, remote).merged.people[0];
+
+    expect(merged.phone).toBe(STALE); // fresher row wins, exactly as before A2
   });
 });

@@ -185,6 +185,12 @@ export function createSchema(): void {
   // nothing local can bring it back — only these columns stop the NEXT one.
   ensureColumn('people', 'demoted_last_contact_at', 'INTEGER');
   ensureColumn('people', 'demoted_anchor_phase_zero', 'INTEGER');
+  // Field-level manual-edit protection (JSON map field→epoch-ms), nullable + net-new. Older installs
+  // get the column added here and read NULL ("no manual edit on record"), which the import paths and
+  // the device-sync merge both treat as "oldest" — exactly today's behaviour — until the user edits a
+  // field. Rides the device-sync full-row snapshot with no merge-shape change. Mirrored in the
+  // desktop's appdb.js so a synced manual edit is never lost.
+  ensureColumn('people', 'manual_edited_at', 'TEXT');
   ensureColumn('touchpoints', 'demoted_at', 'INTEGER');
   // Device syncs are now logged into the same import history as content imports, and a sync's
   // interesting numbers are three DELTAS, not the one added/updated pair a contacts import produces.

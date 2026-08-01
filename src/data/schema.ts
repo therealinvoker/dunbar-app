@@ -160,6 +160,28 @@ export const people = sqliteTable('people', {
   demotedLastContactAt: integer('demoted_last_contact_at'),
   /** The `anchorPhaseZero` the same demote replaced with 0, so the restore is exact rather than a guess. */
   demotedAnchorPhaseZero: integer('demoted_anchor_phase_zero'),
+  /**
+   * FIELD-LEVEL manual-edit protection. A JSON object mapping a canonical field
+   * key (`phone` | `email` | `name` | `birthday` | `contactNote` |
+   * `mailingAddress`) to the epoch-ms of the user's most recent MANUAL edit of
+   * that field inside Dunbar (via `setContactDetail` / `setPersonName` /
+   * `setBirthday` / `setNote` / `setMailingAddress`). Two purposes:
+   *  1. Re-import/enrichment must not overwrite a field the user edited (the
+   *     import paths are already backfill-only for these, but the stamp makes the
+   *     intent explicit and general).
+   *  2. Device-sync (`db-merge.ts`) resolves a per-field conflict by treating a
+   *     manual edit as the field's recency — so a manual phone edit on one device
+   *     beats a stale re-imported value that happens to sit on a fresher-created
+   *     row on the other device (which plain row-level `infoUpdatedAt`/`createdAt`
+   *     LWW would otherwise lose).
+   *
+   * NULL/absent = no manual edit on record (legacy rows, imported-only fields),
+   * which the merge treats as "oldest" so any real edit on a peer wins. Stored as
+   * TEXT JSON (same pattern as `info_requests.fields_json`) so new protected
+   * fields need no migration. Additive + nullable → older peers/rows upgrade
+   * cleanly and this column rides the device-sync full-row snapshot unchanged.
+   */
+  manualEditedAt: text('manual_edited_at'),
 });
 
 /**
@@ -204,10 +226,17 @@ export const suppressedIdentities = sqliteTable('suppressed_identities', {
 export const contactPoints = sqliteTable('contact_points', {
   id: text('id').primaryKey(),
   personId: text('person_id').notNull(),
-  kind: text('kind').$type<'phone' | 'email'>().notNull(),
-  /** original stored value: E.164 phone (`+16045551234`) or a lowercased email */
+  /**
+   * `phone` / `email` are user-facing handles; `contacts-id` is the STABLE source
+   * identity anchor (macOS Contacts ZUNIQUEID) used only for idempotent re-import
+   * matching — it never renders as a handle (every display reader filters to
+   * `phone`/`email`). Free-form TEXT in SQLite, so adding the `contacts-id` kind
+   * needs NO DDL/migration (same precedent as the `namesrc` suppression kind).
+   */
+  kind: text('kind').$type<'phone' | 'email' | 'contacts-id'>().notNull(),
+  /** original stored value: E.164 phone (`+16045551234`), a lowercased email, or the raw stable id */
   value: text('value').notNull(),
-  /** stable match key: last-10 digits for a phone, lowercased/trimmed email */
+  /** stable match key: last-10 digits for a phone, lowercased/trimmed email, or the raw stable id */
   normalizedKey: text('normalized_key').notNull(),
   /** 1 when this mirrors the person row's canonical primary phone/email */
   isPrimary: integer('is_primary').notNull().default(0),
