@@ -5,6 +5,16 @@ import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 import { Dialog as DialogNative } from './Dialog';
 import { Dialog as DialogWeb } from './Dialog.web';
 
+// The web dialog portals its scrim to <body> via react-dom's `createPortal` (so
+// its `position: fixed` escapes any transformed ancestor — e.g. the SidePanel
+// drawer's slide-in `transform`). Stub the portal to render its node inline so
+// the node-based test renderer can still find it, while recording the container
+// it was handed.
+const mockCreatePortal = jest.fn((node: React.ReactNode, _container: unknown) => node);
+jest.mock('react-dom', () => ({
+  createPortal: (node: React.ReactNode, container: unknown) => mockCreatePortal(node, container),
+}));
+
 const child = <View accessibilityLabel="dialog-child" />;
 
 // Run the fade-in rAF synchronously so `entered` settles inside the render's
@@ -97,5 +107,45 @@ describe('Dialog (web)', () => {
     });
 
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives the scrim a fixed, full-viewport overlay so it dims the whole screen', () => {
+    const tree = renderWeb(
+      <DialogWeb visible onClose={jest.fn()}>
+        {child}
+      </DialogWeb>,
+    );
+
+    const scrim = tree.root.findAll((n) => n.props?.['aria-hidden'] === true)[0];
+    const { position, inset } = scrim.props.style;
+
+    expect(position).toBe('fixed');
+    expect(inset).toBe(0);
+  });
+
+  it('portals the scrim to document.body so its fixed position escapes a transformed ancestor', () => {
+    const fakeBody = {};
+    const fakeDoc = {
+      body: fakeBody,
+      addEventListener: jest.fn(),
+      removeEventListener: jest.fn(),
+    };
+    const originalDoc = (globalThis as { document?: unknown }).document;
+    (globalThis as { document?: unknown }).document = fakeDoc;
+    mockCreatePortal.mockClear();
+
+    try {
+      renderWeb(
+        <DialogWeb visible onClose={jest.fn()}>
+          {child}
+        </DialogWeb>,
+      );
+
+      const container = mockCreatePortal.mock.calls[0]?.[1];
+
+      expect(container).toBe(fakeBody);
+    } finally {
+      (globalThis as { document?: unknown }).document = originalDoc;
+    }
   });
 });

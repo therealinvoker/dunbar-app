@@ -1,0 +1,156 @@
+/**
+ * Per-person view of the SHARED (pooled) circles a friend is linked to, and the
+ * toggles to link/unlink them — the data behind the person profile's "Shared
+ * circles" section (Case B: a friend may belong to MANY shared circles at once,
+ * independent of their single personal circle).
+ *
+ * For every shared circle this device belongs to (`listSharedCircles`), it
+ * resolves whether the LOCAL user has a LIVE contribution of this person in that
+ * circle (a non-tombstoned `shared_circle_contributions` row keyed
+ * `<circle>:<myParticipantId>:<personId>`). Toggling on contributes the person
+ * with ALL fields (mirrors the whole-circle FULL_CONSENT auto-share path);
+ * toggling off withdraws (tombstones) just that circle's row.
+ *
+ * Everything is best-effort and DB-guarded: no database (plain web export / the
+ * Jest no-db env) yields an empty list and inert toggles, never a throw. The
+ * toggle is OPTIMISTIC — it flips the local membership immediately, then writes
+ * and reconciles against the store on completion.
+ */
+import { useFocusEffect } from 'expo-router';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+
+import { hasDatabase } from '@/data/db';
+import { getPerson } from '@/data/repository';
+import { getSharedCircleContribution, listSharedCircles } from '@/data/shared-circles';
+import { resolveShareableAvatarThumb } from '@/lib/avatar-thumbnail';
+import { getVersion, subscribe } from '@/data/store';
+import {
+  buildConsentedContribution,
+  FULL_CONSENT,
+  saveSharedContribution,
+  withdrawSharedContribution,
+} from '@/lib/shared-circles/contributions';
+import { getOrCreateParticipantIdentity } from '@/lib/shared-circles/crypto';
+
+/** One shared circle plus whether the given person is currently linked to it by the local user. */
+export type PersonSharedCircleLink = {
+  sharedCircleId: string;
+  /** the shared circle's display name */
+  name: string;
+  /** true when the local user has a LIVE contribution of this person in that circle */
+  isMember: boolean;
+};
+
+export type PersonSharedCircles = {
+  /** Every shared circle this device belongs to, with the person's membership flag. */
+  links: PersonSharedCircleLink[];
+  /** Link (next=true) or unlink (next=false) the person to/from a shared circle. Optimistic. */
+  toggle: (sharedCircleId: string, next: boolean) => void;
+  /** false until the first load resolves (or immediately, with no links, when there is no db). */
+  ready: boolean;
+};
+
+export function usePersonSharedCircles(personId: string | undefined): PersonSharedCircles {
+  const [links, setLinks] = useState<PersonSharedCircleLink[]>([]);
+  const [ready, setReady] = useState(false);
+  const activeRef = useRef(true);
+  // Reload on any store-version bump so a link made on the board (drag onto a
+  // shared circle) is reflected in these chips too — both paths write through
+  // saveSharedContribution, which bumps the version.
+  const version = useSyncExternalStore(subscribe, getVersion, getVersion);
+
+  const reload = useCallback(async () => {
+    // Shared circles are entirely db-backed: with no local database there is
+    // nothing to resolve, so skip all async work (mirrors useSharedCircleIndicators).
+    if (!hasDatabase || !personId) {
+      if (activeRef.current) {
+        setLinks([]);
+        setReady(true);
+      }
+      return;
+    }
+    const identity = await getOrCreateParticipantIdentity().catch(() => null);
+    const myId = identity?.participantId ?? '';
+    const circles = await listSharedCircles().catch(() => []);
+    const next: PersonSharedCircleLink[] = [];
+    for (const circle of circles) {
+      const row = myId
+        ? await getSharedCircleContribution(circle.id, `${myId}:${personId}`).catch(() => null)
+        : null;
+      next.push({
+        sharedCircleId: circle.id,
+        name: circle.name,
+        isMember: !!row && !row.deleted,
+      });
+    }
+    if (activeRef.current) {
+      setLinks(next);
+      setReady(true);
+    }
+  }, [personId]);
+
+  useEffect(() => {
+    activeRef.current = true;
+    void reload();
+    return () => {
+      activeRef.current = false;
+    };
+  }, [reload, version]);
+
+  // Refresh on focus so a share made elsewhere (or a background pull) is reflected.
+  useFocusEffect(
+    useCallback(() => {
+      void reload();
+    }, [reload]),
+  );
+
+  const toggle = useCallback(
+    (sharedCircleId: string, next: boolean) => {
+      if (!hasDatabase || !personId) return;
+      // Optimistic: flip the local membership immediately so the chip responds to
+      // the tap without waiting for the write + reconcile round-trip.
+      setLinks((prev) =>
+        prev.map((l) => (l.sharedCircleId === sharedCircleId ? { ...l, isMember: next } : l)),
+      );
+      void (async () => {
+        try {
+          if (next) {
+            // Contribute with ALL fields — the same whole-circle FULL_CONSENT the
+            // drag/auto-share path uses (name, phone, email AND the freeform note).
+            const person = await getPerson(personId);
+            if (person) {
+              // Share the avatar too so the recipient sees a face — same source
+              // and encode-to-inline path the board drag uses (a file ref is
+              // turned into an inline `data:` thumbnail so it loads on a peer).
+              const photoThumb = await resolveShareableAvatarThumb(
+                person.photoUri,
+                person.photoFullUri,
+              );
+              const change = buildConsentedContribution(
+                {
+                  localContribId: personId,
+                  name: person.name,
+                  phone: person.phone ?? null,
+                  email: person.email ?? null,
+                  note: person.contactNote ?? null,
+                  photoThumb,
+                },
+                FULL_CONSENT,
+                Date.now(),
+              );
+              if (change) await saveSharedContribution(sharedCircleId, change);
+            }
+          } else {
+            await withdrawSharedContribution(sharedCircleId, personId);
+          }
+        } finally {
+          // Reconcile against the store (also snaps back a failed optimistic flip).
+          await reload();
+        }
+      })();
+    },
+    [personId, reload],
+  );
+
+  return { links, toggle, ready };
+}

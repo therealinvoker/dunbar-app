@@ -2,6 +2,7 @@
 import { Alert, Platform } from 'react-native';
 
 import * as repository from '@/data/repository';
+import { requestResortPrompt } from '@/hooks/use-resort-prompt';
 
 import { CONNECTED_SOURCES_KEY, notifyImportComplete } from './circle-resort';
 
@@ -13,6 +14,13 @@ jest.mock('@/data/repository', () => ({
   resortCirclesByQuota: jest.fn(() => Promise.resolve(0)),
   recordImportEvent: jest.fn(() => Promise.resolve()),
 }));
+
+// The web re-sort prompt now goes through the app's ConfirmDialog bridge instead
+// of window.confirm; mock the bridge so we can assert it's invoked with Yes/No.
+jest.mock('@/hooks/use-resort-prompt', () => ({ requestResortPrompt: jest.fn() }));
+const mockedRequestResortPrompt = requestResortPrompt as jest.MockedFunction<
+  typeof requestResortPrompt
+>;
 
 const mockedGetSetting = repository.getSetting as jest.MockedFunction<typeof repository.getSetting>;
 const mockedSetSetting = repository.setSetting as jest.MockedFunction<typeof repository.setSetting>;
@@ -75,11 +83,23 @@ describe('notifyImportComplete', () => {
     await flush();
 
     const buttons = alertSpy.mock.calls[0][2] as { text: string; onPress?: () => void }[];
-    const resort = buttons.find((b) => b.text === 'Re-sort');
+    const resort = buttons.find((b) => b.text === 'Yes');
     resort?.onPress?.();
     await flush();
 
     expect(mockedResort).toHaveBeenCalledTimes(1);
+  });
+
+  it('should label the native prompt buttons Yes/No', async () => {
+    mockedGetSetting.mockResolvedValue(JSON.stringify(['contacts']));
+
+    await notifyImportComplete('calendar');
+    await flush();
+
+    const buttons = alertSpy.mock.calls[0][2] as { text: string; style?: string }[];
+    const labels = buttons.map((b) => b.text);
+
+    expect(labels).toEqual(['No', 'Yes']);
   });
 
   it('should auto-sort (no prompt) when Messages is the very first source connected', async () => {
@@ -207,32 +227,37 @@ describe('notifyImportComplete', () => {
 
     afterEach(() => {
       Object.defineProperty(Platform, 'OS', { value: realOS, configurable: true });
-      delete (globalThis as { confirm?: unknown }).confirm;
     });
 
-    it('should surface a reachable window.confirm prompt and re-sort when accepted', async () => {
+    it('should surface the app ConfirmDialog (not window.confirm), and re-sort when the user confirms Yes', async () => {
       mockedGetSetting.mockResolvedValue(JSON.stringify(['contacts']));
-      const confirmSpy = jest.fn((_message?: string) => true);
-      (globalThis as { confirm?: unknown }).confirm = confirmSpy;
 
       await notifyImportComplete('instagram', { added: 1500, updated: 0 });
       await flush();
 
-      const [message] = confirmSpy.mock.calls[0];
-
+      // The browser's native confirm is NOT used; the app dialog bridge is.
       expect(alertSpy).not.toHaveBeenCalled();
-      expect(message).toContain('Re-sort your circles?');
+      expect(mockedRequestResortPrompt).toHaveBeenCalledTimes(1);
+      const [{ title, message, onConfirm }] = mockedRequestResortPrompt.mock.calls[0];
+      expect(title).toBe('Re-sort your circles?');
       expect(message).toContain('You added Instagram');
+
+      // Nothing re-sorts until the user taps Yes (which invokes onConfirm).
+      expect(mockedResort).not.toHaveBeenCalled();
+      onConfirm();
+      await flush();
+
       expect(mockedResort).toHaveBeenCalledTimes(1);
     });
 
-    it('should NOT re-sort when the web confirm is dismissed', async () => {
+    it('should NOT re-sort when the dialog is dismissed with No (onConfirm never fires)', async () => {
       mockedGetSetting.mockResolvedValue(JSON.stringify(['contacts']));
-      (globalThis as { confirm?: unknown }).confirm = jest.fn(() => false);
 
       await notifyImportComplete('instagram', { added: 1500, updated: 0 });
       await flush();
 
+      // No is dismissal: the bridge was asked, but onConfirm is simply not called.
+      expect(mockedRequestResortPrompt).toHaveBeenCalledTimes(1);
       expect(mockedResort).not.toHaveBeenCalled();
     });
   });

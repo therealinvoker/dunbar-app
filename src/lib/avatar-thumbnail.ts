@@ -2,6 +2,8 @@ import { requireOptionalNativeModule } from 'expo';
 import { File } from 'expo-file-system';
 import { Platform } from 'react-native';
 
+import { resolveStoredPhotoUri, shareableAvatarThumb } from '@/lib/avatar-path';
+
 /**
  * Inline contact-photo thumbnails.
  *
@@ -136,6 +138,45 @@ export async function encodeAvatarThumbnail(sourceUri: string): Promise<string |
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Resolve the best inline `data:` avatar to SHARE for a contact, or `null` when
+ * none can be produced.
+ *
+ * Shared-circle contributions ride the same DB-sync channel as
+ * {@link encodeAvatarThumbnail}'s output: a peer device never has this contact's
+ * photo FILE, only whatever inline bytes we hand them. So a `contact-avatars/…`
+ * file reference — how most locally-imported avatars are stored — is useless to a
+ * peer and must be turned into inline base64 before it can travel.
+ *
+ * Order of preference:
+ *   1. An already-inline `data:` image (the synced `photoThumb`, surfaced as the
+ *      display uri) — share it verbatim; it's already the bounded thumbnail.
+ *   2. Otherwise encode a bounded thumbnail from the full-size on-device file
+ *      (native only; web/desktop has no photo files, so this yields `null` and
+ *      the peer falls back to initials).
+ *
+ * Never throws — a missing/unreadable file or an encoder-less build yields
+ * `null` so a single bad photo can't fail a contribution.
+ *
+ * @param displayUri  the contact's display photo uri (`Person.photoUri`) — the
+ *                     inline thumbnail when one exists, else the file ref.
+ * @param fullUri     the contact's full-size photo uri (`Person.photoFullUri`) —
+ *                     the raw file ref, used as the encode source.
+ */
+export async function resolveShareableAvatarThumb(
+  displayUri: string | null | undefined,
+  fullUri?: string | null,
+): Promise<string | null> {
+  const inline = shareableAvatarThumb(displayUri) ?? shareableAvatarThumb(fullUri);
+  if (inline) return inline;
+
+  const source = (fullUri ?? displayUri)?.trim();
+  if (!source) return null;
+  const absolute = resolveStoredPhotoUri(source);
+  if (!absolute) return null;
+  return (await encodeAvatarThumbnail(absolute)) ?? null;
 }
 
 function deleteQuietly(uri: string | undefined): void {

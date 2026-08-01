@@ -18,6 +18,9 @@ type Call = { fn: string; args: unknown[] };
 function makeRepo(current?: PersonFieldState): { repo: WriteRepo; calls: Call[] } {
   const calls: Call[] = [];
   const existingRelationships = new Set<string>();
+  // Mirror the repository's case-insensitive tag union: a tag whose normalized key is
+  // already present resolves as skipped, so `addTags` returns only the NEWLY added count.
+  const existingTags = new Set<string>();
   const repo: WriteRepo = {
     getPerson: async (id) => {
       calls.push({ fn: 'getPerson', args: [id] });
@@ -33,6 +36,9 @@ function makeRepo(current?: PersonFieldState): { repo: WriteRepo; calls: Call[] 
     setMailingAddress: async (id, value) => {
       calls.push({ fn: 'setMailingAddress', args: [id, value] });
     },
+    setLinkedinUrl: async (id, value) => {
+      calls.push({ fn: 'setLinkedinUrl', args: [id, value] });
+    },
     setBirthday: async (id, value) => {
       calls.push({ fn: 'setBirthday', args: [id, value] });
     },
@@ -45,6 +51,17 @@ function makeRepo(current?: PersonFieldState): { repo: WriteRepo; calls: Call[] 
       if (existingRelationships.has(key)) return false;
       existingRelationships.add(key);
       return true;
+    },
+    addTags: async (id, tags, source) => {
+      calls.push({ fn: 'addTags', args: [id, tags, source ?? null] });
+      let added = 0;
+      for (const t of tags) {
+        const key = t.trim().toLowerCase().replace(/\s+/g, ' ');
+        if (!key || existingTags.has(key)) continue;
+        existingTags.add(key);
+        added += 1;
+      }
+      return added;
     },
   };
   return { repo, calls };
@@ -125,6 +142,33 @@ describe('createFriend', () => {
     });
   });
 
+  it('should union tags onto the new friend, stamped with the linkedin bridge source', async () => {
+    const { repo, calls } = makeRepo();
+
+    const result = await createFriend(
+      { name: 'Ada Lovelace', tags: ['Product Manager', 'Acme Corp'] },
+      repo,
+    );
+
+    const tagsOutcome = result.ok ? result.fields.find((f) => f.field === 'tags') : undefined;
+    const addTagsCall = calls.find((c) => c.fn === 'addTags');
+    expect(tagsOutcome).toEqual({ field: 'tags', status: 'applied' });
+    expect(addTagsCall?.args).toEqual(['new_id', ['Product Manager', 'Acme Corp'], 'linkedin']);
+  });
+
+  it('should treat a missing/empty tags field as a safe no-op (no addTags call, no outcome)', async () => {
+    const { repo, calls } = makeRepo();
+
+    const missing = await createFriend({ name: 'No Tags' }, repo);
+    const emptyList = await createFriend({ name: 'Blank Tags', tags: ['  ', ''] }, repo);
+
+    const missingOutcome = missing.ok ? missing.fields.find((f) => f.field === 'tags') : undefined;
+    const emptyOutcome = emptyList.ok ? emptyList.fields.find((f) => f.field === 'tags') : undefined;
+    expect(missingOutcome).toBeUndefined();
+    expect(emptyOutcome).toBeUndefined();
+    expect(calls.filter((c) => c.fn === 'addTags')).toHaveLength(0);
+  });
+
   it('should mark an out-of-range birthday invalid but still create the person', async () => {
     const { repo, calls } = makeRepo();
 
@@ -189,6 +233,37 @@ describe('updateFriend', () => {
     expect(contactCall?.args).toEqual(['p1', 'phone', '650-555-0111']);
   });
 
+  it('should normalize and store a linkedin url on create', async () => {
+    const { repo, calls } = makeRepo();
+
+    const result = await createFriend(
+      { name: 'Ada Lovelace', linkedinUrl: 'https://www.linkedin.com/in/ada/?trk=x' },
+      repo,
+    );
+
+    const setCall = calls.find((c) => c.fn === 'setLinkedinUrl');
+    expect(setCall?.args[1]).toBe('linkedin.com/in/ada');
+    expect(result).toMatchObject({ ok: true });
+    expect((result as { fields: unknown[] }).fields).toContainEqual({ field: 'linkedinUrl', status: 'applied' });
+  });
+
+  it('should fill an empty linkedin url but skip one already set (fill-empty-only)', async () => {
+    const { repo: emptyRepo, calls: emptyCalls } = makeRepo({ linkedinUrl: null });
+    const { repo: setRepo, calls: setCalls } = makeRepo({ linkedinUrl: 'linkedin.com/in/existing' });
+
+    const filled = await updateFriend({ id: 'p1', linkedinUrl: 'https://ca.linkedin.com/in/ada' }, emptyRepo);
+    const skipped = await updateFriend({ id: 'p1', linkedinUrl: 'https://www.linkedin.com/in/other' }, setRepo);
+
+    expect((filled as { fields: unknown[] }).fields).toContainEqual({ field: 'linkedinUrl', status: 'applied' });
+    expect(emptyCalls.find((c) => c.fn === 'setLinkedinUrl')?.args[1]).toBe('linkedin.com/in/ada');
+    expect((skipped as { fields: unknown[] }).fields).toContainEqual({
+      field: 'linkedinUrl',
+      status: 'skipped',
+      reason: 'already set (pass overwrite:true to replace)',
+    });
+    expect(setCalls.find((c) => c.fn === 'setLinkedinUrl')).toBeUndefined();
+  });
+
   it('should treat a whitespace-only stored value as empty and fill it', async () => {
     const { repo } = makeRepo({ mailingAddress: '   ' });
 
@@ -222,6 +297,36 @@ describe('updateFriend', () => {
     expect(appliedOutcome?.status).toBe('applied');
     const bdayCall = callsNoBday.find((c) => c.fn === 'setBirthday');
     expect(bdayCall?.args).toEqual(['p2', { month: 5, day: 5, year: null }]);
+  });
+
+  it('should union tags regardless of the overwrite flag (a union never clobbers)', async () => {
+    const { repo, calls } = makeRepo({ phone: '+14155550100' });
+
+    const result = await updateFriend({ id: 'p1', tags: ['Investor'] }, repo);
+
+    const tagsOutcome = result.ok ? result.fields.find((f) => f.field === 'tags') : undefined;
+    const addTagsCall = calls.find((c) => c.fn === 'addTags');
+    expect(tagsOutcome).toEqual({ field: 'tags', status: 'applied' });
+    expect(addTagsCall?.args).toEqual(['p1', ['Investor'], 'linkedin']);
+  });
+
+  it('should report tags skipped when every provided tag is already present', async () => {
+    const { repo } = makeRepo({ phone: null });
+
+    // First add seeds the tag; the second (case/whitespace variant) is a dedupe no-op.
+    await updateFriend({ id: 'p1', tags: ['Product Manager'] }, repo);
+    const result = await updateFriend({ id: 'p1', tags: ['  product   manager  '] }, repo);
+
+    const tagsOutcome = result.ok ? result.fields.find((f) => f.field === 'tags') : undefined;
+    expect(tagsOutcome).toEqual({ field: 'tags', status: 'skipped', reason: 'already present' });
+  });
+
+  it('should treat a missing tags field as a no-op on update', async () => {
+    const { repo, calls } = makeRepo({ phone: null });
+
+    await updateFriend({ id: 'p1', phone: '5551234' }, repo);
+
+    expect(calls.filter((c) => c.fn === 'addTags')).toHaveLength(0);
   });
 
   it('should ignore fields that were not provided (only read the person once)', async () => {

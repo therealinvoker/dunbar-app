@@ -18,11 +18,13 @@ import { Avatar } from '@/components/Avatar';
 import { useAnyOverlayOpen } from '@/components/SidePanel/overlay-registry';
 import { Muted, Title } from '@/components/Text';
 import { type Palette, Radius } from '@/constants/theme';
+import { mergePeopleWithUndo } from '@/data/repository';
 import type { Person } from '@/data/types';
 import { usePeople } from '@/hooks/use-dunbar-data';
 import { useMessageSearch } from '@/hooks/use-message-search';
 import { useDisplayName } from '@/hooks/use-name-order';
-import { useThemedStyles } from '@/hooks/use-theme';
+import { showSuccessToast } from '@/hooks/use-success-toast';
+import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { type MessageHit, splitSnippetTerms, tokenizeQuery } from '@/lib/messages-bridge';
 import { personMatchesQuery } from '@/utils/person-search';
 
@@ -33,6 +35,9 @@ const MAX_RESULTS = 8;
 export const FRIENDS_GROUP_LABEL = 'Friends';
 export const MESSAGES_GROUP_LABEL = 'Messages';
 export const MESSAGES_LOADING_LABEL = 'Loading more messages';
+
+/** DOM id set on the results ScrollView (web) so the themed-scrollbar CSS can target it. */
+export const SEARCH_RESULTS_SCROLL_ID = 'dunbar-search-results-scroll';
 
 /** Fire the next-page fetch a little before the very bottom so it feels seamless. */
 const SCROLL_LOAD_MORE_THRESHOLD = 120;
@@ -106,6 +111,7 @@ export function GlobalSearch() {
 function WebGlobalSearch({ styles, top }: { styles: Styles; top: number }) {
   const router = useRouter();
   const displayName = useDisplayName();
+  const c = useColors();
   const people = usePeople();
   // Hide the header search while any `SidePanel` slide-out is open: an inline
   // overlay (e.g. Share-circle) is trapped in a lower stacking context than
@@ -115,6 +121,12 @@ function WebGlobalSearch({ styles, top }: { styles: Styles; top: number }) {
 
   const [query, setQuery] = useState('');
   const [focused, setFocused] = useState(false);
+
+  // Drag-to-merge (desktop-web): the friend result currently being dragged and
+  // the friend result it's hovering over. `dropTargetId` drives the highlight on
+  // the row the dragged contact would merge INTO.
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [dropTargetId, setDropTargetId] = useState<string | null>(null);
 
   const q = query.trim().toLowerCase();
   const open = q.length > 0;
@@ -149,6 +161,29 @@ function WebGlobalSearch({ styles, top }: { styles: Styles; top: number }) {
     },
     [router],
   );
+
+  // Merge one dragged friend result INTO another, reusing the EXACT shared merge
+  // path the "Clean up contacts" screen (`duplicates.tsx`) uses —
+  // `mergePeopleWithUndo` — so history, circle and fields are preserved
+  // identically and the survivor is chosen by the same repository rank rule
+  // (never forced by drop order). The version bump inside the merge refreshes the
+  // reactive `usePeople()` list, so the absorbed contact drops out of the results
+  // on its own. A no-op guard skips a contact dropped onto itself.
+  const mergeFriends = useCallback(
+    async (sourceId: string, targetId: string) => {
+      if (!sourceId || sourceId === targetId) return;
+      const result = await mergePeopleWithUndo([targetId, sourceId]);
+      if (!result) return;
+      const survivor = peopleById.get(result.survivorId);
+      showSuccessToast(survivor ? `Merged into ${displayName(survivor.name)}` : 'Contacts merged');
+    },
+    [peopleById, displayName],
+  );
+
+  const clearDrag = useCallback(() => {
+    setDraggingId(null);
+    setDropTargetId(null);
+  }, []);
 
   // Deep-link to the friend's card zeroed in on the clicked THREAD (chat id + message row + timestamp)
   // — the same route params the board's message hits used before this was folded into global search.
@@ -217,38 +252,89 @@ function WebGlobalSearch({ styles, top }: { styles: Styles; top: number }) {
       </View>
 
       {open ? (
-        <ScrollView
-          style={styles.panel}
-          keyboardShouldPersistTaps="handled"
-          onScroll={onScroll}
-          scrollEventThrottle={16}>
-          {showEmpty ? (
+        <>
+          {/* Theme the dropdown's scrollbar to follow the active light/dark palette,
+              reusing the SAME mechanism the conversation list / Circles board use
+              (standard `scrollbar-width`/`scrollbar-color` plus the `::-webkit-scrollbar`
+              pseudo-elements) so it never falls back to the light OS default in dark
+              mode. Scoped to this ScrollView by its DOM id. */}
+          <style>{searchResultsScrollbarCss(c)}</style>
+          <ScrollView
+            id={SEARCH_RESULTS_SCROLL_ID}
+            style={styles.panel}
+            keyboardShouldPersistTaps="handled"
+            onScroll={onScroll}
+            scrollEventThrottle={16}>
+            {showEmpty ? (
             <Muted style={styles.empty}>{`No matches for “${query.trim()}”.`}</Muted>
           ) : null}
 
           {hasFriends ? (
             <View accessibilityRole="menu" accessibilityLabel={FRIENDS_GROUP_LABEL}>
               <Muted style={styles.groupCaption}>{FRIENDS_GROUP_LABEL}</Muted>
-              {friendResults.map((p) => (
-                <Pressable
-                  key={p.id}
-                  onPress={() => onSelectFriend(p.id)}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Open ${p.name}`}
-                  style={styles.resultRow}>
-                  <Avatar id={p.id} initials={p.initials} photoUri={p.photoUri} size={34} />
-                  <View style={styles.resultText}>
-                    <Title style={styles.resultName} numberOfLines={1}>
-                      {displayName(p.name)}
-                    </Title>
-                    {p.email || p.phone ? (
-                      <Muted style={styles.resultMeta} numberOfLines={1}>
-                        {p.email || p.phone}
-                      </Muted>
-                    ) : null}
-                  </View>
-                </Pressable>
-              ))}
+              {friendResults.map((p) => {
+                const isDropTarget = dropTargetId === p.id && draggingId !== null && draggingId !== p.id;
+                return (
+                  // Web-only drag-to-merge wrapper: dragging one friend result onto
+                  // another merges them (drop target = the row we merge INTO). The
+                  // inner Pressable keeps its tap-to-open behavior; this presentational
+                  // <div> only carries the HTML5 drag affordance (same DnD mechanism as
+                  // the Circles board). The dragged contact's id rides in `dataTransfer`.
+                  <div
+                    key={p.id}
+                    draggable
+                    onDragStart={(e) => {
+                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.setData('text/plain', p.id);
+                      setDraggingId(p.id);
+                    }}
+                    onDragEnd={clearDrag}
+                    onDragOver={(e) => {
+                      // Only a DIFFERENT dragged row makes this a valid drop target;
+                      // preventDefault lets the drop fire, and dropEffect shows the cue.
+                      if (!draggingId || draggingId === p.id) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      if (dropTargetId !== p.id) setDropTargetId(p.id);
+                    }}
+                    onDragLeave={() => {
+                      setDropTargetId((cur) => (cur === p.id ? null : cur));
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      const sourceId = e.dataTransfer?.getData('text/plain') || draggingId || '';
+                      clearDrag();
+                      if (sourceId && sourceId !== p.id) void mergeFriends(sourceId, p.id);
+                    }}
+                    style={{
+                      borderRadius: Radius.md,
+                      opacity: draggingId === p.id ? 0.4 : 1,
+                      outline: isDropTarget ? `2px solid ${c.accent}` : '2px solid transparent',
+                      outlineOffset: -2,
+                      background: isDropTarget ? c.accentWash : 'transparent',
+                      transition: 'background 100ms ease-out',
+                      cursor: 'grab',
+                    }}>
+                    <Pressable
+                      onPress={() => onSelectFriend(p.id)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Open ${p.name}`}
+                      style={styles.resultRow}>
+                      <Avatar id={p.id} initials={p.initials} photoUri={p.photoUri} size={34} />
+                      <View style={styles.resultText}>
+                        <Title style={styles.resultName} numberOfLines={1}>
+                          {displayName(p.name)}
+                        </Title>
+                        {p.email || p.phone ? (
+                          <Muted style={styles.resultMeta} numberOfLines={1}>
+                            {p.email || p.phone}
+                          </Muted>
+                        ) : null}
+                      </View>
+                    </Pressable>
+                  </div>
+                );
+              })}
             </View>
           ) : null}
 
@@ -307,7 +393,8 @@ function WebGlobalSearch({ styles, top }: { styles: Styles; top: number }) {
               ) : null}
             </View>
           ) : null}
-        </ScrollView>
+          </ScrollView>
+        </>
       ) : null}
     </View>
   );
@@ -436,3 +523,33 @@ const makeStyles = (c: Palette) =>
       color: c.ink,
     },
   });
+
+/**
+ * Themed-scrollbar CSS for the search-results dropdown (WEB ONLY), mirroring the
+ * conversation list (`conversationScrollbarCss`) and Circles board scrollers: the
+ * STANDARD `scrollbar-width` / `scrollbar-color` (honored by the desktop
+ * Electron/Chromium shell and Firefox) PLUS the `::-webkit-scrollbar`
+ * pseudo-elements for older WebKit. Token-driven — a thin, subtle `borderStrong`
+ * thumb on a transparent track (matching the dropdown's `surface` background),
+ * with a `muted` hover — so it FOLLOWS the active light/dark palette instead of
+ * falling back to the light OS default. Scoped to this ScrollView by its DOM id.
+ */
+export function searchResultsScrollbarCss(c: Palette): string {
+  const sel = `#${SEARCH_RESULTS_SCROLL_ID}`;
+  return `
+${sel} {
+  scrollbar-width: thin;
+  scrollbar-color: ${c.borderStrong} transparent;
+}
+${sel}::-webkit-scrollbar { width: 10px; height: 10px; }
+${sel}::-webkit-scrollbar-track { background: transparent; }
+${sel}::-webkit-scrollbar-thumb {
+  background: ${c.borderStrong};
+  border-radius: 8px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+${sel}::-webkit-scrollbar-thumb:hover { background: ${c.muted}; }
+${sel}::-webkit-scrollbar-corner { background: transparent; }
+`;
+}

@@ -6,6 +6,7 @@ import { type Palette } from '@/constants/theme';
 import {
   FOCUSED_MARKER_ZINDEX,
   isUsableCoord,
+  type MapViewport,
   partitionFocusedMarkers,
   type PlaceMarker,
 } from '@/lib/place-markers';
@@ -111,6 +112,12 @@ export type WhereMapProps = {
    * nearest located pins, so the map zooms out instead of sitting still.
    */
   followFallback?: CameraTarget;
+  /**
+   * Viewport change callback (web-only feature — the desktop rail is web-only).
+   * Accepted here for prop parity so callers can pass it unconditionally; the
+   * native map does not emit viewport changes.
+   */
+  onViewportChange?: (viewport: MapViewport) => void;
 };
 
 function WhereMapInner({

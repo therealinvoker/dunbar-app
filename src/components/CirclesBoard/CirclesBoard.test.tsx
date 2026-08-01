@@ -16,7 +16,9 @@ import {
   BOARD_TITLE,
   CirclesBoard as CirclesBoardWeb,
   circleOptionsLabel,
+  dedupePooledContributions,
   groupHandleLabel,
+  pooledInitials,
   reachOutFrequencyLabel,
   SAMPLE_COLUMN_MIN_WIDTH,
   SERIF_TITLE_FONT_FAMILY,
@@ -36,6 +38,7 @@ import {
   YOU_SETUP_LABEL,
 } from './CirclesBoard.web';
 import { deleteCircle, renameCircle } from '@/data/repository';
+import type { PooledContribution } from '@/hooks/use-shared-circle-rosters';
 import type { CirclesBoardProps } from './types';
 
 // The header kebab's Rename / Delete actions call the REAL repository circle
@@ -341,6 +344,40 @@ describe('CirclesBoard (web)', () => {
     expect(errorSpy).toHaveBeenCalled();
 
     errorSpy.mockRestore();
+  });
+
+  it('should treat a drop onto a SHARED circle as an ADD/overlay — fire onMove but keep the card in its personal circle (Case B)', () => {
+    // Case B: dropping onto a shared ring contributes the friend to that pool
+    // WITHOUT moving their personal circle, so the board must NOT apply the
+    // optimistic move overlay (which would relocate the card to the target and
+    // hide it from its personal ring). The repository contribute still fires
+    // through onMove; the card simply stays put in its personal column.
+    const onMove = jest.fn();
+    const tree = renderWeb(
+      makeProps({ onMove, sharedByCircle: { close: { sharedCircleId: 'sc-1', withNames: ['Bea'] } } }),
+    );
+
+    const card = byAria(tree, 'Open Ada Lovelace')[0];
+    const closeColumn = byAria(tree, 'Close circle')[0];
+
+    act(() => {
+      card.props.onDragStart(fakeDragEvent());
+    });
+    act(() => {
+      closeColumn.props.onDrop(fakeDragEvent());
+    });
+
+    const innerColumnAfter = byAria(tree, 'Inner circle')[0];
+    const closeColumnAfter = byAria(tree, 'Close circle')[0];
+    const inInner = innerColumnAfter.findAll((n) => n.props?.['aria-label'] === 'Open Ada Lovelace');
+    const inClose = closeColumnAfter.findAll((n) => n.props?.['aria-label'] === 'Open Ada Lovelace');
+
+    // The repository handler still fires (it contributes to the pool)…
+    expect(onMove).toHaveBeenCalledWith('a', 'inner', 'Ada Lovelace', 'close', 0);
+    // …but there is NO optimistic move: Ada stays in her personal ring (Inner) and
+    // does NOT appear in the shared target column (Close).
+    expect(inInner.length).toBeGreaterThan(0);
+    expect(inClose).toHaveLength(0);
   });
 
   it('should NOT drop a person back into the same circle (no-op)', () => {
@@ -2194,5 +2231,450 @@ describe('CirclesBoard kebab menu focus', () => {
     const rename = byAria(tree, 'Rename Inner')[0];
 
     expect(typeof rename.props.onMouseDown).toBe('function');
+  });
+});
+
+// A pooled contribution as returned by useSharedCircleRosters, for building
+// `sharedRosters` props. `mine` gates drag-out=withdraw (only your own).
+const makePooled = (
+  id: string,
+  name: string,
+  extra: Partial<PooledContribution> = {},
+): PooledContribution => ({
+  id,
+  localContribId: id.split(':').slice(2).join(':') || id,
+  name,
+  phone: null,
+  email: null,
+  note: null,
+  photoThumb: null,
+  mine: true,
+  ...extra,
+});
+
+describe('dedupePooledContributions', () => {
+  it('should drop a pooled contribution already shown as a personal member (by local id)', () => {
+    const members = [makePerson('b', 'Alan Turing', 'close')];
+    const roster = [
+      makePooled('sc-1:me:b', 'Alan Turing', { localContribId: 'b' }),
+      makePooled('sc-1:me:vc1', 'Vera Rubin', { localContribId: 'vc1' }),
+    ];
+
+    const deduped = dedupePooledContributions(roster, members);
+
+    expect(deduped.map((r) => r.name)).toEqual(['Vera Rubin']);
+  });
+
+  it('should drop a peer contribution matching a member by name + phone (formatting-insensitive)', () => {
+    const members = [makePerson('b', 'Alan Turing', 'close', { phone: '+1 (555) 123-4567' })];
+    const roster = [
+      makePooled('sc-1:peer:z', 'Alan Turing', { localContribId: 'z', phone: '5551234567', mine: false }),
+    ];
+
+    const deduped = dedupePooledContributions(roster, members);
+
+    expect(deduped).toHaveLength(0);
+  });
+
+  it('should keep a pooled contribution that matches no personal member', () => {
+    const members = [makePerson('b', 'Alan Turing', 'close')];
+    const roster = [makePooled('sc-1:me:vc1', 'Vera Rubin', { localContribId: 'vc1' })];
+
+    const deduped = dedupePooledContributions(roster, members);
+
+    expect(deduped.map((r) => r.name)).toEqual(['Vera Rubin']);
+  });
+});
+
+describe('pooledInitials', () => {
+  it('should take the first letter of the first two tokens, uppercased', () => {
+    expect(pooledInitials('vera rubin')).toBe('VR');
+    expect(pooledInitials('  Grace  ')).toBe('G');
+  });
+});
+
+describe('CirclesBoard (web) — pooled shared-circle roster in the column', () => {
+  it('should render every live pooled contribution as a card in the shared column', () => {
+    const tree = renderWeb(
+      makeProps({
+        sharedByCircle: { close: { sharedCircleId: 'sc-1', withNames: [] } },
+        sharedRosters: { 'sc-1': [makePooled('sc-1:me:vc1', 'Vera Rubin', { localContribId: 'vc1' })] },
+      }),
+    );
+
+    const closeSection = byAria(tree, 'Close circle')[0];
+    const pooledCard = closeSection.findAll(
+      (n) => n.props?.['aria-label'] === 'Open shared contact Vera Rubin',
+    );
+
+    expect(pooledCard.length).toBeGreaterThan(0);
+  });
+
+  it('should de-dupe a pooled contribution that is already a personal member of the same column', () => {
+    // Alan (id 'b') is a personal member of `close` AND contributed to sc-1 → he
+    // must render ONCE (his personal card), never a second pooled card.
+    const tree = renderWeb(
+      makeProps({
+        sharedByCircle: { close: { sharedCircleId: 'sc-1', withNames: [] } },
+        sharedRosters: {
+          'sc-1': [
+            makePooled('sc-1:me:b', 'Alan Turing', { localContribId: 'b' }),
+            makePooled('sc-1:me:vc1', 'Vera Rubin', { localContribId: 'vc1' }),
+          ],
+        },
+      }),
+    );
+
+    const closeSection = byAria(tree, 'Close circle')[0];
+    const alanPersonal = closeSection.findAll((n) => n.props?.['aria-label'] === 'Open Alan Turing');
+    const alanPooled = closeSection.findAll(
+      (n) => n.props?.['aria-label'] === 'Open shared contact Alan Turing',
+    );
+    const veraPooled = closeSection.findAll(
+      (n) => n.props?.['aria-label'] === 'Open shared contact Vera Rubin',
+    );
+
+    expect(alanPersonal).toHaveLength(1);
+    expect(alanPooled).toHaveLength(0);
+    expect(veraPooled.length).toBeGreaterThan(0);
+  });
+
+  it('should WITHDRAW (not personal-move) when a pooled card is dragged OUT of the shared column', () => {
+    const onMove = jest.fn();
+    const onWithdrawFromShared = jest.fn();
+    const tree = renderWeb(
+      makeProps({
+        onMove,
+        onWithdrawFromShared,
+        sharedByCircle: { close: { sharedCircleId: 'sc-1', withNames: [] } },
+        sharedRosters: { 'sc-1': [makePooled('sc-1:me:vc1', 'Vera Rubin', { localContribId: 'vc1' })] },
+      }),
+    );
+
+    const pooledCard = byAria(tree, 'Open shared contact Vera Rubin')[0];
+    const innerColumn = byAria(tree, 'Inner circle')[0];
+
+    act(() => {
+      pooledCard.props.onDragStart(fakeDragEvent());
+    });
+    act(() => {
+      innerColumn.props.onDrop(fakeDragEvent());
+    });
+
+    // Dragging a pooled card out withdraws its contribution — never a personal move.
+    expect(onWithdrawFromShared).toHaveBeenCalledWith('sc-1', 'vc1');
+    expect(onMove).not.toHaveBeenCalled();
+  });
+
+  it('should render the shared avatar image on a pooled card when it carries one', () => {
+    const thumb = 'data:image/jpeg;base64,AAAA';
+    const tree = renderWeb(
+      makeProps({
+        sharedByCircle: { close: { sharedCircleId: 'sc-1', withNames: [] } },
+        sharedRosters: {
+          'sc-1': [makePooled('sc-1:me:vc1', 'Vera Rubin', { localContribId: 'vc1', photoThumb: thumb })],
+        },
+      }),
+    );
+
+    const pooledCard = byAria(tree, 'Open shared contact Vera Rubin')[0];
+    const img = pooledCard.findAll((n) => n.type === 'img');
+
+    expect(img).toHaveLength(1);
+    expect(img[0].props.src).toBe(thumb);
+  });
+
+  it('should render a MINE card’s avatar from the LOCAL person even when the contribution stored no thumbnail', () => {
+    // The real-world regression: a contribution made before avatars were carried
+    // (or one whose file-ref avatar could not be inlined) has photoThumb === null,
+    // yet the local person (in another column, Case B) has a real avatar. The card
+    // must resolve from that local person — the same source BoardCard uses — so
+    // the user's own pooled card shows a face instead of initials.
+    const thumb = 'data:image/jpeg;base64,LOCAL';
+    const tree = renderWeb(
+      makeProps({
+        byCircle: {
+          new: [],
+          // Vera lives in her personal `inner` ring AND is pooled into sc-1 (close).
+          inner: [makePerson('vc1', 'Vera Rubin', 'inner', { photoUri: thumb })],
+          close: [makePerson('b', 'Alan Turing', 'close')],
+          network: [],
+        },
+        sharedByCircle: { close: { sharedCircleId: 'sc-1', withNames: [] } },
+        sharedRosters: {
+          'sc-1': [makePooled('sc-1:me:vc1', 'Vera Rubin', { localContribId: 'vc1', photoThumb: null })],
+        },
+      }),
+    );
+
+    const pooledCard = byAria(tree, 'Open shared contact Vera Rubin')[0];
+    const img = pooledCard.findAll((n) => n.type === 'img');
+
+    expect(img).toHaveLength(1);
+    expect(img[0].props.src).toBe(thumb);
+  });
+
+  it('should fall back to initials on a pooled card with no shared avatar', () => {
+    const tree = renderWeb(
+      makeProps({
+        sharedByCircle: { close: { sharedCircleId: 'sc-1', withNames: [] } },
+        sharedRosters: {
+          'sc-1': [makePooled('sc-1:me:vc1', 'Vera Rubin', { localContribId: 'vc1', photoThumb: null })],
+        },
+      }),
+    );
+
+    const pooledCard = byAria(tree, 'Open shared contact Vera Rubin')[0];
+    const img = pooledCard.findAll((n) => n.type === 'img');
+    const hasInitials = pooledCard.findAll(
+      (n) => typeof n.children?.[0] === 'string' && n.children[0] === 'VR',
+    );
+
+    expect(img).toHaveLength(0);
+    expect(hasInitials.length).toBeGreaterThan(0);
+  });
+
+  it('should NOT make a peer’s pooled card draggable (you can only withdraw your own)', () => {
+    const tree = renderWeb(
+      makeProps({
+        sharedByCircle: { close: { sharedCircleId: 'sc-1', withNames: [] } },
+        sharedRosters: {
+          'sc-1': [makePooled('sc-1:peer:z', 'Grace Hopper', { localContribId: 'z', mine: false })],
+        },
+      }),
+    );
+
+    const pooledCard = byAria(tree, 'Open shared contact Grace Hopper')[0];
+
+    expect(pooledCard.props.draggable).toBe(false);
+  });
+
+  it('should open the CONTACT (not the pool) when a pooled card is tapped', () => {
+    // Tapping a pooled contact must route to the contact via onOpenSharedContact —
+    // never onOpenSharedCircle (that /shared-circle/[id] route is the "Circle not
+    // found" bug for a contact tap). The screen decides person vs read-only view.
+    const onOpenSharedContact = jest.fn();
+    const onOpenSharedCircle = jest.fn();
+    const mine = makePooled('sc-1:me:vc1', 'Vera Rubin', { localContribId: 'vc1' });
+    const tree = renderWeb(
+      makeProps({
+        onOpenSharedContact,
+        onOpenSharedCircle,
+        sharedByCircle: { close: { sharedCircleId: 'sc-1', withNames: [] } },
+        sharedRosters: { 'sc-1': [mine] },
+      }),
+    );
+
+    const pooledCard = byAria(tree, 'Open shared contact Vera Rubin')[0];
+    act(() => {
+      pooledCard.props.onClick({ currentTarget: { blur: jest.fn() } });
+    });
+
+    expect(onOpenSharedContact).toHaveBeenCalledWith(mine);
+    expect(onOpenSharedCircle).not.toHaveBeenCalled();
+  });
+
+  // Finds the pointer-tracking smoke cloud (the FOLLOWING element that replaced the
+  // origin-stuck `::after` wisp). Rendered at the board root while a pooled drag is
+  // live; absent otherwise.
+  const smokeFollow = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
+    tree.root.findAll(
+      (n) => typeof n.props?.className === 'string' && n.props.className.includes('dbc-smoke-follow'),
+    );
+
+  it('should mount a pointer-following smoke cloud on a pooled card while it is being dragged out', () => {
+    const tree = renderWeb(
+      makeProps({
+        sharedByCircle: { close: { sharedCircleId: 'sc-1', withNames: [] } },
+        sharedRosters: { 'sc-1': [makePooled('sc-1:me:vc1', 'Vera Rubin', { localContribId: 'vc1' })] },
+      }),
+    );
+
+    act(() => {
+      byAria(tree, 'Open shared contact Vera Rubin')[0].props.onDragStart(fakeDragEvent());
+    });
+    const dragged = byAria(tree, 'Open shared contact Vera Rubin')[0];
+    const clouds = smokeFollow(tree);
+
+    // The source card is marked as dragging, and a single following cloud mounts.
+    expect(dragged.props.className).toContain('dbc-smoking');
+    expect(clouds).toHaveLength(1);
+
+    act(() => tree.unmount());
+  });
+
+  it('should clean up the following smoke cloud on release AND still withdraw the contribution', () => {
+    const onWithdrawFromShared = jest.fn();
+    const tree = renderWeb(
+      makeProps({
+        onWithdrawFromShared,
+        sharedByCircle: { close: { sharedCircleId: 'sc-1', withNames: [] } },
+        sharedRosters: { 'sc-1': [makePooled('sc-1:me:vc1', 'Vera Rubin', { localContribId: 'vc1' })] },
+      }),
+    );
+
+    act(() => {
+      byAria(tree, 'Open shared contact Vera Rubin')[0].props.onDragStart(fakeDragEvent());
+    });
+
+    // Mounted during the drag…
+    expect(smokeFollow(tree)).toHaveLength(1);
+
+    act(() => {
+      byAria(tree, 'Inner circle')[0].props.onDrop({ ...fakeDragEvent(), clientX: 120, clientY: 240 });
+    });
+
+    // …and gone once the card is dropped, while the withdraw still fires immediately.
+    expect(smokeFollow(tree)).toHaveLength(0);
+    expect(onWithdrawFromShared).toHaveBeenCalledWith('sc-1', 'vc1');
+
+    act(() => tree.unmount());
+  });
+
+  it('should play a poof puff at the release point when a pooled card is withdrawn', () => {
+    const onWithdrawFromShared = jest.fn();
+    const tree = renderWeb(
+      makeProps({
+        onWithdrawFromShared,
+        sharedByCircle: { close: { sharedCircleId: 'sc-1', withNames: [] } },
+        sharedRosters: { 'sc-1': [makePooled('sc-1:me:vc1', 'Vera Rubin', { localContribId: 'vc1' })] },
+      }),
+    );
+    // A drag event carrying a rect so the board can position the poof (the plain
+    // fakeDragEvent has no currentTarget → no rect → no poof, by design).
+    const dragWithRect = {
+      ...fakeDragEvent(),
+      currentTarget: { getBoundingClientRect: () => ({ left: 10, top: 20, width: 40, height: 40 }) },
+    };
+
+    act(() => {
+      byAria(tree, 'Open shared contact Vera Rubin')[0].props.onDragStart(dragWithRect);
+    });
+    act(() => {
+      byAria(tree, 'Inner circle')[0].props.onDrop(fakeDragEvent());
+    });
+    const poof = tree.root.findAll(
+      (n) => typeof n.props?.className === 'string' && n.props.className.includes('dbc-poof'),
+    );
+
+    expect(onWithdrawFromShared).toHaveBeenCalledWith('sc-1', 'vc1');
+    expect(poof).toHaveLength(1);
+    // Unmount to clear the poof's self-dismiss timer (no lingering handle).
+    act(() => tree.unmount());
+  });
+
+  it('should position the poof at the RELEASE point where the cursor let go', () => {
+    const tree = renderWeb(
+      makeProps({
+        onWithdrawFromShared: jest.fn(),
+        sharedByCircle: { close: { sharedCircleId: 'sc-1', withNames: [] } },
+        sharedRosters: { 'sc-1': [makePooled('sc-1:me:vc1', 'Vera Rubin', { localContribId: 'vc1' })] },
+      }),
+    );
+
+    act(() => {
+      byAria(tree, 'Open shared contact Vera Rubin')[0].props.onDragStart(fakeDragEvent());
+    });
+    // The DROP carries the mouse release coordinates — the poof should land there
+    // (over the target column, guaranteed on-screen), not at the card's origin.
+    act(() => {
+      byAria(tree, 'Inner circle')[0].props.onDrop({ ...fakeDragEvent(), clientX: 321, clientY: 654 });
+    });
+    const poof = tree.root.find(
+      (n) => typeof n.props?.className === 'string' && n.props.className.includes('dbc-poof'),
+    );
+
+    expect(poof.props.style).toMatchObject({ left: 321, top: 654 });
+    act(() => tree.unmount());
+  });
+
+  it('should let a PEER’s pooled card be tapped to open the read-only shared contact', () => {
+    const onOpenSharedContact = jest.fn();
+    const peer = makePooled('sc-1:peer:z', 'Grace Hopper', { localContribId: 'z', mine: false });
+    const tree = renderWeb(
+      makeProps({
+        onOpenSharedContact,
+        sharedByCircle: { close: { sharedCircleId: 'sc-1', withNames: [] } },
+        sharedRosters: { 'sc-1': [peer] },
+      }),
+    );
+
+    const pooledCard = byAria(tree, 'Open shared contact Grace Hopper')[0];
+    act(() => {
+      pooledCard.props.onClick({ currentTarget: { blur: jest.fn() } });
+    });
+
+    expect(onOpenSharedContact).toHaveBeenCalledWith(peer);
+  });
+});
+
+describe('CirclesBoard (web) — local group-circle columns', () => {
+  it('should render every group member as a card in the group column', () => {
+    // Alan (id 'b') is a personal member of `close` AND grouped into "Vancouver"
+    // (multi-membership) — his group card renders in the group column regardless.
+    const tree = renderWeb(
+      makeProps({
+        groupColumns: [
+          { key: 'grp-van', label: 'Vancouver', members: [makePerson('b', 'Alan Turing', 'close')] },
+        ],
+      }),
+    );
+
+    const groupSection = byAria(tree, 'Vancouver group')[0];
+    const memberCard = groupSection.findAll((n) => n.props?.['aria-label'] === 'Open Alan Turing');
+
+    expect(memberCard.length).toBeGreaterThan(0);
+  });
+
+  it('should REMOVE from the group only (never a personal move) when a member is dragged OUT', () => {
+    const onMove = jest.fn();
+    const onRemoveFromGroup = jest.fn();
+    const tree = renderWeb(
+      makeProps({
+        onMove,
+        onRemoveFromGroup,
+        groupColumns: [
+          { key: 'grp-van', label: 'Vancouver', members: [makePerson('b', 'Alan Turing', 'close')] },
+        ],
+      }),
+    );
+
+    const groupSection = byAria(tree, 'Vancouver group')[0];
+    const memberCard = groupSection.findAll(
+      (n) => n.props?.['aria-label'] === 'Open Alan Turing',
+    )[0];
+    const innerColumn = byAria(tree, 'Inner circle')[0];
+
+    act(() => {
+      memberCard.props.onDragStart(fakeDragEvent());
+    });
+    act(() => {
+      innerColumn.props.onDrop(fakeDragEvent());
+    });
+
+    // Dragging a group card out removes the membership — never a closeness move.
+    expect(onRemoveFromGroup).toHaveBeenCalledWith('grp-van', 'b');
+    expect(onMove).not.toHaveBeenCalled();
+  });
+});
+
+describe('CirclesBoard (web) — themed background (rail-transparency regression)', () => {
+  it('should paint the THEMED background on the board root so the circle view obeys the theme (dark in dark mode)', () => {
+    // The Option-B rail spike had set the root to `transparent`, which exposed a
+    // white layer behind the webview in dark mode. The board must paint `c.bg` —
+    // the rail's backdrop-filter still samples those pixels for its see-through.
+    const treeDark = renderWeb(makeProps({ isDark: true, colors: BrightDarkColors as Palette }));
+    const treeLight = renderWeb(makeProps({ isDark: false, colors: BrightColors as Palette }));
+
+    const rootDark = treeDark.root.findAll(
+      (n) => n.props?.['data-testid'] === CIRCLES_BOARD_TESTID,
+    )[0];
+    const rootLight = treeLight.root.findAll(
+      (n) => n.props?.['data-testid'] === CIRCLES_BOARD_TESTID,
+    )[0];
+
+    expect(rootDark.props.style.background).toBe((BrightDarkColors as Palette).bg);
+    expect(rootDark.props.style.background).not.toBe('transparent');
+    expect(rootLight.props.style.background).toBe((BrightColors as Palette).bg);
   });
 });

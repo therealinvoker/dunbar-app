@@ -27,12 +27,19 @@ type Props = {
   /** Render a taller, multi-line input (e.g. for free-form text). */
   multiline?: boolean;
   /**
-   * Optional tertiary action shown left of Cancel/Save (e.g. "Request"). Only
-   * rendered when both `secondaryLabel` and `onSecondary` are provided; it's
-   * independent of the input value, so it works even when the field is empty.
+   * Optional action shown left of Cancel/Save (e.g. "Request"). Only rendered
+   * when both `secondaryLabel` and `onSecondary` are provided; it's independent
+   * of the input value, so it works even when the field is empty.
    */
   secondaryLabel?: string;
   onSecondary?: () => void;
+  /**
+   * Optional SECOND left-aligned action (e.g. "Try email in Messages"), rendered
+   * alongside the secondary. Like the secondary it's independent of the input
+   * value. Only rendered when both `tertiaryLabel` and `onTertiary` are provided.
+   */
+  tertiaryLabel?: string;
+  onTertiary?: () => void;
   onCancel: () => void;
   onSubmit: (value: string) => void;
 };
@@ -54,6 +61,8 @@ export function InputDialog({
   multiline = false,
   secondaryLabel,
   onSecondary,
+  tertiaryLabel,
+  onTertiary,
   onCancel,
   onSubmit,
 }: Props) {
@@ -96,10 +105,29 @@ export function InputDialog({
       />
 
       <View style={styles.actions}>
-        {secondaryLabel && onSecondary ? (
-          <Pressable onPress={onSecondary} style={[styles.btn, styles.secondary]} hitSlop={6}>
-            <Body style={styles.secondaryText}>{secondaryLabel}</Body>
-          </Pressable>
+        {(secondaryLabel && onSecondary) || (tertiaryLabel && onTertiary) ? (
+          <View style={styles.leftActions}>
+            {tertiaryLabel && onTertiary ? (
+              <Pressable
+                onPress={onTertiary}
+                style={[styles.btn, styles.secondary]}
+                hitSlop={6}
+                accessibilityRole="button"
+                accessibilityLabel={tertiaryLabel}>
+                <Body style={styles.secondaryText}>{tertiaryLabel}</Body>
+              </Pressable>
+            ) : null}
+            {secondaryLabel && onSecondary ? (
+              <Pressable
+                onPress={onSecondary}
+                style={[styles.btn, styles.secondary]}
+                hitSlop={6}
+                accessibilityRole="button"
+                accessibilityLabel={secondaryLabel}>
+                <Body style={styles.secondaryText}>{secondaryLabel}</Body>
+              </Pressable>
+            ) : null}
+          </View>
         ) : null}
         <Pressable onPress={onCancel} style={[styles.btn, styles.cancel]} hitSlop={6}>
           <Body style={styles.cancelText}>Cancel</Body>
@@ -180,8 +208,20 @@ const makeStyles = (c: Palette) =>
     actions: {
       flexDirection: 'row',
       justifyContent: 'flex-end',
+      alignItems: 'center',
+      flexWrap: 'wrap',
       gap: 8,
       marginTop: 2,
+    },
+    // Groups the left-aligned action(s) — "Request" and/or "Try email in
+    // Messages" — and pushes them away from Cancel/Save. Wraps on narrow modals.
+    leftActions: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      flexWrap: 'wrap',
+      gap: 8,
+      marginRight: 'auto',
+      flexShrink: 1,
     },
     btn: {
       paddingVertical: 9,
@@ -190,8 +230,6 @@ const makeStyles = (c: Palette) =>
     },
     secondary: {
       backgroundColor: 'transparent',
-      // Push the tertiary action to the far left, away from Cancel/Save.
-      marginRight: 'auto',
     },
     secondaryText: {
       color: c.accent,

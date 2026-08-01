@@ -1,3 +1,5 @@
+import { normalizeLinkedinUrl } from '@/lib/linkedin';
+
 import type { BirthdayValue } from '@/data/types';
 
 /**
@@ -29,9 +31,17 @@ export type CreateFriendInput = {
   phone?: string;
   email?: string;
   mailingAddress?: string;
+  /** normalized LinkedIn profile URL from the importer (fill-empty; `create` always applies it) */
+  linkedinUrl?: string;
   birthday?: BirthdayInput;
   note?: string;
   circle?: string;
+  /**
+   * Free-form tags to UNION onto the new friend (skills, experience, job title, company,
+   * interests). This is how the LinkedIn desktop import tags a connection (its current
+   * title + company). Optional — a missing/empty/all-blank list is a safe no-op.
+   */
+  tags?: string[];
 };
 
 export type UpdateFriendInput = {
@@ -39,10 +49,18 @@ export type UpdateFriendInput = {
   phone?: string;
   email?: string;
   mailingAddress?: string;
+  /** normalized LinkedIn profile URL from the importer (fill-empty unless `overwrite:true`) */
+  linkedinUrl?: string;
   birthday?: BirthdayInput;
   note?: string;
   /** When true, overwrite fields that already have a non-empty value (default: fill-empty-only). */
   overwrite?: boolean;
+  /**
+   * Free-form tags to UNION onto the friend. Tags are ALWAYS unioned (add-only, deduped
+   * case-insensitively) — the `overwrite` gate does not apply, since a union never clobbers.
+   * Optional — a missing/empty/all-blank list is a safe no-op.
+   */
+  tags?: string[];
 };
 
 /** The subset of a person the fill-empty gate inspects (note maps to the freeform `contactNote`). */
@@ -50,6 +68,7 @@ export type PersonFieldState = {
   phone?: string | null;
   email?: string | null;
   mailingAddress?: string | null;
+  linkedinUrl?: string | null;
   contactNote?: string | null;
   birthday?: BirthdayValue | null;
 };
@@ -77,6 +96,8 @@ export type WriteRepo = {
   }) => Promise<string | undefined>;
   setContactDetail: (id: string, field: 'phone' | 'email', value: string) => Promise<void>;
   setMailingAddress: (id: string, value: string) => Promise<void>;
+  /** Store the normalized LinkedIn profile URL (the fill-empty gate lives in `updateFriend`). */
+  setLinkedinUrl: (id: string, value: string) => Promise<void>;
   setBirthday: (id: string, value: BirthdayValue | null) => Promise<void>;
   setNote: (id: string, note: string) => Promise<void>;
   /**
@@ -89,10 +110,23 @@ export type WriteRepo = {
     id: string,
     input: { name: string; relationship: string; birthday?: BirthdayValue | null; source?: string },
   ) => Promise<boolean>;
+  /**
+   * UNION a set of tags onto a person (add-only, deduped case-insensitively). Resolves the
+   * number of tags NEWLY added (0 when every provided tag was already present). The repository
+   * owns the normalization + dedupe, so the bridge never re-implements it.
+   */
+  addTags: (id: string, tags: string[], source?: string | null) => Promise<number>;
 };
 
 /** Fields the bridge can write, in a stable order used for summaries. */
-export type WritableField = 'phone' | 'email' | 'mailingAddress' | 'birthday' | 'note';
+export type WritableField =
+  | 'phone'
+  | 'email'
+  | 'mailingAddress'
+  | 'linkedinUrl'
+  | 'birthday'
+  | 'note'
+  | 'tags';
 
 export type FieldOutcome = {
   field: WritableField;
@@ -158,6 +192,37 @@ function isEmptyValue(value: string | null | undefined): boolean {
   return clean(value) === '';
 }
 
+/**
+ * Provenance stamped on tags applied THROUGH the write bridge. Every bridge write originates
+ * from the desktop importer (the LinkedIn import supplies each connection's title + company),
+ * so bridge-applied tags are marked `'linkedin'` — distinct from a manual profile add (NULL).
+ */
+export const BRIDGE_TAG_SOURCE = 'linkedin' as const;
+
+/**
+ * UNION the provided tags onto a person and record ONE {@link FieldOutcome} summarizing the
+ * result — shared by create + update. Tags are add-only (never clobber), so there is no
+ * fill-empty gate: an `undefined`/empty/all-blank list is a safe no-op (NO outcome pushed).
+ * When a non-empty list is provided, the outcome is `applied` if any tag was newly added, or
+ * `skipped` ("already present") when every one was already on the person.
+ */
+async function applyTags(
+  id: string,
+  tags: string[] | undefined,
+  repo: WriteRepo,
+  fields: FieldOutcome[],
+): Promise<void> {
+  if (!Array.isArray(tags)) return;
+  const cleaned = tags.map((t) => clean(t)).filter((t) => t !== '');
+  if (cleaned.length === 0) return;
+  const added = await repo.addTags(id, cleaned, BRIDGE_TAG_SOURCE);
+  fields.push(
+    added > 0
+      ? { field: 'tags', status: 'applied' }
+      : { field: 'tags', status: 'skipped', reason: 'already present' },
+  );
+}
+
 // ── orchestration ───────────────────────────────────────────────────────────────────────────────
 
 /**
@@ -193,6 +258,12 @@ export async function createFriend(
     fields.push({ field: 'mailingAddress', status: 'applied' });
   }
 
+  const linkedinUrl = normalizeLinkedinUrl(input.linkedinUrl);
+  if (linkedinUrl) {
+    await repo.setLinkedinUrl(id, linkedinUrl);
+    fields.push({ field: 'linkedinUrl', status: 'applied' });
+  }
+
   if (input.birthday !== undefined) {
     const bday = normalizeBirthday(input.birthday);
     if (bday) {
@@ -208,6 +279,9 @@ export async function createFriend(
     await repo.setNote(id, note);
     fields.push({ field: 'note', status: 'applied' });
   }
+
+  // Tags are unioned last (add-only); a missing/empty list is a safe no-op.
+  await applyTags(id, input.tags, repo, fields);
 
   return { ok: true, id, name, fields };
 }
@@ -258,6 +332,20 @@ export async function updateFriend(
     }
   }
 
+  const linkedinUrl = normalizeLinkedinUrl(input.linkedinUrl);
+  if (linkedinUrl) {
+    if (!overwrite && !isEmptyValue(current.linkedinUrl)) {
+      fields.push({
+        field: 'linkedinUrl',
+        status: 'skipped',
+        reason: 'already set (pass overwrite:true to replace)',
+      });
+    } else {
+      await repo.setLinkedinUrl(id, linkedinUrl);
+      fields.push({ field: 'linkedinUrl', status: 'applied' });
+    }
+  }
+
   if (input.birthday !== undefined) {
     const bday = normalizeBirthday(input.birthday);
     if (!bday) {
@@ -285,6 +373,9 @@ export async function updateFriend(
       fields.push({ field: 'note', status: 'applied' });
     }
   }
+
+  // Tags are unioned regardless of `overwrite` (a union never clobbers); missing/empty is a no-op.
+  await applyTags(id, input.tags, repo, fields);
 
   return { ok: true, id, fields };
 }

@@ -51,7 +51,12 @@ import {
   Radius,
   Spacing,
 } from '@/constants/theme';
-import { getSettingSync, setCircleQuiet, setSetting } from '@/data/repository';
+import {
+  getSettingSync,
+  removePersonFromGroupCircle,
+  setCircleQuiet,
+  setSetting,
+} from '@/data/repository';
 import { bumpVersionSoon } from '@/data/store';
 import { useCircleSwipeMove } from '@/hooks/use-circle-swipe-move';
 import { advanceTourToSettings, resetTourPhase, useTourPhase } from '@/hooks/use-circles-tour-phase';
@@ -61,9 +66,12 @@ import {
   type PendingDelete,
 } from '@/hooks/use-contact-selection';
 import { useCadenceDays, usePeople } from '@/hooks/use-dunbar-data';
+import { useGroupCircles } from '@/hooks/use-group-circles';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useSelfPersonId } from '@/hooks/use-self-person';
 import { useSharedCircleIndicators } from '@/hooks/use-shared-circle-indicators';
+import { useSharedCircleRosters } from '@/hooks/use-shared-circle-rosters';
+import { showSuccessToast } from '@/hooks/use-success-toast';
 import { useUserDisplayName } from '@/hooks/use-user-display-name';
 import { useUserProfile } from '@/hooks/use-user-profile';
 import {
@@ -584,6 +592,25 @@ export default function Circles() {
   // native / no relay, so the indicator is web-desktop only in practice.
   const sharedByCircle = useSharedCircleIndicators(ORDER);
 
+  // The FULL pooled roster of every shared circle a visible column maps to, so
+  // the board can render pooled contributions as cards IN the shared column (not
+  // just the "Shared with …" header). Version-reactive (a contribute/withdraw
+  // bumps the store version), so cards appear/disappear immediately. Keyed by
+  // shared-circle id; the board de-dupes each column's roster against its
+  // personal members.
+  const sharedCircleIds = useMemo(
+    () => Array.from(new Set(Object.values(sharedByCircle).map((s) => s.sharedCircleId))),
+    [sharedByCircle],
+  );
+  const sharedRosters = useSharedCircleRosters(sharedCircleIds);
+
+  // Local, multi-membership GROUP circles (e.g. "Vancouver") created by the Where
+  // "Group all as <place>" rail action. Members resolve against the same `people`
+  // list the board already renders and re-appear on every store bump (create /
+  // drag-out). Web-only surface — the desktop board is the only place they render,
+  // and the native board is a null stub — so it's inert everywhere else.
+  const groupColumns = useGroupCircles(people, Platform.OS === 'web');
+
   // Latest shared-circle map for the drag-drop auto-share side effect, read via a
   // ref so `onMoveCommit`'s identity never churns as the indicator map reloads
   // (the memoized board only re-renders when its `onMove` prop changes).
@@ -591,6 +618,13 @@ export default function Circles() {
   useEffect(() => {
     sharedByCircleRef.current = sharedByCircle;
   }, [sharedByCircle]);
+
+  // Circle metadata read from the (stable-identity) drop handler for the shared-add
+  // confirmation toast, via a ref so `onMoveCommit` never re-binds as the map reloads.
+  const circleMapRef = useRef(circleMap);
+  useEffect(() => {
+    circleMapRef.current = circleMap;
+  }, [circleMap]);
 
   /**
    * Swipe-to-move target order: the visible pages MINUS the intake ("New and
@@ -832,6 +866,28 @@ export default function Circles() {
   const onMoveCommit = useCallback(
     (id: string, from: CircleKey, name: string, target: CircleKey, fromIndex: number) => {
       setTourMoveCount((n) => n + 1);
+      // CASE B — dropping onto a SHARED circle is an ADD/overlay, NOT a move: the
+      // friend keeps their existing personal circle and merely gains a
+      // contribution to the target pool (mirrors the profile "Shared circles"
+      // toggle). So when the destination ring is shared we DELIBERATELY skip the
+      // personal-circle write (`setCircleQuiet`) and the pending-move strip, and
+      // only run the auto-share contribute. The contribute persists the row and
+      // bumps the store version (inside saveSharedContribution), so the board, the
+      // "Shared with …" indicator and the pooled view all re-render on their own;
+      // because the card correctly snaps back to its personal ring, we ALSO raise a
+      // confirmation toast so the add doesn't read as a no-op. (`sharedByCircle` is
+      // empty on native, so this branch is web/desktop-only in practice; a normal
+      // move onto a NON-shared ring keeps every bit of the behavior below.)
+      const map = sharedByCircleRef.current;
+      const toShared = map[target]?.sharedCircleId;
+      const fromShared = map[from]?.sharedCircleId;
+      if (toShared && toShared !== fromShared) {
+        const label = circleMapRef.current[target]?.label ?? target;
+        return applyDragShareActions({ contribute: toShared }, id).then((res) => {
+          if (res.contributed) showSuccessToast(`Added ${name} to ${label}`);
+          else if (res.alreadyLinked) showSuccessToast(`${name} is already in ${label}`);
+        });
+      }
       setPendingMoves((prev) =>
         upsertPendingMove(prev, {
           id,
@@ -1287,9 +1343,30 @@ export default function Circles() {
           // pooled detail view). Resolved above from the shared-circle mapping;
           // an unshared circle simply has no entry and shows no indicator.
           sharedByCircle={sharedByCircle}
+          // The pooled roster per shared circle → rendered as cards in the shared
+          // column (Case B). Withdraw is the SAME auto-share path the profile
+          // toggle + pooled screen use: it tombstones only that circle's
+          // contribution and bumps the store version, so the card disappears from
+          // every subscriber immediately without changing any personal circle.
+          sharedRosters={sharedRosters}
+          onWithdrawFromShared={(sharedCircleId, localContribId) =>
+            applyDragShareActions({ withdraw: sharedCircleId }, localContribId)
+          }
           onOpenSharedCircle={(id) =>
             router.push({ pathname: '/shared-circle/[id]', params: { id } })
           }
+          // Tapping a pooled CONTACT card opens the contact, never the pool: your
+          // OWN contribution (localContribId = a local person id) opens their
+          // normal profile; a PEER's opens a read-only shared-contact view of only
+          // the shared fields (never conversations). This avoids the "Circle not
+          // found" error you'd hit routing a contact tap to /shared-circle/[id].
+          onOpenSharedContact={(contribution) => {
+            if (contribution.mine) {
+              router.push(`/person/${contribution.localContribId}`);
+            } else {
+              router.push({ pathname: '/shared-contact/[id]', params: { id: contribution.id } });
+            }
+          }}
           onNewContact={() => router.push('/new-contact')}
           // The empty-board sample demo's "Next, add your contacts." success button
           // hands off to adding real contacts — see openAddContacts (desktop shell
@@ -1300,6 +1377,13 @@ export default function Circles() {
           // surface uses. On success the screen reloads its circles and the new
           // column appears.
           onNewCircle={() => router.push('/new-circle')}
+          // Local GROUP-circle columns (e.g. "Vancouver") + their drag-OUT remove.
+          // `onRemoveFromGroup` deletes ONLY the membership row (never the person's
+          // closeness ring) and bumps the store, so the card leaves immediately.
+          groupColumns={groupColumns}
+          onRemoveFromGroup={(groupKey, personId) =>
+            removePersonFromGroupCircle(groupKey, personId)
+          }
         />
         <RhythmPicker
           visible={rhythmKey !== null}

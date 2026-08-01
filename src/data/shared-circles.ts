@@ -124,10 +124,41 @@ export async function listSharedCircleMembers(
 // --- Contributions (the pooled contacts) -----------------------------------
 
 /**
- * Insert or update a pooled contribution, keyed by its namespaced
- * `<participantId>:<localContribId>` id. Callers upstream MUST enforce that only
- * the row's own `contributorId` may mutate it (see `sync.ts`); this accessor is
- * the low-level write and does not re-check ownership.
+ * PURE: build the LOCAL storage key for a contribution row. The relay op
+ * identity stays the per-circle `<participantId>:<localContribId>` wire id
+ * (`wireContributionId`); the LOCAL row id prefixes it with the circle so the
+ * SAME person can be contributed to MANY shared circles as distinct rows
+ * (Case B). Format: `<sharedCircleId>:<participantId>:<localContribId>`.
+ *
+ * `sharedCircleId` (a base62 token) and `participantId` (a base64url pubkey)
+ * never contain a `:`, so the parts stay unambiguously recoverable — see
+ * {@link localContribIdOf}.
+ */
+export function sharedContributionRowId(
+  sharedCircleId: string,
+  wireContributionId: string,
+): string {
+  return `${sharedCircleId}:${wireContributionId}`;
+}
+
+/**
+ * PURE: extract the contributor's own `localContribId` from a contribution row
+ * id. Handles both the circle-scoped `<circle>:<pid>:<local…>` form (3rd part
+ * onward) and the legacy per-participant `<pid>:<local…>` form (2nd part
+ * onward). Splitting off only the leading colon-free parts recovers a
+ * `localContribId` that itself contains colons.
+ */
+export function localContribIdOf(rowId: string): string {
+  const parts = rowId.split(':');
+  if (parts.length >= 3) return parts.slice(2).join(':');
+  return parts.slice(1).join(':');
+}
+
+/**
+ * Insert or update a pooled contribution, keyed by its circle-scoped
+ * `<sharedCircleId>:<participantId>:<localContribId>` id. Callers upstream MUST
+ * enforce that only the row's own `contributorId` may mutate it (see `sync.ts`);
+ * this accessor is the low-level write and does not re-check ownership.
  */
 export async function upsertSharedCircleContribution(
   input: SharedCircleContributionInsert,
@@ -177,11 +208,18 @@ export async function listSharedCircleContributions(
     .all();
 }
 
-/** One contribution by its namespaced id, or `null`. */
+/**
+ * One contribution by its circle-scoped identity, or `null`. Callers pass the
+ * `sharedCircleId` plus the per-circle wire id (`<participantId>:<localContribId>`);
+ * the lookup key is derived via {@link sharedContributionRowId}, so the SAME
+ * person in two shared circles resolves to two distinct rows.
+ */
 export async function getSharedCircleContribution(
-  id: string,
+  sharedCircleId: string,
+  wireContributionId: string,
 ): Promise<SharedCircleContributionRow | null> {
   if (!db) return null;
+  const id = sharedContributionRowId(sharedCircleId, wireContributionId);
   const row = db
     .select()
     .from(schema.sharedCircleContributions)

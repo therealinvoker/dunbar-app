@@ -54,6 +54,30 @@ export function isRecentlyUpdated(
 }
 
 /**
+ * The Circles contact-card "Updated" badge shows for a SHORT window after an info
+ * request completes — deliberately ~1 hour, NOT the multi-day New & Updated
+ * membership window ({@link NEW_UPDATE_RECENCY_DAYS}). This keeps the badge reading
+ * as "just updated" instead of lingering for a whole day. Scoped to the badge only
+ * so the intake surfacing window is unaffected.
+ */
+export const RECENTLY_UPDATED_BADGE_MS = 60 * 60 * 1000;
+
+/**
+ * PURE: should the Circles "Updated" badge show for this contact? True only within
+ * `windowMs` (default {@link RECENTLY_UPDATED_BADGE_MS}, ~1 hour) of the last info
+ * update. Same guards as {@link isRecentlyUpdated}: a missing/non-finite stamp is
+ * "not updated"; a future stamp counts as recent (clock-skew tolerant).
+ */
+export function isRecentlyUpdatedForBadge(
+  infoUpdatedAt: number | null | undefined,
+  now: number,
+  windowMs: number = RECENTLY_UPDATED_BADGE_MS,
+): boolean {
+  if (infoUpdatedAt == null || !Number.isFinite(infoUpdatedAt)) return false;
+  return now - infoUpdatedAt <= windowMs;
+}
+
+/**
  * PURE: the "recently updated" members to surface in New & Updated that are NOT
  * already intake ('new') members — i.e. contacts kept in their home ring but
  * updated within the window. Hidden contacts are excluded. Input order is

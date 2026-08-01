@@ -80,6 +80,21 @@ export function displayPhotoUri(
   return thumb?.trim() || full?.trim() || undefined;
 }
 
+/**
+ * The avatar to carry in a SHARED-circle contribution: ONLY an inline `data:`
+ * image is safe to share, because it is fully self-contained and survives the
+ * hop to another member's device. A `contact-avatars/…` file reference (or any
+ * `blob:` / `file:` path) resolves to nothing on a peer — the op carries the
+ * database bytes, never the image files — so it is dropped here rather than
+ * shared as a dead reference. Returns the inline image, or `null` (draw
+ * initials). Pass the person's DISPLAY photo (`Person.photoUri`, already the
+ * inline thumbnail when the row has one — see `displayPhotoUri`).
+ */
+export function shareableAvatarThumb(photoUri: string | null | undefined): string | null {
+  const trimmed = photoUri?.trim();
+  return trimmed && /^data:/i.test(trimmed) ? trimmed : null;
+}
+
 function documentDirUri(): string {
   try {
     const doc = Paths.document as unknown as { uri?: string } | string | undefined;

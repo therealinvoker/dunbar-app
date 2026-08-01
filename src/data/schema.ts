@@ -74,6 +74,8 @@ export const people = sqliteTable('people', {
   contactNote: text('contact_note'),
   /** postal/mailing address (net-new, user-editable on the person detail screen); null when unknown */
   mailingAddress: text('mailing_address'),
+  /** normalized LinkedIn profile URL (e.g. `linkedin.com/in/<slug>`); filled-empty from the LinkedIn import, null when unknown */
+  linkedinUrl: text('linkedin_url'),
   /** birthday month (1-12, human-indexed), when known from the device contact card */
   birthdayMonth: integer('birthday_month'),
   /** birthday day of month (1-31), when known from the device contact card */
@@ -253,6 +255,34 @@ export const relationships = sqliteTable('relationships', {
   birthdayYear: integer('birthday_year'),
   /** where the row came from: assistant | assistant:imessage | assistant:whatsapp | manual | … */
   source: text('source').notNull().default('assistant'),
+  createdAt: integer('created_at').notNull(),
+});
+
+/**
+ * Free-form tags on a person — skills, experience, job titles, interests, etc. —
+ * added manually on the profile OR populated by the LinkedIn desktop import (each
+ * connection's current job title + company, via the write bridge). ADDITIVE and
+ * sync-friendly, modeled on {@link contactPoints} / {@link relationships}: one row
+ * per (person, tag). `people` stays untouched; a person's tags live entirely here
+ * so they can be unioned across devices without clobbering any single-valued column.
+ *
+ * `normalizedKey` (lowercased/trimmed, whitespace-collapsed) is the stable dedupe +
+ * sync-union key so the SAME tag added on two devices (or re-imported) collapses
+ * cleanly, and the deterministic `id` (`pt_<personId>_<normalizedKey>`) makes a
+ * re-sync/re-import idempotent — both sides compute the identical id for the identical
+ * tag. `source` records where the row came from (`linkedin` for the import, NULL for a
+ * manual add) and is free-form/nullable TEXT so new sources need no migration.
+ */
+export const personTags = sqliteTable('person_tags', {
+  id: text('id').primaryKey(),
+  /** FK-by-convention to people.id (like touchpoints/contact_points/relationships) */
+  personId: text('person_id').notNull(),
+  /** the tag text, as entered/imported (display form) */
+  tag: text('tag').notNull(),
+  /** lowercased/trimmed, whitespace-collapsed tag — the stable dedupe + sync-union key */
+  normalizedKey: text('normalized_key').notNull(),
+  /** where the row came from: 'linkedin' for the import, NULL for a manual add. Free-form/nullable. */
+  source: text('source'),
   createdAt: integer('created_at').notNull(),
 });
 
@@ -552,6 +582,56 @@ export const sharedCircleContributions = sqliteTable('shared_circle_contribution
   contributorLocalPersonId: text('contributor_local_person_id'),
 });
 
+/**
+ * LOCAL-ONLY group circles — the durable, user-visible grouping created by the
+ * desktop Where "Group all as <place>" action. A group circle gathers friends
+ * under a named label (e.g. "Vancouver") that they JOIN **in addition to** their
+ * closeness ring: membership here NEVER reads or writes `people.circle`, so a
+ * person keeps their Inner/Outer ring AND appears in the group column
+ * (multi-membership), exactly the coexistence the shared-circle pool gives — but
+ * without any of its E2E-crypto / relay machinery, because this grouping is
+ * purely on-device.
+ *
+ * Deliberately DEVICE-LOCAL: unlike `people`/`person_tags` it is NOT part of the
+ * device-sync `DbSnapshot`, so it never crosses a sync (it stays on the device
+ * that made it). This is why it can be a brand-new pair of tables with zero merge
+ * changes. The companion `source:'location'` person tag (which powers the Where
+ * rail matching) is written SEPARATELY and independently — the tag drives
+ * "Friends here"; this group circle is the durable board column.
+ *
+ * `normalizedKey` (lowercased/trimmed/whitespace-collapsed name) is the stable
+ * dedupe key and the deterministic `id` (`gc_<normalizedKey>`) makes "Group all
+ * as Vancouver" a create-OR-find: re-running finds the same row instead of making
+ * a duplicate.
+ */
+export const groupCircles = sqliteTable('group_circles', {
+  /** deterministic `gc_<normalizedKey>` so re-grouping the same place is create-or-find */
+  id: text('id').primaryKey(),
+  /** display name, as entered (e.g. "Vancouver") */
+  name: text('name').notNull(),
+  /** lowercased/trimmed, whitespace-collapsed name — the stable dedupe key */
+  normalizedKey: text('normalized_key').notNull(),
+  createdAt: integer('created_at').notNull(),
+  /** most-recent membership-change stamp (epoch ms); null until first edited */
+  updatedAt: integer('updated_at'),
+});
+
+/**
+ * Membership rows for {@link groupCircles}. The composite `id`
+ * `<groupId>:<personId>` makes re-adding a person IDEMPOTENT (a no-op via
+ * `onConflictDoNothing`) and a removal a single deterministic delete. Removing a
+ * membership row NEVER touches `people.circle` — a member dragged out of the
+ * group column leaves the group only, keeping their closeness ring intact.
+ */
+export const groupCircleMembers = sqliteTable('group_circle_members', {
+  /** `<groupId>:<personId>` — deterministic + idempotent */
+  id: text('id').primaryKey(),
+  groupId: text('group_id').notNull(),
+  /** FK-by-convention to people.id */
+  personId: text('person_id').notNull(),
+  createdAt: integer('created_at').notNull(),
+});
+
 export type PersonRow = typeof people.$inferSelect;
 export type PersonInsert = typeof people.$inferInsert;
 export type TouchpointRow = typeof touchpoints.$inferSelect;
@@ -560,6 +640,8 @@ export type ContactPointRow = typeof contactPoints.$inferSelect;
 export type ContactPointInsert = typeof contactPoints.$inferInsert;
 export type RelationshipRow = typeof relationships.$inferSelect;
 export type RelationshipInsert = typeof relationships.$inferInsert;
+export type PersonTagRow = typeof personTags.$inferSelect;
+export type PersonTagInsert = typeof personTags.$inferInsert;
 export type NewFriendRow = typeof newFriends.$inferSelect;
 export type SettingRow = typeof settings.$inferSelect;
 export type CircleRow = typeof circles.$inferSelect;
@@ -582,3 +664,7 @@ export type SharedCircleMemberRow = typeof sharedCircleMembers.$inferSelect;
 export type SharedCircleMemberInsert = typeof sharedCircleMembers.$inferInsert;
 export type SharedCircleContributionRow = typeof sharedCircleContributions.$inferSelect;
 export type SharedCircleContributionInsert = typeof sharedCircleContributions.$inferInsert;
+export type GroupCircleRow = typeof groupCircles.$inferSelect;
+export type GroupCircleInsert = typeof groupCircles.$inferInsert;
+export type GroupCircleMemberRow = typeof groupCircleMembers.$inferSelect;
+export type GroupCircleMemberInsert = typeof groupCircleMembers.$inferInsert;

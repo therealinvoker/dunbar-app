@@ -9,9 +9,11 @@ import {
   getCadenceDays,
   getContactPoints,
   getInsights,
+  getLinkedinSummary,
   getPerson,
   getRelationships,
   getSetting,
+  getTags,
   getTodayData,
   listBirthdayPeople,
   listCalendarMeetups,
@@ -29,6 +31,8 @@ import {
   type CadenceDays,
   type DuplicateCluster,
   type InsightsData,
+  type LinkedinSummary,
+  type PersonTag,
   type RemovedPerson,
   type TodayData,
 } from '@/data/repository';
@@ -159,6 +163,25 @@ const NO_RELATIONSHIPS: RelationshipRow[] = [];
  */
 export function useRelationships(personId: string): RelationshipRow[] {
   return useDbValue(() => getRelationships(personId), NO_RELATIONSHIPS, [personId]);
+}
+
+const NO_TAGS: PersonTag[] = [];
+/**
+ * A person's free-form tags (skills/experience/job title/company/interests), reactive to
+ * manual adds/removes on the profile and to LinkedIn-import writes/syncs. Surfaced in the
+ * "Tags" section on the person detail screen (add + remove).
+ */
+export function useTags(personId: string): PersonTag[] {
+  return useDbValue(() => getTags(personId), NO_TAGS, [personId]);
+}
+
+const NO_LINKEDIN_SUMMARY: LinkedinSummary = { messageCount: 0, lastAt: null };
+/**
+ * A person's LinkedIn message-touchpoint summary (count + last date), reactive to LinkedIn-import
+ * writes/syncs. Backs the Conversations LinkedIn row on the person detail screen.
+ */
+export function useLinkedinSummary(personId: string): LinkedinSummary {
+  return useDbValue(() => getLinkedinSummary(personId), NO_LINKEDIN_SUMMARY, [personId]);
 }
 
 const NO_ALL_RELATIONSHIPS: RelationshipRow[] = [];

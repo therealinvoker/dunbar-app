@@ -166,6 +166,14 @@ describe('ConversationSection pure helpers', () => {
     expect(custom).toEqual({ emoji: '🎉', quoted: 'we got it!' });
   });
 
+  it('should parse a Spanish arbitrary-emoji tapback ("Reaccionó con <emoji> a …")', () => {
+    const spanish = formatReactionText('Reaccionó con 😂 a “I\'ll cancel the photographer”');
+    const spanishStraight = formatReactionText('Reaccionó con 🎉 a "we got it!"');
+
+    expect(spanish).toEqual({ emoji: '😂', quoted: "I'll cancel the photographer" });
+    expect(spanishStraight).toEqual({ emoji: '🎉', quoted: 'we got it!' });
+  });
+
   it('should surface a removed tapback as its mapped emoji', () => {
     const removedLike = formatReactionText('Removed a like from “see you soon”');
     const removedHeart = formatReactionText('Removed a heart from “miss you”');
@@ -227,6 +235,24 @@ describe('ConversationSection pure helpers', () => {
     expect(folded).toHaveLength(1);
     expect(folded[0].item.id).toBe('messages:1');
     expect(folded[0].reactions).toEqual(['👍']);
+    expect(folded[0].reactionOnly).toBeFalsy();
+  });
+
+  it('should overlay a Spanish arbitrary-emoji reaction onto its target and drop the row', () => {
+    const items = [
+      item({ id: 'messages:1', text: "I'll cancel the photographer", macSeconds: 1000 }),
+      item({
+        id: 'messages:2',
+        text: 'Reaccionó con 😂 a “I\'ll cancel the photographer”',
+        macSeconds: 1100,
+      }),
+    ];
+
+    const folded = foldReactions(items);
+
+    expect(folded).toHaveLength(1);
+    expect(folded[0].item.id).toBe('messages:1');
+    expect(folded[0].reactions).toEqual(['😂']);
     expect(folded[0].reactionOnly).toBeFalsy();
   });
 
@@ -635,5 +661,58 @@ describe('ConversationSection', () => {
 
     expect(hasText(tree, 'Conversations')).toBe(true);
     expect(heading).toBeDefined();
+  });
+
+  it('should render a pressable LinkedIn row that opens the profile and summarizes the touchpoints', async () => {
+    const fetchThread = jest.fn(async () => makeResult({ items: [] }));
+
+    const tree = await renderAsync(
+      <ConversationSection
+        personId="p1"
+        personName="Ada"
+        fetchThread={fetchThread}
+        linkedin={{ url: 'linkedin.com/in/ada', messageCount: 3, lastAt: Date.parse('2020-01-02T10:00:00Z') }}
+      />,
+    );
+
+    const link = linkRows(tree).find((n) => /LinkedIn/.test(String(n.props.accessibilityLabel)));
+
+    expect(link).toBeDefined();
+    expect(hasText(tree, '3 messages')).toBe(true);
+    act(() => link!.props.onPress());
+    expect(Linking.openURL).toHaveBeenCalledWith('https://www.linkedin.com/in/ada');
+  });
+
+  it('should render the LinkedIn summary as static text (no link) when there is no stored URL', async () => {
+    const fetchThread = jest.fn(async () => makeResult({ items: [] }));
+
+    const tree = await renderAsync(
+      <ConversationSection
+        personId="p1"
+        personName="Ada"
+        fetchThread={fetchThread}
+        linkedin={{ url: null, messageCount: 2, lastAt: null }}
+      />,
+    );
+
+    const linkedinLink = linkRows(tree).find((n) => /LinkedIn/.test(String(n.props.accessibilityLabel)));
+
+    expect(linkedinLink).toBeUndefined();
+    expect(hasText(tree, '2 messages')).toBe(true);
+  });
+
+  it('should NOT render a LinkedIn row when there is no URL and no LinkedIn touchpoints', async () => {
+    const fetchThread = jest.fn(async () => makeResult({ items: [item({ text: 'hi' })] }));
+
+    const tree = await renderAsync(
+      <ConversationSection
+        personId="p1"
+        personName="Ada"
+        fetchThread={fetchThread}
+        linkedin={{ url: null, messageCount: 0, lastAt: null }}
+      />,
+    );
+
+    expect(hasText(tree, 'LinkedIn')).toBe(false);
   });
 });

@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS people (
   created_at INTEGER NOT NULL,
   entered_new_at INTEGER,
   info_updated_at INTEGER,
+  linkedin_url TEXT,
   added_lat REAL,
   added_lng REAL,
   demoted_last_contact_at INTEGER,
@@ -106,6 +107,18 @@ CREATE TABLE IF NOT EXISTS relationships (
 );
 
 CREATE INDEX IF NOT EXISTS relationships_person_idx ON relationships (person_id);
+
+CREATE TABLE IF NOT EXISTS person_tags (
+  id TEXT PRIMARY KEY NOT NULL,
+  person_id TEXT NOT NULL,
+  tag TEXT NOT NULL,
+  normalized_key TEXT NOT NULL,
+  source TEXT,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS person_tags_person_idx ON person_tags (person_id);
+CREATE INDEX IF NOT EXISTS person_tags_key_idx ON person_tags (person_id, normalized_key);
 
 CREATE TABLE IF NOT EXISTS touchpoints (
   id TEXT PRIMARY KEY NOT NULL,
@@ -248,4 +261,22 @@ CREATE TABLE IF NOT EXISTS shared_circle_contributions (
 
 CREATE INDEX IF NOT EXISTS shared_circle_contributions_circle_idx ON shared_circle_contributions (shared_circle_id);
 CREATE INDEX IF NOT EXISTS shared_circle_contributions_contributor_idx ON shared_circle_contributions (contributor_id);
+
+CREATE TABLE IF NOT EXISTS group_circles (
+  id TEXT PRIMARY KEY NOT NULL,
+  name TEXT NOT NULL,
+  normalized_key TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS group_circle_members (
+  id TEXT PRIMARY KEY NOT NULL,
+  group_id TEXT NOT NULL,
+  person_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS group_circle_members_group_idx ON group_circle_members (group_id);
+CREATE INDEX IF NOT EXISTS group_circle_members_person_idx ON group_circle_members (person_id);
 `;

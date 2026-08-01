@@ -2,6 +2,8 @@
 import { createElement } from 'react';
 import { act, create } from 'react-test-renderer';
 
+import { bumpVersion } from '@/data/store';
+
 import { type SharedCircleIndicatorMap, useSharedCircleIndicators } from './use-shared-circle-indicators';
 
 // The hook short-circuits without a db; report one so the resolve path is tested.
@@ -94,5 +96,32 @@ describe('useSharedCircleIndicators', () => {
 
     expect(inner).toBeDefined();
     expect(inner?.withNames).toEqual([]);
+  });
+
+  it('should reload when the store version bumps (a shared contribution written elsewhere)', async () => {
+    mockGetSetting.mockImplementation(async (key: string) =>
+      key === 'shared_circle_for:inner' ? 'sc-1' : undefined,
+    );
+    function Probe() {
+      useSharedCircleIndicators(['inner']);
+      return null;
+    }
+    await act(async () => {
+      create(createElement(Probe));
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    // Ignore the initial load; only the post-bump reload matters here.
+    mockListMembers.mockClear();
+
+    await act(async () => {
+      bumpVersion();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(mockListMembers).toHaveBeenCalled();
   });
 });

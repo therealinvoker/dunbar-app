@@ -17,6 +17,7 @@ import { DesktopSyncBridge } from '@/components/DesktopSyncBridge';
 import { DesktopWriteBridge } from '@/components/DesktopWriteBridge';
 import { ImportBanner } from '@/components/ImportBanner';
 import { NewPeopleToast } from '@/components/NewPeopleToast';
+import { ResortPrompt } from '@/components/ResortPrompt';
 import { SuccessToast } from '@/components/SuccessToast';
 import { UndoToast } from '@/components/UndoToast';
 import { ageOutNewPeople, ensureCirclesSorted } from '@/data/repository';
@@ -241,6 +242,9 @@ export default function RootLayout() {
         <NewPeopleToast />
         <SuccessToast />
         <UndoToast />
+        {/* Web re-sort confirmation ("Re-sort your circles?"). Root-mounted so an
+            import completing on any route surfaces the app's Yes/No dialog. */}
+        <ResortPrompt />
       </SafeAreaProvider>
     </GestureHandlerRootView>
   );

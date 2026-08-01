@@ -1,5 +1,7 @@
 import type { CircleKey, Palette } from '@/constants/theme';
 import type { Person } from '@/data/types';
+import type { GroupColumn } from '@/hooks/use-group-circles';
+import type { PooledContribution, SharedCircleRosterMap } from '@/hooks/use-shared-circle-rosters';
 import type { CircleView } from '@/hooks/use-theme';
 import type { CircleSort, CircleSortField } from '@/lib/circle-member-sort';
 
@@ -127,11 +129,44 @@ export type CirclesBoardProps = {
    */
   sharedByCircle?: Record<string, { sharedCircleId: string; withNames: string[] }>;
   /**
+   * The FULL pooled roster per shared-circle id (every member's live
+   * contributions), so a shared circle's COLUMN renders its pooled contacts as
+   * cards — not just the header's "Shared with …" text. Keyed by
+   * `sharedCircleId` (the value in `sharedByCircle[key].sharedCircleId`). The
+   * board de-dupes each column's roster against the personal-circle members
+   * already shown there, so a local person contributed to a circle mapped to
+   * their OWN column appears once, while one contributed to a DIFFERENT column
+   * shows in both. Loaded by the shared `Circles` screen via
+   * `useSharedCircleRosters` (db-guarded, version-reactive). Absent → no pooled
+   * cards (feature dormant / no db).
+   */
+  sharedRosters?: SharedCircleRosterMap;
+  /**
+   * Withdraw the local user's own pooled contribution when its card is dragged
+   * OUT of the shared column — the SAME `applyDragShareActions` withdraw path the
+   * pooled-detail screen and the profile toggle use. Tombstones only that
+   * circle's contribution; it never deletes the person or changes any personal
+   * `circle`. Only ever called for the local user's own contributions (others'
+   * pooled cards are not draggable). Absent → pooled cards are not withdrawable.
+   */
+  onWithdrawFromShared?: (sharedCircleId: string, localContribId: string) => void | Promise<unknown>;
+  /**
    * Open a shared circle's pooled-detail view (`/shared-circle/[id]`) — used by
    * the header's "Shared with …" indicator so a tap jumps to the pool. Optional;
    * absent → the indicator is a non-interactive badge.
    */
   onOpenSharedCircle?: (sharedCircleId: string) => void;
+  /**
+   * Open the CONTACT behind a pooled card (a tap on a pooled contact card, NOT
+   * the "Shared with …" indicator). The shared `Circles` screen routes it: the
+   * local user's OWN contribution (`mine`, whose `localContribId` is a local
+   * person id) opens that person's normal `/person/[id]` profile; a PEER's
+   * contribution opens a READ-ONLY `/shared-contact/[id]` view of just the shared
+   * fields (name/phone/email/note/avatar — never conversations). Never routes to
+   * `/shared-circle/[id]` (that "Circle not found" bug is why this exists).
+   * Absent → pooled cards are not tappable.
+   */
+  onOpenSharedContact?: (contribution: PooledContribution) => void;
   /**
    * Open the add-contact flow — the SAME `/new-contact` route the native header
    * pushes (a Dialog on web). This is a GLOBAL action (the board's single "+
@@ -153,4 +188,22 @@ export type CirclesBoardProps = {
    * state ("Add your contacts") to hand the user off into adding real contacts.
    */
   onAddContacts: () => void;
+  /**
+   * LOCAL group-circle columns (e.g. "Vancouver"), appended AFTER the closeness
+   * columns. Each is a named, multi-membership grouping whose members ALSO keep
+   * their closeness ring — created by the Where "Group all as <place>" action and
+   * resolved by `useGroupCircles`. Deliberately SEPARATE from `byCircle` / `order`
+   * / `moveTargets` / `counts` / `circleColors`, so the closeness drag/optimistic
+   * machinery never treats a group column as a ring: a normal card can't be
+   * dropped into a group (add is via the rail), and dragging a member OUT of a
+   * group column removes them from the group ONLY (see `onRemoveFromGroup`).
+   * Absent / empty → no group columns render.
+   */
+  groupColumns?: readonly GroupColumn[];
+  /**
+   * Remove a person from a group circle — fired when their card is dragged OUT of
+   * the group column. Deletes only that membership; it NEVER changes the person's
+   * closeness `circle`. Absent → group cards are not removable by drag.
+   */
+  onRemoveFromGroup?: (groupKey: CircleKey, personId: string) => void | Promise<unknown>;
 };

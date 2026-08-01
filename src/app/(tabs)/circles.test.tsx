@@ -4,7 +4,7 @@ import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
 import { BrightCircleColors, BrightColors } from '@/constants/theme';
-import { setSetting } from '@/data/repository';
+import { setCircleQuiet, setSetting } from '@/data/repository';
 import type { RelationshipRow } from '@/data/schema';
 import type { Person } from '@/data/types';
 import { INTAKE_CIRCLE, overdueCardTint } from '@/lib/circles';
@@ -52,6 +52,16 @@ jest.mock('@/data/repository', () => ({
 // native binding under Jest. Stub it to the no-db path.
 jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
 
+// A drop commit (`onMoveCommit`) schedules a coalesced `bumpVersionSoon()` reload
+// (a 140ms trailing timer). The Case B tests below drive `onMove` directly, so
+// stub it to a no-op — otherwise the pending timer leaks past the test and fires
+// a version bump into a LATER test's tree (a hard crash under react-test-renderer
+// in this stubbed env). `requireActual` keeps subscribe/getVersion intact.
+jest.mock('@/data/store', () => ({
+  ...jest.requireActual('@/data/store'),
+  bumpVersionSoon: jest.fn(),
+}));
+
 // Arm the shared-circle relay so the native header "Share" badge renders
 // (jest-expo doesn't populate app.json's `extra`, so the real config helper
 // would read false). `circles.tsx` only consumes this one symbol from config.
@@ -80,6 +90,28 @@ jest.mock('@/data/shared-circles', () => ({
 }));
 jest.mock('@/lib/shared-circles/crypto', () => ({
   getOrCreateParticipantIdentity: () => Promise.resolve(null),
+}));
+
+// The shared-add drop path delegates the pool write to `applyDragShareActions`
+// (its own suite covers the real write + version bump) — mock it here so the
+// screen test can drive the drop with a device identity present (the crypto stub
+// above returns none) and assert the SCREEN orchestration: that the drop
+// contributes AND surfaces a confirmation toast. `decideDragShareActions` (used
+// by the non-shared branch) is kept real via requireActual.
+const mockApplyDragShareActions = jest.fn((..._a: unknown[]) =>
+  Promise.resolve({ contributed: true, alreadyLinked: false, withdrawn: false }),
+);
+jest.mock('@/lib/shared-circles/auto-share', () => ({
+  ...jest.requireActual('@/lib/shared-circles/auto-share'),
+  applyDragShareActions: (...a: unknown[]) => mockApplyDragShareActions(...a),
+}));
+
+// The app-wide confirmation toast (root-mounted in _layout). Mock it to assert
+// the shared add gives feedback — the card correctly snaps back to its personal
+// ring, so without the toast the add would read as a no-op.
+const mockShowSuccessToast = jest.fn();
+jest.mock('@/hooks/use-success-toast', () => ({
+  showSuccessToast: (...a: unknown[]) => mockShowSuccessToast(...a),
 }));
 
 // Make the intake ("New Friends") circle part of the live registry so the
@@ -730,6 +762,86 @@ describe('Circles swipe-to-move excludes the intake circle', () => {
     // The far-swipe order carries the intake key only as the source slot (index
     // 0); every reachable destination after it is a real circle, never 'new'.
     expect(intake!.props.orderKeys.slice(1)).not.toContain('new');
+  });
+});
+
+// Case B: a card's `onMove` is wired to the screen's `onMoveCommit`. Dropping
+// onto a SHARED ring must be an ADD/overlay — contribute to the pool WITHOUT
+// rewriting the person's personal `circle` — while a drop onto a normal ring
+// keeps the existing repository move. Driving `onMove` directly exercises that
+// branch (the same handler the desktop board and native swipe commit through).
+describe('Case B — dropping a friend onto a shared circle is an ADD, not a move', () => {
+  afterEach(() => {
+    mockPeople = [];
+    mockSettings = {};
+    mockSharedByCircle = {};
+    (setCircleQuiet as jest.Mock).mockClear();
+    mockApplyDragShareActions.mockClear();
+    mockShowSuccessToast.mockClear();
+  });
+
+  it('should NOT rewrite the personal circle when the drop TARGET is a shared circle', async () => {
+    // Alan lives in his personal `inner` ring; `close` is a shared circle.
+    mockPeople = [makePerson('p2', 'Alan Turing', 'inner')];
+    mockSharedByCircle = { close: { sharedCircleId: 'sc-1', withNames: [] } };
+
+    const tree = render();
+    const inner = cardFor(tree, 'inner');
+
+    await act(async () => {
+      await inner!.props.onMove('p2', 'inner', 'Alan Turing', 'close', 0);
+    });
+
+    const setCircleMock = setCircleQuiet as jest.Mock;
+
+    // The shared drop contributes to the pool but MUST NOT issue a personal-circle
+    // write — Alan stays in `inner` and merely gains a shared-circle link.
+    expect(setCircleMock).not.toHaveBeenCalled();
+
+    // Tear down so the drop's transient timers (settle window / pending-move
+    // dismissal) are cleared by their effect cleanups and can't fire into a later test.
+    act(() => tree.unmount());
+  });
+
+  it('should contribute to the shared pool and confirm with a toast (immediate feedback)', async () => {
+    mockPeople = [makePerson('p2', 'Alan Turing', 'inner')];
+    mockSharedByCircle = { close: { sharedCircleId: 'sc-1', withNames: [] } };
+
+    const tree = render();
+    const inner = cardFor(tree, 'inner');
+
+    await act(async () => {
+      await inner!.props.onMove('p2', 'inner', 'Alan Turing', 'close', 0);
+    });
+
+    // (a) the drop runs the shared contribute for the target pool …
+    expect(mockApplyDragShareActions).toHaveBeenCalledWith({ contribute: 'sc-1' }, 'p2');
+    // … and (b) the successful add surfaces a confirmation toast (the write itself
+    // bumps the store version — see contributions.test.ts — so the board, the
+    // shared indicator and the pooled view re-render without a manual refresh).
+    const [message] = mockShowSuccessToast.mock.calls[0] as [string];
+    expect(message).toMatch(/Added Alan Turing to /);
+
+    act(() => tree.unmount());
+  });
+
+  it('should still write the personal circle (setCircleQuiet) when the TARGET is a normal, non-shared circle', async () => {
+    // Nothing is shared, so the very same drop is a genuine ring move.
+    mockPeople = [makePerson('p2', 'Alan Turing', 'inner')];
+    mockSharedByCircle = {};
+
+    const tree = render();
+    const inner = cardFor(tree, 'inner');
+
+    await act(async () => {
+      await inner!.props.onMove('p2', 'inner', 'Alan Turing', 'close', 0);
+    });
+
+    const setCircleMock = setCircleQuiet as jest.Mock;
+
+    expect(setCircleMock).toHaveBeenCalledWith('p2', 'close');
+
+    act(() => tree.unmount());
   });
 });
 

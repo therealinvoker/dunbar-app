@@ -2,6 +2,7 @@ import { type CSSProperties, useEffect, useState } from 'react';
 
 import { useColors } from '@/hooks/use-theme';
 
+import { SidePanelContext } from './context';
 import { registerOverlayOpen } from './overlay-registry';
 import type { SidePanelProps } from './types';
 
@@ -107,7 +108,12 @@ export function SidePanel({ visible, onClose, children, label }: SidePanelProps)
         <button type="button" aria-label="Close" onClick={onClose} style={closeStyle}>
           ✕
         </button>
-        <div style={bodyStyle}>{children}</div>
+        {/* Mark the subtree as inside a drawer so `Screen` skips the Electron
+            rail inset — the panel sits on the RIGHT, clear of the left rail, so
+            that inset would only strand content in a narrow right strip. */}
+        <div style={bodyStyle}>
+          <SidePanelContext.Provider value>{children}</SidePanelContext.Provider>
+        </div>
       </div>
     </>
   );

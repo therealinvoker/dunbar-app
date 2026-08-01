@@ -31,6 +31,7 @@ import {
   isBirthdayEnabled,
   selectBirthdaysToday,
 } from '@/lib/birthdays';
+import { desktopRailInset } from '@/lib/desktop-shell';
 import { isReachedOutToday } from '@/lib/format';
 import { rhythmIntervalDays, selectFeedEligibleIds, selectReconnectFeed } from '@/lib/rhythm';
 
@@ -955,7 +956,10 @@ export default function Today() {
         : 0;
 
     return (
-      <View style={[styles.root, { paddingTop: insets.top + Spacing.lg }]}>
+      // Desktop shell: inset the whole web page past the overlaid nav rail so the header + carousel
+      // clear it (paddingLeft is 0 on native/standalone web — see desktopRailInset).
+      <View
+        style={[styles.root, { paddingTop: insets.top + Spacing.lg, paddingLeft: desktopRailInset() }]}>
         <View style={styles.header}>
           <Eyebrow>{todayLabel()}</Eyebrow>
           <Display style={styles.headline}>

@@ -25,6 +25,10 @@ jest.mock('@/data/shared-circles', () => ({
   listSharedCircleMembers: jest.fn(),
   getSharedCircleContribution: jest.fn(),
   upsertSharedCircleContribution: jest.fn(),
+  // Pure id builder; keep the real 2→3-part prefixing so applyDecodedOp derives
+  // the circle-scoped local row id.
+  sharedContributionRowId: (sharedCircleId: string, wireId: string) =>
+    `${sharedCircleId}:${wireId}`,
 }));
 jest.mock('@/lib/shared-circles/relay-client', () => ({
   ...jest.requireActual('@/lib/shared-circles/relay-client'),
@@ -142,6 +146,22 @@ describe('buildContributionOp + verifyAndDecodeOp roundtrip', () => {
     expect(result.ok).toBe(true);
     if (result.ok) expect(result.decoded.payload.deleted).toBe(1);
   });
+
+  it('should carry the shared avatar thumbnail through the op so the recipient gets a face', () => {
+    const alice = makeIdentity();
+    const thumb = 'data:image/jpeg;base64,AAAA';
+    const op = buildContributionOp(
+      circleId,
+      { localContribId: 'l1', name: 'Grace', updatedAt: 100, photoThumb: thumb },
+      circleKey,
+      alice,
+    );
+
+    const result = verifyAndDecodeOp(circleId, { seq: 1, ...op }, circleKey, [alice.member]);
+
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.decoded.payload.photoThumb).toBe(thumb);
+  });
 });
 
 describe('verifyAndDecodeOp rejections', () => {
@@ -241,9 +261,37 @@ describe('applyDecodedOp', () => {
     const wrote = await applyDecodedOp('circle-1', decoded);
 
     expect(wrote).toBe(true);
+    // WIRE payload id stays `p-alice:l1`; the LOCAL row is keyed circle-scoped.
     expect(mockStore.upsertSharedCircleContribution).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'p-alice:l1', sharedCircleId: 'circle-1', updatedAt: 100 }),
+      expect.objectContaining({ id: 'circle-1:p-alice:l1', sharedCircleId: 'circle-1', updatedAt: 100 }),
     );
+  });
+
+  it('should persist the shared avatar thumbnail carried on the op', async () => {
+    mockStore.getSharedCircleContribution.mockResolvedValue(null);
+    const thumb = 'data:image/jpeg;base64,AAAA';
+
+    await applyDecodedOp('circle-1', {
+      contributorId: alice.participantId,
+      payload: { ...decoded.payload, photoThumb: thumb },
+    });
+
+    expect(mockStore.upsertSharedCircleContribution).toHaveBeenCalledWith(
+      expect.objectContaining({ photoThumb: thumb }),
+    );
+  });
+
+  it('should key the local row per-circle so the same wire id in two circles is two rows', async () => {
+    mockStore.getSharedCircleContribution.mockResolvedValue(null);
+
+    await applyDecodedOp('circle-1', decoded);
+    await applyDecodedOp('circle-2', decoded);
+
+    const ids = mockStore.upsertSharedCircleContribution.mock.calls.map(
+      ([row]) => (row as { id: string }).id,
+    );
+
+    expect(ids).toEqual(['circle-1:p-alice:l1', 'circle-2:p-alice:l1']);
   });
 
   it('should skip when an equal/older row already exists (LWW)', async () => {

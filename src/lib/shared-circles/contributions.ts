@@ -16,7 +16,12 @@
  * `sync-devices.ts`.
  */
 
-import { getSharedCircleContribution, upsertSharedCircleContribution } from '@/data/shared-circles';
+import {
+  getSharedCircleContribution,
+  sharedContributionRowId,
+  upsertSharedCircleContribution,
+} from '@/data/shared-circles';
+import { bumpVersion } from '@/data/store';
 import { getOrCreateParticipantIdentity } from '@/lib/shared-circles/crypto';
 import { type LocalContributionChange, publishContributionChange } from '@/lib/shared-circles/sync';
 
@@ -37,6 +42,15 @@ export type ConsentSource = {
   phone?: string | null;
   email?: string | null;
   note?: string | null;
+  /**
+   * Inline `data:` avatar thumbnail to share so the recipient sees a real face,
+   * not just initials. Only ever an inline image (a device-independent
+   * self-contained thumbnail — see `shareableAvatarThumb`); a device-local file
+   * reference is resolved to `null` upstream. Carried ALONGSIDE name/phone/email/
+   * note — it is part of the contact's identity — and, like every other field,
+   * NEVER conversations or touchpoints (those are never part of a contribution).
+   */
+  photoThumb?: string | null;
 };
 
 /** A consent selection with nothing shared by default — the safe starting point. */
@@ -89,18 +103,26 @@ export function buildConsentedContribution(
     phone: pick(consent.phone, source.phone),
     email: pick(consent.email, source.email),
     note: pick(consent.note, source.note),
+    // The avatar rides with the contact's identity (like the name), not behind a
+    // per-field consent flag — the whole-circle share model shares ALL info. It
+    // is always an inline `data:` image or null (resolved upstream); an empty
+    // string collapses to null so a "no photo" row never emits one.
+    photoThumb: source.photoThumb?.trim() || null,
     updatedAt: now,
     deleted: false,
   };
 }
 
 /**
- * Persist a contribution locally (namespaced `<participantId>:<localContribId>`)
- * and publish it as a signed + encrypted op. Best-effort: returns `false` (no
- * write) when there is no device identity (no database / web export). The local
- * row is written FIRST so the pooled display reflects the contribution
- * immediately even if the relay push is dormant/offline; the sync loop will
- * (re)publish convergence-safely via last-writer-wins.
+ * Persist a contribution locally (circle-scoped
+ * `<sharedCircleId>:<participantId>:<localContribId>`) and publish it as a
+ * signed + encrypted op. Best-effort: returns `false` (no write) when there is
+ * no device identity (no database / web export). The local row is written FIRST
+ * so the pooled display reflects the contribution immediately even if the relay
+ * push is dormant/offline; the sync loop will (re)publish convergence-safely via
+ * last-writer-wins. The circle-scoped id lets the SAME person be contributed to
+ * many shared circles as distinct rows (Case B); the WIRE op identity is
+ * unchanged (`<participantId>:<localContribId>`, resolved per-circle by route).
  */
 export async function saveSharedContribution(
   sharedCircleId: string,
@@ -108,7 +130,10 @@ export async function saveSharedContribution(
 ): Promise<boolean> {
   const identity = await getOrCreateParticipantIdentity();
   if (!identity) return false;
-  const id = `${identity.participantId}:${change.localContribId}`;
+  const id = sharedContributionRowId(
+    sharedCircleId,
+    `${identity.participantId}:${change.localContribId}`,
+  );
   await upsertSharedCircleContribution({
     id,
     sharedCircleId,
@@ -117,11 +142,23 @@ export async function saveSharedContribution(
     phone: change.phone ?? null,
     email: change.email ?? null,
     note: change.note ?? null,
-    photoThumb: null,
+    // Persist the shared avatar locally too so the contributor's own pooled card
+    // shows the face immediately and a re-publish carries it (peers store it via
+    // `applyDecodedOp`). Only ever the inline `data:` thumbnail (or null).
+    photoThumb: change.photoThumb ?? null,
     updatedAt: change.updatedAt,
     deleted: change.deleted ? 1 : 0,
     contributorLocalPersonId: change.localContribId,
   });
+  // Bump the store version the instant the LOCAL row lands (before the async
+  // relay push) so every version-reactive subscriber — the board, the per-column
+  // "Shared with …" indicator, the per-person profile chips and the pooled
+  // shared-circle view — re-renders immediately. On native an `expo-sqlite`
+  // change listener would bump too, but the web/desktop (sql.js) build has no
+  // such listener, so this explicit bump is what makes a shared add/withdraw
+  // reflect without a manual refresh. It is the single shared refresh trigger for
+  // BOTH the board drag path and the profile "Shared circles" toggle.
+  bumpVersion();
   await publishContributionChange(sharedCircleId, change);
   return true;
 }
@@ -141,8 +178,10 @@ export async function withdrawSharedContribution(
 ): Promise<boolean> {
   const identity = await getOrCreateParticipantIdentity();
   if (!identity) return false;
-  const id = `${identity.participantId}:${localContribId}`;
-  const existing = await getSharedCircleContribution(id);
+  const existing = await getSharedCircleContribution(
+    sharedCircleId,
+    `${identity.participantId}:${localContribId}`,
+  );
   const change: LocalContributionChange = {
     localContribId,
     // Keep the last-known name on the tombstone (the op payload requires one);

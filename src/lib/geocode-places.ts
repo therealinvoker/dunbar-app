@@ -13,6 +13,7 @@ import * as Location from 'expo-location';
 
 import { listPlaceCoords, savePlaceCoord } from '@/data/repository';
 import { mapWithConcurrency } from '@/lib/async-pool';
+import { forwardGeocode } from '@/lib/forward-geocode';
 import {
   isGeocodableLocation,
   isUsableCoord,
@@ -63,13 +64,17 @@ async function geocodeOne(location: string): Promise<void> {
 /**
  * On-demand forward geocoding for a single free-text query (the Where map's place
  * search). Returns the first usable coordinate for the query, or `null` when the
- * query is empty / non-geocodable / has no usable result / the geocoder throws.
+ * query is empty / non-geocodable / has no usable result anywhere.
  *
- * Uses the SAME geocoder as the background place backfill (`Location.geocodeAsync`
- * — Apple's CLGeocoder on iOS), so it needs no API key and no location-permission
- * prompt (forward-geocoding an address never touches the device's own location).
- * Unlike `requestGeocode`, this resolves a coordinate the caller awaits so the map
- * can pan to an arbitrary searched place that isn't already one of the meet-up pins.
+ * Tries the on-device geocoder first (`Location.geocodeAsync` — Apple's CLGeocoder
+ * on iOS: no API key, no location-permission prompt). But that geocoder is
+ * UNAVAILABLE on web/Electron — it THROWS in the browser shell where the desktop
+ * Where view renders — which is why a place with no local pins (e.g. "Calgary")
+ * used to resolve to `null` and the map never moved. So when the native geocoder
+ * throws OR finds nothing, we FALL BACK to the client-side `forwardGeocode`
+ * (OpenStreetMap Nominatim), which works in the browser. Result: any real place
+ * flies the map there regardless of meeting history. Unlike `requestGeocode`, this
+ * resolves a coordinate the caller awaits so the map can pan to an arbitrary place.
  */
 export async function geocodeQuery(
   query: string,
@@ -83,12 +88,15 @@ export async function geocodeQuery(
     // Reject non-finite and Null-Island (0,0) results the geocoder returns for
     // unresolved/placeholder queries, which would otherwise pan to nowhere.
     const hit = results.find((r) => isUsableCoord(r.latitude, r.longitude));
-    return hit ? { lat: hit.latitude, lng: hit.longitude } : null;
+    if (hit) return { lat: hit.latitude, lng: hit.longitude };
+    // Native geocoder ran but found nothing — try the web forward geocoder before
+    // giving up (it often resolves places CLGeocoder misses).
   } catch {
-    // Transient failure (offline / rate-limited) — treat as "no result" so the
-    // caller can show a graceful "no results" affordance rather than crash.
-    return null;
+    // The native geocoder is unavailable (web/Electron throw) or failed transiently
+    // — fall through to the client-side forward geocoder below.
   }
+  const fallback = await forwardGeocode(q);
+  return fallback ? { lat: fallback.lat, lng: fallback.lng } : null;
 }
 
 /** Geocode a set of places, skipping anything already resolved (or recently failed). */

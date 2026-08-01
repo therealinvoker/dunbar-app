@@ -21,6 +21,12 @@ jest.mock('@/data/shared-circles', () => ({
   getSharedCircle: (...a: unknown[]) => mockGetCircle(...a),
   listSharedCircleMembers: (...a: unknown[]) => mockListMembers(...a),
   listSharedCircleContributions: (...a: unknown[]) => mockListContributions(...a),
+  // Pure id helper; mirror the real 3-part-aware implementation so the screen's
+  // withdraw path recovers the localContribId from a circle-scoped row id.
+  localContribIdOf: (rowId: string) => {
+    const parts = rowId.split(':');
+    return parts.length >= 3 ? parts.slice(2).join(':') : parts.slice(1).join(':');
+  },
 }));
 
 const mockGetIdentity = jest.fn();
@@ -71,8 +77,9 @@ beforeEach(() => {
     { participantId: 'other', displayName: 'Ada', role: 'member' },
   ]);
   mockListContributions.mockReset().mockResolvedValue([
-    { id: 'me:p1', contributorId: 'me', name: 'Sam', phone: '555', email: null, note: null },
-    { id: 'other:p9', contributorId: 'other', name: 'Kai', phone: null, email: 'kai@x.io', note: null },
+    // Circle-scoped ids: `<circle>:<participantId>:<localContribId>` (Case B).
+    { id: 'c1:me:p1', contributorId: 'me', name: 'Sam', phone: '555', email: null, note: null },
+    { id: 'c1:other:p9', contributorId: 'other', name: 'Kai', phone: null, email: 'kai@x.io', note: null },
   ]);
   mockGetIdentity.mockReset().mockResolvedValue({ participantId: 'me' });
   mockWithdraw.mockReset().mockResolvedValue(true);

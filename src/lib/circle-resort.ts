@@ -21,6 +21,7 @@
 import { Alert, Platform } from 'react-native';
 
 import { getSetting, recordImportEvent, resortCirclesByQuota, setSetting } from '@/data/repository';
+import { requestResortPrompt } from '@/hooks/use-resort-prompt';
 
 /**
  * The source TYPES we distinguish for "new source vs re-sync".
@@ -80,32 +81,27 @@ async function addConnectedSource(source: ImportSource, existing: ImportSource[]
 }
 
 /**
- * Raise the "Re-sort your circles?" prompt for a newly-connected source. Re-sort
- * runs the quota assignment; Not now does nothing.
+ * Raise the "Re-sort your circles?" prompt for a newly-connected source. Yes
+ * runs the quota assignment; No does nothing.
  *
- * Native uses the app's standard two-button `Alert`. On web/desktop, react-native
- * `Alert.alert` cannot render an actionable multi-button dialog (it maps to a
- * bare `window.alert`), so the prompt would be UNREACHABLE there — the user could
- * never say "Re-sort". We therefore fall back to `window.confirm` on web so the
- * choice is still reachable (Settings ▸ "Re-sort circles" remains a manual
- * fallback either way). Kept thin so the decision logic stays testable.
+ * Native uses the app's standard two-button `Alert` (Yes/No). On web/desktop,
+ * react-native `Alert.alert` cannot render an actionable multi-button dialog (it
+ * maps to a bare `window.alert`), and a raw `window.confirm` only offers the OS's
+ * un-relabelable "Cancel"/"OK". So on web we surface the app's own themed
+ * {@link ConfirmDialog} (Yes/No) via {@link requestResortPrompt}, rendered by the
+ * root-mounted `<ResortPrompt />`. Kept thin so the decision logic stays testable.
  */
 function promptResort(source: ImportSource): void {
   const name = SOURCE_NAMES[source];
   const title = 'Re-sort your circles?';
   const body = `You added ${name}. Re-sort your circles based on your latest interactions?`;
   if (Platform.OS === 'web') {
-    const confirmFn =
-      typeof globalThis !== 'undefined' && typeof globalThis.confirm === 'function'
-        ? globalThis.confirm.bind(globalThis)
-        : undefined;
-    // No confirm available (SSR/tests without a DOM) → skip; the Settings action still covers it.
-    if (confirmFn?.(`${title}\n\n${body}`)) void resortCirclesByQuota();
+    requestResortPrompt({ title, message: body, onConfirm: () => void resortCirclesByQuota() });
     return;
   }
   Alert.alert(title, body, [
-    { text: 'Not now', style: 'cancel' },
-    { text: 'Re-sort', onPress: () => void resortCirclesByQuota() },
+    { text: 'No', style: 'cancel' },
+    { text: 'Yes', onPress: () => void resortCirclesByQuota() },
   ]);
 }
 

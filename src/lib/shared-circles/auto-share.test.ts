@@ -1,6 +1,7 @@
 /// <reference types="jest" />
 import { getPerson, getSetting } from '@/data/repository';
 import { getSharedCircleContribution } from '@/data/shared-circles';
+import { resolveShareableAvatarThumb } from '@/lib/avatar-thumbnail';
 import {
   saveSharedContribution,
   withdrawSharedContribution,
@@ -9,8 +10,23 @@ import { getOrCreateParticipantIdentity } from '@/lib/shared-circles/crypto';
 
 import { applyDragShareActions, autoContributeToSharedCircle, decideDragShareActions } from './auto-share';
 
+// `contributions.ts` (kept real via requireActual below) now imports `@/data/store`
+// for the reactivity bump, which transitively opens the native SQLite db. Stub the
+// store so the suite doesn't touch the (absent) native binding; the save/withdraw
+// writes themselves are mocked, so the real bump is never reached here anyway.
+jest.mock('@/data/store', () => ({
+  bumpVersion: jest.fn(),
+  bumpVersionSoon: jest.fn(),
+  getVersion: () => 0,
+  subscribe: () => () => {},
+}));
 jest.mock('@/data/repository', () => ({ getPerson: jest.fn(), getSetting: jest.fn() }));
 jest.mock('@/data/shared-circles', () => ({ getSharedCircleContribution: jest.fn() }));
+// The avatar resolver is exercised in avatar-thumbnail.test.ts (inline pass-through
+// + file-ref→inline encode). Here it's mocked so these tests assert the WIRING:
+// auto-share hands it the person's photo uris and puts whatever it returns onto
+// the contribution's `photoThumb`.
+jest.mock('@/lib/avatar-thumbnail', () => ({ resolveShareableAvatarThumb: jest.fn() }));
 jest.mock('@/lib/shared-circles/contributions', () => ({
   ...jest.requireActual('@/lib/shared-circles/contributions'),
   saveSharedContribution: jest.fn(),
@@ -24,6 +40,7 @@ const mockGetContribution = getSharedCircleContribution as jest.Mock;
 const mockSave = saveSharedContribution as jest.Mock;
 const mockWithdraw = withdrawSharedContribution as jest.Mock;
 const mockIdentity = getOrCreateParticipantIdentity as jest.Mock;
+const mockResolveAvatar = resolveShareableAvatarThumb as jest.Mock;
 
 /** A local→shared mapping matching the `shared_circle_for:<key>` settings. */
 const lookup =
@@ -103,13 +120,23 @@ describe('applyDragShareActions', () => {
       phone: '555',
       email: 'a@b.c',
       contactNote: 'met at PyCon',
+      // A `contact-avatars/…` file ref is how most avatars are actually stored —
+      // the resolver turns it into an inline thumbnail (mocked below).
+      photoUri: 'contact-avatars/ada.jpg',
+      photoFullUri: 'contact-avatars/ada.jpg',
     });
     mockGetContribution.mockResolvedValue(null);
+    // Default: the file ref was encoded to a loadable inline thumbnail.
+    mockResolveAvatar.mockResolvedValue('data:image/jpeg;base64,ENCODED');
+    // saveSharedContribution reports whether it actually wrote (it bumps the store
+    // version on a real write); applyDragShareActions surfaces that as `contributed`.
+    mockSave.mockResolvedValue(true);
+    mockWithdraw.mockResolvedValue(true);
     mockGetSetting.mockReset().mockResolvedValue(undefined);
   });
 
-  it('should save a contribution with ALL fields (incl note) when contributing a contact', async () => {
-    await applyDragShareActions({ contribute: 'sc-1' }, 'x', 1000);
+  it('should save a contribution with ALL fields (incl note) and report contributed', async () => {
+    const res = await applyDragShareActions({ contribute: 'sc-1' }, 'x', 1000);
 
     expect(mockSave).toHaveBeenCalledTimes(1);
     const [circleId, change] = mockSave.mock.calls[0];
@@ -122,38 +149,62 @@ describe('applyDragShareActions', () => {
       phone: '555',
       email: 'a@b.c',
       note: 'met at PyCon',
+      // The resolver's inline avatar rides along so the recipient sees a real face.
+      photoThumb: 'data:image/jpeg;base64,ENCODED',
     });
+    expect(res).toEqual({ contributed: true, alreadyLinked: false, withdrawn: false });
   });
 
-  it('should be idempotent — skip save when a live contribution already exists', async () => {
-    mockGetContribution.mockResolvedValue({ id: 'p-me:x', deleted: 0, name: 'Ada' });
+  it('should feed the person BOTH photo uris to the avatar resolver (encode source)', async () => {
+    await applyDragShareActions({ contribute: 'sc-1' }, 'x', 1000);
+
+    // A real-world file-ref avatar must reach the resolver so it can rebase+encode
+    // it — passing only the display uri would leave nothing to encode from.
+    expect(mockResolveAvatar).toHaveBeenCalledWith('contact-avatars/ada.jpg', 'contact-avatars/ada.jpg');
+  });
+
+  it('should carry a null avatar (initials fallback) when nothing shareable resolves', async () => {
+    mockResolveAvatar.mockResolvedValue(null);
 
     await applyDragShareActions({ contribute: 'sc-1' }, 'x', 1000);
 
+    const [, change] = mockSave.mock.calls[0];
+    expect(change.photoThumb).toBeNull();
+  });
+
+  it('should be idempotent — skip save and report alreadyLinked when a live contribution exists', async () => {
+    mockGetContribution.mockResolvedValue({ id: 'p-me:x', deleted: 0, name: 'Ada' });
+
+    const res = await applyDragShareActions({ contribute: 'sc-1' }, 'x', 1000);
+
     expect(mockSave).not.toHaveBeenCalled();
+    expect(res).toEqual({ contributed: false, alreadyLinked: true, withdrawn: false });
   });
 
   it('should re-contribute when the existing contribution was withdrawn (tombstoned)', async () => {
     mockGetContribution.mockResolvedValue({ id: 'p-me:x', deleted: 1, name: 'Ada' });
 
-    await applyDragShareActions({ contribute: 'sc-1' }, 'x', 1000);
+    const res = await applyDragShareActions({ contribute: 'sc-1' }, 'x', 1000);
 
     expect(mockSave).toHaveBeenCalledTimes(1);
+    expect(res.contributed).toBe(true);
   });
 
-  it('should withdraw the owner contribution on drag-out', async () => {
-    await applyDragShareActions({ withdraw: 'sc-1' }, 'x', 2000);
+  it('should withdraw the owner contribution on drag-out and report withdrawn', async () => {
+    const res = await applyDragShareActions({ withdraw: 'sc-1' }, 'x', 2000);
 
     expect(mockWithdraw).toHaveBeenCalledWith('sc-1', 'x', 2000);
     expect(mockSave).not.toHaveBeenCalled();
+    expect(res).toEqual({ contributed: false, alreadyLinked: false, withdrawn: true });
   });
 
-  it('should be inert (no write, no throw) without a device identity / db', async () => {
+  it('should be inert (no write, no throw, nothing reported) without a device identity / db', async () => {
     mockIdentity.mockResolvedValue(null);
 
-    await applyDragShareActions({ contribute: 'sc-1' }, 'x', 1000);
+    const res = await applyDragShareActions({ contribute: 'sc-1' }, 'x', 1000);
 
     expect(mockSave).not.toHaveBeenCalled();
+    expect(res).toEqual({ contributed: false, alreadyLinked: false, withdrawn: false });
   });
 });
 

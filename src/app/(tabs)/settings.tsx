@@ -227,15 +227,23 @@ function NotificationsCard({
         <Muted style={styles.rowValue}>{nudgeOn ? 'On' : 'Off'}</Muted>
         <Body style={[styles.chevron, open && styles.chevronOpen]}>›</Body>
       </Pressable>
-      <View style={[styles.row, styles.divider]}>
-        <View style={styles.rowText}>
-          <Title style={styles.rowTitle}>Rhythm Nudge</Title>
-          <Muted style={styles.rowSub}>A daily nudge when someone&apos;s due — mute it anytime</Muted>
-        </View>
-        <Toggle value={nudgeOn} onValueChange={setNudgeOn} accessibilityLabel="Rhythm Nudge" />
-      </View>
-      {open
-        ? circles.map((circle) => {
+      {open ? (
+        <>
+          {/* The Rhythm Nudge master switch lives INSIDE the expanded Reach-out
+              rhythm editor (not as a redundant standalone row): the collapsed
+              row above already summarizes its On/Off state, and expanding
+              reveals the toggle alongside the per-circle cadence controls it
+              governs. Reads/writes the same shared `paused` flag as before. */}
+          <View style={[styles.row, styles.divider]}>
+            <View style={styles.rowText}>
+              <Title style={styles.rowTitle}>Rhythm Nudge</Title>
+              <Muted style={styles.rowSub}>
+                A daily nudge when someone&apos;s due — mute it anytime
+              </Muted>
+            </View>
+            <Toggle value={nudgeOn} onValueChange={setNudgeOn} accessibilityLabel="Rhythm Nudge" />
+          </View>
+          {circles.map((circle) => {
             const key = circle.key;
             const current = cadenceDays[key] ?? 0;
             // Terminal (unsorted) circle has no rhythm accent — use a neutral tone.
@@ -288,8 +296,9 @@ function NotificationsCard({
                 </View>
               </View>
             );
-          })
-        : null}
+          })}
+        </>
+      ) : null}
       <InputDialog
         visible={customKey !== null}
         title="Custom rhythm"

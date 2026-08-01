@@ -6,6 +6,8 @@ const mockGet = jest.fn();
 jest.mock('@/data/shared-circles', () => ({
   upsertSharedCircleContribution: (...args: unknown[]) => mockUpsert(...args),
   getSharedCircleContribution: (...args: unknown[]) => mockGet(...args),
+  sharedContributionRowId: (sharedCircleId: string, wireId: string) =>
+    `${sharedCircleId}:${wireId}`,
 }));
 
 const mockGetIdentity = jest.fn();
@@ -16,6 +18,14 @@ jest.mock('@/lib/shared-circles/crypto', () => ({
 const mockPublish = jest.fn();
 jest.mock('@/lib/shared-circles/sync', () => ({
   publishContributionChange: (...args: unknown[]) => mockPublish(...args),
+}));
+
+// The store-version bump is the reactivity the board + indicators + pooled view
+// subscribe to; it is the exact mechanism a shared add/withdraw was missing, so
+// it is asserted rather than stubbed away silently.
+const mockBumpVersion = jest.fn();
+jest.mock('@/data/store', () => ({
+  bumpVersion: (...args: unknown[]) => mockBumpVersion(...args),
 }));
 
 import {
@@ -86,6 +96,46 @@ describe('buildConsentedContribution', () => {
     expect(change?.email).toBeNull();
     expect(change?.note).toBe('Met at the conference');
   });
+
+  it('should carry the inline avatar thumbnail alongside the shared fields', () => {
+    const consent: ContributionConsent = { name: true, phone: true, email: true, note: true };
+    const thumb = 'data:image/jpeg;base64,AAAA';
+
+    const change = buildConsentedContribution({ ...source, photoThumb: thumb }, consent, NOW);
+
+    expect(change?.photoThumb).toBe(thumb);
+  });
+
+  it('should null an empty/absent avatar rather than emit an empty string', () => {
+    const consent: ContributionConsent = { name: true, phone: false, email: false, note: false };
+
+    const withEmpty = buildConsentedContribution({ ...source, photoThumb: '  ' }, consent, NOW);
+    const withNone = buildConsentedContribution(source, consent, NOW);
+
+    expect(withEmpty?.photoThumb).toBeNull();
+    expect(withNone?.photoThumb).toBeNull();
+  });
+
+  // PRIVACY: a contribution carries ONLY name/phone/email/note + the avatar and
+  // the sync/bookkeeping fields — NEVER conversations or touchpoints. Assert the
+  // exact key set so a future field addition can't silently start pooling them.
+  it('should never include conversation or touchpoint fields in the built change', () => {
+    const consent: ContributionConsent = { name: true, phone: true, email: true, note: true };
+
+    const change = buildConsentedContribution(
+      { ...source, photoThumb: 'data:image/jpeg;base64,AAAA' },
+      consent,
+      NOW,
+    );
+
+    expect(Object.keys(change ?? {}).sort()).toEqual(
+      ['deleted', 'email', 'localContribId', 'name', 'note', 'phone', 'photoThumb', 'updatedAt'].sort(),
+    );
+    const asRecord = change as unknown as Record<string, unknown>;
+    expect(asRecord.conversations).toBeUndefined();
+    expect(asRecord.touchpoints).toBeUndefined();
+    expect(asRecord.lastContactAt).toBeUndefined();
+  });
 });
 
 describe('saveSharedContribution', () => {
@@ -93,6 +143,7 @@ describe('saveSharedContribution', () => {
     mockUpsert.mockReset().mockResolvedValue(undefined);
     mockGet.mockReset().mockResolvedValue(null);
     mockPublish.mockReset().mockResolvedValue(1);
+    mockBumpVersion.mockReset();
     mockGetIdentity.mockReset().mockResolvedValue({
       participantId: 'pid-abc',
       publicKey: new Uint8Array(),
@@ -111,7 +162,8 @@ describe('saveSharedContribution', () => {
 
     expect(ok).toBe(true);
     const [row] = mockUpsert.mock.calls[0] as [Record<string, unknown>];
-    expect(row.id).toBe('pid-abc:p1');
+    // Circle-scoped local id (Case B): `<circle>:<participantId>:<localContribId>`.
+    expect(row.id).toBe('circle-1:pid-abc:p1');
     expect(row.contributorId).toBe('pid-abc');
     expect(row.contributorLocalPersonId).toBe('p1');
     expect(row.phone).toBe('+1 555 111 2222');
@@ -121,7 +173,29 @@ describe('saveSharedContribution', () => {
     expect(mockPublish).toHaveBeenCalledWith('circle-1', change);
   });
 
-  it('should no-op (no write, no publish) when there is no device identity', async () => {
+  it('should persist the shared avatar thumbnail on the local row', async () => {
+    const thumb = 'data:image/jpeg;base64,AAAA';
+    const change = buildConsentedContribution(
+      { ...source, photoThumb: thumb },
+      { name: true, phone: false, email: false, note: false },
+      NOW,
+    );
+
+    await saveSharedContribution('circle-1', change!);
+
+    const [row] = mockUpsert.mock.calls[0] as [Record<string, unknown>];
+    expect(row.photoThumb).toBe(thumb);
+  });
+
+  it('should bump the store version so subscribers (board, indicator, pooled view) re-render', async () => {
+    const change = buildConsentedContribution(source, { name: true, phone: false, email: false, note: false }, NOW);
+
+    await saveSharedContribution('circle-1', change!);
+
+    expect(mockBumpVersion).toHaveBeenCalledTimes(1);
+  });
+
+  it('should no-op (no write, no publish, no version bump) when there is no device identity', async () => {
     mockGetIdentity.mockResolvedValue(null);
     const change = buildConsentedContribution(source, { name: true, phone: false, email: false, note: false }, NOW);
 
@@ -130,14 +204,16 @@ describe('saveSharedContribution', () => {
     expect(ok).toBe(false);
     expect(mockUpsert).not.toHaveBeenCalled();
     expect(mockPublish).not.toHaveBeenCalled();
+    expect(mockBumpVersion).not.toHaveBeenCalled();
   });
 });
 
 describe('withdrawSharedContribution', () => {
   beforeEach(() => {
     mockUpsert.mockReset().mockResolvedValue(undefined);
-    mockGet.mockReset().mockResolvedValue({ id: 'pid-abc:p1', name: 'Sam Rivera' });
+    mockGet.mockReset().mockResolvedValue({ id: 'circle-1:pid-abc:p1', name: 'Sam Rivera' });
     mockPublish.mockReset().mockResolvedValue(2);
+    mockBumpVersion.mockReset();
     mockGetIdentity.mockReset().mockResolvedValue({
       participantId: 'pid-abc',
       publicKey: new Uint8Array(),
@@ -150,7 +226,7 @@ describe('withdrawSharedContribution', () => {
 
     expect(ok).toBe(true);
     const [row] = mockUpsert.mock.calls[0] as [Record<string, unknown>];
-    expect(row.id).toBe('pid-abc:p1');
+    expect(row.id).toBe('circle-1:pid-abc:p1');
     expect(row.deleted).toBe(1);
     expect(row.phone).toBeNull();
     expect(row.email).toBeNull();
@@ -158,5 +234,19 @@ describe('withdrawSharedContribution', () => {
     const [, change] = mockPublish.mock.calls[0] as [string, { deleted?: boolean; updatedAt: number }];
     expect(change.deleted).toBe(true);
     expect(change.updatedAt).toBe(NOW);
+  });
+
+  it('should scope the tombstone to the circle passed (Case B)', async () => {
+    await withdrawSharedContribution('circle-2', 'p1', NOW);
+
+    const [row] = mockUpsert.mock.calls[0] as [Record<string, unknown>];
+    expect(row.id).toBe('circle-2:pid-abc:p1');
+    expect(row.sharedCircleId).toBe('circle-2');
+  });
+
+  it('should bump the store version so the withdrawal refreshes subscribers', async () => {
+    await withdrawSharedContribution('circle-1', 'p1', NOW);
+
+    expect(mockBumpVersion).toHaveBeenCalledTimes(1);
   });
 });

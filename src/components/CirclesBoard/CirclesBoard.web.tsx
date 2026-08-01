@@ -1,5 +1,6 @@
 import {
   type CSSProperties,
+  type DragEvent as ReactDragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   useCallback,
@@ -14,13 +15,15 @@ import { Fonts } from '@/constants/theme';
 import type { CircleKey } from '@/constants/theme';
 import { deleteCircle, renameCircle } from '@/data/repository';
 import type { Person } from '@/data/types';
+import type { GroupColumn } from '@/hooks/use-group-circles';
+import type { PooledContribution } from '@/hooks/use-shared-circle-rosters';
 import { resolveStoredPhotoUri } from '@/lib/avatar-path';
 import {
   COLUMN_GROUPS_STORAGE_KEY,
   computeColumnSlots,
   defaultYouDockGroups,
   dockSelfIntoInner,
-  groupColumns,
+  groupColumns as groupColumnsLayout,
   parseColumnGroups,
   sanitizeColumnGroups,
   SELF_COLUMN_KEY,
@@ -31,6 +34,7 @@ import {
 } from '@/lib/circle-column-groups';
 import { sortDirectionArrow } from '@/lib/circle-member-sort';
 import { INTAKE_CIRCLE_KEY, overdueCardTint } from '@/lib/circles';
+import { desktopRailInset } from '@/lib/desktop-shell';
 import { cadenceDaysLabel, relativeDayLabel } from '@/lib/format';
 import { isPersonOverdue } from '@/lib/rhythm';
 
@@ -173,11 +177,89 @@ export const SAMPLE_DRAG_ID = '__sample__';
  */
 const SAMPLE_PERSON = { name: 'Alex Rivera', initials: 'AR', meta: 'Sample contact' } as const;
 
+/** Stable empty default for the optional `groupColumns` prop (referential identity). */
+const NO_GROUP_COLUMNS: readonly GroupColumn[] = [];
+
 /** What we're currently dragging — held in a ref so the native DnD `dragover`/`drop`
  *  (which can't read `dataTransfer` payload during `dragover`) still knows the source.
  *  `sample` marks the illustrative empty-board card so its drop settles visually
  *  only (never a repository move). */
-type DragInfo = { id: string; from: CircleKey; name: string; index: number; sample?: boolean };
+type DragInfo = {
+  id: string;
+  from: CircleKey;
+  name: string;
+  index: number;
+  sample?: boolean;
+  /**
+   * Set when the dragged card is a POOLED shared-circle contribution (not a
+   * personal-circle member). Its drop is a WITHDRAW from that pool (drag-out),
+   * never a personal-circle move — see `handleDrop`.
+   */
+  pooled?: { sharedCircleId: string; localContribId: string };
+  /**
+   * Viewport-center of the card when the drag began, so a drag-OUT that removes
+   * the card (a pooled withdraw) can play a POOF puff there on release. Captured
+   * from the card's bounding rect at `dragStart`; absent under the DOM-less test
+   * renderer (no `getBoundingClientRect`), where the poof simply doesn't play.
+   */
+  rect?: { x: number; y: number };
+};
+
+/**
+ * PURE: initials for a pooled contact that is NOT a local `Person` (so has no
+ * precomputed `initials`). Mirrors the app's initials convention — first letter
+ * of the first two whitespace-separated tokens, uppercased.
+ */
+export function pooledInitials(name: string): string {
+  return name
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((t) => t[0]?.toUpperCase() ?? '')
+    .join('');
+}
+
+/**
+ * PURE: a light contact match key for de-dupe — the lowercased name plus the
+ * last 10 phone digits or the lowercased email. Formatting differences in the
+ * phone (spaces, +1, dashes) collapse to the same key.
+ */
+function contactMatchKeys(name: string, phone: string | null, email: string | null): string[] {
+  const n = name.trim().toLowerCase();
+  const keys: string[] = [];
+  if (phone) {
+    const digits = phone.replace(/\D/g, '');
+    if (digits) keys.push(`${n}|p:${digits.slice(-10)}`);
+  }
+  if (email) {
+    const e = email.trim().toLowerCase();
+    if (e) keys.push(`${n}|e:${e}`);
+  }
+  return keys;
+}
+
+/**
+ * PURE: drop pooled contributions that are ALREADY shown as a personal-circle
+ * card in the same column, so a person is never double-rendered. A pooled row
+ * matches a member when its contributor local id equals the member's `Person`
+ * id (the local user's own contributions carry that), or by name + phone/email
+ * fallback (covers peers' contributions of someone you also keep locally).
+ */
+export function dedupePooledContributions(
+  roster: readonly PooledContribution[],
+  members: readonly Person[],
+): PooledContribution[] {
+  if (roster.length === 0) return [];
+  const memberIds = new Set(members.map((m) => m.id));
+  const memberContact = new Set(
+    members.flatMap((m) => contactMatchKeys(m.name, m.phone ?? null, m.email ?? null)),
+  );
+  return roster.filter((r) => {
+    if (memberIds.has(r.localContribId)) return false;
+    return !contactMatchKeys(r.name, r.phone, r.email).some((k) => memberContact.has(k));
+  });
+}
 
 /** The open action menu (from the kebab button OR a right-click), anchored at (x, y). */
 type MenuState = { person: Person; from: CircleKey; index: number; x: number; y: number };
@@ -227,11 +309,24 @@ export function CirclesBoard({
   onMessageCircle,
   onShare,
   sharedByCircle,
+  sharedRosters,
+  onWithdrawFromShared,
   onOpenSharedCircle,
+  onOpenSharedContact,
   onNewContact,
   onNewCircle,
   onAddContacts,
+  groupColumns = NO_GROUP_COLUMNS,
+  onRemoveFromGroup,
 }: CirclesBoardProps) {
+  // Desktop shell: the app <webview> fills the whole window with the translucent nav rail overlaid on
+  // its LEFT edge. The board ROOT stays full-bleed (its transparent background bleeds UNDER the rail,
+  // so columns show through the rail's blur once scrolled), but the HEADER, control row, the
+  // column-scroll START, and the left edge chevron are inset by the rail width + the board's normal
+  // 20px gutter — so no header/label is hidden and the leftmost column is reachable (never trapped)
+  // behind the rail. Both are 0 / 20 on native + standalone web, so those layouts are unchanged.
+  const boardRailInset = desktopRailInset();
+  const boardGutterLeft = boardRailInset + 20;
   const draggingRef = useRef<DragInfo | null>(null);
   // The board root + each column's member-list element, used to measure where the
   // animated empty-state SAMPLE card should sit and how far it glides between the
@@ -255,6 +350,67 @@ export function CirclesBoard({
   const [dragFrom, setDragFrom] = useState<CircleKey | null>(null);
   const [overKey, setOverKey] = useState<CircleKey | null>(null);
   const [menu, setMenu] = useState<MenuState | null>(null);
+  // A one-shot POOF puff played at the release point when a card is dragged OUT
+  // to be removed (a pooled withdraw). `id` makes each poof a fresh element so
+  // re-triggering restarts the CSS animation; it self-clears after the puff.
+  const [poof, setPoof] = useState<{ x: number; y: number; id: number } | null>(null);
+  const poofTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const triggerPoof = useCallback((point: { x: number; y: number } | undefined) => {
+    // Guard against a missing/incomplete point (e.g. the test renderer, or a drop
+    // event without client coords) — a poof at `NaN`/`undefined` would render an
+    // invisible, mispositioned node instead of a puff.
+    if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return;
+    setPoof({ x: point.x, y: point.y, id: Date.now() });
+    if (poofTimerRef.current) clearTimeout(poofTimerRef.current);
+    poofTimerRef.current = setTimeout(() => setPoof(null), 640);
+  }, []);
+  useEffect(
+    () => () => {
+      if (poofTimerRef.current) clearTimeout(poofTimerRef.current);
+    },
+    [],
+  );
+  // A FIXED-position smoke cloud that TRACKS THE POINTER while a pooled card is
+  // being dragged out to withdraw. It exists because native HTML5 DnD renders its
+  // own drag ghost following the cursor — an `::after` pseudo on the source card
+  // stays glued at the origin (the card never physically moves), so the old wisp
+  // looked "stuck". Instead we mount this cloud on drag start and reposition it to
+  // the live pointer via document-level `dragover`/`drag` listeners. It sits BELOW
+  // the browser's drag image (which always paints above page content) and is sized
+  // larger than the card, so it reads as smoke spilling out from UNDERNEATH the
+  // moving card. `id` restarts the CSS billow per drag; `smoke` being non-null is
+  // what mounts/unmounts it (and drives the tracking effect below).
+  const [smoke, setSmoke] = useState<{ x: number; y: number; id: number } | null>(null);
+  const smokeRef = useRef<HTMLSpanElement | null>(null);
+  const startPooledSmoke = useCallback((point: { x: number; y: number } | undefined) => {
+    // Mount even without a start point (the DOM-less test renderer, or a browser
+    // that hasn't reported coords yet) — the tracking effect snaps it to the first
+    // real pointer position. A non-finite start just parks it at 0,0 until then.
+    const x = point && Number.isFinite(point.x) ? point.x : 0;
+    const y = point && Number.isFinite(point.y) ? point.y : 0;
+    setSmoke({ x, y, id: Date.now() });
+  }, []);
+  const stopPooledSmoke = useCallback(() => setSmoke(null), []);
+  // While a pooled drag is live, follow the pointer. We update the element's
+  // transform IMPERATIVELY (no re-render per move) off the document `dragover`
+  // (reliable clientX/Y across browsers) and `drag` events. Coords are guarded:
+  // browsers emit a final `drag`/`dragover` at 0,0 on release, which would snap the
+  // cloud to the top-left corner — we ignore non-finite and 0,0 samples.
+  useEffect(() => {
+    if (!smoke || typeof document === 'undefined') return undefined;
+    const follow = (e: DragEvent) => {
+      const { clientX: x, clientY: y } = e;
+      if (!Number.isFinite(x) || !Number.isFinite(y) || (x === 0 && y === 0)) return;
+      const el = smokeRef.current;
+      if (el?.style) el.style.transform = `translate3d(${x}px, ${y}px, 0) translate(-50%, -50%)`;
+    };
+    document.addEventListener('dragover', follow);
+    document.addEventListener('drag', follow);
+    return () => {
+      document.removeEventListener('dragover', follow);
+      document.removeEventListener('drag', follow);
+    };
+  }, [smoke]);
   // Measured geometry for the animated empty-state SAMPLE card: where it starts
   // (over the demo circle's first-card slot) and how far it must translate to
   // land in the same slot of the adjacent circle. Null until measured (e.g. under
@@ -315,7 +471,22 @@ export function CirclesBoard({
   // dock survives parsing/sanitizing (it would otherwise be pruned as a stale
   // key) and the "You" column can be placed as the leading slot. `order` is the
   // real circle order; prepending the self key gives "You" its leading position.
-  const effectiveOrder = useMemo<CircleKey[]>(() => [SELF_COLUMN_KEY, ...order], [order]);
+  // GROUP-circle columns (local, multi-membership) are appended AFTER every
+  // closeness column. They are kept OUT of `byCircle`/`counts`/`circleColors`/
+  // `moveTargets` on purpose (see the `groupColumns` prop doc), so the closeness
+  // drag/optimistic/empty-board machinery ignores them entirely — only the column
+  // ITERATION (`effectiveOrder` → `slots`) and the group-scoped drag branches know
+  // about them.
+  const groupKeySet = useMemo(() => new Set(groupColumns.map((g) => g.key)), [groupColumns]);
+  const groupViewByKey = useMemo(() => {
+    const map = new Map<CircleKey, GroupColumn>();
+    for (const g of groupColumns) map.set(g.key, g);
+    return map;
+  }, [groupColumns]);
+  const effectiveOrder = useMemo<CircleKey[]>(
+    () => [SELF_COLUMN_KEY, ...order, ...groupColumns.map((g) => g.key)],
+    [order, groupColumns],
+  );
   const [columnGroups, setColumnGroups] = useState<CircleKey[][]>(() => {
     if (typeof window === 'undefined' || !window.localStorage) return [];
     try {
@@ -606,6 +777,20 @@ export function CirclesBoard({
     [effectiveByCircle, selfId],
   );
 
+  // Flat id→person lookup across every column, so a POOLED card for one of the
+  // local user's OWN contributions (`mine`, keyed by `localContribId` = a local
+  // person id) can resolve that person's avatar from the SAME source the personal
+  // `BoardCard` uses — which demonstrably renders a face on web — instead of
+  // depending on the contribution's stored `photoThumb` (which may be null on
+  // rows contributed before avatars were carried, or from a peer).
+  const peopleById = useMemo(() => {
+    const map = new Map<string, Person>();
+    for (const list of Object.values(byCircle)) {
+      for (const person of list ?? []) map.set(person.id, person);
+    }
+    return map;
+  }, [byCircle]);
+
   const closeMenu = useCallback(() => setMenu(null), []);
 
   // Commit a real (non-sample) DRAG-DROP circle move OPTIMISTICALLY: render the
@@ -620,6 +805,21 @@ export function CirclesBoard({
   // `onMove` directly, unchanged.
   const commitMove = useCallback(
     (id: string, from: CircleKey, name: string, target: CircleKey, index: number) => {
+      // CASE B: dropping onto a SHARED circle is an ADD/overlay — the parent's
+      // `onMove` contributes the friend to that pool WITHOUT changing their
+      // personal `circle`. Skip the optimistic move overlay entirely so the card
+      // snaps back to its personal column (the authoritative `byCircle` never
+      // moves the person), and don't misread the resolved write as a rollback.
+      // A drop onto a NON-shared ring is a genuine personal move and keeps the
+      // optimistic overlay below unchanged.
+      const toShared = sharedByCircle?.[target]?.sharedCircleId;
+      const fromShared = sharedByCircle?.[from]?.sharedCircleId;
+      if (toShared && toShared !== fromShared) {
+        void Promise.resolve(onMove(id, from, name, target, index)).then(undefined, (err: unknown) => {
+          console.error('Failed to add contact to a shared circle', err);
+        });
+        return;
+      }
       setOptimisticMoves((prev) => {
         const next = new Map(prev);
         next.set(id, { from, to: target });
@@ -638,17 +838,61 @@ export function CirclesBoard({
         });
       }
     },
-    [onMove],
+    [onMove, sharedByCircle],
   );
 
   const handleDrop = useCallback(
-    (targetKey: CircleKey) => {
+    (targetKey: CircleKey, releasePoint?: { x: number; y: number }) => {
       const d = draggingRef.current;
       draggingRef.current = null;
       setDragId(null);
       setDragFrom(null);
       setOverKey(null);
       if (!d) return;
+      // A POOLED shared-circle card dragged OUT of its shared column WITHDRAWS
+      // that contribution (the card leaving the pool) — never a personal move and
+      // never a delete of any local person. Dropping back on the SAME column is a
+      // no-op. Only the local user's OWN pooled cards are draggable, so this only
+      // ever withdraws a contribution this device owns.
+      if (d.pooled) {
+        // The drop fires on the target column; `dragend` also fires on the source
+        // and clears the trailing smoke, but stop it here too so the cloud never
+        // lingers if a browser skips/reorders `dragend`.
+        stopPooledSmoke();
+        if (targetKey !== d.from) {
+          // The card is leaving the pool → play a POOF puff at the RELEASE point
+          // (where the cursor actually let go — reliably over the target column
+          // and on-screen), falling back to the card's start position under the
+          // test renderer. Decorative; never gates the withdraw write.
+          triggerPoof(
+            releasePoint && Number.isFinite(releasePoint.x) ? releasePoint : d.rect,
+          );
+          void Promise.resolve(
+            onWithdrawFromShared?.(d.pooled.sharedCircleId, d.pooled.localContribId),
+          ).then(undefined, (err: unknown) => {
+            console.error('Failed to withdraw contact from a shared circle', err);
+          });
+        }
+        return;
+      }
+      // A GROUP-circle member dragged OUT of its group column REMOVES that
+      // membership — never a closeness move and never a delete of the person.
+      // Dropping back on the SAME group column is a no-op. Mirrors the pooled
+      // withdraw: a POOF at the release point, then the membership delete (which
+      // leaves `people.circle` untouched, so their ring is preserved).
+      if (groupKeySet.has(d.from)) {
+        stopPooledSmoke();
+        if (targetKey !== d.from) {
+          triggerPoof(releasePoint && Number.isFinite(releasePoint.x) ? releasePoint : d.rect);
+          void Promise.resolve(onRemoveFromGroup?.(d.from, d.id)).then(
+            undefined,
+            (err: unknown) => {
+              console.error('Failed to remove contact from a group circle', err);
+            },
+          );
+        }
+        return;
+      }
       // The illustrative SAMPLE card is NON-PERSISTENT: a valid drop just settles
       // it into the target column visually (local state) — it is never written to
       // the DB, never becomes a real person, and is never counted. Same drop rules
@@ -664,7 +908,15 @@ export function CirclesBoard({
         commitMove(d.id, d.from, d.name, targetKey, d.index);
       }
     },
-    [canDrop, commitMove],
+    [
+      canDrop,
+      commitMove,
+      onWithdrawFromShared,
+      triggerPoof,
+      stopPooledSmoke,
+      groupKeySet,
+      onRemoveFromGroup,
+    ],
   );
 
   // Start dragging the SAMPLE card: stop the auto-glide, then reuse the exact
@@ -717,7 +969,7 @@ export function CirclesBoard({
   const handleGroupColumns = useCallback(
     (sourceKey: CircleKey, targetKey: CircleKey) => {
       persistColumnGroups(
-        sanitizeColumnGroups(groupColumns(columnGroups, sourceKey, targetKey), effectiveOrder),
+        sanitizeColumnGroups(groupColumnsLayout(columnGroups, sourceKey, targetKey), effectiveOrder),
       );
     },
     [columnGroups, effectiveOrder, persistColumnGroups],
@@ -753,10 +1005,13 @@ export function CirclesBoard({
       groupDraggingRef.current = null;
       setGroupDragKey(null);
       setGroupOverKey(null);
-      if (!source || source === targetKey) return;
+      // Group-circle columns are standalone and never participate in the visual
+      // column-grouping (they render no grip, so they're never a source; guard the
+      // target too so a closeness header can't be stacked onto one).
+      if (!source || source === targetKey || groupKeySet.has(targetKey)) return;
       handleGroupColumns(source, targetKey);
     },
-    [handleGroupColumns],
+    [handleGroupColumns, groupKeySet],
   );
 
   // Drop a dragged header ANYWHERE that is NOT a column (the scroll row's empty
@@ -841,6 +1096,16 @@ export function CirclesBoard({
         width: '100%',
         height: '100%',
         boxSizing: 'border-box',
+        // OPTION-B RAIL TRANSPARENCY (desktop/web-only — this is the .web board variant; the native
+        // sibling CirclesBoard.tsx returns null, so mobile is unaffected). The board paints the THEMED
+        // background (`c.bg`) so the main circle view obeys the theme — dark in dark mode, light in
+        // light mode. This does NOT defeat the Electron left rail's see-through: the rail's
+        // backdrop-filter samples whatever pixels the board paints under it, so the columns/cards
+        // scrolling beneath the frosted rail still show through — now over a correct themed backdrop
+        // instead of a white/vibrancy one. (An earlier spike set this to `transparent`, which exposed
+        // a white layer behind the webview in dark mode; restoring `c.bg` is the fix.) The
+        // `desktopRailInset()` left padding on the header/controls/columns keeps their content clear of
+        // the rail; only the background extends under it.
         background: c.bg,
         color: c.ink,
         fontFamily:
@@ -854,7 +1119,15 @@ export function CirclesBoard({
           that clashes with the dark surfaces. Light mode keeps the platform default. */}
       <style>{HOVER_CSS}{isDark ? darkScrollbarCss(c) : ''}</style>
 
-      <div style={{ padding: '16px 20px 8px', display: 'flex', alignItems: 'center', gap: 12 }}>
+      <div
+        style={{
+          padding: '16px 20px 8px',
+          // Clear the desktop nav rail so the "Friend / Circles" header isn't hidden behind it.
+          paddingLeft: boardGutterLeft,
+          display: 'flex',
+          alignItems: 'center',
+          gap: 12,
+        }}>
         {/* Page title block — an uppercase tracked Eyebrow "Friend" kicker over a
             Newsreader serif "Circles" title, mirroring the native Circles header
             and the app's other page titles. Left-aligned at the header gutter. The
@@ -898,6 +1171,8 @@ export function CirclesBoard({
           alignItems: 'center',
           gap: 8,
           padding: '0 20px 8px',
+          // Clear the desktop nav rail so the Sort / add chips aren't hidden behind it.
+          paddingLeft: boardGutterLeft,
           flexWrap: 'wrap',
         }}>
         <span style={{ fontSize: 12.5, fontWeight: 600, color: c.muted }}>Sort</span>
@@ -957,6 +1232,11 @@ export function CirclesBoard({
             flexDirection: 'row',
             gap: 14,
             padding: '8px 20px 20px',
+            // Start the columns just RIGHT of the desktop nav rail so the leading "You" column is
+            // reachable (never trapped under the rail) at scrollLeft 0. This padding scrolls WITH the
+            // content, so as the user scrolls, earlier columns pass UNDER the translucent rail and
+            // show through its blur — the effect kept intact — while the first column stays reachable.
+            paddingLeft: boardGutterLeft,
             overflowX: 'auto',
             alignItems: 'stretch',
             boxSizing: 'border-box',
@@ -1108,12 +1388,86 @@ export function CirclesBoard({
                     />
                   );
                 }
+                // A GROUP-circle column (local, multi-membership). Rendered from the
+                // separate `groupColumns` data (never `byCircle`), with a simplified
+                // header (no rhythm/kebab/share/grip) and member cards whose drag-OUT
+                // removes the membership only (routed via `handleDrop`'s group branch,
+                // which never touches closeness). It IS a drop target so a member
+                // released here (its own group) is a harmless no-op.
+                const groupView = groupViewByKey.get(key);
+                if (groupView) {
+                  return (
+                    <GroupColumnSection
+                      key={key}
+                      groupKey={key}
+                      label={groupView.label}
+                      members={groupView.members}
+                      colors={c}
+                      isDark={isDark}
+                      circleColors={circleColors}
+                      displayName={displayName}
+                      dragId={dragId}
+                      isOver={overKey === key}
+                      onCardDragStart={(info) => {
+                        draggingRef.current = info;
+                        setDragId(info.id);
+                        setDragFrom(info.from);
+                        // Drag-OUT of a group removes the member — reuse the pooled
+                        // trailing smoke so it reads as "leaving".
+                        startPooledSmoke(info.rect);
+                      }}
+                      onCardDragEnd={() => {
+                        draggingRef.current = null;
+                        setDragId(null);
+                        setDragFrom(null);
+                        setOverKey(null);
+                        stopPooledSmoke();
+                      }}
+                      onColumnDragOver={(e) => {
+                        const d = draggingRef.current;
+                        // A pooled or group-sourced card can be released on any
+                        // OTHER column; nothing can be dropped INTO a group.
+                        const droppableHere = d
+                          ? d.pooled || groupKeySet.has(d.from)
+                            ? key !== d.from
+                            : false
+                          : false;
+                        if (droppableHere) {
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = 'move';
+                          if (overKey !== key) setOverKey(key);
+                        }
+                      }}
+                      onColumnDragLeave={(e) => {
+                        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                          setOverKey((cur) => (cur === key ? null : cur));
+                        }
+                      }}
+                      onColumnDrop={(e) => {
+                        if (!draggingRef.current) return;
+                        e.preventDefault();
+                        handleDrop(key, { x: e.clientX, y: e.clientY });
+                      }}
+                      onOpen={onOpen}
+                    />
+                  );
+                }
                 const view = circleColors[key];
                 const label = view?.label ?? key;
                 const color = view?.color ?? c.faint;
                 const tint = view?.tint ?? c.surfaceAlt;
                 const total = effectiveCounts[key] ?? 0;
                 const members = membersFor(key);
+                // When this column is a SHARED circle, also render its pooled
+                // roster (everyone's live contributions) as cards — de-duped
+                // against the personal members already shown here so a person
+                // contributed to their own column appears once, while one
+                // contributed to a DIFFERENT column shows in both. Empty / not
+                // shared → no pooled cards.
+                const columnShared = sharedByCircle?.[key];
+                const pooled = columnShared
+                  ? dedupePooledContributions(sharedRosters?.[columnShared.sharedCircleId] ?? [], members)
+                  : [];
                 const isOver = overKey === key;
                 const droppable = dragFrom ? canDrop(dragFrom, key) : false;
                 // Mirror the native header rule: the intake ("New Friends") inbox
@@ -1133,7 +1487,17 @@ export function CirclesBoard({
                     // wrapper above instead of being treated as a card drop.
                     onDragOver={(e) => {
                       const d = draggingRef.current;
-                      if (d && canDrop(d.from, key)) {
+                      // A POOLED card can be dropped on ANY column other than its
+                      // own to WITHDRAW (the whole point of "drag out of the pool"),
+                      // so it isn't silently rejected on the intake/self column the
+                      // way a personal move would be. A personal/sample card keeps
+                      // the usual `canDrop` reach rule.
+                      const droppableHere = d
+                        ? d.pooled || groupKeySet.has(d.from)
+                          ? key !== d.from
+                          : canDrop(d.from, key)
+                        : false;
+                      if (droppableHere) {
                         // preventDefault is REQUIRED for a valid drop target.
                         e.preventDefault();
                         e.dataTransfer.dropEffect = 'move';
@@ -1152,7 +1516,9 @@ export function CirclesBoard({
                       // those; only settle real person-card drops.
                       if (!draggingRef.current) return;
                       e.preventDefault();
-                      handleDrop(key);
+                      // Pass the actual release coordinates so a pooled withdraw
+                      // POOFs exactly where the cursor let go (over this column).
+                      handleDrop(key, { x: e.clientX, y: e.clientY });
                     }}
                     style={{
                       // Grouped sections SHARE the column's height; a lone section
@@ -1343,7 +1709,7 @@ export function CirclesBoard({
                         flexDirection: 'column',
                         gap: 10,
                       }}>
-                      {members.length === 0 ? (
+                      {members.length === 0 && pooled.length === 0 ? (
                         // Columns no longer filter on the search query, so an empty
                         // column always means a genuinely empty circle — the normal
                         // "drag a card here" prompt (never a query-driven "No matches").
@@ -1351,35 +1717,89 @@ export function CirclesBoard({
                           {`Drag a card here to move someone to ${label}.`}
                         </p>
                       ) : (
-                        members.map((person, index) => (
-                          <BoardCard
-                            key={person.id}
-                            person={person}
-                            circleKey={key}
-                            index={index}
-                            colors={c}
-                            isDark={isDark}
-                            avatarTint={circleColors[person.circle]?.tint ?? tint}
-                            avatarInk={circleColors[person.circle]?.color ?? color}
-                            displayName={displayName}
-                            dragging={dragId === person.id}
-                            onDragStart={(info) => {
-                              draggingRef.current = info;
-                              setDragId(info.id);
-                              setDragFrom(info.from);
-                            }}
-                            onDragEnd={() => {
-                              draggingRef.current = null;
-                              setDragId(null);
-                              setDragFrom(null);
-                              setOverKey(null);
-                            }}
-                            onOpen={onOpen}
-                            onOpenMenu={(x, y) =>
-                              setMenu({ person, from: key, index, x, y })
-                            }
-                          />
-                        ))
+                        <>
+                          {members.map((person, index) => (
+                            <BoardCard
+                              key={person.id}
+                              person={person}
+                              circleKey={key}
+                              index={index}
+                              colors={c}
+                              isDark={isDark}
+                              avatarTint={circleColors[person.circle]?.tint ?? tint}
+                              avatarInk={circleColors[person.circle]?.color ?? color}
+                              displayName={displayName}
+                              dragging={dragId === person.id}
+                              onDragStart={(info) => {
+                                draggingRef.current = info;
+                                setDragId(info.id);
+                                setDragFrom(info.from);
+                              }}
+                              onDragEnd={() => {
+                                draggingRef.current = null;
+                                setDragId(null);
+                                setDragFrom(null);
+                                setOverKey(null);
+                              }}
+                              onOpen={onOpen}
+                              onOpenMenu={(x, y) =>
+                                setMenu({ person, from: key, index, x, y })
+                              }
+                            />
+                          ))}
+                          {/* POOLED shared-circle contributions rendered as cards in
+                              the shared column (Case B): the column truly shows the
+                              pool's contents. Only the local user's OWN cards are
+                              draggable — dragging one OUT of this column WITHDRAWS it
+                              (see handleDrop); a tap opens the pooled detail view. */}
+                          {columnShared
+                            ? pooled.map((contribution) => (
+                                <PooledCard
+                                  key={contribution.id}
+                                  contribution={contribution}
+                                  circleKey={key}
+                                  sharedCircleId={columnShared.sharedCircleId}
+                                  colors={c}
+                                  isDark={isDark}
+                                  avatarTint={tint}
+                                  avatarInk={color}
+                                  displayName={displayName}
+                                  // For the local user's OWN card, resolve the avatar
+                                  // from the local person (same as BoardCard); a peer's
+                                  // card has no local person, so it uses the received
+                                  // inline `photoThumb`.
+                                  photoSource={
+                                    contribution.mine
+                                      ? (peopleById.get(contribution.localContribId)?.photoUri ??
+                                        contribution.photoThumb)
+                                      : contribution.photoThumb
+                                  }
+                                  dragging={dragId === contribution.id}
+                                  onDragStart={(info) => {
+                                    draggingRef.current = info;
+                                    setDragId(info.id);
+                                    setDragFrom(info.from);
+                                    // Only pooled cards withdraw on drag-out, so
+                                    // the trailing smoke is scoped to them. Seed it
+                                    // at the card center; the pointer takes over.
+                                    startPooledSmoke(info.rect);
+                                  }}
+                                  onDragEnd={() => {
+                                    draggingRef.current = null;
+                                    setDragId(null);
+                                    setDragFrom(null);
+                                    setOverKey(null);
+                                    stopPooledSmoke();
+                                  }}
+                                  onOpen={
+                                    onOpenSharedContact
+                                      ? () => onOpenSharedContact(contribution)
+                                      : undefined
+                                  }
+                                />
+                              ))
+                            : null}
+                        </>
                       )}
                     </div>
                   </section>
@@ -1400,6 +1820,8 @@ export function CirclesBoard({
           colors={c}
           disabled={!canPageLeft}
           onClick={() => pageColumns(-1)}
+          // Push the ‹ chevron right of the desktop nav rail so it stays visible + clickable.
+          leftInset={boardRailInset}
         />
         <ChevronNav
           direction="next"
@@ -1489,6 +1911,39 @@ export function CirclesBoard({
             closeMenu();
             onMove(menu.person.id, menu.from, menu.person.name, target, menu.index);
           }}
+        />
+      ) : null}
+
+      {/* Drag-OUT trailing smoke: a fixed cloud that FOLLOWS the pointer while a
+          pooled card is dragged out (see `startPooledSmoke` + the tracking effect).
+          Rendered here, at the board root, so it escapes the columns' clipping and
+          can billow freely under the browser's drag ghost. Sized larger than a card
+          so it spills past the card's edges. Decorative only (aria-hidden, no
+          pointer events) — it never gates or delays the withdraw. */}
+      {smoke ? (
+        <span
+          key={smoke.id}
+          ref={smokeRef}
+          aria-hidden="true"
+          className="dbc-smoke-follow"
+          style={{
+            left: 0,
+            top: 0,
+            transform: `translate3d(${smoke.x}px, ${smoke.y}px, 0) translate(-50%, -50%)`,
+          }}
+        />
+      ) : null}
+
+      {/* Drag-OUT poof: a smoke puff played at the release point when a pooled
+          card is withdrawn. A fresh `key` per trigger restarts the CSS animation;
+          it self-clears (see `triggerPoof`). Decorative only (aria-hidden, no
+          pointer events) so it never sits over or blocks the board. */}
+      {poof ? (
+        <span
+          key={poof.id}
+          aria-hidden="true"
+          className="dbc-poof"
+          style={{ left: poof.x, top: poof.y }}
         />
       ) : null}
 
@@ -2140,6 +2595,318 @@ function BoardCard({
   );
 }
 
+/** Stable no-op for group-card context menus (group cards expose no kebab menu). */
+const noopOpenMenu = (): void => {};
+
+/**
+ * A GROUP-circle column (local, multi-membership) — e.g. "Vancouver". Rendered as
+ * a simplified circle column: a color dot + name + member-count header (no rhythm
+ * / kebab / share / grip), then the member cards. Members render with
+ * {@link BoardCard} — identical to their closeness card, and each keeps its OWN
+ * ring color on the avatar so you can see which circle they belong to. Dragging a
+ * card OUT of this column removes the group membership only (the parent routes the
+ * drop through `handleDrop`'s group branch, which never touches `people.circle`).
+ * Nothing can be dropped INTO a group here — membership is added via the Where
+ * "Group all as <place>" rail action.
+ */
+function GroupColumnSection({
+  groupKey,
+  label,
+  members,
+  colors: c,
+  isDark,
+  circleColors,
+  displayName,
+  dragId,
+  isOver,
+  onCardDragStart,
+  onCardDragEnd,
+  onColumnDragOver,
+  onColumnDragLeave,
+  onColumnDrop,
+  onOpen,
+}: {
+  groupKey: CircleKey;
+  label: string;
+  members: readonly Person[];
+  colors: CirclesBoardProps['colors'];
+  isDark: boolean;
+  circleColors: CirclesBoardProps['circleColors'];
+  displayName: (name: string) => string;
+  dragId: string | null;
+  isOver: boolean;
+  onCardDragStart: (info: DragInfo) => void;
+  onCardDragEnd: () => void;
+  onColumnDragOver: (e: ReactDragEvent) => void;
+  onColumnDragLeave: (e: ReactDragEvent) => void;
+  onColumnDrop: (e: ReactDragEvent) => void;
+  onOpen: (p: Person) => void;
+}) {
+  return (
+    <section
+      aria-label={`${label} group`}
+      className="dbc-colsection"
+      onDragOver={onColumnDragOver}
+      onDragLeave={onColumnDragLeave}
+      onDrop={onColumnDrop}
+      style={{
+        flex: '1 1 0',
+        minHeight: 0,
+        display: 'flex',
+        flexDirection: 'column',
+        background: c.surfaceAlt,
+        border: `1px solid ${isOver ? c.accent : c.border}`,
+        boxShadow: isOver ? `inset 0 0 0 1px ${c.accent}` : 'none',
+        borderRadius: 16,
+        overflow: 'hidden',
+        transition: 'border-color 120ms ease',
+      }}>
+      {/* Simplified header: color dot + group name + member count (no closeness
+          controls — a group is a roster, not a reach-out ring). */}
+      <header
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: 8,
+          padding: '10px 14px',
+          borderBottom: `1px solid ${c.border}`,
+        }}>
+        <span
+          aria-hidden="true"
+          style={{ width: 10, height: 10, borderRadius: 5, background: c.accent }}
+        />
+        <span style={{ fontSize: 14, fontWeight: 700, color: c.accent }}>{label}</span>
+        <span style={{ marginLeft: 'auto', fontSize: 12, fontWeight: 600, color: c.muted }}>
+          {members.length}
+        </span>
+      </header>
+      <div
+        className="dbc-scroll"
+        style={{
+          flex: 1,
+          overflowY: 'auto',
+          padding: 10,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 10,
+        }}>
+        {members.length === 0 ? (
+          <p style={{ margin: 0, padding: '8px 4px', fontSize: 13, color: c.faint }}>
+            {`Drag a member out to remove them from ${label}.`}
+          </p>
+        ) : (
+          members.map((person, index) => (
+            <BoardCard
+              key={person.id}
+              person={person}
+              circleKey={groupKey}
+              index={index}
+              colors={c}
+              isDark={isDark}
+              // Keep the member's OWN closeness ring color on the avatar so the
+              // group roster still reads which ring each person is in.
+              avatarTint={circleColors[person.circle]?.tint ?? c.surfaceAlt}
+              avatarInk={circleColors[person.circle]?.color ?? c.accent}
+              displayName={displayName}
+              dragging={dragId === person.id}
+              onDragStart={onCardDragStart}
+              onDragEnd={onCardDragEnd}
+              onOpen={onOpen}
+              onOpenMenu={noopOpenMenu}
+            />
+          ))
+        )}
+      </div>
+    </section>
+  );
+}
+
+/**
+ * A POOLED shared-circle contribution rendered as a card in the shared circle's
+ * column. Visually coherent with {@link BoardCard} (same disc + name + meta
+ * layout, same surface/border) but for a contribution rather than a local
+ * `Person`, with a subtle "Shared" pill so it reads as pooled. Only the local
+ * user's OWN contributions are DRAGGABLE — dragging one OUT of the column
+ * withdraws it (routed via the `pooled` DragInfo in `handleDrop`); a click opens
+ * the CONTACT (the local person for your own, a read-only shared-contact view
+ * for a peer's — see `onOpenSharedContact`), NOT the pooled-circle detail. Peers'
+ * contributions render the same but are inert (not draggable — you can't
+ * withdraw someone else's contribution).
+ */
+function PooledCard({
+  contribution,
+  circleKey,
+  sharedCircleId,
+  colors: c,
+  isDark,
+  avatarTint,
+  avatarInk,
+  displayName,
+  dragging,
+  photoSource,
+  onDragStart,
+  onDragEnd,
+  onOpen,
+}: {
+  contribution: PooledContribution;
+  circleKey: CircleKey;
+  sharedCircleId: string;
+  colors: CirclesBoardProps['colors'];
+  isDark: boolean;
+  avatarTint: string;
+  avatarInk: string;
+  displayName: (name: string) => string;
+  dragging: boolean;
+  // The best avatar SOURCE for this card, chosen by the parent: the LOCAL
+  // person's photo for the user's own (`mine`) contributions, or the received
+  // inline `photoThumb` for a peer's. Resolved below through the same
+  // `resolveStoredPhotoUri` the personal `BoardCard` uses.
+  photoSource?: string | null;
+  onDragStart: (info: DragInfo) => void;
+  onDragEnd: () => void;
+  onOpen?: () => void;
+}) {
+  const name = displayName(contribution.name);
+  const meta = contribution.phone || contribution.email || 'Shared contact';
+  const draggable = contribution.mine;
+  // Show the real shared face. Resolved through the SAME `resolveStoredPhotoUri`
+  // the personal `BoardCard` uses, so on web only a loadable inline `data:` image
+  // survives; anything else → initials. `mine` cards prefer the local person's
+  // photo (which BoardCard already renders), falling back to the contribution's
+  // stored thumbnail; peers use the received inline thumbnail.
+  const photoUri = resolveStoredPhotoUri(photoSource ?? contribution.photoThumb);
+  return (
+    <div
+      // While dragging OUT (to withdraw), mark the source card as "smoking" — it
+      // dims (inline opacity) while the pointer-tracking `.dbc-smoke-follow` cloud
+      // does the visible billow. Only ever set on a draggable (your own) pooled
+      // card that is currently being dragged.
+      className={dragging ? 'dbc-card dbc-smoking' : 'dbc-card'}
+      draggable={draggable}
+      onDragStart={
+        draggable
+          ? (e) => {
+              e.dataTransfer.effectAllowed = 'move';
+              e.dataTransfer.setData('text/plain', contribution.id);
+              // Capture the card's viewport center so a withdraw can POOF here on
+              // release. `getBoundingClientRect` is absent under the test renderer.
+              const box = e.currentTarget?.getBoundingClientRect?.();
+              onDragStart({
+                id: contribution.id,
+                from: circleKey,
+                name: contribution.name,
+                index: 0,
+                pooled: { sharedCircleId, localContribId: contribution.localContribId },
+                rect: box
+                  ? { x: box.left + box.width / 2, y: box.top + box.height / 2 }
+                  : undefined,
+              });
+            }
+          : undefined
+      }
+      onDragEnd={draggable ? onDragEnd : undefined}
+      onClick={
+        onOpen
+          ? (e) => {
+              blurCardOnPointerOpen(e);
+              onOpen();
+            }
+          : undefined
+      }
+      role="button"
+      tabIndex={0}
+      onKeyDown={(e) => {
+        if ((e.key === 'Enter' || e.key === ' ') && onOpen) {
+          e.preventDefault();
+          onOpen();
+        }
+      }}
+      aria-label={`Open shared contact ${contribution.name}`}
+      style={{
+        position: 'relative',
+        display: 'flex',
+        alignItems: 'center',
+        gap: 12,
+        padding: '10px 12px',
+        minHeight: 44,
+        background: c.surface,
+        border: `1px solid ${isDark ? c.border : c.borderStrong}`,
+        borderRadius: 16,
+        boxShadow: isDark ? 'none' : '0 3px 9px rgba(0,0,0,0.14)',
+        cursor: draggable ? 'grab' : 'pointer',
+        opacity: dragging ? 0.4 : 1,
+        boxSizing: 'border-box',
+      }}>
+      <span
+        aria-hidden="true"
+        style={{
+          flex: '0 0 auto',
+          width: 40,
+          height: 40,
+          borderRadius: 20,
+          background: isDark ? c.surfaceAlt : avatarTint,
+          color: avatarInk,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          fontSize: 14,
+          fontWeight: 600,
+          overflow: 'hidden',
+        }}>
+        {photoUri ? (
+          <img
+            src={photoUri}
+            alt=""
+            style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+          />
+        ) : (
+          pooledInitials(contribution.name)
+        )}
+      </span>
+
+      <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+        <span
+          style={{
+            fontSize: 14,
+            fontWeight: 600,
+            color: c.ink,
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+          }}>
+          {name}
+        </span>
+        <span
+          style={{
+            fontSize: 12,
+            color: c.muted,
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+          }}>
+          {meta}
+        </span>
+      </span>
+
+      {/* Subtle "Shared" pill — mirrors the "Updated" badge styling so a pooled
+          card reads as shared without inventing a new design element. */}
+      <span
+        style={{
+          alignSelf: 'flex-start',
+          padding: '2px 8px',
+          borderRadius: 999,
+          fontSize: 10.5,
+          fontWeight: 700,
+          letterSpacing: 0.3,
+          background: c.accentWash,
+          color: c.accent,
+        }}>
+        Shared
+      </span>
+    </div>
+  );
+}
+
 /**
  * A SAMPLE friend card rendered ONLY on a completely empty board (no real
  * contacts). It reuses the `BoardCard` visuals so a first-time user can
@@ -2406,11 +3173,14 @@ function ChevronNav({
   colors: c,
   disabled,
   onClick,
+  leftInset = 0,
 }: {
   direction: 'prev' | 'next';
   colors: CirclesBoardProps['colors'];
   disabled: boolean;
   onClick: () => void;
+  /** Extra px to push the `prev` (‹) chevron right of the desktop nav rail; ignored for `next`. */
+  leftInset?: number;
 }) {
   const isPrev = direction === 'prev';
   return (
@@ -2424,8 +3194,9 @@ function ChevronNav({
         position: 'absolute',
         top: '50%',
         transform: 'translateY(-50%)',
-        // Nudged just inside the scroll area's horizontal padding.
-        ...(isPrev ? { left: 10 } : { right: 10 }),
+        // Nudged just inside the scroll area's horizontal padding; the ‹ chevron is additionally
+        // pushed past the desktop nav rail (leftInset) so it never sits hidden/un-clickable under it.
+        ...(isPrev ? { left: 10 + leftInset } : { right: 10 }),
         width: 36,
         height: 36,
         display: 'flex',
@@ -3160,6 +3931,71 @@ const HOVER_CSS = `
 @keyframes dbc-spin { to { transform: rotate(360deg); } }
 .dbc-spinner { animation: dbc-spin 0.7s linear infinite; }
 @media (prefers-reduced-motion: reduce) { .dbc-spinner { animation: none; } }
+/* Drag-OUT feedback: a SMOKE cloud that trails the pointer while a pooled card is
+   dragged out to be withdrawn, and a POOF puff at the release point. Purely
+   decorative + GPU-friendly (opacity/transform/filter only) and never blocks the
+   withdraw — both nodes are aria-hidden and pointer-events:none.
+
+   .dbc-smoking just MARKS the source card as being dragged (it dims via inline
+   opacity); the visible smoke is the fixed, pointer-tracking .dbc-smoke-follow
+   cloud below — a pseudo on the source stays glued at the origin under native DnD. */
+.dbc-smoking { position: relative; }
+/* The trailing cloud. Positioned via a JS-driven transform (see the tracking
+   effect); left/top stay 0 and the transform carries it to the pointer. It is
+   LARGER than a card and sits under the browser's drag image (which always paints
+   above page content), so it billows out from underneath the moving card. */
+.dbc-smoke-follow {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 220px;
+  height: 220px;
+  pointer-events: none;
+  /* High enough to clear the board's own overlays; the native drag ghost still
+     renders above this, keeping the smoke visually BENEATH the card. */
+  z-index: 9998;
+  border-radius: 50%;
+  /* Layered radials → a thick, clearly-visible billow (not a faint wisp) that
+     reads on the dark board, fading to nothing at the perimeter. */
+  background:
+    radial-gradient(closest-side, rgba(205,205,215,0.85), rgba(205,205,215,0) 68%),
+    radial-gradient(closest-side, rgba(160,160,175,0.6) 40%, rgba(160,160,175,0) 78%);
+  filter: blur(7px);
+  will-change: transform, opacity;
+  animation: dbc-smoke-billow 1.15s ease-in-out infinite;
+}
+@keyframes dbc-smoke-billow {
+  0%   { opacity: 0.55; }
+  50%  { opacity: 0.95; }
+  100% { opacity: 0.6; }
+}
+.dbc-poof {
+  position: fixed;
+  pointer-events: none;
+  /* Above every board overlay (rail frost, chevrons, sample card) so the puff is
+     never hidden behind another stacked layer at the release point. */
+  z-index: 9999;
+  width: 168px;
+  height: 168px;
+  margin-left: -84px;
+  margin-top: -84px;
+  border-radius: 50%;
+  background:
+    radial-gradient(closest-side, rgba(215,215,225,0.9), rgba(215,215,225,0) 66%),
+    radial-gradient(closest-side, rgba(165,165,180,0.65) 42%, rgba(165,165,180,0) 80%);
+  animation: dbc-poof 760ms ease-out forwards;
+}
+@keyframes dbc-poof {
+  0%   { opacity: 0;    transform: scale(0.45); filter: blur(2px); }
+  22%  { opacity: 0.98; transform: scale(1);    filter: blur(4px); }
+  100% { opacity: 0;    transform: scale(2);    filter: blur(14px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  /* No motion: keep the cloud steady but visible so the withdraw still reads. */
+  .dbc-smoke-follow { animation: none; opacity: 0.5; filter: blur(5px); }
+  .dbc-poof { animation: dbc-poof-fade 320ms ease-out forwards; }
+}
+@keyframes dbc-poof-fade { 0% { opacity: 0.7; } 100% { opacity: 0; } }
 `;
 
 /**

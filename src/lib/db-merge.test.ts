@@ -2,6 +2,7 @@ import type { CircleKey } from '@/constants/theme';
 import type {
   CircleRow,
   PersonRow,
+  PersonTagRow,
   RelationshipRow,
   SettingRow,
   SuppressedIdentityRow,
@@ -52,6 +53,7 @@ function person(over: Partial<PersonRow> = {}): PersonRow {
     preferredTextChannel: null,
     contactNote: null,
     mailingAddress: null,
+    linkedinUrl: null,
     birthdayMonth: null,
     birthdayDay: null,
     birthdayYear: null,
@@ -107,6 +109,18 @@ function relationship(over: Partial<RelationshipRow> = {}): RelationshipRow {
     birthdayDay: null,
     birthdayYear: null,
     source: 'assistant',
+    createdAt: NOW,
+    ...over,
+  };
+}
+
+function personTag(over: Partial<PersonTagRow> = {}): PersonTagRow {
+  return {
+    id: 'pt_p1_engineer',
+    personId: 'p1',
+    tag: 'Engineer',
+    normalizedKey: 'engineer',
+    source: null,
     createdAt: NOW,
     ...over,
   };
@@ -353,6 +367,32 @@ describe('mergeDatabases — field merge precedence', () => {
     const merged = mergeDatabases(local, remote).merged.people[0];
 
     expect(merged.mailingAddress).toBe('New Ave');
+  });
+
+  it('should backfill an empty linkedin_url from the other side (fill-empty) without clobbering a set one', () => {
+    const local = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', linkedinUrl: null })],
+    });
+    const remote = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', linkedinUrl: 'linkedin.com/in/ada' })],
+    });
+
+    const merged = mergeDatabases(local, remote).merged.people[0];
+
+    expect(merged.linkedinUrl).toBe('linkedin.com/in/ada');
+  });
+
+  it('should keep the fresher linkedin_url when both sides differ (never silently mixes)', () => {
+    const local = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', linkedinUrl: 'linkedin.com/in/old', infoUpdatedAt: NOW - 5 * DAY })],
+    });
+    const remote = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', linkedinUrl: 'linkedin.com/in/new', infoUpdatedAt: NOW })],
+    });
+
+    const merged = mergeDatabases(local, remote).merged.people[0];
+
+    expect(merged.linkedinUrl).toBe('linkedin.com/in/new');
   });
 
   it('should preserve BOTH notes by concatenation when both differ, and count it', () => {
@@ -1425,6 +1465,108 @@ describe('mergeDatabases — relationships (family) union', () => {
     const linked = result.merged.relationships?.find((r) => r.personId !== survivorB && r.relatedPersonId != null);
 
     expect(linked?.relatedPersonId).toBe(survivorB);
+  });
+});
+
+describe('mergeDatabases — person tags union', () => {
+  const tagIds = (s: DbSnapshot) => (s.personTags ?? []).map((t) => t.id).sort();
+
+  it('should union a tag that exists on only one side', () => {
+    const local = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com' })],
+      personTags: [personTag({ id: 'pt_a_engineer', personId: 'a' })],
+    });
+    const remote = snapshot({ people: [person({ id: 'a', email: 'a@x.com' })] });
+
+    const result = mergeDatabases(local, remote);
+
+    expect(result.merged.personTags).toHaveLength(1);
+    expect(result.merged.personTags?.[0].id).toBe('pt_a_engineer');
+  });
+
+  it('should re-point a tag to the survivor id when its person is merged away (idRemap)', () => {
+    const local = snapshot({
+      people: [person({ id: 'a1', email: 'a@x.com' })],
+      personTags: [personTag({ id: 'pt_a1_engineer', personId: 'a1' })],
+    });
+    const remote = snapshot({
+      people: [person({ id: 'a2', email: 'a@x.com' })],
+      personTags: [
+        personTag({ id: 'pt_a2_investor', personId: 'a2', tag: 'Investor', normalizedKey: 'investor' }),
+      ],
+    });
+
+    const result = mergeDatabases(local, remote);
+    const survivorId = result.merged.people[0].id;
+    const personIds = new Set((result.merged.personTags ?? []).map((t) => t.personId));
+
+    expect(result.merged.personTags).toHaveLength(2);
+    expect([...personIds]).toEqual([survivorId]);
+  });
+
+  it('should dedupe the SAME tag found on both devices, deterministic winner (smaller id)', () => {
+    const local = snapshot({
+      people: [person({ id: 'a1', email: 'a@x.com' })],
+      personTags: [personTag({ id: 'pt_a1_engineer', personId: 'a1' })],
+    });
+    const remote = snapshot({
+      people: [person({ id: 'a2', email: 'a@x.com' })],
+      personTags: [personTag({ id: 'pt_a2_engineer', personId: 'a2' })],
+    });
+
+    const forward = mergeDatabases(local, remote);
+    const backward = mergeDatabases(remote, local);
+
+    expect(forward.merged.personTags).toHaveLength(1);
+    expect(backward.merged.personTags).toHaveLength(1);
+    // The lexicographically smaller id wins regardless of initiator → both converge.
+    expect(forward.merged.personTags?.[0].id).toBe('pt_a1_engineer');
+    expect(backward.merged.personTags?.[0].id).toBe('pt_a1_engineer');
+  });
+
+  it('should be idempotent — re-merging the merged result yields the same tags', () => {
+    const local = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com' })],
+      personTags: [personTag({ id: 'pt_a_engineer', personId: 'a' })],
+    });
+    const remote = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com' })],
+      personTags: [
+        personTag({ id: 'pt_a_investor', personId: 'a', tag: 'Investor', normalizedKey: 'investor' }),
+      ],
+    });
+
+    const first = mergeDatabases(local, remote).merged;
+    const second = mergeDatabases(first, first).merged;
+
+    expect(tagIds(first)).toEqual(['pt_a_engineer', 'pt_a_investor']);
+    expect(tagIds(second)).toEqual(tagIds(first));
+  });
+
+  it('should tolerate a peer predating the table (no personTags field) and preserve local tags', () => {
+    const local = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com' })],
+      personTags: [personTag({ id: 'pt_a_engineer', personId: 'a' })],
+    });
+    // Model an older peer: the field is absent entirely from the wire snapshot.
+    const remote: DbSnapshot = {
+      people: [person({ id: 'a', email: 'a@x.com' })],
+      suppressed: [],
+      touchpoints: [],
+      circles: [],
+      settings: [],
+    };
+
+    const result = mergeDatabases(local, remote);
+
+    expect(result.merged.personTags).toHaveLength(1);
+    expect(result.merged.personTags?.[0].id).toBe('pt_a_engineer');
+  });
+
+  it('should emit an empty personTags array when neither side has any (never undefined)', () => {
+    const result = mergeDatabases(snapshot(), snapshot());
+
+    expect(result.merged.personTags).toEqual([]);
   });
 });
 

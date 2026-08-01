@@ -3,7 +3,7 @@
     "name": "Dunbar",
     "slug": "dunbar-app",
     "owner": "therealinvoker",
-    "version": "1.3.1",
+    "version": "1.4.0",
     "runtimeVersion": {
       "policy": "appVersion"
     },
@@ -157,12 +157,6 @@
           "locationWhenInUsePermission": "Dunbar notes where you are when you add a contact, so they show up on your Where map and in place searches. Location is only captured the moment you add someone — never in the background — and never leaves your device.",
           "isAndroidBackgroundLocationEnabled": false,
           "isAndroidForegroundServiceEnabled": false
-        }
-      ],
-      [
-        "expo-screen-orientation",
-        {
-          "initialOrientation": "PORTRAIT"
         }
       ]
     ],

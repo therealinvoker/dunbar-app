@@ -55,6 +55,13 @@ jest.mock('@/components/SidePanel', () => {
   };
 });
 
+// The per-person "Shared circles" linking section has its own component + hook
+// tests (PersonSharedCircles / usePersonSharedCircles); stub it to an inert null
+// here so this screen suite stays focused and needs no shared-circle/db wiring.
+jest.mock('@/components/PersonSharedCircles', () => ({
+  PersonSharedCircles: () => null,
+}));
+
 // The "Change photo" flow reuses the system image picker + the avatar-storage
 // localizer; both hit native, so stub them. `mock`-prefixed names are allowed
 // inside the hoisted factory.
@@ -101,6 +108,8 @@ jest.mock('@/data/repository', () => ({
   linkRelationship: (...args: unknown[]) => mockLinkRelationship(...args),
   updateRelationshipType: (...args: unknown[]) => mockUpdateRelationshipType(...args),
   setRelationshipBirthday: (...args: unknown[]) => mockSetRelationshipBirthday(...args),
+  addTags: (...args: unknown[]) => mockAddTags(...args),
+  removeTag: (...args: unknown[]) => mockRemoveTag(...args),
   getSettingSync: () => undefined,
   setSetting: jest.fn(),
 }));
@@ -109,6 +118,8 @@ const mockAddRelationship = jest.fn(() => Promise.resolve(null));
 const mockLinkRelationship = jest.fn(() => Promise.resolve(null));
 const mockUpdateRelationshipType = jest.fn(() => Promise.resolve());
 const mockSetRelationshipBirthday = jest.fn(() => Promise.resolve());
+const mockAddTags = jest.fn(() => Promise.resolve([]));
+const mockRemoveTag = jest.fn(() => Promise.resolve());
 
 // Reach-out is exercised in its own hook test; here it's inert except for the
 // handlers whose wiring the screen owns (long-press → the in-app compose sheet).
@@ -165,17 +176,21 @@ let mockInfoRequests: InfoRequest[] = [];
 // their own hook; default to none so the header/contact card renders the
 // primary rows only. Tests that care drive this list explicitly.
 let mockContactPoints: ReturnType<typeof makeContactPoint>[] = [];
-// Family/relationship rows are surfaced from their own hook; default to none so the "Family"
-// section is absent unless a test drives this list explicitly.
+// Family/relationship rows live in the contact card (below Notes); default to none
+// so the Add affordance alone shows unless a test drives this list explicitly.
 let mockRelationships: ReturnType<typeof makeRelationship>[] = [];
 // The people list backs the "link an existing person" search; default to none.
 let mockPeople: Person[] = [];
+// Free-form tags surface in the Tags card; default to none so the empty-state prompt
+// shows unless a test drives this list explicitly.
+let mockTags: { tag: string; source: string | null }[] = [];
 jest.mock('@/hooks/use-dunbar-data', () => ({
   usePersonStatus: () => ({ value: mockPersonValue, loading: mockPersonLoading }),
   useInfoRequestsForPerson: () => mockInfoRequests,
   useContactPoints: () => mockContactPoints,
   useRelationships: () => mockRelationships,
   usePeople: () => mockPeople,
+  useTags: () => mockTags,
 }));
 
 const makeRelationship = (overrides: Record<string, unknown> = {}) => ({
@@ -497,7 +512,7 @@ describe('PersonDetail notes field', () => {
     expect(mockSetNote).toHaveBeenCalledWith('p1', 'Met at the conference');
   });
 
-  it('should not render a divider line under the Add a note row', () => {
+  it('should render a divider above the Notes row (Family follows in the same card)', () => {
     const tree = render();
 
     const notesStyle = StyleSheet.flatten(noteRow(tree).props.style);
@@ -505,9 +520,14 @@ describe('PersonDetail notes field', () => {
       (n) => n.props.accessibilityLabel === 'Add birthday' && typeof n.props.onPress === 'function',
     )[0];
     const birthdayStyle = StyleSheet.flatten(birthdayRow.props.style);
+    const addFamily = tree.root.findAll(
+      (n) => n.props.accessibilityLabel === 'Add family member' && typeof n.props.onPress === 'function',
+    )[0];
+    const addFamilyStyle = StyleSheet.flatten(addFamily.props.style);
 
-    expect(notesStyle.borderTopWidth).toBeUndefined();
+    expect(notesStyle.borderTopWidth).toBe(1);
     expect(birthdayStyle.borderTopWidth).toBe(1);
+    expect(addFamilyStyle.borderTopWidth).toBe(1);
   });
 });
 
@@ -1009,7 +1029,7 @@ describe('PersonDetail family section', () => {
     jest.restoreAllMocks();
   });
 
-  it('should render the Family section with an Add affordance even when there are no relationships', () => {
+  it('should render Add family member in the contact card without a Family section header', () => {
     mockRelationships = [];
 
     const tree = render();
@@ -1019,7 +1039,7 @@ describe('PersonDetail family section', () => {
     );
     const addButton = pressLabel(tree, 'Add family member');
 
-    expect(familyHeadings.length).toBeGreaterThan(0);
+    expect(familyHeadings).toHaveLength(0);
     expect(addButton).toBeDefined();
   });
 
@@ -1336,5 +1356,120 @@ describe('PersonDetail recent-touchpoints limit', () => {
     // All five show and there is no truncation control at all.
     expect(hasText(tree, 'detail-4')).toBe(true);
     expect(toggle).toBeUndefined();
+  });
+});
+
+describe('PersonDetail tags', () => {
+  // The tag composer input (unique accessibility label on the screen).
+  const tagInput = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
+    tree.root.findAll((n) => n.props.accessibilityLabel === 'Add a tag')[0];
+
+  const pressLabel = (tree: TestRenderer.ReactTestRenderer, label: string): ReactTestInstance | undefined =>
+    tree.root.findAll(
+      (n) => n.props.accessibilityLabel === label && typeof n.props.onPress === 'function',
+    )[0];
+
+  beforeEach(() => {
+    mockAddTags.mockClear();
+    mockRemoveTag.mockClear();
+    jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
+  });
+
+  afterEach(() => {
+    mockTags = [];
+    jest.restoreAllMocks();
+  });
+
+  it('should render each tag as a removable chip', () => {
+    mockTags = [
+      { tag: 'Product Manager', source: 'linkedin' },
+      { tag: 'Rock climbing', source: null },
+    ];
+
+    const tree = render();
+
+    // Both tags render as chip text, each with its own remove affordance.
+    expect(hasText(tree, 'Product Manager')).toBe(true);
+    expect(hasText(tree, 'Rock climbing')).toBe(true);
+    expect(pressLabel(tree, 'Remove tag Product Manager')).toBeDefined();
+    expect(pressLabel(tree, 'Remove tag Rock climbing')).toBeDefined();
+  });
+
+  it('should show the empty-state prompt when the person has no tags', () => {
+    mockTags = [];
+
+    const tree = render();
+
+    const showsPrompt = hasText(tree, 'Add tags like skills, interests, or job titles.');
+
+    expect(showsPrompt).toBe(true);
+  });
+
+  it('should add a tag from the input via the Add button (manual, no source)', () => {
+    const tree = render();
+
+    act(() => {
+      tagInput(tree).props.onChangeText('Investor');
+    });
+    act(() => {
+      pressLabel(tree, 'Add tag')!.props.onPress();
+    });
+
+    expect(mockAddTags.mock.calls).toEqual([['p1', ['Investor']]]);
+  });
+
+  it('should add a tag when the input is submitted with the keyboard', () => {
+    const tree = render();
+
+    act(() => {
+      tagInput(tree).props.onChangeText('Designer');
+    });
+    act(() => {
+      tagInput(tree).props.onSubmitEditing?.();
+    });
+
+    expect(mockAddTags.mock.calls).toEqual([['p1', ['Designer']]]);
+  });
+
+  it('should ignore a blank/whitespace-only tag', () => {
+    const tree = render();
+
+    act(() => {
+      tagInput(tree).props.onChangeText('   ');
+    });
+    act(() => {
+      pressLabel(tree, 'Add tag')!.props.onPress();
+    });
+
+    expect(mockAddTags).not.toHaveBeenCalled();
+  });
+
+  it('should remove a tag when its chip remove button is pressed', () => {
+    mockTags = [{ tag: 'Investor', source: null }];
+
+    const tree = render();
+    act(() => {
+      pressLabel(tree, 'Remove tag Investor')!.props.onPress();
+    });
+
+    expect(mockRemoveTag.mock.calls).toEqual([['p1', 'Investor']]);
+  });
+
+  // A11y: this repo has no jest-axe (react-test-renderer produces no DOM), so the
+  // accessibility contract is asserted structurally — every interactive tag control
+  // exposes a button role + a descriptive label, and the composer input is labelled.
+  it('should expose accessible labels + roles on every tag control', () => {
+    mockTags = [{ tag: 'Product Manager', source: 'linkedin' }];
+
+    const tree = render();
+
+    const input = tagInput(tree);
+    const addBtn = pressLabel(tree, 'Add tag');
+    const removeBtn = pressLabel(tree, 'Remove tag Product Manager');
+
+    expect(input.props.accessibilityLabel).toBe('Add a tag');
+    expect(addBtn?.props.accessibilityRole).toBe('button');
+    expect(removeBtn?.props.accessibilityRole).toBe('button');
+    expect(removeBtn?.props.accessibilityLabel).toBe('Remove tag Product Manager');
   });
 });

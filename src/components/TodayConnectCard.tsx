@@ -34,6 +34,17 @@ import { deriveNote } from '@/lib/rhythm';
 export const CELEBRATE_HOLD_MS = 1000;
 export const CELEBRATE_FADE_MS = 320;
 
+/**
+ * Uniform Today-card height (mobile + desktop). The connect deck shows one card
+ * at a time (native swipe pager / desktop Prev-Next carousel), so a content-sized
+ * card made the box grow and shrink as you moved between people. A single fixed
+ * height keeps every card identical: the reach-out actions are pinned to the
+ * bottom and always fully visible, while the detail region above clips any
+ * overflow (see `body` / `overflow: hidden`). Sized to fit the fullest common
+ * card — a two-line name plus a phone + email — with headroom.
+ */
+export const TODAY_CARD_HEIGHT = 460;
+
 type Props = {
   person: Person;
   /** Fires only when a reach-out actually launches, so the deck can retire the card. */
@@ -136,64 +147,70 @@ export const TodayConnectCard = memo(function TodayConnectCard({
             <Pill label="🎂 Birthday today" tone="accent" />
           </View>
         ) : null}
-        <View style={styles.top}>
-          <Pressable
-            style={styles.identity}
-            onPress={() => router.push(`/person/${person.id}`)}
-            accessibilityRole="button">
-            <Avatar
-              id={person.id}
-              initials={person.initials}
-              photoUri={person.photoUri}
-              size={72}
-            />
-            <Title style={styles.name} numberOfLines={2}>
-              {displayName(person.name)}
-            </Title>
-          </Pressable>
-          {/* Separate tap target: opens the circle picker instead of navigating. */}
-          <Animated.View style={circleWiggle}>
+        {/* Detail region: everything above the reach-out actions. Flexes to fill
+            the fixed-height card and CLIPS any overflow (a very long name/note or
+            a phone + email that would otherwise push the card taller), so every
+            card stays the same height while the actions below stay fully visible. */}
+        <View style={styles.body}>
+          <View style={styles.top}>
             <Pressable
-              onPress={() => setPickerVisible(true)}
-              style={[styles.circlePill, { backgroundColor: circle.tint }]}
-              accessibilityRole="button"
-              accessibilityLabel={`Circle: ${circle.label}. Tap to change.`}>
-              <View style={[styles.circleDot, { backgroundColor: circle.color }]} />
-              <Body style={[styles.circleLabel, { color: circle.color }]}>{circle.label}</Body>
+              style={styles.identity}
+              onPress={() => router.push(`/person/${person.id}`)}
+              accessibilityRole="button">
+              <Avatar
+                id={person.id}
+                initials={person.initials}
+                photoUri={person.photoUri}
+                size={72}
+              />
+              <Title style={styles.name} numberOfLines={2}>
+                {displayName(person.name)}
+              </Title>
             </Pressable>
-          </Animated.View>
-        </View>
-
-        <Muted style={styles.note}>
-          {note ? `${note.note} · ` : ''}
-          {person.hasRealContact
-            ? `Last contact ${relativeDayLabel(person.lastContactAt)}`
-            : `Added ${relativeDayLabel(person.lastContactAt)}`}
-        </Muted>
-        <RhythmBar progress={person.rhythmProgress} color={circle.color} />
-
-        {person.phone || person.email ? (
-          <View style={styles.contact}>
-            {person.phone ? (
-              <View style={styles.contactRow}>
-                <Muted style={styles.contactLabel}>Phone</Muted>
-                <Body selectable style={styles.contactValue} numberOfLines={1}>
-                  {formatPhonePretty(person.phone)}
-                </Body>
-              </View>
-            ) : null}
-            {person.email ? (
-              <View style={[styles.contactRow, !!person.phone && styles.contactDivider]}>
-                <Muted style={styles.contactLabel}>Email</Muted>
-                <Body selectable style={styles.contactValue} numberOfLines={1}>
-                  {person.email}
-                </Body>
-              </View>
-            ) : null}
+            {/* Separate tap target: opens the circle picker instead of navigating. */}
+            <Animated.View style={circleWiggle}>
+              <Pressable
+                onPress={() => setPickerVisible(true)}
+                style={[styles.circlePill, { backgroundColor: circle.tint }]}
+                accessibilityRole="button"
+                accessibilityLabel={`Circle: ${circle.label}. Tap to change.`}>
+                <View style={[styles.circleDot, { backgroundColor: circle.color }]} />
+                <Body style={[styles.circleLabel, { color: circle.color }]}>{circle.label}</Body>
+              </Pressable>
+            </Animated.View>
           </View>
-        ) : (
-          <Muted style={styles.noContact}>{person.channelLabel}</Muted>
-        )}
+
+          <Muted style={styles.note} numberOfLines={2}>
+            {note ? `${note.note} · ` : ''}
+            {person.hasRealContact
+              ? `Last contact ${relativeDayLabel(person.lastContactAt)}`
+              : `Added ${relativeDayLabel(person.lastContactAt)}`}
+          </Muted>
+          <RhythmBar progress={person.rhythmProgress} color={circle.color} />
+
+          {person.phone || person.email ? (
+            <View style={styles.contact}>
+              {person.phone ? (
+                <View style={styles.contactRow}>
+                  <Muted style={styles.contactLabel}>Phone</Muted>
+                  <Body selectable style={styles.contactValue} numberOfLines={1}>
+                    {formatPhonePretty(person.phone)}
+                  </Body>
+                </View>
+              ) : null}
+              {person.email ? (
+                <View style={[styles.contactRow, !!person.phone && styles.contactDivider]}>
+                  <Muted style={styles.contactLabel}>Email</Muted>
+                  <Body selectable style={styles.contactValue} numberOfLines={1}>
+                    {person.email}
+                  </Body>
+                </View>
+              ) : null}
+            </View>
+          ) : (
+            <Muted style={styles.noContact}>{person.channelLabel}</Muted>
+          )}
+        </View>
 
         {/* Once reached out, swap the actions for a rewarding confirmation so the
             tap reads as "done" while the card holds, then fades (above). */}
@@ -273,9 +290,22 @@ export const TodayConnectCard = memo(function TodayConnectCard({
 const makeStyles = (c: Palette) =>
   StyleSheet.create({
     card: {
+      // Fixed, uniform height across mobile + desktop so cards never grow or
+      // shrink with content; the body below clips overflow, the actions are
+      // pinned to the bottom (see TODAY_CARD_HEIGHT).
+      height: TODAY_CARD_HEIGHT,
+      overflow: 'hidden',
       gap: 14,
       paddingVertical: Spacing.xl,
       paddingHorizontal: Spacing.xl,
+    },
+    // Detail region above the actions: takes the remaining card height and clips
+    // any overflowing content so the card stays a fixed height and the actions
+    // below never get pushed out of view.
+    body: {
+      flex: 1,
+      gap: 14,
+      overflow: 'hidden',
     },
     // Light-only lift so the connect card separates from the Today background;
     // shared with every other tab surface. Dark mode is left flat/untouched.

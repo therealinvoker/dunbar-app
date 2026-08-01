@@ -35,6 +35,7 @@ import type {
   CircleRow,
   ContactPointRow,
   PersonRow,
+  PersonTagRow,
   RelationshipRow,
   SettingRow,
   SuppressedIdentityRow,
@@ -69,6 +70,14 @@ export type DbSnapshot = {
    * local snapshot.
    */
   relationships?: RelationshipRow[];
+  /**
+   * Free-form person tags (skills/experience/job title/company/interests). OPTIONAL for
+   * the SAME reason as {@link contactPoints} / {@link relationships}: a snapshot from a peer
+   * that predates this table (missing field) parses cleanly to an absent list rather than
+   * crashing the merge — the union then just carries this device's own tags. Present on
+   * every current local snapshot.
+   */
+  personTags?: PersonTagRow[];
 };
 
 /** Which device a value/choice came from. */
@@ -317,6 +326,8 @@ function mergeGroupFields(
     out.email = mergeScalar(out, row, 'email');
     out.phone = mergeScalar(out, row, 'phone');
     out.mailingAddress = mergeScalar(out, row, 'mailingAddress');
+    // LinkedIn URL: same fill-empty / fresher-wins rule as email/phone/address (never clobbers a set value).
+    out.linkedinUrl = mergeScalar(out, row, 'linkedinUrl');
 
     // Birthday: prefer whichever side actually has month+day; if both differ, keep the fresher.
     const outHasBday = out.birthdayMonth != null && out.birthdayDay != null;
@@ -363,7 +374,7 @@ function mergeGroupFields(
 function mergeScalar(
   out: PersonRow,
   row: PersonRow,
-  field: 'photoUri' | 'photoThumb' | 'email' | 'phone' | 'mailingAddress',
+  field: 'photoUri' | 'photoThumb' | 'email' | 'phone' | 'mailingAddress' | 'linkedinUrl',
 ): string | null {
   const a = out[field];
   const b = row[field];
@@ -690,6 +701,37 @@ function mergeRelationships(
   return [...byKey.values()];
 }
 
+/**
+ * Union free-form person tags across both devices, deduped by (survivor person,
+ * normalized key). Each tag is re-pointed to its person's survivor id (via `idRemap`)
+ * so a merged-away duplicate's tags follow the survivor, exactly like
+ * {@link mergeContactPoints} / {@link mergeRelationships}. On a (person, normalizedKey)
+ * collision the winner is DETERMINISTIC — the lexicographically smaller id — so both
+ * devices compute the identical set and converge, and a re-sync is idempotent. A peer
+ * predating the table contributes an empty list, so the union simply preserves this
+ * device's tags (never a crash).
+ */
+function mergePersonTags(
+  local: PersonTagRow[] | undefined,
+  remote: PersonTagRow[] | undefined,
+  idRemap: Map<string, string>,
+): PersonTagRow[] {
+  const byKey = new Map<string, PersonTagRow>();
+  for (const pt of [...(local ?? []), ...(remote ?? [])]) {
+    const personId = idRemap.get(pt.personId) ?? pt.personId;
+    const row: PersonTagRow = { ...pt, personId };
+    const key = `${personId}\u0000${row.normalizedKey}`;
+    const existing = byKey.get(key);
+    if (!existing) {
+      byKey.set(key, row);
+      continue;
+    }
+    // Deterministic winner: the lexicographically smaller id, so both devices converge.
+    if (row.id < existing.id) byKey.set(key, row);
+  }
+  return [...byKey.values()];
+}
+
 /** Union rows keyed by a string column, preferring the LOCAL side on a key collision. */
 function unionByKey<T>(local: T[], remote: T[], keyOf: (t: T) => string): T[] {
   const byKey = new Map<string, T>();
@@ -930,6 +972,7 @@ export function mergeDatabases(
     settings: unionByKey(local.settings, remote.settings, (s) => s.key),
     contactPoints: mergeContactPoints(local.contactPoints, remote.contactPoints, idRemap),
     relationships: mergeRelationships(local.relationships, remote.relationships, idRemap),
+    personTags: mergePersonTags(local.personTags, remote.personTags, idRemap),
   };
 
   return {

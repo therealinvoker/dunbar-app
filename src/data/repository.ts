@@ -69,14 +69,18 @@ import {
   shouldRunCircleRescue,
 } from '@/lib/circle-sort';
 import { DEVICE_SYNC_SOURCE } from '@/lib/import-history';
-import { isRecentlyUpdated, selectNewAndUpdatedMembers } from '@/lib/new-and-updated';
+import { normalizeLinkedinUrl } from '@/lib/linkedin';
+import { isRecentlyUpdatedForBadge, selectNewAndUpdatedMembers } from '@/lib/new-and-updated';
 import { selectAgedOutNewPeople } from '@/lib/new-circle-ageout';
 import type { InteractionPerson, InteractionRow } from '@/lib/top-interactions';
 import type { MeetupTouchpoint } from '@/lib/where-timeline';
 import type {
   ContactPointRow,
+  GroupCircleMemberRow,
+  GroupCircleRow,
   ImportEventRow,
   PersonRow,
+  PersonTagRow,
   PlaceCoordRow,
   RelationshipInsert,
   RelationshipRow,
@@ -309,6 +313,7 @@ export function rowToPerson(
         ? row.preferredTextChannel
         : undefined,
     mailingAddress: row.mailingAddress ?? undefined,
+    linkedinUrl: row.linkedinUrl ?? undefined,
     birthday:
       row.birthdayMonth != null && row.birthdayDay != null
         ? { month: row.birthdayMonth, day: row.birthdayDay, year: row.birthdayYear ?? null }
@@ -324,10 +329,11 @@ export function rowToPerson(
     // caller gets it for free.
     hasSocial: isSocialSource(row.source),
     hidden: row.hidden === 1,
-    // Recency flag derived at query time (mirrors how lastContactDays etc. are
-    // computed) so the "New and Updated" view can surface a recently-updated
-    // contact WITHOUT the render doing an impure time read.
-    recentlyUpdated: isRecentlyUpdated(row.infoUpdatedAt, now),
+    // Card "Updated" badge: derived at query time (like lastContactDays) so the
+    // render never does an impure time read. Uses the SHORT ~1-hour badge window
+    // (not the multi-day New & Updated intake window) so the badge means "just
+    // updated" and clears within the hour.
+    recentlyUpdated: isRecentlyUpdatedForBadge(row.infoUpdatedAt, now),
   };
   // Attach the stagger phase for the nudge selectors without widening the public
   // Person type (display fields stay the real "days ago").
@@ -923,6 +929,23 @@ export async function setMailingAddress(id: string, value: string): Promise<void
   const trimmed = value.trim();
   db.update(schema.people)
     .set({ mailingAddress: trimmed || null })
+    .where(eq(schema.people.id, id))
+    .run();
+  bumpVersion();
+}
+
+/**
+ * Save (or clear) a person's normalized LinkedIn profile URL. The value is normalized through
+ * `normalizeLinkedinUrl` so the stored key is canonical regardless of caller; an empty/whitespace
+ * value clears it (stored as NULL). The fill-empty-only gate lives in the desktop write bridge
+ * (`updateFriend`), so this is a plain setter (like `setMailingAddress`) that also honours an
+ * `overwrite` write. LinkedIn URL doesn't affect scoring, so it only writes the column + bumps.
+ */
+export async function setLinkedinUrl(id: string, value: string): Promise<void> {
+  if (!db) return;
+  const normalized = normalizeLinkedinUrl(value);
+  db.update(schema.people)
+    .set({ linkedinUrl: normalized || null })
     .where(eq(schema.people.id, id))
     .run();
   bumpVersion();
@@ -1877,6 +1900,338 @@ export async function deleteRelationship(id: string): Promise<void> {
       .run();
   }
   bumpVersion();
+}
+
+// ── tags ──────────────────────────────────────────────────────────────────────────────────────
+
+/** A person's tag as returned by {@link getTags}: the display text plus its provenance. */
+export type PersonTag = {
+  /** the tag text, as entered/imported (display form) */
+  tag: string;
+  /** 'linkedin' for the import, null for a manual add */
+  source: string | null;
+};
+
+/**
+ * Lowercased/trimmed, whitespace-collapsed tag — the stable dedupe + sync-union key.
+ * Case-insensitive so "Product Manager" and "product manager" are the SAME tag. Mirrors
+ * {@link normalizeRelationshipName}. Returns '' for a blank/nullish tag (callers skip those).
+ */
+export function normalizeTagKey(tag: string): string {
+  return tag.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+/**
+ * Deterministic `person_tags.id` so the SAME (person, tag) added on two devices — or
+ * re-imported from LinkedIn — computes the IDENTICAL id: the device-sync union then
+ * dedupes cleanly and a re-add/re-import is idempotent. Mirrors {@link relationshipId}.
+ */
+export function personTagId(personId: string, normalizedKey: string): string {
+  return `pt_${personId}_${normalizedKey}`;
+}
+
+/**
+ * A person's tags, oldest first. Returns the display `tag` plus its `source` so the
+ * profile can render chips and future features can tell an imported (`linkedin`) tag
+ * from a manual one. Returns [] on a null DB / unknown person.
+ */
+export async function getTags(personId: string): Promise<PersonTag[]> {
+  if (!db) return [];
+  return db
+    .select({ tag: schema.personTags.tag, source: schema.personTags.source })
+    .from(schema.personTags)
+    .where(eq(schema.personTags.personId, personId))
+    .orderBy(schema.personTags.createdAt)
+    .all();
+}
+
+/** Summary of a person's LinkedIn message touchpoints — backs the Conversations LinkedIn row. */
+export type LinkedinSummary = { messageCount: number; lastAt: number | null };
+
+/**
+ * Count a person's LinkedIn message touchpoints and find the most-recent one. A LinkedIn touchpoint is
+ * the deterministic row the desktop importer writes (`channel:'linkedin'`, `source:'linkedin-import'`);
+ * we match either marker so a build/type drift on one column still resolves. Tombstoned (demoted) rows
+ * are excluded. Returns `{ messageCount: 0, lastAt: null }` on a null DB / no LinkedIn touchpoints.
+ */
+export async function getLinkedinSummary(personId: string): Promise<LinkedinSummary> {
+  if (!db) return { messageCount: 0, lastAt: null };
+  const rows = db
+    .select({
+      occurredAt: schema.touchpoints.occurredAt,
+      channel: schema.touchpoints.channel,
+      source: schema.touchpoints.source,
+    })
+    .from(schema.touchpoints)
+    .where(and(eq(schema.touchpoints.personId, personId), isNull(schema.touchpoints.demotedAt)))
+    .all();
+  let messageCount = 0;
+  let lastAt: number | null = null;
+  for (const r of rows) {
+    const isLinkedin = String(r.channel) === 'linkedin' || String(r.source) === 'linkedin-import';
+    if (!isLinkedin) continue;
+    messageCount += 1;
+    if (r.occurredAt != null && (lastAt === null || r.occurredAt > lastAt)) lastAt = r.occurredAt;
+  }
+  return { messageCount, lastAt };
+}
+
+/**
+ * Add one or more free-form tags to a person, UNION + dedupe (case-insensitive): a tag
+ * whose normalized key is already present is NEVER duplicated (deterministic
+ * {@link personTagId} + `onConflictDoNothing`). Blank tags are skipped, and an empty /
+ * all-blank list is a no-op (no write, no version bump). Duplicates WITHIN the same call
+ * collapse too. `source` records provenance ('linkedin' for the import, undefined/null for a
+ * manual add). Returns the rows that were newly added (skipped duplicates are omitted).
+ * No-op (returns []) on a null DB.
+ */
+export async function addTags(
+  personId: string,
+  tags: string[],
+  source?: string | null,
+): Promise<PersonTag[]> {
+  if (!db) return [];
+  const src = source?.trim() ? source.trim() : null;
+  const now = Date.now();
+  const added: PersonTag[] = [];
+  const seen = new Set<string>();
+  for (const raw of tags ?? []) {
+    const tag = typeof raw === 'string' ? raw.trim() : '';
+    if (!tag) continue;
+    const normalizedKey = normalizeTagKey(tag);
+    if (!normalizedKey || seen.has(normalizedKey)) continue;
+    seen.add(normalizedKey);
+    const id = personTagId(personId, normalizedKey);
+    const result = db
+      .insert(schema.personTags)
+      .values({ id, personId, tag, normalizedKey, source: src, createdAt: now })
+      .onConflictDoNothing()
+      .run();
+    // `changes === 0` means the deterministic id already existed → skipped as a duplicate.
+    if (result.changes > 0) added.push({ tag, source: src });
+  }
+  if (added.length > 0) bumpVersion();
+  return added;
+}
+
+/**
+ * Remove a single tag from a person, matched case-insensitively by its normalized key via
+ * the deterministic {@link personTagId}. No-op on a null DB, a blank tag, or a tag the
+ * person doesn't have. Bumps the reactive store only when a row was actually deleted.
+ */
+export async function removeTag(personId: string, tag: string): Promise<void> {
+  if (!db) return;
+  const normalizedKey = normalizeTagKey(tag ?? '');
+  if (!normalizedKey) return;
+  const id = personTagId(personId, normalizedKey);
+  const result = db.delete(schema.personTags).where(eq(schema.personTags.id, id)).run();
+  if (result.changes > 0) bumpVersion();
+}
+
+/**
+ * Provenance label for a "lives in <place>" tag. Location grouping is
+ * NON-DESTRUCTIVE: it never touches a person's closeness circle — it just stamps
+ * them with a `source:'location'` tag whose display value is the place, so the
+ * desktop Where "Friends here" rail can gather everyone who lives somewhere
+ * without moving anyone between rings.
+ */
+export const LOCATION_TAG_SOURCE = 'location';
+
+/**
+ * Every `source:'location'` person tag in ONE query — `{ personId, value }` where
+ * `value` is the display place text. The desktop "Friends here" rail matches these
+ * against the focused place, so this deliberately avoids a per-person `getTags`
+ * loop (there are thousands of people). Returns [] on a null DB.
+ */
+export async function listLocationTags(): Promise<{ personId: string; value: string }[]> {
+  if (!db) return [];
+  return db
+    .select({ personId: schema.personTags.personId, value: schema.personTags.tag })
+    .from(schema.personTags)
+    .where(eq(schema.personTags.source, LOCATION_TAG_SOURCE))
+    .all();
+}
+
+/**
+ * Stamp a `source:'location'` tag (value = `place`) onto MANY people at once — the
+ * "Group all as <place>" action. NON-DESTRUCTIVE: it only inserts tag rows, never
+ * calls `setCircle` or moves anyone between closeness rings. Idempotent and
+ * sync-safe: it reuses the SAME deterministic {@link personTagId} + normalized key
+ * as {@link addTags} (`onConflictDoNothing`), so re-applying the same place to
+ * someone who already has it is a no-op and a device-sync union dedupes cleanly.
+ * Every insert runs inside a single {@link runBatched}, so the whole group is ONE
+ * reactive bump rather than one per person. Returns the personIds that NEWLY got
+ * the tag (skipping duplicates) so the caller can offer a precise Undo. No-op
+ * (returns []) on a null DB or a blank place.
+ */
+export async function addLocationTagToPeople(
+  personIds: readonly string[],
+  place: string,
+): Promise<string[]> {
+  if (!db) return [];
+  const tag = place.trim();
+  if (!tag) return [];
+  const normalizedKey = normalizeTagKey(tag);
+  if (!normalizedKey) return [];
+  const now = Date.now();
+  const changed: string[] = [];
+  const seen = new Set<string>();
+  runBatched(() => {
+    for (const personId of personIds) {
+      if (seen.has(personId)) continue;
+      seen.add(personId);
+      const id = personTagId(personId, normalizedKey);
+      const result = db!
+        .insert(schema.personTags)
+        .values({ id, personId, tag, normalizedKey, source: LOCATION_TAG_SOURCE, createdAt: now })
+        .onConflictDoNothing()
+        .run();
+      // `changes === 0` ⇒ the deterministic id already existed → already grouped.
+      if (result.changes > 0) {
+        changed.push(personId);
+        bumpVersion(); // coalesced by runBatched into one emit.
+      }
+    }
+  });
+  return changed;
+}
+
+/**
+ * Reverse {@link addLocationTagToPeople} for a specific set of people — the Undo
+ * behind the "Group all as <place>" toast. Removes ONLY the `place` tag from the
+ * given personIds (matched case-insensitively by the deterministic id), so a
+ * person's pre-existing location tags are untouched. One coalesced bump; no-op on
+ * a null DB or blank place.
+ */
+export async function removeLocationTagFromPeople(
+  personIds: readonly string[],
+  place: string,
+): Promise<void> {
+  if (!db) return;
+  const normalizedKey = normalizeTagKey(place ?? '');
+  if (!normalizedKey) return;
+  runBatched(() => {
+    for (const personId of personIds) {
+      const id = personTagId(personId, normalizedKey);
+      const result = db!.delete(schema.personTags).where(eq(schema.personTags.id, id)).run();
+      if (result.changes > 0) bumpVersion();
+    }
+  });
+}
+
+// ─── Group circles (local-only, multi-membership) ──────────────────────────────
+//
+// A group circle is a named, durable, DEVICE-LOCAL grouping (e.g. "Vancouver")
+// that friends JOIN in addition to their closeness ring — see the `groupCircles`
+// / `groupCircleMembers` schema docs. Nothing here ever reads or writes
+// `people.circle`, so membership coexists with the closeness rings and a removal
+// only leaves the group. The `source:'location'` tag (rail matching) is written
+// separately by {@link addLocationTagToPeople}; these two artifacts are
+// independent.
+
+/**
+ * Deterministic {@link groupCircles} id from a normalized name so "Group all as
+ * Vancouver" is create-or-find (re-running resolves the SAME group row). Mirrors
+ * {@link personTagId}'s deterministic-id convention.
+ */
+export function groupCircleId(normalizedKey: string): string {
+  return `gc_${normalizedKey}`;
+}
+
+/**
+ * Deterministic {@link groupCircleMembers} id — `<groupId>:<personId>` — so a
+ * re-add is idempotent (`onConflictDoNothing`) and a remove is one exact delete.
+ */
+export function groupMemberId(groupId: string, personId: string): string {
+  return `${groupId}:${personId}`;
+}
+
+/** Every group circle, oldest first. Returns [] on a null DB. */
+export async function listGroupCircles(): Promise<GroupCircleRow[]> {
+  if (!db) return [];
+  return db.select().from(schema.groupCircles).orderBy(schema.groupCircles.createdAt).all();
+}
+
+/** Every group-circle membership row (all groups). Returns [] on a null DB. */
+export async function listGroupCircleMembers(): Promise<GroupCircleMemberRow[]> {
+  if (!db) return [];
+  return db.select().from(schema.groupCircleMembers).all();
+}
+
+/**
+ * Create-or-find the group circle named `name` (dedupe by normalized key via the
+ * deterministic {@link groupCircleId}), then add every `personId` to it as a
+ * membership that does NOT touch their closeness ring. Idempotent + safe to run
+ * repeatedly: people already in the group are skipped (`onConflictDoNothing`), so
+ * re-running as more friends are enriched only adds the new ones. All writes run
+ * in ONE {@link runBatched} (a single reactive bump). Returns the resolved group
+ * plus the personIds NEWLY added (skipping those already in it). No-op (returns
+ * null) on a null DB or a blank name.
+ */
+export async function groupPeopleAs(
+  name: string,
+  personIds: readonly string[],
+): Promise<{ group: GroupCircleRow; added: string[] } | null> {
+  if (!db) return null;
+  const displayName = name.trim();
+  if (!displayName) return null;
+  const normalizedKey = normalizeTagKey(displayName);
+  if (!normalizedKey) return null;
+  const id = groupCircleId(normalizedKey);
+  const now = Date.now();
+  const added: string[] = [];
+  const seen = new Set<string>();
+  const group = runBatched<GroupCircleRow>(() => {
+    db!
+      .insert(schema.groupCircles)
+      .values({ id, name: displayName, normalizedKey, createdAt: now, updatedAt: now })
+      .onConflictDoNothing()
+      .run();
+    for (const personId of personIds) {
+      if (!personId || seen.has(personId)) continue;
+      seen.add(personId);
+      const memberId = groupMemberId(id, personId);
+      const result = db!
+        .insert(schema.groupCircleMembers)
+        .values({ id: memberId, groupId: id, personId, createdAt: now })
+        .onConflictDoNothing()
+        .run();
+      if (result.changes > 0) {
+        added.push(personId);
+        bumpVersion(); // coalesced by runBatched into one emit.
+      }
+    }
+    // Reflect the latest membership change on the group row (touch even on a
+    // create-or-find so a re-group re-stamps recency); bump once for the group row.
+    db!
+      .update(schema.groupCircles)
+      .set({ updatedAt: now })
+      .where(eq(schema.groupCircles.id, id))
+      .run();
+    bumpVersion();
+    return db!.select().from(schema.groupCircles).where(eq(schema.groupCircles.id, id)).get()!;
+  });
+  return { group, added };
+}
+
+/**
+ * Remove ONE person from a group circle — the "drag a member out of the group
+ * column" action. Deletes only the membership row (matched by the deterministic
+ * {@link groupMemberId}); it NEVER touches `people.circle`, so the person keeps
+ * their closeness ring and simply leaves the group. Bumps only when a row was
+ * actually deleted. No-op on a null DB.
+ */
+export async function removePersonFromGroupCircle(
+  groupId: string,
+  personId: string,
+): Promise<void> {
+  if (!db) return;
+  const memberId = groupMemberId(groupId, personId);
+  const result = db
+    .delete(schema.groupCircleMembers)
+    .where(eq(schema.groupCircleMembers.id, memberId))
+    .run();
+  if (result.changes > 0) bumpVersion();
 }
 
 /**
@@ -4939,6 +5294,11 @@ export async function mergePeople(ids: string[]): Promise<string | undefined> {
  *                    overwrites) so undo can restore them verbatim.
  *  - `touchpoints` — each touchpoint in the cluster paired with its ORIGINAL
  *                    `personId`, so undo can re-point the ones the merge moved.
+ *  - `contactPoints` — the FULL `contact_points` snapshot for every id in the
+ *                    cluster. The merge unions absorbed phones/emails onto the
+ *                    survivor (new rows) and deletes the absorbed rows, so undo
+ *                    wipes the cluster's points and re-lays this snapshot to
+ *                    restore each contact's original handles byte-for-byte.
  *  - `addedSuppressionKeys` — only the `suppressed_identities` keys THIS merge
  *                    inserted (keys present after minus keys present before), so
  *                    undo deletes exactly those and never a pre-existing key.
@@ -4947,6 +5307,14 @@ export type MergeUndo = {
   survivorId: string;
   peopleRows: PersonRow[];
   touchpoints: { id: string; personId: string }[];
+  contactPoints: ContactPointRow[];
+  /**
+   * The FULL `person_tags` snapshot for every id in the cluster. Exactly like
+   * {@link contactPoints}: the merge unions absorbed tags onto the survivor (new rows)
+   * and deletes the absorbed rows, so undo wipes the cluster's tags and re-lays this
+   * snapshot to restore each contact's original tags byte-for-byte.
+   */
+  personTags: PersonTagRow[];
   addedSuppressionKeys: string[];
 };
 
@@ -4986,6 +5354,24 @@ export async function mergePeopleWithUndo(
     .all()
     .map((t) => ({ id: t.id, personId: t.personId }));
 
+  // Snapshot every contact point in the cluster BEFORE merging (one `IN (...)`
+  // query) — the merge unions absorbed phones/emails onto the survivor and
+  // deletes the absorbed rows, so this is the undo baseline for `contact_points`.
+  const contactPoints = database
+    .select()
+    .from(schema.contactPoints)
+    .where(inArray(schema.contactPoints.personId, uniqueIds))
+    .all();
+
+  // Snapshot every tag in the cluster BEFORE merging (one `IN (...)` query) — the
+  // merge unions absorbed tags onto the survivor and deletes the absorbed rows, so
+  // this is the undo baseline for `person_tags`.
+  const personTags = database
+    .select()
+    .from(schema.personTags)
+    .where(inArray(schema.personTags.personId, uniqueIds))
+    .all();
+
   // Hand the tx a COPY of the fetched rows so it can mutate the survivor in place
   // without corrupting our pristine undo snapshot, and coalesce the merge's
   // per-row change events + explicit bump into a single version bump.
@@ -5002,6 +5388,8 @@ export async function mergePeopleWithUndo(
       survivorId: result.survivorId,
       peopleRows,
       touchpoints,
+      contactPoints,
+      personTags,
       // Exactly the suppression keys THIS merge inserted (from the tx), so undo
       // removes only those and never a pre-existing key.
       addedSuppressionKeys: result.insertedKeys,
@@ -5044,6 +5432,26 @@ export async function undoMerge(undo: MergeUndo): Promise<void> {
           .set({ personId: t.personId })
           .where(eq(schema.touchpoints.id, t.id))
           .run();
+      }
+
+      // Restore contact_points: wipe every point currently keyed to a cluster
+      // person (the survivor's originals PLUS the extras the merge unioned in;
+      // the absorbed rows were already deleted by the merge), then re-lay the
+      // pre-merge snapshot so every contact's handles come back exactly as they
+      // were and each absorbed contact reclaims its own emails/phones.
+      const clusterIds = undo.peopleRows.map((row) => row.id);
+      database.delete(schema.contactPoints).where(inArray(schema.contactPoints.personId, clusterIds)).run();
+      for (const cp of undo.contactPoints) {
+        database.insert(schema.contactPoints).values(cp).run();
+      }
+
+      // Restore person_tags the same way: wipe every tag currently keyed to a
+      // cluster person (the survivor's originals PLUS the tags the merge unioned in;
+      // the absorbed rows were already deleted by the merge), then re-lay the
+      // pre-merge snapshot so each contact reclaims its own tags exactly.
+      database.delete(schema.personTags).where(inArray(schema.personTags.personId, clusterIds)).run();
+      for (const pt of undo.personTags) {
+        database.insert(schema.personTags).values(pt).run();
       }
 
       for (const key of undo.addedSuppressionKeys) {
@@ -5116,6 +5524,137 @@ export async function mergeAllSuggestedCandidates(): Promise<number> {
 type MergeTxResult = { survivorId: string; insertedKeys: string[] };
 
 /**
+ * Union every absorbed contact's phones/emails into the survivor as
+ * `contact_points` rows so the merged survivor keeps ALL distinct handles from
+ * BOTH sides — not just the primary that `mergedFields` backfills. Deduped by
+ * the SAME normalized keys `getContactPoints` reads (`contactPointKey`): emails
+ * case-insensitively, phones by last-10 digits. Each merged-in handle lands as a
+ * NON-primary point (`is_primary = 0`); the survivor's own primary phone/email on
+ * the person row is untouched, so its display identity is preserved exactly.
+ * Finally the absorbed rows' own `contact_points` are deleted so nothing orphans
+ * onto a now-deleted person (which would pollute identity resolution / a sync).
+ *
+ * Runs inside the caller's transaction. `canon` must already hold its FINAL
+ * primary phone/email (post-`mergedFields`) so a backfilled primary isn't
+ * re-added as a duplicate extra point.
+ */
+function unionContactPointsTx(
+  database: NonNullable<typeof db>,
+  canon: PersonRow,
+  absorbed: PersonRow[],
+  now: number,
+): void {
+  // Keys the survivor ALREADY owns: its canonical primary phone/email plus any
+  // extra points already on its row. A handle is only added when absent here.
+  const survivorKeys = new Set<string>();
+  const canonEmail = normalizeEmail(canon.email);
+  if (canonEmail) survivorKeys.add(`email:${canonEmail}`);
+  const canonPhone = phoneKey(canon.phone ?? '');
+  if (canonPhone) survivorKeys.add(`phone:${canonPhone}`);
+  const canonPoints = database
+    .select()
+    .from(schema.contactPoints)
+    .where(eq(schema.contactPoints.personId, canon.id))
+    .all();
+  for (const cp of canonPoints) {
+    const k = contactPointKey(cp.kind, cp.value);
+    if (k) survivorKeys.add(k);
+  }
+
+  for (const p of absorbed) {
+    // Every handle the absorbed contact owns: its own primary phone/email (from
+    // the person row) plus each of its extra contact points.
+    const candidates: { kind: 'phone' | 'email'; value: string; label: string | null }[] = [];
+    if (p.email?.trim()) candidates.push({ kind: 'email', value: p.email, label: null });
+    if (p.phone?.trim()) candidates.push({ kind: 'phone', value: p.phone, label: null });
+    const points = database
+      .select()
+      .from(schema.contactPoints)
+      .where(eq(schema.contactPoints.personId, p.id))
+      .all();
+    for (const cp of points) candidates.push({ kind: cp.kind, value: cp.value, label: cp.label ?? null });
+
+    for (const c of candidates) {
+      const key = contactPointKey(c.kind, c.value);
+      if (!key || survivorKeys.has(key)) continue;
+      survivorKeys.add(key);
+      const normalizedKey = key.slice(key.indexOf(':') + 1);
+      database
+        .insert(schema.contactPoints)
+        .values({
+          id: `cp_${canon.id}_${c.kind}_${normalizedKey}`,
+          personId: canon.id,
+          kind: c.kind,
+          value: c.value,
+          normalizedKey,
+          isPrimary: 0,
+          label: c.label,
+          createdAt: now,
+        })
+        .onConflictDoNothing()
+        .run();
+    }
+
+    // Drop the absorbed contact's own points so they can't orphan onto the
+    // now-deleted person row.
+    database.delete(schema.contactPoints).where(eq(schema.contactPoints.personId, p.id)).run();
+  }
+}
+
+/**
+ * Union every absorbed contact's `person_tags` onto the survivor so the merged
+ * survivor keeps ALL distinct tags from BOTH sides. Deduped case-insensitively by
+ * the SAME `normalizeTagKey` the profile/import path uses, and repointed under the
+ * survivor's deterministic {@link personTagId} so a re-merge/re-sync stays
+ * idempotent. Each merged-in tag preserves its original display text + `source`.
+ * Finally the absorbed rows' own tags are deleted so nothing orphans onto a
+ * now-deleted person (mirrors {@link unionContactPointsTx}). Runs inside the
+ * caller's transaction.
+ */
+function unionPersonTagsTx(
+  database: NonNullable<typeof db>,
+  canon: PersonRow,
+  absorbed: PersonRow[],
+  now: number,
+): void {
+  // Normalized keys the survivor ALREADY owns — a tag is only added when absent here.
+  const survivorKeys = new Set<string>(
+    database
+      .select({ normalizedKey: schema.personTags.normalizedKey })
+      .from(schema.personTags)
+      .where(eq(schema.personTags.personId, canon.id))
+      .all()
+      .map((r) => r.normalizedKey),
+  );
+
+  for (const p of absorbed) {
+    const tags = database
+      .select()
+      .from(schema.personTags)
+      .where(eq(schema.personTags.personId, p.id))
+      .all();
+    for (const t of tags) {
+      if (survivorKeys.has(t.normalizedKey)) continue;
+      survivorKeys.add(t.normalizedKey);
+      database
+        .insert(schema.personTags)
+        .values({
+          id: personTagId(canon.id, t.normalizedKey),
+          personId: canon.id,
+          tag: t.tag,
+          normalizedKey: t.normalizedKey,
+          source: t.source,
+          createdAt: now,
+        })
+        .onConflictDoNothing()
+        .run();
+    }
+    // Drop the absorbed contact's own tags so they can't orphan onto the deleted row.
+    database.delete(schema.personTags).where(eq(schema.personTags.personId, p.id)).run();
+  }
+}
+
+/**
  * The transactional core shared by `mergePeople` and `mergeAllDuplicateCandidates`.
  * Merges a chosen set of people into one survivor using the SAME union/fill
  * precedence as the automatic merge (`mergedFields` + `lockedSurvivorCircle`),
@@ -5172,6 +5711,17 @@ function mergePeopleTx(ids: string[], preloadedRows?: PersonRow[]): MergeTxResul
       database.delete(schema.people).where(eq(schema.people.id, p.id)).run();
       Object.assign(canon, merged);
     }
+
+    // Union ALL distinct phones/emails from both sides onto the survivor (deduped
+    // by normalized key) so no absorbed contact method is lost — `mergedFields`
+    // only backfills the single primary column, which is what dropped the extra
+    // emails/phones before this.
+    unionContactPointsTx(database, canon, absorbed, now);
+
+    // Union every distinct tag from both sides onto the survivor (deduped
+    // case-insensitively) and drop the absorbed rows, so a merge never loses tags —
+    // consistent with the contact_points union above.
+    unionPersonTagsTx(database, canon, absorbed, now);
 
     // Remember the absorbed identities so a later background re-import (calendar
     // / contacts / spreadsheet / messages) folds them back out of view

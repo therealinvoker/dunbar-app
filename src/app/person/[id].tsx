@@ -23,6 +23,7 @@ import { Dialog } from '@/components/Dialog';
 import { FamilyMemberPicker, type FamilyMemberChoice } from '@/components/FamilyMemberPicker';
 import { Grabber } from '@/components/Grabber';
 import { InputDialog } from '@/components/InputDialog';
+import { PersonSharedCircles } from '@/components/PersonSharedCircles';
 import { Pill } from '@/components/Pill';
 import { type CircleKey, Fonts, type Palette, Radius, Spacing } from '@/constants/theme';
 import { RelationshipLabelPicker } from '@/components/RelationshipLabelPicker';
@@ -31,10 +32,12 @@ import { SidePanel } from '@/components/SidePanel';
 import { Body, Display, Eyebrow, Muted } from '@/components/Text';
 import {
   addRelationship,
+  addTags,
   addTouchpoint,
   deleteRelationship,
   hideContactWithUndo,
   linkRelationship,
+  removeTag,
   setBirthday,
   setCircle,
   setContactDetail,
@@ -50,9 +53,11 @@ import { useAssistant } from '@/hooks/use-assistant';
 import {
   useContactPoints,
   useInfoRequestsForPerson,
+  useLinkedinSummary,
   usePeople,
   usePersonStatus,
   useRelationships,
+  useTags,
 } from '@/hooks/use-dunbar-data';
 import { useFirstRunWiggle } from '@/hooks/use-first-run-wiggle';
 import { useDisplayName } from '@/hooks/use-name-order';
@@ -139,6 +144,12 @@ export default function PersonDetail() {
   // person (auto-creating the reverse row on their card), change the relationship label, set a
   // birthday, and delete (linked deletes remove the paired reverse too).
   const relationships = useRelationships(id);
+  // Free-form tags (skills/experience/job title/company/interests) — added manually here or
+  // populated by the LinkedIn desktop import. Rendered as removable chips + an add affordance.
+  const tags = useTags(id);
+  // LinkedIn surface: profile URL (from the person row) + a message-touchpoint summary, feeding the
+  // Conversations LinkedIn row. Reactive to LinkedIn-import writes/syncs.
+  const linkedinSummary = useLinkedinSummary(id);
   // The full people list backs the "link an existing person" search in the add flow.
   const people = usePeople();
   const { reachOut, reachOutCompose, dialog, textChannel, changeTextChannel } = useReachOut(
@@ -179,6 +190,7 @@ export default function PersonDetail() {
   const [photoOverride, setPhotoOverride] = useState<string | undefined>(undefined);
   const [changingPhoto, setChangingPhoto] = useState(false);
   const [noteDraft, setNoteDraft] = useState('');
+  const [tagDraft, setTagDraft] = useState('');
   const [nameDraft, setNameDraft] = useState('');
   const [phoneDraft, setPhoneDraft] = useState('');
   const [emailDraft, setEmailDraft] = useState('');
@@ -276,6 +288,18 @@ export default function PersonDetail() {
     setEditingNote(false);
   };
   const cancelNote = () => setEditingNote(false);
+
+  // Add the tag currently in the draft input: union it onto the person (dedupe is
+  // case-insensitive in the repository) and clear the field. The reactive `useTags`
+  // reflects the write immediately once the repository bumps the store; a blank draft
+  // is a no-op. Manual adds carry NO source (null) — distinct from a 'linkedin' import.
+  const addTagFromDraft = () => {
+    const tag = tagDraft.trim();
+    if (!tag) return;
+    setTagDraft('');
+    void addTags(person.id, [tag]);
+  };
+  const removeTagChip = (tag: string) => void removeTag(person.id, tag);
 
   const startEditName = () => {
     setNameDraft(person.name);
@@ -591,12 +615,11 @@ export default function PersonDetail() {
             <Body style={styles.contactPlaceholder}>Add birthday</Body>
           )}
         </Pressable>
-        {/* Notes sits directly under Birthday and reuses the same expand-on-tap
-            row pattern: the row toggles an open state (like Birthday's dialog
-            toggle) that reveals the editor inline. Collapsed by default; no
-            divider line under this row. */}
+        {/* Notes sits under Birthday and reuses the expand-on-tap row pattern: the row toggles
+            an open state that reveals the editor inline. Collapsed by default. Family rows
+            follow directly below (same card, no separate section header). */}
         <Pressable
-          style={styles.contactRow}
+          style={[styles.contactRow, styles.contactDivider]}
           onPress={() => (editingNote ? cancelNote() : startEditNote())}
           accessibilityRole="button"
           accessibilityLabel={person.contactNote ? 'Edit note' : 'Add note'}>
@@ -632,87 +655,6 @@ export default function PersonDetail() {
             </View>
           </View>
         ) : null}
-      </Card>
-
-      {pendingRequests.length > 0 ? (
-        <View style={styles.pendingRow}>
-          <View style={styles.pendingDot} />
-          <Muted style={styles.pendingText}>
-            {`Waiting on ${pendingRequests[0].fields
-              .map((f) => FIELD_CHIP_LABELS[f].toLowerCase())
-              .join(', ')} — request sent`}
-          </Muted>
-        </View>
-      ) : null}
-
-      <Pressable
-        onPress={() => startAssistant({ personId: person.id })}
-        accessibilityRole="button"
-        accessibilityLabel={`Request updated information from ${displayName(person.name)}`}
-        style={styles.requestInfoBtn}>
-        <Body style={styles.requestInfoText}>Request updated information</Body>
-      </Pressable>
-
-      {/* Combined Messages + WhatsApp conversation (desktop web only; renders nothing without the
-          host bridge). When opened from a message-search hit it zeroes in on the clicked thread +
-          message; otherwise it shows the recent conversation. */}
-      <ConversationSection
-        personId={person.id}
-        personName={displayName(person.name)}
-        handle={person.phone ?? person.email ?? undefined}
-        focus={conversationFocus}
-      />
-
-      <View style={styles.actions}>
-        <View style={styles.textAction}>
-          <Button
-            label="Text"
-            variant="outline"
-            style={styles.textActionBtn}
-            onPress={() => reachOut('text')}
-            onLongPress={() => reachOutCompose('text')}
-          />
-          {textChannel ? (
-            <Pressable
-              onPress={changeTextChannel}
-              hitSlop={6}
-              accessibilityRole="button"
-              accessibilityLabel={`Texting via ${
-                textChannel === 'whatsapp' ? 'WhatsApp' : 'Messages'
-              }. Change`}
-              style={styles.textChannelGlyph}>
-              <BrandLogo
-                name={textChannel === 'whatsapp' ? 'whatsapp' : 'imessage'}
-                size={12}
-                color={textChannel === 'whatsapp' ? '#25D366' : '#0A84FF'}
-                accessibilityLabel=""
-              />
-            </Pressable>
-          ) : null}
-        </View>
-        <Button
-          label="Call"
-          variant="outline"
-          style={styles.action}
-          onPress={() => reachOut('call')}
-        />
-        <Button
-          label="Email"
-          variant="outline"
-          style={styles.action}
-          onPress={() => reachOut('email')}
-          onLongPress={() => reachOutCompose('email')}
-        />
-        <Button
-          label="Meeting"
-          variant="outline"
-          style={styles.action}
-          onPress={() => addTouchpoint(person.id, 'plan')}
-        />
-      </View>
-
-      <Eyebrow style={styles.sectionLabel}>Family</Eyebrow>
-      <Card padded={false}>
         {relationships.map((rel, i) => {
           // A linked member resolves its CURRENT name/birthday from the live people list (the row
           // stores a snapshot at link time); an unlinked member reads its own row.
@@ -725,7 +667,7 @@ export default function PersonDetail() {
               : undefined;
           const bday = bdayValue ? formatBirthday(bdayValue) : null;
           return (
-            <View key={rel.id} style={[styles.contactRow, i > 0 && styles.contactDivider]}>
+            <View key={rel.id} style={[styles.contactRow, styles.contactDivider]}>
               <View style={styles.familyText}>
                 {rel.relatedPersonId ? (
                   <Pressable
@@ -778,10 +720,147 @@ export default function PersonDetail() {
           onPress={() => setFamilyAddOpen(true)}
           accessibilityRole="button"
           accessibilityLabel="Add family member"
-          style={[styles.contactRow, relationships.length > 0 && styles.contactDivider]}>
+          style={[styles.contactRow, styles.contactDivider]}>
           <Body style={styles.familyAddText}>＋ Add family member</Body>
         </Pressable>
       </Card>
+
+      {/* Tags: free-form labels (skills, experience, job titles, interests). Manual adds here plus
+          the LinkedIn desktop import (title + company). Removable chips + an add affordance. */}
+      <Eyebrow style={styles.sectionLabel}>Tags</Eyebrow>
+      <Card style={styles.tagsCard}>
+        {tags.length > 0 ? (
+          <View style={styles.tagChips}>
+            {tags.map((t) => (
+              <View key={t.tag} style={styles.tagChip}>
+                <Body style={styles.tagChipText} numberOfLines={1}>
+                  {t.tag}
+                </Body>
+                <Pressable
+                  onPress={() => removeTagChip(t.tag)}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Remove tag ${t.tag}`}
+                  style={styles.tagChipRemove}>
+                  <Body style={styles.tagChipRemoveText}>×</Body>
+                </Pressable>
+              </View>
+            ))}
+          </View>
+        ) : (
+          <Muted style={styles.tagsEmpty}>Add tags like skills, interests, or job titles.</Muted>
+        )}
+        <View style={styles.tagInputRow}>
+          <TextInput
+            value={tagDraft}
+            onChangeText={setTagDraft}
+            onSubmitEditing={addTagFromDraft}
+            placeholder="Add a tag…"
+            placeholderTextColor={c.faintest}
+            returnKeyType="done"
+            blurOnSubmit={false}
+            autoCapitalize="none"
+            accessibilityLabel="Add a tag"
+            style={styles.tagInput}
+          />
+          <Pressable
+            onPress={addTagFromDraft}
+            hitSlop={6}
+            accessibilityRole="button"
+            accessibilityLabel="Add tag"
+            style={[styles.tagAddBtn, !tagDraft.trim() && styles.tagAddBtnDisabled]}>
+            <Body style={styles.tagAddBtnText}>Add</Body>
+          </Pressable>
+        </View>
+      </Card>
+
+      {pendingRequests.length > 0 ? (
+        <View style={styles.pendingRow}>
+          <View style={styles.pendingDot} />
+          <Muted style={styles.pendingText}>
+            {`Waiting on ${pendingRequests[0].fields
+              .map((f) => FIELD_CHIP_LABELS[f].toLowerCase())
+              .join(', ')} — request sent`}
+          </Muted>
+        </View>
+      ) : null}
+
+      {/* Shared (pooled) circles this friend can be linked to — a per-person
+          affordance to share them with one or MANY shared circles (Case B),
+          independent of their single personal circle. Renders nothing when the
+          device belongs to no shared circles. */}
+      <PersonSharedCircles personId={person.id} personName={displayName(person.name)} />
+
+      <Pressable
+        onPress={() => startAssistant({ personId: person.id })}
+        accessibilityRole="button"
+        accessibilityLabel={`Request updated information from ${displayName(person.name)}`}
+        style={styles.requestInfoBtn}>
+        <Body style={styles.requestInfoText}>Request updated information</Body>
+      </Pressable>
+
+      {/* Combined Messages + WhatsApp conversation (desktop web only; renders nothing without the
+          host bridge). When opened from a message-search hit it zeroes in on the clicked thread +
+          message; otherwise it shows the recent conversation. */}
+      <ConversationSection
+        personId={person.id}
+        personName={displayName(person.name)}
+        handle={person.phone ?? person.email ?? undefined}
+        focus={conversationFocus}
+        linkedin={{
+          url: person.linkedinUrl,
+          messageCount: linkedinSummary.messageCount,
+          lastAt: linkedinSummary.lastAt,
+        }}
+      />
+
+      <View style={styles.actions}>
+        <View style={styles.textAction}>
+          <Button
+            label="Text"
+            variant="outline"
+            style={styles.textActionBtn}
+            onPress={() => reachOut('text')}
+            onLongPress={() => reachOutCompose('text')}
+          />
+          {textChannel ? (
+            <Pressable
+              onPress={changeTextChannel}
+              hitSlop={6}
+              accessibilityRole="button"
+              accessibilityLabel={`Texting via ${
+                textChannel === 'whatsapp' ? 'WhatsApp' : 'Messages'
+              }. Change`}
+              style={styles.textChannelGlyph}>
+              <BrandLogo
+                name={textChannel === 'whatsapp' ? 'whatsapp' : 'imessage'}
+                size={12}
+                color={textChannel === 'whatsapp' ? '#25D366' : '#0A84FF'}
+                accessibilityLabel=""
+              />
+            </Pressable>
+          ) : null}
+        </View>
+        <Button
+          label="Call"
+          variant="outline"
+          style={styles.action}
+          onPress={() => reachOut('call')}
+        />
+        <Button
+          label="Email"
+          variant="outline"
+          style={styles.action}
+          onPress={() => reachOut('email')}
+          onLongPress={() => reachOutCompose('email')}
+        />
+        <Button
+          label="Meeting"
+          variant="outline"
+          style={styles.action}
+          onPress={() => addTouchpoint(person.id, 'plan')}
+        />
+      </View>
 
       <Eyebrow style={styles.sectionLabel}>Recent touchpoints</Eyebrow>
       <Card padded={false}>
@@ -1196,6 +1275,79 @@ const makeStyles = (c: Palette) =>
     fontSize: 13,
     fontWeight: '600',
     color: c.accent,
+  },
+  tagsCard: {
+    gap: 12,
+  },
+  tagChips: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  tagChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingLeft: 12,
+    paddingRight: 6,
+    paddingVertical: 6,
+    borderRadius: Radius.pill,
+    backgroundColor: c.surfaceAlt,
+    borderWidth: 1,
+    borderColor: c.border,
+  },
+  tagChipText: {
+    fontSize: 13,
+    color: c.ink,
+    fontWeight: '500',
+    flexShrink: 1,
+  },
+  tagChipRemove: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  tagChipRemoveText: {
+    fontSize: 15,
+    lineHeight: 17,
+    color: c.faint,
+    fontWeight: '600',
+  },
+  tagsEmpty: {
+    fontSize: 13.5,
+    color: c.faintest,
+  },
+  tagInputRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  tagInput: {
+    flex: 1,
+    fontSize: 14,
+    color: c.ink,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderWidth: 1,
+    borderColor: c.borderStrong,
+    borderRadius: Radius.md,
+    backgroundColor: c.bg,
+  },
+  tagAddBtn: {
+    paddingVertical: 9,
+    paddingHorizontal: 16,
+    borderRadius: Radius.md,
+    backgroundColor: c.accent,
+  },
+  tagAddBtnDisabled: {
+    opacity: 0.4,
+  },
+  tagAddBtnText: {
+    color: c.white,
+    fontWeight: '600',
+    fontSize: 14,
   },
   tpRow: {
     flexDirection: 'row',

@@ -5,7 +5,11 @@ import { drizzle } from 'drizzle-orm/expo-sqlite/driver';
 import { Platform } from 'react-native';
 
 import { addColumnIfMissing, DDL } from '@/data/ddl';
-import { BACKFILL_CONTACT_POINTS_SQL, NORMALIZE_AVATAR_PATHS_SQL } from '@/data/migrations';
+import {
+  BACKFILL_CONTACT_POINTS_SQL,
+  NORMALIZE_AVATAR_PATHS_SQL,
+  SCOPE_SHARED_CONTRIBUTION_IDS_SQL,
+} from '@/data/migrations';
 // Platform-resolved: real `expo-sqlite` opener on native, a no-op stub on web (keeps expo-sqlite's
 // unbundleable web WASM out of the `expo export --platform web` graph — see native-sqlite.web.ts).
 import { openDatabaseSync } from '@/data/native-sqlite';
@@ -112,6 +116,11 @@ export function createSchema(): void {
   // until the user fills it in on the person detail screen or a friend submits
   // it through a friend-update link.
   ensureColumn('people', 'mailing_address', 'TEXT');
+  // Normalized LinkedIn profile URL (nullable, net-new). Filled-empty by the
+  // desktop LinkedIn importer (connection URL + message profile URLs) and
+  // merged fill-empty across device sync; never overwritten once set. Older
+  // installs get the column added here; rows stay URL-less until an import fills it.
+  ensureColumn('people', 'linkedin_url', 'TEXT');
   ensureColumn('people', 'hidden', 'INTEGER NOT NULL DEFAULT 0');
   // When the person was hidden, so Settings ▸ Recently removed can order by
   // recency. Deliberately NOT backfilled: installs that already hold hidden rows
@@ -217,6 +226,13 @@ export function createSchema(): void {
   // table (idempotent INSERT OR IGNORE with deterministic ids). Runs after the
   // DDL created the table above; a no-op once every primary is already present.
   for (const sql of BACKFILL_CONTACT_POINTS_SQL) expoDb.execSync(sql);
+  // Case B: rewrite legacy shared-circle contribution ids from the old
+  // `<participantId>:<localContribId>` form to the circle-scoped
+  // `<sharedCircleId>:<participantId>:<localContribId>` form, so the same person
+  // can be contributed to many shared circles. Idempotent + guarded by a prefix
+  // check (see SCOPE_SHARED_CONTRIBUTION_IDS_SQL). Runs on the desktop sql.js
+  // host too (this is where those relay-only rows live in the embedded web app).
+  for (const sql of SCOPE_SHARED_CONTRIBUTION_IDS_SQL) expoDb.execSync(sql);
 }
 
 /** Drop every table so the next schema + seed pass behaves like a fresh install. */
@@ -226,6 +242,7 @@ export function dropAllTables(): void {
 DROP TABLE IF EXISTS touchpoints;
 DROP TABLE IF EXISTS contact_points;
 DROP TABLE IF EXISTS relationships;
+DROP TABLE IF EXISTS person_tags;
 DROP TABLE IF EXISTS people;
 DROP TABLE IF EXISTS new_friends;
 DROP TABLE IF EXISTS settings;

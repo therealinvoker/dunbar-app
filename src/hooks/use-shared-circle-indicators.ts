@@ -15,11 +15,12 @@
  * adds a member — refreshes the indicator without a manual reload.
  */
 import { useFocusEffect } from 'expo-router';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
 import { hasDatabase } from '@/data/db';
 import { getSetting } from '@/data/repository';
 import { listSharedCircleMembers } from '@/data/shared-circles';
+import { getVersion, subscribe } from '@/data/store';
 import { getOrCreateParticipantIdentity } from '@/lib/shared-circles/crypto';
 import { sharedCircleMapKey } from '@/lib/shared-circles/invite-link';
 
@@ -42,6 +43,11 @@ export function useSharedCircleIndicators(
   // every render that produces a fresh array identity).
   const keysKey = circleKeys.join('\u0000');
   const activeRef = useRef(true);
+  // Reload whenever the store version bumps — a shared contribution written by
+  // the board drag path or the profile "Shared circles" toggle bumps it (see
+  // saveSharedContribution), so the indicator refreshes instantly instead of
+  // waiting for the next screen focus.
+  const version = useSyncExternalStore(subscribe, getVersion, getVersion);
 
   const reload = useCallback(async () => {
     // Shared circles are entirely db-backed: with no local database (plain web
@@ -73,7 +79,7 @@ export function useSharedCircleIndicators(
     return () => {
       activeRef.current = false;
     };
-  }, [reload]);
+  }, [reload, version]);
 
   // Refresh whenever the hosting screen regains focus (e.g. returning from the
   // Share flow), so a just-shared circle lights up its indicator immediately.

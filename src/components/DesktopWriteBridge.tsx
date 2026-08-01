@@ -3,10 +3,12 @@ import { Platform } from 'react-native';
 
 import {
   addRelationship,
+  addTags,
   createManualPerson,
   getPerson,
   setBirthday,
   setContactDetail,
+  setLinkedinUrl,
   setMailingAddress,
   setNote,
 } from '@/data/repository';
@@ -43,11 +45,15 @@ const repo: WriteRepo = {
   createManualPerson,
   setContactDetail,
   setMailingAddress,
+  setLinkedinUrl,
   setBirthday,
   setNote,
   // The repository returns the newly-added row (or null when the identical relationship was already
   // present); the bridge only needs the boolean added/skipped signal.
   addRelationship: async (id, input) => (await addRelationship(id, input)) !== null,
+  // The repository returns the tags it newly added (skipped duplicates omitted); the bridge only
+  // needs the count so it can report an applied/skipped outcome.
+  addTags: async (id, tags, source) => (await addTags(id, tags, source)).length,
 };
 
 type CreateBridge = (input: CreateFriendInput) => Promise<CreateFriendResult | WriteError>;
