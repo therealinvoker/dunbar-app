@@ -256,6 +256,34 @@ export const relationships = sqliteTable('relationships', {
   createdAt: integer('created_at').notNull(),
 });
 
+/**
+ * Free-form tags on a person — skills, experience, job titles, interests, etc. —
+ * added manually on the profile OR populated by the LinkedIn desktop import (each
+ * connection's current job title + company, via the write bridge). ADDITIVE and
+ * sync-friendly, modeled on {@link contactPoints} / {@link relationships}: one row
+ * per (person, tag). `people` stays untouched; a person's tags live entirely here
+ * so they can be unioned across devices without clobbering any single-valued column.
+ *
+ * `normalizedKey` (lowercased/trimmed, whitespace-collapsed) is the stable dedupe +
+ * sync-union key so the SAME tag added on two devices (or re-imported) collapses
+ * cleanly, and the deterministic `id` (`pt_<personId>_<normalizedKey>`) makes a
+ * re-sync/re-import idempotent — both sides compute the identical id for the identical
+ * tag. `source` records where the row came from (`linkedin` for the import, NULL for a
+ * manual add) and is free-form/nullable TEXT so new sources need no migration.
+ */
+export const personTags = sqliteTable('person_tags', {
+  id: text('id').primaryKey(),
+  /** FK-by-convention to people.id (like touchpoints/contact_points/relationships) */
+  personId: text('person_id').notNull(),
+  /** the tag text, as entered/imported (display form) */
+  tag: text('tag').notNull(),
+  /** lowercased/trimmed, whitespace-collapsed tag — the stable dedupe + sync-union key */
+  normalizedKey: text('normalized_key').notNull(),
+  /** where the row came from: 'linkedin' for the import, NULL for a manual add. Free-form/nullable. */
+  source: text('source'),
+  createdAt: integer('created_at').notNull(),
+});
+
 export const touchpoints = sqliteTable('touchpoints', {
   id: text('id').primaryKey(),
   personId: text('person_id').notNull(),
@@ -560,6 +588,8 @@ export type ContactPointRow = typeof contactPoints.$inferSelect;
 export type ContactPointInsert = typeof contactPoints.$inferInsert;
 export type RelationshipRow = typeof relationships.$inferSelect;
 export type RelationshipInsert = typeof relationships.$inferInsert;
+export type PersonTagRow = typeof personTags.$inferSelect;
+export type PersonTagInsert = typeof personTags.$inferInsert;
 export type NewFriendRow = typeof newFriends.$inferSelect;
 export type SettingRow = typeof settings.$inferSelect;
 export type CircleRow = typeof circles.$inferSelect;

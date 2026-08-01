@@ -237,6 +237,7 @@ export function dropAllTables(): void {
 DROP TABLE IF EXISTS touchpoints;
 DROP TABLE IF EXISTS contact_points;
 DROP TABLE IF EXISTS relationships;
+DROP TABLE IF EXISTS person_tags;
 DROP TABLE IF EXISTS people;
 DROP TABLE IF EXISTS new_friends;
 DROP TABLE IF EXISTS settings;

@@ -107,6 +107,18 @@ CREATE TABLE IF NOT EXISTS relationships (
 
 CREATE INDEX IF NOT EXISTS relationships_person_idx ON relationships (person_id);
 
+CREATE TABLE IF NOT EXISTS person_tags (
+  id TEXT PRIMARY KEY NOT NULL,
+  person_id TEXT NOT NULL,
+  tag TEXT NOT NULL,
+  normalized_key TEXT NOT NULL,
+  source TEXT,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS person_tags_person_idx ON person_tags (person_id);
+CREATE INDEX IF NOT EXISTS person_tags_key_idx ON person_tags (person_id, normalized_key);
+
 CREATE TABLE IF NOT EXISTS touchpoints (
   id TEXT PRIMARY KEY NOT NULL,
   person_id TEXT NOT NULL,
