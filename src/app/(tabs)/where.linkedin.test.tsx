@@ -41,6 +41,13 @@ jest.mock('@/hooks/use-undo-toast', () => ({ showUndoToast: jest.fn() }));
 let mockViewportCities: string[] = [];
 let mockLargestCity: string | undefined;
 let mockFocusedCity: string | null = null;
+// Optional COORDINATE-AWARE reverse-geocode: when set, `useFocusedCity(coord)`
+// resolves per coordinate (so the viewport center and the focused pin can resolve
+// to DIFFERENT cities — e.g. an electoral-area center → no city, the pin → its
+// enclosing town). When null, every call returns `mockFocusedCity` (the simple path).
+let mockCityResolver:
+  | ((coord: { lat: number; lng: number } | null | undefined) => string | null)
+  | null = null;
 jest.mock('@/hooks/use-viewport-cities', () => ({
   useViewportCities: () => mockViewportCities,
 }));
@@ -48,7 +55,11 @@ jest.mock('@/hooks/use-largest-city', () => ({
   useLargestCity: () => mockLargestCity,
 }));
 jest.mock('@/hooks/use-focused-city', () => ({
-  useFocusedCity: () => ({ city: mockFocusedCity, region: null, candidates: [] }),
+  useFocusedCity: (coord: { lat: number; lng: number } | null | undefined) => ({
+    city: mockCityResolver ? mockCityResolver(coord) : mockFocusedCity,
+    region: null,
+    candidates: [],
+  }),
 }));
 jest.mock('@/lib/viewport-cities', () => ({
   viewportCityLabel: () => mockViewportCities[0],
@@ -70,9 +81,18 @@ jest.mock('@/data/repository', () => ({
 }));
 
 let mockMeetups: Meetup[] = [];
+// Cached geocodes so a meet-up location can resolve to a real PIN coordinate
+// (drives `focusedCoord`, which the pin reverse-geocode reads).
+let mockPlaceCoords: {
+  location: string;
+  lat: number;
+  lng: number;
+  status: 'ok' | 'failed';
+  geocodedAt: number;
+}[] = [];
 jest.mock('@/hooks/use-dunbar-data', () => ({
   useCalendarMeetups: () => mockMeetups,
-  usePlaceCoords: () => [],
+  usePlaceCoords: () => mockPlaceCoords,
   usePeopleAddedLocations: () => [],
   useSetting: () => undefined,
 }));
@@ -84,12 +104,25 @@ jest.mock('@/lib/where-slider-hint', () => ({
   WHERE_SLIDER_HINT_FLAG_KEY: 'where_slider_hint_seen',
 }));
 
+// When `mockViewport` is set, the stubbed map emits it through `onViewportChange`
+// (as the real WhereMap does on pan/zoom), so the rail resolves its city from the
+// viewport CENTER rather than the pre-viewport pin. Left null in most tests.
+let mockViewport: {
+  bounds: { west: number; south: number; east: number; north: number };
+  center: { lat: number; lng: number };
+  zoom: number;
+} | null = null;
 jest.mock('@/components/WhereMap/WhereMap', () => {
   const React = require('react');
   const RN = require('react-native');
   return {
     __esModule: true,
-    WhereMap: () => React.createElement(RN.View, { testID: 'where-map' }),
+    WhereMap: (props: { onViewportChange?: (v: unknown) => void }) => {
+      React.useEffect(() => {
+        if (props.onViewportChange && mockViewport) props.onViewportChange(mockViewport);
+      }, [props.onViewportChange]);
+      return React.createElement(RN.View, { testID: 'where-map' });
+    },
     isWhereMapAvailable: () => true,
     whereMapWrapStyle: () => ({}),
   };
@@ -209,6 +242,9 @@ describe('Where ▸ LinkedIn "Find friends in this area" CTA', () => {
     mockViewportCities = [];
     mockLargestCity = undefined;
     mockFocusedCity = null;
+    mockCityResolver = null;
+    mockPlaceCoords = [];
+    mockViewport = null;
     mockLinkedinAuthOpen.mockClear();
     mockLinkedinGeoSearch.mockClear();
     mockShowErrorToast.mockClear();
@@ -294,5 +330,48 @@ describe('Where ▸ LinkedIn "Find friends in this area" CTA', () => {
     expect(mockShowErrorToast).toHaveBeenCalledWith(
       'Pan or zoom to a city to find friends on LinkedIn.',
     );
+  });
+
+  it('should target the focused event\u2019s enclosing town when the viewport center resolves no city', async () => {
+    // Real geography (verified against BigDataCloud): the event pin ("Trudys
+    // Landing") sits inside the Resort Municipality of Whistler, but the wider
+    // viewport is centered NORTH over the Squamish-Lillooet electoral area, which
+    // has no town — and the sample grid missed the small Whistler polygon, so the
+    // viewport names NO city. The CTA must still resolve UPWARD to the pin's
+    // enclosing town, "Whistler" (a real place LinkedIn can geo-resolve), instead
+    // of prompting or sending the raw venue string.
+    const pin = { lat: 50.1525, lng: -122.9491 }; // Trudys Landing → Whistler
+    const center = { lat: 50.3, lng: -122.8 }; // electoral area → no city
+    mockMeetups = [makeMeetup({ location: 'Trudys Landing' })];
+    mockPlaceCoords = [
+      { location: 'Trudys Landing', lat: pin.lat, lng: pin.lng, status: 'ok', geocodedAt: 0 },
+    ];
+    mockViewportCities = []; // the sparse sample grid missed the municipality
+    mockLargestCity = undefined;
+    mockViewport = {
+      bounds: { west: -123.2, south: 50.0, east: -122.5, north: 50.6 },
+      center,
+      zoom: 9,
+    };
+    // Coordinate-aware reverse geocode: the electoral-area center → no city; the
+    // pin → its enclosing resort municipality.
+    mockCityResolver = (coord) => {
+      if (!coord) return null;
+      return Math.abs(coord.lat - pin.lat) < 1e-6 ? 'Whistler' : null;
+    };
+
+    const tree = render();
+    const cta = linkedinCta(tree);
+
+    expect(cta).toBeDefined();
+
+    await act(async () => {
+      cta?.props.onPress();
+    });
+    await flush();
+
+    // The pin's enclosing town is searched — no prompt, and never the venue string.
+    expect(mockLinkedinGeoSearch.mock.calls).toEqual([['Whistler']]);
+    expect(mockShowErrorToast).not.toHaveBeenCalled();
   });
 });

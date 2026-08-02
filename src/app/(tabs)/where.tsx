@@ -559,6 +559,16 @@ export default function Where() {
   // ("Vancouver"), `region` the broader aggregate ("Metro Vancouver Regional
   // District"), and `candidates` the generous match list.
   const focusedPlace = useFocusedCity(cityCoord, desktop);
+  // The enclosing TOWN of the focused event's PIN, reverse-geocoded from its
+  // COORDINATE (never the raw venue string). When the viewport is zoomed such that
+  // its center — and the sparse sample grid — miss a small municipality (e.g. the
+  // Resort Municipality of Whistler, whose polygon a wide viewport's grid can skip
+  // entirely), `focusedPlace.city`/`viewportCities` come back empty even though the
+  // selected event sits squarely in a real town. This recovers that town so the
+  // LinkedIn CTA targets "Whistler" rather than prompting. Reverse-geocode is
+  // coordinate-cached, so before the first viewport (when `cityCoord === focusedCoord`)
+  // this shares the same request as `focusedPlace` and costs nothing extra.
+  const pinnedPlace = useFocusedCity(focusedCoord, desktop);
   // The DISTINCT municipalities the viewport currently spans (resolved from its
   // center + corners). When the visible area covers Vancouver + Burnaby + North &
   // West Vancouver this holds all four — driving both the header ("In this area"
@@ -596,21 +606,24 @@ export default function Where() {
   // city in a multi-city view (a LinkedIn geo search needs one region). The pure
   // `resolveEnrichCity` helper encodes the precedence: multi-city → the LARGEST
   // metro; a single in-view city (already the parent municipality of a zoomed-in
-  // neighborhood) → that city; nothing resolved yet → the reverse-geocoded center
-  // city. It is fed ONLY viewport-derived cities — never the selected event's
-  // venue/street ("8999B Trudy's Landing") or the raw search term, since LinkedIn's
-  // geo resolver rejects anything that isn't a real place. `undefined` when the
-  // viewport hasn't resolved to a municipality, so the CTA prompts the user to
-  // pan/zoom to a city instead of sending an unresolvable venue.
+  // neighborhood) → that city; nothing resolved from the bounds → the
+  // reverse-geocoded center city, then — as a LAST resort — the focused event's
+  // enclosing town (`pinnedPlace.city`), so an electoral-area viewport that named
+  // no city still targets the town the event sits in ("Whistler"). EVERY input is
+  // a reverse-geocoded municipality — never the selected event's venue/street
+  // ("8999B Trudy's Landing") or the raw search term, since LinkedIn's geo resolver
+  // rejects anything that isn't a real place. `undefined` only when NOTHING resolves
+  // to a municipality anywhere, so the CTA prompts the user to pan/zoom to a city.
   const enrichCityName = useMemo<string | undefined>(
     () =>
       resolveEnrichCity({
         viewportCities,
         largestCity: largestViewportCity,
         focusedCity: focusedPlace.city,
+        pinnedCity: pinnedPlace.city,
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- viewportCities identity varies; viewportCitiesKey captures its content
-    [largestViewportCity, focusedPlace.city, viewportCitiesKey],
+    [largestViewportCity, focusedPlace.city, pinnedPlace.city, viewportCitiesKey],
   );
   // The header city LINE: "In this area" when the viewport spans more than one
   // municipality, the single city name when exactly one is in view, else the

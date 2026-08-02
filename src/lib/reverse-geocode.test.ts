@@ -85,6 +85,49 @@ describe('parseReverseGeocode', () => {
     expect(place.candidates).toContain('Squamish-Lillooet Regional District');
   });
 
+  it('should resolve the enclosing resort municipality "Whistler" for a Trudy\u2019s Landing coordinate', () => {
+    // The EXACT live BigDataCloud payload (captured for 50.1525,-122.9491, the
+    // "Trudys Landing" road in the Alpine Meadows neighborhood of the Resort
+    // Municipality of Whistler). Proves the neighborhood/locality → parent-town
+    // rollup already works here: the adminLevel-8 "Whistler" is the display city,
+    // NOT the surrounding "Squamish-Lillooet Regional District". This is why the
+    // LinkedIn CTA can target "Whistler" from the focused event's pin — the pin
+    // coordinate reverse-geocodes to the town even when the wider viewport doesn't.
+    const trudysLandingPayload = {
+      city: 'Whistler',
+      locality: 'Whistler',
+      principalSubdivision: 'British Columbia',
+      localityInfo: {
+        administrative: [
+          { name: 'Canada', description: 'country in North America', adminLevel: 2, order: 2 },
+          { name: 'British Columbia', description: 'province of Canada', adminLevel: 4, order: 3 },
+          { name: 'British Columbia', description: 'province of Canada', adminLevel: 4, order: 5 },
+          {
+            name: 'Squamish-Lillooet Regional District',
+            description: 'regional district of British Columbia, Canada',
+            adminLevel: 6,
+            order: 7,
+          },
+          { name: 'Whistler', description: 'town in British Columbia, Canada', adminLevel: 8, order: 9 },
+        ],
+        informative: [
+          { name: 'North America', description: 'continent in the Americas', order: 1 },
+          { name: 'America/Vancouver', description: 'time zone', order: 4 },
+          {
+            name: 'West Vancouver—Sunshine Coast—Sea to Sky Country',
+            description: 'federal electoral district in British Columbia, Canada (Since 2004)',
+            order: 8,
+          },
+        ],
+      },
+    };
+
+    const place = parseReverseGeocode(trudysLandingPayload);
+
+    expect(place.city).toBe('Whistler');
+    expect(place.region).toBe('Squamish-Lillooet Regional District');
+  });
+
   it('should recover the municipality from administrative[] when top-level city is blank', () => {
     const place = parseReverseGeocode({
       city: '',

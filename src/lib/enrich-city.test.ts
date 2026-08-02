@@ -47,28 +47,69 @@ describe('resolveEnrichCity', () => {
     expect(resolved).toBe('Vancouver');
   });
 
-  it('should return undefined (never a venue) when the viewport resolves to no municipality', () => {
-    // The Whistler/"Trudy's Landing" electoral-area case: reverse geocode yields no
-    // city, so there is nothing city-like to send. The helper has no way to accept
-    // a raw venue/street string, so it returns undefined and the caller prompts
-    // rather than sending "8999B Trudy's Landing" to LinkedIn (which it can't resolve).
+  it('should fall back to the pinned event town when the viewport resolves NO municipality (Whistler / Trudy\u2019s Landing)', () => {
+    // The reported case: the map is over the Whistler area but the viewport center
+    // (and the sparse sample grid) land in the surrounding Squamish-Lillooet
+    // electoral area, which has no town — so `viewportCities`/`focusedCity` are
+    // empty. The focused event's PIN, however, reverse-geocodes to its enclosing
+    // resort municipality "Whistler". That town — a real place LinkedIn resolves,
+    // never the venue string — is sent instead of the pill.
+    const resolved = resolveEnrichCity({
+      viewportCities: [],
+      largestCity: undefined,
+      focusedCity: null,
+      pinnedCity: 'Whistler',
+    });
+
+    expect(resolved).toBe('Whistler');
+  });
+
+  it('should prefer a RESOLVED viewport city over the pinned event town (viewport wins)', () => {
+    // A resolved viewport must never be overridden by whichever event is selected:
+    // the center city ("Vancouver") wins over the focused event's town ("Whistler").
+    const centerWins = resolveEnrichCity({
+      viewportCities: [],
+      largestCity: undefined,
+      focusedCity: 'Vancouver',
+      pinnedCity: 'Whistler',
+    });
+    // …and the largest in-view metro wins over the pinned town too.
+    const largestWins = resolveEnrichCity({
+      viewportCities: ['Burnaby', 'Vancouver'],
+      largestCity: 'Vancouver',
+      focusedCity: 'Burnaby',
+      pinnedCity: 'Whistler',
+    });
+
+    expect(centerWins).toBe('Vancouver');
+    expect(largestWins).toBe('Vancouver');
+  });
+
+  it('should return undefined (prompt) only when NOTHING — viewport, center, or pinned town — resolves', () => {
+    // No populated place at any level (e.g. open ocean / world zoom, or an
+    // electoral-area viewport with the pin also in unincorporated land): the helper
+    // has no raw-venue channel, so it returns undefined and the caller prompts —
+    // it never sends "8999B Trudy's Landing".
     const resolved = resolveEnrichCity({
       viewportCities: [],
       largestCity: null,
       focusedCity: null,
+      pinnedCity: null,
     });
 
     expect(resolved).toBeUndefined();
   });
 
-  it('should NOT let a selected event location leak in — only viewport-derived cities are inputs', () => {
-    // resolveEnrichCity takes ONLY viewport signals; there is no channel for the
-    // focused event's venue/address, so a venue can never be returned even when
-    // every viewport signal is empty. (Type-level guarantee, asserted at runtime.)
+  it('should NOT let a raw event/venue STRING leak in — every input is a reverse-geocoded city', () => {
+    // resolveEnrichCity has NO raw-terms/venue channel: its only inputs are
+    // reverse-geocoded municipalities (viewport cities, largest, center, pinned
+    // town). A venue/street string can never be an input, so it can never be
+    // returned. (Guarded at the type level; asserted here at runtime.)
     const input: Parameters<typeof resolveEnrichCity>[0] = {
       viewportCities: [],
       largestCity: null,
       focusedCity: null,
+      pinnedCity: null,
     };
     const resolved = resolveEnrichCity(input);
 
@@ -76,11 +117,12 @@ describe('resolveEnrichCity', () => {
     expect(Object.keys(input)).not.toContain('fallbackTerms');
   });
 
-  it('should return undefined when the only in-view names are blank', () => {
+  it('should return undefined when the only in-view names are blank and no pinned town exists', () => {
     const resolved = resolveEnrichCity({
       viewportCities: ['', '   '],
       largestCity: null,
       focusedCity: null,
+      pinnedCity: '  ',
     });
 
     expect(resolved).toBeUndefined();
