@@ -1,0 +1,36 @@
+---
+description: Use the app's standard toast hooks for transient notifications; never build bespoke snackbars/success bars.
+globs: src/**/*.ts,src/**/*.tsx
+alwaysApply: false
+---
+
+# Transient notifications = the standard toasts
+
+For ANY transient, self-dismissing confirmation (success / info / error) or an
+undoable action, use the app-wide toast hooks. They are root-mounted once in
+`src/app/_layout.tsx` (`<SuccessToast />`, `<UndoToast />`), themed, correctly
+sized (a compact centered pill), and survive a navigation.
+
+- **Success / info / error:** `showSuccessToast(msg)` / `showErrorToast(msg)`
+  from `@/hooks/use-success-toast`.
+- **Undoable action ("did X · Undo"):** `showUndoToast(msg, undo)` from
+  `@/hooks/use-undo-toast` — pass the reversal as the second argument.
+
+## Do
+
+```ts
+import { showSuccessToast, showErrorToast } from '@/hooks/use-success-toast';
+import { showUndoToast } from '@/hooks/use-undo-toast';
+
+showSuccessToast('Saved.');
+showUndoToast(`Grouped ${n} friends as “${place}”`, () => void undoGrouping());
+```
+
+## Don't
+
+- Don't build a bespoke inline/full-width snackbar or "success bar" pinned to the
+  bottom of a screen. That's what caused the full-bleed, cut-off, un-themed bar in
+  the Where view. Use `showUndoToast` / `showSuccessToast` instead.
+- Don't drop an Undo affordance — undoable actions must offer it via
+  `showUndoToast`'s second argument, never silently.
+- Don't hand-roll positioning/timing; the toast components own that.

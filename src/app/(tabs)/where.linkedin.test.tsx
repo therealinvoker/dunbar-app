@@ -1,0 +1,269 @@
+/// <reference types="jest" />
+import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
+import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
+
+import type { Meetup } from '@/lib/where-timeline';
+
+import Where from './where';
+
+// The desktop "Friends here" rail (and its LinkedIn CTA) only render on the
+// Electron desktop shell, so force `isDesktopShell()` on for this whole file.
+jest.mock('@/lib/desktop-shell', () => ({
+  isDesktopShell: () => true,
+  desktopRailInset: () => 64,
+}));
+
+// Capture the LinkedIn bridge calls: auth resolves "already signed in", and the
+// geo search resolves a benign summary. `linkedinGeoSearch` is the assertion
+// target — it receives the RESOLVED city term the CTA decided to search.
+const mockLinkedinAuthOpen = jest.fn(async () => ({ ok: true, authenticated: true }));
+const mockLinkedinGeoSearch = jest.fn(async (place: string) => ({
+  ok: true as const,
+  searched: place,
+  enriched: 0,
+}));
+jest.mock('@/lib/linkedin-geo-bridge', () => ({
+  linkedinAuthOpen: () => mockLinkedinAuthOpen(),
+  linkedinGeoSearch: (place: string) => mockLinkedinGeoSearch(place),
+}));
+
+// Toasts: spy so we can assert the CTA never silently no-ops (error toast) when a
+// city resolves, and DOES prompt when nothing resolves.
+const mockShowErrorToast = jest.fn();
+const mockShowSuccessToast = jest.fn();
+jest.mock('@/hooks/use-success-toast', () => ({
+  showErrorToast: (m: string) => mockShowErrorToast(m),
+  showSuccessToast: (m: string) => mockShowSuccessToast(m),
+}));
+jest.mock('@/hooks/use-undo-toast', () => ({ showUndoToast: jest.fn() }));
+
+// City-resolution hooks are driven per test.
+let mockViewportCities: string[] = [];
+let mockLargestCity: string | undefined;
+let mockFocusedCity: string | null = null;
+jest.mock('@/hooks/use-viewport-cities', () => ({
+  useViewportCities: () => mockViewportCities,
+}));
+jest.mock('@/hooks/use-largest-city', () => ({
+  useLargestCity: () => mockLargestCity,
+}));
+jest.mock('@/hooks/use-focused-city', () => ({
+  useFocusedCity: () => ({ city: mockFocusedCity, region: null, candidates: [] }),
+}));
+jest.mock('@/lib/viewport-cities', () => ({
+  viewportCityLabel: () => mockViewportCities[0],
+}));
+jest.mock('@/hooks/use-friends-here', () => ({
+  useFriendsHere: () => ({ people: [], knownHomeCount: 5, guessedIds: new Set<string>() }),
+}));
+
+// Where data + platform glue stubs (mirrors where.test.tsx).
+jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
+jest.mock('@/data/repository', () => ({
+  CAL_CONNECTED_SETTING_KEY: 'cal_connected',
+  getSettingSync: () => undefined,
+  setSetting: jest.fn(),
+  addLocationTagToPeople: jest.fn(async () => []),
+  groupPeopleAs: jest.fn(async () => null),
+  removeLocationTagFromPeople: jest.fn(),
+  removePersonFromGroupCircle: jest.fn(),
+}));
+
+let mockMeetups: Meetup[] = [];
+jest.mock('@/hooks/use-dunbar-data', () => ({
+  useCalendarMeetups: () => mockMeetups,
+  usePlaceCoords: () => [],
+  usePeopleAddedLocations: () => [],
+  useSetting: () => undefined,
+}));
+
+jest.mock('@/lib/geocode-places', () => ({ requestGeocode: jest.fn(), geocodeQuery: jest.fn() }));
+
+jest.mock('@/lib/where-slider-hint', () => ({
+  shouldShowWhereSliderHint: () => false,
+  WHERE_SLIDER_HINT_FLAG_KEY: 'where_slider_hint_seen',
+}));
+
+jest.mock('@/components/WhereMap/WhereMap', () => {
+  const React = require('react');
+  const RN = require('react-native');
+  return {
+    __esModule: true,
+    WhereMap: () => React.createElement(RN.View, { testID: 'where-map' }),
+    isWhereMapAvailable: () => true,
+    whereMapWrapStyle: () => ({}),
+  };
+});
+
+jest.mock('expo-router', () => {
+  const React = require('react');
+  return {
+    useFocusEffect: (cb: () => void | (() => void)) => {
+      React.useEffect(() => cb(), [cb]);
+    },
+    useRouter: () => ({ push: jest.fn() }),
+  };
+});
+
+jest.mock('react-native-reanimated', () => {
+  const React = require('react');
+  const RN = require('react-native');
+  const passthrough = (Comp: unknown, name: string) => {
+    const C = ({ layout: _layout, ...props }: Record<string, unknown>) =>
+      React.createElement(Comp, props);
+    C.displayName = name;
+    return C;
+  };
+  return {
+    __esModule: true,
+    default: {
+      View: passthrough(RN.View, 'AnimatedView'),
+      Text: passthrough(RN.Text, 'AnimatedText'),
+      createAnimatedComponent: (C: unknown) => C,
+    },
+    useSharedValue: (v: unknown) => ({ value: v }),
+    useAnimatedStyle: () => ({}),
+    clamp: (v: number) => v,
+    runOnJS: (fn: (...a: unknown[]) => unknown) => fn,
+    withTiming: (v: unknown) => v,
+    withSpring: (v: unknown) => v,
+  };
+});
+
+jest.mock('react-native-gesture-handler', () => {
+  const RN = require('react-native');
+  let proxy: unknown;
+  const makeGesture = () =>
+    new Proxy(function () {} as unknown as Record<string, unknown>, {
+      get() {
+        return (..._args: unknown[]) => proxy;
+      },
+      apply() {
+        return proxy;
+      },
+    });
+  const gesture = () => {
+    proxy = makeGesture();
+    return proxy;
+  };
+  return {
+    Gesture: new Proxy({}, { get: () => () => gesture() }),
+    GestureDetector: function GestureDetector({ children }: { children: unknown }) {
+      return children;
+    },
+    GestureHandlerRootView: RN.View,
+  };
+});
+
+jest.mock('react-native-svg', () => {
+  const RN = require('react-native');
+  return { __esModule: true, default: RN.View, Svg: RN.View, Circle: RN.View, Line: RN.View };
+});
+
+const metrics: Metrics = {
+  frame: { x: 0, y: 0, width: 1280, height: 800 },
+  insets: { top: 0, left: 0, right: 0, bottom: 0 },
+};
+
+function render(): TestRenderer.ReactTestRenderer {
+  let tree!: TestRenderer.ReactTestRenderer;
+  act(() => {
+    tree = TestRenderer.create(
+      <SafeAreaProvider initialMetrics={metrics}>
+        <Where />
+      </SafeAreaProvider>,
+    );
+  });
+  return tree;
+}
+
+async function flush(): Promise<void> {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+/** Find the LinkedIn "Find friends…" CTA by its accessibility-label prefix. */
+function linkedinCta(tree: TestRenderer.ReactTestRenderer): ReactTestInstance | undefined {
+  return tree.root.findAll(
+    (n) =>
+      typeof n.props.accessibilityLabel === 'string' &&
+      n.props.accessibilityLabel.startsWith('Find friends') &&
+      typeof n.props.onPress === 'function',
+  )[0];
+}
+
+const makeMeetup = (over: Partial<Meetup> = {}): Meetup => ({
+  when: Date.UTC(2026, 1, 8),
+  location: 'Portland, OR',
+  titles: ['Coffee'],
+  descriptions: [],
+  people: [{ id: 'p1', name: 'Alice Example', initials: 'AE' }],
+  ...over,
+});
+
+describe('Where ▸ LinkedIn "Find friends in this area" CTA', () => {
+  afterEach(() => {
+    mockMeetups = [];
+    mockViewportCities = [];
+    mockLargestCity = undefined;
+    mockFocusedCity = null;
+    mockLinkedinAuthOpen.mockClear();
+    mockLinkedinGeoSearch.mockClear();
+    mockShowErrorToast.mockClear();
+    mockShowSuccessToast.mockClear();
+  });
+
+  it('should render an enabled, pressable CTA that names the resolved city', () => {
+    mockMeetups = [makeMeetup()];
+    mockFocusedCity = 'Vancouver';
+
+    const tree = render();
+    const cta = linkedinCta(tree);
+
+    expect(cta).toBeDefined();
+    expect(cta?.props.accessibilityLabel).toBe('Find friends in Vancouver on LinkedIn');
+    expect(cta?.props.disabled).toBe(false);
+  });
+
+  it('should search the resolved city on LinkedIn when pressed (never a silent no-op)', async () => {
+    mockMeetups = [makeMeetup()];
+    mockFocusedCity = 'Vancouver';
+
+    const tree = render();
+
+    await act(async () => {
+      linkedinCta(tree)?.props.onPress();
+    });
+    await flush();
+
+    const searchCalls = mockLinkedinGeoSearch.mock.calls;
+
+    expect(searchCalls).toEqual([['Vancouver']]);
+    expect(mockShowErrorToast).not.toHaveBeenCalled();
+  });
+
+  it('should target the LARGEST city (not the center town) when the viewport spans several cities', async () => {
+    mockMeetups = [makeMeetup({ location: 'Whistler, BC' })];
+    // Zoomed out over Whistler + Vancouver; the center town is Whistler but the
+    // largest metro in view is Vancouver.
+    mockViewportCities = ['Whistler', 'Vancouver'];
+    mockLargestCity = 'Vancouver';
+    mockFocusedCity = 'Whistler';
+
+    const tree = render();
+    const cta = linkedinCta(tree);
+
+    // The DISPLAY label stays neutral over a multi-city viewport…
+    expect(cta?.props.accessibilityLabel).toBe('Find friends in this area on LinkedIn');
+
+    await act(async () => {
+      cta?.props.onPress();
+    });
+    await flush();
+
+    // …but the geo search still targets the biggest metro, not Whistler.
+    expect(mockLinkedinGeoSearch.mock.calls).toEqual([['Vancouver']]);
+  });
+});

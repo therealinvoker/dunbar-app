@@ -2,7 +2,6 @@ import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Keyboard,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -20,7 +19,6 @@ import Animated, {
   runOnJS,
   useAnimatedStyle,
   useSharedValue,
-  withSpring,
   withTiming,
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -57,6 +55,7 @@ import { showUndoToast } from '@/hooks/use-undo-toast';
 import { useCircleColors, useColors, useIsDark, useThemedStyles } from '@/hooks/use-theme';
 import { INNER_CIRCLE_KEY, withAlpha } from '@/lib/circles';
 import { desktopRailInset, isDesktopShell } from '@/lib/desktop-shell';
+import { resolveEnrichCity } from '@/lib/enrich-city';
 import { geocodeQuery, requestGeocode } from '@/lib/geocode-places';
 import { linkedinAuthOpen, linkedinGeoSearch } from '@/lib/linkedin-geo-bridge';
 import {
@@ -101,17 +100,15 @@ const SEARCHED_PLACE_ZOOM = 11;
 const SEARCH_AUTOFLY_DEBOUNCE_MS = 600;
 /** Horizontal inset so edge nodes and the thumb never clip the track bounds. */
 const TRACK_INSET = 18;
-/** Meet-up card stays above the slider; scroll when content overflows. One row
- * taller than before to give the imported meeting description room to breathe. */
-const CARD_MAX_HEIGHT = 190;
 /** Width used to center the thumb date label under the scrubber thumb. */
 const THUMB_LABEL_WIDTH = 108;
 /**
- * Max width (px) for the event-detail card + expanded popup. Long meet-up titles
- * are sometimes full URLs (e.g. a Zoom join link); without a cap the unbroken URL
+ * Max width (px) for the inline event-detail card. Long meet-up titles are
+ * sometimes full URLs (e.g. a Zoom join link); without a cap the unbroken URL
  * would stretch the detail surface across the whole corridor between the desktop
- * rails. Phones are narrower than this, so the cap is effectively desktop-only —
- * on mobile the card/modal (already full-bleed) stays exactly as before.
+ * rails, so the card is width-bounded and the title WRAPS inside it. Phones are
+ * narrower than this, so the cap is effectively desktop-only — on mobile the
+ * (already full-bleed) card stays as before.
  */
 const EVENT_DETAIL_MAX_WIDTH = 640;
 /** Width (px) of the desktop-only "Friends here" right rail. */
@@ -147,8 +144,8 @@ const webNoOutline =
  * overflow. `overflow-wrap: anywhere` + `word-break: break-word` break the URL at
  * any point when there's no natural break opportunity. No-op off web (RN native
  * has no such style keys), so it's only applied where wrapping is wanted (the
- * expanded popup, which shows the full value; the docked card still clamps to one
- * line with an ellipsis).
+ * inline event-detail card's title / description / address, which show the full
+ * value within the width-bounded card).
  */
 const webBreakWord =
   Platform.OS === 'web'
@@ -181,10 +178,6 @@ export default function Where() {
   const total = allMeetups.length;
 
   const [searchQuery, setSearchQuery] = useState('');
-  const [expanded, setExpanded] = useState(false);
-  // Bottom edge (screen-Y) of the search container, so the expanded panel can
-  // anchor its top just below it and never cover the search box.
-  const [searchBottom, setSearchBottom] = useState(0);
   // A geocoded free-text PLACE search (e.g. "Cannes"): a red/active pin the map
   // pans to, distinct from the timeline pins. Set for any successful place search.
   const [searchMarker, setSearchMarker] = useState<PlaceMarker | null>(null);
@@ -237,13 +230,11 @@ export default function Where() {
   // (the map flies to it), and CLEAR the previous anchor so the rail follows the
   // fresh area instead of whatever event/pin was last focused. Nulling `viewport`
   // makes the rail fall back to the searched coordinate immediately; the map's next
-  // `moveend` then feeds the real bounds/center back in. Also dismiss the expanded
-  // event popup so the reset map isn't left covered.
+  // `moveend` then feeds the real bounds/center back in.
   const resetToSearchedPlace = useCallback(
     (marker: { location: string; lat: number; lng: number }): void => {
       setSearchMarker({ location: marker.location, lat: marker.lat, lng: marker.lng, focused: true });
       setViewport(null);
-      setExpanded(false);
     },
     [],
   );
@@ -382,6 +373,11 @@ export default function Where() {
   const scrubHeight = landscape ? 60 : 76;
   const nodeRadius = landscape ? 6 : 5;
   const thumbSize = landscape ? 24 : 22;
+  // Max height for the docked event card's scrollable body. Generous enough to
+  // show the full event info (date, title, description, address) and the whole
+  // attendee list inline, but bounded so the card never blankets the map — longer
+  // content scrolls within it; shorter content shrinks to fit.
+  const cardScrollMaxHeight = Math.round(height * (landscape ? 0.52 : 0.42));
 
   const railInset = desktop ? desktopRailInset() : 0;
   // Full-bleed map (mirrors the Circles board): the MAP background extends under
@@ -523,53 +519,6 @@ export default function Where() {
     transform: [{ translateX: thumbX.value - THUMB_LABEL_WIDTH / 2 }],
   }));
 
-  // Expanded meeting-detail panel: slides up from below, drags down to dismiss.
-  const panelY = useSharedValue(0);
-  const panelStyle = useAnimatedStyle(() => ({
-    transform: [{ translateY: panelY.value }],
-  }));
-
-  const openExpanded = (): void => {
-    // Start off-screen (below) then settle up so it reads as an upward reveal.
-    // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
-    panelY.value = height;
-    panelY.value = withTiming(0, { duration: 260 });
-    setExpanded(true);
-  };
-
-  const dismissExpanded = (): void => {
-    // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
-    panelY.value = withTiming(height, { duration: 200 }, (finished) => {
-      if (finished) runOnJS(setExpanded)(false);
-    });
-  };
-
-  const grabberGesture = useMemo(() => {
-    const drag = Gesture.Pan()
-      .onUpdate((e) => {
-        // Follow the finger downward only; never pull the panel above its docked top.
-        // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
-        panelY.value = Math.max(0, e.translationY);
-      })
-      .onEnd((e) => {
-        if (e.translationY > 90 || e.velocityY > 700) {
-          // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
-          panelY.value = withTiming(height, { duration: 200 }, (finished) => {
-            if (finished) runOnJS(setExpanded)(false);
-          });
-        } else {
-          panelY.value = withSpring(0, { damping: 20, stiffness: 200 });
-        }
-      });
-    const tap = Gesture.Tap().onEnd(() => {
-      // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
-      panelY.value = withTiming(height, { duration: 200 }, (finished) => {
-        if (finished) runOnJS(setExpanded)(false);
-      });
-    });
-    return Gesture.Race(drag, tap);
-  }, [height, panelY]);
-
   const idx = Math.min(focusedIndex, Math.max(0, n - 1));
   const focused = n > 0 ? meetups[idx] : undefined;
 
@@ -644,17 +593,23 @@ export default function Where() {
   const largestViewportCity = useLargestCity(viewportCities, desktop);
   // A representative real municipality to actually SEARCH on LinkedIn. Decoupled
   // from the neutral DISPLAY label so the enrichment CTA still targets a concrete
-  // city in a multi-city view (a LinkedIn geo search needs one region): the LARGEST
-  // in-view city when ranked, else the viewport-center municipality as it resolves,
-  // else any single in-view city. `undefined` only when nothing in view resolves to
-  // a municipality (a pure unincorporated/electoral viewport).
+  // city in a multi-city view (a LinkedIn geo search needs one region). The pure
+  // `resolveEnrichCity` helper encodes the precedence: multi-city → the LARGEST
+  // metro; a single in-view city (already the parent municipality of a zoomed-in
+  // neighborhood) → that city; nothing resolved yet → the reverse-geocoded center
+  // city; and, as a LAST resort so the button never silently no-ops, the raw
+  // searched place / focused event location. `undefined` only when truly nothing
+  // resolves.
   const enrichCityName = useMemo<string | undefined>(
     () =>
-      largestViewportCity ??
-      focusedPlace.city ??
-      (viewportCities.length > 0 ? viewportCities[0] : undefined),
+      resolveEnrichCity({
+        viewportCities,
+        largestCity: largestViewportCity,
+        focusedCity: focusedPlace.city,
+        fallbackTerms: [searchMarker?.location, focused?.location],
+      }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- viewportCities identity varies; viewportCitiesKey captures its content
-    [largestViewportCity, focusedPlace.city, viewportCitiesKey],
+    [largestViewportCity, focusedPlace.city, viewportCitiesKey, searchMarker?.location, focused?.location],
   );
   // The header city LINE: "In this area" when the viewport spans more than one
   // municipality, the single city name when exactly one is in view, else the
@@ -742,11 +697,16 @@ export default function Where() {
   const enrichWithLinkedin = useCallback(async (): Promise<void> => {
     if (enriching) return;
     // Search a concrete representative CITY ("Whistler"). Uses `enrichCityName`
-    // (center municipality, else any in-view city) rather than the DISPLAY label,
-    // so a multi-city viewport whose CTA reads the neutral "…this area" still
-    // targets a real region on LinkedIn.
+    // (largest in-view metro, else parent municipality, else a fallback term)
+    // rather than the DISPLAY label, so a multi-city viewport whose CTA reads the
+    // neutral "…this area" still targets a real region on LinkedIn.
     const term = (enrichCityName ?? '').trim();
-    if (!term) return;
+    if (!term) {
+      // Never silently no-op: without a resolved city there's nothing to search,
+      // so tell the user how to get one instead of leaving the tap dead.
+      showErrorToast('Pan or zoom to a city to find friends on LinkedIn.');
+      return;
+    }
     setEnriching(true);
     try {
       // Ensure auth first; when already signed in the shell resolves immediately.
@@ -885,8 +845,7 @@ export default function Where() {
             landscape && styles.searchWrapLandscape,
             desktop && styles.searchWrapDesktop,
             contentLeftInset != null && { paddingLeft: contentLeftInset },
-          ]}
-          onLayout={(e) => setSearchBottom(e.nativeEvent.layout.y + e.nativeEvent.layout.height)}>
+          ]}>
           <View style={[styles.search, !desktop && isDark && styles.searchDark]}>
             <Text style={[styles.searchIcon, !desktop && isDark && styles.searchIconDark]}>⌕</Text>
             <TextInput
@@ -1114,73 +1073,55 @@ export default function Where() {
                     paddingRight: friendsRailReserve,
                   },
               ]}>
-              <Pressable
-                onPress={openExpanded}
-                accessibilityRole="button"
-                accessibilityLabel="Show full meeting details"
-                style={webNoOutline}>
-                <Card style={styles.card}>
-                  {/* Fixed four single-row slots (date / title / description /
-                      location) so the card never reflows; empty slots hold a blank
-                      spacer row of the same height. Tap opens the expanded view. */}
-                  <View style={styles.cardBody}>
-                    <Eyebrow style={[styles.cardWhen, mapText]} numberOfLines={1}>
-                      {formatWhen(focused.when)}
-                    </Eyebrow>
-                    <Body
-                      style={[
-                        styles.cardLine,
-                        focused.titles.length > 0 ? styles.eventTitle : styles.cardPlaceholder,
-                        mapText,
-                      ]}
-                      numberOfLines={1}
-                      ellipsizeMode="tail">
-                      {focused.titles.length > 0 ? focused.titles.join(' · ') : '—'}
+              <Card style={styles.card}>
+                {/* ALL event info inline — date, title, description, address, and
+                    the FULL attendee list. There is no separate "more detail"
+                    view: tapping the card opens nothing; only an attendee row
+                    navigates (to that person). Content scrolls within the card's
+                    responsive max height when it's long, and a long/unbroken title
+                    (e.g. a URL) WRAPS inside the width-bounded card rather than
+                    stretching it across the desktop corridor. */}
+                <ScrollView
+                  style={[styles.cardScroll, { maxHeight: cardScrollMaxHeight }]}
+                  contentContainerStyle={styles.cardBody}
+                  showsVerticalScrollIndicator={false}>
+                  <Eyebrow style={[styles.cardWhen, mapText]}>{formatWhen(focused.when)}</Eyebrow>
+                  <Body
+                    style={[
+                      styles.cardLine,
+                      focused.titles.length > 0 ? styles.eventTitle : styles.cardPlaceholder,
+                      mapText,
+                      webBreakWord,
+                    ]}>
+                    {focused.titles.length > 0 ? focused.titles.join(' · ') : '—'}
+                  </Body>
+                  {focused.descriptions.length > 0 ? (
+                    <Body style={[styles.cardLine, styles.description, mapText, webBreakWord]}>
+                      {focused.descriptions.join(' · ').replace(/\s+/g, ' ').trim()}
                     </Body>
-                    <Body
-                      style={[
-                        styles.cardLine,
-                        focused.descriptions.length > 0 ? styles.description : styles.cardPlaceholder,
-                        mapText,
-                      ]}
-                      numberOfLines={1}
-                      ellipsizeMode="tail">
-                      {focused.descriptions.length > 0
-                        ? focused.descriptions.join(' · ').replace(/\s+/g, ' ').trim()
-                        : ' '}
-                    </Body>
-                    <Body
-                      style={[
-                        styles.cardLine,
-                        focused.location ? styles.place : styles.cardPlaceholder,
-                        mapText,
-                      ]}
-                      numberOfLines={1}
-                      ellipsizeMode="tail">
-                      {focused.location ?? ' '}
-                    </Body>
-                    {focused.people.length > 0 ? (
-                      <View style={styles.people}>
-                        <View style={styles.personRow}>
-                          <Avatar
-                            id={focused.people[0].id}
-                            initials={focused.people[0].initials}
-                            size={36}
-                          />
+                  ) : null}
+                  <Body style={[styles.cardLine, styles.place, mapText, webBreakWord]}>
+                    {placeLabel(focused)}
+                  </Body>
+                  {focused.people.length > 0 ? (
+                    <View style={styles.people}>
+                      {focused.people.map((p) => (
+                        <Pressable
+                          key={p.id}
+                          onPress={() => router.push(`/person/${p.id}`)}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Open ${p.name}`}
+                          style={[styles.personRow, webNoOutline]}>
+                          <Avatar id={p.id} initials={p.initials} size={36} />
                           <Body style={[styles.personName, mapText]} numberOfLines={1}>
-                            {focused.people[0].name}
+                            {p.name}
                           </Body>
-                          {moreAttendeesLabel(focused.people.length) ? (
-                            <Muted style={styles.morePeople} numberOfLines={1}>
-                              {moreAttendeesLabel(focused.people.length)}
-                            </Muted>
-                          ) : null}
-                        </View>
-                      </View>
-                    ) : null}
-                  </View>
-                </Card>
-              </Pressable>
+                        </Pressable>
+                      ))}
+                    </View>
+                  ) : null}
+                </ScrollView>
+              </Card>
             </View>
           </View>
 
@@ -1258,81 +1199,6 @@ export default function Where() {
               ) : null}
             </View>
           </View>
-
-          <Modal
-            visible={expanded}
-            transparent
-            animationType="none"
-            onRequestClose={dismissExpanded}>
-            {/* Transparent tap-to-dismiss layer; kept clear so the search box above
-                the panel stays visible and uncovered. */}
-            <Pressable
-              style={styles.expandBackdrop}
-              onPress={dismissExpanded}
-              accessibilityRole="button"
-              accessibilityLabel="Dismiss meeting details"
-            />
-            {/* Panel opens upward and docks with its top just below the search box.
-                On desktop the translucent nav rail is a shell overlay that always
-                composites ABOVE the webview, so the panel can't be z-ordered over
-                it — instead we INSET the panel into the corridor between the two
-                rails (left past the nav rail, right past the "Friends here" rail),
-                matching how the other desktop overlays clear the rail, so it's
-                fully visible and clickable rather than hidden under either rail. */}
-            <Animated.View
-              style={[
-                styles.expandPanel,
-                { top: (searchBottom > 0 ? searchBottom : insets.top + 120) + Spacing.lg },
-                desktop && { left: railInset + Spacing.xl, right: friendsRailReserve },
-                panelStyle,
-              ]}>
-              <GestureDetector gesture={grabberGesture}>
-                <View
-                  style={styles.grabberZone}
-                  accessibilityRole="button"
-                  accessibilityLabel="Dismiss meeting details"
-                  accessibilityHint="Tap or drag down to close">
-                  <View style={styles.grabber} />
-                </View>
-              </GestureDetector>
-
-              <Eyebrow style={styles.modalDate}>{formatWhen(focused.when)}</Eyebrow>
-              <Title style={[styles.modalTitle, webBreakWord]}>
-                {focused.titles.length > 0 ? focused.titles.join(' · ') : 'Meeting'}
-              </Title>
-              <Muted style={[styles.modalLocation, webBreakWord]}>{placeLabel(focused)}</Muted>
-
-              <ScrollView
-                style={styles.modalScroll}
-                contentContainerStyle={[
-                  styles.modalScrollContent,
-                  { paddingBottom: insets.bottom + Spacing.lg },
-                ]}
-                showsVerticalScrollIndicator={false}>
-                {focused.descriptions.length > 0 ? (
-                  <Body style={[styles.modalDescription, webBreakWord]}>
-                    {focused.descriptions.join('\n\n')}
-                  </Body>
-                ) : null}
-
-                <Muted style={styles.modalSectionLabel}>Who you were with</Muted>
-                {focused.people.map((p) => (
-                  <Pressable
-                    key={p.id}
-                    style={styles.modalPersonRow}
-                    onPress={() => {
-                      setExpanded(false);
-                      router.push(`/person/${p.id}`);
-                    }}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Open ${p.name}`}>
-                    <Avatar id={p.id} initials={p.initials} size={36} />
-                    <Body style={styles.modalPersonName}>{p.name}</Body>
-                  </Pressable>
-                ))}
-              </ScrollView>
-            </Animated.View>
-          </Modal>
         </>
       ) : (
         <View style={[styles.empty, contentLeftInset != null && { paddingLeft: contentLeftInset }]}>
@@ -1615,7 +1481,6 @@ const makeStyles = (c: Palette) =>
       minHeight: 0,
     },
     cardDock: {
-      maxHeight: CARD_MAX_HEIGHT,
       flexShrink: 0,
       paddingHorizontal: Spacing.xl,
       paddingTop: Spacing.sm,
@@ -1630,7 +1495,6 @@ const makeStyles = (c: Palette) =>
       bottom: Spacing.md,
     },
     card: {
-      maxHeight: CARD_MAX_HEIGHT,
       // Bound the detail card so a long URL title can't stretch it across the
       // desktop corridor (phones are narrower than this, so it's a no-op there).
       maxWidth: EVENT_DETAIL_MAX_WIDTH,
@@ -1640,6 +1504,12 @@ const makeStyles = (c: Palette) =>
       borderWidth: 0,
       // Keep the card from sitting flush against the content below it (reduced ~1/3).
       marginBottom: Spacing.md,
+    },
+    // The card's scrollable body. Its max height is applied inline (responsive to
+    // the screen); `flexGrow: 0` keeps it sized to its content up to that cap so a
+    // short event doesn't leave a tall empty card, while a long one scrolls.
+    cardScroll: {
+      flexGrow: 0,
     },
     cardBody: {
       gap: 6,
@@ -1801,85 +1671,17 @@ const makeStyles = (c: Palette) =>
       fontSize: 14,
       lineHeight: 20,
     },
-    expandBackdrop: {
-      position: 'absolute',
-      top: 0,
-      left: 0,
-      right: 0,
-      bottom: 0,
-    },
-    expandPanel: {
-      position: 'absolute',
-      left: 0,
-      right: 0,
-      bottom: 0,
-      // Bound the expanded popup so a long URL title wraps within a sensible width
-      // rather than stretching the surface across the desktop corridor. Phones are
-      // narrower than this cap, so mobile is unaffected.
-      maxWidth: EVENT_DETAIL_MAX_WIDTH,
-      // Match the condensed card's translucent surface so the expanded view reads
-      // as the same material lifting off the map.
-      backgroundColor: withAlpha(c.surface, 0.72),
-      borderTopLeftRadius: Radius.xl,
-      borderTopRightRadius: Radius.xl,
-      paddingHorizontal: Spacing.xl,
-      shadowColor: '#000',
-      shadowOpacity: 0.18,
-      shadowRadius: 12,
-      shadowOffset: { width: 0, height: -3 },
-      elevation: 12,
-    },
-    grabberZone: {
-      alignItems: 'center',
-      paddingVertical: Spacing.sm,
-    },
-    grabber: {
-      width: 40,
-      height: 5,
-      borderRadius: 3,
-      backgroundColor: c.border,
-    },
-    modalDate: {
-      color: c.inkSecondary,
-    },
-    modalTitle: {
-      fontSize: 18,
-    },
-    modalLocation: {
-      fontSize: 13,
-    },
-    modalScroll: {
-      flex: 1,
-      marginTop: Spacing.sm,
-    },
-    modalScrollContent: {
-      gap: Spacing.sm,
-      paddingBottom: Spacing.xs,
-    },
-    modalDescription: {
-      color: c.ink,
-      fontSize: 14,
-      lineHeight: 20,
-    },
-    modalSectionLabel: {
-      fontSize: 12,
-      marginTop: Spacing.sm,
-    },
-    modalPersonRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: Spacing.md,
-    },
-    modalPersonName: {
-      color: c.ink,
-      fontWeight: '600',
-    },
     // ── Desktop "Friends here" right rail ──────────────────────────────────
     friendsRail: {
       position: 'absolute',
       right: Spacing.lg,
       width: FRIENDS_RAIL_WIDTH,
       bottom: Spacing.xxl,
+      // Sit above the full-bleed map (and any absolute event-card overlay) so its
+      // roster rows and the pinned "Create a circle" / LinkedIn CTA buttons always
+      // receive taps, rather than the map/overlay swallowing them. Below the
+      // centered toasts (z 50/51), which no longer stretch over the rail.
+      zIndex: 30,
       backgroundColor: withAlpha(c.surface, 0.9),
       borderRadius: Radius.xl,
       borderWidth: 1,

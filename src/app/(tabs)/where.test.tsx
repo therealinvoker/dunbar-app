@@ -445,7 +445,7 @@ function hasWidthBoundedNode(
   }).length > 0;
 }
 
-describe('Where ▸ long URL title does not blow out the event detail', () => {
+describe('Where ▸ event info is inline (no separate detail view)', () => {
   afterEach(() => {
     mockMeetups = [];
     mockPlaceCoords = [];
@@ -455,37 +455,61 @@ describe('Where ▸ long URL title does not blow out the event detail', () => {
     mockWhereMap.renderCount = 0;
   });
 
-  it('should clamp the docked title and bound the card width for a long URL title', () => {
+  it('should show the full URL title wrapped (not clamped) inside the width-bounded card', () => {
     mockMeetups = [makeMeetup({ titles: [LONG_URL_TITLE] })];
 
     const tree = render();
 
     const urlNodes = tree.root.findAll((n) => n.props?.children === LONG_URL_TITLE);
 
-    // The docked detail card clamps the title to a single line (ellipsis), so an
-    // unbroken URL can't force horizontal overflow.
-    expect(urlNodes.some((n) => n.props.numberOfLines === 1)).toBe(true);
-    // …and the card container is width-bounded so it can't stretch to fit the URL.
+    // The title is shown WHOLE (never clamped to a single line) so it wraps within
+    // the card, rather than being ellipsized behind a "more detail" tap…
+    expect(urlNodes.length).toBeGreaterThan(0);
+    expect(urlNodes.every((n) => n.props.numberOfLines !== 1)).toBe(true);
+    // …and the card itself is width-bounded so the unbroken URL can't stretch it.
     expect(hasWidthBoundedNode(tree, EVENT_DETAIL_MAX_WIDTH)).toBe(true);
   });
 
-  it('should show the full URL title (wrapped, not clamped) in the bounded expanded popup', () => {
-    mockMeetups = [makeMeetup({ titles: [LONG_URL_TITLE] })];
+  it('should NOT open a separate detail view when the event card is tapped', () => {
+    mockMeetups = [makeMeetup()];
 
     const tree = render();
-    const opener = tree.root.find(
+
+    // The old "Show full meeting details" opener and its dismissable modal are gone
+    // — there is no separate detail view to open, so tapping the card does nothing.
+    const openers = tree.root.findAll(
       (n) => n.props?.accessibilityLabel === 'Show full meeting details',
     );
-    act(() => {
-      opener.props.onPress();
-    });
+    const dismissers = tree.root.findAll(
+      (n) => n.props?.accessibilityLabel === 'Dismiss meeting details',
+    );
 
-    const urlNodes = tree.root.findAll((n) => n.props?.children === LONG_URL_TITLE);
+    expect(openers).toHaveLength(0);
+    expect(dismissers).toHaveLength(0);
+  });
 
-    // The expanded popup keeps the full URL (no single-line clamp) so it can wrap,
-    // while the popup surface itself is width-bounded.
-    expect(urlNodes.some((n) => n.props.numberOfLines === undefined)).toBe(true);
-    expect(hasWidthBoundedNode(tree, EVENT_DETAIL_MAX_WIDTH)).toBe(true);
+  it('should render the full attendee list, address, and description inline (no "… and N more")', () => {
+    mockMeetups = [
+      makeMeetup({
+        location: 'JW Marriott Parq Vancouver, 39 Smithe St, Vancouver, BC',
+        descriptions: ['Meet in the lobby of the hotel'],
+        people: [
+          { id: 'p1', name: 'Francois Lafortune', initials: 'FL' },
+          { id: 'p2', name: 'Jonathan Becker', initials: 'JB' },
+        ],
+      }),
+    ];
+
+    const tree = render();
+    const text = textContent(tree);
+
+    // Every attendee is listed inline on the card — not collapsed behind a summary.
+    expect(text).toContain('Francois Lafortune');
+    expect(text).toContain('Jonathan Becker');
+    expect(text).not.toContain('and 1 more');
+    // The address + description are shown inline too (all info, no detail view).
+    expect(text).toContain('39 Smithe St');
+    expect(text).toContain('Meet in the lobby of the hotel');
   });
 });
 

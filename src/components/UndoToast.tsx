@@ -46,7 +46,7 @@ export function UndoToast() {
         exiting={FadeOut.duration(200)}
         style={styles.toast}
         accessibilityLiveRegion="polite">
-        <Body style={styles.text} numberOfLines={1}>
+        <Body style={styles.text} numberOfLines={2}>
           {toast.message}
         </Body>
         <Pressable
@@ -73,14 +73,20 @@ const makeStyles = (c: Palette) =>
       // Above SuccessToast's anchor so an Undo offer is never buried by a
       // confirmation that raced it.
       zIndex: 51,
-      flexDirection: 'row',
+      // Center a COMPACT pill (matching SuccessToast) rather than stretching a
+      // full-bleed bar edge-to-edge: on the wide desktop window a `flex:1` bar
+      // spanned the whole corridor and read as a cut-off system bar. The pill
+      // now sizes to its content up to `maxWidth`, centered, so it obeys the
+      // theme and sits clear of the right rail's LinkedIn CTA.
       alignItems: 'center',
     },
     toast: {
-      flex: 1,
       flexDirection: 'row',
       alignItems: 'center',
       gap: 12,
+      // Cap the width so a long message wraps inside a sensible pill instead of
+      // spanning the desktop corridor (no-op on phones, which are narrower).
+      maxWidth: 480,
       paddingVertical: 12,
       paddingHorizontal: 16,
       borderRadius: Radius.lg,
@@ -92,7 +98,7 @@ const makeStyles = (c: Palette) =>
       elevation: 6,
     },
     text: {
-      flex: 1,
+      flexShrink: 1,
       color: c.bg,
       fontSize: 13.5,
     },
