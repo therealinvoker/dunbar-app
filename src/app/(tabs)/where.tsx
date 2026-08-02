@@ -597,19 +597,20 @@ export default function Where() {
   // `resolveEnrichCity` helper encodes the precedence: multi-city → the LARGEST
   // metro; a single in-view city (already the parent municipality of a zoomed-in
   // neighborhood) → that city; nothing resolved yet → the reverse-geocoded center
-  // city; and, as a LAST resort so the button never silently no-ops, the raw
-  // searched place / focused event location. `undefined` only when truly nothing
-  // resolves.
+  // city. It is fed ONLY viewport-derived cities — never the selected event's
+  // venue/street ("8999B Trudy's Landing") or the raw search term, since LinkedIn's
+  // geo resolver rejects anything that isn't a real place. `undefined` when the
+  // viewport hasn't resolved to a municipality, so the CTA prompts the user to
+  // pan/zoom to a city instead of sending an unresolvable venue.
   const enrichCityName = useMemo<string | undefined>(
     () =>
       resolveEnrichCity({
         viewportCities,
         largestCity: largestViewportCity,
         focusedCity: focusedPlace.city,
-        fallbackTerms: [searchMarker?.location, focused?.location],
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- viewportCities identity varies; viewportCitiesKey captures its content
-    [largestViewportCity, focusedPlace.city, viewportCitiesKey, searchMarker?.location, focused?.location],
+    [largestViewportCity, focusedPlace.city, viewportCitiesKey],
   );
   // The header city LINE: "In this area" when the viewport spans more than one
   // municipality, the single city name when exactly one is in view, else the

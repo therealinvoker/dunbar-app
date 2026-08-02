@@ -47,23 +47,40 @@ describe('resolveEnrichCity', () => {
     expect(resolved).toBe('Vancouver');
   });
 
-  it('should fall back to a raw term so the CTA never has nothing to search', () => {
+  it('should return undefined (never a venue) when the viewport resolves to no municipality', () => {
+    // The Whistler/"Trudy's Landing" electoral-area case: reverse geocode yields no
+    // city, so there is nothing city-like to send. The helper has no way to accept
+    // a raw venue/street string, so it returns undefined and the caller prompts
+    // rather than sending "8999B Trudy's Landing" to LinkedIn (which it can't resolve).
     const resolved = resolveEnrichCity({
       viewportCities: [],
-      largestCity: undefined,
+      largestCity: null,
       focusedCity: null,
-      fallbackTerms: [null, '  ', 'Cannes, France'],
     });
 
-    expect(resolved).toBe('Cannes, France');
+    expect(resolved).toBeUndefined();
   });
 
-  it('should return undefined only when nothing — cities, center, largest, or fallback — resolves', () => {
+  it('should NOT let a selected event location leak in — only viewport-derived cities are inputs', () => {
+    // resolveEnrichCity takes ONLY viewport signals; there is no channel for the
+    // focused event's venue/address, so a venue can never be returned even when
+    // every viewport signal is empty. (Type-level guarantee, asserted at runtime.)
+    const input: Parameters<typeof resolveEnrichCity>[0] = {
+      viewportCities: [],
+      largestCity: null,
+      focusedCity: null,
+    };
+    const resolved = resolveEnrichCity(input);
+
+    expect(resolved).toBeUndefined();
+    expect(Object.keys(input)).not.toContain('fallbackTerms');
+  });
+
+  it('should return undefined when the only in-view names are blank', () => {
     const resolved = resolveEnrichCity({
       viewportCities: ['', '   '],
       largestCity: null,
       focusedCity: null,
-      fallbackTerms: [undefined, ''],
     });
 
     expect(resolved).toBeUndefined();

@@ -266,4 +266,33 @@ describe('Where ▸ LinkedIn "Find friends in this area" CTA', () => {
     // …but the geo search still targets the biggest metro, not Whistler.
     expect(mockLinkedinGeoSearch.mock.calls).toEqual([['Vancouver']]);
   });
+
+  it('should NOT send the selected event venue/address to LinkedIn — it prompts instead', async () => {
+    // The reported bug: zoomed onto a venue whose area reverse-geocodes to NO
+    // municipality (an electoral area), with the event card showing a street
+    // address. The CTA must not pass that venue string to LinkedIn (it can't be
+    // resolved to a geo URN) — it prompts the user to pan/zoom to a city.
+    mockMeetups = [makeMeetup({ location: "8999B Trudy's Landing" })];
+    mockViewportCities = [];
+    mockLargestCity = undefined;
+    mockFocusedCity = null;
+
+    const tree = render();
+    const cta = linkedinCta(tree);
+
+    // The rail is up (there's a focused location) and the CTA reads neutral copy.
+    expect(cta).toBeDefined();
+    expect(cta?.props.accessibilityLabel).toBe('Find friends in this area on LinkedIn');
+
+    await act(async () => {
+      cta?.props.onPress();
+    });
+    await flush();
+
+    // The venue address is NEVER sent to LinkedIn; the user is prompted instead.
+    expect(mockLinkedinGeoSearch).not.toHaveBeenCalled();
+    expect(mockShowErrorToast).toHaveBeenCalledWith(
+      'Pan or zoom to a city to find friends on LinkedIn.',
+    );
+  });
 });
