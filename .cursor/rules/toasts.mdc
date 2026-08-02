@@ -20,27 +20,25 @@ sized (a compact centered pill), and survive a navigation.
   NEUTRAL dot and `role="status"` (polite), so it's never mislabeled as an error.
 - **Undoable action ("did X · Undo"):** `showUndoToast(msg, undo)` from
   `@/hooks/use-undo-toast` — pass the reversal as the second argument.
-- **Persistent, clickable prompt:** `showPersistentToast(msg, { onPress, onDismiss? })`
-  from `@/hooks/use-persistent-toast` — a STANDING bottom-right prompt that does
-  NOT auto-fade. It stays until the user taps it (`onPress`) or dismisses it with
-  its ✕ (`onDismiss`, then it clears). Use ONLY for a lingering "you have things to
-  review" prompt (e.g. FM "suggested updates"), never for a transient confirmation.
-  Prefer a SINGLE aggregated toast over N stacked ones; when the underlying reason
-  resolves, clear it with `clearPersistentToast()` (or derive it from a store, as
-  `SuggestionToastController` does, so it clears itself).
+
+> **Persistent "you have things to review" prompts** (e.g. FM "suggested updates")
+> live in the desktop Electron chrome (`dunbar-desktop`), NOT in the app: the
+> desktop shell owns that standing bottom-right review toast + the Assistant-tab
+> list. The app only stashes the swept proposals into `use-info-suggestions` (via
+> `DesktopInfoSuggestionsBridge`) and renders the friend-card `SuggestedUpdates`
+> section for per-field Accept/Reject. Don't reintroduce an app-side persistent
+> toast for this — extend the desktop chrome toast instead.
 
 ## Do
 
 ```ts
 import { showSuccessToast, showErrorToast, showInfoPill } from '@/hooks/use-success-toast';
 import { showUndoToast } from '@/hooks/use-undo-toast';
-import { showPersistentToast, clearPersistentToast } from '@/hooks/use-persistent-toast';
 
 showSuccessToast('Saved.');
 showErrorToast("Couldn't sync — we'll retry.");
 showInfoPill('Pan or zoom to a city to find friends on LinkedIn.');
 showUndoToast(`Grouped ${n} friends as “${place}”`, () => void undoGrouping());
-showPersistentToast(`${n} suggested updates`, { onPress: () => router.push('/request-info') });
 ```
 
 ## Don't

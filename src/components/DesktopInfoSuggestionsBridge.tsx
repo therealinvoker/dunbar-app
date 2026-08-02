@@ -11,13 +11,16 @@ import { addInfoSuggestions, type InfoSuggestion } from '@/hooks/use-info-sugges
  * proposed field updates from a friend's freeform reply, the shell pushes those
  * proposals INTO this app view via `window.__dunbarReceiveInfoSuggestions`. We
  * DON'T apply anything here — we stash the proposals in the app-side
- * `use-info-suggestions` store, the single source of truth the review flow derives
- * from: `SuggestionToastController` raises ONE aggregated persistent bottom-right
- * toast, tapping it opens the Assistant list, and a row opens the friend's card
- * for the explicit per-field Accept/Reject through the real repository seam. Web/
- * desktop only; a no-op on native (mobile stays link-only). The transport
- * contract (`window.__dunbarReceiveInfoSuggestions`) is unchanged — only what the
- * app DOES on arrival (stash → derive) has moved.
+ * `use-info-suggestions` store, the single source of truth the friend card's
+ * "Suggested updates" section derives from for the explicit per-field Accept/Reject
+ * through the real repository seam.
+ *
+ * The persistent review TOAST and the pending-suggestions LIST now live in the
+ * desktop Electron chrome (the Assistant tab, above "Discover relationships"); a
+ * suggestion row there opens the friend's card in this app view. So this bridge is
+ * purely TRANSPORT into the store — the app renders no toast/list of its own. Web/
+ * desktop only; a no-op on native (mobile stays link-only). The transport contract
+ * (`window.__dunbarReceiveInfoSuggestions`) is unchanged.
  */
 
 /**
@@ -70,9 +73,8 @@ export function DesktopInfoSuggestionsBridge() {
         const entries = list.flatMap((s) => toStoreEntries(s, receivedAt));
         if (entries.length === 0) return { ok: true, received: 0 };
 
-        // Stash into the single source of truth. `SuggestionToastController` reacts to the store to
-        // raise/refresh the aggregated persistent toast (de-stacked across friends), resolving names
-        // from the live people list — so the shell still never needs to send names.
+        // Stash into the single source of truth. The friend card's "Suggested updates" section reads
+        // this store for the per-field Accept/Reject; the desktop chrome owns the review toast + list.
         addInfoSuggestions(entries);
 
         return { ok: true, received: entries.length };
