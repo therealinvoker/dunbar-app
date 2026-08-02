@@ -85,7 +85,7 @@ import {
   shouldShowWhereSliderHint,
   WHERE_SLIDER_HINT_FLAG_KEY,
 } from '@/lib/where-slider-hint';
-import { viewportCityLabel } from '@/lib/viewport-cities';
+import { IN_THIS_AREA_LABEL } from '@/lib/viewport-cities';
 
 /** Zoom used when the camera follows the focused meet-up's place. */
 const SELECTED_PLACE_ZOOM = 15;
@@ -636,12 +636,6 @@ export default function Where() {
   // Never falls back to `focusedPlace.region`: that is a regional/electoral
   // AGGREGATE (e.g. "Area D (Elaho/Garibaldi)", "Metro Vancouver Regional
   // District"), which must never surface as a place name in the UI.
-  const focusedCityName = useMemo<string | undefined>(() => {
-    if (viewportCities.length > 1) return undefined;
-    if (viewportCities.length === 1) return viewportCities[0];
-    return focusedPlace.city ?? undefined;
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- viewportCities identity varies; viewportCitiesKey captures its content
-  }, [viewportCitiesKey, focusedPlace.city]);
   // The LARGEST in-view municipality (by geocoder population/importance, with a
   // tiny built-in metro fallback — see `largest-city.ts`), so a multi-city viewport
   // enriches the BIGGEST metro (Vancouver) rather than whichever town sits under
@@ -650,18 +644,11 @@ export default function Where() {
   // The CITY parsed from the focused event's STRUCTURED address (e.g. "Vancouver"
   // out of "Vogue Theatre, 918 Granville St, Vancouver, BC V6Z 1L2, Canada"). The
   // parser returns ONLY a real city component — the venue/street line is discarded
-  // — so this is never the raw location string. A fallback the enrich resolver uses
-  // when the viewport named no municipality but the event's own address does.
+  // — so this is never the raw location string. A LAST-resort fallback used only
+  // when the viewport resolves no city of its own.
   const focusedEventCity = useMemo<string | undefined>(
     () => structuredAddressCity(focused?.location),
     [focused?.location],
-  );
-  // The header city LINE: "In this area" when the viewport spans more than one
-  // municipality, the single city name when exactly one is in view, else the
-  // center MUNICIPALITY as it resolves (never the region/electoral aggregate).
-  const railCityLabel = useMemo<string | undefined>(
-    () => viewportCityLabel({ cities: viewportCities, fallback: focusedPlace.city ?? undefined }),
-    [viewportCities, focusedPlace.city],
   );
   // SPECIFIC matching names only — EVERY in-view municipality plus the raw search
   // term the user typed (e.g. "vancouver"). Deliberately EXCLUDES the broad
@@ -678,53 +665,83 @@ export default function Where() {
     return names;
     // eslint-disable-next-line react-hooks/exhaustive-deps -- viewportCities identity varies; viewportCitiesKey captures its content
   }, [viewportCitiesKey, focusedPlace.city, searchMarker]);
-  // The single CITY the current view resolves to — the SAME signal that NAMES the
-  // rail header / LinkedIn CTA — used to populate the roster with that city's
-  // residents (not just the friends whose pins fall inside the viewport rectangle).
-  // RULE, matching `focusedCityName`/`resolveEnrichCity`:
-  //   - >1 municipality in view → undefined (ambiguous multi-city zoom): keep the
-  //     STRICT-viewport roster, so we never list one arbitrary city's residents.
-  //   - exactly one in view → that municipality.
-  //   - none resolved from the bounds yet → the reverse-geocoded center city, then
-  //     the focused event's structured-address city, then its enclosing pinned
-  //     town (`pinnedPlace.city`) — the same upward recovery the LinkedIn CTA uses
-  //     to turn a "Whistler / Trudy's Landing" electoral-area view into "Whistler".
-  // Deliberately does NOT read the roster-derived dominant city, so populating the
-  // roster from this value can't feed back into itself.
-  // Whether the focused event's PIN is currently framed by the viewport. The
-  // event's own city signals (its structured-address city and enclosing pinned
-  // town) may only ANCHOR the resolved city while the map is actually showing that
-  // event — otherwise a sticky focused event (e.g. Rick Alder's AGM in Whistler)
-  // would keep overriding the area the user has PANNED to (Vancouver), leaving the
-  // header on "Whistler" and unioning Whistler friends onto the Vancouver roster.
-  // Using the pin-in-bounds test makes this self-correcting on pan: pan the event
-  // out of view and its city stops anchoring; pan it back in and it resumes. Before
-  // the first viewport (viewport === null, right after focusing an event while the
-  // map frames it) we treat the pin as in view so clicking an event still resolves
-  // its city immediately. The bounds check is synchronous (no reverse-geocode), so
-  // the stale event drops the instant the viewport moves.
+  // Whether the focused event's PIN is currently framed by the viewport. The event
+  // may only anchor the resolved city as a LAST resort, and only while its pin is on
+  // screen — pan it away and it stops mattering. Before the first viewport
+  // (viewport === null, right after focusing an event while the map frames it) we
+  // treat the pin as in view so clicking an event resolves its city immediately.
   const eventPinInView = useMemo<boolean>(() => {
     if (!focusedCoord) return false;
     if (!viewport?.bounds) return true;
     return pointInBounds(focusedCoord, viewport.bounds);
   }, [focusedCoord, viewport]);
-  const rosterCityName = useMemo<string | undefined>(() => {
+  // FIRST PASS — the friends whose pins actually fall inside the viewport, with NO
+  // resolved-city union (the 5th arg is omitted). Its DOMINANT home municipality is
+  // the "who is genuinely on screen" signal (`viewportDominantCity`). Because this
+  // pass never sees a resolved city, feeding its dominant into `resolvedAreaCity`
+  // below CANNOT create a self-reinforcing loop — a wrong city can't union its own
+  // out-of-view residents in here and then re-win on the next render. (This is a
+  // second matcher pass; each pass is pure and in-memory, and neither reloads on
+  // pan/zoom — the store read is keyed on the data version, not the viewport.)
+  const { dominantCity: viewportDominantCity } = useFriendsHere(
+    matchNames,
+    focusedCoord,
+    viewport?.bounds ?? null,
+    desktop,
+  );
+  // THE single on-screen city. ONE value drives the header, the CTA labels, AND the
+  // roster, so they can never disagree (no "Whistler" header over a Squamish
+  // roster). The VIEWPORT always wins over the focused event. Precedence:
+  //   - >1 municipality in view → undefined (ambiguous multi-city zoom → the header
+  //     reads the neutral "In this area" and the roster stays strictly viewport).
+  //   - else the DOMINANT in-view friend municipality (who is actually on screen),
+  //   - then the reverse-geocoded viewport CENTER,
+  //   - then the single municipality the sparse sample grid named,
+  //   - and ONLY when the viewport named NOTHING at all, the focused event's town
+  //     (its structured-address city, then its enclosing pinned town) — and only
+  //     while the event pin is still framed (`eventPinInView`).
+  // The event/pinned-town is the LAST resort so a barely-on-screen event (e.g. Rick
+  // Alder's Whistler AGM at the top edge while the map is over Squamish) can never
+  // override the area the viewport is really showing.
+  const resolvedAreaCity = useMemo<string | undefined>(() => {
     if (viewportCities.length > 1) return undefined;
     const single = viewportCities.length === 1 ? viewportCities[0] : undefined;
-    // The focused event's city/pinned-town anchor the roster ONLY while its pin is
-    // framed (see `eventPinInView`); once panned away, fall through to the viewport.
     const eventCity = eventPinInView
       ? focusedEventCity?.trim() || pinnedPlace.city?.trim()
       : undefined;
-    return single?.trim() || focusedPlace.city?.trim() || eventCity || undefined;
+    return (
+      viewportDominantCity?.trim() ||
+      focusedPlace.city?.trim() ||
+      single?.trim() ||
+      eventCity ||
+      undefined
+    );
     // eslint-disable-next-line react-hooks/exhaustive-deps -- viewportCities identity varies; viewportCitiesKey captures its content
-  }, [viewportCitiesKey, focusedPlace.city, focusedEventCity, pinnedPlace.city, eventPinInView]);
+  }, [
+    viewportCitiesKey,
+    viewportDominantCity,
+    focusedPlace.city,
+    focusedEventCity,
+    pinnedPlace.city,
+    eventPinInView,
+  ]);
+  // The rail header + CTA name the SAME resolved city; the neutral "In this area"
+  // shows only when the viewport spans several municipalities (resolvedAreaCity is
+  // undefined then). Kept identical to the roster city so the two never diverge.
+  const focusedCityName = resolvedAreaCity;
+  const railCityLabel = useMemo<string | undefined>(
+    () => resolvedAreaCity ?? (viewportCities.length > 1 ? IN_THIS_AREA_LABEL : undefined),
+    [resolvedAreaCity, viewportCities],
+  );
+  // SECOND PASS — the ACTUAL roster: the viewport pins UNIONed with the resolved
+  // city's residents (see `friendsHere`'s `resolvedCity`), using the SAME
+  // `resolvedAreaCity` the header shows, so the roster and header always agree.
   const {
     people: friendsHereList,
     knownHomeCount,
     guessedIds,
     dominantCity: inViewDominantCity,
-  } = useFriendsHere(matchNames, focusedCoord, viewport?.bounds ?? null, desktop, rosterCityName);
+  } = useFriendsHere(matchNames, focusedCoord, viewport?.bounds ?? null, desktop, resolvedAreaCity);
   // A representative real municipality to actually SEARCH on LinkedIn. Decoupled
   // from the neutral DISPLAY label so the enrichment CTA still targets a concrete
   // city in a multi-city view (a LinkedIn geo search needs one region). The pure

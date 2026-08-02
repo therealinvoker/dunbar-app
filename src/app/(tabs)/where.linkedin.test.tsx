@@ -64,6 +64,7 @@ jest.mock('@/hooks/use-focused-city', () => ({
   }),
 }));
 jest.mock('@/lib/viewport-cities', () => ({
+  IN_THIS_AREA_LABEL: 'In this area',
   viewportCityLabel: () => mockViewportCities[0],
 }));
 // The in-view friends + their DOMINANT city are driven per test: `mockDominantCity`
@@ -252,8 +253,9 @@ function linkedinCta(tree: TestRenderer.ReactTestRenderer): ReactTestInstance | 
  * match isolates the header Title.
  */
 function railHeaderCity(tree: TestRenderer.ReactTestRenderer): string | undefined {
+  const candidates = ['Whistler', 'Vancouver', 'Squamish', 'In this area', 'This area'];
   const node = tree.root.findAll(
-    (n) => typeof n.props.children === 'string' && ['Whistler', 'Vancouver', 'This area'].includes(n.props.children),
+    (n) => typeof n.props.children === 'string' && candidates.includes(n.props.children),
   )[0];
   return node?.props.children as string | undefined;
 }
@@ -596,6 +598,38 @@ describe('Where ▸ "Friends here" roster city signal', () => {
 
     expect(railHeaderCity(tree)).toBe('Vancouver');
     expect(mockFriendsHereArgs[4]).toBe('Vancouver');
+  });
+
+  it('should follow the DOMINANT on-screen city (Squamish), not a barely-visible event town (Whistler)', () => {
+    // The reported Squamish regression: the map is centered over Squamish while the
+    // focused Whistler event pin is only just inside the TOP edge. The sparse sample
+    // grid happened to name only "Whistler" (the corridor / Squamish town went
+    // unsampled) and the electoral CENTER resolves to no city — but the friends
+    // actually on screen are dominantly in Squamish. The dominant in-view friend
+    // municipality must win over BOTH the sparse-grid single city AND the framed
+    // event town, so header + roster read Squamish with no Whistler friends pulled in.
+    const pin = { lat: 50.1163, lng: -122.9574 }; // Whistler event pin, near the top edge
+    mockMeetups = [makeMeetup({ location: 'Trudys Landing' })];
+    mockPlaceCoords = [
+      { location: 'Trudys Landing', lat: pin.lat, lng: pin.lng, status: 'ok', geocodedAt: 0 },
+    ];
+    mockViewport = {
+      bounds: { west: -123.2, south: 49.68, east: -122.85, north: 50.15 }, // pin just inside the top
+      center: { lat: 49.9, lng: -123.0 },
+      zoom: 10,
+    };
+    mockViewportCities = ['Whistler']; // sparse-grid fluke — only Whistler resolved
+    // The electoral center → no city; only the pin reverse-geocodes (to Whistler).
+    mockCityResolver = (coord) => {
+      if (!coord) return null;
+      return Math.abs(coord.lat - pin.lat) < 1e-6 ? 'Whistler' : null;
+    };
+    mockDominantCity = 'Squamish'; // the on-screen friends are dominantly in Squamish
+
+    const tree = render();
+
+    expect(railHeaderCity(tree)).toBe('Squamish');
+    expect(mockFriendsHereArgs[4]).toBe('Squamish');
   });
 
   it('should still resolve the focused event’s town when its pin IS within the viewport (event framed)', () => {
