@@ -1,6 +1,8 @@
 import * as Clipboard from 'expo-clipboard';
 import { Linking } from 'react-native';
 
+import { buildImessageUrl } from '@/lib/imessage';
+
 /**
  * PURE: build the `sms:` deep link that opens the macOS Messages conversation for
  * a phone number (or handle). The desktop preload (dunbar-desktop/preload-app.js)
@@ -10,6 +12,18 @@ import { Linking } from 'react-native';
  */
 export function buildSmsUrl(handle: string): string {
   return `sms:${handle}`;
+}
+
+/**
+ * PURE: pick the right Messages deep link for a `handle`. A phone number opens via
+ * `sms:` (the standard hand-off); an EMAIL handle opens via `imessage:<email>`,
+ * because macOS routes `sms:<email>` poorly but resolves an email as an iMessage
+ * participant (the same scheme the conversation row + reach-out email fallback
+ * use). The preload allow-lists BOTH schemes, so either forwards to Messages. We
+ * treat any handle containing `@` as an email.
+ */
+export function buildDesktopMessagesUrl(handle: string): string {
+  return handle.includes('@') ? buildImessageUrl(handle) : buildSmsUrl(handle);
 }
 
 /**
@@ -31,7 +45,7 @@ export function buildSmsUrl(handle: string): string {
  */
 export async function openDesktopTextComposer(handle: string, body: string): Promise<boolean> {
   await Clipboard.setStringAsync(body).catch(() => {});
-  return Linking.openURL(buildSmsUrl(handle))
+  return Linking.openURL(buildDesktopMessagesUrl(handle))
     .then(() => true)
     .catch(() => false);
 }

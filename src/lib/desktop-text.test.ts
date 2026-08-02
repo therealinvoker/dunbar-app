@@ -1,7 +1,12 @@
 /// <reference types="jest" />
 import { Linking } from 'react-native';
 
-import { buildSmsUrl, openDesktopTextComposer, sendDesktopMessage } from './desktop-text';
+import {
+  buildDesktopMessagesUrl,
+  buildSmsUrl,
+  openDesktopTextComposer,
+  sendDesktopMessage,
+} from './desktop-text';
 
 const mockSetString = jest.fn();
 jest.mock('expo-clipboard', () => ({
@@ -23,12 +28,34 @@ describe('buildSmsUrl', () => {
   });
 });
 
+describe('buildDesktopMessagesUrl', () => {
+  it('should use the sms: scheme for a phone-number handle', () => {
+    const url = buildDesktopMessagesUrl('5551234567');
+
+    expect(url).toBe('sms:5551234567');
+  });
+
+  it('should use the imessage: scheme for an email handle (Messages routes it as an iMessage participant)', () => {
+    const url = buildDesktopMessagesUrl('jane@example.com');
+
+    expect(url).toBe('imessage:jane@example.com');
+  });
+});
+
 describe('openDesktopTextComposer', () => {
   it('should copy the body and open the Messages conversation, returning true on a successful open', async () => {
     const opened = await openDesktopTextComposer('5551234567', 'hi with a link');
 
     expect(mockSetString).toHaveBeenCalledWith('hi with a link');
     expect(openURLSpy).toHaveBeenCalledWith('sms:5551234567');
+    expect(opened).toBe(true);
+  });
+
+  it('should open an email handle via the imessage: scheme', async () => {
+    const opened = await openDesktopTextComposer('jane@example.com', 'hi with a link');
+
+    expect(mockSetString).toHaveBeenCalledWith('hi with a link');
+    expect(openURLSpy).toHaveBeenCalledWith('imessage:jane@example.com');
     expect(opened).toBe(true);
   });
 

@@ -45,14 +45,14 @@ import { mintInfoRequest } from '@/lib/info-request-sync';
 import { openText, type TextChannel } from '@/lib/text-client';
 
 /**
- * Which composer the assistant sends through — the full broadcast set. `both`
- * ("Available") texts a friend when they have a phone and falls back to email.
+ * The handle Dunbar TEXTS a friend on: their phone when present, else their email.
+ * macOS/iOS Messages accepts an email address as a participant (iMessage), so a
+ * phone-less friend can still be reached through Messages via their email.
+ * `undefined` → nothing to text on.
  */
-const MEDIUM_OPTIONS: { key: SendMode; label: string }[] = [
-  { key: 'text', label: 'Text' },
-  { key: 'email', label: 'Email' },
-  { key: 'both', label: 'Available' },
-];
+function textHandleOf(p: { phone?: string; email?: string }): string | undefined {
+  return p.phone || p.email;
+}
 
 /**
  * Sentinel circle selection meaning "everyone" (all circles). Deliberately NOT a
@@ -97,16 +97,11 @@ export default function RequestInfo() {
     personId?: string;
     presetFields?: string;
     lockFields?: string;
-    textBack?: string;
     seededMissing?: string;
   }>();
   const personId = typeof params.personId === 'string' ? params.personId : undefined;
   const presetFields = useMemo(() => parsePresetFields(params.presetFields), [params.presetFields]);
   const singleMode = personId !== undefined;
-  // Text-back path (desktop): the friend may reply by text and the desktop
-  // Assistant auto-imports it, so the message copy invites a reply too. Parsed
-  // with the same tolerant flag parser as `lockFields`.
-  const textBack = parseLockParam(params.textBack);
   // The preset fields were seeded from what we're MISSING (drives the eyebrow).
   const seededFromMissing = parseLockParam(params.seededMissing);
   // `locked` is the old collapse-to-read-only behavior: only when preset fields
@@ -121,12 +116,10 @@ export default function RequestInfo() {
   const [fields, setFields] = useState<InfoField[]>(() =>
     presetFields.length > 0 ? presetFields : DEFAULT_FIELDS,
   );
-  // Single-contact requests default to "Available" so the medium resolves per
-  // the existing logic (text if a phone exists, else email); the circle-scoped
-  // flow keeps its Text default.
-  const [medium, setMedium] = useState<SendMode>(() =>
-    textBack ? 'text' : singleMode ? 'both' : 'text',
-  );
+  // Default to Text everywhere. In single-contact mode the Text channel covers a
+  // phone OR an email-only friend (Messages accepts an email participant), so it's
+  // always a valid default when the friend is reachable at all.
+  const [medium, setMedium] = useState<SendMode>('text');
   const [nameDraft, setNameDraft] = useState('');
   // The editable preview text (single-contact mode). `null` means "follow the
   // freshly-composed default"; once the user types we hold their exact edit and
@@ -180,6 +173,10 @@ export default function RequestInfo() {
   // WITHOUT minting. Bulk/circle runs never interrupt with a per-person modal —
   // they fall back to the remembered channel or default to Messages.
   const resolveTextChannel = async (person: Person): Promise<TextChannel | null> => {
+    // WhatsApp keys chats on a phone number, so a phone-less (email-only) friend
+    // can only be texted through Apple Messages (via their email) — never offer
+    // the WhatsApp sub-option, and skip the chooser entirely.
+    if (!person.phone) return 'messages';
     const remembered = person.preferredTextChannel;
     if (remembered) return remembered;
     if (!singleMode) return 'messages';
@@ -230,6 +227,53 @@ export default function RequestInfo() {
   );
   const summary = useMemo(() => summarizeReach(members, medium), [members, medium]);
 
+  // The "Send by" channels offered for THIS request. Circle/bulk mode always
+  // offers both Text and Email (the pool spans friends with different contact
+  // info). Single-contact mode is tailored to the one friend: Text shows only
+  // when we can text them (a phone, OR an email we can use as a Messages handle),
+  // and Email shows only when they have an email. A friend with neither offers
+  // nothing to send by (the send button stays disabled).
+  const mediumOptions = useMemo<{ key: SendMode; label: string }[]>(() => {
+    if (!singleMode) {
+      return [
+        { key: 'text', label: 'Text' },
+        { key: 'email', label: 'Email' },
+      ];
+    }
+    if (!singlePerson) return [];
+    const opts: { key: SendMode; label: string }[] = [];
+    if (textHandleOf(singlePerson)) opts.push({ key: 'text', label: 'Text' });
+    if (singlePerson.email) opts.push({ key: 'email', label: 'Email' });
+    return opts;
+  }, [singleMode, singlePerson]);
+
+  // Single-contact reachability: Text needs a phone OR an email (Messages
+  // handle); Email needs an email. Bulk mode keeps the phone-gated broadcast
+  // reach so the live "X will get a text" count matches what actually sends.
+  const reachableOk = singleMode
+    ? singlePerson
+      ? medium === 'email'
+        ? !!singlePerson.email
+        : !!textHandleOf(singlePerson)
+      : false
+    : summary.reachable > 0;
+
+  // Single-contact summary line, kept accurate for the email-as-Messages-handle
+  // case (`describeReach` is phone-gated, so it would wrongly read "skipped" for
+  // an email-only friend the Text path CAN still reach). Bulk mode keeps
+  // `describeReach` below.
+  const singleReachNote = useMemo(() => {
+    if (!singleMode) return '';
+    if (!singlePerson) return 'No contact selected.';
+    const first = firstNameOf(singlePerson.name);
+    if (medium === 'email') {
+      return singlePerson.email ? `We’ll email ${first}.` : `No email on file for ${first}.`;
+    }
+    if (singlePerson.phone) return `We’ll text ${first}.`;
+    if (singlePerson.email) return `We’ll message ${first} via email in Messages.`;
+    return `No phone or email on file for ${first}.`;
+  }, [singleMode, singlePerson, medium]);
+
   // Single-contact mode: compose the exact message the send will use — the real
   // (stable-linked) copy the user reviews and can edit. Recomputes as the
   // requested fields / user name change so an unedited preview always mirrors the
@@ -258,7 +302,7 @@ export default function RequestInfo() {
   const canStart =
     hasName &&
     fields.length > 0 &&
-    summary.reachable > 0 &&
+    reachableOk &&
     phase === 'compose' &&
     (!singleMode || previewValue.trim().length > 0);
 
@@ -347,7 +391,12 @@ export default function RequestInfo() {
       setProgress(i + 1);
       setCurrentPerson(person);
 
-      const channel = resolveChannel(person, medium);
+      let channel = resolveChannel(person, medium);
+      // Single-contact Text fallback: Apple Messages accepts an email participant,
+      // so a phone-less friend can still be TEXTED via their email. Bulk runs keep
+      // the phone-gated reach above so the live "X will get a text" count stays
+      // exact.
+      if (!channel && singleMode && medium === 'text' && person.email) channel = 'text';
       if (!channel) {
         skipped += 1;
         continue;
@@ -359,11 +408,13 @@ export default function RequestInfo() {
       // row un-sent — its copied link still resolves, but it shows no pending
       // badge.
       if (channel === 'text') {
-        // Skip (and never mint) anyone we can't actually open a composer for — no
-        // phone, or (native only) SMS unavailable on the Simulator. On desktop
-        // `expo-sms` is always unavailable, so we gate on the phone alone and
-        // route through macOS Messages below.
-        if (!person.phone || (!desktop && !smsAvailable)) {
+        // The handle we open Messages on: the phone when present, else (single
+        // mode) the friend's email as an iMessage participant. Skip (and never
+        // mint) anyone with no handle at all, or — native only — when the SMS
+        // composer is unavailable (the Simulator). Desktop has no `expo-sms`, so
+        // it gates on the handle alone and routes through macOS Messages below.
+        const textHandle = singleMode ? textHandleOf(person) : person.phone;
+        if (!textHandle || (!desktop && !smsAvailable)) {
           skipped += 1;
           continue;
         }
@@ -391,12 +442,14 @@ export default function RequestInfo() {
               }),
               person.name,
             );
-        if (textChannel === 'whatsapp') {
-          // WhatsApp prefills the body from the deep link on EVERY platform
-          // (unlike macOS Messages, which drops sms: body params), so the same
-          // `openText` hand-off works on desktop web and native. A successful
-          // launch is the hand-off, so — like the email `'opened'` convention —
-          // it counts as sent; a failed launch leaves the minted row un-sent.
+        if (textChannel === 'whatsapp' && person.phone) {
+          // WhatsApp keys chats on a phone number (`resolveTextChannel` only
+          // returns 'whatsapp' when a phone exists) and prefills the body from the
+          // deep link on EVERY platform (unlike macOS Messages, which drops sms:
+          // body params), so the same `openText` hand-off works on desktop web and
+          // native. A successful launch is the hand-off, so — like the email
+          // `'opened'` convention — it counts as sent; a failed launch leaves the
+          // minted row un-sent.
           const launched = await openText('whatsapp', person.phone, body);
           if (launched) {
             sent += 1;
@@ -405,10 +458,11 @@ export default function RequestInfo() {
         } else if (desktop) {
           // Desktop Messages: TRY a TRUE background send first (macOS Messages via
           // AppleScript — no compose window, no paste). The Preview step the user
-          // already passed IS the human confirm, so we send straight away. A
-          // successful background send counts as sent WITHOUT copying to the
-          // clipboard.
-          const bgSend = await sendDesktopMessage(person.phone, body);
+          // already passed IS the human confirm, so we send straight away. The
+          // handle is the phone or (email-only friend) the email address, which
+          // Messages accepts as an iMessage participant. A successful background
+          // send counts as sent WITHOUT copying to the clipboard.
+          const bgSend = await sendDesktopMessage(textHandle, body);
           if (bgSend.ok) {
             sent += 1;
             await markInfoRequestSent(token);
@@ -418,7 +472,7 @@ export default function RequestInfo() {
             // open the conversation for the user to paste + send. A successful open
             // is the hand-off, so — like the email `'opened'` convention — it counts
             // as sent, and we hint the user to paste.
-            const opened = await openDesktopTextComposer(person.phone, body);
+            const opened = await openDesktopTextComposer(textHandle, body);
             if (opened) {
               textCopied = true;
               sent += 1;
@@ -426,7 +480,7 @@ export default function RequestInfo() {
             }
           }
         } else {
-          const { result: smsResult } = await SMS.sendSMSAsync([person.phone], body).catch(() => ({
+          const { result: smsResult } = await SMS.sendSMSAsync([textHandle], body).catch(() => ({
             result: 'error' as const,
           }));
           if (smsResultCountsAsSent(smsResult)) {
@@ -588,32 +642,35 @@ export default function RequestInfo() {
               </View>
             </View>
 
-            <View style={styles.field}>
-              <Eyebrow style={styles.label}>Send by</Eyebrow>
-              <View style={styles.segments}>
-                {MEDIUM_OPTIONS.map((opt) => {
-                  const active = medium === opt.key;
-                  return (
-                    <Pressable
-                      key={opt.key}
-                      onPress={() => setMedium(opt.key)}
-                      accessibilityRole="button"
-                      accessibilityState={{ selected: active }}
-                      style={[styles.segment, active && styles.segmentActive]}>
-                      <Body
-                        numberOfLines={1}
-                        style={[styles.segmentText, active && styles.segmentTextActive]}>
-                        {opt.label}
-                      </Body>
-                    </Pressable>
-                  );
-                })}
+            {mediumOptions.length > 0 ? (
+              <View style={styles.field}>
+                <Eyebrow style={styles.label}>Send by</Eyebrow>
+                <View style={styles.segments}>
+                  {mediumOptions.map((opt) => {
+                    const active = medium === opt.key;
+                    return (
+                      <Pressable
+                        key={opt.key}
+                        onPress={() => setMedium(opt.key)}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Send by ${opt.label}`}
+                        accessibilityState={{ selected: active }}
+                        style={[styles.segment, active && styles.segmentActive]}>
+                        <Body
+                          numberOfLines={1}
+                          style={[styles.segmentText, active && styles.segmentTextActive]}>
+                          {opt.label}
+                        </Body>
+                      </Pressable>
+                    );
+                  })}
+                </View>
               </View>
-            </View>
+            ) : null}
 
             <View style={styles.summaryCard}>
               <Muted style={styles.summaryText}>
-                {scopeLabel} · {describeReach(summary, medium)}
+                {singleMode ? singleReachNote : `${scopeLabel} · ${describeReach(summary, medium)}`}
               </Muted>
             </View>
 

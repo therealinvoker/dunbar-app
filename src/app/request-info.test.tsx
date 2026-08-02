@@ -151,6 +151,15 @@ const sendButton = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
 const messagePreview = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
   tree.root.find((n) => n.props.accessibilityLabel === 'Message preview');
 
+// The "Send by" segments carry an `accessibilityLabel` of `Send by <Label>`
+// (which disambiguates them from the identically-worded "Email" field chip), so
+// tests can assert a channel is shown/hidden per the friend's contact info.
+const sendByOption = (
+  tree: TestRenderer.ReactTestRenderer,
+  label: 'Text' | 'Email',
+): ReactTestInstance[] =>
+  tree.root.findAll((n) => n.props.accessibilityLabel === `Send by ${label}`);
+
 // True when the rendered tree contains a text node including `substr` — used to
 // assert the "Message copied — paste it into Messages to send." done-screen hint,
 // which only appears when a desktop text hand-off copied the body to the clipboard.
@@ -697,5 +706,132 @@ describe('RequestInfo Send label + edited desktop fallback', () => {
     // (clipboard + open Messages) with the SAME edited body.
     expect(mockOpenDesktopText).toHaveBeenCalledTimes(1);
     expect(mockOpenDesktopText.mock.calls[0][1]).toBe('Edited desktop body');
+  });
+});
+
+describe('RequestInfo Send-by channel visibility (single contact)', () => {
+  it('should offer BOTH Text and Email when the friend has a phone and an email', () => {
+    mockPeople = [{ ...mockPerson, phone: '5551234567', email: 'jane@example.com' }];
+
+    const tree = render();
+
+    expect(sendByOption(tree, 'Text').length).toBeGreaterThan(0);
+    expect(sendByOption(tree, 'Email').length).toBeGreaterThan(0);
+  });
+
+  it('should offer only Text (no Email) when the friend has a phone but no email', () => {
+    mockPeople = [{ ...mockPerson, phone: '5551234567', email: undefined }];
+
+    const tree = render();
+
+    expect(sendByOption(tree, 'Text').length).toBeGreaterThan(0);
+    expect(sendByOption(tree, 'Email')).toHaveLength(0);
+  });
+
+  it('should still offer Text (via the email handle) plus Email when the friend has an email but no phone', () => {
+    mockPeople = [{ ...mockPerson, phone: undefined, email: 'jane@example.com' }];
+
+    const tree = render();
+
+    expect(sendByOption(tree, 'Text').length).toBeGreaterThan(0);
+    expect(sendByOption(tree, 'Email').length).toBeGreaterThan(0);
+  });
+
+  it('should offer NO Send-by channels when the friend has neither a phone nor an email', () => {
+    mockPeople = [{ ...mockPerson, phone: undefined, email: undefined }];
+
+    const tree = render();
+
+    expect(sendByOption(tree, 'Text')).toHaveLength(0);
+    expect(sendByOption(tree, 'Email')).toHaveLength(0);
+  });
+
+  it('should no longer render the "Available" channel option', () => {
+    const tree = render();
+
+    expect(treeHasText(tree, 'Available')).toBe(false);
+  });
+});
+
+describe('RequestInfo email-as-Messages-handle fallback (no phone)', () => {
+  // Desktop shell so the Text path routes through macOS Messages.
+  type ShellGlobal = { __DUNBAR_SQLJS_CLIENT__?: unknown };
+  const w = window as unknown as ShellGlobal;
+  const ORIGINAL_OS = Platform.OS;
+
+  beforeEach(() => {
+    Platform.OS = 'web';
+    w.__DUNBAR_SQLJS_CLIENT__ = {};
+    // Email-only friend, and NO remembered channel so we'd normally open the
+    // WhatsApp/Messages chooser — but a phone-less friend must skip it entirely.
+    mockPeople = [
+      { ...mockPerson, phone: undefined, email: 'jane@example.com', preferredTextChannel: undefined },
+    ];
+  });
+  afterEach(() => {
+    Platform.OS = ORIGINAL_OS;
+    delete w.__DUNBAR_SQLJS_CLIENT__;
+  });
+
+  it('should background-send through desktop Messages using the EMAIL as the handle', async () => {
+    mockSendDesktopMessage.mockResolvedValue({ ok: true });
+    const tree = render();
+
+    await act(async () => {
+      await sendButton(tree).props.onPress();
+    });
+
+    expect(mockSendDesktopMessage).toHaveBeenCalledTimes(1);
+    const [handle, body] = mockSendDesktopMessage.mock.calls[0];
+    expect(handle).toBe('jane@example.com');
+    expect(typeof body).toBe('string');
+    expect(body.length).toBeGreaterThan(0);
+    // Minted as a TEXT request and flipped to sent on the successful send.
+    expect(mockCreateInfoRequest).toHaveBeenCalledTimes(1);
+    expect(mockCreateInfoRequest.mock.calls[0][0].medium).toBe('text');
+    const mintedToken = mockCreateInfoRequest.mock.calls[0][0].token;
+    expect(mockMarkInfoRequestSent).toHaveBeenCalledWith(mintedToken);
+  });
+
+  it('should NOT offer the WhatsApp sub-option (chooser stays closed) for an email-only friend', async () => {
+    mockSendDesktopMessage.mockResolvedValue({ ok: true });
+    const tree = render();
+
+    await act(async () => {
+      await sendButton(tree).props.onPress();
+    });
+
+    // WhatsApp needs a phone number, so the chooser is never opened and openText
+    // (the WhatsApp deep-link hand-off) is never called.
+    expect(mockTextPicker.props?.visible).toBe(false);
+    expect(mockOpenText).not.toHaveBeenCalled();
+  });
+
+  it('should fall back to clipboard+open with the email handle when the background send is denied', async () => {
+    mockSendDesktopMessage.mockResolvedValue({ ok: false, code: 'denied' });
+    mockOpenDesktopText.mockResolvedValue(true);
+    const tree = render();
+
+    await act(async () => {
+      await sendButton(tree).props.onPress();
+    });
+
+    expect(mockOpenDesktopText).toHaveBeenCalledTimes(1);
+    expect(mockOpenDesktopText.mock.calls[0][0]).toBe('jane@example.com');
+  });
+
+  it('should pass the email to the native Messages sheet (expo-sms) on a device', async () => {
+    Platform.OS = ORIGINAL_OS;
+    delete w.__DUNBAR_SQLJS_CLIENT__;
+    mockSmsAvailable.mockResolvedValue(true);
+    mockSendSMS.mockResolvedValue({ result: 'sent' });
+    const tree = render();
+
+    await act(async () => {
+      await sendButton(tree).props.onPress();
+    });
+
+    expect(mockSendSMS).toHaveBeenCalledTimes(1);
+    expect(mockSendSMS.mock.calls[0][0]).toEqual(['jane@example.com']);
   });
 });
