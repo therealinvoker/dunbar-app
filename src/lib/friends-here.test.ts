@@ -557,6 +557,140 @@ describe('friendsHere', () => {
 
     expect(result.map((p) => p.id)).toEqual(['addr']);
   });
+
+  // ── resolvedCity: populate the roster from the header/CTA-resolved city ──────
+  const WHISTLER = { lat: 50.1163, lng: -122.9574 };
+  // A tiny neighborhood viewport around "Trudy's Landing" that does NOT contain
+  // the Whistler city-center coordinate the friends' homes resolve to.
+  const TRUDYS_LANDING_BOUNDS = { west: -122.96, south: 50.15, east: -122.94, north: 50.156 };
+
+  it('should list friends whose HOME CITY equals the resolved city even when their pin is OUTSIDE the viewport', () => {
+    // The reported bug: the header resolved "Whistler" but the roster was empty
+    // because the friends' Whistler home coordinate falls just south of a tiny
+    // neighborhood viewport. The resolved city recovers them; a Vancouver friend
+    // (different city, coord far away) is NOT pulled in.
+    const people = [person('whis1'), person('whis2'), person('van')];
+    const locationTagsByPersonId = tagMap({
+      whis1: ['Whistler'],
+      whis2: ['Whistler'],
+      van: ['Vancouver'],
+    });
+    const homeCoordsByKey = coordMap({ whistler: WHISTLER, vancouver: VANCOUVER });
+
+    const result = friendsHere({
+      focusedNames: [], // the sparse sample grid missed the municipality
+      people,
+      locationTagsByPersonId,
+      bounds: TRUDYS_LANDING_BOUNDS,
+      homeCoordsByKey,
+      resolvedCity: 'Whistler',
+    });
+
+    expect([...result.map((p) => p.id)].sort()).toEqual(['whis1', 'whis2']);
+  });
+
+  it('should keep the STRICT-viewport roster when NO city resolves (resolvedCity omitted)', () => {
+    // Same tiny viewport, but with no resolved city the roster is strictly the
+    // in-bounds pins — here none — preserving the multi-city / ambiguous fallback.
+    const people = [person('whis1'), person('whis2')];
+    const locationTagsByPersonId = tagMap({ whis1: ['Whistler'], whis2: ['Whistler'] });
+    const homeCoordsByKey = coordMap({ whistler: WHISTLER });
+
+    const result = friendsHere({
+      focusedNames: [],
+      people,
+      locationTagsByPersonId,
+      bounds: TRUDYS_LANDING_BOUNDS,
+      homeCoordsByKey,
+    });
+
+    expect(result).toEqual([]);
+  });
+
+  it('should match the resolved city via a mailing-address CITY component', () => {
+    // A coordless friend whose only home signal is a street address in Whistler
+    // matches the resolved city through its city component ("…, Whistler, BC").
+    const people = [person('addr', "8999B Trudy's Landing, Whistler, BC V0N 1B0")];
+    const locationTagsByPersonId = tagMap({});
+
+    const result = friendsHere({
+      focusedNames: [],
+      people,
+      locationTagsByPersonId,
+      resolvedCity: 'Whistler',
+    });
+
+    expect(result.map((p) => p.id)).toEqual(['addr']);
+  });
+
+  it('should populate from the resolved city alone, with no viewport and no focused names', () => {
+    // The guard must not early-return when only a resolved city is supplied.
+    const people = [person('w'), person('other')];
+    const locationTagsByPersonId = tagMap({ w: ['Whistler'], other: ['Vancouver'] });
+
+    const result = friendsHere({
+      focusedNames: [],
+      people,
+      locationTagsByPersonId,
+      resolvedCity: 'Whistler',
+    });
+
+    expect(result.map((p) => p.id)).toEqual(['w']);
+  });
+
+  it('should UNION resolved-city matches with viewport matches and list each friend once', () => {
+    // A friend whose Whistler pin IS inside the viewport is matched by bounds; the
+    // resolved-city pass must not list them a second time, and it adds the
+    // out-of-view Whistler resident.
+    const WHISTLER_BOUNDS = { west: -123.0, south: 50.05, east: -122.85, north: 50.2 };
+    const people = [person('inView'), person('outOfView')];
+    const locationTagsByPersonId = tagMap({ inView: ['Whistler'], outOfView: ['Whistler'] });
+    // Only `inView`'s home resolves to a coordinate (inside the bounds); the other
+    // is coordless, so bounds can't see them — the resolved city is what includes them.
+    const homeCoordsByKey = coordMap({ whistler: WHISTLER });
+
+    const boundedInView = friendsHere({
+      focusedNames: [],
+      people: [person('inView')],
+      locationTagsByPersonId: tagMap({ inView: ['Whistler'] }),
+      bounds: WHISTLER_BOUNDS,
+      homeCoordsByKey,
+      resolvedCity: 'Whistler',
+    });
+    // Sanity: the in-view friend matches via bounds AND resolved city → listed once.
+    expect(boundedInView.map((p) => p.id)).toEqual(['inView']);
+
+    const result = friendsHere({
+      focusedNames: [],
+      people,
+      locationTagsByPersonId,
+      bounds: WHISTLER_BOUNDS,
+      homeCoordsByKey,
+      resolvedCity: 'Whistler',
+    });
+
+    // `inView` (bounds) once, plus `outOfView` (resolved city). No duplicates.
+    expect(result.map((p) => p.id)).toEqual(['inView', 'outOfView']);
+  });
+
+  it('should NOT let the resolved city re-include a friend who lives in a DIFFERENT city', () => {
+    // A Vancouver friend must never appear on a Whistler-resolved rail, whatever
+    // the viewport — the resolved-city match is city-specific.
+    const people = [person('van', '928 Richards Street, Vancouver, BC')];
+    const locationTagsByPersonId = tagMap({ van: ['Vancouver'] });
+    const homeCoordsByKey = coordMap({ vancouver: VANCOUVER });
+
+    const result = friendsHere({
+      focusedNames: ['Whistler'],
+      people,
+      locationTagsByPersonId,
+      bounds: TRUDYS_LANDING_BOUNDS,
+      homeCoordsByKey,
+      resolvedCity: 'Whistler',
+    });
+
+    expect(result).toEqual([]);
+  });
 });
 
 describe('unresolvedHomePlaceTerms', () => {

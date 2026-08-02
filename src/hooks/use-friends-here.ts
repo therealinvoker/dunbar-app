@@ -92,6 +92,14 @@ export function useFriendsHere(
    */
   bounds: LatLngBounds | null | undefined,
   enabled: boolean,
+  /**
+   * The single CITY the current view resolves to — the SAME value the rail header
+   * / LinkedIn CTA name. When set, friends whose HOME CITY is that city are listed
+   * in addition to the viewport matches (see `friendsHere`'s `resolvedCity`), so a
+   * zoomed-in / neighborhood view still rosters the city's residents. Leave blank
+   * when no single city resolves to keep the strict-viewport behavior.
+   */
+  resolvedCity?: string | null,
 ): FriendsHere {
   const version = useSyncExternalStore(subscribe, getVersion, getVersion);
   const [people, setPeople] = useState<Person[]>(NO_PEOPLE);
@@ -190,6 +198,9 @@ export function useFriendsHere(
   const boundsKey = bounds
     ? `${bounds.west},${bounds.south},${bounds.east},${bounds.north}`
     : '';
+  // Key the memo on the NORMALIZED resolved city (the matcher normalizes it too),
+  // so an equal city — regardless of case/spacing — doesn't re-run the matcher.
+  const resolvedCityKey = normalizePlaceKey(resolvedCity);
 
   return useMemo(() => {
     if (!enabled) return EMPTY;
@@ -204,6 +215,7 @@ export function useFriendsHere(
       focusedCoord: coord,
       bounds,
       homeCoordsByKey,
+      resolvedCity,
     });
     return {
       people: inViewPeople,
@@ -213,6 +225,6 @@ export function useFriendsHere(
       // as "in view"), so the LinkedIn CTA targets exactly where they cluster.
       dominantCity: dominantHomeCity({ people: inViewPeople, locationTagsByPersonId }),
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- focusedNames/bounds identity varies; namesKey+boundsKey capture their content
-  }, [enabled, namesKey, boundsKey, coordLat, coordLng, people, locationTagsByPersonId, homeCoordsByKey, guessedIds]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- focusedNames/bounds/resolvedCity identity varies; namesKey+boundsKey+resolvedCityKey capture their content
+  }, [enabled, namesKey, boundsKey, resolvedCityKey, coordLat, coordLng, people, locationTagsByPersonId, homeCoordsByKey, guessedIds]);
 }

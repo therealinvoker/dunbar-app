@@ -170,6 +170,20 @@ export function friendsHere<P extends FriendsHerePerson>(args: {
    * (the pre-viewport first frame) when omitted.
    */
   bounds?: LatLngBounds | null;
+  /**
+   * The single CITY the current view resolves to — the SAME value the rail header
+   * / LinkedIn "Find friends" CTA name (e.g. "Whistler"). When set, friends whose
+   * HOME CITY equals it are listed IN ADDITION to the viewport matches, regardless
+   * of whether their pin sits inside the current viewport rectangle. This fixes
+   * the wrong empty state where the header resolves a city but the roster is empty
+   * because friends' home coordinates fall just outside a zoomed-in/neighborhood
+   * viewport. It is city-SPECIFIC (home city must equal this city — via the same
+   * {@link broadAreaSearchTerm}-based extraction the dominant-city tally uses), so
+   * a friend in a DIFFERENT city is never pulled in. Omit / leave blank when NO
+   * single city resolves (an ambiguous multi-city zoom / mid-ocean) to keep the
+   * strict-viewport behavior.
+   */
+  resolvedCity?: string | null;
   /** Proximity radius in meters; defaults to {@link FRIENDS_HERE_RADIUS_M} (40 km). */
   radiusMeters?: number;
 }): P[] {
@@ -186,8 +200,10 @@ export function friendsHere<P extends FriendsHerePerson>(args: {
     focusedKeys.push(key);
   }
   const { bounds, focusedCoord, homeCoordsByKey } = args;
-  // Nothing to match against — neither a specific name nor a viewport.
-  if (focusedKeys.length === 0 && !bounds) return [];
+  const resolvedCityKey = normalizePlaceKey(args.resolvedCity);
+  // Nothing to match against — neither a specific name, a viewport, nor a resolved
+  // city. (A resolved city alone can still populate the roster by home-city name.)
+  if (focusedKeys.length === 0 && !bounds && !resolvedCityKey) return [];
   const focusTokensList = focusedKeys.map(tokens);
   const radius = args.radiusMeters ?? FRIENDS_HERE_RADIUS_M;
 
@@ -250,7 +266,49 @@ export function friendsHere<P extends FriendsHerePerson>(args: {
     }
   }
 
-  return [...tagMatches, ...addressMatches];
+  const viewportMatches = [...tagMatches, ...addressMatches];
+  if (!resolvedCityKey) return viewportMatches;
+
+  // RESOLVED-CITY pass: the current view named a single city (what the header /
+  // LinkedIn CTA show). List every friend whose HOME CITY is that city — even
+  // when their pin sits OUTSIDE the current viewport rectangle — so a zoomed-in /
+  // neighborhood view (e.g. "Trudy's Landing" inside Whistler) still rosters the
+  // city's residents instead of showing a wrong empty state. Appended after the
+  // viewport matches and de-duplicated by id; the caller re-sorts A–Z, so this
+  // internal order is not user-visible. City-specific, so it never re-includes a
+  // friend who lives in a different city.
+  const alreadyMatched = new Set(viewportMatches.map((person) => person.id));
+  const cityMatches: P[] = [];
+  for (const person of args.people) {
+    if (alreadyMatched.has(person.id)) continue;
+    if (personHomeCityMatches(person, args.locationTagsByPersonId, resolvedCityKey)) {
+      cityMatches.push(person);
+    }
+  }
+  return [...viewportMatches, ...cityMatches];
+}
+
+/**
+ * True when a person's HOME CITY equals `resolvedCityKey` (a normalized place
+ * key). The home city is their first city-naming `source:'location'` tag, else
+ * their mailing address's city component — both via {@link homeCityName}, which
+ * runs {@link broadAreaSearchTerm} and discards streets/postal codes and regional
+ * aggregates. So a raw venue/street can never match, and only a genuine same-city
+ * home does. Pure.
+ */
+function personHomeCityMatches(
+  person: FriendsHerePerson,
+  locationTagsByPersonId: ReadonlyMap<string, readonly string[]>,
+  resolvedCityKey: string,
+): boolean {
+  if (!resolvedCityKey) return false;
+  const tagValues = locationTagsByPersonId.get(person.id) ?? [];
+  for (const value of tagValues) {
+    const city = homeCityName(value);
+    if (city && normalizePlaceKey(city) === resolvedCityKey) return true;
+  }
+  const addressCity = homeCityName(person.mailingAddress);
+  return !!addressCity && normalizePlaceKey(addressCity) === resolvedCityKey;
 }
 
 /**

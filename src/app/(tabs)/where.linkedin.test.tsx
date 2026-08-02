@@ -71,13 +71,19 @@ jest.mock('@/lib/viewport-cities', () => ({
 // signal), and `mockFriendsHerePeople` backs the roster / the "N in view" count.
 let mockDominantCity: string | undefined;
 let mockFriendsHerePeople: { id: string; name: string; initials: string }[] = [];
+// Capture the args Where passes to `useFriendsHere` so we can assert the roster
+// city signal (the 5th arg) that now drives roster population from the resolved city.
+let mockFriendsHereArgs: unknown[] = [];
 jest.mock('@/hooks/use-friends-here', () => ({
-  useFriendsHere: () => ({
-    people: mockFriendsHerePeople,
-    knownHomeCount: 5,
-    guessedIds: new Set<string>(),
-    dominantCity: mockDominantCity,
-  }),
+  useFriendsHere: (...args: unknown[]) => {
+    mockFriendsHereArgs = args;
+    return {
+      people: mockFriendsHerePeople,
+      knownHomeCount: 5,
+      guessedIds: new Set<string>(),
+      dominantCity: mockDominantCity,
+    };
+  },
 }));
 
 // Where data + platform glue stubs (mirrors where.test.tsx).
@@ -259,6 +265,7 @@ describe('Where ▸ LinkedIn "Find friends in this area" CTA', () => {
     mockViewport = null;
     mockDominantCity = undefined;
     mockFriendsHerePeople = [];
+    mockFriendsHereArgs = [];
     mockLinkedinAuthOpen.mockClear();
     mockLinkedinGeoSearch.mockClear();
     mockShowErrorToast.mockClear();
@@ -442,5 +449,84 @@ describe('Where ▸ LinkedIn "Find friends in this area" CTA', () => {
     // The pin's enclosing town is searched — no prompt, and never the venue string.
     expect(mockLinkedinGeoSearch.mock.calls).toEqual([['Whistler']]);
     expect(mockShowErrorToast).not.toHaveBeenCalled();
+  });
+});
+
+describe('Where ▸ "Friends here" roster city signal', () => {
+  afterEach(() => {
+    mockMeetups = [];
+    mockViewportCities = [];
+    mockLargestCity = undefined;
+    mockFocusedCity = null;
+    mockCityResolver = null;
+    mockPlaceCoords = [];
+    mockViewport = null;
+    mockDominantCity = undefined;
+    mockFriendsHerePeople = [];
+    mockFriendsHereArgs = [];
+  });
+
+  it('should feed the RESOLVED city to the rail so the roster lists that city, not just viewport pins', () => {
+    // Zoomed onto "Trudy's Landing"; the viewport center rolls up to the Whistler
+    // municipality (header shows "Whistler"). That resolved city — the 5th arg to
+    // useFriendsHere — is what now populates the roster with Whistler's residents.
+    mockMeetups = [makeMeetup({ location: 'Trudys Landing' })];
+    mockViewportCities = [];
+    mockFocusedCity = 'Whistler';
+
+    render();
+
+    expect(mockFriendsHereArgs[4]).toBe('Whistler');
+  });
+
+  it('should recover the enclosing PINNED town as the roster city when the center resolves no city', () => {
+    // Electoral-area center (no city) with the focused event's pin inside Whistler:
+    // the roster city recovers upward to "Whistler" (same as the LinkedIn CTA).
+    const pin = { lat: 50.1525, lng: -122.9491 };
+    const center = { lat: 50.3, lng: -122.8 };
+    mockMeetups = [makeMeetup({ location: 'Trudys Landing' })];
+    mockPlaceCoords = [
+      { location: 'Trudys Landing', lat: pin.lat, lng: pin.lng, status: 'ok', geocodedAt: 0 },
+    ];
+    mockViewportCities = [];
+    mockViewport = {
+      bounds: { west: -123.2, south: 50.0, east: -122.5, north: 50.6 },
+      center,
+      zoom: 9,
+    };
+    mockCityResolver = (coord) => {
+      if (!coord) return null;
+      return Math.abs(coord.lat - pin.lat) < 1e-6 ? 'Whistler' : null;
+    };
+
+    render();
+
+    expect(mockFriendsHereArgs[4]).toBe('Whistler');
+  });
+
+  it('should pass NO resolved city (strict-viewport fallback) when nothing resolves to a city', () => {
+    // A venue whose area reverse-geocodes to no municipality and whose address has
+    // no parseable city: no single city resolves, so the rail keeps its strict
+    // viewport-pin roster (undefined roster city).
+    mockMeetups = [makeMeetup({ location: "8999B Trudy's Landing" })];
+    mockViewportCities = [];
+    mockFocusedCity = null;
+
+    render();
+
+    expect(mockFriendsHereArgs[4]).toBeUndefined();
+  });
+
+  it('should pass NO resolved city over a MULTI-city viewport (ambiguous zoom keeps viewport roster)', () => {
+    // The viewport spans several municipalities → no single city to name the
+    // roster after, so it must stay strictly viewport-driven.
+    mockMeetups = [makeMeetup({ location: 'Whistler, BC' })];
+    mockViewportCities = ['Whistler', 'Vancouver'];
+    mockLargestCity = 'Vancouver';
+    mockFocusedCity = 'Whistler';
+
+    render();
+
+    expect(mockFriendsHereArgs[4]).toBeUndefined();
   });
 });

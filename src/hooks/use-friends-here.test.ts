@@ -41,10 +41,11 @@ async function renderFriendsHere(
   enabled: boolean,
   focusedCoord?: Coord,
   bounds?: LatLngBounds | null,
+  resolvedCity?: string | null,
 ): Promise<{ current: FriendsHere }> {
   const handle = { current: {} as FriendsHere };
   function Probe() {
-    handle.current = useFriendsHere(focusedNames, focusedCoord, bounds ?? null, enabled);
+    handle.current = useFriendsHere(focusedNames, focusedCoord, bounds ?? null, enabled, resolvedCity);
     return null;
   }
   await act(async () => {
@@ -218,6 +219,47 @@ describe('useFriendsHere', () => {
     const handle = await renderFriendsHere([], true, undefined, wide);
 
     expect(handle.current.people.map((p) => p.id).sort()).toEqual(['ben', 'cara']);
+  });
+
+  it('should list a resolved-city friend whose home pin is OUTSIDE the viewport bounds', async () => {
+    // The reported bug: a tiny "Trudy's Landing" viewport that does not contain the
+    // Whistler city-center coordinate. Strictly by bounds the roster is empty, but
+    // the resolved city ("Whistler") lists the friend whose home city is Whistler.
+    mockListPeople.mockResolvedValue([
+      { id: 'whis', name: 'Whitney', initials: 'W', mailingAddress: null },
+      { id: 'van', name: 'Van', initials: 'V', mailingAddress: null },
+    ]);
+    mockListLocationTags.mockResolvedValue([
+      { personId: 'whis', value: 'Whistler' },
+      { personId: 'van', value: 'Vancouver' },
+    ]);
+    mockListPlaceCoords.mockResolvedValue([
+      { location: 'Whistler', lat: 50.1163, lng: -122.9574, status: 'ok', geocodedAt: 0 },
+      { location: 'Vancouver', lat: 49.2827, lng: -123.1207, status: 'ok', geocodedAt: 0 },
+    ]);
+
+    // A neighborhood viewport north of the Whistler city center (excludes both pins).
+    const bounds: LatLngBounds = { west: -122.96, south: 50.15, east: -122.94, north: 50.156 };
+    const handle = await renderFriendsHere([], true, undefined, bounds, 'Whistler');
+
+    // Only the Whistler resident is recovered; the Vancouver friend stays excluded.
+    expect(handle.current.people.map((p) => p.id)).toEqual(['whis']);
+  });
+
+  it('should keep the strict-viewport roster when NO city resolves (resolvedCity blank)', async () => {
+    mockListPeople.mockResolvedValue([
+      { id: 'whis', name: 'Whitney', initials: 'W', mailingAddress: null },
+    ]);
+    mockListLocationTags.mockResolvedValue([{ personId: 'whis', value: 'Whistler' }]);
+    mockListPlaceCoords.mockResolvedValue([
+      { location: 'Whistler', lat: 50.1163, lng: -122.9574, status: 'ok', geocodedAt: 0 },
+    ]);
+
+    const bounds: LatLngBounds = { west: -122.96, south: 50.15, east: -122.94, north: 50.156 };
+    const handle = await renderFriendsHere([], true, undefined, bounds);
+
+    // No resolved city → strict viewport → the out-of-bounds Whistler pin is excluded.
+    expect(handle.current.people).toEqual([]);
   });
 
   it('should return no people for a blank focused name and no viewport', async () => {

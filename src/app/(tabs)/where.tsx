@@ -677,12 +677,37 @@ export default function Where() {
     return names;
     // eslint-disable-next-line react-hooks/exhaustive-deps -- viewportCities identity varies; viewportCitiesKey captures its content
   }, [viewportCitiesKey, focusedPlace.city, searchMarker]);
+  // The single CITY the current view resolves to — the SAME signal that NAMES the
+  // rail header / LinkedIn CTA — used to populate the roster with that city's
+  // residents (not just the friends whose pins fall inside the viewport rectangle).
+  // RULE, matching `focusedCityName`/`resolveEnrichCity`:
+  //   - >1 municipality in view → undefined (ambiguous multi-city zoom): keep the
+  //     STRICT-viewport roster, so we never list one arbitrary city's residents.
+  //   - exactly one in view → that municipality.
+  //   - none resolved from the bounds yet → the reverse-geocoded center city, then
+  //     the focused event's structured-address city, then its enclosing pinned
+  //     town (`pinnedPlace.city`) — the same upward recovery the LinkedIn CTA uses
+  //     to turn a "Whistler / Trudy's Landing" electoral-area view into "Whistler".
+  // Deliberately does NOT read the roster-derived dominant city, so populating the
+  // roster from this value can't feed back into itself.
+  const rosterCityName = useMemo<string | undefined>(() => {
+    if (viewportCities.length > 1) return undefined;
+    const single = viewportCities.length === 1 ? viewportCities[0] : undefined;
+    return (
+      single?.trim() ||
+      focusedPlace.city?.trim() ||
+      focusedEventCity?.trim() ||
+      pinnedPlace.city?.trim() ||
+      undefined
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- viewportCities identity varies; viewportCitiesKey captures its content
+  }, [viewportCitiesKey, focusedPlace.city, focusedEventCity, pinnedPlace.city]);
   const {
     people: friendsHereList,
     knownHomeCount,
     guessedIds,
     dominantCity: inViewDominantCity,
-  } = useFriendsHere(matchNames, focusedCoord, viewport?.bounds ?? null, desktop);
+  } = useFriendsHere(matchNames, focusedCoord, viewport?.bounds ?? null, desktop, rosterCityName);
   // A representative real municipality to actually SEARCH on LinkedIn. Decoupled
   // from the neutral DISPLAY label so the enrichment CTA still targets a concrete
   // city in a multi-city view (a LinkedIn geo search needs one region). The pure
