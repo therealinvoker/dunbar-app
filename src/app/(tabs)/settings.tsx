@@ -44,6 +44,7 @@ import { resetAppRunCount } from '@/hooks/use-onboarding-hints';
 import { showSuccessToast } from '@/hooks/use-success-toast';
 import { advanceTourToClosing, resetTourPhase, useTourPhase } from '@/hooks/use-circles-tour-phase';
 import { captureEvent } from '@/lib/analytics';
+import { getDisplayVersion } from '@/lib/app-version';
 import { CIRCLES_TOUR_FLAG_KEY, type SettingsTourStep } from '@/lib/circles-tour';
 import {
   EMAIL_CLIENT_SETTING_KEY,
@@ -873,7 +874,7 @@ export default function Settings() {
         <ImportHistoryCard />
 
         <Muted style={styles.footer}>
-          Dunbar v{Constants.expoConfig?.version ?? '1.0'} · made for slow, steady friendship
+          Dunbar v{getDisplayVersion()} · made for slow, steady friendship
         </Muted>
 
         <InputDialog
