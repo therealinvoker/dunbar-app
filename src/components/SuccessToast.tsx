@@ -47,9 +47,19 @@ export function SuccessToast() {
         exiting={FadeOut.duration(200)}
         style={styles.toast}
         pointerEvents="none"
-        accessibilityRole="alert"
+        // Neutral info is a polite "status"; success/error stay assertive "alert"s
+        // so a genuine confirmation/failure interrupts, but a gentle instruction
+        // ("Pan or zoom to a city…") doesn't announce itself as one. Uses the ARIA
+        // `role` prop (not `accessibilityRole`, whose RN type omits 'status').
+        role={toast.tone === 'info' ? 'status' : 'alert'}
         accessibilityLiveRegion="polite">
-        <View style={[styles.dot, toast.tone === 'error' && styles.dotError]} />
+        <View
+          style={[
+            styles.dot,
+            toast.tone === 'error' && styles.dotError,
+            toast.tone === 'info' && styles.dotInfo,
+          ]}
+        />
         <Body style={styles.text} numberOfLines={2}>
           {toast.message}
         </Body>
@@ -89,6 +99,12 @@ const makeStyles = (c: Palette) =>
     },
     dotError: {
       backgroundColor: c.accent,
+    },
+    // Neutral leading dot for the Info pill — a muted token, deliberately NOT the
+    // success `sage` or the error `accent`, so a neutral instruction reads as
+    // neither a confirmation nor a failure.
+    dotInfo: {
+      backgroundColor: c.muted,
     },
     text: {
       color: c.bg,

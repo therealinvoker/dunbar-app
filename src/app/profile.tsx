@@ -38,7 +38,7 @@ import {
   unlinkMyContactCard,
   useUserProfile,
 } from '@/hooks/use-user-profile';
-import { showSuccessToast } from '@/hooks/use-success-toast';
+import { showInfoPill, showSuccessToast } from '@/hooks/use-success-toast';
 import { getOrCreateAnonId } from '@/lib/analytics';
 import { persistContactPhoto } from '@/lib/avatar-storage';
 import { formatBirthdayInput, parseBirthdayInput } from '@/lib/birthday-input';
@@ -213,7 +213,8 @@ export default function Profile() {
     // Native (iOS/Android) is untouched and still opens the OS picker below.
     if (Platform.OS === 'web') {
       if (people.length === 0) {
-        showSuccessToast('No imported people yet — add your details above, or import your contacts first.');
+        // Neutral guidance, not a confirmation — an Info pill.
+        showInfoPill('No imported people yet — add your details above, or import your contacts first.');
         return;
       }
       setSelfPickerOpen(true);

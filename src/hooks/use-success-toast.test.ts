@@ -5,6 +5,7 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import {
   clearSuccessToast,
   showErrorToast,
+  showInfoPill,
   showSuccessToast,
   type SuccessToast,
   useSuccessToast,
@@ -113,6 +114,18 @@ describe('useSuccessToast', () => {
 
     expect(message).toBe("Added Jane, but couldn't move them to Inner");
     expect(tone).toBe('error');
+  });
+
+  it('should raise a neutral info tone via showInfoPill (not success, not error)', () => {
+    mount();
+
+    act(() => {
+      showInfoPill('Pan or zoom to a city to find friends on LinkedIn.');
+    });
+    const { message, tone } = latest ?? {};
+
+    expect(message).toBe('Pan or zoom to a city to find friends on LinkedIn.');
+    expect(tone).toBe('info');
   });
 
   it('should assign a new id each time so re-firing the same message re-shows it', () => {

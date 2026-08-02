@@ -11,18 +11,25 @@ undoable action, use the app-wide toast hooks. They are root-mounted once in
 `src/app/_layout.tsx` (`<SuccessToast />`, `<UndoToast />`), themed, correctly
 sized (a compact centered pill), and survive a navigation.
 
-- **Success / info / error:** `showSuccessToast(msg)` / `showErrorToast(msg)`
-  from `@/hooks/use-success-toast`.
+- **Success:** `showSuccessToast(msg)` — a completed action ("Saved.").
+- **Error:** `showErrorToast(msg)` — a genuine FAILURE the user should know about
+  ("Couldn't move Paul to Inner"). Both from `@/hooks/use-success-toast`.
+- **Info pill:** `showInfoPill(msg)` from `@/hooks/use-success-toast` — a NEUTRAL,
+  non-actionable informational message / gentle guidance that is neither a success
+  nor a failure ("Pan or zoom to a city…"). Renders the same centered pill with a
+  NEUTRAL dot and `role="status"` (polite), so it's never mislabeled as an error.
 - **Undoable action ("did X · Undo"):** `showUndoToast(msg, undo)` from
   `@/hooks/use-undo-toast` — pass the reversal as the second argument.
 
 ## Do
 
 ```ts
-import { showSuccessToast, showErrorToast } from '@/hooks/use-success-toast';
+import { showSuccessToast, showErrorToast, showInfoPill } from '@/hooks/use-success-toast';
 import { showUndoToast } from '@/hooks/use-undo-toast';
 
 showSuccessToast('Saved.');
+showErrorToast("Couldn't sync — we'll retry.");
+showInfoPill('Pan or zoom to a city to find friends on LinkedIn.');
 showUndoToast(`Grouped ${n} friends as “${place}”`, () => void undoGrouping());
 ```
 
@@ -31,6 +38,9 @@ showUndoToast(`Grouped ${n} friends as “${place}”`, () => void undoGrouping(
 - Don't build a bespoke inline/full-width snackbar or "success bar" pinned to the
   bottom of a screen. That's what caused the full-bleed, cut-off, un-themed bar in
   the Where view. Use `showUndoToast` / `showSuccessToast` instead.
+- Don't send a NEUTRAL message through `showErrorToast` — an instruction or gentle
+  guidance is not a failure, and the error tone (accent dot + `role="alert"`)
+  mislabels it. Use `showInfoPill` for those.
 - Don't drop an Undo affordance — undoable actions must offer it via
   `showUndoToast`'s second argument, never silently.
 - Don't hand-roll positioning/timing; the toast components own that.

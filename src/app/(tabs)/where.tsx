@@ -50,7 +50,7 @@ import { useFocusedCity } from '@/hooks/use-focused-city';
 import { useFriendsHere } from '@/hooks/use-friends-here';
 import { useLargestCity } from '@/hooks/use-largest-city';
 import { useViewportCities } from '@/hooks/use-viewport-cities';
-import { showSuccessToast, showErrorToast } from '@/hooks/use-success-toast';
+import { showSuccessToast, showErrorToast, showInfoPill } from '@/hooks/use-success-toast';
 import { showUndoToast } from '@/hooks/use-undo-toast';
 import { useCircleColors, useColors, useIsDark, useThemedStyles } from '@/hooks/use-theme';
 import { INNER_CIRCLE_KEY, withAlpha } from '@/lib/circles';
@@ -717,8 +717,9 @@ export default function Where() {
     const term = (enrichCityName ?? '').trim();
     if (!term) {
       // Never silently no-op: without a resolved city there's nothing to search,
-      // so tell the user how to get one instead of leaving the tap dead.
-      showErrorToast('Pan or zoom to a city to find friends on LinkedIn.');
+      // so tell the user how to get one instead of leaving the tap dead. This is
+      // neutral GUIDANCE, not a failure — an Info pill, not an error toast.
+      showInfoPill('Pan or zoom to a city to find friends on LinkedIn.');
       return;
     }
     setEnriching(true);

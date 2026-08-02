@@ -1,12 +1,16 @@
 import { useSyncExternalStore } from 'react';
 
 /**
- * What a toast is reporting. `error` exists so a background write that FAILED can
- * be surfaced through the same root-mounted channel without dressing it up as a
- * success — a green tick next to "Couldn't move Paul to Inner" would be its own
- * small lie.
+ * What a toast is reporting.
+ *   - `error` exists so a background write that FAILED can be surfaced through the
+ *     same root-mounted channel without dressing it up as a success — a green tick
+ *     next to "Couldn't move Paul to Inner" would be its own small lie.
+ *   - `info` (the "Info pill") is for NEUTRAL, non-actionable guidance — e.g. "Pan
+ *     or zoom to a city…" — that is neither a success nor a failure. It reads as a
+ *     polite status (neutral dot, `role="status"`), so a plain instruction is
+ *     never mislabeled as an error (accent dot + `role="alert"`).
  */
-export type ToastTone = 'success' | 'error';
+export type ToastTone = 'success' | 'error' | 'info';
 
 /**
  * A transient, app-wide confirmation. `id` increases on every trigger so
@@ -57,6 +61,17 @@ export function showSuccessToast(message: string, tone: ToastTone = 'success'): 
  */
 export function showErrorToast(message: string): void {
   showSuccessToast(message, 'error');
+}
+
+/**
+ * Raise an "Info pill": a NEUTRAL, non-actionable informational message / gentle
+ * guidance (e.g. "Pan or zoom to a city to find friends on LinkedIn."). Same
+ * transient channel and pill as a confirmation, but toned so it reads as a polite
+ * status rather than a success or an error. Prefer this over `showErrorToast` for
+ * anything that isn't an actual failure.
+ */
+export function showInfoPill(message: string): void {
+  showSuccessToast(message, 'info');
 }
 
 /** Clear the live success toast (e.g. once its auto-dismiss timer fires). */

@@ -31,9 +31,11 @@ jest.mock('@/lib/linkedin-geo-bridge', () => ({
 // city resolves, and DOES prompt when nothing resolves.
 const mockShowErrorToast = jest.fn();
 const mockShowSuccessToast = jest.fn();
+const mockShowInfoPill = jest.fn();
 jest.mock('@/hooks/use-success-toast', () => ({
   showErrorToast: (m: string) => mockShowErrorToast(m),
   showSuccessToast: (m: string) => mockShowSuccessToast(m),
+  showInfoPill: (m: string) => mockShowInfoPill(m),
 }));
 jest.mock('@/hooks/use-undo-toast', () => ({ showUndoToast: jest.fn() }));
 
@@ -249,6 +251,7 @@ describe('Where ▸ LinkedIn "Find friends in this area" CTA', () => {
     mockLinkedinGeoSearch.mockClear();
     mockShowErrorToast.mockClear();
     mockShowSuccessToast.mockClear();
+    mockShowInfoPill.mockClear();
   });
 
   it('should render an enabled, pressable CTA that names the resolved city', () => {
@@ -325,11 +328,13 @@ describe('Where ▸ LinkedIn "Find friends in this area" CTA', () => {
     });
     await flush();
 
-    // The venue address is NEVER sent to LinkedIn; the user is prompted instead.
+    // The venue address is NEVER sent to LinkedIn; the user gets NEUTRAL guidance
+    // (an Info pill), never an error toast — panning to a city isn't a failure.
     expect(mockLinkedinGeoSearch).not.toHaveBeenCalled();
-    expect(mockShowErrorToast).toHaveBeenCalledWith(
+    expect(mockShowInfoPill).toHaveBeenCalledWith(
       'Pan or zoom to a city to find friends on LinkedIn.',
     );
+    expect(mockShowErrorToast).not.toHaveBeenCalled();
   });
 
   it('should target the focused event\u2019s enclosing town when the viewport center resolves no city', async () => {

@@ -138,8 +138,10 @@ jest.mock('@/hooks/use-linked-contact', () => ({
 }));
 
 const mockShowSuccessToast = jest.fn();
+const mockShowInfoPill = jest.fn();
 jest.mock('@/hooks/use-success-toast', () => ({
   showSuccessToast: (...args: unknown[]) => mockShowSuccessToast(...args),
+  showInfoPill: (...args: unknown[]) => mockShowInfoPill(...args),
 }));
 
 const mockMint = jest.fn().mockResolvedValue(undefined);
@@ -182,6 +184,7 @@ beforeEach(() => {
   mockLinkProfileFromPerson.mockReset();
   mockUnlinkMyContactCard.mockReset();
   mockShowSuccessToast.mockReset();
+  mockShowInfoPill.mockReset();
   mockSetImage.mockReset();
   mockLaunchImageLibrary
     .mockReset()
@@ -288,10 +291,12 @@ describe('Profile modal', () => {
       buttonByLabel(tree, 'Link my contact card').props.onPress();
     });
 
-    const toastMessage = mockShowSuccessToast.mock.calls[0][0];
+    // Neutral guidance surfaces as an Info pill, never a success toast.
+    const pillMessage = mockShowInfoPill.mock.calls[0][0];
     const pickerProps = lastPickerProps();
 
-    expect(toastMessage).toContain('import');
+    expect(pillMessage).toContain('import');
+    expect(mockShowSuccessToast).not.toHaveBeenCalled();
     expect(pickerProps.visible).toBe(false);
     expect(mockLinkMyContactCard).not.toHaveBeenCalled();
     expect(mockLinkProfileFromPerson).not.toHaveBeenCalled();
