@@ -6,9 +6,12 @@ import { clearSuccessToast } from '@/hooks/use-success-toast';
  * A transient, app-wide "we did the thing · Undo" offer. `id` increases on every
  * trigger so re-firing the same message re-shows the toast (and restarts its
  * clock); `message` is the confirmation text and `undo` reverses the action.
- * Null when nothing is showing.
+ * `actionLabel` names the action button (defaults to "Undo"); a caller that
+ * wants a NON-reversal tap — e.g. "review" navigating to a screen — passes its
+ * own label so we reuse the ONE interactive toast rather than building a bespoke
+ * snackbar. Null when nothing is showing.
  */
-export type UndoToast = { id: number; message: string; undo: () => void };
+export type UndoToast = { id: number; message: string; undo: () => void; actionLabel: string };
 
 // Module-level store, mirroring `use-success-toast`. A root-mounted
 // `<UndoToast />` subscribes once, so an Undo offered by a screen that
@@ -38,12 +41,16 @@ function getSnapshot(): UndoToast | null {
  * before a navigation. Clears any live success toast first, since both render at
  * the same anchor and only one confirmation should be on screen. A blank message
  * is ignored.
+ *
+ * `actionLabel` overrides the button text (default "Undo") so the same toast can
+ * offer a non-reversal action (e.g. "Review" that navigates to a friend card);
+ * the `undo` callback is simply the action to run when the button is tapped.
  */
-export function showUndoToast(message: string, undo: () => void): void {
+export function showUndoToast(message: string, undo: () => void, actionLabel = 'Undo'): void {
   const text = message.trim();
   if (!text) return;
   clearSuccessToast();
-  toast = { id: nextId++, message: text, undo };
+  toast = { id: nextId++, message: text, undo, actionLabel: actionLabel.trim() || 'Undo' };
   emit();
 }
 

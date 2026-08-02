@@ -30,6 +30,7 @@ import { type CircleKey, Fonts, type Palette, Radius, Spacing } from '@/constant
 import { RelationshipLabelPicker } from '@/components/RelationshipLabelPicker';
 import { Screen } from '@/components/Screen';
 import { SidePanel } from '@/components/SidePanel';
+import { SuggestedUpdates } from '@/components/SuggestedUpdates';
 import { Body, Display, Eyebrow, Muted } from '@/components/Text';
 import {
   addRelationship,
@@ -582,6 +583,11 @@ export default function PersonDetail() {
           </Animated.View>
         </View>
       </View>
+
+      {/* TEXT-BACK review surface: proposed field updates a friend texted back,
+          each Accept applying through the same non-destructive repository seam as
+          the website poll. Renders nothing when there are no pending suggestions. */}
+      <SuggestedUpdates person={person} />
 
       <Card padded={false} style={styles.contactCard}>
         <Pressable

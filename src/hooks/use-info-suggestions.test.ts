@@ -1,0 +1,147 @@
+/// <reference types="jest" />
+import { createElement, useEffect } from 'react';
+import { act, create, type ReactTestRenderer } from 'react-test-renderer';
+
+import {
+  addInfoSuggestions,
+  clearInfoSuggestions,
+  type InfoSuggestion,
+  mergeSuggestions,
+  removeInfoSuggestion,
+  removeInfoSuggestionsForToken,
+  useInfoSuggestionsForPerson,
+} from './use-info-suggestions';
+
+// A tiny host mirroring one person's suggestions into a module-scope probe (in an
+// effect, never during render) so tests can assert what subscribers see without a
+// real UI — mirroring `use-success-toast.test`.
+let latest: InfoSuggestion[] = [];
+const Host = ({ personId }: { personId: string }) => {
+  const value = useInfoSuggestionsForPerson(personId);
+  useEffect(() => {
+    latest = value;
+  }, [value]);
+  return null;
+};
+
+let renderer: ReactTestRenderer | null = null;
+const mount = (personId: string) => {
+  act(() => {
+    renderer = create(createElement(Host, { personId }));
+  });
+};
+
+function suggestion(over: Partial<InfoSuggestion> = {}): InfoSuggestion {
+  return {
+    token: 'tok1',
+    personId: 'p1',
+    field: 'email',
+    value: 'jane@doe.com',
+    replyExcerpt: 'my email is jane@doe.com',
+    receivedAt: 1,
+    ...over,
+  };
+}
+
+describe('use-info-suggestions', () => {
+  beforeEach(() => {
+    latest = [];
+    clearInfoSuggestions();
+  });
+
+  afterEach(() => {
+    act(() => {
+      renderer?.unmount();
+    });
+    renderer = null;
+    clearInfoSuggestions();
+  });
+
+  it('should start with an empty list for a person with no suggestions', () => {
+    mount('nobody');
+
+    expect(latest).toEqual([]);
+  });
+
+  it('should expose added suggestions for the keyed person only', () => {
+    mount('p1');
+
+    act(() => {
+      addInfoSuggestions([suggestion(), suggestion({ personId: 'p2', field: 'phone' })]);
+    });
+
+    expect(latest).toHaveLength(1);
+    expect(latest[0].personId).toBe('p1');
+    expect(latest[0].field).toBe('email');
+  });
+
+  it('should de-dupe by token+field, newest winning', () => {
+    mount('p1');
+
+    act(() => {
+      addInfoSuggestions([suggestion({ value: 'old@doe.com', receivedAt: 1 })]);
+    });
+    act(() => {
+      addInfoSuggestions([suggestion({ value: 'new@doe.com', receivedAt: 2 })]);
+    });
+
+    expect(latest).toHaveLength(1);
+    expect(latest[0].value).toBe('new@doe.com');
+  });
+
+  it('should remove one resolved suggestion and empty the list when the last goes', () => {
+    mount('p1');
+
+    act(() => {
+      addInfoSuggestions([
+        suggestion({ field: 'email' }),
+        suggestion({ field: 'phone', value: '+14155550100' }),
+      ]);
+    });
+    act(() => {
+      removeInfoSuggestion('p1', 'tok1', 'email');
+    });
+
+    expect(latest).toHaveLength(1);
+    expect(latest[0].field).toBe('phone');
+
+    act(() => {
+      removeInfoSuggestion('p1', 'tok1', 'phone');
+    });
+
+    expect(latest).toEqual([]);
+  });
+
+  it('should remove all suggestions for a token', () => {
+    mount('p1');
+
+    act(() => {
+      addInfoSuggestions([
+        suggestion({ token: 'tok1', field: 'email' }),
+        suggestion({ token: 'tok1', field: 'phone', value: '+14155550100' }),
+        suggestion({ token: 'tok2', field: 'birthday', value: { month: 3, day: 3, year: null } }),
+      ]);
+    });
+    act(() => {
+      removeInfoSuggestionsForToken('p1', 'tok1');
+    });
+
+    expect(latest).toHaveLength(1);
+    expect(latest[0].token).toBe('tok2');
+  });
+
+  it('mergeSuggestions orders newest-first and replaces same-key entries', () => {
+    const existing = [suggestion({ field: 'email', receivedAt: 1 })];
+    const incoming = [
+      suggestion({ field: 'email', value: 'newer@doe.com', receivedAt: 3 }),
+      suggestion({ field: 'phone', value: '+14155550100', receivedAt: 2 }),
+    ];
+
+    const merged = mergeSuggestions(existing, incoming);
+
+    expect(merged).toHaveLength(2);
+    expect(merged[0].field).toBe('email');
+    expect(merged[0].value).toBe('newer@doe.com');
+    expect(merged[1].field).toBe('phone');
+  });
+});

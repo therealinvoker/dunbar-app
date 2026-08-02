@@ -80,6 +80,26 @@ describe('useUndoToast', () => {
     expect(calls).toHaveLength(1);
   });
 
+  it('should default the action label to Undo and accept an override', () => {
+    mount();
+
+    act(() => {
+      showUndoToast('Removed Jane Doe', jest.fn());
+    });
+
+    const defaultLabel = latest?.actionLabel;
+
+    expect(defaultLabel).toBe('Undo');
+
+    act(() => {
+      showUndoToast('Jane texted back some updates — review', jest.fn(), 'Review');
+    });
+
+    const overriddenLabel = latest?.actionLabel;
+
+    expect(overriddenLabel).toBe('Review');
+  });
+
   it('should trim the message and ignore a blank one', () => {
     mount();
 

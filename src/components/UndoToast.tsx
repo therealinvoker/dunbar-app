@@ -56,8 +56,8 @@ export function UndoToast() {
           }}
           hitSlop={12}
           accessibilityRole="button"
-          accessibilityLabel={`Undo — ${toast.message}`}>
-          <Body style={styles.action}>Undo</Body>
+          accessibilityLabel={`${toast.actionLabel} — ${toast.message}`}>
+          <Body style={styles.action}>{toast.actionLabel}</Body>
         </Pressable>
       </Animated.View>
     </View>
