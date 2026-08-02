@@ -684,6 +684,16 @@ export default function Where() {
     viewport?.bounds ?? null,
     desktop,
   );
+  // Display the roster A–Z by first name (the leading token of the display
+  // name), tie-broken by full name. Ordering is purely cosmetic — the counts
+  // and the "Group all as" ids derive from `friendsHereList` and are unaffected.
+  const friendsHereSorted = useMemo(() => {
+    const firstName = (p: (typeof friendsHereList)[number]) => (p.name ?? '').trim().split(/\s+/)[0] ?? '';
+    return [...friendsHereList].sort((a, b) => {
+      const byFirst = firstName(a).localeCompare(firstName(b), undefined, { sensitivity: 'base' });
+      return byFirst !== 0 ? byFirst : (a.name ?? '').localeCompare(b.name ?? '', undefined, { sensitivity: 'base' });
+    });
+  }, [friendsHereList]);
 
   // "Group all as <place>" — create a real, named GROUP CIRCLE that every matched
   // friend JOINS in addition to their closeness ring (multi-membership; nobody's
@@ -1369,7 +1379,7 @@ export default function Where() {
             style={styles.friendsRailScroll}
             contentContainerStyle={styles.friendsRailScrollContent}>
             {friendsHereList.length > 0 ? (
-              friendsHereList.map((p) => {
+              friendsHereSorted.map((p) => {
                 const approximate = guessedIds.has(p.id);
                 return (
                   <Pressable

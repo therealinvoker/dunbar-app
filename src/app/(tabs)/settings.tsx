@@ -747,7 +747,6 @@ export default function Settings() {
                         ? `Paired with ${pairedDesktop.peerLabel} · last synced ${formatRelative(pairedDesktop.lastSyncedAt)}`
                         : `Paired with ${pairedDesktop.peerLabel}`,
                       value: 'Unpair',
-                      accent: true,
                       onPress: () => setUnpairConfirmOpen(true),
                       accessibilityLabel: 'Paired devices — unpair',
                     },
@@ -825,7 +824,6 @@ export default function Settings() {
               {
                 title: 'Backup & sync',
                 sub: 'Sign in with Apple to enable',
-                accent: true,
                 onPress: comingSoon,
               },
               { title: 'Export my data', value: 'Share', onPress: exportData },
