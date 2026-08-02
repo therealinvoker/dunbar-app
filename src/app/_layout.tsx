@@ -19,8 +19,10 @@ import { DesktopSyncBridge } from '@/components/DesktopSyncBridge';
 import { DesktopWriteBridge } from '@/components/DesktopWriteBridge';
 import { ImportBanner } from '@/components/ImportBanner';
 import { NewPeopleToast } from '@/components/NewPeopleToast';
+import { PersistentToast } from '@/components/PersistentToast';
 import { ResortPrompt } from '@/components/ResortPrompt';
 import { SuccessToast } from '@/components/SuccessToast';
+import { SuggestionToastController } from '@/components/SuggestionToastController';
 import { UndoToast } from '@/components/UndoToast';
 import { ageOutNewPeople, ensureCirclesSorted } from '@/data/repository';
 import { initDatabaseSync } from '@/data/init';
@@ -246,6 +248,12 @@ export default function RootLayout() {
         <NewPeopleToast />
         <SuccessToast />
         <UndoToast />
+        {/* FM "suggested updates" review flow: the controller derives ONE aggregated persistent
+            bottom-right toast from the suggestion store (single source of truth), and the toast
+            component renders it. Tapping it opens the Assistant list (/request-info); the ✕
+            dismisses until a newer suggestion arrives. Both no-op when nothing is pending. */}
+        <SuggestionToastController />
+        <PersistentToast />
         {/* Web re-sort confirmation ("Re-sort your circles?"). Root-mounted so an
             import completing on any route surfaces the app's Yes/No dialog. */}
         <ResortPrompt />

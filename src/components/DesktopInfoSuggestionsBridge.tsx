@@ -1,11 +1,8 @@
-import { router } from 'expo-router';
 import { useEffect } from 'react';
 import { Platform } from 'react-native';
 
-import { getPerson } from '@/data/repository';
 import type { InfoField } from '@/data/types';
 import { addInfoSuggestions, type InfoSuggestion } from '@/hooks/use-info-suggestions';
-import { showUndoToast } from '@/hooks/use-undo-toast';
 
 /**
  * Desktop (Electron web) TEXT-BACK REVIEW bridge — the delivery counterpart of
@@ -14,10 +11,13 @@ import { showUndoToast } from '@/hooks/use-undo-toast';
  * proposed field updates from a friend's freeform reply, the shell pushes those
  * proposals INTO this app view via `window.__dunbarReceiveInfoSuggestions`. We
  * DON'T apply anything here — we stash the proposals in the app-side
- * `use-info-suggestions` store (so a dismissed toast never loses them) and raise a
- * dismissable "review" toast that navigates to the friend's card, where the user
- * makes the explicit per-field Accept/Reject decision through the real repository
- * seam. Web/desktop only; a no-op on native (mobile stays link-only).
+ * `use-info-suggestions` store, the single source of truth the review flow derives
+ * from: `SuggestionToastController` raises ONE aggregated persistent bottom-right
+ * toast, tapping it opens the Assistant list, and a row opens the friend's card
+ * for the explicit per-field Accept/Reject through the real repository seam. Web/
+ * desktop only; a no-op on native (mobile stays link-only). The transport
+ * contract (`window.__dunbarReceiveInfoSuggestions`) is unchanged — only what the
+ * app DOES on arrival (stash → derive) has moved.
  */
 
 /**
@@ -70,30 +70,10 @@ export function DesktopInfoSuggestionsBridge() {
         const entries = list.flatMap((s) => toStoreEntries(s, receivedAt));
         if (entries.length === 0) return { ok: true, received: 0 };
 
+        // Stash into the single source of truth. `SuggestionToastController` reacts to the store to
+        // raise/refresh the aggregated persistent toast (de-stacked across friends), resolving names
+        // from the live people list — so the shell still never needs to send names.
         addInfoSuggestions(entries);
-
-        // One review toast per affected friend, resolving the name from the local DB (the shell
-        // never needs to send names). Tapping opens that friend's card; DISMISSING keeps the
-        // suggestions — they stay retrievable in the card's "Suggested updates" section.
-        const personIds = [...new Set(entries.map((e) => e.personId))];
-        await Promise.all(
-          personIds.map(async (personId) => {
-            let name = 'A friend';
-            try {
-              const person = await getPerson(personId);
-              if (person && person.name) name = person.name;
-            } catch {
-              // best-effort name; the toast still routes to the correct card by id
-            }
-            // Distinguish the two sources by the presence of a request token (no new payload field):
-            // a text-back reply answers a pending request; a token-less proposal is a shared card.
-            const hasToken = entries.some((e) => e.personId === personId && e.token);
-            const message = hasToken
-              ? `${name} texted back some updates — review`
-              : `${name} shared updated contact info — review`;
-            showUndoToast(message, () => router.push(`/person/${personId}`), 'Review');
-          }),
-        );
 
         return { ok: true, received: entries.length };
       } catch (err) {

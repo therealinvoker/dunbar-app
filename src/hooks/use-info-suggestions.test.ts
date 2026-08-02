@@ -5,10 +5,12 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import {
   addInfoSuggestions,
   clearInfoSuggestions,
+  getAllInfoSuggestions,
   type InfoSuggestion,
   mergeSuggestions,
   removeInfoSuggestion,
   removeInfoSuggestionsForToken,
+  useAllInfoSuggestions,
   useInfoSuggestionsForPerson,
 } from './use-info-suggestions';
 
@@ -22,6 +24,22 @@ const Host = ({ personId }: { personId: string }) => {
     latest = value;
   }, [value]);
   return null;
+};
+
+// A second host mirroring the app-wide (all-people) pending list.
+let latestAll: InfoSuggestion[] = [];
+const AllHost = () => {
+  const value = useAllInfoSuggestions();
+  useEffect(() => {
+    latestAll = value;
+  }, [value]);
+  return null;
+};
+let allRenderer: ReactTestRenderer | null = null;
+const mountAll = () => {
+  act(() => {
+    allRenderer = create(createElement(AllHost));
+  });
 };
 
 let renderer: ReactTestRenderer | null = null;
@@ -52,8 +70,11 @@ describe('use-info-suggestions', () => {
   afterEach(() => {
     act(() => {
       renderer?.unmount();
+      allRenderer?.unmount();
     });
     renderer = null;
+    allRenderer = null;
+    latestAll = [];
     clearInfoSuggestions();
   });
 
@@ -148,6 +169,40 @@ describe('use-info-suggestions', () => {
     });
 
     expect(latest).toEqual([]);
+  });
+
+  it('should aggregate every person\u2019s suggestions across people, newest-first', () => {
+    mountAll();
+
+    act(() => {
+      addInfoSuggestions([
+        suggestion({ personId: 'p1', field: 'email', receivedAt: 1 }),
+        suggestion({ personId: 'p2', field: 'phone', receivedAt: 3 }),
+      ]);
+    });
+
+    expect(latestAll).toHaveLength(2);
+    expect(latestAll[0].personId).toBe('p2');
+    expect(latestAll[1].personId).toBe('p1');
+  });
+
+  it('should shrink the app-wide list as suggestions resolve, back to a stable empty', () => {
+    mountAll();
+
+    act(() => {
+      addInfoSuggestions([suggestion({ personId: 'p1', field: 'email' })]);
+    });
+    const whileEmpty = getAllInfoSuggestions();
+
+    expect(whileEmpty).toHaveLength(1);
+
+    act(() => {
+      removeInfoSuggestion('p1', 'tok1', 'email');
+    });
+
+    expect(latestAll).toEqual([]);
+    // Stable identity when empty (a fresh [] each read would loop the store).
+    expect(getAllInfoSuggestions()).toBe(getAllInfoSuggestions());
   });
 
   it('mergeSuggestions orders newest-first and replaces same-key entries', () => {

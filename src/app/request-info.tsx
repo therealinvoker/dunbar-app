@@ -4,6 +4,7 @@ import { useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
 
 import { Grabber } from '@/components/Grabber';
+import { PendingSuggestionsList } from '@/components/PendingSuggestionsList';
 import { Screen } from '@/components/Screen';
 import { SidePanel } from '@/components/SidePanel';
 import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
@@ -541,6 +542,12 @@ export default function RequestInfo() {
           signed from you, with a private link they can use to fill in what you ask for. You tap
           send{singleMode ? '' : ' on each'}.
         </Muted>
+
+        {/* Pending FM "suggested updates" waiting for review — the review-flow list, ABOVE the
+            request composer (the Assistant's primary action). Renders nothing when none are
+            pending, so the composer reads exactly as before. Only in the global (circle) Assistant;
+            the single-contact composer stays focused on the one friend. */}
+        {!singleMode ? <PendingSuggestionsList /> : null}
 
         {phase === 'compose' ? (
           <>

@@ -35,9 +35,23 @@ export type InfoSuggestion = {
 const EMPTY: InfoSuggestion[] = [];
 
 let byPerson = new Map<string, InfoSuggestion[]>();
+// A cached, newest-first FLATTENING of every person's suggestions. Recomputed once per change (in
+// `emit`) so the app-wide selectors (`useAllInfoSuggestions` / `getAllInfoSuggestions`) — which back
+// the persistent toast + the Assistant review list — return a STABLE reference between changes, the
+// way `useSyncExternalStore` requires. Empty → the shared `EMPTY`, so "nothing pending" is a stable
+// identity too.
+let flatCache: InfoSuggestion[] = EMPTY;
 const listeners = new Set<() => void>();
 
+/** Recompute the flat, newest-first snapshot of all suggestions across people. */
+function recomputeFlat(): void {
+  const all: InfoSuggestion[] = [];
+  for (const list of byPerson.values()) all.push(...list);
+  flatCache = all.length ? all.sort((a, b) => b.receivedAt - a.receivedAt) : EMPTY;
+}
+
 function emit(): void {
+  recomputeFlat();
   listeners.forEach((l) => l());
 }
 
@@ -136,6 +150,24 @@ export function useInfoSuggestionsForPerson(personId: string): InfoSuggestion[] 
   return useSyncExternalStore(
     subscribe,
     () => byPerson.get(personId) ?? EMPTY,
+    () => EMPTY,
+  );
+}
+
+/**
+ * Non-reactive snapshot of EVERY pending suggestion across all people, newest-first. The single
+ * source of truth the persistent toast + the Assistant review list both derive from; stable between
+ * changes (shared `EMPTY` when nothing is pending).
+ */
+export function getAllInfoSuggestions(): InfoSuggestion[] {
+  return flatCache;
+}
+
+/** Reactive version of {@link getAllInfoSuggestions} — the app-wide pending list. */
+export function useAllInfoSuggestions(): InfoSuggestion[] {
+  return useSyncExternalStore(
+    subscribe,
+    getAllInfoSuggestions,
     () => EMPTY,
   );
 }
