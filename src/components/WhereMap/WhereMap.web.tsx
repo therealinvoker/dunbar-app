@@ -22,6 +22,7 @@
 import 'maplibre-gl/dist/maplibre-gl.css';
 
 import {
+  AttributionControl,
   Map as MapLibreMap,
   Marker as MapLibreMarker,
   NavigationControl,
@@ -39,6 +40,8 @@ import {
   partitionFocusedMarkers,
   type PlaceMarker,
 } from '@/lib/place-markers';
+
+import { collapseCompactAttribution } from './mapAttribution';
 
 // maplibre-gl@6 (ESM-only) resolves its tile-decode Web Worker from
 // `import.meta.url` (`new Worker(new URL('./maplibre-gl-worker.mjs', ...))`).
@@ -88,6 +91,8 @@ export function isWhereMapAvailable(): boolean {
 const MAP_HOST_CLASS = 'dunbar-where-map';
 /** <style> id so the scoped zoom-control theme is injected exactly once. */
 const ZOOM_STYLE_ELEMENT_ID = 'dunbar-zoom-ctrl-style';
+/** <style> id so the scoped attribution-control theme is injected exactly once. */
+const ATTRIB_STYLE_ELEMENT_ID = 'dunbar-attrib-ctrl-style';
 
 /**
  * Inject (once) the CSS that themes MapLibre's `NavigationControl` (+/- zoom
@@ -137,6 +142,56 @@ function applyZoomControlTheme(host: HTMLElement | null, c: Palette, isDark: boo
   // so it sits in the visible corridor. 0 off desktop (no rail), so the control
   // keeps MapLibre's default 10px inset in a plain browser / native.
   host.style.setProperty('--dbc-map-ctrl-left', `${desktopRailInset()}px`);
+}
+
+/**
+ * Inject (once) the CSS that themes MapLibre's compact `AttributionControl` — the
+ * ⓘ pill (collapsed) and the "© CARTO, © OpenStreetMap contributors" text it
+ * expands to. Same pattern as {@link ensureZoomControlStyles}: scoped to our host
+ * class, colors driven by CSS custom properties {@link applyAttributionTheme}
+ * sets per-theme, so one static rule set follows light ↔ dark. MapLibre's own
+ * stylesheet hard-codes a white pill with a near-black ⓘ glyph and black links,
+ * which clashes with the dark basemap/chrome. The control is placed BOTTOM-LEFT
+ * (see the map init) so, collapsed, the ⓘ sits clear of the centered "Find
+ * friends … on LinkedIn" tray and the right-hand "Friends here" rail; it is
+ * pushed right past the desktop nav rail via the shared `--dbc-map-ctrl-left`
+ * var so it doesn't hide under the rail (0 off desktop). The ⓘ is a
+ * background-image SVG (not text), so dark mode recolors it with `invert(1)`.
+ */
+function ensureAttributionStyles(): void {
+  if (typeof document === 'undefined') return;
+  if (document.getElementById(ATTRIB_STYLE_ELEMENT_ID)) return;
+  const style = document.createElement('style');
+  style.id = ATTRIB_STYLE_ELEMENT_ID;
+  style.textContent = `
+.${MAP_HOST_CLASS} .maplibregl-ctrl-bottom-left {
+  margin-left: var(--dbc-map-ctrl-left, 0);
+}
+.${MAP_HOST_CLASS} .maplibregl-ctrl-attrib.maplibregl-compact {
+  background: var(--dbc-attrib-bg);
+  color: var(--dbc-attrib-fg);
+  box-shadow: 0 0 0 1px var(--dbc-attrib-border);
+}
+.${MAP_HOST_CLASS} .maplibregl-ctrl-attrib.maplibregl-compact a {
+  color: var(--dbc-attrib-link);
+}
+.${MAP_HOST_CLASS} .maplibregl-ctrl-attrib-button {
+  filter: var(--dbc-attrib-icon-filter);
+}
+`;
+  document.head.appendChild(style);
+}
+
+/** Set the per-theme attribution-control color variables on the map host element. */
+function applyAttributionTheme(host: HTMLElement | null, c: Palette, isDark: boolean): void {
+  if (!host) return;
+  host.style.setProperty('--dbc-attrib-bg', c.surface);
+  host.style.setProperty('--dbc-attrib-fg', c.inkSecondary);
+  host.style.setProperty('--dbc-attrib-link', c.accent);
+  host.style.setProperty('--dbc-attrib-border', c.border);
+  // The ⓘ glyph is a near-black SVG background-image; invert it to read on a
+  // dark control (mirrors the zoom glyphs).
+  host.style.setProperty('--dbc-attrib-icon-filter', isDark ? 'invert(1)' : 'none');
 }
 
 type CameraTarget = {
@@ -266,13 +321,24 @@ function WhereMapInner({
           initialCamera?.coordinates.latitude ?? 0,
         ],
         zoom: initialCamera?.zoom ?? DEFAULT_ZOOM,
-        attributionControl: { compact: true },
+        // Add the attribution ourselves (below) so we can place it BOTTOM-LEFT
+        // and start it collapsed; the inline option only ever mounts it
+        // bottom-right and expanded.
+        attributionControl: false,
       });
+      // OSM/CARTO REQUIRE attribution, so we keep it — but compact + collapsed to
+      // just the ⓘ so the full "© CARTO, © OpenStreetMap contributors" text
+      // doesn't clash with the centered "Find friends … on LinkedIn" tray by
+      // default (clicking the ⓘ still expands it — see collapseCompactAttribution).
+      // Bottom-LEFT keeps the collapsed ⓘ clear of that centered tray AND the
+      // right-hand "Friends here" rail; a scoped CSS rule pushes it right past the
+      // desktop nav rail (shared `--dbc-map-ctrl-left`, see ensureAttributionStyles).
+      map.addControl(new AttributionControl({ compact: true }), 'bottom-left');
       // Zoom in/out buttons. Placed top-left (the friends rail spans the right
-      // side, attribution sits bottom). The map is full-bleed UNDER the desktop
-      // nav rail, so the top-left control is pushed right past the rail via the
-      // `--dbc-map-ctrl-left` CSS var (see applyZoomControlTheme) to stay visible.
-      // Compass and pitch visualizer are off (2-D map). Scroll-wheel and
+      // side, attribution sits bottom-left). The map is full-bleed UNDER the
+      // desktop nav rail, so the top-left control is pushed right past the rail via
+      // the `--dbc-map-ctrl-left` CSS var (see applyZoomControlTheme) to stay
+      // visible. Compass and pitch visualizer are off (2-D map). Scroll-wheel and
       // double-click zoom stay on the MapLibre defaults.
       map.addControl(
         new NavigationControl({ showCompass: false, showZoom: true, visualizePitch: false }),
@@ -305,6 +371,18 @@ function WhereMapInner({
       map.on('moveend', debouncedEmitViewport);
       map.on('load', emitViewport);
 
+      // Collapse the compact attribution to just the ⓘ once it has mounted.
+      // MapLibre adds `maplibregl-compact-show` (expanded) asynchronously when the
+      // style's attributions populate, so we retry on both `load` and the first
+      // `idle` — collapseCompactAttribution is idempotent, and MapLibre never
+      // re-expands it on its own (its `_updateCompact` only ADDS the show class
+      // while `maplibregl-compact` is still absent). The ⓘ click still expands it.
+      const collapseAttribution = (): void => {
+        collapseCompactAttribution(container);
+      };
+      map.on('load', collapseAttribution);
+      map.once('idle', collapseAttribution);
+
       mapRef.current = map;
       styleUrlRef.current = url;
     } catch {
@@ -332,12 +410,15 @@ function WhereMapInner({
     map.setStyle(url);
   }, [isDark]);
 
-  // Theme the NavigationControl (+/- zoom buttons) to the current palette: inject
-  // the scoped rules once, then push the per-theme color variables onto the host
-  // so the control's background, borders, glyphs, and hover follow light ↔ dark.
+  // Theme the map controls (the +/- zoom buttons AND the compact attribution ⓘ /
+  // text) to the current palette: inject the scoped rules once each, then push the
+  // per-theme color variables onto the host so backgrounds, borders, glyphs, links,
+  // and hover follow light ↔ dark.
   useEffect(() => {
     ensureZoomControlStyles();
+    ensureAttributionStyles();
     applyZoomControlTheme(containerRef.current, c, isDark);
+    applyAttributionTheme(containerRef.current, c, isDark);
   }, [c, isDark]);
 
   // Rebuild the place pins whenever the marker set (or theme colors) changes.
