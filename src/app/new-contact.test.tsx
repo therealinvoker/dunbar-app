@@ -1,12 +1,17 @@
 /// <reference types="jest" />
-import { Keyboard } from 'react-native';
+import { Keyboard, StyleSheet } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
 import { CircleList } from '@/components/CircleList';
+import { DarkColors, LightColors } from '@/constants/theme';
 import type { SharedContactEntry } from '@/lib/incoming-contact';
 
-import NewContact from './new-contact';
+import NewContact, {
+  CIRCLE_OPTIONS_MAX_HEIGHT,
+  CIRCLE_OPTIONS_SCROLL_ID,
+  circleOptionsScrollbarCss,
+} from './new-contact';
 
 // The theme hook reaches through the repository to the SQLite-backed db, which
 // has no native binding under Jest. Stub it to the no-db path. `jest.mock` is
@@ -587,5 +592,26 @@ describe('NewContact', () => {
 
     expect(list.props.excludeKeys).toContain('new');
     expect(segmentLabels.some((label: string) => label.includes('New Friends'))).toBe(false);
+  });
+
+  it('should cap the circle options list to a scrollable ~3-row height', () => {
+    const tree = render();
+
+    const scroller = tree.root.findAll((n) => n.props.id === CIRCLE_OPTIONS_SCROLL_ID)[0];
+    const flat = StyleSheet.flatten(scroller.props.style);
+
+    // A long circle registry scrolls in-place instead of pushing the form off-screen.
+    expect(flat.maxHeight).toBe(CIRCLE_OPTIONS_MAX_HEIGHT);
+  });
+
+  it('should theme the circle-options scrollbar to follow the active palette', () => {
+    const darkCss = circleOptionsScrollbarCss(DarkColors);
+    const lightCss = circleOptionsScrollbarCss(LightColors);
+
+    // Scoped by the ScrollView's id, with both the standard property and the
+    // WebKit pseudo-element following the palette's `borderStrong` token.
+    expect(darkCss).toContain(`#${CIRCLE_OPTIONS_SCROLL_ID}::-webkit-scrollbar`);
+    expect(darkCss).toContain(`scrollbar-color: ${DarkColors.borderStrong} transparent`);
+    expect(lightCss).toContain(`scrollbar-color: ${LightColors.borderStrong} transparent`);
   });
 });

@@ -36,6 +36,17 @@ const canPickContacts = Platform.OS === 'ios' || Platform.OS === 'android';
 // only. The Move-to-circle sheet still lists it.
 const EXCLUDED_CIRCLE_KEYS: readonly CircleKey[] = [INTAKE_CIRCLE_KEY];
 
+// The circle-options list grows once a user adds their own circles, which used to
+// push the Save button off-screen. Cap it to ~3 rows and let it scroll: a single
+// CircleList row is ~12+12 vertical padding around the two text lines (name +
+// cadence) ≈ 64px. Showing 3.5 rows leaves the 4th clipped, which invites scroll.
+export const CIRCLE_OPTION_ROW_HEIGHT = 64;
+export const CIRCLE_OPTIONS_MAX_HEIGHT = Math.round(CIRCLE_OPTION_ROW_HEIGHT * 3.5);
+
+// DOM id on the circle-options ScrollView (web) so the themed-scrollbar CSS can
+// target it — the SAME mechanism the conversation list / Circles board use.
+export const CIRCLE_OPTIONS_SCROLL_ID = 'dbc-new-contact-circle-options';
+
 export default function NewContact() {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
@@ -289,12 +300,23 @@ export default function NewContact() {
 
           <View style={styles.field}>
             <Eyebrow style={styles.label}>Circle</Eyebrow>
-            <CircleList
-              selected={circle}
-              onSelect={setCircle}
-              excludeKeys={EXCLUDED_CIRCLE_KEYS}
+            {/* Cap the options to ~3 rows with a themed scroll so a long circle
+                list never pushes the Add button off-screen. Web gets the app's
+                themed thin scrollbar (scoped by DOM id); native scrolls inside
+                the outer form ScrollView via nestedScrollEnabled. */}
+            {Platform.OS === 'web' ? <style>{circleOptionsScrollbarCss(c)}</style> : null}
+            <ScrollView
+              id={CIRCLE_OPTIONS_SCROLL_ID}
               style={styles.circleList}
-            />
+              contentContainerStyle={styles.circleListContent}
+              nestedScrollEnabled
+              keyboardShouldPersistTaps="handled">
+              <CircleList
+                selected={circle}
+                onSelect={setCircle}
+                excludeKeys={EXCLUDED_CIRCLE_KEYS}
+              />
+            </ScrollView>
           </View>
 
           <Pressable
@@ -384,8 +406,12 @@ const makeStyles = (c: Palette) =>
       borderWidth: 1,
       borderColor: c.borderStrong,
       borderRadius: Radius.md,
-      padding: 4,
       backgroundColor: c.surface,
+      // Cap to ~3 rows so a long circle registry stays scrollable in-place.
+      maxHeight: CIRCLE_OPTIONS_MAX_HEIGHT,
+    },
+    circleListContent: {
+      padding: 4,
     },
     saveBtn: {
       alignItems: 'center',
@@ -403,3 +429,33 @@ const makeStyles = (c: Palette) =>
       color: c.white,
     },
   });
+
+/**
+ * Themed-scrollbar CSS for the capped circle-options ScrollView (WEB ONLY),
+ * reusing the SAME mechanism as the conversation list (`conversationScrollbarCss`)
+ * and the Circles board scrollers: the STANDARD `scrollbar-width` /
+ * `scrollbar-color` (honored by the desktop Electron/Chromium shell and Firefox)
+ * PLUS the `::-webkit-scrollbar` pseudo-elements for older WebKit. Token-driven —
+ * a `borderStrong` thumb on a transparent track with a `muted` hover — so it
+ * follows the active light/dark palette. Scoped by the ScrollView's DOM id so it
+ * never touches other scrollers.
+ */
+export function circleOptionsScrollbarCss(c: Palette): string {
+  const sel = `#${CIRCLE_OPTIONS_SCROLL_ID}`;
+  return `
+${sel} {
+  scrollbar-width: thin;
+  scrollbar-color: ${c.borderStrong} transparent;
+}
+${sel}::-webkit-scrollbar { width: 10px; height: 10px; }
+${sel}::-webkit-scrollbar-track { background: transparent; }
+${sel}::-webkit-scrollbar-thumb {
+  background: ${c.borderStrong};
+  border-radius: 8px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+${sel}::-webkit-scrollbar-thumb:hover { background: ${c.muted}; }
+${sel}::-webkit-scrollbar-corner { background: transparent; }
+`;
+}
