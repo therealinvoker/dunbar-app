@@ -258,22 +258,6 @@ export default function RequestInfo() {
       : false
     : summary.reachable > 0;
 
-  // Single-contact summary line, kept accurate for the email-as-Messages-handle
-  // case (`describeReach` is phone-gated, so it would wrongly read "skipped" for
-  // an email-only friend the Text path CAN still reach). Bulk mode keeps
-  // `describeReach` below.
-  const singleReachNote = useMemo(() => {
-    if (!singleMode) return '';
-    if (!singlePerson) return 'No contact selected.';
-    const first = firstNameOf(singlePerson.name);
-    if (medium === 'email') {
-      return singlePerson.email ? `We’ll email ${first}.` : `No email on file for ${first}.`;
-    }
-    if (singlePerson.phone) return `We’ll text ${first}.`;
-    if (singlePerson.email) return `We’ll message ${first} via email in Messages.`;
-    return `No phone or email on file for ${first}.`;
-  }, [singleMode, singlePerson, medium]);
-
   // Single-contact mode: compose the exact message the send will use — the real
   // (stable-linked) copy the user reviews and can edit. Recomputes as the
   // requested fields / user name change so an unedited preview always mirrors the
@@ -668,11 +652,17 @@ export default function RequestInfo() {
               </View>
             ) : null}
 
-            <View style={styles.summaryCard}>
-              <Muted style={styles.summaryText}>
-                {singleMode ? singleReachNote : `${scopeLabel} · ${describeReach(summary, medium)}`}
-              </Muted>
-            </View>
+            {/* The reach summary ("<scope> · N will get a text, M skipped")
+                only makes sense for a circle/bulk run; single-contact mode
+                speaks for itself via the editable preview below, so it's
+                omitted there. */}
+            {!singleMode ? (
+              <View style={styles.summaryCard}>
+                <Muted style={styles.summaryText}>
+                  {scopeLabel} · {describeReach(summary, medium)}
+                </Muted>
+              </View>
+            ) : null}
 
             {singleMode ? (
               <View style={styles.field}>

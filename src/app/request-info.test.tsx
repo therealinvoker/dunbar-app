@@ -751,6 +751,15 @@ describe('RequestInfo Send-by channel visibility (single contact)', () => {
 
     expect(treeHasText(tree, 'Available')).toBe(false);
   });
+
+  it('should not render the reach-summary copy line in single-contact mode', () => {
+    const tree = render();
+
+    // The "<scope> · N will get a text, M skipped (no contact info)" summary is
+    // circle/bulk-only now; single-contact mode has no reach summary line.
+    expect(treeHasText(tree, 'will get a text')).toBe(false);
+    expect(treeHasText(tree, 'skipped')).toBe(false);
+  });
 });
 
 describe('RequestInfo email-as-Messages-handle fallback (no phone)', () => {
