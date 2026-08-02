@@ -1,6 +1,6 @@
 import * as ImagePicker from 'expo-image-picker';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   Image,
   Modal,
@@ -19,6 +19,7 @@ import { Card } from '@/components/Card';
 import { CirclePicker } from '@/components/CirclePicker';
 import { ConversationSection } from '@/components/ConversationSection';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { ContactsWritebackPrompt } from '@/components/ContactsWritebackPrompt';
 import { Dialog } from '@/components/Dialog';
 import { FamilyMemberPicker, type FamilyMemberChoice } from '@/components/FamilyMemberPicker';
 import { Grabber } from '@/components/Grabber';
@@ -35,6 +36,7 @@ import {
   addTags,
   addTouchpoint,
   deleteRelationship,
+  getSetting,
   hideContactWithUndo,
   linkRelationship,
   removeTag,
@@ -46,6 +48,7 @@ import {
   setPersonName,
   setPersonPhoto,
   setRelationshipBirthday,
+  setSetting,
   undoHide,
   updateRelationshipType,
 } from '@/data/repository';
@@ -66,7 +69,18 @@ import { useCircleColors, useColors, useThemedStyles } from '@/hooks/use-theme';
 import { showUndoToast } from '@/hooks/use-undo-toast';
 import { persistContactPhoto } from '@/lib/avatar-storage';
 import { formatBirthday, formatBirthdayInput, parseBirthdayInput } from '@/lib/birthday-input';
-import { FIELD_CHIP_LABELS } from '@/lib/info-request';
+import {
+  autoSyncContactsWriteback,
+  enableContactsWriteback,
+  isContactsWritebackEnabled,
+} from '@/lib/contacts-writeback-bridge';
+import {
+  CONTACTS_WRITEBACK_PROMPT_SEEN_KEY,
+  isContactsWritebackPromptSeen,
+  shouldPromptContactsWriteback,
+} from '@/lib/contacts-writeback-prompt';
+import { isDesktopShell } from '@/lib/desktop-shell';
+import { FIELD_CHIP_LABELS, hasInfoField, INFO_FIELD_ORDER } from '@/lib/info-request';
 import { formatPhonePretty, relativeDayLabel } from '@/lib/format';
 
 /** Diameter of the placeholder avatar shown in the enlarged photo viewer when
@@ -175,6 +189,11 @@ export default function PersonDetail() {
   const [lastCircle, setLastCircle] = useState<CircleKey | undefined>(person?.circle);
   const [editingField, setEditingField] = useState<'phone' | 'email' | 'mailing' | null>(null);
   const [editingName, setEditingName] = useState(false);
+  // Last (person, field, value) we fired the desktop auto write-back for. A single save often fires
+  // BOTH onSubmitEditing AND onBlur (blurOnSubmit) in the same commit, and a field can be re-saved
+  // unchanged — this de-dupes so ONE edit == ONE background sync. Declared with the other hooks (never
+  // after an early return) so the hook order stays stable.
+  const lastAutoSyncRef = useRef<string>('');
   const [editingNote, setEditingNote] = useState(false);
   const [birthdayOpen, setBirthdayOpen] = useState(false);
   const [showAllTouchpoints, setShowAllTouchpoints] = useState(false);
@@ -195,6 +214,9 @@ export default function PersonDetail() {
   const [phoneDraft, setPhoneDraft] = useState('');
   const [emailDraft, setEmailDraft] = useState('');
   const [mailingDraft, setMailingDraft] = useState('');
+  // First manual-edit opt-in: the write-back prompt modal (desktop only). Opened once, the FIRST time
+  // the user manually edits a write-back field (name/phone/email/mailing address) on desktop.
+  const [writebackPromptOpen, setWritebackPromptOpen] = useState(false);
 
   // Resolve a linked family member's CURRENT name/birthday/avatar from the live people list.
   // MUST stay with the other hooks (above the early `if (!person)` return): it depends only on
@@ -301,13 +323,74 @@ export default function PersonDetail() {
   };
   const removeTagChip = (tag: string) => void removeTag(person.id, tag);
 
+  // Every manual edit of a write-back field (name/phone/email/mailing address) on the DESKTOP offers
+  // to keep the matching Mac Contacts card updated — it re-shows on each edit until the user turns
+  // write-back on or taps "Don't ask again". Gated so it shows only on desktop, only while write-back
+  // is OFF, and never after a deliberate "Don't ask again" (see shouldPromptContactsWriteback). Because
+  // the gate keys off the LIVE enabled state, turning write-back off re-arms the prompt. Fully
+  // best-effort: any failure just leaves the modal closed.
+  const maybePromptContactsWriteback = async () => {
+    if (!isDesktopShell()) return; // never on mobile / standalone web
+    try {
+      const [flag, enabled] = await Promise.all([
+        getSetting(CONTACTS_WRITEBACK_PROMPT_SEEN_KEY),
+        isContactsWritebackEnabled(),
+      ]);
+      const promptSeen = isContactsWritebackPromptSeen(flag);
+      const should = shouldPromptContactsWriteback({
+        isDesktop: true,
+        promptSeen,
+        writebackEnabled: enabled,
+      });
+      // Single desktop-only info log so a "prompt didn't appear" report reveals which gate blocked.
+      // Log a JSON string (not an object) so the Electron appview forwards readable values
+      // instead of "[object Object]".
+      console.log(
+        '[contacts-writeback-prompt] gate ' +
+          JSON.stringify({ isDesktop: true, promptSeen, writebackEnabled: enabled }),
+      );
+      if (should) setWritebackPromptOpen(true);
+    } catch {
+      /* best-effort — a failed probe just means no prompt this time */
+    }
+  };
+
+  // Enable: turn write-back on (grants Contacts permission on the desktop). This does NOT set the
+  // permanent seen flag — enabling already suppresses the modal via the live `!writebackEnabled` gate,
+  // and NOT persisting the flag lets the prompt re-arm if the user later disables write-back.
+  // Don't-ask-again: permanently suppress WITHOUT enabling (the only path that sets the flag). Not now:
+  // dismiss this instance only (the flag stays unset, so a later edit can re-offer).
+  const onWritebackEnable = () => {
+    setWritebackPromptOpen(false);
+    void enableContactsWriteback();
+  };
+  const onWritebackDontAskAgain = () => {
+    setWritebackPromptOpen(false);
+    void setSetting(CONTACTS_WRITEBACK_PROMPT_SEEN_KEY, '1');
+  };
+  const onWritebackNotNow = () => setWritebackPromptOpen(false);
+
   const startEditName = () => {
     setNameDraft(person.name);
     setEditingName(true);
   };
+  // Fire the silent desktop auto write-back once per distinct edit (see lastAutoSyncRef above).
+  const fireAutoSync = (field: string, value: string) => {
+    const signature = `${person.id}:${field}=${value ?? ''}`;
+    if (lastAutoSyncRef.current === signature) return;
+    lastAutoSyncRef.current = signature;
+    // Fire-and-forget: no-op off-desktop / when write-back is off (the desktop handler gates on
+    // enabled+authorized and returns immediately, so this never blocks blur, field close, or nav).
+    void autoSyncContactsWriteback(person.id);
+  };
+
   const saveName = () => {
     void setPersonName(person.id, nameDraft);
     setEditingName(false);
+    void maybePromptContactsWriteback();
+    // Automatic write-back: with the DB write already issued above, fire the silent desktop auto-sync
+    // so the matching Mac Contacts card updates without a "Sync my edits" click.
+    fireAutoSync('name', nameDraft);
   };
 
   const startEditField = (field: 'phone' | 'email' | 'mailing') => {
@@ -318,9 +401,14 @@ export default function PersonDetail() {
     setEditingField(field);
   };
   const saveField = (field: 'phone' | 'email' | 'mailing') => {
+    const value = field === 'mailing' ? mailingDraft : field === 'phone' ? phoneDraft : emailDraft;
     if (field === 'mailing') void setMailingAddress(person.id, mailingDraft);
     else void setContactDetail(person.id, field, field === 'phone' ? phoneDraft : emailDraft);
     setEditingField((current) => (current === field ? null : current));
+    void maybePromptContactsWriteback();
+    // phone/email/mailing are all write-back fields, so mirror saveName: after issuing the DB write,
+    // fire the silent desktop auto-sync (deduped so onSubmit+onBlur count as one edit).
+    fireAutoSync(field, value);
   };
 
   // Birthday is structured, so it's edited through a small text dialog
@@ -731,21 +819,28 @@ export default function PersonDetail() {
       <Card style={styles.tagsCard}>
         {tags.length > 0 ? (
           <View style={styles.tagChips}>
-            {tags.map((t) => (
-              <View key={t.tag} style={styles.tagChip}>
-                <Body style={styles.tagChipText} numberOfLines={1}>
-                  {t.tag}
-                </Body>
-                <Pressable
-                  onPress={() => removeTagChip(t.tag)}
-                  hitSlop={8}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Remove tag ${t.tag}`}
-                  style={styles.tagChipRemove}>
-                  <Body style={styles.tagChipRemoveText}>×</Body>
-                </Pressable>
-              </View>
-            ))}
+            {tags.map((t) => {
+              // A meeting-city GUESS is a low-confidence inferred home, not a
+              // user-entered label — mark it approximate so it reads as a hint.
+              const approximate = t.source === 'meeting-guess';
+              return (
+                <View key={t.tag} style={styles.tagChip}>
+                  <Body style={styles.tagChipText} numberOfLines={1}>
+                    {approximate ? `~ ${t.tag}` : t.tag}
+                  </Body>
+                  <Pressable
+                    onPress={() => removeTagChip(t.tag)}
+                    hitSlop={8}
+                    accessibilityRole="button"
+                    accessibilityLabel={
+                      approximate ? `Remove approximate location ${t.tag}` : `Remove tag ${t.tag}`
+                    }
+                    style={styles.tagChipRemove}>
+                    <Body style={styles.tagChipRemoveText}>×</Body>
+                  </Pressable>
+                </View>
+              );
+            })}
           </View>
         ) : (
           <Muted style={styles.tagsEmpty}>Add tags like skills, interests, or job titles.</Muted>
@@ -792,7 +887,21 @@ export default function PersonDetail() {
       <PersonSharedCircles personId={person.id} personName={displayName(person.name)} />
 
       <Pressable
-        onPress={() => startAssistant({ personId: person.id })}
+        onPress={() => {
+          // Information-aware: pre-select exactly the fields we DON'T already have
+          // for this friend (seed-but-editable). When nothing's missing, fall back
+          // to the composer's own defaults so the picker is never empty.
+          const missing = INFO_FIELD_ORDER.filter((f) => !hasInfoField(person, f));
+          startAssistant({
+            personId: person.id,
+            presetFields: missing.length > 0 ? missing : undefined,
+            // Drives the composer's "We're missing…" eyebrow when seeded from gaps.
+            seededFromMissing: missing.length > 0,
+            // Person-card entry offers the link-vs-text-back choice (desktop only;
+            // the explainer + capability gating live in useAssistant).
+            offerTextBack: true,
+          });
+        }}
         accessibilityRole="button"
         accessibilityLabel={`Request updated information from ${displayName(person.name)}`}
         style={styles.requestInfoBtn}>
@@ -968,6 +1077,13 @@ export default function PersonDetail() {
           });
           router.back();
         }}
+      />
+
+      <ContactsWritebackPrompt
+        visible={writebackPromptOpen}
+        onEnable={onWritebackEnable}
+        onNotNow={onWritebackNotNow}
+        onDontAskAgain={onWritebackDontAskAgain}
       />
 
       <CirclePicker

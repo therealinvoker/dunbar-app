@@ -6,7 +6,9 @@ import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 import { Button } from '@/components/Button';
 import { CirclePicker } from '@/components/CirclePicker';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { ContactsWritebackPrompt } from '@/components/ContactsWritebackPrompt';
 import type { InfoRequest, Person } from '@/data/types';
+import { CONTACTS_WRITEBACK_PROMPT_SEEN_KEY } from '@/lib/contacts-writeback-prompt';
 
 import PersonDetail from './[id]';
 
@@ -110,10 +112,38 @@ jest.mock('@/data/repository', () => ({
   setRelationshipBirthday: (...args: unknown[]) => mockSetRelationshipBirthday(...args),
   addTags: (...args: unknown[]) => mockAddTags(...args),
   removeTag: (...args: unknown[]) => mockRemoveTag(...args),
+  getSetting: (...args: unknown[]) => mockGetSetting(...args),
   getSettingSync: () => undefined,
-  setSetting: jest.fn(),
+  setSetting: (...args: unknown[]) => mockSetSetting(...args),
 }));
 const mockDeleteRelationship = jest.fn();
+// The contacts write-back opt-in trigger reads/writes the seen flag through these settings entry
+// points; default the read to "unset" so the trigger suite drives it explicitly.
+const mockGetSetting = jest.fn((..._args: unknown[]) => Promise.resolve<string | undefined>(undefined));
+const mockSetSetting = jest.fn((..._args: unknown[]) => Promise.resolve());
+
+// The write-back opt-in modal only fires inside the desktop shell and probes the desktop bridge for the
+// current enabled state. Default OFF-desktop so the trigger is inert for every other suite; the
+// dedicated trigger suite flips `mockIsDesktopShell` / `mockWritebackEnabled`.
+let mockIsDesktopShell = false;
+jest.mock('@/lib/desktop-shell', () => ({
+  isDesktopShell: () => mockIsDesktopShell,
+  desktopRailInset: () => 0,
+  DESKTOP_RAIL_WIDTH: 188,
+}));
+
+let mockWritebackEnabled = false;
+const mockEnableContactsWriteback = jest.fn((..._args: unknown[]) =>
+  Promise.resolve({ ok: true, enabled: true }),
+);
+// The edit handlers fire the silent per-person auto-sync after saving; capture the calls so the tests
+// can assert it's invoked with the person id (and, off-desktop, that the bridge wrapper stays inert).
+const mockAutoSyncContactsWriteback = jest.fn((..._args: unknown[]) => Promise.resolve());
+jest.mock('@/lib/contacts-writeback-bridge', () => ({
+  isContactsWritebackEnabled: () => Promise.resolve(mockWritebackEnabled),
+  enableContactsWriteback: (...args: unknown[]) => mockEnableContactsWriteback(...args),
+  autoSyncContactsWriteback: (...args: unknown[]) => mockAutoSyncContactsWriteback(...args),
+}));
 const mockAddRelationship = jest.fn(() => Promise.resolve(null));
 const mockLinkRelationship = jest.fn(() => Promise.resolve(null));
 const mockUpdateRelationshipType = jest.fn(() => Promise.resolve());
@@ -134,8 +164,9 @@ jest.mock('@/hooks/use-reach-out', () => ({
 }));
 
 // The Assistant launcher has its own hook test; keep it inert here.
+const mockStartAssistant = jest.fn();
 jest.mock('@/hooks/use-assistant', () => ({
-  useAssistant: () => ({ startAssistant: jest.fn(), dialog: null }),
+  useAssistant: () => ({ startAssistant: mockStartAssistant, dialog: null }),
 }));
 
 // The Undo offer lives in the ROOT-mounted toast (this screen pops back the
@@ -191,6 +222,7 @@ jest.mock('@/hooks/use-dunbar-data', () => ({
   useRelationships: () => mockRelationships,
   usePeople: () => mockPeople,
   useTags: () => mockTags,
+  useLinkedinSummary: () => ({ messageCount: 0, lastAt: null }),
 }));
 
 const makeRelationship = (overrides: Record<string, unknown> = {}) => ({
@@ -1471,5 +1503,295 @@ describe('PersonDetail tags', () => {
     expect(addBtn?.props.accessibilityRole).toBe('button');
     expect(removeBtn?.props.accessibilityRole).toBe('button');
     expect(removeBtn?.props.accessibilityLabel).toBe('Remove tag Product Manager');
+  });
+});
+
+describe('PersonDetail · Request updated information (missing-field seeding)', () => {
+  const requestButton = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
+    tree.root.findAll(
+      (n) =>
+        typeof n.props.accessibilityLabel === 'string' &&
+        n.props.accessibilityLabel.startsWith('Request updated information') &&
+        typeof n.props.onPress === 'function',
+    )[0];
+
+  beforeEach(() => {
+    mockStartAssistant.mockClear();
+    mockPersonValue = mockPerson; // phone present; email / mailing_address / birthday all missing
+  });
+
+  it('should seed presetFields with exactly the missing fields (phone excluded) + offerTextBack', () => {
+    const tree = render();
+
+    act(() => {
+      requestButton(tree).props.onPress();
+    });
+
+    expect(mockStartAssistant).toHaveBeenCalledTimes(1);
+    const arg = mockStartAssistant.mock.calls[0][0];
+    expect(arg.personId).toBe('p1');
+    expect(arg.offerTextBack).toBe(true);
+    expect(arg.seededFromMissing).toBe(true);
+    expect(arg.presetFields).toEqual(expect.arrayContaining(['mailing_address', 'birthday', 'email']));
+    expect(arg.presetFields).not.toContain('phone'); // we already have the phone
+  });
+
+  it('should fall back to no presetFields (composer defaults) when nothing is missing', () => {
+    mockPersonValue = {
+      ...mockPerson,
+      phone: '5551234567',
+      email: 'jane@doe.com',
+      mailingAddress: '1 Main St, Springfield',
+      birthday: { month: 3, day: 3, year: null },
+    } as Person;
+    const tree = render();
+
+    act(() => {
+      requestButton(tree).props.onPress();
+    });
+
+    const arg = mockStartAssistant.mock.calls[0][0];
+    expect(arg.presetFields).toBeUndefined();
+    expect(arg.seededFromMissing).toBe(false);
+  });
+});
+
+// Automatic Contacts write-back: after saving a write-back field, the edit handlers fire the silent
+// per-person auto-sync (autoSyncContactsWriteback) so the matching Mac Contacts card updates with no
+// button click. These assert the handler invokes the bridge wrapper with the person id (the wrapper
+// itself gates on desktop + enabled + authorized — covered by its own suite).
+describe('PersonDetail · automatic contacts write-back trigger', () => {
+  const editNameButton = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
+    tree.root.findAll(
+      (n) => n.props.accessibilityLabel === 'Edit name' && typeof n.props.onPress === 'function',
+    )[0];
+
+  const inputByLabel = (tree: TestRenderer.ReactTestRenderer, label: string): ReactTestInstance =>
+    tree.root.findAll((n) => n.props.accessibilityLabel === label)[0];
+
+  const rowByLabel = (tree: TestRenderer.ReactTestRenderer, label: string): ReactTestInstance =>
+    tree.root.findAll(
+      (n) => n.props.accessibilityLabel === label && typeof n.props.onPress === 'function',
+    )[0];
+
+  beforeEach(() => {
+    mockAutoSyncContactsWriteback.mockClear();
+    // A prior suite can leave `mockPersonValue` pointing at a spread with a mailing address/birthday
+    // set; reset to the default person so the "Add …" rows render as expected.
+    mockPersonValue = mockPerson;
+    mockPerson.phone = '5551234567';
+    mockPerson.email = undefined;
+    mockPerson.mailingAddress = undefined;
+    jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
+    // Silence the desktop-only gate log the prompt trigger emits under this suite.
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    mockPersonValue = mockPerson;
+    mockPerson.phone = '5551234567';
+    mockPerson.email = undefined;
+    mockPerson.mailingAddress = undefined;
+    jest.restoreAllMocks();
+  });
+
+  it('should fire the per-person auto-sync after a name save', () => {
+    const tree = render();
+
+    act(() => {
+      editNameButton(tree).props.onPress();
+    });
+    act(() => {
+      inputByLabel(tree, 'Name').props.onSubmitEditing();
+    });
+
+    expect(mockAutoSyncContactsWriteback).toHaveBeenCalledWith('p1');
+  });
+
+  it('should fire the per-person auto-sync after a phone save', () => {
+    const tree = render();
+
+    act(() => {
+      rowByLabel(tree, 'Edit phone').props.onPress();
+    });
+    act(() => {
+      inputByLabel(tree, 'Phone').props.onSubmitEditing();
+    });
+
+    expect(mockAutoSyncContactsWriteback).toHaveBeenCalledWith('p1');
+  });
+
+  it('should fire the per-person auto-sync after a mailing-address save', () => {
+    const tree = render();
+
+    act(() => {
+      rowByLabel(tree, 'Add mailing address').props.onPress();
+    });
+    act(() => {
+      inputByLabel(tree, 'Mailing address').props.onSubmitEditing();
+    });
+
+    expect(mockAutoSyncContactsWriteback).toHaveBeenCalledWith('p1');
+  });
+
+  it('should fire the auto-sync only ONCE when a single save triggers both onSubmit and onBlur', () => {
+    const tree = render();
+
+    act(() => {
+      rowByLabel(tree, 'Edit phone').props.onPress();
+    });
+    // A single save fires BOTH handlers (blurOnSubmit): onSubmitEditing then onBlur, same value.
+    const phoneInput = inputByLabel(tree, 'Phone');
+    act(() => {
+      phoneInput.props.onSubmitEditing();
+      phoneInput.props.onBlur();
+    });
+
+    expect(mockAutoSyncContactsWriteback).toHaveBeenCalledTimes(1);
+    expect(mockAutoSyncContactsWriteback).toHaveBeenCalledWith('p1');
+  });
+
+  it('should NOT fire the auto-sync for a birthday edit (not a write-back field)', () => {
+    const tree = render();
+
+    act(() => {
+      rowByLabel(tree, 'Add birthday').props.onPress();
+    });
+
+    expect(mockAutoSyncContactsWriteback).not.toHaveBeenCalled();
+  });
+});
+
+// Each manual edit of a write-back field on DESKTOP offers to keep the matching Mac Contacts card
+// updated. These tests drive a name save (which calls maybePromptContactsWriteback) with the desktop
+// shell + bridge mocked, and cover the behavior fix: the prompt re-shows on EVERY edit while
+// write-back is off and the flag is unset; Enable does NOT persist the seen flag; only "Don't ask
+// again" does.
+describe('PersonDetail · contacts write-back opt-in trigger', () => {
+  const editNameButton = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
+    tree.root.findAll(
+      (n) => n.props.accessibilityLabel === 'Edit name' && typeof n.props.onPress === 'function',
+    )[0];
+
+  const nameInput = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
+    tree.root.findAll((n) => n.props.accessibilityLabel === 'Name')[0];
+
+  const writebackPrompt = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
+    tree.root.findByType(ContactsWritebackPrompt);
+
+  // Tap "Edit name", submit the field, and flush the async gate probe (Promise.all → setState).
+  const saveNameEdit = async (tree: TestRenderer.ReactTestRenderer): Promise<void> => {
+    act(() => {
+      editNameButton(tree).props.onPress();
+    });
+    await act(async () => {
+      nameInput(tree).props.onSubmitEditing();
+      for (let i = 0; i < 5; i += 1) await Promise.resolve();
+    });
+  };
+
+  beforeEach(() => {
+    mockIsDesktopShell = true;
+    mockWritebackEnabled = false;
+    mockGetSetting.mockClear().mockResolvedValue(undefined);
+    mockSetSetting.mockClear();
+    mockEnableContactsWriteback.mockClear();
+    jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
+    // The trigger emits a single diagnostic gate log on desktop; keep the suite output quiet.
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    mockIsDesktopShell = false;
+    mockWritebackEnabled = false;
+    jest.restoreAllMocks();
+  });
+
+  it('should open the opt-in modal on the first desktop edit (not seen, write-back off)', async () => {
+    const tree = render();
+    const before = writebackPrompt(tree).props.visible;
+
+    await saveNameEdit(tree);
+
+    const after = writebackPrompt(tree).props.visible;
+
+    expect(before).toBe(false);
+    expect(after).toBe(true);
+  });
+
+  it('should NOT open the modal while write-back is already enabled', async () => {
+    mockWritebackEnabled = true;
+
+    const tree = render();
+    await saveNameEdit(tree);
+
+    const visible = writebackPrompt(tree).props.visible;
+
+    expect(visible).toBe(false);
+  });
+
+  it('should stay permanently suppressed after "Don\u2019t ask again" (seen while write-back off)', async () => {
+    mockGetSetting.mockResolvedValue('1');
+    mockWritebackEnabled = false;
+
+    const tree = render();
+    await saveNameEdit(tree);
+
+    const visible = writebackPrompt(tree).props.visible;
+
+    // A genuine "Don't ask again" is seen + disabled — never re-armed, and never cleared.
+    expect(visible).toBe(false);
+    expect(mockSetSetting).not.toHaveBeenCalled();
+  });
+
+  it('should re-show on a SUBSEQUENT edit after "Not now" (flag unset, write-back still off)', async () => {
+    const tree = render();
+
+    // First edit: prompt shows; "Not now" dismisses this instance only (no flag write).
+    await saveNameEdit(tree);
+    act(() => {
+      writebackPrompt(tree).props.onNotNow();
+    });
+
+    const afterNotNow = writebackPrompt(tree).props.visible;
+
+    // Second edit: same (not seen, not enabled) inputs, so it re-arms and shows again.
+    await saveNameEdit(tree);
+
+    const afterSecondEdit = writebackPrompt(tree).props.visible;
+
+    expect(afterNotNow).toBe(false);
+    expect(afterSecondEdit).toBe(true);
+    expect(mockSetSetting).not.toHaveBeenCalled();
+  });
+
+  it('should enable write-back WITHOUT persisting the seen flag when Enable is tapped', async () => {
+    const tree = render();
+    await saveNameEdit(tree);
+
+    act(() => {
+      writebackPrompt(tree).props.onEnable();
+    });
+
+    const visible = writebackPrompt(tree).props.visible;
+
+    expect(mockEnableContactsWriteback).toHaveBeenCalledTimes(1);
+    expect(mockSetSetting).not.toHaveBeenCalledWith(CONTACTS_WRITEBACK_PROMPT_SEEN_KEY, '1');
+    expect(visible).toBe(false);
+  });
+
+  it('should persist the seen flag ONLY when "Don\u2019t ask again" is chosen', async () => {
+    const tree = render();
+    await saveNameEdit(tree);
+
+    act(() => {
+      writebackPrompt(tree).props.onDontAskAgain();
+    });
+
+    const visible = writebackPrompt(tree).props.visible;
+
+    expect(mockSetSetting).toHaveBeenCalledWith(CONTACTS_WRITEBACK_PROMPT_SEEN_KEY, '1');
+    expect(mockEnableContactsWriteback).not.toHaveBeenCalled();
+    expect(visible).toBe(false);
   });
 });
