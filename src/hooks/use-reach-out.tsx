@@ -56,8 +56,8 @@ export function useReachOut(
   fallbackEmail?: string,
 ) {
   const router = useRouter();
-  // The Assistant launcher, so the "Add phone/email" prompt can offer a Request
-  // button that asks the friend to share that specific missing field instead.
+  // The Assistant launcher, so the "Add email address" prompt can offer a
+  // Request button that asks the friend to share that missing field instead.
   const { startAssistant, dialog: assistantDialog } = useAssistant();
   // Routes every email hand-off through the user's chosen email app (prompting
   // for it on the very first email send), with a mailto:/system fallback.
@@ -221,9 +221,9 @@ export function useReachOut(
       return;
     }
     // Missing the needed detail: open the add-detail prompt. For a phone-less
-    // friend who DOES have an email, that prompt additionally offers "Try email
-    // in Messages" (imessage:<email>) as an alternative to adding a number — the
-    // user chooses. Wired up where the dialog is rendered (see `promptEmail`).
+    // friend who DOES have an email, that modal leads with "Try Messages with
+    // email" (imessage:<email>) as a prominent alternative to adding a number —
+    // the user chooses. Wired up where the dialog is rendered (see `promptEmail`).
     setPrompt({ channel, mode });
   };
 
@@ -243,10 +243,24 @@ export function useReachOut(
   const promptIsEmail = prompt?.channel === 'email';
   const promptWhat = promptIsEmail ? 'email address' : 'phone number';
 
+  // The no-phone modal leads with the friend's name (when known); the email
+  // prompt keeps the original "Add …" framing. The phone path relies on the
+  // "Try Messages with email" option + placeholder for the rest of the context,
+  // so it drops the extra body copy.
+  const promptTitle = promptIsEmail
+    ? `Add ${promptWhat}`
+    : person?.name
+      ? `You don't have a phone number for ${person.name}.`
+      : "You don't have a phone number";
+  const promptMessage = promptIsEmail
+    ? `We don't have an ${promptWhat} for ${person?.name ?? 'them'}. Add one to reach out — we'll save it for next time.`
+    : undefined;
+
   // For a phone-less friend who has an email (primary OR a `contact_points`
-  // extra), the "Add phone number" prompt also offers to text that email through
-  // Messages via `imessage:<email>` — an alternative to entering a number. Only a
-  // TEXT prompt with a known email qualifies (email prompts already collect the
+  // extra), the no-phone modal leads with a prominent "Try Messages with email"
+  // option that texts that email through Messages via `imessage:<email>` — the
+  // recommended first choice, offered before the add-a-number path. Only a TEXT
+  // prompt with a known email qualifies (email prompts already collect the
   // email; a phone-less/email-less friend keeps add-phone-only).
   const promptEmail = person?.email ?? fallbackEmail;
   const canTryEmailInMessages = prompt?.channel === 'text' && !!promptEmail;
@@ -258,7 +272,8 @@ export function useReachOut(
 
   // "Request" hands off to the Assistant to ask the friend for the exact field
   // that's missing (email vs phone) instead of typing it in ourselves. This
-  // context is about the ONE missing field, so lock the picker to it.
+  // context is about the ONE missing field, so lock the picker to it. Now only
+  // surfaced on the email prompt — the redesigned no-phone modal drops it.
   const requestMissingField = () => {
     if (!person) return;
     const field = promptIsEmail ? 'email' : 'phone';
@@ -270,15 +285,16 @@ export function useReachOut(
     <>
       <InputDialog
         visible={prompt !== null}
-        title={`Add ${promptWhat}`}
-        message={`We don't have ${promptIsEmail ? 'an' : 'a'} ${promptWhat} for ${person?.name ?? 'them'}. Add one to reach out — we'll save it for next time.`}
-        placeholder={promptIsEmail ? 'name@example.com' : 'Phone number'}
+        title={promptTitle}
+        message={promptMessage}
+        placeholder={promptIsEmail ? 'name@example.com' : 'Add a phone number'}
         submitLabel="Save & open"
         keyboardType={promptIsEmail ? 'email-address' : 'phone-pad'}
-        secondaryLabel="Request"
-        onSecondary={requestMissingField}
-        tertiaryLabel={canTryEmailInMessages ? 'Try email in Messages' : undefined}
-        onTertiary={canTryEmailInMessages ? tryEmailInMessages : undefined}
+        secondaryLabel={promptIsEmail ? 'Request' : undefined}
+        onSecondary={promptIsEmail ? requestMissingField : undefined}
+        topOptionLabel={canTryEmailInMessages ? 'Try Messages with email' : undefined}
+        onTopOption={canTryEmailInMessages ? tryEmailInMessages : undefined}
+        dividerLabel={canTryEmailInMessages ? 'otherwise,' : undefined}
         onCancel={() => setPrompt(null)}
         onSubmit={savePromptValue}
       />

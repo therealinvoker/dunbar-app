@@ -34,12 +34,17 @@ type Props = {
   secondaryLabel?: string;
   onSecondary?: () => void;
   /**
-   * Optional SECOND left-aligned action (e.g. "Try email in Messages"), rendered
-   * alongside the secondary. Like the secondary it's independent of the input
-   * value. Only rendered when both `tertiaryLabel` and `onTertiary` are provided.
+   * Optional prominent action rendered ABOVE the input (e.g. "Try Messages with
+   * email") — the recommended first choice, offered before the input path. Only
+   * rendered when both `topOptionLabel` and `onTopOption` are provided.
    */
-  tertiaryLabel?: string;
-  onTertiary?: () => void;
+  topOptionLabel?: string;
+  onTopOption?: () => void;
+  /**
+   * Small muted label shown between the top option and the input (e.g.
+   * "otherwise,"). Only rendered when `topOptionLabel`/`onTopOption` are present.
+   */
+  dividerLabel?: string;
   onCancel: () => void;
   onSubmit: (value: string) => void;
 };
@@ -61,8 +66,9 @@ export function InputDialog({
   multiline = false,
   secondaryLabel,
   onSecondary,
-  tertiaryLabel,
-  onTertiary,
+  topOptionLabel,
+  onTopOption,
+  dividerLabel,
   onCancel,
   onSubmit,
 }: Props) {
@@ -88,6 +94,20 @@ export function InputDialog({
       <Title style={styles.title}>{title}</Title>
       {message ? <Body style={styles.message}>{message}</Body> : null}
 
+      {topOptionLabel && onTopOption ? (
+        <>
+          <Pressable
+            onPress={onTopOption}
+            style={[styles.btn, styles.topOption]}
+            hitSlop={6}
+            accessibilityRole="button"
+            accessibilityLabel={topOptionLabel}>
+            <Body style={styles.topOptionText}>{topOptionLabel}</Body>
+          </Pressable>
+          {dividerLabel ? <Body style={styles.dividerLabel}>{dividerLabel}</Body> : null}
+        </>
+      ) : null}
+
       <TextInput
         value={value}
         onChangeText={setValue}
@@ -105,28 +125,16 @@ export function InputDialog({
       />
 
       <View style={styles.actions}>
-        {(secondaryLabel && onSecondary) || (tertiaryLabel && onTertiary) ? (
+        {secondaryLabel && onSecondary ? (
           <View style={styles.leftActions}>
-            {tertiaryLabel && onTertiary ? (
-              <Pressable
-                onPress={onTertiary}
-                style={[styles.btn, styles.secondary]}
-                hitSlop={6}
-                accessibilityRole="button"
-                accessibilityLabel={tertiaryLabel}>
-                <Body style={styles.secondaryText}>{tertiaryLabel}</Body>
-              </Pressable>
-            ) : null}
-            {secondaryLabel && onSecondary ? (
-              <Pressable
-                onPress={onSecondary}
-                style={[styles.btn, styles.secondary]}
-                hitSlop={6}
-                accessibilityRole="button"
-                accessibilityLabel={secondaryLabel}>
-                <Body style={styles.secondaryText}>{secondaryLabel}</Body>
-              </Pressable>
-            ) : null}
+            <Pressable
+              onPress={onSecondary}
+              style={[styles.btn, styles.secondary]}
+              hitSlop={6}
+              accessibilityRole="button"
+              accessibilityLabel={secondaryLabel}>
+              <Body style={styles.secondaryText}>{secondaryLabel}</Body>
+            </Pressable>
           </View>
         ) : null}
         <Pressable onPress={onCancel} style={[styles.btn, styles.cancel]} hitSlop={6}>
@@ -191,6 +199,21 @@ const makeStyles = (c: Palette) =>
     message: {
       fontSize: 14,
     },
+    // The prominent "recommended first" action above the input (e.g. "Try
+    // Messages with email"): a full-width accent-filled button.
+    topOption: {
+      backgroundColor: c.accent,
+      alignItems: 'center',
+    },
+    topOptionText: {
+      color: c.white,
+      fontWeight: '600',
+    },
+    // Muted "otherwise," label bridging the top option and the input path.
+    dividerLabel: {
+      fontSize: 13,
+      color: c.muted,
+    },
     input: {
       borderWidth: 1,
       borderColor: c.borderStrong,
@@ -213,8 +236,8 @@ const makeStyles = (c: Palette) =>
       gap: 8,
       marginTop: 2,
     },
-    // Groups the left-aligned action(s) — "Request" and/or "Try email in
-    // Messages" — and pushes them away from Cancel/Save. Wraps on narrow modals.
+    // Groups the left-aligned action ("Request") and pushes it away from
+    // Cancel/Save. Wraps on narrow modals.
     leftActions: {
       flexDirection: 'row',
       alignItems: 'center',
