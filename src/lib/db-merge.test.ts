@@ -1569,6 +1569,113 @@ describe('mergeDatabases — person tags union', () => {
 
     expect(result.merged.personTags).toEqual([]);
   });
+
+  it('should let a higher-authority source win a same-key collision (linkedin beats meeting-guess)', () => {
+    // Same person, same city (identical deterministic id) but one device flipped
+    // the guess to a LinkedIn scan — the scan must win on BOTH merge directions.
+    const guess = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com' })],
+      personTags: [
+        personTag({ id: 'pt_a_vancouver', personId: 'a', tag: 'Vancouver', normalizedKey: 'vancouver', source: 'meeting-guess' }),
+      ],
+    });
+    const scan = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com' })],
+      personTags: [
+        personTag({ id: 'pt_a_vancouver', personId: 'a', tag: 'Vancouver', normalizedKey: 'vancouver', source: 'linkedin' }),
+      ],
+    });
+
+    const forward = mergeDatabases(guess, scan).merged.personTags ?? [];
+    const backward = mergeDatabases(scan, guess).merged.personTags ?? [];
+
+    expect(forward).toHaveLength(1);
+    expect(forward[0].source).toBe('linkedin');
+    expect(backward[0].source).toBe('linkedin');
+  });
+
+  it('should keep the smaller-id winner when sources tie (unchanged skill-tag behavior)', () => {
+    const local = snapshot({
+      people: [person({ id: 'a1', email: 'a@x.com' })],
+      personTags: [personTag({ id: 'pt_a1_engineer', personId: 'a1' })],
+    });
+    const remote = snapshot({
+      people: [person({ id: 'a2', email: 'a@x.com' })],
+      personTags: [personTag({ id: 'pt_a2_engineer', personId: 'a2' })],
+    });
+
+    const result = mergeDatabases(local, remote).merged.personTags ?? [];
+
+    expect(result).toHaveLength(1);
+    expect(result[0].id).toBe('pt_a1_engineer');
+  });
+
+  it('should drop a meeting-guess when the survivor has an authoritative mailing address', () => {
+    const withGuess = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', mailingAddress: null })],
+      personTags: [
+        personTag({ id: 'pt_a_portland', personId: 'a', tag: 'Portland', normalizedKey: 'portland', source: 'meeting-guess' }),
+      ],
+    });
+    const withAddress = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', mailingAddress: '1 Main St, Vancouver, BC' })],
+    });
+
+    const result = mergeDatabases(withGuess, withAddress).merged.personTags ?? [];
+
+    expect(result).toEqual([]);
+  });
+
+  it('should drop a meeting-guess when the survivor also has a linkedin city (higher city signal)', () => {
+    const local = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com' })],
+      personTags: [
+        personTag({ id: 'pt_a_portland', personId: 'a', tag: 'Portland', normalizedKey: 'portland', source: 'meeting-guess' }),
+      ],
+    });
+    const remote = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com' })],
+      personTags: [
+        personTag({ id: 'pt_a_vancouver', personId: 'a', tag: 'Vancouver', normalizedKey: 'vancouver', source: 'linkedin' }),
+      ],
+    });
+
+    const result = mergeDatabases(local, remote).merged.personTags ?? [];
+
+    expect(result).toHaveLength(1);
+    expect(result[0].source).toBe('linkedin');
+  });
+
+  it('should drop a linkedin city when the survivor has an authoritative mailing address', () => {
+    const withScan = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', mailingAddress: null })],
+      personTags: [
+        personTag({ id: 'pt_a_vancouver', personId: 'a', tag: 'Vancouver', normalizedKey: 'vancouver', source: 'linkedin' }),
+      ],
+    });
+    const withAddress = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', mailingAddress: '1 Main St, Vancouver, BC' })],
+    });
+
+    const result = mergeDatabases(withScan, withAddress).merged.personTags ?? [];
+
+    expect(result).toEqual([]);
+  });
+
+  it('should preserve a manual location group tag alongside a mailing address (never dropped)', () => {
+    const local = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', mailingAddress: '1 Main St, Vancouver' })],
+      personTags: [
+        personTag({ id: 'pt_a_vancouver', personId: 'a', tag: 'Vancouver', normalizedKey: 'vancouver', source: 'location' }),
+      ],
+    });
+    const remote = snapshot({ people: [person({ id: 'a', email: 'a@x.com' })] });
+
+    const result = mergeDatabases(local, remote).merged.personTags ?? [];
+
+    expect(result).toHaveLength(1);
+    expect(result[0].source).toBe('location');
+  });
 });
 
 describe('resolveCircleRegistry — circle registry last-write-wins + soft-delete', () => {

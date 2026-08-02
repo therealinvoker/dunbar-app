@@ -52,12 +52,31 @@ const CACHE_PRECISION = 3;
 const CITY_MAX_ADMIN_LEVEL = 8;
 
 /**
- * Names that are regional/administrative AGGREGATES, not a municipality — these
- * must not be used as the DISPLAY city (we roll up to the actual town/city
- * instead). Kept as the `region` value, and still usable for matching.
+ * OSM/BigDataCloud `adminLevel` at (or below) which an entry is BROADER than a
+ * municipality — a regional district (6), province/state (4), or country (2).
+ * A municipality search must have a FLOOR as well as a cap, otherwise a point in
+ * an unincorporated/electoral tract (which has no city entry) would "roll up" to
+ * the province or country as if it were the city. Municipalities are adminLevel
+ * 7–8, so we require `adminLevel >= CITY_MIN_ADMIN_LEVEL` (7). Entries missing an
+ * `adminLevel` (recorded as 0) fall below the floor and are handled by the
+ * top-level `city`/`locality` fallback in {@link parseReverseGeocode} instead.
+ */
+const CITY_MIN_ADMIN_LEVEL = 7;
+
+/**
+ * Names that are regional/administrative AGGREGATES or UNINCORPORATED
+ * electoral areas — not a recognizable municipality. These must NEVER be used as
+ * the DISPLAY city (we roll up to the actual town/city instead, or resolve to no
+ * city at all when the admin ladder has none). They are kept as the `region`
+ * value and still usable for matching. Covered:
+ *   - regional-district / metropolitan / county / census aggregates, and
+ *   - regional-district ELECTORAL AREAS / unincorporated tracts, whose OSM names
+ *     look like "Electoral Area D", "Area D (Elaho/Garibaldi)", or carry an
+ *     "Unincorporated" marker. These sit at city adminLevel (8) so the level cap
+ *     alone can't exclude them — the NAME is what identifies them as non-cities.
  */
 const REGION_NAME_RE =
-  /Regional District|Metropolitan|Metro .*District|County|Census|Regional Municipality|District Municipality/i;
+  /Regional District|Metropolitan|Metro .*District|County|Census|Regional Municipality|District Municipality|Electoral Area|Unincorporated|\bArea [A-Z]\b/i;
 
 /** A resolved place: municipality for display, broader region, and match candidates. */
 export type ReverseGeocode = {
@@ -110,19 +129,23 @@ function adminEntries(payload: Record<string, unknown>): AdminEntry[] {
 }
 
 /**
- * The MUNICIPALITY administrative entry — the deepest entry that is still at (or
- * above) city granularity: not a regional aggregate, and not deeper than a city
- * (`adminLevel <= CITY_MAX_ADMIN_LEVEL`). This both recovers "Vancouver" when the
- * top-level `city` is the aggregate "Metro Vancouver Regional District" AND rolls
- * a within-city neighborhood/suburb ("Strathcona", adminLevel 10) UP to its
- * parent city, instead of naming the rail after the neighborhood. Ties break on
- * the higher `order` (the more-local of two same-level entries).
+ * The MUNICIPALITY administrative entry — the deepest entry at city granularity:
+ * not a regional aggregate or electoral area (by NAME), and within the
+ * municipality adminLevel band (`CITY_MIN_ADMIN_LEVEL <= adminLevel <=
+ * CITY_MAX_ADMIN_LEVEL`, i.e. 7–8). This recovers "Vancouver" when the top-level
+ * `city` is the aggregate "Metro Vancouver Regional District", rolls a within-city
+ * neighborhood/suburb ("Strathcona", adminLevel 10) UP to its parent city, AND —
+ * with the floor — refuses to roll a point in an unincorporated/electoral tract
+ * (no city entry) UP to its province/country. Returns null when no city-band
+ * entry exists (an unincorporated area), so the caller can fall back to a neutral
+ * label. Ties break on the higher `order` (the more-local of two same-level entries).
  */
 function mostLocalMunicipality(admin: readonly AdminEntry[]): string | null {
   let best: AdminEntry | null = null;
   for (const entry of admin) {
     if (isRegionName(entry.name)) continue;
     if (entry.adminLevel > CITY_MAX_ADMIN_LEVEL) continue;
+    if (entry.adminLevel < CITY_MIN_ADMIN_LEVEL) continue;
     if (
       !best ||
       entry.adminLevel > best.adminLevel ||
@@ -148,11 +171,13 @@ function pushUnique(out: string[], seen: Set<string>, value: string | null): voi
  * Pure — unit-testable without any IO.
  *
  * Selection:
- *   - `city` (display municipality): the CITY-level entry from
- *     `localityInfo.administrative` (adminLevel <= 8, so a sub-city neighborhood
- *     rolls up to its parent city); else the top-level `city` when it's a real
- *     municipality (not a regional aggregate); else `locality` when not an
- *     aggregate.
+ *   - `city` (display municipality): the CITY-band entry from
+ *     `localityInfo.administrative` (adminLevel 7–8, so a sub-city neighborhood
+ *     rolls up to its parent city while a province/country never rolls up INTO a
+ *     city); else the top-level `city` when it's a real municipality (not a
+ *     regional aggregate or electoral area); else `locality` when not an
+ *     aggregate. Resolves to null in an unincorporated/electoral tract with no
+ *     municipality, so the caller shows a neutral label instead of a region name.
  *   - `region` (broader admin): the top-level `city` when it IS an aggregate;
  *     else the first aggregate in `administrative`; else `principalSubdivision`.
  *     Nulled when it would just duplicate the city.

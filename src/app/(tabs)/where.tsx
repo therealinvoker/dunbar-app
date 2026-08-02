@@ -50,6 +50,7 @@ import {
 } from '@/hooks/use-dunbar-data';
 import { useFocusedCity } from '@/hooks/use-focused-city';
 import { useFriendsHere } from '@/hooks/use-friends-here';
+import { useLargestCity } from '@/hooks/use-largest-city';
 import { useViewportCities } from '@/hooks/use-viewport-cities';
 import { showSuccessToast, showErrorToast } from '@/hooks/use-success-toast';
 import { showUndoToast } from '@/hooks/use-undo-toast';
@@ -615,24 +616,52 @@ export default function Where() {
   // when >1) and the coordless matcher fallback (so a coordless friend in ANY of
   // them is included, not just the center city). [] until bounds/geocode resolve.
   const viewportCities = useViewportCities(viewport?.bounds ?? null, desktop);
-  // The concrete city NAME the rail uses for its CTAs ("Create a <City> circle",
-  // "Find friends in <City> on LinkedIn") and the prefilled group-circle name: the
-  // municipality resolved from the viewport CENTER, then the broader region. When
-  // the viewport spans several municipalities we deliberately keep this CENTER
-  // municipality (not "In this area", which is not a real place to name a circle)
-  // — a single sensible representative — while the header reads "In this area".
-  // Deliberately NOT the focused event's street address. `undefined` until a place
-  // resolves, so the callers degrade to their generic "…here" copy.
-  const focusedCityName = useMemo<string | undefined>(
-    () => focusedPlace.city ?? focusedPlace.region ?? undefined,
-    [focusedPlace.city, focusedPlace.region],
+  // Stable content key for the (fresh-identity-each-render) municipality array, so
+  // the memos below don't churn when the set is unchanged.
+  const viewportCitiesKey = viewportCities.join('\u0001');
+  // The city NAME the CTA buttons DISPLAY ("Create a <City> circle", "Find friends
+  // in <City> on LinkedIn"). RULE: only name a SINGLE recognizable municipality —
+  //   - >1 municipality in view → `undefined` (the CTAs use their NEUTRAL "…this
+  //     area" copy; naming one city would be wrong and "In this area" is not a
+  //     place to name a circle),
+  //   - exactly one in view → that municipality,
+  //   - none resolved yet → the viewport-CENTER municipality (`focusedPlace.city`)
+  //     as it resolves — which is NULL in an unincorporated/electoral tract, again
+  //     yielding neutral copy.
+  // Never falls back to `focusedPlace.region`: that is a regional/electoral
+  // AGGREGATE (e.g. "Area D (Elaho/Garibaldi)", "Metro Vancouver Regional
+  // District"), which must never surface as a place name in the UI.
+  const focusedCityName = useMemo<string | undefined>(() => {
+    if (viewportCities.length > 1) return undefined;
+    if (viewportCities.length === 1) return viewportCities[0];
+    return focusedPlace.city ?? undefined;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- viewportCities identity varies; viewportCitiesKey captures its content
+  }, [viewportCitiesKey, focusedPlace.city]);
+  // The LARGEST in-view municipality (by geocoder population/importance, with a
+  // tiny built-in metro fallback — see `largest-city.ts`), so a multi-city viewport
+  // enriches the BIGGEST metro (Vancouver) rather than whichever town sits under
+  // the center (Whistler). `undefined` until it resolves / when nothing is in view.
+  const largestViewportCity = useLargestCity(viewportCities, desktop);
+  // A representative real municipality to actually SEARCH on LinkedIn. Decoupled
+  // from the neutral DISPLAY label so the enrichment CTA still targets a concrete
+  // city in a multi-city view (a LinkedIn geo search needs one region): the LARGEST
+  // in-view city when ranked, else the viewport-center municipality as it resolves,
+  // else any single in-view city. `undefined` only when nothing in view resolves to
+  // a municipality (a pure unincorporated/electoral viewport).
+  const enrichCityName = useMemo<string | undefined>(
+    () =>
+      largestViewportCity ??
+      focusedPlace.city ??
+      (viewportCities.length > 0 ? viewportCities[0] : undefined),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- viewportCities identity varies; viewportCitiesKey captures its content
+    [largestViewportCity, focusedPlace.city, viewportCitiesKey],
   );
   // The header city LINE: "In this area" when the viewport spans more than one
   // municipality, the single city name when exactly one is in view, else the
-  // center city as it resolves. Ties the label directly to what's on screen.
+  // center MUNICIPALITY as it resolves (never the region/electoral aggregate).
   const railCityLabel = useMemo<string | undefined>(
-    () => viewportCityLabel({ cities: viewportCities, fallback: focusedCityName }),
-    [viewportCities, focusedCityName],
+    () => viewportCityLabel({ cities: viewportCities, fallback: focusedPlace.city ?? undefined }),
+    [viewportCities, focusedPlace.city],
   );
   // SPECIFIC matching names only — EVERY in-view municipality plus the raw search
   // term the user typed (e.g. "vancouver"). Deliberately EXCLUDES the broad
@@ -640,7 +669,6 @@ export default function Where() {
   // authoritative (the viewport bounds), so these names only ever match a friend
   // we CAN'T geolocate, and then on ANY specific city currently in view — so a
   // coordless friend in a non-center in-view municipality still shows.
-  const viewportCitiesKey = viewportCities.join('\u0001');
   const matchNames = useMemo<string[]>(() => {
     const names = [...viewportCities];
     // Before the sample points resolve, still match on the center city.
@@ -650,7 +678,7 @@ export default function Where() {
     return names;
     // eslint-disable-next-line react-hooks/exhaustive-deps -- viewportCities identity varies; viewportCitiesKey captures its content
   }, [viewportCitiesKey, focusedPlace.city, searchMarker]);
-  const { people: friendsHereList, knownHomeCount } = useFriendsHere(
+  const { people: friendsHereList, knownHomeCount, guessedIds } = useFriendsHere(
     matchNames,
     focusedCoord,
     viewport?.bounds ?? null,
@@ -703,8 +731,11 @@ export default function Where() {
   // Single-flight: the button is disabled while a run is in progress.
   const enrichWithLinkedin = useCallback(async (): Promise<void> => {
     if (enriching) return;
-    // Search the resolved CITY ("Whistler"), matching the rail header + matching.
-    const term = (focusedCityName ?? '').trim();
+    // Search a concrete representative CITY ("Whistler"). Uses `enrichCityName`
+    // (center municipality, else any in-view city) rather than the DISPLAY label,
+    // so a multi-city viewport whose CTA reads the neutral "…this area" still
+    // targets a real region on LinkedIn.
+    const term = (enrichCityName ?? '').trim();
     if (!term) return;
     setEnriching(true);
     try {
@@ -745,7 +776,7 @@ export default function Where() {
     } finally {
       setEnriching(false);
     }
-  }, [enriching, focusedCityName]);
+  }, [enriching, enrichCityName]);
 
   const displayMarkers = useMemo(
     () =>
@@ -1338,19 +1369,29 @@ export default function Where() {
             style={styles.friendsRailScroll}
             contentContainerStyle={styles.friendsRailScrollContent}>
             {friendsHereList.length > 0 ? (
-              friendsHereList.map((p) => (
-                <Pressable
-                  key={p.id}
-                  onPress={() => router.push(`/person/${p.id}`)}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Open ${p.name}`}
-                  style={styles.friendsRailRow}>
-                  <Avatar id={p.id} initials={p.initials} size={36} />
-                  <Body style={styles.friendsRailName} numberOfLines={1}>
-                    {p.name}
-                  </Body>
-                </Pressable>
-              ))
+              friendsHereList.map((p) => {
+                const approximate = guessedIds.has(p.id);
+                return (
+                  <Pressable
+                    key={p.id}
+                    onPress={() => router.push(`/person/${p.id}`)}
+                    accessibilityRole="button"
+                    accessibilityLabel={
+                      approximate ? `Open ${p.name} (approximate location)` : `Open ${p.name}`
+                    }
+                    style={styles.friendsRailRow}>
+                    <Avatar id={p.id} initials={p.initials} size={36} />
+                    <Body style={styles.friendsRailName} numberOfLines={1}>
+                      {p.name}
+                    </Body>
+                    {approximate ? (
+                      <Muted style={styles.friendsRailApprox} numberOfLines={1}>
+                        ~ approx.
+                      </Muted>
+                    ) : null}
+                  </Pressable>
+                );
+              })
             ) : (
               <Muted style={styles.friendsRailEmpty}>
                 {knownHomeCount > 0
@@ -1409,11 +1450,11 @@ export default function Where() {
                 onPress={openGroup}
                 accessibilityRole="button"
                 accessibilityLabel={
-                  focusedCityName ? `Create a ${focusedCityName} circle` : 'Create a circle here'
+                  focusedCityName ? `Create a ${focusedCityName} circle` : 'Create an area circle'
                 }
                 style={styles.groupAction}>
                 <Body style={styles.groupActionText} numberOfLines={1}>
-                  {focusedCityName ? `Create a ${focusedCityName} circle` : 'Create a circle here'}
+                  {focusedCityName ? `Create a ${focusedCityName} circle` : 'Create an area circle'}
                 </Body>
               </Pressable>
             )
@@ -1430,7 +1471,9 @@ export default function Where() {
             disabled={enriching}
             accessibilityRole="button"
             accessibilityLabel={
-              focusedCityName ? `Find friends in ${focusedCityName} on LinkedIn` : 'Find friends on LinkedIn'
+              focusedCityName
+                ? `Find friends in ${focusedCityName} on LinkedIn`
+                : 'Find friends in this area on LinkedIn'
             }
             accessibilityState={{ disabled: enriching }}
             style={[styles.enrichAction, enriching && styles.enrichActionDisabled]}>
@@ -1439,7 +1482,7 @@ export default function Where() {
                 ? 'Finding…'
                 : focusedCityName
                   ? `Find friends in ${focusedCityName} on`
-                  : 'Find friends on'}
+                  : 'Find friends in this area on'}
             </Body>
             <View style={styles.linkedinMark}>
               <Text style={styles.linkedinInBadge}>in</Text>
@@ -1865,6 +1908,12 @@ const makeStyles = (c: Palette) =>
       color: c.ink,
       fontWeight: '600',
       flexShrink: 1,
+    },
+    friendsRailApprox: {
+      fontSize: 11,
+      fontStyle: 'italic',
+      flexShrink: 0,
+      marginLeft: 'auto',
     },
     friendsRailEmpty: {
       fontSize: 13,

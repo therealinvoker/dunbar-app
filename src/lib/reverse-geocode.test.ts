@@ -110,6 +110,88 @@ describe('parseReverseGeocode', () => {
     expect(place.candidates).toEqual(['Whistler', 'British Columbia']);
   });
 
+  it('should resolve NO display city for an unincorporated regional-district electoral area', () => {
+    // The exact bug: the viewport center sat in the Squamish-Lillooet Regional
+    // District "Area D (Elaho/Garibaldi)" electoral area. Its admin ladder has NO
+    // municipality (country → province → regional district → electoral area), so
+    // `city` must be null — never the electoral-area string (kept only as region),
+    // and never the province rolled up as if it were the city.
+    const electoralAreaPayload = {
+      city: 'Area D (Elaho/Garibaldi)',
+      locality: '',
+      principalSubdivision: 'British Columbia',
+      localityInfo: {
+        administrative: [
+          { name: 'Canada', adminLevel: 2, order: 2 },
+          { name: 'British Columbia', adminLevel: 4, order: 4 },
+          { name: 'Squamish-Lillooet Regional District', adminLevel: 6, order: 6 },
+          { name: 'Area D (Elaho/Garibaldi)', adminLevel: 8, order: 8 },
+        ],
+      },
+    };
+
+    const place = parseReverseGeocode(electoralAreaPayload);
+
+    expect(place.city).toBeNull();
+    expect(place.region).toBe('Area D (Elaho/Garibaldi)');
+  });
+
+  it('should treat an "Electoral Area" name as a region, not a display city', () => {
+    const place = parseReverseGeocode({
+      city: 'Squamish-Lillooet Regional District Electoral Area D',
+      principalSubdivision: 'British Columbia',
+      localityInfo: {
+        administrative: [
+          { name: 'British Columbia', adminLevel: 4, order: 4 },
+          { name: 'Squamish-Lillooet Regional District Electoral Area D', adminLevel: 8, order: 8 },
+        ],
+      },
+    });
+
+    expect(place.city).toBeNull();
+    expect(place.region).toBe('Squamish-Lillooet Regional District Electoral Area D');
+  });
+
+  it('should roll an electoral-area label UP to a recognizable municipality when the ladder has one', () => {
+    // When the admin ladder DOES carry a real municipality (adminLevel 8) beneath
+    // an electoral-area label, the municipality wins for display — the same rollup
+    // that turns a neighborhood into its parent city.
+    const place = parseReverseGeocode({
+      city: 'Electoral Area A',
+      principalSubdivision: 'British Columbia',
+      localityInfo: {
+        administrative: [
+          { name: 'British Columbia', adminLevel: 4, order: 4 },
+          { name: 'Capital Regional District', adminLevel: 6, order: 6 },
+          { name: 'Electoral Area A', adminLevel: 7, order: 7 },
+          { name: 'Sooke', adminLevel: 8, order: 8 },
+        ],
+      },
+    });
+
+    expect(place.city).toBe('Sooke');
+  });
+
+  it('should NOT roll a point with no municipality up to its province or country', () => {
+    // Without an adminLevel FLOOR the most-local non-region entry would be the
+    // province (or country), mislabeling the rail. A point with only country +
+    // province in its ladder must resolve to NO city.
+    const place = parseReverseGeocode({
+      city: '',
+      locality: '',
+      principalSubdivision: 'British Columbia',
+      localityInfo: {
+        administrative: [
+          { name: 'Canada', adminLevel: 2, order: 2 },
+          { name: 'British Columbia', adminLevel: 4, order: 4 },
+        ],
+      },
+    });
+
+    expect(place.city).toBeNull();
+    expect(place.region).toBe('British Columbia');
+  });
+
   it('should return the EMPTY result for a non-object or a payload with no usable place', () => {
     const fromNull = parseReverseGeocode(null);
     const fromString = parseReverseGeocode('Vancouver');
@@ -167,6 +249,27 @@ describe('reverseGeocodeLocality', () => {
     expect(firstMiss.city).toBeNull();
     expect(retry.city).toBe('Squamish');
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('should resolve NO city (neutral) from an electoral-area response', async () => {
+    globalThis.fetch = jest.fn().mockResolvedValue(
+      okResponse({
+        city: 'Area D (Elaho/Garibaldi)',
+        principalSubdivision: 'British Columbia',
+        localityInfo: {
+          administrative: [
+            { name: 'British Columbia', adminLevel: 4, order: 4 },
+            { name: 'Squamish-Lillooet Regional District', adminLevel: 6, order: 6 },
+            { name: 'Area D (Elaho/Garibaldi)', adminLevel: 8, order: 8 },
+          ],
+        },
+      }),
+    );
+
+    const place = await reverseGeocodeLocality({ lat: 50.0, lng: -123.3 });
+
+    expect(place.city).toBeNull();
+    expect(place.region).toBe('Area D (Elaho/Garibaldi)');
   });
 
   it('should resolve the EMPTY result (never throw) when fetch rejects', async () => {

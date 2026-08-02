@@ -26,6 +26,7 @@ import {
 } from '@/lib/birthdays';
 import {
   type AddressBackfillTarget,
+  mergeMissingAddressComponents,
   selectAddressBackfillUpdates,
   type StoredAddressState,
 } from '@/lib/contact-address';
@@ -63,6 +64,8 @@ import {
   selectDrifting,
 } from '@/lib/rhythm';
 import { BUILTIN_CIRCLES, INTAKE_CIRCLE_KEY, orderedKeys, TERMINAL_CIRCLE_KEY } from '@/lib/circles';
+import { LOCATION_SOURCE, LOCATION_TAG_SOURCES } from '@/lib/location-provenance';
+import type { MeetingGuess } from '@/lib/meeting-guess';
 import {
   assignCirclesByQuota,
   QUOTA_RESERVED_CIRCLES,
@@ -661,6 +664,9 @@ export function applyAddressBackfill(incoming: AddressBackfillTarget[]): number 
             .set({ mailingAddress: u.mailingAddress })
             .where(eq(schema.people.id, u.id))
             .run();
+          // An addressbook address outranks a meeting-guess / LinkedIn city:
+          // drop those so the friend isn't also placed in a superseded city.
+          clearGuessAndLinkedinTags(u.id);
           updated += 1;
         } catch {
           // Skip the offending row; continue the batch.
@@ -997,11 +1003,17 @@ export async function setContactDetail(
 export async function setMailingAddress(id: string, value: string): Promise<void> {
   if (!db) return;
   const trimmed = value.trim();
-  db.update(schema.people)
-    .set({ mailingAddress: trimmed || null, ...manualEditPatch(id, ['mailingAddress']) })
-    .where(eq(schema.people.id, id))
-    .run();
-  bumpVersion();
+  runBatched(() => {
+    db!
+      .update(schema.people)
+      .set({ mailingAddress: trimmed || null, ...manualEditPatch(id, ['mailingAddress']) })
+      .where(eq(schema.people.id, id))
+      .run();
+    // A manual address is authoritative: drop any stale meeting-guess / LinkedIn
+    // city so the friend isn't also placed in a superseded city on the Where rail.
+    if (trimmed) clearGuessAndLinkedinTags(id);
+    bumpVersion();
+  });
 }
 
 /**
@@ -1084,8 +1096,32 @@ async function rescheduleBirthdayNotifications(): Promise<void> {
  * the corresponding column untouched, so an incomplete submission can never
  * wipe data the user already has. Phones are stored canonically (E.164) and
  * emails normalised, matching `setContactDetail`.
+ *
+ * FRIEND-PROVIDED PROVENANCE (the approved ladder: manual > website/text-back >
+ * addressbook > linkedin > meeting-guess): pass `opts` so a friend answer
+ * (website OR desktop text-back) OVERWRITES a lower-tier value (an imported
+ * addressbook field, a LinkedIn/guess city) but NEVER clobbers a value the user
+ * manually edited / protected (a `*Protected` flag derived from
+ * `people.manual_edited_at`). The mailing field additionally reads
+ * `existingMailingAddress` (belt-and-suspenders: only a protected, NON-EMPTY
+ * address wins over the answer). When `opts` is omitted every present answer is
+ * applied — the pure back-compat behavior for callers/tests that don't gate.
+ *
+ * Applied identically for the website poll (`applyInfoRequestAnswer`) and the
+ * desktop text-back path (`applyInfoRequestAnswerByToken` → same function), so
+ * the two land byte-for-byte the same. See the D7 seam note in
+ * `applyInfoRequestAnswer`.
  */
-export function infoAnswerUpdates(answers: InfoAnswers): {
+export function infoAnswerUpdates(
+  answers: InfoAnswers,
+  opts?: {
+    existingMailingAddress?: string | null;
+    mailingAddressProtected?: boolean;
+    emailProtected?: boolean;
+    phoneProtected?: boolean;
+    birthdayProtected?: boolean;
+  },
+): {
   updates: Partial<
     Pick<
       PersonRow,
@@ -1102,23 +1138,33 @@ export function infoAnswerUpdates(answers: InfoAnswers): {
   > = {};
   let birthdayApplied = false;
 
+  // Each contact field is applied unless the user has MANUALLY protected it
+  // (ladder: friend-provided yields to manual, overwrites every lower tier). With
+  // no `opts` (pure back-compat) nothing is protected, so present answers apply.
   const email = answers.email;
-  if (typeof email === 'string' && email.trim()) {
+  if (typeof email === 'string' && email.trim() && !(opts?.emailProtected ?? false)) {
     updates.email = normalizeEmail(email.trim()) ?? email.trim();
   }
 
   const phone = answers.phone;
-  if (typeof phone === 'string' && phone.trim()) {
+  if (typeof phone === 'string' && phone.trim() && !(opts?.phoneProtected ?? false)) {
     updates.phone = toE164(phone.trim());
   }
 
   const mailing = answers.mailing_address;
   if (typeof mailing === 'string' && mailing.trim()) {
-    updates.mailingAddress = mailing.trim();
+    // Gate only when the caller supplied provenance context. A manually
+    // protected, non-empty address wins over the website answer; an empty or
+    // imported-only (unprotected) address is filled/overwritten.
+    const existing = (opts?.existingMailingAddress ?? '').trim();
+    const manuallyProtected = opts?.mailingAddressProtected ?? false;
+    if (opts === undefined || !existing || !manuallyProtected) {
+      updates.mailingAddress = mailing.trim();
+    }
   }
 
   const birthday = answers.birthday;
-  if (birthday && typeof birthday === 'object') {
+  if (birthday && typeof birthday === 'object' && !(opts?.birthdayProtected ?? false)) {
     const { month, day, year } = birthday as { month?: unknown; day?: unknown; year?: unknown };
     if (
       Number.isInteger(month) &&
@@ -1352,18 +1398,52 @@ export async function applyInfoRequestAnswer(
     .get();
   if (!req) return;
 
-  const { updates, birthdayApplied } = infoAnswerUpdates(answers);
   const now = Date.now();
   // The friend may have corrected their own name on the form: if the returned
   // `name` is non-empty and differs from what we have on file, rename the
   // person (bumping the reactive version via the shared batch below) alongside
   // the field updates. Non-destructive + idempotent (see `infoAnswerNameUpdate`).
   const person = database
-    .select({ name: schema.people.name, circle: schema.people.circle })
+    .select({
+      name: schema.people.name,
+      circle: schema.people.circle,
+      mailingAddress: schema.people.mailingAddress,
+      manualEditedAt: schema.people.manualEditedAt,
+    })
     .from(schema.people)
     .where(eq(schema.people.id, req.personId))
     .get();
+  // D7 SEAM — friend-provided provenance for BOTH the website poll and the desktop
+  // text-back path (they both funnel through here). Per the approved ladder
+  // (manual > website/text-back > addressbook > linkedin > meeting-guess) a friend
+  // answer overwrites every lower tier but must never clobber a manually-protected
+  // field (`people.manual_edited_at`). Derive per-field protection once and gate
+  // the pure `infoAnswerUpdates` with it.
+  const manualEdits = parseManualEdits(person?.manualEditedAt);
+  const { updates, birthdayApplied } = infoAnswerUpdates(answers, {
+    existingMailingAddress: person?.mailingAddress ?? null,
+    mailingAddressProtected: manualEdits.mailingAddress != null,
+    emailProtected: manualEdits.email != null,
+    phoneProtected: manualEdits.phone != null,
+    birthdayProtected: manualEdits.birthday != null,
+  });
   const nameUpdate = person ? infoAnswerNameUpdate(answers, person.name) : null;
+  // Every applied friend-provided field is user-authoritative: stamp
+  // `manual_edited_at` for it so a later device re-import can't overwrite it
+  // (website/text-back > addressbook), mirroring a manual in-app edit. Known
+  // limitation (accepted, no new columns): reusing the manual stamp means a LATER
+  // friend answer sees the field as protected and won't overwrite an earlier
+  // friend answer — same-tier "latest wins" is deferred; re-asking for info we
+  // already received is rare.
+  const addressApplied = typeof updates.mailingAddress === 'string' && updates.mailingAddress.trim() !== '';
+  const appliedProvenanceFields: ManualEditField[] = [];
+  if (typeof updates.email === 'string' && updates.email.trim() !== '') appliedProvenanceFields.push('email');
+  if (typeof updates.phone === 'string' && updates.phone.trim() !== '') appliedProvenanceFields.push('phone');
+  if (addressApplied) appliedProvenanceFields.push('mailingAddress');
+  if (birthdayApplied) appliedProvenanceFields.push('birthday');
+  const addressProvenancePatch = appliedProvenanceFields.length
+    ? manualEditPatch(req.personId, appliedProvenanceFields)
+    : {};
   // Surface the updated contact in "New and Updated" without losing their home
   // ring. Placement depends on where they currently live (see
   // `infoAnswerPlacementPatch`): an intake ('new') contact keeps the resurface
@@ -1373,6 +1453,7 @@ export async function applyInfoRequestAnswer(
   const peopleUpdate = {
     ...updates,
     ...(nameUpdate ?? {}),
+    ...addressProvenancePatch,
     ...infoAnswerPlacementPatch(person?.circle, now),
   };
 
@@ -1383,10 +1464,42 @@ export async function applyInfoRequestAnswer(
       .where(eq(schema.infoRequests.id, requestId))
       .run();
     database.update(schema.people).set(peopleUpdate).where(eq(schema.people.id, req.personId)).run();
+    if (addressApplied) clearGuessAndLinkedinTags(req.personId);
     bumpVersion();
   });
 
   if (birthdayApplied) await rescheduleBirthdayNotifications();
+}
+
+/**
+ * Apply a friend's answers keyed by the request TOKEN (rather than the local row
+ * id). Thin lookup wrapper around {@link applyInfoRequestAnswer} so the desktop
+ * text-back path — which knows a pending request only by its token — lands its
+ * on-device-parsed answers through the EXACT same seam as the website poll
+ * (identical provenance gating, placement, name/birthday handling). Resolves the
+ * row by token and delegates; a missing/unknown token is a safe no-op. Returns
+ * whether a matching request was found + applied.
+ *
+ * Idempotent by construction: re-applying the same answers just re-writes the
+ * same values + re-stamps `manual_edited_at`; applying to an already-`received`
+ * request re-stamps the payload without harm.
+ */
+export async function applyInfoRequestAnswerByToken(
+  token: string,
+  answers: InfoAnswers,
+): Promise<boolean> {
+  const database = db;
+  if (!database) return false;
+  const trimmed = typeof token === 'string' ? token.trim() : '';
+  if (!trimmed) return false;
+  const req = database
+    .select({ id: schema.infoRequests.id })
+    .from(schema.infoRequests)
+    .where(eq(schema.infoRequests.token, trimmed))
+    .get();
+  if (!req) return false;
+  await applyInfoRequestAnswer(req.id, answers);
+  return true;
 }
 
 /**
@@ -2205,27 +2318,159 @@ export async function removeTag(personId: string, tag: string): Promise<void> {
 }
 
 /**
- * Provenance label for a "lives in <place>" tag. Location grouping is
- * NON-DESTRUCTIVE: it never touches a person's closeness circle — it just stamps
- * them with a `source:'location'` tag whose display value is the place, so the
- * desktop Where "Friends here" rail can gather everyone who lives somewhere
- * without moving anyone between rings.
+ * Provenance label for a MANUAL "lives in <place>" tag (the "Group all as
+ * <place>" action). Location grouping is NON-DESTRUCTIVE: it never touches a
+ * person's closeness circle — it just stamps them with a `source:'location'` tag
+ * whose display value is the place, so the desktop Where "Friends here" rail can
+ * gather everyone who lives somewhere without moving anyone between rings. This
+ * legacy `'location'` value sits at MANUAL authority in the home-location ladder
+ * (see {@link LOCATION_SOURCE}); LinkedIn scans and meeting-city guesses carry
+ * their own distinct sources.
  */
-export const LOCATION_TAG_SOURCE = 'location';
+export const LOCATION_TAG_SOURCE = LOCATION_SOURCE.manualGroup;
 
 /**
- * Every `source:'location'` person tag in ONE query — `{ personId, value }` where
- * `value` is the display place text. The desktop "Friends here" rail matches these
- * against the focused place, so this deliberately avoids a per-person `getTags`
- * loop (there are thousands of people). Returns [] on a null DB.
+ * Every home-location person tag in ONE query — `{ personId, value, source }`
+ * where `value` is the display place text and `source` is its provenance (one of
+ * {@link LOCATION_TAG_SOURCES}: legacy `'location'` manual group, `'linkedin'`,
+ * or the low-confidence `'meeting-guess'`). The desktop "Friends here" rail
+ * matches these against the focused place — and uses `source` to mark a guessed
+ * city as approximate — so this deliberately avoids a per-person `getTags` loop
+ * (there are thousands of people). Returns [] on a null DB.
  */
-export async function listLocationTags(): Promise<{ personId: string; value: string }[]> {
+export async function listLocationTags(): Promise<
+  { personId: string; value: string; source: string | null }[]
+> {
   if (!db) return [];
   return db
-    .select({ personId: schema.personTags.personId, value: schema.personTags.tag })
+    .select({
+      personId: schema.personTags.personId,
+      value: schema.personTags.tag,
+      source: schema.personTags.source,
+    })
     .from(schema.personTags)
-    .where(eq(schema.personTags.source, LOCATION_TAG_SOURCE))
+    .where(inArray(schema.personTags.source, [...LOCATION_TAG_SOURCES]))
     .all();
+}
+
+/**
+ * Delete a person's LOW-authority home-location tags — the meeting-city guess AND
+ * a LinkedIn city scan — leaving any manual `'location'` group tag untouched.
+ * Called when an AUTHORITATIVE address (manual / website / addressbook) lands on
+ * the person, so a superseded guess/scan can't keep placing them in a stale city.
+ * Returns the number of rows removed; NEVER bumps on its own (callers coalesce).
+ */
+function clearGuessAndLinkedinTags(personId: string): number {
+  if (!db) return 0;
+  const result = db
+    .delete(schema.personTags)
+    .where(
+      and(
+        eq(schema.personTags.personId, personId),
+        inArray(schema.personTags.source, [LOCATION_SOURCE.meetingGuess, LOCATION_SOURCE.linkedin]),
+      ),
+    )
+    .run();
+  return result.changes;
+}
+
+/**
+ * The personIds that hold a NON-guess home-location tag (manual `'location'`
+ * group or a `'linkedin'` scan) — the "already has a city" set the meeting-guess
+ * enrichment treats as ineligible. Excludes `'meeting-guess'` deliberately, so a
+ * stale guess can be refreshed. Returns an empty set on a null DB.
+ */
+export async function listAuthoritativeLocationTagPersonIds(): Promise<Set<string>> {
+  const out = new Set<string>();
+  if (!db) return out;
+  const rows = db
+    .select({ personId: schema.personTags.personId })
+    .from(schema.personTags)
+    .where(
+      inArray(schema.personTags.source, [LOCATION_SOURCE.manualGroup, LOCATION_SOURCE.linkedin]),
+    )
+    .all();
+  for (const row of rows) out.add(row.personId);
+  return out;
+}
+
+/**
+ * Write low-confidence meeting-city GUESS tags (`source:'meeting-guess'`). For
+ * each guess, re-checks eligibility under the write lock — the friend must still
+ * have NO home (no mailing address, no manual/linkedin location tag) — so a race
+ * with an authoritative write can never let a guess win. Idempotent + refreshing:
+ * a friend's PRIOR guess for a different city is removed first, so a moved friend
+ * whose most-recent meeting city changed gets the new city (deterministic
+ * {@link personTagId}). All writes run in ONE {@link runBatched}. Returns the
+ * personIds that newly received (or had refreshed) a guess. No-op on a null DB.
+ */
+export async function writeMeetingGuesses(guesses: readonly MeetingGuess[]): Promise<string[]> {
+  if (!db || guesses.length === 0) return [];
+  const database = db;
+  const now = Date.now();
+  const changed: string[] = [];
+  runBatched(() => {
+    for (const { personId, city } of guesses) {
+      const tag = (city ?? '').trim();
+      if (!personId || !tag) continue;
+      const normalizedKey = normalizeTagKey(tag);
+      if (!normalizedKey) continue;
+
+      // Eligibility gate (re-checked here to close write races): skip if the
+      // friend already has a mailing address or a non-guess location tag.
+      const person = database
+        .select({ mailingAddress: schema.people.mailingAddress })
+        .from(schema.people)
+        .where(eq(schema.people.id, personId))
+        .get();
+      if (!person || (person.mailingAddress ?? '').trim()) continue;
+      const authoritative = database
+        .select({ id: schema.personTags.id })
+        .from(schema.personTags)
+        .where(
+          and(
+            eq(schema.personTags.personId, personId),
+            inArray(schema.personTags.source, [
+              LOCATION_SOURCE.manualGroup,
+              LOCATION_SOURCE.linkedin,
+            ]),
+          ),
+        )
+        .get();
+      if (authoritative) continue;
+
+      const targetId = personTagId(personId, normalizedKey);
+      // Remove any prior meeting-guess for a DIFFERENT city so the guess tracks
+      // the friend's most-recent meeting rather than accreting stale cities.
+      const removed = database
+        .delete(schema.personTags)
+        .where(
+          and(
+            eq(schema.personTags.personId, personId),
+            eq(schema.personTags.source, LOCATION_SOURCE.meetingGuess),
+            ne(schema.personTags.id, targetId),
+          ),
+        )
+        .run();
+      const inserted = database
+        .insert(schema.personTags)
+        .values({
+          id: targetId,
+          personId,
+          tag,
+          normalizedKey,
+          source: LOCATION_SOURCE.meetingGuess,
+          createdAt: now,
+        })
+        .onConflictDoNothing()
+        .run();
+      if (inserted.changes > 0 || removed.changes > 0) {
+        changed.push(personId);
+        bumpVersion();
+      }
+    }
+  });
+  return changed;
 }
 
 /**
@@ -3875,6 +4120,11 @@ export async function bulkAddPeople(
             );
             if (Object.keys(updates).length > 0) {
               database.update(schema.people).set(updates).where(eq(schema.people.id, e.id)).run();
+              // A newly-filled addressbook address outranks a meeting-guess /
+              // LinkedIn city — drop those so the friend isn't double-placed.
+              if (typeof updates.mailingAddress === 'string' && updates.mailingAddress.trim()) {
+                clearGuessAndLinkedinTags(e.id);
+              }
               existingById.set(e.id, {
                 photoUri: updates.photoUri ?? existing.photoUri,
                 contactNote: updates.contactNote ?? existing.contactNote,
@@ -4107,6 +4357,7 @@ export async function importSpreadsheetPeople(
     phone: string | null;
     source: string;
     mailingAddress: string | null;
+    manualEditedAt: string | null;
     contactNote: string | null;
     birthdayMonth: number | null;
     birthdayDay: number | null;
@@ -4128,6 +4379,7 @@ export async function importSpreadsheetPeople(
         phone: schema.people.phone,
         source: schema.people.source,
         mailingAddress: schema.people.mailingAddress,
+        manualEditedAt: schema.people.manualEditedAt,
         contactNote: schema.people.contactNote,
         birthdayMonth: schema.people.birthdayMonth,
         birthdayDay: schema.people.birthdayDay,
@@ -4147,6 +4399,7 @@ export async function importSpreadsheetPeople(
         phone: row.phone,
         source: row.source,
         mailingAddress: row.mailingAddress,
+        manualEditedAt: row.manualEditedAt,
         contactNote: row.contactNote,
         birthdayMonth: row.birthdayMonth,
         birthdayDay: row.birthdayDay,
@@ -4232,7 +4485,37 @@ export async function importSpreadsheetPeople(
           // Backfill profile fields only when the stored value is empty — never
           // clobber a note/address/birthday the user already has (mirrors the
           // email/phone backfill above; the sheet only fills the gaps).
-          const nextMailingAddress = existing.mailingAddress ?? p.mailingAddress ?? null;
+          //
+          // Mailing address is the ONE exception to plain fill-empty: when Dunbar
+          // already holds a STREET-ONLY line and the import supplies the CITY (the
+          // desktop Contacts postal path), plain `existing ?? incoming` would see a
+          // non-empty value and skip, stranding the friend city-less (un-placeable
+          // on the roster). So when the stored address is non-empty AND NOT
+          // manually protected, merge in ONLY the broad-area components (city /
+          // region / postal / country) it's missing — never overwriting an existing
+          // component, never touching a manually-edited address.
+          const mailingProtected =
+            parseManualEdits(existing.manualEditedAt).mailingAddress != null;
+          const incomingMailing = p.mailingAddress ?? null;
+          const existingMailingBlank = (existing.mailingAddress ?? '').trim() === '';
+          const incomingMailingBlank = (incomingMailing ?? '').trim() === '';
+          let nextMailingAddress: string | null;
+          if (existingMailingBlank) {
+            nextMailingAddress = existing.mailingAddress ?? incomingMailing;
+          } else if (mailingProtected || incomingMailingBlank) {
+            nextMailingAddress = existing.mailingAddress;
+          } else {
+            nextMailingAddress = mergeMissingAddressComponents(
+              existing.mailingAddress,
+              incomingMailing,
+            );
+          }
+          // A real city/region merged into a previously un-placeable street-only
+          // line supersedes any low-confidence guess/linkedin location tag.
+          const mailingComponentsMerged =
+            !existingMailingBlank &&
+            !!nextMailingAddress &&
+            nextMailingAddress !== existing.mailingAddress;
           const nextContactNote = existing.contactNote ?? p.notes ?? null;
           const hasExistingBirthday =
             existing.birthdayMonth != null && existing.birthdayDay != null;
@@ -4257,6 +4540,7 @@ export async function importSpreadsheetPeople(
             (!existing.email && !!p.email) ||
             (!existing.phone && !!p.phone) ||
             (!existing.mailingAddress && !!p.mailingAddress) ||
+            mailingComponentsMerged ||
             (!existing.contactNote && !!p.notes) ||
             (!hasExistingBirthday && !!p.birthday) ||
             (!existing.photoUri && !!persistedPhoto);
@@ -4291,12 +4575,16 @@ export async function importSpreadsheetPeople(
               phone: nextPhone,
               source: nextSource,
               mailingAddress: nextMailingAddress,
+              manualEditedAt: existing.manualEditedAt,
               contactNote: nextContactNote,
               birthdayMonth: nextBirthdayMonth,
               birthdayDay: nextBirthdayDay,
               birthdayYear: nextBirthdayYear,
               photoUri: nextPhotoUri,
             });
+            // A now-complete address (a real city merged into a street-only line)
+            // outranks and clears any stale guess/linkedin location tag.
+            if (mailingComponentsMerged) clearGuessAndLinkedinTags(p.id);
             updated += 1;
           }
           // Durable invariant: when THIS import resolved a REAL last-contact date
@@ -4362,6 +4650,7 @@ export async function importSpreadsheetPeople(
           phone: p.phone ?? null,
           source: p.socialSource ?? 'import',
           mailingAddress: p.mailingAddress ?? null,
+          manualEditedAt: null,
           contactNote: p.notes ?? null,
           birthdayMonth: p.birthday?.month ?? null,
           birthdayDay: p.birthday?.day ?? null,

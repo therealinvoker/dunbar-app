@@ -18,6 +18,8 @@ type GeoWindow = {
 
 const w = globalThis as unknown as GeoWindow;
 const CALGARY = { lat: 51.0453, lng: -114.0581 };
+// The bridge returns only point + bounds, so metadata normalizes to null.
+const CALGARY_RESULT = { lat: CALGARY.lat, lng: CALGARY.lng, bounds: null, importance: null, population: null };
 
 beforeEach(() => {
   mockIsDesktop = true;
@@ -36,6 +38,8 @@ describe('parseForwardGeocode', () => {
       lat: 51.0453,
       lng: -114.0581,
       bounds: { south: 50.8, north: 51.2, west: -114.3, east: -113.8 },
+      importance: null,
+      population: null,
     });
   });
 
@@ -45,6 +49,26 @@ describe('parseForwardGeocode', () => {
 
     expect(empty).toBeNull();
     expect(nullIsland).toBeNull();
+  });
+
+  it('should carry importance and extratags.population for ranking when present', () => {
+    const parsed = parseForwardGeocode([
+      { lat: '49.2827', lon: '-123.1207', importance: 0.82, extratags: { population: '662248' } },
+    ]);
+
+    expect(parsed?.importance).toBe(0.82);
+    expect(parsed?.population).toBe(662248);
+  });
+
+  it('should null a non-positive or missing population and a missing importance', () => {
+    const zeroPop = parseForwardGeocode([
+      { lat: '49.0', lon: '-123.0', extratags: { population: '0' } },
+    ]);
+    const noMeta = parseForwardGeocode([{ lat: '49.0', lon: '-123.0' }]);
+
+    expect(zeroPop?.population).toBeNull();
+    expect(noMeta?.population).toBeNull();
+    expect(noMeta?.importance).toBeNull();
   });
 });
 
@@ -57,7 +81,7 @@ describe('forwardGeocode ▸ desktop bridge preference', () => {
 
     const result = await forwardGeocode('Calgary');
 
-    expect(result).toEqual({ lat: CALGARY.lat, lng: CALGARY.lng, bounds: null });
+    expect(result).toEqual(CALGARY_RESULT);
     expect(bridge).toHaveBeenCalledWith('Calgary');
     expect(fetchSpy).not.toHaveBeenCalled();
   });
@@ -69,7 +93,7 @@ describe('forwardGeocode ▸ desktop bridge preference', () => {
 
     const result = await forwardGeocode('Calgary');
 
-    expect(result).toEqual({ lat: CALGARY.lat, lng: CALGARY.lng, bounds: null });
+    expect(result).toEqual(CALGARY_RESULT);
   });
 
   it('should cache a positive bridge result so a repeat query does not call the bridge again', async () => {
@@ -79,7 +103,7 @@ describe('forwardGeocode ▸ desktop bridge preference', () => {
     const first = await forwardGeocode('Calgary');
     const second = await forwardGeocode('calgary'); // same normalized key
 
-    expect(first).toEqual({ lat: CALGARY.lat, lng: CALGARY.lng, bounds: null });
+    expect(first).toEqual(CALGARY_RESULT);
     expect(second).toEqual(first);
     expect(bridge).toHaveBeenCalledTimes(1);
   });
@@ -95,7 +119,7 @@ describe('forwardGeocode ▸ desktop bridge preference', () => {
     const second = await forwardGeocode('Calgary');
 
     expect(first).toBeNull();
-    expect(second).toEqual({ lat: CALGARY.lat, lng: CALGARY.lng, bounds: null });
+    expect(second).toEqual(CALGARY_RESULT);
     expect(bridge).toHaveBeenCalledTimes(2);
   });
 
@@ -123,7 +147,7 @@ describe('forwardGeocode ▸ browser fetch fallback', () => {
 
     expect(bridge).not.toHaveBeenCalled();
     expect(fetchSpy).toHaveBeenCalledTimes(1);
-    expect(result).toEqual({ lat: CALGARY.lat, lng: CALGARY.lng, bounds: null });
+    expect(result).toEqual(CALGARY_RESULT);
   });
 
   it('should use fetch on the desktop shell when the bridge is not installed', async () => {
@@ -136,7 +160,7 @@ describe('forwardGeocode ▸ browser fetch fallback', () => {
     const result = await forwardGeocode('Calgary');
 
     expect(fetchSpy).toHaveBeenCalledTimes(1);
-    expect(result).toEqual({ lat: CALGARY.lat, lng: CALGARY.lng, bounds: null });
+    expect(result).toEqual(CALGARY_RESULT);
   });
 
   it('should never throw and should not cache when fetch rejects', async () => {

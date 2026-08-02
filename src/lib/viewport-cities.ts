@@ -7,7 +7,8 @@
  * clearly spanned several cities (Vancouver + Burnaby + North & West Vancouver).
  * That both mislabeled the header and, for friends we can't geolocate, gated the
  * coordless text-match to that one center city. We fix both by resolving the
- * DISTINCT municipalities across the viewport (its center + corners) and:
+ * DISTINCT municipalities across the viewport (a grid of sample points spanning
+ * its center, corners, and edges — see {@link boundsSamplePoints}) and:
  *   - labelling the header "In this area" whenever more than one is in view
  *     (keeping the single city name when exactly one is), and
  *   - feeding EVERY in-view municipality name into the matcher's coordless
@@ -34,20 +35,31 @@ function midLng(west: number, east: number): number {
 
 /**
  * The coordinates to reverse-geocode to discover which municipalities a viewport
- * spans: its four corners plus the center. Five points is enough to catch a
- * metro-spanning viewport's distinct cities while staying cheap — and, because the
- * center matches the viewport `center` the rail already resolves, it reuses that
- * cached lookup rather than adding one.
+ * spans: a 3×3 GRID over the visible bounds — the center, four corners, and the
+ * four edge midpoints. Nine points (a superset of the old corners+center five)
+ * catches municipalities that sit in the INTERIOR of a large viewport rather than
+ * only at its corners — e.g. a Whistler↔Vancouver viewport whose corners land in
+ * the surrounding wilderness/ocean while Whistler and Vancouver sit along the
+ * center column. Still cheap: each point resolves through the coordinate-cached
+ * `reverseGeocodeLocality`, so nearby/re-visited points cost no request, and the
+ * CENTER (emitted FIRST) reuses the lookup the rail already does for the header.
  */
 export function boundsSamplePoints(bounds: LatLngBounds): LatLng[] {
   const { north, south, west, east } = bounds;
-  return [
-    { lat: (north + south) / 2, lng: midLng(west, east) },
-    { lat: north, lng: west },
-    { lat: north, lng: east },
-    { lat: south, lng: west },
-    { lat: south, lng: east },
-  ];
+  const midLat = (north + south) / 2;
+  const centerLng = midLng(west, east);
+  const lats = [north, midLat, south];
+  const lngs = [west, centerLng, east];
+  // Center first, so the header's representative city stays first after de-dup and
+  // the center's cached lookup is reused; then the remaining eight grid points.
+  const points: LatLng[] = [{ lat: midLat, lng: centerLng }];
+  for (const lat of lats) {
+    for (const lng of lngs) {
+      if (lat === midLat && lng === centerLng) continue;
+      points.push({ lat, lng });
+    }
+  }
+  return points;
 }
 
 /**

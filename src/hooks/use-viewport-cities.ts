@@ -1,7 +1,7 @@
 /**
  * The distinct MUNICIPALITIES currently framed by the desktop Where viewport,
- * resolved by reverse-geocoding a few sample points across the visible bounds
- * (center + corners, see {@link boundsSamplePoints}). Drives the "Friends here"
+ * resolved by reverse-geocoding a grid of sample points across the visible bounds
+ * (center, corners, and edge midpoints — see {@link boundsSamplePoints}). Drives the "Friends here"
  * rail header ("In this area" vs a single city name) and broadens the matcher's
  * coordless fallback to every in-view city — see `viewport-cities.ts`.
  *

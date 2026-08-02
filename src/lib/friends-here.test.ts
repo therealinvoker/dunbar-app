@@ -3,6 +3,7 @@ import {
   broadAreaSearchTerm,
   friendsHere,
   knownHomeLocationCount,
+  unresolvedHomePlaceTerms,
   type FriendsHerePerson,
   type LatLng,
 } from './friends-here';
@@ -434,6 +435,162 @@ describe('friendsHere', () => {
 
     // Both in-view municipalities match; the out-of-area Toronto friend does not.
     expect(result.map((p) => p.id)).toEqual(['centerCoordless', 'burnabyCoordless']);
+  });
+
+  it('should include coord friends from every in-view city AND coordless friends in any of them (Whistler + Vancouver)', () => {
+    // The reported viewport: a Whistler↔Vancouver corridor. Coord friends anywhere
+    // in the bounds match (authoritative), coordless friends match ANY in-view city
+    // (not just the center — the center is the unincorporated corridor), and a coord
+    // friend outside the bounds is excluded.
+    const VAN = { lat: 49.2827, lng: -123.1207 };
+    const WHISTLER = { lat: 50.1163, lng: -122.9574 };
+    const CALGARY = { lat: 51.0447, lng: -114.0719 };
+    const CORRIDOR_BOUNDS = { west: -123.4, south: 49.1, east: -122.6, north: 50.3 };
+    const people = [
+      person('vanCoord'),
+      person('whisCoord'),
+      person('calgaryCoord'),
+      person('vanCoordless'),
+      person('whisCoordless'),
+      person('torontoCoordless'),
+    ];
+    // Coord friends carry a distinct home-string key that resolves to a coordinate;
+    // coordless friends are tagged with the bare city name and have NO cached coord.
+    const locationTagsByPersonId = tagMap({
+      vanCoord: ['van-home'],
+      whisCoord: ['whis-home'],
+      calgaryCoord: ['cgy-home'],
+      vanCoordless: ['Vancouver'],
+      whisCoordless: ['Whistler'],
+      torontoCoordless: ['Toronto'],
+    });
+    const homeCoordsByKey = coordMap({
+      'van-home': VAN,
+      'whis-home': WHISTLER,
+      'cgy-home': CALGARY,
+    });
+
+    const result = friendsHere({
+      // Both sampled in-view municipalities are passed as focused names.
+      focusedNames: ['Whistler', 'Vancouver'],
+      people,
+      locationTagsByPersonId,
+      bounds: CORRIDOR_BOUNDS,
+      homeCoordsByKey,
+    });
+
+    // van/whis coord friends by bounds; van/whis coordless friends by name. Calgary
+    // (coord outside bounds) and Toronto (coordless, not in view) are excluded.
+    expect(result.map((p) => p.id)).toEqual([
+      'vanCoord',
+      'whisCoord',
+      'vanCoordless',
+      'whisCoordless',
+    ]);
+  });
+
+  it('should bounds-match a mailing-address friend by their CITY-component coordinate, not the full street', () => {
+    // The geocoder caches a coordinate under the CITY TERM ("vancouver"), never the
+    // unique full street string — so this key is what makes a coordless
+    // mailing-address friend coordinate-authoritative. They must be INCLUDED when
+    // the city is in the viewport even though the focused NAME set never says
+    // "Vancouver" (the exact undercount the fix targets: Vancouver missed the
+    // sampled municipality names, so 191 Vancouver friends were dropped).
+    const METRO_BOUNDS = { west: -123.4, south: 49.1, east: -122.8, north: 49.4 };
+    const people = [person('vanAddr', '928 Richards Street, Vancouver, BC V6B 6P6, Canada')];
+    const locationTagsByPersonId = tagMap({});
+    // Only the CITY term is cached — NOT the full street string.
+    const homeCoordsByKey = coordMap({ vancouver: VANCOUVER });
+
+    const result = friendsHere({
+      focusedNames: ['Whistler'], // deliberately does NOT include Vancouver
+      people,
+      locationTagsByPersonId,
+      bounds: METRO_BOUNDS,
+      homeCoordsByKey,
+    });
+
+    expect(result.map((p) => p.id)).toEqual(['vanAddr']);
+  });
+
+  it('should EXCLUDE a mailing-address friend whose CITY-component coordinate is outside the viewport', () => {
+    // A Whistler viewport that does not include Vancouver. The friend's address
+    // resolves to a Vancouver coordinate (~100 km away) via its city component, so
+    // the coordinate is authoritative and excludes them — even though the caller
+    // names "Vancouver" among the focused names.
+    const WHISTLER_BOUNDS = { west: -123.2, south: 50.05, east: -122.8, north: 50.2 };
+    const people = [person('vanAddr', '928 Richards Street, Vancouver, BC')];
+    const locationTagsByPersonId = tagMap({});
+    const homeCoordsByKey = coordMap({ vancouver: VANCOUVER });
+
+    const result = friendsHere({
+      focusedNames: ['Whistler', 'Vancouver'],
+      people,
+      locationTagsByPersonId,
+      bounds: WHISTLER_BOUNDS,
+      homeCoordsByKey,
+    });
+
+    expect(result).toEqual([]);
+  });
+
+  it('should prefer the exact full-address coordinate over the city-component coordinate', () => {
+    // When BOTH the full street string and the city term are cached, the more
+    // precise full-address coordinate wins the bounds test.
+    const PRECISE = { lat: 49.281, lng: -123.12 };
+    const tightBounds = { west: -123.13, south: 49.279, east: -123.11, north: 49.283 };
+    const people = [person('addr', '928 Richards Street, Vancouver, BC')];
+    const locationTagsByPersonId = tagMap({});
+    const homeCoordsByKey = coordMap({
+      '928 richards street, vancouver, bc': PRECISE,
+      vancouver: { lat: 49.0, lng: -123.0 }, // a coarser city point outside the tight box
+    });
+
+    const result = friendsHere({
+      focusedNames: [],
+      people,
+      locationTagsByPersonId,
+      bounds: tightBounds,
+      homeCoordsByKey,
+    });
+
+    expect(result.map((p) => p.id)).toEqual(['addr']);
+  });
+});
+
+describe('unresolvedHomePlaceTerms', () => {
+  it('should collect tag values and mailing-address cities, deduped by key, skipping already-resolved terms', () => {
+    const people = [
+      person('a', '928 Richards Street, Vancouver, BC'),
+      person('b', '1 Any Rd, vancouver, bc'), // same city (different case) → one term
+      person('c', '10 King St, Toronto, ON'),
+    ];
+    const locationTagsByPersonId = tagMap({ a: ['Whistler'], c: ['Squamish'] });
+    // Whistler is already geocoded, so it must be dropped; the rest still need it.
+    const homeCoordsByKey = coordMap({ whistler: { lat: 50.1163, lng: -122.9574 } });
+
+    const terms = unresolvedHomePlaceTerms({ people, locationTagsByPersonId, homeCoordsByKey });
+
+    // "Vancouver" from person a (first raw form kept), Squamish tag, Toronto city.
+    expect(terms).toEqual(['Vancouver', 'Squamish', 'Toronto']);
+  });
+
+  it('should return every candidate term when nothing is geocoded yet (no homeCoordsByKey)', () => {
+    const people = [person('a', '1 Main St, Victoria, BC')];
+    const locationTagsByPersonId = tagMap({ a: ['Nanaimo'] });
+
+    const terms = unresolvedHomePlaceTerms({ people, locationTagsByPersonId });
+
+    expect(terms).toEqual(['Nanaimo', 'Victoria']);
+  });
+
+  it('should ignore people with no usable home signal', () => {
+    const people = [person('none'), person('blank', '   ')];
+    const locationTagsByPersonId = tagMap({});
+
+    const terms = unresolvedHomePlaceTerms({ people, locationTagsByPersonId });
+
+    expect(terms).toEqual([]);
   });
 });
 

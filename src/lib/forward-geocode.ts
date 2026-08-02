@@ -41,6 +41,19 @@ export type ForwardGeocode = {
   lng: number;
   /** The place's bounding box for map framing, or null when only a point resolved. */
   bounds: LatLngBounds | null;
+  /**
+   * Nominatim's `importance` score (0–1) for the hit — a rough prominence signal
+   * used to rank in-view municipalities for the LinkedIn CTA when no population is
+   * available. Null when the provider didn't return it (e.g. the desktop bridge,
+   * which returns only point + bounds). See `largest-city.ts`.
+   */
+  importance: number | null;
+  /**
+   * The place's population when the provider reports it (`extratags.population`,
+   * requested with `extratags=1`) — the PREFERRED "largest city" ranking signal.
+   * Null when absent (many hits, and the desktop bridge, omit it).
+   */
+  population: number | null;
 };
 
 /** query-key → parsed result (cached only for valid responses; see module header). */
@@ -66,10 +79,19 @@ function parseBoundingBox(value: unknown): LatLngBounds | null {
   return { south, north, west, east };
 }
 
+/** Read `extratags.population` (a string or number) from a Nominatim hit, or null. */
+function parsePopulation(record: Record<string, unknown>): number | null {
+  const extratags = record.extratags;
+  if (!extratags || typeof extratags !== 'object') return null;
+  const pop = toNumber((extratags as Record<string, unknown>).population);
+  return pop !== null && pop > 0 ? pop : null;
+}
+
 /**
  * Parse a Nominatim `search` payload (an array of hits) into a {@link ForwardGeocode}
  * from its FIRST usable hit, or null when the array is empty / the hit has no
- * usable coordinate. Pure — unit-testable without any IO.
+ * usable coordinate. Also carries the hit's `importance` and (when present)
+ * `extratags.population` for ranking in-view cities. Pure — unit-testable without IO.
  */
 export function parseForwardGeocode(payload: unknown): ForwardGeocode | null {
   if (!Array.isArray(payload) || payload.length === 0) return null;
@@ -79,7 +101,13 @@ export function parseForwardGeocode(payload: unknown): ForwardGeocode | null {
   const lat = toNumber(record.lat);
   const lng = toNumber(record.lon);
   if (lat === null || lng === null || !isUsableCoord(lat, lng)) return null;
-  return { lat, lng, bounds: parseBoundingBox(record.boundingbox) };
+  return {
+    lat,
+    lng,
+    bounds: parseBoundingBox(record.boundingbox),
+    importance: toNumber(record.importance),
+    population: parsePopulation(record),
+  };
 }
 
 /**
@@ -90,7 +118,11 @@ export function parseForwardGeocode(payload: unknown): ForwardGeocode | null {
  */
 type ForwardGeocodeBridge = (
   query: string,
-) => Promise<{ lat?: unknown; lng?: unknown; bounds?: unknown } | null | undefined>;
+) => Promise<
+  | { lat?: unknown; lng?: unknown; bounds?: unknown; importance?: unknown; population?: unknown }
+  | null
+  | undefined
+>;
 
 /**
  * The desktop bridge when running inside the Electron shell (and it's actually
@@ -116,14 +148,26 @@ function normalizeBridgeBounds(value: unknown): LatLngBounds | null {
   return { south, north, west, east };
 }
 
-/** Validate the desktop bridge's already-parsed `{ lat, lng, bounds }`, or null. */
+/**
+ * Validate the desktop bridge's already-parsed result, or null. The current bridge
+ * returns only `{ lat, lng, bounds }` (no ranking metadata), so `importance` /
+ * `population` normalize to null unless a future bridge starts forwarding them —
+ * in which case they're picked up here with no further change.
+ */
 function normalizeBridgeResult(raw: unknown): ForwardGeocode | null {
   if (!raw || typeof raw !== 'object') return null;
-  const r = raw as { lat?: unknown; lng?: unknown; bounds?: unknown };
+  const r = raw as { lat?: unknown; lng?: unknown; bounds?: unknown; importance?: unknown; population?: unknown };
   const lat = toNumber(r.lat);
   const lng = toNumber(r.lng);
   if (lat === null || lng === null || !isUsableCoord(lat, lng)) return null;
-  return { lat, lng, bounds: normalizeBridgeBounds(r.bounds) };
+  const population = toNumber(r.population);
+  return {
+    lat,
+    lng,
+    bounds: normalizeBridgeBounds(r.bounds),
+    importance: toNumber(r.importance),
+    population: population !== null && population > 0 ? population : null,
+  };
 }
 
 /**
@@ -171,7 +215,10 @@ async function forwardGeocodeViaBridge(
 async function forwardGeocodeViaFetch(q: string, key: string): Promise<ForwardGeocode | null> {
   if (typeof fetch === 'undefined') return null;
   try {
-    const url = `${ENDPOINT}?format=json&limit=1&addressdetails=0&q=${encodeURIComponent(q)}`;
+    // `extratags=1` surfaces `extratags.population` when OSM has it — the preferred
+    // "largest city" ranking signal (see `largest-city.ts`); `importance` is always
+    // present. Still capped at one hit and cached, so this adds no extra requests.
+    const url = `${ENDPOINT}?format=json&limit=1&addressdetails=0&extratags=1&q=${encodeURIComponent(q)}`;
     const response = await fetch(url, { headers: { Accept: 'application/json' } });
     // A non-200 (e.g. 429 rate-limit / 5xx) is transient — return null WITHOUT
     // caching so a later search can retry rather than sticking on the miss.

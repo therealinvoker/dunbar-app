@@ -14,6 +14,7 @@ import {
 } from '@/data/repository';
 import { notifyImportComplete } from '@/lib/circle-resort';
 import { getCalendarAccess, requestCalendarAccess, scanCalendarWindow } from '@/lib/contacts';
+import { runMeetingGuessEnrichment } from '@/lib/meeting-guess-run';
 import { DAY_MS } from '@/lib/rhythm';
 
 /**
@@ -152,6 +153,10 @@ export async function runCalendarSyncStep(): Promise<SyncStepResult> {
   // this slice actually found meetings, so empty backfill windows stay cheap.
   if (newMeetings > 0) {
     await recomputeAllScores();
+    // Infer a low-confidence home city for friends who have meetings but no
+    // address/city on file, so the Where roster can place them. Idempotent and
+    // guarded (guesses only for home-less friends); best-effort, never throws.
+    await runMeetingGuessEnrichment();
     // First source ever → auto-sort; a genuinely new source → re-sort prompt;
     // an already-connected calendar re-sync is a silent no-op (deduped inside).
     await notifyImportComplete('calendar');

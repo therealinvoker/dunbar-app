@@ -16,6 +16,7 @@ import {
   infoAnswerPlacementPatch,
   infoAnswerUpdatedPatch,
   infoAnswerUpdates,
+  applyInfoRequestAnswerByToken,
   classifyImportedTouchpointRepair,
   IMPORT_RUN_STAMP_EPSILON_MS,
   IMPORT_STAMP_ANCHOR_WINDOW_MS,
@@ -1275,6 +1276,42 @@ describe('infoAnswerUpdates', () => {
     expect(updates.mailingAddress).toBe('1 Main St');
   });
 
+  it('should fill an EMPTY address from a website answer (fill-empty)', () => {
+    const { updates } = infoAnswerUpdates(
+      { mailing_address: '5 Website Rd, Vancouver' },
+      { existingMailingAddress: null, mailingAddressProtected: false },
+    );
+
+    expect(updates.mailingAddress).toBe('5 Website Rd, Vancouver');
+  });
+
+  it('should OVERWRITE an imported (unprotected/addressbook) address — website > addressbook', () => {
+    const { updates } = infoAnswerUpdates(
+      { mailing_address: '5 Website Rd, Vancouver' },
+      { existingMailingAddress: '9 Contacts Ave, Portland', mailingAddressProtected: false },
+    );
+
+    expect(updates.mailingAddress).toBe('5 Website Rd, Vancouver');
+  });
+
+  it('should NOT overwrite a manually-protected address — manual > website', () => {
+    const { updates } = infoAnswerUpdates(
+      { mailing_address: '5 Website Rd, Vancouver' },
+      { existingMailingAddress: '9 User Entered Ave, Seattle', mailingAddressProtected: true },
+    );
+
+    expect(updates.mailingAddress).toBeUndefined();
+  });
+
+  it('should still fill an empty address even when the manual-protected flag is set (nothing to protect)', () => {
+    const { updates } = infoAnswerUpdates(
+      { mailing_address: '5 Website Rd, Vancouver' },
+      { existingMailingAddress: '', mailingAddressProtected: true },
+    );
+
+    expect(updates.mailingAddress).toBe('5 Website Rd, Vancouver');
+  });
+
   it('should skip blank and non-string answers', () => {
     const { updates, birthdayApplied } = infoAnswerUpdates({
       mailing_address: '   ',
@@ -1284,6 +1321,57 @@ describe('infoAnswerUpdates', () => {
 
     expect(updates).toEqual({});
     expect(birthdayApplied).toBe(false);
+  });
+
+  it('should OVERWRITE email/phone/birthday for a friend answer when not manually protected (ladder: friend > addressbook)', () => {
+    const { updates, birthdayApplied } = infoAnswerUpdates(
+      { email: 'new@x.com', phone: '+14155550100', birthday: { month: 5, day: 6 } },
+      { emailProtected: false, phoneProtected: false, birthdayProtected: false },
+    );
+
+    expect(updates.email).toBe('new@x.com');
+    expect(updates.phone).toBe('+14155550100');
+    expect(birthdayApplied).toBe(true);
+    expect(updates.birthdayMonth).toBe(5);
+  });
+
+  it('should NOT overwrite a manually-protected email/phone/birthday (manual > friend)', () => {
+    const { updates, birthdayApplied } = infoAnswerUpdates(
+      { email: 'new@x.com', phone: '+14155550100', birthday: { month: 5, day: 6 } },
+      { emailProtected: true, phoneProtected: true, birthdayProtected: true },
+    );
+
+    expect(updates.email).toBeUndefined();
+    expect(updates.phone).toBeUndefined();
+    expect(birthdayApplied).toBe(false);
+    expect(updates.birthdayMonth).toBeUndefined();
+  });
+
+  it('should gate each field independently (protect email only)', () => {
+    const { updates } = infoAnswerUpdates(
+      { email: 'new@x.com', phone: '+14155550100' },
+      { emailProtected: true, phoneProtected: false },
+    );
+
+    expect(updates.email).toBeUndefined();
+    expect(updates.phone).toBe('+14155550100');
+  });
+});
+
+describe('applyInfoRequestAnswerByToken (contract)', () => {
+  // The suite mocks @/data/db to null, so this exercises the null-DB + empty-token guards: the
+  // thin token→row wrapper must never throw and returns a boolean (found + applied) — full DB
+  // provenance is covered identically by the pure `infoAnswerUpdates` tests (the single seam).
+  it('should resolve false (never throw) with no DB', async () => {
+    const found = await applyInfoRequestAnswerByToken('tok1', { email: 'x@y.com' });
+
+    expect(found).toBe(false);
+  });
+
+  it('should resolve false for an empty/whitespace token', async () => {
+    const found = await applyInfoRequestAnswerByToken('   ', { email: 'x@y.com' });
+
+    expect(found).toBe(false);
   });
 
   it('should normalize an email answer', () => {

@@ -44,6 +44,7 @@ import type {
 } from '@/data/schema';
 import { INTAKE_CIRCLE_KEY } from '@/lib/circles';
 import { initialsFromName } from '@/lib/format';
+import { LOCATION_SOURCE, locationSourceRank } from '@/lib/location-provenance';
 
 /**
  * A transport-agnostic snapshot of everything a device-to-device sync unions. Plain arrays of the
@@ -369,6 +370,10 @@ function mergeGroupFields(
     out.photoThumb = mergeScalar(out, row, 'photoThumb');
     out.email = mergeScalar(out, row, 'email');
     out.phone = mergeScalar(out, row, 'phone');
+    // Address is MANUAL-AWARE via mergeScalar → rowWinsField: when both sides
+    // have a different non-empty address, the manually-stamped side wins over an
+    // imported one (a website answer stamps `manual_edited_at.mailingAddress`, so
+    // a friend-provided address is protected too); otherwise fill-empty / fresher.
     out.mailingAddress = mergeScalar(out, row, 'mailingAddress');
     // LinkedIn URL: same fill-empty / fresher-wins rule as email/phone/address (never clobbers a set value).
     out.linkedinUrl = mergeScalar(out, row, 'linkedinUrl');
@@ -762,16 +767,31 @@ function mergeRelationships(
  * Union free-form person tags across both devices, deduped by (survivor person,
  * normalized key). Each tag is re-pointed to its person's survivor id (via `idRemap`)
  * so a merged-away duplicate's tags follow the survivor, exactly like
- * {@link mergeContactPoints} / {@link mergeRelationships}. On a (person, normalizedKey)
- * collision the winner is DETERMINISTIC — the lexicographically smaller id — so both
- * devices compute the identical set and converge, and a re-sync is idempotent. A peer
- * predating the table contributes an empty list, so the union simply preserves this
- * device's tags (never a crash).
+ * {@link mergeContactPoints} / {@link mergeRelationships}. A peer predating the table
+ * contributes an empty list, so the union simply preserves this device's tags.
+ *
+ * SOURCE-AWARE collision winner: the SAME (person, normalizedKey) home-location
+ * tag can carry a DIFFERENT `source` on each device — e.g. one device flipped a
+ * `meeting-guess` "Vancouver" to a `linkedin` scan while the other still has the
+ * guess (identical deterministic id, so the plain id tie-break can't tell them
+ * apart). We resolve by AUTHORITY (see {@link locationSourceRank}): the
+ * higher-authority source wins (manual > linkedin > meeting-guess), so a scan
+ * beats a guess and both devices converge on the same source. Ranks tie (the
+ * normal case for skills/interests, source null) → the lexicographically smaller
+ * id wins, preserving the prior deterministic, idempotent behavior.
+ *
+ * LADDER CLEANUP: after the union, a friend who ended up with an AUTHORITATIVE
+ * home drops the lower city signals it supersedes — an address (survivor
+ * `mailingAddress`) or a manual/LinkedIn city tag clears a `meeting-guess`, and
+ * an address clears a `linkedin` scan — so the merged state matches what the
+ * on-device write guards would have produced (a resurrected guess from a peer
+ * that synced before the address landed can't linger next to a real home).
  */
 function mergePersonTags(
   local: PersonTagRow[] | undefined,
   remote: PersonTagRow[] | undefined,
   idRemap: Map<string, string>,
+  mergedPeople: readonly PersonRow[],
 ): PersonTagRow[] {
   const byKey = new Map<string, PersonTagRow>();
   for (const pt of [...(local ?? []), ...(remote ?? [])]) {
@@ -783,10 +803,55 @@ function mergePersonTags(
       byKey.set(key, row);
       continue;
     }
-    // Deterministic winner: the lexicographically smaller id, so both devices converge.
-    if (row.id < existing.id) byKey.set(key, row);
+    byKey.set(key, winningLocationTag(existing, row));
   }
-  return [...byKey.values()];
+  return dropSupersededLocationTags([...byKey.values()], mergedPeople);
+}
+
+/**
+ * The surviving tag on a (person, normalizedKey) collision: the HIGHER-authority
+ * source wins (see {@link locationSourceRank}); on an authority tie, the
+ * lexicographically smaller id wins so both devices converge deterministically.
+ * Non-location tags carry a null source (equal top rank), so they keep the exact
+ * prior smaller-id behavior.
+ */
+function winningLocationTag(existing: PersonTagRow, row: PersonTagRow): PersonTagRow {
+  const rankExisting = locationSourceRank(existing.source);
+  const rankRow = locationSourceRank(row.source);
+  if (rankRow !== rankExisting) return rankRow > rankExisting ? row : existing;
+  return row.id < existing.id ? row : existing;
+}
+
+/**
+ * Enforce the home-location authority ladder across the merged tag set: a friend
+ * with an authoritative home drops the lower city signals it supersedes, so the
+ * merge output equals the on-device write-guard result. An address (survivor
+ * `mailingAddress`) or a manual/LinkedIn city tag clears a `meeting-guess`; an
+ * address clears a `linkedin` scan. All other tags pass through untouched.
+ */
+function dropSupersededLocationTags(
+  tags: PersonTagRow[],
+  mergedPeople: readonly PersonRow[],
+): PersonTagRow[] {
+  const addressed = new Set<string>();
+  for (const p of mergedPeople) {
+    if ((p.mailingAddress ?? '').trim()) addressed.add(p.id);
+  }
+  const authoritativeCity = new Set<string>();
+  for (const t of tags) {
+    if (t.source === LOCATION_SOURCE.manualGroup || t.source === LOCATION_SOURCE.linkedin) {
+      authoritativeCity.add(t.personId);
+    }
+  }
+  return tags.filter((t) => {
+    if (t.source === LOCATION_SOURCE.meetingGuess) {
+      return !addressed.has(t.personId) && !authoritativeCity.has(t.personId);
+    }
+    if (t.source === LOCATION_SOURCE.linkedin) {
+      return !addressed.has(t.personId);
+    }
+    return true;
+  });
 }
 
 /** Union rows keyed by a string column, preferring the LOCAL side on a key collision. */
@@ -1029,7 +1094,7 @@ export function mergeDatabases(
     settings: unionByKey(local.settings, remote.settings, (s) => s.key),
     contactPoints: mergeContactPoints(local.contactPoints, remote.contactPoints, idRemap),
     relationships: mergeRelationships(local.relationships, remote.relationships, idRemap),
-    personTags: mergePersonTags(local.personTags, remote.personTags, idRemap),
+    personTags: mergePersonTags(local.personTags, remote.personTags, idRemap, mergedPeople),
   };
 
   return {

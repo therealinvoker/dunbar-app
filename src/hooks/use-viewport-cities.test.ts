@@ -22,6 +22,9 @@ function place(city: string | null): ReverseGeocode {
 
 // A Metro-Vancouver-scale viewport spanning several municipalities.
 const METRO_BOUNDS: LatLngBounds = { west: -123.3, south: 49.2, east: -122.9, north: 49.4 };
+// A tall Whistler↔Vancouver corridor whose center + wilderness corners sit in
+// unincorporated/electoral tracts while the interior grid points land in cities.
+const CORRIDOR_BOUNDS: LatLngBounds = { west: -123.4, south: 49.1, east: -122.6, north: 50.3 };
 
 /** Render the hook via a probe and return a live handle to its LAST value. */
 async function renderViewportCities(
@@ -48,19 +51,46 @@ beforeEach(() => {
 
 describe('useViewportCities', () => {
   it('should collect the distinct municipalities across the viewport sample points', async () => {
-    // Center → North Vancouver, corners → the surrounding municipalities.
+    // Center → North Vancouver; the eight remaining grid points → the surrounding
+    // municipalities. All nine grid points are reverse-geocoded (center first).
     mockReverseGeocodeLocality
       .mockResolvedValueOnce(place('North Vancouver'))
       .mockResolvedValueOnce(place('Vancouver'))
       .mockResolvedValueOnce(place('West Vancouver'))
       .mockResolvedValueOnce(place('Vancouver'))
-      .mockResolvedValueOnce(place('Burnaby'));
+      .mockResolvedValueOnce(place('Vancouver'))
+      .mockResolvedValueOnce(place('Burnaby'))
+      .mockResolvedValueOnce(place('Vancouver'))
+      .mockResolvedValueOnce(place('Burnaby'))
+      .mockResolvedValueOnce(place('Vancouver'));
 
     const handle = await renderViewportCities(METRO_BOUNDS, true);
     const cities = handle.current;
 
     expect(cities).toEqual(['North Vancouver', 'Vancouver', 'West Vancouver', 'Burnaby']);
-    expect(mockReverseGeocodeLocality).toHaveBeenCalledTimes(5);
+    expect(mockReverseGeocodeLocality).toHaveBeenCalledTimes(9);
+  });
+
+  it('should return the interior municipalities of a corridor viewport, dropping electoral-area samples', async () => {
+    // The Whistler↔Vancouver corridor from the bug report: the center + wilderness
+    // corners resolve to NO municipality (electoral areas → null city, dropped by
+    // the rollup), while the interior grid points land in Whistler and Vancouver.
+    // The full in-view municipality set is returned despite the unresolvable center.
+    mockReverseGeocodeLocality
+      .mockResolvedValueOnce(place(null)) // center — Elaho/Garibaldi electoral area
+      .mockResolvedValueOnce(place(null))
+      .mockResolvedValueOnce(place('Whistler'))
+      .mockResolvedValueOnce(place(null))
+      .mockResolvedValueOnce(place('Whistler'))
+      .mockResolvedValueOnce(place('Vancouver'))
+      .mockResolvedValueOnce(place(null))
+      .mockResolvedValueOnce(place('Vancouver'))
+      .mockResolvedValueOnce(place(null));
+
+    const handle = await renderViewportCities(CORRIDOR_BOUNDS, true);
+    const cities = handle.current;
+
+    expect(cities).toEqual(['Whistler', 'Vancouver']);
   });
 
   it('should return a single municipality when every sample point resolves to it', async () => {

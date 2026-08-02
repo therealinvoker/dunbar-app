@@ -8,16 +8,23 @@ import {
 } from './viewport-cities';
 
 describe('boundsSamplePoints', () => {
-  it('should return the four corners plus the center of the viewport', () => {
+  it('should return a 3x3 grid over the viewport with the center emitted first', () => {
     const bounds: LatLngBounds = { west: -123.4, south: 49.1, east: -122.8, north: 49.4 };
 
     const points = boundsSamplePoints(bounds);
 
+    // Center first (reuses the rail's cached center lookup), then the eight
+    // remaining grid points: corners + edge midpoints so interior municipalities
+    // between the corners are still sampled.
     expect(points).toEqual([
       { lat: 49.25, lng: -123.1 },
       { lat: 49.4, lng: -123.4 },
+      { lat: 49.4, lng: -123.1 },
       { lat: 49.4, lng: -122.8 },
+      { lat: 49.25, lng: -123.4 },
+      { lat: 49.25, lng: -122.8 },
       { lat: 49.1, lng: -123.4 },
+      { lat: 49.1, lng: -123.1 },
       { lat: 49.1, lng: -122.8 },
     ]);
   });

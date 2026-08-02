@@ -23,13 +23,18 @@ import { createSqlJsClient, type SqlJsClient } from './sqljs-driver';
 import {
   addLocationTagToPeople,
   addTags,
+  applyAddressBackfill,
   getTags,
+  importSpreadsheetPeople,
+  listAuthoritativeLocationTagPersonIds,
   listLocationTags,
   LOCATION_TAG_SOURCE,
   normalizeTagKey,
   personTagId,
   removeLocationTagFromPeople,
   removeTag,
+  setMailingAddress,
+  writeMeetingGuesses,
 } from './repository';
 
 // Live bindings so the mocked module hands out whichever database the current test built.
@@ -219,16 +224,16 @@ describe('location tags (non-destructive grouping)', () => {
     seedPerson('p3', 'Third');
   });
 
-  it('should return only source:location tags across all people in one query', async () => {
-    await addTags('p1', ['Engineer']); // manual tag (source null) — must be excluded
+  it('should return home-location tags with their source across all people in one query', async () => {
+    await addTags('p1', ['Engineer']); // manual skill tag (source null) — must be excluded
     await addLocationTagToPeople(['p1', 'p2'], 'Vancouver');
 
     const rows = await listLocationTags();
 
     expect(rows).toEqual(
       expect.arrayContaining([
-        { personId: 'p1', value: 'Vancouver' },
-        { personId: 'p2', value: 'Vancouver' },
+        { personId: 'p1', value: 'Vancouver', source: LOCATION_TAG_SOURCE },
+        { personId: 'p2', value: 'Vancouver', source: LOCATION_TAG_SOURCE },
       ]),
     );
     expect(rows).toHaveLength(2);
@@ -271,5 +276,139 @@ describe('location tags (non-destructive grouping)', () => {
     expect(await listLocationTags()).toEqual([]);
     // The unrelated manual tag on p1 is untouched.
     expect(rowsFor('p1').map((r) => r.tag)).toEqual(['Investor']);
+  });
+});
+
+describe('meeting-guess writers + precedence ladder', () => {
+  beforeEach(() => {
+    seedPerson('p2', 'Second');
+  });
+
+  const setAddress = (id: string, address: string | null) =>
+    mockDrizzle!
+      .update(schema.people)
+      .set({ mailingAddress: address })
+      .where(eq(schema.people.id, id))
+      .run();
+
+  it('should write a meeting-guess ONLY for a friend with no home (address blocks it)', async () => {
+    setAddress('p2', '9 Oak Ave, Seattle, WA'); // p2 has an addressbook home
+
+    const changed = await writeMeetingGuesses([
+      { personId: 'p1', city: 'Vancouver' },
+      { personId: 'p2', city: 'Seattle' },
+    ]);
+
+    expect(changed).toEqual(['p1']);
+    expect(rowsFor('p1')).toMatchObject([{ tag: 'Vancouver', source: 'meeting-guess' }]);
+    expect(rowsFor('p2')).toEqual([]);
+  });
+
+  it('should NOT write a guess when the friend already has an authoritative (manual/linkedin) tag', async () => {
+    await addLocationTagToPeople(['p1'], 'Toronto'); // manual "Group all as" (source 'location')
+
+    const changed = await writeMeetingGuesses([{ personId: 'p1', city: 'Vancouver' }]);
+
+    expect(changed).toEqual([]);
+    expect(rowsFor('p1')).toMatchObject([{ tag: 'Toronto', source: LOCATION_TAG_SOURCE }]);
+  });
+
+  it('should refresh a stale guess to the newest city (replacing the prior guess)', async () => {
+    await writeMeetingGuesses([{ personId: 'p1', city: 'Portland' }]);
+    await writeMeetingGuesses([{ personId: 'p1', city: 'Vancouver' }]);
+
+    expect(rowsFor('p1')).toMatchObject([{ tag: 'Vancouver', source: 'meeting-guess' }]);
+  });
+
+  it('should let a manual mailing address CLEAR a stale guess + linkedin city (authoritative wins)', async () => {
+    await writeMeetingGuesses([{ personId: 'p1', city: 'Vancouver' }]);
+    await addTags('p1', ['Seattle'], 'linkedin'); // a LinkedIn scan city
+    // A manual "Group all as" tag must SURVIVE (equal authority, address never clears it).
+    await addLocationTagToPeople(['p1'], 'Calgary');
+
+    await setMailingAddress('p1', '1 Main St, Toronto, ON');
+
+    const sources = rowsFor('p1').map((r) => r.source);
+    expect(sources).not.toContain('meeting-guess');
+    expect(sources).not.toContain('linkedin');
+    expect(sources).toContain(LOCATION_TAG_SOURCE); // manual group tag preserved
+  });
+
+  it('should let an addressbook backfill clear a stale guess', async () => {
+    await writeMeetingGuesses([{ personId: 'p1', city: 'Vancouver' }]);
+
+    applyAddressBackfill([{ id: 'p1', mailingAddress: '5 Device Rd, Seattle, WA' }]);
+
+    expect(rowsFor('p1')).toEqual([]);
+  });
+
+  it('should surface only non-guess location tags as authoritative person ids', async () => {
+    await writeMeetingGuesses([{ personId: 'p1', city: 'Vancouver' }]);
+    await addLocationTagToPeople(['p2'], 'Calgary');
+
+    const ids = await listAuthoritativeLocationTagPersonIds();
+
+    expect(ids.has('p2')).toBe(true); // manual group tag is authoritative
+    expect(ids.has('p1')).toBe(false); // a meeting-guess is NOT authoritative
+  });
+});
+
+describe('importSpreadsheetPeople — street-only → merge-in-missing-city on re-import', () => {
+  // The import derives its person id as `imp_${basis}`; a name-only row basis is
+  // the lowercased, underscore-joined name — so this row folds into the seeded row.
+  const PAOLA_ID = 'imp_paola_test';
+  const PAOLA_ROW = { name: 'Paola Test', mailingAddress: "8999B Trudy's landing, Whistler, BC" };
+
+  const seedPersonWithAddress = (id: string, mailingAddress: string, manualEditedAt: string | null) =>
+    mockDrizzle!
+      .insert(schema.people)
+      .values({
+        id,
+        name: 'Paola Test',
+        initials: 'PT',
+        circle: 'friends' as never,
+        cadence: 'Weekly',
+        lastContactAt: NOW,
+        createdAt: NOW,
+        mailingAddress,
+        manualEditedAt,
+      })
+      .run();
+
+  const addressOf = (id: string) =>
+    mockDrizzle!
+      .select({ mailingAddress: schema.people.mailingAddress })
+      .from(schema.people)
+      .where(eq(schema.people.id, id))
+      .get()?.mailingAddress ?? null;
+
+  it('merges the incoming city into a street-only stored address (no-clobber fill of missing components)', async () => {
+    seedPersonWithAddress(PAOLA_ID, "8999B Trudy's landing", null);
+
+    await importSpreadsheetPeople([PAOLA_ROW]);
+
+    expect(addressOf(PAOLA_ID)).toBe("8999B Trudy's landing, Whistler, BC");
+  });
+
+  it('clears a stale meeting-guess once a real city is merged into the address', async () => {
+    seedPersonWithAddress(PAOLA_ID, "8999B Trudy's landing", null);
+    await addTags(PAOLA_ID, ['Whistler'], 'meeting-guess'); // stale low-confidence guess
+
+    await importSpreadsheetPeople([PAOLA_ROW]);
+
+    const sources = rowsFor(PAOLA_ID).map((r) => r.source);
+    expect(sources).not.toContain('meeting-guess');
+  });
+
+  it('never merges into (or clears the guess of) a manually-edited address', async () => {
+    const manualStamp = JSON.stringify({ mailingAddress: NOW });
+    seedPersonWithAddress(PAOLA_ID, "8999B Trudy's landing", manualStamp);
+    await addTags(PAOLA_ID, ['Whistler'], 'meeting-guess');
+
+    await importSpreadsheetPeople([PAOLA_ROW]);
+
+    expect(addressOf(PAOLA_ID)).toBe("8999B Trudy's landing"); // untouched
+    const sources = rowsFor(PAOLA_ID).map((r) => r.source);
+    expect(sources).toContain('meeting-guess'); // guess preserved (no authoritative merge happened)
   });
 });

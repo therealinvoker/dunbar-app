@@ -213,12 +213,19 @@ export function friendsHere<P extends FriendsHerePerson>(args: {
       if (key) tagKeys.push(key);
     }
     const addressKey = normalizePlaceKey(person.mailingAddress);
+    // The address's CITY COMPONENT ("…, Vancouver, BC V6B 1A1" → "vancouver").
+    // The friend-home geocoder (`friends-here-geocode.ts`) caches a coordinate
+    // under the city TERM — not the full, unique street string — so THIS key is
+    // what turns a coordless mailing-address friend coordinate-authoritative once
+    // their city has been geocoded (dozens of same-city friends share one lookup).
+    const addressCityKey = normalizePlaceKey(broadAreaSearchTerm(person.mailingAddress));
 
     // If we can geolocate this person (any home string has a cached coordinate),
     // the COORDINATE is authoritative: they match only when a resolved coordinate
-    // is inside the area — never via a name/address text match.
+    // is inside the area — never via a name/address text match. Prefer the exact
+    // full-address coordinate, then fall back to the address's city coordinate.
     const tagCoords = tagKeys.map(coordFor).filter((c): c is LatLng => !!c);
-    const addressCoord = coordFor(addressKey);
+    const addressCoord = coordFor(addressKey) ?? coordFor(addressCityKey);
     const hasResolvableCoord = tagCoords.length > 0 || !!addressCoord;
 
     if (hasResolvableCoord) {
@@ -293,4 +300,46 @@ export function knownHomeLocationCount(args: {
     if (hasTag || hasAddress) count += 1;
   }
   return count;
+}
+
+/**
+ * The distinct FRIEND-HOME place terms that still need geocoding so the matcher
+ * can bounds-test each friend by COORDINATE (authoritative) instead of a fragile
+ * in-view city-NAME match — the root cause of the "Friends here" roster
+ * undercount. For every person we take:
+ *   - each `source:'location'` tag value AS-IS (the tag is already a place name), and
+ *   - the mailing address's CITY COMPONENT via {@link broadAreaSearchTerm}
+ *     ("123 Main St, Vancouver, BC" → "Vancouver"), NOT the full unique street
+ *     string — so dozens of friends in the same city collapse to ONE geocode.
+ * Terms whose normalized key is ALREADY resolvable in `homeCoordsByKey` are
+ * dropped (they're geocoded); the rest are de-duplicated by normalized key,
+ * preserving the first raw form seen. Pure: the hook feeds the result to the
+ * background geocoder (`requestFriendHomeGeocode`), which caches each result into
+ * the shared `place_coords` store so a city is geocoded once per install.
+ */
+export function unresolvedHomePlaceTerms(args: {
+  people: readonly FriendsHerePerson[];
+  locationTagsByPersonId: ReadonlyMap<string, readonly string[]>;
+  /** normalized-place-key → coordinate already known (from `place_coords`); resolved terms are skipped. */
+  homeCoordsByKey?: ReadonlyMap<string, LatLng>;
+}): string[] {
+  const { people, locationTagsByPersonId, homeCoordsByKey } = args;
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const consider = (raw: string | null | undefined): void => {
+    const term = (raw ?? '').trim();
+    if (!term) return;
+    const key = normalizePlaceKey(term);
+    if (!key || seen.has(key)) return;
+    // Already geocoded → the matcher can bounds-test it; no lookup needed.
+    if (homeCoordsByKey?.has(key)) return;
+    seen.add(key);
+    out.push(term);
+  };
+  for (const person of people) {
+    const tagValues = locationTagsByPersonId.get(person.id) ?? [];
+    for (const value of tagValues) consider(value);
+    consider(broadAreaSearchTerm(person.mailingAddress));
+  }
+  return out;
 }

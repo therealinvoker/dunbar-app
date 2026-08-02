@@ -25,6 +25,14 @@ jest.mock('@/data/repository', () => ({
   listPlaceCoords: (...a: unknown[]) => mockListPlaceCoords(...a),
 }));
 
+// The rail now fills the place_coords cache by background-geocoding friend homes.
+// That side-effect is out of scope here (its own suite covers it) — stub it so this
+// suite isolates the pure matcher behavior and never hits the geocoder / DB writes.
+const mockRequestFriendHomeGeocode = jest.fn();
+jest.mock('@/lib/friends-here-geocode', () => ({
+  requestFriendHomeGeocode: (...a: unknown[]) => mockRequestFriendHomeGeocode(...a),
+}));
+
 type Coord = { lat: number; lng: number } | null | undefined;
 
 /** Render the hook via a probe and return a live handle to its LAST value. */
@@ -78,10 +86,44 @@ describe('useFriendsHere', () => {
     expect(handle.current.knownHomeCount).toBe(3);
   });
 
+  it('should flag a friend whose ONLY home signal is a meeting-guess as approximate', async () => {
+    mockListPeople.mockResolvedValue([
+      { id: 'g', name: 'Gil', initials: 'G', mailingAddress: null },
+      { id: 'lk', name: 'Lin', initials: 'L', mailingAddress: null },
+    ]);
+    mockListLocationTags.mockResolvedValue([
+      { personId: 'g', value: 'Vancouver', source: 'meeting-guess' },
+      // A LinkedIn scan is authoritative — never marked approximate.
+      { personId: 'lk', value: 'Vancouver', source: 'linkedin' },
+    ]);
+
+    const handle = await renderFriendsHere(['Vancouver'], true);
+
+    const guessedIds = handle.current.guessedIds;
+
+    expect(guessedIds.has('g')).toBe(true);
+    expect(guessedIds.has('lk')).toBe(false);
+  });
+
+  it('should NOT flag a guessed friend as approximate once they also have an address', async () => {
+    mockListPeople.mockResolvedValue([
+      { id: 'g', name: 'Gil', initials: 'G', mailingAddress: '1 Real St, Vancouver' },
+    ]);
+    mockListLocationTags.mockResolvedValue([
+      { personId: 'g', value: 'Vancouver', source: 'meeting-guess' },
+    ]);
+
+    const handle = await renderFriendsHere(['Vancouver'], true);
+
+    const guessedIds = handle.current.guessedIds;
+
+    expect(guessedIds.has('g')).toBe(false);
+  });
+
   it('should be an inert empty result and read nothing when disabled', async () => {
     const handle = await renderFriendsHere(['Vancouver'], false);
 
-    expect(handle.current).toEqual({ people: [], knownHomeCount: 0 });
+    expect(handle.current).toEqual({ people: [], knownHomeCount: 0, guessedIds: new Set() });
     expect(mockListPeople).not.toHaveBeenCalled();
     expect(mockListLocationTags).not.toHaveBeenCalled();
     expect(mockListPlaceCoords).not.toHaveBeenCalled();

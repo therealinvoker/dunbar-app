@@ -28,19 +28,34 @@ import { listLocationTags, listPeople, listPlaceCoords } from '@/data/repository
 import type { PlaceCoordRow } from '@/data/schema';
 import { getVersion, subscribe } from '@/data/store';
 import type { Person } from '@/data/types';
-import { friendsHere, knownHomeLocationCount, type LatLng } from '@/lib/friends-here';
+import {
+  friendsHere,
+  knownHomeLocationCount,
+  unresolvedHomePlaceTerms,
+  type LatLng,
+} from '@/lib/friends-here';
+import { requestFriendHomeGeocode } from '@/lib/friends-here-geocode';
+import { isMeetingGuessSource } from '@/lib/location-provenance';
 import { isUsableCoord, type LatLngBounds, normalizePlaceKey } from '@/lib/place-markers';
+
+const NO_GUESSED_IDS: ReadonlySet<string> = new Set();
 
 export type FriendsHere = {
   /** friends whose known home matches the focused place — tag matches first */
   people: Person[];
   /** how many friends have ANY known home location (a location tag or a mailing address) */
   knownHomeCount: number;
+  /**
+   * personIds whose ONLY home signal is a low-confidence meeting-city GUESS, so
+   * the roster can mark them as approximate. A friend with any authoritative home
+   * (mailing address or a manual/LinkedIn location tag) is never in this set.
+   */
+  guessedIds: ReadonlySet<string>;
 };
 
-const EMPTY: FriendsHere = { people: [], knownHomeCount: 0 };
+const EMPTY: FriendsHere = { people: [], knownHomeCount: 0, guessedIds: NO_GUESSED_IDS };
 
-type LocationTag = { personId: string; value: string };
+type LocationTag = { personId: string; value: string; source: string | null };
 const NO_PEOPLE: Person[] = [];
 const NO_TAGS: LocationTag[] = [];
 const NO_COORDS: PlaceCoordRow[] = [];
@@ -101,6 +116,27 @@ export function useFriendsHere(
     return map;
   }, [locationTags]);
 
+  // personIds whose ONLY home signal is a meeting-city guess (no mailing address,
+  // no authoritative — manual/LinkedIn — location tag). Drives the roster's
+  // "approximate" marking. A friend with any authoritative signal is excluded.
+  const guessedIds = useMemo(() => {
+    const addressed = new Set<string>();
+    for (const p of people) {
+      if (normalizePlaceKey(p.mailingAddress) !== '') addressed.add(p.id);
+    }
+    const hasGuess = new Set<string>();
+    const hasAuthoritative = new Set<string>();
+    for (const { personId, source } of locationTags) {
+      if (isMeetingGuessSource(source)) hasGuess.add(personId);
+      else hasAuthoritative.add(personId);
+    }
+    const out = new Set<string>();
+    for (const personId of hasGuess) {
+      if (!addressed.has(personId) && !hasAuthoritative.has(personId)) out.add(personId);
+    }
+    return out;
+  }, [locationTags, people]);
+
   // normalized-place-key → usable coordinate, from the shared geocode cache. This
   // is the home-coordinate resolver the pure matcher uses for city-scale proximity
   // (distinct home strings collapse by key, so cities that repeat resolve once).
@@ -113,6 +149,20 @@ export function useFriendsHere(
     }
     return map;
   }, [placeCoords]);
+
+  // Fill the shared `place_coords` store with COORDINATES for friend-home place
+  // strings that aren't geocoded yet, so the matcher can bounds-test each friend by
+  // coordinate (authoritative) rather than a fragile in-view city-NAME match — the
+  // root cause of the roster undercount. Fire-and-forget and heavily cached (see
+  // `friends-here-geocode.ts`): a city is geocoded ONCE per install, results persist
+  // in `place_coords`, and the resulting store bump re-runs the matcher so the
+  // roster fills in progressively. Desktop-only (gated on `enabled`); it does NOT
+  // key on the viewport, so panning/zooming never triggers geocoding.
+  useEffect(() => {
+    if (!enabled) return;
+    const terms = unresolvedHomePlaceTerms({ people, locationTagsByPersonId, homeCoordsByKey });
+    requestFriendHomeGeocode(terms);
+  }, [enabled, people, locationTagsByPersonId, homeCoordsByKey]);
 
   // Depend on the primitive lat/lng so a fresh coord object with equal values
   // doesn't needlessly re-run the matcher.
@@ -143,7 +193,8 @@ export function useFriendsHere(
         homeCoordsByKey,
       }),
       knownHomeCount: knownHomeLocationCount({ people, locationTagsByPersonId }),
+      guessedIds,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- focusedNames/bounds identity varies; namesKey+boundsKey capture their content
-  }, [enabled, namesKey, boundsKey, coordLat, coordLng, people, locationTagsByPersonId, homeCoordsByKey]);
+  }, [enabled, namesKey, boundsKey, coordLat, coordLng, people, locationTagsByPersonId, homeCoordsByKey, guessedIds]);
 }
