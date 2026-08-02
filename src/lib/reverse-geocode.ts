@@ -1,82 +1,119 @@
 /**
  * Client-side reverse geocoding for the desktop Where rail: turn the focused
- * pin's COORDINATE into place names so the rail can operate at city scale even
- * when the pinned event location is a bare street address with no city token
- * (e.g. "8999B Trudy's Landing").
+ * pin's / viewport's COORDINATE into place names so the rail can operate at city
+ * scale even when the pinned event location is a bare street address with no city
+ * token (e.g. "8999B Trudy's Landing"), and so the LinkedIn CTA can resolve a
+ * neighborhood-level coordinate UP to its enclosing city ("Vancouver", "Whistler").
  *
- * WHY a network call, and why THIS provider:
+ * WHY THIS PROVIDER (and why we moved OFF BigDataCloud):
  *   - expo-location's reverse geocoder throws on web/Electron (the shell where
  *     this rail renders — see `friends-here.ts`), so it can't be used here, and
  *   - the pinned location strings frequently carry no structured city component,
- *     so string heuristics (`broadAreaSearchTerm`) can't recover the city.
- * We use BigDataCloud's `reverse-geocode-client` endpoint: free, NO API KEY,
- * CORS-enabled, and purpose-built for client-side locality lookups. This is
- * consistent with the map's existing posture (viewport coordinates are already
- * sent to CARTO for basemap tiles — see `WhereMap.web.tsx`). Only a single
- * coordinate is sent; no account, key, or PII. A durable fix would be a desktop
- * main-process reverse-geocode bridge (owned by the shell), but this client path
- * works today and degrades cleanly.
+ *     so string heuristics can't recover the city.
+ *   - We previously used BigDataCloud's `reverse-geocode-client` endpoint, but it
+ *     no longer serves explicit-coordinate lookups without a paid key: it now
+ *     answers such requests with an HTTP 400 ("this endpoint does not support
+ *     server-side operations … use '/data/reverse-geocode' instead"), so EVERY
+ *     lookup fell through the `!response.ok` guard and resolved to EMPTY — which is
+ *     exactly the reported bug (downtown-Vancouver / Whistler coordinates yielding
+ *     `centerCity=none`). Rather than invent a keyed dependency, we reuse the
+ *     app's EXISTING no-key geocoder: OpenStreetMap's Nominatim, already used for
+ *     the Where place search (see `forward-geocode.ts`). Its `reverse` endpoint is
+ *     free, no-key, CORS-enabled, and returns a full structured `address` object
+ *     with the whole place hierarchy (suburb → city/town → county → state), which
+ *     is what lets us climb a neighborhood up to its enclosing municipality.
+ *   - Only a single coordinate is sent; no account, key, or PII — consistent with
+ *     the map's existing posture (viewport coords already go to CARTO for tiles).
  *
- * STRUCTURED RESULT (municipality vs region): BigDataCloud's top-level `city`
- * often returns a regional/administrative AGGREGATE ("Metro Vancouver Regional
- * District") rather than the municipality ("Vancouver"). Rather than throw the
- * region away, we return BOTH: `city` (the municipality, for DISPLAY) and
- * `region` (the broader aggregate, kept for context/matching), plus `candidates`
- * — a de-duplicated most-specific→broadest list used for GENEROUS name matching
- * (a friend tagged "Vancouver" OR "Metro Vancouver Regional District" both hit).
- * The municipality is recovered from `localityInfo.administrative[]` (the most
- * local non-regional admin entry) when the top-level `city` is an aggregate.
+ * NEIGHBORHOOD → CITY CLIMB: Nominatim's `address` separates sub-city localities
+ * (`suburb`, `neighbourhood`, `quarter`, `city_district`) from the municipality
+ * (`city`, `town`, `municipality`, `village`, `hamlet`). We read the municipality
+ * fields FIRST — so a coordinate inside a neighborhood (e.g. "Downtown", Vancouver,
+ * or "Alpine Meadows", Whistler) rolls UP to the enclosing city/town rather than
+ * surfacing the neighborhood. Regional/administrative AGGREGATES and electoral
+ * areas (matched by {@link REGION_NAME_RE}) are never treated as the display city;
+ * they are kept as `region` and are still usable for matching. When no populated
+ * municipality field is present (an unincorporated/electoral tract, or a bare
+ * street with only a `road` + `county` + `state`), `city` resolves to null so the
+ * caller shows a neutral label and NEVER a raw street/venue.
  *
  * PRIVACY / RATE-LIMIT / CACHING: results are cached in-memory per ROUNDED
  * coordinate (~110 m grid), so a given pin — and any nearby pin — resolves with a
- * single request per session, respecting the provider's fair-use limits. Genuine
- * "no locality" answers from a valid response are cached too; transient failures
- * (offline / non-200 / bad JSON) are NOT cached, so a later focus retries. Every
- * failure path resolves to the EMPTY result and the caller falls back to the raw
- * place string, so the rail never breaks when the place can't be resolved.
+ * single request per session. Requests are SERIALIZED with a minimum spacing to
+ * respect Nominatim's fair-use policy (≤ ~1 request/second), since a viewport
+ * change fans out to a grid of sample points; nearby/cached points cost nothing.
+ * Genuine "no locality" answers from a valid response are cached too; transient
+ * failures (offline / non-200 / bad JSON) are NOT cached, so a later focus retries.
+ * Every failure path resolves to the EMPTY result and the caller falls back to a
+ * neutral label, so the rail never breaks when a place can't be resolved.
  */
 
-/** BigDataCloud's no-key, CORS-enabled client reverse-geocoder. */
-const ENDPOINT = 'https://api.bigdatacloud.net/data/reverse-geocode-client';
+import { isDebugLoggingEnabled } from '@/lib/debug-flag';
+
+/** OpenStreetMap Nominatim's no-key, CORS-enabled reverse geocoder. */
+const ENDPOINT = 'https://nominatim.openstreetmap.org/reverse';
+
+/**
+ * Reverse-geocode zoom (Nominatim `zoom` = detail level). 14 ≈ suburb/quarter
+ * granularity; `addressdetails=1` returns the FULL address hierarchy regardless,
+ * so the municipality is always present to climb up to.
+ */
+const REVERSE_ZOOM = 14;
 
 /** Round coordinates to ~110 m so nearby pins share one cache entry / one request. */
 const CACHE_PRECISION = 3;
 
 /**
- * OSM/BigDataCloud `adminLevel` at (or above) which an entry is a MUNICIPALITY
- * rather than a sub-city neighborhood/suburb. Cities/towns are adminLevel 8;
- * neighborhoods/suburbs/quarters are 9–10. Capping the municipality search at
- * this level rolls a within-city neighborhood (e.g. "Strathcona", adminLevel 10)
- * UP to its parent city ("Vancouver", adminLevel 8) for display.
+ * Minimum spacing between actual NETWORK requests (ms). Nominatim's usage policy
+ * caps bulk use at ~1 request/second; a viewport change fans out to a grid of
+ * points, so we serialize and space real requests to stay a good citizen (and to
+ * avoid the temporary IP blocks a burst would otherwise earn). Cache hits and
+ * coalesced in-flight duplicates bypass this entirely, so it only throttles
+ * genuinely new coordinates.
  */
-const CITY_MAX_ADMIN_LEVEL = 8;
+const MIN_REQUEST_INTERVAL_MS = 1000;
 
 /**
- * OSM/BigDataCloud `adminLevel` at (or below) which an entry is BROADER than a
- * municipality — a regional district (6), province/state (4), or country (2).
- * A municipality search must have a FLOOR as well as a cap, otherwise a point in
- * an unincorporated/electoral tract (which has no city entry) would "roll up" to
- * the province or country as if it were the city. Municipalities are adminLevel
- * 7–8, so we require `adminLevel >= CITY_MIN_ADMIN_LEVEL` (7). Entries missing an
- * `adminLevel` (recorded as 0) fall below the floor and are handled by the
- * top-level `city`/`locality` fallback in {@link parseReverseGeocode} instead.
+ * Nominatim `address` fields that name a MUNICIPALITY (a real town/city), most
+ * useful → least. Read BEFORE the sub-city locality fields so a neighborhood
+ * coordinate climbs up to its enclosing city/town. `municipality` and `village`/
+ * `hamlet` are lower-priority populated-place fallbacks.
  */
-const CITY_MIN_ADMIN_LEVEL = 7;
+const MUNICIPALITY_FIELDS = ['city', 'town', 'municipality', 'village', 'hamlet'] as const;
 
 /**
- * Names that are regional/administrative AGGREGATES or UNINCORPORATED
- * electoral areas — not a recognizable municipality. These must NEVER be used as
- * the DISPLAY city (we roll up to the actual town/city instead, or resolve to no
- * city at all when the admin ladder has none). They are kept as the `region`
- * value and still usable for matching. Covered:
- *   - regional-district / metropolitan / county / census aggregates, and
- *   - regional-district ELECTORAL AREAS / unincorporated tracts, whose OSM names
- *     look like "Electoral Area D", "Area D (Elaho/Garibaldi)", or carry an
- *     "Unincorporated" marker. These sit at city adminLevel (8) so the level cap
- *     alone can't exclude them — the NAME is what identifies them as non-cities.
+ * Broader admin/regional fields, most local → broadest. `county` is typically the
+ * regional district ("Metro Vancouver Regional District"); `state` the province.
+ */
+const REGION_FIELDS = ['county', 'state_district', 'region', 'state'] as const;
+
+/**
+ * Sub-city LOCALITY fields (neighborhood / suburb / quarter). These are the levels
+ * we CLIMB PAST to reach the municipality — never the display city — but they are
+ * kept as match candidates. Order most-specific → broadest.
+ */
+const LOCALITY_FIELDS = ['neighbourhood', 'quarter', 'suburb', 'city_district'] as const;
+
+/**
+ * Names that are regional/administrative AGGREGATES or UNINCORPORATED electoral
+ * areas — not a recognizable municipality. These must NEVER be used as the DISPLAY
+ * city (we resolve to no city instead, showing a neutral label). Kept as `region`
+ * and still usable for matching. Covers regional-district / metropolitan / county /
+ * census aggregates and regional-district electoral areas / unincorporated tracts
+ * ("Electoral Area D", "Area D (Elaho/Garibaldi)", an "Unincorporated" marker).
  */
 const REGION_NAME_RE =
   /Regional District|Metropolitan|Metro .*District|County|Census|Regional Municipality|District Municipality|Electoral Area|Unincorporated|\bArea [A-Z]\b/i;
+
+/**
+ * Trailing municipal-type descriptor Nominatim sometimes appends to a town's name
+ * (e.g. "Whistler Resort Municipality") that we strip so the CTA/rail show — and
+ * LinkedIn's geo resolver receives — the clean place name ("Whistler"). Only the
+ * "Resort Municipality" suffix is stripped: "Regional Municipality" / "District
+ * Municipality" are AGGREGATES handled by {@link REGION_NAME_RE} above, so they are
+ * intentionally NOT normalized into a city here.
+ */
+const MUNICIPAL_SUFFIX_RE = /\s+Resort Municipality$/i;
 
 /** A resolved place: municipality for display, broader region, and match candidates. */
 export type ReverseGeocode = {
@@ -94,6 +131,13 @@ export const EMPTY_REVERSE_GEOCODE: ReverseGeocode = { city: null, region: null,
 /** coord-key → parsed result (cached only for valid responses; see module header). */
 const cache = new Map<string, ReverseGeocode>();
 
+/** coord-key → in-flight request, so concurrent lookups of the same point coalesce. */
+const inflight = new Map<string, Promise<ReverseGeocode>>();
+
+/** Serial queue tail + timestamp of the last real network request (for spacing). */
+let requestQueue: Promise<unknown> = Promise.resolve();
+let lastRequestAt = 0;
+
 function cacheKey(lat: number, lng: number): string {
   return `${lat.toFixed(CACHE_PRECISION)},${lng.toFixed(CACHE_PRECISION)}`;
 }
@@ -107,54 +151,9 @@ function isRegionName(name: string): boolean {
   return REGION_NAME_RE.test(name);
 }
 
-type AdminEntry = { name: string; adminLevel: number; order: number };
-
-/** Extract `localityInfo.administrative[]` as typed { name, adminLevel, order } entries. */
-function adminEntries(payload: Record<string, unknown>): AdminEntry[] {
-  const info = payload.localityInfo;
-  if (!info || typeof info !== 'object') return [];
-  const list = (info as Record<string, unknown>).administrative;
-  if (!Array.isArray(list)) return [];
-  const out: AdminEntry[] = [];
-  for (const raw of list) {
-    if (!raw || typeof raw !== 'object') continue;
-    const entry = raw as Record<string, unknown>;
-    const name = cleanString(entry.name);
-    if (!name) continue;
-    const adminLevel = typeof entry.adminLevel === 'number' ? entry.adminLevel : 0;
-    const order = typeof entry.order === 'number' ? entry.order : 0;
-    out.push({ name, adminLevel, order });
-  }
-  return out;
-}
-
-/**
- * The MUNICIPALITY administrative entry — the deepest entry at city granularity:
- * not a regional aggregate or electoral area (by NAME), and within the
- * municipality adminLevel band (`CITY_MIN_ADMIN_LEVEL <= adminLevel <=
- * CITY_MAX_ADMIN_LEVEL`, i.e. 7–8). This recovers "Vancouver" when the top-level
- * `city` is the aggregate "Metro Vancouver Regional District", rolls a within-city
- * neighborhood/suburb ("Strathcona", adminLevel 10) UP to its parent city, AND —
- * with the floor — refuses to roll a point in an unincorporated/electoral tract
- * (no city entry) UP to its province/country. Returns null when no city-band
- * entry exists (an unincorporated area), so the caller can fall back to a neutral
- * label. Ties break on the higher `order` (the more-local of two same-level entries).
- */
-function mostLocalMunicipality(admin: readonly AdminEntry[]): string | null {
-  let best: AdminEntry | null = null;
-  for (const entry of admin) {
-    if (isRegionName(entry.name)) continue;
-    if (entry.adminLevel > CITY_MAX_ADMIN_LEVEL) continue;
-    if (entry.adminLevel < CITY_MIN_ADMIN_LEVEL) continue;
-    if (
-      !best ||
-      entry.adminLevel > best.adminLevel ||
-      (entry.adminLevel === best.adminLevel && entry.order > best.order)
-    ) {
-      best = entry;
-    }
-  }
-  return best?.name ?? null;
+/** Strip a trailing municipal-type descriptor ("Whistler Resort Municipality" → "Whistler"). */
+function normalizeMunicipality(name: string): string {
+  return name.replace(MUNICIPAL_SUFFIX_RE, '').trim();
 }
 
 /** Append a non-blank, case-insensitively-unique name to the candidate list. */
@@ -167,62 +166,134 @@ function pushUnique(out: string[], seen: Set<string>, value: string | null): voi
 }
 
 /**
- * Parse a BigDataCloud reverse-geocode payload into a {@link ReverseGeocode}.
- * Pure — unit-testable without any IO.
+ * Parse a Nominatim `reverse` payload (jsonv2, `addressdetails=1`) into a
+ * {@link ReverseGeocode}. Pure — unit-testable without any IO.
  *
  * Selection:
- *   - `city` (display municipality): the CITY-band entry from
- *     `localityInfo.administrative` (adminLevel 7–8, so a sub-city neighborhood
- *     rolls up to its parent city while a province/country never rolls up INTO a
- *     city); else the top-level `city` when it's a real municipality (not a
- *     regional aggregate or electoral area); else `locality` when not an
- *     aggregate. Resolves to null in an unincorporated/electoral tract with no
- *     municipality, so the caller shows a neutral label instead of a region name.
- *   - `region` (broader admin): the top-level `city` when it IS an aggregate;
- *     else the first aggregate in `administrative`; else `principalSubdivision`.
- *     Nulled when it would just duplicate the city.
- *   - `candidates`: dedup [city, locality, region, principalSubdivision],
- *     most-specific → broadest.
+ *   - `city` (display municipality): the first present {@link MUNICIPALITY_FIELDS}
+ *     entry that is a real municipality (not a regional aggregate / electoral area
+ *     by {@link REGION_NAME_RE}). Because the municipality fields are read BEFORE
+ *     the sub-city `suburb`/`neighbourhood` locality, a neighborhood coordinate
+ *     climbs UP to its enclosing city/town. Resolves to null when the address has
+ *     no populated municipality (an unincorporated/electoral tract, or a bare
+ *     street with only road + county + state), so the caller shows a neutral label
+ *     rather than a region or a raw street/venue.
+ *   - `region` (broader admin): the first present {@link REGION_FIELDS} entry
+ *     (county/regional-district, else province), nulled when it duplicates `city`.
+ *   - `candidates`: dedup [city, locality…, region, state], most-specific → broadest.
  */
 export function parseReverseGeocode(payload: unknown): ReverseGeocode {
   if (!payload || typeof payload !== 'object') return EMPTY_REVERSE_GEOCODE;
   const record = payload as Record<string, unknown>;
-  const topCity = cleanString(record.city);
-  const locality = cleanString(record.locality);
-  const principal = cleanString(record.principalSubdivision);
-  const admin = adminEntries(record);
+  const address = record.address;
+  if (!address || typeof address !== 'object') return EMPTY_REVERSE_GEOCODE;
+  const addr = address as Record<string, unknown>;
 
-  // Display municipality. The admin ladder is authoritative on granularity, so we
-  // take the CITY-level entry FIRST — this rolls a within-city neighborhood up to
-  // its parent city even when BigDataCloud reports that neighborhood as the
-  // top-level `city`. Only fall back to the top-level `city`/`locality` (when they
-  // aren't regional aggregates) if the admin ladder has no city-level entry.
-  let city: string | null = mostLocalMunicipality(admin);
-  if (!city && topCity && !isRegionName(topCity)) city = topCity;
-  if (!city && locality && !isRegionName(locality)) city = locality;
+  // Display municipality — climb the neighborhood/suburb UP to the enclosing
+  // city/town by reading the municipality fields first, skipping regional
+  // aggregates and electoral areas (which are kept only as `region`).
+  let city: string | null = null;
+  for (const field of MUNICIPALITY_FIELDS) {
+    const raw = cleanString(addr[field]);
+    if (!raw || isRegionName(raw)) continue;
+    city = normalizeMunicipality(raw);
+    break;
+  }
 
-  // Broader region — kept, not discarded.
+  // Broader region — kept, not discarded (context + generous matching).
   let region: string | null = null;
-  if (topCity && isRegionName(topCity)) region = topCity;
-  if (!region) region = admin.find((entry) => isRegionName(entry.name))?.name ?? null;
-  if (!region) region = principal;
+  for (const field of REGION_FIELDS) {
+    const value = cleanString(addr[field]);
+    if (value) {
+      region = value;
+      break;
+    }
+  }
   if (region && city && region.toLowerCase() === city.toLowerCase()) region = null;
 
-  // Match candidates, most-specific → broadest.
+  // Match candidates, most-specific → broadest: city, then the sub-city locality
+  // (neighborhood/suburb), the region, and the province.
   const candidates: string[] = [];
   const seen = new Set<string>();
   pushUnique(candidates, seen, city);
-  pushUnique(candidates, seen, locality);
+  for (const field of LOCALITY_FIELDS) pushUnique(candidates, seen, cleanString(addr[field]));
   pushUnique(candidates, seen, region);
-  pushUnique(candidates, seen, principal);
+  pushUnique(candidates, seen, cleanString(addr.state));
 
   return { city, region, candidates };
 }
 
 /**
+ * Serialize a network task behind the shared queue, spacing real requests by at
+ * least {@link MIN_REQUEST_INTERVAL_MS} to respect Nominatim's fair-use policy.
+ * The queue never rejects the chain (each link swallows its own error), so one
+ * failed lookup can't stall the rest.
+ */
+function scheduleRequest<T>(task: () => Promise<T>): Promise<T> {
+  const result = requestQueue.then(async () => {
+    const sinceLast = Date.now() - lastRequestAt;
+    if (sinceLast < MIN_REQUEST_INTERVAL_MS) {
+      await new Promise((resolve) => setTimeout(resolve, MIN_REQUEST_INTERVAL_MS - sinceLast));
+    }
+    lastRequestAt = Date.now();
+    return task();
+  });
+  requestQueue = result.then(
+    () => undefined,
+    () => undefined,
+  );
+  return result;
+}
+
+/**
+ * Perform ONE reverse-geocode request. Returns the parsed place and whether it is
+ * authoritative (cacheable): a valid response (even one with no place) is cached;
+ * a transient failure (non-200 / offline / bad JSON) is not, so a later focus
+ * retries. Never throws. Emits a DUNBAR_DEBUG-gated log of the RAW address
+ * components + resolved city so the failing layer is visible in the desktop logs.
+ */
+async function fetchReverseGeocode(coord: {
+  lat: number;
+  lng: number;
+}): Promise<{ value: ReverseGeocode; cacheable: boolean }> {
+  try {
+    const url = `${ENDPOINT}?format=jsonv2&lat=${coord.lat}&lon=${coord.lng}&zoom=${REVERSE_ZOOM}&addressdetails=1`;
+    const response = await fetch(url, { headers: { Accept: 'application/json' } });
+    // A non-200 (e.g. 429 rate-limit / 5xx) is transient — return EMPTY WITHOUT
+    // caching so a later focus can retry rather than sticking on the miss.
+    if (!response.ok) {
+      if (isDebugLoggingEnabled()) {
+        console.log(
+          `[reverse-geocode] ${coord.lat.toFixed(4)},${coord.lng.toFixed(4)} → HTTP ${response.status} (transient, not cached)`,
+        );
+      }
+      return { value: EMPTY_REVERSE_GEOCODE, cacheable: false };
+    }
+    const json: unknown = await response.json();
+    const parsed = parseReverseGeocode(json);
+    if (isDebugLoggingEnabled()) {
+      const raw = json && typeof json === 'object' ? (json as Record<string, unknown>) : {};
+      console.log(
+        `[reverse-geocode] ${coord.lat.toFixed(4)},${coord.lng.toFixed(4)} addresstype=${
+          typeof raw.addresstype === 'string' ? raw.addresstype : 'none'
+        } address=${JSON.stringify(raw.address ?? raw.error ?? null)} → city=${
+          parsed.city ?? 'none'
+        } region=${parsed.region ?? 'none'}`,
+      );
+    }
+    // A valid response (even one with no place) is authoritative — cache it.
+    return { value: parsed, cacheable: true };
+  } catch {
+    // Offline / CORS / aborted / bad JSON — transient, so don't cache; retry later.
+    return { value: EMPTY_REVERSE_GEOCODE, cacheable: false };
+  }
+}
+
+/**
  * Reverse-geocode a coordinate to a {@link ReverseGeocode}, or the EMPTY result
  * when it can't be resolved (non-web / invalid coord / offline / rate-limited).
- * In-memory cached per rounded coordinate (see the module header). Never throws.
+ * In-memory cached per rounded coordinate and coalesced so concurrent lookups of
+ * the same point share one request (see the module header). Never throws.
  */
 export async function reverseGeocodeLocality(coord: {
   lat: number;
@@ -233,24 +304,21 @@ export async function reverseGeocodeLocality(coord: {
   const key = cacheKey(coord.lat, coord.lng);
   const cached = cache.get(key);
   if (cached !== undefined) return cached;
-  try {
-    const url = `${ENDPOINT}?latitude=${coord.lat}&longitude=${coord.lng}&localityLanguage=en`;
-    const response = await fetch(url);
-    // A non-200 (e.g. 429 rate-limit / 5xx) is transient — return EMPTY WITHOUT
-    // caching so a later focus can retry rather than sticking on the miss.
-    if (!response.ok) return EMPTY_REVERSE_GEOCODE;
-    const json: unknown = await response.json();
-    const parsed = parseReverseGeocode(json);
-    // A valid response (even one with no place) is authoritative — cache it.
-    cache.set(key, parsed);
-    return parsed;
-  } catch {
-    // Offline / CORS / aborted / bad JSON — transient, so don't cache; retry later.
-    return EMPTY_REVERSE_GEOCODE;
-  }
+  const pending = inflight.get(key);
+  if (pending) return pending;
+  const request = scheduleRequest(() => fetchReverseGeocode(coord)).then((outcome) => {
+    inflight.delete(key);
+    if (outcome.cacheable) cache.set(key, outcome.value);
+    return outcome.value;
+  });
+  inflight.set(key, request);
+  return request;
 }
 
-/** Test-only: clear the in-memory cache so cases don't leak into each other. */
+/** Test-only: clear the in-memory cache + in-flight map so cases don't leak. */
 export function __clearReverseGeocodeCache(): void {
   cache.clear();
+  inflight.clear();
+  requestQueue = Promise.resolve();
+  lastRequestAt = 0;
 }

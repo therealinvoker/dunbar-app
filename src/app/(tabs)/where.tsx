@@ -227,6 +227,50 @@ export default function Where() {
     [clearSearchResults],
   );
 
+  // Web/desktop: keep Escape from LEAVING the Where page. A bare Escape here used
+  // to bubble out of the screen and navigate back to Circles (the default tab),
+  // which is unwanted. On Where, Escape should ONLY dismiss an active place-search
+  // overlay — the searched pin / results panel / "no places found" state — and
+  // otherwise do nothing; it must never navigate away. We intercept it at the
+  // document in the CAPTURE phase and stop it (preventDefault +
+  // stopImmediatePropagation) so no global / shell / browser-default handler can
+  // act on it while Where is focused.
+  //
+  // Scoped to WHILE THIS SCREEN IS FOCUSED via `useFocusEffect`: when an overlay
+  // route (a SidePanel/Dialog such as /person/[id]) is layered ABOVE Where this
+  // screen blurs and the listener is removed, so those overlays still close on
+  // Escape exactly as before. Web-only (a no-op on native, where there is no
+  // `document` and the phone uses the OS back gesture).
+  const dismissActiveSearch = useCallback((): void => {
+    setSearchQuery('');
+    clearSearchResults();
+  }, [clearSearchResults]);
+  // True when a place-search overlay is up (a searched pin / results panel /
+  // "no places found" state, or a live query) — the only thing Escape should
+  // close on Where. A boolean, so it only re-registers the listener when the
+  // overlay OPENS or CLOSES, not on every keystroke.
+  const searchOverlayOpen =
+    searchQuery.trim().length > 0 ||
+    searchMarker !== null ||
+    locationResults !== null ||
+    searchNotFound;
+  useFocusEffect(
+    useCallback(() => {
+      if (Platform.OS !== 'web' || typeof document === 'undefined') return;
+      const doc = document;
+      const onKeyDown = (event: KeyboardEvent): void => {
+        if (event.key !== 'Escape') return;
+        // Never let Escape leave Where — swallow it before any global handler.
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        // Close an open place-search overlay if one is up; otherwise stay put.
+        if (searchOverlayOpen) dismissActiveSearch();
+      };
+      doc.addEventListener('keydown', onKeyDown, true);
+      return () => doc.removeEventListener('keydown', onKeyDown, true);
+    }, [searchOverlayOpen, dismissActiveSearch]),
+  );
+
   // A place search RESETS the Where view: drop the red pin on the searched place
   // (the map flies to it), and CLEAR the previous anchor so the rail follows the
   // fresh area instead of whatever event/pin was last focused. Nulling `viewport`
