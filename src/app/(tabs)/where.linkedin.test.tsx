@@ -245,6 +245,19 @@ function linkedinCta(tree: TestRenderer.ReactTestRenderer): ReactTestInstance | 
   )[0];
 }
 
+/**
+ * The rail HEADER city text. It renders EXACTLY the resolved city name (or the
+ * neutral "This area"); the CTA / group buttons embed the city in longer strings
+ * ("Find friends in Vancouver on", "Create a Vancouver circle"), so an exact-string
+ * match isolates the header Title.
+ */
+function railHeaderCity(tree: TestRenderer.ReactTestRenderer): string | undefined {
+  const node = tree.root.findAll(
+    (n) => typeof n.props.children === 'string' && ['Whistler', 'Vancouver', 'This area'].includes(n.props.children),
+  )[0];
+  return node?.props.children as string | undefined;
+}
+
 const makeMeetup = (over: Partial<Meetup> = {}): Meetup => ({
   when: Date.UTC(2026, 1, 8),
   location: 'Portland, OR',
@@ -528,5 +541,86 @@ describe('Where ▸ "Friends here" roster city signal', () => {
     render();
 
     expect(mockFriendsHereArgs[4]).toBeUndefined();
+  });
+
+  it('should STOP anchoring the focused event’s city once its pin is panned OUT of view (no Whistler union on a Vancouver viewport)', () => {
+    // The reported regression: Rick Alder’s AGM stays focused (pin in Whistler)
+    // while the user pans to Vancouver, whose center is over water so it resolves
+    // no city and the sample grid names none. BEFORE the fix the roster city fell
+    // back to the event’s pinned town ("Whistler"), unioning Whistler friends onto
+    // the Vancouver roster and leaving the header on "Whistler". Now the event pin
+    // is OUTSIDE the viewport, so it no longer anchors the city: strict Vancouver
+    // viewport roster (no resolved city) and a neutral header.
+    const pin = { lat: 50.1525, lng: -122.9491 }; // Whistler (Trudy's Landing)
+    const center = { lat: 49.28, lng: -123.12 }; // over English Bay → no city
+    mockMeetups = [makeMeetup({ location: 'Trudys Landing' })];
+    mockPlaceCoords = [
+      { location: 'Trudys Landing', lat: pin.lat, lng: pin.lng, status: 'ok', geocodedAt: 0 },
+    ];
+    mockViewportCities = [];
+    mockViewport = {
+      bounds: { west: -123.3, south: 49.2, east: -122.9, north: 49.45 }, // excludes the Whistler pin
+      center,
+      zoom: 11,
+    };
+    // Only the pin reverse-geocodes to a city; the Vancouver-over-water center does not.
+    mockCityResolver = (coord) => {
+      if (!coord) return null;
+      return Math.abs(coord.lat - pin.lat) < 1e-6 ? 'Whistler' : null;
+    };
+
+    const tree = render();
+
+    expect(mockFriendsHereArgs[4]).toBeUndefined();
+    expect(railHeaderCity(tree)).toBe('This area');
+  });
+
+  it('should follow the VIEWPORT (Vancouver) for header AND roster when a Whistler event is focused but panned out of view', () => {
+    // Panned to a Vancouver viewport that resolves its own city while the sticky
+    // Whistler event stays focused: both the header and the roster city must be
+    // Vancouver, never the out-of-view event's Whistler.
+    const pin = { lat: 50.1525, lng: -122.9491 }; // Whistler event pin (off-screen)
+    mockMeetups = [makeMeetup({ location: 'Trudys Landing' })];
+    mockPlaceCoords = [
+      { location: 'Trudys Landing', lat: pin.lat, lng: pin.lng, status: 'ok', geocodedAt: 0 },
+    ];
+    mockViewportCities = ['Vancouver'];
+    mockFocusedCity = 'Vancouver';
+    mockViewport = {
+      bounds: { west: -123.3, south: 49.2, east: -122.9, north: 49.45 }, // excludes the Whistler pin
+      center: { lat: 49.28, lng: -123.12 },
+      zoom: 11,
+    };
+
+    const tree = render();
+
+    expect(railHeaderCity(tree)).toBe('Vancouver');
+    expect(mockFriendsHereArgs[4]).toBe('Vancouver');
+  });
+
+  it('should still resolve the focused event’s town when its pin IS within the viewport (event framed)', () => {
+    // Screenshot 1 / event-in-view: the viewport frames the Whistler event whose
+    // center resolves no city; because the pin is inside the bounds it may still
+    // anchor "Whistler" so the roster lists Whistler's residents.
+    const pin = { lat: 50.1163, lng: -122.9574 }; // Whistler
+    mockMeetups = [makeMeetup({ location: 'Trudys Landing' })];
+    mockPlaceCoords = [
+      { location: 'Trudys Landing', lat: pin.lat, lng: pin.lng, status: 'ok', geocodedAt: 0 },
+    ];
+    mockViewportCities = [];
+    mockViewport = {
+      bounds: { west: -123.2, south: 50.05, east: -122.8, north: 50.2 }, // contains the pin
+      center: { lat: 50.13, lng: -122.95 },
+      zoom: 12,
+    };
+    // The framed center is an electoral tract (no city); only the pin resolves.
+    mockCityResolver = (coord) => {
+      if (!coord) return null;
+      return Math.abs(coord.lat - pin.lat) < 1e-6 ? 'Whistler' : null;
+    };
+
+    render();
+
+    expect(mockFriendsHereArgs[4]).toBe('Whistler');
   });
 });

@@ -4,6 +4,7 @@ import {
   dominantHomeCity,
   friendsHere,
   knownHomeLocationCount,
+  pointInBounds,
   unresolvedHomePlaceTerms,
   type FriendsHerePerson,
   type LatLng,
@@ -828,5 +829,35 @@ describe('knownHomeLocationCount', () => {
 
     // tagOnly + addrOnly + both = 3; neither and blank-only signals don't count.
     expect(count).toBe(3);
+  });
+});
+
+describe('pointInBounds', () => {
+  const bounds = { west: -123.3, south: 49.2, east: -122.9, north: 49.45 };
+
+  it('should return true for a coordinate inside the bounds', () => {
+    const inside = pointInBounds(VANCOUVER, bounds);
+
+    expect(inside).toBe(true);
+  });
+
+  it('should return false for a coordinate outside the bounds', () => {
+    const whistler = { lat: 50.1163, lng: -122.9574 }; // north of the box
+
+    const outside = pointInBounds(whistler, bounds);
+
+    expect(outside).toBe(false);
+  });
+
+  it('should handle a viewport that crosses the antimeridian', () => {
+    const antimeridianBounds = { west: 170, south: -20, east: -170, north: 20 };
+
+    const eastOfLine = pointInBounds({ lat: 0, lng: 179 }, antimeridianBounds);
+    const westOfLine = pointInBounds({ lat: 0, lng: -179 }, antimeridianBounds);
+    const outside = pointInBounds({ lat: 0, lng: 0 }, antimeridianBounds);
+
+    expect(eastOfLine).toBe(true);
+    expect(westOfLine).toBe(true);
+    expect(outside).toBe(false);
   });
 });

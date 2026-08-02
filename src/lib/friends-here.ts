@@ -107,8 +107,14 @@ function lngInBounds(lng: number, west: number, east: number): boolean {
   return lng >= west || lng <= east;
 }
 
-/** A coordinate lies inside the visible map `bounds`. */
-function pointInBounds(point: LatLng, bounds: LatLngBounds): boolean {
+/**
+ * A coordinate lies inside the visible map `bounds` (tolerant of a viewport that
+ * crosses the antimeridian). Exported so the Where screen can reuse the SAME
+ * containment test to decide whether the focused event's pin is currently framed
+ * — the rule that stops a stale focused event from anchoring the resolved city
+ * after the user pans away.
+ */
+export function pointInBounds(point: LatLng, bounds: LatLngBounds): boolean {
   return (
     point.lat >= bounds.south &&
     point.lat <= bounds.north &&

@@ -57,6 +57,7 @@ import { INNER_CIRCLE_KEY, withAlpha } from '@/lib/circles';
 import { isDebugLoggingEnabled } from '@/lib/debug-flag';
 import { desktopRailInset, isDesktopShell } from '@/lib/desktop-shell';
 import { resolveEnrichCity, structuredAddressCity } from '@/lib/enrich-city';
+import { pointInBounds } from '@/lib/friends-here';
 import { geocodeQuery, requestGeocode } from '@/lib/geocode-places';
 import { linkedinAuthOpen, linkedinGeoSearch } from '@/lib/linkedin-geo-bridge';
 import {
@@ -690,18 +691,34 @@ export default function Where() {
   //     to turn a "Whistler / Trudy's Landing" electoral-area view into "Whistler".
   // Deliberately does NOT read the roster-derived dominant city, so populating the
   // roster from this value can't feed back into itself.
+  // Whether the focused event's PIN is currently framed by the viewport. The
+  // event's own city signals (its structured-address city and enclosing pinned
+  // town) may only ANCHOR the resolved city while the map is actually showing that
+  // event — otherwise a sticky focused event (e.g. Rick Alder's AGM in Whistler)
+  // would keep overriding the area the user has PANNED to (Vancouver), leaving the
+  // header on "Whistler" and unioning Whistler friends onto the Vancouver roster.
+  // Using the pin-in-bounds test makes this self-correcting on pan: pan the event
+  // out of view and its city stops anchoring; pan it back in and it resumes. Before
+  // the first viewport (viewport === null, right after focusing an event while the
+  // map frames it) we treat the pin as in view so clicking an event still resolves
+  // its city immediately. The bounds check is synchronous (no reverse-geocode), so
+  // the stale event drops the instant the viewport moves.
+  const eventPinInView = useMemo<boolean>(() => {
+    if (!focusedCoord) return false;
+    if (!viewport?.bounds) return true;
+    return pointInBounds(focusedCoord, viewport.bounds);
+  }, [focusedCoord, viewport]);
   const rosterCityName = useMemo<string | undefined>(() => {
     if (viewportCities.length > 1) return undefined;
     const single = viewportCities.length === 1 ? viewportCities[0] : undefined;
-    return (
-      single?.trim() ||
-      focusedPlace.city?.trim() ||
-      focusedEventCity?.trim() ||
-      pinnedPlace.city?.trim() ||
-      undefined
-    );
+    // The focused event's city/pinned-town anchor the roster ONLY while its pin is
+    // framed (see `eventPinInView`); once panned away, fall through to the viewport.
+    const eventCity = eventPinInView
+      ? focusedEventCity?.trim() || pinnedPlace.city?.trim()
+      : undefined;
+    return single?.trim() || focusedPlace.city?.trim() || eventCity || undefined;
     // eslint-disable-next-line react-hooks/exhaustive-deps -- viewportCities identity varies; viewportCitiesKey captures its content
-  }, [viewportCitiesKey, focusedPlace.city, focusedEventCity, pinnedPlace.city]);
+  }, [viewportCitiesKey, focusedPlace.city, focusedEventCity, pinnedPlace.city, eventPinInView]);
   const {
     people: friendsHereList,
     knownHomeCount,
