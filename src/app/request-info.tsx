@@ -7,8 +7,9 @@ import { Grabber } from '@/components/Grabber';
 import { Screen } from '@/components/Screen';
 import { SidePanel } from '@/components/SidePanel';
 import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
+import { TextClientPicker } from '@/components/TextClientPicker';
 import { type CircleKey, type Palette, Radius, Spacing } from '@/constants/theme';
-import { createInfoRequest, markInfoRequestSent } from '@/data/repository';
+import { createInfoRequest, markInfoRequestSent, setPreferredTextChannel } from '@/data/repository';
 import type { InfoField, Person } from '@/data/types';
 import { usePeople } from '@/hooks/use-dunbar-data';
 import { useEmailComposer } from '@/hooks/use-email-composer';
@@ -26,6 +27,8 @@ import {
   summarizeReach,
 } from '@/lib/broadcast';
 import { smsResultCountsAsSent } from '@/lib/composer-result';
+import { isDesktopShell } from '@/lib/desktop-shell';
+import { openDesktopTextComposer } from '@/lib/desktop-text';
 import {
   buildFriendUpdateUrl,
   buildInfoRequestMessage,
@@ -39,6 +42,7 @@ import {
   parsePresetFields,
 } from '@/lib/info-request';
 import { mintInfoRequest } from '@/lib/info-request-sync';
+import { openText, type TextChannel } from '@/lib/text-client';
 
 /**
  * Which composer the assistant sends through — the full broadcast set. `both`
@@ -67,7 +71,7 @@ const DEFAULT_FIELDS: InfoField[] = ['mailing_address', 'birthday'];
 type Phase = 'compose' | 'running' | 'done';
 
 /** Tally of what actually happened once the run finishes. */
-type RunResult = { sent: number; skipped: number; cancelled: boolean };
+type RunResult = { sent: number; skipped: number; cancelled: boolean; textCopied: boolean };
 
 export default function RequestInfo() {
   const styles = useThemedStyles(makeStyles);
@@ -93,10 +97,18 @@ export default function RequestInfo() {
     personId?: string;
     presetFields?: string;
     lockFields?: string;
+    textBack?: string;
+    seededMissing?: string;
   }>();
   const personId = typeof params.personId === 'string' ? params.personId : undefined;
   const presetFields = useMemo(() => parsePresetFields(params.presetFields), [params.presetFields]);
   const singleMode = personId !== undefined;
+  // Text-back path (desktop): the friend may reply by text and the desktop
+  // Assistant auto-imports it, so the message copy invites a reply too. Parsed
+  // with the same tolerant flag parser as `lockFields`.
+  const textBack = parseLockParam(params.textBack);
+  // The preset fields were seeded from what we're MISSING (drives the eyebrow).
+  const seededFromMissing = parseLockParam(params.seededMissing);
   // `locked` is the old collapse-to-read-only behavior: only when preset fields
   // are supplied AND the caller asked to lock them. Preset fields without a lock
   // seed the selection but leave the full picker editable.
@@ -112,7 +124,9 @@ export default function RequestInfo() {
   // Single-contact requests default to "Available" so the medium resolves per
   // the existing logic (text if a phone exists, else email); the circle-scoped
   // flow keeps its Text default.
-  const [medium, setMedium] = useState<SendMode>(() => (singleMode ? 'both' : 'text'));
+  const [medium, setMedium] = useState<SendMode>(() =>
+    textBack ? 'text' : singleMode ? 'both' : 'text',
+  );
   const [nameDraft, setNameDraft] = useState('');
 
   // The single contact in `personId` mode (looked up in the live people list).
@@ -135,6 +149,47 @@ export default function RequestInfo() {
   // token per keystroke/re-open, avoiding orphaned/duplicate rows. Abandoned
   // previews are swept by the existing 60-day TTL + purge.
   const mintedRef = useRef<Map<string, { token: string; expiresAt: number }>>(new Map());
+
+  // The friend the "Text via …" chooser is currently open for (null = closed).
+  // Mirrors `useReachOut`'s picker: single-contact previews open it once when the
+  // friend has no remembered channel, then remember the pick on that friend.
+  const [textPickerPerson, setTextPickerPerson] = useState<Person | null>(null);
+  // Resolver for the promise the running loop parks on while the chooser is open,
+  // so the async send loop can `await` the user's pick (or cancel) inline.
+  const textPickerResolve = useRef<((channel: TextChannel | null) => void) | null>(null);
+
+  // Resolve which text app to open for a friend, reusing the canonical
+  // reach-out logic: a remembered `preferredTextChannel` wins outright. In
+  // single-contact mode (the primary Preview case) an unset channel opens the
+  // one-time chooser and we AWAIT the pick, persisting it like `useReachOut`
+  // does. A cancelled chooser resolves to `null` so the caller skips the person
+  // WITHOUT minting. Bulk/circle runs never interrupt with a per-person modal —
+  // they fall back to the remembered channel or default to Messages.
+  const resolveTextChannel = async (person: Person): Promise<TextChannel | null> => {
+    const remembered = person.preferredTextChannel;
+    if (remembered) return remembered;
+    if (!singleMode) return 'messages';
+    const picked = await new Promise<TextChannel | null>((resolve) => {
+      textPickerResolve.current = resolve;
+      setTextPickerPerson(person);
+    });
+    if (picked) await setPreferredTextChannel(person.id, picked);
+    return picked;
+  };
+
+  const handleTextChannelPick = (channel: TextChannel) => {
+    setTextPickerPerson(null);
+    const resolve = textPickerResolve.current;
+    textPickerResolve.current = null;
+    resolve?.(channel);
+  };
+
+  const handleTextPickerCancel = () => {
+    setTextPickerPerson(null);
+    const resolve = textPickerResolve.current;
+    textPickerResolve.current = null;
+    resolve?.(null);
+  };
 
   // Everyone in scope: just the one contact in single mode; otherwise all people
   // for the "All" sentinel, else the chosen circle.
@@ -182,10 +237,14 @@ export default function RequestInfo() {
     setResult(null);
     setPhase('running');
 
-    // Probe the SMS composer once up front; on the Simulator it's false and
-    // every text is treated as skipped rather than silently recorded. Email
-    // availability is handled per-send by the chosen-client helper.
-    const smsAvailable = await SMS.isAvailableAsync().catch(() => false);
+    // On the Electron desktop shell `expo-sms` is unavailable, so the text
+    // channel routes through macOS Messages instead (clipboard + open the
+    // conversation — see `openDesktopTextComposer`). Native keeps `expo-sms`.
+    const desktop = isDesktopShell();
+    // Probe the SMS composer once up front (native only); on the Simulator it's
+    // false and every text is treated as skipped rather than silently recorded.
+    // Email availability is handled per-send by the chosen-client helper.
+    const smsAvailable = desktop ? false : await SMS.isAvailableAsync().catch(() => false);
     const ownerRef = await getOrCreateAnonId().catch(() => '');
 
     // Order the requested fields consistently for the message body.
@@ -193,6 +252,9 @@ export default function RequestInfo() {
 
     let sent = 0;
     let skipped = 0;
+    // Set once a desktop text hand-off copies the body to the clipboard, so the
+    // done screen can hint the user to paste it into Messages.
+    let textCopied = false;
 
     // Mint + locally track a person's token the FIRST time their link is
     // prepared this session, then reuse it on every re-preview (and on the
@@ -251,23 +313,65 @@ export default function RequestInfo() {
       // row un-sent — its copied link still resolves, but it shows no pending
       // badge.
       if (channel === 'text') {
-        // Skip (and never mint) anyone we can't actually open a composer for —
-        // no phone, or SMS unavailable on the Simulator.
-        if (!smsAvailable || !person.phone) {
+        // Skip (and never mint) anyone we can't actually open a composer for — no
+        // phone, or (native only) SMS unavailable on the Simulator. On desktop
+        // `expo-sms` is always unavailable, so we gate on the phone alone and
+        // route through macOS Messages below.
+        if (!person.phone || (!desktop && !smsAvailable)) {
+          skipped += 1;
+          continue;
+        }
+        // Resolve WHICH text app to open (Apple Messages vs WhatsApp) the same
+        // way `useReachOut` does — the remembered channel, or the one-time
+        // chooser in single-contact mode. A cancelled chooser skips the person
+        // WITHOUT minting (nothing was handed off), mirroring the phone/SMS gate
+        // above.
+        const textChannel = await resolveTextChannel(person);
+        if (!textChannel) {
           skipped += 1;
           continue;
         }
         const { token } = await ensureMinted(person, 'text');
         const body = personalize(
-          buildInfoRequestMessage({ userName, fields: orderedFields, link: buildFriendUpdateUrl(token) }),
+          buildInfoRequestMessage({
+            userName,
+            fields: orderedFields,
+            link: buildFriendUpdateUrl(token),
+            // Only the texted path can be auto-imported from Messages, so only it
+            // invites a plain reply. Email replies aren't read (chat.db is SMS/iMessage).
+            allowTextBack: textBack,
+          }),
           person.name,
         );
-        const { result: smsResult } = await SMS.sendSMSAsync([person.phone], body).catch(() => ({
-          result: 'error' as const,
-        }));
-        if (smsResultCountsAsSent(smsResult)) {
-          sent += 1;
-          await markInfoRequestSent(token);
+        if (textChannel === 'whatsapp') {
+          // WhatsApp prefills the body from the deep link on EVERY platform
+          // (unlike macOS Messages, which drops sms: body params), so the same
+          // `openText` hand-off works on desktop web and native. A successful
+          // launch is the hand-off, so — like the email `'opened'` convention —
+          // it counts as sent; a failed launch leaves the minted row un-sent.
+          const launched = await openText('whatsapp', person.phone, body);
+          if (launched) {
+            sent += 1;
+            await markInfoRequestSent(token);
+          }
+        } else if (desktop) {
+          // Desktop Messages: copy the body (macOS Messages ignores sms: body
+          // params) and open the conversation. A successful open is the hand-off,
+          // so — like the email `'opened'` convention — it counts as sent.
+          const opened = await openDesktopTextComposer(person.phone, body);
+          if (opened) {
+            textCopied = true;
+            sent += 1;
+            await markInfoRequestSent(token);
+          }
+        } else {
+          const { result: smsResult } = await SMS.sendSMSAsync([person.phone], body).catch(() => ({
+            result: 'error' as const,
+          }));
+          if (smsResultCountsAsSent(smsResult)) {
+            sent += 1;
+            await markInfoRequestSent(token);
+          }
         }
       } else {
         if (!person.email) {
@@ -296,7 +400,7 @@ export default function RequestInfo() {
       }
     }
 
-    setResult({ sent, skipped, cancelled: cancelRef.current });
+    setResult({ sent, skipped, cancelled: cancelRef.current, textCopied });
     setPhase('done');
   };
 
@@ -396,7 +500,9 @@ export default function RequestInfo() {
             )}
 
             <View style={styles.field}>
-              <Eyebrow style={styles.label}>{locked ? 'Requesting' : 'Ask for'}</Eyebrow>
+              <Eyebrow style={styles.label}>
+                {locked ? 'Requesting' : seededFromMissing ? 'We’re missing' : 'Ask for'}
+              </Eyebrow>
               <View style={styles.chipWrap}>
                 {(locked ? fields : FIELD_OPTIONS).map((field) => {
                   const active = fields.includes(field);
@@ -482,6 +588,9 @@ export default function RequestInfo() {
                 {result.sent > 0 ? `${result.sent} asked` : 'Nothing sent'}
                 {result.skipped > 0 ? ` · ${result.skipped} skipped` : ''}
               </Muted>
+              {result.textCopied ? (
+                <Muted style={styles.hint}>Message copied — paste it into Messages to send.</Muted>
+              ) : null}
               <Muted style={styles.hint}>
                 Answers land back here automatically once the backend is live; until then, update
                 anyone who replies from their profile.
@@ -497,6 +606,14 @@ export default function RequestInfo() {
         ) : null}
       </Screen>
       {emailClientPicker}
+      {/* The per-friend "Text via …" chooser — mirrors `useReachOut`'s `dialog`
+          return so it actually appears (bottom sheet on native, Popover on web).
+          Opened only when a single-contact Preview has no remembered channel. */}
+      <TextClientPicker
+        visible={textPickerPerson !== null}
+        onSelect={handleTextChannelPick}
+        onCancel={handleTextPickerCancel}
+      />
     </View>
   );
 

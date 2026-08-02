@@ -249,6 +249,34 @@ describe('buildInfoRequestMessage', () => {
     expect(message).toContain('birthday and mailing address.\n\nIf you\'d be so kind');
     expect(message).not.toContain(' — ');
   });
+
+  describe('text-back variant (allowTextBack)', () => {
+    const link = 'https://thedunbar.app/friend-update/tok';
+
+    it('should invite a plain text reply AND keep the link when allowTextBack is set', () => {
+      const message = buildInfoRequestMessage({ userName: 'Ryan', fields, link, allowTextBack: true });
+
+      expect(message).toContain('you can just reply to this message with the info');
+      expect(message).toContain(link);
+    });
+
+    it('should preserve BOTH Dunbar-outreach signatures so isDunbarOutreach still filters it', () => {
+      // These are the exact name-independent phrases dunbar-desktop/lib/dunbarOutreach.js matches on.
+      const message = buildInfoRequestMessage({ userName: 'Alex', fields, link, allowTextBack: true });
+      const normalized = message.toLowerCase().replace(/\s+/g, ' ');
+
+      expect(normalized).toContain('assistant dunbar');
+      expect(normalized).toContain('asked me to reach out so i can help them keep in better touch');
+    });
+
+    it('should be identical to the default when allowTextBack is false/omitted', () => {
+      const withFlag = buildInfoRequestMessage({ userName: 'Ryan', fields, link, allowTextBack: false });
+      const withoutFlag = buildInfoRequestMessage({ userName: 'Ryan', fields, link });
+
+      expect(withFlag).toBe(withoutFlag);
+      expect(withFlag).not.toContain('reply to this message');
+    });
+  });
 });
 
 describe('infoRequestSubject', () => {

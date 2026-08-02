@@ -206,20 +206,32 @@ export function fieldList(fields: InfoField[]): string {
  * name (via the shared `firstNameOf`) so the note doesn't repeat the surname.
  * An empty/whitespace `userName` keeps the prior behavior of interpolating the
  * (empty) name verbatim rather than the `firstNameOf` "there" fallback.
+ *
+ * TEXT-BACK VARIANT (`allowTextBack`): when the desktop can read the friend's
+ * reply from Messages and auto-import it (Path 2), the invitation offers BOTH a
+ * plain text reply AND the link. The distinctive "assistant Dunbar" +
+ * "asked me to reach out…" signatures are preserved verbatim in both variants,
+ * so `dunbarOutreach.isDunbarOutreach` still filters our own outgoing message
+ * out of the on-device miner (its co-located test stays green).
  */
 export function buildInfoRequestMessage(opts: {
   userName: string;
   fields: InfoField[];
   link: string;
+  /** Invite a plain text reply in addition to the link (desktop text-back path). */
+  allowTextBack?: boolean;
 }): string {
-  const { userName, fields, link } = opts;
+  const { userName, fields, link, allowTextBack = false } = opts;
   const list = fieldList(fields);
   const firstName = userName.trim() ? firstNameOf(userName) : userName;
+  const invite = allowTextBack
+    ? `If you'd be so kind, you can just reply to this message with the info — or enter it here:\n${link}\n\n`
+    : `If you'd be so kind, you can enter it here:\n${link}\n\n`;
   return (
     `Hi ${FIRST_NAME_TOKEN}, this is ${userName}'s assistant Dunbar.\n\n` +
     `${firstName} asked me to reach out so I can help them keep in better touch with you. ` +
     `They were hoping to get your ${list}.\n\n` +
-    `If you'd be so kind, you can enter it here:\n${link}\n\n` +
+    invite +
     `Thank you, on behalf of ${firstName}.`
   );
 }

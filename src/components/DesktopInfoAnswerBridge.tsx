@@ -1,0 +1,102 @@
+import { useEffect } from 'react';
+import { Platform } from 'react-native';
+
+import { applyInfoRequestAnswerByToken, getPerson, listInfoRequests } from '@/data/repository';
+import type { InfoAnswers, InfoField, InfoRequest } from '@/data/types';
+
+/**
+ * Desktop (Electron web) TEXT-BACK apply bridge — the guest→host counterpart of
+ * `DesktopWriteBridge`. The desktop text-back pipeline (dunbar-desktop
+ * `lib/infoReplyMatch.js` + the sweep job) matches a friend's TEXTED reply to a
+ * pending info request, extracts the four `InfoField`s on-device, and forwards
+ * the parsed answer INTO this app view so the REAL repository seam applies it —
+ * IDENTICALLY to the website poll (same provenance ladder, placement, name +
+ * birthday handling). We never re-implement the apply logic in the shell.
+ *
+ * Two async hooks are exposed on `window`. Both always RESOLVE with a structured
+ * value (never reject) so the host reads a clean result back over
+ * `executeJavaScript` even on failure. Web/desktop only; a no-op on native.
+ */
+
+/** A pending request as the desktop matcher needs it (token + person + timing + handles). */
+type PendingInfoRequestDTO = {
+  id: string;
+  personId: string;
+  token: string;
+  fields: InfoField[];
+  sentAt: number;
+  expiresAt: number;
+  sent: boolean;
+  /** The person's messaging handles (phone + email) — the sender-handle match key. */
+  handles: string[];
+};
+
+type ApplyInfoAnswerInput = { token: string; answers: InfoAnswers };
+type ApplyInfoAnswerResult = { ok: true; applied: boolean } | { ok: false; error: string };
+type ListPendingResult =
+  | { ok: true; requests: PendingInfoRequestDTO[] }
+  | { ok: false; error: string };
+
+/** Project an {@link InfoRequest} (+ its person's handles) to the DTO the desktop matcher consumes. */
+function toDTO(r: InfoRequest, handles: string[]): PendingInfoRequestDTO {
+  return {
+    id: r.id,
+    personId: r.personId,
+    token: r.token,
+    fields: r.fields,
+    sentAt: r.sentAt,
+    expiresAt: r.expiresAt,
+    sent: r.sent,
+    handles,
+  };
+}
+
+/** The person's non-empty messaging handles (phone + email), trimmed. */
+function handlesForPerson(person: { phone?: string | null; email?: string | null } | undefined): string[] {
+  if (!person) return [];
+  return [person.phone, person.email]
+    .map((h) => (typeof h === 'string' ? h.trim() : ''))
+    .filter((h) => h.length > 0);
+}
+
+export function DesktopInfoAnswerBridge() {
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+    const w = window as unknown as {
+      __dunbarApplyInfoAnswer?: (input: ApplyInfoAnswerInput) => Promise<ApplyInfoAnswerResult>;
+      __dunbarListPendingInfoRequests?: () => Promise<ListPendingResult>;
+    };
+
+    w.__dunbarApplyInfoAnswer = async (input) => {
+      try {
+        const token = input && typeof input.token === 'string' ? input.token : '';
+        const answers = input && input.answers && typeof input.answers === 'object' ? input.answers : {};
+        const applied = await applyInfoRequestAnswerByToken(token, answers);
+        return { ok: true, applied };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    };
+
+    w.__dunbarListPendingInfoRequests = async () => {
+      try {
+        // Only CONFIRMED-sent, still-pending requests are eligible for a text-back
+        // match — a preview-minted-but-never-sent row was never actually asked.
+        const rows = (await listInfoRequests({ status: 'pending' })).filter((r) => r.sent);
+        const requests = await Promise.all(
+          rows.map(async (r) => toDTO(r, handlesForPerson(await getPerson(r.personId)))),
+        );
+        return { ok: true, requests };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    };
+
+    return () => {
+      delete w.__dunbarApplyInfoAnswer;
+      delete w.__dunbarListPendingInfoRequests;
+    };
+  }, []);
+
+  return null;
+}

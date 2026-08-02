@@ -12,6 +12,7 @@ import { AppState, InteractionManager, Platform } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
+import { DesktopInfoAnswerBridge } from '@/components/DesktopInfoAnswerBridge';
 import { DesktopNavBridge } from '@/components/DesktopNavBridge';
 import { DesktopSyncBridge } from '@/components/DesktopSyncBridge';
 import { DesktopWriteBridge } from '@/components/DesktopWriteBridge';
@@ -238,6 +239,7 @@ export default function RootLayout() {
         <DesktopNavBridge />
         <DesktopSyncBridge />
         <DesktopWriteBridge />
+        <DesktopInfoAnswerBridge />
         <ImportBanner />
         <NewPeopleToast />
         <SuccessToast />

@@ -1,4 +1,5 @@
 /// <reference types="jest" />
+import { Platform } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
@@ -21,9 +22,29 @@ jest.mock('expo-router', () => ({
 // separate `markInfoRequestSent` flips it to sent-confirmed. Both are under test.
 const mockCreateInfoRequest = jest.fn();
 const mockMarkInfoRequestSent = jest.fn();
+const mockSetPreferredTextChannel = jest.fn();
 jest.mock('@/data/repository', () => ({
   createInfoRequest: (...args: unknown[]) => mockCreateInfoRequest(...args),
   markInfoRequestSent: (...args: unknown[]) => mockMarkInfoRequestSent(...args),
+  setPreferredTextChannel: (...args: unknown[]) => mockSetPreferredTextChannel(...args),
+}));
+
+// The per-friend "Text via …" chooser. Captured (never rendered) so single-mode
+// tests can drive the pick / cancel without the real bottom-sheet / popover.
+const mockTextPicker = { props: null as Record<string, any> | null };
+jest.mock('@/components/TextClientPicker', () => ({
+  TextClientPicker: (props: Record<string, any>) => {
+    mockTextPicker.props = props;
+    return null;
+  },
+}));
+
+// WhatsApp hand-off (deep link with wa.me fallback). Native Messages keeps
+// expo-sms; desktop Messages keeps the clipboard+open composer — so only the
+// WhatsApp channel routes through `openText` here.
+const mockOpenText = jest.fn();
+jest.mock('@/lib/text-client', () => ({
+  openText: (...args: unknown[]) => mockOpenText(...args),
 }));
 
 const mockMint = jest.fn();
@@ -36,6 +57,19 @@ const mockSendSMS = jest.fn();
 jest.mock('expo-sms', () => ({
   isAvailableAsync: () => mockSmsAvailable(),
   sendSMSAsync: (...args: unknown[]) => mockSendSMS(...args),
+}));
+
+// Desktop text hand-off (macOS Messages via clipboard + sms: open). Mocked so the
+// desktop branch can be exercised without a real shell; native tests never call it.
+const mockOpenDesktopText = jest.fn();
+jest.mock('@/lib/desktop-text', () => ({
+  openDesktopTextComposer: (...args: unknown[]) => mockOpenDesktopText(...args),
+}));
+
+// Under `Platform.OS === 'web'` the screen wraps its content in a SidePanel; stub
+// it to a passthrough so the desktop-branch tests can find the Preview button.
+jest.mock('@/components/SidePanel', () => ({
+  SidePanel: ({ children }: { children?: React.ReactNode }) => children,
 }));
 
 const mockComposeEmail = jest.fn();
@@ -64,6 +98,10 @@ const mockPerson: Person = {
   channelLabel: 'usually texts',
   phone: '5551234567',
   email: undefined,
+  // A remembered channel so the existing native/desktop tests keep their exact
+  // paths (no chooser). The picker flow is exercised by dedicated tests that
+  // clear this field.
+  preferredTextChannel: 'messages',
   mailingAddress: undefined,
   lastContactDays: 3,
   lastContactAt: Date.now(),
@@ -113,6 +151,10 @@ beforeEach(() => {
   mockSmsAvailable.mockReset().mockResolvedValue(true);
   mockSendSMS.mockReset().mockResolvedValue({ result: 'sent' });
   mockComposeEmail.mockReset().mockResolvedValue({ outcome: 'sent', client: 'apple' });
+  mockOpenDesktopText.mockReset().mockResolvedValue(true);
+  mockSetPreferredTextChannel.mockReset().mockResolvedValue(undefined);
+  mockOpenText.mockReset().mockResolvedValue(true);
+  mockTextPicker.props = null;
 });
 
 describe('RequestInfo mint-on-preview', () => {
@@ -231,6 +273,237 @@ describe('RequestInfo preview gating (single contact)', () => {
     expect(mockSendSMS).toHaveBeenCalledTimes(1);
     expect(mockCreateInfoRequest).toHaveBeenCalledTimes(1);
     expect(mockMint).toHaveBeenCalledTimes(1);
+    expect(mockMarkInfoRequestSent).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('RequestInfo desktop text hand-off (Messages via clipboard + sms:)', () => {
+  // Mark the runtime as the Electron desktop shell so `isDesktopShell()` is true.
+  type ShellGlobal = { __DUNBAR_SQLJS_CLIENT__?: unknown };
+  const w = window as unknown as ShellGlobal;
+  const ORIGINAL_OS = Platform.OS;
+
+  beforeEach(() => {
+    Platform.OS = 'web';
+    w.__DUNBAR_SQLJS_CLIENT__ = {};
+  });
+  afterEach(() => {
+    Platform.OS = ORIGINAL_OS;
+    delete w.__DUNBAR_SQLJS_CLIENT__;
+  });
+
+  it('should open macOS Messages (never expo-sms) and mark sent on a successful hand-off', async () => {
+    mockOpenDesktopText.mockResolvedValue(true);
+    const tree = render();
+
+    await act(async () => {
+      await previewButton(tree).props.onPress();
+    });
+
+    // Routed through the desktop composer, NOT expo-sms.
+    expect(mockSendSMS).not.toHaveBeenCalled();
+    expect(mockOpenDesktopText).toHaveBeenCalledTimes(1);
+    const [handle, body] = mockOpenDesktopText.mock.calls[0];
+    expect(handle).toBe('5551234567');
+    expect(typeof body).toBe('string');
+    expect(body.length).toBeGreaterThan(0);
+
+    // Token minted at preview + tracking row, then flipped to sent on the open.
+    expect(mockCreateInfoRequest).toHaveBeenCalledTimes(1);
+    expect(mockCreateInfoRequest.mock.calls[0][0].medium).toBe('text');
+    expect(mockMint).toHaveBeenCalledTimes(1);
+    const mintedToken = mockCreateInfoRequest.mock.calls[0][0].token;
+    expect(mockMarkInfoRequestSent).toHaveBeenCalledWith(mintedToken);
+  });
+
+  it('should mint at preview but leave the request unsent when Messages fails to open', async () => {
+    mockOpenDesktopText.mockResolvedValue(false);
+    const tree = render();
+
+    await act(async () => {
+      await previewButton(tree).props.onPress();
+    });
+
+    expect(mockOpenDesktopText).toHaveBeenCalledTimes(1);
+    // Link is live to copy, so the token is still minted + tracked — just not sent.
+    expect(mockCreateInfoRequest).toHaveBeenCalledTimes(1);
+    expect(mockMint).toHaveBeenCalledTimes(1);
+    expect(mockMarkInfoRequestSent).not.toHaveBeenCalled();
+  });
+
+  it('should skip (and never mint) a phone-less contact on desktop', async () => {
+    mockPeople = [{ ...mockPerson, phone: undefined, email: undefined }];
+    const tree = render();
+
+    await act(async () => {
+      await previewButton(tree).props.onPress();
+    });
+
+    expect(mockOpenDesktopText).not.toHaveBeenCalled();
+    expect(mockSendSMS).not.toHaveBeenCalled();
+    expect(mockCreateInfoRequest).not.toHaveBeenCalled();
+    expect(mockMint).not.toHaveBeenCalled();
+    expect(mockMarkInfoRequestSent).not.toHaveBeenCalled();
+  });
+
+  it('should open Messages on desktop even though expo-sms reports unavailable', async () => {
+    // The Simulator gate must NOT apply on desktop: expo-sms is always false in
+    // the shell, yet the text channel still hands off to Messages.
+    mockSmsAvailable.mockResolvedValue(false);
+    mockOpenDesktopText.mockResolvedValue(true);
+    const tree = render();
+
+    await act(async () => {
+      await previewButton(tree).props.onPress();
+    });
+
+    expect(mockOpenDesktopText).toHaveBeenCalledTimes(1);
+    expect(mockSendSMS).not.toHaveBeenCalled();
+    expect(mockMarkInfoRequestSent).toHaveBeenCalledTimes(1);
+  });
+});
+
+// Flush the microtask/timer queue so the send loop runs up to the point where it
+// parks on the (unresolved) chooser promise.
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+describe('RequestInfo text-channel chooser (single contact, no remembered channel)', () => {
+  // Desktop shell so a Messages pick uses the clipboard+open composer (macOS
+  // ignores sms: body params). The chooser itself is single-mode, platform-free.
+  type ShellGlobal = { __DUNBAR_SQLJS_CLIENT__?: unknown };
+  const w = window as unknown as ShellGlobal;
+  const ORIGINAL_OS = Platform.OS;
+
+  beforeEach(() => {
+    Platform.OS = 'web';
+    w.__DUNBAR_SQLJS_CLIENT__ = {};
+    // No remembered channel → the Preview must open the chooser first.
+    mockPeople = [{ ...mockPerson, preferredTextChannel: undefined }];
+  });
+  afterEach(() => {
+    Platform.OS = ORIGINAL_OS;
+    delete w.__DUNBAR_SQLJS_CLIENT__;
+  });
+
+  it('should open the text-channel picker before texting when no channel is remembered', async () => {
+    const tree = render();
+
+    // The run parks on the chooser promise, so DON'T await onPress to completion.
+    await act(async () => {
+      void previewButton(tree).props.onPress();
+      await flush();
+    });
+
+    // The chooser is now visible, and nothing has been handed off / minted yet.
+    expect(mockTextPicker.props?.visible).toBe(true);
+    expect(mockOpenText).not.toHaveBeenCalled();
+    expect(mockOpenDesktopText).not.toHaveBeenCalled();
+    expect(mockCreateInfoRequest).not.toHaveBeenCalled();
+    expect(mockMint).not.toHaveBeenCalled();
+  });
+
+  it('should persist WhatsApp, launch openText, and mark sent when the user picks WhatsApp', async () => {
+    mockOpenText.mockResolvedValue(true);
+    const tree = render();
+
+    let runDone!: Promise<unknown>;
+    await act(async () => {
+      runDone = previewButton(tree).props.onPress();
+      await flush();
+    });
+
+    await act(async () => {
+      mockTextPicker.props!.onSelect('whatsapp');
+      await runDone;
+    });
+
+    // The pick is remembered on the friend, then launched via the WhatsApp
+    // deep-link hand-off (never the desktop Messages composer).
+    expect(mockSetPreferredTextChannel).toHaveBeenCalledWith('p1', 'whatsapp');
+    expect(mockOpenText).toHaveBeenCalledTimes(1);
+    const [channel, phone, body] = mockOpenText.mock.calls[0];
+    expect(channel).toBe('whatsapp');
+    expect(phone).toBe('5551234567');
+    expect(typeof body).toBe('string');
+    expect(body.length).toBeGreaterThan(0);
+    expect(mockOpenDesktopText).not.toHaveBeenCalled();
+
+    // Minted at preview + flipped to sent on the successful launch.
+    expect(mockCreateInfoRequest).toHaveBeenCalledTimes(1);
+    expect(mockCreateInfoRequest.mock.calls[0][0].medium).toBe('text');
+    const mintedToken = mockCreateInfoRequest.mock.calls[0][0].token;
+    expect(mockMarkInfoRequestSent).toHaveBeenCalledWith(mintedToken);
+  });
+
+  it('should route a Messages pick through the desktop clipboard+open composer', async () => {
+    mockOpenDesktopText.mockResolvedValue(true);
+    const tree = render();
+
+    let runDone!: Promise<unknown>;
+    await act(async () => {
+      runDone = previewButton(tree).props.onPress();
+      await flush();
+    });
+
+    await act(async () => {
+      mockTextPicker.props!.onSelect('messages');
+      await runDone;
+    });
+
+    expect(mockSetPreferredTextChannel).toHaveBeenCalledWith('p1', 'messages');
+    // Desktop Messages keeps the clipboard+open composer, NOT openText/expo-sms.
+    expect(mockOpenDesktopText).toHaveBeenCalledTimes(1);
+    expect(mockOpenText).not.toHaveBeenCalled();
+    expect(mockSendSMS).not.toHaveBeenCalled();
+    const mintedToken = mockCreateInfoRequest.mock.calls[0][0].token;
+    expect(mockMarkInfoRequestSent).toHaveBeenCalledWith(mintedToken);
+  });
+
+  it('should skip (and never mint) when the chooser is cancelled', async () => {
+    const tree = render();
+
+    let runDone!: Promise<unknown>;
+    await act(async () => {
+      runDone = previewButton(tree).props.onPress();
+      await flush();
+    });
+
+    await act(async () => {
+      mockTextPicker.props!.onCancel();
+      await runDone;
+    });
+
+    expect(mockSetPreferredTextChannel).not.toHaveBeenCalled();
+    expect(mockOpenText).not.toHaveBeenCalled();
+    expect(mockOpenDesktopText).not.toHaveBeenCalled();
+    // No hand-off means no minted row and nothing flipped to sent.
+    expect(mockCreateInfoRequest).not.toHaveBeenCalled();
+    expect(mockMint).not.toHaveBeenCalled();
+    expect(mockMarkInfoRequestSent).not.toHaveBeenCalled();
+  });
+
+  it('should use native expo-sms when the user picks Messages on a device', async () => {
+    // Native (no desktop shell): a Messages pick keeps the unchanged expo-sms path.
+    Platform.OS = ORIGINAL_OS;
+    delete w.__DUNBAR_SQLJS_CLIENT__;
+    mockSmsAvailable.mockResolvedValue(true);
+    mockSendSMS.mockResolvedValue({ result: 'sent' });
+    const tree = render();
+
+    let runDone!: Promise<unknown>;
+    await act(async () => {
+      runDone = previewButton(tree).props.onPress();
+      await flush();
+    });
+
+    await act(async () => {
+      mockTextPicker.props!.onSelect('messages');
+      await runDone;
+    });
+
+    expect(mockSendSMS).toHaveBeenCalledTimes(1);
+    expect(mockOpenText).not.toHaveBeenCalled();
+    expect(mockOpenDesktopText).not.toHaveBeenCalled();
     expect(mockMarkInfoRequestSent).toHaveBeenCalledTimes(1);
   });
 });
