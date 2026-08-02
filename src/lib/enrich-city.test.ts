@@ -1,7 +1,50 @@
 /// <reference types="jest" />
-import { resolveEnrichCity } from './enrich-city';
+import { resolveEnrichCity, structuredAddressCity } from './enrich-city';
 
 describe('resolveEnrichCity', () => {
+  it('should lead with the dominant IN-VIEW friends city even when the center resolves to nothing', () => {
+    // The reported Vancouver bug: the viewport center sits over Burrard Inlet
+    // (water) so it reverse-geocodes to nothing and the sparse bounds grid named no
+    // municipality — but the rail already knows the 223 in-view friends are
+    // dominantly in Vancouver. That plurality city IS "this area", so it resolves.
+    const resolved = resolveEnrichCity({
+      inViewCity: 'Vancouver',
+      viewportCities: [],
+      largestCity: null,
+      focusedCity: null,
+      pinnedCity: null,
+    });
+
+    expect(resolved).toBe('Vancouver');
+  });
+
+  it('should prefer the dominant in-view friends city over the largest metro in view', () => {
+    // "Find friends in THIS area" targets where the visible friends actually
+    // cluster (Burnaby) rather than the biggest metro that happens to be in frame.
+    const resolved = resolveEnrichCity({
+      inViewCity: 'Burnaby',
+      viewportCities: ['Vancouver', 'Burnaby'],
+      largestCity: 'Vancouver',
+      focusedCity: 'Vancouver',
+    });
+
+    expect(resolved).toBe('Burnaby');
+  });
+
+  it('should resolve to the focused event structured city when the viewport named no municipality', () => {
+    // No friends in view and the center/pin reverse-geocoded to nothing, but the
+    // focused event's own structured address names the city ("Vancouver").
+    const resolved = resolveEnrichCity({
+      focusedEventCity: 'Vancouver',
+      viewportCities: [],
+      largestCity: null,
+      focusedCity: null,
+      pinnedCity: null,
+    });
+
+    expect(resolved).toBe('Vancouver');
+  });
+
   it('should target the LARGEST city when the viewport spans several municipalities', () => {
     const resolved = resolveEnrichCity({
       viewportCities: ['Whistler', 'Squamish', 'Vancouver'],
@@ -134,5 +177,57 @@ describe('resolveEnrichCity', () => {
     });
 
     expect(resolved).toBe('Vancouver');
+  });
+});
+
+describe('structuredAddressCity', () => {
+  it('should extract the city from a full venue+street+region+postal+country address', () => {
+    // The reported case: a Google-Calendar-style address. The venue ("Vogue
+    // Theatre") and street ("918 Granville St") are structurally skipped; the city
+    // is the component just before the "region + postal" one.
+    const city = structuredAddressCity('Vogue Theatre, 918 Granville St, Vancouver, BC V6Z 1L2, Canada');
+
+    expect(city).toBe('Vancouver');
+  });
+
+  it('should extract the city from a street+city+region-postal address', () => {
+    const city = structuredAddressCity('918 Granville St, Vancouver, BC V6Z 1L2, Canada');
+
+    expect(city).toBe('Vancouver');
+  });
+
+  it('should extract the city from a US ZIP address', () => {
+    const city = structuredAddressCity('1355 Market St, San Francisco, CA 94103, USA');
+
+    expect(city).toBe('San Francisco');
+  });
+
+  it('should NOT return the venue/street when there is no resolvable city component', () => {
+    // A bare venue, a bare street, and a venue+city WITHOUT a postal-code component
+    // all yield undefined — the parser never guesses, so a raw venue/street can
+    // never be sent to LinkedIn.
+    const bareVenue = structuredAddressCity('Vogue Theatre');
+    const bareStreet = structuredAddressCity('918 Granville St');
+    const venueThenCityNoPostal = structuredAddressCity('Vogue Theatre, Vancouver');
+
+    expect(bareVenue).toBeUndefined();
+    expect(bareStreet).toBeUndefined();
+    expect(venueThenCityNoPostal).toBeUndefined();
+  });
+
+  it('should skip a regional aggregate before the postal component rather than return it', () => {
+    // If the component before "region + postal" is a regional aggregate, walk back
+    // to the real city instead of surfacing the aggregate name.
+    const city = structuredAddressCity(
+      'Some Venue, Vancouver, Metro Vancouver Regional District, BC V6Z 1L2, Canada',
+    );
+
+    expect(city).toBe('Vancouver');
+  });
+
+  it('should return undefined for blank / null input', () => {
+    expect(structuredAddressCity('')).toBeUndefined();
+    expect(structuredAddressCity(null)).toBeUndefined();
+    expect(structuredAddressCity(undefined)).toBeUndefined();
   });
 });

@@ -1,6 +1,7 @@
 /// <reference types="jest" />
 import {
   broadAreaSearchTerm,
+  dominantHomeCity,
   friendsHere,
   knownHomeLocationCount,
   unresolvedHomePlaceTerms,
@@ -613,6 +614,68 @@ describe('broadAreaSearchTerm', () => {
     expect(broadAreaSearchTerm('   ')).toBe('');
     expect(broadAreaSearchTerm(null)).toBe('');
     expect(broadAreaSearchTerm(undefined)).toBe('');
+  });
+});
+
+describe('dominantHomeCity', () => {
+  it('should return the plurality city among the in-view friends', () => {
+    // Four in-view friends: three in Vancouver (via tag / address), one in Burnaby.
+    const people = [
+      person('a'),
+      person('b', '123 Main St, Vancouver, BC V6B 1A1, Canada'),
+      person('c'),
+      person('d', '9 Oak Ave, Burnaby, BC'),
+    ];
+    const locationTagsByPersonId = tagMap({ a: ['Vancouver'], c: ['Vancouver, BC'] });
+
+    const dominant = dominantHomeCity({ people, locationTagsByPersonId });
+
+    expect(dominant).toBe('Vancouver');
+  });
+
+  it('should never let a raw street/venue win — a digit-bearing home string is discarded', () => {
+    // A friend whose only home signal is a raw street with no city component must
+    // NOT contribute that street as a "city" — the digit filter drops it, so the
+    // plurality is the real city ("Vancouver"), never "918 Granville St".
+    const people = [
+      person('venue'),
+      person('street', '918 Granville St'),
+      person('city', '10 Cordova St, Vancouver, BC V6B 1E1'),
+    ];
+    const locationTagsByPersonId = tagMap({ venue: ['Vogue Theatre 918'] });
+
+    const dominant = dominantHomeCity({ people, locationTagsByPersonId });
+
+    expect(dominant).toBe('Vancouver');
+  });
+
+  it('should return undefined when there is no clear plurality (a tie)', () => {
+    const people = [person('a'), person('b')];
+    const locationTagsByPersonId = tagMap({ a: ['Vancouver'], b: ['Toronto'] });
+
+    const dominant = dominantHomeCity({ people, locationTagsByPersonId });
+
+    expect(dominant).toBeUndefined();
+  });
+
+  it('should return undefined when no friend names a city', () => {
+    const people = [person('a'), person('b', '   ')];
+    const locationTagsByPersonId = tagMap({});
+
+    const dominant = dominantHomeCity({ people, locationTagsByPersonId });
+
+    expect(dominant).toBeUndefined();
+  });
+
+  it('should count each friend once, preferring their tag city over their address', () => {
+    // The tag ("Vancouver") is the higher-signal home; the friend does NOT also
+    // vote for their mailing-address city ("Burnaby").
+    const people = [person('a', '9 Oak Ave, Burnaby, BC')];
+    const locationTagsByPersonId = tagMap({ a: ['Vancouver'] });
+
+    const dominant = dominantHomeCity({ people, locationTagsByPersonId });
+
+    expect(dominant).toBe('Vancouver');
   });
 });
 

@@ -283,6 +283,80 @@ export function broadAreaSearchTerm(name: string | null | undefined): string {
 }
 
 /**
+ * Regional/administrative AGGREGATES / electoral areas (mirrors
+ * `reverse-geocode.ts` and `enrich-city.ts`): never counted as a friend's home
+ * CITY, so the dominant-city tally can't surface a region/electoral name.
+ */
+const DOMINANT_AGGREGATE_NAME_RE =
+  /Regional District|Metropolitan|Metro .*District|County|Census|Regional Municipality|District Municipality|Electoral Area|Unincorporated|\bArea [A-Z]\b/i;
+
+/**
+ * The CITY a home string names, or `undefined` when it doesn't cleanly name one.
+ * Runs the string through {@link broadAreaSearchTerm} (so "123 Main St, Vancouver,
+ * BC" → "Vancouver" and "Vancouver, BC" → "Vancouver"), then rejects anything that
+ * still looks like a street/postal component (contains a digit) or a regional
+ * aggregate — so a raw street can NEVER become a vote. Pure.
+ */
+function homeCityName(raw: string | null | undefined): string | undefined {
+  const city = broadAreaSearchTerm(raw).trim();
+  if (!city) return undefined;
+  if (/\d/.test(city)) return undefined;
+  if (DOMINANT_AGGREGATE_NAME_RE.test(city)) return undefined;
+  return city;
+}
+
+/**
+ * The DOMINANT home city among a set of (typically IN-VIEW) friends — the unique
+ * plurality of their known home cities — for the desktop "find friends in THIS
+ * area on LinkedIn" CTA. It directly answers "this area": the rail already knows
+ * which friends' homes fall in the viewport, so the city most of them live in is
+ * the concrete region to enrich, and it holds up even when the viewport center
+ * reverse-geocodes to nothing (open water / an electoral tract).
+ *
+ * Each friend casts AT MOST ONE vote for the city named by their highest-signal
+ * home string — their first `source:'location'` tag that names a city, else their
+ * mailing address's city component (both via {@link homeCityName}, which discards
+ * streets/postal codes and regional aggregates, so a raw venue/street can never
+ * win). Votes are tallied by normalized key (so "Vancouver"/"vancouver" merge),
+ * keeping the first display form seen. Returns the unique most-voted city, or
+ * `undefined` when there are no city votes OR the top two are tied (no CLEAR
+ * plurality — let the viewport/pinned signals decide instead). Pure.
+ */
+export function dominantHomeCity(args: {
+  people: readonly FriendsHerePerson[];
+  locationTagsByPersonId: ReadonlyMap<string, readonly string[]>;
+}): string | undefined {
+  const counts = new Map<string, { display: string; count: number }>();
+  for (const person of args.people) {
+    const tagValues = args.locationTagsByPersonId.get(person.id) ?? [];
+    let city: string | undefined;
+    for (const value of tagValues) {
+      city = homeCityName(value);
+      if (city) break;
+    }
+    if (!city) city = homeCityName(person.mailingAddress);
+    if (!city) continue;
+    const key = normalizePlaceKey(city);
+    if (!key) continue;
+    const entry = counts.get(key);
+    if (entry) entry.count += 1;
+    else counts.set(key, { display: city, count: 1 });
+  }
+
+  let best: { display: string; count: number } | undefined;
+  let tied = false;
+  for (const entry of counts.values()) {
+    if (!best || entry.count > best.count) {
+      best = entry;
+      tied = false;
+    } else if (entry.count === best.count) {
+      tied = true;
+    }
+  }
+  return best && !tied ? best.display : undefined;
+}
+
+/**
  * How many people have ANY known home-location signal — a non-blank
  * `source:'location'` tag OR a non-blank mailing address. Drives the rail's
  * honest partial-state copy ("Home location known for N friends …") so the user

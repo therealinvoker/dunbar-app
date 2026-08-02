@@ -55,7 +55,7 @@ import { showUndoToast } from '@/hooks/use-undo-toast';
 import { useCircleColors, useColors, useIsDark, useThemedStyles } from '@/hooks/use-theme';
 import { INNER_CIRCLE_KEY, withAlpha } from '@/lib/circles';
 import { desktopRailInset, isDesktopShell } from '@/lib/desktop-shell';
-import { resolveEnrichCity } from '@/lib/enrich-city';
+import { resolveEnrichCity, structuredAddressCity } from '@/lib/enrich-city';
 import { geocodeQuery, requestGeocode } from '@/lib/geocode-places';
 import { linkedinAuthOpen, linkedinGeoSearch } from '@/lib/linkedin-geo-bridge';
 import {
@@ -601,29 +601,14 @@ export default function Where() {
   // enriches the BIGGEST metro (Vancouver) rather than whichever town sits under
   // the center (Whistler). `undefined` until it resolves / when nothing is in view.
   const largestViewportCity = useLargestCity(viewportCities, desktop);
-  // A representative real municipality to actually SEARCH on LinkedIn. Decoupled
-  // from the neutral DISPLAY label so the enrichment CTA still targets a concrete
-  // city in a multi-city view (a LinkedIn geo search needs one region). The pure
-  // `resolveEnrichCity` helper encodes the precedence: multi-city → the LARGEST
-  // metro; a single in-view city (already the parent municipality of a zoomed-in
-  // neighborhood) → that city; nothing resolved from the bounds → the
-  // reverse-geocoded center city, then — as a LAST resort — the focused event's
-  // enclosing town (`pinnedPlace.city`), so an electoral-area viewport that named
-  // no city still targets the town the event sits in ("Whistler"). EVERY input is
-  // a reverse-geocoded municipality — never the selected event's venue/street
-  // ("8999B Trudy's Landing") or the raw search term, since LinkedIn's geo resolver
-  // rejects anything that isn't a real place. `undefined` only when NOTHING resolves
-  // to a municipality anywhere, so the CTA prompts the user to pan/zoom to a city.
-  const enrichCityName = useMemo<string | undefined>(
-    () =>
-      resolveEnrichCity({
-        viewportCities,
-        largestCity: largestViewportCity,
-        focusedCity: focusedPlace.city,
-        pinnedCity: pinnedPlace.city,
-      }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- viewportCities identity varies; viewportCitiesKey captures its content
-    [largestViewportCity, focusedPlace.city, pinnedPlace.city, viewportCitiesKey],
+  // The CITY parsed from the focused event's STRUCTURED address (e.g. "Vancouver"
+  // out of "Vogue Theatre, 918 Granville St, Vancouver, BC V6Z 1L2, Canada"). The
+  // parser returns ONLY a real city component — the venue/street line is discarded
+  // — so this is never the raw location string. A fallback the enrich resolver uses
+  // when the viewport named no municipality but the event's own address does.
+  const focusedEventCity = useMemo<string | undefined>(
+    () => structuredAddressCity(focused?.location),
+    [focused?.location],
   );
   // The header city LINE: "In this area" when the viewport spans more than one
   // municipality, the single city name when exactly one is in view, else the
@@ -647,11 +632,46 @@ export default function Where() {
     return names;
     // eslint-disable-next-line react-hooks/exhaustive-deps -- viewportCities identity varies; viewportCitiesKey captures its content
   }, [viewportCitiesKey, focusedPlace.city, searchMarker]);
-  const { people: friendsHereList, knownHomeCount, guessedIds } = useFriendsHere(
-    matchNames,
-    focusedCoord,
-    viewport?.bounds ?? null,
-    desktop,
+  const {
+    people: friendsHereList,
+    knownHomeCount,
+    guessedIds,
+    dominantCity: inViewDominantCity,
+  } = useFriendsHere(matchNames, focusedCoord, viewport?.bounds ?? null, desktop);
+  // A representative real municipality to actually SEARCH on LinkedIn. Decoupled
+  // from the neutral DISPLAY label so the enrichment CTA still targets a concrete
+  // city in a multi-city view (a LinkedIn geo search needs one region). The pure
+  // `resolveEnrichCity` helper encodes the precedence: the DOMINANT city of the
+  // friends currently IN VIEW (`inViewDominantCity`) leads — it directly names
+  // "this area" and recovers a city even when the viewport center resolves to
+  // nothing (open water / an electoral tract, the reported Vancouver case); then
+  // multi-city → the LARGEST metro; a single in-view city (already the parent
+  // municipality of a zoomed-in neighborhood) → that city; nothing resolved from
+  // the bounds → the focused event's STRUCTURED-address city, then the
+  // reverse-geocoded center city, then — as a LAST resort — the focused event's
+  // enclosing town (`pinnedPlace.city`). EVERY input is a real city NAME — never
+  // the selected event's venue/street ("8999B Trudy's Landing") or the raw search
+  // term, since LinkedIn's geo resolver rejects anything that isn't a real place.
+  // `undefined` only when NOTHING resolves anywhere, so the CTA prompts the user.
+  const enrichCityName = useMemo<string | undefined>(
+    () =>
+      resolveEnrichCity({
+        inViewCity: inViewDominantCity,
+        focusedEventCity,
+        viewportCities,
+        largestCity: largestViewportCity,
+        focusedCity: focusedPlace.city,
+        pinnedCity: pinnedPlace.city,
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- viewportCities identity varies; viewportCitiesKey captures its content
+    [
+      inViewDominantCity,
+      focusedEventCity,
+      largestViewportCity,
+      focusedPlace.city,
+      pinnedPlace.city,
+      viewportCitiesKey,
+    ],
   );
   // Display the roster A–Z by first name (the leading token of the display
   // name), tie-broken by full name. Ordering is purely cosmetic — the counts
@@ -711,10 +731,28 @@ export default function Where() {
   const enrichWithLinkedin = useCallback(async (): Promise<void> => {
     if (enriching) return;
     // Search a concrete representative CITY ("Whistler"). Uses `enrichCityName`
-    // (largest in-view metro, else parent municipality, else a fallback term)
-    // rather than the DISPLAY label, so a multi-city viewport whose CTA reads the
-    // neutral "…this area" still targets a real region on LinkedIn.
+    // (dominant in-view friends' city, else largest in-view metro, else parent
+    // municipality, else the focused event's structured city / pinned town) rather
+    // than the DISPLAY label, so a multi-city viewport whose CTA reads the neutral
+    // "…this area" still targets a real region on LinkedIn.
     const term = (enrichCityName ?? '').trim();
+    // TEMP diagnostic (surfaces in the desktop `[appview]` logs): show every signal
+    // the resolver saw and what it chose, so a viewport that fails to resolve a city
+    // (e.g. a Vancouver waterfront center) is debuggable. Non-PII — viewport coords
+    // are already sent to the basemap/geocoder; friend data is a COUNT + city name.
+    if (Platform.OS === 'web') {
+      console.log(
+        `[linkedin-geo] resolve: center=${
+          viewport?.center ? `${viewport.center.lat.toFixed(4)},${viewport.center.lng.toFixed(4)}` : 'none'
+        } bounds=${
+          viewport?.bounds
+            ? `${viewport.bounds.west.toFixed(3)},${viewport.bounds.south.toFixed(3)},${viewport.bounds.east.toFixed(3)},${viewport.bounds.north.toFixed(3)}`
+            : 'none'
+        } inViewFriends=${friendsHereList.length} dominantCity=${inViewDominantCity ?? 'none'} pin=${
+          focusedCoord ? `${focusedCoord.lat.toFixed(4)},${focusedCoord.lng.toFixed(4)}` : 'none'
+        } pinnedCity=${pinnedPlace.city ?? 'none'} focusedEventCity=${focusedEventCity ?? 'none'} viewportCities=[${viewportCities.join('|')}] largest=${largestViewportCity ?? 'none'} centerCity=${focusedPlace.city ?? 'none'} → resolved=${term || 'NONE (pill)'}`,
+      );
+    }
     if (!term) {
       // Never silently no-op: without a resolved city there's nothing to search,
       // so tell the user how to get one instead of leaving the tap dead. This is
@@ -761,7 +799,20 @@ export default function Where() {
     } finally {
       setEnriching(false);
     }
-  }, [enriching, enrichCityName]);
+    // The extra deps are read only by the TEMP `[linkedin-geo]` diagnostic above.
+  }, [
+    enriching,
+    enrichCityName,
+    viewport,
+    friendsHereList,
+    inViewDominantCity,
+    focusedCoord,
+    pinnedPlace.city,
+    focusedEventCity,
+    viewportCities,
+    largestViewportCity,
+    focusedPlace.city,
+  ]);
 
   const displayMarkers = useMemo(
     () =>

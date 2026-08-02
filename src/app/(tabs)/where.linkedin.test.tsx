@@ -66,8 +66,18 @@ jest.mock('@/hooks/use-focused-city', () => ({
 jest.mock('@/lib/viewport-cities', () => ({
   viewportCityLabel: () => mockViewportCities[0],
 }));
+// The in-view friends + their DOMINANT city are driven per test: `mockDominantCity`
+// is the plurality home city of the friends currently in view (the strongest enrich
+// signal), and `mockFriendsHerePeople` backs the roster / the "N in view" count.
+let mockDominantCity: string | undefined;
+let mockFriendsHerePeople: { id: string; name: string; initials: string }[] = [];
 jest.mock('@/hooks/use-friends-here', () => ({
-  useFriendsHere: () => ({ people: [], knownHomeCount: 5, guessedIds: new Set<string>() }),
+  useFriendsHere: () => ({
+    people: mockFriendsHerePeople,
+    knownHomeCount: 5,
+    guessedIds: new Set<string>(),
+    dominantCity: mockDominantCity,
+  }),
 }));
 
 // Where data + platform glue stubs (mirrors where.test.tsx).
@@ -247,6 +257,8 @@ describe('Where ▸ LinkedIn "Find friends in this area" CTA', () => {
     mockCityResolver = null;
     mockPlaceCoords = [];
     mockViewport = null;
+    mockDominantCity = undefined;
+    mockFriendsHerePeople = [];
     mockLinkedinAuthOpen.mockClear();
     mockLinkedinGeoSearch.mockClear();
     mockShowErrorToast.mockClear();
@@ -304,6 +316,58 @@ describe('Where ▸ LinkedIn "Find friends in this area" CTA', () => {
 
     // …but the geo search still targets the biggest metro, not Whistler.
     expect(mockLinkedinGeoSearch.mock.calls).toEqual([['Vancouver']]);
+  });
+
+  it('should resolve to the DOMINANT in-view friends city when the viewport center resolves to nothing', async () => {
+    // The reported Vancouver bug: the map is centered over Burrard Inlet (water),
+    // so the center reverse-geocodes to NOTHING and the bounds grid named no
+    // municipality — but the rail already knows the in-view friends are dominantly
+    // in Vancouver. That plurality city is what the CTA searches.
+    mockMeetups = [makeMeetup({ location: 'Some Waterfront Venue' })];
+    mockViewportCities = [];
+    mockLargestCity = undefined;
+    mockFocusedCity = null; // center over water → no city
+    mockDominantCity = 'Vancouver'; // 223 in-view friends, dominantly Vancouver
+    mockFriendsHerePeople = [{ id: 'p1', name: 'Alice Example', initials: 'AE' }];
+
+    const tree = render();
+    const cta = linkedinCta(tree);
+
+    expect(cta).toBeDefined();
+
+    await act(async () => {
+      cta?.props.onPress();
+    });
+    await flush();
+
+    expect(mockLinkedinGeoSearch.mock.calls).toEqual([['Vancouver']]);
+    expect(mockShowInfoPill).not.toHaveBeenCalled();
+    expect(mockShowErrorToast).not.toHaveBeenCalled();
+  });
+
+  it('should resolve to the focused event\u2019s STRUCTURED-address city when nothing else resolves', async () => {
+    // No in-view friends and the center/pin reverse-geocode to nothing, but the
+    // focused event's own address names the city. The parser extracts "Vancouver"
+    // from the address and skips the venue/street lines — never sending them.
+    mockMeetups = [
+      makeMeetup({ location: 'Vogue Theatre, 918 Granville St, Vancouver, BC V6Z 1L2, Canada' }),
+    ];
+    mockViewportCities = [];
+    mockLargestCity = undefined;
+    mockFocusedCity = null;
+    mockDominantCity = undefined; // no friends in view
+
+    const tree = render();
+    const cta = linkedinCta(tree);
+
+    await act(async () => {
+      cta?.props.onPress();
+    });
+    await flush();
+
+    // Only the CITY component is searched — never the "Vogue Theatre"/street line.
+    expect(mockLinkedinGeoSearch.mock.calls).toEqual([['Vancouver']]);
+    expect(mockShowErrorToast).not.toHaveBeenCalled();
   });
 
   it('should NOT send the selected event venue/address to LinkedIn — it prompts instead', async () => {

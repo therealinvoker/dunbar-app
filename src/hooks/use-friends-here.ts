@@ -29,6 +29,7 @@ import type { PlaceCoordRow } from '@/data/schema';
 import { getVersion, subscribe } from '@/data/store';
 import type { Person } from '@/data/types';
 import {
+  dominantHomeCity,
   friendsHere,
   knownHomeLocationCount,
   unresolvedHomePlaceTerms,
@@ -51,9 +52,22 @@ export type FriendsHere = {
    * (mailing address or a manual/LinkedIn location tag) is never in this set.
    */
   guessedIds: ReadonlySet<string>;
+  /**
+   * The dominant home CITY among the in-view friends (the unique plurality of their
+   * home cities), or undefined when there's no clear one. This is the strongest
+   * signal for the "find friends in THIS area on LinkedIn" CTA — it names the city
+   * the visible friends actually live in even when the viewport center resolves to
+   * no municipality. Never a street/venue (see `dominantHomeCity`).
+   */
+  dominantCity?: string;
 };
 
-const EMPTY: FriendsHere = { people: [], knownHomeCount: 0, guessedIds: NO_GUESSED_IDS };
+const EMPTY: FriendsHere = {
+  people: [],
+  knownHomeCount: 0,
+  guessedIds: NO_GUESSED_IDS,
+  dominantCity: undefined,
+};
 
 type LocationTag = { personId: string; value: string; source: string | null };
 const NO_PEOPLE: Person[] = [];
@@ -183,17 +197,21 @@ export function useFriendsHere(
       typeof coordLat === 'number' && typeof coordLng === 'number'
         ? { lat: coordLat, lng: coordLng }
         : null;
+    const inViewPeople = friendsHere({
+      focusedNames,
+      people,
+      locationTagsByPersonId,
+      focusedCoord: coord,
+      bounds,
+      homeCoordsByKey,
+    });
     return {
-      people: friendsHere({
-        focusedNames,
-        people,
-        locationTagsByPersonId,
-        focusedCoord: coord,
-        bounds,
-        homeCoordsByKey,
-      }),
+      people: inViewPeople,
       knownHomeCount: knownHomeLocationCount({ people, locationTagsByPersonId }),
       guessedIds,
+      // Derive the dominant city from the IN-VIEW friends only (what the rail shows
+      // as "in view"), so the LinkedIn CTA targets exactly where they cluster.
+      dominantCity: dominantHomeCity({ people: inViewPeople, locationTagsByPersonId }),
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- focusedNames/bounds identity varies; namesKey+boundsKey capture their content
   }, [enabled, namesKey, boundsKey, coordLat, coordLng, people, locationTagsByPersonId, homeCoordsByKey, guessedIds]);
