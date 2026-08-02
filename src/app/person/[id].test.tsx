@@ -3,6 +3,7 @@ import { AccessibilityInfo, Modal, Platform, StyleSheet } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
+import { AssistantSparkle } from '@/components/AssistantSparkle';
 import { Button } from '@/components/Button';
 import { CirclePicker } from '@/components/CirclePicker';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
@@ -1518,6 +1519,18 @@ describe('PersonDetail · Request updated information (missing-field seeding)', 
   beforeEach(() => {
     mockStartAssistant.mockClear();
     mockPersonValue = mockPerson; // phone present; email / mailing_address / birthday all missing
+  });
+
+  it('should render the Assistant sparkle glyph beside the "Request updated information" label', () => {
+    const tree = render();
+
+    const button = requestButton(tree);
+    const sparkles = button.findAllByType(AssistantSparkle);
+    const showsLabel = hasText(tree, 'Request updated information');
+
+    // The AI sparkle (same mark as the desktop Assistant nav) sits inside the CTA, beside its label.
+    expect(sparkles).toHaveLength(1);
+    expect(showsLabel).toBe(true);
   });
 
   it('should seed presetFields with exactly the missing fields (phone excluded) + offerTextBack', () => {

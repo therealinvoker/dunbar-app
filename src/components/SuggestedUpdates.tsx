@@ -154,8 +154,10 @@ const makeStyles = (c: Palette) =>
   StyleSheet.create({
     card: {
       gap: Spacing.md,
+      // Amber "attention" border (the app-wide amber focus-ring hue) so the
+      // Suggested-updates card draws the eye. Width/radius unchanged.
       borderWidth: 1,
-      borderColor: c.accentSoft,
+      borderColor: c.amber,
     },
     heading: {
       color: c.accent,

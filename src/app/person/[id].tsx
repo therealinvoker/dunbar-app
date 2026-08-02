@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import Animated from 'react-native-reanimated';
 
+import { AssistantSparkle } from '@/components/AssistantSparkle';
 import { Avatar, normalizePhotoUri } from '@/components/Avatar';
 import { BrandLogo } from '@/components/BrandLogo';
 import { Button } from '@/components/Button';
@@ -911,7 +912,12 @@ export default function PersonDetail() {
         accessibilityRole="button"
         accessibilityLabel={`Request updated information from ${displayName(person.name)}`}
         style={styles.requestInfoBtn}>
-        <Body style={styles.requestInfoText}>Request updated information</Body>
+        <View style={styles.requestInfoInner}>
+          {/* The Assistant sparkle (same mark as the desktop left-rail Assistant
+              nav) flags this as the AI-assisted request flow. */}
+          <AssistantSparkle size={15} color={c.accent} />
+          <Body style={styles.requestInfoText}>Request updated information</Body>
+        </View>
       </Pressable>
 
       {/* Reach-out cluster sits ABOVE the conversation so the primary actions
@@ -1231,9 +1237,12 @@ const makeStyles = (c: Palette) =>
     borderBottomColor: c.borderStrong,
   },
   // Keep the tappable badge sized to its content so it stays a small chip (not a
-  // full-width button); the Animated wrapper carries the first-run wiggle.
+  // full-width button); the Animated wrapper carries the first-run wiggle. The
+  // bottom margin separates the badge from the next section (e.g. the Suggested
+  // updates card) so it doesn't sit cramped against it.
   circleBadge: {
     alignSelf: 'flex-start',
+    marginBottom: Spacing.md,
   },
   contactCard: {
     marginTop: Spacing.xl,
@@ -1264,6 +1273,12 @@ const makeStyles = (c: Palette) =>
     borderWidth: 1,
     borderColor: c.accentSoft,
     backgroundColor: c.accentWash,
+  },
+  // Row so the Assistant sparkle sits inline, just left of the CTA label.
+  requestInfoInner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.xs,
   },
   requestInfoText: {
     fontSize: 14,

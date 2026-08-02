@@ -1,7 +1,10 @@
 /// <reference types="jest" />
+import { StyleSheet } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
+import { Card } from '@/components/Card';
+import { BrightColors } from '@/constants/theme';
 import type { Person } from '@/data/types';
 import {
   addInfoSuggestions,
@@ -118,6 +121,20 @@ describe('SuggestedUpdates', () => {
     expect(json).toContain('old@doe.com');
     expect(json).toContain('new@doe.com');
     expect(json).toContain('my new email is new@doe.com');
+  });
+
+  it('should draw the card with the amber attention border (theme token, not a hardcoded hex)', () => {
+    act(() => {
+      addInfoSuggestions([suggestion()]);
+    });
+    const tree = render();
+
+    const card = tree.root.findByType(Card);
+    const style = StyleSheet.flatten(card.props.style);
+
+    // Amber "attention" border via the theme token; width unchanged at 1.
+    expect(style.borderColor).toBe(BrightColors.amber);
+    expect(style.borderWidth).toBe(1);
   });
 
   it('should apply the field through the repository seam on Accept and clear the suggestion', async () => {

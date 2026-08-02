@@ -23,6 +23,10 @@ export const LightColors = {
   sageInk: '#566239',
   danger: '#C0392B',
   dangerWash: '#F6DEDA',
+  // Warm amber "attention" accent — the solid form of the app-wide amber focus
+  // ring (`--focus-ring` in global.css). Used for attention/warning borders (e.g.
+  // the Suggested-updates card) so they read consistently with the focus outline.
+  amber: '#D98324',
   // Faint backdrop watermark (bullseye + wordmark) — very light grey on light.
   watermark: '#EFEAE0',
   border: 'rgba(42,37,33,0.07)',
@@ -46,6 +50,8 @@ export const DarkColors = {
   sageInk: '#D4E1BD',
   danger: '#E8705F',
   dangerWash: '#3A2320',
+  // Lightened amber for dark surfaces (see LightColors.amber).
+  amber: '#E8A24D',
   // Faint backdrop watermark — dark grey on the near-black background.
   watermark: '#26251F',
   border: 'rgba(255,255,255,0.1)',
@@ -77,6 +83,9 @@ export const BrightColors = {
   sageInk: '#2E6E3D',
   danger: '#E23B3B',
   dangerWash: '#FBE0E0',
+  // Warm amber "attention" accent (see LightColors.amber) — kept identical so the
+  // attention border reads the same amber across the Bright/white theme.
+  amber: '#D98324',
   // Faint backdrop watermark — very light grey on the white background.
   watermark: '#F4F4F4',
   border: 'rgba(20,22,26,0.08)',
@@ -106,6 +115,8 @@ export const BrightDarkColors = {
   sageInk: '#BFE4C7',
   danger: '#F0685A',
   dangerWash: '#2A1B1A',
+  // Lightened amber for dark surfaces (see LightColors.amber).
+  amber: '#E8A24D',
   // Faint backdrop watermark — dark grey on the near-black background.
   watermark: '#191D24',
   border: 'rgba(255,255,255,0.1)',
