@@ -138,14 +138,18 @@ function render(): TestRenderer.ReactTestRenderer {
   return tree;
 }
 
-// The "Preview" button starts the send run; it has no accessibility label, so
-// locate the pressable that renders the "Preview" text.
-const previewButton = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
+// The "Send" button starts the send run; it has no accessibility label, so
+// locate the pressable that renders the "Send" text.
+const sendButton = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
   tree.root.findAll(
     (n) =>
       typeof n.props.onPress === 'function' &&
-      n.findAll((c) => c.children.includes('Preview')).length > 0,
+      n.findAll((c) => c.children.includes('Send')).length > 0,
   )[0];
+
+// The editable preview is a multiline TextInput labelled "Message preview".
+const messagePreview = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
+  tree.root.find((n) => n.props.accessibilityLabel === 'Message preview');
 
 // True when the rendered tree contains a text node including `substr` — used to
 // assert the "Message copied — paste it into Messages to send." done-screen hint,
@@ -181,7 +185,7 @@ describe('RequestInfo mint-on-preview', () => {
     const tree = render();
 
     await act(async () => {
-      await previewButton(tree).props.onPress();
+      await sendButton(tree).props.onPress();
     });
 
     expect(mockSendSMS).toHaveBeenCalledTimes(1);
@@ -199,7 +203,7 @@ describe('RequestInfo mint-on-preview', () => {
     const tree = render();
 
     await act(async () => {
-      await previewButton(tree).props.onPress();
+      await sendButton(tree).props.onPress();
     });
 
     expect(mockCreateInfoRequest).toHaveBeenCalledTimes(1);
@@ -212,7 +216,7 @@ describe('RequestInfo mint-on-preview', () => {
     const tree = render();
 
     await act(async () => {
-      await previewButton(tree).props.onPress();
+      await sendButton(tree).props.onPress();
     });
 
     expect(mockSendSMS).toHaveBeenCalledTimes(1);
@@ -232,7 +236,7 @@ describe('RequestInfo mint-on-preview', () => {
     const tree = render();
 
     await act(async () => {
-      await previewButton(tree).props.onPress();
+      await sendButton(tree).props.onPress();
     });
 
     expect(mockCreateInfoRequest).toHaveBeenCalledTimes(1);
@@ -249,7 +253,7 @@ describe('RequestInfo mint-on-preview', () => {
     const tree = render();
 
     await act(async () => {
-      await previewButton(tree).props.onPress();
+      await sendButton(tree).props.onPress();
     });
 
     expect(mockSendSMS).not.toHaveBeenCalled();
@@ -268,12 +272,12 @@ describe('RequestInfo preview gating (single contact)', () => {
     birthday: { month: 4, day: 12, year: 1990 },
   };
 
-  it('should keep the preview button enabled when all requested info is present', () => {
+  it('should keep the Send button enabled when all requested info is present', () => {
     mockPeople = [fullyKnownPerson];
 
     const tree = render();
 
-    const button = previewButton(tree);
+    const button = sendButton(tree);
     expect(button.props.disabled).toBe(false);
   });
 
@@ -283,7 +287,7 @@ describe('RequestInfo preview gating (single contact)', () => {
     const tree = render();
 
     await act(async () => {
-      await previewButton(tree).props.onPress();
+      await sendButton(tree).props.onPress();
     });
 
     expect(mockSendSMS).toHaveBeenCalledTimes(1);
@@ -313,7 +317,7 @@ describe('RequestInfo desktop text hand-off (Messages via clipboard + sms:)', ()
     const tree = render();
 
     await act(async () => {
-      await previewButton(tree).props.onPress();
+      await sendButton(tree).props.onPress();
     });
 
     // Routed through the desktop composer, NOT expo-sms.
@@ -337,7 +341,7 @@ describe('RequestInfo desktop text hand-off (Messages via clipboard + sms:)', ()
     const tree = render();
 
     await act(async () => {
-      await previewButton(tree).props.onPress();
+      await sendButton(tree).props.onPress();
     });
 
     expect(mockOpenDesktopText).toHaveBeenCalledTimes(1);
@@ -352,7 +356,7 @@ describe('RequestInfo desktop text hand-off (Messages via clipboard + sms:)', ()
     const tree = render();
 
     await act(async () => {
-      await previewButton(tree).props.onPress();
+      await sendButton(tree).props.onPress();
     });
 
     expect(mockOpenDesktopText).not.toHaveBeenCalled();
@@ -370,7 +374,7 @@ describe('RequestInfo desktop text hand-off (Messages via clipboard + sms:)', ()
     const tree = render();
 
     await act(async () => {
-      await previewButton(tree).props.onPress();
+      await sendButton(tree).props.onPress();
     });
 
     expect(mockOpenDesktopText).toHaveBeenCalledTimes(1);
@@ -399,7 +403,7 @@ describe('RequestInfo desktop Messages background send (AppleScript, no paste)',
     const tree = render();
 
     await act(async () => {
-      await previewButton(tree).props.onPress();
+      await sendButton(tree).props.onPress();
     });
 
     // Sent in the background — never the clipboard+open fallback, never expo-sms.
@@ -426,7 +430,7 @@ describe('RequestInfo desktop Messages background send (AppleScript, no paste)',
     const tree = render();
 
     await act(async () => {
-      await previewButton(tree).props.onPress();
+      await sendButton(tree).props.onPress();
     });
 
     // Attempted the background send, then fell back to the clipboard+open composer.
@@ -449,7 +453,7 @@ describe('RequestInfo desktop Messages background send (AppleScript, no paste)',
     const tree = render();
 
     await act(async () => {
-      await previewButton(tree).props.onPress();
+      await sendButton(tree).props.onPress();
     });
 
     expect(mockSendDesktopMessage).toHaveBeenCalledTimes(1);
@@ -488,7 +492,7 @@ describe('RequestInfo text-channel chooser (single contact, no remembered channe
 
     // The run parks on the chooser promise, so DON'T await onPress to completion.
     await act(async () => {
-      void previewButton(tree).props.onPress();
+      void sendButton(tree).props.onPress();
       await flush();
     });
 
@@ -506,7 +510,7 @@ describe('RequestInfo text-channel chooser (single contact, no remembered channe
 
     let runDone!: Promise<unknown>;
     await act(async () => {
-      runDone = previewButton(tree).props.onPress();
+      runDone = sendButton(tree).props.onPress();
       await flush();
     });
 
@@ -539,7 +543,7 @@ describe('RequestInfo text-channel chooser (single contact, no remembered channe
 
     let runDone!: Promise<unknown>;
     await act(async () => {
-      runDone = previewButton(tree).props.onPress();
+      runDone = sendButton(tree).props.onPress();
       await flush();
     });
 
@@ -562,7 +566,7 @@ describe('RequestInfo text-channel chooser (single contact, no remembered channe
 
     let runDone!: Promise<unknown>;
     await act(async () => {
-      runDone = previewButton(tree).props.onPress();
+      runDone = sendButton(tree).props.onPress();
       await flush();
     });
 
@@ -590,7 +594,7 @@ describe('RequestInfo text-channel chooser (single contact, no remembered channe
 
     let runDone!: Promise<unknown>;
     await act(async () => {
-      runDone = previewButton(tree).props.onPress();
+      runDone = sendButton(tree).props.onPress();
       await flush();
     });
 
@@ -603,5 +607,95 @@ describe('RequestInfo text-channel chooser (single contact, no remembered channe
     expect(mockOpenText).not.toHaveBeenCalled();
     expect(mockOpenDesktopText).not.toHaveBeenCalled();
     expect(mockMarkInfoRequestSent).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('RequestInfo editable preview (single contact)', () => {
+  it('should render the composed message as an editable, multiline preview', () => {
+    const tree = render();
+
+    const preview = messagePreview(tree);
+
+    expect(typeof preview.props.value).toBe('string');
+    expect(preview.props.value).toContain('DUNBAR ASSISTANT:');
+    // Personalized with the friend's first name and carrying the private link.
+    expect(preview.props.value).toContain('Hi Jane,');
+    expect(preview.props.value).toContain('/friend-update/');
+    expect(preview.props.multiline).toBe(true);
+  });
+
+  it('should send exactly the edited preview text (native SMS)', async () => {
+    mockSendSMS.mockResolvedValue({ result: 'sent' });
+    const tree = render();
+
+    act(() => {
+      messagePreview(tree).props.onChangeText('Custom edited message with a link');
+    });
+
+    await act(async () => {
+      await sendButton(tree).props.onPress();
+    });
+
+    const [recipients, body] = mockSendSMS.mock.calls[0];
+
+    expect(recipients).toEqual(['5551234567']);
+    expect(body).toBe('Custom edited message with a link');
+  });
+
+  it('should disable Send when the preview is emptied', () => {
+    const tree = render();
+
+    act(() => {
+      messagePreview(tree).props.onChangeText('   ');
+    });
+
+    expect(sendButton(tree).props.disabled).toBe(true);
+  });
+});
+
+describe('RequestInfo Send label + edited desktop fallback', () => {
+  // Mark the runtime as the Electron desktop shell so `isDesktopShell()` is true.
+  type ShellGlobal = { __DUNBAR_SQLJS_CLIENT__?: unknown };
+  const w = window as unknown as ShellGlobal;
+  const ORIGINAL_OS = Platform.OS;
+
+  beforeEach(() => {
+    Platform.OS = 'web';
+    w.__DUNBAR_SQLJS_CLIENT__ = {};
+  });
+  afterEach(() => {
+    Platform.OS = ORIGINAL_OS;
+    delete w.__DUNBAR_SQLJS_CLIENT__;
+  });
+
+  it('should label the primary CTA "Send"', () => {
+    const tree = render();
+
+    const btn = sendButton(tree);
+
+    expect(btn).toBeDefined();
+    expect(btn.findAll((n) => n.children.includes('Send')).length).toBeGreaterThan(0);
+  });
+
+  it('should fall back to the desktop prefill (clipboard+open) with the EDITED body when the background send is denied', async () => {
+    mockSendDesktopMessage.mockResolvedValue({ ok: false, code: 'denied' });
+    mockOpenDesktopText.mockResolvedValue(true);
+    const tree = render();
+
+    act(() => {
+      messagePreview(tree).props.onChangeText('Edited desktop body');
+    });
+
+    await act(async () => {
+      await sendButton(tree).props.onPress();
+    });
+
+    // The true background send is attempted first with the edited body...
+    expect(mockSendDesktopMessage).toHaveBeenCalledTimes(1);
+    expect(mockSendDesktopMessage.mock.calls[0][1]).toBe('Edited desktop body');
+    // ...then, on denial, it falls back to the working desktop prefill
+    // (clipboard + open Messages) with the SAME edited body.
+    expect(mockOpenDesktopText).toHaveBeenCalledTimes(1);
+    expect(mockOpenDesktopText.mock.calls[0][1]).toBe('Edited desktop body');
   });
 });

@@ -176,20 +176,29 @@ describe('buildInfoRequestMessage', () => {
     expect(message).toContain('https://thedunbar.app/friend-update/tok');
   });
 
-  it('should use the full name only in the opening and the first name everywhere after', () => {
+  it('should open with the DUNBAR ASSISTANT banner', () => {
+    const message = buildInfoRequestMessage({
+      userName: 'Ryan',
+      fields,
+      link: 'https://thedunbar.app/friend-update/tok',
+    });
+
+    expect(message.startsWith('DUNBAR ASSISTANT:\n\n')).toBe(true);
+  });
+
+  it('should use the full name only in the greeting and the first name everywhere after', () => {
     const message = buildInfoRequestMessage({
       userName: 'Ryan Holmes',
       fields,
       link: 'https://thedunbar.app/friend-update/tok',
     });
-    const splitIdx = message.indexOf('\n\n');
-    const opening = message.slice(0, splitIdx);
-    const afterOpening = message.slice(splitIdx);
+    const surnameMentions = message.split('Holmes').length - 1;
 
-    expect(opening).toContain("this is Ryan Holmes's assistant Dunbar");
+    expect(message).toContain("this is Ryan Holmes's assistant Dunbar");
     expect(message).toContain('Ryan asked me to reach out');
-    expect(message).toContain('Thank you, on behalf of Ryan.');
-    expect(afterOpening).not.toContain('Holmes');
+    expect(message).toContain('Thank you, on behalf of Ryan');
+    // The surname appears exactly once — in the possessive greeting only.
+    expect(surnameMentions).toBe(1);
   });
 
   it('should treat a single-word name as both full and first with no regression', () => {
@@ -201,7 +210,7 @@ describe('buildInfoRequestMessage', () => {
 
     expect(message).toContain("this is Ryan's assistant Dunbar");
     expect(message).toContain('Ryan asked me to reach out');
-    expect(message).toContain('Thank you, on behalf of Ryan.');
+    expect(message).toContain('Thank you, on behalf of Ryan');
   });
 
   it('should keep the {firstname} token for per-friend personalization', () => {
@@ -214,68 +223,50 @@ describe('buildInfoRequestMessage', () => {
     expect(message).toContain('{firstname}');
   });
 
-  it('should drop the "reply to this message" clause entirely', () => {
-    const message = buildInfoRequestMessage({
-      userName: 'Ryan',
-      fields,
-      link: 'https://thedunbar.app/friend-update/tok',
-    });
+  it('should invite a plain text reply OR the link', () => {
+    const link = 'https://thedunbar.app/friend-update/tok';
+    const message = buildInfoRequestMessage({ userName: 'Ryan', fields, link });
 
-    expect(message).not.toContain('reply to this message');
-    expect(message).not.toContain("update it on our side");
+    expect(message).toContain('you can just reply to this message with the info — or enter it here:');
+    expect(message).toContain(link);
   });
 
-  it('should lay out four blank-line-separated paragraphs with the link on its own line', () => {
+  it('should lay out the banner + four blank-line-separated paragraphs with the link on its own line', () => {
     const link = 'https://thedunbar.app/friend-update/tok';
     const message = buildInfoRequestMessage({ userName: 'Ryan', fields, link });
 
     const expected = [
-      'Hi {firstname}, this is Ryan\'s assistant Dunbar.',
-      "Ryan asked me to reach out so I can help them keep in better touch with you. They were hoping to get your birthday and mailing address.",
-      `If you'd be so kind, you can enter it here:\n${link}`,
-      'Thank you, on behalf of Ryan.',
+      'DUNBAR ASSISTANT:',
+      "Hi {firstname}, this is Ryan's assistant Dunbar.",
+      'Ryan asked me to reach out so I can help them keep in better touch with you. They were hoping to get your birthday and mailing address.',
+      `If you'd be so kind, you can just reply to this message with the info — or enter it here:\n${link}`,
+      'Thank you, on behalf of Ryan',
     ].join('\n\n');
 
     expect(message).toBe(expected);
   });
 
-  it('should end the fields sentence cleanly with a period before the new paragraph', () => {
+  it('should end the fields sentence cleanly with a period before the invite paragraph', () => {
     const message = buildInfoRequestMessage({
       userName: 'Ryan',
       fields,
       link: 'https://thedunbar.app/friend-update/tok',
     });
 
-    expect(message).toContain('birthday and mailing address.\n\nIf you\'d be so kind');
-    expect(message).not.toContain(' — ');
+    expect(message).toContain("birthday and mailing address.\n\nIf you'd be so kind");
   });
 
-  describe('text-back variant (allowTextBack)', () => {
-    const link = 'https://thedunbar.app/friend-update/tok';
-
-    it('should invite a plain text reply AND keep the link when allowTextBack is set', () => {
-      const message = buildInfoRequestMessage({ userName: 'Ryan', fields, link, allowTextBack: true });
-
-      expect(message).toContain('you can just reply to this message with the info');
-      expect(message).toContain(link);
+  it('should preserve BOTH Dunbar-outreach signatures so isDunbarOutreach still filters it', () => {
+    // These are the exact name-independent phrases dunbar-desktop/lib/dunbarOutreach.js matches on.
+    const message = buildInfoRequestMessage({
+      userName: 'Alex',
+      fields,
+      link: 'https://thedunbar.app/friend-update/tok',
     });
+    const normalized = message.toLowerCase().replace(/\s+/g, ' ');
 
-    it('should preserve BOTH Dunbar-outreach signatures so isDunbarOutreach still filters it', () => {
-      // These are the exact name-independent phrases dunbar-desktop/lib/dunbarOutreach.js matches on.
-      const message = buildInfoRequestMessage({ userName: 'Alex', fields, link, allowTextBack: true });
-      const normalized = message.toLowerCase().replace(/\s+/g, ' ');
-
-      expect(normalized).toContain('assistant dunbar');
-      expect(normalized).toContain('asked me to reach out so i can help them keep in better touch');
-    });
-
-    it('should be identical to the default when allowTextBack is false/omitted', () => {
-      const withFlag = buildInfoRequestMessage({ userName: 'Ryan', fields, link, allowTextBack: false });
-      const withoutFlag = buildInfoRequestMessage({ userName: 'Ryan', fields, link });
-
-      expect(withFlag).toBe(withoutFlag);
-      expect(withFlag).not.toContain('reply to this message');
-    });
+    expect(normalized).toContain('assistant dunbar');
+    expect(normalized).toContain('asked me to reach out so i can help them keep in better touch');
   });
 });
 

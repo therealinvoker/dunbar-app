@@ -128,6 +128,10 @@ export default function RequestInfo() {
     textBack ? 'text' : singleMode ? 'both' : 'text',
   );
   const [nameDraft, setNameDraft] = useState('');
+  // The editable preview text (single-contact mode). `null` means "follow the
+  // freshly-composed default"; once the user types we hold their exact edit and
+  // send THAT verbatim. See `previewValue` below.
+  const [bodyDraft, setBodyDraft] = useState<string | null>(null);
 
   // The single contact in `personId` mode (looked up in the live people list).
   const singlePerson = useMemo(
@@ -149,6 +153,16 @@ export default function RequestInfo() {
   // token per keystroke/re-open, avoiding orphaned/duplicate rows. Abandoned
   // previews are swept by the existing 60-day TTL + purge.
   const mintedRef = useRef<Map<string, { token: string; expiresAt: number }>>(new Map());
+  // A single, stable friend-update token minted once at mount, so the editable
+  // preview can show the REAL link BEFORE any DB/backend write. The single-contact
+  // send loop's `ensureMinted` consumes this same token, so the previewed link is
+  // exactly the one that gets minted + sent (no drift between what the user reads
+  // and what resolves). Generated in the `useState` initializer (once) so it never
+  // regenerates across renders and stays pure to the render pass.
+  const [previewToken] = useState<{ token: string; expiresAt: number }>(() => ({
+    token: generateFriendUpdateToken(),
+    expiresAt: Date.now() + INFO_REQUEST_TTL_MS,
+  }));
 
   // The friend the "Text via …" chooser is currently open for (null = closed).
   // Mirrors `useReachOut`'s picker: single-contact previews open it once when the
@@ -216,9 +230,37 @@ export default function RequestInfo() {
   );
   const summary = useMemo(() => summarizeReach(members, medium), [members, medium]);
 
+  // Single-contact mode: compose the exact message the send will use — the real
+  // (stable-linked) copy the user reviews and can edit. Recomputes as the
+  // requested fields / user name change so an unedited preview always mirrors the
+  // current selection. Bulk/circle mode has one message per friend, so it has no
+  // single editable preview.
+  const defaultPreviewBody = useMemo(() => {
+    if (!singleMode || !singlePerson) return '';
+    const orderedFields = FIELD_OPTIONS.filter((f) => fields.includes(f));
+    if (orderedFields.length === 0) return '';
+    return personalize(
+      buildInfoRequestMessage({
+        userName,
+        fields: orderedFields,
+        link: buildFriendUpdateUrl(previewToken.token),
+      }),
+      singlePerson.name,
+    );
+  }, [singleMode, singlePerson, fields, userName, previewToken]);
+
+  // The editable preview value: the user's edits win once they type; until then
+  // it tracks the freshly-composed default. Whatever this holds is exactly what
+  // gets sent / handed off for the single contact.
+  const previewValue = bodyDraft ?? defaultPreviewBody;
+
   const hasName = userName.trim().length > 0;
   const canStart =
-    hasName && fields.length > 0 && summary.reachable > 0 && phase === 'compose';
+    hasName &&
+    fields.length > 0 &&
+    summary.reachable > 0 &&
+    phase === 'compose' &&
+    (!singleMode || previewValue.trim().length > 0);
 
   const toggleField = (field: InfoField) => {
     setFields((prev) =>
@@ -271,8 +313,12 @@ export default function RequestInfo() {
     ): Promise<{ token: string; expiresAt: number }> => {
       const existing = mintedRef.current.get(person.id);
       if (existing) return existing;
-      const token = generateFriendUpdateToken();
-      const expiresAt = Date.now() + INFO_REQUEST_TTL_MS;
+      // Single-contact mode reuses the token the editable preview already showed
+      // (so the minted link matches what the user reviewed); bulk/circle sends
+      // mint a fresh per-friend token.
+      const reusePreview = singleMode && person.id === singlePerson?.id;
+      const token = reusePreview ? previewToken.token : generateFriendUpdateToken();
+      const expiresAt = reusePreview ? previewToken.expiresAt : Date.now() + INFO_REQUEST_TTL_MS;
       const entry = { token, expiresAt };
       mintedRef.current.set(person.id, entry);
       await createInfoRequest({
@@ -332,17 +378,19 @@ export default function RequestInfo() {
           continue;
         }
         const { token } = await ensureMinted(person, 'text');
-        const body = personalize(
-          buildInfoRequestMessage({
-            userName,
-            fields: orderedFields,
-            link: buildFriendUpdateUrl(token),
-            // Only the texted path can be auto-imported from Messages, so only it
-            // invites a plain reply. Email replies aren't read (chat.db is SMS/iMessage).
-            allowTextBack: textBack,
-          }),
-          person.name,
-        );
+        // Single-contact mode sends the EXACT text shown in the editable preview
+        // (the user's edits win). Bulk/circle runs compose per-friend so each
+        // gets their own first name + private link.
+        const body = singleMode
+          ? previewValue
+          : personalize(
+              buildInfoRequestMessage({
+                userName,
+                fields: orderedFields,
+                link: buildFriendUpdateUrl(token),
+              }),
+              person.name,
+            );
         if (textChannel === 'whatsapp') {
           // WhatsApp prefills the body from the deep link on EVERY platform
           // (unlike macOS Messages, which drops sms: body params), so the same
@@ -392,10 +440,12 @@ export default function RequestInfo() {
           continue;
         }
         const { token } = await ensureMinted(person, 'email');
-        const body = personalize(
-          buildInfoRequestMessage({ userName, fields: orderedFields, link: buildFriendUpdateUrl(token) }),
-          person.name,
-        );
+        const body = singleMode
+          ? previewValue
+          : personalize(
+              buildInfoRequestMessage({ userName, fields: orderedFields, link: buildFriendUpdateUrl(token) }),
+              person.name,
+            );
         // The chosen email app opens per person (Apple Mail via the composer,
         // others via their compose deep link). A launched deep link can't report
         // a real send, so a successful hand-off ('opened') counts as sent.
@@ -567,12 +617,33 @@ export default function RequestInfo() {
               </Muted>
             </View>
 
+            {singleMode ? (
+              <View style={styles.field}>
+                <Eyebrow style={styles.label}>Message</Eyebrow>
+                <Muted style={styles.hint}>
+                  Review and edit this before sending — it&apos;s exactly what
+                  {singleMode && singlePerson ? ` ${firstNameOf(singlePerson.name)}` : ' your friend'}{' '}
+                  receives.
+                </Muted>
+                <TextInput
+                  value={previewValue}
+                  onChangeText={setBodyDraft}
+                  multiline
+                  textAlignVertical="top"
+                  placeholder="Your message"
+                  placeholderTextColor={c.faintest}
+                  accessibilityLabel="Message preview"
+                  style={[styles.input, styles.messageInput]}
+                />
+              </View>
+            ) : null}
+
             <Pressable
               onPress={start}
               disabled={!canStart}
               accessibilityRole="button"
               style={[styles.startBtn, !canStart && styles.startBtnDisabled]}>
-              <Body style={styles.startBtnText}>Preview</Body>
+              <Body style={styles.startBtnText}>Send</Body>
             </Pressable>
             {fields.length === 0 ? (
               <Muted style={styles.hint}>Pick at least one thing to ask for.</Muted>
@@ -749,6 +820,11 @@ const makeStyles = (c: Palette) =>
       fontSize: 16,
       color: c.ink,
       backgroundColor: c.surface,
+    },
+    messageInput: {
+      minHeight: 180,
+      lineHeight: 21,
+      fontSize: 14.5,
     },
     summaryCard: {
       marginTop: Spacing.xl,
