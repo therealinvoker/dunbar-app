@@ -17,6 +17,7 @@ import {
   infoAnswerUpdatedPatch,
   infoAnswerUpdates,
   applyInfoRequestAnswerByToken,
+  applyInfoAnswerToPerson,
   classifyImportedTouchpointRepair,
   IMPORT_RUN_STAMP_EPSILON_MS,
   IMPORT_STAMP_ANCHOR_WINDOW_MS,
@@ -1385,6 +1386,23 @@ describe('applyInfoRequestAnswerByToken (contract)', () => {
 
     expect(updates).toEqual({});
     expect(birthdayApplied).toBe(false);
+  });
+});
+
+describe('applyInfoAnswerToPerson (token-less contract)', () => {
+  // The token-less sibling for unsolicited vCard updates. With the suite's null-DB mock this exercises
+  // the null-DB + empty-personId guards; the actual field application is the SAME pure `infoAnswerUpdates`
+  // seam already covered above (a shared card and a text-back reply land byte-for-byte the same).
+  it('should resolve false (never throw) with no DB', async () => {
+    const found = await applyInfoAnswerToPerson('p1', { email: 'x@y.com' });
+
+    expect(found).toBe(false);
+  });
+
+  it('should resolve false for an empty/whitespace personId', async () => {
+    const found = await applyInfoAnswerToPerson('   ', { email: 'x@y.com' });
+
+    expect(found).toBe(false);
   });
 });
 

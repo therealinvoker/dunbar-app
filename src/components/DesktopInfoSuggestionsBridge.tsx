@@ -20,9 +20,13 @@ import { showUndoToast } from '@/hooks/use-undo-toast';
  * seam. Web/desktop only; a no-op on native (mobile stays link-only).
  */
 
-/** One proposal as the desktop sweep delivers it: a token + person + the fields it filled. */
+/**
+ * One proposal as the desktop sweep delivers it: a person + the fields it filled. `token` is present
+ * for a text-back reply (it answers a pending request) and ABSENT for an unsolicited shared contact
+ * card (vCard), which the desktop matched by sender handle → personId.
+ */
 type IncomingSuggestion = {
-  token: string;
+  token?: string;
   personId: string;
   /** The requested fields this reply was matched against. */
   fields: InfoField[];
@@ -37,7 +41,7 @@ type ReceiveResult = { ok: true; received: number } | { ok: false; error: string
 
 /** Flatten a delivered proposal into one store entry per field that has a non-null proposed value. */
 function toStoreEntries(incoming: IncomingSuggestion, receivedAt: number): InfoSuggestion[] {
-  if (!incoming || !incoming.personId || !incoming.token || !Array.isArray(incoming.fields)) return [];
+  if (!incoming || !incoming.personId || !Array.isArray(incoming.fields)) return [];
   const answers = incoming.answers && typeof incoming.answers === 'object' ? incoming.answers : {};
   const excerpt = typeof incoming.replyExcerpt === 'string' ? incoming.replyExcerpt : '';
   return incoming.fields
@@ -81,11 +85,13 @@ export function DesktopInfoSuggestionsBridge() {
             } catch {
               // best-effort name; the toast still routes to the correct card by id
             }
-            showUndoToast(
-              `${name} texted back some updates — review`,
-              () => router.push(`/person/${personId}`),
-              'Review',
-            );
+            // Distinguish the two sources by the presence of a request token (no new payload field):
+            // a text-back reply answers a pending request; a token-less proposal is a shared card.
+            const hasToken = entries.some((e) => e.personId === personId && e.token);
+            const message = hasToken
+              ? `${name} texted back some updates — review`
+              : `${name} shared updated contact info — review`;
+            showUndoToast(message, () => router.push(`/person/${personId}`), 'Review');
           }),
         );
 

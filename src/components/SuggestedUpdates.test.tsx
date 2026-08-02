@@ -16,8 +16,10 @@ import { currentFieldDisplay, proposedFieldDisplay, SuggestedUpdates } from './S
 jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
 
 const mockApply = jest.fn();
+const mockApplyToPerson = jest.fn();
 jest.mock('@/data/repository', () => ({
   applyInfoRequestAnswerByToken: (...a: unknown[]) => mockApply(...a),
+  applyInfoAnswerToPerson: (...a: unknown[]) => mockApplyToPerson(...a),
 }));
 
 const mockShowSuccessToast = jest.fn();
@@ -82,6 +84,8 @@ describe('SuggestedUpdates', () => {
   beforeEach(() => {
     mockApply.mockReset();
     mockApply.mockResolvedValue(true);
+    mockApplyToPerson.mockReset();
+    mockApplyToPerson.mockResolvedValue(true);
     mockShowSuccessToast.mockReset();
     clearInfoSuggestions();
   });
@@ -128,6 +132,25 @@ describe('SuggestedUpdates', () => {
 
     expect(mockApply).toHaveBeenCalledWith('tok1', { email: 'new@doe.com' });
     expect(mockShowSuccessToast).toHaveBeenCalledWith('Email updated');
+    expect(JSON.stringify(tree.toJSON())).not.toContain('Suggested updates');
+  });
+
+  it('should apply a TOKEN-LESS (vCard) suggestion via the personId seam on Accept', async () => {
+    act(() => {
+      addInfoSuggestions([
+        suggestion({ token: undefined, field: 'mailing_address', value: '412 Main St, Reno, NV 89501' }),
+      ]);
+    });
+    const tree = render();
+
+    await act(async () => {
+      buttonByLabel(tree, 'Accept Mailing address')?.props.onPress();
+    });
+
+    // No token → the person-scoped seam is used, and the request-token seam is NOT touched.
+    expect(mockApplyToPerson).toHaveBeenCalledWith('p1', { mailing_address: '412 Main St, Reno, NV 89501' });
+    expect(mockApply).not.toHaveBeenCalled();
+    expect(mockShowSuccessToast).toHaveBeenCalledWith('Mailing address updated');
     expect(JSON.stringify(tree.toJSON())).not.toContain('Suggested updates');
   });
 

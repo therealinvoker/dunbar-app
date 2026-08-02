@@ -1503,6 +1503,84 @@ export async function applyInfoRequestAnswerByToken(
 }
 
 /**
+ * Apply a friend's answers DIRECTLY to a person by id — the TOKEN-LESS sibling of
+ * {@link applyInfoRequestAnswer}, for updates that arrive WITHOUT a pending
+ * request (e.g. a friend sharing their iPhone contact card / "Share My Info"
+ * vCard in Messages, which the desktop matches by sender handle → personId). It
+ * fills the person's fields through the SAME non-destructive, manual-edit-
+ * protected `infoAnswerUpdates` seam and the SAME provenance/placement/name/
+ * birthday handling as the website + text-back paths — it just has no
+ * `info_requests` row to flip. Resolves the person by id and delegates the pure
+ * work; a missing/unknown personId is a safe no-op. Returns whether a matching
+ * person was found + updated.
+ *
+ * Idempotent by construction: re-applying the same answers just re-writes the
+ * same values + re-stamps `manual_edited_at`.
+ */
+export async function applyInfoAnswerToPerson(
+  personId: string,
+  answers: InfoAnswers,
+): Promise<boolean> {
+  const database = db;
+  if (!database) return false;
+  const trimmed = typeof personId === 'string' ? personId.trim() : '';
+  if (!trimmed) return false;
+
+  const person = database
+    .select({
+      name: schema.people.name,
+      circle: schema.people.circle,
+      mailingAddress: schema.people.mailingAddress,
+      manualEditedAt: schema.people.manualEditedAt,
+    })
+    .from(schema.people)
+    .where(eq(schema.people.id, trimmed))
+    .get();
+  if (!person) return false;
+
+  const now = Date.now();
+  // SAME D7 friend-provided provenance gating as applyInfoRequestAnswer: a shared
+  // card overwrites a lower-tier value (addressbook/linkedin/guess) but never a
+  // manually-protected field, and every applied field is stamped user-authoritative.
+  const manualEdits = parseManualEdits(person.manualEditedAt);
+  const { updates, birthdayApplied } = infoAnswerUpdates(answers, {
+    existingMailingAddress: person.mailingAddress ?? null,
+    mailingAddressProtected: manualEdits.mailingAddress != null,
+    emailProtected: manualEdits.email != null,
+    phoneProtected: manualEdits.phone != null,
+    birthdayProtected: manualEdits.birthday != null,
+  });
+  const nameUpdate = infoAnswerNameUpdate(answers, person.name);
+  const addressApplied = typeof updates.mailingAddress === 'string' && updates.mailingAddress.trim() !== '';
+  const appliedProvenanceFields: ManualEditField[] = [];
+  if (typeof updates.email === 'string' && updates.email.trim() !== '') appliedProvenanceFields.push('email');
+  if (typeof updates.phone === 'string' && updates.phone.trim() !== '') appliedProvenanceFields.push('phone');
+  if (addressApplied) appliedProvenanceFields.push('mailingAddress');
+  if (birthdayApplied) appliedProvenanceFields.push('birthday');
+  const addressProvenancePatch = appliedProvenanceFields.length
+    ? manualEditPatch(trimmed, appliedProvenanceFields)
+    : {};
+  const peopleUpdate = {
+    ...updates,
+    ...(nameUpdate ?? {}),
+    ...addressProvenancePatch,
+    ...infoAnswerPlacementPatch(person.circle, now),
+  };
+
+  // Nothing validated to apply (all fields protected/empty) → no-op, no reactive churn.
+  if (Object.keys(updates).length === 0 && nameUpdate == null) return false;
+
+  runBatched(() => {
+    database.update(schema.people).set(peopleUpdate).where(eq(schema.people.id, trimmed)).run();
+    if (addressApplied) clearGuessAndLinkedinTags(trimmed);
+    bumpVersion();
+  });
+
+  if (birthdayApplied) await rescheduleBirthdayNotifications();
+  return true;
+}
+
+/**
  * Rename a person, editing the raw stored `name` (display order is applied
  * non-destructively elsewhere via `formatDisplayName`). Keeps the avatar
  * initials in sync and ignores an empty/whitespace-only value. Bumps the

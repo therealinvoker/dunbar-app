@@ -130,6 +130,26 @@ describe('use-info-suggestions', () => {
     expect(latest[0].token).toBe('tok2');
   });
 
+  it('should accept a TOKEN-LESS (vCard) suggestion and remove it by field alone', () => {
+    mount('p1');
+
+    act(() => {
+      addInfoSuggestions([
+        suggestion({ token: undefined, field: 'mailing_address', value: '1 New St' }),
+      ]);
+    });
+
+    expect(latest).toHaveLength(1);
+    expect(latest[0].token).toBeUndefined();
+    expect(latest[0].field).toBe('mailing_address');
+
+    act(() => {
+      removeInfoSuggestion('p1', undefined, 'mailing_address');
+    });
+
+    expect(latest).toEqual([]);
+  });
+
   it('mergeSuggestions orders newest-first and replaces same-key entries', () => {
     const existing = [suggestion({ field: 'email', receivedAt: 1 })];
     const incoming = [

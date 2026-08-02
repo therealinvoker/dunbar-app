@@ -13,8 +13,12 @@ import type { InfoField } from '@/data/types';
  * applies anything — the card applies through the existing repository seam on Accept.
  */
 export type InfoSuggestion = {
-  /** The info-request token this proposal answers (used to apply/close via the repository seam). */
-  token: string;
+  /**
+   * The info-request token this proposal answers, when it answers one (text-back). Applied/closed via
+   * the token repository seam. ABSENT for an UNSOLICITED update (a shared iPhone contact-card / vCard),
+   * which the desktop matches by sender handle → personId — those Accept via the person-scoped seam.
+   */
+  token?: string;
   personId: string;
   /** The requested field this proposal fills. */
   field: InfoField;
@@ -44,9 +48,13 @@ function subscribe(cb: () => void): () => void {
   };
 }
 
-/** Stable per-field key so a re-swept proposal REPLACES (not duplicates) the same field for a token. */
+/**
+ * Stable per-field key so a re-swept proposal REPLACES (not duplicates) the same field. Keyed by
+ * token+field for a text-back proposal; a token-less (vCard) proposal keys on field alone within the
+ * person, so a re-shared card's field replaces the prior one rather than stacking.
+ */
 function keyOf(s: Pick<InfoSuggestion, 'token' | 'field'>): string {
-  return `${s.token}::${s.field}`;
+  return `${s.token ?? ''}::${s.field}`;
 }
 
 /**
@@ -72,7 +80,8 @@ export function addInfoSuggestions(incoming: InfoSuggestion[]): void {
   if (!Array.isArray(incoming) || incoming.length === 0) return;
   const grouped = new Map<string, InfoSuggestion[]>();
   for (const s of incoming) {
-    if (!s || !s.personId || !s.token || !s.field) continue;
+    // A `token` is OPTIONAL (unsolicited vCard updates carry none) — only personId + field are required.
+    if (!s || !s.personId || !s.field) continue;
     const list = grouped.get(s.personId) ?? [];
     list.push(s);
     grouped.set(s.personId, list);
@@ -87,11 +96,15 @@ export function addInfoSuggestions(incoming: InfoSuggestion[]): void {
   emit();
 }
 
-/** Remove ONE resolved (accepted/rejected) suggestion; drops the person's key when it empties. */
-export function removeInfoSuggestion(personId: string, token: string, field: InfoField): void {
+/**
+ * Remove ONE resolved (accepted/rejected) suggestion; drops the person's key when it empties. `token`
+ * is optional — a token-less (vCard) suggestion is matched on field alone (both sides normalize an
+ * absent token to '').
+ */
+export function removeInfoSuggestion(personId: string, token: string | undefined, field: InfoField): void {
   const current = byPerson.get(personId);
   if (!current) return;
-  const kept = current.filter((s) => !(s.token === token && s.field === field));
+  const kept = current.filter((s) => !((s.token || '') === (token || '') && s.field === field));
   const next = new Map(byPerson);
   if (kept.length) next.set(personId, kept);
   else next.delete(personId);

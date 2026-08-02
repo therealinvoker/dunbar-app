@@ -94,6 +94,36 @@ describe('DesktopInfoSuggestionsBridge', () => {
     expect(mockPush).toHaveBeenCalledWith('/person/p1');
   });
 
+  it('should store a TOKEN-LESS (vCard) proposal and raise a "shared contact info" toast', async () => {
+    Platform.OS = 'web';
+    mockGetPerson.mockResolvedValue({ name: 'Jane Doe' });
+    render();
+
+    let resolved: unknown;
+    await act(async () => {
+      resolved = await receiveBridge()({
+        suggestions: [
+          {
+            // No token → an unsolicited shared contact card matched by sender handle.
+            personId: 'p1',
+            fields: ['mailing_address'],
+            answers: { mailing_address: '412 Main St, Reno, NV 89501' },
+            replyExcerpt: 'Shared a contact card for Jane Doe',
+          },
+        ],
+      });
+    });
+
+    expect(resolved).toEqual({ ok: true, received: 1 });
+    const [entries] = mockAdd.mock.calls[0] as [{ field: string; token?: string }[]];
+    expect(entries).toHaveLength(1);
+    expect(entries[0].field).toBe('mailing_address');
+    expect(entries[0].token).toBeUndefined(); // preserved token-less through the store entry
+
+    const [message] = mockShowUndoToast.mock.calls[0] as [string];
+    expect(message).toBe('Jane Doe shared updated contact info — review');
+  });
+
   it('should no-op (no toast, no store write) when nothing has a confident value', async () => {
     Platform.OS = 'web';
     render();

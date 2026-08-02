@@ -3,7 +3,7 @@ import { Pressable, StyleSheet, View } from 'react-native';
 import { Card } from '@/components/Card';
 import { Body, Eyebrow, Muted } from '@/components/Text';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
-import { applyInfoRequestAnswerByToken } from '@/data/repository';
+import { applyInfoAnswerToPerson, applyInfoRequestAnswerByToken } from '@/data/repository';
 import type { BirthdayValue, InfoAnswers, InfoField, Person } from '@/data/types';
 import {
   type InfoSuggestion,
@@ -57,16 +57,20 @@ export function proposedFieldDisplay(field: InfoField, value: unknown): string {
   return String(value);
 }
 
-/** Group a person's suggestions by their originating request token, in canonical field order. */
+/**
+ * Group a person's suggestions by their originating request token, in canonical field order. A
+ * token-less (vCard) suggestion has no token, so it collapses into a single `''`-keyed group.
+ */
 function groupByToken(
   suggestions: InfoSuggestion[],
 ): { token: string; excerpt: string; items: InfoSuggestion[] }[] {
   const groups = new Map<string, { token: string; excerpt: string; items: InfoSuggestion[] }>();
   for (const s of suggestions) {
-    const group = groups.get(s.token) ?? { token: s.token, excerpt: s.replyExcerpt, items: [] };
+    const key = s.token ?? '';
+    const group = groups.get(key) ?? { token: key, excerpt: s.replyExcerpt, items: [] };
     group.items.push(s);
     if (!group.excerpt && s.replyExcerpt) group.excerpt = s.replyExcerpt;
-    groups.set(s.token, group);
+    groups.set(key, group);
   }
   const orderOf = (f: InfoField) => INFO_FIELD_ORDER.indexOf(f);
   return [...groups.values()].map((g) => ({
@@ -84,7 +88,11 @@ export function SuggestedUpdates({ person }: { person: Person }) {
 
   const accept = async (s: InfoSuggestion) => {
     const answers = { [s.field]: s.value } as InfoAnswers;
-    await applyInfoRequestAnswerByToken(s.token, answers);
+    // Apply through the request TOKEN seam when this proposal answers a pending request (text-back), or
+    // the person-scoped seam when it's an unsolicited shared card (vCard, no token). Both land through
+    // the SAME non-destructive `infoAnswerUpdates` with D7 manual-edit protection.
+    if (s.token) await applyInfoRequestAnswerByToken(s.token, answers);
+    else await applyInfoAnswerToPerson(s.personId, answers);
     removeInfoSuggestion(s.personId, s.token, s.field);
     showSuccessToast(`${FIELD_CHIP_LABELS[s.field]} updated`);
   };
@@ -97,7 +105,7 @@ export function SuggestedUpdates({ person }: { person: Person }) {
     <Card style={styles.card}>
       <Eyebrow style={styles.heading}>Suggested updates</Eyebrow>
       {groups.map((group) => (
-        <View key={group.token} style={styles.group}>
+        <View key={group.token || 'vcard'} style={styles.group}>
           {group.excerpt ? (
             <Muted style={styles.excerpt} numberOfLines={3}>
               “{group.excerpt}”
