@@ -206,4 +206,24 @@ export type CirclesBoardProps = {
    * closeness `circle`. Absent → group cards are not removable by drag.
    */
   onRemoveFromGroup?: (groupKey: CircleKey, personId: string) => void | Promise<unknown>;
+  /**
+   * Rename a group circle from its header kebab — updates only the group's DISPLAY
+   * name (never its members or their closeness rings). Wired to the repository
+   * `renameGroupCircle`. Absent → the group kebab hides its "Rename" item.
+   */
+  onRenameGroup?: (groupKey: CircleKey, name: string) => void | Promise<unknown>;
+  /**
+   * Delete a group circle from its header kebab — removes the group and ALL its
+   * memberships (members keep their closeness ring). This is the ONLY way to
+   * delete a Where-created group. Wired to the repository `deleteGroupCircle`.
+   * Absent → the group kebab hides its "Delete" item.
+   */
+  onDeleteGroup?: (groupKey: CircleKey) => void | Promise<unknown>;
+  /**
+   * Open the "Message all" broadcast composer for a group circle — the SAME
+   * `/message-circle` destination the closeness header uses, scoped to the group
+   * (via a `group` param that resolves the group's members). Absent → the group
+   * header hides its "Message all" action.
+   */
+  onMessageGroup?: (groupKey: CircleKey) => void;
 };

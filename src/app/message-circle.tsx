@@ -27,6 +27,7 @@ import { addTouchpoint } from '@/data/repository';
 import { bumpVersion } from '@/data/store';
 import type { Person } from '@/data/types';
 import { usePeople } from '@/hooks/use-dunbar-data';
+import { useGroupCircles } from '@/hooks/use-group-circles';
 import { useEmailComposer } from '@/hooks/use-email-composer';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useCircles, useColors, useThemedStyles } from '@/hooks/use-theme';
@@ -77,23 +78,40 @@ export default function MessageCircle() {
   // Routes email sends through the user's chosen email app (first-run picker
   // fires on the first email in the run), with a system/mailto: fallback.
   const { composeEmail, picker: emailClientPicker } = useEmailComposer();
-  const params = useLocalSearchParams<{ circle?: string; body?: string; imageUri?: string }>();
+  const params = useLocalSearchParams<{
+    circle?: string;
+    group?: string;
+    body?: string;
+    imageUri?: string;
+  }>();
   // Content shared into Dunbar via the iOS share sheet (see `/share`): the
   // text/url seeds the body and the image becomes the compose photo. Both are
   // undefined when the composer is opened normally, so existing behavior — an
   // empty draft and no photo — is unchanged.
   const sharedBody = firstParam(params.body);
   const sharedImageUri = firstParam(params.imageUri);
+  // GROUP-circle broadcast: when opened from a Where-created group column's
+  // "Message all", the `group` param carries the group id. Its members live in
+  // the group-membership table (not `people.circle`), so resolve them via
+  // `useGroupCircles` and use the group's name as the header label. Only enabled
+  // when a group id is present (otherwise this stays an inert empty result).
+  const groupKey = firstParam(params.group);
+  const groupColumns = useGroupCircles(people, !!groupKey);
+  const group = groupKey ? groupColumns.find((g) => g.key === groupKey) : undefined;
   // Fall back to the unsorted Network group if an unknown key ever arrives.
   const circleKey: CircleKey = circles.some((cir) => cir.key === params.circle)
     ? (params.circle as CircleKey)
     : 'network';
-  const meta = circles.find((cir) => cir.key === circleKey) ?? { label: 'Network' };
+  const circleMeta = circles.find((cir) => cir.key === circleKey) ?? { label: 'Network' };
+  const meta = groupKey ? { label: group?.label ?? 'Group' } : circleMeta;
 
-  // Members of just this circle (hidden people are already filtered by usePeople).
+  // Members of just this circle/group (hidden people are already filtered by
+  // usePeople; group members are resolved against the same people array). When a
+  // group is requested we NEVER fall back to a closeness bucket — an unresolved /
+  // unknown group id simply yields an empty roster, not the Network default.
   const members = useMemo(
-    () => people.filter((p) => p.circle === circleKey),
-    [people, circleKey],
+    () => (groupKey ? (group?.members ?? []) : people.filter((p) => p.circle === circleKey)),
+    [groupKey, group, people, circleKey],
   );
 
   const [mode, setMode] = useState<SendMode>('text');

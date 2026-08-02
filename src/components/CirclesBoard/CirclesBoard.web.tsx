@@ -318,6 +318,9 @@ export function CirclesBoard({
   onAddContacts,
   groupColumns = NO_GROUP_COLUMNS,
   onRemoveFromGroup,
+  onRenameGroup,
+  onDeleteGroup,
+  onMessageGroup,
 }: CirclesBoardProps) {
   // Desktop shell: the app <webview> fills the whole window with the translucent nav rail overlaid on
   // its LEFT edge. The board ROOT stays full-bleed (its transparent background bleeds UNDER the rail,
@@ -554,6 +557,18 @@ export function CirclesBoard({
   // REAL circle mutation (`deleteCircle`) requiring a reassignment target for its
   // members — it syncs, unlike the purely-visual grouping.
   const [deleteTarget, setDeleteTarget] = useState<{ key: CircleKey; label: string } | null>(null);
+  // The GROUP circle whose header-kebab RENAME dialog is open (null = closed).
+  // Rename updates only the group's display name (`onRenameGroup` → the
+  // repository `renameGroupCircle`); members / closeness rings are untouched.
+  const [groupRenameTarget, setGroupRenameTarget] = useState<{ key: CircleKey; label: string } | null>(
+    null,
+  );
+  // The GROUP circle whose header-kebab DELETE confirm is open. Deleting a group
+  // removes the grouping ONLY (members keep their ring), so — unlike a closeness
+  // delete — it needs no reassignment target, just a confirm (`onDeleteGroup`).
+  const [groupDeleteTarget, setGroupDeleteTarget] = useState<{ key: CircleKey; label: string } | null>(
+    null,
+  );
 
   const targetSet = useMemo(() => new Set(moveTargets), [moveTargets]);
   // A drop is allowed iff the destination is a real move target (never the intake
@@ -1449,6 +1464,20 @@ export function CirclesBoard({
                         handleDrop(key, { x: e.clientX, y: e.clientY });
                       }}
                       onOpen={onOpen}
+                      // Header-kebab actions (Rename / Delete) + "Message all",
+                      // matching a real circle card. Delete is the ONLY way to
+                      // remove a Where-created group; each opens its dialog / route.
+                      onRename={
+                        onRenameGroup
+                          ? () => setGroupRenameTarget({ key, label: groupView.label })
+                          : undefined
+                      }
+                      onDelete={
+                        onDeleteGroup
+                          ? () => setGroupDeleteTarget({ key, label: groupView.label })
+                          : undefined
+                      }
+                      onMessageAll={onMessageGroup ? () => onMessageGroup(key) : undefined}
                     />
                   );
                 }
@@ -1980,6 +2009,37 @@ export function CirclesBoard({
           onConfirm={(reassignToKey) => {
             if (reassignToKey) void deleteCircle(deleteTarget.key, reassignToKey);
             setDeleteTarget(null);
+          }}
+        />
+      ) : null}
+
+      {/* GROUP-circle RENAME dialog (from the group header kebab). Reuses the same
+          rename modal as a real circle; the submit routes to `onRenameGroup`
+          (repository `renameGroupCircle`) — display-name only, never the members. */}
+      {groupRenameTarget && onRenameGroup ? (
+        <RenameCircleDialog
+          colors={c}
+          label={groupRenameTarget.label}
+          onCancel={() => setGroupRenameTarget(null)}
+          onSubmit={(nextLabel) => {
+            void onRenameGroup(groupRenameTarget.key, nextLabel);
+            setGroupRenameTarget(null);
+          }}
+        />
+      ) : null}
+
+      {/* GROUP-circle DELETE confirm (from the group header kebab). Unlike a
+          closeness delete this needs no reassignment — deleting the group removes
+          the grouping ONLY (members keep their ring) — so it's a plain confirm
+          wired to `onDeleteGroup` (repository `deleteGroupCircle`). */}
+      {groupDeleteTarget && onDeleteGroup ? (
+        <DeleteGroupCircleDialog
+          colors={c}
+          label={groupDeleteTarget.label}
+          onCancel={() => setGroupDeleteTarget(null)}
+          onConfirm={() => {
+            void onDeleteGroup(groupDeleteTarget.key);
+            setGroupDeleteTarget(null);
           }}
         />
       ) : null}
@@ -2595,19 +2655,24 @@ function BoardCard({
   );
 }
 
-/** Stable no-op for group-card context menus (group cards expose no kebab menu). */
+/** Stable no-op for group-member cards' context menus + the group kebab's inert
+ * Split slot (a group column never docks into a shared slot). */
 const noopOpenMenu = (): void => {};
 
 /**
- * A GROUP-circle column (local, multi-membership) — e.g. "Vancouver". Rendered as
- * a simplified circle column: a color dot + name + member-count header (no rhythm
- * / kebab / share / grip), then the member cards. Members render with
- * {@link BoardCard} — identical to their closeness card, and each keeps its OWN
- * ring color on the avatar so you can see which circle they belong to. Dragging a
- * card OUT of this column removes the group membership only (the parent routes the
- * drop through `handleDrop`'s group branch, which never touches `people.circle`).
- * Nothing can be dropped INTO a group here — membership is added via the Where
- * "Group all as <place>" rail action.
+ * A GROUP-circle column (local, multi-membership) — e.g. "Vancouver". Rendered
+ * with the SAME affordances as a real circle card so a Where-created group is a
+ * first-class column: a color dot + name + header kebab (⋮) in Row 1, and — when
+ * the group has members — a "Message all" broadcast in Row 2. The kebab offers
+ * Rename and, critically, Delete (the only way to remove a Where group). Members
+ * render with {@link BoardCard} — identical to their closeness card, each keeping
+ * their OWN ring color on the avatar so you can see which circle they belong to.
+ * Dragging a card OUT of this column removes the group membership only (the parent
+ * routes the drop through `handleDrop`'s group branch, which never touches
+ * `people.circle`). Nothing can be dropped INTO a group here — membership is added
+ * via the Where "Group all as <place>" rail action. There is deliberately no
+ * reach-out RHYTHM row and no member-count counter: a group is a roster, not a
+ * closeness ring, and carries no cadence.
  */
 function GroupColumnSection({
   groupKey,
@@ -2625,6 +2690,9 @@ function GroupColumnSection({
   onColumnDragLeave,
   onColumnDrop,
   onOpen,
+  onRename,
+  onDelete,
+  onMessageAll,
 }: {
   groupKey: CircleKey;
   label: string;
@@ -2641,6 +2709,12 @@ function GroupColumnSection({
   onColumnDragLeave: (e: ReactDragEvent) => void;
   onColumnDrop: (e: ReactDragEvent) => void;
   onOpen: (p: Person) => void;
+  /** Absent → the kebab hides its "Rename" item. */
+  onRename?: () => void;
+  /** Absent → the kebab hides its "Delete" item. */
+  onDelete?: () => void;
+  /** Absent (or the group is empty) → the "Message all" action is not rendered. */
+  onMessageAll?: () => void;
 }) {
   return (
     <section
@@ -2661,24 +2735,50 @@ function GroupColumnSection({
         overflow: 'hidden',
         transition: 'border-color 120ms ease',
       }}>
-      {/* Simplified header: color dot + group name + member count (no closeness
-          controls — a group is a roster, not a reach-out ring). */}
+      {/* Header — matches a real circle card: Row 1 (color dot + group name +
+          kebab ⋮), then Row 2 with "Message all" when the group has members. No
+          member-count counter and no rhythm row (a group carries no cadence). */}
       <header
         style={{
           display: 'flex',
-          alignItems: 'center',
-          gap: 8,
+          flexDirection: 'column',
+          gap: 6,
           padding: '10px 14px',
           borderBottom: `1px solid ${c.border}`,
         }}>
-        <span
-          aria-hidden="true"
-          style={{ width: 10, height: 10, borderRadius: 5, background: c.accent }}
-        />
-        <span style={{ fontSize: 14, fontWeight: 700, color: c.accent }}>{label}</span>
-        <span style={{ marginLeft: 'auto', fontSize: 12, fontWeight: 600, color: c.muted }}>
-          {members.length}
-        </span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <span
+            aria-hidden="true"
+            style={{ width: 10, height: 10, borderRadius: 5, background: c.accent }}
+          />
+          <span style={{ fontSize: 14, fontWeight: 700, color: c.accent }}>{label}</span>
+          {onRename || onDelete ? (
+            <CircleHeaderMenu
+              colors={c}
+              label={label}
+              // A group column never docks into a shared slot, so Split never
+              // applies; Rhythm + Share don't apply to a roster either.
+              canSplit={false}
+              pushRight
+              onRename={onRename}
+              onSplit={noopOpenMenu}
+              onDelete={onDelete}
+            />
+          ) : null}
+        </div>
+        {onMessageAll && members.length > 0 ? (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <button
+              type="button"
+              className="dbc-hdrlink"
+              aria-label={`Message everyone in ${label}`}
+              onMouseDown={preventPointerFocus}
+              onClick={onMessageAll}
+              style={{ ...quietHeaderButtonStyle(c), marginLeft: 'auto' }}>
+              Message all
+            </button>
+          </div>
+        ) : null}
       </header>
       <div
         className="dbc-scroll"
@@ -3798,6 +3898,67 @@ function DeleteCircleDialog({
             </button>
           </>
         )}
+        <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 12 }}>
+          <button
+            type="button"
+            onClick={onCancel}
+            onMouseDown={preventPointerFocus}
+            style={dialogButtonStyle(c, false)}>
+            Cancel
+          </button>
+        </div>
+      </div>
+    </>
+  );
+}
+
+/**
+ * Centered modal to DELETE a GROUP circle from its header kebab. Unlike the
+ * closeness {@link DeleteCircleDialog}, a group has no members to reassign —
+ * deleting it just removes the grouping (members keep their closeness ring) — so
+ * this is a single destructive confirm. Closes on Escape / backdrop.
+ */
+function DeleteGroupCircleDialog({
+  colors: c,
+  label,
+  onCancel,
+  onConfirm,
+}: {
+  colors: CirclesBoardProps['colors'];
+  label: string;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  useEffect(() => {
+    if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onCancel();
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [onCancel]);
+
+  return (
+    <>
+      <div onClick={onCancel} style={dialogBackdropStyle} />
+      <div role="dialog" aria-modal="true" aria-label={`Delete ${label}`} style={dialogCardStyle(c)}>
+        <h2 style={{ margin: '0 0 12px', fontSize: 16, fontWeight: 700, color: c.ink }}>
+          Delete {label}?
+        </h2>
+        <p style={{ margin: '0 0 12px', fontSize: 13.5, color: c.muted }}>
+          This removes the group. Its contacts keep their circles.
+        </p>
+        <button
+          type="button"
+          aria-label={`Delete ${label} group`}
+          onClick={onConfirm}
+          onMouseDown={preventPointerFocus}
+          style={dialogButtonStyle(c, true, true)}>
+          Delete group
+        </button>
         <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 12 }}>
           <button
             type="button"

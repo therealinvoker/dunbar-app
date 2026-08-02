@@ -2656,6 +2656,131 @@ describe('CirclesBoard (web) — local group-circle columns', () => {
     expect(onRemoveFromGroup).toHaveBeenCalledWith('grp-van', 'b');
     expect(onMove).not.toHaveBeenCalled();
   });
+
+  it('should render a header kebab (⋮) with Rename + Delete on a group column', () => {
+    const tree = renderWeb(
+      makeProps({
+        onRenameGroup: jest.fn(),
+        onDeleteGroup: jest.fn(),
+        groupColumns: [
+          { key: 'grp-van', label: 'Vancouver', members: [makePerson('b', 'Alan Turing', 'close')] },
+        ],
+      }),
+    );
+
+    const kebab = byAria(tree, circleOptionsLabel('Vancouver'))[0];
+    act(() => {
+      kebab.props.onClick(fakeDragEvent());
+    });
+    const rename = byAria(tree, 'Rename Vancouver');
+    const del = byAria(tree, 'Delete Vancouver');
+
+    expect(kebab).toBeDefined();
+    expect(rename.length).toBeGreaterThan(0);
+    expect(del.length).toBeGreaterThan(0);
+  });
+
+  it('should delete the group (never a closeness reassign) when Delete is confirmed', () => {
+    const onDeleteGroup = jest.fn();
+    const tree = renderWeb(
+      makeProps({
+        onDeleteGroup,
+        onRenameGroup: jest.fn(),
+        groupColumns: [
+          { key: 'grp-van', label: 'Vancouver', members: [makePerson('b', 'Alan Turing', 'close')] },
+        ],
+      }),
+    );
+
+    act(() => {
+      byAria(tree, circleOptionsLabel('Vancouver'))[0].props.onClick(fakeDragEvent());
+    });
+    act(() => {
+      byAria(tree, 'Delete Vancouver')[0].props.onClick(fakeDragEvent());
+    });
+    act(() => {
+      byAria(tree, 'Delete Vancouver group')[0].props.onClick(fakeDragEvent());
+    });
+
+    expect(onDeleteGroup).toHaveBeenCalledWith('grp-van');
+  });
+
+  it('should rename the group via the kebab Rename dialog', () => {
+    const onRenameGroup = jest.fn();
+    const tree = renderWeb(
+      makeProps({
+        onRenameGroup,
+        onDeleteGroup: jest.fn(),
+        groupColumns: [
+          { key: 'grp-van', label: 'Vancouver', members: [makePerson('b', 'Alan Turing', 'close')] },
+        ],
+      }),
+    );
+
+    act(() => {
+      byAria(tree, circleOptionsLabel('Vancouver'))[0].props.onClick(fakeDragEvent());
+    });
+    act(() => {
+      byAria(tree, 'Rename Vancouver')[0].props.onClick(fakeDragEvent());
+    });
+    const input = byAria(tree, 'Circle name')[0];
+    act(() => {
+      input.props.onChange({ target: { value: 'Vancity' } });
+    });
+    act(() => {
+      byAria(tree, 'Save circle name')[0].props.onClick(fakeDragEvent());
+    });
+
+    expect(onRenameGroup).toHaveBeenCalledWith('grp-van', 'Vancity');
+  });
+
+  it('should render "Message all" and call onMessageGroup for a group with members', () => {
+    const onMessageGroup = jest.fn();
+    const tree = renderWeb(
+      makeProps({
+        onMessageGroup,
+        groupColumns: [
+          { key: 'grp-van', label: 'Vancouver', members: [makePerson('b', 'Alan Turing', 'close')] },
+        ],
+      }),
+    );
+
+    const messageAll = byAria(tree, 'Message everyone in Vancouver')[0];
+    act(() => {
+      messageAll.props.onClick(fakeDragEvent());
+    });
+
+    expect(messageAll).toBeDefined();
+    expect(onMessageGroup).toHaveBeenCalledWith('grp-van');
+  });
+
+  it('should NOT render the member-count counter in the group header', () => {
+    const tree = renderWeb(
+      makeProps({
+        onRenameGroup: jest.fn(),
+        onDeleteGroup: jest.fn(),
+        onMessageGroup: jest.fn(),
+        groupColumns: [
+          {
+            key: 'grp-van',
+            label: 'Vancouver',
+            members: [
+              makePerson('b', 'Alan Turing', 'close'),
+              makePerson('a', 'Ada Lovelace', 'inner'),
+            ],
+          },
+        ],
+      }),
+    );
+
+    // The old group header showed the member count ("2") as a bare numeric text
+    // node in its header. With the counter removed, the group section renders no
+    // node whose children are a raw number.
+    const groupSection = byAria(tree, 'Vancouver group')[0];
+    const numericNodes = groupSection.findAll((n) => typeof n.props?.children === 'number');
+
+    expect(numericNodes).toHaveLength(0);
+  });
 });
 
 describe('CirclesBoard (web) — themed background (rail-transparency regression)', () => {

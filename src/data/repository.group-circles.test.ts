@@ -21,12 +21,14 @@ import { DDL } from './ddl';
 import * as schema from './schema';
 import { createSqlJsClient, type SqlJsClient } from './sqljs-driver';
 import {
+  deleteGroupCircle,
   groupCircleId,
   groupMemberId,
   groupPeopleAs,
   listGroupCircleMembers,
   listGroupCircles,
   removePersonFromGroupCircle,
+  renameGroupCircle,
 } from './repository';
 
 let mockClient: SqlJsClient | null = null;
@@ -215,5 +217,61 @@ describe('removePersonFromGroupCircle', () => {
 
     const members = await listGroupCircleMembers();
     expect(members).toHaveLength(1);
+  });
+});
+
+describe('renameGroupCircle', () => {
+  it('should update only the display name (keeping the row + members intact)', async () => {
+    const created = await groupPeopleAs('Vancouver', ['p1', 'p2']);
+    const groupId = created!.group.id;
+
+    await renameGroupCircle(groupId, 'Vancity');
+
+    const groups = await listGroupCircles();
+    const members = await listGroupCircleMembers();
+    expect(groups).toHaveLength(1);
+    expect(groups[0].id).toBe(groupId);
+    expect(groups[0].name).toBe('Vancity');
+    expect(members.map((m) => m.personId).sort()).toEqual(['p1', 'p2']);
+  });
+
+  it('should no-op on a blank name', async () => {
+    const created = await groupPeopleAs('Vancouver', ['p1']);
+    const groupId = created!.group.id;
+
+    await renameGroupCircle(groupId, '   ');
+
+    const groups = await listGroupCircles();
+    expect(groups[0].name).toBe('Vancouver');
+  });
+});
+
+describe('deleteGroupCircle', () => {
+  it('should delete the group and ALL its memberships, leaving closeness rings intact', async () => {
+    const created = await groupPeopleAs('Vancouver', ['p1', 'p2', 'p3']);
+    const groupId = created!.group.id;
+
+    await deleteGroupCircle(groupId);
+
+    const groups = await listGroupCircles();
+    const members = await listGroupCircleMembers();
+    expect(groups).toHaveLength(0);
+    expect(members).toHaveLength(0);
+    // Members keep their closeness rings — delete never touches `people.circle`.
+    expect(circleOf('p1')).toBe('inner');
+    expect(circleOf('p2')).toBe('friends');
+    expect(circleOf('p3')).toBe('network');
+  });
+
+  it('should only delete the targeted group, leaving other groups untouched', async () => {
+    const van = await groupPeopleAs('Vancouver', ['p1']);
+    await groupPeopleAs('Toronto', ['p2']);
+
+    await deleteGroupCircle(van!.group.id);
+
+    const groups = await listGroupCircles();
+    const members = await listGroupCircleMembers();
+    expect(groups.map((g) => g.name)).toEqual(['Toronto']);
+    expect(members.map((m) => m.personId)).toEqual(['p2']);
   });
 });

@@ -2656,6 +2656,47 @@ export async function removePersonFromGroupCircle(
 }
 
 /**
+ * Rename a group circle — the "Rename" action on the group column's header kebab.
+ * Updates only the DISPLAY `name` (and the `updatedAt` recency stamp); the row id
+ * and `normalizedKey` stay put so existing membership rows (keyed by `<groupId>:
+ * <personId>`) are untouched. Because the deterministic dedupe id in
+ * {@link groupPeopleAs} is derived from the NAME, a later "Group all as <newName>"
+ * still create-or-finds by the new name — an intentional, minor edge on rename.
+ * Bumps only when a row actually changed. No-op on a null DB or a blank name.
+ */
+export async function renameGroupCircle(groupId: string, name: string): Promise<void> {
+  if (!db) return;
+  const displayName = name.trim();
+  if (!displayName) return;
+  const result = db
+    .update(schema.groupCircles)
+    .set({ name: displayName, updatedAt: Date.now() })
+    .where(eq(schema.groupCircles.id, groupId))
+    .run();
+  if (result.changes > 0) bumpVersion();
+}
+
+/**
+ * Delete a group circle entirely — the "Delete" action on the group column's
+ * header kebab (the only way to remove a Where-created group). Removes ALL of the
+ * group's membership rows and then the group row itself in ONE {@link runBatched}
+ * (a single reactive bump), so the column disappears from every subscriber at
+ * once. It NEVER touches `people.circle`: members keep their closeness ring and
+ * simply lose the grouping. No-op on a null DB.
+ */
+export async function deleteGroupCircle(groupId: string): Promise<void> {
+  if (!db) return;
+  runBatched(() => {
+    db!
+      .delete(schema.groupCircleMembers)
+      .where(eq(schema.groupCircleMembers.groupId, groupId))
+      .run();
+    db!.delete(schema.groupCircles).where(eq(schema.groupCircles.id, groupId)).run();
+    bumpVersion();
+  });
+}
+
+/**
  * Resolve the visible person a shared / imported contact ended up as, so the
  * caller can open their detail after an import. Matches in strong-identity
  * order — exact id, then email, then phone key — so a contact that the identity

@@ -52,8 +52,10 @@ import {
   Spacing,
 } from '@/constants/theme';
 import {
+  deleteGroupCircle,
   getSettingSync,
   removePersonFromGroupCircle,
+  renameGroupCircle,
   setCircleQuiet,
   setSetting,
 } from '@/data/repository';
@@ -1383,6 +1385,17 @@ export default function Circles() {
           groupColumns={groupColumns}
           onRemoveFromGroup={(groupKey, personId) =>
             removePersonFromGroupCircle(groupKey, personId)
+          }
+          // Group header kebab: Rename (display name only) + Delete (removes the
+          // group and all its memberships; members keep their closeness ring —
+          // the ONLY way to delete a Where-created group). Both write straight to
+          // the repository + bump the store, so the column updates immediately.
+          onRenameGroup={(groupKey, name) => renameGroupCircle(groupKey, name)}
+          onDeleteGroup={(groupKey) => deleteGroupCircle(groupKey)}
+          // "Message all" for a group opens the SAME `/message-circle` composer,
+          // scoped by the `group` param (resolves the group's members by id).
+          onMessageGroup={(groupKey) =>
+            router.push({ pathname: '/message-circle', params: { group: groupKey } })
           }
         />
         <RhythmPicker
