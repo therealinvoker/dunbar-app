@@ -54,6 +54,7 @@ import { showSuccessToast, showErrorToast, showInfoPill } from '@/hooks/use-succ
 import { showUndoToast } from '@/hooks/use-undo-toast';
 import { useCircleColors, useColors, useIsDark, useThemedStyles } from '@/hooks/use-theme';
 import { INNER_CIRCLE_KEY, withAlpha } from '@/lib/circles';
+import { isDebugLoggingEnabled } from '@/lib/debug-flag';
 import { desktopRailInset, isDesktopShell } from '@/lib/desktop-shell';
 import { resolveEnrichCity, structuredAddressCity } from '@/lib/enrich-city';
 import { geocodeQuery, requestGeocode } from '@/lib/geocode-places';
@@ -736,11 +737,14 @@ export default function Where() {
     // than the DISPLAY label, so a multi-city viewport whose CTA reads the neutral
     // "…this area" still targets a real region on LinkedIn.
     const term = (enrichCityName ?? '').trim();
-    // TEMP diagnostic (surfaces in the desktop `[appview]` logs): show every signal
+    // Dev-only diagnostic (surfaces in the desktop `[appview]` logs): show every signal
     // the resolver saw and what it chose, so a viewport that fails to resolve a city
     // (e.g. a Vancouver waterfront center) is debuggable. Non-PII — viewport coords
     // are already sent to the basemap/geocoder; friend data is a COUNT + city name.
-    if (Platform.OS === 'web') {
+    // Gated behind the desktop DUNBAR_DEBUG flag (injected as globalThis.__dunbarDebug by
+    // preload-app.js; see debug-flag.ts) so a normal `npm start` stays quiet. Enable with
+    // `DUNBAR_DEBUG=1 npm start`. Off-desktop the flag is undefined, so this never prints.
+    if (isDebugLoggingEnabled()) {
       console.log(
         `[linkedin-geo] resolve: center=${
           viewport?.center ? `${viewport.center.lat.toFixed(4)},${viewport.center.lng.toFixed(4)}` : 'none'
