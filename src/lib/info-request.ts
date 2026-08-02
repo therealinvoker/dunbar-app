@@ -197,9 +197,10 @@ export function fieldList(fields: InfoField[]): string {
  * requested `fields`, and the friend-update `link` are baked in here; the
  * `{firstname}` token is left in place so the per-member send loop can
  * `personalize()` it with each friend's first name (mirroring the broadcast
- * flow). A sincere, first-person-assistant note opened by a "DUNBAR ASSISTANT:"
- * banner and laid out as short paragraphs (blank-line separated) with the link
- * on its own line, so it reads cleanly in both a text thread and an email body.
+ * flow). A sincere, first-person-assistant note prefixed with a "◎ " bullseye
+ * glyph on the greeting line and laid out as short paragraphs (blank-line
+ * separated) with the link on its own line, so it reads cleanly in both a text
+ * thread and an email body.
  *
  * The opening keeps the user's FULL display name in the possessive ("this is
  * {userName}'s assistant Dunbar."); every later mention uses just their first
@@ -222,12 +223,11 @@ export function buildInfoRequestMessage(opts: {
   const list = fieldList(fields);
   const firstName = userName.trim() ? firstNameOf(userName) : userName;
   return (
-    `DUNBAR ASSISTANT:\n\n` +
-    `Hi ${FIRST_NAME_TOKEN}, this is ${userName}'s assistant Dunbar.\n\n` +
+    `◎ Hi ${FIRST_NAME_TOKEN}, this is ${userName}'s assistant Dunbar.\n\n` +
     `${firstName} asked me to reach out so I can help them keep in better touch with you. ` +
     `They were hoping to get your ${list}.\n\n` +
     `If you'd be so kind, you can just reply to this message with the info — or enter it here:\n${link}\n\n` +
-    `Thank you, on behalf of ${firstName}`
+    `Thank you, on behalf of ${firstName}.`
   );
 }
 

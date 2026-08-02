@@ -176,14 +176,15 @@ describe('buildInfoRequestMessage', () => {
     expect(message).toContain('https://thedunbar.app/friend-update/tok');
   });
 
-  it('should open with the DUNBAR ASSISTANT banner', () => {
+  it('should open with the ◎ bullseye glyph on the greeting line (no DUNBAR ASSISTANT banner)', () => {
     const message = buildInfoRequestMessage({
       userName: 'Ryan',
       fields,
       link: 'https://thedunbar.app/friend-update/tok',
     });
 
-    expect(message.startsWith('DUNBAR ASSISTANT:\n\n')).toBe(true);
+    expect(message.startsWith('◎ Hi {firstname}, this is Ryan')).toBe(true);
+    expect(message).not.toContain('DUNBAR ASSISTANT');
   });
 
   it('should use the full name only in the greeting and the first name everywhere after', () => {
@@ -231,16 +232,15 @@ describe('buildInfoRequestMessage', () => {
     expect(message).toContain(link);
   });
 
-  it('should lay out the banner + four blank-line-separated paragraphs with the link on its own line', () => {
+  it('should lay out four blank-line-separated paragraphs (◎ greeting first) with the link on its own line', () => {
     const link = 'https://thedunbar.app/friend-update/tok';
     const message = buildInfoRequestMessage({ userName: 'Ryan', fields, link });
 
     const expected = [
-      'DUNBAR ASSISTANT:',
-      "Hi {firstname}, this is Ryan's assistant Dunbar.",
+      "◎ Hi {firstname}, this is Ryan's assistant Dunbar.",
       'Ryan asked me to reach out so I can help them keep in better touch with you. They were hoping to get your birthday and mailing address.',
       `If you'd be so kind, you can just reply to this message with the info — or enter it here:\n${link}`,
-      'Thank you, on behalf of Ryan',
+      'Thank you, on behalf of Ryan.',
     ].join('\n\n');
 
     expect(message).toBe(expected);

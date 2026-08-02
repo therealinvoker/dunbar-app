@@ -626,7 +626,9 @@ describe('RequestInfo editable preview (single contact)', () => {
     const preview = messagePreview(tree);
 
     expect(typeof preview.props.value).toBe('string');
-    expect(preview.props.value).toContain('DUNBAR ASSISTANT:');
+    // Opens with the ◎ bullseye greeting (no DUNBAR ASSISTANT banner anymore).
+    expect(preview.props.value).toContain('◎ Hi Jane,');
+    expect(preview.props.value).not.toContain('DUNBAR ASSISTANT');
     // Personalized with the friend's first name and carrying the private link.
     expect(preview.props.value).toContain('Hi Jane,');
     expect(preview.props.value).toContain('/friend-update/');
