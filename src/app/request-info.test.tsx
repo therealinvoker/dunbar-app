@@ -59,10 +59,14 @@ jest.mock('expo-sms', () => ({
   sendSMSAsync: (...args: unknown[]) => mockSendSMS(...args),
 }));
 
-// Desktop text hand-off (macOS Messages via clipboard + sms: open). Mocked so the
-// desktop branch can be exercised without a real shell; native tests never call it.
+// Desktop text hand-off. `sendDesktopMessage` is the TRUE background send (macOS
+// Messages via AppleScript); `openDesktopTextComposer` is the clipboard+open
+// FALLBACK. Both mocked so the desktop branch can be exercised without a real
+// shell; native tests never call either.
+const mockSendDesktopMessage = jest.fn();
 const mockOpenDesktopText = jest.fn();
 jest.mock('@/lib/desktop-text', () => ({
+  sendDesktopMessage: (...args: unknown[]) => mockSendDesktopMessage(...args),
   openDesktopTextComposer: (...args: unknown[]) => mockOpenDesktopText(...args),
 }));
 
@@ -143,6 +147,14 @@ const previewButton = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance 
       n.findAll((c) => c.children.includes('Preview')).length > 0,
   )[0];
 
+// True when the rendered tree contains a text node including `substr` — used to
+// assert the "Message copied — paste it into Messages to send." done-screen hint,
+// which only appears when a desktop text hand-off copied the body to the clipboard.
+const treeHasText = (tree: TestRenderer.ReactTestRenderer, substr: string): boolean =>
+  tree.root.findAll(
+    (n) => Array.isArray(n.children) && n.children.some((c) => typeof c === 'string' && c.includes(substr)),
+  ).length > 0;
+
 beforeEach(() => {
   mockPeople = [mockPerson];
   mockCreateInfoRequest.mockReset().mockResolvedValue(undefined);
@@ -151,6 +163,10 @@ beforeEach(() => {
   mockSmsAvailable.mockReset().mockResolvedValue(true);
   mockSendSMS.mockReset().mockResolvedValue({ result: 'sent' });
   mockComposeEmail.mockReset().mockResolvedValue({ outcome: 'sent', client: 'apple' });
+  // Default the background send to unavailable so the existing desktop tests
+  // exercise the clipboard+open FALLBACK (today's behavior); the dedicated
+  // background-send tests below opt into `{ ok: true }`.
+  mockSendDesktopMessage.mockReset().mockResolvedValue({ ok: false, code: 'unsupported' });
   mockOpenDesktopText.mockReset().mockResolvedValue(true);
   mockSetPreferredTextChannel.mockReset().mockResolvedValue(undefined);
   mockOpenText.mockReset().mockResolvedValue(true);
@@ -360,6 +376,88 @@ describe('RequestInfo desktop text hand-off (Messages via clipboard + sms:)', ()
     expect(mockOpenDesktopText).toHaveBeenCalledTimes(1);
     expect(mockSendSMS).not.toHaveBeenCalled();
     expect(mockMarkInfoRequestSent).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('RequestInfo desktop Messages background send (AppleScript, no paste)', () => {
+  // Mark the runtime as the Electron desktop shell so `isDesktopShell()` is true.
+  type ShellGlobal = { __DUNBAR_SQLJS_CLIENT__?: unknown };
+  const w = window as unknown as ShellGlobal;
+  const ORIGINAL_OS = Platform.OS;
+
+  beforeEach(() => {
+    Platform.OS = 'web';
+    w.__DUNBAR_SQLJS_CLIENT__ = {};
+  });
+  afterEach(() => {
+    Platform.OS = ORIGINAL_OS;
+    delete w.__DUNBAR_SQLJS_CLIENT__;
+  });
+
+  it('should background-send via Messages, mark sent, and NOT copy to the clipboard on success', async () => {
+    mockSendDesktopMessage.mockResolvedValue({ ok: true });
+    const tree = render();
+
+    await act(async () => {
+      await previewButton(tree).props.onPress();
+    });
+
+    // Sent in the background — never the clipboard+open fallback, never expo-sms.
+    expect(mockSendDesktopMessage).toHaveBeenCalledTimes(1);
+    const [handle, body] = mockSendDesktopMessage.mock.calls[0];
+    expect(handle).toBe('5551234567');
+    expect(typeof body).toBe('string');
+    expect(body.length).toBeGreaterThan(0);
+    expect(mockOpenDesktopText).not.toHaveBeenCalled();
+    expect(mockSendSMS).not.toHaveBeenCalled();
+
+    // Minted at preview + flipped to sent on the successful background send.
+    expect(mockCreateInfoRequest).toHaveBeenCalledTimes(1);
+    const mintedToken = mockCreateInfoRequest.mock.calls[0][0].token;
+    expect(mockMarkInfoRequestSent).toHaveBeenCalledWith(mintedToken);
+
+    // A true background send never copies, so the "paste it into Messages" hint is absent.
+    expect(treeHasText(tree, 'paste it into Messages')).toBe(false);
+  });
+
+  it('should fall back to clipboard+open (textCopied) when the background send is denied', async () => {
+    mockSendDesktopMessage.mockResolvedValue({ ok: false, code: 'denied' });
+    mockOpenDesktopText.mockResolvedValue(true);
+    const tree = render();
+
+    await act(async () => {
+      await previewButton(tree).props.onPress();
+    });
+
+    // Attempted the background send, then fell back to the clipboard+open composer.
+    expect(mockSendDesktopMessage).toHaveBeenCalledTimes(1);
+    expect(mockOpenDesktopText).toHaveBeenCalledTimes(1);
+    const [handle, body] = mockOpenDesktopText.mock.calls[0];
+    expect(handle).toBe('5551234567');
+    expect(typeof body).toBe('string');
+
+    // The fallback open counts as sent (today's behavior), and the paste hint shows.
+    expect(mockCreateInfoRequest).toHaveBeenCalledTimes(1);
+    const mintedToken = mockCreateInfoRequest.mock.calls[0][0].token;
+    expect(mockMarkInfoRequestSent).toHaveBeenCalledWith(mintedToken);
+    expect(treeHasText(tree, 'paste it into Messages')).toBe(true);
+  });
+
+  it('should leave the request unsent when the background send is denied AND the fallback open fails', async () => {
+    mockSendDesktopMessage.mockResolvedValue({ ok: false, code: 'denied' });
+    mockOpenDesktopText.mockResolvedValue(false);
+    const tree = render();
+
+    await act(async () => {
+      await previewButton(tree).props.onPress();
+    });
+
+    expect(mockSendDesktopMessage).toHaveBeenCalledTimes(1);
+    expect(mockOpenDesktopText).toHaveBeenCalledTimes(1);
+    // Link stays live to copy, so the token is still minted — just not flipped to sent.
+    expect(mockCreateInfoRequest).toHaveBeenCalledTimes(1);
+    expect(mockMint).toHaveBeenCalledTimes(1);
+    expect(mockMarkInfoRequestSent).not.toHaveBeenCalled();
   });
 });
 

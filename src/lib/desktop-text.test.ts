@@ -1,7 +1,7 @@
 /// <reference types="jest" />
 import { Linking } from 'react-native';
 
-import { buildSmsUrl, openDesktopTextComposer } from './desktop-text';
+import { buildSmsUrl, openDesktopTextComposer, sendDesktopMessage } from './desktop-text';
 
 const mockSetString = jest.fn();
 jest.mock('expo-clipboard', () => ({
@@ -48,5 +48,59 @@ describe('openDesktopTextComposer', () => {
 
     expect(openURLSpy).toHaveBeenCalledWith('sms:5551234567');
     expect(opened).toBe(true);
+  });
+});
+
+describe('sendDesktopMessage', () => {
+  type SendGlobal = {
+    __dunbarMessagesSend?: (params: {
+      handle: string;
+      body: string;
+    }) => Promise<{ ok?: boolean; code?: string }>;
+  };
+  const w = window as unknown as SendGlobal;
+
+  afterEach(() => {
+    delete w.__dunbarMessagesSend;
+  });
+
+  it('should report unsupported (never throw) when the desktop bridge is absent', async () => {
+    const result = await sendDesktopMessage('5551234567', 'hi');
+
+    expect(result).toEqual({ ok: false, code: 'unsupported' });
+  });
+
+  it('should return ok:true and pass the handle + body through when the bridge sends', async () => {
+    const bridge = jest.fn().mockResolvedValue({ ok: true, via: 'imessage' });
+    w.__dunbarMessagesSend = bridge;
+
+    const result = await sendDesktopMessage('5551234567', 'hi with a link');
+
+    expect(bridge).toHaveBeenCalledWith({ handle: '5551234567', body: 'hi with a link' });
+    expect(result).toEqual({ ok: true });
+  });
+
+  it('should surface the bridge failure code so the caller can fall back', async () => {
+    w.__dunbarMessagesSend = jest.fn().mockResolvedValue({ ok: false, code: 'denied' });
+
+    const result = await sendDesktopMessage('5551234567', 'hi');
+
+    expect(result).toEqual({ ok: false, code: 'denied' });
+  });
+
+  it('should default a code-less not-ok result to failed', async () => {
+    w.__dunbarMessagesSend = jest.fn().mockResolvedValue({ ok: false });
+
+    const result = await sendDesktopMessage('5551234567', 'hi');
+
+    expect(result).toEqual({ ok: false, code: 'failed' });
+  });
+
+  it('should map a rejecting bridge to failed without throwing', async () => {
+    w.__dunbarMessagesSend = jest.fn().mockRejectedValue(new Error('ipc blew up'));
+
+    const result = await sendDesktopMessage('5551234567', 'hi');
+
+    expect(result).toEqual({ ok: false, code: 'failed' });
   });
 });

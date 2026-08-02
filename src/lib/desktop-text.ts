@@ -35,3 +35,42 @@ export async function openDesktopTextComposer(handle: string, body: string): Pro
     .then(() => true)
     .catch(() => false);
 }
+
+/** The desktop preload's background-send bridge (dunbar-desktop/preload-app.js). */
+type DunbarMessagesSend = (params: {
+  handle: string;
+  body: string;
+}) => Promise<{ ok?: boolean; code?: string; via?: string; error?: string }>;
+
+/**
+ * Result of a desktop background-send attempt. `ok:true` means macOS Messages SENT the message with no
+ * compose window / paste; a not-ok result carries a `code` (`'unsupported'` off-desktop or when the
+ * bridge is missing, `'denied'` when the user hasn't authorized Automation control of Messages, else
+ * `'failed'`) so the caller can fall back to {@link openDesktopTextComposer}.
+ */
+export type DesktopMessageResult = { ok: boolean; code?: string };
+
+/**
+ * TRUE background send through macOS Messages via the desktop shell's `__dunbarMessagesSend` bridge —
+ * the message (carrying the private friend-update link) is SENT with no compose window and no paste.
+ * Used ONLY by the Info Assistant's desktop Apple-Messages request-info path, AFTER the human confirms
+ * at Preview; the caller falls back to {@link openDesktopTextComposer} (clipboard + open) on any not-ok.
+ *
+ * NEVER throws: when the bridge is absent (standalone web / native / an older desktop build) it resolves
+ * `{ ok:false, code:'unsupported' }`, and any bridge error resolves `{ ok:false, code:'failed' }`, so
+ * the caller degrades cleanly to today's clipboard+open behavior.
+ */
+export async function sendDesktopMessage(handle: string, body: string): Promise<DesktopMessageResult> {
+  const bridge =
+    typeof window !== 'undefined'
+      ? (window as unknown as { __dunbarMessagesSend?: DunbarMessagesSend }).__dunbarMessagesSend
+      : undefined;
+  if (typeof bridge !== 'function') return { ok: false, code: 'unsupported' };
+  try {
+    const res = await bridge({ handle, body });
+    if (res && res.ok) return { ok: true };
+    return { ok: false, code: res && typeof res.code === 'string' ? res.code : 'failed' };
+  } catch {
+    return { ok: false, code: 'failed' };
+  }
+}

@@ -28,7 +28,7 @@ import {
 } from '@/lib/broadcast';
 import { smsResultCountsAsSent } from '@/lib/composer-result';
 import { isDesktopShell } from '@/lib/desktop-shell';
-import { openDesktopTextComposer } from '@/lib/desktop-text';
+import { openDesktopTextComposer, sendDesktopMessage } from '@/lib/desktop-text';
 import {
   buildFriendUpdateUrl,
   buildInfoRequestMessage,
@@ -355,14 +355,27 @@ export default function RequestInfo() {
             await markInfoRequestSent(token);
           }
         } else if (desktop) {
-          // Desktop Messages: copy the body (macOS Messages ignores sms: body
-          // params) and open the conversation. A successful open is the hand-off,
-          // so — like the email `'opened'` convention — it counts as sent.
-          const opened = await openDesktopTextComposer(person.phone, body);
-          if (opened) {
-            textCopied = true;
+          // Desktop Messages: TRY a TRUE background send first (macOS Messages via
+          // AppleScript — no compose window, no paste). The Preview step the user
+          // already passed IS the human confirm, so we send straight away. A
+          // successful background send counts as sent WITHOUT copying to the
+          // clipboard.
+          const bgSend = await sendDesktopMessage(person.phone, body);
+          if (bgSend.ok) {
             sent += 1;
             await markInfoRequestSent(token);
+          } else {
+            // Background send unavailable / denied / failed → FALL BACK to today's
+            // behavior: copy the body (macOS Messages ignores sms: body params) and
+            // open the conversation for the user to paste + send. A successful open
+            // is the hand-off, so — like the email `'opened'` convention — it counts
+            // as sent, and we hint the user to paste.
+            const opened = await openDesktopTextComposer(person.phone, body);
+            if (opened) {
+              textCopied = true;
+              sent += 1;
+              await markInfoRequestSent(token);
+            }
           }
         } else {
           const { result: smsResult } = await SMS.sendSMSAsync([person.phone], body).catch(() => ({
