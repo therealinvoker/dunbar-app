@@ -40,15 +40,17 @@ const saveButton = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
 // phone-less friend who DOES have an email on file.
 const noPhoneWithEmailProps = {
   visible: true,
-  title: "You don't have a phone number for Jane Doe.",
-  placeholder: 'Add a phone number',
+  title: 'No phone number',
+  message: "We don't have a phone number for Jane Doe",
+  placeholder: 'add phone…',
   submitLabel: 'Save & open',
-  topOptionLabel: 'Try Messages with email',
-  dividerLabel: 'otherwise,',
+  topOptionCaption: 'Try their email in Messages',
+  topOptionLabel: 'Email them',
+  dividerLabel: 'or,',
 } as const;
 
 describe('InputDialog (no-phone modal)', () => {
-  it('should lead with the email option, the "otherwise," divider, and the phone input', () => {
+  it('should lead with the subtext, the captioned email option, the "or," divider, and the phone input', () => {
     const tree = render(
       <InputDialog
         {...noPhoneWithEmailProps}
@@ -58,17 +60,21 @@ describe('InputDialog (no-phone modal)', () => {
       />,
     );
 
-    const heading = hasText(tree, "You don't have a phone number for Jane Doe.");
-    const tryEmail = buttonLabelled(tree, 'Try Messages with email');
-    const divider = hasText(tree, 'otherwise,');
+    const heading = hasText(tree, 'No phone number');
+    const subtext = hasText(tree, "We don't have a phone number for Jane Doe");
+    const caption = hasText(tree, 'Try their email in Messages');
+    const emailThem = buttonLabelled(tree, 'Email them');
+    const divider = hasText(tree, 'or,');
     const placeholder = textInput(tree).props.placeholder;
     const saveAndOpen = hasText(tree, 'Save & open');
     const cancel = hasText(tree, 'Cancel');
 
     expect(heading).toBe(true);
-    expect(tryEmail).toBeDefined();
+    expect(subtext).toBe(true);
+    expect(caption).toBe(true);
+    expect(emailThem).toBeDefined();
     expect(divider).toBe(true);
-    expect(placeholder).toBe('Add a phone number');
+    expect(placeholder).toBe('add phone…');
     expect(saveAndOpen).toBe(true);
     expect(cancel).toBe(true);
   });
@@ -100,28 +106,31 @@ describe('InputDialog (no-phone modal)', () => {
     );
 
     act(() => {
-      buttonLabelled(tree, 'Try Messages with email')!.props.onPress();
+      buttonLabelled(tree, 'Email them')!.props.onPress();
     });
 
     expect(onTopOption).toHaveBeenCalledTimes(1);
   });
 
-  it('should omit the email option and divider when the friend has no email', () => {
+  it('should omit the email option, caption, and divider when the friend has no email', () => {
     const tree = render(
       <InputDialog
         visible
-        title="You don't have a phone number for Jane Doe."
-        placeholder="Add a phone number"
+        title="No phone number"
+        message="We don't have a phone number for Jane Doe"
+        placeholder="add phone…"
         submitLabel="Save & open"
         onCancel={jest.fn()}
         onSubmit={jest.fn()}
       />,
     );
 
-    const tryEmail = buttonLabelled(tree, 'Try Messages with email');
-    const divider = hasText(tree, 'otherwise,');
+    const emailThem = buttonLabelled(tree, 'Email them');
+    const caption = hasText(tree, 'Try their email in Messages');
+    const divider = hasText(tree, 'or,');
 
-    expect(tryEmail).toBeUndefined();
+    expect(emailThem).toBeUndefined();
+    expect(caption).toBe(false);
     expect(divider).toBe(false);
   });
 

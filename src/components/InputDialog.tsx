@@ -34,12 +34,18 @@ type Props = {
   secondaryLabel?: string;
   onSecondary?: () => void;
   /**
-   * Optional prominent action rendered ABOVE the input (e.g. "Try Messages with
-   * email") — the recommended first choice, offered before the input path. Only
-   * rendered when both `topOptionLabel` and `onTopOption` are provided.
+   * Optional prominent action rendered ABOVE the input (e.g. "Email them") —
+   * the recommended first choice, offered before the input path. Only rendered
+   * when both `topOptionLabel` and `onTopOption` are provided.
    */
   topOptionLabel?: string;
   onTopOption?: () => void;
+  /**
+   * Small muted lead-in caption shown ABOVE the top option (e.g. "Try their
+   * email in Messages"), framing what the button does. Only rendered alongside
+   * a present `topOptionLabel`/`onTopOption`.
+   */
+  topOptionCaption?: string;
   /**
    * Small muted label shown between the top option and the input (e.g.
    * "otherwise,"). Only rendered when `topOptionLabel`/`onTopOption` are present.
@@ -68,6 +74,7 @@ export function InputDialog({
   onSecondary,
   topOptionLabel,
   onTopOption,
+  topOptionCaption,
   dividerLabel,
   onCancel,
   onSubmit,
@@ -96,6 +103,9 @@ export function InputDialog({
 
       {topOptionLabel && onTopOption ? (
         <>
+          {topOptionCaption ? (
+            <Body style={styles.topOptionCaption}>{topOptionCaption}</Body>
+          ) : null}
           <Pressable
             onPress={onTopOption}
             style={[styles.btn, styles.topOption]}
@@ -199,8 +209,14 @@ const makeStyles = (c: Palette) =>
     message: {
       fontSize: 14,
     },
-    // The prominent "recommended first" action above the input (e.g. "Try
-    // Messages with email"): a full-width accent-filled button.
+    // Small muted lead-in caption above the top option (e.g. "Try their email
+    // in Messages"), framing the accent button below it.
+    topOptionCaption: {
+      fontSize: 13,
+      color: c.muted,
+    },
+    // The prominent "recommended first" action above the input (e.g. "Email
+    // them"): a full-width accent-filled button.
     topOption: {
       backgroundColor: c.accent,
       alignItems: 'center',

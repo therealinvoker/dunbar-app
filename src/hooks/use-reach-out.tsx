@@ -221,9 +221,9 @@ export function useReachOut(
       return;
     }
     // Missing the needed detail: open the add-detail prompt. For a phone-less
-    // friend who DOES have an email, that modal leads with "Try Messages with
-    // email" (imessage:<email>) as a prominent alternative to adding a number —
-    // the user chooses. Wired up where the dialog is rendered (see `promptEmail`).
+    // friend who DOES have an email, that modal leads with "Email them"
+    // (imessage:<email>) as a prominent alternative to adding a number — the
+    // user chooses. Wired up where the dialog is rendered (see `promptEmail`).
     setPrompt({ channel, mode });
   };
 
@@ -243,25 +243,23 @@ export function useReachOut(
   const promptIsEmail = prompt?.channel === 'email';
   const promptWhat = promptIsEmail ? 'email address' : 'phone number';
 
-  // The no-phone modal leads with the friend's name (when known); the email
-  // prompt keeps the original "Add …" framing. The phone path relies on the
-  // "Try Messages with email" option + placeholder for the rest of the context,
-  // so it drops the extra body copy.
-  const promptTitle = promptIsEmail
-    ? `Add ${promptWhat}`
-    : person?.name
-      ? `You don't have a phone number for ${person.name}.`
-      : "You don't have a phone number";
+  // The no-phone modal uses a short "No phone number" title with a
+  // personalized subtext line beneath it; the email prompt keeps the original
+  // "Add …" framing with its own explanatory body.
+  const promptTitle = promptIsEmail ? `Add ${promptWhat}` : 'No phone number';
   const promptMessage = promptIsEmail
     ? `We don't have an ${promptWhat} for ${person?.name ?? 'them'}. Add one to reach out — we'll save it for next time.`
-    : undefined;
+    : person?.name
+      ? `We don't have a phone number for ${person.name}`
+      : "We don't have a phone number.";
 
   // For a phone-less friend who has an email (primary OR a `contact_points`
-  // extra), the no-phone modal leads with a prominent "Try Messages with email"
-  // option that texts that email through Messages via `imessage:<email>` — the
-  // recommended first choice, offered before the add-a-number path. Only a TEXT
-  // prompt with a known email qualifies (email prompts already collect the
-  // email; a phone-less/email-less friend keeps add-phone-only).
+  // extra), the no-phone modal leads with a prominent "Email them" option
+  // (captioned "Try their email in Messages") that texts that email through
+  // Messages via `imessage:<email>` — the recommended first choice, offered
+  // before the add-a-number path. Only a TEXT prompt with a known email
+  // qualifies (email prompts already collect the email; a phone-less/email-less
+  // friend keeps add-phone-only).
   const promptEmail = person?.email ?? fallbackEmail;
   const canTryEmailInMessages = prompt?.channel === 'text' && !!promptEmail;
   const tryEmailInMessages = () => {
@@ -287,14 +285,15 @@ export function useReachOut(
         visible={prompt !== null}
         title={promptTitle}
         message={promptMessage}
-        placeholder={promptIsEmail ? 'name@example.com' : 'Add a phone number'}
+        placeholder={promptIsEmail ? 'name@example.com' : 'add phone…'}
         submitLabel="Save & open"
         keyboardType={promptIsEmail ? 'email-address' : 'phone-pad'}
         secondaryLabel={promptIsEmail ? 'Request' : undefined}
         onSecondary={promptIsEmail ? requestMissingField : undefined}
-        topOptionLabel={canTryEmailInMessages ? 'Try Messages with email' : undefined}
+        topOptionCaption={canTryEmailInMessages ? 'Try their email in Messages' : undefined}
+        topOptionLabel={canTryEmailInMessages ? 'Email them' : undefined}
         onTopOption={canTryEmailInMessages ? tryEmailInMessages : undefined}
-        dividerLabel={canTryEmailInMessages ? 'otherwise,' : undefined}
+        dividerLabel={canTryEmailInMessages ? 'or,' : undefined}
         onCancel={() => setPrompt(null)}
         onSubmit={savePromptValue}
       />

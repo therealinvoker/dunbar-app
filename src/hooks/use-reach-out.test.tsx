@@ -264,7 +264,7 @@ describe('useReachOut', () => {
     expect(mockAddTouchpoint).toHaveBeenCalledWith('p1', 'email');
   });
 
-  it('should lead the no-phone modal with "Try Messages with email" and open imessage:<email> when chosen (text tap)', async () => {
+  it('should lead the no-phone modal with "Email them" and open imessage:<email> when chosen (text tap)', async () => {
     const emailOnly: Person = { ...basePerson, phone: undefined, email: 'jane@example.com' };
     const { api } = mountHook(emailOnly);
 
@@ -272,14 +272,17 @@ describe('useReachOut', () => {
       api().reachOut('text');
     });
 
-    // The no-phone modal is shown (not auto-routed), personalizes the heading,
-    // leads with the email option, bridges to the phone path with "otherwise,",
-    // and no longer offers Request — the user chooses.
+    // The no-phone modal is shown (not auto-routed) with the "No phone number"
+    // title + personalized subtext, leads with the captioned email option,
+    // bridges to the phone path with "or,", and no longer offers Request — the
+    // user chooses.
     expect(mockDialog.props?.visible).toBe(true);
-    expect(mockDialog.props?.title).toBe("You don't have a phone number for Jane Doe.");
-    expect(mockDialog.props?.topOptionLabel).toBe('Try Messages with email');
-    expect(mockDialog.props?.dividerLabel).toBe('otherwise,');
-    expect(mockDialog.props?.placeholder).toBe('Add a phone number');
+    expect(mockDialog.props?.title).toBe('No phone number');
+    expect(mockDialog.props?.message).toBe("We don't have a phone number for Jane Doe");
+    expect(mockDialog.props?.topOptionCaption).toBe('Try their email in Messages');
+    expect(mockDialog.props?.topOptionLabel).toBe('Email them');
+    expect(mockDialog.props?.dividerLabel).toBe('or,');
+    expect(mockDialog.props?.placeholder).toBe('add phone…');
     expect(mockDialog.props?.secondaryLabel).toBeUndefined();
     expect(Linking.openURL).not.toHaveBeenCalled();
 
@@ -300,7 +303,7 @@ describe('useReachOut', () => {
       api().reachOut('text');
     });
 
-    expect(mockDialog.props?.topOptionLabel).toBe('Try Messages with email');
+    expect(mockDialog.props?.topOptionLabel).toBe('Email them');
 
     await act(async () => {
       mockDialog.props?.onTopOption();
@@ -327,7 +330,7 @@ describe('useReachOut', () => {
     expect(mockAddTouchpoint).toHaveBeenCalledWith('p1', 'text');
   });
 
-  it('should also lead with "Try Messages with email" from a text long-press for a friend with an email but no phone', async () => {
+  it('should also lead with "Email them" from a text long-press for a friend with an email but no phone', async () => {
     const emailOnly: Person = { ...basePerson, phone: undefined, email: 'jane@example.com' };
     const { api } = mountHook(emailOnly);
 
@@ -336,7 +339,7 @@ describe('useReachOut', () => {
     });
 
     expect(mockDialog.props?.visible).toBe(true);
-    expect(mockDialog.props?.topOptionLabel).toBe('Try Messages with email');
+    expect(mockDialog.props?.topOptionLabel).toBe('Email them');
 
     await act(async () => {
       mockDialog.props?.onTopOption();
@@ -357,7 +360,8 @@ describe('useReachOut', () => {
     });
 
     expect(mockDialog.props?.visible).toBe(true);
-    expect(mockDialog.props?.title).toBe("You don't have a phone number for Jane Doe.");
+    expect(mockDialog.props?.title).toBe('No phone number');
+    expect(mockDialog.props?.topOptionCaption).toBeUndefined();
     expect(mockDialog.props?.topOptionLabel).toBeUndefined();
     expect(mockDialog.props?.dividerLabel).toBeUndefined();
     expect(mockDialog.props?.secondaryLabel).toBeUndefined();
