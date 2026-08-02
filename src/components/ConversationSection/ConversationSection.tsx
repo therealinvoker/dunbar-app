@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import {
   type LayoutChangeEvent,
   Linking,
@@ -314,6 +314,73 @@ export function buildConversationRows(items: readonly ThreadItem[], now: number 
   return rows;
 }
 
+/** A message (non-day) render row. */
+export type ConversationItemRow = Extract<ConversationRow, { kind: 'item' }>;
+
+/**
+ * A render SEGMENT: either a `loose` run of rows shown exactly as before (1:1 messages, day
+ * separators, emoji-only reactions), or a collapsible `group` run — a burst of consecutive messages
+ * from ONE group/multi-participant thread (same source + chatId) that the user can accordion-minimize
+ * under a single header.
+ */
+export type ConversationSegment =
+  | { kind: 'loose'; key: string; rows: ConversationRow[] }
+  | {
+      kind: 'group';
+      key: string;
+      /** Stable per-thread key (`"<source>:<chatId>"`) — every burst of the same thread shares it, so
+       *  collapsing one collapses them all (per-group state). */
+      groupKey: string;
+      groupName: string;
+      source: ThreadItem['source'];
+      rows: ConversationItemRow[];
+    };
+
+/**
+ * PURE: partition the flat conversation rows into render SEGMENTS, wrapping each MAXIMAL run of
+ * consecutive GROUP-chat message rows that share the same thread (source + chatId) into a collapsible
+ * `group` segment; everything else stays in a `loose` segment rendered exactly as before. A day
+ * separator or a message from a different thread ends a run, so ORDER and the full set of rendered
+ * rows are preserved — this only ADDS a collapsible header per group burst. `groupKey` is stable per
+ * thread so all of a thread's bursts share one collapse state.
+ */
+export function buildConversationSegments(rows: readonly ConversationRow[]): ConversationSegment[] {
+  const groupKeyOf = (row: ConversationRow): string | null =>
+    row.kind === 'item' && row.item.isGroup && row.item.chatId != null
+      ? `${row.item.source}:${row.item.chatId}`
+      : null;
+
+  const segments: ConversationSegment[] = [];
+  let i = 0;
+  while (i < rows.length) {
+    const key = groupKeyOf(rows[i]);
+    if (key != null) {
+      const run: ConversationItemRow[] = [];
+      while (i < rows.length && groupKeyOf(rows[i]) === key) {
+        run.push(rows[i] as ConversationItemRow);
+        i += 1;
+      }
+      const first = run[0].item;
+      segments.push({
+        kind: 'group',
+        key: `group:${key}:${run[0].key}`,
+        groupKey: key,
+        groupName: first.chatName || 'Group',
+        source: first.source,
+        rows: run,
+      });
+    } else {
+      const loose: ConversationRow[] = [];
+      while (i < rows.length && groupKeyOf(rows[i]) == null) {
+        loose.push(rows[i]);
+        i += 1;
+      }
+      segments.push({ kind: 'loose', key: `loose:${loose[0].key}`, rows: loose });
+    }
+  }
+  return segments;
+}
+
 type ThreadState = {
   loaded: boolean;
   available: boolean;
@@ -364,6 +431,13 @@ export function ConversationSection({
   const [state, setState] = useState<ThreadState>(INITIAL_STATE);
   const [loading, setLoading] = useState(true);
   const [loadingOlder, setLoadingOlder] = useState(false);
+  // Per-group collapse state, keyed by the stable thread key (`"<source>:<chatId>"`). Groups default
+  // to EXPANDED (absent = expanded), matching the prior always-open behaviour; a key set to `true`
+  // means that group conversation is minimized. Each group toggles independently.
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const toggleGroup = useCallback((groupKey: string) => {
+    setCollapsedGroups((prev) => ({ ...prev, [groupKey]: !prev[groupKey] }));
+  }, []);
 
   // On a real desktop host the bridge must expose getThread; when a test injects a fetcher we always
   // run. On native / plain browser (no bridge) we render nothing.
@@ -459,7 +533,30 @@ export function ConversationSection({
   if (!bridgeUsable) return null;
 
   const rows = buildConversationRows(state.items);
+  const segments = buildConversationSegments(rows);
   const showLinkedin = !!linkedin && (!!linkedinProfileHref(linkedin.url) || linkedin.messageCount > 0);
+
+  // Render one flat row (day separator or message bubble). Shared by loose segments and the expanded
+  // body of a group accordion so a grouped message renders identically to an ungrouped one.
+  const renderRow = (row: ConversationRow) =>
+    row.kind === 'day' ? (
+      <View key={row.key} style={styles.dayRow}>
+        <Muted style={styles.dayLabel}>{row.label}</Muted>
+      </View>
+    ) : (
+      <MessageRow
+        key={row.key}
+        item={row.item}
+        handle={handle}
+        reactions={row.reactions}
+        reactionOnly={row.reactionOnly}
+        focused={row.item.id === state.focusId}
+        styles={styles}
+        onLayout={(e) => {
+          rowOffsets.current[row.item.id] = e.nativeEvent.layout.y;
+        }}
+      />
+    );
 
   return (
     <View style={styles.section} accessibilityLabel={`Conversations with ${personName}`}>
@@ -496,23 +593,17 @@ export function ConversationSection({
                 <Muted>Loading earlier messages…</Muted>
               </View>
             ) : null}
-            {rows.map((row) =>
-              row.kind === 'day' ? (
-                <View key={row.key} style={styles.dayRow}>
-                  <Muted style={styles.dayLabel}>{row.label}</Muted>
-                </View>
+            {segments.map((seg) =>
+              seg.kind === 'loose' ? (
+                <Fragment key={seg.key}>{seg.rows.map(renderRow)}</Fragment>
               ) : (
-                <MessageRow
-                  key={row.key}
-                  item={row.item}
-                  handle={handle}
-                  reactions={row.reactions}
-                  reactionOnly={row.reactionOnly}
-                  focused={row.item.id === state.focusId}
+                <GroupAccordion
+                  key={seg.key}
+                  segment={seg}
+                  expanded={!collapsedGroups[seg.groupKey]}
+                  onToggle={() => toggleGroup(seg.groupKey)}
                   styles={styles}
-                  onLayout={(e) => {
-                    rowOffsets.current[row.item.id] = e.nativeEvent.layout.y;
-                  }}
+                  renderRow={renderRow}
                 />
               ),
             )}
@@ -522,6 +613,62 @@ export function ConversationSection({
           ) : null}
         </>
       )}
+    </View>
+  );
+}
+
+/**
+ * A collapsible ("accordion") wrapper around one GROUP conversation burst — a run of consecutive
+ * messages from a single group/multi-participant thread. The header names the group (with its source
+ * badge + message count) and toggles the burst open/closed; the body renders the same message rows as
+ * an ungrouped conversation would. Defaults to EXPANDED (prior behaviour); the caller owns the
+ * per-group collapse state (keyed by thread), so every burst of the same group toggles together.
+ */
+function GroupAccordion({
+  segment,
+  expanded,
+  onToggle,
+  styles,
+  renderRow,
+}: {
+  segment: Extract<ConversationSegment, { kind: 'group' }>;
+  expanded: boolean;
+  onToggle: () => void;
+  styles: ReturnType<typeof makeStyles>;
+  renderRow: (row: ConversationRow) => React.ReactNode;
+}) {
+  const count = segment.rows.length;
+  const sourceLabel = segment.source === 'whatsapp' ? 'WhatsApp' : 'Messages';
+  const countLabel = `${count} message${count === 1 ? '' : 's'}`;
+
+  return (
+    <View style={styles.groupBlock}>
+      <Pressable
+        onPress={onToggle}
+        accessibilityRole="button"
+        accessibilityState={{ expanded }}
+        accessibilityLabel={`${segment.groupName} group conversation, ${countLabel}. ${
+          expanded ? 'Collapse' : 'Expand'
+        }`}
+        style={({ pressed }) => [styles.groupHeader, pressed && styles.rowPressed]}>
+        <View style={[styles.sourceBadge, { backgroundColor: SOURCE_COLOR[segment.source] }]}>
+          <BrandLogo
+            name={segment.source === 'whatsapp' ? 'whatsapp' : 'imessage'}
+            size={11}
+            color="#fff"
+            accessibilityLabel={sourceLabel}
+          />
+        </View>
+        <View style={styles.groupHeaderText}>
+          <Body style={styles.groupHeaderTitle} numberOfLines={1}>
+            {segment.groupName}
+          </Body>
+          <Muted style={styles.groupHeaderMeta}>{countLabel}</Muted>
+        </View>
+        {/* Reuses the Settings-screen collapsible affordance: a `›` chevron rotated 90° when open. */}
+        <Body style={[styles.groupChevron, expanded && styles.groupChevronOpen]}>›</Body>
+      </Pressable>
+      {expanded ? <View style={styles.groupBody}>{segment.rows.map(renderRow)}</View> : null}
     </View>
   );
 }
@@ -752,6 +899,47 @@ const makeStyles = (c: Palette) =>
       alignItems: 'center',
       justifyContent: 'center',
       marginBottom: 2,
+    },
+    // A collapsible group conversation burst: a bordered container on the scroll backdrop so its
+    // header + bubbles read as one minimizable unit (bubbles keep their own fill for contrast).
+    groupBlock: {
+      borderWidth: 1,
+      borderColor: c.border,
+      borderRadius: Radius.md,
+      overflow: 'hidden',
+    },
+    groupHeader: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      paddingHorizontal: 10,
+      paddingVertical: 8,
+    },
+    groupHeaderText: {
+      flex: 1,
+    },
+    groupHeaderTitle: {
+      fontSize: 13.5,
+      fontWeight: '600',
+      color: c.ink,
+    },
+    groupHeaderMeta: {
+      fontSize: 11.5,
+      color: c.faint,
+      marginTop: 1,
+    },
+    groupChevron: {
+      color: c.faint,
+      fontSize: 20,
+      lineHeight: 20,
+    },
+    groupChevronOpen: {
+      transform: [{ rotate: '90deg' }],
+    },
+    groupBody: {
+      paddingHorizontal: 10,
+      paddingBottom: 10,
+      gap: 8,
     },
     // The LinkedIn row (opens the profile out-of-app): a full-width bordered pill above the message
     // timeline, so it reads as a "surface" link rather than a chat bubble.

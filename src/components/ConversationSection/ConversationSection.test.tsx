@@ -11,6 +11,7 @@ jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
 
 import {
   buildConversationRows,
+  buildConversationSegments,
   ConversationSection,
   conversationDeepLinkUrl,
   conversationScrollbarCss,
@@ -79,6 +80,15 @@ const focusedBubbles = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance
 const linkRows = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
   tree.root.findAll(
     (n) => n.props.accessibilityRole === 'link' && typeof n.props.onPress === 'function',
+  );
+
+// The pressable group-accordion headers, identified by their button role + "group conversation" label.
+const groupHeaders = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
+  tree.root.findAll(
+    (n) =>
+      n.props.accessibilityRole === 'button' &&
+      typeof n.props.onPress === 'function' &&
+      / group conversation,/.test(String(n.props.accessibilityLabel)),
   );
 
 // Every emoji-only fallback reaction bubble, by its "… reaction: reacted …" accessibility label.
@@ -304,6 +314,46 @@ describe('ConversationSection pure helpers', () => {
     expect(folded[0].reactionOnly).toBeFalsy();
   });
 
+  it('should wrap a consecutive group-thread run into one collapsible segment, keyed by thread', () => {
+    const now = new Date('2026-03-14T23:00:00Z').getTime();
+    const items = [
+      item({ id: 'messages:1', text: 'coffee?', macSeconds: 1 }),
+      item({ id: 'messages:2', text: 'who is driving?', macSeconds: 2, isGroup: true, chatId: 200, chatName: 'Weekend Trip', senderName: 'Bob' }),
+      item({ id: 'messages:3', text: 'me!', macSeconds: 3, isGroup: true, chatId: 200, chatName: 'Weekend Trip', senderName: 'Cara' }),
+      item({ id: 'messages:4', text: 'see you', macSeconds: 4 }),
+    ];
+
+    const segments = buildConversationSegments(buildConversationRows(items, now));
+
+    // loose(day + 1:1) · group(the two Weekend Trip messages) · loose(trailing 1:1).
+    expect(segments.map((s) => s.kind)).toEqual(['loose', 'group', 'loose']);
+    const group = segments[1];
+    expect(group.kind).toBe('group');
+    if (group.kind === 'group') {
+      expect(group.groupKey).toBe('messages:200');
+      expect(group.groupName).toBe('Weekend Trip');
+      expect(group.rows.map((r) => r.item.id)).toEqual(['messages:2', 'messages:3']);
+    }
+  });
+
+  it('should split two different adjacent group threads into separate segments', () => {
+    const now = new Date('2026-03-14T23:00:00Z').getTime();
+    const items = [
+      item({ id: 'messages:2', macSeconds: 2, isGroup: true, chatId: 200, chatName: 'Weekend Trip' }),
+      item({ id: 'messages:3', macSeconds: 3, isGroup: true, chatId: 300, chatName: 'Book Club' }),
+    ];
+
+    const segments = buildConversationSegments(buildConversationRows(items, now));
+
+    // The shared leading day row is loose; each distinct thread is its own collapsible group.
+    const groups = segments.filter((s) => s.kind === 'group');
+    expect(groups).toHaveLength(2);
+    expect(groups.map((g) => (g.kind === 'group' ? g.groupKey : ''))).toEqual([
+      'messages:200',
+      'messages:300',
+    ]);
+  });
+
   it('should build themed-scrollbar CSS scoped to the conversation scroll id, following the palette', () => {
     const darkCss = conversationScrollbarCss(DarkColors);
     const lightCss = conversationScrollbarCss(LightColors);
@@ -424,6 +474,78 @@ describe('ConversationSection', () => {
     expect(labels[1]).toBe('Messages group Weekend Trip message from Bob: who is driving?');
     // The sender · group header is visible in the rendered row.
     expect(hasText(tree, 'Bob · Weekend Trip')).toBe(true);
+  });
+
+  it('should wrap a group conversation in a collapsible header that is expanded by default', async () => {
+    const fetchThread = jest.fn(async () =>
+      makeResult({
+        items: [
+          item({
+            id: 'messages:12',
+            text: 'who is driving?',
+            isGroup: true,
+            chatId: 200,
+            chatName: 'Weekend Trip',
+            senderName: 'Bob',
+          }),
+        ],
+      }),
+    );
+
+    const tree = await renderAsync(
+      <ConversationSection personId="p1" personName="Ada" fetchThread={fetchThread} />,
+    );
+
+    const headers = groupHeaders(tree);
+    const bubbles = bubbleLabels(tree);
+
+    // A single accordion header for the thread, expanded by default (message visible underneath).
+    expect(headers).toHaveLength(1);
+    expect(headers[0].props.accessibilityLabel).toBe(
+      'Weekend Trip group conversation, 1 message. Collapse',
+    );
+    expect(headers[0].props.accessibilityState).toEqual({ expanded: true });
+    expect(bubbles).toEqual(['Messages group Weekend Trip message from Bob: who is driving?']);
+  });
+
+  it('should collapse and re-expand a group independently of other groups when its header is tapped', async () => {
+    const fetchThread = jest.fn(async () =>
+      makeResult({
+        items: [
+          item({ id: 'messages:12', text: 'who is driving?', macSeconds: 1000, date: '2026-03-14T17:00:00Z', isGroup: true, chatId: 200, chatName: 'Weekend Trip', senderName: 'Bob' }),
+          item({ id: 'messages:13', text: 'dinner tonight?', macSeconds: 1100, date: '2026-03-14T17:05:00Z', isGroup: true, chatId: 300, chatName: 'Book Club', senderName: 'Cara' }),
+        ],
+      }),
+    );
+
+    const tree = await renderAsync(
+      <ConversationSection personId="p1" personName="Ada" fetchThread={fetchThread} />,
+    );
+
+    // Both groups start expanded, so both messages render.
+    expect(bubbleLabels(tree)).toHaveLength(2);
+
+    // Collapse the first group (Weekend Trip): only its message hides; Book Club stays visible.
+    const weekendHeader = groupHeaders(tree).find((h) =>
+      /Weekend Trip/.test(String(h.props.accessibilityLabel)),
+    )!;
+    act(() => weekendHeader.props.onPress());
+
+    const afterCollapse = bubbleLabels(tree);
+    const weekendHeaderCollapsed = groupHeaders(tree).find((h) =>
+      /Weekend Trip/.test(String(h.props.accessibilityLabel)),
+    )!;
+
+    expect(afterCollapse).toEqual(['Messages group Book Club message from Cara: dinner tonight?']);
+    expect(weekendHeaderCollapsed.props.accessibilityState).toEqual({ expanded: false });
+    expect(weekendHeaderCollapsed.props.accessibilityLabel).toBe(
+      'Weekend Trip group conversation, 1 message. Expand',
+    );
+
+    // Re-expanding brings its message back (both visible again).
+    act(() => weekendHeaderCollapsed.props.onPress());
+
+    expect(bubbleLabels(tree)).toHaveLength(2);
   });
 
   it('should open the source app when a WhatsApp group row is pressed', async () => {
