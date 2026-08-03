@@ -4,7 +4,7 @@ import {
   Newsreader_600SemiBold,
   useFonts,
 } from '@expo-google-fonts/newsreader';
-import { Stack } from 'expo-router';
+import { DefaultTheme, Stack, ThemeProvider } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useRef, useState } from 'react';
@@ -192,46 +192,78 @@ export default function RootLayout() {
     animation: (isWeb ? 'none' : 'slide_from_bottom') as 'none' | 'slide_from_bottom',
     ...(isWeb ? { contentStyle: { backgroundColor: 'transparent' } } : null),
   };
+  // Desktop-only DRAWER-ONLY overlay (`person-overlay/[id]`): unlike the panel
+  // routes above it must NOT keep the tab painted behind it — the Electron shell
+  // fronts the transparent webview over the Assistant chrome, so anything the app
+  // paints behind the drawer would hide the Assistant. A plain `card` (not
+  // `transparentModal`) lets the navigator hide the tab beneath it; the transparent
+  // contentStyle + the route's transparent-page effect + the transparent nav theme
+  // background (see `navTheme` below — the card container itself paints the nav
+  // theme's `colors.background`, NOT `contentStyle`) leave only the drawer + scrim
+  // painting, so the Assistant chrome shows through. Native never navigates here;
+  // keep the modal presentation there for parity.
+  const overlayScreenOptions = {
+    presentation: (isWeb ? 'card' : 'modal') as 'card' | 'modal',
+    animation: (isWeb ? 'none' : 'slide_from_bottom') as 'none' | 'slide_from_bottom',
+    ...(isWeb ? { contentStyle: { backgroundColor: 'transparent' } } : null),
+  };
+  // On web the navigator's card container paints the React Navigation theme
+  // background (default `rgb(242,242,242)`), which sits OPAQUELY behind the
+  // drawer-only overlay's scrim and would hide the Assistant chrome. Every real
+  // screen paints its own background (Screen.tsx `c.bg` + the Stack's
+  // `contentStyle: colors.bg`), so a transparent theme background is invisible on
+  // normal routes and only matters for the transparent overlay. Native keeps the
+  // default theme untouched (no `ThemeProvider` override) to avoid transition
+  // flashes.
+  const navTheme = {
+    ...DefaultTheme,
+    colors: { ...DefaultTheme.colors, background: 'transparent' },
+  };
+
+  const stack = (
+    <Stack
+      screenOptions={{
+        headerShown: false,
+        contentStyle: { backgroundColor: colors.bg },
+      }}>
+      <Stack.Screen name="index" />
+      <Stack.Screen name="onboarding" />
+      <Stack.Screen name="(tabs)" />
+      <Stack.Screen name="person/[id]" options={panelScreenOptions} />
+      <Stack.Screen name="person-overlay/[id]" options={overlayScreenOptions} />
+      <Stack.Screen name="new-friends" options={panelScreenOptions} />
+      <Stack.Screen name="search" options={panelScreenOptions} />
+      <Stack.Screen name="drifting" options={panelScreenOptions} />
+      <Stack.Screen name="duplicates" options={panelScreenOptions} />
+      <Stack.Screen name="recently-removed" options={panelScreenOptions} />
+      <Stack.Screen name="new-contact" options={panelScreenOptions} />
+      <Stack.Screen name="new-circle" options={panelScreenOptions} />
+      <Stack.Screen name="manage-circles" options={panelScreenOptions} />
+      <Stack.Screen
+        name="notifications"
+        options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
+      />
+      <Stack.Screen name="notification-birthdays" options={panelScreenOptions} />
+      <Stack.Screen
+        name="share"
+        options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
+      />
+      <Stack.Screen name="message-circle" options={panelScreenOptions} />
+      <Stack.Screen name="message-person" options={panelScreenOptions} />
+      <Stack.Screen name="request-info" options={panelScreenOptions} />
+      <Stack.Screen name="profile" options={panelScreenOptions} />
+      <Stack.Screen name="friend-update/[token]" options={panelScreenOptions} />
+      <Stack.Screen name="circle-invite/[token]" options={panelScreenOptions} />
+      <Stack.Screen name="share-circle" options={panelScreenOptions} />
+      <Stack.Screen name="shared-circle/[id]" options={panelScreenOptions} />
+    </Stack>
+  );
 
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
       <SafeAreaProvider>
         <StatusBar style={isDark ? 'light' : 'dark'} />
-        <Stack
-          screenOptions={{
-            headerShown: false,
-            contentStyle: { backgroundColor: colors.bg },
-          }}>
-          <Stack.Screen name="index" />
-          <Stack.Screen name="onboarding" />
-          <Stack.Screen name="(tabs)" />
-          <Stack.Screen name="person/[id]" options={panelScreenOptions} />
-          <Stack.Screen name="new-friends" options={panelScreenOptions} />
-          <Stack.Screen name="search" options={panelScreenOptions} />
-          <Stack.Screen name="drifting" options={panelScreenOptions} />
-          <Stack.Screen name="duplicates" options={panelScreenOptions} />
-          <Stack.Screen name="recently-removed" options={panelScreenOptions} />
-          <Stack.Screen name="new-contact" options={panelScreenOptions} />
-          <Stack.Screen name="new-circle" options={panelScreenOptions} />
-          <Stack.Screen name="manage-circles" options={panelScreenOptions} />
-          <Stack.Screen
-            name="notifications"
-            options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
-          />
-          <Stack.Screen name="notification-birthdays" options={panelScreenOptions} />
-          <Stack.Screen
-            name="share"
-            options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
-          />
-          <Stack.Screen name="message-circle" options={panelScreenOptions} />
-          <Stack.Screen name="message-person" options={panelScreenOptions} />
-          <Stack.Screen name="request-info" options={panelScreenOptions} />
-          <Stack.Screen name="profile" options={panelScreenOptions} />
-          <Stack.Screen name="friend-update/[token]" options={panelScreenOptions} />
-          <Stack.Screen name="circle-invite/[token]" options={panelScreenOptions} />
-          <Stack.Screen name="share-circle" options={panelScreenOptions} />
-          <Stack.Screen name="shared-circle/[id]" options={panelScreenOptions} />
-        </Stack>
+        {isWeb ? <ThemeProvider value={navTheme}>{stack}</ThemeProvider> : stack}
         {/* Desktop-only: bridges the Electron shell's left-nav taps + deep links
             to expo-router and publishes the active route for tab highlighting;
             DesktopSyncBridge exposes the Connect & Sync / CSV-import hooks the

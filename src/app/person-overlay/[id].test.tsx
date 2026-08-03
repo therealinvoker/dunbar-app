@@ -1,0 +1,126 @@
+/**
+ * @jest-environment jsdom
+ */
+/// <reference types="jest" />
+import { Platform } from 'react-native';
+import TestRenderer, { act } from 'react-test-renderer';
+
+import PersonOverlay from './[id]';
+
+// The overlay REUSES the real `/person/[id]` friend-detail screen (imported, not
+// forked). Stub it here to an observable marker so this suite can focus on the
+// overlay's OWN contract — rendering the reused screen + the transparent-page
+// effect — without dragging in the whole person-detail data/mocks surface.
+jest.mock('@/app/person/[id]', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports -- hoisted jest.mock factory can't use ESM imports
+  const React = require('react');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports -- hoisted jest.mock factory can't use ESM imports
+  const { Text } = require('react-native');
+  return {
+    __esModule: true,
+    default: () => React.createElement(Text, null, 'PersonDetailReused'),
+  };
+});
+
+const hasText = (tree: TestRenderer.ReactTestRenderer, needle: string): boolean =>
+  tree.root.findAll((n) => n.children.some((c) => typeof c === 'string' && c.includes(needle)))
+    .length > 0;
+
+const render = (): TestRenderer.ReactTestRenderer => {
+  let tree!: TestRenderer.ReactTestRenderer;
+  act(() => {
+    tree = TestRenderer.create(<PersonOverlay />);
+  });
+  return tree;
+};
+
+describe('PersonOverlay', () => {
+  it('should render the reused /person/[id] friend-detail screen', () => {
+    const tree = render();
+
+    const reused = hasText(tree, 'PersonDetailReused');
+
+    expect(reused).toBe(true);
+  });
+});
+
+describe('PersonOverlay transparent page background (web)', () => {
+  const originalOS = Platform.OS;
+  let rootEl: HTMLElement;
+  let innerEl: HTMLElement;
+
+  beforeEach(() => {
+    Object.defineProperty(Platform, 'OS', { value: 'web', configurable: true });
+    // Seed a known opaque page so restoration can be asserted precisely.
+    document.documentElement.style.backgroundColor = 'rgb(10, 20, 30)';
+    document.body.style.backgroundColor = 'rgb(40, 50, 60)';
+    rootEl = document.createElement('div');
+    rootEl.id = 'root';
+    rootEl.style.backgroundColor = 'rgb(70, 80, 90)';
+    innerEl = document.createElement('div');
+    innerEl.style.backgroundColor = 'rgb(100, 110, 120)';
+    rootEl.appendChild(innerEl);
+    document.body.appendChild(rootEl);
+  });
+
+  afterEach(() => {
+    Object.defineProperty(Platform, 'OS', { value: originalOS, configurable: true });
+    rootEl.remove();
+    document.documentElement.style.backgroundColor = '';
+    document.body.style.backgroundColor = '';
+  });
+
+  it('should force the page background transparent while mounted', () => {
+    const tree = render();
+
+    const htmlBg = document.documentElement.style.backgroundColor;
+    const bodyBg = document.body.style.backgroundColor;
+    const rootBg = rootEl.style.backgroundColor;
+    const innerBg = innerEl.style.backgroundColor;
+
+    expect(htmlBg).toBe('transparent');
+    expect(bodyBg).toBe('transparent');
+    expect(rootBg).toBe('transparent');
+    expect(innerBg).toBe('transparent');
+
+    act(() => tree.unmount());
+  });
+
+  it('should restore the original page background on unmount', () => {
+    const tree = render();
+
+    act(() => tree.unmount());
+
+    const htmlBg = document.documentElement.style.backgroundColor;
+    const bodyBg = document.body.style.backgroundColor;
+    const rootBg = rootEl.style.backgroundColor;
+
+    expect(htmlBg).toBe('rgb(10, 20, 30)');
+    expect(bodyBg).toBe('rgb(40, 50, 60)');
+    expect(rootBg).toBe('rgb(70, 80, 90)');
+  });
+});
+
+describe('PersonOverlay transparent page background (native no-op)', () => {
+  const originalOS = Platform.OS;
+
+  beforeEach(() => {
+    Object.defineProperty(Platform, 'OS', { value: 'ios', configurable: true });
+    document.body.style.backgroundColor = 'rgb(1, 2, 3)';
+  });
+
+  afterEach(() => {
+    Object.defineProperty(Platform, 'OS', { value: originalOS, configurable: true });
+    document.body.style.backgroundColor = '';
+  });
+
+  it('should leave the page background untouched off web', () => {
+    const tree = render();
+
+    const bodyBg = document.body.style.backgroundColor;
+
+    expect(bodyBg).toBe('rgb(1, 2, 3)');
+
+    act(() => tree.unmount());
+  });
+});
