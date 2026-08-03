@@ -7,10 +7,12 @@ import { DesktopInfoAnswerBridge } from './DesktopInfoAnswerBridge';
 jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
 
 const mockApply = jest.fn();
+const mockApplyToPerson = jest.fn();
 const mockList = jest.fn();
 const mockGetPerson = jest.fn();
 jest.mock('@/data/repository', () => ({
   applyInfoRequestAnswerByToken: (...a: unknown[]) => mockApply(...a),
+  applyInfoAnswerToPerson: (...a: unknown[]) => mockApplyToPerson(...a),
   listInfoRequests: (...a: unknown[]) => mockList(...a),
   getPerson: (...a: unknown[]) => mockGetPerson(...a),
 }));
@@ -20,6 +22,8 @@ type ListBridge = () => Promise<unknown>;
 
 const applyBridge = (): ApplyBridge =>
   (window as unknown as { __dunbarApplyInfoAnswer: ApplyBridge }).__dunbarApplyInfoAnswer;
+const applyToPersonBridge = (): ApplyBridge =>
+  (window as unknown as { __dunbarApplyInfoAnswerToPerson: ApplyBridge }).__dunbarApplyInfoAnswerToPerson;
 const listBridge = (): ListBridge =>
   (window as unknown as { __dunbarListPendingInfoRequests: ListBridge }).__dunbarListPendingInfoRequests;
 
@@ -37,9 +41,11 @@ describe('DesktopInfoAnswerBridge', () => {
   beforeEach(() => {
     originalOS = Platform.OS;
     mockApply.mockReset();
+    mockApplyToPerson.mockReset();
     mockList.mockReset();
     mockGetPerson.mockReset();
     delete (window as unknown as { __dunbarApplyInfoAnswer?: unknown }).__dunbarApplyInfoAnswer;
+    delete (window as unknown as { __dunbarApplyInfoAnswerToPerson?: unknown }).__dunbarApplyInfoAnswerToPerson;
     delete (window as unknown as { __dunbarListPendingInfoRequests?: unknown }).__dunbarListPendingInfoRequests;
   });
 
@@ -53,6 +59,7 @@ describe('DesktopInfoAnswerBridge', () => {
     render();
 
     expect(applyBridge()).toBeUndefined();
+    expect(applyToPersonBridge()).toBeUndefined();
     expect(listBridge()).toBeUndefined();
   });
 
@@ -78,6 +85,33 @@ describe('DesktopInfoAnswerBridge', () => {
     let resolved: unknown;
     await act(async () => {
       resolved = await applyBridge()({ token: 'tok1', answers: {} });
+    });
+
+    expect(resolved).toEqual({ ok: false, error: 'boom' });
+  });
+
+  it('should apply an answer by personId and resolve { ok, applied } on web', async () => {
+    Platform.OS = 'web';
+    mockApplyToPerson.mockResolvedValue(true);
+    render();
+
+    let resolved: unknown;
+    await act(async () => {
+      resolved = await applyToPersonBridge()({ personId: 'p1', answers: { email: 'x@y.com' } });
+    });
+
+    expect(mockApplyToPerson).toHaveBeenCalledWith('p1', { email: 'x@y.com' });
+    expect(resolved).toEqual({ ok: true, applied: true });
+  });
+
+  it('should resolve a structured error (never reject) when apply-to-person throws', async () => {
+    Platform.OS = 'web';
+    mockApplyToPerson.mockRejectedValue(new Error('boom'));
+    render();
+
+    let resolved: unknown;
+    await act(async () => {
+      resolved = await applyToPersonBridge()({ personId: 'p1', answers: {} });
     });
 
     expect(resolved).toEqual({ ok: false, error: 'boom' });
@@ -114,6 +148,7 @@ describe('DesktopInfoAnswerBridge', () => {
     });
 
     expect(applyBridge()).toBeUndefined();
+    expect(applyToPersonBridge()).toBeUndefined();
     expect(listBridge()).toBeUndefined();
   });
 });

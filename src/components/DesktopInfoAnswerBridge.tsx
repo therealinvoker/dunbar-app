@@ -1,7 +1,12 @@
 import { useEffect } from 'react';
 import { Platform } from 'react-native';
 
-import { applyInfoRequestAnswerByToken, getPerson, listInfoRequests } from '@/data/repository';
+import {
+  applyInfoAnswerToPerson,
+  applyInfoRequestAnswerByToken,
+  getPerson,
+  listInfoRequests,
+} from '@/data/repository';
 import type { InfoAnswers, InfoField, InfoRequest } from '@/data/types';
 
 /**
@@ -13,8 +18,10 @@ import type { InfoAnswers, InfoField, InfoRequest } from '@/data/types';
  * IDENTICALLY to the website poll (same provenance ladder, placement, name +
  * birthday handling). We never re-implement the apply logic in the shell.
  *
- * Two async hooks are exposed on `window`. Both always RESOLVE with a structured
- * value (never reject) so the host reads a clean result back over
+ * Async hooks are exposed on `window`: a TOKEN apply (request-linked), its
+ * TOKEN-LESS person-scoped sibling (shared vCard / free-text reply with no
+ * request row), and the pending-request lister. All always RESOLVE with a
+ * structured value (never reject) so the host reads a clean result back over
  * `executeJavaScript` even on failure. Web/desktop only; a no-op on native.
  */
 
@@ -32,6 +39,7 @@ type PendingInfoRequestDTO = {
 };
 
 type ApplyInfoAnswerInput = { token: string; answers: InfoAnswers };
+type ApplyInfoAnswerToPersonInput = { personId: string; answers: InfoAnswers };
 type ApplyInfoAnswerResult = { ok: true; applied: boolean } | { ok: false; error: string };
 type ListPendingResult =
   | { ok: true; requests: PendingInfoRequestDTO[] }
@@ -64,6 +72,9 @@ export function DesktopInfoAnswerBridge() {
     if (Platform.OS !== 'web' || typeof window === 'undefined') return;
     const w = window as unknown as {
       __dunbarApplyInfoAnswer?: (input: ApplyInfoAnswerInput) => Promise<ApplyInfoAnswerResult>;
+      __dunbarApplyInfoAnswerToPerson?: (
+        input: ApplyInfoAnswerToPersonInput,
+      ) => Promise<ApplyInfoAnswerResult>;
       __dunbarListPendingInfoRequests?: () => Promise<ListPendingResult>;
     };
 
@@ -72,6 +83,20 @@ export function DesktopInfoAnswerBridge() {
         const token = input && typeof input.token === 'string' ? input.token : '';
         const answers = input && input.answers && typeof input.answers === 'object' ? input.answers : {};
         const applied = await applyInfoRequestAnswerByToken(token, answers);
+        return { ok: true, applied };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    };
+
+    // Token-LESS sibling: a shared vCard / free-text reply not tied to a request link
+    // has no `info_requests` row, so it applies by personId through the person-scoped
+    // repository seam. Same structured-result + never-reject contract as the token bridge.
+    w.__dunbarApplyInfoAnswerToPerson = async (input) => {
+      try {
+        const personId = input && typeof input.personId === 'string' ? input.personId : '';
+        const answers = input && input.answers && typeof input.answers === 'object' ? input.answers : {};
+        const applied = await applyInfoAnswerToPerson(personId, answers);
         return { ok: true, applied };
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) };
@@ -94,6 +119,7 @@ export function DesktopInfoAnswerBridge() {
 
     return () => {
       delete w.__dunbarApplyInfoAnswer;
+      delete w.__dunbarApplyInfoAnswerToPerson;
       delete w.__dunbarListPendingInfoRequests;
     };
   }, []);
