@@ -115,6 +115,16 @@ const THUMB_LABEL_WIDTH = 108;
  * (already full-bleed) card stays as before.
  */
 const EVENT_DETAIL_MAX_WIDTH = 640;
+/**
+ * Settings key remembering whether the inline event-digest overlay was left
+ * collapsed (`'1'`) or expanded (`'0'`) so the choice is restored on the next
+ * app session. Stored in the local SQLite `settings` table via the repository
+ * helpers (same OTA-safe, per-device backend the calendar tokens use — works
+ * identically on native and the Electron/desktop web build, no native module).
+ * Intentionally PER-DEVICE: each device remembers its own last state and it is
+ * never synced across paired devices.
+ */
+const CARD_COLLAPSED_SETTING_KEY = 'where_event_digest_collapsed';
 /** Width (px) of the desktop-only "Friends here" right rail. */
 const FRIENDS_RAIL_WIDTH = 320;
 /** DOM id on the rail's roster ScrollView (web) so the themed-scrollbar CSS can
@@ -216,10 +226,29 @@ export default function Where() {
   const [enriching, setEnriching] = useState(false);
   // Whether the inline event-detail overlay card is collapsed to a single row
   // (just the event title) instead of its full date/title/description/address/
-  // attendee stack. Defaults to EXPANDED; the toggle chevron flips it. This lives
-  // in component state, so the choice persists for the whole session while the
-  // Where tab stays mounted (a cheap in-session persistence — no storage write).
-  const [cardCollapsed, setCardCollapsed] = useState(false);
+  // attendee stack. This is the SINGLE SOURCE OF TRUTH for rendering the card.
+  //
+  // Seeded SYNCHRONOUSLY from the persisted per-device preference so entering the
+  // Where screen restores the user's last EXPLICIT choice with no flash of the
+  // wrong state. Defaults to EXPANDED (`false`) when unset, preserving prior
+  // behavior. The write side is deliberately narrow: only the explicit chevron
+  // toggle persists (see `toggleCardCollapsed`) — the transient
+  // auto-collapse-on-pan/zoom must NOT overwrite the remembered preference.
+  const [cardCollapsed, setCardCollapsed] = useState(
+    () => getSettingSync(CARD_COLLAPSED_SETTING_KEY) === '1',
+  );
+  // The user's EXPLICIT open/minimize of the digest — the ONLY path that persists
+  // the choice. We remember exactly what the user chose so it survives an app
+  // restart. (Auto-collapse on map pan/zoom is intentionally excluded, see
+  // `collapseCardOnMapMove`.) Fire-and-forget write: rendering is driven off the
+  // in-memory `cardCollapsed`, so the async persistence never blocks the toggle.
+  const toggleCardCollapsed = useCallback((): void => {
+    setCardCollapsed((collapsed) => {
+      const next = !collapsed;
+      void setSetting(CARD_COLLAPSED_SETTING_KEY, next ? '1' : '0');
+      return next;
+    });
+  }, []);
   const meetups = useMemo(
     () => filterMeetups(allMeetups, searchQuery),
     [allMeetups, searchQuery],
@@ -640,6 +669,12 @@ export default function Where() {
   // collapse it. Idempotent: it only flips EXPANDED → collapsed and, when already
   // collapsed, returns the SAME state so React bails out of the re-render — so the
   // repeated `movestart` events within a single drag/zoom can't thrash state.
+  //
+  // Deliberately does NOT persist: this collapse is a transient, in-session
+  // convenience (get the card out of the way of the map the user just grabbed).
+  // If the user deliberately left the digest OPEN, panning the map shouldn't
+  // permanently erase that preference for the next session — so only the explicit
+  // chevron toggle (`toggleCardCollapsed`) writes to settings, never this path.
   const collapseCardOnMapMove = useCallback((): void => {
     setCardCollapsed((collapsed) => (collapsed ? collapsed : true));
   }, []);
@@ -1330,7 +1365,7 @@ export default function Where() {
                     </Eyebrow>
                   )}
                   <Pressable
-                    onPress={() => setCardCollapsed((v) => !v)}
+                    onPress={toggleCardCollapsed}
                     hitSlop={10}
                     accessibilityRole="button"
                     accessibilityLabel={

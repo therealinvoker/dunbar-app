@@ -4,6 +4,7 @@ import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act } from 'react-test-renderer';
 
 import type { WhereMapProps } from '@/components/WhereMap/WhereMap';
+import { getSettingSync, setSetting } from '@/data/repository';
 import type { Meetup } from '@/lib/where-timeline';
 
 import Where from './where';
@@ -14,7 +15,7 @@ jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
 
 jest.mock('@/data/repository', () => ({
   CAL_CONNECTED_SETTING_KEY: 'cal_connected',
-  getSettingSync: () => undefined,
+  getSettingSync: jest.fn(() => undefined),
   setSetting: jest.fn(),
 }));
 
@@ -204,6 +205,19 @@ const okCoord = (location: string, coord: { lat: number; lng: number }) => ({
   lng: coord.lng,
   status: 'ok' as const,
   geocodedAt: 0,
+});
+
+// Typed handles on the mocked settings helpers so persistence can be driven and
+// asserted per test. Mirrors the (non-exported) constant key in where.tsx.
+const mockGetSettingSync = getSettingSync as jest.Mock;
+const mockSetSetting = setSetting as jest.Mock;
+const CARD_COLLAPSED_SETTING_KEY = 'where_event_digest_collapsed';
+
+// Every suite assumes the default (unset → expanded) persisted state and a clean
+// write spy; individual persistence tests override the read return as needed.
+beforeEach(() => {
+  mockGetSettingSync.mockReturnValue(undefined);
+  mockSetSetting.mockClear();
 });
 
 describe('Where ▸ place search geocode + pan', () => {
@@ -602,6 +616,112 @@ describe('Where ▸ inline event card collapse toggle', () => {
 });
 
 const PORTLAND = { lat: 45.5152, lng: -122.6784 };
+
+describe('Where ▸ event card collapse preference persists across sessions', () => {
+  afterEach(() => {
+    mockMeetups = [];
+    mockPlaceCoords = [];
+    mockAddedLocations = [];
+    mockGeocodeQuery.mockReset();
+    mockWhereMap.props = null;
+    mockWhereMap.renderCount = 0;
+  });
+
+  const findByLabel = (tree: TestRenderer.ReactTestRenderer, label: string) =>
+    tree.root.findAll((n) => n.props?.accessibilityLabel === label);
+  const hasLabel = (tree: TestRenderer.ReactTestRenderer, label: string): boolean =>
+    findByLabel(tree, label).length > 0;
+
+  const meetupWithDetails = (): void => {
+    mockMeetups = [
+      makeMeetup({
+        titles: ['2026 LMS3889 AGM'],
+        location: "8999B Trudy's Landing",
+        people: [{ id: 'p1', name: 'Rick Alder', initials: 'RA' }],
+      }),
+    ];
+  };
+
+  it('should restore the card COLLAPSED on mount when the setting is "1"', () => {
+    mockGetSettingSync.mockReturnValue('1');
+    meetupWithDetails();
+
+    const tree = render();
+    const showsExpand = hasLabel(tree, 'Expand event details');
+    const text = textContent(tree);
+
+    expect(mockGetSettingSync).toHaveBeenCalledWith(CARD_COLLAPSED_SETTING_KEY);
+    expect(showsExpand).toBe(true);
+    expect(text).not.toContain("8999B Trudy's Landing");
+    expect(text).not.toContain('Rick Alder');
+  });
+
+  it('should restore the card EXPANDED (open) on mount when the setting is unset', () => {
+    mockGetSettingSync.mockReturnValue(undefined);
+    meetupWithDetails();
+
+    const tree = render();
+    const showsCollapse = hasLabel(tree, 'Collapse event details');
+    const text = textContent(tree);
+
+    expect(showsCollapse).toBe(true);
+    expect(text).toContain("8999B Trudy's Landing");
+    expect(text).toContain('Rick Alder');
+  });
+
+  it('should restore the card EXPANDED (open) on mount when the setting is "0"', () => {
+    mockGetSettingSync.mockReturnValue('0');
+    meetupWithDetails();
+
+    const tree = render();
+    const showsCollapse = hasLabel(tree, 'Collapse event details');
+
+    expect(showsCollapse).toBe(true);
+  });
+
+  it('should persist the collapsed value when the chevron minimizes the card', () => {
+    meetupWithDetails();
+
+    const tree = render();
+    const toggle = findByLabel(tree, 'Collapse event details')[0];
+
+    act(() => {
+      toggle.props.onPress();
+    });
+
+    expect(mockSetSetting).toHaveBeenCalledWith(CARD_COLLAPSED_SETTING_KEY, '1');
+  });
+
+  it('should persist the expanded value when the chevron re-opens the card', () => {
+    mockGetSettingSync.mockReturnValue('1');
+    meetupWithDetails();
+
+    const tree = render();
+    const toggle = findByLabel(tree, 'Expand event details')[0];
+
+    act(() => {
+      toggle.props.onPress();
+    });
+
+    expect(mockSetSetting).toHaveBeenCalledWith(CARD_COLLAPSED_SETTING_KEY, '0');
+  });
+
+  it('should NOT persist the transient auto-collapse on a map pan/zoom', () => {
+    meetupWithDetails();
+    mockPlaceCoords = [okCoord("8999B Trudy's Landing", PORTLAND)];
+
+    const tree = render();
+
+    act(() => {
+      mockWhereMap.props?.onUserPanZoom?.();
+    });
+
+    // The card still folds visually, but the user's remembered preference (open)
+    // is untouched — only an explicit chevron toggle writes to settings.
+    expect(hasLabel(tree, 'Expand event details')).toBe(true);
+    expect(mockSetSetting).not.toHaveBeenCalled();
+  });
+});
 
 describe('Where ▸ event card auto-collapses on map pan/zoom', () => {
   afterEach(() => {
