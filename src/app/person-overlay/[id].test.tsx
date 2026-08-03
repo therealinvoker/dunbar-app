@@ -101,6 +101,101 @@ describe('PersonOverlay transparent page background (web)', () => {
   });
 });
 
+describe('PersonOverlay desktop readiness signal (web, double rAF)', () => {
+  const originalOS = Platform.OS;
+  const g = globalThis as {
+    __dunbarOverlayReady?: boolean;
+    requestAnimationFrame: typeof requestAnimationFrame;
+    cancelAnimationFrame: typeof cancelAnimationFrame;
+  };
+  const originalRaf = g.requestAnimationFrame;
+  const originalCancel = g.cancelAnimationFrame;
+  let rafCallbacks: Map<number, FrameRequestCallback>;
+  let nextRafId: number;
+
+  // Run every rAF callback queued so far as one "frame". Callbacks scheduled
+  // DURING the flush queue up for the NEXT flush, so a double-rAF needs two
+  // flushes — which is exactly what this suite exercises.
+  const flushFrame = (): void => {
+    const due = Array.from(rafCallbacks.values());
+    rafCallbacks = new Map();
+    act(() => {
+      for (const cb of due) cb(0);
+    });
+  };
+
+  beforeEach(() => {
+    Object.defineProperty(Platform, 'OS', { value: 'web', configurable: true });
+    rafCallbacks = new Map();
+    nextRafId = 1;
+    g.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      const id = nextRafId;
+      nextRafId += 1;
+      rafCallbacks.set(id, cb);
+      return id;
+    }) as typeof requestAnimationFrame;
+    g.cancelAnimationFrame = ((id: number) => {
+      rafCallbacks.delete(id);
+    }) as typeof cancelAnimationFrame;
+    delete g.__dunbarOverlayReady;
+  });
+
+  afterEach(() => {
+    Object.defineProperty(Platform, 'OS', { value: originalOS, configurable: true });
+    g.requestAnimationFrame = originalRaf;
+    g.cancelAnimationFrame = originalCancel;
+    delete g.__dunbarOverlayReady;
+  });
+
+  it('should NOT flag ready on mount or after only the first frame', () => {
+    render();
+    const afterMount = g.__dunbarOverlayReady;
+
+    flushFrame();
+    const afterFirstFrame = g.__dunbarOverlayReady;
+
+    expect(afterMount).toBeUndefined();
+    expect(afterFirstFrame).toBeUndefined();
+  });
+
+  it('should publish the readiness flag only after the second paint (double rAF)', () => {
+    render();
+
+    flushFrame();
+    flushFrame();
+
+    const ready = g.__dunbarOverlayReady;
+
+    expect(ready).toBe(true);
+  });
+
+  it('should clear the readiness flag on unmount', () => {
+    const tree = render();
+    flushFrame();
+    flushFrame();
+
+    act(() => tree.unmount());
+
+    const ready = g.__dunbarOverlayReady;
+
+    expect(ready).toBe(false);
+  });
+
+  it('should never publish the flag off web (native)', () => {
+    Object.defineProperty(Platform, 'OS', { value: 'ios', configurable: true });
+
+    const tree = render();
+    flushFrame();
+    flushFrame();
+
+    const ready = g.__dunbarOverlayReady;
+
+    expect(ready).toBeUndefined();
+
+    act(() => tree.unmount());
+  });
+});
+
 describe('PersonOverlay transparent page background (native no-op)', () => {
   const originalOS = Platform.OS;
 
