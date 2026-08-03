@@ -12,6 +12,7 @@ import {
   recordCalendarMeetings,
   setSetting,
 } from '@/data/repository';
+import { hasConnectedGoogleAccounts, syncGoogleCalendars } from '@/lib/calendar-google-sync';
 import { notifyImportComplete } from '@/lib/circle-resort';
 import { getCalendarAccess, requestCalendarAccess, scanCalendarWindow } from '@/lib/contacts';
 import { runMeetingGuessEnrichment } from '@/lib/meeting-guess-run';
@@ -282,7 +283,16 @@ TaskManager.defineTask(TASK_NAME, async () => {
   try {
     initDatabaseSync();
     const r = await runCalendarSyncStep();
-    if (r.done || r.unavailable) {
+    // Also pull connected Google accounts (refresh-token auto-sync) on each wake
+    // so newly created events and second-account events surface without a manual
+    // refresh. Best-effort — never blocks or fails the on-device step. `force`
+    // bypasses the foreground interval gate (background wakes are already
+    // OS-rate-limited to ~BACKGROUND_INTERVAL_MIN).
+    await syncGoogleCalendars({ force: true }).catch(() => undefined);
+    // Keep the task registered while Google accounts still need periodic syncing,
+    // even once the on-device backfill is complete; only stop when neither path
+    // has work left.
+    if ((r.done || r.unavailable) && !(await hasConnectedGoogleAccounts())) {
       await unregisterCalendarSyncTask();
     }
     return BackgroundTask.BackgroundTaskResult.Success;

@@ -33,6 +33,7 @@ import { useColors, useIsDark } from '@/hooks/use-theme';
 import { runAddressBackfill } from '@/lib/address-backfill';
 import { runBirthdayBackfill } from '@/lib/birthday-backfill';
 import { primeBirthdayNotifications } from '@/lib/birthday-notifications';
+import { triggerGoogleCalendarSync } from '@/lib/calendar-google-sync';
 import { resumeCalendarImport } from '@/lib/calendar-sync';
 import { syncNewContacts } from '@/lib/contact-snapshot';
 import {
@@ -96,6 +97,13 @@ export default function RootLayout() {
   // mid-scan). No-ops unless access was granted and history is still pending.
   useEffect(() => {
     if (ready) resumeCalendarImport();
+  }, [ready]);
+
+  // Pull connected Google accounts on launch so new events / second-account
+  // events are reasonably fresh before the first Where visit. Throttled +
+  // fire-and-forget; no-ops when no Google account is connected or offline.
+  useEffect(() => {
+    if (ready) triggerGoogleCalendarSync();
   }, [ready]);
 
   // Silently look for newly-added contacts on launch and whenever the app comes

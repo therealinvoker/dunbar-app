@@ -31,10 +31,16 @@ jest.mock('expo-web-browser', () => ({ maybeCompleteAuthSession: jest.fn() }));
 const mockSetStringAsync = jest.fn().mockResolvedValue(true);
 jest.mock('expo-clipboard', () => ({ setStringAsync: (...a: unknown[]) => mockSetStringAsync(...a) }));
 const mockCalPrompt = jest.fn();
+// Capture the auth-request config so the offline-access params can be asserted.
+let capturedAuthConfig: Record<string, unknown> | undefined;
 jest.mock('expo-auth-session', () => ({
   makeRedirectUri: () => 'dunbar://redirect',
-  useAuthRequest: () => [{ codeVerifier: 'verifier' }, null, mockCalPrompt],
+  useAuthRequest: (config: Record<string, unknown>) => {
+    capturedAuthConfig = config;
+    return [{ codeVerifier: 'verifier' }, null, mockCalPrompt];
+  },
   exchangeCodeAsync: jest.fn(),
+  refreshAsync: jest.fn(),
 }));
 
 const mockStartMetaImport = jest.fn();
@@ -58,6 +64,13 @@ const mockStartCalendarImport = jest.fn();
 jest.mock('@/lib/calendar-sync', () => ({
   useCalendarSync: () => ({ status: 'idle', fraction: 0, imported: 0, unavailable: false }),
   startCalendarImport: (...args: unknown[]) => mockStartCalendarImport(...args),
+  registerCalendarSyncTask: jest.fn(),
+}));
+// Offline auto-sync helpers pulled in by the connect flow — keep inert here.
+jest.mock('@/lib/calendar-google-sync', () => ({ clearCalendarReauthNeeded: jest.fn() }));
+jest.mock('@/lib/calendar-tokens', () => ({
+  saveCalendarRefreshToken: jest.fn(),
+  clearCalendarRefreshTokens: jest.fn(),
 }));
 jest.mock('@/lib/google-calendar', () => ({ importGoogleCalendar: jest.fn() }));
 jest.mock('@/lib/google-oauth', () => ({
@@ -208,6 +221,15 @@ describe('ConnectSources', () => {
     expect(json).toContain('Spreadsheet');
     expect(json).toContain('Desktop Import');
     expect(json).toContain('Social');
+  });
+
+  it('should request Google offline access (refresh token) via access_type=offline + prompt=consent', () => {
+    render(<ConnectSources />);
+
+    const extraParams = capturedAuthConfig?.extraParams as Record<string, string> | undefined;
+
+    expect(extraParams?.access_type).toBe('offline');
+    expect(extraParams?.prompt).toContain('consent');
   });
 
   it('should collapse the Calendar provider rows by default and reveal them when the header is tapped', () => {

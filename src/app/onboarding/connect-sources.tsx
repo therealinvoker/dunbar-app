@@ -32,7 +32,12 @@ import {
   parseCalendarAccounts,
   serializeCalendarAccounts,
 } from '@/lib/calendar-accounts';
-import { startCalendarImport, useCalendarSync } from '@/lib/calendar-sync';
+import { clearCalendarReauthNeeded } from '@/lib/calendar-google-sync';
+import { startCalendarImport, registerCalendarSyncTask, useCalendarSync } from '@/lib/calendar-sync';
+import {
+  clearCalendarRefreshTokens,
+  saveCalendarRefreshToken,
+} from '@/lib/calendar-tokens';
 import { notifyImportComplete } from '@/lib/circle-resort';
 import { GOOGLE_CALENDAR_CLIENT, GOOGLE_DISCOVERY } from '@/lib/google-oauth';
 import { importGoogleCalendar } from '@/lib/google-calendar';
@@ -309,9 +314,13 @@ export default function ConnectSources() {
       scopes: GOOGLE_CALENDAR_CLIENT.scopes,
       redirectUri: CALENDAR_REDIRECT_URI,
       usePKCE: true,
-      // Always show the account picker so a different account can be chosen for
-      // "Add another" / "Refresh" (Google otherwise silently reuses the last account).
-      extraParams: { prompt: 'select_account' },
+      // `access_type=offline` + `prompt=consent` make Google return a REFRESH
+      // token (not just a one-hour access token), which the background auto-sync
+      // uses to pull new events without the user re-authing. `consent` is
+      // required for Google to re-issue a refresh token to an already-consented
+      // account; `select_account` still lets a different account be chosen for
+      // "Add another" / "Refresh".
+      extraParams: { access_type: 'offline', prompt: 'consent select_account' },
     },
     GOOGLE_DISCOVERY,
   );
@@ -354,6 +363,18 @@ export default function ConnectSources() {
           setCalGoogleStatus('connecting');
           setCalGoogleMessage(`Reading your calendar… ${Math.round(f * 100)}%`);
         });
+        // Persist the refresh token (keyed by account email) so the background
+        // auto-sync can pull new events later without a re-auth. Google returns
+        // it only when offline access was granted (see the OAuth params above);
+        // on a rare consent-reuse it may be absent, in which case this account
+        // still works but only refreshes on a manual reconnect.
+        if (token.refreshToken && result.email) {
+          void saveCalendarRefreshToken(result.email, token.refreshToken);
+          void clearCalendarReauthNeeded();
+        }
+        // Ensure the periodic background task is running so auto-sync fires even
+        // for a Google-only user who never granted on-device calendar access.
+        void registerCalendarSyncTask();
         const msg =
           result.people > 0
             ? `Sorted ${result.people} people from your meetings`
@@ -401,12 +422,16 @@ export default function ConnectSources() {
     }
     startCalendarOAuth();
   };
-  // Disconnect is local-only: the Calendar OAuth token was used once and never stored, so there's
-  // nothing server-side to revoke. Clearing the marker (and optionally the meetings) reverts the row.
+  // Disconnect is local-only (nothing server-side to revoke). Clear the marker
+  // (and optionally the meetings) to revert the row, and forget every stored
+  // refresh token so the background auto-sync stops pulling for this device.
   const handleDisconnectCalendar = (removeMeetings: boolean) => {
     setShowCalDisconnect(false);
     setCalGoogleStatus('idle');
     setCalGoogleMessage(undefined);
+    const emails = parseCalendarAccounts(calGoogleSaved).map((a) => a.email).filter(Boolean);
+    void clearCalendarRefreshTokens(emails);
+    void clearCalendarReauthNeeded();
     void disconnectCalendar({ removeMeetings });
     showSuccessToast(
       removeMeetings ? 'Calendar disconnected · meetings removed' : 'Calendar disconnected',

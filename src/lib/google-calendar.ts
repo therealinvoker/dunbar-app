@@ -118,14 +118,26 @@ export type GoogleCalendarProgress = (fraction: number) => void;
 
 export type GoogleCalendarResult = { newMeetings: number; people: number; email: string };
 
+export type GoogleCalendarImportOptions = {
+  /**
+   * Lower bound (epoch ms) for the fetch window. Omitted → the full 10-year
+   * backfill (first connect). The background auto-sync passes a RECENT point so
+   * a periodic refresh only re-scans the tail of the window (cheap), relying on
+   * the idempotent dedupe in `recordCalendarMeetings` for the overlap.
+   */
+  sinceMs?: number;
+};
+
 /** Pull Google Calendar meetings and fold attendees into the graph. */
 export async function importGoogleCalendar(
   token: string,
   onProgress?: GoogleCalendarProgress,
+  options?: GoogleCalendarImportOptions,
 ): Promise<GoogleCalendarResult> {
   const { ids, self } = await getCalendars(token);
   const now = Date.now();
-  const timeMin = new Date(now - LOOKBACK_MS).toISOString();
+  const lowerBound = options?.sinceMs != null ? Math.min(options.sinceMs, now) : now - LOOKBACK_MS;
+  const timeMin = new Date(lowerBound).toISOString();
   const timeMax = new Date(now + LOOKAHEAD_MS).toISOString();
 
   const meetings: CalendarMeeting[] = [];

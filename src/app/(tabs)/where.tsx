@@ -40,6 +40,7 @@ import {
   setSetting,
 } from '@/data/repository';
 import { bumpVersion } from '@/data/store';
+import { triggerGoogleCalendarSync } from '@/lib/calendar-google-sync';
 import {
   useCalendarMeetups,
   usePeopleAddedLocations,
@@ -178,6 +179,17 @@ export default function Where() {
 
   const allMeetups = useCalendarMeetups();
   const total = allMeetups.length;
+
+  // Freshness trigger: whenever Where regains focus, kick a throttled pull of the
+  // connected Google accounts so newly created events and second-account events
+  // appear without a manual Manage → Refresh. Fire-and-forget — the sync
+  // self-throttles (min-interval gate), guards against overlap, and silently
+  // skips when offline; `bumpVersion` inside the import refreshes this view.
+  useFocusEffect(
+    useCallback(() => {
+      triggerGoogleCalendarSync();
+    }, []),
+  );
 
   const [searchQuery, setSearchQuery] = useState('');
   // A geocoded free-text PLACE search (e.g. "Cannes"): a red/active pin the map
