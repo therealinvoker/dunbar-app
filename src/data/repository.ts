@@ -4896,6 +4896,10 @@ export async function recordCalendarMeetings(
   }
 
   let newMeetings = 0;
+  // Whether this batch changed ANY row (a new meeting, or a backfilled
+  // location/title/description on an existing one). Drives the version bump
+  // below so reactive views re-read — see the bump note at the end.
+  let changed = false;
   const affected = new Set<string>();
   for (const m of meetings) {
     const email = normalizeEmail(m.email);
@@ -4921,6 +4925,7 @@ export async function recordCalendarMeetings(
       .run();
     if (result.changes > 0) {
       newMeetings += 1;
+      changed = true;
       affected.add(email);
     } else {
       // Re-scan backfill: a meet-up recorded before the location/title/description
@@ -4928,28 +4933,40 @@ export async function recordCalendarMeetings(
       // now. Only touches rows still missing the value, so it never overwrites
       // and doesn't inflate the new-meeting count.
       if (location) {
-        database
+        const r = database
           .update(schema.touchpoints)
           .set({ location })
           .where(and(eq(schema.touchpoints.id, id), isNull(schema.touchpoints.location)))
           .run();
+        if (r.changes > 0) changed = true;
       }
       if (title) {
-        database
+        const r = database
           .update(schema.touchpoints)
           .set({ title })
           .where(and(eq(schema.touchpoints.id, id), isNull(schema.touchpoints.title)))
           .run();
+        if (r.changes > 0) changed = true;
       }
       if (description) {
-        database
+        const r = database
           .update(schema.touchpoints)
           .set({ description })
           .where(and(eq(schema.touchpoints.id, id), isNull(schema.touchpoints.description)))
           .run();
+        if (r.changes > 0) changed = true;
       }
     }
   }
+
+  // Invalidate reactive reads (`useCalendarMeetups` → the Where map/timeline, and
+  // every other `useDbValue`) whenever this write actually changed data. On the
+  // desktop/web build (sql.js) there is NO native SQLite change listener, so an
+  // import that omits this bump lands rows in the DB that the Where view never
+  // re-reads — the reported "connected another calendar, but its events didn't
+  // show up in Where". Covers the Google-OAuth import, the on-device scan, and
+  // restore; a pure no-op re-scan (no new rows, nothing backfilled) skips it.
+  if (changed) bumpVersion();
 
   return { newMeetings, affectedEmails: [...affected] };
 }

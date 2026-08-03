@@ -11,6 +11,11 @@ const CAL_API = 'https://www.googleapis.com/calendar/v3';
 // derivation itself only looks at the last 12 months, but the deeper pull
 // captures long-running recurring relationships.
 const LOOKBACK_MS = 10 * 365 * 24 * 60 * 60 * 1000;
+// Also pull one year of UPCOMING events. A calendar is mostly about meetings yet
+// to happen; a `timeMax` pinned to "now" (the old behavior) never captured a
+// single future meeting, and dropped events created for later today. `Where`
+// plots past and future meet-ups alike, so the window has to straddle now.
+const LOOKAHEAD_MS = 365 * 24 * 60 * 60 * 1000;
 const MAX_EVENTS_PER_CAL = 10000;
 // Skip large invites (all-hands, mailing lists) — they aren't a 1:1 signal.
 const MAX_ATTENDEES = 8;
@@ -121,7 +126,7 @@ export async function importGoogleCalendar(
   const { ids, self } = await getCalendars(token);
   const now = Date.now();
   const timeMin = new Date(now - LOOKBACK_MS).toISOString();
-  const timeMax = new Date(now).toISOString();
+  const timeMax = new Date(now + LOOKAHEAD_MS).toISOString();
 
   const meetings: CalendarMeeting[] = [];
   let scanned = 0;
