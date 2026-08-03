@@ -4,7 +4,7 @@ import {
   Newsreader_600SemiBold,
   useFonts,
 } from '@expo-google-fonts/newsreader';
-import { DefaultTheme, Stack, ThemeProvider } from 'expo-router';
+import { DefaultTheme, Stack, ThemeProvider, usePathname } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useRef, useState } from 'react';
@@ -67,6 +67,9 @@ export default function RootLayout() {
   const ready = loaded && dbReady;
   const colors = useColors();
   const isDark = useIsDark();
+  // Active route (web) — used to scope the transparent nav theme to the drawer-only overlay ONLY (see
+  // `navTheme` below). Kept above the early return so hooks run unconditionally.
+  const pathname = usePathname();
 
   // Import a contact shared in from the iOS Contacts app ("Copy to Dunbar").
   useIncomingContact();
@@ -208,16 +211,24 @@ export default function RootLayout() {
     ...(isWeb ? { contentStyle: { backgroundColor: 'transparent' } } : null),
   };
   // On web the navigator's card container paints the React Navigation theme
-  // background (default `rgb(242,242,242)`), which sits OPAQUELY behind the
-  // drawer-only overlay's scrim and would hide the Assistant chrome. Every real
-  // screen paints its own background (Screen.tsx `c.bg` + the Stack's
-  // `contentStyle: colors.bg`), so a transparent theme background is invisible on
-  // normal routes and only matters for the transparent overlay. Native keeps the
-  // default theme untouched (no `ThemeProvider` override) to avoid transition
-  // flashes.
+  // background, which sits OPAQUELY behind the drawer-only overlay's scrim and
+  // would hide the Assistant chrome — so for the overlay route we make it
+  // transparent, letting the Assistant show through the transparent webview.
+  //
+  // CRITICAL — scope the transparency to the overlay route ONLY. A GLOBAL
+  // transparent theme background flickered every OTHER web navigation (Assistant→tab,
+  // tab→tab): React Navigation briefly paints the theme background between scenes
+  // during a transition, and a transparent one let the embedded <webview> composite
+  // through to the desktop chrome for a frame. So we keep the theme background OPAQUE
+  // (the app's own `colors.bg`, matching the Stack `contentStyle`) for normal routes
+  // and flip it transparent only while the `person-overlay` route is active. The
+  // `ThemeProvider` stays mounted on web either way (only its value changes) so the
+  // Stack never remounts and navigation/webview state is preserved. Native keeps the
+  // default theme untouched (no override) to avoid transition flashes.
+  const isOverlayRoute = isWeb && typeof pathname === 'string' && pathname.includes('/person-overlay');
   const navTheme = {
     ...DefaultTheme,
-    colors: { ...DefaultTheme.colors, background: 'transparent' },
+    colors: { ...DefaultTheme.colors, background: isOverlayRoute ? 'transparent' : colors.bg },
   };
 
   const stack = (
