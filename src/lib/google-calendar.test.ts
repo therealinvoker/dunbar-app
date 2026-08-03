@@ -82,6 +82,74 @@ describe('importGoogleCalendar', () => {
     expect(timeMax).toBeGreaterThan(before);
   });
 
+  it('should request events ordered by start time so pagination is deterministic', async () => {
+    mockFetchWithTimeout.mockImplementation((url: string) => {
+      if (url.startsWith(CAL_LIST_URL)) return Promise.resolve(jsonResponse(CALENDAR_LIST));
+      return Promise.resolve(jsonResponse({ items: [] }));
+    });
+
+    await importGoogleCalendar('tok');
+
+    const [firstEventsUrl] = eventListUrls();
+
+    expect(firstEventsUrl).toContain('orderBy=startTime');
+  });
+
+  it('should follow nextPageToken to the end so the NEWEST events are kept, not dropped at the cap', async () => {
+    const oldStart = new Date('2019-01-01T10:00:00Z').toISOString();
+    const recentStart = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
+    let eventsCall = 0;
+    mockFetchWithTimeout.mockImplementation((url: string) => {
+      if (url.startsWith(CAL_LIST_URL)) {
+        return Promise.resolve(jsonResponse({ items: [{ id: 'me@example.com', primary: true }] }));
+      }
+      eventsCall += 1;
+      // Page 1: an old event plus a nextPageToken. Page 2 (final): the recent event.
+      if (eventsCall === 1) {
+        return Promise.resolve(
+          jsonResponse({
+            nextPageToken: 'PAGE2',
+            items: [
+              {
+                start: { dateTime: oldStart },
+                summary: 'Old sync',
+                location: 'Old Place',
+                attendees: [
+                  { email: 'me@example.com', self: true },
+                  { email: 'old@example.com', displayName: 'Old' },
+                ],
+              },
+            ],
+          }),
+        );
+      }
+      return Promise.resolve(
+        jsonResponse({
+          items: [
+            {
+              start: { dateTime: recentStart },
+              summary: 'Recent coffee',
+              location: 'New Place',
+              attendees: [
+                { email: 'me@example.com', self: true },
+                { email: 'recent@example.com', displayName: 'Recent' },
+              ],
+            },
+          ],
+        }),
+      );
+    });
+
+    await importGoogleCalendar('tok');
+
+    const followedNextPage = eventListUrls().some((u) => u.includes('pageToken=PAGE2'));
+    const recorded = mockRecordCalendarMeetings.mock.calls[0][0] as CalendarMeeting[];
+    const recent = recorded.find((m) => m.email === 'recent@example.com');
+
+    expect(followedNextPage).toBe(true);
+    expect(recent).toBeDefined();
+  });
+
   it('should turn a freshly-created FUTURE event into a located meeting for its attendee', async () => {
     const inTwoHours = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
     mockFetchWithTimeout.mockImplementation((url: string) => {

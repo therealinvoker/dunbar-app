@@ -16,6 +16,13 @@ const LOOKBACK_MS = 10 * 365 * 24 * 60 * 60 * 1000;
 // single future meeting, and dropped events created for later today. `Where`
 // plots past and future meet-ups alike, so the window has to straddle now.
 const LOOKAHEAD_MS = 365 * 24 * 60 * 60 * 1000;
+// Per-calendar memory bound. With `orderBy=startTime` the API returns events
+// oldest→newest, so when a very dense calendar exceeds this we trim from the
+// FRONT (oldest) and keep the most-recent slice — we NEVER discard the newest.
+// (The previous code broke the pagination loop the moment it reached this count
+// which, combined with the API's unspecified DEFAULT order, silently dropped
+// every event past an arbitrary ~10k prefix — walling `Where` off at whatever
+// date that prefix happened to end on.)
 const MAX_EVENTS_PER_CAL = 10000;
 // Skip large invites (all-hands, mailing lists) — they aren't a 1:1 signal.
 const MAX_ATTENDEES = 8;
@@ -52,13 +59,21 @@ async function listEvents(
   do {
     const url =
       `${CAL_API}/calendars/${encodeURIComponent(calId)}/events` +
-      `?singleEvents=true&maxResults=2500&timeMin=${timeMin}&timeMax=${timeMax}` +
+      // `orderBy=startTime` (valid because `singleEvents=true`) makes the result
+      // order deterministic (ascending by start) instead of the API's
+      // "unspecified, stable" default — so the tail-trim below reliably keeps the
+      // NEWEST events rather than an arbitrary prefix.
+      `?singleEvents=true&orderBy=startTime&maxResults=2500&timeMin=${timeMin}&timeMax=${timeMax}` +
       (pageToken ? `&pageToken=${pageToken}` : '');
     const data = await authedGet(url, token).catch(() => null);
     if (!data) break;
     for (const e of (data.items as Json[]) ?? []) events.push(e);
+    // Bound memory WITHOUT dropping recent events: pages are ascending by start,
+    // so trim the oldest overflow and keep the most-recent `MAX_EVENTS_PER_CAL`.
+    // Crucially we do NOT break out of the loop while `nextPageToken` remains —
+    // that early break is exactly what walled off events past the cap.
+    if (events.length > MAX_EVENTS_PER_CAL) events.splice(0, events.length - MAX_EVENTS_PER_CAL);
     pageToken = data.nextPageToken as string | undefined;
-    if (events.length >= MAX_EVENTS_PER_CAL) break;
   } while (pageToken);
   return events;
 }
