@@ -201,6 +201,12 @@ export default function Where() {
   const [groupBusy, setGroupBusy] = useState(false);
   // Single-flight guard for the desktop "Enrich with LinkedIn" rail action.
   const [enriching, setEnriching] = useState(false);
+  // Whether the inline event-detail overlay card is collapsed to a single row
+  // (just the event title) instead of its full date/title/description/address/
+  // attendee stack. Defaults to EXPANDED; the toggle chevron flips it. This lives
+  // in component state, so the choice persists for the whole session while the
+  // Where tab stays mounted (a cheap in-session persistence — no storage write).
+  const [cardCollapsed, setCardCollapsed] = useState(false);
   const meetups = useMemo(
     () => filterMeetups(allMeetups, searchQuery),
     [allMeetups, searchQuery],
@@ -1270,53 +1276,88 @@ export default function Where() {
                   },
               ]}>
               <Card style={styles.card}>
-                {/* ALL event info inline — date, title, description, address, and
-                    the FULL attendee list. There is no separate "more detail"
-                    view: tapping the card opens nothing; only an attendee row
-                    navigates (to that person). Content scrolls within the card's
-                    responsive max height when it's long, and a long/unbroken title
-                    (e.g. a URL) WRAPS inside the width-bounded card rather than
-                    stretching it across the desktop corridor. */}
-                <ScrollView
-                  style={[styles.cardScroll, { maxHeight: cardScrollMaxHeight }]}
-                  contentContainerStyle={styles.cardBody}
-                  showsVerticalScrollIndicator={false}>
-                  <Eyebrow style={[styles.cardWhen, mapText]}>{formatWhen(focused.when)}</Eyebrow>
-                  <Body
-                    style={[
-                      styles.cardLine,
-                      focused.titles.length > 0 ? styles.eventTitle : styles.cardPlaceholder,
-                      mapText,
-                      webBreakWord,
-                    ]}>
-                    {focused.titles.length > 0 ? focused.titles.join(' · ') : '—'}
-                  </Body>
-                  {focused.descriptions.length > 0 ? (
-                    <Body style={[styles.cardLine, styles.description, mapText, webBreakWord]}>
-                      {focused.descriptions.join(' · ').replace(/\s+/g, ' ').trim()}
+                {/* Header row: the event DATE (or, when collapsed, the event TITLE
+                    as the single compact row) on the left, and the collapse/expand
+                    chevron on the right. Collapsing folds the full detail stack down
+                    to just this row; expanding restores it. */}
+                <View style={styles.cardHeaderRow}>
+                  {cardCollapsed ? (
+                    <Body
+                      style={[styles.cardHeaderTitle, styles.eventTitle, mapText]}
+                      numberOfLines={1}
+                      ellipsizeMode="tail">
+                      {focused.titles.length > 0
+                        ? focused.titles.join(' · ')
+                        : formatWhen(focused.when)}
                     </Body>
-                  ) : null}
-                  <Body style={[styles.cardLine, styles.place, mapText, webBreakWord]}>
-                    {placeLabel(focused)}
-                  </Body>
-                  {focused.people.length > 0 ? (
-                    <View style={styles.people}>
-                      {focused.people.map((p) => (
-                        <Pressable
-                          key={p.id}
-                          onPress={() => router.push(`/person/${p.id}`)}
-                          accessibilityRole="button"
-                          accessibilityLabel={`Open ${p.name}`}
-                          style={[styles.personRow, webNoOutline]}>
-                          <Avatar id={p.id} initials={p.initials} size={36} />
-                          <Body style={[styles.personName, mapText]} numberOfLines={1}>
-                            {p.name}
-                          </Body>
-                        </Pressable>
-                      ))}
-                    </View>
-                  ) : null}
-                </ScrollView>
+                  ) : (
+                    <Eyebrow style={[styles.cardWhen, styles.cardHeaderTitle, mapText]}>
+                      {formatWhen(focused.when)}
+                    </Eyebrow>
+                  )}
+                  <Pressable
+                    onPress={() => setCardCollapsed((v) => !v)}
+                    hitSlop={10}
+                    accessibilityRole="button"
+                    accessibilityLabel={
+                      cardCollapsed ? 'Expand event details' : 'Collapse event details'
+                    }
+                    accessibilityState={{ expanded: !cardCollapsed }}
+                    style={[styles.cardToggle, webNoOutline]}>
+                    <Text style={[styles.cardToggleIcon, mapText]}>
+                      {cardCollapsed ? '\u2304' : '\u2303'}
+                    </Text>
+                  </Pressable>
+                </View>
+
+                {/* ALL event info inline — title, description, address, and the FULL
+                    attendee list. There is no separate "more detail" view: tapping
+                    the card opens nothing; only an attendee row navigates (to that
+                    person). Content scrolls within the card's responsive max height
+                    when it's long, and a long/unbroken title (e.g. a URL) WRAPS
+                    inside the width-bounded card rather than stretching it across the
+                    desktop corridor. Hidden entirely while the card is collapsed. */}
+                {cardCollapsed ? null : (
+                  <ScrollView
+                    style={[styles.cardScroll, { maxHeight: cardScrollMaxHeight }]}
+                    contentContainerStyle={styles.cardBody}
+                    showsVerticalScrollIndicator={false}>
+                    <Body
+                      style={[
+                        styles.cardLine,
+                        focused.titles.length > 0 ? styles.eventTitle : styles.cardPlaceholder,
+                        mapText,
+                        webBreakWord,
+                      ]}>
+                      {focused.titles.length > 0 ? focused.titles.join(' · ') : '—'}
+                    </Body>
+                    {focused.descriptions.length > 0 ? (
+                      <Body style={[styles.cardLine, styles.description, mapText, webBreakWord]}>
+                        {focused.descriptions.join(' · ').replace(/\s+/g, ' ').trim()}
+                      </Body>
+                    ) : null}
+                    <Body style={[styles.cardLine, styles.place, mapText, webBreakWord]}>
+                      {placeLabel(focused)}
+                    </Body>
+                    {focused.people.length > 0 ? (
+                      <View style={styles.people}>
+                        {focused.people.map((p) => (
+                          <Pressable
+                            key={p.id}
+                            onPress={() => router.push(`/person/${p.id}`)}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Open ${p.name}`}
+                            style={[styles.personRow, webNoOutline]}>
+                            <Avatar id={p.id} initials={p.initials} size={36} />
+                            <Body style={[styles.personName, mapText]} numberOfLines={1}>
+                              {p.name}
+                            </Body>
+                          </Pressable>
+                        ))}
+                      </View>
+                    ) : null}
+                  </ScrollView>
+                )}
               </Card>
             </View>
           </View>
@@ -1694,6 +1735,11 @@ const makeStyles = (c: Palette) =>
       // Bound the detail card so a long URL title can't stretch it across the
       // desktop corridor (phones are narrower than this, so it's a no-op there).
       maxWidth: EVENT_DETAIL_MAX_WIDTH,
+      // Center the card horizontally over the map area (within the corridor between
+      // the desktop rails). On phones the maxWidth exceeds the screen so the card
+      // still fills the width and this is effectively a no-op.
+      alignSelf: 'center',
+      width: '100%',
       gap: 0,
       backgroundColor: withAlpha(c.surface, 0.72),
       borderRadius: Radius.xl,
@@ -1701,11 +1747,36 @@ const makeStyles = (c: Palette) =>
       // Keep the card from sitting flush against the content below it (reduced ~1/3).
       marginBottom: Spacing.md,
     },
+    // Top row of the card: the date (expanded) or the single-row title (collapsed)
+    // on the left, and the collapse/expand chevron pinned to the right.
+    cardHeaderRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: Spacing.sm,
+    },
+    // The header's leading text (date or collapsed title): shrink so the chevron is
+    // never pushed off the row when the title is long.
+    cardHeaderTitle: {
+      flexShrink: 1,
+    },
+    cardToggle: {
+      paddingHorizontal: 4,
+      paddingVertical: 2,
+      flexShrink: 0,
+    },
+    cardToggleIcon: {
+      fontSize: 16,
+      lineHeight: 18,
+      fontWeight: '700',
+      color: c.inkSecondary,
+    },
     // The card's scrollable body. Its max height is applied inline (responsive to
     // the screen); `flexGrow: 0` keeps it sized to its content up to that cap so a
     // short event doesn't leave a tall empty card, while a long one scrolls.
     cardScroll: {
       flexGrow: 0,
+      marginTop: 6,
     },
     cardBody: {
       gap: 6,

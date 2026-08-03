@@ -513,6 +513,94 @@ describe('Where ▸ event info is inline (no separate detail view)', () => {
   });
 });
 
+describe('Where ▸ inline event card collapse toggle', () => {
+  afterEach(() => {
+    mockMeetups = [];
+    mockPlaceCoords = [];
+    mockAddedLocations = [];
+    mockGeocodeQuery.mockReset();
+    mockWhereMap.props = null;
+    mockWhereMap.renderCount = 0;
+  });
+
+  // Pressable forwards `accessibilityLabel` to more than one host node, so match
+  // on PRESENCE (any node) rather than an exact count.
+  const findByLabel = (tree: TestRenderer.ReactTestRenderer, label: string) =>
+    tree.root.findAll((n) => n.props?.accessibilityLabel === label);
+  const hasLabel = (tree: TestRenderer.ReactTestRenderer, label: string): boolean =>
+    findByLabel(tree, label).length > 0;
+
+  it('should default to expanded, showing full details and a collapse affordance', () => {
+    mockMeetups = [
+      makeMeetup({
+        titles: ['2026 LMS3889 AGM'],
+        location: "8999B Trudy's Landing",
+        people: [{ id: 'p1', name: 'Rick Alder', initials: 'RA' }],
+      }),
+    ];
+
+    const tree = render();
+    const showsCollapse = hasLabel(tree, 'Collapse event details');
+    const showsExpand = hasLabel(tree, 'Expand event details');
+    const text = textContent(tree);
+
+    expect(showsCollapse).toBe(true);
+    expect(showsExpand).toBe(false);
+    expect(text).toContain("8999B Trudy's Landing");
+    expect(text).toContain('Rick Alder');
+  });
+
+  it('should collapse to a single title row, hiding the address and attendees', () => {
+    mockMeetups = [
+      makeMeetup({
+        titles: ['2026 LMS3889 AGM'],
+        location: "8999B Trudy's Landing",
+        people: [{ id: 'p1', name: 'Rick Alder', initials: 'RA' }],
+      }),
+    ];
+
+    const tree = render();
+    const toggle = findByLabel(tree, 'Collapse event details')[0];
+
+    act(() => {
+      toggle.props.onPress();
+    });
+
+    const text = textContent(tree);
+
+    expect(hasLabel(tree, 'Expand event details')).toBe(true);
+    expect(hasLabel(tree, 'Collapse event details')).toBe(false);
+    expect(text).toContain('2026 LMS3889 AGM');
+    expect(text).not.toContain("8999B Trudy's Landing");
+    expect(text).not.toContain('Rick Alder');
+  });
+
+  it('should restore the full details when expanded again', () => {
+    mockMeetups = [
+      makeMeetup({
+        titles: ['2026 LMS3889 AGM'],
+        location: "8999B Trudy's Landing",
+        people: [{ id: 'p1', name: 'Rick Alder', initials: 'RA' }],
+      }),
+    ];
+
+    const tree = render();
+
+    act(() => {
+      findByLabel(tree, 'Collapse event details')[0].props.onPress();
+    });
+    act(() => {
+      findByLabel(tree, 'Expand event details')[0].props.onPress();
+    });
+
+    const text = textContent(tree);
+
+    expect(hasLabel(tree, 'Collapse event details')).toBe(true);
+    expect(text).toContain("8999B Trudy's Landing");
+    expect(text).toContain('Rick Alder');
+  });
+});
+
 const PORTLAND = { lat: 45.5152, lng: -122.6784 };
 
 describe('Where ▸ no empty-state flash while a place search resolves', () => {
