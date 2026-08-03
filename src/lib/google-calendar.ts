@@ -3,8 +3,23 @@ import {
   recomputeCalendarPeople,
   recordCalendarMeetings,
 } from '@/data/repository';
+import { isDebugLoggingEnabled } from '@/lib/debug-flag';
 import { fetchWithTimeout } from '@/lib/fetch-timeout';
 import { decodeHtmlEntities } from '@/lib/html-entities';
+
+/** ISO of the earliest/latest parseable event start in a batch (for `[cal-import]` diagnostics). */
+function startBounds(events: Json[]): { first: string; last: string; count: number } {
+  const starts = events
+    .map((e) => (e.start?.dateTime ?? e.start?.date) as string | undefined)
+    .map((s) => (s ? Date.parse(s) : NaN))
+    .filter((n) => !Number.isNaN(n))
+    .sort((a, b) => a - b);
+  return {
+    count: starts.length,
+    first: starts.length ? new Date(starts[0]).toISOString() : 'none',
+    last: starts.length ? new Date(starts[starts.length - 1]).toISOString() : 'none',
+  };
+}
 
 const CAL_API = 'https://www.googleapis.com/calendar/v3';
 // Ten years of history to match the on-device calendar scan; the circle
@@ -81,14 +96,30 @@ async function listEvents(
 /** Turn calendar events into one meeting per (attendee, event start). */
 function meetingsFromEvents(events: Json[], self: string): CalendarMeeting[] {
   const out: CalendarMeeting[] = [];
+  // Drop-reason tallies — surfaced under DUNBAR_DEBUG so we can tell, for a batch
+  // of fetched events, exactly WHY recent ones produced no meeting (the Oct-2022
+  // wall). `noNonSelfAttendee` counts events that parsed & fit the size cap but
+  // had zero attendees other than the user — the classic "solo calendar" cause.
+  let droppedNoStart = 0;
+  let droppedTooMany = 0;
+  let droppedNoNonSelfAttendee = 0;
   for (const e of events) {
     const startStr = (e.start?.dateTime ?? e.start?.date) as string | undefined;
-    if (!startStr) continue;
+    if (!startStr) {
+      droppedNoStart += 1;
+      continue;
+    }
     const occurredAt = Date.parse(startStr);
-    if (Number.isNaN(occurredAt)) continue;
+    if (Number.isNaN(occurredAt)) {
+      droppedNoStart += 1;
+      continue;
+    }
 
     const attendees = (e.attendees as Json[]) ?? [];
-    if (attendees.length > MAX_ATTENDEES) continue;
+    if (attendees.length > MAX_ATTENDEES) {
+      droppedTooMany += 1;
+      continue;
+    }
 
     // `location` is a free-text place string already returned under
     // `calendar.readonly` (the events list isn't field-filtered), shared by
@@ -110,6 +141,7 @@ function meetingsFromEvents(events: Json[], self: string): CalendarMeeting[] {
     const participants: Json[] = [...attendees];
     if (e.organizer?.email) participants.push(e.organizer);
 
+    const before = out.length;
     const seen = new Set<string>();
     for (const a of participants) {
       if (!a?.email || a.self || a.resource) continue;
@@ -125,6 +157,15 @@ function meetingsFromEvents(events: Json[], self: string): CalendarMeeting[] {
         description,
       });
     }
+    if (out.length === before) droppedNoNonSelfAttendee += 1;
+  }
+  if (isDebugLoggingEnabled()) {
+    // eslint-disable-next-line no-console
+    console.log(
+      `[cal-import] filter: events=${events.length} → meetings=${out.length} | ` +
+        `dropped noStart=${droppedNoStart} tooMany(>${MAX_ATTENDEES})=${droppedTooMany} ` +
+        `noNonSelfAttendee=${droppedNoNonSelfAttendee} | self=${self || '(empty)'}`,
+    );
   }
   return out;
 }
@@ -155,10 +196,27 @@ export async function importGoogleCalendar(
   const timeMin = new Date(lowerBound).toISOString();
   const timeMax = new Date(now + LOOKAHEAD_MS).toISOString();
 
+  const debug = isDebugLoggingEnabled();
+  if (debug) {
+    // eslint-disable-next-line no-console
+    console.log(
+      `[cal-import] window: ${timeMin} → ${timeMax} | calendars=${ids.length} | ` +
+        `mode=${options?.sinceMs != null ? 'incremental' : 'full-backfill'}`,
+    );
+  }
+
   const meetings: CalendarMeeting[] = [];
   let scanned = 0;
   for (const calId of ids) {
     const events = await listEvents(token, calId, timeMin, timeMax);
+    if (debug) {
+      const b = startBounds(events);
+      // eslint-disable-next-line no-console
+      console.log(
+        `[cal-import] cal="${calId}" fetched=${events.length} ` +
+          `(datedStarts=${b.count}) firstStart=${b.first} lastStart=${b.last}`,
+      );
+    }
     meetings.push(...meetingsFromEvents(events, self));
     scanned += 1;
     onProgress?.(ids.length ? scanned / ids.length : 1);
@@ -166,5 +224,12 @@ export async function importGoogleCalendar(
 
   const { newMeetings, affectedEmails } = await recordCalendarMeetings(meetings);
   await recomputeCalendarPeople(affectedEmails);
+  if (debug) {
+    // eslint-disable-next-line no-console
+    console.log(
+      `[cal-import] store: builtMeetings=${meetings.length} newMeetings=${newMeetings} ` +
+        `affectedPeople=${affectedEmails.length}`,
+    );
+  }
   return { newMeetings, people: affectedEmails.length, email: self };
 }
