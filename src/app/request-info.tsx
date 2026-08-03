@@ -8,7 +8,7 @@ import { Screen } from '@/components/Screen';
 import { SidePanel } from '@/components/SidePanel';
 import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
 import { TextClientPicker } from '@/components/TextClientPicker';
-import { type CircleKey, type Palette, Radius, Spacing } from '@/constants/theme';
+import { type Palette, Radius, Spacing } from '@/constants/theme';
 import { createInfoRequest, markInfoRequestSent, setPreferredTextChannel } from '@/data/repository';
 import type { InfoField, Person } from '@/data/types';
 import { usePeople } from '@/hooks/use-dunbar-data';
@@ -110,9 +110,9 @@ export default function RequestInfo() {
   const locked = presetFields.length > 0 && parseLockParam(params.lockFields);
 
   // A real `CircleKey`, or the `ALL_CIRCLES_KEY` sentinel for "everyone".
-  const [circleKey, setCircleKey] = useState<string>(
-    () => (circles[0]?.key as CircleKey) ?? 'inner',
-  );
+  // Default to "All" so a fresh bulk request targets everyone rather than the
+  // first circle in the list.
+  const [circleKey, setCircleKey] = useState<string>(ALL_CIRCLES_KEY);
   const [fields, setFields] = useState<InfoField[]>(() =>
     presetFields.length > 0 ? presetFields : DEFAULT_FIELDS,
   );
