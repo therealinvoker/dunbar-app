@@ -574,7 +574,25 @@ export default function Where() {
     return markers.find((m) => m.location === focused.location);
   }, [focused, markers]);
   const focusedUsable = !!focusedMarker && isUsableCoord(focusedMarker.lat, focusedMarker.lng);
-  const followMarker = focusedUsable ? focusedMarker : undefined;
+  // Stable camera-follow target, keyed on the pin's PRIMITIVE coord/location — NOT
+  // the marker object identity. A markers-array rebuild (e.g. `bumpVersion()` after
+  // a LinkedIn enrich, or any friend-data refresh) yields a FRESH `focusedMarker`
+  // object for the SAME pin; without this memo that new identity would re-fire
+  // WhereMap's follow-camera effect and yank the camera back onto the focused event
+  // even though the user has panned away (the reported "clicking the CTA relocates
+  // the map to the Whistler event" bug). Identity now changes ONLY when the focused
+  // pin's coordinate/location actually changes (timeline scrub / marker click), so
+  // it survives unrelated re-renders and the camera stays put.
+  const followLat = focusedUsable ? focusedMarker?.lat : undefined;
+  const followLng = focusedUsable ? focusedMarker?.lng : undefined;
+  const followLocation = focusedUsable ? focusedMarker?.location : undefined;
+  const followMarker = useMemo<PlaceMarker | undefined>(
+    () =>
+      followLat != null && followLng != null
+        ? { location: followLocation ?? '', lat: followLat, lng: followLng }
+        : undefined,
+    [followLat, followLng, followLocation],
+  );
 
   // The place the "Friends here" rail gathers around: a live place-search takes
   // precedence over the scrubbed meet-up's place. Desktop-only surface.
@@ -742,23 +760,26 @@ export default function Where() {
     guessedIds,
     dominantCity: inViewDominantCity,
   } = useFriendsHere(matchNames, focusedCoord, viewport?.bounds ?? null, desktop, resolvedAreaCity);
-  // A representative real municipality to actually SEARCH on LinkedIn. Decoupled
-  // from the neutral DISPLAY label so the enrichment CTA still targets a concrete
-  // city in a multi-city view (a LinkedIn geo search needs one region). The pure
-  // `resolveEnrichCity` helper encodes the precedence: the DOMINANT city of the
-  // friends currently IN VIEW (`inViewDominantCity`) leads — it directly names
-  // "this area" and recovers a city even when the viewport center resolves to
-  // nothing (open water / an electoral tract, the reported Vancouver case); then
-  // multi-city → the LARGEST metro; a single in-view city (already the parent
-  // municipality of a zoomed-in neighborhood) → that city; nothing resolved from
-  // the bounds → the focused event's STRUCTURED-address city, then the
-  // reverse-geocoded center city, then — as a LAST resort — the focused event's
-  // enclosing town (`pinnedPlace.city`). EVERY input is a real city NAME — never
-  // the selected event's venue/street ("8999B Trudy's Landing") or the raw search
-  // term, since LinkedIn's geo resolver rejects anything that isn't a real place.
-  // `undefined` only when NOTHING resolves anywhere, so the CTA prompts the user.
+  // The real municipality the CTA actually SEARCHES on LinkedIn. It MUST match the
+  // city the CTA DISPLAYS, so `resolvedAreaCity` — the ONE viewport-resolved city
+  // that drives the header, the CTA label, AND the roster — LEADS. When the
+  // viewport resolves its own city (Vancouver), the click searches THAT city; the
+  // focused timeline event can no longer leak a different town (the reported bug:
+  // label "Vancouver", but the click searched the Whistler event's town).
+  //
+  // `resolveEnrichCity` is now only the FALLBACK for when `resolvedAreaCity` is
+  // undefined — i.e. the viewport resolved no single city: a MULTI-city zoom (the
+  // header reads the neutral "…this area", but a LinkedIn geo search still needs
+  // ONE region, so target the LARGEST in-view metro), or a genuinely city-less
+  // viewport (open water / an electoral tract with no in-view friends), where the
+  // focused event's STRUCTURED-address city, then its enclosing pinned town, are a
+  // legitimate LAST resort. EVERY input is a real city NAME — never the event's
+  // venue/street ("8999B Trudy's Landing") or the raw search term, since LinkedIn's
+  // geo resolver rejects anything that isn't a real place. `undefined` only when
+  // NOTHING resolves anywhere, so the CTA prompts the user to pan/zoom to a city.
   const enrichCityName = useMemo<string | undefined>(
     () =>
+      resolvedAreaCity ??
       resolveEnrichCity({
         inViewCity: inViewDominantCity,
         focusedEventCity,
@@ -769,6 +790,7 @@ export default function Where() {
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- viewportCities identity varies; viewportCitiesKey captures its content
     [
+      resolvedAreaCity,
       inViewDominantCity,
       focusedEventCity,
       largestViewportCity,
@@ -834,11 +856,12 @@ export default function Where() {
   // Single-flight: the button is disabled while a run is in progress.
   const enrichWithLinkedin = useCallback(async (): Promise<void> => {
     if (enriching) return;
-    // Search a concrete representative CITY ("Whistler"). Uses `enrichCityName`
-    // (dominant in-view friends' city, else largest in-view metro, else parent
-    // municipality, else the focused event's structured city / pinned town) rather
-    // than the DISPLAY label, so a multi-city viewport whose CTA reads the neutral
-    // "…this area" still targets a real region on LinkedIn.
+    // Search the SAME city the CTA displays: `enrichCityName` now leads with
+    // `resolvedAreaCity` (the viewport-resolved label), falling back to the
+    // largest in-view metro / focused-event town ONLY when the viewport resolved
+    // no single city (a multi-city zoom whose CTA reads the neutral "…this area"
+    // still targets a real region on LinkedIn). So a Vancouver viewport searches
+    // Vancouver — never the focused Whistler event's town.
     const term = (enrichCityName ?? '').trim();
     // Dev-only diagnostic (surfaces in the desktop `[appview]` logs): show every signal
     // the resolver saw and what it chose, so a viewport that fails to resolve a city

@@ -131,16 +131,20 @@ let mockViewport: {
   center: { lat: number; lng: number };
   zoom: number;
 } | null = null;
+// The map mirrors its `followMarker` prop onto the rendered node so a test can read
+// it back from its OWN tree (avoiding cross-tree pollution from other still-mounted
+// TestRenderer trees). The real WhereMap flies the camera whenever this prop's
+// IDENTITY changes; a stable identity across a re-render means the camera stays put.
 jest.mock('@/components/WhereMap/WhereMap', () => {
   const React = require('react');
   const RN = require('react-native');
   return {
     __esModule: true,
-    WhereMap: (props: { onViewportChange?: (v: unknown) => void }) => {
+    WhereMap: (props: { onViewportChange?: (v: unknown) => void; followMarker?: unknown }) => {
       React.useEffect(() => {
         if (props.onViewportChange && mockViewport) props.onViewportChange(mockViewport);
       }, [props.onViewportChange]);
-      return React.createElement(RN.View, { testID: 'where-map' });
+      return React.createElement(RN.View, { testID: 'where-map', followMarker: props.followMarker });
     },
     isWhereMapAvailable: () => true,
     whereMapWrapStyle: () => ({}),
@@ -464,6 +468,52 @@ describe('Where ▸ LinkedIn "Find friends in this area" CTA', () => {
     // The pin's enclosing town is searched — no prompt, and never the venue string.
     expect(mockLinkedinGeoSearch.mock.calls).toEqual([['Whistler']]);
     expect(mockShowErrorToast).not.toHaveBeenCalled();
+  });
+
+  it('should search the DISPLAYED city (Vancouver) and NOT move the camera when clicked with a Whistler event focused but panned out of view', async () => {
+    // The reported two-part bug: panned to a Vancouver viewport (header/CTA read
+    // "Vancouver") while Rick Alder's Whistler AGM stays focused with its pin
+    // OFF-SCREEN. (1) The click must search the SAME city the label shows —
+    // Vancouver — never the focused event's Whistler. (2) The click must not move
+    // the camera: a friend-data refresh (what `bumpVersion()` triggers after the
+    // enrich) rebuilds the markers array with a fresh — but coordinate-identical —
+    // focused pin, and that must NOT churn the map's follow-target, so WhereMap's
+    // follow-camera effect can't re-fire and yank the map back onto the event.
+    const pin = { lat: 50.1525, lng: -122.9491 }; // Whistler event pin (off-screen)
+    mockMeetups = [makeMeetup({ location: 'Trudys Landing' })];
+    mockPlaceCoords = [
+      { location: 'Trudys Landing', lat: pin.lat, lng: pin.lng, status: 'ok', geocodedAt: 0 },
+    ];
+    mockViewportCities = ['Vancouver'];
+    mockFocusedCity = 'Vancouver';
+    mockViewport = {
+      bounds: { west: -123.3, south: 49.2, east: -122.9, north: 49.45 }, // excludes the Whistler pin
+      center: { lat: 49.28, lng: -123.12 },
+      zoom: 11,
+    };
+
+    const tree = render();
+    // Read the follow-target the map currently holds, from THIS tree only.
+    const currentFollow = (): unknown =>
+      tree.root.findAll((n) => n.props.testID === 'where-map').pop()?.props.followMarker;
+    const followBefore = currentFollow();
+    // A friend-data refresh (what `bumpVersion()` triggers after the enrich):
+    // same focused pin, brand-new array/object identities.
+    mockPlaceCoords = [
+      { location: 'Trudys Landing', lat: pin.lat, lng: pin.lng, status: 'ok', geocodedAt: 0 },
+    ];
+
+    await act(async () => {
+      linkedinCta(tree)?.props.onPress();
+    });
+    await flush();
+
+    expect(followBefore).toBeDefined();
+    // Part 2: the click searches the DISPLAYED city (Vancouver), never the event's Whistler.
+    expect(mockLinkedinGeoSearch.mock.calls).toEqual([['Vancouver']]);
+    // Part 1: the follow-target identity is UNCHANGED across the click, so WhereMap's
+    // follow-camera effect can't re-fire and yank the map back onto the focused event.
+    expect(currentFollow()).toBe(followBefore);
   });
 });
 
