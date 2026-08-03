@@ -115,6 +115,14 @@ const THUMB_LABEL_WIDTH = 108;
 const EVENT_DETAIL_MAX_WIDTH = 640;
 /** Width (px) of the desktop-only "Friends here" right rail. */
 const FRIENDS_RAIL_WIDTH = 320;
+/**
+ * Top inset (px, added to the safe-area top) for the desktop "Friends here" rail.
+ * The global "Search friends & messages" box (`GlobalSearch`) is pinned top-right
+ * at `insets.top + 10` and is ~40px tall; the rail shares that right column, so it
+ * starts BELOW the search box (box bottom ~50 + a ~10px gap) to keep the two from
+ * overlapping. The rail is desktop-web only — exactly when that search box renders.
+ */
+const FRIENDS_RAIL_TOP_INSET = 60;
 /** DOM id on the rail's roster ScrollView (web) so the themed-scrollbar CSS can
  * target JUST that scroll container (the global default wasn't applying here). */
 const FRIENDS_RAIL_SCROLL_ID = 'dunbar-friends-rail-scroll';
@@ -1414,7 +1422,7 @@ export default function Where() {
           scrollable ROSTER (flex:1), and PINNED action buttons at the bottom that
           are always reachable without scrolling. */}
       {desktop && (viewport !== null || focusedLocationName) ? (
-        <View style={[styles.friendsRail, { top: insets.top + Spacing.xxl }]}>
+        <View style={[styles.friendsRail, { top: insets.top + FRIENDS_RAIL_TOP_INSET }]}>
           {/* Theme THIS roster's scrollbar to the thin dark/translucent desktop
               style (same mechanism as the Global Search dropdown), scoped by id so
               it never falls back to the bright OS-default bar. */}
