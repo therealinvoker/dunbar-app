@@ -44,7 +44,7 @@ import {
 } from '@/lib/calendar-tokens';
 import { notifyImportComplete } from '@/lib/circle-resort';
 import { GOOGLE_CALENDAR_CLIENT, GOOGLE_DISCOVERY } from '@/lib/google-oauth';
-import { importGoogleCalendar } from '@/lib/google-calendar';
+import { CAL_IMPORT_DIAG_KEY, type CalImportDiag, importGoogleCalendar } from '@/lib/google-calendar';
 import { importFromFile } from '@/lib/import-file';
 import { recordInterest } from '@/lib/interest';
 import { metaImportToast, startMetaImport, useMetaImport, type MetaTarget } from '@/lib/meta-import';
@@ -102,6 +102,42 @@ const META: { target: MetaTarget; name: string; logo: BrandMarkName; color: stri
   { target: 'instagram', name: 'Instagram', logo: 'instagram', color: '#E1306C', url: IG_DYI_URL },
   { target: 'facebook', name: 'Facebook', logo: 'facebook', color: '#1877F2', url: FB_DYI_URL },
 ];
+
+// --- "Last sync details" formatting helpers (pure) -----------------------------------------------
+// Kept module-level (not hooks) so they're trivially testable and not recreated per render.
+
+/** Local, human-readable date+time for a diagnostic epoch-ms value. */
+function formatLocalDateTime(ms: number): string {
+  return new Date(ms).toLocaleString();
+}
+
+/** Short relative age for the "Last sync" line, falling back to a local date for older syncs. */
+function formatRelativeAge(iso: string): string {
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return 'unknown';
+  const minutes = Math.round((Date.now() - t) / 60_000);
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${hours} hr ago`;
+  const days = Math.round(hours / 24);
+  if (days < 7) return `${days} d ago`;
+  return new Date(t).toLocaleDateString();
+}
+
+/** Newest/oldest parseable start (epoch ms) across every calendar row, or null when none. */
+function eventBounds(diag: CalImportDiag): { newestMs: number | null; oldestMs: number | null } {
+  const lastStarts = diag.calendars
+    .map((cal) => Date.parse(cal.lastStart))
+    .filter((n) => !Number.isNaN(n));
+  const firstStarts = diag.calendars
+    .map((cal) => Date.parse(cal.firstStart))
+    .filter((n) => !Number.isNaN(n));
+  return {
+    newestMs: lastStarts.length ? Math.max(...lastStarts) : null,
+    oldestMs: firstStarts.length ? Math.min(...firstStarts) : null,
+  };
+}
 
 /**
  * "Connect sources" — the single, self-sufficient connection hub for both first-run onboarding
@@ -338,6 +374,12 @@ export default function ConnectSources() {
   // Spreadsheet below stay always-visible. Reuses the ClosenessByCircle chevron pattern (a `›` glyph
   // rotated 90° when expanded) so the disclosure indicator is visually consistent with the app.
   const [calExpanded, setCalExpanded] = useState(false);
+  // "Last sync details" diagnostic panel. `importGoogleCalendar` persists a compact summary of
+  // every run under `CAL_IMPORT_DIAG_KEY`; we read it async on mount and after each Google sync
+  // completes (keyed on `calGoogleStatus`) so a user on a production device — where `console.log`
+  // is invisible — can READ the real numbers (newest stored event, totals, drops) off-screen.
+  const [importDiag, setImportDiag] = useState<CalImportDiag | null>(null);
+  const [syncDetailsExpanded, setSyncDetailsExpanded] = useState(false);
 
   useEffect(() => {
     if (!calResponse) return;
@@ -407,6 +449,34 @@ export default function ConnectSources() {
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [calResponse]);
+
+  // Load the persisted last-import diagnostic. Re-reads whenever the Google session status changes
+  // (e.g. flips to 'connected' after a sync) so the panel reflects the freshest summary. Parsed
+  // defensively — an absent or malformed value simply leaves the panel hidden.
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const raw = await getSetting(CAL_IMPORT_DIAG_KEY);
+        if (cancelled || !raw) return;
+        const parsed = JSON.parse(raw) as CalImportDiag;
+        if (!cancelled) setImportDiag(parsed);
+      } catch {
+        // Absent or invalid diagnostic — leave the panel hidden.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [calGoogleStatus]);
+
+  // Copy the full pretty-printed diagnostic to the clipboard so the user can paste it to us.
+  // Reuses the same clipboard + success-toast pattern as the desktop "Copy link" affordance below.
+  const copyImportDiag = async () => {
+    if (!importDiag) return;
+    await Clipboard.setStringAsync(JSON.stringify(importDiag, null, 2));
+    showSuccessToast('Details copied');
+  };
 
   // Google connection persists across navigation + relaunch via settings (the in-memory status
   // resets each mount). The live session status wins while connecting/connected; otherwise fall
@@ -597,6 +667,72 @@ export default function ConnectSources() {
                       }
                     />
                   </View>
+
+                  {/* Last sync details — a read-only diagnostic panel shown only when a Google
+                      account is connected AND a stored import summary exists. Surfaces the real
+                      import numbers (crucially the NEWEST stored event) so a user on a production
+                      device — where console logs are invisible — can read them off-screen and copy
+                      them to us. Collapsed by default, consistent with the calendar accordion. */}
+                  {googleConnected && importDiag ? (
+                    <View style={styles.syncPanel}>
+                      <Pressable
+                        onPress={() => setSyncDetailsExpanded((v) => !v)}
+                        accessibilityRole="button"
+                        accessibilityState={{ expanded: syncDetailsExpanded }}
+                        accessibilityLabel={`Last sync details, ${syncDetailsExpanded ? 'collapse' : 'expand'}`}
+                        style={styles.syncHeader}>
+                        <Muted style={styles.syncHeaderText}>Last sync details</Muted>
+                        <Body style={[styles.chevron, syncDetailsExpanded && styles.chevronOpen]}>›</Body>
+                      </Pressable>
+
+                      {syncDetailsExpanded
+                        ? (() => {
+                            const { newestMs, oldestMs } = eventBounds(importDiag);
+                            const totalFetched = importDiag.calendars.reduce(
+                              (sum, cal) => sum + cal.fetched,
+                              0,
+                            );
+                            const multiCal = importDiag.calendars.length > 1;
+                            return (
+                              <View style={styles.syncBody}>
+                                <Muted style={styles.syncLine}>
+                                  {`Last sync: ${formatRelativeAge(importDiag.at)} · ${importDiag.mode}`}
+                                </Muted>
+                                <Muted style={styles.syncLine}>
+                                  {`Newest event: ${newestMs != null ? formatLocalDateTime(newestMs) : 'none'}`}
+                                </Muted>
+                                <Muted style={styles.syncLine}>
+                                  {`Oldest event: ${oldestMs != null ? formatLocalDateTime(oldestMs) : 'none'}`}
+                                </Muted>
+                                <Muted style={styles.syncLine}>{`Events fetched: ${totalFetched}`}</Muted>
+                                <Muted style={styles.syncLine}>
+                                  {`Meetings created: ${importDiag.totals.builtMeetings} (new ${importDiag.totals.newMeetings})`}
+                                </Muted>
+                                <Muted style={styles.syncLine}>
+                                  {`Skipped: noStart ${importDiag.drops.noStart} · tooMany ${importDiag.drops.tooMany} · noOtherAttendee ${importDiag.drops.noNonSelfAttendee}`}
+                                </Muted>
+                                {multiCal
+                                  ? importDiag.calendars.map((cal) => {
+                                      const last = Date.parse(cal.lastStart);
+                                      return (
+                                        <Muted key={cal.id} style={styles.syncCalLine}>
+                                          {`${cal.id} → fetched ${cal.fetched}, newest ${Number.isNaN(last) ? 'none' : formatLocalDateTime(last)}`}
+                                        </Muted>
+                                      );
+                                    })
+                                  : null}
+                                <ActionButton
+                                  label="Copy details"
+                                  kind="secondary"
+                                  onPress={() => void copyImportDiag()}
+                                  accessibilityLabel="Copy last sync details"
+                                />
+                              </View>
+                            );
+                          })()
+                        : null}
+                    </View>
+                  ) : null}
 
                   {/* Microsoft 365 / Outlook — interest-only for now. */}
                   <View style={styles.providerRow}>
@@ -1054,6 +1190,38 @@ const makeStyles = (c: Palette) =>
       marginTop: 4,
       borderTopWidth: 1,
       borderTopColor: c.border,
+    },
+    // "Last sync details" diagnostic panel — sits under the Google Calendar row, separated by the
+    // same top-border divider as the provider rows so it reads as part of the calendar section.
+    syncPanel: {
+      paddingTop: 12,
+      marginTop: 4,
+      borderTopWidth: 1,
+      borderTopColor: c.border,
+      gap: 8,
+    },
+    syncHeader: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+    },
+    syncHeaderText: {
+      flex: 1,
+      fontSize: 12.5,
+      fontWeight: '600',
+      color: c.ink,
+    },
+    syncBody: {
+      gap: 4,
+    },
+    syncLine: {
+      fontSize: 12,
+      lineHeight: 17,
+    },
+    syncCalLine: {
+      fontSize: 11,
+      lineHeight: 16,
+      color: c.faint,
     },
     providerText: {
       flex: 1,

@@ -2,10 +2,44 @@ import {
   type CalendarMeeting,
   recomputeCalendarPeople,
   recordCalendarMeetings,
+  setSetting,
 } from '@/data/repository';
 import { isDebugLoggingEnabled } from '@/lib/debug-flag';
 import { fetchWithTimeout } from '@/lib/fetch-timeout';
 import { decodeHtmlEntities } from '@/lib/html-entities';
+
+/**
+ * Settings key under which the LAST calendar import's summary is persisted (as a JSON
+ * `CalImportDiag`). Surfaced read-only in Settings ▸ Connections so a user on a production
+ * device — where `console.log` is invisible — can READ the real import numbers (newest stored
+ * event, fetched/created totals, drop tallies) and copy them to us. Exported so the UI reads
+ * the same key it is written under (no duplicated string literal).
+ */
+export const CAL_IMPORT_DIAG_KEY = 'cal_last_import_diag';
+
+/** Drop-reason tallies for one batch of fetched events (see `meetingsFromEvents`). */
+export type CalImportDrops = {
+  /** No parseable start date/time. */
+  noStart: number;
+  /** More attendees than `MAX_ATTENDEES` (all-hands / mailing lists). */
+  tooMany: number;
+  /** Parsed & within the size cap but no attendee other than the user. */
+  noNonSelfAttendee: number;
+};
+
+/** Compact, human-readable summary of one `importGoogleCalendar` run, persisted for diagnostics. */
+export type CalImportDiag = {
+  /** ISO timestamp of when this summary was built (end of the run). */
+  at: string;
+  mode: 'full-backfill' | 'incremental';
+  /** ISO fetch-window bounds actually queried. */
+  timeMin: string;
+  timeMax: string;
+  /** One entry per calendar on the account; `firstStart`/`lastStart` are ISO or `'none'`. */
+  calendars: { id: string; fetched: number; firstStart: string; lastStart: string }[];
+  totals: { builtMeetings: number; newMeetings: number; affectedPeople: number };
+  drops: CalImportDrops;
+};
 
 /** ISO of the earliest/latest parseable event start in a batch (for `[cal-import]` diagnostics). */
 function startBounds(events: Json[]): { first: string; last: string; count: number } {
@@ -93,8 +127,15 @@ async function listEvents(
   return events;
 }
 
-/** Turn calendar events into one meeting per (attendee, event start). */
-function meetingsFromEvents(events: Json[], self: string): CalendarMeeting[] {
+/**
+ * Turn calendar events into one meeting per (attendee, event start). Returns the built meetings
+ * plus the per-batch drop tallies so `importGoogleCalendar` can aggregate them into the persisted
+ * diagnostic; the `[cal-import]` console logging is unchanged (still gated by `DUNBAR_DEBUG`).
+ */
+function meetingsFromEvents(
+  events: Json[],
+  self: string,
+): { meetings: CalendarMeeting[]; drops: CalImportDrops } {
   const out: CalendarMeeting[] = [];
   // Drop-reason tallies — surfaced under DUNBAR_DEBUG so we can tell, for a batch
   // of fetched events, exactly WHY recent ones produced no meeting (the Oct-2022
@@ -167,7 +208,14 @@ function meetingsFromEvents(events: Json[], self: string): CalendarMeeting[] {
         `noNonSelfAttendee=${droppedNoNonSelfAttendee} | self=${self || '(empty)'}`,
     );
   }
-  return out;
+  return {
+    meetings: out,
+    drops: {
+      noStart: droppedNoStart,
+      tooMany: droppedTooMany,
+      noNonSelfAttendee: droppedNoNonSelfAttendee,
+    },
+  };
 }
 
 export type GoogleCalendarProgress = (fraction: number) => void;
@@ -206,18 +254,27 @@ export async function importGoogleCalendar(
   }
 
   const meetings: CalendarMeeting[] = [];
+  // Per-calendar rows + aggregated drop tallies for the persisted diagnostic (Part of the
+  // in-app "Last sync details" panel — see `CAL_IMPORT_DIAG_KEY`).
+  const calendars: CalImportDiag['calendars'] = [];
+  const drops: CalImportDrops = { noStart: 0, tooMany: 0, noNonSelfAttendee: 0 };
   let scanned = 0;
   for (const calId of ids) {
     const events = await listEvents(token, calId, timeMin, timeMax);
+    const b = startBounds(events);
     if (debug) {
-      const b = startBounds(events);
       // eslint-disable-next-line no-console
       console.log(
         `[cal-import] cal="${calId}" fetched=${events.length} ` +
           `(datedStarts=${b.count}) firstStart=${b.first} lastStart=${b.last}`,
       );
     }
-    meetings.push(...meetingsFromEvents(events, self));
+    const { meetings: calMeetings, drops: calDrops } = meetingsFromEvents(events, self);
+    meetings.push(...calMeetings);
+    drops.noStart += calDrops.noStart;
+    drops.tooMany += calDrops.tooMany;
+    drops.noNonSelfAttendee += calDrops.noNonSelfAttendee;
+    calendars.push({ id: calId, fetched: events.length, firstStart: b.first, lastStart: b.last });
     scanned += 1;
     onProgress?.(ids.length ? scanned / ids.length : 1);
   }
@@ -231,5 +288,28 @@ export async function importGoogleCalendar(
         `affectedPeople=${affectedEmails.length}`,
     );
   }
+
+  // Persist a compact summary of THIS run (not gated by debug) so the "Last sync details" panel
+  // can surface the real numbers on a production device. A persistence failure must never break
+  // the import itself, so the write is best-effort.
+  const diag: CalImportDiag = {
+    at: new Date().toISOString(),
+    mode: options?.sinceMs != null ? 'incremental' : 'full-backfill',
+    timeMin,
+    timeMax,
+    calendars,
+    totals: {
+      builtMeetings: meetings.length,
+      newMeetings,
+      affectedPeople: affectedEmails.length,
+    },
+    drops,
+  };
+  try {
+    await setSetting(CAL_IMPORT_DIAG_KEY, JSON.stringify(diag));
+  } catch {
+    // Diagnostics are non-essential — swallow any persistence error.
+  }
+
   return { newMeetings, people: affectedEmails.length, email: self };
 }

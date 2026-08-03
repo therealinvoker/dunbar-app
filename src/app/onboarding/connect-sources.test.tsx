@@ -76,13 +76,21 @@ jest.mock('@/lib/calendar-tokens', () => ({
   saveCalendarRefreshToken: jest.fn(),
   clearCalendarRefreshTokens: jest.fn(),
 }));
-jest.mock('@/lib/google-calendar', () => ({ importGoogleCalendar: jest.fn() }));
+jest.mock('@/lib/google-calendar', () => ({
+  importGoogleCalendar: jest.fn(),
+  CAL_IMPORT_DIAG_KEY: 'cal_last_import_diag',
+}));
 jest.mock('@/lib/google-oauth', () => ({
   GOOGLE_CALENDAR_CLIENT: { clientId: 'cid', reversedClientId: 'rid', scopes: ['s'] },
   GOOGLE_DISCOVERY: {},
 }));
+// parseCalendarAccounts drives the connected/disconnected state of the Google row; a controllable
+// mock lets specific tests present a CONNECTED account (so the "Last sync details" panel renders).
+const mockParseCalendarAccounts = jest.fn(
+  (..._a: unknown[]) => [] as { email: string; message?: string }[],
+);
 jest.mock('@/lib/calendar-accounts', () => ({
-  parseCalendarAccounts: () => [],
+  parseCalendarAccounts: (...a: unknown[]) => mockParseCalendarAccounts(...a),
   calendarAccountsSubtitle: () => undefined,
   addOrUpdateCalendarAccount: jest.fn(() => []),
   serializeCalendarAccounts: () => '',
@@ -102,10 +110,13 @@ jest.mock('@/lib/circle-resort', () => ({ notifyImportComplete: jest.fn() }));
 // First-run finish path: persist `onboarding_complete` + re-arm the daily nudge. Capture the
 // setting write so the finish path can be asserted; keep the rest of the repository real (no-db).
 const mockSetSetting = jest.fn();
+// getSetting is read async by the "Last sync details" panel effect; a controllable mock lets a
+// test return a stored diagnostic JSON so the panel renders the real numbers.
+const mockGetSetting = jest.fn().mockResolvedValue(undefined);
 jest.mock('@/data/repository', () => ({
   ...jest.requireActual('@/data/repository'),
   setSetting: (...args: unknown[]) => mockSetSetting(...args),
-  getSetting: jest.fn().mockResolvedValue(undefined),
+  getSetting: (...args: unknown[]) => mockGetSetting(...args),
   disconnectCalendar: jest.fn(),
 }));
 jest.mock('@/lib/notifications', () => ({ syncDailyNudgeFromSettings: jest.fn() }));
@@ -186,6 +197,48 @@ function expandMeta(tree: TestRenderer.ReactTestRenderer, name: 'Instagram' | 'F
   });
 }
 
+/** The "Last sync details" diagnostic block is collapsed by default; press its header to reveal
+ *  the numbers + Copy button. */
+function expandSyncDetails(tree: TestRenderer.ReactTestRenderer) {
+  act(() => {
+    button(tree, 'Last sync details, expand').props.onPress();
+  });
+}
+
+// A stored last-import diagnostic with a NEWEST event in Oct 2022 — the exact shape
+// `importGoogleCalendar` persists under `CAL_IMPORT_DIAG_KEY`.
+const IMPORT_DIAG = {
+  at: new Date().toISOString(),
+  mode: 'full-backfill' as const,
+  timeMin: '2016-01-01T00:00:00.000Z',
+  timeMax: '2027-01-01T00:00:00.000Z',
+  calendars: [
+    {
+      id: 'me@example.com',
+      fetched: 120,
+      firstStart: '2019-01-01T10:00:00.000Z',
+      lastStart: '2022-10-05T15:00:00.000Z',
+    },
+  ],
+  totals: { builtMeetings: 7, newMeetings: 3, affectedPeople: 4 },
+  drops: { noStart: 2, tooMany: 5, noNonSelfAttendee: 1 },
+};
+
+/** Render with a CONNECTED Google account and a stored diagnostic, flushing the async read. */
+async function renderWithDiag(): Promise<TestRenderer.ReactTestRenderer> {
+  mockParseCalendarAccounts.mockReturnValue([{ email: 'me@example.com' }]);
+  mockGetSetting.mockResolvedValue(JSON.stringify(IMPORT_DIAG));
+  let tree!: TestRenderer.ReactTestRenderer;
+  await act(async () => {
+    tree = TestRenderer.create(
+      <SafeAreaProvider initialMetrics={metrics}>
+        <ConnectSources />
+      </SafeAreaProvider>,
+    );
+  });
+  return tree;
+}
+
 describe('ConnectSources', () => {
   beforeEach(() => {
     mockPush.mockClear();
@@ -201,6 +254,8 @@ describe('ConnectSources', () => {
     mockSetStringAsync.mockClear();
     mockComposeEmail.mockClear();
     mockSetSetting.mockClear();
+    mockGetSetting.mockReset().mockResolvedValue(undefined);
+    mockParseCalendarAccounts.mockReset().mockReturnValue([]);
     mockRequestOpenConnectSync.mockClear();
     mockEntry = undefined;
     setPlatform('ios');
@@ -810,5 +865,52 @@ describe('ConnectSources', () => {
 
     expect(afterImport).not.toContain('Your circles are ready');
     expect(mockSetSetting).not.toHaveBeenCalledWith('onboarding_complete', '1');
+  });
+
+  it('should render the "Last sync details" panel with the newest-event date and totals when a Google account is connected and a diagnostic is stored', async () => {
+    const tree = await renderWithDiag();
+    expandCalendar(tree);
+    expandSyncDetails(tree);
+
+    const json = JSON.stringify(tree.toJSON());
+    const expectedNewest = new Date(Date.parse(IMPORT_DIAG.calendars[0].lastStart)).toLocaleString();
+
+    expect(json).toContain(expectedNewest);
+    expect(json).toContain('Events fetched: 120');
+    expect(json).toContain('Meetings created: 7');
+    expect(json).toContain('(new 3)');
+    expect(json).toContain('Skipped: noStart 2');
+  });
+
+  it('should NOT render the "Last sync details" panel when no diagnostic is stored', async () => {
+    mockParseCalendarAccounts.mockReturnValue([{ email: 'me@example.com' }]);
+    mockGetSetting.mockResolvedValue(undefined);
+    let tree!: TestRenderer.ReactTestRenderer;
+    await act(async () => {
+      tree = TestRenderer.create(
+        <SafeAreaProvider initialMetrics={metrics}>
+          <ConnectSources />
+        </SafeAreaProvider>,
+      );
+    });
+    expandCalendar(tree);
+
+    const panelHeader = tree.root.findAll(
+      (n) => n.props.accessibilityLabel === 'Last sync details, expand',
+    );
+
+    expect(panelHeader).toHaveLength(0);
+  });
+
+  it('should copy the full pretty-printed diagnostic to the clipboard when "Copy details" is pressed', async () => {
+    const tree = await renderWithDiag();
+    expandCalendar(tree);
+    expandSyncDetails(tree);
+
+    await act(async () => {
+      button(tree, 'Copy last sync details').props.onPress();
+    });
+
+    expect(mockSetStringAsync).toHaveBeenCalledWith(JSON.stringify(IMPORT_DIAG, null, 2));
   });
 });

@@ -1,12 +1,14 @@
 /// <reference types="jest" />
-import { importGoogleCalendar } from './google-calendar';
+import { CAL_IMPORT_DIAG_KEY, importGoogleCalendar } from './google-calendar';
 import type { CalendarMeeting } from '@/data/repository';
 
 const mockRecordCalendarMeetings = jest.fn();
 const mockRecomputeCalendarPeople = jest.fn();
+const mockSetSetting = jest.fn();
 jest.mock('@/data/repository', () => ({
   recordCalendarMeetings: (...a: unknown[]) => mockRecordCalendarMeetings(...a),
   recomputeCalendarPeople: (...a: unknown[]) => mockRecomputeCalendarPeople(...a),
+  setSetting: (...a: unknown[]) => mockSetSetting(...a),
 }));
 
 const mockFetchWithTimeout = jest.fn();
@@ -45,6 +47,7 @@ function timeMaxOf(url: string): number {
 beforeEach(() => {
   mockRecordCalendarMeetings.mockReset().mockResolvedValue({ newMeetings: 0, affectedEmails: [] });
   mockRecomputeCalendarPeople.mockReset().mockResolvedValue(undefined);
+  mockSetSetting.mockReset().mockResolvedValue(undefined);
   mockFetchWithTimeout.mockReset();
 });
 
@@ -181,5 +184,68 @@ describe('importGoogleCalendar', () => {
     expect(sam).toBeDefined();
     expect(sam?.location).toBe('Revolver, 325 Cambie St');
     expect(sam?.title).toBe('Coffee with Sam');
+  });
+
+  it('should persist a compact import summary with the newest lastStart, totals and drop tallies', async () => {
+    mockRecordCalendarMeetings.mockResolvedValue({
+      newMeetings: 2,
+      affectedEmails: ['alice@example.com', 'bob@example.com'],
+    });
+    mockFetchWithTimeout.mockImplementation((url: string) => {
+      if (url.startsWith(CAL_LIST_URL)) {
+        return Promise.resolve(jsonResponse({ items: [{ id: 'me@example.com', primary: true }] }));
+      }
+      return Promise.resolve(
+        jsonResponse({
+          items: [
+            // Oldest 1:1 → one meeting (Alice).
+            {
+              start: { dateTime: '2020-01-01T10:00:00Z' },
+              summary: 'Kickoff',
+              attendees: [
+                { email: 'me@example.com', self: true },
+                { email: 'alice@example.com', displayName: 'Alice' },
+              ],
+            },
+            // Newest 1:1 → one meeting (Bob). This start is the key Oct-2022-style diagnostic number.
+            {
+              start: { dateTime: '2022-10-05T15:00:00Z' },
+              summary: 'Latest catch-up',
+              attendees: [
+                { email: 'me@example.com', self: true },
+                { email: 'bob@example.com', displayName: 'Bob' },
+              ],
+            },
+            // >8 attendees → dropped as an all-hands (tooMany), not a 1:1 signal.
+            {
+              start: { dateTime: '2021-01-01T09:00:00Z' },
+              attendees: Array.from({ length: 9 }, (_, i) => ({ email: `p${i}@example.com` })),
+            },
+            // No parseable start → dropped (noStart).
+            {
+              summary: 'Undated',
+              attendees: [{ email: 'nostart@example.com' }],
+            },
+            // Only the user attends → dropped (noNonSelfAttendee).
+            {
+              start: { dateTime: '2021-06-01T12:00:00Z' },
+              attendees: [{ email: 'me@example.com', self: true }],
+            },
+          ],
+        }),
+      );
+    });
+
+    await importGoogleCalendar('tok');
+
+    const diagCall = mockSetSetting.mock.calls.find((call) => call[0] === CAL_IMPORT_DIAG_KEY);
+    const diag = JSON.parse(diagCall![1] as string);
+    const newestLastStart = diag.calendars[0].lastStart;
+
+    expect(diagCall).toBeDefined();
+    expect(newestLastStart).toBe('2022-10-05T15:00:00.000Z');
+    expect(diag.totals).toEqual({ builtMeetings: 2, newMeetings: 2, affectedPeople: 2 });
+    expect(diag.drops).toEqual({ noStart: 1, tooMany: 1, noNonSelfAttendee: 1 });
+    expect(diag.mode).toBe('full-backfill');
   });
 });
