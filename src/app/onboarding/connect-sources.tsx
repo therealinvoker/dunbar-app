@@ -32,7 +32,11 @@ import {
   parseCalendarAccounts,
   serializeCalendarAccounts,
 } from '@/lib/calendar-accounts';
-import { clearCalendarReauthNeeded } from '@/lib/calendar-google-sync';
+import {
+  CAL_GOOGLE_REAUTH_SETTING_KEY,
+  clearCalendarReauthNeeded,
+  parseCalendarReauthEmails,
+} from '@/lib/calendar-google-sync';
 import { startCalendarImport, registerCalendarSyncTask, useCalendarSync } from '@/lib/calendar-sync';
 import {
   clearCalendarRefreshTokens,
@@ -370,15 +374,22 @@ export default function ConnectSources() {
         // still works but only refreshes on a manual reconnect.
         if (token.refreshToken && result.email) {
           void saveCalendarRefreshToken(result.email, token.refreshToken);
-          void clearCalendarReauthNeeded();
+          // Clear only THIS account's re-auth flag so reconnecting one account
+          // doesn't hide another that still needs it.
+          void clearCalendarReauthNeeded(result.email);
         }
         // Ensure the periodic background task is running so auto-sync fires even
         // for a Google-only user who never granted on-device calendar access.
         void registerCalendarSyncTask();
+        // `result.people` counts emails that gained a NEW meeting this run, so a
+        // re-sync of an already-imported calendar legitimately reports 0 — that's
+        // "nothing new", NOT "only frequent contacts were kept" (every attendee of
+        // a <=8-person meeting is imported regardless of frequency). Keep the copy
+        // accurate so a re-sync doesn't read as a frequency filter.
         const msg =
           result.people > 0
             ? `Sorted ${result.people} people from your meetings`
-            : 'Connected — no frequent meeting contacts yet';
+            : 'Connected — no new meeting contacts';
         // Add-or-update this account in the connected list (read fresh so a sequential "Add another"
         // sees the just-persisted account), then show a subtitle reflecting every connected account.
         const existing = parseCalendarAccounts(await getSetting(CAL_GOOGLE_KEY));
@@ -404,8 +415,15 @@ export default function ConnectSources() {
   const calAccounts = parseCalendarAccounts(calGoogleSaved);
   const googleConnected = calGoogleStatus === 'connected' || calAccounts.length > 0;
   const googleBusy = calGoogleStatus === 'connecting';
-  const googleMessage =
-    calGoogleMessage ?? calendarAccountsSubtitle(calAccounts) ?? 'Meetings & attendees — read-only';
+  // A connected account whose refresh token was rejected by the background
+  // auto-sync (see `calendar-google-sync`). Reactive so a successful reconnect
+  // (which clears the flag) flips the row back to its normal "Manage" state.
+  const reauthEmails = parseCalendarReauthEmails(useSetting(CAL_GOOGLE_REAUTH_SETTING_KEY));
+  const googleNeedsReauth =
+    googleConnected && calAccounts.some((a) => a.email && reauthEmails.includes(a.email));
+  const googleMessage = googleNeedsReauth
+    ? 'Reconnect to resume automatic updates'
+    : (calGoogleMessage ?? calendarAccountsSubtitle(calAccounts) ?? 'Meetings & attendees — read-only');
 
   // Kick off the Calendar OAuth (shared by first-connect, "Add another", and "Refresh").
   const startCalendarOAuth = () => {
@@ -415,7 +433,13 @@ export default function ConnectSources() {
     void calPrompt();
   };
   const onGooglePress = () => {
-    // A connected row opens the account menu; otherwise start the first-connect OAuth flow.
+    // A rejected token needs a fresh consent, so go straight to the OAuth flow
+    // (Google re-issues a refresh token with our `prompt=consent`); a healthy
+    // connected row opens the account menu; otherwise start the first connect.
+    if (googleNeedsReauth) {
+      startCalendarOAuth();
+      return;
+    }
     if (googleConnected) {
       setShowCalMenu(true);
       return;
@@ -564,11 +588,13 @@ export default function ConnectSources() {
                       <Muted style={styles.rowDesc}>{googleMessage}</Muted>
                     </View>
                     <ActionButton
-                      label={googleConnected ? 'Manage' : 'Connect'}
-                      kind={googleConnected ? 'secondary' : 'primary'}
+                      label={googleNeedsReauth ? 'Reconnect' : googleConnected ? 'Manage' : 'Connect'}
+                      kind={googleNeedsReauth || !googleConnected ? 'primary' : 'secondary'}
                       busy={googleBusy}
                       onPress={onGooglePress}
-                      accessibilityLabel="Connect Google Calendar"
+                      accessibilityLabel={
+                        googleNeedsReauth ? 'Reconnect Google Calendar' : 'Connect Google Calendar'
+                      }
                     />
                   </View>
 

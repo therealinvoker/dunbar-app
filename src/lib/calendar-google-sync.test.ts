@@ -1,7 +1,11 @@
 /// <reference types="jest" />
 import {
+  CAL_GOOGLE_REAUTH_SETTING_KEY,
+  clearCalendarReauthNeeded,
+  getCalendarReauthNeeded,
   hasConnectedGoogleAccounts,
   MIN_SYNC_INTERVAL_MS,
+  parseCalendarReauthEmails,
   syncGoogleCalendars,
 } from './calendar-google-sync';
 
@@ -140,6 +144,56 @@ describe('syncGoogleCalendars', () => {
 
     expect(summary.ran).toBe(false);
     expect(summary.reason).toBe('no-accounts');
+  });
+});
+
+describe('re-auth flag', () => {
+  it('should MERGE newly revoked accounts with any already flagged (never clobber the others)', async () => {
+    mockSettings.set(CAL_GOOGLE_REAUTH_SETTING_KEY, JSON.stringify(['old@example.com']));
+    connectAccounts(['a@example.com']);
+    mockRefreshAsync.mockRejectedValue(new Error('invalid_grant'));
+
+    await syncGoogleCalendars({ force: true });
+    const flagged = await getCalendarReauthNeeded();
+
+    expect(flagged).toContain('old@example.com');
+    expect(flagged).toContain('a@example.com');
+  });
+
+  it('should clear only the given account when an email is passed', async () => {
+    mockSettings.set(CAL_GOOGLE_REAUTH_SETTING_KEY, JSON.stringify(['a@example.com', 'b@example.com']));
+
+    await clearCalendarReauthNeeded('a@example.com');
+    const remaining = await getCalendarReauthNeeded();
+
+    expect(remaining).toEqual(['b@example.com']);
+  });
+
+  it('should clear every flagged account when no email is passed', async () => {
+    mockSettings.set(CAL_GOOGLE_REAUTH_SETTING_KEY, JSON.stringify(['a@example.com', 'b@example.com']));
+
+    await clearCalendarReauthNeeded();
+    const remaining = await getCalendarReauthNeeded();
+
+    expect(remaining).toEqual([]);
+  });
+});
+
+describe('parseCalendarReauthEmails', () => {
+  it('should decode a JSON array of emails', () => {
+    const emails = parseCalendarReauthEmails(JSON.stringify(['a@example.com', 'b@example.com']));
+
+    expect(emails).toEqual(['a@example.com', 'b@example.com']);
+  });
+
+  it('should return an empty list for empty, malformed, or non-array input', () => {
+    const empty = parseCalendarReauthEmails(undefined);
+    const malformed = parseCalendarReauthEmails('not json');
+    const nonArray = parseCalendarReauthEmails(JSON.stringify({ email: 'a@example.com' }));
+
+    expect(empty).toEqual([]);
+    expect(malformed).toEqual([]);
+    expect(nonArray).toEqual([]);
   });
 });
 

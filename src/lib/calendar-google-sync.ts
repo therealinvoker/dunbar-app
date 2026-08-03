@@ -23,8 +23,12 @@ import { GOOGLE_CALENDAR_CLIENT, GOOGLE_DISCOVERY } from '@/lib/google-oauth';
 
 /** Last time an auto-sync ran (epoch ms), so the interval gate can throttle. */
 const KEY_GOOGLE_SYNCED_AT = 'cal_google_synced_at';
-/** Accounts whose refresh token was rejected — surfaced so the UI can re-auth. */
-const KEY_GOOGLE_REAUTH_NEEDED = 'cal_google_reauth_needed';
+/**
+ * Accounts whose refresh token was rejected — surfaced so the UI can re-auth.
+ * Exported so a reactive `useSetting(CAL_GOOGLE_REAUTH_SETTING_KEY)` can drive the
+ * reconnect banner + the Connections row without re-reading it imperatively.
+ */
+export const CAL_GOOGLE_REAUTH_SETTING_KEY = 'cal_google_reauth_needed';
 
 /** Don't re-sync more often than this from foreground triggers (focus/launch). */
 export const MIN_SYNC_INTERVAL_MS = 10 * 60 * 1000;
@@ -151,7 +155,11 @@ export async function syncGoogleCalendars(opts?: { force?: boolean }): Promise<G
     // the interval, not on every screen focus).
     await setSetting(KEY_GOOGLE_SYNCED_AT, String(now));
     if (summary.reauthEmails.length > 0) {
-      await setSetting(KEY_GOOGLE_REAUTH_NEEDED, JSON.stringify(summary.reauthEmails));
+      // Merge with any previously-flagged accounts so a run that only revokes one
+      // of several doesn't clear the others' pending re-auth state.
+      const prior = parseCalendarReauthEmails(await getSetting(CAL_GOOGLE_REAUTH_SETTING_KEY));
+      const merged = Array.from(new Set([...prior, ...summary.reauthEmails]));
+      await setSetting(CAL_GOOGLE_REAUTH_SETTING_KEY, JSON.stringify(merged));
     }
   } finally {
     running = false;
@@ -165,11 +173,14 @@ export async function hasConnectedGoogleAccounts(): Promise<boolean> {
   return accounts.some((a) => !!a.email);
 }
 
-/** Emails flagged as needing re-auth (rejected refresh token). Best-effort/never throws. */
-export async function getCalendarReauthNeeded(): Promise<string[]> {
+/**
+ * Parse the persisted re-auth marker (a JSON array of emails) into a string list.
+ * Pure + defensive so UI can decode `useSetting(CAL_GOOGLE_REAUTH_SETTING_KEY)`
+ * the same way this module writes it, without an async read.
+ */
+export function parseCalendarReauthEmails(raw: string | undefined | null): string[] {
+  if (!raw) return [];
   try {
-    const raw = await getSetting(KEY_GOOGLE_REAUTH_NEEDED);
-    if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed.filter((e): e is string => typeof e === 'string') : [];
   } catch {
@@ -177,9 +188,24 @@ export async function getCalendarReauthNeeded(): Promise<string[]> {
   }
 }
 
-/** Clear the re-auth flag (call after a successful reconnect). */
-export async function clearCalendarReauthNeeded(): Promise<void> {
-  await setSetting(KEY_GOOGLE_REAUTH_NEEDED, '[]');
+/** Emails flagged as needing re-auth (rejected refresh token). Best-effort/never throws. */
+export async function getCalendarReauthNeeded(): Promise<string[]> {
+  return parseCalendarReauthEmails(await getSetting(CAL_GOOGLE_REAUTH_SETTING_KEY));
+}
+
+/**
+ * Clear the re-auth flag. With an `email`, drops just that account (so a
+ * successful reconnect of one account doesn't hide another that still needs it);
+ * with no argument, clears every flagged account (e.g. on disconnect).
+ */
+export async function clearCalendarReauthNeeded(email?: string): Promise<void> {
+  if (!email) {
+    await setSetting(CAL_GOOGLE_REAUTH_SETTING_KEY, '[]');
+    return;
+  }
+  const target = email.trim().toLowerCase();
+  const remaining = (await getCalendarReauthNeeded()).filter((e) => e !== target);
+  await setSetting(CAL_GOOGLE_REAUTH_SETTING_KEY, JSON.stringify(remaining));
 }
 
 /**

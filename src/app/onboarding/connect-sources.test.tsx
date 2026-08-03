@@ -67,7 +67,11 @@ jest.mock('@/lib/calendar-sync', () => ({
   registerCalendarSyncTask: jest.fn(),
 }));
 // Offline auto-sync helpers pulled in by the connect flow — keep inert here.
-jest.mock('@/lib/calendar-google-sync', () => ({ clearCalendarReauthNeeded: jest.fn() }));
+jest.mock('@/lib/calendar-google-sync', () => ({
+  clearCalendarReauthNeeded: jest.fn(),
+  CAL_GOOGLE_REAUTH_SETTING_KEY: 'cal_google_reauth_needed',
+  parseCalendarReauthEmails: () => [],
+}));
 jest.mock('@/lib/calendar-tokens', () => ({
   saveCalendarRefreshToken: jest.fn(),
   clearCalendarRefreshTokens: jest.fn(),

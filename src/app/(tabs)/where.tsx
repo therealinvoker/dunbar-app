@@ -25,6 +25,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Circle, Line } from 'react-native-svg';
 
 import { Avatar } from '@/components/Avatar';
+import { CalendarReauthBanner } from '@/components/CalendarReauthBanner';
 import { Card } from '@/components/Card';
 import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
 import { isWhereMapAvailable, WhereMap, whereMapWrapStyle } from '@/components/WhereMap/WhereMap';
@@ -1063,6 +1064,15 @@ export default function Where() {
         </View>
       )}
 
+      {/* When a connected Google account's refresh token was rejected, auto-sync
+          can no longer pull its events — surface a reconnect prompt here (the
+          screen where missing events are most visible). Renders nothing when no
+          connected account needs re-auth. Inset to clear the desktop nav rail. */}
+      <View
+        style={[styles.reauthWrap, contentLeftInset != null && { paddingLeft: contentLeftInset }]}>
+        <CalendarReauthBanner />
+      </View>
+
       {total > 0 ? (
         <View
           style={[
@@ -1678,6 +1688,12 @@ const makeStyles = (c: Palette) =>
     subhead: {
       marginTop: 8,
       fontSize: 13,
+    },
+    // Horizontal gutter for the reconnect banner, matching the header/search
+    // inset. Zero-height (padding only) when the banner renders nothing, so it
+    // never adds a visible gap; the banner owns its own vertical margins.
+    reauthWrap: {
+      paddingHorizontal: Spacing.xl,
     },
     searchWrap: {
       paddingHorizontal: Spacing.xl,
