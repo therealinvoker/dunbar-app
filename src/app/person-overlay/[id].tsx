@@ -1,3 +1,4 @@
+import { useNavigation } from 'expo-router';
 import { useEffect } from 'react';
 import { Platform } from 'react-native';
 
@@ -22,6 +23,7 @@ import PersonDetail from '@/app/person/[id]';
 export default function PersonOverlay() {
   useTransparentPageBackground();
   useOverlayReadySignal();
+  useOverlayDismissSignal();
   // `PersonDetail` reads `id` (and any thread* params) from the route itself via
   // `useLocalSearchParams`, so this `[id]` route feeds it the same way `/person/[id]` does.
   return <PersonDetail />;
@@ -83,4 +85,58 @@ function useOverlayReadySignal(): void {
       (globalThis as { __dunbarOverlayReady?: boolean }).__dunbarOverlayReady = false;
     };
   }, []);
+}
+
+/**
+ * Web-only DISMISS handshake, symmetric to `useOverlayReadySignal` but for teardown.
+ *
+ * Closing the drawer navigates the webview BACK from `/person-overlay/<id>` to the
+ * tab underneath (Circles). That repaint happens INSIDE the webview while the shell
+ * still has it fronted (`assistant-fronted`, on top of the Assistant), so for a
+ * frame Circles paints over the Assistant — the dismiss flash — before the shell's
+ * route poll notices and lowers the webview.
+ *
+ * To beat that repaint we announce the dismiss at its very START, before the back
+ * navigation commits, via React Navigation's `beforeRemove` listener (fires for
+ * EVERY dismiss path — scrim tap, ✕, Escape, router.back — since they all remove
+ * this screen). We both:
+ *   1. fire an IMMEDIATE event-based nudge to the Electron host (`__dunbarNotifyHost`
+ *      → `ipcRenderer.sendToHost` → the shell hides the webview `opacity:0` at once),
+ *      so the hide lands before Circles repaints rather than up to a poll-interval
+ *      later; and
+ *   2. set `globalThis.__dunbarOverlayDismissing = true` as the polled FALLBACK the
+ *      shell's fronting watcher reads, in case the bridge is unavailable.
+ * We also clear `__dunbarOverlayReady` here so a stale "ready" can't re-arm a lift
+ * mid-dismiss. On (re)mount the dismissing flag is reset to false so a fresh open is
+ * never mistaken for a dismiss in progress. No-op off web (only the shell reads these).
+ */
+function useOverlayDismissSignal(): void {
+  const navigation = useNavigation();
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof globalThis === 'undefined') return;
+
+    const g = globalThis as {
+      __dunbarOverlayDismissing?: boolean;
+      __dunbarOverlayReady?: boolean;
+      __dunbarNotifyHost?: (message: string) => void;
+    };
+    // A fresh open must not look like a dismiss already in progress.
+    g.__dunbarOverlayDismissing = false;
+
+    const signalDismiss = () => {
+      g.__dunbarOverlayDismissing = true;
+      g.__dunbarOverlayReady = false;
+      // Immediate, event-based hint so the host hides the webview before Circles repaints; the flag
+      // above is the polling fallback. Guarded — the bridge only exists inside the Electron shell.
+      g.__dunbarNotifyHost?.('overlay-dismissing');
+    };
+
+    const unsubscribe = navigation.addListener('beforeRemove', signalDismiss);
+
+    return () => {
+      unsubscribe();
+      // The overlay is gone; clear readiness so the next front re-arms it from scratch.
+      g.__dunbarOverlayReady = false;
+    };
+  }, [navigation]);
 }

@@ -22,6 +22,22 @@ jest.mock('@/app/person/[id]', () => {
   };
 });
 
+// The overlay observes React Navigation's `beforeRemove` (via expo-router's `useNavigation`) to signal
+// the desktop shell that a dismiss has started. Stub `useNavigation` so the suite can capture the
+// registered listener and invoke it. `mock`-prefixed names are allowed inside the hoisted factory.
+const mockNavListeners: Record<string, () => void> = {};
+const mockAddListener = jest.fn((event: string, callback: () => void) => {
+  mockNavListeners[event] = callback;
+  return () => {
+    delete mockNavListeners[event];
+  };
+});
+
+jest.mock('expo-router', () => ({
+  __esModule: true,
+  useNavigation: () => ({ addListener: mockAddListener }),
+}));
+
 const hasText = (tree: TestRenderer.ReactTestRenderer, needle: string): boolean =>
   tree.root.findAll((n) => n.children.some((c) => typeof c === 'string' && c.includes(needle)))
     .length > 0;
@@ -147,6 +163,107 @@ describe('PersonOverlay desktop readiness signal (web)', () => {
     const ready = g.__dunbarOverlayReady;
 
     expect(ready).toBeUndefined();
+
+    act(() => tree.unmount());
+  });
+});
+
+describe('PersonOverlay desktop dismiss signal (web)', () => {
+  const originalOS = Platform.OS;
+  const g = globalThis as {
+    __dunbarOverlayDismissing?: boolean;
+    __dunbarOverlayReady?: boolean;
+    __dunbarNotifyHost?: (message: string) => void;
+  };
+  let notifyHost: jest.Mock;
+
+  beforeEach(() => {
+    Object.defineProperty(Platform, 'OS', { value: 'web', configurable: true });
+    for (const key of Object.keys(mockNavListeners)) delete mockNavListeners[key];
+    mockAddListener.mockClear();
+    notifyHost = jest.fn();
+    g.__dunbarNotifyHost = notifyHost;
+    delete g.__dunbarOverlayDismissing;
+    delete g.__dunbarOverlayReady;
+  });
+
+  afterEach(() => {
+    Object.defineProperty(Platform, 'OS', { value: originalOS, configurable: true });
+    delete g.__dunbarNotifyHost;
+    delete g.__dunbarOverlayDismissing;
+    delete g.__dunbarOverlayReady;
+  });
+
+  it('should reset the dismissing flag to false on mount so a fresh open is not seen as dismissing', () => {
+    const tree = render();
+
+    const dismissing = g.__dunbarOverlayDismissing;
+
+    expect(dismissing).toBe(false);
+
+    act(() => tree.unmount());
+  });
+
+  it('should register a beforeRemove listener while mounted', () => {
+    const tree = render();
+
+    const registered = mockAddListener.mock.calls.some(([event]) => event === 'beforeRemove');
+
+    expect(registered).toBe(true);
+
+    act(() => tree.unmount());
+  });
+
+  it('should flag dismissing when the screen begins to remove', () => {
+    const tree = render();
+
+    act(() => {
+      mockNavListeners.beforeRemove?.();
+    });
+
+    const dismissing = g.__dunbarOverlayDismissing;
+
+    expect(dismissing).toBe(true);
+
+    act(() => tree.unmount());
+  });
+
+  it('should clear the readiness flag when the screen begins to remove', () => {
+    const tree = render();
+
+    act(() => {
+      mockNavListeners.beforeRemove?.();
+    });
+
+    const ready = g.__dunbarOverlayReady;
+
+    expect(ready).toBe(false);
+
+    act(() => tree.unmount());
+  });
+
+  it('should fire the immediate host dismiss nudge on beforeRemove', () => {
+    const tree = render();
+
+    act(() => {
+      mockNavListeners.beforeRemove?.();
+    });
+
+    const nudges = notifyHost.mock.calls.map(([message]) => message);
+
+    expect(nudges).toContain('overlay-dismissing');
+
+    act(() => tree.unmount());
+  });
+
+  it('should never touch the dismissing flag off web (native)', () => {
+    Object.defineProperty(Platform, 'OS', { value: 'ios', configurable: true });
+
+    const tree = render();
+
+    const dismissing = g.__dunbarOverlayDismissing;
+
+    expect(dismissing).toBeUndefined();
 
     act(() => tree.unmount());
   });
