@@ -195,16 +195,17 @@ export default function RootLayout() {
     animation: (isWeb ? 'none' : 'slide_from_bottom') as 'none' | 'slide_from_bottom',
     ...(isWeb ? { contentStyle: { backgroundColor: 'transparent' } } : null),
   };
-  // Desktop-only DRAWER-ONLY overlay (`person-overlay/[id]`): unlike the panel
-  // routes above it must NOT keep the tab painted behind it — the Electron shell
-  // fronts the transparent webview over the Assistant chrome, so anything the app
-  // paints behind the drawer would hide the Assistant. A plain `card` (not
-  // `transparentModal`) lets the navigator hide the tab beneath it; the transparent
-  // contentStyle + the route's transparent-page effect + the transparent nav theme
-  // background (see `navTheme` below — the card container itself paints the nav
-  // theme's `colors.background`, NOT `contentStyle`) leave only the drawer + scrim
-  // painting, so the Assistant chrome shows through. Native never navigates here;
-  // keep the modal presentation there for parity.
+  // Desktop-only DRAWER-ONLY overlay routes (`person-overlay/[id]` and
+  // `request-info-overlay`): unlike the panel routes above they must NOT keep the
+  // tab painted behind them — the Electron shell fronts the transparent webview
+  // over the Assistant chrome, so anything the app paints behind the drawer would
+  // hide the Assistant. A plain `card` (not `transparentModal`) lets the navigator
+  // hide the tab beneath it; the transparent contentStyle + the route's transparent-
+  // page effect + the transparent nav theme background (see `navTheme` below — the
+  // card container itself paints the nav theme's `colors.background`, NOT
+  // `contentStyle`) leave only the drawer + scrim painting, so the Assistant chrome
+  // shows through. Native never navigates here; keep the modal presentation there
+  // for parity.
   const overlayScreenOptions = {
     presentation: (isWeb ? 'card' : 'modal') as 'card' | 'modal',
     animation: (isWeb ? 'none' : 'slide_from_bottom') as 'none' | 'slide_from_bottom',
@@ -215,17 +216,24 @@ export default function RootLayout() {
   // would hide the Assistant chrome — so for the overlay route we make it
   // transparent, letting the Assistant show through the transparent webview.
   //
-  // CRITICAL — scope the transparency to the overlay route ONLY. A GLOBAL
+  // CRITICAL — scope the transparency to the OVERLAY presentations ONLY. A GLOBAL
   // transparent theme background flickered every OTHER web navigation (Assistant→tab,
   // tab→tab): React Navigation briefly paints the theme background between scenes
   // during a transition, and a transparent one let the embedded <webview> composite
   // through to the desktop chrome for a frame. So we keep the theme background OPAQUE
   // (the app's own `colors.bg`, matching the Stack `contentStyle`) for normal routes
-  // and flip it transparent only while the `person-overlay` route is active. The
-  // `ThemeProvider` stays mounted on web either way (only its value changes) so the
-  // Stack never remounts and navigation/webview state is preserved. Native keeps the
-  // default theme untouched (no override) to avoid transition flashes.
-  const isOverlayRoute = isWeb && typeof pathname === 'string' && pathname.includes('/person-overlay');
+  // and flip it transparent only while a drawer-only OVERLAY route is active: the
+  // friend `person-overlay` OR the `request-info-overlay` (the desktop Assistant
+  // Request presentation). Both are distinct from their OPAQUE in-app twins
+  // (`/person/[id]`, `/request-info`), so plain in-app `/request-info` stays opaque
+  // with its tab behind it — the substring `/request-info-overlay` never matches the
+  // shorter `/request-info`. The `ThemeProvider` stays mounted on web either way
+  // (only its value changes) so the Stack never remounts and navigation/webview state
+  // is preserved. Native keeps the default theme untouched to avoid transition flashes.
+  const isOverlayRoute =
+    isWeb &&
+    typeof pathname === 'string' &&
+    (pathname.includes('/person-overlay') || pathname.includes('/request-info-overlay'));
   const navTheme = {
     ...DefaultTheme,
     colors: { ...DefaultTheme.colors, background: isOverlayRoute ? 'transparent' : colors.bg },
@@ -262,6 +270,7 @@ export default function RootLayout() {
       <Stack.Screen name="message-circle" options={panelScreenOptions} />
       <Stack.Screen name="message-person" options={panelScreenOptions} />
       <Stack.Screen name="request-info" options={panelScreenOptions} />
+      <Stack.Screen name="request-info-overlay" options={overlayScreenOptions} />
       <Stack.Screen name="profile" options={panelScreenOptions} />
       <Stack.Screen name="friend-update/[token]" options={panelScreenOptions} />
       <Stack.Screen name="circle-invite/[token]" options={panelScreenOptions} />
