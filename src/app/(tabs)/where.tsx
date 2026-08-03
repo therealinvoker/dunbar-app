@@ -619,6 +619,17 @@ export default function Where() {
   const handleViewportChange = useCallback((next: MapViewport): void => {
     setViewport(next);
   }, []);
+  // Auto-collapse the inline event overlay card the moment the user starts panning
+  // or zooming the map, so a grabbed map isn't left half-covered by the expanded
+  // card (the user can still re-expand it with the chevron afterward). Wired to
+  // WhereMap's USER-gesture signal (`movestart` with a DOM `originalEvent`), so a
+  // programmatic follow/fly-to — focusing an event or a place search — does NOT
+  // collapse it. Idempotent: it only flips EXPANDED → collapsed and, when already
+  // collapsed, returns the SAME state so React bails out of the re-render — so the
+  // repeated `movestart` events within a single drag/zoom can't thrash state.
+  const collapseCardOnMapMove = useCallback((): void => {
+    setCardCollapsed((collapsed) => (collapsed ? collapsed : true));
+  }, []);
   // Prefer the viewport center for city resolution (so panning to Vancouver names
   // the rail "Vancouver"); fall back to the focused pin before the first viewport.
   const cityCoord = viewport?.center ?? focusedCoord;
@@ -1257,6 +1268,7 @@ export default function Where() {
                 followMarker={followMarker}
                 followZoom={SELECTED_PLACE_ZOOM}
                 onViewportChange={desktop ? handleViewportChange : undefined}
+                onUserPanZoom={collapseCardOnMapMove}
               />
             ) : null}
 

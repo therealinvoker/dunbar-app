@@ -603,6 +603,95 @@ describe('Where ▸ inline event card collapse toggle', () => {
 
 const PORTLAND = { lat: 45.5152, lng: -122.6784 };
 
+describe('Where ▸ event card auto-collapses on map pan/zoom', () => {
+  afterEach(() => {
+    mockMeetups = [];
+    mockPlaceCoords = [];
+    mockAddedLocations = [];
+    mockGeocodeQuery.mockReset();
+    mockWhereMap.props = null;
+    mockWhereMap.renderCount = 0;
+  });
+
+  const findByLabel = (tree: TestRenderer.ReactTestRenderer, label: string) =>
+    tree.root.findAll((n) => n.props?.accessibilityLabel === label);
+  const hasLabel = (tree: TestRenderer.ReactTestRenderer, label: string): boolean =>
+    findByLabel(tree, label).length > 0;
+
+  // A geocoded meet-up so the map (which reports the user pan/zoom gesture) actually
+  // renders behind the card and captures the `onUserPanZoom` callback.
+  const setupGeocodedMeetup = (): void => {
+    mockMeetups = [
+      makeMeetup({
+        location: 'Portland, OR',
+        titles: ['2026 LMS3889 AGM'],
+        people: [{ id: 'p1', name: 'Rick Alder', initials: 'RA' }],
+      }),
+    ];
+    mockPlaceCoords = [okCoord('Portland, OR', PORTLAND)];
+  };
+
+  it('should auto-collapse an expanded card when the user pans/zooms the map', () => {
+    setupGeocodedMeetup();
+
+    const tree = render();
+
+    // Precondition: the card renders EXPANDED (a collapse affordance + full details).
+    expect(hasLabel(tree, 'Collapse event details')).toBe(true);
+    expect(textContent(tree)).toContain('Rick Alder');
+
+    act(() => {
+      mockWhereMap.props?.onUserPanZoom?.();
+    });
+
+    const text = textContent(tree);
+
+    // A user pan/zoom folds it to the single title row (same state the chevron gives).
+    expect(hasLabel(tree, 'Expand event details')).toBe(true);
+    expect(hasLabel(tree, 'Collapse event details')).toBe(false);
+    expect(text).toContain('2026 LMS3889 AGM');
+    expect(text).not.toContain('Rick Alder');
+  });
+
+  it('should leave an already-collapsed card collapsed on a pan/zoom', () => {
+    setupGeocodedMeetup();
+
+    const tree = render();
+
+    // Manually collapse first, then simulate a pan/zoom.
+    act(() => {
+      findByLabel(tree, 'Collapse event details')[0].props.onPress();
+    });
+    act(() => {
+      mockWhereMap.props?.onUserPanZoom?.();
+    });
+
+    // Still collapsed — no thrash back to expanded, details stay hidden.
+    expect(hasLabel(tree, 'Expand event details')).toBe(true);
+    expect(hasLabel(tree, 'Collapse event details')).toBe(false);
+    expect(textContent(tree)).not.toContain('Rick Alder');
+  });
+
+  it('should still allow a manual re-expand after an auto-collapse', () => {
+    setupGeocodedMeetup();
+
+    const tree = render();
+
+    act(() => {
+      mockWhereMap.props?.onUserPanZoom?.();
+    });
+    act(() => {
+      findByLabel(tree, 'Expand event details')[0].props.onPress();
+    });
+
+    const text = textContent(tree);
+
+    // The chevron re-expands the auto-collapsed card, restoring the full details.
+    expect(hasLabel(tree, 'Collapse event details')).toBe(true);
+    expect(text).toContain('Rick Alder');
+  });
+});
+
 describe('Where ▸ no empty-state flash while a place search resolves', () => {
   afterEach(() => {
     mockMeetups = [];

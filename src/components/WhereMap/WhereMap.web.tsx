@@ -218,6 +218,16 @@ export type WhereMapProps = {
    * "Friends here" rail. Omit off desktop / when not needed.
    */
   onViewportChange?: (viewport: MapViewport) => void;
+  /**
+   * Fired at the START of a USER-driven pan/zoom gesture (drag, scroll-wheel /
+   * pinch zoom, double-click zoom) — NOT a programmatic camera move such as a
+   * follow/fly-to `easeTo`. Distinguished by MapLibre's `movestart` carrying an
+   * `originalEvent` only when the move originated from a DOM interaction. Used by
+   * the Where view to auto-collapse the event overlay card the moment the user
+   * grabs the map, without a programmatic fly-to (focusing an event / a search)
+   * spuriously collapsing it. Omit when not needed.
+   */
+  onUserPanZoom?: () => void;
 };
 
 /** Build the DOM element for a normal (base or focused) place pin. */
@@ -277,6 +287,7 @@ function WhereMapInner({
   followZoom,
   followFallback,
   onViewportChange,
+  onUserPanZoom,
 }: WhereMapProps): React.ReactNode {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
@@ -291,6 +302,9 @@ function WhereMapInner({
   // Same for the viewport callback: the map listener is bound once (init effect),
   // so it reads the latest handler through this ref.
   const onViewportChangeRef = useRef(onViewportChange);
+  // Same for the user-gesture callback: the `movestart` listener is bound once
+  // (init effect) and reads the latest handler through this ref.
+  const onUserPanZoomRef = useRef(onUserPanZoom);
 
   const c = useColors();
   const isDark = useIsDark();
@@ -302,6 +316,10 @@ function WhereMapInner({
   useEffect(() => {
     onViewportChangeRef.current = onViewportChange;
   }, [onViewportChange]);
+
+  useEffect(() => {
+    onUserPanZoomRef.current = onUserPanZoom;
+  }, [onUserPanZoom]);
 
   // Initialize the MapLibre map once. WebGL/init failures degrade to an empty
   // container so the rest of the Where screen keeps working. Effects below run
@@ -370,6 +388,19 @@ function WhereMapInner({
       };
       map.on('moveend', debouncedEmitViewport);
       map.on('load', emitViewport);
+
+      // Notify on the START of a USER-driven pan/zoom so the Where overlay card can
+      // auto-collapse. MapLibre sets `originalEvent` on `movestart` ONLY when the
+      // move originates from a DOM interaction (drag, scroll-wheel / pinch zoom,
+      // double-click zoom) — a programmatic `easeTo` (follow / fly-to) leaves it
+      // undefined — so this guard fires for genuine gestures but never for the
+      // camera-follow that focusing an event or a place search performs. Bound once
+      // here (like the viewport emit) and read through the ref so it stays current.
+      const handleUserMoveStart = (e: { originalEvent?: unknown }): void => {
+        if (!e.originalEvent) return;
+        onUserPanZoomRef.current?.();
+      };
+      map.on('movestart', handleUserMoveStart);
 
       // Collapse the compact attribution to just the ⓘ once it has mounted.
       // MapLibre adds `maplibregl-compact-show` (expanded) asynchronously when the

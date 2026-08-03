@@ -118,6 +118,12 @@ export type WhereMapProps = {
    * native map does not emit viewport changes.
    */
   onViewportChange?: (viewport: MapViewport) => void;
+  /**
+   * User pan/zoom-gesture callback (web-only feature — see WhereMap.web.tsx).
+   * Accepted here for prop parity so callers can pass it unconditionally; the
+   * native map does not emit this signal.
+   */
+  onUserPanZoom?: () => void;
 };
 
 function WhereMapInner({
