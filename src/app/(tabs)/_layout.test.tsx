@@ -62,7 +62,7 @@ describe('(tabs)/_layout ▸ GlobalSearch mount', () => {
       Platform.OS = 'web';
     });
 
-    it('should mount the global search on a non-Where tab', () => {
+    it('should mount the global search on a non-Where tab (Circles)', () => {
       const { tree, hasSearch } = mountAt('/circles');
 
       expect(hasSearch).toBe(true);
@@ -70,10 +70,10 @@ describe('(tabs)/_layout ▸ GlobalSearch mount', () => {
       act(() => tree.unmount());
     });
 
-    it('should KEEP the global search mounted on the Where tab (desktop top-right)', () => {
+    it('should hide the global search on the Where tab (its own location search + rail)', () => {
       const { tree, hasSearch } = mountAt('/where');
 
-      expect(hasSearch).toBe(true);
+      expect(hasSearch).toBe(false);
 
       act(() => tree.unmount());
     });
@@ -84,7 +84,7 @@ describe('(tabs)/_layout ▸ GlobalSearch mount', () => {
       Platform.OS = 'ios';
     });
 
-    it('should mount the global search on a non-Where tab', () => {
+    it('should mount the global search on a non-Where tab (Circles)', () => {
       const { tree, hasSearch } = mountAt('/circles');
 
       expect(hasSearch).toBe(true);
