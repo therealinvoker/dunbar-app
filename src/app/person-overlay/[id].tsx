@@ -57,35 +57,29 @@ function useTransparentPageBackground(): void {
 
 /**
  * Web-only readiness handshake for the Electron desktop shell. The shell fronts
- * the app <webview> over the Assistant chrome the instant the route path flips to
- * `/person-overlay/…`, but the path changes a frame BEFORE this overlay has
- * painted its transparent background — so lifting on the path alone flashes one
- * frame of the prior tab (Circles) through the still-opaque webview.
+ * the app <webview> over the Assistant chrome once this overlay is ready, so it
+ * lifts a webview that already holds the transparent overlay DOM rather than one
+ * still showing the prior tab (Circles).
  *
- * To make the lift deterministic we publish `globalThis.__dunbarOverlayReady`
- * only after the browser has flushed at least one paint with the transparent
- * page background applied. A DOUBLE `requestAnimationFrame` guarantees this: the
- * first rAF fires before the paint that follows this commit, the second fires
- * after that paint has been composited — so when the flag flips true the
- * transparent page + drawer are already on screen and the shell can lift without
- * a flash. Cleared on unmount so a later front re-arms the handshake. No-op off
- * web (the flag is only read by the desktop shell).
+ * CRITICAL — must NOT depend on paint/rAF: the shell keeps the webview occluded
+ * (`#view-app.occluded-by-chrome { visibility: hidden }`) until it lifts, and
+ * Chromium throttles/pauses `requestAnimationFrame` for a hidden/occluded guest.
+ * A rAF-gated flag therefore never fires while occluded → the shell's readyCheck
+ * never passes → the drawer never appears (a deadlock: waiting for a paint that
+ * can't happen while hidden). So we set the flag in a plain `useEffect`, which
+ * runs on React COMMIT via the task queue regardless of visibility. Because the
+ * transparent-page effect above runs earlier in the SAME commit, the flag going
+ * true means the transparent DOM is already applied — so the first frame the
+ * shell paints after lifting is the overlay, not Circles. Cleared on unmount so a
+ * later front re-arms the handshake. No-op off web (only the shell reads it).
  */
 function useOverlayReadySignal(): void {
   useEffect(() => {
-    if (Platform.OS !== 'web' || typeof globalThis.requestAnimationFrame !== 'function') return;
+    if (Platform.OS !== 'web' || typeof globalThis === 'undefined') return;
 
-    let outer = 0;
-    let inner = 0;
-    outer = globalThis.requestAnimationFrame(() => {
-      inner = globalThis.requestAnimationFrame(() => {
-        (globalThis as { __dunbarOverlayReady?: boolean }).__dunbarOverlayReady = true;
-      });
-    });
+    (globalThis as { __dunbarOverlayReady?: boolean }).__dunbarOverlayReady = true;
 
     return () => {
-      globalThis.cancelAnimationFrame(outer);
-      globalThis.cancelAnimationFrame(inner);
       (globalThis as { __dunbarOverlayReady?: boolean }).__dunbarOverlayReady = false;
     };
   }, []);
