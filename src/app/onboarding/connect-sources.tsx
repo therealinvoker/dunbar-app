@@ -26,25 +26,18 @@ import { useSetting } from '@/hooks/use-dunbar-data';
 import { useEmailComposer } from '@/hooks/use-email-composer';
 import { showSuccessToast } from '@/hooks/use-success-toast';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
-import {
-  addOrUpdateCalendarAccount,
-  calendarAccountsSubtitle,
-  parseCalendarAccounts,
-  serializeCalendarAccounts,
-} from '@/lib/calendar-accounts';
+import { calendarAccountsSubtitle, parseCalendarAccounts } from '@/lib/calendar-accounts';
+import { importAndRecordGoogleCalendar } from '@/lib/calendar-connect';
 import {
   CAL_GOOGLE_REAUTH_SETTING_KEY,
   clearCalendarReauthNeeded,
   parseCalendarReauthEmails,
 } from '@/lib/calendar-google-sync';
-import { startCalendarImport, registerCalendarSyncTask, useCalendarSync } from '@/lib/calendar-sync';
-import {
-  clearCalendarRefreshTokens,
-  saveCalendarRefreshToken,
-} from '@/lib/calendar-tokens';
+import { startCalendarImport, useCalendarSync } from '@/lib/calendar-sync';
+import { clearCalendarRefreshTokens } from '@/lib/calendar-tokens';
 import { notifyImportComplete } from '@/lib/circle-resort';
 import { GOOGLE_CALENDAR_CLIENT, GOOGLE_DISCOVERY } from '@/lib/google-oauth';
-import { CAL_IMPORT_DIAG_KEY, type CalImportDiag, importGoogleCalendar } from '@/lib/google-calendar';
+import { CAL_IMPORT_DIAG_KEY, type CalImportDiag } from '@/lib/google-calendar';
 import { importFromFile } from '@/lib/import-file';
 import { recordInterest } from '@/lib/interest';
 import { metaImportToast, startMetaImport, useMetaImport, type MetaTarget } from '@/lib/meta-import';
@@ -123,6 +116,39 @@ function formatRelativeAge(iso: string): string {
   const days = Math.round(hours / 24);
   if (days < 7) return `${days} d ago`;
   return new Date(t).toLocaleDateString();
+}
+
+// --- Desktop Google Calendar OAuth bridge ---------------------------------------------------------
+// The mobile Google-Calendar connect uses `expo-auth-session` (custom-scheme redirect + window.open
+// consent), which cannot run inside the Electron desktop <webview>. The desktop shell's preload
+// (dunbar-desktop/preload-app.js) instead exposes `window.__dunbarDesktop.connectGoogleCalendar()`,
+// which runs a native loopback + PKCE Authorization-Code flow in the SYSTEM browser (offline access,
+// the app's `calendar.readonly` scope) and RESOLVES — never throws — with the tokens on success or an
+// error envelope on cancel/deny/timeout/error. When present, the connect handler runs it in place of
+// `promptAsync` and feeds the returned access/refresh tokens into the SAME success path as mobile.
+
+/** The shape the desktop bridge resolves with (mirrors preload-app.js `gcal-connect`). */
+type DesktopGoogleCalendarResult =
+  | { ok: true; accessToken: string; refreshToken?: string; expiresIn?: number }
+  | { ok: false; error?: string };
+
+/**
+ * The desktop shell's native Google Calendar OAuth bridge, or `undefined` off-desktop (native /
+ * standalone web), where the channel is simply absent so the desktop branch is skipped. Bound to its
+ * host object so the `this` inside the preload wrapper stays intact.
+ */
+function getDesktopGoogleCalendarConnect():
+  | (() => Promise<DesktopGoogleCalendarResult>)
+  | undefined {
+  if (typeof window === 'undefined') return undefined;
+  const bridge = (
+    window as unknown as {
+      __dunbarDesktop?: { connectGoogleCalendar?: () => Promise<DesktopGoogleCalendarResult> };
+    }
+  ).__dunbarDesktop;
+  return typeof bridge?.connectGoogleCalendar === 'function'
+    ? bridge.connectGoogleCalendar.bind(bridge)
+    : undefined;
 }
 
 /** Newest/oldest parseable start (epoch ms) across every calendar row, or null when none. */
@@ -381,6 +407,27 @@ export default function ConnectSources() {
   const [importDiag, setImportDiag] = useState<CalImportDiag | null>(null);
   const [syncDetailsExpanded, setSyncDetailsExpanded] = useState(false);
 
+  // Google-Calendar SUCCESS handler — the post-token path both the mobile OAuth exchange and the
+  // desktop OAuth bridge run once they have an access token. The import + refresh-token persistence +
+  // connected-account settings + background-sync registration live in the shared
+  // `importAndRecordGoogleCalendar` helper (also used by `DesktopCalendarConnectBridge`); this wrapper
+  // adds only the hub's React state — the live "Reading…" progress copy, the connected subtitle, and
+  // the first-run imported flag.
+  const finishGoogleCalendarConnect = async (accessToken: string, refreshToken?: string) => {
+    try {
+      const outcome = await importAndRecordGoogleCalendar(accessToken, refreshToken, (f) => {
+        setCalGoogleStatus('connecting');
+        setCalGoogleMessage(`Reading your calendar… ${Math.round(f * 100)}%`);
+      });
+      setCalGoogleStatus('connected');
+      setCalGoogleMessage(outcome.message);
+      if (isFirstRun && outcome.people > 0) setFirstRunImported(true);
+    } catch {
+      setCalGoogleStatus('idle');
+      setCalGoogleMessage("Couldn't read your calendar — tap to retry");
+    }
+  };
+
   useEffect(() => {
     if (!calResponse) return;
     if (calResponse.type !== 'success') {
@@ -395,8 +442,9 @@ export default function ConnectSources() {
       return;
     }
     (async () => {
+      let token: AuthSession.TokenResponse;
       try {
-        const token = await AuthSession.exchangeCodeAsync(
+        token = await AuthSession.exchangeCodeAsync(
           {
             clientId: GOOGLE_CALENDAR_CLIENT.clientId,
             code,
@@ -405,47 +453,12 @@ export default function ConnectSources() {
           },
           GOOGLE_DISCOVERY,
         );
-        const result = await importGoogleCalendar(token.accessToken, (f) => {
-          setCalGoogleStatus('connecting');
-          setCalGoogleMessage(`Reading your calendar… ${Math.round(f * 100)}%`);
-        });
-        // Persist the refresh token (keyed by account email) so the background
-        // auto-sync can pull new events later without a re-auth. Google returns
-        // it only when offline access was granted (see the OAuth params above);
-        // on a rare consent-reuse it may be absent, in which case this account
-        // still works but only refreshes on a manual reconnect.
-        if (token.refreshToken && result.email) {
-          void saveCalendarRefreshToken(result.email, token.refreshToken);
-          // Clear only THIS account's re-auth flag so reconnecting one account
-          // doesn't hide another that still needs it.
-          void clearCalendarReauthNeeded(result.email);
-        }
-        // Ensure the periodic background task is running so auto-sync fires even
-        // for a Google-only user who never granted on-device calendar access.
-        void registerCalendarSyncTask();
-        // `result.people` counts emails that gained a NEW meeting this run, so a
-        // re-sync of an already-imported calendar legitimately reports 0 — that's
-        // "nothing new", NOT "only frequent contacts were kept" (every attendee of
-        // a <=8-person meeting is imported regardless of frequency). Keep the copy
-        // accurate so a re-sync doesn't read as a frequency filter.
-        const msg =
-          result.people > 0
-            ? `Sorted ${result.people} people from your meetings`
-            : 'Connected — no new meeting contacts';
-        // Add-or-update this account in the connected list (read fresh so a sequential "Add another"
-        // sees the just-persisted account), then show a subtitle reflecting every connected account.
-        const existing = parseCalendarAccounts(await getSetting(CAL_GOOGLE_KEY));
-        const accounts = addOrUpdateCalendarAccount(existing, { email: result.email, message: msg });
-        void setSetting(CAL_GOOGLE_KEY, serializeCalendarAccounts(accounts));
-        setCalGoogleStatus('connected');
-        setCalGoogleMessage(calendarAccountsSubtitle(accounts) ?? msg);
-        rescoreInBackground();
-        void notifyImportComplete('calendar');
-        if (isFirstRun && result.people > 0) setFirstRunImported(true);
       } catch {
         setCalGoogleStatus('idle');
         setCalGoogleMessage("Couldn't read your calendar — tap to retry");
+        return;
       }
+      await finishGoogleCalendarConnect(token.accessToken, token.refreshToken ?? undefined);
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [calResponse]);
@@ -495,8 +508,32 @@ export default function ConnectSources() {
     ? 'Reconnect to resume automatic updates'
     : (calGoogleMessage ?? calendarAccountsSubtitle(calAccounts) ?? 'Meetings & attendees — read-only');
 
-  // Kick off the Calendar OAuth (shared by first-connect, "Add another", and "Refresh").
-  const startCalendarOAuth = () => {
+  // Kick off the Calendar OAuth (shared by first-connect, "Add another", "Refresh", and "Reconnect").
+  // On the DESKTOP shell the mobile `expo-auth-session` prompt can't run inside the <webview>, so we
+  // route through the native `window.__dunbarDesktop.connectGoogleCalendar()` bridge (system-browser
+  // loopback + PKCE) instead and feed its tokens into the SAME success path as mobile. Off-desktop the
+  // bridge is absent, so this falls through to the unchanged `promptAsync` flow.
+  const startCalendarOAuth = async () => {
+    const desktopConnect = getDesktopGoogleCalendarConnect();
+    if (desktopConnect) {
+      setCalGoogleStatus('connecting');
+      setCalGoogleMessage('Opening Google…');
+      // The bridge NEVER throws — a cancel/deny/timeout/error comes back as `{ ok:false, error }`.
+      const res = await desktopConnect();
+      if (!res.ok) {
+        // Graceful no-op for a user cancel (and any failure): reset the tile to its idle "tap to
+        // retry" state, mirroring how the mobile flow surfaces a failed/cancelled connect — never a
+        // crash. `res.error` is a diagnostic string; we keep the soft, retry-oriented copy.
+        setCalGoogleStatus('idle');
+        setCalGoogleMessage("Couldn't connect — tap to retry");
+        return;
+      }
+      // The desktop bridge requests offline access, so a refresh token should be present (persisted
+      // for background auto-sync). If it's missing we still import with the access token — the account
+      // works but only refreshes on a manual reconnect (same graceful degradation as mobile).
+      await finishGoogleCalendarConnect(res.accessToken, res.refreshToken);
+      return;
+    }
     if (!calRequest) return;
     setCalGoogleStatus('connecting');
     setCalGoogleMessage('Opening Google…');
@@ -507,14 +544,14 @@ export default function ConnectSources() {
     // (Google re-issues a refresh token with our `prompt=consent`); a healthy
     // connected row opens the account menu; otherwise start the first connect.
     if (googleNeedsReauth) {
-      startCalendarOAuth();
+      void startCalendarOAuth();
       return;
     }
     if (googleConnected) {
       setShowCalMenu(true);
       return;
     }
-    startCalendarOAuth();
+    void startCalendarOAuth();
   };
   // Disconnect is local-only (nothing server-side to revoke). Clear the marker
   // (and optionally the meetings) to revert the row, and forget every stored
@@ -971,11 +1008,11 @@ export default function ConnectSources() {
         visible={showCalMenu}
         onAddAnother={() => {
           setShowCalMenu(false);
-          startCalendarOAuth();
+          void startCalendarOAuth();
         }}
         onRefresh={() => {
           setShowCalMenu(false);
-          startCalendarOAuth();
+          void startCalendarOAuth();
         }}
         onDisconnect={() => {
           setShowCalMenu(false);

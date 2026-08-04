@@ -112,7 +112,9 @@ describe('DesktopCalendarConnectBridge', () => {
       resolved = await connectBridge()({ accessToken: 'a1', refreshToken: 'r1' });
     });
 
-    expect(mockImport).toHaveBeenCalledWith('a1');
+    // The desktop chrome has no in-view progress UI, so the shared helper runs the import with no
+    // progress callback (`undefined`).
+    expect(mockImport).toHaveBeenCalledWith('a1', undefined);
     expect(mockSaveRefresh).toHaveBeenCalledWith('me@example.com', 'r1');
     expect(mockRegisterSync).toHaveBeenCalled();
     expect(resolved).toEqual({

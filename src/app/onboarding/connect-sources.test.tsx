@@ -72,12 +72,14 @@ jest.mock('@/lib/calendar-google-sync', () => ({
   CAL_GOOGLE_REAUTH_SETTING_KEY: 'cal_google_reauth_needed',
   parseCalendarReauthEmails: () => [],
 }));
+const mockSaveCalendarRefreshToken = jest.fn();
 jest.mock('@/lib/calendar-tokens', () => ({
-  saveCalendarRefreshToken: jest.fn(),
+  saveCalendarRefreshToken: (...a: unknown[]) => mockSaveCalendarRefreshToken(...a),
   clearCalendarRefreshTokens: jest.fn(),
 }));
+const mockImportGoogleCalendar = jest.fn();
 jest.mock('@/lib/google-calendar', () => ({
-  importGoogleCalendar: jest.fn(),
+  importGoogleCalendar: (...a: unknown[]) => mockImportGoogleCalendar(...a),
   CAL_IMPORT_DIAG_KEY: 'cal_last_import_diag',
 }));
 jest.mock('@/lib/google-oauth', () => ({
@@ -257,6 +259,8 @@ describe('ConnectSources', () => {
     mockGetSetting.mockReset().mockResolvedValue(undefined);
     mockParseCalendarAccounts.mockReset().mockReturnValue([]);
     mockRequestOpenConnectSync.mockClear();
+    mockSaveCalendarRefreshToken.mockClear();
+    mockImportGoogleCalendar.mockReset();
     mockEntry = undefined;
     setPlatform('ios');
     jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined as never);
@@ -264,6 +268,9 @@ describe('ConnectSources', () => {
 
   afterEach(() => {
     setPlatform('ios');
+    // The desktop bridge is installed on `window` per-test; clear it so it never leaks into the
+    // mobile/native tests (which assert the `expo-auth-session` prompt path instead).
+    delete (window as unknown as { __dunbarDesktop?: unknown }).__dunbarDesktop;
     jest.restoreAllMocks();
   });
 
@@ -658,6 +665,105 @@ describe('ConnectSources', () => {
     });
 
     expect(mockCalPrompt).toHaveBeenCalledTimes(1);
+  });
+
+  // --- DESKTOP Google Calendar bridge ---------------------------------------------------------------
+  // On the Electron desktop shell the mobile `expo-auth-session` prompt can't run inside the <webview>,
+  // so the connect handler routes through `window.__dunbarDesktop.connectGoogleCalendar()` and feeds
+  // the returned tokens into the SAME success path as mobile.
+
+  /** Install the desktop shell's Google Calendar OAuth bridge on `window` for one test. */
+  function installDesktopGcalBridge(result: unknown): jest.Mock {
+    const connect = jest.fn().mockResolvedValue(result);
+    (window as unknown as { __dunbarDesktop?: unknown }).__dunbarDesktop = {
+      connectGoogleCalendar: connect,
+    };
+    return connect;
+  }
+
+  it('should connect Google Calendar via the desktop bridge and run the shared success path when it resolves with tokens', async () => {
+    setPlatform('web');
+    mockEntry = 'settings';
+    const connect = installDesktopGcalBridge({
+      ok: true,
+      accessToken: 'access-tok',
+      refreshToken: 'refresh-tok',
+      expiresIn: 3600,
+    });
+    mockImportGoogleCalendar.mockResolvedValue({ newMeetings: 3, people: 3, email: 'me@example.com' });
+
+    const tree = render(<ConnectSources />);
+    expandCalendar(tree);
+    await act(async () => {
+      button(tree, 'Connect Google Calendar').props.onPress();
+    });
+    await act(async () => {});
+    const json = JSON.stringify(tree.toJSON());
+
+    // The desktop bridge ran (not the native OAuth prompt), the access token flowed into the shared
+    // import, the refresh token was persisted for background sync, and the same success copy shows.
+    expect(connect).toHaveBeenCalledTimes(1);
+    expect(mockCalPrompt).not.toHaveBeenCalled();
+    expect(mockImportGoogleCalendar).toHaveBeenCalledWith('access-tok', expect.any(Function));
+    expect(mockSaveCalendarRefreshToken).toHaveBeenCalledWith('me@example.com', 'refresh-tok');
+    expect(json).toContain('Sorted 3 people from your meetings');
+  });
+
+  it('should show the zero-contacts success copy on desktop when the import brings in no new people', async () => {
+    setPlatform('web');
+    mockEntry = 'settings';
+    installDesktopGcalBridge({ ok: true, accessToken: 'access-tok', refreshToken: 'refresh-tok' });
+    mockImportGoogleCalendar.mockResolvedValue({ newMeetings: 0, people: 0, email: 'me@example.com' });
+
+    const tree = render(<ConnectSources />);
+    expandCalendar(tree);
+    await act(async () => {
+      button(tree, 'Connect Google Calendar').props.onPress();
+    });
+    await act(async () => {});
+    const json = JSON.stringify(tree.toJSON());
+
+    expect(json).toContain('Connected — no new meeting contacts');
+  });
+
+  it('should still import on desktop when the bridge omits a refresh token (graceful, nothing persisted)', async () => {
+    setPlatform('web');
+    mockEntry = 'settings';
+    installDesktopGcalBridge({ ok: true, accessToken: 'access-tok' });
+    mockImportGoogleCalendar.mockResolvedValue({ newMeetings: 2, people: 2, email: 'me@example.com' });
+
+    const tree = render(<ConnectSources />);
+    expandCalendar(tree);
+    await act(async () => {
+      button(tree, 'Connect Google Calendar').props.onPress();
+    });
+    await act(async () => {});
+
+    // A missing refresh token still imports with the access token; no token is persisted.
+    expect(mockImportGoogleCalendar).toHaveBeenCalledWith('access-tok', expect.any(Function));
+    expect(mockSaveCalendarRefreshToken).not.toHaveBeenCalled();
+  });
+
+  it('should surface a graceful retry message and skip the import when the desktop bridge reports a cancel/error', async () => {
+    setPlatform('web');
+    mockEntry = 'settings';
+    const connect = installDesktopGcalBridge({ ok: false, error: 'user_cancelled' });
+
+    const tree = render(<ConnectSources />);
+    expandCalendar(tree);
+    await act(async () => {
+      button(tree, 'Connect Google Calendar').props.onPress();
+    });
+    const json = JSON.stringify(tree.toJSON());
+
+    // A cancel/deny/timeout/error is a graceful no-op: the tile resets to its idle "tap to retry"
+    // state, the import + persist never run, and the row stays in its first-connect state (no crash).
+    expect(connect).toHaveBeenCalledTimes(1);
+    expect(mockImportGoogleCalendar).not.toHaveBeenCalled();
+    expect(mockSaveCalendarRefreshToken).not.toHaveBeenCalled();
+    expect(mockCalPrompt).not.toHaveBeenCalled();
+    expect(json).toContain("Couldn't connect — tap to retry");
+    expect(button(tree, 'Connect Google Calendar')).toBeTruthy();
   });
 
   it('should register interest and open the interest screen for the Outlook calendar row', () => {
