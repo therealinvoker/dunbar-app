@@ -61,6 +61,35 @@ export async function getSharedCircle(id: string): Promise<SharedCircleRow | nul
 }
 
 /**
+ * Whether some LOCAL circle is mapped to this shared-circle id via a
+ * `shared_circle_for:<k>` setting — i.e. this device knows the circle is SHARED
+ * (the source of the "Shared" badge + board indicator) EVEN WHEN it holds no
+ * local `shared_circles` registry row for it. That split is the normal state on
+ * a device that received the shared↔personal status through the device-sync
+ * settings triad but never JOINED the relay-only circle (the registry is
+ * relay-only, so the row only materializes via an invite join or an owner
+ * create). It lets the pooled-detail view tell "shared, just not synced to this
+ * device yet" apart from a genuinely unknown circle, instead of dead-ending both
+ * on "Circle not found".
+ *
+ * Matched by VALUE equality against the mapping's value (the shared-circle id),
+ * then confirming the key is a `shared_circle_for:` mapping — NOT its `_at` /
+ * `_tomb` companions, whose values are timestamps (see `sharedCircleMapKey`).
+ * The prefix is intentionally inlined (not imported from `invite-link`) to keep
+ * this data module free of a cycle back through the relay/lib layer.
+ * DB-guarded: `false` when there is no database or no id.
+ */
+export async function isSharedCircleMappedLocally(sharedCircleId: string): Promise<boolean> {
+  if (!db || !sharedCircleId) return false;
+  const rows = db
+    .select({ key: schema.settings.key })
+    .from(schema.settings)
+    .where(eq(schema.settings.value, sharedCircleId))
+    .all();
+  return rows.some((r) => r.key.startsWith('shared_circle_for:'));
+}
+
+/**
  * Remove ALL local relay/registry state for one shared circle — its
  * `shared_circles` registry row (holding the content key + `myRole`), every
  * `shared_circle_members` row, and every `shared_circle_contributions` row. This

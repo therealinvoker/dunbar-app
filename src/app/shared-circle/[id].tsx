@@ -9,6 +9,7 @@ import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Te
 import { type Palette, Radius, Spacing } from '@/constants/theme';
 import {
   getSharedCircle,
+  isSharedCircleMappedLocally,
   listSharedCircleContributions,
   listSharedCircleMembers,
   localContribIdOf,
@@ -29,6 +30,15 @@ type Loaded = {
   members: SharedCircleMemberRow[];
   contributions: SharedCircleContributionRow[];
   myParticipantId: string | null;
+  /**
+   * True when a `shared_circle_for:<k>` mapping on this device points at this
+   * circle id but the local `shared_circles` registry row is absent — the circle
+   * IS shared (that mapping is why the "Shared" badge/indicator brought us here),
+   * it just hasn't been joined/synced onto THIS device (registry is relay-only).
+   * Distinguishes the actionable "not on this device yet" state from a genuinely
+   * unknown circle. Only meaningful when `circle` is null.
+   */
+  mappedLocally: boolean;
 };
 
 /**
@@ -51,20 +61,31 @@ export default function SharedCircleView() {
     members: [],
     contributions: [],
     myParticipantId: null,
+    mappedLocally: false,
   });
 
-  // Pure IO: read the circle + members + contributions + identity. Returns the
-  // full view WITHOUT touching state, so callers own when to `setData` (after an
-  // await, never synchronously inside an effect).
+  // Pure IO: read the circle + members + contributions + identity + whether this
+  // device has a shared mapping for the id. Returns the full view WITHOUT
+  // touching state, so callers own when to `setData` (after an await, never
+  // synchronously inside an effect).
   const fetchState = useCallback(async (): Promise<Loaded> => {
-    if (!id) return { circle: null, members: [], contributions: [], myParticipantId: null };
-    const [circle, members, contributions, identity] = await Promise.all([
+    if (!id) {
+      return { circle: null, members: [], contributions: [], myParticipantId: null, mappedLocally: false };
+    }
+    const [circle, members, contributions, identity, mappedLocally] = await Promise.all([
       getSharedCircle(id),
       listSharedCircleMembers(id),
       listSharedCircleContributions(id),
       getOrCreateParticipantIdentity(),
+      isSharedCircleMappedLocally(id),
     ]);
-    return { circle, members, contributions, myParticipantId: identity?.participantId ?? null };
+    return {
+      circle,
+      members,
+      contributions,
+      myParticipantId: identity?.participantId ?? null,
+      mappedLocally,
+    };
   }, [id]);
 
   const reload = useCallback(async () => {
@@ -120,13 +141,30 @@ export default function SharedCircleView() {
             <ActivityIndicator color={c.accent} />
           </View>
         ) : !data.circle ? (
-          <>
-            <Display style={styles.headline}>Circle not found</Display>
-            <Muted style={styles.subhead}>This shared circle isn&apos;t on this device.</Muted>
-            <Pressable onPress={() => router.back()} accessibilityRole="button" style={styles.secondaryBtn}>
-              <Body style={styles.secondaryBtnText}>Close</Body>
-            </Pressable>
-          </>
+          data.mappedLocally ? (
+            // SHARED here, but the relay-only registry row hasn't landed on this
+            // device — the normal state when the shared status arrived via device
+            // sync but this device never JOINED the circle. Degrade to an
+            // actionable explanation instead of dead-ending on "Circle not found".
+            <>
+              <Display style={styles.headline}>Not on this device yet</Display>
+              <Muted style={styles.subhead}>
+                This circle is shared, but it hasn&apos;t been joined on this device yet. Open its
+                invite link on this device to join and see who&apos;s in it and what&apos;s pooled.
+              </Muted>
+              <Pressable onPress={() => router.back()} accessibilityRole="button" style={styles.secondaryBtn}>
+                <Body style={styles.secondaryBtnText}>Close</Body>
+              </Pressable>
+            </>
+          ) : (
+            <>
+              <Display style={styles.headline}>Circle not found</Display>
+              <Muted style={styles.subhead}>This shared circle isn&apos;t on this device.</Muted>
+              <Pressable onPress={() => router.back()} accessibilityRole="button" style={styles.secondaryBtn}>
+                <Body style={styles.secondaryBtnText}>Close</Body>
+              </Pressable>
+            </>
+          )
         ) : (
           <>
             <Display style={styles.headline}>
@@ -137,6 +175,11 @@ export default function SharedCircleView() {
               own circles; nothing here changes who&apos;s in {data.circle.name} on your device.
             </Muted>
 
+            {/* MEMBERS = the people/devices who've JOINED this pool (participants),
+                NOT the contacts you contribute. Kept visually distinct from the
+                "Pooled contacts" list below, with a one-line caption, so a solo
+                owner sees "1 member (you)" without mistaking it for "only 1 of my
+                contacts is shared". */}
             <View style={styles.membersCard}>
               <Eyebrow style={styles.label}>
                 {data.members.length} {data.members.length === 1 ? 'member' : 'members'}
@@ -144,11 +187,15 @@ export default function SharedCircleView() {
               <Muted style={styles.membersText}>
                 {data.members.map((m) => m.displayName || 'Member').join(' · ') || '—'}
               </Muted>
+              <Muted style={styles.membersHint}>
+                People who&apos;ve joined this shared circle. Contacts you add appear below.
+              </Muted>
             </View>
 
             <Eyebrow style={[styles.label, styles.sectionLabel]}>
               Pooled contacts ({data.contributions.length})
             </Eyebrow>
+            <Muted style={styles.hint}>The contacts everyone has contributed to this circle.</Muted>
 
             {/* Both members can ADD to the pool: contribute your own contacts
                 (choosing exactly what to share) via the same consent flow the
@@ -245,6 +292,7 @@ const makeStyles = (c: Palette) =>
       gap: 6,
     },
     membersText: { fontSize: 13.5, lineHeight: 20 },
+    membersHint: { fontSize: 11.5, color: c.faint, marginTop: 2 },
     contribCard: {
       marginTop: Spacing.sm,
       padding: 12,

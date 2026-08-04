@@ -39,6 +39,7 @@ import {
   getOpCursor,
   getSharedCircle,
   getSharedCircleContribution,
+  isSharedCircleMappedLocally,
   listSharedCircleContributions,
   listSharedCircleMembers,
   listSharedCircles,
@@ -111,6 +112,41 @@ describe('createSharedCircle / getSharedCircle / listSharedCircles', () => {
     const circle = await getSharedCircle('nope');
 
     expect(circle).toBeNull();
+  });
+});
+
+describe('isSharedCircleMappedLocally', () => {
+  const setSettingRow = (key: string, value: string) =>
+    client.execSync(
+      `INSERT INTO settings (key, value) VALUES ('${key}', '${value}') ` +
+        `ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
+    );
+
+  it('should be true when a shared_circle_for mapping points at the id (registry row absent)', async () => {
+    setSettingRow('shared_circle_for:circle_local_key', 'shared-abc');
+
+    const mapped = await isSharedCircleMappedLocally('shared-abc');
+
+    expect(mapped).toBe(true);
+  });
+
+  it('should be false when no mapping references the id', async () => {
+    setSettingRow('shared_circle_for:circle_local_key', 'shared-abc');
+
+    const mapped = await isSharedCircleMappedLocally('shared-xyz');
+
+    expect(mapped).toBe(false);
+  });
+
+  it('should not match the _at / _tomb companion keys (their values are timestamps)', async () => {
+    // A stray companion whose VALUE happened to equal an id must not be mistaken
+    // for a live mapping — only the `shared_circle_for:` key counts.
+    setSettingRow('shared_circle_for_at:circle_local_key', 'shared-abc');
+    setSettingRow('shared_circle_for_tomb:circle_local_key', 'shared-abc');
+
+    const mapped = await isSharedCircleMappedLocally('shared-abc');
+
+    expect(mapped).toBe(false);
   });
 });
 

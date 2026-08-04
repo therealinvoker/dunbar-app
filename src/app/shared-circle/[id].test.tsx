@@ -17,8 +17,10 @@ jest.mock('expo-router', () => ({
 const mockGetCircle = jest.fn();
 const mockListMembers = jest.fn();
 const mockListContributions = jest.fn();
+const mockIsMapped = jest.fn();
 jest.mock('@/data/shared-circles', () => ({
   getSharedCircle: (...a: unknown[]) => mockGetCircle(...a),
+  isSharedCircleMappedLocally: (...a: unknown[]) => mockIsMapped(...a),
   listSharedCircleMembers: (...a: unknown[]) => mockListMembers(...a),
   listSharedCircleContributions: (...a: unknown[]) => mockListContributions(...a),
   // Pure id helper; mirror the real 3-part-aware implementation so the screen's
@@ -84,6 +86,7 @@ beforeEach(() => {
   mockGetIdentity.mockReset().mockResolvedValue({ participantId: 'me' });
   mockWithdraw.mockReset().mockResolvedValue(true);
   mockPull.mockReset().mockResolvedValue(0);
+  mockIsMapped.mockReset().mockResolvedValue(false);
 });
 
 describe('SharedCircleView', () => {
@@ -131,12 +134,34 @@ describe('SharedCircleView', () => {
     });
   });
 
-  it('should show the not-found state when the circle is unknown locally', async () => {
+  it('should clarify that members are participants, distinct from pooled contacts', async () => {
+    const tree = await render();
+
+    const flat = JSON.stringify(tree.toJSON());
+    expect(flat).toContain('joined this shared circle. Contacts you add appear below.');
+    expect(flat).toContain('The contacts everyone has contributed to this circle.');
+  });
+
+  it('should show the not-found state when the circle is unknown and unmapped locally', async () => {
     mockGetCircle.mockResolvedValue(null);
+    mockIsMapped.mockResolvedValue(false);
 
     const tree = await render();
 
     const flat = JSON.stringify(tree.toJSON());
     expect(flat).toContain('Circle not found');
+  });
+
+  it('should degrade to an actionable state (never “Circle not found”) when shared but not synced to this device', async () => {
+    // The phone case: a `shared_circle_for` mapping points here (→ the "Shared"
+    // badge routed us in) but the relay-only registry row never landed locally.
+    mockGetCircle.mockResolvedValue(null);
+    mockIsMapped.mockResolvedValue(true);
+
+    const tree = await render();
+
+    const flat = JSON.stringify(tree.toJSON());
+    expect(flat).toContain('Not on this device yet');
+    expect(flat).not.toContain('Circle not found');
   });
 });
