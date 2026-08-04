@@ -40,6 +40,7 @@ import {
   YOU_SETUP_LABEL,
 } from './CirclesBoard.web';
 import { deleteCircle, renameCircle } from '@/data/repository';
+import { SELF_COLUMN_KEY } from '@/lib/circle-column-groups';
 import type { PooledContribution } from '@/hooks/use-shared-circle-rosters';
 import type { CirclesBoardProps } from './types';
 
@@ -1216,6 +1217,150 @@ describe('CirclesBoard (web)', () => {
     expect(expectedTint.startsWith('#')).toBe(true);
     expect(overdueBg).toBe(expectedTint);
     expect(healthyBg).toBe(BrightColors.surface);
+  });
+});
+
+describe('CirclesBoard (web) — preserves the anchored ring across a sync (tracked BY KEY, not scroll pixels)', () => {
+  // A mocked column: exposes the `data-lead-key` marker (via getAttribute) and a
+  // fixed horizontal geometry the board's realign reads to re-snap the viewport.
+  type ColMock = { getAttribute: (name: string) => string | null; offsetLeft: number; offsetWidth: number };
+
+  const makeCol = (key: string, offsetLeft: number, offsetWidth = 300): ColMock => ({
+    getAttribute: (name) => (name === 'data-lead-key' ? key : null),
+    offsetLeft,
+    offsetWidth,
+  });
+
+  // Lay out a set of lead keys as 300px columns on a 314px pitch (width + 14px
+  // gap) from a 20px gutter — mirroring the board's real column pitch.
+  const layoutFor = (leadKeys: string[]): ColMock[] =>
+    leadKeys.map((key, i) => makeCol(key, 20 + i * 314));
+
+  // A live scroll-node mock: MUTABLE `scrollLeft` (the browser preserves this in
+  // pixels across a re-render), a generous scroll extent so the realign never
+  // clamps in these scenarios, and a `querySelectorAll` returning the CURRENT
+  // column layout — the test swaps `columns` to simulate a sync reorder before
+  // re-rendering the SAME tree.
+  const makeScrollMock = (getColumns: () => ColMock[]) => ({
+    scrollLeft: 0,
+    clientWidth: 628,
+    scrollWidth: 4000,
+    querySelectorAll: () => getColumns(),
+    querySelector: () => null,
+    scrollBy: jest.fn(),
+  });
+
+  const nodeMockFor = (scrollMock: unknown) => (el: ReactElement) =>
+    (el.props as { 'data-testid'?: string })['data-testid'] === CIRCLES_COLUMN_SCROLL_TESTID
+      ? scrollMock
+      : null;
+
+  const fireScroll = (tree: TestRenderer.ReactTestRenderer) => {
+    const row = tree.root.findAll(
+      (n) => (n.props as { 'data-testid'?: string })['data-testid'] === CIRCLES_COLUMN_SCROLL_TESTID,
+    )[0];
+    act(() => {
+      (row.props as { onScroll: () => void }).onScroll();
+    });
+  };
+
+  it('should keep the anchored ring under the viewport when a sync makes the intake "New" page appear in front (was sliding toward Inner)', () => {
+    // Arrange — everyone in real rings, so the board opens with You/Inner/Close/
+    // Network columns and no intake page.
+    let columns = layoutFor([SELF_COLUMN_KEY, 'inner', 'close', 'network']);
+    const scrollMock = makeScrollMock(() => columns);
+    let tree!: TestRenderer.ReactTestRenderer;
+    act(() => {
+      tree = TestRenderer.create(
+        <CirclesBoardWeb
+          {...makeProps({
+            order: ['inner', 'close', 'network'],
+            byCircle: { inner: [makePerson('a', 'Ada Lovelace', 'inner')], close: [], network: [] },
+            counts: { inner: 1, close: 0, network: 0 },
+          })}
+        />,
+        { createNodeMock: nodeMockFor(scrollMock) },
+      );
+    });
+
+    // The user scrolls right until "Close" (offsetLeft 648) leads the viewport.
+    scrollMock.scrollLeft = 648;
+    fireScroll(tree);
+
+    // Act — a sync files a brand-new contact into the intake ("New") circle, which
+    // prepends the "New Friends" column and shifts every ring one slot right. The
+    // browser preserves the pixel scrollLeft (648) across the re-render.
+    columns = layoutFor([SELF_COLUMN_KEY, 'new', 'inner', 'close', 'network']);
+    act(() => {
+      tree.update(
+        <CirclesBoardWeb
+          {...makeProps({
+            order: ['new', 'inner', 'close', 'network'],
+            byCircle: {
+              new: [makePerson('n', 'New Person', 'new')],
+              inner: [makePerson('a', 'Ada Lovelace', 'inner')],
+              close: [],
+              network: [],
+            },
+            counts: { new: 1, inner: 1, close: 0, network: 0 },
+          })}
+        />,
+      );
+    });
+
+    // Assert — the board re-snaps scrollLeft to keep "Close" (now at offsetLeft
+    // 962) under the viewport, instead of leaving the fixed 648 that would slide
+    // the more-inward "Inner" ring in.
+    const restored = scrollMock.scrollLeft;
+
+    expect(restored).toBe(962);
+
+    act(() => tree.unmount());
+  });
+
+  it('should fall back to the first column only when the anchored ring no longer exists after a merge', () => {
+    // Arrange — a lone intake contact makes the "New" column lead; the user is
+    // scrolled onto it.
+    let columns = layoutFor([SELF_COLUMN_KEY, 'new', 'inner', 'close']);
+    const scrollMock = makeScrollMock(() => columns);
+    let tree!: TestRenderer.ReactTestRenderer;
+    act(() => {
+      tree = TestRenderer.create(
+        <CirclesBoardWeb
+          {...makeProps({
+            order: ['new', 'inner', 'close'],
+            byCircle: { new: [makePerson('n', 'New Person', 'new')], inner: [], close: [] },
+            counts: { new: 1, inner: 0, close: 0 },
+          })}
+        />,
+        { createNodeMock: nodeMockFor(scrollMock) },
+      );
+    });
+
+    scrollMock.scrollLeft = 334; // "New" (offsetLeft 334) leads the viewport
+    fireScroll(tree);
+
+    // Act — the intake contact is triaged, so the "New" column disappears entirely
+    // from the order.
+    columns = layoutFor([SELF_COLUMN_KEY, 'inner', 'close']);
+    act(() => {
+      tree.update(
+        <CirclesBoardWeb
+          {...makeProps({
+            order: ['inner', 'close'],
+            byCircle: { inner: [makePerson('a', 'Ada Lovelace', 'inner')], close: [] },
+            counts: { inner: 1, close: 0 },
+          })}
+        />,
+      );
+    });
+
+    // Assert — the removed ring falls back to the first column (scrollLeft 0).
+    const restored = scrollMock.scrollLeft;
+
+    expect(restored).toBe(0);
+
+    act(() => tree.unmount());
   });
 });
 

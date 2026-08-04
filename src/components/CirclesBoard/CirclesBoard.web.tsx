@@ -5,6 +5,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -359,6 +360,21 @@ export function CirclesBoard({
   // one circle column at a time, and read to know when we're at either end (so
   // the arrows disable — no wrap).
   const scrollRowRef = useRef<HTMLDivElement | null>(null);
+  // Track the user's currently-anchored (leftmost visible) circle BY KEY so a
+  // sync-driven data update that REORDERS the columns — most commonly the intake
+  // "New" page appearing at the FRONT when a sync brings in new contacts, which
+  // shifts every ring one slot to the right — keeps that SAME ring under the
+  // viewport instead of letting the fixed pixel `scrollLeft` slide a DIFFERENT
+  // (more-inward) ring in (the reported "after a sync the desktop board jumps
+  // back to Inner"). This is the web board's analog of the native pager's
+  // by-KEY tracking (`activeKeyRef` in `circles.tsx`): the board is positioned
+  // by native DOM scroll, which the browser preserves in PIXELS across a
+  // re-render, so an order shift needs the same re-snap the pager gets. We
+  // remember the anchored ring key PLUS its pixel offset from the scroll edge at
+  // capture, so the realign can restore the EXACT viewport (a no-reorder version
+  // bump restores the identical `scrollLeft` — a no-op). `null` until the first
+  // scroll/realign seeds it, so the initial landing (first column) is untouched.
+  const scrollAnchorRef = useRef<{ key: CircleKey; delta: number } | null>(null);
   // The absolutely-positioned SAMPLE-card overlay. We drive its glide with the
   // Web Animations API (see the animation effect below) rather than a CSS
   // `var()`-in-`@keyframes` animation, so we need a handle to the element.
@@ -1084,6 +1100,44 @@ export function CirclesBoard({
     setCanPageRight(el.scrollLeft < maxScroll - 1);
   }, []);
 
+  // Remember which ring the user is currently anchored on (the leftmost column
+  // still at least partially in view) BY KEY, plus its pixel offset from the
+  // current scroll edge, so `realignScrollAnchor` can restore the EXACT viewport
+  // after a data update reorders the columns. Reads the live column geometry via
+  // the `data-lead-key` markers on each column wrapper. No-ops without a real
+  // scroll node (the DOM-less test renderer) unless a test provides a mock.
+  const captureScrollAnchor = useCallback(() => {
+    const el = scrollRowRef.current;
+    if (!el || typeof el.querySelectorAll !== 'function') return;
+    const cols = Array.from(el.querySelectorAll('[data-lead-key]')) as HTMLElement[];
+    if (cols.length === 0) return;
+    const scrollLeft = typeof el.scrollLeft === 'number' ? el.scrollLeft : 0;
+    // The leftmost column whose RIGHT edge is past the current scroll offset —
+    // i.e. the first still-visible column. A 1px slack absorbs sub-pixel rounding.
+    let anchorEl: HTMLElement | null = null;
+    for (const col of cols) {
+      const left = typeof col.offsetLeft === 'number' ? col.offsetLeft : 0;
+      const width = typeof col.offsetWidth === 'number' ? col.offsetWidth : 0;
+      if (left + width > scrollLeft + 1) {
+        anchorEl = col;
+        break;
+      }
+    }
+    const target = anchorEl ?? cols[cols.length - 1] ?? null;
+    const key = target?.getAttribute('data-lead-key');
+    if (!target || !key) return;
+    const left = typeof target.offsetLeft === 'number' ? target.offsetLeft : 0;
+    scrollAnchorRef.current = { key: key as CircleKey, delta: left - scrollLeft };
+  }, []);
+
+  // Live scroll handler: keep the chevron enabled/disabled state honest AND
+  // record the user's anchored ring, so a background sync that reorders the
+  // columns can snap the SAME ring back under the viewport.
+  const handleScrollRow = useCallback(() => {
+    updateNavState();
+    captureScrollAnchor();
+  }, [updateNavState, captureScrollAnchor]);
+
   // Page the horizontal column row by ONE circle at a time. The pitch is the live
   // (responsive) column width + the inter-column gap, measured from the first
   // rendered column, with the min-width constant as a fallback. Smooth-scrolls
@@ -1114,6 +1168,60 @@ export function CirclesBoard({
     window.addEventListener('resize', updateNavState);
     return () => window.removeEventListener('resize', updateNavState);
   }, [updateNavState, order.length]);
+
+  // Keep the desktop board on the user's ring across a data update that REORDERS
+  // the columns — a sync inserting/removing the intake "New" page, or a merged
+  // circle-set change. The board is positioned by native DOM scroll, which the
+  // browser preserves in PIXELS across a re-render, so an order shift would
+  // otherwise slide a DIFFERENT (more-inward) ring under the unchanged
+  // `scrollLeft` (the reported "after a sync the desktop board jumps back to
+  // Inner"). We restore the remembered anchor ring (`scrollAnchorRef`) to its
+  // exact prior viewport offset whenever the column `slots` change — falling back
+  // to the first column ONLY if that ring no longer exists after the merge. The
+  // FIRST run just SEEDS the anchor from the current (initial) position, so the
+  // designed initial landing is untouched; a no-reorder version bump restores the
+  // identical `scrollLeft` (a no-op). A layout effect (not `useEffect`) so the
+  // snap lands BEFORE paint and a background sync never visibly slides the board.
+  useLayoutEffect(() => {
+    const el = scrollRowRef.current;
+    if (!el || typeof el.querySelectorAll !== 'function') return;
+    const anchor = scrollAnchorRef.current;
+    if (anchor === null) {
+      // Seed on first layout from the leftmost visible column so even a
+      // never-scrolled user (still on the leading ring) is preserved when the
+      // intake page later appears in front.
+      captureScrollAnchor();
+      return;
+    }
+    const cols = Array.from(el.querySelectorAll('[data-lead-key]')) as HTMLElement[];
+    const match = cols.find((col) => col.getAttribute('data-lead-key') === anchor.key) ?? null;
+    if (!match) {
+      // The anchored ring vanished after the merge (the intake page cleared, or a
+      // circle was deleted) → default to the first column and re-seed the anchor.
+      if (typeof el.scrollLeft === 'number') el.scrollLeft = 0;
+      scrollAnchorRef.current = null;
+      captureScrollAnchor();
+      updateNavState();
+      return;
+    }
+    const left = typeof match.offsetLeft === 'number' ? match.offsetLeft : 0;
+    const maxScroll =
+      typeof el.scrollWidth === 'number' && typeof el.clientWidth === 'number'
+        ? Math.max(0, el.scrollWidth - el.clientWidth)
+        : Number.POSITIVE_INFINITY;
+    const nextScrollLeft = Math.min(Math.max(0, left - anchor.delta), maxScroll);
+    if (typeof el.scrollLeft === 'number' && Math.abs(el.scrollLeft - nextScrollLeft) > 1) {
+      el.scrollLeft = nextScrollLeft;
+    }
+    // Re-derive the delta against the restored position so a subsequent realign
+    // stays exact, then refresh the chevron state.
+    scrollAnchorRef.current = { key: anchor.key, delta: left - nextScrollLeft };
+    updateNavState();
+    // Reacts to column ORDER/layout changes only (via `slots`), never to its own
+    // scroll writes — a plain user scroll updates the anchor through
+    // `handleScrollRow`, so it must not re-trigger this snap.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [slots]);
 
   return (
     <div
@@ -1242,7 +1350,7 @@ export function CirclesBoard({
           className="dbc-scroll"
           data-testid={CIRCLES_COLUMN_SCROLL_TESTID}
           ref={scrollRowRef}
-          onScroll={updateNavState}
+          onScroll={handleScrollRow}
           // Row-background fallback for the IMPLICIT undock: a header (group) drag
           // dropped on the EMPTY row area (gaps / padding / trailing space), i.e.
           // not on a column slot, splits the dragged circle into its own column.
@@ -1301,6 +1409,10 @@ export function CirclesBoard({
               <div
                 key={slotKey}
                 className="dbc-you-col"
+                // Anchor marker for the by-KEY scroll preservation across a sync
+                // reorder (see the scroll-anchor realign effect). The leading "You"
+                // lane's key.
+                data-lead-key={leadKey}
                 onDragOver={(e) => {
                   const g = groupDraggingRef.current;
                   if (g == null || g === SELF_COLUMN_KEY) return;
@@ -1358,6 +1470,10 @@ export function CirclesBoard({
             <div
               key={slotKey}
               className="dbc-col"
+              // Anchor marker (the slot's LEAD ring key) for the by-KEY scroll
+              // preservation across a sync reorder (see the scroll-anchor realign
+              // effect).
+              data-lead-key={leadKey}
               // GROUP drop target: only reacts to a header (`groupDraggingRef`)
               // drag — person-card drags (`draggingRef`) are ignored here and
               // handled by the inner <section>s, so the two gestures never cross.
