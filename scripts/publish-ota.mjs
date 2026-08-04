@@ -41,9 +41,12 @@ import { createInterface } from 'node:readline/promises';
  *     empty `extra.mintApiSecret`, which disables the friend-update round-trip
  *     with no error.
  *
- * The runtime version is NOT set here: app.json uses the `appVersion` runtime
- * policy, so it derives from `expo.version` at HEAD. It is reported before
- * publishing so the operator can see what it will be.
+ * The runtime version is NOT set here: `eas update` resolves it from
+ * `expo.runtimeVersion` in app.json at publish time. That field is currently a
+ * pinned string (decoupled from `expo.version`), but may also be a policy object
+ * (e.g. `{ "policy": "appVersion" }`), in which case the runtime derives from the
+ * policy-appropriate value (`expo.version` for `appVersion`). It is reported
+ * before publishing so the operator can see what it will be.
  */
 const OTA = {
   branch: 'production',
@@ -273,15 +276,25 @@ async function main() {
   const headSubject = git(['log', '-1', '--pretty=%s'], repoRoot);
   const message = opts.message ?? `${headShort} ${headSubject}`;
 
-  // app.json uses the `appVersion` runtime policy, so the runtime version an OTA
-  // targets is expo.version at HEAD. Getting this wrong is silent: the update
-  // publishes fine but reaches nobody, because no installed build matches.
-  const headVersion = JSON.parse(git(['show', 'HEAD:app.json'], repoRoot)).expo.version;
+  // The runtime version an OTA targets is `eas update`'s own resolution of
+  // `expo.runtimeVersion` at HEAD — currently a pinned string, decoupled from
+  // `expo.version`. If it is a policy object instead (e.g. the `appVersion`
+  // policy), fall back to the policy-appropriate value. Previewing the wrong
+  // runtime is silent: the update publishes fine but reaches nobody, because no
+  // installed build matches.
+  const headExpo = JSON.parse(git(['show', 'HEAD:app.json'], repoRoot)).expo;
+  const headVersion = headExpo.version;
+  const headRuntime =
+    typeof headExpo.runtimeVersion === 'string'
+      ? headExpo.runtimeVersion
+      : headExpo.runtimeVersion?.policy === 'appVersion'
+        ? `${headVersion} (appVersion policy)`
+        : `${headVersion} (policy fallback)`;
 
   console.log(bold('\nDunbar production OTA — publishing from committed HEAD\n'));
   console.log(`  HEAD      ${headShort}  ${headSubject}`);
   console.log(`  branch    ${OTA.branch}   platform ${OTA.platform} (Android and iOS)`);
-  console.log(`  runtime   ${headVersion}   environment ${OTA.environment}`);
+  console.log(`  runtime   ${headRuntime}   environment ${OTA.environment}`);
   console.log(`  message   ${message}`);
   if (opts.dryRun) console.log(`\n  ${yellow('DRY RUN — nothing will be published.')}`);
 
@@ -303,7 +316,8 @@ async function main() {
   if (treeVersion !== headVersion) {
     warn(
       `app.json version differs: HEAD is ${headVersion}, your tree is ${treeVersion}. ` +
-        `This update targets runtime ${headVersion} — devices running ${treeVersion} will NOT receive it.`,
+        `This update publishes from HEAD at runtime ${headRuntime} — your uncommitted ` +
+        `version change (${treeVersion}) will NOT be included.`,
     );
   }
 
