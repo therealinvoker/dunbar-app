@@ -19,6 +19,8 @@ import {
   requestPeerConverge,
   startFullDbServer,
 } from './db-handoff';
+import { beginSyncStatus, endSyncStatus } from '@/hooks/use-sync-status';
+
 import type { DbSnapshot, MergeResult } from './db-merge';
 import type { FullDbServerHandle } from './full-db-server.native';
 import {
@@ -48,6 +50,19 @@ export type CallHomeOutcome =
 /** How long the phone keeps serving its union after triggering the desktop converge (mirrors import.tsx). */
 const CONVERGE_SERVE_GRACE_MS = 60_000;
 
+/**
+ * Release the JS thread back to the event loop for one macrotask. A microtask (a
+ * bare `await Promise.resolve()`) is NOT enough: microtasks drain before the loop
+ * services the native input queue, so queued touches would still wait. A
+ * `setTimeout(0)` yields far enough for React Native to dispatch a pending tap
+ * BETWEEN the two heavy synchronous phases of a sync (the pure-JS merge and the
+ * SQLite apply), which is what keeps buttons feeling responsive mid-sync. Purely a
+ * scheduling change — it moves NO data and alters NO merge/apply semantics.
+ */
+function yieldToEventLoop(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
 /** Injectable side effects — real implementations by default; mocks in tests. */
 export type CallHomeDeps = {
   computeSync?: typeof computeDeviceSync;
@@ -60,6 +75,12 @@ export type CallHomeDeps = {
   now?: () => number;
   /** deferred teardown scheduler, injectable so tests don't leak real timers. */
   scheduleServerStop?: (stop: () => void, delayMs: number) => void;
+  /** Mark the non-blocking "Syncing…" indicator visible; defaults to the shared store. */
+  onSyncStart?: () => void;
+  /** Hide the "Syncing…" indicator; defaults to the shared store. Always balanced with `onSyncStart`. */
+  onSyncEnd?: () => void;
+  /** Yield the JS thread between heavy phases; injectable so tests stay synchronous. */
+  yield?: () => Promise<void>;
 };
 
 /**
@@ -125,8 +146,17 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
   const startServer = deps.startServer ?? startFullDbServer;
   const requestConverge = deps.requestConverge ?? requestPeerConverge;
   const now = deps.now ?? Date.now;
+  const onSyncStart = deps.onSyncStart ?? beginSyncStatus;
+  const onSyncEnd = deps.onSyncEnd ?? endSyncStatus;
+  const yieldThread = deps.yield ?? yieldToEventLoop;
 
   try {
+    // Show the non-blocking "Syncing…" indicator for the whole pull → merge → apply →
+    // converge window, and yield BEFORE the heavy work so the chip actually paints and
+    // any queued tap is serviced first. Inside the try so the `finally` always clears it.
+    onSyncStart();
+    await yieldThread();
+
     let synced: {
       result: MergeResult;
       remote: DbSnapshot;
@@ -164,6 +194,11 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
     });
 
     if (decision === 'auto-apply') {
+      // Release the thread before the heavy synchronous SQLite apply so a tap queued
+      // during the (also synchronous) merge is serviced first — the merge and the
+      // apply no longer run as one uninterrupted block. Semantics-preserving: it only
+      // reschedules the SAME commit of the SAME merged union.
+      await yieldThread();
       // Silently commit the unambiguous union, then close the loop so the desktop converges too.
       commit(result.merged);
       await closeLoop(
@@ -179,6 +214,7 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
 
     return { status: 'decided', decision };
   } finally {
+    onSyncEnd();
     endPairedSync();
   }
 }

@@ -92,6 +92,11 @@ function makeDeps(overrides: Partial<Parameters<typeof runPairedCallHome>[0]> = 
     navigateToReview: jest.fn(),
     now: () => 5000,
     scheduleServerStop: jest.fn(),
+    // Inject the responsiveness seams so the unit tests stay synchronous and can
+    // assert the indicator is raised/cleared around the run without a real timer.
+    onSyncStart: jest.fn(),
+    onSyncEnd: jest.fn(),
+    yield: jest.fn().mockResolvedValue(undefined),
     ...overrides,
   } as Parameters<typeof runPairedCallHome>[0] & {
     computeSync: jest.Mock;
@@ -99,6 +104,9 @@ function makeDeps(overrides: Partial<Parameters<typeof runPairedCallHome>[0]> = 
     startServer: jest.Mock;
     requestConverge: jest.Mock;
     navigateToReview: jest.Mock;
+    onSyncStart: jest.Mock;
+    onSyncEnd: jest.Mock;
+    yield: jest.Mock;
   };
 }
 
@@ -324,5 +332,66 @@ describe('runPairedCallHome', () => {
     expect(outcome).toEqual({ status: 'decided', decision: 'prompt-enrichment' });
     expect(deps.commit).not.toHaveBeenCalled();
     expect(deps.navigateToReview).toHaveBeenCalledTimes(1);
+  });
+
+  it('should raise and then clear the "Syncing…" indicator around an auto-apply run', async () => {
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    const local = { ...emptySnapshot(), people: [person('p1')] };
+    const merged = { ...emptySnapshot(), people: [person('p1'), person('p2')] };
+    const deps = makeDeps({
+      computeSync: jest.fn().mockResolvedValue({
+        result: { merged, conflicts: [], stats: emptyStats },
+        remote: emptySnapshot(),
+        local,
+        resolved: { host: '10.0.0.5', port: 7000, token: 'tok' },
+      }),
+    });
+
+    await runPairedCallHome(deps);
+
+    expect(deps.onSyncStart).toHaveBeenCalledTimes(1);
+    expect(deps.onSyncEnd).toHaveBeenCalledTimes(1);
+  });
+
+  it('should still clear the indicator when the desktop is unreachable', async () => {
+    writePairedDesktop({ host: 'stale', port: 1, token: 'tok', pairedAt: 1 });
+    const deps = makeDeps({ computeSync: jest.fn().mockRejectedValue(new Error('offline')) });
+
+    const outcome = await runPairedCallHome(deps);
+
+    expect(outcome).toEqual({ status: 'unreachable' });
+    expect(deps.onSyncStart).toHaveBeenCalledTimes(1);
+    expect(deps.onSyncEnd).toHaveBeenCalledTimes(1);
+  });
+
+  it('should NOT touch the indicator when the phone is not paired (no work to do)', async () => {
+    const deps = makeDeps();
+
+    await runPairedCallHome(deps);
+
+    expect(deps.onSyncStart).not.toHaveBeenCalled();
+    expect(deps.onSyncEnd).not.toHaveBeenCalled();
+  });
+
+  it('should yield the JS thread BEFORE the heavy commit so a queued tap is serviced first', async () => {
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    const local = { ...emptySnapshot(), people: [person('p1')] };
+    const merged = { ...emptySnapshot(), people: [person('p1'), person('p2')] };
+    const deps = makeDeps({
+      computeSync: jest.fn().mockResolvedValue({
+        result: { merged, conflicts: [], stats: emptyStats },
+        remote: emptySnapshot(),
+        local,
+        resolved: { host: '10.0.0.5', port: 7000, token: 'tok' },
+      }),
+    });
+
+    await runPairedCallHome(deps);
+    const lastYieldOrder = Math.max(...deps.yield.mock.invocationCallOrder);
+    const commitOrder = deps.commit.mock.invocationCallOrder[0];
+
+    // The commit (the heavy synchronous SQLite apply) is preceded by a thread yield.
+    expect(deps.yield.mock.invocationCallOrder.length).toBeGreaterThanOrEqual(2);
+    expect(lastYieldOrder).toBeLessThan(commitOrder);
   });
 });
