@@ -249,6 +249,61 @@ describe('TodayCarousel (web)', () => {
     }
   });
 
+  it('should grow the deck when a user swipe settles on the last loaded card while growable', () => {
+    jest.useFakeTimers();
+    try {
+      const onRequestGrow = jest.fn();
+      const scrollMock = scrollNodeMock();
+      const tree = renderWeb(
+        makeProps({ activeIndex: 0, count: 4, canGrowPastEnd: true, onRequestGrow }),
+        scrollMock,
+      );
+
+      // A real trackpad swipe/drag arms the settle handler, then scrolls all the
+      // way to the last loaded card (index 3; pitch = 300 + 16 gap).
+      const scrollRow = byTestID(tree, TODAY_CAROUSEL_SCROLL_TESTID);
+      scrollMock.scrollLeft = 3 * (300 + 16);
+      act(() => {
+        scrollRow?.props.onPointerDown();
+        scrollRow?.props.onScroll();
+      });
+      act(() => {
+        jest.advanceTimersByTime(120);
+      });
+
+      expect(onRequestGrow).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('should NOT grow the deck when a user swipe reaches the end but the feed is exhausted', () => {
+    jest.useFakeTimers();
+    try {
+      const onRequestGrow = jest.fn();
+      const scrollMock = scrollNodeMock();
+      const tree = renderWeb(
+        makeProps({ activeIndex: 0, count: 4, canGrowPastEnd: false, onRequestGrow }),
+        scrollMock,
+      );
+
+      // Same swipe to the last loaded card, but the feed can't grow → no request.
+      const scrollRow = byTestID(tree, TODAY_CAROUSEL_SCROLL_TESTID);
+      scrollMock.scrollLeft = 3 * (300 + 16);
+      act(() => {
+        scrollRow?.props.onPointerDown();
+        scrollRow?.props.onScroll();
+      });
+      act(() => {
+        jest.advanceTimersByTime(120);
+      });
+
+      expect(onRequestGrow).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('should re-center on the controlled index when the deck grows, ignoring the anchored settle', () => {
     jest.useFakeTimers();
     try {

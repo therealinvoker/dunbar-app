@@ -125,6 +125,17 @@ export function TodayCarousel({
   // composition changed — e.g. birthday/daily cards arrived and were prepended)
   // can re-assert the controlled index rather than following the anchored scroll.
   const alignedCountRef = useRef(count);
+  // Mirror the growth props into refs so the (stable) settle handler always reads
+  // their CURRENT values — these props can change between renders, and the handler
+  // must never call a stale `onRequestGrow` nor read a stale `canGrowPastEnd`.
+  const canGrowPastEndRef = useRef(canGrowPastEnd);
+  useEffect(() => {
+    canGrowPastEndRef.current = canGrowPastEnd;
+  }, [canGrowPastEnd]);
+  const onRequestGrowRef = useRef(onRequestGrow);
+  useEffect(() => {
+    onRequestGrowRef.current = onRequestGrow;
+  }, [onRequestGrow]);
 
   // One column's pitch: the live (responsive) card width + the inter-card gap,
   // measured from the first rendered item with the max-width constant as a
@@ -196,6 +207,11 @@ export function TodayCarousel({
   // real user gesture (`userScrollingRef`); our own programmatic scrolls and the
   // scroll-anchoring reflow after an async deck-prepend never set that flag, so
   // they can't feed back and hijack the controlled index.
+  //
+  // A user swipe that reaches the last loaded card also GROWS the deck — exactly
+  // like the › chevron's `handleNext` — so swiping/dragging to the end pulls in
+  // new cards instead of dead-ending (only the chevron used to). Reads the growth
+  // props from refs so it never acts on a stale `canGrowPastEnd`/`onRequestGrow`.
   const handleScroll = useCallback(() => {
     if (settleTimerRef.current) clearTimeout(settleTimerRef.current);
     settleTimerRef.current = setTimeout(() => {
@@ -205,6 +221,10 @@ export function TodayCarousel({
       if (!el || typeof el.scrollLeft !== 'number') return;
       const nearest = clamp(Math.round(el.scrollLeft / measurePitch()), 0, Math.max(0, count - 1));
       if (nearest !== activeIndexRef.current) onActiveIndexChange(nearest);
+      // Reaching (or landing within one card of) the last loaded card while the
+      // feed can still grow extends the deck, so the next card is already present
+      // as the user arrives — mirroring the chevron's grow-at-the-end intent.
+      if (nearest >= count - 1 && canGrowPastEndRef.current) onRequestGrowRef.current();
     }, SETTLE_MS);
   }, [count, measurePitch, onActiveIndexChange]);
 
