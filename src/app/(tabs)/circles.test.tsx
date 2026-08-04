@@ -926,6 +926,98 @@ const textNodes = (
   text: string,
 ): ReactTestInstance[] => tree.root.findAll((n) => n.props.children === text);
 
+// The active ring shown by the single lifted header, read from the reach-out
+// rhythm chip's a11y label ("Change reach-out rhythm for <ring>[, …]"). The chip
+// is hidden on the intake ("New Friends") inbox (an inbox has no rhythm), so this
+// doubles as an unambiguous "which ring is showing" probe: `null` ⇒ the intake
+// page is active.
+const activeRingLabel = (tree: TestRenderer.ReactTestRenderer): string | null => {
+  const chip = tree.root.findAll(
+    (n) =>
+      typeof n.props.accessibilityLabel === 'string' &&
+      n.props.accessibilityLabel.startsWith('Change reach-out rhythm for '),
+  )[0];
+  if (!chip) return null;
+  const match = /Change reach-out rhythm for ([^,]+)/.exec(
+    chip.props.accessibilityLabel as string,
+  );
+  return match ? match[1]! : null;
+};
+
+describe('Circles pager preserves the active ring across a sync (tracked BY KEY, not index)', () => {
+  afterEach(() => {
+    mockPeople = [];
+    mockSettings = {};
+  });
+
+  // Re-render the SAME tree so the pager's component state/refs survive — this
+  // mirrors what a store version bump does on a real sync commit (fresh
+  // people/circles arrays, SAME mounted screen), as opposed to a fresh `render()`
+  // (a cold remount that legitimately re-lands on the default ring).
+  const rerender = (tree: TestRenderer.ReactTestRenderer) => {
+    act(() => {
+      tree.update(
+        <SafeAreaProvider initialMetrics={metrics}>
+          <Circles />
+        </SafeAreaProvider>,
+      );
+    });
+  };
+
+  it('should stay on the current ring when a sync makes the intake "New" page appear in front (was snapping to Inner)', () => {
+    // Arrange — everyone in real rings, so the intake page is hidden and the pager
+    // opens on the first ring (Inner).
+    mockPeople = [makePerson('a', 'Ann Lee', 'inner'), makePerson('b', 'Bob Ng', 'close')];
+    const tree = render();
+
+    const before = activeRingLabel(tree);
+
+    expect(before).toBe('Inner');
+
+    // Act — a sync files a brand-new contact into the intake ("New") circle, which
+    // prepends the "New Friends" page and shifts every ring one index to the right.
+    mockPeople = [...mockPeople, makePerson('n', 'New Person', 'new')];
+    rerender(tree);
+
+    // Assert — the pager stays on Inner (tracked by key), never letting the intake
+    // inbox slide under the unchanged offset.
+    const after = activeRingLabel(tree);
+    const intakeTitles = textNodes(tree, 'New Friends');
+
+    expect(after).toBe('Inner');
+    expect(intakeTitles).toHaveLength(0);
+
+    act(() => tree.unmount());
+  });
+
+  it('should fall back to the first ring only when the active ring no longer exists after a merge', () => {
+    // Arrange — a lone intake contact makes the "New Friends" inbox the first (and
+    // active) page, so the rhythm chip is hidden.
+    mockPeople = [makePerson('n', 'New Person', 'new'), makePerson('a', 'Ann Lee', 'inner')];
+    const tree = render();
+
+    const before = activeRingLabel(tree);
+    const intakeTitlesBefore = textNodes(tree, 'New Friends');
+
+    expect(before).toBeNull();
+    expect(intakeTitlesBefore.length).toBeGreaterThan(0);
+
+    // Act — the intake contact is triaged/cleared by the merge, so the intake page
+    // disappears from the order entirely.
+    mockPeople = [makePerson('a', 'Ann Lee', 'inner')];
+    rerender(tree);
+
+    // Assert — the removed ring falls back to the sensible default (the first ring).
+    const after = activeRingLabel(tree);
+    const intakeTitlesAfter = textNodes(tree, 'New Friends');
+
+    expect(after).toBe('Inner');
+    expect(intakeTitlesAfter).toHaveLength(0);
+
+    act(() => tree.unmount());
+  });
+});
+
 describe('Circles Updated badge (updated contacts stay in their circle)', () => {
   afterEach(() => {
     mockPeople = [];

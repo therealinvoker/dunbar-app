@@ -1084,10 +1084,29 @@ export default function Circles() {
   // circle's title (which the old page dots used to indicate). Updated only
   // when the rounded page index changes, so it's a cheap, occasional re-render.
   const [activePageIdx, setActivePageIdx] = useState(0);
+  // Track the active ring BY KEY (not just the fixed page index), so a data
+  // update that REORDERS the visible circles — most commonly the intake "New"
+  // page appearing at the FRONT when a sync brings in new contacts, which shifts
+  // every ring one slot — can keep the pager on the SAME ring instead of sliding
+  // a different ring (e.g. Inner) under the unchanged offset. `orderRef` hands the
+  // JS page-commit + the realign effect the LATEST order without having to
+  // re-register the UI-thread reaction on every data bump.
+  const orderRef = useRef(ORDER);
+  useEffect(() => {
+    orderRef.current = ORDER;
+  }, [ORDER]);
+  const activeKeyRef = useRef<CircleKey | null>(null);
+  // Commit a settled page index to React state AND remember its ring KEY, so the
+  // realign effect below can find that ring again after the order changes.
+  const commitActivePage = useCallback((idx: number) => {
+    setActivePageIdx(idx);
+    const key = orderRef.current[idx];
+    if (key) activeKeyRef.current = key;
+  }, []);
   useAnimatedReaction(
     () => Math.round(reportedPage.value),
     (cur, prev) => {
-      if (cur !== prev) runOnJS(setActivePageIdx)(cur);
+      if (cur !== prev) runOnJS(commitActivePage)(cur);
     },
   );
 
@@ -1106,6 +1125,40 @@ export default function Circles() {
       reportedPage.value = N - 1;
     }
   }, [N, W, tx, reportedPage]);
+
+  // Keep the pager on the user's ring across a data update that REORDERS the
+  // visible circles — a sync inserting/removing the intake "New" page, or a
+  // merged circle-set change. Because the pager is positioned by a FIXED
+  // index/offset, an order shift would otherwise slide a DIFFERENT ring under it
+  // (the reported "after a sync the phone jumps back to Inner"). We remember the
+  // active ring by KEY (`activeKeyRef`) and, whenever ORDER changes, SNAP the
+  // pager to that ring's NEW index — falling back to the first ring ONLY if it no
+  // longer exists after the merge. The FIRST run just seeds the remembered key,
+  // so the designed initial landing (first ring) is untouched; a no-reorder bump
+  // re-snaps to the same index (a no-op). Snap, don't animate, so a background
+  // sync never visibly slides the board.
+  useEffect(() => {
+    const remembered = activeKeyRef.current;
+    if (remembered === null) {
+      // Seed on mount from the initial ring so even a never-swiped user (still on
+      // the first ring) is preserved when the intake page later appears in front.
+      activeKeyRef.current = ORDER[activePageIdx] ?? ORDER[0] ?? null;
+      return;
+    }
+    const idx = ORDER.indexOf(remembered);
+    const target = idx >= 0 ? idx : 0;
+    // The remembered ring vanished after the merge → default to the first ring.
+    if (idx < 0) activeKeyRef.current = ORDER[target] ?? null;
+    setActivePageIdx(target);
+    // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
+    tx.value = -target * W;
+    // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
+    reportedPage.value = target;
+    // `activePageIdx` is intentionally omitted from deps: this effect reacts to
+    // ORDER/width changes, not to its own page commits — a plain swipe must never
+    // re-snap the board.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ORDER, W, tx, reportedPage]);
 
   // True only while a contact card is mid-swipe-reveal (finger down and dragging,
   // before it either commits to a pending strip or springs back). A card drives
