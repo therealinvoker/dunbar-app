@@ -42,6 +42,10 @@ export type TodayCarouselProps = {
   onRequestGrow: () => void;
   /** Max resting width (px) of a card column. Default {@link DEFAULT_COLUMN_MAX_WIDTH}. */
   columnMaxWidth?: number;
-  /** Virtualization radius: only items within this many of `activeIndex` mount a card. Default 1. */
+  /**
+   * Virtualization radius: only items within this many of `activeIndex` mount a
+   * card. Default 2 — so the neighbour that slides into the peek band on a swipe
+   * is already mounted (not rendered only after the swipe settles).
+   */
   renderWindow?: number;
 };

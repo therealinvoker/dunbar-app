@@ -83,7 +83,7 @@ export function TodayCarousel({
   canGrowPastEnd,
   onRequestGrow,
   columnMaxWidth = DEFAULT_COLUMN_MAX_WIDTH,
-  renderWindow = 1,
+  renderWindow = 2,
 }: TodayCarouselProps) {
   // Centred "peek" layout math (WEB CSS). The active card is CENTRED within the
   // content region to the RIGHT of the nav rail (so it never hides under the
@@ -221,10 +221,11 @@ export function TodayCarousel({
       if (!el || typeof el.scrollLeft !== 'number') return;
       const nearest = clamp(Math.round(el.scrollLeft / measurePitch()), 0, Math.max(0, count - 1));
       if (nearest !== activeIndexRef.current) onActiveIndexChange(nearest);
-      // Reaching (or landing within one card of) the last loaded card while the
-      // feed can still grow extends the deck, so the next card is already present
-      // as the user arrives — mirroring the chevron's grow-at-the-end intent.
-      if (nearest >= count - 1 && canGrowPastEndRef.current) onRequestGrowRef.current();
+      // Landing WITHIN ONE card of the last loaded card (not just ON it) while
+      // the feed can still grow extends the deck early, so the next card already
+      // exists — mounted in the ±renderWindow band — before the user swipes onto
+      // it. Mirrors the chevron's grow-at-the-end intent, one card sooner.
+      if (nearest >= count - 2 && canGrowPastEndRef.current) onRequestGrowRef.current();
     }, SETTLE_MS);
   }, [count, measurePitch, onActiveIndexChange]);
 

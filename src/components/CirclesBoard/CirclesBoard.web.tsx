@@ -11,6 +11,11 @@ import {
 } from 'react';
 
 import { BellIcon } from '@/components/BellIcon';
+// Imported from the `.web` file directly (never the index barrel, which resolves
+// to the native stub under Jest / the native bundle) — this board renders only on
+// web, so pulling the DOM chevron in directly is safe. Shared with `TodayCarousel`
+// so both carousels wear the identical edge-chevron affordance.
+import { ChevronNav } from '@/components/ChevronNav/ChevronNav.web';
 import { Fonts } from '@/constants/theme';
 import type { CircleKey } from '@/constants/theme';
 import { deleteCircle, renameCircle } from '@/data/repository';
@@ -1849,6 +1854,7 @@ export function CirclesBoard({
           colors={c}
           disabled={!canPageLeft}
           onClick={() => pageColumns(-1)}
+          prevLabel="Previous circle"
           // Push the ‹ chevron right of the desktop nav rail so it stays visible + clickable.
           leftInset={boardRailInset}
         />
@@ -1857,6 +1863,7 @@ export function CirclesBoard({
           colors={c}
           disabled={!canPageRight}
           onClick={() => pageColumns(1)}
+          nextLabel="Next circle"
         />
       </div>
 
@@ -3257,69 +3264,6 @@ function SampleInstructions({
         ) : null}
       </div>
     </div>
-  );
-}
-
-/**
- * A single circular edge chevron that pages the column row to the previous
- * (`prev`, ‹, left edge) or next (`next`, ›, right edge) circle. Absolutely
- * pinned to its edge and vertically centered over the columns. Themed from
- * tokens (surface fill, strong border, subtle shadow) with an accessible label.
- * When `disabled` (at that end — no wrap) it greys out and stops intercepting
- * pointer events, so it never blocks a drop onto the edge column.
- */
-function ChevronNav({
-  direction,
-  colors: c,
-  disabled,
-  onClick,
-  leftInset = 0,
-}: {
-  direction: 'prev' | 'next';
-  colors: CirclesBoardProps['colors'];
-  disabled: boolean;
-  onClick: () => void;
-  /** Extra px to push the `prev` (‹) chevron right of the desktop nav rail; ignored for `next`. */
-  leftInset?: number;
-}) {
-  const isPrev = direction === 'prev';
-  return (
-    <button
-      type="button"
-      aria-label={isPrev ? 'Previous circle' : 'Next circle'}
-      aria-disabled={disabled}
-      disabled={disabled}
-      onClick={onClick}
-      style={{
-        position: 'absolute',
-        top: '50%',
-        transform: 'translateY(-50%)',
-        // Nudged just inside the scroll area's horizontal padding; the ‹ chevron is additionally
-        // pushed past the desktop nav rail (leftInset) so it never sits hidden/un-clickable under it.
-        ...(isPrev ? { left: 10 + leftInset } : { right: 10 }),
-        width: 36,
-        height: 36,
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        borderRadius: 999,
-        border: `1px solid ${c.borderStrong}`,
-        background: c.surface,
-        color: c.ink,
-        fontSize: 20,
-        lineHeight: '20px',
-        fontWeight: 700,
-        boxShadow: '0 3px 10px rgba(0,0,0,0.18)',
-        // Above the columns; disabled arrows also drop out of pointer events so
-        // they can't sit on top of an edge column's drop target.
-        zIndex: 6,
-        opacity: disabled ? 0.35 : 1,
-        pointerEvents: disabled ? 'none' : 'auto',
-        cursor: disabled ? 'default' : 'pointer',
-        boxSizing: 'border-box',
-      }}>
-      <span aria-hidden="true">{isPrev ? '‹' : '›'}</span>
-    </button>
   );
 }
 

@@ -194,6 +194,21 @@ describe('TodayCarousel (web)', () => {
     expect(rendered).not.toContain(3);
   });
 
+  it('should default to a ±2 render window so the incoming neighbour is pre-mounted', () => {
+    const renderItem = jest.fn((index: number) => <View testID={`card-${index}`} />);
+    // No `renderWindow` override → the default applies.
+    renderWeb(makeProps({ count: 6, activeIndex: 2, renderItem }));
+
+    const rendered = renderItem.mock.calls.map(([i]) => i);
+
+    // Default window (2) around index 2 → cards 0..4 mount, including index 4 —
+    // the neighbour's neighbour that slides into the peek band on a swipe, so it
+    // is already rendered rather than mounting only after the swipe settles. A
+    // far card (5, distance 3) stays virtualized out.
+    expect(rendered).toContain(4);
+    expect(rendered).not.toContain(5);
+  });
+
   it('should report the settled card back after a trackpad swipe (native scroll)', () => {
     jest.useFakeTimers();
     try {
@@ -272,6 +287,64 @@ describe('TodayCarousel (web)', () => {
       });
 
       expect(onRequestGrow).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('should grow the deck one card early when a swipe settles WITHIN ONE card of the end', () => {
+    jest.useFakeTimers();
+    try {
+      const onRequestGrow = jest.fn();
+      const scrollMock = scrollNodeMock();
+      const tree = renderWeb(
+        makeProps({ activeIndex: 0, count: 5, canGrowPastEnd: true, onRequestGrow }),
+        scrollMock,
+      );
+
+      // A real swipe settles on the SECOND-TO-LAST card (index 3 of 5; pitch =
+      // 300 + 16 gap) — within one card of the end. The deck grows early so the
+      // next card already exists (mounted in the ±window) before the user reaches
+      // the edge, instead of mounting only once they land ON the last card.
+      const scrollRow = byTestID(tree, TODAY_CAROUSEL_SCROLL_TESTID);
+      scrollMock.scrollLeft = 3 * (300 + 16);
+      act(() => {
+        scrollRow?.props.onPointerDown();
+        scrollRow?.props.onScroll();
+      });
+      act(() => {
+        jest.advanceTimersByTime(120);
+      });
+
+      expect(onRequestGrow).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('should NOT grow the deck when a swipe settles more than one card from the end', () => {
+    jest.useFakeTimers();
+    try {
+      const onRequestGrow = jest.fn();
+      const scrollMock = scrollNodeMock();
+      const tree = renderWeb(
+        makeProps({ activeIndex: 0, count: 5, canGrowPastEnd: true, onRequestGrow }),
+        scrollMock,
+      );
+
+      // Settle on index 2 of 5 — two cards from the end, outside the early-grow
+      // threshold, so the deck must not grow yet.
+      const scrollRow = byTestID(tree, TODAY_CAROUSEL_SCROLL_TESTID);
+      scrollMock.scrollLeft = 2 * (300 + 16);
+      act(() => {
+        scrollRow?.props.onPointerDown();
+        scrollRow?.props.onScroll();
+      });
+      act(() => {
+        jest.advanceTimersByTime(120);
+      });
+
+      expect(onRequestGrow).not.toHaveBeenCalled();
     } finally {
       jest.useRealTimers();
     }

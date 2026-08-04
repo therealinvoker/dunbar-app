@@ -355,6 +355,20 @@ describe('Today ▸ deck assembly', () => {
       expect(assistantButton).toBeDefined();
     });
 
+    it('should lay out BOTH CTAs content-width and centered (not full-bleed)', () => {
+      const tree = render();
+
+      const swipeButton = findButtonByLabel(tree, SWIPE_CTA_LABEL);
+      const assistantButton = findButtonByLabel(tree, ASSISTANT_CTA_LABEL);
+      const swipeStyle = StyleSheet.flatten(swipeButton?.props.style({ pressed: false }));
+      const assistantStyle = StyleSheet.flatten(assistantButton?.props.style({ pressed: false }));
+
+      expect(swipeStyle.alignSelf).toBe('center');
+      expect(swipeStyle.width).toBe('auto');
+      expect(assistantStyle.alignSelf).toBe('center');
+      expect(assistantStyle.width).toBe('auto');
+    });
+
     it('should trigger the assistant launcher from CTA 2, matching the old promo action', () => {
       const tree = render();
 
@@ -857,7 +871,7 @@ describe('Today ▸ desktop web (rail carousel)', () => {
     expect(activeCount).toBe(1);
   });
 
-  it('should rest on the caught-up card and virtualize far cards', () => {
+  it('should rest on the caught-up card, pre-mount near cards, and virtualize far cards', () => {
     seedFeed();
 
     const tree = render();
@@ -865,12 +879,16 @@ describe('Today ▸ desktop web (rail carousel)', () => {
     const active = activeCardId(tree);
     const markers = collectMarkers(tree);
     const satisfied = markers.find((m) => m.type === 'person' && m.id === 'satisfied');
+    const treeJson = JSON.stringify(tree.toJSON());
 
-    // The resting card is the caught-up card, and a FAR card ('satisfied', deck
-    // index 2) is virtualized out — only a small window around the active card
-    // mounts so a huge reconnect feed stays light (not the whole deck).
+    // The resting card is the caught-up card. The ±RENDER_WINDOW (2) band
+    // pre-mounts the near cards — including 'satisfied' at deck index 2 — so the
+    // neighbour that slides into the peek band on a swipe is already rendered
+    // (the perceived-slow-load fix). A FAR card (the trailing "end" card at deck
+    // index 3, distance 3) stays virtualized out, so a huge feed stays light.
     expect(active).toBe('caughtUp');
-    expect(satisfied).toBeUndefined();
+    expect(satisfied).toBeDefined();
+    expect(treeJson).not.toContain("That's everyone for now.");
   });
 
   it('should render the carousel (not swipe) primary CTA plus the assistant CTA', () => {
