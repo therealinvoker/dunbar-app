@@ -4,6 +4,7 @@ import { Platform } from 'react-native';
 import {
   addRelationship,
   addTags,
+  applyContactPhotoUpdate,
   createManualPerson,
   getPerson,
   setBirthday,
@@ -61,6 +62,11 @@ type UpdateBridge = (input: UpdateFriendInput) => Promise<UpdateFriendResult | W
 type AddRelationshipsBridge = (
   input: AddRelationshipsInput,
 ) => Promise<AddRelationshipsResult | WriteError>;
+type ApplyContactPhotoInput = { id: string; photo: string };
+type ApplyContactPhotoResult = { ok: true; applied: boolean };
+type ApplyContactPhotoBridge = (
+  input: ApplyContactPhotoInput,
+) => Promise<ApplyContactPhotoResult | WriteError>;
 
 function toError(err: unknown): WriteError {
   return { ok: false, error: err instanceof Error ? err.message : String(err) };
@@ -73,6 +79,7 @@ export function DesktopWriteBridge() {
       __dunbarCreateFriend?: CreateBridge;
       __dunbarUpdateFriend?: UpdateBridge;
       __dunbarAddRelationships?: AddRelationshipsBridge;
+      __dunbarApplyContactPhoto?: ApplyContactPhotoBridge;
     };
     w.__dunbarCreateFriend = async (input) => {
       try {
@@ -95,10 +102,22 @@ export function DesktopWriteBridge() {
         return toError(err);
       }
     };
+    // CAPABILITY A: a contact photo/poster change detected by the desktop self-update poll. Writes the
+    // new avatar AND stamps info_updated_at (the repository owns the fill/stamp policy), surfacing the
+    // friend in "New and Updated". `applied` is false when the photo was already current (idempotent).
+    w.__dunbarApplyContactPhoto = async (input) => {
+      try {
+        const applied = await applyContactPhotoUpdate(input?.id, input?.photo);
+        return { ok: true, applied };
+      } catch (err) {
+        return toError(err);
+      }
+    };
     return () => {
       delete w.__dunbarCreateFriend;
       delete w.__dunbarUpdateFriend;
       delete w.__dunbarAddRelationships;
+      delete w.__dunbarApplyContactPhoto;
     };
   }, []);
 

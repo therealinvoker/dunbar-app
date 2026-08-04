@@ -3721,6 +3721,50 @@ export async function setPersonPhoto(id: string, photoUri: string | undefined): 
 }
 
 /**
+ * CAPABILITY A — apply a contact photo/poster CHANGE detected by the desktop self-update poll as an
+ * Assistant "friend update". Writes the newly-encoded avatar (a small `data:` URI the poll produced
+ * from the friend's changed Apple Contacts likeness) AND stamps `info_updated_at` via the SAME
+ * placement patch `applyInfoAnswerToPerson` uses — so the friend surfaces in "New and Updated" without
+ * disturbing their home circle (an intake contact still re-surfaces per the age-out rule).
+ *
+ * Idempotent: if the person's stored photo already equals the incoming one, it's a no-op (returns
+ * false, no stamp, no reactive churn) — a belt-and-suspenders guard on top of the poll's own sidecar
+ * dedupe so a re-sent identical photo never re-flags the friend. Returns true only when it actually
+ * wrote + stamped. An empty/blank photo is rejected (the poll never CLEARS a photo through this path).
+ */
+export async function applyContactPhotoUpdate(id: string, photoUri: string): Promise<boolean> {
+  const database = db;
+  if (!database) return false;
+  const trimmedId = typeof id === 'string' ? id.trim() : '';
+  const stored = toStoredPhotoUri(photoUri);
+  if (!trimmedId || !stored) return false;
+
+  const person = database
+    .select({ circle: schema.people.circle, photoUri: schema.people.photoUri })
+    .from(schema.people)
+    .where(eq(schema.people.id, trimmedId))
+    .get();
+  if (!person) return false;
+  if (person.photoUri === stored) return false; // unchanged → no write, no stamp
+
+  const now = Date.now();
+  const thumb = await buildThumbnail(stored);
+  runBatched(() => {
+    database
+      .update(schema.people)
+      .set({
+        photoUri: stored,
+        photoThumb: thumb ?? null,
+        ...infoAnswerPlacementPatch(person.circle, now),
+      })
+      .where(eq(schema.people.id, trimmedId))
+      .run();
+    bumpVersion();
+  });
+  return true;
+}
+
+/**
  * Encode the inline thumbnail for a stored photo reference, or `undefined` when
  * there's nothing to do: no photo, an already-inline `data:` photo (the column
  * itself is the small image — duplicating it would just double the row), or a
