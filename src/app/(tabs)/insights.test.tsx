@@ -3,6 +3,7 @@ import { StyleSheet } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
+import { Radius } from '@/constants/theme';
 import type { InsightsData } from '@/data/repository';
 import { setThemePref } from '@/hooks/use-theme';
 
@@ -84,6 +85,23 @@ const buttonsMatching = (
 
 const treeText = (tree: TestRenderer.ReactTestRenderer): string => JSON.stringify(tree.toJSON());
 
+const joinChildren = (children: unknown): string =>
+  (Array.isArray(children) ? children : [children]).map(String).join('');
+
+const textNodes = (tree: TestRenderer.ReactTestRenderer, value: string): ReactTestInstance[] =>
+  tree.root.findAll((n) => typeof n.type === 'string' && joinChildren(n.props.children) === value);
+
+/** True when `node` or any of its ancestors is a base `Card` surface. */
+const isInsideCard = (node: ReactTestInstance): boolean => {
+  for (let cur: ReactTestInstance | null = node; cur; cur = cur.parent) {
+    const flat = StyleSheet.flatten(cur.props.style) as
+      | { borderRadius?: number; borderWidth?: number }
+      | undefined;
+    if (flat && flat.borderRadius === Radius.xl && flat.borderWidth === 1) return true;
+  }
+  return false;
+};
+
 describe('Insights ▸ new friends card', () => {
   afterEach(() => {
     mockPush.mockClear();
@@ -129,6 +147,29 @@ describe('Insights ▸ new friends card', () => {
 
     expect(buttons.length).toBeGreaterThan(0);
     expect(unlabeled).toEqual([]);
+  });
+});
+
+describe('Insights ▸ where your friends come from', () => {
+  it('should title the connections section "Where your friends come from" (not "people")', () => {
+    mockInsights = baseInsights(2);
+
+    const tree = render();
+    const friendsHeading = textNodes(tree, 'Where your friends come from');
+    const peopleHeading = textNodes(tree, 'Where your people come from');
+
+    expect(friendsHeading).toHaveLength(1);
+    expect(peopleHeading).toHaveLength(0);
+  });
+
+  it('should render the Venn section heading inside a card', () => {
+    mockInsights = baseInsights(2);
+
+    const tree = render();
+    const [heading] = textNodes(tree, 'Where your friends come from');
+
+    expect(heading).toBeDefined();
+    expect(isInsideCard(heading)).toBe(true);
   });
 });
 

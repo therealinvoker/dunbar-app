@@ -8,6 +8,7 @@ import { ConnectionVenn } from '@/components/ConnectionVenn';
 import { ContactSelectionBar } from '@/components/ContactSelectionBar';
 import { ClosenessByCircle } from '@/components/insights/ClosenessByCircle';
 import { CoverageByField } from '@/components/insights/CoverageByField';
+import { InsightsCard } from '@/components/insights/InsightsCard';
 import { Screen } from '@/components/Screen';
 import { Body, Display, DisplayEm, Eyebrow, Muted } from '@/components/Text';
 import { TopInteractions } from '@/components/TopInteractions';
@@ -28,7 +29,7 @@ import { useCircleColors, useColors, useIsDark, useThemedStyles } from '@/hooks/
 const BOTTOM_CLEARANCE = Spacing.md;
 
 /**
- * Width (px) at/above which the "Where your people come from" section lays its
+ * Width (px) at/above which the "Where your friends come from" section lays its
  * Venn and the "Fill in the gaps" coverage card out as two side-by-side columns
  * (desktop web / wide tablets); below it they stack vertically for phones.
  */
@@ -113,7 +114,11 @@ export default function Insights() {
   // On a wide/desktop-web viewport show the Venn and the "Fill in the gaps"
   // coverage card side-by-side (two equal columns); narrower phones stack them.
   const isWide = width >= WIDE_LAYOUT_BREAKPOINT;
-  const vennSize = Math.min(300, (isWide ? width / 2 : width) - Spacing.xl * 2);
+  // The Venn now sits inside a padded card, so budget for the screen padding
+  // (`Spacing.xl` each side) plus the card's own inner padding (15 each side)
+  // before capping at the diagram's natural size, keeping it clear of the card
+  // edges in either layout.
+  const vennSize = Math.min(280, (isWide ? width / 2 : width) - Spacing.xl * 2 - 30);
   const bottom = insets.bottom + BOTTOM_CLEARANCE;
 
   // "New friends" is only tappable-to-sort while there is at least one new
@@ -195,20 +200,20 @@ export default function Insights() {
           ))}
         </View>
 
-        <Eyebrow style={styles.splitLabel}>Where your people come from</Eyebrow>
         <View style={[styles.connectionsRow, isWide && styles.connectionsRowWide]}>
-          <View style={[styles.connectionsCell, isWide && styles.connectionsCellWide]}>
+          <InsightsCard style={isWide && styles.connectionsCellWide}>
+            <Eyebrow>Where your friends come from</Eyebrow>
             {hasConnectorSignal ? (
-              <ConnectionVenn overlap={overlap} size={vennSize} />
+              <View style={styles.vennWrap}>
+                <ConnectionVenn overlap={overlap} size={vennSize} />
+              </View>
             ) : (
               <Muted style={styles.connectionsEmpty}>
-                Import contacts, calendars, or messages to see how your people connect.
+                Import contacts, calendars, or messages to see how your friends connect.
               </Muted>
             )}
-          </View>
-          <View style={[styles.coverageCell, isWide && styles.connectionsCellWide]}>
-            <CoverageByField people={people} />
-          </View>
+          </InsightsCard>
+          <CoverageByField people={people} style={isWide && styles.connectionsCellWide} />
         </View>
 
         <ClosenessByCircle
@@ -331,24 +336,25 @@ const makeStyles = (c: Palette) =>
   },
   connectionsRow: {
     gap: Spacing.lg,
-    marginTop: 4,
+    // Section spacing above the two cards, previously carried by the standalone
+    // eyebrow (now the Venn card's own eyebrow); matches other `splitLabel` gaps.
+    marginTop: Spacing.xxl,
   },
+  // Side-by-side in wide layouts: `alignItems: 'stretch'` makes the two cards
+  // equal height, and each card's `flex: 1` (below) makes them equal width.
   connectionsRowWide: {
     flexDirection: 'row',
     alignItems: 'stretch',
   },
-  connectionsCell: {
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  coverageCell: {
-    justifyContent: 'center',
-  },
-  // In the two-column layout each cell takes an equal half; `minWidth: 0` lets
+  // In the two-column layout each card takes an equal half; `minWidth: 0` lets
   // them shrink rather than overflow their shared row.
   connectionsCellWide: {
     flex: 1,
     minWidth: 0,
+  },
+  // Center the fixed-size Venn horizontally within its (full-width) card.
+  vennWrap: {
+    alignItems: 'center',
   },
   connectionsEmpty: {
     marginTop: 4,

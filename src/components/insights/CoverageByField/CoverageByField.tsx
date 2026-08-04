@@ -1,12 +1,12 @@
 import { useMemo } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Pressable, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 
-import { Card } from '@/components/Card';
 import { Body, Eyebrow, Muted } from '@/components/Text';
-import { lightCardLift, type Palette, Radius, Spacing } from '@/constants/theme';
+import { InsightsCard } from '@/components/insights/InsightsCard';
+import { type Palette, Radius, Spacing } from '@/constants/theme';
 import type { InfoField, Person } from '@/data/types';
 import { useAssistant } from '@/hooks/use-assistant';
-import { useColors, useIsDark, useThemedStyles } from '@/hooks/use-theme';
+import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { FIELD_CHIP_LABELS, hasInfoField, INFO_FIELD_ORDER } from '@/lib/info-request';
 
 /** Per-field coverage tally across the user's friends. */
@@ -49,11 +49,13 @@ export function computeFieldCoverage(people: Person[]): FieldCoverage[] {
 type Props = {
   /** The reactive people list (see `usePeople`); folded into per-field coverage here. */
   people: Person[];
+  /** Layout style forwarded to the shared card (e.g. the side-by-side `flex: 1`). */
+  style?: StyleProp<ViewStyle>;
 };
 
 /**
  * Insights "Fill in the gaps": an Assistant-promotion card that sits beside the
- * "Where your people come from" Venn. It surfaces, per requestable field, how
+ * "Where your friends come from" Venn. It surfaces, per requestable field, how
  * many friends are still missing that detail as a horizontal coverage bar
  * (most-missing first), and a form-fit ✦ Assistant CTA that launches the SAME
  * bulk request-info flow the rest of the app uses (via `useAssistant`), seeded
@@ -61,10 +63,9 @@ type Props = {
  * there are no friends yet) it shows a small celebratory line instead of empty
  * bars. The pure per-field math lives in `computeFieldCoverage` above.
  */
-export function CoverageByField({ people }: Props) {
+export function CoverageByField({ people, style }: Props) {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
-  const isDark = useIsDark();
   // Same Assistant launcher every info-request entry point uses; the returned
   // `dialog` renders the first-run intro + name gates before `/request-info`.
   const { startAssistant, dialog: assistantDialog } = useAssistant();
@@ -81,7 +82,7 @@ export function CoverageByField({ people }: Props) {
   const allCaughtUp = people.length === 0 || missingFields.length === 0;
 
   return (
-    <Card style={[styles.card, !isDark && styles.cardLight]}>
+    <InsightsCard style={style}>
       <Eyebrow>Fill in the gaps</Eyebrow>
 
       {allCaughtUp ? (
@@ -118,18 +119,12 @@ export function CoverageByField({ people }: Props) {
       )}
 
       {assistantDialog}
-    </Card>
+    </InsightsCard>
   );
 }
 
 const makeStyles = (c: Palette) =>
   StyleSheet.create({
-    card: {
-      gap: Spacing.md,
-    },
-    // Light-only lift so the card separates from the Insights background; shared
-    // with every other tab surface. Dark mode is left flat/untouched.
-    cardLight: lightCardLift(c),
     caughtUp: {
       marginTop: 2,
       fontSize: 13,

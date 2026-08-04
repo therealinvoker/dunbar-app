@@ -1,6 +1,8 @@
 /// <reference types="jest" />
+import { StyleSheet } from 'react-native';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
+import { Radius } from '@/constants/theme';
 import type { Person } from '@/data/types';
 
 import { CoverageByField, computeFieldCoverage } from './CoverageByField';
@@ -123,6 +125,20 @@ describe('CoverageByField', () => {
     const eyebrow = textNodes(tree, 'Fill in the gaps');
 
     expect(eyebrow.length).toBeGreaterThan(0);
+  });
+
+  it('should forward the layout style onto its surface card', () => {
+    const tree = render(<CoverageByField people={SPREAD} style={{ flex: 1 }} />);
+
+    const styledCards = tree.root.findAll((n) => {
+      if (typeof n.type !== 'string') return false;
+      const flat = StyleSheet.flatten(n.props.style) as
+        | { borderRadius?: number; borderWidth?: number; flex?: number }
+        | undefined;
+      return !!flat && flat.borderRadius === Radius.xl && flat.borderWidth === 1 && flat.flex === 1;
+    });
+
+    expect(styledCards).toHaveLength(1);
   });
 
   it('should render one coverage bar per requestable field', () => {
