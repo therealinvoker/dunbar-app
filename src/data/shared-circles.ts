@@ -60,6 +60,29 @@ export async function getSharedCircle(id: string): Promise<SharedCircleRow | nul
   return row ?? null;
 }
 
+/**
+ * Remove ALL local relay/registry state for one shared circle — its
+ * `shared_circles` registry row (holding the content key + `myRole`), every
+ * `shared_circle_members` row, and every `shared_circle_contributions` row. This
+ * is the LOCAL teardown a user-initiated "Stop sharing" performs once the circle
+ * reverts to a plain personal circle: with the row gone, `listSharedCircles`
+ * stops returning it, so the pull scheduler + per-person "Shared circles" links
+ * no longer treat this device as a participant. Contributions/members are deleted
+ * FIRST so no child row is ever left dangling. Idempotent + DB-guarded: a no-op
+ * (nothing to delete) when the id is unknown or there is no database, never a
+ * throw. It does NOT touch the `settings` triad — the un-share writer owns that.
+ */
+export async function deleteSharedCircleLocal(id: string): Promise<void> {
+  if (!db) return;
+  db.delete(schema.sharedCircleContributions)
+    .where(eq(schema.sharedCircleContributions.sharedCircleId, id))
+    .run();
+  db.delete(schema.sharedCircleMembers)
+    .where(eq(schema.sharedCircleMembers.sharedCircleId, id))
+    .run();
+  db.delete(schema.sharedCircles).where(eq(schema.sharedCircles.id, id)).run();
+}
+
 /** The last-applied relay op `seq` for a circle (0 when unknown / no database). */
 export async function getOpCursor(sharedCircleId: string): Promise<number> {
   if (!db) return 0;

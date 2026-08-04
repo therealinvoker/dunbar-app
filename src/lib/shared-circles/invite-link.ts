@@ -20,12 +20,14 @@
  * `db-merge.ts` / `sync-devices.ts`.
  */
 
-import { getSetting, setSetting } from '@/data/repository';
+import { deleteSetting, getSetting, setSetting } from '@/data/repository';
 import {
   createSharedCircle,
+  deleteSharedCircleLocal,
   getSharedCircle,
   upsertSharedCircleMember,
 } from '@/data/shared-circles';
+import { bumpVersion } from '@/data/store';
 import { SHARED_CIRCLE_RELAY_BASE_URL } from '@/lib/config';
 import { generateFriendUpdateToken } from '@/lib/info-request';
 import {
@@ -289,6 +291,83 @@ export async function ensureOwnedCircleRegistered(
     await setSetting(sharedCircleRelayRegisteredKey(sharedCircleId), String(now));
   }
   return registered;
+}
+
+/** The outcome of {@link stopSharingCircle}. */
+export type StopSharingResult = {
+  /** `true` only when a live share was actually torn down this call (a no-op on an already-personal circle is `false`). */
+  unshared: boolean;
+  /** the shared-circle id that was un-shared, or `null` when the circle was already personal. */
+  sharedCircleId: string | null;
+};
+
+/**
+ * OWNER: user-initiated "Stop sharing this circle" — the missing writer that
+ * turns a SHARED local circle back into a plain PERSONAL one and lets the
+ * un-share PROPAGATE to peers by last-write-wins.
+ *
+ * It reuses the SAME seam the prune paths use (`pruneOrphanedSharedCircleMappings`
+ * on desktop, `restoreRelayRegistry` on a full-DB phone hydrate) rather than
+ * inventing a parallel representation:
+ *   1. Stamp a grow-only un-share TOMBSTONE ({@link sharedCircleUnshareTombKey})
+ *      at `now` (keeping the max if one already exists), so a peer that still
+ *      holds the old share mapping drops it (and the "shared" badge) on the next
+ *      device-sync — a newer tomb beats their share in `mergeSettings`.
+ *   2. Delete the local `shared_circle_for:<k>` mapping and its
+ *      `shared_circle_for_at:<k>` companion, so THIS device immediately treats
+ *      the circle as personal (every badge/roster reader keys off the mapping).
+ *   3. Sever the LOCAL relay/registry linkage ({@link deleteSharedCircleLocal}):
+ *      drop the `shared_circles` registry row + its members + contributions, so
+ *      the pull scheduler and per-person "Shared circles" links stop treating
+ *      this device as a participant. There is NO relay "leave" endpoint (the
+ *      relay only ever learns of the un-share implicitly, when this device stops
+ *      posting/pulling), so no network call is made — the teardown is purely
+ *      local, and the members/contributions are deleted before the registry row
+ *      so nothing is left dangling.
+ *
+ * The people in the circle are DELIBERATELY untouched: they keep
+ * `people.circle = <k>` and the circle stays a normal personal circle — sharing
+ * is a status layered over a circle, not a move.
+ *
+ * Idempotent + safe: stopping an already-personal circle (no mapping) is a no-op
+ * that returns `{ unshared: false }`, and the whole thing is wrapped so it NEVER
+ * throws into the UI. Bumps the store version on a real un-share so the board's
+ * "Shared with …" indicator clears immediately.
+ */
+export async function stopSharingCircle(
+  localCircleKey: string,
+  now: number = Date.now(),
+): Promise<StopSharingResult> {
+  try {
+    if (!localCircleKey) return { unshared: false, sharedCircleId: null };
+    const mapKey = sharedCircleMapKey(localCircleKey);
+    const sharedCircleId = (await getSetting(mapKey)) ?? null;
+    // Already personal (no mapping) → nothing to un-share.
+    if (!sharedCircleId) return { unshared: false, sharedCircleId: null };
+
+    // 1) Grow-only un-share tombstone: keep the max of any existing tomb and now
+    //    so a stale/earlier tomb can never regress the un-share time.
+    const tombKey = sharedCircleUnshareTombKey(localCircleKey);
+    const existingTomb = Number((await getSetting(tombKey)) ?? '');
+    const tombAt = Number.isFinite(existingTomb) ? Math.max(existingTomb, now) : now;
+    await setSetting(tombKey, String(tombAt));
+
+    // 2) Drop the mapping + share-at so the circle reverts to PERSONAL locally and
+    //    the LWW merge propagates the un-share (newer tomb beats a peer's share).
+    await deleteSetting(mapKey);
+    await deleteSetting(sharedCircleShareAtKey(localCircleKey));
+
+    // 3) Sever the local relay/registry linkage (best-effort, no network call).
+    await deleteSharedCircleLocal(sharedCircleId);
+
+    // The board / indicators subscribe to the store version — bump so the
+    // "shared" badge clears the instant the mapping is dropped.
+    bumpVersion();
+    return { unshared: true, sharedCircleId };
+  } catch {
+    // Never throw into the UI; a hiccup just leaves the circle as-is.
+    return { unshared: false, sharedCircleId: null };
+  }
 }
 
 /**

@@ -140,10 +140,12 @@ jest.mock('@/lib/shared-circles/contributions', () => {
 const mockCreate = jest.fn();
 const mockMint = jest.fn();
 const mockEnsure = jest.fn();
+const mockStop = jest.fn();
 jest.mock('@/lib/shared-circles/invite-link', () => ({
   createOwnedSharedCircle: (...a: unknown[]) => mockCreate(...a),
   ensureOwnedCircleRegistered: (...a: unknown[]) => mockEnsure(...a),
   mintCircleInvite: (...a: unknown[]) => mockMint(...a),
+  stopSharingCircle: (...a: unknown[]) => mockStop(...a),
   sharedCircleMapKey: (k: string) => `shared_circle_for:${k}`,
   sharedCircleShareAtKey: (k: string) => `shared_circle_for_at:${k}`,
   buildCircleInviteMessage: (label: string, url: string) =>
@@ -209,6 +211,7 @@ beforeEach(() => {
   mockPeoplePicker.mockClear();
   mockListMembers.mockReset().mockResolvedValue([]);
   mockGetIdentity.mockReset().mockResolvedValue({ participantId: 'me-pid' });
+  mockStop.mockReset().mockResolvedValue({ unshared: true, sharedCircleId: 'sc1' });
 });
 
 const lastPickerProps = (): Record<string, unknown> =>
@@ -611,6 +614,76 @@ describe('ShareCircle — already-shared circle (add-to-existing)', () => {
 
     const flat = JSON.stringify(tree.toJSON());
     expect(flat).toContain('No one has joined this shared circle yet.');
+  });
+});
+
+// Managing an already-shared LOCAL circle surfaces a destructive "Stop sharing"
+// control (two-step in-panel confirm). Entered by resolving a `shared_circle_for`
+// mapping for the circle key, so `existingId` is set alongside `circleKey`.
+describe('ShareCircle — stop sharing (manage mode)', () => {
+  beforeEach(() => {
+    // A live share mapping for the `inner` circle → manage mode.
+    mockParams.value = { circle: 'inner', label: 'Inner' };
+    mockGetSetting.mockImplementation(async (key: string) =>
+      key === 'shared_circle_for:inner' ? 'sc1' : undefined,
+    );
+  });
+
+  it('should render a Stop sharing control when managing an already-shared circle', async () => {
+    const tree = await render();
+
+    const stop = byA11yLabel(tree, 'Stop sharing this circle');
+
+    expect(stop.props.accessibilityRole).toBe('button');
+  });
+
+  it('should reveal an in-panel confirmation and un-share on confirm', async () => {
+    const tree = await render();
+
+    // First tap reveals the confirm step (nothing torn down yet).
+    await act(async () => {
+      byA11yLabel(tree, 'Stop sharing this circle').props.onPress();
+    });
+    const confirm = byA11yLabel(tree, 'Confirm stop sharing');
+    expect(mockStop).not.toHaveBeenCalled();
+
+    // Confirming calls the writer for the local circle key and dismisses.
+    await act(async () => {
+      confirm.props.onPress();
+      await flush();
+    });
+
+    expect(mockStop).toHaveBeenCalledTimes(1);
+    const [circleKey] = mockStop.mock.calls[0] as [string];
+    expect(circleKey).toBe('inner');
+    expect(mockBack).toHaveBeenCalledTimes(1);
+  });
+
+  it('should let the user back out of the confirm without un-sharing', async () => {
+    const tree = await render();
+
+    await act(async () => {
+      byA11yLabel(tree, 'Stop sharing this circle').props.onPress();
+    });
+    await act(async () => {
+      byA11yLabel(tree, 'Keep sharing').props.onPress();
+    });
+
+    // Back to the initial control; nothing was torn down.
+    const stop = byA11yLabel(tree, 'Stop sharing this circle');
+    expect(stop).toBeTruthy();
+    expect(mockStop).not.toHaveBeenCalled();
+  });
+
+  it('should NOT render a Stop sharing control for a circle that is not shared', async () => {
+    mockGetSetting.mockResolvedValue(undefined);
+
+    const tree = await render();
+
+    const stop = tree.root.findAll(
+      (n) => n.props.accessibilityLabel === 'Stop sharing this circle',
+    );
+    expect(stop).toHaveLength(0);
   });
 });
 

@@ -35,6 +35,7 @@ jest.mock('@/data/native-sqlite', () => ({
 // eslint-disable-next-line import/first
 import {
   createSharedCircle,
+  deleteSharedCircleLocal,
   getOpCursor,
   getSharedCircle,
   getSharedCircleContribution,
@@ -321,5 +322,64 @@ describe('contributions', () => {
 
     expect(await listSharedCircleContributions('circle-1')).toHaveLength(0);
     expect(await listSharedCircleContributions('circle-2')).toHaveLength(1);
+  });
+});
+
+describe('deleteSharedCircleLocal', () => {
+  const seedCircle = async (id: string) => {
+    await createSharedCircle({ ...circleInput, id, name: `Circle ${id}` });
+    await upsertSharedCircleMember({
+      sharedCircleId: id,
+      participantId: 'p-alice',
+      displayName: 'Alice',
+      publicKey: 'alicepubkey',
+      role: 'owner',
+      status: 'active',
+      joinedAt: 1_000,
+    });
+    await upsertSharedCircleContribution({
+      id: sharedContributionRowId(id, 'p-alice:local-1'),
+      sharedCircleId: id,
+      contributorId: 'p-alice',
+      name: 'Grace Hopper',
+      updatedAt: 2_000,
+    });
+  };
+
+  it('should remove the registry row, its members, and its contributions', async () => {
+    await seedCircle('circle-1');
+
+    await deleteSharedCircleLocal('circle-1');
+
+    const circle = await getSharedCircle('circle-1');
+    const members = await listSharedCircleMembers('circle-1');
+    const contributions = await listSharedCircleContributions('circle-1', { includeDeleted: true });
+
+    expect(circle).toBeNull();
+    expect(members).toHaveLength(0);
+    expect(contributions).toHaveLength(0);
+  });
+
+  it('should only tear down the target circle, leaving other shared circles intact', async () => {
+    await seedCircle('circle-1');
+    await seedCircle('circle-2');
+
+    await deleteSharedCircleLocal('circle-1');
+
+    const remaining = await listSharedCircles();
+    const survivorMembers = await listSharedCircleMembers('circle-2');
+
+    expect(remaining.map((c) => c.id)).toEqual(['circle-2']);
+    expect(survivorMembers).toHaveLength(1);
+  });
+
+  it('should be a no-op for an unknown circle id', async () => {
+    await seedCircle('circle-1');
+
+    await deleteSharedCircleLocal('nope');
+
+    const remaining = await listSharedCircles();
+
+    expect(remaining.map((c) => c.id)).toEqual(['circle-1']);
   });
 });

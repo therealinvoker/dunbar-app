@@ -41,6 +41,7 @@ import {
   mintCircleInvite,
   sharedCircleMapKey,
   sharedCircleShareAtKey,
+  stopSharingCircle,
 } from '@/lib/shared-circles/invite-link';
 import { openText } from '@/lib/text-client';
 
@@ -132,6 +133,11 @@ export function ShareCircleView({
   const [invitee, setInvitee] = useState<Person | null>(null);
   const [inviteePickerOpen, setInviteePickerOpen] = useState(false);
   const [deliveredTo, setDeliveredTo] = useState<string | null>(null);
+
+  // "Stop sharing" is a two-step, in-panel confirm (it affects everyone in the
+  // pool), then an in-flight guard while the un-share writer runs.
+  const [confirmingStop, setConfirmingStop] = useState(false);
+  const [stopping, setStopping] = useState(false);
 
   // The OTHER members already in the shared circle — "who this circle has been
   // shared with" (the local user is filtered out). Loaded for an already-shared
@@ -348,6 +354,18 @@ export function ShareCircleView({
     setInviteUrl(null);
     setDeliveredTo(null);
     setPhase('compose');
+  };
+
+  // Turn the shared circle back into a plain personal one. The writer stamps the
+  // un-share tombstone, drops the mapping, and tears down the local relay/registry
+  // rows; it never throws, so the panel just dismisses afterwards. The people in
+  // the circle are untouched — only its shared status is removed.
+  const stopSharing = async () => {
+    if (!circleKey || stopping) return;
+    setStopping(true);
+    await stopSharingCircle(circleKey);
+    setStopping(false);
+    onClose();
   };
 
   const copy = async () => {
@@ -572,6 +590,49 @@ export function ShareCircleView({
                 Sharing is being set up — the circle saves locally and syncs once it&apos;s enabled.
               </Muted>
             ) : null}
+
+            {/* STOP SHARING — only when MANAGING an already-shared local circle
+                (there is a mapping AND a local circle key). Destructive + affects
+                everyone in the pool, so it takes a two-step in-panel confirm. */}
+            {existingId && circleKey ? (
+              confirmingStop ? (
+                <View style={styles.stopConfirmCard}>
+                  <Muted style={styles.stopConfirmText}>
+                    Stop sharing {label}? It becomes a personal circle on your devices again, and the
+                    people you shared it with stop getting your updates. Everyone in {label} stays on
+                    this device.
+                  </Muted>
+                  <Pressable
+                    onPress={stopSharing}
+                    disabled={stopping}
+                    accessibilityRole="button"
+                    accessibilityLabel="Confirm stop sharing"
+                    style={[styles.stopConfirmBtn, stopping && styles.btnDisabled]}>
+                    {stopping ? (
+                      <ActivityIndicator color={c.white} />
+                    ) : (
+                      <Body style={styles.stopConfirmBtnText}>Yes, stop sharing</Body>
+                    )}
+                  </Pressable>
+                  <Pressable
+                    onPress={() => setConfirmingStop(false)}
+                    disabled={stopping}
+                    accessibilityRole="button"
+                    accessibilityLabel="Keep sharing"
+                    style={styles.secondaryBtn}>
+                    <Body style={styles.secondaryBtnText}>Keep sharing</Body>
+                  </Pressable>
+                </View>
+              ) : (
+                <Pressable
+                  onPress={() => setConfirmingStop(true)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Stop sharing this circle"
+                  style={styles.stopBtn}>
+                  <Body style={styles.stopBtnText}>Stop sharing</Body>
+                </Pressable>
+              )
+            ) : null}
           </>
         )}
       </Screen>
@@ -749,4 +810,34 @@ const makeStyles = (c: Palette) =>
       backgroundColor: c.surface,
     },
     secondaryBtnText: { fontSize: 14, fontWeight: '700', color: c.ink },
+    stopBtn: {
+      alignItems: 'center',
+      justifyContent: 'center',
+      minHeight: 46,
+      marginTop: Spacing.sm,
+      paddingVertical: 13,
+      borderRadius: Radius.sm,
+      borderWidth: 1,
+      borderColor: c.border,
+      backgroundColor: c.surface,
+    },
+    stopBtnText: { fontSize: 14, fontWeight: '700', color: c.danger },
+    stopConfirmCard: {
+      marginTop: Spacing.sm,
+      padding: 14,
+      borderRadius: Radius.md,
+      borderWidth: 1,
+      borderColor: c.border,
+      backgroundColor: c.surfaceAlt,
+    },
+    stopConfirmText: { fontSize: 13.5, lineHeight: 20, marginBottom: Spacing.sm },
+    stopConfirmBtn: {
+      alignItems: 'center',
+      justifyContent: 'center',
+      minHeight: 48,
+      paddingVertical: 14,
+      borderRadius: Radius.sm,
+      backgroundColor: c.danger,
+    },
+    stopConfirmBtnText: { fontSize: 14, fontWeight: '700', color: c.white },
   });

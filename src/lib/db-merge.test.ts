@@ -2136,6 +2136,33 @@ describe('mergeDatabases — shared-circle status last-write-wins (shared_circle
     expect(ba).toEqual(ab);
   });
 
+  it('should propagate a USER-INITIATED un-share to a peer holding the old share mapping', () => {
+    // Models exactly what `stopSharingCircle` leaves on the acting device: a fresh
+    // un-share tombstone, NO mapping and NO share-at (both deleted), and the circle
+    // still a live PERSONAL circle. The peer still holds the pre-un-share share
+    // (mapping + an OLDER `_at`). The newer tomb must win on BOTH orderings, so the
+    // peer drops the mapping — and thus the "shared" badge — after the sync.
+    const acted = snapshot({
+      settings: [setting({ key: tombKey('inner'), value: String(T2) })],
+      circles: [innerLive()],
+    });
+    const peer = snapshot({
+      settings: [
+        setting({ key: mapKey('inner'), value: 'sc1' }),
+        setting({ key: atKey('inner'), value: String(T1) }),
+      ],
+      circles: [innerLive()],
+    });
+
+    const onActed = settingsByKey(mergeDatabases(acted, peer).merged.settings);
+    const onPeer = settingsByKey(mergeDatabases(peer, acted).merged.settings);
+
+    expect(onActed).toEqual(onPeer); // converges regardless of which side merges
+    expect(onPeer[mapKey('inner')]).toBeUndefined(); // peer drops the badge
+    expect(onPeer[atKey('inner')]).toBeUndefined();
+    expect(onPeer[tombKey('inner')]).toBe(String(T2)); // tomb carried grow-only
+  });
+
   it('should union NON-shared settings unchanged (local-wins) while resolving the triad (regression)', () => {
     const local = snapshot({
       settings: [setting({ key: 'theme', value: 'dark' }), setting({ key: tombKey('inner'), value: String(T2) })],

@@ -36,17 +36,26 @@ jest.mock('@/lib/shared-circles/relay-client', () => ({
 const mockCreateSharedCircle = jest.fn();
 const mockGetSharedCircle = jest.fn();
 const mockUpsertMember = jest.fn();
+const mockDeleteSharedCircleLocal = jest.fn();
 jest.mock('@/data/shared-circles', () => ({
   createSharedCircle: (...args: unknown[]) => mockCreateSharedCircle(...args),
   getSharedCircle: (...args: unknown[]) => mockGetSharedCircle(...args),
   upsertSharedCircleMember: (...args: unknown[]) => mockUpsertMember(...args),
+  deleteSharedCircleLocal: (...args: unknown[]) => mockDeleteSharedCircleLocal(...args),
 }));
 
 const mockGetSetting = jest.fn();
 const mockSetSetting = jest.fn();
+const mockDeleteSetting = jest.fn();
 jest.mock('@/data/repository', () => ({
   getSetting: (...args: unknown[]) => mockGetSetting(...args),
   setSetting: (...args: unknown[]) => mockSetSetting(...args),
+  deleteSetting: (...args: unknown[]) => mockDeleteSetting(...args),
+}));
+
+const mockBumpVersion = jest.fn();
+jest.mock('@/data/store', () => ({
+  bumpVersion: (...args: unknown[]) => mockBumpVersion(...args),
 }));
 
 /* eslint-disable import/first */
@@ -60,6 +69,7 @@ import {
   mintCircleInvite,
   parseCircleInviteToken,
   sharedCircleRelayRegisteredKey,
+  stopSharingCircle,
 } from './invite-link';
 
 const IDENTITY = {
@@ -361,5 +371,97 @@ describe('joinSharedCircle', () => {
     const joined = await joinSharedCircle('AbC123def456GHI789jk', 'Ryan');
 
     expect(joined).toBeNull();
+  });
+});
+
+describe('stopSharingCircle', () => {
+  const NOW = 1_785_600_000_000;
+
+  beforeEach(() => {
+    mockGetSetting.mockReset().mockResolvedValue(undefined);
+    mockSetSetting.mockReset().mockResolvedValue(undefined);
+    mockDeleteSetting.mockReset().mockResolvedValue(undefined);
+    mockDeleteSharedCircleLocal.mockReset().mockResolvedValue(undefined);
+    mockBumpVersion.mockReset();
+  });
+
+  it('should stamp the un-share tombstone and drop the mapping + share-at', async () => {
+    // A live share: `shared_circle_for:inner` → sc1, no prior tombstone.
+    mockGetSetting.mockImplementation(async (key: string) =>
+      key === 'shared_circle_for:inner' ? 'sc1' : undefined,
+    );
+
+    const result = await stopSharingCircle('inner', NOW);
+
+    const tombWrite = mockSetSetting.mock.calls.find(([k]) => k === 'shared_circle_for_tomb:inner');
+    const deletedKeys = mockDeleteSetting.mock.calls.map(([k]) => k);
+
+    expect(result).toEqual({ unshared: true, sharedCircleId: 'sc1' });
+    expect(tombWrite).toEqual(['shared_circle_for_tomb:inner', String(NOW)]);
+    expect(deletedKeys).toEqual(
+      expect.arrayContaining(['shared_circle_for:inner', 'shared_circle_for_at:inner']),
+    );
+  });
+
+  it('should tear down the local relay/registry rows for the un-shared circle', async () => {
+    mockGetSetting.mockImplementation(async (key: string) =>
+      key === 'shared_circle_for:inner' ? 'sc1' : undefined,
+    );
+
+    await stopSharingCircle('inner', NOW);
+
+    const [torndownId] = mockDeleteSharedCircleLocal.mock.calls[0] as [string];
+
+    expect(mockDeleteSharedCircleLocal).toHaveBeenCalledTimes(1);
+    expect(torndownId).toBe('sc1');
+  });
+
+  it('should keep the tombstone grow-only (max of the existing tomb and now)', async () => {
+    // An existing tombstone is NEWER than `now` — it must not be regressed.
+    const laterTomb = NOW + 5_000;
+    mockGetSetting.mockImplementation(async (key: string) => {
+      if (key === 'shared_circle_for:inner') return 'sc1';
+      if (key === 'shared_circle_for_tomb:inner') return String(laterTomb);
+      return undefined;
+    });
+
+    await stopSharingCircle('inner', NOW);
+
+    const tombWrite = mockSetSetting.mock.calls.find(([k]) => k === 'shared_circle_for_tomb:inner');
+
+    expect(tombWrite).toEqual(['shared_circle_for_tomb:inner', String(laterTomb)]);
+  });
+
+  it('should be a no-op on an already-personal circle (no mapping)', async () => {
+    mockGetSetting.mockResolvedValue(undefined);
+
+    const result = await stopSharingCircle('inner', NOW);
+
+    expect(result).toEqual({ unshared: false, sharedCircleId: null });
+    expect(mockSetSetting).not.toHaveBeenCalled();
+    expect(mockDeleteSetting).not.toHaveBeenCalled();
+    expect(mockDeleteSharedCircleLocal).not.toHaveBeenCalled();
+    expect(mockBumpVersion).not.toHaveBeenCalled();
+  });
+
+  it('should bump the store version so the shared badge clears immediately', async () => {
+    mockGetSetting.mockImplementation(async (key: string) =>
+      key === 'shared_circle_for:inner' ? 'sc1' : undefined,
+    );
+
+    await stopSharingCircle('inner', NOW);
+
+    expect(mockBumpVersion).toHaveBeenCalledTimes(1);
+  });
+
+  it('should never throw into the UI, even when a write fails', async () => {
+    mockGetSetting.mockImplementation(async (key: string) =>
+      key === 'shared_circle_for:inner' ? 'sc1' : undefined,
+    );
+    mockDeleteSetting.mockRejectedValue(new Error('db gone'));
+
+    const result = await stopSharingCircle('inner', NOW);
+
+    expect(result).toEqual({ unshared: false, sharedCircleId: null });
   });
 });
