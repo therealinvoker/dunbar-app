@@ -100,6 +100,36 @@ export function readDatabaseSnapshotBytes(): { bytes: Uint8Array; snapshotUri: s
 }
 
 /**
+ * DEV-only diagnostics: log the pooled `shared_circle_contributions` this phone is about to PUSH to the
+ * desktop, broken down by `shared_circle` id, alongside the visible `shared_circles` registry (id + name)
+ * — the phone's-eye-view of the payload the desktop then logs RECEIVING (`[shared-sync] incoming phone
+ * db …`). Read-only, best-effort, and `__DEV__`-gated, so production + the hot push path pay nothing.
+ * NOTE: unlike the desktop's immediate main-process logs, this only appears in a DEV/OTA build's JS
+ * console (Metro / device logs) and needs an OTA + reload to take effect. Never throws.
+ */
+function logOutgoingSharedContributions(byteLength: number): void {
+  if (!__DEV__) return;
+  try {
+    const handle = expoDb as { getAllSync?: (sql: string) => Record<string, unknown>[] } | null;
+    const contribs =
+      handle?.getAllSync?.(
+        'SELECT shared_circle_id AS cid, COUNT(*) AS n, SUM(deleted) AS d ' +
+          'FROM shared_circle_contributions GROUP BY shared_circle_id',
+      ) ?? [];
+    const registry = handle?.getAllSync?.('SELECT id, name FROM shared_circles') ?? [];
+    const total = contribs.reduce((sum, r) => sum + Number(r.n ?? 0), 0);
+    const deleted = contribs.reduce((sum, r) => sum + Number(r.d ?? 0), 0);
+    const byCircle = contribs.map((r) => `${String(r.cid)}:${Number(r.n ?? 0)}`).join(', ');
+    const reg = registry.map((r) => `${String(r.id)} "${String(r.name)}"`).join(', ');
+    console.log(
+      `[shared-sync] phone pushing db (${byteLength} bytes): ${total} contributions across ids {${byCircle}} (deleted ${deleted}); registry ${reg || '(none)'}`,
+    );
+  } catch {
+    // Best-effort — a diagnostics hiccup must never disturb the push.
+  }
+}
+
+/**
  * Read the live `suppressed_identities` list — the SMALL "permanently deleted" list the phone serves
  * at `GET /suppressed.json` so the desktop can honour the same hidden contacts WITHOUT mirroring the
  * whole DB. Pure SQLite read (OTA-safe); returns the wire rows. Empty when no DB is open.
@@ -413,6 +443,9 @@ export async function pushFullDbToPeer(
     console.warn('[sync] push: could not read local DB bytes — falling back to pull', err);
     return false;
   }
+  // DEV-only: surface the phone's-eye-view of the pooled contributions this push carries (needs an OTA
+  // + reload to appear; the desktop logs the SAME payload immediately on receipt). Never disturbs the push.
+  logOutgoingSharedContributions(bytes.length);
   try {
     const { status } = await pushFullDb({
       host: String(peer.host),
