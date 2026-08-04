@@ -27,6 +27,14 @@ export type CircleSwipeMoveParams = {
   closerKey: CircleKey | null;
   /** circle one step more distant (right target), or null at the outer edge */
   distantKey: CircleKey | null;
+  /**
+   * Circle keys that are SHARED pooled circles: committing a swipe onto one is a
+   * COPY into that pool (the friend keeps their personal ring), NOT a move — so
+   * the card springs BACK to rest instead of sliding off. `onMove` still fires
+   * (the host runs the contribute + confirmation toast). Defaults to none, so
+   * surfaces without shared circles behave exactly as before (always slide off).
+   */
+  sharedTargetKeys?: readonly CircleKey[];
   /** card/row width — the committed card slides fully off by this distance */
   width: number;
   /** index in the source list at commit time (kept for the source-slot ghost) */
@@ -87,6 +95,7 @@ export function useCircleSwipeMove({
   orderKeys,
   closerKey,
   distantKey,
+  sharedTargetKeys = [],
   width,
   listIndex,
   enabled,
@@ -190,21 +199,32 @@ export function useCircleSwipeMove({
           const raw = e.translationX;
           const bands = farSwipeSteps(Math.abs(raw), commitThreshold, farSwipeBand);
           if (raw > commitThreshold && hasRight && rightTargets.length > 0) {
-            // Commit to the circle `bands` steps out (clamped to the last one),
-            // then slide the row fully off. The reveal beneath already names it.
+            // Commit to the circle `bands` steps out (clamped to the last one).
+            // A NORMAL move slides the row fully off (the reveal beneath already
+            // names it); a COPY into a SHARED pool (target in `sharedTargetKeys`)
+            // keeps the friend in their personal ring, so the card springs BACK
+            // to rest instead — `onMove` still fires so the host contributes and
+            // toasts.
             const target = rightTargets[Math.min(bands, rightTargets.length) - 1]!;
+            const isCopy = sharedTargetKeys.includes(target);
             // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
             committed.value = 1;
             runOnJS(onMove)(id, fromCircle, name, target, listIndex);
             // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
-            tx.value = withTiming(width, { duration: 160 });
+            tx.value = isCopy
+              ? withSpring(0, { damping: 18, stiffness: 220 })
+              : withTiming(width, { duration: 160 });
+            if (isCopy) runOnJS(applyReveal)(0, null);
           } else if (raw < -commitThreshold && hasLeft && leftTargets.length > 0) {
             const target = leftTargets[Math.min(bands, leftTargets.length) - 1]!;
-             
+            const isCopy = sharedTargetKeys.includes(target);
             committed.value = 1;
             runOnJS(onMove)(id, fromCircle, name, target, listIndex);
-             
-            tx.value = withTiming(-width, { duration: 160 });
+
+            tx.value = isCopy
+              ? withSpring(0, { damping: 18, stiffness: 220 })
+              : withTiming(-width, { duration: 160 });
+            if (isCopy) runOnJS(applyReveal)(0, null);
           } else if (raw > commitThreshold && isTerminal) {
             // Terminal-circle right-swipe = delete: register the inline strip,
             // then slide the row off so the strip swaps in (mirrors a move).
@@ -240,6 +260,7 @@ export function useCircleSwipeMove({
       hasRight,
       rightTargets,
       leftTargets,
+      sharedTargetKeys,
       applyReveal,
       handleRevealActive,
       handleDelete,

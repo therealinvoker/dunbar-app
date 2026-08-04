@@ -117,4 +117,14 @@ describe('useCircleSwipeMove', () => {
 
     expect(latest.isTerminal).toBe(false);
   });
+
+  it('should still build the gesture and reveal neighbours when a shared TARGET key is supplied (copy destinations)', () => {
+    // A shared destination (`acquaintances` here) is a COPY target, not a move:
+    // the hook still assembles the pan + reveal exactly as normal (the copy vs.
+    // slide-off choice happens in the pan worklet at commit time).
+    mount(params({ distantKey: 'acquaintances', sharedTargetKeys: ['acquaintances'] }));
+
+    expect(latest.pan).toBeDefined();
+    expect(latest.distantRevealKey).toBe('acquaintances');
+  });
 });

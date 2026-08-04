@@ -171,6 +171,12 @@ const PENDING_MOVE_FADE_MS = 350;
  */
 const UNDO_SPINNER_MS = 450;
 /**
+ * Stable empty default for a circle's `sharedTargetKeys` (see `onMoveCommit` /
+ * `useCircleSwipeMove`) — a module-level frozen constant so cards in non-shared
+ * contexts don't get a fresh `[]` each render (which would churn the gesture).
+ */
+const EMPTY_SHARED_TARGETS: readonly CircleKey[] = [];
+/**
  * How long paging is frozen after a contact move commits, covering the card
  * slide-off (~160ms) plus the coalesced reload, so a circle swipe can't fight
  * an in-flight move.
@@ -606,6 +612,33 @@ export default function Circles() {
   );
   const sharedRosters = useSharedCircleRosters(sharedCircleIds);
 
+  // For the native swipe-to-move gesture: per SOURCE circle key, the set of
+  // circle keys that are SHARED pooled circles a card there could be dropped onto
+  // (i.e. a shared circle whose pool differs from the source's). Dropping onto
+  // one is a COPY into the pool, NOT a move (see `onMoveCommit`, Case B), so the
+  // swipe card must spring BACK to rest rather than slide off. Threaded into
+  // `useCircleSwipeMove` as `sharedTargetKeys`. Memoized on a stable STRING
+  // signature of the local→shared mapping so its identity only changes when a
+  // circle is actually shared/unshared — never on the store-version bumps that
+  // reload the indicator map — keeping each swipe card's gesture identity stable.
+  const sharedMappingSig = useMemo(
+    () =>
+      ORDER.map((k) => `${k}\u0000${sharedByCircle[k]?.sharedCircleId ?? ''}`).join('\u0001'),
+    [ORDER, sharedByCircle],
+  );
+  const sharedTargetKeysByKey = useMemo(() => {
+    const entries = sharedMappingSig
+      ? sharedMappingSig.split('\u0001').map((e) => e.split('\u0000') as [string, string])
+      : [];
+    const out: Record<string, CircleKey[]> = {};
+    for (const [key, fromShared] of entries) {
+      out[key] = entries
+        .filter(([, sharedId]) => sharedId && sharedId !== fromShared)
+        .map(([targetKey]) => targetKey as CircleKey);
+    }
+    return out;
+  }, [sharedMappingSig]);
+
   // Local, multi-membership GROUP circles (e.g. "Vancouver") created by the Where
   // "Group all as <place>" rail action. Members resolve against the same `people`
   // list the board already renders and re-appear on every store bump (create /
@@ -868,32 +901,30 @@ export default function Circles() {
   const onMoveCommit = useCallback(
     (id: string, from: CircleKey, name: string, target: CircleKey, fromIndex: number) => {
       setTourMoveCount((n) => n + 1);
-      // CASE B — dropping onto a SHARED circle is an ADD/overlay, NOT a move: the
-      // friend keeps their existing personal circle and merely gains a
+      // CASE B — dropping onto a SHARED circle is a COPY/overlay ADD, NOT a move:
+      // the friend keeps their existing personal circle and merely gains a
       // contribution to the target pool (mirrors the profile "Shared circles"
-      // toggle). So on the destination-ring-is-shared path we DELIBERATELY skip
-      // the personal-circle write (`setCircleQuiet`) and the pending-move strip,
-      // and only run the auto-share contribute. The contribute persists the row
-      // and bumps the store version (inside saveSharedContribution), so the board,
-      // the "Shared with …" indicator and the pooled view all re-render on their
-      // own; because the card correctly snaps back to its personal ring, we ALSO
-      // raise a confirmation toast so the add doesn't read as a no-op.
+      // toggle). On BOTH web and native we therefore DELIBERATELY skip the
+      // personal-circle write (`setCircleQuiet`) and the pending-move strip, and
+      // only run the auto-share contribute. The contribute persists the row and
+      // bumps the store version (inside saveSharedContribution), so the board, the
+      // "Shared with …" indicator and the pooled detail all re-render on their
+      // own; we ALSO raise a confirmation toast so the copy doesn't read as a
+      // no-op.
       //
-      // This overlay ADD is WEB/DESKTOP ONLY. The desktop board renders each
-      // shared circle's pooled contributions as their own cards, so an
-      // overlay-only add is visible there. On NATIVE there is no pooled-card
-      // surface — the circles pager renders a ring's PERSONAL members
-      // (`byCircle[key]`) and nothing else — so an overlay-only add would land the
-      // friend in the pool but show them NOWHERE in that circle (this is the
-      // reported "I swipe added friends to a shared circle and they are not there
-      // now"). On native we therefore fall through to a REAL move: the friend is
-      // written into the ring (so they're visible) AND the normal-path auto-share
-      // below still contributes them to the pool. A normal move onto a NON-shared
-      // ring keeps every bit of the behavior below on both platforms.
+      // The contact SHOWS UP in the shared circle via its POOLED surface, not the
+      // personal ring: the desktop board renders each shared circle's pooled
+      // contributions as their own cards, and on native the circle's "Shared · N"
+      // badge opens the pooled detail (`/shared-circle/[id]`) which lists every
+      // pooled contact. Because the friend stays in their personal ring, the
+      // native swipe card springs BACK to rest instead of sliding off (see
+      // `useCircleSwipeMove`'s `sharedTargetKeys`), and the desktop drag snaps
+      // back the same way. A move onto a NON-shared ring keeps every bit of the
+      // normal move + auto-share behavior below on both platforms.
       const map = sharedByCircleRef.current;
       const toShared = map[target]?.sharedCircleId;
       const fromShared = map[from]?.sharedCircleId;
-      if (Platform.OS === 'web' && toShared && toShared !== fromShared) {
+      if (toShared && toShared !== fromShared) {
         const label = circleMapRef.current[target]?.label ?? target;
         return applyDragShareActions({ contribute: toShared }, id).then((res) => {
           if (res.contributed) showSuccessToast(`Added ${name} to ${label}`);
@@ -1130,6 +1161,7 @@ export default function Circles() {
           closerKey={closerKey}
           distantKey={distantKey}
           orderKeys={orderKeys}
+          sharedTargetKeys={sharedTargetKeysByKey[circleKey] ?? EMPTY_SHARED_TARGETS}
           pagerRef={pagerRef}
           width={W}
           edgeInset={edgeWidth}
@@ -1160,6 +1192,7 @@ export default function Circles() {
       pendingDeletes,
       cancelDelete,
       holdUndoOpen,
+      sharedTargetKeysByKey,
     ],
   );
 
@@ -2305,6 +2338,13 @@ type CardProps = {
    * this list so a long drag can reach circles beyond the immediate neighbour.
    */
   orderKeys: readonly CircleKey[];
+  /**
+   * Circle keys that are SHARED pooled circles for THIS card's source ring:
+   * dropping onto one is a COPY into the pool, not a move, so the swipe springs
+   * BACK instead of sliding off (see `useCircleSwipeMove`). Empty on non-shared
+   * setups / native without a relay.
+   */
+  sharedTargetKeys: readonly CircleKey[];
   pagerRef: React.MutableRefObject<GestureType | undefined>;
   width: number;
   /**
@@ -2352,6 +2392,7 @@ const CircleContactCard = memo(function CircleContactCard({
   closerKey,
   distantKey,
   orderKeys,
+  sharedTargetKeys,
   pagerRef,
   width,
   edgeInset,
@@ -2404,6 +2445,7 @@ const CircleContactCard = memo(function CircleContactCard({
     orderKeys,
     closerKey,
     distantKey,
+    sharedTargetKeys,
     width,
     listIndex,
     enabled: !selectionMode,

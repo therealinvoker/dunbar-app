@@ -773,18 +773,18 @@ describe('Circles swipe-to-move excludes the intake circle', () => {
   });
 });
 
-// Case B: a card's `onMove` is wired to the screen's `onMoveCommit`. On
-// WEB/DESKTOP dropping onto a SHARED ring is an ADD/overlay — contribute to the
-// pool WITHOUT rewriting the person's personal `circle` — because the desktop
-// board renders pooled contributions as their own cards, so the overlay is
-// visible. On NATIVE there is no pooled-card surface (the pager shows a ring's
-// PERSONAL members only), so the same drop MUST be a real move (write the ring)
-// AND still contribute — otherwise the friend lands in the pool but shows up
-// nowhere in that circle (the reported "I swipe added friends to a shared circle
-// and they are not there now"). Driving `onMove` directly exercises the same
-// handler the desktop board and native swipe both commit through; `onMoveCommit`
-// reads `Platform.OS` at call time, so flipping it just before the call selects
-// the branch without re-rendering the (native) tree.
+// Case B: a card's `onMove` is wired to the screen's `onMoveCommit`. On BOTH
+// WEB/DESKTOP and NATIVE, dropping onto a SHARED ring is a COPY/overlay ADD —
+// contribute to the pool WITHOUT rewriting the person's personal `circle` — so
+// the friend gains a pooled contribution AND stays in their existing ring. The
+// contact shows up in the shared circle via its POOLED surface (the desktop
+// board's pooled cards; the native "Shared · N" badge → pooled detail), not the
+// personal-members list — so the personal-circle write is DELIBERATELY skipped
+// on every platform. (This replaces the earlier native "real move" behavior,
+// which yanked the contact out of their personal ring — the reported "I moved a
+// contact to the VCs shared group and they fully MOVED" bug.) Driving `onMove`
+// directly exercises the same handler the desktop board and native swipe both
+// commit through.
 describe('Case B — dropping a friend onto a shared circle', () => {
   const originalOS = Platform.OS;
   afterEach(() => {
@@ -845,11 +845,12 @@ describe('Case B — dropping a friend onto a shared circle', () => {
     act(() => tree.unmount());
   });
 
-  it('should MOVE the friend into the ring AND contribute on NATIVE when the TARGET is a shared circle', async () => {
-    // Alan lives in `inner`; `close` is a shared circle. On native the pager has
-    // no pooled-card surface, so a swipe into the shared ring must actually FILE
-    // him there (visible) and also contribute him to the pool — the fix for the
-    // "swiped into a shared circle but they're not there" data-loss report.
+  it('should COPY (contribute) WITHOUT rewriting the personal circle on NATIVE when the TARGET is a shared circle', async () => {
+    // Alan lives in his personal `inner` ring; `close` is a shared circle. On
+    // native a swipe onto the shared ring must COPY him into the pool and LEAVE
+    // him in `inner` — NOT move him (the reported "I moved a contact to the VCs
+    // shared group and they fully MOVED" bug). He shows up in the shared circle
+    // via its pooled detail (the "Shared · N" badge), not the personal list.
     Platform.OS = 'ios';
     mockPeople = [makePerson('p2', 'Alan Turing', 'inner')];
     mockSharedByCircle = { close: { sharedCircleId: 'sc-1', withNames: [] } };
@@ -863,10 +864,37 @@ describe('Case B — dropping a friend onto a shared circle', () => {
 
     const setCircleMock = setCircleQuiet as jest.Mock;
 
-    // (a) the personal circle IS rewritten so Alan appears in `close` …
-    expect(setCircleMock).toHaveBeenCalledWith('p2', 'close');
-    // … and (b) the normal-path auto-share still contributes him to the pool.
+    // (a) NO personal-circle write — Alan keeps his `inner` ring …
+    expect(setCircleMock).not.toHaveBeenCalled();
+    // … and (b) he is contributed to the target pool as a copy.
     expect(mockApplyDragShareActions).toHaveBeenCalledWith({ contribute: 'sc-1' }, 'p2');
+
+    act(() => tree.unmount());
+  });
+
+  it('should MOVE the person out AND withdraw the contribution when dragged OUT of a shared circle to a non-shared ring', async () => {
+    // Alan sits in the shared `close` ring; `friends` is a plain, non-shared
+    // circle. Dragging him OUT is a genuine move (his personal circle changes)
+    // that also drops his pooled CONTRIBUTION — the person is kept, only the
+    // shared-pool link is withdrawn.
+    Platform.OS = 'ios';
+    mockPeople = [makePerson('p2', 'Alan Turing', 'close')];
+    mockSharedByCircle = { close: { sharedCircleId: 'sc-1', withNames: [] } };
+
+    const tree = render();
+    const closeCard = cardFor(tree, 'close');
+
+    await act(async () => {
+      await closeCard!.props.onMove('p2', 'close', 'Alan Turing', 'friends', 0);
+    });
+
+    const setCircleMock = setCircleQuiet as jest.Mock;
+
+    // (a) leaving a NON-shared destination is a real move: the ring is rewritten …
+    expect(setCircleMock).toHaveBeenCalledWith('p2', 'friends');
+    // … and (b) the auto-share withdraws his contribution from the source pool
+    // (the person is NOT deleted — only the pooled link is dropped).
+    expect(mockApplyDragShareActions).toHaveBeenCalledWith({ withdraw: 'sc-1' }, 'p2');
 
     act(() => tree.unmount());
   });
