@@ -84,15 +84,22 @@ async function authedGet(url: string, token: string): Promise<Json> {
   return (await res.json()) as Json;
 }
 
-/** Calendar ids the user can read, plus their own ("primary") address. */
-async function getCalendars(token: string): Promise<{ ids: string[]; self: string }> {
+/**
+ * Calendar ids the user can read, plus the set of the user's OWN calendar
+ * addresses. A Google account commonly owns MORE than one calendar/email
+ * (e.g. a primary `mrholmes@gmail.com` plus `ryanh@loi.vc`); every entry whose
+ * `accessRole === 'owner'` (and any `primary`) is the user, so all of them go
+ * into `self`. This lets attendee-matching recognise an event whose only other
+ * guest is just ANOTHER of the user's own addresses as self-only.
+ */
+async function getCalendars(token: string): Promise<{ ids: string[]; self: Set<string> }> {
   const data = await authedGet(`${CAL_API}/users/me/calendarList`, token);
   const items = (data.items as Json[]) ?? [];
-  let self = '';
+  const self = new Set<string>();
   const ids: string[] = [];
   for (const it of items) {
     ids.push(String(it.id));
-    if (it.primary) self = String(it.id).toLowerCase();
+    if (it.primary || it.accessRole === 'owner') self.add(String(it.id).toLowerCase());
   }
   return { ids, self };
 }
@@ -134,7 +141,7 @@ async function listEvents(
  */
 function meetingsFromEvents(
   events: Json[],
-  self: string,
+  self: Set<string>,
 ): { meetings: CalendarMeeting[]; drops: CalImportDrops } {
   const out: CalendarMeeting[] = [];
   // Drop-reason tallies — surfaced under DUNBAR_DEBUG so we can tell, for a batch
@@ -187,7 +194,7 @@ function meetingsFromEvents(
     for (const a of participants) {
       if (!a?.email || a.self || a.resource) continue;
       const email = String(a.email).toLowerCase();
-      if (!email || email === self || seen.has(email)) continue;
+      if (!email || self.has(email) || seen.has(email)) continue;
       seen.add(email);
       out.push({
         email,
@@ -205,7 +212,7 @@ function meetingsFromEvents(
     console.log(
       `[cal-import] filter: events=${events.length} → meetings=${out.length} | ` +
         `dropped noStart=${droppedNoStart} tooMany(>${MAX_ATTENDEES})=${droppedTooMany} ` +
-        `noNonSelfAttendee=${droppedNoNonSelfAttendee} | self=${self || '(empty)'}`,
+        `noNonSelfAttendee=${droppedNoNonSelfAttendee} | self=${[...self].join(',') || '(empty)'}`,
     );
   }
   return {
@@ -311,5 +318,7 @@ export async function importGoogleCalendar(
     // Diagnostics are non-essential — swallow any persistence error.
   }
 
-  return { newMeetings, people: affectedEmails.length, email: self };
+  // `self` is now the SET of the user's own addresses; the result surfaces a
+  // single representative "me" email (the first owned address) for the caller.
+  return { newMeetings, people: affectedEmails.length, email: [...self][0] ?? '' };
 }

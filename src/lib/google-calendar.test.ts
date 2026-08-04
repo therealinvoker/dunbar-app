@@ -186,6 +186,84 @@ describe('importGoogleCalendar', () => {
     expect(sam?.title).toBe('Coffee with Sam');
   });
 
+  it('should treat an event whose only other guest is ANOTHER owned email of the user as self-only (no meeting, no phantom person)', async () => {
+    const start = new Date('2023-05-01T10:00:00Z').toISOString();
+    // The account owns TWO calendars/emails: the primary gmail plus a second
+    // owned address. On THIS calendar copy the second address is a normal
+    // attendee (`self:false`), so only the owner-set match can recognise it.
+    mockFetchWithTimeout.mockImplementation((url: string) => {
+      if (url.startsWith(CAL_LIST_URL)) {
+        return Promise.resolve(
+          jsonResponse({
+            items: [
+              { id: 'mrholmes@gmail.com', primary: true, accessRole: 'owner' },
+              { id: 'ryanh@loi.vc', accessRole: 'owner' },
+            ],
+          }),
+        );
+      }
+      return Promise.resolve(
+        jsonResponse({
+          items: [
+            {
+              start: { dateTime: start },
+              summary: 'Focus block',
+              organizer: { email: 'mrholmes@gmail.com', self: true },
+              attendees: [
+                { email: 'mrholmes@gmail.com', self: true },
+                { email: 'ryanh@loi.vc', displayName: 'Ryan', self: false },
+              ],
+            },
+          ],
+        }),
+      );
+    });
+
+    await importGoogleCalendar('tok');
+
+    const recorded = mockRecordCalendarMeetings.mock.calls[0][0] as CalendarMeeting[];
+    const phantom = recorded.find((m) => m.email === 'ryanh@loi.vc');
+
+    expect(phantom).toBeUndefined();
+    expect(recorded).toHaveLength(0);
+  });
+
+  it('should still produce a meeting for a genuine non-owned attendee', async () => {
+    const start = new Date('2023-05-02T10:00:00Z').toISOString();
+    mockFetchWithTimeout.mockImplementation((url: string) => {
+      if (url.startsWith(CAL_LIST_URL)) {
+        return Promise.resolve(
+          jsonResponse({
+            items: [{ id: 'mrholmes@gmail.com', primary: true, accessRole: 'owner' }],
+          }),
+        );
+      }
+      return Promise.resolve(
+        jsonResponse({
+          items: [
+            {
+              start: { dateTime: start },
+              summary: 'Coffee with a friend',
+              organizer: { email: 'mrholmes@gmail.com', self: true },
+              attendees: [
+                { email: 'mrholmes@gmail.com', self: true },
+                { email: 'friend@example.com', displayName: 'Friend', self: false },
+              ],
+            },
+          ],
+        }),
+      );
+    });
+
+    await importGoogleCalendar('tok');
+
+    const recorded = mockRecordCalendarMeetings.mock.calls[0][0] as CalendarMeeting[];
+    const friend = recorded.find((m) => m.email === 'friend@example.com');
+
+    expect(friend).toBeDefined();
+    expect(recorded).toHaveLength(1);
+  });
+
   it('should persist a compact import summary with the newest lastStart, totals and drop tallies', async () => {
     mockRecordCalendarMeetings.mockResolvedValue({
       newMeetings: 2,
