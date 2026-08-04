@@ -88,32 +88,41 @@ export function ClosenessByCircle({ people, onSelectFriend, selection }: Props) 
     [people, removedIds],
   );
 
+  // Display order: the closest circle first ("Inner") through to "Network" pinned LAST, matching the
+  // circle registry order (`orderKeys`) rather than leading with Network.
   const groups = useMemo(
-    () => groupClosenessByCircle(eligible, orderKeys, { networkFirstKey: TERMINAL_CIRCLE_KEY }),
+    () => groupClosenessByCircle(eligible, orderKeys, { networkLastKey: TERMINAL_CIRCLE_KEY }),
     [eligible, orderKeys],
   );
 
+  // The top (closest) circle — "Inner" — is the one folder open by default. `orderKeys` is closest →
+  // most distant, so its first entry is that tier.
+  const topKey = orderKeys[0];
+
   // Per-folder collapse overrides + reveal counts, keyed by circle so each folder
   // is independent. Only user taps write here; the DEFAULT (absent) is derived:
-  // the Network folder starts expanded and every other circle starts collapsed.
+  // the top "Inner" folder starts expanded and every other circle (including Network) collapsed.
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [shownByCircle, setShownByCircle] = useState<Record<string, number>>({});
 
   // A folder's effective collapsed state: an explicit user override if present,
-  // else the default (collapsed for every circle except Network).
+  // else the default (expanded only for the top "Inner" circle).
   const isCollapsed = useCallback(
-    (key: string) => collapsed[key] ?? key !== TERMINAL_CIRCLE_KEY,
-    [collapsed],
+    (key: string) => collapsed[key] ?? key !== topKey,
+    [collapsed, topKey],
   );
 
-  const toggleCollapsed = useCallback((key: string) => {
-    setCollapsed((prev) => ({
-      ...prev,
-      // Flip relative to the effective state so the first tap always inverts what
-      // the user currently sees (default expanded/collapsed included).
-      [key]: !(prev[key] ?? key !== TERMINAL_CIRCLE_KEY),
-    }));
-  }, []);
+  const toggleCollapsed = useCallback(
+    (key: string) => {
+      setCollapsed((prev) => ({
+        ...prev,
+        // Flip relative to the effective state so the first tap always inverts what
+        // the user currently sees (default expanded/collapsed included).
+        [key]: !(prev[key] ?? key !== topKey),
+      }));
+    },
+    [topKey],
+  );
 
   const showMore = useCallback((key: string, total: number) => {
     setShownByCircle((prev) => ({

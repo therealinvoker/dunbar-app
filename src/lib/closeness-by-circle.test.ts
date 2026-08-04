@@ -52,6 +52,32 @@ describe('groupClosenessByCircle', () => {
     expect(order).toEqual(['network', 'inner', 'friends']);
   });
 
+  it('should pin the Network circle LAST and keep the rest in order when networkLastKey is set', () => {
+    const people = [
+      person('a', 'Alice', 'inner', 10),
+      person('b', 'Bob', 'network', 3),
+      person('c', 'Carol', 'friends', 7),
+    ];
+
+    const result = groupClosenessByCircle(people, ORDER, { networkLastKey: 'network' });
+    const order = result.map((g) => g.circle);
+
+    expect(order).toEqual(['inner', 'friends', 'network']);
+  });
+
+  it('should append data-only circles before the pinned-last Network circle', () => {
+    const people = [
+      person('a', 'Alice', 'inner', 10),
+      person('b', 'Bob', 'network', 3),
+      person('z', 'Zed', 'zeta', 1),
+    ];
+
+    const result = groupClosenessByCircle(people, ORDER, { networkLastKey: 'network' });
+    const order = result.map((g) => g.circle);
+
+    expect(order).toEqual(['inner', 'zeta', 'network']);
+  });
+
   it('should sort each circle by score descending, breaking ties by name then id', () => {
     const people = [
       person('a', 'Alice', 'friends', 5),

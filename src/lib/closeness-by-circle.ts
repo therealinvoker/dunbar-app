@@ -3,10 +3,11 @@
  *
  * Framework- and I/O-agnostic: no React, no DB. Given the people list plus the
  * circle order (closest → most distant), it buckets people by their `circle`
- * and ranks each bucket by closeness `score` (highest first), returning the
- * groups with the terminal "Network" circle pinned FIRST (this view leads with
- * Network), then the remaining circles in their given order, then any circle
- * present in the data but absent from the order (sorted, for determinism).
+ * and ranks each bucket by closeness `score` (highest first). By default the
+ * terminal "Network" circle is pinned FIRST; passing `networkLastKey` instead
+ * follows the given order and pins that key LAST (the Insights view now leads
+ * with the closest circle and trails with Network). Any circle present in the
+ * data but absent from the order is appended (sorted, for determinism).
  *
  * The "top N + Show more" reveal is UI state, but the slicing math lives here
  * too (`nextVisibleCount` / `hasMore`) so it stays pure and unit-tested.
@@ -40,6 +41,13 @@ export type CircleClosenessGroup<T extends ClosenessPerson> = {
 export type GroupOptions = {
   /** Circle key forced to the FRONT of the returned groups (default "network"). */
   networkFirstKey?: string;
+  /**
+   * Circle key forced to the END of the returned groups. When set it takes precedence over
+   * `networkFirstKey`: every other circle keeps its `circleOrder` position (then any data-only
+   * circle, sorted), and this key is appended LAST. Used by the Insights view to lead with the
+   * closest circle ("Inner") and trail with "Network".
+   */
+  networkLastKey?: string;
 };
 
 /**
@@ -53,7 +61,7 @@ export function groupClosenessByCircle<T extends ClosenessPerson>(
   circleOrder: readonly string[],
   options: GroupOptions = {},
 ): CircleClosenessGroup<T>[] {
-  const { networkFirstKey = NETWORK_CIRCLE_KEY } = options;
+  const { networkFirstKey = NETWORK_CIRCLE_KEY, networkLastKey } = options;
 
   const buckets = new Map<string, T[]>();
   for (const p of people) {
@@ -62,8 +70,10 @@ export function groupClosenessByCircle<T extends ClosenessPerson>(
     else buckets.set(p.circle, [p]);
   }
 
-  // Ordered circle keys: Network first, then the supplied order (minus Network),
-  // then any circle seen only in the data (sorted) so nothing is ever dropped.
+  // Ordered circle keys. When `networkLastKey` is set: the supplied order (minus that key), then any
+  // data-only circle (sorted), then the pinned key LAST. Otherwise the legacy behaviour: the pinned
+  // `networkFirstKey` first, then the supplied order, then any data-only circle (sorted). Either way
+  // nothing is ever dropped.
   const ordered: string[] = [];
   const seen = new Set<string>();
   const pushKey = (k: string) => {
@@ -71,9 +81,15 @@ export function groupClosenessByCircle<T extends ClosenessPerson>(
     seen.add(k);
     ordered.push(k);
   };
-  pushKey(networkFirstKey);
-  for (const k of circleOrder) if (k !== networkFirstKey) pushKey(k);
-  for (const k of [...buckets.keys()].sort()) pushKey(k);
+  if (networkLastKey != null) {
+    for (const k of circleOrder) if (k !== networkLastKey) pushKey(k);
+    for (const k of [...buckets.keys()].sort()) if (k !== networkLastKey) pushKey(k);
+    pushKey(networkLastKey);
+  } else {
+    pushKey(networkFirstKey);
+    for (const k of circleOrder) if (k !== networkFirstKey) pushKey(k);
+    for (const k of [...buckets.keys()].sort()) pushKey(k);
+  }
 
   const groups: CircleClosenessGroup<T>[] = [];
   for (const key of ordered) {
