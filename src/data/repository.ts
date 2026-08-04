@@ -1085,6 +1085,156 @@ export async function setPrimaryEmail(personId: string, value: string): Promise<
 }
 
 /**
+ * Add ANOTHER email to a person. When they have no canonical primary yet the new
+ * address becomes it (`people.email`, stamped like {@link setContactDetail}); once
+ * a primary exists the address is stored as an additional `contact_points` email
+ * row (isPrimary 0), deduped by {@link contactPointKey} so re-adding an address the
+ * friend already owns is a no-op. The additive `contact_points` snapshot stays the
+ * one a device sync unions, exactly like {@link setPrimaryEmail}. No-op on a null
+ * DB, a blank/invalid value, an unknown person, or a duplicate.
+ */
+export async function addEmail(personId: string, value: string): Promise<void> {
+  if (!db) return;
+  const database = db;
+  const normalized = normalizeEmail(value);
+  if (!normalized) return;
+  const key = contactPointKey('email', normalized);
+  if (!key) return;
+
+  const person = database
+    .select({ email: schema.people.email })
+    .from(schema.people)
+    .where(eq(schema.people.id, personId))
+    .get();
+  if (!person) return;
+
+  const primary = person.email?.trim() ? (normalizeEmail(person.email) ?? person.email.trim()) : '';
+  const primaryKey = primary ? contactPointKey('email', primary) : null;
+
+  // No primary yet → this becomes the canonical primary on the person row.
+  if (!primaryKey) {
+    database
+      .update(schema.people)
+      .set({ email: normalized, ...manualEditPatch(personId, ['email']) })
+      .where(eq(schema.people.id, personId))
+      .run();
+    bumpVersion();
+    return;
+  }
+  // Already the primary — nothing to add.
+  if (primaryKey === key) return;
+
+  const emailRows = database
+    .select()
+    .from(schema.contactPoints)
+    .where(and(eq(schema.contactPoints.personId, personId), eq(schema.contactPoints.kind, 'email')))
+    .all();
+  // Already an extra the friend owns — dedupe by normalized key.
+  if (emailRows.some((r) => contactPointKey('email', r.value) === key)) return;
+
+  const normalizedKey = key.slice(key.indexOf(':') + 1);
+  database
+    .insert(schema.contactPoints)
+    .values({
+      id: `cp_${personId}_email_${normalizedKey}`,
+      personId,
+      kind: 'email',
+      value: normalized,
+      normalizedKey,
+      isPrimary: 0,
+      label: null,
+      createdAt: Date.now(),
+    })
+    .onConflictDoNothing()
+    .run();
+  bumpVersion();
+}
+
+/**
+ * Edit one of a person's EXTRA (non-primary) emails in place — the `contact_points`
+ * row whose normalized key matches `currentValue`. A blank/unparseable next value
+ * REMOVES the row (so an inline edit-to-empty deletes, mirroring the address
+ * clear). If the next value collides with an address the friend already owns (the
+ * primary or another point) the edited row is dropped instead of duplicating it.
+ * Promoting an extra to primary goes through {@link setPrimaryEmail}, not here.
+ * No-op on a null DB, an unknown person/value, or when the value is unchanged.
+ */
+export async function editEmail(
+  personId: string,
+  currentValue: string,
+  nextValue: string,
+): Promise<void> {
+  if (!db) return;
+  const database = db;
+  const currentKey = contactPointKey('email', currentValue);
+  if (!currentKey) return;
+
+  const emailRows = database
+    .select()
+    .from(schema.contactPoints)
+    .where(and(eq(schema.contactPoints.personId, personId), eq(schema.contactPoints.kind, 'email')))
+    .all();
+  const row = emailRows.find((r) => contactPointKey('email', r.value) === currentKey);
+  if (!row) return;
+
+  const next = normalizeEmail(nextValue);
+  // Blank / unparseable → treat as a removal of the extra.
+  if (!next) {
+    database.delete(schema.contactPoints).where(eq(schema.contactPoints.id, row.id)).run();
+    bumpVersion();
+    return;
+  }
+  const nextKey = contactPointKey('email', next);
+  if (!nextKey || nextKey === currentKey) return; // unchanged (or unparseable, guarded above)
+
+  const person = database
+    .select({ email: schema.people.email })
+    .from(schema.people)
+    .where(eq(schema.people.id, personId))
+    .get();
+  const primaryKey = person?.email ? contactPointKey('email', person.email) : null;
+  const collides =
+    primaryKey === nextKey ||
+    emailRows.some((r) => r.id !== row.id && contactPointKey('email', r.value) === nextKey);
+  // Collision with an address the friend already owns → drop this row (merge).
+  if (collides) {
+    database.delete(schema.contactPoints).where(eq(schema.contactPoints.id, row.id)).run();
+    bumpVersion();
+    return;
+  }
+
+  const normalizedKey = nextKey.slice(nextKey.indexOf(':') + 1);
+  database
+    .update(schema.contactPoints)
+    .set({ value: next, normalizedKey })
+    .where(eq(schema.contactPoints.id, row.id))
+    .run();
+  bumpVersion();
+}
+
+/**
+ * Remove one of a person's EXTRA (non-primary) emails — deletes the matching
+ * `contact_points` email row. The canonical primary (`people.email`) is left
+ * untouched (demote it first via {@link setPrimaryEmail} to remove it). No-op on a
+ * null DB or when the person owns no matching extra.
+ */
+export async function removeEmail(personId: string, value: string): Promise<void> {
+  if (!db) return;
+  const database = db;
+  const key = contactPointKey('email', value);
+  if (!key) return;
+  const emailRows = database
+    .select()
+    .from(schema.contactPoints)
+    .where(and(eq(schema.contactPoints.personId, personId), eq(schema.contactPoints.kind, 'email')))
+    .all();
+  const row = emailRows.find((r) => contactPointKey('email', r.value) === key);
+  if (!row) return;
+  database.delete(schema.contactPoints).where(eq(schema.contactPoints.id, row.id)).run();
+  bumpVersion();
+}
+
+/**
  * Save (or clear) a person's postal/mailing address. An empty/whitespace value
  * clears it (stored as NULL). Mailing address doesn't affect scoring, so this
  * only writes the column and bumps the reactive store.

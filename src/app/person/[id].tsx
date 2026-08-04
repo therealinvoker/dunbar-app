@@ -35,13 +35,16 @@ import { SidePanel } from '@/components/SidePanel';
 import { SuggestedUpdates } from '@/components/SuggestedUpdates';
 import { Body, Display, Eyebrow, Muted } from '@/components/Text';
 import {
+  addEmail,
   addRelationship,
   addTags,
   addTouchpoint,
   deleteRelationship,
+  editEmail,
   getSetting,
   hideContactWithUndo,
   linkRelationship,
+  removeEmail,
   removeTag,
   setBirthday,
   setCircle,
@@ -85,7 +88,7 @@ import {
 } from '@/lib/contacts-writeback-prompt';
 import { isDesktopShell } from '@/lib/desktop-shell';
 import { FIELD_CHIP_LABELS, hasInfoField, INFO_FIELD_ORDER } from '@/lib/info-request';
-import { formatPhonePretty, relativeDayLabel } from '@/lib/format';
+import { formatPhonePretty, normalizeEmail, relativeDayLabel } from '@/lib/format';
 
 /** Diameter of the placeholder avatar shown in the enlarged photo viewer when
  *  the friend has no photo yet. */
@@ -108,6 +111,46 @@ export function touchpointToggleLabel(hidden: number, expanded: boolean): string
   if (expanded) return 'Show fewer';
   const noun = hidden === 1 ? 'touchpoint' : 'touchpoints';
   return `Show ${hidden} more ${noun}`;
+}
+
+/**
+ * PURE: the case-insensitive identity key for an email address — the normalized
+ * form when parseable, else a trimmed/lowercased fallback. Used to dedupe and
+ * reconcile the optimistic extra-email list against the store (parallels the
+ * repository's `contactPointKey`), so a just-added/edited address matches its
+ * store row the instant the reactive read lands.
+ */
+export function emailKey(value: string): string {
+  return normalizeEmail(value) ?? value.trim().toLowerCase();
+}
+
+/**
+ * PURE: the intended EXTRA-email list after an inline edit — replace the row keyed
+ * by `currentValue` with `nextValue`, drop blanks, and dedupe (case-insensitively)
+ * against the primary and the other extras. Mirrors {@link editEmail}'s server-side
+ * merge so the optimistic snapshot converges on exactly what the store will hold
+ * (no stuck override when an edit collides with an address already owned).
+ */
+export function applyExtraEmailEdit(
+  extras: readonly string[],
+  currentValue: string,
+  nextValue: string,
+  primary: string | null | undefined,
+): string[] {
+  const currentKey = emailKey(currentValue);
+  const trimmedNext = nextValue.trim();
+  const seen = new Set<string>();
+  if (primary?.trim()) seen.add(emailKey(primary));
+  const out: string[] = [];
+  for (const extra of extras) {
+    const value = emailKey(extra) === currentKey ? trimmedNext : extra;
+    if (!value.trim()) continue; // an edit-to-blank removes the row
+    const key = emailKey(value);
+    if (seen.has(key)) continue; // collides with the primary or another extra → merge away
+    seen.add(key);
+    out.push(value);
+  }
+  return out;
 }
 
 export default function PersonDetail() {
@@ -225,6 +268,18 @@ export default function PersonDetail() {
   const [editingField, setEditingField] = useState<'phone' | 'email' | 'mailing' | null>(null);
   // The primary-email dropdown (only reachable when a friend owns >1 email).
   const [emailPickerOpen, setEmailPickerOpen] = useState(false);
+  // Multi-email editing (the friend's EXTRA, non-primary addresses). `pendingExtras`
+  // is the optimistic snapshot shown until the store's `contact_points` read catches
+  // up (same no-flicker mechanism as the field overrides, list-shaped); `lastExtrasSig`
+  // snapshots the authoritative store keys so a landed write drops the override.
+  // `editingExtraKey` marks which extra row is inline-editing (by its email key);
+  // `addingEmail` reveals the inline "add another email" input.
+  const [pendingExtras, setPendingExtras] = useState<string[] | null>(null);
+  const [lastExtrasSig, setLastExtrasSig] = useState('');
+  const [editingExtraKey, setEditingExtraKey] = useState<string | null>(null);
+  const [extraDraft, setExtraDraft] = useState('');
+  const [addingEmail, setAddingEmail] = useState(false);
+  const [addEmailDraft, setAddEmailDraft] = useState('');
   const [editingName, setEditingName] = useState(false);
   // Last (person, field, value) we fired the desktop auto write-back for. A single save often fires
   // BOTH onSubmitEditing AND onBlur (blurOnSubmit) in the same commit, and a field can be re-saved
@@ -328,6 +383,22 @@ export default function PersonDetail() {
       return next;
     });
   }
+
+  // The friend's EXTRA (non-primary) emails, straight from the reactive store.
+  const storeExtras = emailPoints.filter((cp) => !cp.isPrimary).map((cp) => cp.value);
+  // Mirror the field reconciliation for the extra-email list: whenever the store's
+  // extras change (an add/edit/remove landed, an external sync, or a navigation),
+  // drop the optimistic snapshot and trust the store. On a successful mutation the
+  // store set equals the pending set, so this clears with no flash. Render-time
+  // reset (no setState-in-effect), exactly like `lastCircle` / `lastFieldValues`.
+  const storeExtrasSig = storeExtras.map(emailKey).sort().join('|');
+  if (storeExtrasSig !== lastExtrasSig) {
+    setLastExtrasSig(storeExtrasSig);
+    if (pendingExtras !== null) setPendingExtras(null);
+  }
+  // What the extra-email rows render: the optimistic snapshot while a change is in
+  // flight, otherwise the authoritative store extras.
+  const displayedExtras = pendingExtras ?? storeExtras;
 
   const circle = circleColors[person.circle] ?? { color: '#9C948A', tint: '#E3DDD2' };
   // What the circle button shows: the optimistic pick if a change is in flight,
@@ -496,6 +567,50 @@ export default function PersonDetail() {
     setFieldOverride('email', email);
     void maybePromptContactsWriteback();
     fireAutoSync('email', email);
+  };
+
+  // ── multi-email editing (the friend's EXTRA, non-primary addresses) ──
+  // Each extra renders as its own inline-editable + removable row; adding another
+  // email reveals an inline input. All three mutate `contact_points` through the
+  // repository (never the person-row primary — that stays the picker's job) and
+  // reflect optimistically via `pendingExtras` so the row updates with no flicker.
+  const startEditExtra = (value: string) => {
+    setExtraDraft(value);
+    setEditingExtraKey(emailKey(value));
+  };
+  const saveExtra = (currentValue: string) => {
+    const next = extraDraft.trim();
+    setEditingExtraKey((key) => (key === emailKey(currentValue) ? null : key));
+    if (emailKey(next) === emailKey(currentValue) && next === currentValue) return; // unchanged
+    // Optimistically reflect the rename / edit-to-blank (removal) before the store lands.
+    setPendingExtras(applyExtraEmailEdit(displayedExtras, currentValue, next, displayedEmail));
+    void editEmail(person.id, currentValue, next);
+    void maybePromptContactsWriteback();
+    fireAutoSync('email', next);
+  };
+  const removeExtraEmail = (value: string) => {
+    setPendingExtras(displayedExtras.filter((e) => emailKey(e) !== emailKey(value)));
+    void removeEmail(person.id, value);
+    void maybePromptContactsWriteback();
+    fireAutoSync('email', '');
+  };
+  const startAddEmail = () => {
+    setAddEmailDraft('');
+    setAddingEmail(true);
+  };
+  const saveAddEmail = () => {
+    const value = addEmailDraft.trim();
+    setAddingEmail(false);
+    setAddEmailDraft('');
+    if (!value) return;
+    // Only offered once a primary exists, so a new address is always an EXTRA — reflect it
+    // in the optimistic list immediately (deduped) while the DB write round-trips.
+    if (displayedExtras.some((e) => emailKey(e) === emailKey(value))) return;
+    if (displayedEmail && emailKey(displayedEmail) === emailKey(value)) return;
+    setPendingExtras([...displayedExtras, value]);
+    void addEmail(person.id, value);
+    void maybePromptContactsWriteback();
+    fireAutoSync('email', value);
   };
 
   // Birthday is structured, so it's edited through a small text dialog
@@ -722,23 +837,13 @@ export default function PersonDetail() {
             </Body>
           </View>
         ))}
-        <Pressable
-          style={[styles.contactRow, styles.contactDivider]}
-          onPress={() => (hasMultipleEmails ? setEmailPickerOpen(true) : startEditField('email'))}
-          accessibilityRole="button"
-          accessibilityState={hasMultipleEmails ? { expanded: emailPickerOpen } : undefined}
-          accessibilityHint={
-            hasMultipleEmails ? 'Opens a list to choose your primary email' : undefined
-          }
-          accessibilityLabel={
-            hasMultipleEmails
-              ? `Primary email, ${displayedEmail ?? 'none'}. Choose from ${emailPoints.length} emails`
-              : displayedEmail
-                ? 'Edit email'
-                : 'Add email'
-          }>
-          <Muted style={styles.contactLabel}>Email</Muted>
-          {editingField === 'email' ? (
+        {/* PRIMARY email row (the address `people.email` holds — the Mail action's
+            target). Editing in flight shows the input; a lone email keeps the plain
+            tap-to-edit row; with several emails the value stays inline-editable and
+            a caret opens the primary-email picker. */}
+        {editingField === 'email' ? (
+          <View style={[styles.contactRow, styles.contactDivider]}>
+            <Muted style={styles.contactLabel}>Email</Muted>
             <TextInput
               value={emailDraft}
               onChangeText={setEmailDraft}
@@ -753,9 +858,38 @@ export default function PersonDetail() {
               accessibilityLabel="Email"
               style={styles.contactInput}
             />
-          ) : (
-            // With several emails the value doubles as a dropdown trigger (caret
-            // affordance); a lone email keeps the plain right-aligned value.
+          </View>
+        ) : hasMultipleEmails ? (
+          <View style={[styles.contactRow, styles.contactDivider]}>
+            <Muted style={styles.contactLabel}>Email</Muted>
+            <View style={styles.emailValueWrap}>
+              <Pressable
+                onPress={() => startEditField('email')}
+                accessibilityRole="button"
+                accessibilityLabel="Edit email"
+                style={styles.emailValueEdit}>
+                <Body style={styles.contactValue} numberOfLines={1}>
+                  {displayedEmail}
+                </Body>
+              </Pressable>
+              <Pressable
+                onPress={() => setEmailPickerOpen(true)}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityState={{ expanded: emailPickerOpen }}
+                accessibilityHint="Opens a list to choose your primary email"
+                accessibilityLabel={`Primary email, ${displayedEmail ?? 'none'}. Choose from ${emailPoints.length} emails`}>
+                <Body style={styles.emailCaret}>⌄</Body>
+              </Pressable>
+            </View>
+          </View>
+        ) : (
+          <Pressable
+            style={[styles.contactRow, styles.contactDivider]}
+            onPress={() => startEditField('email')}
+            accessibilityRole="button"
+            accessibilityLabel={displayedEmail ? 'Edit email' : 'Add email'}>
+            <Muted style={styles.contactLabel}>Email</Muted>
             <View style={styles.emailValueWrap}>
               {displayedEmail ? (
                 <Body style={styles.contactValue} numberOfLines={1}>
@@ -764,14 +898,87 @@ export default function PersonDetail() {
               ) : (
                 <Body style={styles.contactPlaceholder}>Add email</Body>
               )}
-              {hasMultipleEmails ? (
-                <Body style={styles.emailCaret} accessibilityElementsHidden importantForAccessibility="no">
-                  ⌄
-                </Body>
-              ) : null}
             </View>
-          )}
-        </Pressable>
+          </Pressable>
+        )}
+        {/* EXTRA emails: every non-primary address the friend owns, each its own
+            inline-editable + removable row. Editing to blank removes it; the picker
+            above chooses which address is primary. Optimistic via `displayedExtras`. */}
+        {displayedExtras.map((email) =>
+          editingExtraKey === emailKey(email) ? (
+            <View key={emailKey(email)} style={[styles.contactRow, styles.contactDivider]}>
+              <Muted style={styles.contactLabel}>Email</Muted>
+              <TextInput
+                value={extraDraft}
+                onChangeText={setExtraDraft}
+                onBlur={() => saveExtra(email)}
+                onSubmitEditing={() => saveExtra(email)}
+                blurOnSubmit
+                autoFocus
+                keyboardType="email-address"
+                autoCapitalize="none"
+                placeholder="Email"
+                placeholderTextColor={c.faintest}
+                accessibilityLabel={`Edit email ${email}`}
+                style={styles.contactInput}
+              />
+            </View>
+          ) : (
+            <View key={emailKey(email)} style={[styles.contactRow, styles.contactDivider]}>
+              <Muted style={styles.contactLabel}>Email</Muted>
+              <View style={styles.emailValueWrap}>
+                <Pressable
+                  onPress={() => startEditExtra(email)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Edit email ${email}`}
+                  style={styles.emailValueEdit}>
+                  <Body style={styles.contactValue} numberOfLines={1}>
+                    {email}
+                  </Body>
+                </Pressable>
+                <Pressable
+                  onPress={() => removeExtraEmail(email)}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Remove email ${email}`}
+                  style={styles.emailRemove}>
+                  <Body style={styles.emailRemoveText}>×</Body>
+                </Pressable>
+              </View>
+            </View>
+          ),
+        )}
+        {/* Add ANOTHER email (only once a primary exists, so the new address is always
+            an extra). Reveals an inline input, mirroring the tag/note add affordances. */}
+        {displayedEmail ? (
+          addingEmail ? (
+            <View style={[styles.contactRow, styles.contactDivider]}>
+              <Muted style={styles.contactLabel}>Email</Muted>
+              <TextInput
+                value={addEmailDraft}
+                onChangeText={setAddEmailDraft}
+                onBlur={saveAddEmail}
+                onSubmitEditing={saveAddEmail}
+                blurOnSubmit
+                autoFocus
+                keyboardType="email-address"
+                autoCapitalize="none"
+                placeholder="Add another email"
+                placeholderTextColor={c.faintest}
+                accessibilityLabel="Add another email"
+                style={styles.contactInput}
+              />
+            </View>
+          ) : (
+            <Pressable
+              style={[styles.contactRow, styles.contactDivider]}
+              onPress={startAddEmail}
+              accessibilityRole="button"
+              accessibilityLabel="Add another email">
+              <Body style={styles.familyAddText}>＋ Add email</Body>
+            </Pressable>
+          )
+        ) : null}
         <Pressable
           style={[styles.contactRow, styles.contactDivider]}
           onPress={() => startEditField('mailing')}
@@ -1431,6 +1638,25 @@ const makeStyles = (c: Palette) =>
     fontSize: 15,
     lineHeight: 15,
     color: c.faint,
+  },
+  // The tappable value inside a multi-email row: shrinks so a long address
+  // truncates instead of shoving the caret / remove control off the row.
+  emailValueEdit: {
+    flexShrink: 1,
+  },
+  // The small "×" remove control on an extra-email row.
+  emailRemove: {
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  emailRemoveText: {
+    fontSize: 16,
+    lineHeight: 18,
+    color: c.faint,
+    fontWeight: '600',
   },
   contactPlaceholder: {
     flexShrink: 1,

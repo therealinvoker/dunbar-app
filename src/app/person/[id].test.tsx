@@ -92,6 +92,9 @@ jest.mock('expo-router', () => ({
 const mockSetCircle = jest.fn((_id: string, _circle: string) => Promise.resolve());
 const mockSetNote = jest.fn((_id: string, _note: string) => Promise.resolve());
 const mockSetPrimaryEmail = jest.fn((_id: string, _email: string) => Promise.resolve());
+const mockAddEmail = jest.fn((_id: string, _value: string) => Promise.resolve());
+const mockEditEmail = jest.fn((_id: string, _current: string, _next: string) => Promise.resolve());
+const mockRemoveEmail = jest.fn((_id: string, _value: string) => Promise.resolve());
 const mockSetPersonPhoto = jest.fn((_id: string, _photoUri: string | undefined) => Promise.resolve());
 // Deleting from the detail screen goes through the undo-capturing hide, so the
 // root-mounted toast can offer a real reversal after the screen navigates away.
@@ -105,6 +108,9 @@ jest.mock('@/data/repository', () => ({
   setCircle: (id: string, circle: string) => mockSetCircle(id, circle),
   setContactDetail: jest.fn(),
   setPrimaryEmail: (id: string, email: string) => mockSetPrimaryEmail(id, email),
+  addEmail: (id: string, value: string) => mockAddEmail(id, value),
+  editEmail: (id: string, current: string, next: string) => mockEditEmail(id, current, next),
+  removeEmail: (id: string, value: string) => mockRemoveEmail(id, value),
   setNote: (id: string, note: string) => mockSetNote(id, note),
   setPersonName: jest.fn(),
   setPersonPhoto: (id: string, photoUri: string | undefined) => mockSetPersonPhoto(id, photoUri),
@@ -2121,5 +2127,214 @@ describe('PersonDetail optimistic inline-edit display', () => {
     const draft = inputByLabel(tree, 'Name').props.value;
 
     expect(draft).toBe('Janet Smith');
+  });
+});
+
+// Multi-email editing: a friend can own several addresses (the primary on the
+// person row + extras in contact_points). The primary stays editable and its
+// picker chooses which is default; each EXTRA gets its own inline-editable +
+// removable row, and an "Add another email" affordance adds more. These assert
+// the add/edit/remove wiring (the repository writers have their own SQLite suite)
+// and the optimistic row display, plus the accessibility contract.
+describe('PersonDetail multi-email editing', () => {
+  const pressLabel = (tree: TestRenderer.ReactTestRenderer, label: string): ReactTestInstance | undefined =>
+    tree.root.findAll(
+      (n) => n.props.accessibilityLabel === label && typeof n.props.onPress === 'function',
+    )[0];
+
+  const inputByLabel = (tree: TestRenderer.ReactTestRenderer, label: string): ReactTestInstance =>
+    tree.root.findAll((n) => n.props.accessibilityLabel === label)[0];
+
+  beforeEach(() => {
+    mockAddEmail.mockClear();
+    mockEditEmail.mockClear();
+    mockRemoveEmail.mockClear();
+    mockContactPoints = [];
+    mockPersonValue = mockPerson;
+    jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    mockContactPoints = [];
+    mockPersonValue = mockPerson;
+  });
+
+  it('should NOT offer "Add another email" until the friend has a primary email', () => {
+    mockPersonValue = { ...mockPerson, email: undefined };
+    mockContactPoints = [];
+
+    const tree = render();
+
+    // With no email, the primary row is the "Add email" entry point; there is no
+    // "add ANOTHER email" affordance yet.
+    expect(pressLabel(tree, 'Add another email')).toBeUndefined();
+    expect(pressLabel(tree, 'Add email')).toBeDefined();
+  });
+
+  it('should add a second email via the "Add another email" inline input', () => {
+    mockPersonValue = { ...mockPerson, email: 'ryanh@loi.vc' };
+    mockContactPoints = [
+      makeContactPoint({ id: 'e1', kind: 'email', value: 'ryanh@loi.vc', isPrimary: true }),
+    ];
+
+    const tree = render();
+    act(() => {
+      pressLabel(tree, 'Add another email')!.props.onPress();
+    });
+    act(() => {
+      inputByLabel(tree, 'Add another email').props.onChangeText('ryan@personal.com');
+    });
+    act(() => {
+      inputByLabel(tree, 'Add another email').props.onSubmitEditing();
+    });
+
+    expect(mockAddEmail).toHaveBeenCalledWith('p1', 'ryan@personal.com');
+  });
+
+  it('should show the newly-added email as an editable row immediately (optimistic, before the store lands)', () => {
+    mockPersonValue = { ...mockPerson, email: 'ryanh@loi.vc' };
+    mockContactPoints = [
+      makeContactPoint({ id: 'e1', kind: 'email', value: 'ryanh@loi.vc', isPrimary: true }),
+    ];
+
+    const tree = render();
+    act(() => {
+      pressLabel(tree, 'Add another email')!.props.onPress();
+    });
+    act(() => {
+      inputByLabel(tree, 'Add another email').props.onChangeText('ryan@personal.com');
+    });
+    act(() => {
+      inputByLabel(tree, 'Add another email').props.onSubmitEditing();
+    });
+
+    // The store's contact points are unchanged (no round-trip yet) but the new
+    // address already renders as its own editable row.
+    const row = pressLabel(tree, 'Edit email ryan@personal.com');
+
+    expect(row).toBeDefined();
+  });
+
+  it('should ignore a blank submission from the add-email input', () => {
+    mockPersonValue = { ...mockPerson, email: 'ryanh@loi.vc' };
+    mockContactPoints = [
+      makeContactPoint({ id: 'e1', kind: 'email', value: 'ryanh@loi.vc', isPrimary: true }),
+    ];
+
+    const tree = render();
+    act(() => {
+      pressLabel(tree, 'Add another email')!.props.onPress();
+    });
+    act(() => {
+      inputByLabel(tree, 'Add another email').props.onChangeText('   ');
+    });
+    act(() => {
+      inputByLabel(tree, 'Add another email').props.onSubmitEditing();
+    });
+
+    expect(mockAddEmail).not.toHaveBeenCalled();
+  });
+
+  it('should edit an EXTRA email in place when the friend already has 2+', () => {
+    mockPersonValue = { ...mockPerson, email: 'ryanh@loi.vc' };
+    mockContactPoints = [
+      makeContactPoint({ id: 'e1', kind: 'email', value: 'ryanh@loi.vc', isPrimary: true }),
+      makeContactPoint({ id: 'e2', kind: 'email', value: 'ryan@personal.com', isPrimary: false }),
+    ];
+
+    const tree = render();
+    act(() => {
+      pressLabel(tree, 'Edit email ryan@personal.com')!.props.onPress();
+    });
+    act(() => {
+      inputByLabel(tree, 'Edit email ryan@personal.com').props.onChangeText('ryan@newmail.com');
+    });
+    act(() => {
+      inputByLabel(tree, 'Edit email ryan@personal.com').props.onSubmitEditing();
+    });
+
+    expect(mockEditEmail).toHaveBeenCalledWith('p1', 'ryan@personal.com', 'ryan@newmail.com');
+  });
+
+  it('should keep the PRIMARY email inline-editable even when the friend has 2+ emails', () => {
+    mockPersonValue = { ...mockPerson, email: 'ryanh@loi.vc' };
+    mockContactPoints = [
+      makeContactPoint({ id: 'e1', kind: 'email', value: 'ryanh@loi.vc', isPrimary: true }),
+      makeContactPoint({ id: 'e2', kind: 'email', value: 'ryan@personal.com', isPrimary: false }),
+    ];
+
+    const tree = render();
+
+    // The primary row exposes BOTH an inline "Edit email" affordance and the
+    // "Primary email, …" picker trigger (previously it only opened the picker).
+    const editPrimary = pressLabel(tree, 'Edit email');
+    const choosePrimary = tree.root.findAll(
+      (n) =>
+        typeof n.props.accessibilityLabel === 'string' &&
+        n.props.accessibilityLabel.startsWith('Primary email,') &&
+        typeof n.props.onPress === 'function',
+    )[0];
+
+    expect(editPrimary).toBeDefined();
+    expect(choosePrimary).toBeDefined();
+  });
+
+  it('should remove an EXTRA email when its remove control is pressed', () => {
+    mockPersonValue = { ...mockPerson, email: 'ryanh@loi.vc' };
+    mockContactPoints = [
+      makeContactPoint({ id: 'e1', kind: 'email', value: 'ryanh@loi.vc', isPrimary: true }),
+      makeContactPoint({ id: 'e2', kind: 'email', value: 'ryan@personal.com', isPrimary: false }),
+    ];
+
+    const tree = render();
+    act(() => {
+      pressLabel(tree, 'Remove email ryan@personal.com')!.props.onPress();
+    });
+
+    expect(mockRemoveEmail).toHaveBeenCalledWith('p1', 'ryan@personal.com');
+  });
+
+  it('should drop the removed email row immediately (optimistic, before the store lands)', () => {
+    mockPersonValue = { ...mockPerson, email: 'ryanh@loi.vc' };
+    mockContactPoints = [
+      makeContactPoint({ id: 'e1', kind: 'email', value: 'ryanh@loi.vc', isPrimary: true }),
+      makeContactPoint({ id: 'e2', kind: 'email', value: 'ryan@personal.com', isPrimary: false }),
+    ];
+
+    const tree = render();
+
+    const before = pressLabel(tree, 'Edit email ryan@personal.com');
+
+    act(() => {
+      pressLabel(tree, 'Remove email ryan@personal.com')!.props.onPress();
+    });
+
+    const after = pressLabel(tree, 'Edit email ryan@personal.com');
+
+    expect(before).toBeDefined();
+    expect(after).toBeUndefined();
+  });
+
+  // A11y: this repo has no jest-axe (react-test-renderer produces no DOM), so the
+  // accessibility contract is asserted structurally — every interactive email
+  // control exposes a button role + a descriptive label.
+  it('should expose accessible labels + roles on every email control', () => {
+    mockPersonValue = { ...mockPerson, email: 'ryanh@loi.vc' };
+    mockContactPoints = [
+      makeContactPoint({ id: 'e1', kind: 'email', value: 'ryanh@loi.vc', isPrimary: true }),
+      makeContactPoint({ id: 'e2', kind: 'email', value: 'ryan@personal.com', isPrimary: false }),
+    ];
+
+    const tree = render();
+
+    const editExtra = pressLabel(tree, 'Edit email ryan@personal.com');
+    const removeExtra = pressLabel(tree, 'Remove email ryan@personal.com');
+    const addAnother = pressLabel(tree, 'Add another email');
+
+    expect(editExtra?.props.accessibilityRole).toBe('button');
+    expect(removeExtra?.props.accessibilityRole).toBe('button');
+    expect(removeExtra?.props.accessibilityLabel).toBe('Remove email ryan@personal.com');
+    expect(addAnother?.props.accessibilityRole).toBe('button');
   });
 });
