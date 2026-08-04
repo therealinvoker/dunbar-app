@@ -4,6 +4,16 @@ import {
   reverseGeocodeLocality,
 } from './reverse-geocode';
 
+// The desktop-shell check gates the main-process bridge; drive it per test. Default OFF so the
+// existing browser-`fetch` cases exercise the direct path (native / standalone web behaviour).
+let mockIsDesktop = false;
+jest.mock('@/lib/desktop-shell', () => ({
+  isDesktopShell: () => mockIsDesktop,
+}));
+
+type ReverseGeoWindow = { __dunbarReverseGeocode?: unknown };
+const w = globalThis as unknown as ReverseGeoWindow;
+
 /**
  * A live-shaped OpenStreetMap Nominatim `reverse` (jsonv2, addressdetails=1)
  * payload for downtown Vancouver (49.2853,-123.1125). The coordinate sits inside
@@ -146,6 +156,8 @@ describe('reverseGeocodeLocality', () => {
   const realFetch = globalThis.fetch;
 
   beforeEach(() => {
+    mockIsDesktop = false;
+    delete w.__dunbarReverseGeocode;
     __clearReverseGeocodeCache();
   });
 
@@ -220,5 +232,81 @@ describe('reverseGeocodeLocality', () => {
 
     expect(place).toEqual({ city: null, region: null, candidates: [] });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('reverseGeocodeLocality ▸ desktop bridge', () => {
+  const realFetch = globalThis.fetch;
+
+  beforeEach(() => {
+    mockIsDesktop = true;
+    delete w.__dunbarReverseGeocode;
+    __clearReverseGeocodeCache();
+  });
+
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+    jest.restoreAllMocks();
+  });
+
+  it('should prefer the desktop bridge and NOT touch fetch when the bridge is installed', async () => {
+    const bridge = jest.fn().mockResolvedValue(downtownVancouverPayload);
+    w.__dunbarReverseGeocode = bridge;
+    const fetchSpy = jest.fn();
+    globalThis.fetch = fetchSpy;
+
+    const place = await reverseGeocodeLocality({ lat: 49.2853, lng: -123.1125 });
+
+    expect(place.city).toBe('Vancouver');
+    expect(bridge).toHaveBeenCalledWith({ lat: 49.2853, lng: -123.1125 });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('should cache a resolved bridge payload so a second lookup does not call the bridge again', async () => {
+    const bridge = jest.fn().mockResolvedValue(downtownVancouverPayload);
+    w.__dunbarReverseGeocode = bridge;
+    globalThis.fetch = jest.fn();
+
+    const first = await reverseGeocodeLocality({ lat: 49.2853, lng: -123.1125 });
+    const second = await reverseGeocodeLocality({ lat: 49.2853, lng: -123.1125 });
+
+    expect(first.city).toBe('Vancouver');
+    expect(second.city).toBe('Vancouver');
+    expect(bridge).toHaveBeenCalledTimes(1);
+  });
+
+  it('should NOT cache a null bridge result, so a later lookup retries the bridge', async () => {
+    const bridge = jest
+      .fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ address: { town: 'Squamish', state: 'British Columbia' } });
+    w.__dunbarReverseGeocode = bridge;
+    globalThis.fetch = jest.fn();
+
+    const firstMiss = await reverseGeocodeLocality({ lat: 49.7, lng: -123.15 });
+    const retry = await reverseGeocodeLocality({ lat: 49.7, lng: -123.15 });
+
+    expect(firstMiss.city).toBeNull();
+    expect(retry.city).toBe('Squamish');
+    expect(bridge).toHaveBeenCalledTimes(2);
+  });
+
+  it('should resolve the EMPTY result (never throw) when the bridge rejects', async () => {
+    w.__dunbarReverseGeocode = jest.fn().mockRejectedValue(new Error('boom'));
+    globalThis.fetch = jest.fn();
+
+    const place = await reverseGeocodeLocality({ lat: 50.1, lng: -123.0 });
+
+    expect(place).toEqual({ city: null, region: null, candidates: [] });
+  });
+
+  it('should fall back to direct fetch on the desktop shell when the bridge is not installed', async () => {
+    const fetchMock = jest.fn().mockResolvedValue(okResponse(downtownVancouverPayload));
+    globalThis.fetch = fetchMock;
+
+    const place = await reverseGeocodeLocality({ lat: 49.2853, lng: -123.1125 });
+
+    expect(place.city).toBe('Vancouver');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

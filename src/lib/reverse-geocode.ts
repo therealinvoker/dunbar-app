@@ -19,11 +19,20 @@
  *     `centerCity=none`). Rather than invent a keyed dependency, we reuse the
  *     app's EXISTING no-key geocoder: OpenStreetMap's Nominatim, already used for
  *     the Where place search (see `forward-geocode.ts`). Its `reverse` endpoint is
- *     free, no-key, CORS-enabled, and returns a full structured `address` object
- *     with the whole place hierarchy (suburb → city/town → county → state), which
- *     is what lets us climb a neighborhood up to its enclosing municipality.
+ *     free, no-key, and returns a full structured `address` object with the whole
+ *     place hierarchy (suburb → city/town → county → state), which is what lets us
+ *     climb a neighborhood up to its enclosing municipality.
  *   - Only a single coordinate is sent; no account, key, or PII — consistent with
  *     the map's existing posture (viewport coords already go to CARTO for tiles).
+ *
+ * DESKTOP CORS: Nominatim's `/reverse` sends NO `Access-Control-Allow-Origin`
+ * header, so a direct browser `fetch` is BLOCKED by CORS on the desktop web build
+ * (the Electron renderer is a web origin) — every lookup fails and the rail can't
+ * resolve a city. Native (React Native) has no CORS, so the direct path is fine
+ * there. On the desktop shell we therefore route the request through the Electron
+ * MAIN process (Node `https`, not subject to browser CORS, with a compliant
+ * User-Agent + system CA set), mirroring `forward-geocode.ts` and the relay-fetch
+ * bridge; the bridge returns the raw payload and we run the SAME parser on it.
  *
  * NEIGHBORHOOD → CITY CLIMB: Nominatim's `address` separates sub-city localities
  * (`suburb`, `neighbourhood`, `quarter`, `city_district`) from the municipality
@@ -49,8 +58,14 @@
  */
 
 import { isDebugLoggingEnabled } from '@/lib/debug-flag';
+import { isDesktopShell } from '@/lib/desktop-shell';
 
-/** OpenStreetMap Nominatim's no-key, CORS-enabled reverse geocoder. */
+/**
+ * OpenStreetMap Nominatim's no-key reverse geocoder. Note: `/reverse` does NOT send an
+ * `Access-Control-Allow-Origin` header, so a direct browser `fetch` is blocked by CORS on the DESKTOP
+ * web build (a web origin). Native (React Native) has no CORS, so the direct path works there; on the
+ * desktop shell we route through the main-process bridge instead (see {@link desktopReverseGeocodeBridge}).
+ */
 const ENDPOINT = 'https://nominatim.openstreetmap.org/reverse';
 
 /**
@@ -246,13 +261,85 @@ function scheduleRequest<T>(task: () => Promise<T>): Promise<T> {
 }
 
 /**
+ * The desktop shell's main-process reverse-geocode bridge (installed by
+ * dunbar-desktop/preload-app.js). It runs the Nominatim `/reverse` request in the Electron main
+ * process — which is NOT subject to browser CORS — and returns the RAW Nominatim payload (or null on
+ * any failure), so we run the SAME {@link parseReverseGeocode} on it as the browser path.
+ */
+type ReverseGeocodeBridge = (coord: { lat: number; lng: number }) => Promise<unknown>;
+
+/**
+ * The desktop bridge when running inside the Electron shell (and it's actually installed), or
+ * undefined off-desktop / in a plain browser / on native — where we fall back to the direct browser
+ * `fetch` path below (which is CORS-free on native and works in a standalone browser).
+ */
+function desktopReverseGeocodeBridge(): ReverseGeocodeBridge | undefined {
+  if (!isDesktopShell() || typeof window === 'undefined') return undefined;
+  const fn = (window as unknown as { __dunbarReverseGeocode?: ReverseGeocodeBridge })
+    .__dunbarReverseGeocode;
+  return typeof fn === 'function' ? fn : undefined;
+}
+
+/** DUNBAR_DEBUG-gated trace of the RAW address components + resolved city, so the failing layer shows in logs. */
+function logReverseGeocode(
+  coord: { lat: number; lng: number },
+  json: unknown,
+  parsed: ReverseGeocode,
+  via: 'fetch' | 'bridge',
+): void {
+  if (!isDebugLoggingEnabled()) return;
+  const raw = json && typeof json === 'object' ? (json as Record<string, unknown>) : {};
+  console.log(
+    `[reverse-geocode] (${via}) ${coord.lat.toFixed(4)},${coord.lng.toFixed(4)} addresstype=${
+      typeof raw.addresstype === 'string' ? raw.addresstype : 'none'
+    } address=${JSON.stringify(raw.address ?? raw.error ?? null)} → city=${
+      parsed.city ?? 'none'
+    } region=${parsed.region ?? 'none'}`,
+  );
+}
+
+/**
  * Perform ONE reverse-geocode request. Returns the parsed place and whether it is
  * authoritative (cacheable): a valid response (even one with no place) is cached;
  * a transient failure (non-200 / offline / bad JSON) is not, so a later focus
- * retries. Never throws. Emits a DUNBAR_DEBUG-gated log of the RAW address
- * components + resolved city so the failing layer is visible in the desktop logs.
+ * retries. Never throws.
+ *
+ * On the DESKTOP shell it prefers the main-process bridge (Node `https`, not subject to browser CORS
+ * — see dunbar-desktop/lib/reverseGeocode.js), which is REQUIRED because Nominatim's `/reverse` sends
+ * no `Access-Control-Allow-Origin` header so the webview's own `fetch` is blocked. Everywhere else
+ * (native / standalone web) it uses the direct browser `fetch`.
  */
 async function fetchReverseGeocode(coord: {
+  lat: number;
+  lng: number;
+}): Promise<{ value: ReverseGeocode; cacheable: boolean }> {
+  const bridge = desktopReverseGeocodeBridge();
+  return bridge ? fetchReverseGeocodeViaBridge(bridge, coord) : fetchReverseGeocodeViaFetch(coord);
+}
+
+/**
+ * Desktop path: resolve via the main-process bridge, which returns the raw Nominatim payload (or null
+ * on any transport/non-200/bad-JSON failure). A payload is authoritative and cached (even one with no
+ * place); a null is transient and NOT cached so a later focus retries. Never throws.
+ */
+async function fetchReverseGeocodeViaBridge(
+  bridge: ReverseGeocodeBridge,
+  coord: { lat: number; lng: number },
+): Promise<{ value: ReverseGeocode; cacheable: boolean }> {
+  try {
+    const json = await bridge({ lat: coord.lat, lng: coord.lng });
+    if (json == null) return { value: EMPTY_REVERSE_GEOCODE, cacheable: false };
+    const parsed = parseReverseGeocode(json);
+    logReverseGeocode(coord, json, parsed, 'bridge');
+    return { value: parsed, cacheable: true };
+  } catch {
+    // The bridge is defensive and shouldn't reject, but never let it throw here — treat as transient.
+    return { value: EMPTY_REVERSE_GEOCODE, cacheable: false };
+  }
+}
+
+/** Browser/native path: `fetch` Nominatim `/reverse` directly. CORS-free on native; works in a standalone browser. Never throws. */
+async function fetchReverseGeocodeViaFetch(coord: {
   lat: number;
   lng: number;
 }): Promise<{ value: ReverseGeocode; cacheable: boolean }> {
@@ -264,23 +351,14 @@ async function fetchReverseGeocode(coord: {
     if (!response.ok) {
       if (isDebugLoggingEnabled()) {
         console.log(
-          `[reverse-geocode] ${coord.lat.toFixed(4)},${coord.lng.toFixed(4)} → HTTP ${response.status} (transient, not cached)`,
+          `[reverse-geocode] (fetch) ${coord.lat.toFixed(4)},${coord.lng.toFixed(4)} → HTTP ${response.status} (transient, not cached)`,
         );
       }
       return { value: EMPTY_REVERSE_GEOCODE, cacheable: false };
     }
     const json: unknown = await response.json();
     const parsed = parseReverseGeocode(json);
-    if (isDebugLoggingEnabled()) {
-      const raw = json && typeof json === 'object' ? (json as Record<string, unknown>) : {};
-      console.log(
-        `[reverse-geocode] ${coord.lat.toFixed(4)},${coord.lng.toFixed(4)} addresstype=${
-          typeof raw.addresstype === 'string' ? raw.addresstype : 'none'
-        } address=${JSON.stringify(raw.address ?? raw.error ?? null)} → city=${
-          parsed.city ?? 'none'
-        } region=${parsed.region ?? 'none'}`,
-      );
-    }
+    logReverseGeocode(coord, json, parsed, 'fetch');
     // A valid response (even one with no place) is authoritative — cache it.
     return { value: parsed, cacheable: true };
   } catch {
