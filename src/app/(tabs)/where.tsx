@@ -230,13 +230,19 @@ export default function Where() {
   //
   // Seeded SYNCHRONOUSLY from the persisted per-device preference so entering the
   // Where screen restores the user's last EXPLICIT choice with no flash of the
-  // wrong state. Defaults to EXPANDED (`false`) when unset, preserving prior
-  // behavior. The write side is deliberately narrow: only the explicit chevron
-  // toggle persists (see `toggleCardCollapsed`) — the transient
-  // auto-collapse-on-pan/zoom must NOT overwrite the remembered preference.
-  const [cardCollapsed, setCardCollapsed] = useState(
-    () => getSettingSync(CARD_COLLAPSED_SETTING_KEY) === '1',
-  );
+  // wrong state. A saved preference always wins on BOTH platforms. When there is
+  // NO saved preference, the first-run default is platform-specific: MINIMIZED on
+  // mobile (native) and EXPANDED on desktop/web (Electron). The write side is
+  // deliberately narrow: only the explicit chevron toggle persists (see
+  // `toggleCardCollapsed`) — the transient auto-collapse-on-pan/zoom must NOT
+  // overwrite the remembered preference.
+  const [cardCollapsed, setCardCollapsed] = useState(() => {
+    const saved = getSettingSync(CARD_COLLAPSED_SETTING_KEY);
+    if (saved === '1') return true; // user explicitly minimized
+    if (saved === '0') return false; // user explicitly expanded
+    // First-run default: minimized on mobile, expanded on desktop/web.
+    return Platform.OS !== 'web';
+  });
   // The user's EXPLICIT open/minimize of the digest — the ONLY path that persists
   // the choice. We remember exactly what the user chose so it survives an app
   // restart. (Auto-collapse on map pan/zoom is intentionally excluded, see

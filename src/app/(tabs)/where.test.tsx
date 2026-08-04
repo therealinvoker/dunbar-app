@@ -1,5 +1,5 @@
 /// <reference types="jest" />
-import { StyleSheet, TextInput } from 'react-native';
+import { Platform, StyleSheet, TextInput } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act } from 'react-test-renderer';
 
@@ -213,10 +213,17 @@ const mockGetSettingSync = getSettingSync as jest.Mock;
 const mockSetSetting = setSetting as jest.Mock;
 const CARD_COLLAPSED_SETTING_KEY = 'where_event_digest_collapsed';
 
-// Every suite assumes the default (unset → expanded) persisted state and a clean
-// write spy; individual persistence tests override the read return as needed.
+// Jest runs as mobile (`Platform.OS === 'ios'`), where the first-run digest
+// default is now COLLAPSED. Most suites intend to start from an EXPANDED card, so
+// the shared setup returns an explicit saved '0' FOR THE DIGEST KEY ONLY — a saved
+// preference wins on every platform, so this keeps those suites expanded without
+// per-test edits. Every OTHER key still returns undefined (the slider-hint and
+// other reads depend on that). The first-run platform split (unset → collapsed on
+// mobile, expanded on desktop/web) is covered by dedicated tests below.
 beforeEach(() => {
-  mockGetSettingSync.mockReturnValue(undefined);
+  mockGetSettingSync.mockImplementation((key) =>
+    key === CARD_COLLAPSED_SETTING_KEY ? '0' : undefined,
+  );
   mockSetSetting.mockClear();
 });
 
@@ -656,17 +663,41 @@ describe('Where ▸ event card collapse preference persists across sessions', ()
     expect(text).not.toContain('Rick Alder');
   });
 
-  it('should restore the card EXPANDED (open) on mount when the setting is unset', () => {
+  it('should default the card MINIMIZED on mobile when the setting is unset', () => {
+    // Jest runs as mobile (`Platform.OS === 'ios'`), where an unset preference now
+    // defaults to COLLAPSED — no saved '0'/'1' to honor.
     mockGetSettingSync.mockReturnValue(undefined);
     meetupWithDetails();
 
     const tree = render();
-    const showsCollapse = hasLabel(tree, 'Collapse event details');
+    const showsExpand = hasLabel(tree, 'Expand event details');
     const text = textContent(tree);
 
-    expect(showsCollapse).toBe(true);
-    expect(text).toContain("8999B Trudy's Landing");
-    expect(text).toContain('Rick Alder');
+    expect(showsExpand).toBe(true);
+    expect(text).not.toContain("8999B Trudy's Landing");
+    expect(text).not.toContain('Rick Alder');
+  });
+
+  it('should default the card EXPANDED on desktop/web when the setting is unset', () => {
+    // Desktop = the web build (Electron). With no saved preference, the first-run
+    // default is EXPANDED. Force `Platform.OS` to 'web' just for this render, then
+    // restore it so the rest of the (mobile) suite is unaffected.
+    mockGetSettingSync.mockReturnValue(undefined);
+    meetupWithDetails();
+    const originalOS = Platform.OS;
+    Platform.OS = 'web';
+
+    try {
+      const tree = render();
+      const showsCollapse = hasLabel(tree, 'Collapse event details');
+      const text = textContent(tree);
+
+      expect(showsCollapse).toBe(true);
+      expect(text).toContain("8999B Trudy's Landing");
+      expect(text).toContain('Rick Alder');
+    } finally {
+      Platform.OS = originalOS;
+    }
   });
 
   it('should restore the card EXPANDED (open) on mount when the setting is "0"', () => {
