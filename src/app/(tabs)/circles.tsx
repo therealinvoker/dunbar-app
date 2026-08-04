@@ -871,19 +871,29 @@ export default function Circles() {
       // CASE B — dropping onto a SHARED circle is an ADD/overlay, NOT a move: the
       // friend keeps their existing personal circle and merely gains a
       // contribution to the target pool (mirrors the profile "Shared circles"
-      // toggle). So when the destination ring is shared we DELIBERATELY skip the
-      // personal-circle write (`setCircleQuiet`) and the pending-move strip, and
-      // only run the auto-share contribute. The contribute persists the row and
-      // bumps the store version (inside saveSharedContribution), so the board, the
-      // "Shared with …" indicator and the pooled view all re-render on their own;
-      // because the card correctly snaps back to its personal ring, we ALSO raise a
-      // confirmation toast so the add doesn't read as a no-op. (`sharedByCircle` is
-      // empty on native, so this branch is web/desktop-only in practice; a normal
-      // move onto a NON-shared ring keeps every bit of the behavior below.)
+      // toggle). So on the destination-ring-is-shared path we DELIBERATELY skip
+      // the personal-circle write (`setCircleQuiet`) and the pending-move strip,
+      // and only run the auto-share contribute. The contribute persists the row
+      // and bumps the store version (inside saveSharedContribution), so the board,
+      // the "Shared with …" indicator and the pooled view all re-render on their
+      // own; because the card correctly snaps back to its personal ring, we ALSO
+      // raise a confirmation toast so the add doesn't read as a no-op.
+      //
+      // This overlay ADD is WEB/DESKTOP ONLY. The desktop board renders each
+      // shared circle's pooled contributions as their own cards, so an
+      // overlay-only add is visible there. On NATIVE there is no pooled-card
+      // surface — the circles pager renders a ring's PERSONAL members
+      // (`byCircle[key]`) and nothing else — so an overlay-only add would land the
+      // friend in the pool but show them NOWHERE in that circle (this is the
+      // reported "I swipe added friends to a shared circle and they are not there
+      // now"). On native we therefore fall through to a REAL move: the friend is
+      // written into the ring (so they're visible) AND the normal-path auto-share
+      // below still contributes them to the pool. A normal move onto a NON-shared
+      // ring keeps every bit of the behavior below on both platforms.
       const map = sharedByCircleRef.current;
       const toShared = map[target]?.sharedCircleId;
       const fromShared = map[from]?.sharedCircleId;
-      if (toShared && toShared !== fromShared) {
+      if (Platform.OS === 'web' && toShared && toShared !== fromShared) {
         const label = circleMapRef.current[target]?.label ?? target;
         return applyDragShareActions({ contribute: toShared }, id).then((res) => {
           if (res.contributed) showSuccessToast(`Added ${name} to ${label}`);

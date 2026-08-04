@@ -81,6 +81,14 @@ jest.mock('@/hooks/use-shared-circle-indicators', () => ({
   useSharedCircleIndicators: () => mockSharedByCircle,
 }));
 
+// Group-circle columns are a desktop-only surface backed by repository reads that
+// aren't in this file's `@/data/repository` mock. Stub the hook to an inert empty
+// result so a test that flips `Platform.OS` to 'web' (exercising the web overlay
+// branch of `onMoveCommit`) doesn't trip the real hook's repository calls.
+jest.mock('@/hooks/use-group-circles', () => ({
+  useGroupCircles: () => [],
+}));
+
 // The shared-circles roster + device identity are pulled in transitively (e.g.
 // by the drag auto-share helper). Neither is exercised here, so stub them to
 // inert resolutions that keep import + any incidental call off the (absent) db /
@@ -765,13 +773,22 @@ describe('Circles swipe-to-move excludes the intake circle', () => {
   });
 });
 
-// Case B: a card's `onMove` is wired to the screen's `onMoveCommit`. Dropping
-// onto a SHARED ring must be an ADD/overlay — contribute to the pool WITHOUT
-// rewriting the person's personal `circle` — while a drop onto a normal ring
-// keeps the existing repository move. Driving `onMove` directly exercises that
-// branch (the same handler the desktop board and native swipe commit through).
-describe('Case B — dropping a friend onto a shared circle is an ADD, not a move', () => {
+// Case B: a card's `onMove` is wired to the screen's `onMoveCommit`. On
+// WEB/DESKTOP dropping onto a SHARED ring is an ADD/overlay — contribute to the
+// pool WITHOUT rewriting the person's personal `circle` — because the desktop
+// board renders pooled contributions as their own cards, so the overlay is
+// visible. On NATIVE there is no pooled-card surface (the pager shows a ring's
+// PERSONAL members only), so the same drop MUST be a real move (write the ring)
+// AND still contribute — otherwise the friend lands in the pool but shows up
+// nowhere in that circle (the reported "I swipe added friends to a shared circle
+// and they are not there now"). Driving `onMove` directly exercises the same
+// handler the desktop board and native swipe both commit through; `onMoveCommit`
+// reads `Platform.OS` at call time, so flipping it just before the call selects
+// the branch without re-rendering the (native) tree.
+describe('Case B — dropping a friend onto a shared circle', () => {
+  const originalOS = Platform.OS;
   afterEach(() => {
+    Platform.OS = originalOS;
     mockPeople = [];
     mockSettings = {};
     mockSharedByCircle = {};
@@ -780,8 +797,60 @@ describe('Case B — dropping a friend onto a shared circle is an ADD, not a mov
     mockShowSuccessToast.mockClear();
   });
 
-  it('should NOT rewrite the personal circle when the drop TARGET is a shared circle', async () => {
+  it('should NOT rewrite the personal circle on WEB when the drop TARGET is a shared circle (overlay add)', async () => {
     // Alan lives in his personal `inner` ring; `close` is a shared circle.
+    mockPeople = [makePerson('p2', 'Alan Turing', 'inner')];
+    mockSharedByCircle = { close: { sharedCircleId: 'sc-1', withNames: [] } };
+
+    const tree = render();
+    const inner = cardFor(tree, 'inner');
+
+    Platform.OS = 'web';
+    await act(async () => {
+      await inner!.props.onMove('p2', 'inner', 'Alan Turing', 'close', 0);
+    });
+
+    const setCircleMock = setCircleQuiet as jest.Mock;
+
+    // The web overlay add contributes to the pool but MUST NOT issue a
+    // personal-circle write — Alan stays in `inner` and merely gains a
+    // shared-circle link (the pooled card renders it on the desktop board).
+    expect(setCircleMock).not.toHaveBeenCalled();
+
+    // Tear down so the drop's transient timers (settle window / pending-move
+    // dismissal) are cleared by their effect cleanups and can't fire into a later test.
+    act(() => tree.unmount());
+  });
+
+  it('should contribute to the shared pool and confirm with a toast on WEB (immediate feedback)', async () => {
+    mockPeople = [makePerson('p2', 'Alan Turing', 'inner')];
+    mockSharedByCircle = { close: { sharedCircleId: 'sc-1', withNames: [] } };
+
+    const tree = render();
+    const inner = cardFor(tree, 'inner');
+
+    Platform.OS = 'web';
+    await act(async () => {
+      await inner!.props.onMove('p2', 'inner', 'Alan Turing', 'close', 0);
+    });
+
+    // (a) the drop runs the shared contribute for the target pool …
+    expect(mockApplyDragShareActions).toHaveBeenCalledWith({ contribute: 'sc-1' }, 'p2');
+    // … and (b) the successful add surfaces a confirmation toast (the write itself
+    // bumps the store version — see contributions.test.ts — so the board, the
+    // shared indicator and the pooled view re-render without a manual refresh).
+    const [message] = mockShowSuccessToast.mock.calls[0] as [string];
+    expect(message).toMatch(/Added Alan Turing to /);
+
+    act(() => tree.unmount());
+  });
+
+  it('should MOVE the friend into the ring AND contribute on NATIVE when the TARGET is a shared circle', async () => {
+    // Alan lives in `inner`; `close` is a shared circle. On native the pager has
+    // no pooled-card surface, so a swipe into the shared ring must actually FILE
+    // him there (visible) and also contribute him to the pool — the fix for the
+    // "swiped into a shared circle but they're not there" data-loss report.
+    Platform.OS = 'ios';
     mockPeople = [makePerson('p2', 'Alan Turing', 'inner')];
     mockSharedByCircle = { close: { sharedCircleId: 'sc-1', withNames: [] } };
 
@@ -794,33 +863,10 @@ describe('Case B — dropping a friend onto a shared circle is an ADD, not a mov
 
     const setCircleMock = setCircleQuiet as jest.Mock;
 
-    // The shared drop contributes to the pool but MUST NOT issue a personal-circle
-    // write — Alan stays in `inner` and merely gains a shared-circle link.
-    expect(setCircleMock).not.toHaveBeenCalled();
-
-    // Tear down so the drop's transient timers (settle window / pending-move
-    // dismissal) are cleared by their effect cleanups and can't fire into a later test.
-    act(() => tree.unmount());
-  });
-
-  it('should contribute to the shared pool and confirm with a toast (immediate feedback)', async () => {
-    mockPeople = [makePerson('p2', 'Alan Turing', 'inner')];
-    mockSharedByCircle = { close: { sharedCircleId: 'sc-1', withNames: [] } };
-
-    const tree = render();
-    const inner = cardFor(tree, 'inner');
-
-    await act(async () => {
-      await inner!.props.onMove('p2', 'inner', 'Alan Turing', 'close', 0);
-    });
-
-    // (a) the drop runs the shared contribute for the target pool …
+    // (a) the personal circle IS rewritten so Alan appears in `close` …
+    expect(setCircleMock).toHaveBeenCalledWith('p2', 'close');
+    // … and (b) the normal-path auto-share still contributes him to the pool.
     expect(mockApplyDragShareActions).toHaveBeenCalledWith({ contribute: 'sc-1' }, 'p2');
-    // … and (b) the successful add surfaces a confirmation toast (the write itself
-    // bumps the store version — see contributions.test.ts — so the board, the
-    // shared indicator and the pooled view re-render without a manual refresh).
-    const [message] = mockShowSuccessToast.mock.calls[0] as [string];
-    expect(message).toMatch(/Added Alan Turing to /);
 
     act(() => tree.unmount());
   });
