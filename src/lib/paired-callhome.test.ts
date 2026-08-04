@@ -35,6 +35,12 @@ jest.mock('@/data/store', () => ({ bumpVersion: jest.fn() }));
 // Mock the shared toast store so the DEFAULT honest-status notifier can be asserted without a real
 // subscriber. Only the default-path tests (which don't inject `onUnreachable`) exercise this.
 jest.mock('@/hooks/use-success-toast', () => ({ showInfoPill: jest.fn() }));
+// Stub the native wake-lock so importing paired-callhome never drags expo-keep-awake's native module
+// into the Node test. Tests inject their own keepAwake/releaseWake spies, so these defaults are inert.
+jest.mock('expo-keep-awake', () => ({
+  activateKeepAwakeAsync: jest.fn().mockResolvedValue(undefined),
+  deactivateKeepAwake: jest.fn(),
+}));
 // Stub the transport so importing paired-callhome doesn't load the native server; the tests inject
 // their own deps, so these defaults are never actually invoked. `jest.mock` is hoisted above the
 // imports above by babel-jest, so `paired-callhome` still loads through this stub.
@@ -102,6 +108,11 @@ function makeDeps(overrides: Partial<Parameters<typeof runPairedCallHome>[0]> = 
     // Inject the honest-status notifier so tests assert it fires WITHOUT touching the shared toast store.
     onUnreachable: jest.fn(),
     yield: jest.fn().mockResolvedValue(undefined),
+    // Inject the converge wake-lock + "keep open" cue seams so tests assert the anti-suspend behavior
+    // without touching expo-keep-awake or the shared toast store.
+    keepAwake: jest.fn(),
+    releaseWake: jest.fn(),
+    onConvergeServing: jest.fn(),
     ...overrides,
   } as Parameters<typeof runPairedCallHome>[0] & {
     computeSync: jest.Mock;
@@ -113,6 +124,9 @@ function makeDeps(overrides: Partial<Parameters<typeof runPairedCallHome>[0]> = 
     onSyncEnd: jest.Mock;
     onUnreachable: jest.Mock;
     yield: jest.Mock;
+    keepAwake: jest.Mock;
+    releaseWake: jest.Mock;
+    onConvergeServing: jest.Mock;
   };
 }
 
@@ -509,5 +523,91 @@ describe('runPairedCallHome', () => {
     // The commit (the heavy synchronous SQLite apply) is preceded by a thread yield.
     expect(deps.yield.mock.invocationCallOrder.length).toBeGreaterThanOrEqual(2);
     expect(lastYieldOrder).toBeLessThan(commitOrder);
+  });
+});
+
+describe('runPairedCallHome — converge return-leg keep-alive (anti-suspend)', () => {
+  const withDelta = () => {
+    const local = { ...emptySnapshot(), people: [person('p1')] };
+    const merged = { ...emptySnapshot(), people: [person('p1'), person('p2')] };
+    return {
+      local,
+      merged,
+      computeSync: jest.fn().mockResolvedValue({
+        result: { merged, conflicts: [], stats: emptyStats },
+        remote: emptySnapshot(),
+        local,
+        resolved: { host: '10.0.0.5', port: 7000, token: 'tok' },
+      }),
+    };
+  };
+
+  it('should hold a wake lock and cue the user to keep the app open once the desktop acks the pull', async () => {
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    const deps = makeDeps({ computeSync: withDelta().computeSync });
+
+    await runPairedCallHome(deps);
+
+    // The whole converge window is held awake so an idle auto-lock can't suspend the app before the
+    // desktop reaches back in, and the user is cued not to switch away.
+    expect(deps.keepAwake).toHaveBeenCalledTimes(1);
+    expect(deps.onConvergeServing).toHaveBeenCalledTimes(1);
+    // Still serving — the wake lock is released only when the scheduled teardown runs.
+    expect(deps.releaseWake).not.toHaveBeenCalled();
+  });
+
+  it('should acquire the wake lock BEFORE asking the desktop to pull', async () => {
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    const deps = makeDeps({ computeSync: withDelta().computeSync });
+
+    await runPairedCallHome(deps);
+    const keepOrder = deps.keepAwake.mock.invocationCallOrder[0];
+    const convergeOrder = deps.requestConverge.mock.invocationCallOrder[0];
+
+    expect(keepOrder).toBeLessThan(convergeOrder);
+  });
+
+  it('should release the wake lock when the scheduled teardown fires', async () => {
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    let scheduledStop: (() => void) | null = null;
+    const deps = makeDeps({
+      computeSync: withDelta().computeSync,
+      scheduleServerStop: jest.fn((fn: () => void) => {
+        scheduledStop = fn;
+      }),
+    });
+
+    await runPairedCallHome(deps);
+
+    expect(deps.releaseWake).not.toHaveBeenCalled(); // grace window still open
+    scheduledStop!();
+    expect(deps.releaseWake).toHaveBeenCalledTimes(1); // teardown releases it
+  });
+
+  it('should release the wake lock and NOT cue the user when the desktop never acks', async () => {
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    const deps = makeDeps({
+      computeSync: withDelta().computeSync,
+      requestConverge: jest.fn().mockResolvedValue(false),
+    });
+
+    await runPairedCallHome(deps);
+
+    expect(deps.keepAwake).toHaveBeenCalledTimes(1);
+    expect(deps.releaseWake).toHaveBeenCalledTimes(1); // stopped immediately — nothing is coming
+    expect(deps.onConvergeServing).not.toHaveBeenCalled(); // no false "keep open" cue when no pull will run
+  });
+
+  it('should release the wake lock (and not cue) when the converge request throws', async () => {
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    const deps = makeDeps({
+      computeSync: withDelta().computeSync,
+      requestConverge: jest.fn().mockRejectedValue(new Error('ETIMEDOUT mid-transfer')),
+    });
+
+    await runPairedCallHome(deps);
+
+    expect(deps.releaseWake).toHaveBeenCalledTimes(1);
+    expect(deps.onConvergeServing).not.toHaveBeenCalled();
   });
 });

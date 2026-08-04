@@ -13,6 +13,8 @@
  * OTA-safe; the auto-apply commit is pure SQLite (OTA-safe).
  */
 
+import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
+
 import {
   commitDeviceSync,
   computeDeviceSync,
@@ -50,6 +52,40 @@ export type CallHomeOutcome =
 
 /** How long the phone keeps serving its union after triggering the desktop converge (mirrors import.tsx). */
 const CONVERGE_SERVE_GRACE_MS = 60_000;
+
+/**
+ * The converge RETURN-LEG is the phone's one fragile hop: after the phone fetches + merges the desktop
+ * snapshot (a reliable OUTBOUND fetch), it stands up an ephemeral LAN server and asks the desktop to
+ * pull our merged DB back — a fresh INBOUND connection the desktop makes during an otherwise-idle wait.
+ * If iOS suspends the app in that window (screen auto-locks after the user sets the phone down, or they
+ * background the app), the native TCP server goes dark and the desktop's pull gets NOTHING — the
+ * observed `fetchFullDb … ETIMEDOUT ×3` where the phone's move never reaches the Mac. The outbound
+ * snapshot fetch survives because it runs while the app is foreground-active; only this passive
+ * pull-back is exposed. Holding a wake lock for the serve window blocks the idle auto-lock (the common
+ * "set the phone down" suspend), and the cue tells the user not to switch away (which a wake lock can't
+ * prevent). Neither can force iOS to keep a truly-backgrounded app alive — the durable fix is to make
+ * the phone PUSH its union outbound instead of being pulled (see the investigation notes).
+ */
+const KEEP_AWAKE_TAG = 'dunbar-converge';
+
+/** Non-interrupting cue shown while the desktop pulls our union back, so the user doesn't background us. */
+const CONVERGE_KEEP_OPEN_NOTICE = 'Finishing sync — keep Dunbar open until your Mac catches up.';
+
+/** Hold the screen awake so an idle auto-lock can't suspend the app mid-converge. Never throws. */
+function acquireConvergeWakeDefault(): void {
+  void activateKeepAwakeAsync(KEEP_AWAKE_TAG).catch(() => {
+    // keep-awake is best-effort; a converge without it is simply as fragile as before, never worse
+  });
+}
+
+/** Release the converge wake lock. Never throws (deactivating an inactive tag is a no-op we swallow). */
+function releaseConvergeWakeDefault(): void {
+  try {
+    deactivateKeepAwake(KEEP_AWAKE_TAG);
+  } catch {
+    // not held / already released
+  }
+}
 
 /** User-facing copy when a paired call-home can't reach the Mac (after the built-in mDNS fallback). */
 const UNREACHABLE_NOTICE = 'Couldn’t reach your Mac to sync — is it open on the same Wi-Fi?';
@@ -113,6 +149,19 @@ export type CallHomeDeps = {
   onUnreachable?: () => void;
   /** Yield the JS thread between heavy phases; injectable so tests stay synchronous. */
   yield?: () => Promise<void>;
+  /**
+   * Acquire a wake lock for the converge serve window so an idle screen-lock can't suspend the app while
+   * the desktop pulls our union back. Defaults to expo-keep-awake; injectable so tests don't touch native.
+   */
+  keepAwake?: () => void;
+  /** Release the converge wake lock. Defaults to expo-keep-awake; always balanced with {@link keepAwake}. */
+  releaseWake?: () => void;
+  /**
+   * Cue the user (once the desktop has ack'd and is pulling) to keep the app open until the Mac catches
+   * up — a wake lock stops an idle auto-lock but can't stop a deliberate app switch. Defaults to a
+   * neutral, self-dismissing info pill; injectable so tests assert it without the shared toast store.
+   */
+  onConvergeServing?: () => void;
 };
 
 /**
@@ -123,18 +172,28 @@ export type CallHomeDeps = {
  */
 async function closeLoop(
   deps: Required<Pick<CallHomeDeps, 'startServer' | 'requestConverge'>> &
-    Pick<CallHomeDeps, 'scheduleServerStop'>,
+    Pick<CallHomeDeps, 'scheduleServerStop' | 'keepAwake' | 'releaseWake' | 'onConvergeServing'>,
   desktop: ReviewCoords,
 ): Promise<void> {
+  const keepAwake = deps.keepAwake ?? acquireConvergeWakeDefault;
+  const releaseWake = deps.releaseWake ?? releaseConvergeWakeDefault;
+  const notifyServing = deps.onConvergeServing ?? (() => showInfoPill(CONVERGE_KEEP_OPEN_NOTICE));
+
   let handle: FullDbServerHandle | null = null;
+  // Teardown ALWAYS releases the wake lock — whether we stop early (no host / non-ack / throw) or after
+  // the grace window — so a converge can never leave the screen pinned awake.
   const stop = () => {
     try {
       handle?.stop();
     } catch {
       // already stopped
     }
+    releaseWake();
   };
   try {
+    // Hold the app awake for the WHOLE window (server up → desktop's inbound pull → teardown) so an idle
+    // auto-lock can't suspend us and black out the return-leg the desktop needs to reach back into.
+    keepAwake();
     handle = await deps.startServer();
     if (!handle.host) {
       stop();
@@ -148,6 +207,9 @@ async function closeLoop(
     // The desktop ACKs then pulls our /db.sqlite asynchronously — keep serving for a grace window so
     // that pull completes, then stop. On a non-ack, stop now (nothing is coming).
     if (ok) {
+      // Ack'd: the desktop is about to pull. Nudge the user to keep us open (a wake lock blocks an idle
+      // auto-lock, but only the user can avoid switching away) and keep serving for the grace window.
+      notifyServing();
       const schedule = deps.scheduleServerStop ?? ((fn, ms) => setTimeout(fn, ms));
       schedule(stop, CONVERGE_SERVE_GRACE_MS);
     } else {
@@ -239,7 +301,14 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
       // Silently commit the unambiguous union, then close the loop so the desktop converges too.
       commit(result.merged);
       await closeLoop(
-        { startServer, requestConverge, scheduleServerStop: deps.scheduleServerStop },
+        {
+          startServer,
+          requestConverge,
+          scheduleServerStop: deps.scheduleServerStop,
+          keepAwake: deps.keepAwake,
+          releaseWake: deps.releaseWake,
+          onConvergeServing: deps.onConvergeServing,
+        },
         { host: resolved.host, port: resolved.port, token: paired.token },
       );
     } else if (decision === 'prompt-conflicts' || decision === 'prompt-enrichment') {
