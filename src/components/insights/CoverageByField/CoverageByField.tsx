@@ -113,7 +113,7 @@ export function CoverageByField({ people, style }: Props) {
             accessibilityRole="button"
             accessibilityLabel="Ask friends to fill in the missing details with the assistant"
             style={styles.assistantCta}>
-            <Body style={styles.assistantCtaText}>✦ Ask friends to fill the gaps</Body>
+            <Body style={styles.assistantCtaText}>✦ Use Assistant to ask friends to fill the gaps</Body>
           </Pressable>
         </>
       )}
@@ -162,11 +162,12 @@ const makeStyles = (c: Palette) =>
       borderRadius: Radius.pill,
     },
     assistantCta: {
-      // Form-fit: size to the label instead of spanning the card (mirrors the
-      // other content-width Assistant CTAs, e.g. UpcomingBirthdays).
-      alignSelf: 'flex-start',
+      // Form-fit + centered: hug the label and sit centered in the card rather
+      // than stretching full-bleed, matching the centered Today Assistant CTA.
+      // `Spacing.md` of top margin separates it from the coverage bars above.
+      alignSelf: 'center',
       alignItems: 'center',
-      marginTop: 2,
+      marginTop: Spacing.md,
       paddingVertical: 11,
       paddingHorizontal: Spacing.lg,
       borderRadius: Radius.md,

@@ -2,7 +2,7 @@
 import { StyleSheet } from 'react-native';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
-import { Radius } from '@/constants/theme';
+import { Radius, Spacing } from '@/constants/theme';
 import type { Person } from '@/data/types';
 
 import { CoverageByField, computeFieldCoverage } from './CoverageByField';
@@ -177,6 +177,26 @@ describe('CoverageByField', () => {
     expect(mockStartAssistant).toHaveBeenCalledWith({
       presetFields: ['birthday', 'mailing_address', 'phone', 'email'],
     });
+  });
+
+  it('should label the CTA "✦ Use Assistant to ask friends to fill the gaps"', () => {
+    const tree = render(<CoverageByField people={SPREAD} />);
+
+    const label = textNodes(tree, '✦ Use Assistant to ask friends to fill the gaps');
+
+    expect(label).toHaveLength(1);
+  });
+
+  it('should center the CTA and separate it from the bars with top margin', () => {
+    const tree = render(<CoverageByField people={SPREAD} />);
+
+    const flat = StyleSheet.flatten(cta(tree).props.style) as {
+      alignSelf?: string;
+      marginTop?: number;
+    };
+
+    expect(flat.alignSelf).toBe('center');
+    expect(flat.marginTop).toBe(Spacing.md);
   });
 
   it('should show the caught-up message when every field is complete for everyone', () => {
