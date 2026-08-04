@@ -23,6 +23,7 @@ jest.mock('expo-router', () => ({
 jest.mock('@/components/UpcomingBirthdays', () => ({ UpcomingBirthdays: () => null }));
 jest.mock('@/components/TopInteractions', () => ({ TopInteractions: () => null }));
 jest.mock('@/components/insights/ClosenessByCircle', () => ({ ClosenessByCircle: () => null }));
+jest.mock('@/components/insights/CoverageByField', () => ({ CoverageByField: () => null }));
 jest.mock('@/components/ConnectionVenn', () => ({ ConnectionVenn: () => null }));
 
 const EMPTY_OVERLAP = {
