@@ -440,7 +440,7 @@ export function UpcomingBirthdays({ birthdays, onSelectFriend, selection }: Prop
           accessibilityRole="button"
           accessibilityLabel="Find your friends' birthdays with the assistant"
           style={styles.assistantFooter}>
-          <Body style={styles.assistantFooterText}>🎂 Find your friends&apos; birthdays with Assistant</Body>
+          <Body style={styles.assistantFooterText}>🎂 Find your friends&apos; birthdays with ✦ Assistant</Body>
         </Pressable>
       ) : null}
 
