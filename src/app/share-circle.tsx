@@ -225,6 +225,15 @@ export function ShareCircleView({
   );
   const includedCount = contributeMembers.length;
 
+  // Whether the primary "Create & share" / "Update shared circle" action can run.
+  // CIRCLE mode can ALWAYS share — even a brand-new, EMPTY circle becomes an
+  // INVITE-ONLY pool others can join and contribute to (the registry-create +
+  // invite-mint path needs no contributions; the contribution loop simply no-ops
+  // on zero members, and contributions pool in later). ADD-TO-EXISTING mode still
+  // requires the user to pick at least one contact, since its whole purpose is to
+  // add contacts to a pool that already exists.
+  const canShare = sharedIdParam ? includedCount > 0 : true;
+
   // Deliver the invite link to the chosen contact via the same messaging/email
   // reach-out the rest of the app uses: TEXT first (if they have a phone),
   // EMAIL only as a fallback. Returns the invitee's name on a successful
@@ -264,7 +273,7 @@ export function ShareCircleView({
   };
 
   const share = async () => {
-    if (includedCount === 0 || phase !== 'compose') return;
+    if (!canShare || phase !== 'compose') return;
     setPhase('sharing');
     const now = Date.now();
     // When the relay is live we MUST confirm the invite was durably stored
@@ -511,8 +520,9 @@ export function ShareCircleView({
               <View style={styles.summaryCard}>
                 {members.length === 0 ? (
                   <Muted style={styles.summaryText}>
-                    This circle has no contacts to contribute yet. Add someone to {label}, then
-                    share it.
+                    {label} is empty for now — share it as an invite-only pool. Anyone you invite can
+                    join and add their own contacts, and you can add yours anytime. Everything stays
+                    end-to-end encrypted.
                   </Muted>
                 ) : (
                   <Muted style={styles.summaryText}>
@@ -583,10 +593,10 @@ export function ShareCircleView({
 
             <Pressable
               onPress={share}
-              disabled={includedCount === 0 || phase === 'sharing'}
+              disabled={!canShare || phase === 'sharing'}
               accessibilityRole="button"
               accessibilityLabel={primaryA11y}
-              style={[styles.primaryBtn, (includedCount === 0 || phase === 'sharing') && styles.btnDisabled]}>
+              style={[styles.primaryBtn, (!canShare || phase === 'sharing') && styles.btnDisabled]}>
               {phase === 'sharing' ? (
                 <ActivityIndicator color={c.white} />
               ) : (

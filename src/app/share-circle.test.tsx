@@ -257,16 +257,52 @@ describe('ShareCircle', () => {
     expect(fieldChips).toHaveLength(0);
   });
 
-  it('should block sharing a circle that has no contacts', async () => {
+  it('should allow INVITE-ONLY sharing of an EMPTY circle — actionable CTA, mint with zero contributions', async () => {
+    // A brand-new circle is always empty; the primary CTA must NOT dead-end.
     mockPeople.value = [];
 
     const tree = await render();
 
     const create = byA11yLabel(tree, 'Create and share circle');
+
+    // The CTA is enabled (not a permanent dead disabled button).
+    expect(create.props.disabled).toBeFalsy();
+
+    await act(async () => {
+      create.props.onPress();
+      await flush();
+    });
+
+    // The registry-create + invite-mint path runs with ZERO contributions — the
+    // circle/invite is created and a valid link produced; contributions pool in
+    // later, so `saveSharedContribution` is never called on an empty circle.
+    expect(mockCreate).toHaveBeenCalledTimes(1);
+    expect(mockSave).not.toHaveBeenCalled();
+    expect(mockMint).toHaveBeenCalledTimes(1);
+    const flat = JSON.stringify(tree.toJSON());
+    expect(flat).toContain('https://thedunbar.app/circle-invite/tok');
+  });
+
+  it('should show an honest invite-only empty state, not a dead "no contacts" message', async () => {
+    mockPeople.value = [];
+
+    const tree = await render();
+
     const flat = JSON.stringify(tree.toJSON());
 
-    expect(create.props.accessibilityState?.disabled ?? create.props.disabled).toBeTruthy();
-    expect(flat).toContain('no contacts to contribute yet');
+    expect(flat).toContain('share it as an invite-only pool');
+    expect(flat).not.toContain('no contacts to contribute yet');
+  });
+
+  it('should keep the EMPTY-circle CTA accessible (button role + label)', async () => {
+    mockPeople.value = [];
+
+    const tree = await render();
+
+    const create = byA11yLabel(tree, 'Create and share circle');
+
+    expect(create.props.accessibilityRole).toBe('button');
+    expect(create.props.accessibilityLabel).toBe('Create and share circle');
   });
 
   it('should surface the invite link after sharing', async () => {
