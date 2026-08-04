@@ -863,6 +863,181 @@ function unionByKey<T>(local: T[], remote: T[], keyOf: (t: T) => string): T[] {
 }
 
 /**
+ * Settings-key prefixes for the shared-circle STATUS triad. A local circle shared
+ * into a pooled circle is recorded across up to three `settings` rows per circle
+ * key `k`:
+ *   - `shared_circle_for:<k>`      = the shared-circle id. PRESENCE = "shared".
+ *     UNCHANGED semantics + value, so every existing badge/roster reader keeps
+ *     working off presence-of-mapping.
+ *   - `shared_circle_for_at:<k>`   = epoch-ms of the most recent SHARE (companion;
+ *     absent = a legacy/undated share, treated as "oldest" by the merge).
+ *   - `shared_circle_for_tomb:<k>` = epoch-ms of the most recent UN-SHARE
+ *     (TOMBSTONE). Grow-only, so an un-share propagates and can be compared.
+ * See `sharedCircleMapKey` / `sharedCircleShareAtKey` / `sharedCircleUnshareTombKey`.
+ */
+const SHARED_CIRCLE_MAP_PREFIX = 'shared_circle_for:';
+const SHARED_CIRCLE_AT_PREFIX = 'shared_circle_for_at:';
+const SHARED_CIRCLE_TOMB_PREFIX = 'shared_circle_for_tomb:';
+
+/**
+ * A definitively-personal side asserts "not shared" at epoch 0 — NEWER than an
+ * UNDATED legacy share (−∞) but OLDER than any real dated share (> 0). This encodes
+ * "pre-timestamp actions predate post-timestamp actions", which is exactly what
+ * makes the current VCs case converge to PERSONAL: the desktop hard-removed VCs
+ * before tombstones existed (so it holds a live personal circle with no mapping and
+ * no tomb), while the phone still holds an undated legacy share. 0 beats −∞ → the
+ * un-share wins. A GENUINE recent share on the peer carries a real `_at` (> 0), so
+ * it still beats this weak assertion and is never wrongly un-shared.
+ */
+const IMPLICIT_UNSHARE_AT = 0;
+
+/** Classify a settings key as part of the shared-circle triad, extracting its circle key. */
+function classifySharedCircleSetting(
+  key: string,
+): { kind: 'map' | 'at' | 'tomb'; circleKey: string } | null {
+  if (key.startsWith(SHARED_CIRCLE_TOMB_PREFIX)) {
+    return { kind: 'tomb', circleKey: key.slice(SHARED_CIRCLE_TOMB_PREFIX.length) };
+  }
+  if (key.startsWith(SHARED_CIRCLE_AT_PREFIX)) {
+    return { kind: 'at', circleKey: key.slice(SHARED_CIRCLE_AT_PREFIX.length) };
+  }
+  if (key.startsWith(SHARED_CIRCLE_MAP_PREFIX)) {
+    return { kind: 'map', circleKey: key.slice(SHARED_CIRCLE_MAP_PREFIX.length) };
+  }
+  return null;
+}
+
+/** Parse a settings value as a finite epoch-ms integer, or undefined when absent/non-numeric. */
+function parseEpoch(raw: string | undefined): number | undefined {
+  if (raw == null || raw.trim() === '') return undefined;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+/** One device's shared/personal assertion for a single circle key. */
+type SharedCircleSide = {
+  /** the shared-circle id when a mapping is present, else undefined ("not shared here") */
+  mapId: string | undefined;
+  /** epoch-ms of the share when dated (a legacy/undated share leaves this undefined) */
+  shareAt: number | undefined;
+  /** epoch-ms of a real un-share tombstone, when present */
+  tombAt: number | undefined;
+  /** live personal circle in the registry with NO mapping and NO tomb → implicit un-share */
+  personal: boolean;
+};
+
+/** Read a side's shared/personal assertion for `circleKey` from its settings + circle registry. */
+function readSharedCircleSide(
+  settings: Map<string, string>,
+  circles: CircleRow[],
+  circleKey: string,
+): SharedCircleSide {
+  const mapId = settings.get(SHARED_CIRCLE_MAP_PREFIX + circleKey);
+  const shareAt = parseEpoch(settings.get(SHARED_CIRCLE_AT_PREFIX + circleKey));
+  const tombAt = parseEpoch(settings.get(SHARED_CIRCLE_TOMB_PREFIX + circleKey));
+  const liveCircle = circles.some((c) => c.key === circleKey && c.deletedAt == null);
+  return {
+    mapId: mapId ?? undefined,
+    shareAt,
+    tombAt,
+    personal: liveCircle && mapId == null && tombAt == null,
+  };
+}
+
+/**
+ * Resolve the shared/personal status of ONE circle key by newest-timestamp-wins,
+ * emitting the canonical settings rows for the winner. SYMMETRIC in its two sides
+ * (all inputs folded via max / min-id / sets), so both device orderings compute the
+ * identical rows and converge. A REAL tombstone is carried forward grow-only so it
+ * keeps propagating and stays comparable on later syncs.
+ */
+function resolveOneSharedCircleSetting(
+  circleKey: string,
+  local: SharedCircleSide,
+  remote: SharedCircleSide,
+): SettingRow[] {
+  // Best SHARE assertion: greatest dated ts (undated/legacy = −∞); deterministic
+  // smallest-id tie-break so both orderings pick the same winner.
+  let bestShareId: string | undefined;
+  let bestShareTs = -Infinity;
+  let bestShareDated = false;
+  for (const side of [local, remote]) {
+    if (side.mapId == null) continue;
+    const ts = side.shareAt ?? -Infinity;
+    if (ts > bestShareTs || (ts === bestShareTs && (bestShareId == null || side.mapId < bestShareId))) {
+      bestShareTs = ts;
+      bestShareId = side.mapId;
+      bestShareDated = side.shareAt != null;
+    }
+  }
+  const hasShare = bestShareId != null;
+
+  // Best UN-SHARE assertion: real tombstones ∪ an implicit personal assertion (epoch 0).
+  const realTombs: number[] = [];
+  if (local.tombAt != null) realTombs.push(local.tombAt);
+  if (remote.tombAt != null) realTombs.push(remote.tombAt);
+  const realTombMax = realTombs.length ? Math.max(...realTombs) : undefined;
+  const unshareTimes = [...realTombs];
+  if (local.personal) unshareTimes.push(IMPLICIT_UNSHARE_AT);
+  if (remote.personal) unshareTimes.push(IMPLICIT_UNSHARE_AT);
+  const hasUnshare = unshareTimes.length > 0;
+  const bestUnshareTs = hasUnshare ? Math.max(...unshareTimes) : -Infinity;
+
+  const rows: SettingRow[] = [];
+  // SHARED wins when there is a share and no un-share out-dates it (ties → keep shared).
+  const shared = hasShare && (!hasUnshare || bestShareTs >= bestUnshareTs);
+  if (shared) {
+    rows.push({ key: SHARED_CIRCLE_MAP_PREFIX + circleKey, value: bestShareId as string });
+    if (bestShareDated) rows.push({ key: SHARED_CIRCLE_AT_PREFIX + circleKey, value: String(bestShareTs) });
+  }
+  // Carry a REAL tombstone forward grow-only (whether or not it won) so it keeps
+  // propagating; NEVER materialize a fabricated tomb from the implicit epoch-0 assertion.
+  if (realTombMax != null) {
+    rows.push({ key: SHARED_CIRCLE_TOMB_PREFIX + circleKey, value: String(realTombMax) });
+  }
+  return rows;
+}
+
+/**
+ * Merge the two devices' `settings`. Every key OUTSIDE the shared-circle triad keeps
+ * the pre-existing generic {@link unionByKey} behavior (local-wins on a clash) —
+ * unchanged. The `shared_circle_for*` triad is resolved by last-write-wins so the
+ * shared↔personal status of a circle converges across devices: a newer un-share
+ * tombstone drops the mapping (and the "shared" badge) on the peer; a newer re-share
+ * restores it; a definitively-personal side beats an undated legacy share (the VCs
+ * case). Deterministic/symmetric for the triad, so both orderings converge.
+ */
+function mergeSettings(
+  local: SettingRow[],
+  remote: SettingRow[],
+  localCircles: CircleRow[],
+  remoteCircles: CircleRow[],
+): SettingRow[] {
+  const others = unionByKey(
+    local.filter((s) => classifySharedCircleSetting(s.key) == null),
+    remote.filter((s) => classifySharedCircleSetting(s.key) == null),
+    (s) => s.key,
+  );
+
+  const localMap = new Map(local.map((s) => [s.key, s.value]));
+  const remoteMap = new Map(remote.map((s) => [s.key, s.value]));
+  const circleKeys = new Set<string>();
+  for (const s of [...local, ...remote]) {
+    const classified = classifySharedCircleSetting(s.key);
+    if (classified) circleKeys.add(classified.circleKey);
+  }
+
+  const sharedRows: SettingRow[] = [];
+  for (const circleKey of circleKeys) {
+    const localSide = readSharedCircleSide(localMap, localCircles, circleKey);
+    const remoteSide = readSharedCircleSide(remoteMap, remoteCircles, circleKey);
+    sharedRows.push(...resolveOneSharedCircleSetting(circleKey, localSide, remoteSide));
+  }
+
+  return [...others, ...sharedRows];
+}
+
+/**
  * The last-EDIT time of a circle row: its `updatedAt`, or `createdAt` when it has
  * never been edited (a legacy/seeded row). A soft-delete stamps `updatedAt` too,
  * so a deleted row's edit time equals its delete time.
@@ -904,16 +1079,35 @@ function maxNullableCircle(a: number | null, b: number | null): number | null {
  * survivor, deciding tombstone-vs-alive by comparing the newest delete time to
  * the newest edit time. A newer EDIT revives a deletion; a newer (or tied)
  * DELETE kills it (deletion is safer than a zombie). Symmetric in its two args.
+ *
+ * `reviveAfter` is the strongest manual-move stamp (`circleUpdatedAt`) among the
+ * SURVIVING people who point at this circle key (see {@link resolveCircleRegistry}).
+ * A manual/locked move stamped AFTER the tombstone is a deliberate, newer user
+ * action that a stale peer tombstone must not silently undo — so it REVIVES the
+ * circle even when the registry's own `updatedAt` never caught up (e.g. a desktop
+ * shared→personal prune that forgot to bump `circles.updated_at`). Because the
+ * stamp is folded from the merged (symmetric) people set, both devices compute the
+ * identical value, so the revive is deterministic/convergent. A genuinely deleted
+ * circle with no surviving newer referent (reviveAfter absent or ≤ the delete)
+ * stays tombstoned exactly as before.
  */
-function resolveOneCircle(l: CircleRow | undefined, r: CircleRow | undefined): CircleRow {
+function resolveOneCircle(
+  l: CircleRow | undefined,
+  r: CircleRow | undefined,
+  reviveAfter?: number,
+): CircleRow {
   const present = [l, r].filter((x): x is CircleRow => x != null);
   const base = present.reduce((acc, row) => circleFieldWinner(acc, row));
 
   const newestEdit = Math.max(...present.map(circleEditTime));
   const deleteTimes = present.map((c) => c.deletedAt).filter((x): x is number => x != null);
   const newestDelete = deleteTimes.length ? Math.max(...deleteTimes) : null;
-  // Tombstoned iff a delete is at least as new as the newest edit (ties → deleted).
-  const tombstoned = newestDelete != null && newestDelete >= newestEdit;
+  // A locked/stamped move newer than the tombstone revives the circle — a deliberate
+  // user action must never be orphaned by a stale peer tombstone.
+  const revivedByMove = newestDelete != null && reviveAfter != null && reviveAfter > newestDelete;
+  // Tombstoned iff a delete is at least as new as the newest edit (ties → deleted),
+  // UNLESS a newer manual move revives it.
+  const tombstoned = newestDelete != null && newestDelete >= newestEdit && !revivedByMove;
 
   return {
     ...base,
@@ -922,7 +1116,12 @@ function resolveOneCircle(l: CircleRow | undefined, r: CircleRow | undefined): C
     isBuiltin: (l?.isBuiltin ?? 0) || (r?.isBuiltin ?? 0) ? 1 : 0,
     isTerminal: (l?.isTerminal ?? 0) || (r?.isTerminal ?? 0) ? 1 : 0,
     createdAt: Math.min(...present.map((c) => c.createdAt)),
-    updatedAt: maxNullableCircle(l?.updatedAt ?? null, r?.updatedAt ?? null),
+    // When a move revives the circle, carry that move's stamp as the live edit time
+    // so the revived state beats the stale tombstone on the NEXT sync too (durable,
+    // still symmetric because `reviveAfter` is folded from the merged people set).
+    updatedAt: revivedByMove
+      ? maxNullableCircle(maxNullableCircle(l?.updatedAt ?? null, r?.updatedAt ?? null), reviveAfter)
+      : maxNullableCircle(l?.updatedAt ?? null, r?.updatedAt ?? null),
     deletedAt: tombstoned ? newestDelete : null,
   };
 }
@@ -968,14 +1167,27 @@ function resequenceCircleRows(rows: CircleRow[]): CircleRow[] {
  * SYMMETRIC/DETERMINISTIC — `resolveCircleRegistry(a, b)` and `(b, a)` yield
  * byte-identical rows (including `updatedAt`/`deletedAt`) — so both devices
  * converge without depending on which side is "local".
+ *
+ * `circleUpdatedAtByKey` carries, per circle key, the strongest manual-move stamp
+ * (`circleUpdatedAt`) among the SURVIVING people who point at that key. A move
+ * stamped after a tombstone REVIVES the circle (see {@link resolveOneCircle}) so a
+ * locked/newer personal-circle move can never be orphaned by a stale peer
+ * tombstone whose `updatedAt` never caught up. Omit it (legacy callers/tests) and
+ * the tombstone logic behaves exactly as before.
  */
-export function resolveCircleRegistry(local: CircleRow[], remote: CircleRow[]): CircleRow[] {
+export function resolveCircleRegistry(
+  local: CircleRow[],
+  remote: CircleRow[],
+  circleUpdatedAtByKey?: ReadonlyMap<string, number>,
+): CircleRow[] {
   const localByKey = new Map(local.map((c) => [c.key, c]));
   const remoteByKey = new Map(remote.map((c) => [c.key, c]));
   const keys = new Set<string>([...localByKey.keys(), ...remoteByKey.keys()]);
   const survivors: CircleRow[] = [];
   for (const key of keys) {
-    survivors.push(resolveOneCircle(localByKey.get(key), remoteByKey.get(key)));
+    survivors.push(
+      resolveOneCircle(localByKey.get(key), remoteByKey.get(key), circleUpdatedAtByKey?.get(key)),
+    );
   }
   return resequenceCircleRows(survivors);
 }
@@ -1086,12 +1298,25 @@ export function mergeDatabases(
     }
   }
 
+  // Per circle key, the strongest manual-move stamp among the SURVIVING (visible)
+  // people who point at it. Feeds the registry merge so a locked/newer personal-circle
+  // move REVIVES its target circle rather than letting a stale peer tombstone win (and
+  // then stranding the person on Network). Hidden people don't keep a circle alive.
+  const circleUpdatedAtByKey = new Map<string, number>();
+  for (const p of mergedPeople) {
+    if (p.hidden === 1 || p.circleUpdatedAt == null) continue;
+    const current = circleUpdatedAtByKey.get(p.circle);
+    if (current == null || p.circleUpdatedAt > current) {
+      circleUpdatedAtByKey.set(p.circle, p.circleUpdatedAt);
+    }
+  }
+
   const merged: DbSnapshot = {
     people: mergedPeople,
     suppressed: mergedSuppressed,
     touchpoints: mergeTouchpoints(local.touchpoints, remote.touchpoints, idRemap),
-    circles: resolveCircleRegistry(local.circles, remote.circles),
-    settings: unionByKey(local.settings, remote.settings, (s) => s.key),
+    circles: resolveCircleRegistry(local.circles, remote.circles, circleUpdatedAtByKey),
+    settings: mergeSettings(local.settings, remote.settings, local.circles, remote.circles),
     contactPoints: mergeContactPoints(local.contactPoints, remote.contactPoints, idRemap),
     relationships: mergeRelationships(local.relationships, remote.relationships, idRemap),
     personTags: mergePersonTags(local.personTags, remote.personTags, idRemap, mergedPeople),

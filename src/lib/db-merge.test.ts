@@ -17,6 +17,7 @@ import {
   resolveCircleRegistry,
   resolveHiddenState,
 } from './db-merge';
+import { orphanCirclePersonIds } from './sync-devices';
 
 // The merge engine reuses pure identity/merge primitives from the repository, which imports the
 // SQLite-backed db at load time (no native binding under Jest). The primitives never touch the db,
@@ -1902,5 +1903,258 @@ describe('mergeDatabases — manual-edit protection (per-field, A2)', () => {
     const merged = mergeDatabases(local, remote).merged.people[0];
 
     expect(merged.phone).toBe(STALE); // fresher row wins, exactly as before A2
+  });
+});
+
+// #1 hardening bundle: a LOCKED / stamped personal-circle move must never be orphaned by a stale peer
+// tombstone. Models the confirmed desktop→phone bug — a contact moved to a formerly-shared circle ("VCs")
+// on desktop, whose registry `updatedAt` never got bumped on the shared→personal prune, so a stale
+// phone-side tombstone (deleted_at ≥ that old edit time) would otherwise tombstone the circle and strand
+// the moved contact on Network.
+describe('mergeDatabases — locked/stamped move revives its target circle (no orphaning)', () => {
+  // Real numbers from the confirmed bug report.
+  const MOVE_TS = 1785862950447; // Andrew → VCs, circle_updated_at (locked manual move on desktop)
+  const STALE_EDIT = 1785534916398; // circles.updated_at that the shared→personal prune never bumped
+  const PHONE_TOMB = STALE_EDIT; // phone-side VCs tombstone deleted_at (≥ STALE_EDIT), older than the move
+
+  const networkRow = () =>
+    circleRow({ key: 'network', label: 'Network', shortLabel: 'Net', position: 4, isBuiltin: 1, isTerminal: 1 });
+
+  // Desktop: Andrew locked+stamped into a LIVE VCs whose registry edit time is stale (never bumped).
+  const desktop = (): DbSnapshot =>
+    snapshot({
+      people: [
+        person({
+          id: 'andrew',
+          name: 'Andrew Lugsdin',
+          email: 'andrew@x.com',
+          circle: 'vcs' as CircleKey,
+          circleLocked: 1,
+          circleUpdatedAt: MOVE_TS,
+        }),
+      ],
+      circles: [
+        circleRow({ key: 'vcs', label: 'VCs', shortLabel: 'VCs', position: 2, isBuiltin: 0, updatedAt: STALE_EDIT, deletedAt: null }),
+        networkRow(),
+      ],
+    });
+
+  // Phone: same Andrew, but auto-repointed to Network (no manual stamp) and holding a VCs tombstone.
+  const phone = (): DbSnapshot =>
+    snapshot({
+      people: [
+        person({
+          id: 'andrew',
+          name: 'Andrew Lugsdin',
+          email: 'andrew@x.com',
+          circle: 'network' as CircleKey,
+          circleLocked: 0,
+          circleUpdatedAt: null,
+        }),
+      ],
+      circles: [
+        circleRow({ key: 'vcs', label: 'VCs', shortLabel: 'VCs', position: 2, isBuiltin: 0, updatedAt: STALE_EDIT, deletedAt: PHONE_TOMB }),
+        networkRow(),
+      ],
+    });
+
+  const byKey = (rows: CircleRow[]): Record<string, CircleRow> =>
+    Object.fromEntries(rows.map((c) => [c.key, c]));
+
+  it('should keep VCs LIVE and leave the moved contact in VCs (not orphaned) — desktop as local', () => {
+    const result = mergeDatabases(desktop(), phone());
+
+    const andrew = result.merged.people.find((p) => p.id === 'andrew') as PersonRow;
+    const circles = byKey(result.merged.circles);
+    const orphans = orphanCirclePersonIds(result.merged.people, result.merged.circles);
+
+    expect(andrew.circle).toBe('vcs'); // the locked, newer move wins the person's circle
+    expect(circles.vcs.deletedAt).toBeNull(); // the tombstone is revived by the newer move
+    expect(orphans).toEqual([]); // so nothing is repointed to Network
+  });
+
+  it('should converge identically with the phone as local (both devices land the contact in VCs)', () => {
+    const desktopLocal = mergeDatabases(desktop(), phone());
+    const phoneLocal = mergeDatabases(phone(), desktop());
+
+    const andrewFromPhone = phoneLocal.merged.people.find((p) => p.id === 'andrew') as PersonRow;
+    const circlesFromPhone = byKey(phoneLocal.merged.circles);
+    const orphansFromPhone = orphanCirclePersonIds(phoneLocal.merged.people, phoneLocal.merged.circles);
+
+    expect(andrewFromPhone.circle).toBe('vcs');
+    expect(circlesFromPhone.vcs.deletedAt).toBeNull();
+    expect(orphansFromPhone).toEqual([]);
+    // Byte-identical circle registries regardless of which side is "local" — the convergence guarantee.
+    expect(phoneLocal.merged.circles).toEqual(desktopLocal.merged.circles);
+  });
+
+  it('should STILL tombstone a genuinely deleted circle whose only referent is stale + unlocked (regression)', () => {
+    const DEL = NOW; // the circle was deleted on the phone at NOW
+    const local = snapshot({
+      circles: [
+        circleRow({ key: 'book', label: 'Book Club', shortLabel: 'Bk', position: 2, isBuiltin: 0, updatedAt: NOW - 2 * DAY, deletedAt: null }),
+        networkRow(),
+      ],
+    });
+    const remote = snapshot({
+      people: [
+        // Only referent: an UNLOCKED person whose last move predates the deletion (stale) — must not revive.
+        person({
+          id: 'bob',
+          email: 'bob@x.com',
+          circle: 'book' as CircleKey,
+          circleLocked: 0,
+          circleUpdatedAt: DEL - DAY,
+        }),
+      ],
+      circles: [
+        circleRow({ key: 'book', label: 'Book Club', shortLabel: 'Bk', position: 2, isBuiltin: 0, updatedAt: DEL, deletedAt: DEL }),
+        networkRow(),
+      ],
+    });
+
+    const result = mergeDatabases(local, remote);
+
+    const circles = byKey(result.merged.circles);
+    const orphans = orphanCirclePersonIds(result.merged.people, result.merged.circles);
+
+    expect(circles.book.deletedAt).toBe(DEL); // stays tombstoned — no surviving newer/locked referent
+    expect(orphans).toEqual(['bob']); // and its stale referent is repointed to Network, exactly as before
+  });
+});
+
+// Shared↔personal status of a circle must converge across devices via last-write-wins over the
+// `shared_circle_for*` settings triad (mapping + `_at` share stamp + `_tomb` un-share tombstone).
+describe('mergeDatabases — shared-circle status last-write-wins (shared_circle_for*)', () => {
+  const T1 = 1785000000000; // older share
+  const T2 = 1785500000000; // newer un-share tombstone
+  const T3 = 1785900000000; // newest re-share
+
+  const mapKey = (k: string) => `shared_circle_for:${k}`;
+  const atKey = (k: string) => `shared_circle_for_at:${k}`;
+  const tombKey = (k: string) => `shared_circle_for_tomb:${k}`;
+
+  const settingsByKey = (rows: SettingRow[]): Record<string, string> =>
+    Object.fromEntries(rows.map((s) => [s.key, s.value]));
+
+  // A live personal circle row on both sides, so the merge sees `inner` as an existing circle.
+  const innerLive = () => circleRow({ key: 'inner', label: 'Inner', shortLabel: 'In', position: 1 });
+
+  it('should drop the shared mapping when an un-share tombstone is NEWER than the share (badge clears)', () => {
+    const local = snapshot({ settings: [setting({ key: tombKey('inner'), value: String(T2) })], circles: [innerLive()] });
+    const remote = snapshot({
+      settings: [setting({ key: mapKey('inner'), value: 'sc1' }), setting({ key: atKey('inner'), value: String(T1) })],
+      circles: [innerLive()],
+    });
+
+    const merged = settingsByKey(mergeDatabases(local, remote).merged.settings);
+
+    expect(merged[mapKey('inner')]).toBeUndefined(); // un-shared: no mapping → no "shared" badge
+    expect(merged[atKey('inner')]).toBeUndefined();
+    expect(merged[tombKey('inner')]).toBe(String(T2)); // tombstone carried forward (grow-only)
+  });
+
+  it('should converge the un-share identically regardless of merge order', () => {
+    const withTomb = snapshot({ settings: [setting({ key: tombKey('inner'), value: String(T2) })], circles: [innerLive()] });
+    const withShare = snapshot({
+      settings: [setting({ key: mapKey('inner'), value: 'sc1' }), setting({ key: atKey('inner'), value: String(T1) })],
+      circles: [innerLive()],
+    });
+
+    const ab = settingsByKey(mergeDatabases(withTomb, withShare).merged.settings);
+    const ba = settingsByKey(mergeDatabases(withShare, withTomb).merged.settings);
+
+    expect(ab).toEqual(ba);
+    expect(ab[mapKey('inner')]).toBeUndefined();
+  });
+
+  it('should RESTORE the shared mapping when a re-share is NEWER than the tombstone (both orderings)', () => {
+    const withReshare = snapshot({
+      settings: [setting({ key: mapKey('inner'), value: 'sc1' }), setting({ key: atKey('inner'), value: String(T3) })],
+      circles: [innerLive()],
+    });
+    const withTomb = snapshot({ settings: [setting({ key: tombKey('inner'), value: String(T2) })], circles: [innerLive()] });
+
+    const ab = settingsByKey(mergeDatabases(withReshare, withTomb).merged.settings);
+    const ba = settingsByKey(mergeDatabases(withTomb, withReshare).merged.settings);
+
+    expect(ab).toEqual(ba);
+    expect(ab[mapKey('inner')]).toBe('sc1'); // re-shared: mapping restored
+    expect(ab[atKey('inner')]).toBe(String(T3));
+    expect(ab[tombKey('inner')]).toBe(String(T2)); // older tomb still carried (grow-only), but loses
+  });
+
+  it('should leave the circle SHARED when the tombstone is OLDER than the share', () => {
+    const local = snapshot({
+      settings: [
+        setting({ key: mapKey('inner'), value: 'sc1' }),
+        setting({ key: atKey('inner'), value: String(T3) }),
+        setting({ key: tombKey('inner'), value: String(T1) }), // stale un-share
+      ],
+      circles: [innerLive()],
+    });
+    const remote = snapshot({ circles: [innerLive()] });
+
+    const merged = settingsByKey(mergeDatabases(local, remote).merged.settings);
+
+    expect(merged[mapKey('inner')]).toBe('sc1'); // newer share wins over the older tombstone
+    expect(merged[atKey('inner')]).toBe(String(T3));
+  });
+
+  it('should converge the current-VCs case to PERSONAL (live personal side beats an undated legacy share)', () => {
+    // Phone: still holds a LEGACY (undated, pre-timestamp) share mapping for VCs.
+    const phone = snapshot({
+      settings: [setting({ key: mapKey('vcs'), value: 'scVCS' })], // NO `_at` → undated legacy share
+      circles: [circleRow({ key: 'vcs', label: 'VCs', shortLabel: 'VCs', position: 2, isBuiltin: 0 })],
+    });
+    // Desktop: hard-removed VCs before tombstones existed → a LIVE personal circle, no mapping, no tomb.
+    const desktop = snapshot({
+      circles: [circleRow({ key: 'vcs', label: 'VCs', shortLabel: 'VCs', position: 2, isBuiltin: 0 })],
+    });
+
+    const desktopLocal = settingsByKey(mergeDatabases(desktop, phone).merged.settings);
+    const phoneLocal = settingsByKey(mergeDatabases(phone, desktop).merged.settings);
+
+    expect(desktopLocal[mapKey('vcs')]).toBeUndefined(); // converges to PERSONAL
+    expect(desktopLocal[tombKey('vcs')]).toBeUndefined(); // no fabricated tombstone
+    expect(phoneLocal).toEqual(desktopLocal); // identical regardless of merge order
+  });
+
+  it('should keep a GENUINE recent share when the peer is merely personal-without-the-mapping', () => {
+    // Symmetric guard: a real DATED share must NOT be wrongly un-shared just because the other device
+    // hasn't learned it yet (it has the circle live + personal). The dated share (>0) beats implicit 0.
+    const sharedRecently = snapshot({
+      settings: [setting({ key: mapKey('inner'), value: 'sc9' }), setting({ key: atKey('inner'), value: String(T3) })],
+      circles: [innerLive()],
+    });
+    const notYetAware = snapshot({ circles: [innerLive()] }); // live personal circle, no mapping/tomb
+
+    const ab = settingsByKey(mergeDatabases(sharedRecently, notYetAware).merged.settings);
+    const ba = settingsByKey(mergeDatabases(notYetAware, sharedRecently).merged.settings);
+
+    expect(ab[mapKey('inner')]).toBe('sc9'); // genuine recent share propagates, stays shared
+    expect(ba).toEqual(ab);
+  });
+
+  it('should union NON-shared settings unchanged (local-wins) while resolving the triad (regression)', () => {
+    const local = snapshot({
+      settings: [setting({ key: 'theme', value: 'dark' }), setting({ key: tombKey('inner'), value: String(T2) })],
+      circles: [innerLive()],
+    });
+    const remote = snapshot({
+      settings: [
+        setting({ key: 'theme', value: 'light' }),
+        setting({ key: 'hour', value: '9' }),
+        setting({ key: mapKey('inner'), value: 'sc1' }),
+        setting({ key: atKey('inner'), value: String(T1) }),
+      ],
+      circles: [innerLive()],
+    });
+
+    const merged = settingsByKey(mergeDatabases(local, remote).merged.settings);
+
+    expect(merged.theme).toBe('dark'); // generic keys: local still wins on a clash (unchanged)
+    expect(merged.hour).toBe('9'); // remote-only generic key carried
+    expect(merged[mapKey('inner')]).toBeUndefined(); // triad resolved: newer tomb un-shares
   });
 });

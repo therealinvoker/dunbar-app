@@ -118,19 +118,50 @@ export function staleIds(localIds: readonly string[], mergedIds: readonly string
 }
 
 /**
- * The ids of people whose `circle` points at a registry key that is MISSING or
- * TOMBSTONED in the merged circle set — i.e. orphans left behind when a circle was
- * deleted (soft or otherwise) on the other device. Isolated as a pure function so
- * the "apply repoints orphans to Network" guarantee is unit-testable. Callers set
- * these people's circle to the terminal (Network) key, keeping every other field
- * (lock, `circleUpdatedAt`) untouched. Deterministic: order follows `people`.
+ * The ids of people who must be repointed to the terminal (Network) group because
+ * the circle they sit in is genuinely gone. Isolated as a pure function so the
+ * "apply repoints orphans to Network" guarantee is unit-testable. Callers set these
+ * people's circle to the terminal key, keeping every other field (lock,
+ * `circleUpdatedAt`) untouched. Deterministic: order follows `people`.
+ *
+ * A person is orphaned only when their `circle` key is:
+ *   - ABSENT from the merged registry entirely (the circle row is simply gone), or
+ *   - present-but-TOMBSTONED AND the person has no deliberate claim on it — i.e.
+ *     NOT `circleLocked` and NO manual move (`circleUpdatedAt`) stamped AFTER the
+ *     tombstone's `deletedAt`.
+ *
+ * A locked pin, or a manual move newer than the tombstone, means the user
+ * deliberately (re)placed this person here, so they are NEVER orphaned — this
+ * defends the same locked/newer move that {@link resolveCircleRegistry} revives
+ * (the two stay consistent: with the revive, such a circle is already live, so this
+ * branch rarely fires; it's kept as a belt-and-suspenders guard). A truly deleted
+ * circle with only stale, unlocked referents still repoints exactly as before.
  */
 export function orphanCirclePersonIds(
-  people: readonly { id: string; circle: string }[],
+  people: readonly {
+    id: string;
+    circle: string;
+    circleLocked?: number | null;
+    circleUpdatedAt?: number | null;
+  }[],
   circles: readonly { key: string; deletedAt: number | null }[],
 ): string[] {
-  const liveKeys = new Set(circles.filter((c) => c.deletedAt == null).map((c) => c.key));
-  return people.filter((p) => !liveKeys.has(p.circle)).map((p) => p.id);
+  const deletedAtByKey = new Map(circles.map((c) => [c.key, c.deletedAt]));
+  return people
+    .filter((p) => {
+      // Circle row is simply gone from the registry → genuinely orphaned.
+      if (!deletedAtByKey.has(p.circle)) return true;
+      const deletedAt = deletedAtByKey.get(p.circle) ?? null;
+      // Live circle → keep the person where they are.
+      if (deletedAt == null) return false;
+      // Present-but-tombstoned: a locked pin or a move stamped after the tombstone is
+      // a deliberate, newer placement — never orphan it.
+      if (p.circleLocked === 1) return false;
+      if (p.circleUpdatedAt != null && p.circleUpdatedAt > deletedAt) return false;
+      // Truly deleted circle with only stale, unlocked referents → repoint to Network.
+      return true;
+    })
+    .map((p) => p.id);
 }
 
 /**
@@ -159,6 +190,23 @@ export function applyMergedSnapshot(merged: DbSnapshot): void {
   // People stranded by a circle that was deleted/tombstoned on the peer — repoint
   // them to the terminal (Network) group so no one references a dead circle key.
   const orphanIds = orphanCirclePersonIds(merged.people, merged.circles);
+  // Shared-circle status is resolved by LWW in the merge (see mergeSettings): when an
+  // un-share wins, the merged settings OMIT the `shared_circle_for:<k>` mapping (and its
+  // `_at`). The generic settings upsert never deletes, so remove any local mapping/at row
+  // the merge dropped — otherwise the stale row (and its "shared" badge) would survive.
+  // Scoped to the mapping + share-at namespaces; the grow-only `_tomb` keys are always
+  // carried in the merged set and must never be pruned.
+  const mergedSettingKeys = new Set(merged.settings.map((s) => s.key));
+  const staleSharedMappingKeys = database
+    .select({ key: schema.settings.key })
+    .from(schema.settings)
+    .all()
+    .map((r) => r.key)
+    .filter(
+      (k) =>
+        (k.startsWith('shared_circle_for:') || k.startsWith('shared_circle_for_at:')) &&
+        !mergedSettingKeys.has(k),
+    );
 
   expoDb.withTransactionSync(() => {
     for (const p of merged.people) {
@@ -222,6 +270,10 @@ export function applyMergedSnapshot(merged: DbSnapshot): void {
     // lock and `circleUpdatedAt` stamp are deliberately left as-is.
     for (const id of orphanIds) {
       database.update(schema.people).set({ circle: TERMINAL_CIRCLE_KEY }).where(eq(schema.people.id, id)).run();
+    }
+    // Drop the shared-circle mapping rows the LWW merge un-shared (see above).
+    for (const key of staleSharedMappingKeys) {
+      database.delete(schema.settings).where(eq(schema.settings.key, key)).run();
     }
   });
 

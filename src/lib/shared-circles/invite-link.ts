@@ -61,6 +61,30 @@ export const sharedCircleMapKey = (localCircleKey: string): string =>
   `shared_circle_for:${localCircleKey}`;
 
 /**
+ * Companion settings key carrying the epoch-ms timestamp of the most recent SHARE
+ * of `localCircleKey` (written alongside {@link sharedCircleMapKey}). It exists so
+ * the device-sync merge can resolve the shared↔personal status by last-write-wins
+ * against a competing un-share {@link sharedCircleUnshareTombKey}. ABSENT = a
+ * legacy/undated share (the merge treats it as "oldest"). The mapping key's VALUE
+ * is unchanged (still the shared-circle id), so every existing reader that keys off
+ * presence-of-mapping keeps working — this is purely additive metadata.
+ */
+export const sharedCircleShareAtKey = (localCircleKey: string): string =>
+  `shared_circle_for_at:${localCircleKey}`;
+
+/**
+ * Companion settings key carrying the epoch-ms timestamp of the most recent
+ * UN-SHARE (a TOMBSTONE) of `localCircleKey`. Written INSTEAD of hard-deleting the
+ * mapping so the un-share can PROPAGATE across a device sync and be compared by
+ * last-write-wins: a tomb newer than the share drops the mapping (and the "shared"
+ * badge) on the peer; a share newer than the tomb restores it. Grow-only (never
+ * deleted), exactly like the suppression list, so it can't be silently re-added by
+ * a peer that still holds the old mapping.
+ */
+export const sharedCircleUnshareTombKey = (localCircleKey: string): string =>
+  `shared_circle_for_tomb:${localCircleKey}`;
+
+/**
  * Settings key marking that a shared circle has been durably REGISTERED on the
  * relay — its `create` returned 2xx (or 409 `circle_exists`), so the relay has
  * the `circles` row AND the owner's `circle_members` row that `/ops` + `/invite`

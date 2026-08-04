@@ -145,6 +145,7 @@ jest.mock('@/lib/shared-circles/invite-link', () => ({
   ensureOwnedCircleRegistered: (...a: unknown[]) => mockEnsure(...a),
   mintCircleInvite: (...a: unknown[]) => mockMint(...a),
   sharedCircleMapKey: (k: string) => `shared_circle_for:${k}`,
+  sharedCircleShareAtKey: (k: string) => `shared_circle_for_at:${k}`,
   buildCircleInviteMessage: (label: string, url: string) =>
     `Join my "${label}" circle on Dunbar:\n${url}`,
   circleInviteSubject: (label: string) => `Join my "${label}" circle on Dunbar`,

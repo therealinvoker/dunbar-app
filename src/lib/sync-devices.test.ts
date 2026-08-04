@@ -146,4 +146,39 @@ describe('orphanCirclePersonIds', () => {
 
     expect(orphans).toEqual([]);
   });
+
+  it('should NOT orphan a circle_locked person sitting in a merely-tombstoned circle', () => {
+    // Defends the same locked move resolveCircleRegistry revives: a deliberate pin must never be
+    // repointed just because the circle carries a (stale) tombstone.
+    const people = [
+      { id: 'locked', circle: 'vcs', circleLocked: 1, circleUpdatedAt: null },
+      { id: 'loose', circle: 'vcs', circleLocked: 0, circleUpdatedAt: null },
+    ];
+    const circles = [{ key: 'vcs', deletedAt: 1785534916398 }];
+
+    const orphans = orphanCirclePersonIds(people, circles);
+
+    expect(orphans).toEqual(['loose']); // only the unlocked, unstamped referent is repointed
+  });
+
+  it('should NOT orphan a person whose move is stamped AFTER the tombstone', () => {
+    const people = [
+      { id: 'newer', circle: 'vcs', circleLocked: 0, circleUpdatedAt: 1785862950447 }, // move newer than delete
+      { id: 'older', circle: 'vcs', circleLocked: 0, circleUpdatedAt: 1785000000000 }, // move older than delete
+    ];
+    const circles = [{ key: 'vcs', deletedAt: 1785534916398 }];
+
+    const orphans = orphanCirclePersonIds(people, circles);
+
+    expect(orphans).toEqual(['older']); // the stale-stamped referent still repoints, the newer one stays
+  });
+
+  it('should still orphan a person whose circle key is ABSENT from the registry entirely', () => {
+    const people = [{ id: 'ghost', circle: 'gone', circleLocked: 1, circleUpdatedAt: 9999999999999 }];
+    const circles = [{ key: 'network', deletedAt: null }];
+
+    const orphans = orphanCirclePersonIds(people, circles);
+
+    expect(orphans).toEqual(['ghost']); // a missing circle row is a genuine orphan even if locked/stamped
+  });
 });

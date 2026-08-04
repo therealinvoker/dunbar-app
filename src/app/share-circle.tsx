@@ -40,6 +40,7 @@ import {
   ensureOwnedCircleRegistered,
   mintCircleInvite,
   sharedCircleMapKey,
+  sharedCircleShareAtKey,
 } from '@/lib/shared-circles/invite-link';
 import { openText } from '@/lib/text-client';
 
@@ -265,7 +266,12 @@ export function ShareCircleView({
       const created = await createOwnedSharedCircle(label, userName || 'You', now);
       targetId = created?.circleId ?? null;
       circleRelayPersisted = created?.relayPersisted ?? false;
-      if (targetId && circleKey) await setSetting(sharedCircleMapKey(circleKey), targetId);
+      if (targetId && circleKey) {
+        await setSetting(sharedCircleMapKey(circleKey), targetId);
+        // Stamp the share time so the device-sync merge resolves shared↔personal by
+        // last-write-wins (a later un-share tombstone / re-share is compared to this).
+        await setSetting(sharedCircleShareAtKey(circleKey), String(now));
+      }
     } else {
       // An existing local mapping is NOT proof the relay knows this circle: an
       // earlier share may have created it locally but died before the relay
@@ -273,6 +279,10 @@ export function ShareCircleView({
       // (re)register it on the relay — idempotent, and a no-op round-trip once
       // confirmed — BEFORE any ops/invite, which would otherwise all 401.
       circleRelayPersisted = await ensureOwnedCircleRegistered(targetId, userName || 'You', now);
+      // Re-stamp the share time on manage/re-share so the merge sees a fresh share
+      // (also upgrades a legacy, pre-timestamp mapping to a dated one). Mapping value
+      // is unchanged, so badge readers are unaffected.
+      if (circleKey) await setSetting(sharedCircleShareAtKey(circleKey), String(now));
     }
     if (!targetId) {
       setPhase('compose');

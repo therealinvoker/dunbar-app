@@ -509,6 +509,37 @@ function restoreRelayRegistry(snapshot: RegistrySnapshot): void {
           );
         }
       }
+      // SHARED→PERSONAL CONVERSION: bump `updated_at` on the circles whose shared mapping is about to
+      // be pruned (they revert to plain personal circles) so the reverted circle's live edit time beats
+      // a STALE peer tombstone on the next device-sync — otherwise a locked personal-circle move made on
+      // another device can be orphaned to Network (see resolveCircleRegistry in db-merge.ts). Runs BEFORE
+      // the DELETE, while the `shared_circle_for:*` rows still name the keys. Mirrors the desktop's
+      // pruneOrphanedSharedCircleMappings. Idempotent: after the DELETE a re-run matches nothing.
+      const now = Date.now();
+      fresh.runSync(
+        'UPDATE circles SET updated_at = ? WHERE key IN (' +
+          "SELECT substr(key, length('shared_circle_for:') + 1) FROM settings " +
+          "WHERE key LIKE 'shared_circle_for:%' AND value NOT IN (SELECT id FROM shared_circles))",
+        [now],
+      );
+      // Write an un-share TOMBSTONE (stamped now) for each orphaned mapping BEFORE deleting it, so the
+      // un-share PROPAGATES and is comparable by last-write-wins (mergeSettings in db-merge.ts) instead
+      // of vanishing as a silent hard-delete that a peer just re-adds. Grow-only + idempotent. Mirrors
+      // the desktop's pruneOrphanedSharedCircleMappings.
+      fresh.runSync(
+        'INSERT INTO settings (key, value) ' +
+          "SELECT 'shared_circle_for_tomb:' || substr(key, length('shared_circle_for:') + 1), ? " +
+          "FROM settings WHERE key LIKE 'shared_circle_for:%' AND value NOT IN (SELECT id FROM shared_circles) " +
+          'ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+        [String(now)],
+      );
+      // Drop the companion share-at stamp for those same (now un-shared) circle keys.
+      fresh.runSync(
+        "DELETE FROM settings WHERE key LIKE 'shared_circle_for_at:%' AND " +
+          "substr(key, length('shared_circle_for_at:') + 1) IN (" +
+          "SELECT substr(key, length('shared_circle_for:') + 1) FROM settings " +
+          "WHERE key LIKE 'shared_circle_for:%' AND value NOT IN (SELECT id FROM shared_circles))",
+      );
       // Drop mappings whose shared circle has no registry row (already-diverged cleanup + a mapping that
       // rode the snapshot onto a device with no matching registry). Kept if a row was just restored.
       fresh.runSync(
