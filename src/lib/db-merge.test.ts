@@ -162,6 +162,44 @@ function snapshot(over: Partial<DbSnapshot> = {}): DbSnapshot {
   };
 }
 
+describe('mergeDatabases — brand-new circle propagation (Problem B regression)', () => {
+  it("should carry a brand-new desktop circle into the merged snapshot as a LIVE row (with an unrelated older same-label DELETED circle present)", () => {
+    // End-to-end proof through the FULL union (not just resolveCircleRegistry): the phone (local) pulls
+    // the desktop (remote) snapshot that contains a NEW live "Test" circle plus an OLD deleted "Test"
+    // under a different key. applyMergedSnapshot upserts `merged.circles` verbatim, so if the new circle
+    // is in the merged snapshot LIVE, the phone will hold it after apply.
+    const OLD_DEL = circleRow({
+      key: 'circle_1785534912115_dkj9m',
+      label: 'Test',
+      shortLabel: 'Test',
+      position: 6,
+      isBuiltin: 0,
+      createdAt: 1785534912115,
+      updatedAt: 1785534916398,
+      deletedAt: 1785534916398,
+    });
+    const NEW_LIVE = circleRow({
+      key: 'circle_1785870634824_06w53',
+      label: 'Test',
+      shortLabel: 'Test',
+      position: 6,
+      isBuiltin: 0,
+      createdAt: 1785870634824,
+      updatedAt: 1785870634824,
+      deletedAt: null,
+    });
+    const local = snapshot({ circles: [circleRow({ key: 'inner', position: 0 }), OLD_DEL] });
+    const remote = snapshot({ circles: [circleRow({ key: 'inner', position: 0 }), OLD_DEL, NEW_LIVE] });
+
+    const { merged } = mergeDatabases(local, remote);
+    const newRow = merged.circles.find((cRow) => cRow.key === 'circle_1785870634824_06w53');
+
+    expect(newRow).toBeDefined();
+    expect(newRow?.deletedAt).toBeNull(); // LIVE in the merged snapshot the phone commits
+    expect(newRow?.label).toBe('Test');
+  });
+});
+
 describe('mergeDatabases — union & dedupe', () => {
   it('should union people that exist on only one side', () => {
     const local = snapshot({ people: [person({ id: 'a', email: 'a@x.com' })] });
@@ -1773,6 +1811,73 @@ describe('resolveCircleRegistry — circle registry last-write-wins + soft-delet
 
     expect(merged.work.createdAt).toBe(NOW - 10 * DAY);
     expect(merged.work.updatedAt).toBe(NOW);
+  });
+
+  it('should ADD a brand-new LIVE circle that exists only on the source device (absent on the target)', () => {
+    // Problem B regression. A new circle created on the DESKTOP (remote) is absent on the PHONE (local).
+    // resolveCircleRegistry must ADD it as a LIVE row — never drop a brand-new one-sided circle.
+    const NEW_TEST = circleRow({
+      key: 'circle_1785870634824_06w53',
+      label: 'Test',
+      shortLabel: 'Test',
+      position: 6,
+      isBuiltin: 0,
+      createdAt: 1785870634824,
+      updatedAt: 1785870634824,
+      deletedAt: null,
+    });
+    const phoneLocal = [
+      circleRow({ key: 'inner', label: 'Inner', position: 0 }),
+      circleRow({ key: 'network', label: 'Network', position: 1, isTerminal: 1 }),
+    ];
+    const desktopRemote = [...phoneLocal, NEW_TEST];
+
+    const a = byKey(resolveCircleRegistry(phoneLocal, desktopRemote));
+    const b = byKey(resolveCircleRegistry(desktopRemote, phoneLocal));
+
+    // Present + LIVE on BOTH orderings (convergence), carrying the source fields.
+    expect(a['circle_1785870634824_06w53']?.deletedAt).toBeNull();
+    expect(a['circle_1785870634824_06w53']?.label).toBe('Test');
+    expect(b['circle_1785870634824_06w53']?.deletedAt).toBeNull();
+  });
+
+  it('should add the NEW live circle while keeping an unrelated OLDER same-label DELETED circle tombstoned', () => {
+    // Exact production shape: a LIVE new "Test" (06w53) and, sharing the same label AND position 6, an
+    // OLD DELETED "Test" (dkj9m) under a DIFFERENT key. They must not interfere — different keys are
+    // independent survivors: the new one lands LIVE, the old one stays tombstoned.
+    const OLD_DEL = circleRow({
+      key: 'circle_1785534912115_dkj9m',
+      label: 'Test',
+      shortLabel: 'Test',
+      position: 6,
+      isBuiltin: 0,
+      createdAt: 1785534912115,
+      updatedAt: 1785534916398,
+      deletedAt: 1785534916398,
+    });
+    const NEW_LIVE = circleRow({
+      key: 'circle_1785870634824_06w53',
+      label: 'Test',
+      shortLabel: 'Test',
+      position: 6,
+      isBuiltin: 0,
+      createdAt: 1785870634824,
+      updatedAt: 1785870634824,
+      deletedAt: null,
+    });
+    // Phone already knows the old deleted one (from an earlier sync); desktop has BOTH.
+    const phoneLocal = [circleRow({ key: 'inner', position: 0 }), OLD_DEL];
+    const desktopRemote = [circleRow({ key: 'inner', position: 0 }), OLD_DEL, NEW_LIVE];
+
+    const merged = byKey(resolveCircleRegistry(phoneLocal, desktopRemote));
+
+    expect(merged['circle_1785870634824_06w53']?.deletedAt).toBeNull(); // new one is LIVE
+    expect(merged['circle_1785534912115_dkj9m']?.deletedAt).toBe(1785534916398); // old one stays tombstoned
+    // The new live circle renders: it survives re-sequencing as a live row with a valid dense position.
+    const live = resolveCircleRegistry(phoneLocal, desktopRemote).filter((cRow) => cRow.deletedAt == null);
+    const newRow = live.find((cRow) => cRow.key === 'circle_1785870634824_06w53');
+    expect(newRow).toBeDefined();
+    expect(newRow?.position).toBeGreaterThanOrEqual(0);
   });
 
   it('should be symmetric/deterministic — A\u222aB equals B\u222aA byte-for-byte', () => {

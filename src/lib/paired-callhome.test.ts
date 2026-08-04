@@ -291,6 +291,51 @@ describe('runPairedCallHome', () => {
     expect(deps.navigateToReview).not.toHaveBeenCalled();
   });
 
+  it('should COMMIT the pulled desktop union even when the converge return hop is NOT acked (decoupled from converge)', async () => {
+    // Problem A/B decoupling: the phone pulled + merged the desktop snapshot; the converge-BACK (desktop
+    // re-pulling this phone) can stall/timeout, but that must NEVER discard the desktop changes the phone
+    // already applied. A non-acked converge still leaves the local commit intact.
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    const local = { ...emptySnapshot(), people: [person('p1')] };
+    const merged = { ...emptySnapshot(), people: [person('p1'), person('p2')] };
+    const deps = makeDeps({
+      requestConverge: jest.fn().mockResolvedValue(false), // desktop never acked the converge
+      computeSync: jest.fn().mockResolvedValue({
+        result: { merged, conflicts: [], stats: emptyStats },
+        remote: emptySnapshot(),
+        local,
+        resolved: { host: '10.0.0.5', port: 7000, token: 'tok' },
+      }),
+    });
+
+    const outcome = await runPairedCallHome(deps);
+
+    expect(outcome).toEqual({ status: 'decided', decision: 'auto-apply' });
+    expect(deps.commit).toHaveBeenCalledWith(merged); // applied locally regardless of the converge outcome
+  });
+
+  it('should COMMIT the pulled desktop union even when the converge return hop THROWS (converge failure is non-fatal)', async () => {
+    // Same guarantee under a HARD converge failure (the stalled/timed-out full-DB pull rejecting): the
+    // local apply happens BEFORE closeLoop, and closeLoop swallows, so the commit is never undone.
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    const local = { ...emptySnapshot(), people: [person('p1')] };
+    const merged = { ...emptySnapshot(), people: [person('p1'), person('p2')] };
+    const deps = makeDeps({
+      requestConverge: jest.fn().mockRejectedValue(new Error('ETIMEDOUT mid-transfer')),
+      computeSync: jest.fn().mockResolvedValue({
+        result: { merged, conflicts: [], stats: emptyStats },
+        remote: emptySnapshot(),
+        local,
+        resolved: { host: '10.0.0.5', port: 7000, token: 'tok' },
+      }),
+    });
+
+    const outcome = await runPairedCallHome(deps);
+
+    expect(outcome).toEqual({ status: 'decided', decision: 'auto-apply' });
+    expect(deps.commit).toHaveBeenCalledWith(merged); // desktop changes kept even though converge threw
+  });
+
   it('should route circle conflicts to the review surface WITHOUT committing', async () => {
     writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
     const local = { ...emptySnapshot(), people: [person('p1')] };
