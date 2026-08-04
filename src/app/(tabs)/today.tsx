@@ -953,49 +953,60 @@ export default function Today() {
   // hierarchy is preserved by the deck order itself: birthdays → daily nudges →
   // caught-up/assistant → reconnect feed.
   if (isWeb) {
+    // Left-justify the Today header to the CONTENT column (the region to the RIGHT
+    // of the desktop nav rail), matching every other tab page. The header is
+    // rendered here as a direct child of the root — NOT inside the carousel's
+    // centred header slot — so it reuses the exact same `railInset + Spacing.xl`
+    // content gutter the other pages apply (see where.tsx `contentLeftInset` and
+    // Screen.tsx `railInsetStyle`), rather than centring on the resting card. On
+    // standalone web (no rail) `railInset` is 0, so it left-aligns to the normal
+    // `Spacing.xl` gutter like every other page. The carousel below stays
+    // full-bleed (it paints `c.bg` under the rail and insets its own cards via
+    // `railInset`) so cards can still slide beneath the translucent rail.
+    const railInset = desktopRailInset();
     return (
-      // The outer View clears the window's top chrome only; the carousel itself is
-      // full-bleed (it paints `c.bg` under the nav rail and insets its own content
-      // past it via `railInset`), so cards can slide beneath the translucent rail.
-      <View style={[styles.root, { paddingTop: insets.top }]}>
-        <TodayCarousel
-          count={N}
-          activeIndex={safeWebIndex}
-          onActiveIndexChange={goToWebIndex}
-          renderItem={(index) => {
-            const item = deck[index];
-            return item ? renderCardContent(item) : null;
-          }}
-          // Key by the deck item so React REMOUNTS a fresh card when the shown
-          // person changes (advance / backfill / dot jump); without this a reused
-          // instance keeps the handled person's faded-out `celebrating` state and
-          // the backfilled person would render invisible.
-          itemKey={(index) => deck[index]?.key ?? `empty-${index}`}
-          colors={c}
-          isDark={isDark}
-          railInset={desktopRailInset()}
-          // Pre-mount the same ±window as the native pager so the neighbour that
-          // slides into the peek band is already rendered as the swipe begins,
-          // not mounted only after the swipe settles (the perceived slow load).
-          renderWindow={RENDER_WINDOW}
-          canGrowPastEnd={!feedExhausted}
-          onRequestGrow={() =>
-            setFeedCount((count) => Math.min(feedEligibleIds.length, count + FEED_BATCH))
-          }
-          header={
-            <View style={styles.webHeader}>
-              <Eyebrow>{todayLabel()}</Eyebrow>
-              <Display style={styles.headline}>
-                Friendships to nourish <DisplayEm>today</DisplayEm>
-              </Display>
-              <Muted style={styles.subhead}>
-                {!dailyEmpty
-                  ? 'Your daily connects — swipe, or use ‹ › and the arrow keys.'
-                  : "You're all caught up — swipe, or use ‹ › and the arrow keys to meet a new friend."}
-              </Muted>
-            </View>
-          }
-        />
+      <View style={[styles.root, { paddingTop: insets.top + Spacing.lg }]}>
+        <View
+          testID="today-web-header"
+          style={[styles.webHeader, { paddingLeft: railInset + Spacing.xl }]}>
+          <Eyebrow>{todayLabel()}</Eyebrow>
+          <Display style={styles.headline}>
+            Friendships to nourish <DisplayEm>today</DisplayEm>
+          </Display>
+          <Muted style={styles.subhead}>
+            {!dailyEmpty
+              ? 'Your daily connects — swipe, or use ‹ › and the arrow keys.'
+              : "You're all caught up — swipe, or use ‹ › and the arrow keys to meet a new friend."}
+          </Muted>
+        </View>
+
+        <View style={styles.webCarousel}>
+          <TodayCarousel
+            count={N}
+            activeIndex={safeWebIndex}
+            onActiveIndexChange={goToWebIndex}
+            renderItem={(index) => {
+              const item = deck[index];
+              return item ? renderCardContent(item) : null;
+            }}
+            // Key by the deck item so React REMOUNTS a fresh card when the shown
+            // person changes (advance / backfill / dot jump); without this a reused
+            // instance keeps the handled person's faded-out `celebrating` state and
+            // the backfilled person would render invisible.
+            itemKey={(index) => deck[index]?.key ?? `empty-${index}`}
+            colors={c}
+            isDark={isDark}
+            railInset={railInset}
+            // Pre-mount the same ±window as the native pager so the neighbour that
+            // slides into the peek band is already rendered as the swipe begins,
+            // not mounted only after the swipe settles (the perceived slow load).
+            renderWindow={RENDER_WINDOW}
+            canGrowPastEnd={!feedExhausted}
+            onRequestGrow={() =>
+              setFeedCount((count) => Math.min(feedEligibleIds.length, count + FEED_BATCH))
+            }
+          />
+        </View>
 
         {assistantDialog}
       </View>
@@ -1075,11 +1086,21 @@ const makeStyles = (c: Palette) =>
       paddingHorizontal: Spacing.xl,
       gap: Spacing.xs,
     },
-    // DESKTOP WEB header: no horizontal padding — the `TodayCarousel` header slot
-    // already insets the block past the nav rail, so the title aligns with the
-    // resting card's left edge (adding `paddingHorizontal` here would double it).
+    // DESKTOP WEB header: left-justified to the CONTENT column like every other
+    // tab page (Where/Insights/Circles). `paddingHorizontal` supplies the normal
+    // gutter; the call site overrides `paddingLeft` with `railInset + Spacing.xl`
+    // so the title clears the desktop nav rail and shares the same left content
+    // margin as those pages, instead of centring on the resting card.
     webHeader: {
+      paddingHorizontal: Spacing.xl,
       gap: Spacing.xs,
+    },
+    // Fills the column below the web header so the full-bleed carousel (its root
+    // is `height: 100%`) sizes to the remaining height — the web analogue of the
+    // native `pagerContainer`. `minHeight: 0` lets it shrink in the flex column.
+    webCarousel: {
+      flex: 1,
+      minHeight: 0,
     },
     headline: {
       marginTop: 2,

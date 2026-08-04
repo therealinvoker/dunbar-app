@@ -6,6 +6,7 @@ import TestRenderer, { act } from 'react-test-renderer';
 
 import { TODAY_CAROUSEL_SCROLL_TESTID } from '@/components/TodayCarousel/TodayCarousel.web';
 import { TODAY_CARD_HEIGHT } from '@/components/TodayConnectCard';
+import { Spacing } from '@/constants/theme';
 import { ASSISTANT_INTRO_TITLE } from '@/lib/assistant-intro';
 import { BIRTHDAY_ENABLED_SETTING } from '@/lib/birthdays';
 import type { Person } from '@/data/types';
@@ -904,6 +905,22 @@ describe('Today ▸ desktop web (rail carousel)', () => {
 
     expect(webDots.length).toBeGreaterThan(1);
     expect(activeCount).toBe(1);
+  });
+
+  it('should left-justify the header to the content column, not center it on the card', () => {
+    seedFeed();
+
+    const tree = render();
+
+    const header = tree.root.findAll((n) => n.props.testID === 'today-web-header')[0];
+    const headerStyle = StyleSheet.flatten(header?.props.style) as { paddingLeft?: number };
+
+    // Matches the other tab pages' content gutter (`railInset + Spacing.xl`, see
+    // where.tsx `contentLeftInset` / Screen.tsx `railInsetStyle`). The desktop rail
+    // inset is 0 under test, so the header rests at the normal `Spacing.xl` left
+    // gutter — left-aligned to the content column rather than centred on the card.
+    expect(header).toBeDefined();
+    expect(headerStyle.paddingLeft).toBe(Spacing.xl);
   });
 
   it('should rest on the caught-up card, pre-mount near cards, and virtualize far cards', () => {
