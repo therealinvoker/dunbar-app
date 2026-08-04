@@ -92,9 +92,10 @@ export function FamilyMemberPicker({ visible, people, excludePersonId, onSubmit,
   const matches = people
     .filter((p) => !p.hidden && p.id !== excludePersonId && (q === '' || p.name.toLowerCase().includes(q)))
     .slice(0, MAX_PEOPLE_ROWS);
-  // Offer the typed text as a free-text name unless it exactly matches a listed person's name.
-  const exactMatch = matches.some((p) => p.name.toLowerCase() === q);
-  const showFreeText = trimmed.length > 0 && !exactMatch;
+  // Always offer the typed text as a free-text name whenever something is typed — even when an
+  // existing contact shares that exact name — so a NEW namesake can still be added as a name-only
+  // member. (Previously an exact-name collision suppressed this row, hiding the "Add" option.)
+  const showFreeText = trimmed.length > 0;
 
   const reset = () => {
     setWho(null);

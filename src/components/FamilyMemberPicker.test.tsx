@@ -200,6 +200,49 @@ describe('FamilyMemberPicker', () => {
     expect(wraps.length).toBeGreaterThan(0);
   });
 
+  it('should still offer the free-text Add row when the query exactly matches an existing contact name', () => {
+    const onSubmit = jest.fn();
+    const peopleWithNamesake: Person[] = [
+      person({ id: 'a1', name: 'Ashley' }),
+      person({ id: 'a2', name: 'Ashley Brookes' }),
+      ...PEOPLE,
+    ];
+
+    const tree = render(
+      <FamilyMemberPicker
+        visible
+        people={peopleWithNamesake}
+        excludePersonId="self"
+        onSubmit={onSubmit}
+        onCancel={jest.fn()}
+      />,
+    );
+    // Typing the EXACT full name of an existing contact ("Ashley") must not suppress the Add row.
+    act(() => {
+      searchInput(tree).props.onChangeText('Ashley');
+    });
+
+    const add = byLabel(tree, 'Add "Ashley" as a new name');
+    const link = byLabel(tree, 'Link Ashley');
+
+    expect(add).toBeDefined();
+    expect(link).toBeDefined();
+
+    // Tapping it advances the free-text flow and submits a name-only member (no relatedPersonId).
+    act(() => {
+      add!.props.onPress();
+    });
+    act(() => {
+      byLabel(tree, 'Child')!.props.onPress();
+    });
+    act(() => {
+      byLabel(tree, 'Skip birthday')!.props.onPress();
+    });
+
+    expect(onSubmit).toHaveBeenCalledWith({ name: 'Ashley', relationship: 'Child', birthday: undefined });
+    expect(onSubmit.mock.calls[0][0].relatedPersonId).toBeUndefined();
+  });
+
   it('should put the free-text Add row ABOVE any Link matches so a non-friend name is always first', () => {
     const tree = render(
       <FamilyMemberPicker visible people={PEOPLE} excludePersonId="self" onSubmit={jest.fn()} onCancel={jest.fn()} />,
