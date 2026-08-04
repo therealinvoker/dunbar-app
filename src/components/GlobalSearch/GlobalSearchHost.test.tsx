@@ -21,89 +21,54 @@ jest.mock('@/components/TabBar', () => ({ TabBar: () => null }));
 
 const { ExpoRoot } = require('expo-router/build/ExpoRoot');
 const { getMockContext } = require('expo-router/build/testing-library/mock-config');
-const { Stack, router } = require('expo-router');
+const { Stack, router, Redirect } = require('expo-router');
 
 import TabsLayout from '@/app/(tabs)/_layout';
 
-import { activeTabName, GlobalSearchHost, type NavState } from './GlobalSearchHost';
+import { activeTabFromSegments, GlobalSearchHost } from './GlobalSearchHost';
 
 // ---------------------------------------------------------------------------
-// Pure `activeTabName` unit tests — hand-built nav-state trees that model the
-// exact shapes seen at runtime, including the stacked/duplicate `(tabs)` case
-// that the desktop `router.navigate` produces after a `/person/[id]` modal.
+// Pure `activeTabFromSegments` unit tests — the exact `useSegments()` arrays seen
+// at runtime (captured from the real router), including the modal-over-tabs and
+// navigate-tab-over-modal cases that the desktop `router.navigate` produces.
 // ---------------------------------------------------------------------------
 
-type Route = NonNullable<NavState['routes']>[number];
-
-const TABS = ['circles', 'today', 'where', 'insights', 'settings'];
-const tabsNav = (index: number, key = '(tabs)-a'): Route => ({
-  name: '(tabs)',
-  key,
-  state: { type: 'tab', index, routes: TABS.map((n) => ({ name: n, key: `${n}-k` })) },
-});
-const rootStack = (index: number, routes: Route[]): NavState => ({
-  type: 'stack',
-  index,
-  routes,
-});
-
-describe('activeTabName', () => {
-  it('resolves a single-(tabs) tree to its focused non-Where tab', () => {
-    expect(activeTabName(rootStack(0, [tabsNav(1)]))).toBe('today');
-    expect(activeTabName(rootStack(0, [tabsNav(0)]))).toBe('circles');
-    expect(activeTabName(rootStack(0, [tabsNav(3)]))).toBe('insights');
+describe('activeTabFromSegments', () => {
+  it('resolves a tab segments array to its focused non-Where tab', () => {
+    expect(activeTabFromSegments(['(tabs)', 'today'])).toBe('today');
+    expect(activeTabFromSegments(['(tabs)', 'circles'])).toBe('circles');
+    expect(activeTabFromSegments(['(tabs)', 'insights'])).toBe('insights');
+    expect(activeTabFromSegments(['(tabs)', 'settings'])).toBe('settings');
   });
 
   it('resolves the Where tab (so the host will hide search there)', () => {
-    expect(activeTabName(rootStack(0, [tabsNav(2)]))).toBe('where');
+    expect(activeTabFromSegments(['(tabs)', 'where'])).toBe('where');
   });
 
   it('returns undefined when a /person/[id] modal is focused over the tabs', () => {
-    const state = rootStack(1, [tabsNav(2), { name: 'person/[id]', key: 'p1' }]);
-    expect(activeTabName(state)).toBeUndefined();
+    // Segments reflect the globally-focused leaf — the modal, not the tab behind it.
+    expect(activeTabFromSegments(['person', '[id]'])).toBeUndefined();
   });
 
-  it('resolves to the TOP (tabs) tab when navigate stacks a new (tabs) over the modal (regression)', () => {
-    // Where → open /person/[id] → router.navigate('/today') pushes a SECOND (tabs).
-    // The OLD (tabs) underneath still has `where` focused; the visible one is today.
-    const state = rootStack(2, [
-      tabsNav(2, '(tabs)-old'), // stale where instance, buried
-      { name: 'person/[id]', key: 'p1' },
-      tabsNav(1, '(tabs)-new'), // focused: today
-    ]);
-    expect(activeTabName(state)).toBe('today');
+  it('resolves to the destination tab when navigate stacks a new (tabs) over the modal (regression)', () => {
+    // Where → open /person/[id] → router.navigate('/today'): segments become the
+    // destination tab, not the buried stale `where` instance.
+    expect(activeTabFromSegments(['(tabs)', 'today'])).toBe('today');
   });
 
-  it('returns undefined when the freshly-stacked top (tabs) has no nested state yet', () => {
-    const state = rootStack(2, [
-      tabsNav(2, '(tabs)-old'),
-      { name: 'person/[id]', key: 'p1' },
-      { name: '(tabs)', key: '(tabs)-new' }, // nested tab state not built yet
-    ]);
-    expect(activeTabName(state)).toBeUndefined();
+  it('returns undefined when the focused (tabs) group has no tab segment yet', () => {
+    expect(activeTabFromSegments(['(tabs)'])).toBeUndefined();
   });
 
   it('returns undefined for non-tab surfaces (onboarding, index)', () => {
-    expect(activeTabName(rootStack(0, [{ name: 'onboarding', key: 'o' }]))).toBeUndefined();
-    expect(activeTabName(rootStack(0, [{ name: 'index', key: 'i' }]))).toBeUndefined();
+    expect(activeTabFromSegments(['onboarding', 'welcome'])).toBeUndefined();
+    expect(activeTabFromSegments([])).toBeUndefined();
   });
 
-  it('walks through wrapper navigators (container → __root → (tabs))', () => {
-    const state = rootStack(0, [
-      {
-        name: '__root',
-        key: 'root',
-        state: rootStack(1, [{ name: 'index', key: 'i' }, tabsNav(4)]),
-      },
-      { name: '+not-found', key: 'nf' },
-    ]);
-    expect(activeTabName(state)).toBe('settings');
-  });
-
-  it('returns undefined for empty / malformed states', () => {
-    expect(activeTabName(undefined)).toBeUndefined();
-    expect(activeTabName({})).toBeUndefined();
-    expect(activeTabName({ type: 'stack', index: 0, routes: [] })).toBeUndefined();
+  it('returns undefined for empty / malformed segments', () => {
+    expect(activeTabFromSegments(undefined)).toBeUndefined();
+    expect(activeTabFromSegments([''])).toBeUndefined();
+    expect(activeTabFromSegments(['(tabs)', ''])).toBeUndefined();
   });
 });
 
@@ -228,6 +193,48 @@ describe('GlobalSearchHost ▸ mounted with the real router', () => {
     act(() => router.push('/person/1'));
     act(() => router.navigate('/where'));
     expect(hasSearch(tree)).toBe(false);
+    act(() => tree.unmount());
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Desktop first-paint: the app boots at `/` and `index` REDIRECTS to a tab (see
+// src/app/index.tsx). This is the scenario where the old container-ref
+// `getRootState()` walk read a partial `stack#0[*__root]` root and left search
+// hidden on first paint everywhere. With `useSegments()` the host must resolve the
+// destination tab and SHOW search once the redirect settles — no navigation needed.
+// ---------------------------------------------------------------------------
+
+describe('GlobalSearchHost ▸ desktop first paint (index redirect → tab)', () => {
+  const originalOS = Platform.OS;
+  beforeEach(() => {
+    Platform.OS = 'web';
+  });
+  afterEach(() => {
+    Platform.OS = originalOS;
+  });
+
+  const IndexRedirect = () => <Redirect href="/(tabs)/circles" />;
+  const redirectRoutes = { ...routes, index: IndexRedirect };
+
+  function mountRedirectAt(location: string): TestRenderer.ReactTestRenderer {
+    process.env.EXPO_ROUTER_IMPORT_MODE = 'sync';
+    let tree!: TestRenderer.ReactTestRenderer;
+    act(() => {
+      tree = TestRenderer.create(
+        <ExpoRoot context={getMockContext(redirectRoutes)} location={location} />,
+      );
+    });
+    return tree;
+  }
+
+  it('shows search on first paint after booting at "/" and redirecting to a tab', () => {
+    const tree = mountRedirectAt('/');
+
+    const shownOnFirstPaint = hasSearch(tree);
+
+    expect(shownOnFirstPaint).toBe(true);
+
     act(() => tree.unmount());
   });
 });

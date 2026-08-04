@@ -1,2 +1,2 @@
 export { GlobalSearch } from './GlobalSearch';
-export { activeTabName, GlobalSearchHost, useActiveTabName } from './GlobalSearchHost';
+export { activeTabFromSegments, GlobalSearchHost, useActiveTabName } from './GlobalSearchHost';
