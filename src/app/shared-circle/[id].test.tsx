@@ -41,6 +41,23 @@ jest.mock('@/lib/shared-circles/contributions', () => ({
   withdrawSharedContribution: (...a: unknown[]) => mockWithdraw(...a),
 }));
 
+const mockListInvites = jest.fn();
+const mockMint = jest.fn();
+const mockRevokeInvite = jest.fn();
+const mockRevokeMember = jest.fn();
+jest.mock('@/lib/shared-circles/invite-link', () => ({
+  buildCircleInviteMessage: (label: string, url: string) => `Join "${label}": ${url}`,
+  listPendingInvites: (...a: unknown[]) => mockListInvites(...a),
+  mintCircleInvite: (...a: unknown[]) => mockMint(...a),
+  revokeCircleInvite: (...a: unknown[]) => mockRevokeInvite(...a),
+  revokeCircleMember: (...a: unknown[]) => mockRevokeMember(...a),
+}));
+
+const mockSetClipboard = jest.fn();
+jest.mock('expo-clipboard', () => ({
+  setStringAsync: (...a: unknown[]) => mockSetClipboard(...a),
+}));
+
 const mockPull = jest.fn();
 jest.mock('@/lib/shared-circles/scheduler', () => ({
   pullSharedCircles: (...a: unknown[]) => mockPull(...a),
@@ -87,7 +104,17 @@ beforeEach(() => {
   mockWithdraw.mockReset().mockResolvedValue(true);
   mockPull.mockReset().mockResolvedValue(0);
   mockIsMapped.mockReset().mockResolvedValue(false);
+  mockListInvites.mockReset().mockResolvedValue([]);
+  mockMint.mockReset().mockResolvedValue({ token: 'tok', url: 'https://x/tok', relayPersisted: true });
+  mockRevokeInvite.mockReset().mockResolvedValue(true);
+  mockRevokeMember.mockReset().mockResolvedValue(true);
+  mockSetClipboard.mockReset().mockResolvedValue(undefined);
 });
+
+/** An owner's view of the circle: enables the Invited section + member Remove. */
+const asOwner = () => {
+  mockGetCircle.mockResolvedValue({ id: 'c1', name: 'Book club', myRole: 'owner' });
+};
 
 describe('SharedCircleView', () => {
   it('should render pooled contributions with contributor attribution', async () => {
@@ -163,5 +190,84 @@ describe('SharedCircleView', () => {
     const flat = JSON.stringify(tree.toJSON());
     expect(flat).toContain('Not on this device yet');
     expect(flat).not.toContain('Circle not found');
+  });
+
+  it('should NOT show the Invited section or member Remove for a non-owner viewer', async () => {
+    // Default circle has no owner role for this device.
+    const tree = await render();
+
+    const flat = JSON.stringify(tree.toJSON());
+    expect(flat).not.toContain('Invited (');
+    const removes = tree.root.findAll((n) => n.props.accessibilityLabel === 'Remove Ada');
+    expect(removes).toHaveLength(0);
+  });
+
+  it('should list pending invites with a Revoke action for the owner', async () => {
+    asOwner();
+    mockListInvites.mockResolvedValue([
+      { token: 'tok1', label: 'Alex', url: 'https://x/tok1', createdAt: null, expiresAt: '2099-01-05T00:00:00.000Z' },
+    ]);
+
+    const tree = await render();
+
+    const flat = JSON.stringify(tree.toJSON());
+    expect(flat).toContain('Alex');
+    const revoke = byA11yLabel(tree, 'Revoke invite Alex');
+    expect(revoke.props.accessibilityRole).toBe('button');
+  });
+
+  it('should revoke a pending invite when the owner taps Revoke', async () => {
+    asOwner();
+    mockListInvites.mockResolvedValue([
+      { token: 'tok1', label: 'Alex', url: 'https://x/tok1', createdAt: null, expiresAt: '2099-01-05T00:00:00.000Z' },
+    ]);
+    const tree = await render();
+
+    await act(async () => {
+      byA11yLabel(tree, 'Revoke invite Alex').props.onPress();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(mockRevokeInvite).toHaveBeenCalledWith('c1', 'tok1');
+  });
+
+  it('should mint an optionally-named invite and surface a copyable link', async () => {
+    asOwner();
+    const tree = await render();
+
+    await act(async () => {
+      byA11yLabel(tree, 'Invitee name (optional)').props.onChangeText('Jordan');
+    });
+    await act(async () => {
+      byA11yLabel(tree, 'Create invite link').props.onPress();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(mockMint).toHaveBeenCalledWith('c1', { label: 'Jordan' });
+    const flat = JSON.stringify(tree.toJSON());
+    expect(flat).toContain('https://x/tok');
+  });
+
+  it('should let the owner remove a joined (non-owner) member', async () => {
+    asOwner();
+    const tree = await render();
+
+    await act(async () => {
+      byA11yLabel(tree, 'Remove Ada').props.onPress();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(mockRevokeMember).toHaveBeenCalledWith('c1', 'other');
+  });
+
+  it('should never offer to remove the owner themselves', async () => {
+    asOwner();
+    const tree = await render();
+
+    const selfRemove = tree.root.findAll((n) => n.props.accessibilityLabel === 'Remove Ryan');
+    expect(selfRemove).toHaveLength(0);
   });
 });

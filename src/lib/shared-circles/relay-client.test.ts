@@ -18,17 +18,23 @@ import {
   canonicalCreateCircle,
   canonicalInvite,
   canonicalJoin,
+  canonicalListInvites,
   canonicalOp,
   canonicalReadMembers,
   canonicalReadOps,
+  canonicalRevokeInvite,
+  canonicalRevokeMember,
   createCircle,
   getInvite,
   getMembers,
   getOps,
   invite,
   joinInvite,
+  listInvites,
   postOps,
   type RequestSigner,
+  revokeInvite,
+  revokeMember,
 } from './relay-client';
 
 const mockFetch = jest.fn();
@@ -112,6 +118,34 @@ describe('canonicalization — array-parts (matches dunbar-website/BACKEND.md)',
     const msg = canonicalReadMembers({ circleId: 'c1', participantId: 'p-a', timestamp: 42 });
 
     expect(msg).toBe('["dunbar.circle.read-members.v1","c1","p-a",42]');
+  });
+
+  it('should emit list-invites parts with a numeric timestamp', () => {
+    const msg = canonicalListInvites({ circleId: 'c1', participantId: 'p-owner', timestamp: 42 });
+
+    expect(msg).toBe('["dunbar.circle.list-invites.v1","c1","p-owner",42]');
+  });
+
+  it('should emit revoke-invite parts binding the token', () => {
+    const msg = canonicalRevokeInvite({
+      circleId: 'c1',
+      participantId: 'p-owner',
+      token: 't1',
+      timestamp: 42,
+    });
+
+    expect(msg).toBe('["dunbar.circle.revoke-invite.v1","c1","p-owner","t1",42]');
+  });
+
+  it('should emit revoke-member parts binding the target participant', () => {
+    const msg = canonicalRevokeMember({
+      circleId: 'c1',
+      participantId: 'p-owner',
+      targetId: 'p-b',
+      timestamp: 42,
+    });
+
+    expect(msg).toBe('["dunbar.circle.revoke-member.v1","c1","p-owner","p-b",42]');
   });
 
   it('should expose stable versioned action tags', () => {
@@ -217,6 +251,37 @@ describe('invite', () => {
     );
     // body carries only the invite payload (no sig)
     expect(JSON.parse(init.body)).toEqual({ token: 't1', role: 'member', wrappedKey: 'wk', expiresAt: 5 });
+  });
+
+  it('should send an optional label in the body but NOT in the signed parts', async () => {
+    mockFetch.mockResolvedValue(jsonResponse({}, true));
+    const signer = recordingSigner('p-owner');
+
+    await invite(
+      'c1',
+      { token: 't1', role: 'member', wrappedKey: 'wk', expiresAt: 5, label: 'Alex' },
+      signer,
+    );
+
+    // The signature is over the SAME parts as an unlabelled invite (label excluded).
+    expect(signer.signed[0]).toBe('["dunbar.circle.invite.v1","c1","p-owner","t1","member","wk",5]');
+    const [, init] = mockFetch.mock.calls[0];
+    expect(JSON.parse(init.body)).toEqual({
+      token: 't1',
+      role: 'member',
+      wrappedKey: 'wk',
+      expiresAt: 5,
+      label: 'Alex',
+    });
+  });
+
+  it('should omit a blank/nullish label from the body', async () => {
+    mockFetch.mockResolvedValue(jsonResponse({}, true));
+
+    await invite('c1', { token: 't1', role: 'member', wrappedKey: 'wk', expiresAt: 5, label: '' }, recordingSigner());
+
+    const [, init] = mockFetch.mock.calls[0];
+    expect(JSON.parse(init.body).label).toBeUndefined();
   });
 });
 
@@ -336,6 +401,83 @@ describe('getMembers', () => {
     const got = await getMembers('c1', recordingSigner('p-a'));
 
     expect(got).toBeNull();
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('listInvites', () => {
+  it('should sign list-invites with a fresh timestamp in HEADERS and return the invites', async () => {
+    jest.spyOn(Date, 'now').mockReturnValue(99);
+    const invites = [{ token: 't1', label: 'Alex', createdAt: 'c', expiresAt: 'e', status: 'pending' }];
+    mockFetch.mockResolvedValue(jsonResponse({ invites }, true));
+    const signer = recordingSigner('p-owner');
+
+    const got = await listInvites('c1', signer);
+
+    expect(got).toEqual(invites);
+    expect(signer.signed[0]).toBe('["dunbar.circle.list-invites.v1","c1","p-owner",99]');
+    const [url, init] = mockFetch.mock.calls[0];
+    expect(url).toBe('https://relay.test/api/circle/c1/invites');
+    expect(init.headers['X-Circle-Participant']).toBe('p-owner');
+    expect(init.headers['X-Circle-Timestamp']).toBe('99');
+  });
+
+  it('should return null on a non-ok response (e.g. 403 non-owner)', async () => {
+    mockFetch.mockResolvedValue(jsonResponse({}, false));
+
+    const got = await listInvites('c1', recordingSigner('p-owner'));
+
+    expect(got).toBeNull();
+  });
+});
+
+describe('revokeInvite', () => {
+  it('should DELETE the token with a signed timestamp in HEADERS', async () => {
+    jest.spyOn(Date, 'now').mockReturnValue(99);
+    mockFetch.mockResolvedValue(jsonResponse({ ok: true }, true));
+    const signer = recordingSigner('p-owner');
+
+    const ok = await revokeInvite('c1', 't1', signer);
+
+    expect(ok).toBe(true);
+    expect(signer.signed[0]).toBe('["dunbar.circle.revoke-invite.v1","c1","p-owner","t1",99]');
+    const [url, init] = mockFetch.mock.calls[0];
+    expect(url).toBe('https://relay.test/api/circle/c1/invite/t1');
+    expect(init.method).toBe('DELETE');
+    expect(init.headers['X-Circle-Timestamp']).toBe('99');
+  });
+
+  it('should return false on a non-ok response', async () => {
+    mockFetch.mockResolvedValue(jsonResponse({}, false));
+
+    const ok = await revokeInvite('c1', 't1', recordingSigner('p-owner'));
+
+    expect(ok).toBe(false);
+  });
+});
+
+describe('revokeMember', () => {
+  it('should POST the member revoke with a signed timestamp in HEADERS', async () => {
+    jest.spyOn(Date, 'now').mockReturnValue(99);
+    mockFetch.mockResolvedValue(jsonResponse({ ok: true }, true));
+    const signer = recordingSigner('p-owner');
+
+    const ok = await revokeMember('c1', 'p-b', signer);
+
+    expect(ok).toBe(true);
+    expect(signer.signed[0]).toBe('["dunbar.circle.revoke-member.v1","c1","p-owner","p-b",99]');
+    const [url, init] = mockFetch.mock.calls[0];
+    expect(url).toBe('https://relay.test/api/circle/c1/members/p-b/revoke');
+    expect(init.method).toBe('POST');
+    expect(init.headers['X-Circle-Participant']).toBe('p-owner');
+  });
+
+  it('should return false and NOT call fetch when dormant', async () => {
+    mockIsConfigured.mockReturnValue(false);
+
+    const ok = await revokeMember('c1', 'p-b', recordingSigner('p-owner'));
+
+    expect(ok).toBe(false);
     expect(mockFetch).not.toHaveBeenCalled();
   });
 });

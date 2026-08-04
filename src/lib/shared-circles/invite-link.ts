@@ -23,7 +23,9 @@
 import { deleteSetting, getSetting, setSetting } from '@/data/repository';
 import {
   createSharedCircle,
+  deleteSharedCircleContributionsByContributor,
   deleteSharedCircleLocal,
+  deleteSharedCircleMember,
   getSharedCircle,
   upsertSharedCircleMember,
 } from '@/data/shared-circles';
@@ -46,8 +48,11 @@ import {
   type GetInviteResult,
   invite as relayInvite,
   joinInvite,
+  listInvites as relayListInvites,
   type RelayMember,
   type RequestSigner,
+  revokeInvite as relayRevokeInvite,
+  revokeMember as relayRevokeMember,
 } from '@/lib/shared-circles/relay-client';
 
 /** The URL path segment circle invites live under (mirrors `friend-update`). */
@@ -379,18 +384,33 @@ export async function stopSharingCircle(
  */
 export type MintedInvite = { token: string; url: string; relayPersisted: boolean };
 
+/** Options for {@link mintCircleInvite}. */
+export type MintInviteOptions = {
+  /**
+   * Optional invitee name ("Invited: Alex"). Stored as owner-only relay metadata
+   * so the pending-invite list can name who a link was for. Blank/absent → an
+   * anonymous invite link. Never part of the invite signature.
+   */
+  label?: string | null;
+  /** Injectable clock for tests. */
+  now?: number;
+};
+
 /**
  * OWNER: mint a single-use invite for an existing circle. Wraps the circle's
  * content key to a fresh token and (best-effort) registers the invite on the
  * relay, returning the token + shareable URL. Returns `null` when the circle or
  * device identity is unknown (nothing to invite to). The returned URL is usable
  * for local sharing even if the relay call failed — the joiner's `getInvite`
- * simply won't resolve until the relay is live.
+ * simply won't resolve until the relay is live. An optional {@link
+ * MintInviteOptions.label} names the invitee for the owner's pending list.
  */
 export async function mintCircleInvite(
   sharedCircleId: string,
-  now: number = Date.now(),
+  opts: MintInviteOptions = {},
 ): Promise<MintedInvite | null> {
+  const now = opts.now ?? Date.now();
+  const label = opts.label?.trim() || null;
   const circle = await getSharedCircle(sharedCircleId);
   if (!circle) return null;
   const identity = await getOrCreateParticipantIdentity();
@@ -406,10 +426,89 @@ export async function mintCircleInvite(
   const wrappedKey = wrapCircleKey(circleKey, token);
   const relayPersisted = await relayInvite(
     sharedCircleId,
-    { token, role: 'member', wrappedKey, expiresAt },
+    { token, role: 'member', wrappedKey, expiresAt, label },
     signerFor(identity),
   );
   return { token, url: buildCircleInviteUrl(token), relayPersisted };
+}
+
+/** A pending (issued, not-yet-joined, not-revoked, not-expired) invite. */
+export type PendingInvite = {
+  token: string;
+  /** the invitee name if the invite was named, else `null` (anonymous link) */
+  label: string | null;
+  /** the shareable universal link for re-sharing the invite */
+  url: string;
+  /** ISO-8601 mint time, when known */
+  createdAt: string | null;
+  /** ISO-8601 expiry */
+  expiresAt: string;
+};
+
+/**
+ * OWNER: list the circle's PENDING invites from the relay (people invited who
+ * haven't joined). Returns `[]` when the circle/identity is unknown, the caller
+ * isn't the owner, or the relay is dormant/unreachable — never throws, so the UI
+ * can render an empty "Invited" section without special-casing failures.
+ */
+export async function listPendingInvites(sharedCircleId: string): Promise<PendingInvite[]> {
+  const circle = await getSharedCircle(sharedCircleId);
+  if (!circle || circle.myRole !== 'owner') return [];
+  const identity = await getOrCreateParticipantIdentity();
+  if (!identity) return [];
+  const invites = await relayListInvites(sharedCircleId, signerFor(identity));
+  if (!invites) return [];
+  return invites.map((i) => ({
+    token: i.token,
+    label: i.label,
+    url: buildCircleInviteUrl(i.token),
+    createdAt: i.createdAt,
+    expiresAt: i.expiresAt,
+  }));
+}
+
+/**
+ * OWNER: revoke a pending invite by token so its link stops working (the relay
+ * 410s it on GET/join). Returns `true` only when the relay confirmed the revoke.
+ * No local state to reconcile — pending invites are read live from the relay, so
+ * the caller just refreshes the list. Owner-only + best-effort.
+ */
+export async function revokeCircleInvite(
+  sharedCircleId: string,
+  token: string,
+): Promise<boolean> {
+  const circle = await getSharedCircle(sharedCircleId);
+  if (!circle || circle.myRole !== 'owner') return false;
+  const identity = await getOrCreateParticipantIdentity();
+  if (!identity) return false;
+  return relayRevokeInvite(sharedCircleId, token, signerFor(identity));
+}
+
+/**
+ * OWNER: eject an already-joined member. Asks the relay to revoke them (flip
+ * their status + drop their ops) and, on success, reconciles LOCAL state: delete
+ * that member's pooled contributions and their roster row, then bump the store
+ * version so the pooled view updates immediately. Refuses to revoke the owner
+ * themselves (the relay enforces this too). Returns `true` only when the relay
+ * confirmed the revoke. Owner-only + best-effort.
+ */
+export async function revokeCircleMember(
+  sharedCircleId: string,
+  participantId: string,
+): Promise<boolean> {
+  const circle = await getSharedCircle(sharedCircleId);
+  if (!circle || circle.myRole !== 'owner') return false;
+  const identity = await getOrCreateParticipantIdentity();
+  if (!identity) return false;
+  // Never revoke yourself (would orphan the circle); the relay also blocks this.
+  if (participantId === identity.participantId) return false;
+  const ok = await relayRevokeMember(sharedCircleId, participantId, signerFor(identity));
+  if (ok) {
+    await deleteSharedCircleContributionsByContributor(sharedCircleId, participantId);
+    await deleteSharedCircleMember(sharedCircleId, participantId);
+    bumpVersion();
+  }
+  return ok;
 }
 
 /** A preview of a circle an invitee is about to join (from {@link getInvite}). */

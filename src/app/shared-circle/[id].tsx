@@ -1,6 +1,15 @@
+import * as Clipboard from 'expo-clipboard';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Platform, Pressable, StyleSheet, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Platform,
+  Pressable,
+  Share,
+  StyleSheet,
+  TextInput,
+  View,
+} from 'react-native';
 
 import { Grabber } from '@/components/Grabber';
 import { Screen } from '@/components/Screen';
@@ -20,8 +29,16 @@ import type {
   SharedCircleRow,
 } from '@/data/schema';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
-import { getOrCreateParticipantIdentity } from '@/lib/shared-circles/crypto';
 import { withdrawSharedContribution } from '@/lib/shared-circles/contributions';
+import { getOrCreateParticipantIdentity } from '@/lib/shared-circles/crypto';
+import {
+  buildCircleInviteMessage,
+  listPendingInvites,
+  mintCircleInvite,
+  type PendingInvite,
+  revokeCircleInvite,
+  revokeCircleMember,
+} from '@/lib/shared-circles/invite-link';
 import { pullSharedCircles } from '@/lib/shared-circles/scheduler';
 
 /** The screen's loaded view of a shared circle. */
@@ -39,7 +56,29 @@ type Loaded = {
    * unknown circle. Only meaningful when `circle` is null.
    */
   mappedLocally: boolean;
+  /**
+   * Pending invites (issued, not-yet-joined) fetched live from the relay —
+   * OWNER-only, `[]` for members / dormant relay. Powers the "Invited" section.
+   */
+  pendingInvites: PendingInvite[];
 };
+
+/** Empty loaded state — reused by the initial state + the no-id early return. */
+const EMPTY_LOADED: Loaded = {
+  circle: null,
+  members: [],
+  contributions: [],
+  myParticipantId: null,
+  mappedLocally: false,
+  pendingInvites: [],
+};
+
+/** Format an ISO-8601 expiry as a short human date; falls back to the raw value. */
+function formatExpiry(iso: string): string {
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return iso;
+  return new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
 
 /**
  * POOLED display for a SHARED circle — a dedicated view (deliberately SEPARATE
@@ -56,22 +95,24 @@ export default function SharedCircleView() {
   const id = typeof params.id === 'string' ? params.id : undefined;
 
   const [loading, setLoading] = useState(true);
-  const [data, setData] = useState<Loaded>({
-    circle: null,
-    members: [],
-    contributions: [],
-    myParticipantId: null,
-    mappedLocally: false,
-  });
+  const [data, setData] = useState<Loaded>(EMPTY_LOADED);
+  // Invite-minting UI state (owner-only). `inviteName` is the optional invitee
+  // label; `mintedUrl` is the freshly-minted shareable link to copy/share.
+  const [inviteName, setInviteName] = useState('');
+  const [mintedUrl, setMintedUrl] = useState<string | null>(null);
+  const [inviteBusy, setInviteBusy] = useState(false);
+  const [inviteError, setInviteError] = useState(false);
+  // Tokens / participant ids currently being revoked, so their row shows a
+  // pending state and can't be double-tapped.
+  const [busyToken, setBusyToken] = useState<string | null>(null);
+  const [busyMember, setBusyMember] = useState<string | null>(null);
 
   // Pure IO: read the circle + members + contributions + identity + whether this
-  // device has a shared mapping for the id. Returns the full view WITHOUT
-  // touching state, so callers own when to `setData` (after an await, never
-  // synchronously inside an effect).
+  // device has a shared mapping for the id + (owner-only) pending invites.
+  // Returns the full view WITHOUT touching state, so callers own when to
+  // `setData` (after an await, never synchronously inside an effect).
   const fetchState = useCallback(async (): Promise<Loaded> => {
-    if (!id) {
-      return { circle: null, members: [], contributions: [], myParticipantId: null, mappedLocally: false };
-    }
+    if (!id) return EMPTY_LOADED;
     const [circle, members, contributions, identity, mappedLocally] = await Promise.all([
       getSharedCircle(id),
       listSharedCircleMembers(id),
@@ -79,12 +120,16 @@ export default function SharedCircleView() {
       getOrCreateParticipantIdentity(),
       isSharedCircleMappedLocally(id),
     ]);
+    // Pending invites are owner-only + a relay round-trip; only fetch them when
+    // this device owns the circle (listPendingInvites also guards, returning []).
+    const pendingInvites = circle?.myRole === 'owner' ? await listPendingInvites(id) : [];
     return {
       circle,
       members,
       contributions,
       myParticipantId: identity?.participantId ?? null,
       mappedLocally,
+      pendingInvites,
     };
   }, [id]);
 
@@ -129,6 +174,60 @@ export default function SharedCircleView() {
   };
 
   const isMine = (participantId: string) => participantId === data.myParticipantId;
+  const isOwner = data.circle?.myRole === 'owner';
+
+  // OWNER: mint an invite (optionally named after `inviteName`) and surface its
+  // link for copy/share. Refuses to present a dead link if the relay didn't
+  // persist it. Refreshes the pending list so the new invite appears.
+  const createInvite = async () => {
+    if (!id || inviteBusy) return;
+    setInviteBusy(true);
+    setInviteError(false);
+    setMintedUrl(null);
+    const minted = await mintCircleInvite(id, { label: inviteName.trim() || null });
+    if (!minted || !minted.relayPersisted) {
+      setInviteError(true);
+      setInviteBusy(false);
+      return;
+    }
+    setMintedUrl(minted.url);
+    setInviteName('');
+    await reload();
+    setInviteBusy(false);
+  };
+
+  const copyInvite = async () => {
+    if (!mintedUrl) return;
+    await Clipboard.setStringAsync(mintedUrl);
+  };
+
+  const shareInvite = async () => {
+    if (!mintedUrl) return;
+    const message = buildCircleInviteMessage(data.circle?.name ?? 'circle', mintedUrl);
+    try {
+      await Share.share({ message });
+    } catch {
+      // The user dismissing the share sheet is not an error.
+    }
+  };
+
+  // OWNER: revoke a pending invite so its link stops working; refresh the list.
+  const revokeInvite = async (token: string) => {
+    if (!id || busyToken) return;
+    setBusyToken(token);
+    await revokeCircleInvite(id, token);
+    await reload();
+    setBusyToken(null);
+  };
+
+  // OWNER: eject a joined member (drops their pooled contacts too); reload.
+  const removeMember = async (participantId: string) => {
+    if (!id || busyMember) return;
+    setBusyMember(participantId);
+    await revokeCircleMember(id, participantId);
+    await reload();
+    setBusyMember(null);
+  };
 
   const content = (
     <View style={styles.root}>
@@ -177,20 +276,131 @@ export default function SharedCircleView() {
 
             {/* MEMBERS = the people/devices who've JOINED this pool (participants),
                 NOT the contacts you contribute. Kept visually distinct from the
-                "Pooled contacts" list below, with a one-line caption, so a solo
-                owner sees "1 member (you)" without mistaking it for "only 1 of my
-                contacts is shared". */}
+                "Pooled contacts" list below so a solo owner sees "1 member (you)"
+                without mistaking it for "only 1 of my contacts is shared". The
+                OWNER can remove any non-owner member (drops their pooled contacts
+                too); nobody can remove the owner or themselves. */}
             <View style={styles.membersCard}>
               <Eyebrow style={styles.label}>
                 {data.members.length} {data.members.length === 1 ? 'member' : 'members'}
               </Eyebrow>
-              <Muted style={styles.membersText}>
-                {data.members.map((m) => m.displayName || 'Member').join(' · ') || '—'}
-              </Muted>
+              {data.members.map((m) => {
+                const mine = isMine(m.participantId);
+                const canRemove = isOwner && m.role !== 'owner' && !mine;
+                return (
+                  <View key={m.participantId} style={styles.memberRow}>
+                    <Body style={styles.memberName} numberOfLines={1}>
+                      {m.displayName || 'Member'}
+                      {mine ? ' (you)' : m.role === 'owner' ? ' · owner' : ''}
+                    </Body>
+                    {canRemove ? (
+                      <Pressable
+                        onPress={() => removeMember(m.participantId)}
+                        disabled={busyMember === m.participantId}
+                        hitSlop={8}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Remove ${m.displayName || 'member'}`}
+                        style={styles.rowActionBtn}>
+                        <Body style={styles.rowActionText}>
+                          {busyMember === m.participantId ? 'Removing…' : 'Remove'}
+                        </Body>
+                      </Pressable>
+                    ) : null}
+                  </View>
+                );
+              })}
               <Muted style={styles.membersHint}>
                 People who&apos;ve joined this shared circle. Contacts you add appear below.
               </Muted>
             </View>
+
+            {/* INVITED (owner-only) = people you've invited who HAVEN'T joined yet
+                — pending relay invites, each revocable so its link stops working.
+                Plus an inline "invite someone" affordance with an OPTIONAL name so
+                the invite shows as "Invited: Alex". */}
+            {isOwner ? (
+              <>
+                <Eyebrow style={[styles.label, styles.sectionLabel]}>
+                  Invited ({data.pendingInvites.length})
+                </Eyebrow>
+                <Muted style={styles.hint}>
+                  People you&apos;ve invited who haven&apos;t joined yet. Revoke to disable a link.
+                </Muted>
+
+                {data.pendingInvites.map((inv) => (
+                  <View key={inv.token} style={styles.inviteRow}>
+                    <View style={styles.inviteText}>
+                      <Body style={styles.inviteName} numberOfLines={1}>
+                        {inv.label || 'Invite link'}
+                      </Body>
+                      <Muted style={styles.inviteSub}>Expires {formatExpiry(inv.expiresAt)}</Muted>
+                    </View>
+                    <Pressable
+                      onPress={() => revokeInvite(inv.token)}
+                      disabled={busyToken === inv.token}
+                      hitSlop={8}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Revoke invite ${inv.label || 'link'}`}
+                      style={styles.rowActionBtn}>
+                      <Body style={styles.rowActionText}>
+                        {busyToken === inv.token ? 'Revoking…' : 'Revoke'}
+                      </Body>
+                    </Pressable>
+                  </View>
+                ))}
+
+                {mintedUrl ? (
+                  <View style={styles.mintedCard}>
+                    <Body style={styles.mintedUrl} numberOfLines={2}>
+                      {mintedUrl}
+                    </Body>
+                    <View style={styles.mintedActions}>
+                      <Pressable
+                        onPress={copyInvite}
+                        accessibilityRole="button"
+                        accessibilityLabel="Copy invite link"
+                        style={styles.rowActionBtn}>
+                        <Body style={styles.rowActionText}>Copy</Body>
+                      </Pressable>
+                      <Pressable
+                        onPress={shareInvite}
+                        accessibilityRole="button"
+                        accessibilityLabel="Share invite link"
+                        style={styles.rowActionBtn}>
+                        <Body style={styles.rowActionText}>Share…</Body>
+                      </Pressable>
+                    </View>
+                  </View>
+                ) : null}
+
+                <View style={styles.inviteForm}>
+                  <TextInput
+                    value={inviteName}
+                    onChangeText={setInviteName}
+                    placeholder="Name (optional)"
+                    placeholderTextColor={c.faint}
+                    editable={!inviteBusy}
+                    accessibilityLabel="Invitee name (optional)"
+                    style={styles.inviteInput}
+                  />
+                  <Pressable
+                    onPress={createInvite}
+                    disabled={inviteBusy}
+                    accessibilityRole="button"
+                    accessibilityLabel="Create invite link"
+                    style={styles.inviteCreateBtn}>
+                    <Body style={styles.inviteCreateText}>
+                      {inviteBusy ? 'Creating…' : '+ Invite'}
+                    </Body>
+                  </Pressable>
+                </View>
+                {inviteError ? (
+                  <Muted style={styles.inviteErrorText}>
+                    Couldn&apos;t create the invite — the sharing service was unreachable. Try again.
+                  </Muted>
+                ) : null}
+              </>
+            ) : null}
 
             <Eyebrow style={[styles.label, styles.sectionLabel]}>
               Pooled contacts ({data.contributions.length})
@@ -293,6 +503,72 @@ const makeStyles = (c: Palette) =>
     },
     membersText: { fontSize: 13.5, lineHeight: 20 },
     membersHint: { fontSize: 11.5, color: c.faint, marginTop: 2 },
+    memberRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: Spacing.sm,
+      minHeight: 32,
+    },
+    memberName: { flex: 1, fontSize: 13.5 },
+    rowActionBtn: {
+      paddingHorizontal: 10,
+      paddingVertical: 5,
+      borderRadius: Radius.pill,
+      borderWidth: 1,
+      borderColor: c.borderStrong,
+      backgroundColor: c.surface,
+    },
+    rowActionText: { fontSize: 12, fontWeight: '600', color: c.danger },
+    inviteRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: Spacing.sm,
+      marginTop: Spacing.sm,
+      padding: 12,
+      borderRadius: Radius.md,
+      borderWidth: 1,
+      borderColor: c.border,
+      backgroundColor: c.surface,
+    },
+    inviteText: { flex: 1, gap: 2 },
+    inviteName: { fontSize: 14 },
+    inviteSub: { fontSize: 11.5, color: c.faint },
+    mintedCard: {
+      marginTop: Spacing.sm,
+      padding: 12,
+      borderRadius: Radius.md,
+      backgroundColor: c.surfaceAlt,
+      gap: Spacing.sm,
+    },
+    mintedUrl: { fontSize: 12.5 },
+    mintedActions: { flexDirection: 'row', gap: Spacing.sm },
+    inviteForm: { flexDirection: 'row', alignItems: 'center', gap: Spacing.sm, marginTop: Spacing.sm },
+    inviteInput: {
+      flex: 1,
+      minHeight: 44,
+      paddingHorizontal: 12,
+      paddingVertical: 10,
+      borderRadius: Radius.sm,
+      borderWidth: 1,
+      borderColor: c.border,
+      backgroundColor: c.surface,
+      color: c.ink,
+      fontSize: 14,
+    },
+    inviteCreateBtn: {
+      alignItems: 'center',
+      justifyContent: 'center',
+      minHeight: 44,
+      paddingHorizontal: 16,
+      borderRadius: Radius.sm,
+      borderWidth: 1,
+      borderColor: c.borderStrong,
+      backgroundColor: c.surface,
+    },
+    inviteCreateText: { fontSize: 14, fontWeight: '700', color: c.ink },
+    inviteErrorText: { fontSize: 12, color: c.danger, marginTop: 6 },
     contribCard: {
       marginTop: Spacing.sm,
       padding: 12,

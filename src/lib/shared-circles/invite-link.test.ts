@@ -26,22 +26,33 @@ const mockCreateCircle = jest.fn();
 const mockInvite = jest.fn();
 const mockGetInvite = jest.fn();
 const mockJoinInvite = jest.fn();
+const mockListInvites = jest.fn();
+const mockRevokeInvite = jest.fn();
+const mockRevokeMember = jest.fn();
 jest.mock('@/lib/shared-circles/relay-client', () => ({
   createCircle: (...args: unknown[]) => mockCreateCircle(...args),
   invite: (...args: unknown[]) => mockInvite(...args),
   getInvite: (...args: unknown[]) => mockGetInvite(...args),
   joinInvite: (...args: unknown[]) => mockJoinInvite(...args),
+  listInvites: (...args: unknown[]) => mockListInvites(...args),
+  revokeInvite: (...args: unknown[]) => mockRevokeInvite(...args),
+  revokeMember: (...args: unknown[]) => mockRevokeMember(...args),
 }));
 
 const mockCreateSharedCircle = jest.fn();
 const mockGetSharedCircle = jest.fn();
 const mockUpsertMember = jest.fn();
 const mockDeleteSharedCircleLocal = jest.fn();
+const mockDeleteContributionsByContributor = jest.fn();
+const mockDeleteMember = jest.fn();
 jest.mock('@/data/shared-circles', () => ({
   createSharedCircle: (...args: unknown[]) => mockCreateSharedCircle(...args),
   getSharedCircle: (...args: unknown[]) => mockGetSharedCircle(...args),
   upsertSharedCircleMember: (...args: unknown[]) => mockUpsertMember(...args),
   deleteSharedCircleLocal: (...args: unknown[]) => mockDeleteSharedCircleLocal(...args),
+  deleteSharedCircleContributionsByContributor: (...args: unknown[]) =>
+    mockDeleteContributionsByContributor(...args),
+  deleteSharedCircleMember: (...args: unknown[]) => mockDeleteMember(...args),
 }));
 
 const mockGetSetting = jest.fn();
@@ -66,8 +77,11 @@ import {
   createOwnedSharedCircle,
   ensureOwnedCircleRegistered,
   joinSharedCircle,
+  listPendingInvites,
   mintCircleInvite,
   parseCircleInviteToken,
+  revokeCircleInvite,
+  revokeCircleMember,
   sharedCircleRelayRegisteredKey,
   stopSharingCircle,
 } from './invite-link';
@@ -288,7 +302,7 @@ describe('mintCircleInvite', () => {
   });
 
   it('should wrap the key to a fresh token and return a shareable url', async () => {
-    const minted = await mintCircleInvite('c1', 1000);
+    const minted = await mintCircleInvite('c1', { now: 1000 });
 
     expect(minted).not.toBeNull();
     expect(minted?.url).toBe(`https://thedunbar.app/circle-invite/${minted?.token}`);
@@ -299,10 +313,26 @@ describe('mintCircleInvite', () => {
     expect(payload.role).toBe('member');
   });
 
+  it('should pass an optional invitee label through to the relay invite', async () => {
+    await mintCircleInvite('c1', { label: '  Alex Rivera  ', now: 1000 });
+
+    const [, payload] = mockInvite.mock.calls[0] as [string, Record<string, unknown>];
+
+    expect(payload.label).toBe('Alex Rivera');
+  });
+
+  it('should send a null label for an anonymous (unnamed) invite', async () => {
+    await mintCircleInvite('c1', { now: 1000 });
+
+    const [, payload] = mockInvite.mock.calls[0] as [string, Record<string, unknown>];
+
+    expect(payload.label).toBeNull();
+  });
+
   it('should report relayPersisted=false when the relay invite fails', async () => {
     mockInvite.mockResolvedValue(false);
 
-    const minted = await mintCircleInvite('c1', 1000);
+    const minted = await mintCircleInvite('c1', { now: 1000 });
 
     expect(minted).not.toBeNull();
     expect(minted?.relayPersisted).toBe(false);
@@ -317,6 +347,112 @@ describe('mintCircleInvite', () => {
 
     expect(minted).toBeNull();
     expect(mockInvite).not.toHaveBeenCalled();
+  });
+});
+
+describe('listPendingInvites', () => {
+  beforeEach(() => {
+    mockGetIdentity.mockReset().mockResolvedValue(IDENTITY);
+    mockGetSharedCircle.mockReset().mockResolvedValue({ id: 'c1', myRole: 'owner', circleKey: 'ck' });
+    mockListInvites.mockReset();
+  });
+
+  it('should map relay invites into pending invites with a shareable url', async () => {
+    mockListInvites.mockResolvedValue([
+      { token: 'tokAAAAAAAAAAAAAAAAA', label: 'Alex', createdAt: 'c', expiresAt: 'e', status: 'pending' },
+      { token: 'tokBBBBBBBBBBBBBBBBB', label: null, createdAt: 'c2', expiresAt: 'e2', status: 'pending' },
+    ]);
+
+    const invites = await listPendingInvites('c1');
+
+    expect(invites).toHaveLength(2);
+    const [first, second] = invites;
+    expect(first.label).toBe('Alex');
+    expect(first.url).toBe('https://thedunbar.app/circle-invite/tokAAAAAAAAAAAAAAAAA');
+    expect(second.label).toBeNull();
+  });
+
+  it('should return an empty list for a non-owner (never calls the relay)', async () => {
+    mockGetSharedCircle.mockResolvedValue({ id: 'c1', myRole: 'member', circleKey: 'ck' });
+
+    const invites = await listPendingInvites('c1');
+
+    expect(invites).toEqual([]);
+    expect(mockListInvites).not.toHaveBeenCalled();
+  });
+
+  it('should return an empty list when the relay is unreachable (null)', async () => {
+    mockListInvites.mockResolvedValue(null);
+
+    const invites = await listPendingInvites('c1');
+
+    expect(invites).toEqual([]);
+  });
+});
+
+describe('revokeCircleInvite', () => {
+  beforeEach(() => {
+    mockGetIdentity.mockReset().mockResolvedValue(IDENTITY);
+    mockGetSharedCircle.mockReset().mockResolvedValue({ id: 'c1', myRole: 'owner', circleKey: 'ck' });
+    mockRevokeInvite.mockReset().mockResolvedValue(true);
+  });
+
+  it('should ask the relay to revoke and return its result', async () => {
+    const ok = await revokeCircleInvite('c1', 'tokAAAAAAAAAAAAAAAAA');
+
+    expect(ok).toBe(true);
+    const [circleId, token] = mockRevokeInvite.mock.calls[0] as [string, string];
+    expect(circleId).toBe('c1');
+    expect(token).toBe('tokAAAAAAAAAAAAAAAAA');
+  });
+
+  it('should refuse (and not call the relay) for a non-owner', async () => {
+    mockGetSharedCircle.mockResolvedValue({ id: 'c1', myRole: 'member', circleKey: 'ck' });
+
+    const ok = await revokeCircleInvite('c1', 'tokAAAAAAAAAAAAAAAAA');
+
+    expect(ok).toBe(false);
+    expect(mockRevokeInvite).not.toHaveBeenCalled();
+  });
+});
+
+describe('revokeCircleMember', () => {
+  beforeEach(() => {
+    mockGetIdentity.mockReset().mockResolvedValue(IDENTITY);
+    mockGetSharedCircle.mockReset().mockResolvedValue({ id: 'c1', myRole: 'owner', circleKey: 'ck' });
+    mockRevokeMember.mockReset().mockResolvedValue(true);
+    mockDeleteContributionsByContributor.mockReset().mockResolvedValue(undefined);
+    mockDeleteMember.mockReset().mockResolvedValue(undefined);
+    mockBumpVersion.mockReset();
+  });
+
+  it('should revoke on the relay then delete the member local rows + bump version', async () => {
+    const ok = await revokeCircleMember('c1', 'them-pid');
+
+    expect(ok).toBe(true);
+    const [, contributorId] = mockDeleteContributionsByContributor.mock.calls[0] as [string, string];
+    expect(contributorId).toBe('them-pid');
+    expect(mockDeleteMember).toHaveBeenCalledWith('c1', 'them-pid');
+    expect(mockBumpVersion).toHaveBeenCalledTimes(1);
+  });
+
+  it('should refuse to revoke yourself (the owner) and not touch local state', async () => {
+    const ok = await revokeCircleMember('c1', IDENTITY.participantId);
+
+    expect(ok).toBe(false);
+    expect(mockRevokeMember).not.toHaveBeenCalled();
+    expect(mockDeleteMember).not.toHaveBeenCalled();
+  });
+
+  it('should NOT reconcile local state when the relay revoke fails', async () => {
+    mockRevokeMember.mockResolvedValue(false);
+
+    const ok = await revokeCircleMember('c1', 'them-pid');
+
+    expect(ok).toBe(false);
+    expect(mockDeleteContributionsByContributor).not.toHaveBeenCalled();
+    expect(mockDeleteMember).not.toHaveBeenCalled();
+    expect(mockBumpVersion).not.toHaveBeenCalled();
   });
 });
 

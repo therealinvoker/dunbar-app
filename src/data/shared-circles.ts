@@ -160,6 +160,50 @@ export async function upsertSharedCircleMember(
     .run();
 }
 
+/**
+ * Remove ONE member's local row (e.g. after the owner revokes them on the
+ * relay). Idempotent + DB-guarded. Contributions are removed separately via
+ * {@link deleteSharedCircleContributionsByContributor} so both the roster and
+ * the pooled contacts of a revoked member disappear locally.
+ */
+export async function deleteSharedCircleMember(
+  sharedCircleId: string,
+  participantId: string,
+): Promise<void> {
+  if (!db) return;
+  db.delete(schema.sharedCircleMembers)
+    .where(
+      and(
+        eq(schema.sharedCircleMembers.sharedCircleId, sharedCircleId),
+        eq(schema.sharedCircleMembers.participantId, participantId),
+      ),
+    )
+    .run();
+}
+
+/**
+ * HARD-delete every contribution a given participant made to a circle — the
+ * local half of a member revoke (the relay drops their ops; this drops their
+ * pooled contacts on the revoking owner's device so they stop appearing). Unlike
+ * a withdraw (which tombstones the contributor's OWN rows for LWW convergence),
+ * this removes ANOTHER member's rows outright, since a revoked member is gone
+ * from the pool entirely. Idempotent + DB-guarded.
+ */
+export async function deleteSharedCircleContributionsByContributor(
+  sharedCircleId: string,
+  contributorId: string,
+): Promise<void> {
+  if (!db) return;
+  db.delete(schema.sharedCircleContributions)
+    .where(
+      and(
+        eq(schema.sharedCircleContributions.sharedCircleId, sharedCircleId),
+        eq(schema.sharedCircleContributions.contributorId, contributorId),
+      ),
+    )
+    .run();
+}
+
 /** Every member of a circle, in join order. */
 export async function listSharedCircleMembers(
   sharedCircleId: string,

@@ -342,7 +342,9 @@ export function ShareCircleView({
 
     // Mint the invite EAGERLY (not deferred to send/deliver): the copy button,
     // the displayed URL and any deliver path all reference this same invite.
-    const minted = await mintCircleInvite(targetId, now);
+    // Name the invite after the chosen contact so it shows as "Invited: <name>"
+    // in the circle's pending-invite list (owner-only relay metadata).
+    const minted = await mintCircleInvite(targetId, { label: invitee?.name ?? null, now });
 
     // With the relay live, refuse to expose a link unless BOTH the circle and
     // the invite row actually persisted — a swallowed failure here is exactly

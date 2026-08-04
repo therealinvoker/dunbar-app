@@ -39,6 +39,9 @@ export const CIRCLE_ACTION = {
   op: 'dunbar.circle.op.v1',
   readOps: 'dunbar.circle.read-ops.v1',
   readMembers: 'dunbar.circle.read-members.v1',
+  listInvites: 'dunbar.circle.list-invites.v1',
+  revokeInvite: 'dunbar.circle.revoke-invite.v1',
+  revokeMember: 'dunbar.circle.revoke-member.v1',
 } as const;
 
 /**
@@ -167,6 +170,52 @@ export function canonicalReadMembers(fields: {
   ]);
 }
 
+/** OWNER, listing pending invites. Replay-protected via signed `timestamp`. */
+export function canonicalListInvites(fields: {
+  circleId: string;
+  participantId: string;
+  timestamp: number;
+}): string {
+  return canonicalParts([
+    CIRCLE_ACTION.listInvites,
+    fields.circleId,
+    fields.participantId,
+    Number(fields.timestamp),
+  ]);
+}
+
+/** OWNER, revoking a pending invite. Binds the `token`; timestamp is a number. */
+export function canonicalRevokeInvite(fields: {
+  circleId: string;
+  participantId: string;
+  token: string;
+  timestamp: number;
+}): string {
+  return canonicalParts([
+    CIRCLE_ACTION.revokeInvite,
+    fields.circleId,
+    fields.participantId,
+    fields.token,
+    Number(fields.timestamp),
+  ]);
+}
+
+/** OWNER, ejecting a member. Binds the `targetId`; timestamp is a number. */
+export function canonicalRevokeMember(fields: {
+  circleId: string;
+  participantId: string;
+  targetId: string;
+  timestamp: number;
+}): string {
+  return canonicalParts([
+    CIRCLE_ACTION.revokeMember,
+    fields.circleId,
+    fields.participantId,
+    fields.targetId,
+    Number(fields.timestamp),
+  ]);
+}
+
 // --- Signer abstraction ----------------------------------------------------
 
 /**
@@ -215,6 +264,21 @@ export type InvitePayload = {
   role: string;
   wrappedKey: string;
   expiresAt: number;
+  /**
+   * Optional invitee label ("Invited: Alex"). Owner-only metadata; NOT part of
+   * the signed invite parts, so sending it never changes the signature. The
+   * relay stores it and returns it only via {@link listInvites}.
+   */
+  label?: string | null;
+};
+
+/** One PENDING invite as returned by {@link listInvites} (the owner's view). */
+export type RelayInvite = {
+  token: string;
+  label: string | null;
+  createdAt: string | null;
+  expiresAt: string;
+  status: string;
 };
 
 /** Join params — `circleId` (from getInvite) is bound in the signature. */
@@ -332,10 +396,19 @@ export async function invite(
         expiresAt: invitePayload.expiresAt,
       }),
     );
+    // The label is sent alongside the signed fields but is intentionally OUTSIDE
+    // the signature (owner-only metadata; keeps the invite sig back-compatible).
+    const body: Record<string, unknown> = {
+      token: invitePayload.token,
+      role: invitePayload.role,
+      wrappedKey: invitePayload.wrappedKey,
+      expiresAt: invitePayload.expiresAt,
+    };
+    if (invitePayload.label != null && invitePayload.label !== '') body.label = invitePayload.label;
     const res = await relayFetch(`${baseUrl()}/api/circle/${encodeURIComponent(circleId)}/invite`, {
       method: 'POST',
       headers: signedHeaders(signer.participantId, sig, undefined, JSON_HEADERS),
-      body: JSON.stringify(invitePayload),
+      body: JSON.stringify(body),
     });
     return res.ok;
   } catch {
@@ -482,5 +555,87 @@ export async function getMembers(
     return data.members ?? [];
   } catch {
     return null;
+  }
+}
+
+/**
+ * OWNER: list the circle's PENDING invites (issued, not joined, not revoked, not
+ * expired). Owner-signed over {@link canonicalListInvites} with a fresh
+ * `timestamp`; identity/signature/timestamp ride in the `X-Circle-*` HEADERS.
+ * Returns the invite list, or `null` on any failure (dormant/unreachable/403).
+ */
+export async function listInvites(
+  circleId: string,
+  signer: RequestSigner,
+): Promise<RelayInvite[] | null> {
+  if (!isSharedCircleRelayConfigured()) return null;
+  try {
+    const timestamp = Date.now();
+    const sig = signer.sign(
+      canonicalListInvites({ circleId, participantId: signer.participantId, timestamp }),
+    );
+    const res = await relayFetch(
+      `${baseUrl()}/api/circle/${encodeURIComponent(circleId)}/invites`,
+      { headers: signedHeaders(signer.participantId, sig, timestamp) },
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as { invites?: RelayInvite[] };
+    return data.invites ?? [];
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * OWNER: revoke a pending invite by token. Owner-signed over
+ * {@link canonicalRevokeInvite} with a fresh `timestamp`; auth rides in the
+ * `X-Circle-*` HEADERS. Returns `true` when the relay confirmed the revoke (2xx),
+ * else `false` (dormant/unreachable/403/404).
+ */
+export async function revokeInvite(
+  circleId: string,
+  token: string,
+  signer: RequestSigner,
+): Promise<boolean> {
+  if (!isSharedCircleRelayConfigured()) return false;
+  try {
+    const timestamp = Date.now();
+    const sig = signer.sign(
+      canonicalRevokeInvite({ circleId, participantId: signer.participantId, token, timestamp }),
+    );
+    const res = await relayFetch(
+      `${baseUrl()}/api/circle/${encodeURIComponent(circleId)}/invite/${encodeURIComponent(token)}`,
+      { method: 'DELETE', headers: signedHeaders(signer.participantId, sig, timestamp) },
+    );
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * OWNER: eject an already-joined member by participant id. Owner-signed over
+ * {@link canonicalRevokeMember} with a fresh `timestamp`; auth rides in the
+ * `X-Circle-*` HEADERS. Returns `true` when the relay confirmed the revoke (2xx),
+ * else `false` (dormant/unreachable/403/404).
+ */
+export async function revokeMember(
+  circleId: string,
+  targetId: string,
+  signer: RequestSigner,
+): Promise<boolean> {
+  if (!isSharedCircleRelayConfigured()) return false;
+  try {
+    const timestamp = Date.now();
+    const sig = signer.sign(
+      canonicalRevokeMember({ circleId, participantId: signer.participantId, targetId, timestamp }),
+    );
+    const res = await relayFetch(
+      `${baseUrl()}/api/circle/${encodeURIComponent(circleId)}/members/${encodeURIComponent(targetId)}/revoke`,
+      { method: 'POST', headers: signedHeaders(signer.participantId, sig, timestamp) },
+    );
+    return res.ok;
+  } catch {
+    return false;
   }
 }
