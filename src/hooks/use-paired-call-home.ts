@@ -18,11 +18,23 @@ export function usePairedCallHome(ready: boolean): void {
   const router = useRouter();
   const appState = useRef(AppState.currentState);
 
+  // Keep the LATEST router in a ref so the AppState listener can navigate to review without the effect
+  // depending on `router`. `useRouter()` returns a NEW object reference on every navigation, so keeping
+  // it in the dep array tore the effect down and re-ran `callHome()` on every route change — the phone
+  // appeared to "constantly sync" during normal navigation. Syncing the ref in its own commit-time effect
+  // (never during render) means navigation refreshes the ref but never re-subscribes the listener, so the
+  // sync only fires on mount + real background → active transitions.
+  const routerRef = useRef(router);
+  useEffect(() => {
+    routerRef.current = router;
+  }, [router]);
+
   useEffect(() => {
     if (!ready || Platform.OS === 'web') return;
 
     const navigateToReview = (coords: ReviewCoords) => {
-      router.push({
+      // Read the latest router off the ref so review-mode navigation keeps working after route changes.
+      routerRef.current.push({
         pathname: '/import',
         params: {
           host: String(coords.host),
@@ -42,6 +54,7 @@ export function usePairedCallHome(ready: boolean): void {
     };
 
     // Run once on mount (the app is already active), then on every background → active transition.
+    // Deps are `[ready]` only: navigation must NEVER re-subscribe this listener or re-fire a sync.
     callHome();
     const sub = AppState.addEventListener('change', (next) => {
       const cameToForeground = appState.current.match(/inactive|background/) && next === 'active';
@@ -49,5 +62,5 @@ export function usePairedCallHome(ready: boolean): void {
       if (cameToForeground) callHome();
     });
     return () => sub.remove();
-  }, [ready, router]);
+  }, [ready]);
 }
