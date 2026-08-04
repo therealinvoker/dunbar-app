@@ -18,6 +18,7 @@ import { DesktopInfoSuggestionsBridge } from '@/components/DesktopInfoSuggestion
 import { DesktopNavBridge } from '@/components/DesktopNavBridge';
 import { DesktopSyncBridge } from '@/components/DesktopSyncBridge';
 import { DesktopWriteBridge } from '@/components/DesktopWriteBridge';
+import { GlobalSearchHost } from '@/components/GlobalSearch';
 import { ImportBanner } from '@/components/ImportBanner';
 import { NewPeopleToast } from '@/components/NewPeopleToast';
 import { ResortPrompt } from '@/components/ResortPrompt';
@@ -299,6 +300,15 @@ export default function RootLayout() {
       <SafeAreaProvider>
         <StatusBar style={isDark ? 'light' : 'dark'} />
         {isWeb ? <ThemeProvider value={navTheme}>{stack}</ThemeProvider> : stack}
+        {/* Shared top-right people search, mounted ONCE for the whole app (was
+            previously a sibling of `<Tabs>` inside `(tabs)/_layout`). It gates its
+            own visibility on the globally-focused tab (visible on every tab except
+            Where; hidden on modals/overlays and non-tab routes), which is robust to
+            desktop `router.navigate` between tabs while a `/person/[id]` modal is
+            open — the case where the old per-`(tabs)`-instance gating left the
+            destination tab with no search. Rendered as a navigator sibling (like the
+            bridges) so it floats above each tab without touching all five screens. */}
+        <GlobalSearchHost />
         {/* Desktop-only: bridges the Electron shell's left-nav taps + deep links
             to expo-router and publishes the active route for tab highlighting;
             DesktopSyncBridge exposes the Connect & Sync / CSV-import hooks the
