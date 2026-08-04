@@ -11,6 +11,7 @@ import { ContactsWritebackPrompt } from '@/components/ContactsWritebackPrompt';
 import { PrimaryEmailPicker } from '@/components/PrimaryEmailPicker';
 import type { InfoRequest, Person } from '@/data/types';
 import { CONTACTS_WRITEBACK_PROMPT_SEEN_KEY } from '@/lib/contacts-writeback-prompt';
+import { formatPhonePretty } from '@/lib/format';
 
 import PersonDetail from './[id]';
 
@@ -1922,5 +1923,203 @@ describe('PersonDetail primary-email dropdown', () => {
     });
 
     expect(mockSetPrimaryEmail).not.toHaveBeenCalled();
+  });
+});
+
+// Optimistic inline-edit display: on save the closed row must show the NEW value immediately —
+// the store's `person.<field>` still returns the OLD value until the DB write + `bumpVersion`
+// round-trips, which previously flashed the old value for a frame. These drive a save while the
+// store still returns the old value (asserting the new value shows with no revert), then push the
+// authoritative store update (asserting the value stays put — the override drops cleanly, no
+// duplicate/stale render). Mirrors the circle optimistic pattern.
+describe('PersonDetail optimistic inline-edit display', () => {
+  // Join every string rendered inside a subtree (label + value live in the same row/pressable).
+  const textIn = (node: ReactTestInstance): string =>
+    node
+      .findAll((n) => n.children.some((child) => typeof child === 'string'))
+      .flatMap((n) => n.children.filter((child): child is string => typeof child === 'string'))
+      .join(' ');
+
+  const pressableByLabel = (tree: TestRenderer.ReactTestRenderer, label: string): ReactTestInstance =>
+    tree.root.findAll(
+      (n) => n.props.accessibilityLabel === label && typeof n.props.onPress === 'function',
+    )[0];
+
+  const inputByLabel = (tree: TestRenderer.ReactTestRenderer, label: string): ReactTestInstance =>
+    tree.root.findAll((n) => n.props.accessibilityLabel === label)[0];
+
+  // Re-render the SAME tree with a fresh authoritative person, so React reconciles the store
+  // catching up (which must drop the override without a flicker).
+  const pushStore = (tree: TestRenderer.ReactTestRenderer, next: Person): void => {
+    mockPersonValue = next;
+    act(() => {
+      tree.update(
+        <SafeAreaProvider initialMetrics={metrics}>
+          <PersonDetail />
+        </SafeAreaProvider>,
+      );
+    });
+  };
+
+  beforeEach(() => {
+    mockContactPoints = [];
+    mockPersonValue = mockPerson;
+    jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    mockContactPoints = [];
+    mockPersonValue = mockPerson;
+  });
+
+  it('should show the new NAME immediately after save while the store still returns the old name', () => {
+    mockPersonValue = { ...mockPerson, name: 'Jane Doe' };
+
+    const tree = render();
+    act(() => {
+      pressableByLabel(tree, 'Edit name').props.onPress();
+    });
+    act(() => {
+      inputByLabel(tree, 'Name').props.onChangeText('Janet Smith');
+    });
+    act(() => {
+      inputByLabel(tree, 'Name').props.onSubmitEditing();
+    });
+
+    // Store STILL returns the old name (no round-trip yet) but the header already shows the new one.
+    const header = textIn(pressableByLabel(tree, 'Edit name'));
+
+    expect(header).toContain('Janet Smith');
+    expect(header).not.toContain('Jane Doe');
+  });
+
+  it('should keep the new NAME (drop the override cleanly) once the store reflects it', () => {
+    mockPersonValue = { ...mockPerson, name: 'Jane Doe' };
+
+    const tree = render();
+    act(() => {
+      pressableByLabel(tree, 'Edit name').props.onPress();
+    });
+    act(() => {
+      inputByLabel(tree, 'Name').props.onChangeText('Janet Smith');
+    });
+    act(() => {
+      inputByLabel(tree, 'Name').props.onSubmitEditing();
+    });
+    // The DB write lands and the store bumps to the new name.
+    pushStore(tree, { ...mockPerson, name: 'Janet Smith' });
+
+    const header = textIn(pressableByLabel(tree, 'Edit name'));
+
+    expect(header).toContain('Janet Smith');
+    expect(header).not.toContain('Jane Doe');
+  });
+
+  it('should show the new PHONE immediately after save, then hold it when the store catches up', () => {
+    mockPersonValue = { ...mockPerson, phone: '5551234567' };
+    const oldPretty = formatPhonePretty('5551234567');
+    const newPretty = formatPhonePretty('5559998888');
+
+    const tree = render();
+    act(() => {
+      pressableByLabel(tree, 'Edit phone').props.onPress();
+    });
+    act(() => {
+      inputByLabel(tree, 'Phone').props.onChangeText('5559998888');
+    });
+    act(() => {
+      inputByLabel(tree, 'Phone').props.onSubmitEditing();
+    });
+
+    const optimistic = textIn(pressableByLabel(tree, 'Edit phone'));
+
+    expect(optimistic).toContain(newPretty);
+    expect(optimistic).not.toContain(oldPretty);
+
+    pushStore(tree, { ...mockPerson, phone: '5559998888' });
+
+    const settled = textIn(pressableByLabel(tree, 'Edit phone'));
+
+    expect(settled).toContain(newPretty);
+    expect(settled).not.toContain(oldPretty);
+  });
+
+  it('should show the new EMAIL immediately after save, then hold it when the store catches up', () => {
+    mockPersonValue = { ...mockPerson, email: 'jane@doe.com' };
+
+    const tree = render();
+    act(() => {
+      pressableByLabel(tree, 'Edit email').props.onPress();
+    });
+    act(() => {
+      inputByLabel(tree, 'Email').props.onChangeText('janet@smith.com');
+    });
+    act(() => {
+      inputByLabel(tree, 'Email').props.onSubmitEditing();
+    });
+
+    const optimistic = textIn(pressableByLabel(tree, 'Edit email'));
+
+    expect(optimistic).toContain('janet@smith.com');
+    expect(optimistic).not.toContain('jane@doe.com');
+
+    pushStore(tree, { ...mockPerson, email: 'janet@smith.com' });
+
+    const settled = textIn(pressableByLabel(tree, 'Edit email'));
+
+    expect(settled).toContain('janet@smith.com');
+    expect(settled).not.toContain('jane@doe.com');
+  });
+
+  it('should show the new MAILING ADDRESS immediately after save, then hold it when the store catches up', () => {
+    mockPersonValue = { ...mockPerson, mailingAddress: '1 Main St' };
+
+    const tree = render();
+    act(() => {
+      pressableByLabel(tree, 'Edit mailing address').props.onPress();
+    });
+    act(() => {
+      inputByLabel(tree, 'Mailing address').props.onChangeText('2 Oak Ave');
+    });
+    act(() => {
+      inputByLabel(tree, 'Mailing address').props.onSubmitEditing();
+    });
+
+    const optimistic = textIn(pressableByLabel(tree, 'Edit mailing address'));
+
+    expect(optimistic).toContain('2 Oak Ave');
+    expect(optimistic).not.toContain('1 Main St');
+
+    pushStore(tree, { ...mockPerson, mailingAddress: '2 Oak Ave' });
+
+    const settled = textIn(pressableByLabel(tree, 'Edit mailing address'));
+
+    expect(settled).toContain('2 Oak Ave');
+    expect(settled).not.toContain('1 Main St');
+  });
+
+  it('should re-seed the editor from the pending value when re-opened before the store catches up', () => {
+    mockPersonValue = { ...mockPerson, name: 'Jane Doe' };
+
+    const tree = render();
+    act(() => {
+      pressableByLabel(tree, 'Edit name').props.onPress();
+    });
+    act(() => {
+      inputByLabel(tree, 'Name').props.onChangeText('Janet Smith');
+    });
+    act(() => {
+      inputByLabel(tree, 'Name').props.onSubmitEditing();
+    });
+    // Re-open before the store round-trips: the draft must seed from the optimistic value, not the
+    // stale store name.
+    act(() => {
+      pressableByLabel(tree, 'Edit name').props.onPress();
+    });
+
+    const draft = inputByLabel(tree, 'Name').props.value;
+
+    expect(draft).toBe('Janet Smith');
   });
 });

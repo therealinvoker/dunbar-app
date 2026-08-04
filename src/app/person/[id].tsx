@@ -95,6 +95,10 @@ const ENLARGED_AVATAR_SIZE = 200;
  *  toggle. A DISPLAY cap only — the full history stays in the record and is one tap away. */
 const TOUCHPOINTS_PREVIEW = 5;
 
+/** The inline-editable text fields that get an optimistic display override on save (see
+ *  `fieldOverrides` below). `mailing` keys the `mailingAddress` value. */
+type OptimisticField = 'name' | 'phone' | 'email' | 'mailing';
+
 /**
  * PURE: label for the "Recent touchpoints" show-more toggle (doubles as its accessibility label).
  * Collapsed names how many more will appear so the tap is informed ("Show 3 more"); expanded reads as
@@ -197,6 +201,27 @@ export default function PersonDetail() {
   // can drop the override the moment a new store value arrives (see below).
   const [pendingCircle, setPendingCircle] = useState<CircleKey | null>(null);
   const [lastCircle, setLastCircle] = useState<CircleKey | undefined>(person?.circle);
+  // Optimistic text-field edits: mirror the circle override above. On save we stash the
+  // just-submitted value in `fieldOverrides` so the closed editor shows the NEW value
+  // immediately — instead of a one-frame flash of the store's OLD `person.<field>` while the
+  // DB write + `bumpVersion` round-trips. `lastFieldValues` snapshots the authoritative store
+  // values so each override is dropped the instant a fresh store value lands for that field
+  // (exactly like `lastCircle`). One coherent mechanism for name/phone/email/mailing.
+  const [fieldOverrides, setFieldOverrides] = useState<Partial<Record<OptimisticField, string>>>(
+    {},
+  );
+  const [lastFieldValues, setLastFieldValues] = useState<
+    Record<OptimisticField, string | undefined>
+  >({
+    name: person?.name,
+    phone: person?.phone ?? undefined,
+    email: person?.email ?? undefined,
+    mailing: person?.mailingAddress ?? undefined,
+  });
+  const setFieldOverride = (field: OptimisticField, value: string) =>
+    setFieldOverrides((prev) => ({ ...prev, [field]: value }));
+  const clearFieldOverride = (field: OptimisticField) =>
+    setFieldOverrides((prev) => (prev[field] === undefined ? prev : { ...prev, [field]: undefined }));
   const [editingField, setEditingField] = useState<'phone' | 'email' | 'mailing' | null>(null);
   // The primary-email dropdown (only reachable when a friend owns >1 email).
   const [emailPickerOpen, setEmailPickerOpen] = useState(false);
@@ -276,6 +301,32 @@ export default function PersonDetail() {
   if (person.circle !== lastCircle) {
     setLastCircle(person.circle);
     setPendingCircle(null);
+  }
+
+  // Mirror the circle reconciliation for the edited text fields: whenever the store reflects a
+  // NEW authoritative value for a field (write landed, an external change, or a navigation to a
+  // different person), drop that field's optimistic override and trust the store. On a
+  // successful save the store value equals the override, so this clears it with no flash back
+  // to the old value. This render-time reset avoids a setState-in-effect (same as `lastCircle`).
+  const authoritativeFieldValues: Record<OptimisticField, string | undefined> = {
+    name: person.name,
+    phone: person.phone ?? undefined,
+    email: person.email ?? undefined,
+    mailing: person.mailingAddress ?? undefined,
+  };
+  const staleOverrideFields = (Object.keys(authoritativeFieldValues) as OptimisticField[]).filter(
+    (field) => authoritativeFieldValues[field] !== lastFieldValues[field],
+  );
+  if (staleOverrideFields.length > 0) {
+    setLastFieldValues(authoritativeFieldValues);
+    setFieldOverrides((prev) => {
+      if (staleOverrideFields.every((field) => prev[field] === undefined)) return prev;
+      const next = { ...prev };
+      staleOverrideFields.forEach((field) => {
+        next[field] = undefined;
+      });
+      return next;
+    });
   }
 
   const circle = circleColors[person.circle] ?? { color: '#9C948A', tint: '#E3DDD2' };
@@ -383,7 +434,10 @@ export default function PersonDetail() {
   const onWritebackNotNow = () => setWritebackPromptOpen(false);
 
   const startEditName = () => {
-    setNameDraft(person.name);
+    // Seed from the optimistic value if one is in flight (so re-opening the editor shows the
+    // value on screen, not a stale store value), then drop the override while editing.
+    setNameDraft(fieldOverrides.name ?? person.name);
+    clearFieldOverride('name');
     setEditingName(true);
   };
   // Fire the silent desktop auto write-back once per distinct edit (see lastAutoSyncRef above).
@@ -398,6 +452,8 @@ export default function PersonDetail() {
 
   const saveName = () => {
     void setPersonName(person.id, nameDraft);
+    // Show the new name immediately (dropped once the store reflects it — see reconciliation).
+    setFieldOverride('name', nameDraft);
     setEditingName(false);
     void maybePromptContactsWriteback();
     // Automatic write-back: with the DB write already issued above, fire the silent desktop auto-sync
@@ -407,15 +463,19 @@ export default function PersonDetail() {
 
   const startEditField = (field: 'phone' | 'email' | 'mailing') => {
     if (editingField === field) return;
-    if (field === 'phone') setPhoneDraft(person.phone ?? '');
-    else if (field === 'email') setEmailDraft(person.email ?? '');
-    else setMailingDraft(person.mailingAddress ?? '');
+    // Seed from the optimistic value if one is in flight, then drop it while editing.
+    if (field === 'phone') setPhoneDraft(fieldOverrides.phone ?? person.phone ?? '');
+    else if (field === 'email') setEmailDraft(fieldOverrides.email ?? person.email ?? '');
+    else setMailingDraft(fieldOverrides.mailing ?? person.mailingAddress ?? '');
+    clearFieldOverride(field);
     setEditingField(field);
   };
   const saveField = (field: 'phone' | 'email' | 'mailing') => {
     const value = field === 'mailing' ? mailingDraft : field === 'phone' ? phoneDraft : emailDraft;
     if (field === 'mailing') void setMailingAddress(person.id, mailingDraft);
     else void setContactDetail(person.id, field, field === 'phone' ? phoneDraft : emailDraft);
+    // Show the new value immediately (dropped once the store reflects it — see reconciliation).
+    setFieldOverride(field, value);
     setEditingField((current) => (current === field ? null : current));
     void maybePromptContactsWriteback();
     // phone/email/mailing are all write-back fields, so mirror saveName: after issuing the DB write,
@@ -431,6 +491,9 @@ export default function PersonDetail() {
     setEmailPickerOpen(false);
     if (email === person.email) return;
     void setPrimaryEmail(person.id, email);
+    // Reflect the newly-chosen primary on the email row immediately (same override the inline
+    // email edit uses), so the value doesn't flash the old primary until the store catches up.
+    setFieldOverride('email', email);
     void maybePromptContactsWriteback();
     fireAutoSync('email', email);
   };
@@ -490,6 +553,13 @@ export default function PersonDetail() {
   // rather than initials.
   const enlargedPhoto =
     normalizePhotoUri(photoOverride ?? person.photoFullUri) ?? normalizePhotoUri(displayedPhoto);
+
+  // Optimistic display values: a pending override (just-saved value) wins over the store field
+  // until the store catches up, at which point the reconciliation above drops the override.
+  const displayedName = fieldOverrides.name ?? person.name;
+  const displayedPhone = fieldOverrides.phone ?? person.phone;
+  const displayedEmail = fieldOverrides.email ?? person.email;
+  const displayedMailing = fieldOverrides.mailing ?? person.mailingAddress;
 
   // "Change photo" reuses the app's existing photo flow: the same
   // `ImagePicker.launchImageLibraryAsync` pick used by the message composers,
@@ -585,7 +655,7 @@ export default function PersonDetail() {
               hitSlop={6}
               accessibilityRole="button"
               accessibilityLabel="Edit name">
-              <Display style={styles.name}>{displayName(person.name)}</Display>
+              <Display style={styles.name}>{displayName(displayedName)}</Display>
             </Pressable>
           )}
           {/* The circle badge under the name is the picker launcher: tap it to
@@ -617,7 +687,7 @@ export default function PersonDetail() {
           style={styles.contactRow}
           onPress={() => startEditField('phone')}
           accessibilityRole="button"
-          accessibilityLabel={person.phone ? 'Edit phone' : 'Add phone'}>
+          accessibilityLabel={displayedPhone ? 'Edit phone' : 'Add phone'}>
           <Muted style={styles.contactLabel}>Phone</Muted>
           {editingField === 'phone' ? (
             <TextInput
@@ -633,9 +703,9 @@ export default function PersonDetail() {
               accessibilityLabel="Phone"
               style={styles.contactInput}
             />
-          ) : person.phone ? (
+          ) : displayedPhone ? (
             <Body style={styles.contactValue} numberOfLines={1}>
-              {formatPhonePretty(person.phone)}
+              {formatPhonePretty(displayedPhone)}
             </Body>
           ) : (
             <Body style={styles.contactPlaceholder}>Add phone</Body>
@@ -662,8 +732,8 @@ export default function PersonDetail() {
           }
           accessibilityLabel={
             hasMultipleEmails
-              ? `Primary email, ${person.email ?? 'none'}. Choose from ${emailPoints.length} emails`
-              : person.email
+              ? `Primary email, ${displayedEmail ?? 'none'}. Choose from ${emailPoints.length} emails`
+              : displayedEmail
                 ? 'Edit email'
                 : 'Add email'
           }>
@@ -687,9 +757,9 @@ export default function PersonDetail() {
             // With several emails the value doubles as a dropdown trigger (caret
             // affordance); a lone email keeps the plain right-aligned value.
             <View style={styles.emailValueWrap}>
-              {person.email ? (
+              {displayedEmail ? (
                 <Body style={styles.contactValue} numberOfLines={1}>
-                  {person.email}
+                  {displayedEmail}
                 </Body>
               ) : (
                 <Body style={styles.contactPlaceholder}>Add email</Body>
@@ -706,7 +776,7 @@ export default function PersonDetail() {
           style={[styles.contactRow, styles.contactDivider]}
           onPress={() => startEditField('mailing')}
           accessibilityRole="button"
-          accessibilityLabel={person.mailingAddress ? 'Edit mailing address' : 'Add mailing address'}>
+          accessibilityLabel={displayedMailing ? 'Edit mailing address' : 'Add mailing address'}>
           <Muted style={styles.contactLabel}>Address</Muted>
           {editingField === 'mailing' ? (
             <TextInput
@@ -722,9 +792,9 @@ export default function PersonDetail() {
               accessibilityLabel="Mailing address"
               style={styles.contactInput}
             />
-          ) : person.mailingAddress ? (
+          ) : displayedMailing ? (
             <Body style={styles.contactValue} numberOfLines={2}>
-              {person.mailingAddress}
+              {displayedMailing}
             </Body>
           ) : (
             <Body style={styles.contactPlaceholder}>Add mailing address</Body>
