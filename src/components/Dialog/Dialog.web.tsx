@@ -44,7 +44,14 @@ function dialogScrollbarCss(borderStrong: string, muted: string): string {
  * as a card") so a `flex: 1` `<Screen>` body fills and scrolls inside it; without
  * it the card sizes to its content (compact confirmations / inputs).
  */
-export function Dialog({ visible, onClose, children, label, fullHeight = false }: DialogProps) {
+export function Dialog({
+  visible,
+  onClose,
+  children,
+  label,
+  fullHeight = false,
+  maxWidth,
+}: DialogProps) {
   const c = useColors();
   // Drives the fade-in: mount transparent, then animate to 1 on the next frame.
   const [entered, setEntered] = useState(false);
@@ -88,8 +95,10 @@ export function Dialog({ visible, onClose, children, label, fullHeight = false }
         // A definite-height card (capped to the viewport) so an inner `flex: 1`
         // Screen fills & scrolls. It stays a definite `height` — not `max-height`
         // — because RN-Web flex children default to `min-height: 0` and would
-        // collapse an auto-height card's body to zero.
-        width: 'min(94vw, 520px)',
+        // collapse an auto-height card's body to zero. The desktop width cap is
+        // configurable (`maxWidth`) but always floored by `94vw` so the card
+        // still fits narrow / mobile-web viewports.
+        width: `min(94vw, ${maxWidth ?? 520}px)`,
         height: 'min(85vh, 760px)',
         display: 'flex',
         flexDirection: 'column',
@@ -100,7 +109,7 @@ export function Dialog({ visible, onClose, children, label, fullHeight = false }
         transition: 'transform 160ms cubic-bezier(0.22, 1, 0.36, 1)',
       }
     : {
-        maxWidth: 'min(92vw, 460px)',
+        maxWidth: `min(92vw, ${maxWidth ?? 460}px)`,
         maxHeight: '88vh',
         overflowY: 'auto',
         transform: entered ? 'translateY(0)' : 'translateY(6px)',

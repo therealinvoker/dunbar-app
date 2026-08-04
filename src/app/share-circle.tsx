@@ -90,6 +90,13 @@ export type ShareCircleProps = {
   sharedId?: string;
   /** dismiss the flow (pop the route, or close the in-view slide-out). */
   onClose: () => void;
+  /**
+   * Render the bare flow content WITHOUT the web `SidePanel` slide-out chrome, so
+   * it can be embedded as a step inside another surface that already owns the card
+   * chrome (e.g. the new-circle `Dialog`'s step 2). Native is unaffected — it never
+   * had the SidePanel wrapper — this only skips it on web.
+   */
+  embedded?: boolean;
 };
 
 export function ShareCircleView({
@@ -97,6 +104,7 @@ export function ShareCircleView({
   label: labelParam,
   sharedId: sharedIdRaw,
   onClose,
+  embedded = false,
 }: ShareCircleProps) {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
@@ -660,7 +668,9 @@ export function ShareCircleView({
     </View>
   );
 
-  if (Platform.OS === 'web') {
+  // Embedded (step inside another card) or native: render the bare content. Only
+  // the standalone web launch wraps it in the slide-out SidePanel.
+  if (Platform.OS === 'web' && !embedded) {
     return (
       <SidePanel visible onClose={onClose} label="Share circle">
         {content}

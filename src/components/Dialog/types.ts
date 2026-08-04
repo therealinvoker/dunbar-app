@@ -26,4 +26,11 @@ export type DialogProps = {
    * inputs) omit this and size to their content.
    */
   fullHeight?: boolean;
+  /**
+   * Desktop cap for the card's width, in px (paired with a `94vw` floor so it stays
+   * usable on narrow/mobile web). Defaults to 520 for `fullHeight` cards / 460 for
+   * compact ones. Widen it when a form's controls need more horizontal room (e.g.
+   * the new-circle rhythm chips fitting on a single row on desktop).
+   */
+  maxWidth?: number;
 };

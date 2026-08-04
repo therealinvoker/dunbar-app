@@ -2,6 +2,7 @@ import { useRouter } from 'expo-router';
 import { useMemo, useState } from 'react';
 import { Keyboard, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
 
+import { ShareCircleView } from '@/app/share-circle';
 import { Dialog } from '@/components/Dialog';
 import { Grabber } from '@/components/Grabber';
 import { Screen } from '@/components/Screen';
@@ -15,6 +16,14 @@ import { CIRCLE_COLOR_PRESETS } from '@/lib/circles';
 /** Day-count presets offered for the new circle's reach-out rhythm. */
 const CADENCE_PRESETS = [7, 14, 30, 60, 90, 180, 365] as const;
 
+/**
+ * Desktop width cap for the new-circle Dialog. Wider than the default fullHeight
+ * card (520) so the 8 reach-out rhythm chips (Never + 7 day presets) sit on a
+ * SINGLE row on desktop-web. Still floored by `94vw` in the Dialog, so narrow /
+ * mobile-web viewports stay usable (the chips may wrap there, which is fine).
+ */
+export const NEW_CIRCLE_DIALOG_MAX_WIDTH = 640;
+
 export default function NewCircle() {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
@@ -25,6 +34,10 @@ export default function NewCircle() {
   const [colorIndex, setColorIndex] = useState(0);
   const [cadenceDays, setCadenceDays] = useState<number>(30);
   const [saving, setSaving] = useState(false);
+  // Two-step flow: step 1 is the name/color/position/rhythm form; step 2 is the
+  // embedded share flow, reached only via "Create shared circle". Once the circle
+  // is created for sharing we hold its key + label so step 2 can share it.
+  const [shared, setShared] = useState<{ key: string; label: string } | null>(null);
 
   // Non-terminal (ring) circles the new one can sit relative to, closest first.
   const rings = useMemo(() => circles.filter((v) => !v.isTerminal), [circles]);
@@ -42,8 +55,14 @@ export default function NewCircle() {
   const trimmed = name.trim();
   const canSave = trimmed.length > 0 && !saving;
 
-  const save = async () => {
-    if (!canSave) return;
+  const dismiss = () => {
+    if (router.canGoBack()) router.back();
+    else router.replace('/(tabs)/circles');
+  };
+
+  // Create the circle from the current form values. Returns its new key (or null
+  // on failure), leaving navigation / next-step decisions to the callers.
+  const createCircle = async (): Promise<string | null> => {
     Keyboard.dismiss();
     setSaving(true);
     const preset = CIRCLE_COLOR_PRESETS[colorIndex] ?? CIRCLE_COLOR_PRESETS[0]!;
@@ -56,10 +75,27 @@ export default function NewCircle() {
       afterKey: slot.afterKey,
     });
     setSaving(false);
+    return key ?? null;
+  };
+
+  // "Create circle" — personal circle, single-step: create then dismiss.
+  const save = async () => {
+    if (!canSave) return;
+    const key = await createCircle();
     if (key) {
       showSuccessToast(`Added ${trimmed}`);
-      if (router.canGoBack()) router.back();
-      else router.replace('/(tabs)/circles');
+      dismiss();
+    }
+  };
+
+  // "Create shared circle" — create the circle, then advance the SAME modal to
+  // step 2 (the embedded share flow) instead of dismissing.
+  const saveAndShare = async () => {
+    if (!canSave) return;
+    const key = await createCircle();
+    if (key) {
+      showSuccessToast(`Added ${trimmed}`);
+      setShared({ key, label: trimmed });
     }
   };
 
@@ -71,12 +107,8 @@ export default function NewCircle() {
         <Display style={styles.headline}>
           Add a <DisplayEm>circle</DisplayEm>.
         </Display>
-        <Muted style={styles.subhead}>
-          Give it a name, pick a color, choose where it sits, and set how often you want to
-          reach out. It shows up everywhere your circles do.
-        </Muted>
 
-        <View style={styles.field}>
+        <View style={[styles.field, styles.firstField]}>
           <Eyebrow style={styles.label}>Name</Eyebrow>
           <TextInput
             value={name}
@@ -162,9 +194,19 @@ export default function NewCircle() {
           onPress={save}
           disabled={!canSave}
           accessibilityRole="button"
+          accessibilityLabel="Create circle"
           accessibilityState={{ disabled: !canSave }}
           style={[styles.save, !canSave && styles.saveDisabled]}>
           <Body style={styles.saveText}>Create circle</Body>
+        </Pressable>
+        <Pressable
+          onPress={saveAndShare}
+          disabled={!canSave}
+          accessibilityRole="button"
+          accessibilityLabel="Create shared circle"
+          accessibilityState={{ disabled: !canSave }}
+          style={[styles.saveSecondary, !canSave && styles.saveDisabled]}>
+          <Body style={styles.saveSecondaryText}>Create shared circle</Body>
         </Pressable>
         <Pressable onPress={() => router.back()} style={styles.cancel} hitSlop={8}>
           <Body style={[styles.cancelText, { color: c.muted }]}>Cancel</Body>
@@ -173,17 +215,34 @@ export default function NewCircle() {
     </View>
   );
 
+  // Step 2: the embedded share flow for the just-created circle. Reuses the same
+  // ShareCircleView the board / native surfaces use (registry creation + invite
+  // mint), rendered WITHOUT its web SidePanel chrome so it lives inside this same
+  // modal. Closing it dismisses the whole modal.
+  const step = shared
+    ? (
+        <ShareCircleView embedded circle={shared.key} label={shared.label} onClose={dismiss} />
+      )
+    : content;
+
   // Desktop web: a centered, bounded dialog card (the route is presented as a
   // transparent overlay in `_layout`); native keeps the bottom-sheet content.
+  // Step 1 uses a wider card so the rhythm chips fit one row; step 2 (share) is a
+  // single-column form, so it keeps the default width.
   if (Platform.OS === 'web') {
     return (
-      <Dialog visible onClose={() => router.back()} fullHeight label="Add a circle">
-        {content}
+      <Dialog
+        visible
+        onClose={() => router.back()}
+        fullHeight
+        maxWidth={shared ? undefined : NEW_CIRCLE_DIALOG_MAX_WIDTH}
+        label={shared ? 'Share circle' : 'Add a circle'}>
+        {step}
       </Dialog>
     );
   }
 
-  return content;
+  return step;
 }
 
 const makeStyles = (c: Palette) =>
@@ -198,13 +257,14 @@ const makeStyles = (c: Palette) =>
     headline: {
       marginTop: 4,
     },
-    subhead: {
-      marginTop: 10,
-      marginBottom: Spacing.lg,
-    },
     field: {
       marginTop: Spacing.lg,
       gap: 8,
+    },
+    // The first field follows the headline directly (the intro copy was removed),
+    // so it gets extra top spacing to stand in for the old subtitle's margin.
+    firstField: {
+      marginTop: Spacing.xl,
     },
     label: {
       marginBottom: 2,
@@ -279,11 +339,25 @@ const makeStyles = (c: Palette) =>
       alignItems: 'center',
       paddingVertical: 15,
     },
+    saveSecondary: {
+      marginTop: Spacing.sm,
+      borderRadius: Radius.md,
+      backgroundColor: c.surface,
+      borderWidth: 1,
+      borderColor: c.accent,
+      alignItems: 'center',
+      paddingVertical: 15,
+    },
     saveDisabled: {
       opacity: 0.45,
     },
     saveText: {
       color: c.white,
+      fontSize: 15,
+      fontWeight: '700',
+    },
+    saveSecondaryText: {
+      color: c.accent,
       fontSize: 15,
       fontWeight: '700',
     },
