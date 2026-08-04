@@ -3860,8 +3860,17 @@ function DeleteCircleDialog({
             </div>
           </>
         ) : (
-          <>
-            <p style={{ margin: '0 0 12px', fontSize: 13.5, color: c.muted }}>This circle is empty.</p>
+          <p style={{ margin: '0 0 12px', fontSize: 13.5, color: c.muted }}>This circle is empty.</p>
+        )}
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 12 }}>
+          <button
+            type="button"
+            onClick={onCancel}
+            onMouseDown={preventPointerFocus}
+            style={dialogButtonStyle(c, false)}>
+            Cancel
+          </button>
+          {count === 0 ? (
             <button
               type="button"
               aria-label={`Delete ${label} circle`}
@@ -3870,16 +3879,7 @@ function DeleteCircleDialog({
               style={dialogButtonStyle(c, true, true)}>
               Delete circle
             </button>
-          </>
-        )}
-        <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 12 }}>
-          <button
-            type="button"
-            onClick={onCancel}
-            onMouseDown={preventPointerFocus}
-            style={dialogButtonStyle(c, false)}>
-            Cancel
-          </button>
+          ) : null}
         </div>
       </div>
     </>

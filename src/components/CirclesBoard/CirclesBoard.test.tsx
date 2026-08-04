@@ -1708,6 +1708,26 @@ describe('CirclesBoard (web) — column grouping (visual, web-only)', () => {
     expect(reassignKey).not.toBe('network');
     expect(reassignKey).not.toBe('new');
   });
+
+  it('should lay Cancel + Delete on one right-aligned row with Delete rightmost for an empty circle', () => {
+    const tree = renderWeb(makeProps());
+
+    openKebab(tree, 'Network');
+    clickMenuItem(tree, 'Delete Network');
+
+    const cancel = byText(tree, 'Cancel')[0];
+    const confirm = byAria(tree, 'Delete Network circle')[0];
+    const row = confirm.parent as ReactTestInstance;
+    const rowButtons = row.findAll((n) => n.type === 'button');
+
+    // Both actions share the SAME right-aligned footer row…
+    expect(cancel.parent).toBe(row);
+    expect((row.props.style as { justifyContent?: string }).justifyContent).toBe('flex-end');
+    // …reading left→right as [ Cancel ][ Delete circle ] (destructive rightmost).
+    expect(rowButtons).toHaveLength(2);
+    expect(rowButtons[0]).toBe(cancel);
+    expect(rowButtons[1]).toBe(confirm);
+  });
 });
 
 describe('CirclesBoard (web) — fixed leading "You" column', () => {
