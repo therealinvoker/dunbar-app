@@ -84,6 +84,7 @@
     "publish:ota": "node ./scripts/publish-ota.mjs",
     "publish:ota:dry": "node ./scripts/publish-ota.mjs --dry-run",
     "test": "jest",
+    "preinstall": "npx --yes only-allow npm",
     "postinstall": "patch-package"
   },
   "jest": {
@@ -96,6 +97,11 @@
       "/node_modules/",
       "/\\.claude/"
     ]
+  },
+  "packageManager": "npm@10.9.4",
+  "engines": {
+    "node": ">=20",
+    "npm": ">=10"
   },
   "private": true
 }
