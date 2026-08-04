@@ -553,6 +553,13 @@ export default function Today() {
   const isWeb = Platform.OS === 'web';
   const [webIndex, setWebIndex] = useState(0);
 
+  // High-water mark of the furthest page the native swipe pager's mount window
+  // has reached, so it RETAINS every card the user has already reached (the same
+  // fix as the desktop-web carousel). Declared here — before the day-rollover
+  // effect that resets it — and the forward-window derivation + growth live
+  // below once `safePage` exists. See `mountPagesUpTo`.
+  const [maxMountedPage, setMaxMountedPage] = useState(RENDER_WINDOW);
+
   const tx = useSharedValue(0);
   const startTx = useSharedValue(0);
   const reportedPage = useSharedValue(0);
@@ -568,6 +575,9 @@ export default function Today() {
       setPage(0);
       setWebIndex(0);
       setFeedCount(FEED_BATCH);
+      // Drop the retained-mount high-water mark so the fresh day's deck starts
+      // from the leading window rather than keeping yesterday's cards mounted.
+      setMaxMountedPage(RENDER_WINDOW);
       // Drop any mid-flight celebrations from yesterday's deck.
       for (const t of celebrateTimers.current.values()) clearTimeout(t);
       celebrateTimers.current.clear();
@@ -653,6 +663,22 @@ export default function Today() {
   const rowStyle = useAnimatedStyle(() => ({ transform: [{ translateX: tx.value }] }));
 
   const safePage = Math.min(page, N - 1);
+
+  // Retain every card the user has already reached in the native swipe pager
+  // (state declared above). A symmetric ±RENDER_WINDOW band alone dropped cards
+  // BEHIND the current page: swiping forward then back re-mounted them,
+  // re-running each card's avatar reload / entrance animation / local state (the
+  // reported "loaded cards disappear and reload as you swipe back"). We mount
+  // every page from 0 up to `mountPagesUpTo` = max(high-water, forward window):
+  // the forward edge still pre-mounts the incoming neighbour so a long drag
+  // never out-runs the mounted band, while retreating never unmounts an
+  // already-seen card. Bounded by how far the user has actually paged (the feed
+  // itself grows lazily); reset with the deck on a day rollover (above).
+  const mountPagesUpTo = Math.max(maxMountedPage, safePage + RENDER_WINDOW);
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- monotonic high-water mark; grows the retained-mount window as the user pages forward (mirrors the lazy-feed lookahead effects)
+    if (mountPagesUpTo > maxMountedPage) setMaxMountedPage(mountPagesUpTo);
+  }, [mountPagesUpTo, maxMountedPage]);
 
   // Bounded position indicator across the whole loaded deck. When the deck fits
   // within MAX_DOTS the strip maps 1:1 to pages; past that it becomes a sliding
@@ -996,9 +1022,12 @@ export default function Today() {
             {deck.map((item, i) => (
               <View key={item.key} style={[styles.page, { width: W }]}>
                 <View style={styles.pageInner}>
-                  {/* Virtualize: only mount the heavy card near the current page so
-                      the infinite feed stays smooth with thousands of contacts. */}
-                  {Math.abs(i - safePage) > RENDER_WINDOW ? null : renderCardContent(item)}
+                  {/* Virtualize FORWARD only: mount every page the user has
+                      reached (≤ the high-water mark) plus the pre-mounted
+                      incoming neighbour, so the infinite feed stays light AHEAD
+                      (thousands of contacts) while already-seen cards behind stay
+                      mounted — swiping back never re-loads them. */}
+                  {i > mountPagesUpTo ? null : renderCardContent(item)}
                 </View>
               </View>
             ))}

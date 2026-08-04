@@ -1,5 +1,5 @@
 /// <reference types="jest" />
-import type { ReactElement } from 'react';
+import { useEffect, type ReactElement } from 'react';
 import { View } from 'react-native';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
@@ -220,6 +220,39 @@ describe('TodayCarousel (web)', () => {
     // far card (5, distance 3) stays virtualized out.
     expect(rendered).toContain(4);
     expect(rendered).not.toContain(5);
+  });
+
+  it('should keep an already-seen card MOUNTED (not reloaded) after scrolling away and back', () => {
+    // A card body that records each MOUNT (not re-render), so a remount — which
+    // re-runs the real card's avatar reload / entrance animation / local state
+    // (the reported "reload on swipe back") — is observable via a mount counter.
+    const mounts: Record<number, number> = {};
+    const MountTracker = ({ index }: { index: number }) => {
+      useEffect(() => {
+        mounts[index] = (mounts[index] ?? 0) + 1;
+      }, [index]);
+      return <View testID={`card-${index}`} />;
+    };
+    const renderItem = (index: number) => <MountTracker index={index} />;
+    const base = { count: 8, renderWindow: 1, renderItem } as const;
+
+    let tree!: TestRenderer.ReactTestRenderer;
+    act(() => {
+      tree = TestRenderer.create(<TodayCarouselWeb {...makeProps({ ...base, activeIndex: 0 })} />);
+    });
+    act(() => {
+      // Swipe forward well past card 0 (out of the ±1 render window)…
+      tree.update(<TodayCarouselWeb {...makeProps({ ...base, activeIndex: 5 })} />);
+    });
+    act(() => {
+      // …then swipe back to card 0.
+      tree.update(<TodayCarouselWeb {...makeProps({ ...base, activeIndex: 0 })} />);
+    });
+
+    // Card 0 mounted exactly ONCE across the round-trip: retained the whole time
+    // rather than unmounted behind the active index and re-created (reloaded) on
+    // the way back. Under the old symmetric ±window this read 2.
+    expect(mounts[0]).toBe(1);
   });
 
   it('should report the settled card back after a trackpad swipe (native scroll)', () => {

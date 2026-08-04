@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { ChevronNav } from '@/components/ChevronNav/ChevronNav.web';
 import { Spacing } from '@/constants/theme';
@@ -136,6 +136,27 @@ export function TodayCarousel({
   useEffect(() => {
     onRequestGrowRef.current = onRequestGrow;
   }, [onRequestGrow]);
+
+  // High-water mark of the furthest index the mount window has ever reached, so
+  // every card the user has ALREADY reached stays mounted. The old symmetric
+  // ±renderWindow band dropped cards BEHIND the active index: advancing then
+  // swiping back re-mounted them, re-running each card's mount work (its avatar
+  // reload, entrance animation, and any local state) — the reported "loaded
+  // cards disappear and have to be re-loaded as the user swipes back". Instead
+  // we mount every card from 0 up to `mountUpTo` = max(high-water, forward
+  // window): the forward edge (`activeIndex + renderWindow`) still pre-mounts
+  // the incoming neighbour the SAME render the index advances (no perceived
+  // load), while retreating never shrinks the mounted set, so a revisited card
+  // is still there. Bounded by how far the user has actually travelled (the deck
+  // itself grows lazily), which is the intended memory-vs-UX trade: never lose a
+  // loaded card when swiping back. The retained mark is held in state and bumped
+  // in an effect (never mutated during render) so subsequent renders read it.
+  const [maxMountedIndex, setMaxMountedIndex] = useState(activeIndex + renderWindow);
+  const mountUpTo = Math.max(maxMountedIndex, activeIndex + renderWindow);
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- monotonic high-water mark; grows the retained-mount window as the active index advances (the forward window still pre-mounts the incoming neighbour synchronously via `mountUpTo`)
+    if (mountUpTo > maxMountedIndex) setMaxMountedIndex(mountUpTo);
+  }, [mountUpTo, maxMountedIndex]);
 
   // One column's pitch: the live (responsive) card width + the inter-card gap,
   // measured from the first rendered item with the max-width constant as a
@@ -317,7 +338,11 @@ export function TodayCarousel({
             scrollSnapType: 'x mandatory',
           }}>
           {Array.from({ length: count }, (_, index) => {
-            const withinWindow = Math.abs(index - activeIndex) <= renderWindow;
+            // Mount every card up to the high-water mark (see `mountUpTo`): all
+            // previously-reached cards stay mounted so swiping BACK never
+            // re-loads them, while the forward edge still pre-mounts the
+            // incoming neighbour as the active index advances.
+            const mounted = index <= mountUpTo;
             return (
               <div
                 key={itemKey(index)}
@@ -342,10 +367,13 @@ export function TodayCarousel({
                   scrollSnapStop: 'always',
                   display: 'flex',
                 }}>
-                {/* Virtualize: only mount the heavy card near the active index so a
-                    large reconnect feed stays smooth; off-window items keep their
-                    column width (empty) to preserve the scroll geometry. */}
-                {withinWindow ? <div style={{ width: '100%' }}>{renderItem(index)}</div> : null}
+                {/* Virtualize FORWARD only: mount every card the user has reached
+                    (≤ the high-water mark) plus the pre-mounted incoming
+                    neighbour, so a large reconnect feed stays light AHEAD while
+                    already-seen cards behind stay mounted (no reload on swipe
+                    back). Off-window items keep their column width (empty) to
+                    preserve the scroll geometry. */}
+                {mounted ? <div style={{ width: '100%' }}>{renderItem(index)}</div> : null}
               </div>
             );
           })}
