@@ -47,8 +47,25 @@ export type InfoRequest = {
 
 export type Channel = 'text' | 'call' | 'email' | 'plan' | 'voice';
 
-/** Origin of a touchpoint row (mirrors the `touchpoints.source` column). */
-export type TouchpointSource = 'seed' | 'manual' | 'calendar' | 'skip' | 'import';
+/**
+ * Origin of a touchpoint row (mirrors the `touchpoints.source` column).
+ *
+ * The phone app writes `'seed' | 'manual' | 'calendar' | 'skip' | 'import'`. The
+ * remaining values are written by the Dunbar DESKTOP self-update poll and land in
+ * this table on the phone via the paired sync merge (`db-merge.ts` carries the
+ * `source` verbatim): `'self-update'` is the desktop's stored source for mined
+ * iMessage/WhatsApp interaction touchpoints (NB: `'imessage'`/`'whatsapp'` are the
+ * deterministic-id HASH namespaces, not stored source values — see the desktop's
+ * `touchpointId.js`), and `'callhistory-import'` is a mined phone-call touchpoint.
+ */
+export type TouchpointSource =
+  | 'seed'
+  | 'manual'
+  | 'calendar'
+  | 'skip'
+  | 'import'
+  | 'self-update'
+  | 'callhistory-import';
 
 export type Touchpoint = {
   id: string;

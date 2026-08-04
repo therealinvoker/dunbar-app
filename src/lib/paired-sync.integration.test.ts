@@ -205,6 +205,9 @@ function decideFromMerge(local: DbSnapshot, merged: DbSnapshot, conflicts: Circl
 }
 
 // A stable message guid the desktop miner would derive an id from, shared across the union scenarios.
+// NB: `'imessage'` here is the deterministic-id HASH NAMESPACE (`touchpointIdFor(source, guid)` on the
+// desktop), NOT the stored `touchpoints.source` value — mined iMessage/WhatsApp interactions are stored
+// with `source: 'self-update'` (desktop `selfUpdatePoll.js`), which is what the fixtures below use.
 const SHARED_GUID = 'A1B2C3D4-1111-2222-3333-444455556666';
 const SHARED_TP_ID = derivedTouchpointId('imessage', SHARED_GUID);
 
@@ -213,7 +216,7 @@ describe('paired sync integration — desktop → phone (computeDeviceMerge + de
     it('should collapse a desktop-derived touchpoint the phone ALSO holds to a SINGLE row (no double-count)', () => {
       // The SAME real iMessage interaction, derived on both devices via the SAME formula, so it carries
       // the SAME deterministic id on each side.
-      const shared = touchpoint({ id: SHARED_TP_ID, source: 'imessage', occurredAt: NOW - 2 * DAY });
+      const shared = touchpoint({ id: SHARED_TP_ID, source: 'self-update', occurredAt: NOW - 2 * DAY });
       const local = snapshot({ people: [person({ id: 'p1' })], touchpoints: [shared] });
       const remote = snapshot({ people: [person({ id: 'p1' })], touchpoints: [{ ...shared }] });
 
@@ -227,10 +230,10 @@ describe('paired sync integration — desktop → phone (computeDeviceMerge + de
     });
 
     it('should ADD a touchpoint id present only on the desktop (remote)', () => {
-      const shared = touchpoint({ id: SHARED_TP_ID, source: 'imessage', occurredAt: NOW - 2 * DAY });
+      const shared = touchpoint({ id: SHARED_TP_ID, source: 'self-update', occurredAt: NOW - 2 * DAY });
       const remoteOnly = touchpoint({
         id: derivedTouchpointId('imessage', 'REMOTE-ONLY-GUID-9999'),
-        source: 'imessage',
+        source: 'self-update',
         occurredAt: NOW - DAY,
       });
       const local = snapshot({ people: [person({ id: 'p1' })], touchpoints: [shared] });
@@ -247,8 +250,8 @@ describe('paired sync integration — desktop → phone (computeDeviceMerge + de
     it('should keep a demote tombstone STICKY, resolved to the EARLIEST (min) stamp on either side', () => {
       // Same shared id, but each side stamped `demotedAt` at a different time; the union must keep the
       // earliest (min) so the tombstone can never oscillate across a re-sync.
-      const localTp = touchpoint({ id: SHARED_TP_ID, source: 'imessage', demotedAt: NOW });
-      const remoteTp = touchpoint({ id: SHARED_TP_ID, source: 'imessage', demotedAt: NOW - DAY });
+      const localTp = touchpoint({ id: SHARED_TP_ID, source: 'self-update', demotedAt: NOW });
+      const remoteTp = touchpoint({ id: SHARED_TP_ID, source: 'self-update', demotedAt: NOW - DAY });
       const local = snapshot({ people: [person({ id: 'p1' })], touchpoints: [localTp] });
       const remote = snapshot({ people: [person({ id: 'p1' })], touchpoints: [remoteTp] });
 
@@ -262,7 +265,7 @@ describe('paired sync integration — desktop → phone (computeDeviceMerge + de
 
   describe('unambiguous delta (interactions + new contact + contact edit) → AUTO-APPLY', () => {
     it('should auto-apply when the desktop brings a new touchpoint, a new contact, and a contact edit with no conflicts/enrichment', () => {
-      const shared = touchpoint({ id: SHARED_TP_ID, source: 'imessage', occurredAt: NOW - 3 * DAY });
+      const shared = touchpoint({ id: SHARED_TP_ID, source: 'self-update', occurredAt: NOW - 3 * DAY });
       // (d) an edited existing contact: same identity (shared id), desktop wrote a fresher phone.
       const localSam = person({ id: 'p1', email: 'sam@x.com', phone: '+15550001111', infoUpdatedAt: NOW - 5 * DAY });
       const remoteSam = person({ id: 'p1', email: 'sam@x.com', phone: '+15550002222', infoUpdatedAt: NOW });
@@ -425,7 +428,7 @@ describe('paired sync integration — desktop → phone (computeDeviceMerge + de
   describe('empty delta (already up to date) → NOOP', () => {
     it('should do nothing when the desktop snapshot is identical to the phone (order-independent)', () => {
       const people = [person({ id: 'p1', email: 'sam@x.com' }), person({ id: 'p2', email: 'kai@x.com' })];
-      const tps = [touchpoint({ id: SHARED_TP_ID, source: 'imessage' })];
+      const tps = [touchpoint({ id: SHARED_TP_ID, source: 'self-update' })];
       const local = snapshot({ people, touchpoints: tps, suppressed: [suppressed()], settings: [setting()] });
       // Same data, arrays in a different order — the union must still read as "nothing to apply".
       const remote = snapshot({
