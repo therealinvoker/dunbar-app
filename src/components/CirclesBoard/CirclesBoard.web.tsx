@@ -60,6 +60,19 @@ export const CIRCLES_COLUMN_SCROLL_TESTID = 'circles-column-scroll';
 export const SAMPLE_CARD_LABEL = 'Sample friend card';
 
 /**
+ * Copy shown in an empty circle column's perforated placeholder card. Also its
+ * accessible label / test hook. Kept short and action-first.
+ */
+export const EMPTY_CIRCLE_PLACEHOLDER = 'Drag a friend here';
+
+/**
+ * Min-height of the empty-column perforated placeholder, sized to match a real
+ * friend {@link BoardCard} in the column: the card's 40px avatar plus its 10px
+ * top/bottom padding (= 60), so the dashed drop target reads as one card slot.
+ */
+export const EMPTY_PLACEHOLDER_MIN_HEIGHT = 60;
+
+/**
  * Label + accessible name for the fixed, leading "You" column — the synthetic
  * (never-persisted) column that always sits leftmost, ahead of every real
  * circle, holding at most the single person the user designated as themselves.
@@ -1745,11 +1758,28 @@ export function CirclesBoard({
                       }}>
                       {members.length === 0 && pooled.length === 0 ? (
                         // Columns no longer filter on the search query, so an empty
-                        // column always means a genuinely empty circle — the normal
-                        // "drag a card here" prompt (never a query-driven "No matches").
-                        <p style={{ margin: 0, padding: '8px 4px', fontSize: 13, color: c.faint }}>
-                          {`Drag a card here to move someone to ${label}.`}
-                        </p>
+                        // column always means a genuinely empty circle — a PERFORATED
+                        // (dashed) placeholder card sized to match a friend BoardCard in
+                        // this column (same min-height, padding, radius and border box)
+                        // so the drop target reads as "a card goes here".
+                        <div
+                          aria-label={EMPTY_CIRCLE_PLACEHOLDER}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            minHeight: EMPTY_PLACEHOLDER_MIN_HEIGHT,
+                            padding: '10px 12px',
+                            borderRadius: 16,
+                            border: `1px dashed ${isDark ? c.border : c.borderStrong}`,
+                            color: c.faint,
+                            fontSize: 13,
+                            fontWeight: 600,
+                            textAlign: 'center',
+                            boxSizing: 'border-box',
+                          }}>
+                          {EMPTY_CIRCLE_PLACEHOLDER}
+                        </div>
                       ) : (
                         <>
                           {members.map((person, index) => (

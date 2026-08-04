@@ -17,6 +17,8 @@ import {
   CirclesBoard as CirclesBoardWeb,
   circleOptionsLabel,
   dedupePooledContributions,
+  EMPTY_CIRCLE_PLACEHOLDER,
+  EMPTY_PLACEHOLDER_MIN_HEIGHT,
   groupHandleLabel,
   pooledInitials,
   reachOutFrequencyLabel,
@@ -979,6 +981,37 @@ describe('CirclesBoard (web)', () => {
     const instructions = byAria(tree, 'How to move contacts between circles');
 
     expect(instructions).toHaveLength(0);
+  });
+
+  it('should render a perforated friend-card-sized placeholder with "Drag a friend here" in an empty circle column', () => {
+    // Default board has real people in most circles but an empty Network column,
+    // so exactly that column shows the empty-circle placeholder (not the whole-
+    // board sample demo, which only appears when every column is empty).
+    const tree = renderWeb(makeProps());
+
+    const placeholders = byAria(tree, EMPTY_CIRCLE_PLACEHOLDER);
+    const card = placeholders[0];
+    const style = card.props.style as { border: string; minHeight: number; borderRadius: number };
+
+    expect(placeholders).toHaveLength(1);
+    // Exact new copy.
+    expect(card.props.children).toBe('Drag a friend here');
+    // Perforated (dashed) border, friend-card sizing (min-height + card radius).
+    expect(style.border).toContain('dashed');
+    expect(style.minHeight).toBe(EMPTY_PLACEHOLDER_MIN_HEIGHT);
+    expect(style.borderRadius).toBe(16);
+  });
+
+  it('should NOT render the old "Drag a card here to move someone to" placeholder copy', () => {
+    const tree = renderWeb(makeProps());
+
+    const oldCopy = tree.root.findAll(
+      (n) =>
+        typeof n.props?.children === 'string' &&
+        n.props.children.includes('Drag a card here to move someone to'),
+    );
+
+    expect(oldCopy).toHaveLength(0);
   });
 
   it('should render Previous/Next circle chevrons that page the column row one circle at a time', () => {
