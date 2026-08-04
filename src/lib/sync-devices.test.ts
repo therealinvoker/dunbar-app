@@ -173,6 +173,23 @@ describe('orphanCirclePersonIds', () => {
     expect(orphans).toEqual(['older']); // the stale-stamped referent still repoints, the newer one stays
   });
 
+  it('should NOT orphan a person moved onto a brand-new LIVE circle (VCs→Test, real keys)', () => {
+    // Real investigation shape: a friend moved VCs→Test on the desktop. On the phone the Test circle key
+    // is LIVE in the merged registry, so the moved person must stay in Test — never repointed to Network.
+    const people = [
+      { id: 'contact_2201279F-0C86-4C86-93FB-3A25290C2371', circle: 'circle_1785870634824_06w53', circleLocked: 1, circleUpdatedAt: 1785873789892 },
+    ];
+    const circles = [
+      { key: 'circle_1785263029695_0dgbp', deletedAt: null }, // VCs (live)
+      { key: 'circle_1785870634824_06w53', deletedAt: null }, // Test (live)
+      { key: 'circle_1785534912115_dkj9m', deletedAt: 1785534916398 }, // old deleted "Test" (different key)
+    ];
+
+    const orphans = orphanCirclePersonIds(people, circles);
+
+    expect(orphans).toEqual([]); // the person stays in the live Test circle
+  });
+
   it('should still orphan a person whose circle key is ABSENT from the registry entirely', () => {
     const people = [{ id: 'ghost', circle: 'gone', circleLocked: 1, circleUpdatedAt: 9999999999999 }];
     const circles = [{ key: 'network', deletedAt: null }];

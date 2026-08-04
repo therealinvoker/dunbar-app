@@ -200,6 +200,66 @@ describe('mergeDatabases — brand-new circle propagation (Problem B regression)
   });
 });
 
+describe('mergeDatabases — cross-device circle MOVE propagation (VCs→Test, real data)', () => {
+  // Exact production shape from the live investigation: a friend the user moved VCs→Test on the DESKTOP.
+  // The desktop stamped the move (circle_updated_at + circle_locked=1); the phone still holds the older
+  // VCs assignment (also locked, older stamp). The phone (local) merging the desktop (remote) snapshot
+  // MUST resolve the person to Test by last-write-wins — never keep the stale VCs, never prompt, never
+  // orphan them to Network. Both circle keys are live on both sides (the phone already has the Test key).
+  const VCS_KEY = 'circle_1785263029695_0dgbp' as CircleKey;
+  const TEST_KEY = 'circle_1785870634824_06w53' as CircleKey;
+  const OLD_TEST_DEL_KEY = 'circle_1785534912115_dkj9m';
+  const RYAN_ID = 'contact_2201279F-0C86-4C86-93FB-3A25290C2371';
+  const PHONE_MOVE_TS = 1785869694961; // phone: moved to VCs at 18:54 (older)
+  const DESKTOP_MOVE_TS = 1785873789892; // desktop: moved to Test at 20:03 (newer → wins)
+
+  const liveCircles = (): CircleRow[] => [
+    circleRow({ key: 'inner', label: 'Inner', shortLabel: 'In', position: 0, isBuiltin: 1 }),
+    circleRow({ key: VCS_KEY, label: 'VCs', shortLabel: 'VCs', position: 6, isBuiltin: 0, updatedAt: 1785534916398 }),
+    circleRow({ key: TEST_KEY, label: 'Test', shortLabel: 'Test', position: 7, isBuiltin: 0, updatedAt: 1785870634824 }),
+    // The unrelated OLD deleted "Test" (same label, different key) is present on both — must not interfere.
+    circleRow({ key: OLD_TEST_DEL_KEY, label: 'Test', shortLabel: 'Test', position: 6, isBuiltin: 0, updatedAt: 1785534916398, deletedAt: 1785534916398 }),
+    circleRow({ key: 'network', label: 'Network', shortLabel: 'Net', position: 8, isTerminal: 1, isBuiltin: 1 }),
+  ];
+
+  it('moves the person to Test on the phone (desktop stamp is newer) — silently, no conflict', () => {
+    const phoneLocal = snapshot({
+      people: [person({ id: RYAN_ID, name: 'Ryan', circle: VCS_KEY, circleLocked: 1, circleUpdatedAt: PHONE_MOVE_TS })],
+      circles: liveCircles(),
+    });
+    const desktopRemote = snapshot({
+      people: [person({ id: RYAN_ID, name: 'Ryan', circle: TEST_KEY, circleLocked: 1, circleUpdatedAt: DESKTOP_MOVE_TS })],
+      circles: liveCircles(),
+    });
+
+    const { merged, conflicts } = mergeDatabases(phoneLocal, desktopRemote);
+    const ryan = merged.people.find((p) => p.id === RYAN_ID);
+    const testCircle = merged.circles.find((c) => c.key === TEST_KEY);
+
+    // LWW: the newer desktop move wins → the phone adopts Test, carrying the winning stamp + lock.
+    expect(ryan?.circle).toBe(TEST_KEY);
+    expect(ryan?.circleLocked).toBe(1);
+    expect(ryan?.circleUpdatedAt).toBe(DESKTOP_MOVE_TS);
+    // A one-sided (both-locked, stamps-differ) move is decided by LWW WITHOUT surfacing a conflict, so
+    // the paired call-home auto-applies it (no prompt, and it is a real delta, not a noop).
+    expect(conflicts).toHaveLength(0);
+    // The Test circle stays LIVE in the merged registry, so applyMergedSnapshot won't orphan Ryan.
+    expect(testCircle?.deletedAt).toBeNull();
+  });
+
+  it('is symmetric — whichever side is local, the newer Test move wins (devices converge)', () => {
+    const phoneSide = person({ id: RYAN_ID, name: 'Ryan', circle: VCS_KEY, circleLocked: 1, circleUpdatedAt: PHONE_MOVE_TS });
+    const desktopSide = person({ id: RYAN_ID, name: 'Ryan', circle: TEST_KEY, circleLocked: 1, circleUpdatedAt: DESKTOP_MOVE_TS });
+    const withPeople = (p: PersonRow) => snapshot({ people: [p], circles: liveCircles() });
+
+    const phoneLocal = mergeDatabases(withPeople(phoneSide), withPeople(desktopSide)).merged.people[0];
+    const desktopLocal = mergeDatabases(withPeople(desktopSide), withPeople(phoneSide)).merged.people[0];
+
+    expect(phoneLocal.circle).toBe(TEST_KEY);
+    expect(desktopLocal.circle).toBe(TEST_KEY);
+  });
+});
+
 describe('mergeDatabases — union & dedupe', () => {
   it('should union people that exist on only one side', () => {
     const local = snapshot({ people: [person({ id: 'a', email: 'a@x.com' })] });
