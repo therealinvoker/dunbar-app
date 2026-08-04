@@ -3,13 +3,17 @@
  * Group container (`group.com.dunbarapp.mobile`).
  *
  * The extension is a separate process with no access to the app's SQLite DB, so
- * the two sides talk through three JSON files in the shared container:
+ * the two sides talk through JSON files in the shared container:
  *
  *  - App → Extension `dunbar-imessage-contacts.json`: a lean, privacy-minimal
  *    `[{ personId, displayName, initials? }]` snapshot (NO notes/history/
  *    relationship data — it is re-derivable from the local DB and clearable).
  *  - App → Extension `dunbar-imessage-circles.json`: `[{ key, label, color }]`
  *    derived from the circle registry (`@/lib/circles`).
+ *  - App → Extension `dunbar-imessage-custom-starters.json`: `string[]` of the
+ *    user's own conversation starters (from the settings table). Privacy-minimal
+ *    (just the starter strings) and clearable; the extension appends them as a
+ *    "Custom" category after the bundled curated ones.
  *  - Extension → App `dunbar-imessage-pending-circle-ops.json`: append-only
  *    `[{ personId?, newName?, circleKey?, newCircleLabel?, at }]` — the sender's
  *    choices, applied (match-or-create) on the app's next foreground. A
@@ -29,9 +33,14 @@ import { Platform } from 'react-native';
 
 import { EarthtoneCircleColors } from '@/constants/theme';
 import { addCircle, getCirclesSync, listCircles } from '@/data/circles';
-import { createManualPerson, listPeople, setCircle } from '@/data/repository';
+import { createManualPerson, getSetting, listPeople, setCircle } from '@/data/repository';
 import type { Person } from '@/data/types';
 import { CIRCLE_COLOR_PRESETS, type CircleDef, ringCircles } from '@/lib/circles';
+import {
+  CONVERSATION_STARTERS_CUSTOM_KEY,
+  normalizeCustomStarters,
+  parseCustomStarters,
+} from '@/lib/custom-starters';
 
 /** The shared App Group identifier both the app and the extension belong to. */
 export const APP_GROUP_ID = 'group.com.dunbarapp.mobile';
@@ -40,6 +49,8 @@ export const APP_GROUP_ID = 'group.com.dunbarapp.mobile';
 export const IMESSAGE_CONTACTS_FILE = 'dunbar-imessage-contacts.json';
 /** App → Extension: the circle registry snapshot the picker offers. */
 export const IMESSAGE_CIRCLES_FILE = 'dunbar-imessage-circles.json';
+/** App → Extension: the user's own conversation starters (a plain `string[]`). */
+export const IMESSAGE_CUSTOM_STARTERS_FILE = 'dunbar-imessage-custom-starters.json';
 /** Extension → App: the append-only queue of pending "add to circle" choices. */
 export const IMESSAGE_PENDING_OPS_FILE = 'dunbar-imessage-pending-circle-ops.json';
 
@@ -108,6 +119,17 @@ export function serializeImessageCircles(circles: readonly CircleDef[]): Imessag
     label: circle.label,
     color: circle.color ?? builtinCircleColor(circle.key),
   }));
+}
+
+/**
+ * PROJECT the user's custom starters into the extension snapshot — a plain
+ * `string[]`, trimmed / non-empty / de-duped / capped by the shared normalizer so
+ * the file the extension reads matches the persisted setting exactly. Templates
+ * keep their `{firstname}` token intact; the extension resolves it to the no-name
+ * fallback like every other starter.
+ */
+export function serializeImessageCustomStarters(items: readonly string[]): string[] {
+  return normalizeCustomStarters(items);
 }
 
 /** A concrete color for a built-in circle key, or a neutral grey fallback. */
@@ -317,6 +339,23 @@ export async function writeImessageCircles(): Promise<void> {
 }
 
 /**
+ * Write the user's custom starters to the shared container so the extension can
+ * append them as a "Custom" category. Pass the fresh list right after a mutation
+ * (the settings write is async, so reading it back could race); omit it to read
+ * the currently persisted value (used by the foreground sync). Best-effort and
+ * native-only — a no-op on web and swallows any error.
+ */
+export async function writeImessageCustomStarters(items?: readonly string[]): Promise<void> {
+  if (Platform.OS === 'web') return;
+  try {
+    const list = items ?? parseCustomStarters(await getSetting(CONVERSATION_STARTERS_CUSTOM_KEY));
+    writeSharedJson(IMESSAGE_CUSTOM_STARTERS_FILE, serializeImessageCustomStarters(list));
+  } catch {
+    // Best-effort.
+  }
+}
+
+/**
  * Read the extension's pending-ops file, apply each op (match-or-create) against
  * the local DB, then clear the file so ops are never re-applied. Ops whose
  * `circleKey` no longer exists in the registry are dropped. Best-effort and
@@ -363,4 +402,10 @@ export function clearImessageContacts(): void {
 export function clearImessageCircles(): void {
   if (Platform.OS === 'web') return;
   deleteSharedFile(IMESSAGE_CIRCLES_FILE);
+}
+
+/** Remove the custom-starters snapshot from the shared container (logout / clear-data). */
+export function clearImessageCustomStarters(): void {
+  if (Platform.OS === 'web') return;
+  deleteSharedFile(IMESSAGE_CUSTOM_STARTERS_FILE);
 }

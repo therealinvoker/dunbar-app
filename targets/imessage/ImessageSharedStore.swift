@@ -45,6 +45,7 @@ enum ImessageSharedStore {
     static let appGroupID = "group.com.dunbarapp.mobile"
     static let contactsFile = "dunbar-imessage-contacts.json"
     static let circlesFile = "dunbar-imessage-circles.json"
+    static let customStartersFile = "dunbar-imessage-custom-starters.json"
     static let pendingOpsFile = "dunbar-imessage-pending-circle-ops.json"
 
     private static func containerURL() -> URL? {
@@ -69,6 +70,16 @@ enum ImessageSharedStore {
             return []
         }
         return (try? JSONDecoder().decode([ImessageCircle].self, from: data)) ?? []
+    }
+
+    /// The user's own conversation starters (a plain `[String]`), or `[]` when the
+    /// app hasn't synced any / the file is missing or corrupt. Templates keep their
+    /// `{firstname}` token; the caller resolves it like the bundled starters.
+    static func loadCustomStarters() -> [String] {
+        guard let url = fileURL(customStartersFile), let data = try? Data(contentsOf: url) else {
+            return []
+        }
+        return (try? JSONDecoder().decode([String].self, from: data)) ?? []
     }
 
     /// Append an op to the append-only pending-ops file (read-modify-write).

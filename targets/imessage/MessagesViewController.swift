@@ -29,7 +29,10 @@ class MessagesViewController: MSMessagesAppViewController {
     }
 
     private func embedPicker() {
+        // Bundled curated categories + the user's own "Custom" starters synced from
+        // the app (App Group). A missing/empty snapshot appends nothing.
         let library = StarterLibrary.load()
+            .withCustomStarters(ImessageSharedStore.loadCustomStarters())
         let root = DunbarRootView(
             library: library,
             onSelectStarter: { [weak self] text in

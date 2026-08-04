@@ -42,6 +42,7 @@ import {
   drainPendingImessageCircleOps,
   writeImessageCircles,
   writeImessageContacts,
+  writeImessageCustomStarters,
 } from '@/lib/imessage-bridge';
 import { pullInfoRequestAnswers } from '@/lib/info-request-sync';
 import { syncDailyNudgeFromSettings } from '@/lib/notifications';
@@ -168,6 +169,10 @@ export default function RootLayout() {
         // only (no-op on web); each fn swallows its own errors.
         void writeImessageContacts();
         void writeImessageCircles();
+        // Refresh the user's own "Custom" starters snapshot too, so starters
+        // added on another paired device (synced into the settings table) reach
+        // the extension on the next foreground even without an in-app edit.
+        void writeImessageCustomStarters();
         void drainPendingImessageCircleOps();
         // Reschedule the in-scope birthday reminders each foreground so the
         // window advances and reflects any newly-added/edited birthdays. Because

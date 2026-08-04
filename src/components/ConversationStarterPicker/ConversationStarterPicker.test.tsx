@@ -15,6 +15,29 @@ import { ConversationStarterPicker } from './ConversationStarterPicker';
 // renders in isolation.
 jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
 
+// The Custom tab reads/writes the settings-backed custom-starters store. Drive it
+// with a stateful in-memory mock so add / edit / delete re-render exactly like the
+// real setting-backed hook, without a live SQLite db or App Group container.
+jest.mock('@/hooks/use-custom-starters', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const React = require('react');
+  return {
+    useCustomStarters: () => {
+      const [items, setItems] = React.useState<string[]>([]);
+      return {
+        items,
+        add: (text: string) => setItems((prev: string[]) => [...prev, text.trim()]),
+        remove: (index: number) =>
+          setItems((prev: string[]) => prev.filter((_: string, i: number) => i !== index)),
+        update: (index: number, text: string) =>
+          setItems((prev: string[]) =>
+            prev.map((item: string, i: number) => (i === index ? text.trim() : item)),
+          ),
+      };
+    },
+  };
+});
+
 function render(
   props: Partial<React.ComponentProps<typeof ConversationStarterPicker>> = {},
 ): TestRenderer.ReactTestRenderer {
@@ -37,6 +60,33 @@ const byLabel = (
   label: string,
 ): ReactTestInstance | undefined =>
   tree.root.findAll((n) => n.props.accessibilityLabel === label)[0];
+
+const byText = (
+  tree: TestRenderer.ReactTestRenderer,
+  text: string,
+): ReactTestInstance | undefined =>
+  tree.root.findAll((n) => n.props.children === text)[0];
+
+/** Switch to the user-defined "Custom" tab. */
+const openCustomTab = (tree: TestRenderer.ReactTestRenderer): void => {
+  act(() => {
+    byLabel(tree, 'Custom starters')!.props.onPress();
+  });
+};
+
+/** Open the inline composer, type `text`, and save it as a new custom starter. */
+const addCustomStarter = (tree: TestRenderer.ReactTestRenderer, text: string): void => {
+  act(() => {
+    byLabel(tree, 'Add your own starter')!.props.onPress();
+  });
+  const input = byLabel(tree, 'Custom starter text');
+  act(() => {
+    input!.props.onChangeText(text);
+  });
+  act(() => {
+    byLabel(tree, 'Add starter')!.props.onPress();
+  });
+};
 
 // Count DISTINCT accessibility labels with the given prefix. A Pressable renders
 // its label onto both the composite and its host node, so findAll returns
@@ -176,5 +226,66 @@ describe('ConversationStarterPicker', () => {
     });
 
     expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('should offer a Custom tab at the end of the category row', () => {
+    const tree = render();
+
+    const customTab = byLabel(tree, 'Custom starters');
+
+    expect(customTab).toBeDefined();
+  });
+
+  it('should show a friendly empty state on the Custom tab when there are none', () => {
+    const tree = render();
+
+    openCustomTab(tree);
+    const emptyState = byText(tree, 'Add your own go-to openers…');
+
+    expect(emptyState).toBeDefined();
+  });
+
+  it('should add a custom starter that persists and appears in the list', () => {
+    const tree = render();
+
+    openCustomTab(tree);
+    addCustomStarter(tree, 'Long time no talk {firstname}…');
+
+    const preview = personalizeStarter('Long time no talk {firstname}…', '');
+    const starterButton = byLabel(tree, `Use starter: ${preview}`);
+    const emptyState = byText(tree, 'Add your own go-to openers…');
+
+    expect(starterButton).toBeDefined();
+    expect(emptyState).toBeUndefined();
+  });
+
+  it('should return the RAW custom starter text (token intact) via onSelect', () => {
+    const onSelect = jest.fn();
+    const tree = render({ onSelect });
+
+    openCustomTab(tree);
+    addCustomStarter(tree, 'Hey {firstname}, coffee soon?');
+
+    const preview = personalizeStarter('Hey {firstname}, coffee soon?', '');
+    act(() => {
+      byLabel(tree, `Use starter: ${preview}`)!.props.onPress();
+    });
+
+    expect(onSelect).toHaveBeenCalledWith('Hey {firstname}, coffee soon?');
+  });
+
+  it('should delete a custom starter', () => {
+    const tree = render();
+
+    openCustomTab(tree);
+    addCustomStarter(tree, 'Delete me please');
+    const preview = personalizeStarter('Delete me please', '');
+    act(() => {
+      byLabel(tree, `Delete custom starter: ${preview}`)!.props.onPress();
+    });
+
+    const starterButton = byLabel(tree, `Use starter: ${preview}`);
+
+    expect(starterButton).toBeUndefined();
   });
 });

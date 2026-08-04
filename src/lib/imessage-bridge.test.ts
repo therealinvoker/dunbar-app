@@ -8,10 +8,12 @@ import { CIRCLE_COLOR_PRESETS, type CircleDef } from '@/lib/circles';
 const mockListPeople = jest.fn();
 const mockSetCircle = jest.fn();
 const mockCreateManualPerson = jest.fn();
+const mockGetSetting = jest.fn();
 jest.mock('@/data/repository', () => ({
   listPeople: (...args: unknown[]) => mockListPeople(...args),
   setCircle: (...args: unknown[]) => mockSetCircle(...args),
   createManualPerson: (...args: unknown[]) => mockCreateManualPerson(...args),
+  getSetting: (...args: unknown[]) => mockGetSetting(...args),
 }));
 
 const mockListCircles = jest.fn();
@@ -34,6 +36,7 @@ import {
   drainCircleOps,
   serializeImessageCircles,
   serializeImessageContacts,
+  serializeImessageCustomStarters,
 } from './imessage-bridge';
 
 /** Build a full-enough `Person` for the serializer (only id/name/initials read). */
@@ -140,6 +143,20 @@ describe('serializeImessageCircles', () => {
     const snapshot = serializeImessageCircles(circles);
 
     expect(snapshot[0]!.color).toBe('#9C948A');
+  });
+});
+
+describe('serializeImessageCustomStarters', () => {
+  it('should trim, drop blanks, and de-duplicate the starter strings', () => {
+    const snapshot = serializeImessageCustomStarters(['  Hey there  ', '   ', 'Hey there', 'Miss you']);
+
+    expect(snapshot).toEqual(['Hey there', 'Miss you']);
+  });
+
+  it('should keep the {firstname} token intact for the extension to resolve', () => {
+    const snapshot = serializeImessageCustomStarters(['Hi {firstname}, long time…']);
+
+    expect(snapshot).toEqual(['Hi {firstname}, long time…']);
   });
 });
 
