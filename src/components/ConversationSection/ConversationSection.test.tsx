@@ -76,6 +76,17 @@ const bubbleLabels = (tree: TestRenderer.ReactTestRenderer): string[] =>
 const focusedBubbles = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
   tree.root.findAll((n) => typeof n.type === 'string' && n.props.accessibilityState?.selected === true);
 
+// Inline image-attachment elements, identified by an `image` a11y role AND a bitmap `source.uri`
+// (which distinguishes them from the vector BrandLogo source badges, also role="image").
+const attachmentImages = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
+  tree.root.findAll(
+    (n) =>
+      typeof n.type === 'string' &&
+      n.props.accessibilityRole === 'image' &&
+      !!n.props.source &&
+      typeof n.props.source.uri === 'string',
+  );
+
 // The pressable "link" rows, identified by their link a11y role + press handler.
 const linkRows = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
   tree.root.findAll(
@@ -467,6 +478,10 @@ describe('ConversationSection', () => {
       <ConversationSection personId="p1" personName="Ada" fetchThread={fetchThread} />,
     );
 
+    // Groups start collapsed, so expand the Weekend Trip thread to reveal its message row.
+    const groupHeader = groupHeaders(tree)[0];
+    act(() => groupHeader.props.onPress());
+
     const labels = bubbleLabels(tree);
 
     // The group row is attributed to its sender + group; the 1:1 row keeps its plain label.
@@ -476,7 +491,7 @@ describe('ConversationSection', () => {
     expect(hasText(tree, 'Bob · Weekend Trip')).toBe(true);
   });
 
-  it('should wrap a group conversation in a collapsible header that is expanded by default', async () => {
+  it('should wrap a group conversation in a collapsible header that is collapsed by default', async () => {
     const fetchThread = jest.fn(async () =>
       makeResult({
         items: [
@@ -499,16 +514,56 @@ describe('ConversationSection', () => {
     const headers = groupHeaders(tree);
     const bubbles = bubbleLabels(tree);
 
-    // A single accordion header for the thread, expanded by default (message visible underneath).
+    // A single accordion header for the thread, COLLAPSED by default (its message is hidden until the
+    // user expands it), while the header itself stays visible.
     expect(headers).toHaveLength(1);
     expect(headers[0].props.accessibilityLabel).toBe(
-      'Weekend Trip group conversation, 1 message. Collapse',
+      'Weekend Trip group conversation, 1 message. Expand',
     );
-    expect(headers[0].props.accessibilityState).toEqual({ expanded: true });
-    expect(bubbles).toEqual(['Messages group Weekend Trip message from Bob: who is driving?']);
+    expect(headers[0].props.accessibilityState).toEqual({ expanded: false });
+    expect(bubbles).toEqual([]);
   });
 
-  it('should collapse and re-expand a group independently of other groups when its header is tapped', async () => {
+  it('should expand a collapsed group when its header is tapped, then collapse again', async () => {
+    const fetchThread = jest.fn(async () =>
+      makeResult({
+        items: [
+          item({
+            id: 'messages:12',
+            text: 'who is driving?',
+            isGroup: true,
+            chatId: 200,
+            chatName: 'Weekend Trip',
+            senderName: 'Bob',
+          }),
+        ],
+      }),
+    );
+
+    const tree = await renderAsync(
+      <ConversationSection personId="p1" personName="Ada" fetchThread={fetchThread} />,
+    );
+
+    // Collapsed by default: the group's message is hidden.
+    expect(bubbleLabels(tree)).toEqual([]);
+
+    // Tapping the header expands the group and reveals its message.
+    const header = groupHeaders(tree)[0];
+    act(() => header.props.onPress());
+
+    const afterExpand = bubbleLabels(tree);
+    const expandedHeader = groupHeaders(tree)[0];
+
+    expect(afterExpand).toEqual(['Messages group Weekend Trip message from Bob: who is driving?']);
+    expect(expandedHeader.props.accessibilityState).toEqual({ expanded: true });
+
+    // Tapping again collapses it back (message hidden once more).
+    act(() => expandedHeader.props.onPress());
+
+    expect(bubbleLabels(tree)).toEqual([]);
+  });
+
+  it('should expand each group independently, leaving other groups collapsed', async () => {
     const fetchThread = jest.fn(async () =>
       makeResult({
         items: [
@@ -522,30 +577,22 @@ describe('ConversationSection', () => {
       <ConversationSection personId="p1" personName="Ada" fetchThread={fetchThread} />,
     );
 
-    // Both groups start expanded, so both messages render.
-    expect(bubbleLabels(tree)).toHaveLength(2);
+    // Both groups start collapsed, so neither message renders.
+    expect(bubbleLabels(tree)).toEqual([]);
 
-    // Collapse the first group (Weekend Trip): only its message hides; Book Club stays visible.
+    // Expand only Weekend Trip: its message shows; Book Club stays collapsed.
     const weekendHeader = groupHeaders(tree).find((h) =>
       /Weekend Trip/.test(String(h.props.accessibilityLabel)),
     )!;
     act(() => weekendHeader.props.onPress());
 
-    const afterCollapse = bubbleLabels(tree);
-    const weekendHeaderCollapsed = groupHeaders(tree).find((h) =>
-      /Weekend Trip/.test(String(h.props.accessibilityLabel)),
+    const afterExpand = bubbleLabels(tree);
+    const bookClubHeader = groupHeaders(tree).find((h) =>
+      /Book Club/.test(String(h.props.accessibilityLabel)),
     )!;
 
-    expect(afterCollapse).toEqual(['Messages group Book Club message from Cara: dinner tonight?']);
-    expect(weekendHeaderCollapsed.props.accessibilityState).toEqual({ expanded: false });
-    expect(weekendHeaderCollapsed.props.accessibilityLabel).toBe(
-      'Weekend Trip group conversation, 1 message. Expand',
-    );
-
-    // Re-expanding brings its message back (both visible again).
-    act(() => weekendHeaderCollapsed.props.onPress());
-
-    expect(bubbleLabels(tree)).toHaveLength(2);
+    expect(afterExpand).toEqual(['Messages group Weekend Trip message from Bob: who is driving?']);
+    expect(bookClubHeader.props.accessibilityState).toEqual({ expanded: false });
   });
 
   it('should open the source app when a WhatsApp group row is pressed', async () => {
@@ -567,6 +614,9 @@ describe('ConversationSection', () => {
     const tree = await renderAsync(
       <ConversationSection personId="p1" personName="Ada" fetchThread={fetchThread} />,
     );
+
+    // Expand the collapsed group first so its message row (the pressable link) is rendered.
+    act(() => groupHeaders(tree)[0].props.onPress());
 
     const link = linkRows(tree)[0];
     act(() => link.props.onPress());
@@ -594,6 +644,9 @@ describe('ConversationSection', () => {
     const tree = await renderAsync(
       <ConversationSection personId="p1" personName="Ada" fetchThread={fetchThread} />,
     );
+
+    // Expand the collapsed group first so its message row (the pressable link) is rendered.
+    act(() => groupHeaders(tree)[0].props.onPress());
 
     const link = linkRows(tree)[0];
     act(() => link.props.onPress());
@@ -758,6 +811,66 @@ describe('ConversationSection', () => {
     expect(labels).toHaveLength(1);
     expect(labels[0]).toBe('Messages message: just a normal message');
     expect(labels[0]).not.toContain('reactions:');
+  });
+
+  it('should render an image attachment inline as an image element with its alt text', async () => {
+    const fetchThread = jest.fn(async () =>
+      makeResult({
+        items: [
+          item({
+            id: 'messages:90',
+            text: 'check this out',
+            attachments: [{ url: 'data:image/png;base64,AAAA', alt: 'A sunset over the water' }],
+          }),
+        ],
+      }),
+    );
+
+    const tree = await renderAsync(
+      <ConversationSection personId="p1" personName="Ada" fetchThread={fetchThread} />,
+    );
+
+    const imageEls = attachmentImages(tree);
+
+    // The attachment renders as an inline image element sourced from the attachment url, with its
+    // alt text exposed to assistive tech.
+    expect(imageEls).toHaveLength(1);
+    expect(imageEls[0].props.source).toEqual({ uri: 'data:image/png;base64,AAAA' });
+    expect(imageEls[0].props.accessibilityLabel).toBe('A sunset over the water');
+    // The message text is still rendered alongside the image.
+    expect(hasText(tree, 'check this out')).toBe(true);
+  });
+
+  it('should fall back to a generic alt label when an image attachment has no alt', async () => {
+    const fetchThread = jest.fn(async () =>
+      makeResult({
+        items: [item({ id: 'messages:91', text: '', attachments: [{ url: 'file:///tmp/pic.jpg' }] })],
+      }),
+    );
+
+    const tree = await renderAsync(
+      <ConversationSection personId="p1" personName="Ada" fetchThread={fetchThread} />,
+    );
+
+    const imageEls = attachmentImages(tree);
+
+    expect(imageEls).toHaveLength(1);
+    expect(imageEls[0].props.accessibilityLabel).toBe('Photo attachment');
+  });
+
+  it('should render a text-only message with its text and NO image element', async () => {
+    const fetchThread = jest.fn(async () =>
+      makeResult({ items: [item({ id: 'messages:92', text: 'just words, no photo' })] }),
+    );
+
+    const tree = await renderAsync(
+      <ConversationSection personId="p1" personName="Ada" fetchThread={fetchThread} />,
+    );
+
+    const imageEls = attachmentImages(tree);
+
+    expect(imageEls).toHaveLength(0);
+    expect(hasText(tree, 'just words, no photo')).toBe(true);
   });
 
   it('should show an empty state when the person has no conversation', async () => {

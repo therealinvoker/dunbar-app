@@ -1,5 +1,6 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Image,
   type LayoutChangeEvent,
   Linking,
   type NativeScrollEvent,
@@ -431,12 +432,13 @@ export function ConversationSection({
   const [state, setState] = useState<ThreadState>(INITIAL_STATE);
   const [loading, setLoading] = useState(true);
   const [loadingOlder, setLoadingOlder] = useState(false);
-  // Per-group collapse state, keyed by the stable thread key (`"<source>:<chatId>"`). Groups default
-  // to EXPANDED (absent = expanded), matching the prior always-open behaviour; a key set to `true`
-  // means that group conversation is minimized. Each group toggles independently.
-  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  // Per-group EXPAND state, keyed by the stable thread key (`"<source>:<chatId>"`). Group
+  // conversations default to COLLAPSED (absent = collapsed) so a friend's card opens compact — a key
+  // set to `true` means the user has expanded that group. Each group toggles independently. 1:1
+  // conversations are never grouped (they render as loose rows), so this never affects them.
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const toggleGroup = useCallback((groupKey: string) => {
-    setCollapsedGroups((prev) => ({ ...prev, [groupKey]: !prev[groupKey] }));
+    setExpandedGroups((prev) => ({ ...prev, [groupKey]: !prev[groupKey] }));
   }, []);
 
   // On a real desktop host the bridge must expose getThread; when a test injects a fetcher we always
@@ -600,7 +602,7 @@ export function ConversationSection({
                 <GroupAccordion
                   key={seg.key}
                   segment={seg}
-                  expanded={!collapsedGroups[seg.groupKey]}
+                  expanded={!!expandedGroups[seg.groupKey]}
                   onToggle={() => toggleGroup(seg.groupKey)}
                   styles={styles}
                   renderRow={renderRow}
@@ -621,8 +623,8 @@ export function ConversationSection({
  * A collapsible ("accordion") wrapper around one GROUP conversation burst — a run of consecutive
  * messages from a single group/multi-participant thread. The header names the group (with its source
  * badge + message count) and toggles the burst open/closed; the body renders the same message rows as
- * an ungrouped conversation would. Defaults to EXPANDED (prior behaviour); the caller owns the
- * per-group collapse state (keyed by thread), so every burst of the same group toggles together.
+ * an ungrouped conversation would. Defaults to COLLAPSED; the caller owns the per-group expand state
+ * (keyed by thread), so every burst of the same group toggles together.
  */
 function GroupAccordion({
   segment,
@@ -751,6 +753,9 @@ function MessageRow({
   const sender = isMe ? 'You' : item.senderName || 'Someone';
   const hasReactions = reactions.length > 0;
   const reactionsText = reactions.join(' ');
+  // Inline image attachments (photos): rendered as bounded, rounded thumbnails inside the bubble,
+  // above the message text (which is preserved as-is). Guarded to entries with a usable url.
+  const images = (item.attachments ?? []).filter((a) => a && typeof a.url === 'string' && !!a.url);
   // A screen-reader label that names the source, and — for group rows — the group and the sender. An
   // emoji-only fallback row reads as a reaction; a reacted-to message appends its reactions naturally.
   const label = reactionOnly
@@ -794,7 +799,31 @@ function MessageRow({
           // Unmatched reaction: emoji ONLY, never the redundant requote of the target text.
           <Body style={styles.reactionEmoji}>{reactionsText}</Body>
         ) : (
-          <Body style={[styles.bubbleText, isMe && styles.bubbleTextMe]}>{item.text}</Body>
+          <>
+            {images.map((img, i) => {
+              const alt = img.alt && img.alt.trim() ? img.alt.trim() : 'Photo attachment';
+              // Preserve aspect ratio when the source dims are known; otherwise fall back to a fixed
+              // thumbnail height. Bounded width keeps it inside the bubble on any screen.
+              const ratio =
+                img.width && img.height && img.width > 0 && img.height > 0
+                  ? { aspectRatio: img.width / img.height }
+                  : { height: 160 };
+              return (
+                <Image
+                  key={`${item.id}:img:${i}`}
+                  source={{ uri: img.url }}
+                  style={[styles.attachmentImage, ratio]}
+                  resizeMode="cover"
+                  accessible
+                  accessibilityRole="image"
+                  accessibilityLabel={alt}
+                />
+              );
+            })}
+            {item.text ? (
+              <Body style={[styles.bubbleText, isMe && styles.bubbleTextMe]}>{item.text}</Body>
+            ) : null}
+          </>
         )}
         <Muted style={[styles.timeText, isMe && styles.timeTextMe]}>{formatMessageTime(item.date)}</Muted>
         {hasReactions && !reactionOnly ? (
@@ -1005,6 +1034,16 @@ const makeStyles = (c: Palette) =>
     groupMetaMe: {
       color: c.faint,
       textAlign: 'right',
+    },
+    // Inline image attachment thumbnail: a bounded, rounded frame that never overflows the bubble.
+    // Width is capped so a photo reads as a chat thumbnail; aspect ratio (or a fixed height) is
+    // applied per-image at the call site.
+    attachmentImage: {
+      width: 200,
+      maxWidth: '100%',
+      borderRadius: Radius.sm,
+      marginBottom: 4,
+      backgroundColor: c.surface,
     },
     bubbleText: {
       fontSize: 14,

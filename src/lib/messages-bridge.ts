@@ -44,6 +44,24 @@ export type MessageHit = {
   messageRowId: number;
 };
 
+/**
+ * An inline IMAGE attachment on a {@link ThreadItem} (a photo sent/received in the conversation).
+ * Carries a displayable `url` (a CSP-safe `data:` URI or a file/https URL the host can load) plus
+ * optional `alt` text and intrinsic pixel size hints (used to preserve aspect ratio in a bounded
+ * frame). Non-image attachments are NOT represented here — their placeholder still arrives in the
+ * message `text` (e.g. WhatsApp's "[Photo]").
+ */
+export type ThreadImageAttachment = {
+  /** A displayable image source: a CSP-safe `data:` URI or a file/https URL the host can load. */
+  url: string;
+  /** Alt text for screen readers; a generic "Photo" label is used when absent. */
+  alt?: string;
+  /** Intrinsic pixel width, used with `height` to preserve aspect ratio in the bounded frame. */
+  width?: number;
+  /** Intrinsic pixel height, used with `width` to preserve aspect ratio in the bounded frame. */
+  height?: number;
+};
+
 /** One item in a person's combined Messages + WhatsApp conversation timeline (`messagesThread.js`). */
 export type ThreadItem = {
   /** Stable id `"<source>:<rowid>"` — also the highlight/scroll target when it is the focus. */
@@ -68,6 +86,11 @@ export type ThreadItem = {
   chatName?: string | null;
   /** Who sent a group message (group + inbound only; null for the user's own and 1:1 rows). */
   senderName?: string | null;
+  /**
+   * Inline IMAGE attachments to render in the bubble (photos in the conversation). Absent/empty for
+   * a text-only message. See {@link ThreadImageAttachment}.
+   */
+  attachments?: ThreadImageAttachment[];
 };
 
 /** The envelope returned by the thread bridge (and the {@link getThread} wrapper). */
