@@ -20,6 +20,7 @@ import {
   startFullDbServer,
 } from './db-handoff';
 import { beginSyncStatus, endSyncStatus } from '@/hooks/use-sync-status';
+import { showInfoPill } from '@/hooks/use-success-toast';
 
 import type { DbSnapshot, MergeResult } from './db-merge';
 import type { FullDbServerHandle } from './full-db-server.native';
@@ -50,6 +51,31 @@ export type CallHomeOutcome =
 /** How long the phone keeps serving its union after triggering the desktop converge (mirrors import.tsx). */
 const CONVERGE_SERVE_GRACE_MS = 60_000;
 
+/** User-facing copy when a paired call-home can't reach the Mac (after the built-in mDNS fallback). */
+const UNREACHABLE_NOTICE = 'Couldn’t reach your Mac to sync — is it open on the same Wi-Fi?';
+
+/**
+ * Don't nag on EVERY open when the Mac is simply asleep/off: surface the "couldn't reach" pill at most
+ * once per this window. Reset to 0 on any successful connect (see below) so a fresh failure after a
+ * good sync notifies promptly instead of being swallowed by a stale cooldown.
+ */
+const UNREACHABLE_NOTICE_COOLDOWN_MS = 10 * 60_000;
+let lastUnreachableNoticeAt = 0;
+
+/**
+ * HONEST STATUS default: tell the user a background sync silently FAILED (the Mac was unreachable even
+ * after the mDNS fallback) instead of only flashing "Syncing…" and quietly no-op'ing — otherwise recent
+ * desktop changes never reach the phone and nothing signals why. Uses the neutral, self-dismissing
+ * "info pill" (a polite `role="status"`, NOT an interrupting `role="alert"`) so a normally-off Mac never
+ * pops an alarming alert on launch, and throttles to once per {@link UNREACHABLE_NOTICE_COOLDOWN_MS}.
+ * Injectable via `deps.onUnreachable` so tests never touch the shared toast store.
+ */
+function notifyUnreachableDefault(now: number): void {
+  if (now - lastUnreachableNoticeAt < UNREACHABLE_NOTICE_COOLDOWN_MS) return;
+  lastUnreachableNoticeAt = now;
+  showInfoPill(UNREACHABLE_NOTICE);
+}
+
 /**
  * Release the JS thread back to the event loop for one macrotask. A microtask (a
  * bare `await Promise.resolve()`) is NOT enough: microtasks drain before the loop
@@ -79,6 +105,12 @@ export type CallHomeDeps = {
   onSyncStart?: () => void;
   /** Hide the "Syncing…" indicator; defaults to the shared store. Always balanced with `onSyncStart`. */
   onSyncEnd?: () => void;
+  /**
+   * Report an UNREACHABLE pass to the user (honest status) so a silently-failed sync isn't masked by
+   * the "Syncing…" chip that implies success. Defaults to a throttled, neutral info pill; injectable so
+   * tests can assert it without the shared toast store.
+   */
+  onUnreachable?: () => void;
   /** Yield the JS thread between heavy phases; injectable so tests stay synchronous. */
   yield?: () => Promise<void>;
 };
@@ -148,6 +180,7 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
   const now = deps.now ?? Date.now;
   const onSyncStart = deps.onSyncStart ?? beginSyncStatus;
   const onSyncEnd = deps.onSyncEnd ?? endSyncStatus;
+  const onUnreachable = deps.onUnreachable ?? (() => notifyUnreachableDefault(now()));
   const yieldThread = deps.yield ?? yieldToEventLoop;
 
   try {
@@ -173,16 +206,20 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
       });
     } catch {
       // Truly unreachable AFTER the built-in mDNS fallback. Leave `last_synced_at` stale so Settings'
-      // "Paired · last synced …" row is the gentle re-pair affordance; never pop an interrupting alert
-      // on every open when the Mac is simply asleep/off.
+      // "Paired · last synced …" row is the gentle re-pair affordance, and surface an HONEST,
+      // non-interrupting notice (throttled info pill) so the user can tell the sync silently failed
+      // instead of trusting the "Syncing…" chip that just cleared. Never a blocking alert on every open.
+      onUnreachable();
       return { status: 'unreachable' };
     }
 
     const { result, local, resolved } = synced;
 
     // Refresh the stored coords + last-synced stamp on every successful connect, so the next open
-    // reconnects fast to the address that actually answered.
+    // reconnects fast to the address that actually answered. A good connect also clears the
+    // unreachable-notice cooldown so a LATER failure notifies promptly instead of being throttled.
     updatePairedDesktopConnection({ host: resolved.host, port: resolved.port, syncedAt: now() });
+    lastUnreachableNoticeAt = 0;
 
     const decision = decideSyncAction({
       paired: true,

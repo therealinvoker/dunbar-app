@@ -32,6 +32,9 @@ jest.mock('@/data/db', () => ({
   hasDatabase: true,
 }));
 jest.mock('@/data/store', () => ({ bumpVersion: jest.fn() }));
+// Mock the shared toast store so the DEFAULT honest-status notifier can be asserted without a real
+// subscriber. Only the default-path tests (which don't inject `onUnreachable`) exercise this.
+jest.mock('@/hooks/use-success-toast', () => ({ showInfoPill: jest.fn() }));
 // Stub the transport so importing paired-callhome doesn't load the native server; the tests inject
 // their own deps, so these defaults are never actually invoked. `jest.mock` is hoisted above the
 // imports above by babel-jest, so `paired-callhome` still loads through this stub.
@@ -96,6 +99,8 @@ function makeDeps(overrides: Partial<Parameters<typeof runPairedCallHome>[0]> = 
     // assert the indicator is raised/cleared around the run without a real timer.
     onSyncStart: jest.fn(),
     onSyncEnd: jest.fn(),
+    // Inject the honest-status notifier so tests assert it fires WITHOUT touching the shared toast store.
+    onUnreachable: jest.fn(),
     yield: jest.fn().mockResolvedValue(undefined),
     ...overrides,
   } as Parameters<typeof runPairedCallHome>[0] & {
@@ -106,6 +111,7 @@ function makeDeps(overrides: Partial<Parameters<typeof runPairedCallHome>[0]> = 
     navigateToReview: jest.Mock;
     onSyncStart: jest.Mock;
     onSyncEnd: jest.Mock;
+    onUnreachable: jest.Mock;
     yield: jest.Mock;
   };
 }
@@ -153,6 +159,71 @@ describe('runPairedCallHome', () => {
     expect(deps.navigateToReview).not.toHaveBeenCalled();
     // last_synced_at stays at the pair time (1), never advanced by a failed connect.
     expect(readPairedDesktop()?.lastSyncedAt).toBe(1);
+  });
+
+  it('should surface an HONEST unreachable notice (not a silent success) when the connect fails', async () => {
+    writePairedDesktop({ host: 'stale', port: 1, token: 'tok', pairedAt: 1 });
+    const deps = makeDeps({ computeSync: jest.fn().mockRejectedValue(new Error('offline')) });
+
+    const outcome = await runPairedCallHome(deps);
+
+    expect(outcome).toEqual({ status: 'unreachable' });
+    expect(deps.onUnreachable).toHaveBeenCalledTimes(1);
+  });
+
+  it('default notifier: surfaces one neutral info pill on unreachable, then throttles a quick repeat', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { showInfoPill } = require('@/hooks/use-success-toast') as { showInfoPill: jest.Mock };
+    showInfoPill.mockClear();
+    writePairedDesktop({ host: 'stale', port: 1, token: 'tok', pairedAt: 1 });
+    const offline = () => makeDeps({ computeSync: jest.fn().mockRejectedValue(new Error('offline')), onUnreachable: undefined });
+
+    // Two unreachable passes moments apart (real epoch clocks) — the second is inside the cooldown.
+    await runPairedCallHome({ ...offline(), now: () => 1_700_000_000_000 });
+    await runPairedCallHome({ ...offline(), now: () => 1_700_000_001_000 });
+
+    expect(showInfoPill).toHaveBeenCalledTimes(1);
+  });
+
+  it('default notifier: a successful sync resets the cooldown so a LATER failure notifies again', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { showInfoPill } = require('@/hooks/use-success-toast') as { showInfoPill: jest.Mock };
+    showInfoPill.mockClear();
+    writePairedDesktop({ host: 'stale', port: 1, token: 'tok', pairedAt: 1 });
+    const offline = () => makeDeps({ computeSync: jest.fn().mockRejectedValue(new Error('offline')), onUnreachable: undefined });
+    const ok = () =>
+      makeDeps({
+        onUnreachable: undefined,
+        computeSync: jest.fn().mockResolvedValue({
+          result: { merged: emptySnapshot(), conflicts: [], stats: emptyStats },
+          remote: emptySnapshot(),
+          local: emptySnapshot(),
+          resolved: { host: 'h', port: 1, token: 'tok' },
+        }),
+      });
+
+    // A time base far from the other default-path test so the shared module cooldown can't cross-talk.
+    await runPairedCallHome({ ...offline(), now: () => 1_800_000_000_000 }); // pill #1
+    await runPairedCallHome({ ...ok(), now: () => 1_800_000_000_500 }); // success clears the cooldown
+    await runPairedCallHome({ ...offline(), now: () => 1_800_000_001_000 }); // pill #2 (not throttled)
+
+    expect(showInfoPill).toHaveBeenCalledTimes(2);
+  });
+
+  it('should NOT surface an unreachable notice on a successful connect', async () => {
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    const deps = makeDeps({
+      computeSync: jest.fn().mockResolvedValue({
+        result: { merged: emptySnapshot(), conflicts: [], stats: emptyStats },
+        remote: emptySnapshot(),
+        local: emptySnapshot(),
+        resolved: { host: 'h', port: 1, token: 'tok' },
+      }),
+    });
+
+    await runPairedCallHome(deps);
+
+    expect(deps.onUnreachable).not.toHaveBeenCalled();
   });
 
   it('should refresh the stored host/port + last_synced_at on a successful connect', async () => {
