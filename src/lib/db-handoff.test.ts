@@ -492,4 +492,56 @@ describe('db-handoff — relay-only registry preservation across a full-DB repla
     expect(mockOpenDatabaseSync).not.toHaveBeenCalled();
     expect(mockRunSync).not.toHaveBeenCalled();
   });
+
+  it('should UNION every local pooled contribution back over the installed peer DB (row-level LWW)', () => {
+    // TWO contributions to the SAME shared circle live only in THIS device's contributions table — the
+    // incoming peer bytes lack them, so the full-DB replace would wipe both without this preservation.
+    mockGetAllSync.mockImplementation((...args: unknown[]) => {
+      const sql = String(args[0]);
+      if (sql.includes('shared_circle_contributions')) {
+        return [
+          { id: 'vcs:me:friendA', shared_circle_id: 'vcs', contributor_id: 'me', name: 'Friend A', updated_at: 100, deleted: 0 },
+          { id: 'vcs:me:friendB', shared_circle_id: 'vcs', contributor_id: 'me', name: 'Friend B', updated_at: 200, deleted: 0 },
+        ];
+      }
+      return [];
+    });
+
+    installDatabaseBytes(sqliteBytes());
+
+    const contribUpserts = mockRunSync.mock.calls
+      .map((c) => String(c[0]))
+      .filter((s) => /INSERT INTO shared_circle_contributions/.test(s));
+
+    // Both rows are re-asserted, each as a per-id upsert gated on a strictly-newer updated_at (LWW).
+    expect(contribUpserts).toHaveLength(2);
+    expect(
+      contribUpserts.every((s) =>
+        /ON CONFLICT\(id\) DO UPDATE SET/.test(s) &&
+        /WHERE excluded\.updated_at > shared_circle_contributions\.updated_at/.test(s),
+      ),
+    ).toBe(true);
+  });
+
+  it('should preserve contributions even when this device holds NO relay registry row', () => {
+    // A device can have pooled contributions without a local `shared_circles` registry row (the registry
+    // is relay-only). Preservation must still reopen + union them — never treat a missing registry as
+    // "nothing to preserve" and let the swap wipe the contributions.
+    mockGetAllSync.mockImplementation((...args: unknown[]) => {
+      const sql = String(args[0]);
+      if (sql.includes('shared_circle_contributions')) {
+        return [{ id: 'vcs:me:friendA', shared_circle_id: 'vcs', contributor_id: 'me', name: 'Friend A', updated_at: 100, deleted: 0 }];
+      }
+      return [];
+    });
+
+    installDatabaseBytes(sqliteBytes());
+
+    const contribUpserts = mockRunSync.mock.calls
+      .map((c) => String(c[0]))
+      .filter((s) => /INSERT INTO shared_circle_contributions/.test(s));
+
+    expect(mockOpenDatabaseSync).toHaveBeenCalledTimes(1);
+    expect(contribUpserts).toHaveLength(1);
+  });
 });

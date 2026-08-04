@@ -490,7 +490,7 @@ export async function fetchFullDbBytes(
   return bytes;
 }
 
-// ── RELAY-ONLY REGISTRY PRESERVATION (across a full-DB replace) ──────────────
+// ── RELAY-ONLY REGISTRY + CONTRIBUTION PRESERVATION (across a full-DB replace) ─
 // `shared_circles` + `shared_circle_members` are this device's LOCAL relay state — the circle content
 // KEY (`circleKey`, stored nowhere else) plus the membership the shared-circles sync needs. They are
 // DELIBERATELY excluded from the device-sync snapshot (see `readLocalSnapshot`), yet a full-DB replace
@@ -503,13 +503,28 @@ export async function fetchFullDbBytes(
 // the JSON snapshot does.
 const RELAY_REGISTRY_TABLES = ['shared_circles', 'shared_circle_members'] as const;
 
+// The pooled-contribution rows (`shared_circle_contributions`) are ALSO device-local for full-DB sync
+// purposes — they ride NO device-sync JSON snapshot (they're not in `DbSnapshot`), so a full-DB
+// replace (the `/sync-push` return-leg, the `mode=fulldb` pull) that swaps in the PEER's whole DB
+// would otherwise clobber this table with the peer's copy — dropping every contribution the peer's
+// bytes lack (the exact "older/both contributions disappear after a sync" data-loss). Unlike the
+// registry (which is local-wins, since it's the same participant's relay state on both devices), a
+// contribution is real, per-device DATA that changes over time, so it must be UNIONED with ROW-LEVEL
+// last-writer-wins by `updated_at` — keyed per row id (`<circle>:<participant>:<localContribId>`, i.e.
+// per (circle, person)) — so BOTH devices' contributions survive and a row is only dropped when the
+// OTHER side genuinely holds a NEWER tombstone/edit for it, never merely because it lacks the row.
+const SHARED_CONTRIB_TABLE = 'shared_circle_contributions' as const;
+
+/** Relay/contribution tables snapshotted before a full-DB replace so the swap can't silently wipe them. */
+const PRESERVED_TABLES = [...RELAY_REGISTRY_TABLES, SHARED_CONTRIB_TABLE] as const;
+
 type RegistrySnapshot = Record<string, Record<string, unknown>[]>;
 
-/** Read this device's relay-only registry rows before the swap drops them. [] per table on any error. */
+/** Read this device's relay-only registry + contribution rows before the swap drops them. [] per table on any error. */
 function snapshotRelayRegistry(): RegistrySnapshot {
   const snapshot: RegistrySnapshot = {};
   const handle = expoDb as { getAllSync?: (sql: string) => Record<string, unknown>[] } | null;
-  for (const table of RELAY_REGISTRY_TABLES) {
+  for (const table of PRESERVED_TABLES) {
     try {
       snapshot[table] = handle?.getAllSync?.(`SELECT * FROM ${table}`) ?? [];
     } catch {
@@ -524,14 +539,20 @@ function snapshotRelayRegistry(): RegistrySnapshot {
  * Re-assert a snapshotted registry over the freshly-installed DB (LOCAL-WINS UNION): restore every row
  * the peer's bytes dropped, keep any the peer additionally carried, overwrite a row present on both with
  * THIS device's copy (INSERT OR REPLACE), and prune any `shared_circle_for:*` mapping now left without a
- * registry row. Reopens the newly-written file via a fresh synchronous handle (the module `expoDb` was
+ * registry row. ALSO unions this device's pooled `shared_circle_contributions` back over the peer's
+ * bytes, but with ROW-LEVEL last-writer-wins (a strictly-newer `updated_at` wins) rather than local-wins,
+ * so both devices' contributions survive and a newer remote edit/tombstone is never clobbered by an older
+ * local row. Reopens the newly-written file via a fresh synchronous handle (the module `expoDb` was
  * closed by {@link installDatabaseBytes}, and the reload reopens later) and closes it again. Best-effort
  * and idempotent; a no-op when the registry was empty, so the common (no shared circles) path never
  * pays for a reopen. Native-only.
  */
 function restoreRelayRegistry(snapshot: RegistrySnapshot): void {
-  const hasRows = RELAY_REGISTRY_TABLES.some((t) => (snapshot[t]?.length ?? 0) > 0);
-  if (!hasRows) return;
+  const hasRegistry = RELAY_REGISTRY_TABLES.some((t) => (snapshot[t]?.length ?? 0) > 0);
+  const hasContribs = (snapshot[SHARED_CONTRIB_TABLE]?.length ?? 0) > 0;
+  // Reopen ONLY when there's something to preserve — the common (no shared circles) path never pays
+  // for a reopen. Contributions count too: a device can hold pooled rows even without a registry row.
+  if (!hasRegistry && !hasContribs) return;
   try {
     const { openDatabaseSync } = require('@/data/native-sqlite') as typeof import('@/data/native-sqlite');
     const fresh = openDatabaseSync('dunbar.db') as unknown as {
@@ -586,6 +607,31 @@ function restoreRelayRegistry(snapshot: RegistrySnapshot): void {
       fresh.runSync(
         "DELETE FROM settings WHERE key LIKE 'shared_circle_for:%' AND value NOT IN (SELECT id FROM shared_circles)",
       );
+      // UNION this device's pooled contributions back over the peer's bytes with ROW-LEVEL
+      // last-writer-wins (see SHARED_CONTRIB_TABLE): INSERT the row when the peer's bytes lack it,
+      // and on an id collision OVERWRITE only when THIS device's row is strictly newer
+      // (`excluded.updated_at > existing.updated_at`). So both devices' contributions survive, a
+      // newer remote edit/tombstone is never clobbered by an older local row, and a re-sync is
+      // idempotent (equal stamps → no-op). Runs LAST so a restored registry is already in place.
+      for (const row of snapshot[SHARED_CONTRIB_TABLE] ?? []) {
+        const cols = Object.keys(row);
+        if (cols.length === 0 || !cols.includes('updated_at')) continue;
+        // Canonicalize the id to the circle-scoped Case-B form (`<circle>:<pid>:<local>`) BEFORE
+        // re-inserting, mirroring the SCOPE_SHARED_CONTRIBUTION_IDS migration. A snapshot taken from a
+        // pre-migration row would otherwise resurrect the legacy `<pid>:<local>` id that the freshly
+        // installed bytes' migration just rewrote — leaving a duplicate.
+        const circleId = typeof row.shared_circle_id === 'string' ? row.shared_circle_id : '';
+        const rawId = String(row.id);
+        const scopedId = circleId && !rawId.startsWith(`${circleId}:`) ? `${circleId}:${rawId}` : rawId;
+        const placeholders = cols.map(() => '?').join(', ');
+        const updates = cols.filter((c) => c !== 'id').map((c) => `${c} = excluded.${c}`).join(', ');
+        fresh.runSync(
+          `INSERT INTO ${SHARED_CONTRIB_TABLE} (${cols.join(', ')}) VALUES (${placeholders}) ` +
+            `ON CONFLICT(id) DO UPDATE SET ${updates} ` +
+            `WHERE excluded.updated_at > ${SHARED_CONTRIB_TABLE}.updated_at`,
+          cols.map((c) => (c === 'id' ? scopedId : row[c])),
+        );
+      }
     } finally {
       fresh.closeSync?.();
     }
