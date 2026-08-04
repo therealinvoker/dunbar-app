@@ -1,0 +1,338 @@
+import { useCallback, useEffect, useRef } from 'react';
+
+import { ChevronNav } from '@/components/ChevronNav/ChevronNav.web';
+import { Spacing } from '@/constants/theme';
+import type { Palette } from '@/constants/theme';
+
+import type { TodayCarouselProps } from './types';
+
+/** Query hook for the horizontal card-scroll row (and `createNodeMock` key). */
+export const TODAY_CAROUSEL_SCROLL_TESTID = 'today-carousel-scroll';
+/** Query hooks for the ‹ / › edge chevrons (kept stable for the deck tests). */
+export const TODAY_PREV_TESTID = 'today-prev';
+export const TODAY_NEXT_TESTID = 'today-next';
+
+/**
+ * Resting width (px) of a card column. Caps the reading width on a wide desktop
+ * window (the same intent as the old centered column) while the band stays
+ * full-bleed so cards can slide under the rail. Mirrors the Circles column feel.
+ */
+export const DEFAULT_COLUMN_MAX_WIDTH = 560;
+
+/** Inter-card gap — the app's standard `Spacing.lg`, matching the board gutter rhythm. */
+const GAP = Spacing.lg;
+
+/**
+ * Fraction of a card that peeks on EACH side in the centered "peek" layout — a
+ * clean ~14% sliver of the neighbouring cards, mid-range of the intended 12–18%.
+ * The centred card fills the rest of the viewport (minus the two inter-card
+ * gaps), so `cardWidth = (viewport − 2·GAP) / (1 + 2·PEEK_FRACTION)`.
+ */
+export const PEEK_FRACTION = 0.14;
+/** `1 + 2·PEEK_FRACTION` — the viewport→card divisor for the peek width math. */
+const PEEK_DIVISOR = 1 + 2 * PEEK_FRACTION;
+
+/**
+ * Max pager dots shown at once — the same bounded, iOS-style sliding window the
+ * native pager + Circles use. Beyond this the strip re-centers on the active dot
+ * and its windowed edges shrink to signal more pages just out of view.
+ */
+const MAX_DOTS = 7;
+
+/** How long after a programmatic scroll before a settle report is trusted again. */
+const SETTLE_MS = 90;
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
+
+/** Scoped structural CSS: a thin, subtle scrollbar so the band reads as a clean carousel. */
+function scrollbarCss(c: Palette, isDark: boolean): string {
+  if (!isDark) return '';
+  return `.tdc-scroll::-webkit-scrollbar{height:8px}
+.tdc-scroll::-webkit-scrollbar-thumb{background:${c.borderStrong};border-radius:999px}
+.tdc-scroll::-webkit-scrollbar-track{background:transparent}`;
+}
+
+/**
+ * Desktop-web Today deck carousel (WEB ONLY).
+ *
+ * Presents the loaded deck as a full-bleed horizontal "peek" band: ONE card sits
+ * CENTRED in the content region to the right of the translucent nav rail, with a
+ * ~{@link PEEK_FRACTION} sliver of each neighbour peeking on either side. Native
+ * horizontal scroll (trackpad swipe / drag) and the ‹ / › edge chevrons page one
+ * card at a time — centring the new card and sliding the outgoing one UNDER the
+ * rail exactly like the Circles column board. Viewport-relative leading/trailing
+ * gutters let the edge cards centre too: card 0 rests centred with an empty
+ * gutter on its left and card 1 peeking on the right, and the last card can
+ * centre with a gutter on its right. `activeIndex` is controlled by the `Today`
+ * screen (chevrons / dots / arrow keys / deep-link focus all flow through
+ * `onActiveIndexChange`); a user trackpad-swipe settle reports the newly centred
+ * card back the same way.
+ */
+export function TodayCarousel({
+  count,
+  activeIndex,
+  onActiveIndexChange,
+  renderItem,
+  itemKey,
+  colors: c,
+  isDark,
+  header,
+  railInset,
+  canGrowPastEnd,
+  onRequestGrow,
+  columnMaxWidth = DEFAULT_COLUMN_MAX_WIDTH,
+  renderWindow = 1,
+}: TodayCarouselProps) {
+  // Centred "peek" layout math (WEB CSS). The active card is CENTRED within the
+  // content region to the RIGHT of the nav rail (so it never hides under the
+  // rail), with a ~PEEK_FRACTION sliver of each neighbour peeking. Both the card
+  // width and the leading/trailing scroll gutters are viewport-relative (`vw`)
+  // so an EDGE card can still sit centred at the scroll extremes: card 0 rests
+  // centred (empty gutter left, card 1 peeking right) and card n−1 can centre
+  // with a gutter on its right. The width caps at `columnMaxWidth` for reading
+  // comfort on a wide window (the extra room becomes symmetric empty margin
+  // around the centred trio). `halfCardCss` is exactly half the resolved width,
+  // so with `scrollPaddingLeft = railInset` the browser centre-snap lands card
+  // `i` at `scrollLeft = i · pitch` — keeping the pitch-based scroll/settle math
+  // below unchanged.
+  const cardWidthCss = `min(${columnMaxWidth}px, calc((100vw - ${2 * GAP}px) / ${PEEK_DIVISOR}))`;
+  const halfCardCss = `min(${columnMaxWidth / 2}px, calc((100vw - ${2 * GAP}px) / ${2 * PEEK_DIVISOR}))`;
+  // Leading gutter that centres card 0 in the post-rail region at scrollLeft 0
+  // (`railInset/2` shifts the centre past the rail; `50vw − halfCard` centres it).
+  const leadingPadCss = `calc(${railInset / 2}px + 50vw - ${halfCardCss})`;
+  // Trailing gutter so the LAST card can also centre; a touch generous (it drops
+  // the `railInset/2` term), which only adds harmless empty scroll room.
+  const trailingPadCss = `calc(50vw - ${halfCardCss})`;
+  const scrollRowRef = useRef<HTMLDivElement | null>(null);
+  // Mirror the controlled index into a ref so the (stable) scroll handler reads
+  // the live value without being re-bound each render. Synced in an effect (not
+  // during render) so the ref write never races React's render pass.
+  const activeIndexRef = useRef(activeIndex);
+  useEffect(() => {
+    activeIndexRef.current = activeIndex;
+  }, [activeIndex]);
+  const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // One column's pitch: the live (responsive) card width + the inter-card gap,
+  // measured from the first rendered item with the max-width constant as a
+  // fallback (mirrors the Circles board's `pageColumns`).
+  const measurePitch = useCallback(() => {
+    const el = scrollRowRef.current;
+    const first =
+      el && typeof el.querySelector === 'function'
+        ? (el.querySelector('.tdc-item') as HTMLElement | null)
+        : null;
+    const width = first?.getBoundingClientRect?.().width ?? columnMaxWidth;
+    return width + GAP;
+  }, [columnMaxWidth]);
+
+  const scrollToIndex = useCallback(
+    (index: number, smooth: boolean) => {
+      const el = scrollRowRef.current;
+      if (!el) return;
+      const left = index * measurePitch();
+      if (typeof el.scrollTo === 'function') {
+        el.scrollTo({ left, behavior: smooth ? 'smooth' : 'auto' });
+      } else if (typeof el.scrollLeft === 'number') {
+        el.scrollLeft = left;
+      }
+    },
+    [measurePitch],
+  );
+
+  // Bring the active card into view whenever the controlled index changes
+  // (chevron / dot / arrow key / deep-link focus). The user's own trackpad swipe
+  // settles here too, harmlessly re-aligning to the card it just landed on.
+  useEffect(() => {
+    scrollToIndex(activeIndex, true);
+  }, [activeIndex, scrollToIndex]);
+
+  useEffect(
+    () => () => {
+      if (settleTimerRef.current) clearTimeout(settleTimerRef.current);
+    },
+    [],
+  );
+
+  // Native horizontal scroll = swipe/pan. Debounced to the SETTLE point (fires
+  // only once scrolling stops) so a trackpad swipe reports the newly centered
+  // card back as the active index. Our own programmatic scrolls settle on the
+  // already-active index, so they report a no-op (never a feedback loop).
+  const handleScroll = useCallback(() => {
+    if (settleTimerRef.current) clearTimeout(settleTimerRef.current);
+    settleTimerRef.current = setTimeout(() => {
+      const el = scrollRowRef.current;
+      if (!el || typeof el.scrollLeft !== 'number') return;
+      const nearest = clamp(Math.round(el.scrollLeft / measurePitch()), 0, Math.max(0, count - 1));
+      if (nearest !== activeIndexRef.current) onActiveIndexChange(nearest);
+    }, SETTLE_MS);
+  }, [count, measurePitch, onActiveIndexChange]);
+
+  const prevDisabled = activeIndex <= 0;
+  const atLoadedEnd = activeIndex >= count - 1;
+  const nextDisabled = atLoadedEnd && !canGrowPastEnd;
+
+  const handlePrev = useCallback(() => {
+    onActiveIndexChange(Math.max(0, activeIndex - 1));
+  }, [activeIndex, onActiveIndexChange]);
+
+  const handleNext = useCallback(() => {
+    // At the loaded end while the feed can still grow, Next extends the deck
+    // rather than dead-ending (the newly loaded card becomes reachable next).
+    if (atLoadedEnd) {
+      if (canGrowPastEnd) onRequestGrow();
+      return;
+    }
+    onActiveIndexChange(activeIndex + 1);
+  }, [atLoadedEnd, canGrowPastEnd, onRequestGrow, activeIndex, onActiveIndexChange]);
+
+  // Clickable position strip: the same bounded, iOS-style sliding window the
+  // native pager uses, each dot jumping the carousel to its represented card.
+  const dotCount = Math.min(count, MAX_DOTS);
+  const dotWindowStart =
+    count > dotCount ? clamp(activeIndex - Math.floor(dotCount / 2), 0, count - dotCount) : 0;
+
+  return (
+    <div
+      style={{
+        // Full-bleed root painting the THEMED background so the band's transparent
+        // content bleeds UNDER the Electron nav rail — the rail's backdrop-filter
+        // then samples the cards scrolling beneath it (identical to the Circles
+        // board's Option-B rail transparency). Content is inset by `gutterLeft` so
+        // nothing rests hidden behind the rail.
+        position: 'relative',
+        display: 'flex',
+        flexDirection: 'column',
+        width: '100%',
+        height: '100%',
+        boxSizing: 'border-box',
+        background: c.bg,
+        color: c.ink,
+        fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif',
+      }}>
+      <style>{scrollbarCss(c, isDark)}</style>
+
+      {header ? (
+        <div style={{ padding: '16px 20px 8px', paddingLeft: leadingPadCss }}>{header}</div>
+      ) : null}
+
+      {/* Card-scroll area wrapper: a relative box so the ‹ / › chevrons pin,
+          vertically centered, to its edges over the cards (like the Circles board).
+          `minHeight: 0` lets the inner scroll row size correctly in the flex column. */}
+      <div style={{ position: 'relative', flex: 1, display: 'flex', minHeight: 0 }}>
+        <div
+          className="tdc-scroll"
+          data-testid={TODAY_CAROUSEL_SCROLL_TESTID}
+          ref={scrollRowRef}
+          onScroll={handleScroll}
+          style={{
+            flex: 1,
+            display: 'flex',
+            flexDirection: 'row',
+            gap: GAP,
+            paddingTop: 8,
+            paddingBottom: 20,
+            // Viewport-relative gutters (scroll WITH the content) that centre the
+            // edge cards: the leading gutter parks card 0 centred at scrollLeft 0
+            // (empty gutter left, card 1 peeking right), the trailing gutter lets
+            // the last card centre. As the user pages, earlier cards pass UNDER
+            // the translucent rail and show through its blur — the Circles effect.
+            paddingLeft: leadingPadCss,
+            paddingRight: trailingPadCss,
+            // Snap cards to the centre of the region to the RIGHT of the rail, so
+            // the active card is centred there rather than hidden under the rail.
+            scrollPaddingLeft: railInset,
+            overflowX: 'auto',
+            alignItems: 'center',
+            boxSizing: 'border-box',
+            scrollSnapType: 'x mandatory',
+          }}>
+          {Array.from({ length: count }, (_, index) => {
+            const withinWindow = Math.abs(index - activeIndex) <= renderWindow;
+            return (
+              <div
+                key={itemKey(index)}
+                className="tdc-item"
+                data-index={index}
+                // Marks the resting card for assistive tech (and the deck tests);
+                // neighbors stay mounted for the slide but only one is current.
+                aria-current={index === activeIndex ? true : undefined}
+                style={{
+                  flex: '0 0 auto',
+                  // Card width leaves room for a ~PEEK_FRACTION sliver of each
+                  // neighbour; centred via `scrollSnapAlign: center` + the
+                  // viewport-relative gutters above (see the layout math).
+                  width: cardWidthCss,
+                  scrollSnapAlign: 'center',
+                  display: 'flex',
+                }}>
+                {/* Virtualize: only mount the heavy card near the active index so a
+                    large reconnect feed stays smooth; off-window items keep their
+                    column width (empty) to preserve the scroll geometry. */}
+                {withinWindow ? <div style={{ width: '100%' }}>{renderItem(index)}</div> : null}
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Edge chevrons that page the deck one card at a time — the SAME shared
+            affordance the Circles column board uses, for visual consistency. */}
+        <ChevronNav
+          direction="prev"
+          colors={c}
+          disabled={prevDisabled}
+          onClick={handlePrev}
+          prevLabel="Previous card"
+          testID={TODAY_PREV_TESTID}
+          leftInset={railInset}
+        />
+        <ChevronNav
+          direction="next"
+          colors={c}
+          disabled={nextDisabled}
+          onClick={handleNext}
+          nextLabel="Next card"
+          testID={TODAY_NEXT_TESTID}
+        />
+      </div>
+
+      <div
+        style={{
+          display: 'flex',
+          flexDirection: 'row',
+          justifyContent: 'center',
+          alignItems: 'center',
+          gap: 7,
+          paddingBottom: 20,
+        }}>
+        {Array.from({ length: dotCount }, (_, slot) => {
+          const represented = dotWindowStart + slot;
+          const active = represented === activeIndex;
+          const shrunk =
+            (slot === 0 && dotWindowStart > 0) ||
+            (slot === dotCount - 1 && dotWindowStart + dotCount < count);
+          return (
+            <button
+              key={slot}
+              type="button"
+              onClick={() => onActiveIndexChange(represented)}
+              aria-label={`Go to card ${represented + 1}`}
+              data-testid={active ? 'web-pager-dot-active' : 'web-pager-dot'}
+              style={{
+                border: 'none',
+                padding: 0,
+                cursor: 'pointer',
+                borderRadius: 999,
+                background: active ? c.accent : c.faintest,
+                width: active ? 22 : shrunk ? 5 : 8,
+                height: shrunk ? 5 : 8,
+              }}
+            />
+          );
+        })}
+      </div>
+    </div>
+  );
+}

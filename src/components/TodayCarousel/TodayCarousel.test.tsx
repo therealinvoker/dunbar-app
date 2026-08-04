@@ -1,0 +1,249 @@
+/// <reference types="jest" />
+import type { ReactElement } from 'react';
+import { View } from 'react-native';
+import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
+
+import { BrightColors, type Palette } from '@/constants/theme';
+
+import { TodayCarousel as TodayCarouselNative } from './TodayCarousel';
+import {
+  TodayCarousel as TodayCarouselWeb,
+  TODAY_CAROUSEL_SCROLL_TESTID,
+  TODAY_NEXT_TESTID,
+  TODAY_PREV_TESTID,
+} from './TodayCarousel.web';
+import type { TodayCarouselProps } from './types';
+
+const colors = BrightColors as Palette;
+
+const byAria = (tree: TestRenderer.ReactTestRenderer, label: string): ReactTestInstance[] =>
+  tree.root.findAll((n) => n.props?.['aria-label'] === label);
+
+const byTestID = (tree: TestRenderer.ReactTestRenderer, id: string): ReactTestInstance | undefined =>
+  tree.root.findAll((n) => n.props?.['data-testid'] === id)[0];
+
+const itemBoxes = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
+  tree.root.findAll((n) => n.props?.className === 'tdc-item');
+
+function makeProps(overrides: Partial<TodayCarouselProps> = {}): TodayCarouselProps {
+  return {
+    count: 4,
+    activeIndex: 0,
+    onActiveIndexChange: jest.fn(),
+    renderItem: (index: number) => <View testID={`card-${index}`} />,
+    itemKey: (index: number) => `k-${index}`,
+    colors,
+    isDark: false,
+    railInset: 0,
+    canGrowPastEnd: false,
+    onRequestGrow: jest.fn(),
+    ...overrides,
+  };
+}
+
+/** Scroll-node mock so the row reports geometry + records `scrollTo` (mirrors the Circles board test). */
+const scrollNodeMock = () => ({
+  scrollTo: jest.fn(),
+  scrollLeft: 0,
+  clientWidth: 500,
+  scrollWidth: 1500,
+  querySelector: () => ({ getBoundingClientRect: () => ({ width: 300 }) }),
+});
+
+function renderWeb(
+  props: TodayCarouselProps,
+  scrollMock?: ReturnType<typeof scrollNodeMock>,
+): TestRenderer.ReactTestRenderer {
+  const createNodeMock = (el: ReactElement) =>
+    scrollMock && (el.props as { 'data-testid'?: string })['data-testid'] === TODAY_CAROUSEL_SCROLL_TESTID
+      ? scrollMock
+      : null;
+  let tree!: TestRenderer.ReactTestRenderer;
+  act(() => {
+    tree = TestRenderer.create(<TodayCarouselWeb {...props} />, { createNodeMock });
+  });
+  return tree;
+}
+
+describe('TodayCarousel (native stub)', () => {
+  it('should render nothing on native — the swipe pager is the native path', () => {
+    const tree = TestRenderer.create(<TodayCarouselNative {...makeProps()} />);
+
+    const json = tree.toJSON();
+
+    expect(json).toBeNull();
+  });
+});
+
+describe('TodayCarousel (web)', () => {
+  it('should render the provided header block', () => {
+    const tree = renderWeb(makeProps({ header: <View testID="today-header" /> }));
+
+    // The header slot carries arbitrary (RN) nodes verbatim; the fixture marks
+    // its View with a plain `testID` (not the DOM `data-testid` the chevrons use).
+    const header = tree.root.findAll((n) => n.props.testID === 'today-header')[0];
+
+    expect(header).toBeDefined();
+  });
+
+  it('should render one column box per deck item', () => {
+    const tree = renderWeb(makeProps({ count: 4 }));
+
+    const boxes = itemBoxes(tree);
+
+    expect(boxes).toHaveLength(4);
+  });
+
+  it('should centre-snap each card for the peek layout', () => {
+    const tree = renderWeb(makeProps({ count: 4 }));
+
+    const firstBox = itemBoxes(tree)[0];
+
+    expect(firstBox?.props.style.scrollSnapAlign).toBe('center');
+  });
+
+  it('should start centred on the first card (index 0 is active on mount)', () => {
+    const tree = renderWeb(makeProps({ activeIndex: 0, count: 4 }));
+
+    const boxes = itemBoxes(tree);
+
+    expect(boxes[0]?.props['aria-current']).toBe(true);
+    expect(boxes[1]?.props['aria-current']).toBeUndefined();
+  });
+
+  it('should keep the centred card marked when the chevron advances by one', () => {
+    // The chevron reports index+1; the parent re-renders with the new active
+    // index, which is what marks (and centres) the next card.
+    const tree = renderWeb(makeProps({ activeIndex: 2, count: 4 }));
+
+    const boxes = itemBoxes(tree);
+
+    expect(boxes[2]?.props['aria-current']).toBe(true);
+    expect(boxes[1]?.props['aria-current']).toBeUndefined();
+    expect(boxes[3]?.props['aria-current']).toBeUndefined();
+  });
+
+  it('should disable Prev on the first card and enable Next', () => {
+    const tree = renderWeb(makeProps({ activeIndex: 0, count: 4 }));
+
+    const prev = byTestID(tree, TODAY_PREV_TESTID);
+    const next = byTestID(tree, TODAY_NEXT_TESTID);
+
+    expect(prev?.props.disabled).toBe(true);
+    expect(next?.props.disabled).toBe(false);
+  });
+
+  it('should advance the active index when Next is pressed', () => {
+    const onActiveIndexChange = jest.fn();
+    const tree = renderWeb(makeProps({ activeIndex: 0, count: 4, onActiveIndexChange }));
+
+    act(() => {
+      byTestID(tree, TODAY_NEXT_TESTID)?.props.onClick();
+    });
+
+    expect(onActiveIndexChange).toHaveBeenCalledWith(1);
+  });
+
+  it('should disable Next at the loaded end when the feed is exhausted', () => {
+    const tree = renderWeb(makeProps({ activeIndex: 3, count: 4, canGrowPastEnd: false }));
+
+    const next = byTestID(tree, TODAY_NEXT_TESTID);
+
+    expect(next?.props.disabled).toBe(true);
+  });
+
+  it('should grow the feed (not advance) when Next is pressed at the loaded end while growable', () => {
+    const onActiveIndexChange = jest.fn();
+    const onRequestGrow = jest.fn();
+    const tree = renderWeb(
+      makeProps({ activeIndex: 3, count: 4, canGrowPastEnd: true, onActiveIndexChange, onRequestGrow }),
+    );
+
+    act(() => {
+      byTestID(tree, TODAY_NEXT_TESTID)?.props.onClick();
+    });
+
+    expect(onRequestGrow).toHaveBeenCalledTimes(1);
+    expect(onActiveIndexChange).not.toHaveBeenCalled();
+  });
+
+  it('should jump to a card when its dot is clicked', () => {
+    const onActiveIndexChange = jest.fn();
+    const tree = renderWeb(makeProps({ activeIndex: 0, count: 4, onActiveIndexChange }));
+
+    // Small deck → dots map 1:1; the second dot represents deck index 1.
+    const dots = tree.root.findAll(
+      (n) => typeof n.props?.['data-testid'] === 'string' && n.props['data-testid'].startsWith('web-pager-dot'),
+    );
+    act(() => {
+      dots[1]?.props.onClick();
+    });
+
+    expect(onActiveIndexChange).toHaveBeenCalledWith(1);
+  });
+
+  it('should virtualize: only render cards within the render window of the active index', () => {
+    const renderItem = jest.fn((index: number) => <View testID={`card-${index}`} />);
+    renderWeb(makeProps({ count: 6, activeIndex: 0, renderWindow: 1, renderItem }));
+
+    const rendered = renderItem.mock.calls.map(([i]) => i);
+
+    // window 1 around index 0 → cards 0 and 1 mount; a far card (3) does not.
+    expect(rendered).toContain(0);
+    expect(rendered).toContain(1);
+    expect(rendered).not.toContain(3);
+  });
+
+  it('should report the settled card back after a trackpad swipe (native scroll)', () => {
+    jest.useFakeTimers();
+    try {
+      const onActiveIndexChange = jest.fn();
+      const scrollMock = scrollNodeMock();
+      const tree = renderWeb(
+        makeProps({ activeIndex: 0, count: 4, onActiveIndexChange }),
+        scrollMock,
+      );
+
+      // Simulate the user scrolling two columns over (pitch = 300 + 16 gap).
+      scrollMock.scrollLeft = 2 * (300 + 16);
+      act(() => {
+        byTestID(tree, TODAY_CAROUSEL_SCROLL_TESTID)?.props.onScroll();
+      });
+      act(() => {
+        jest.advanceTimersByTime(120);
+      });
+
+      expect(onActiveIndexChange).toHaveBeenCalledWith(2);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('should scroll the row to the active card on mount', () => {
+    const scrollMock = scrollNodeMock();
+
+    renderWeb(makeProps({ activeIndex: 0, count: 4 }), scrollMock);
+
+    expect(scrollMock.scrollTo).toHaveBeenCalled();
+  });
+
+  it('should reflect the centred card in the pager dots', () => {
+    // Small deck → dots map 1:1; with card index 1 centred, the active dot is
+    // the one representing card 2 (index 1).
+    const tree = renderWeb(makeProps({ activeIndex: 1, count: 4 }));
+
+    const activeDot = byTestID(tree, 'web-pager-dot-active');
+
+    expect(activeDot?.props['aria-label']).toBe('Go to card 2');
+  });
+
+  it('should expose accessible Previous/Next card controls', () => {
+    const tree = renderWeb(makeProps({ activeIndex: 1, count: 4, canGrowPastEnd: true }));
+
+    const prev = byAria(tree, 'Previous card');
+    const next = byAria(tree, 'Next card');
+
+    expect(prev).toHaveLength(1);
+    expect(next).toHaveLength(1);
+  });
+});
