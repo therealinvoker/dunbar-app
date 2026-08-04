@@ -158,7 +158,7 @@ export function seedCirclesIfNeeded(): void {
  * gain the intake circle without touching any other row. Runs after
  * `seedCirclesIfNeeded` at startup. No-ops on web/no-db.
  */
-export function ensureIntakeCircle(): void {
+export function ensureIntakeCircle(now: number = Date.now()): void {
   if (!db || !expoDb) return;
   const existing = db
     .select({ key: schema.circles.key, label: schema.circles.label, shortLabel: schema.circles.shortLabel })
@@ -168,11 +168,15 @@ export function ensureIntakeCircle(): void {
   if (existing) {
     // Reconcile the canonical title on upgrade: installs that seeded the intake
     // circle under an older label (e.g. "New" or "New and Updated") are retitled
-    // to the current `INTAKE_CIRCLE.label` ("New Friends") without touching any
-    // other column. Idempotent — only writes when it differs.
+    // to the current `INTAKE_CIRCLE.label` ("New Friends"). Bump `updatedAt` so the
+    // retitle propagates by last-write-wins in `resolveCircleRegistry` — without it
+    // both sides keep a NULL stamp and the merge falls back to a lexicographic
+    // tie-break that can let a mid-rollout peer's STALE title win (e.g. "New" beats
+    // "New Friends"), stranding the old name on the other device. Idempotent — only
+    // writes (and only bumps) when the title actually differs.
     if (existing.label !== INTAKE_CIRCLE.label || existing.shortLabel !== INTAKE_CIRCLE.shortLabel) {
       db.update(schema.circles)
-        .set({ label: INTAKE_CIRCLE.label, shortLabel: INTAKE_CIRCLE.shortLabel })
+        .set({ label: INTAKE_CIRCLE.label, shortLabel: INTAKE_CIRCLE.shortLabel, updatedAt: now })
         .where(eq(schema.circles.key, INTAKE_CIRCLE_KEY))
         .run();
     }

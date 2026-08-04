@@ -188,6 +188,27 @@ describe('circle registry (real sql.js db) — last-write-wins stamping + soft-d
     expect(orderedKeys(getCirclesSync())).not.toContain('close');
   });
 
+  it('should stamp updatedAt when the intake-circle retitle actually changes the label', () => {
+    ensureIntakeCircle();
+    client.runSync("UPDATE circles SET label = 'New', short_label = 'New', updated_at = NULL WHERE key = 'new'");
+
+    ensureIntakeCircle(4242);
+    const row = circleRow('new');
+
+    expect(row?.label).toBe('New Friends');
+    expect(row?.updated_at).toBe(4242);
+  });
+
+  it('should NOT stamp updatedAt when the intake-circle title already matches', () => {
+    ensureIntakeCircle();
+    client.runSync("UPDATE circles SET updated_at = NULL WHERE key = 'new'");
+
+    ensureIntakeCircle(4242);
+    const row = circleRow('new');
+
+    expect(row?.updated_at).toBeNull();
+  });
+
   it('should refuse to delete the terminal (Network) circle', async () => {
     await deleteCircle('network', 'inner', 4242);
     const row = circleRow('network');
