@@ -392,6 +392,17 @@ describe('Today ▸ deck assembly', () => {
       expect(matchedHeightCards.length).toBeGreaterThan(0);
     });
 
+    it('should mark the assistant CTA with the ✦ sparkle glyph', () => {
+      const tree = render();
+
+      // The ✦ prefix is rendered inline in the button label (the app's shared
+      // Assistant-CTA glyph treatment), so a button whose label carries the
+      // sparkle-prefixed text must mount.
+      const sparkledAssistant = findButtonByLabel(tree, `✦ ${ASSISTANT_CTA_LABEL}`);
+
+      expect(sparkledAssistant).toBeDefined();
+    });
+
     it('should trigger the assistant launcher from CTA 2, matching the old promo action', () => {
       const tree = render();
 

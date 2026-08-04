@@ -891,7 +891,11 @@ export default function Today() {
             {'Missing a birthday, phone number or mailing address?\nUse Dunbar Assistant to reach out and fill in the blanks — it sends a secure link where they can share the missing details, then updates their contact for you automatically.'}
           </Muted>
           <Button
-            label="Use Dunbar Assistant"
+            // ✦ sparkle prefix marks this as an Assistant/AI CTA — the same
+            // inline-glyph treatment the app's other Assistant CTAs use (e.g.
+            // the birthday "✦ Assistant" footer, Insights "✦ Ask friends to
+            // fill the gaps"): a leading ✦ + space, in the label's own colour.
+            label="✦ Use Dunbar Assistant"
             variant="outline"
             onPress={() => startAssistant({ skipIntro: true })}
             style={styles.mergedSecondaryBtn}

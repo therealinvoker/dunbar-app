@@ -333,6 +333,13 @@ export function TodayCarousel({
                   // viewport-relative gutters above (see the layout math).
                   width: cardWidthCss,
                   scrollSnapAlign: 'center',
+                  // Soft-lock to ONE card per swipe: `always` forces the scroll
+                  // to STOP at this snap point even under a fast flick, so a
+                  // single gesture can't skate past multiple cards — it always
+                  // settles centred on the next card. Pairs with the container's
+                  // `scroll-snap-type: x mandatory`. Purely CSS-native; the
+                  // settle math, gesture gate, and grow logic are untouched.
+                  scrollSnapStop: 'always',
                   display: 'flex',
                 }}>
                 {/* Virtualize: only mount the heavy card near the active index so a

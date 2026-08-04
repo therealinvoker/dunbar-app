@@ -102,6 +102,19 @@ describe('TodayCarousel (web)', () => {
     expect(firstBox?.props.style.scrollSnapAlign).toBe('center');
   });
 
+  it('should soft-lock swiping: mandatory snap type + always snap-stop on every card', () => {
+    const tree = renderWeb(makeProps({ count: 4 }));
+
+    const scrollRow = byTestID(tree, TODAY_CAROUSEL_SCROLL_TESTID);
+    const boxes = itemBoxes(tree);
+    const everyBoxStops = boxes.every((box) => box.props.style.scrollSnapStop === 'always');
+
+    // Container enforces mandatory snapping; each card is an `always` snap-stop
+    // so a single swipe can't flick past neighbours — it settles one card over.
+    expect(scrollRow?.props.style.scrollSnapType).toBe('x mandatory');
+    expect(everyBoxStops).toBe(true);
+  });
+
   it('should start centred on the first card (index 0 is active on mount)', () => {
     const tree = renderWeb(makeProps({ activeIndex: 0, count: 4 }));
 
