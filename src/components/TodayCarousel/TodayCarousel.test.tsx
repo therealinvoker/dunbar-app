@@ -204,7 +204,37 @@ describe('TodayCarousel (web)', () => {
         scrollMock,
       );
 
-      // Simulate the user scrolling two columns over (pitch = 300 + 16 gap).
+      // A real trackpad swipe arms the settle handler (wheel), then scrolls two
+      // columns over (pitch = 300 + 16 gap).
+      const scrollRow = byTestID(tree, TODAY_CAROUSEL_SCROLL_TESTID);
+      scrollMock.scrollLeft = 2 * (300 + 16);
+      act(() => {
+        scrollRow?.props.onWheel();
+        scrollRow?.props.onScroll();
+      });
+      act(() => {
+        jest.advanceTimersByTime(120);
+      });
+
+      expect(onActiveIndexChange).toHaveBeenCalledWith(2);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('should ignore a settle that is not preceded by a user gesture (programmatic / anchoring reflow)', () => {
+    jest.useFakeTimers();
+    try {
+      const onActiveIndexChange = jest.fn();
+      const scrollMock = scrollNodeMock();
+      const tree = renderWeb(
+        makeProps({ activeIndex: 0, count: 4, onActiveIndexChange }),
+        scrollMock,
+      );
+
+      // A reflow (e.g. the browser's scroll-anchoring after a deck change) moves
+      // scrollLeft but fires NO user gesture — the settle must be a no-op so it
+      // can't hijack the controlled index.
       scrollMock.scrollLeft = 2 * (300 + 16);
       act(() => {
         byTestID(tree, TODAY_CAROUSEL_SCROLL_TESTID)?.props.onScroll();
@@ -213,7 +243,48 @@ describe('TodayCarousel (web)', () => {
         jest.advanceTimersByTime(120);
       });
 
-      expect(onActiveIndexChange).toHaveBeenCalledWith(2);
+      expect(onActiveIndexChange).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('should re-center on the controlled index when the deck grows, ignoring the anchored settle', () => {
+    jest.useFakeTimers();
+    try {
+      const onActiveIndexChange = jest.fn();
+      const scrollMock = scrollNodeMock();
+      // Fresh open: the async load hasn't resolved, so the deck is a single card
+      // (the caught-up card at index 0).
+      const tree = renderWeb(
+        makeProps({ activeIndex: 0, count: 1, onActiveIndexChange }),
+        scrollMock,
+      );
+      scrollMock.scrollTo.mockClear();
+
+      // Data loads: leading (birthday/daily) cards are prepended → count grows,
+      // but the controlled index stays 0 (the new far-left card).
+      act(() => {
+        tree.update(
+          <TodayCarouselWeb {...makeProps({ activeIndex: 0, count: 4, onActiveIndexChange })} />,
+        );
+      });
+
+      // The carousel re-asserts the controlled index (scrolls back to it) rather
+      // than following the anchored scroll position.
+      expect(scrollMock.scrollTo).toHaveBeenCalled();
+
+      // The anchoring reflow then fires a NON-user settle reporting the caught-up
+      // card's shifted position (deck index 3) — it must NOT change the index.
+      scrollMock.scrollLeft = 3 * (300 + 16);
+      act(() => {
+        byTestID(tree, TODAY_CAROUSEL_SCROLL_TESTID)?.props.onScroll();
+      });
+      act(() => {
+        jest.advanceTimersByTime(120);
+      });
+
+      expect(onActiveIndexChange).not.toHaveBeenCalled();
     } finally {
       jest.useRealTimers();
     }

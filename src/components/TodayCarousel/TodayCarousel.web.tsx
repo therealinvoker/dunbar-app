@@ -39,7 +39,7 @@ const PEEK_DIVISOR = 1 + 2 * PEEK_FRACTION;
  */
 const MAX_DOTS = 7;
 
-/** How long after a programmatic scroll before a settle report is trusted again. */
+/** Debounce (ms) after horizontal scrolling stops before the settled card is reported. */
 const SETTLE_MS = 90;
 
 function clamp(value: number, min: number, max: number): number {
@@ -114,6 +114,17 @@ export function TodayCarousel({
     activeIndexRef.current = activeIndex;
   }, [activeIndex]);
   const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // True only while a REAL user scroll gesture (wheel / drag / touch) is in
+  // flight. The settle handler trusts a reported card position ONLY when this is
+  // set, so programmatic scrolls (our own `scrollToIndex`) and — critically — the
+  // browser's scroll-anchoring reflow that fires when leading cards are PREPENDED
+  // after an async data load can never hijack the controlled index. Reset once a
+  // settle is consumed; a subsequent gesture re-arms it via the pointer handlers.
+  const userScrollingRef = useRef(false);
+  // The deck size the carousel last aligned to, so a change in `count` (the deck
+  // composition changed — e.g. birthday/daily cards arrived and were prepended)
+  // can re-assert the controlled index rather than following the anchored scroll.
+  const alignedCountRef = useRef(count);
 
   // One column's pitch: the live (responsive) card width + the inter-card gap,
   // measured from the first rendered item with the max-width constant as a
@@ -143,11 +154,26 @@ export function TodayCarousel({
   );
 
   // Bring the active card into view whenever the controlled index changes
-  // (chevron / dot / arrow key / deep-link focus). The user's own trackpad swipe
-  // settles here too, harmlessly re-aligning to the card it just landed on.
+  // (chevron / dot / arrow key / deep-link focus) with a smooth glide. The user's
+  // own trackpad swipe settles here too, harmlessly re-aligning to the card it
+  // just landed on.
   useEffect(() => {
     scrollToIndex(activeIndex, true);
   }, [activeIndex, scrollToIndex]);
+
+  // Re-assert the controlled index when the DECK COMPOSITION changes (`count`).
+  // On a fresh web open the people/nudges load asynchronously: the first paint's
+  // deck is just the caught-up card (index 0), then birthday/daily cards arrive
+  // and are PREPENDED, shifting the caught-up card to a higher index. Left to the
+  // browser, scroll-anchoring keeps the caught-up card centred and the settle
+  // handler would follow it — parking the deck on "you're up to date" instead of
+  // the intended leading card. Snapping back to the controlled `activeIndex`
+  // (instantly, so there's no visible glide) keeps the opening card correct.
+  useEffect(() => {
+    if (alignedCountRef.current === count) return;
+    alignedCountRef.current = count;
+    scrollToIndex(activeIndexRef.current, false);
+  }, [count, scrollToIndex]);
 
   useEffect(
     () => () => {
@@ -156,13 +182,25 @@ export function TodayCarousel({
     [],
   );
 
+  // Arm the settle handler: a real user scroll gesture is starting (a trackpad
+  // wheel, a scrollbar drag, or a touch pan). Bound to the scroll row so ONLY
+  // user-initiated scrolls can later report a settled card — programmatic
+  // scrolls and the browser's anchoring reflow never fire these.
+  const markUserScroll = useCallback(() => {
+    userScrollingRef.current = true;
+  }, []);
+
   // Native horizontal scroll = swipe/pan. Debounced to the SETTLE point (fires
   // only once scrolling stops) so a trackpad swipe reports the newly centered
-  // card back as the active index. Our own programmatic scrolls settle on the
-  // already-active index, so they report a no-op (never a feedback loop).
+  // card back as the active index. A settle is trusted ONLY when it follows a
+  // real user gesture (`userScrollingRef`); our own programmatic scrolls and the
+  // scroll-anchoring reflow after an async deck-prepend never set that flag, so
+  // they can't feed back and hijack the controlled index.
   const handleScroll = useCallback(() => {
     if (settleTimerRef.current) clearTimeout(settleTimerRef.current);
     settleTimerRef.current = setTimeout(() => {
+      if (!userScrollingRef.current) return;
+      userScrollingRef.current = false;
       const el = scrollRowRef.current;
       if (!el || typeof el.scrollLeft !== 'number') return;
       const nearest = clamp(Math.round(el.scrollLeft / measurePitch()), 0, Math.max(0, count - 1));
@@ -227,6 +265,9 @@ export function TodayCarousel({
           data-testid={TODAY_CAROUSEL_SCROLL_TESTID}
           ref={scrollRowRef}
           onScroll={handleScroll}
+          onWheel={markUserScroll}
+          onPointerDown={markUserScroll}
+          onTouchStart={markUserScroll}
           style={{
             flex: 1,
             display: 'flex',
@@ -245,6 +286,11 @@ export function TodayCarousel({
             // the active card is centred there rather than hidden under the rail.
             scrollPaddingLeft: railInset,
             overflowX: 'auto',
+            // Stop the browser from preserving the previously-centred card's
+            // scroll position when LEADING cards are prepended (the async data
+            // load): without this, anchoring keeps the caught-up card centred and
+            // the settle handler follows it off the intended leading card.
+            overflowAnchor: 'none',
             alignItems: 'center',
             boxSizing: 'border-box',
             scrollSnapType: 'x mandatory',
