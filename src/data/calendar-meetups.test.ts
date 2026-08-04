@@ -166,3 +166,31 @@ describe('recordCalendarMeetings — multi-account ingestion into Where', () => 
     expect(afterRescan).toBe(afterInitial);
   });
 });
+
+describe('listCalendarMeetups — attendee avatar photos', () => {
+  it("should forward a resolved photoUri for an attendee who has a stored photo", async () => {
+    await recordCalendarMeetings([
+      { email: 'grace@x.com', name: 'Grace Hopper', occurredAt: 6_000, location: 'Cafe E' },
+    ]);
+    // Give the created person an inline thumbnail — the same column the working
+    // friends-list / person-detail path resolves through `displayPhotoUri`.
+    const thumb = 'data:image/jpeg;base64,AAAA';
+    client.execSync(`UPDATE people SET photo_thumb = '${thumb}' WHERE id = 'cal_grace@x.com'`);
+
+    const meetups = await listCalendarMeetups();
+    const grace = meetups.find((m) => m.person.name === 'Grace Hopper');
+
+    expect(grace?.person.photoUri).toBe(thumb);
+  });
+
+  it('should leave photoUri undefined for an attendee with no stored photo', async () => {
+    await recordCalendarMeetings([
+      { email: 'ada@x.com', name: 'Ada Lovelace', occurredAt: 7_000, location: 'Cafe F' },
+    ]);
+
+    const meetups = await listCalendarMeetups();
+    const ada = meetups.find((m) => m.person.name === 'Ada Lovelace');
+
+    expect(ada?.person.photoUri).toBeUndefined();
+  });
+});

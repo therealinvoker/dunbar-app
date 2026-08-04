@@ -12,6 +12,8 @@ export type MeetupPerson = {
   id: string;
   name: string;
   initials: string;
+  /** Render-ready avatar uri (inline `data:`/remote), or undefined → draw initials. */
+  photoUri?: string;
 };
 
 /** One calendar-sourced meeting row: a single attendee at a moment/place. */

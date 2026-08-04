@@ -131,7 +131,7 @@ export function locationSearchResults(args: {
       if (byId.has(p.id)) continue;
       if (!isUsableCoord(p.lat, p.lng)) continue;
       if (haversineMeters(args.coord as { lat: number; lng: number }, p) <= radius) {
-        byId.set(p.id, { id: p.id, name: p.name, initials: p.initials });
+        byId.set(p.id, { id: p.id, name: p.name, initials: p.initials, photoUri: p.photoUri });
       }
     }
   }

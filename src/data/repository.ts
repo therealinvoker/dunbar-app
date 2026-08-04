@@ -5124,6 +5124,8 @@ export async function listCalendarMeetups(): Promise<MeetupTouchpoint[]> {
       id: schema.people.id,
       name: schema.people.name,
       initials: schema.people.initials,
+      photoThumb: schema.people.photoThumb,
+      photoUri: schema.people.photoUri,
     })
     .from(schema.people)
     .where(eq(schema.people.hidden, 0))
@@ -5139,7 +5141,14 @@ export async function listCalendarMeetups(): Promise<MeetupTouchpoint[]> {
       location: r.location,
       title: r.title,
       description: r.description,
-      person: { id: person.id, name: person.name, initials: person.initials },
+      person: {
+        id: person.id,
+        name: person.name,
+        initials: person.initials,
+        // Same resolver the friends-list / person-detail path uses: inline thumb
+        // wins (survives device sync), else the stored full uri, else initials.
+        photoUri: displayPhotoUri(person.photoThumb, person.photoUri),
+      },
     });
   }
   return out;

@@ -1203,7 +1203,7 @@ export default function Where() {
                     accessibilityRole="button"
                     accessibilityLabel={`Open ${p.name}`}
                     style={styles.personChip}>
-                    <Avatar id={p.id} initials={p.initials} size={44} />
+                    <Avatar id={p.id} initials={p.initials} size={44} photoUri={p.photoUri} />
                     <Muted style={styles.personChipName} numberOfLines={1}>
                       {p.name.split(/\s+/)[0]}
                     </Muted>
@@ -1234,7 +1234,12 @@ export default function Where() {
                 </Body>
                 {m.people.length > 0 ? (
                   <View style={styles.resultPeopleRow}>
-                    <Avatar id={m.people[0].id} initials={m.people[0].initials} size={28} />
+                    <Avatar
+                      id={m.people[0].id}
+                      initials={m.people[0].initials}
+                      size={28}
+                      photoUri={m.people[0].photoUri}
+                    />
                     <Body style={styles.resultPersonName} numberOfLines={1}>
                       {m.people[0].name}
                     </Body>
@@ -1423,7 +1428,7 @@ export default function Where() {
                             accessibilityRole="button"
                             accessibilityLabel={`Open ${p.name}`}
                             style={[styles.personRow, webNoOutline]}>
-                            <Avatar id={p.id} initials={p.initials} size={36} />
+                            <Avatar id={p.id} initials={p.initials} size={36} photoUri={p.photoUri} />
                             <Body style={[styles.personName, mapText]} numberOfLines={1}>
                               {p.name}
                             </Body>
@@ -1568,7 +1573,7 @@ export default function Where() {
                       approximate ? `Open ${p.name} (approximate location)` : `Open ${p.name}`
                     }
                     style={styles.friendsRailRow}>
-                    <Avatar id={p.id} initials={p.initials} size={36} />
+                    <Avatar id={p.id} initials={p.initials} size={36} photoUri={p.photoUri} />
                     <Body style={styles.friendsRailName} numberOfLines={1}>
                       {p.name}
                     </Body>

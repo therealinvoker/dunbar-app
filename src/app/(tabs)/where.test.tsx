@@ -3,6 +3,7 @@ import { Platform, StyleSheet, TextInput } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act } from 'react-test-renderer';
 
+import { Avatar } from '@/components/Avatar';
 import type { WhereMapProps } from '@/components/WhereMap/WhereMap';
 import { getSettingSync, setSetting } from '@/data/repository';
 import type { Meetup } from '@/lib/where-timeline';
@@ -387,6 +388,58 @@ describe('Where ▸ place search geocode + pan', () => {
 // SEARCH_AUTOFLY_DEBOUNCE_MS in where.tsx (not exported); kept in sync here.
 const AUTOFLY_DEBOUNCE_MS = 600;
 const CALGARY = { lat: 51.0453, lng: -114.0581 };
+
+describe('Where ▸ attendee avatars carry the person photo', () => {
+  afterEach(() => {
+    mockMeetups = [];
+    mockPlaceCoords = [];
+    mockAddedLocations = [];
+    mockGeocodeQuery.mockReset();
+    mockWhereMap.props = null;
+    mockWhereMap.renderCount = 0;
+  });
+
+  const PHOTO = 'data:image/png;base64,AAAA';
+
+  it("should forward a searched-location attendee's photo to the Avatar", async () => {
+    mockMeetups = [
+      makeMeetup({
+        location: 'Cannes, France',
+        people: [{ id: 'p1', name: 'Alice Example', initials: 'AE', photoUri: PHOTO }],
+      }),
+    ];
+    mockPlaceCoords = [okCoord('Cannes, France', CANNES)];
+    mockGeocodeQuery.mockResolvedValue(CANNES);
+
+    const tree = render();
+    await search(tree, 'Cannes');
+
+    const avatars = tree.root.findAllByType(Avatar).filter((a) => a.props.id === 'p1');
+    const withPhoto = avatars.find((a) => a.props.photoUri === PHOTO);
+
+    expect(withPhoto).toBeDefined();
+  });
+
+  it('should leave the Avatar photoUri undefined for an attendee with no photo (initials fallback)', async () => {
+    mockMeetups = [
+      makeMeetup({
+        location: 'Cannes, France',
+        people: [{ id: 'p2', name: 'Bob Bishop', initials: 'BB' }],
+      }),
+    ];
+    mockPlaceCoords = [okCoord('Cannes, France', CANNES)];
+    mockGeocodeQuery.mockResolvedValue(CANNES);
+
+    const tree = render();
+    await search(tree, 'Cannes');
+
+    const avatars = tree.root.findAllByType(Avatar).filter((a) => a.props.id === 'p2');
+    const everyPhotoUndefined = avatars.every((a) => a.props.photoUri === undefined);
+
+    expect(avatars.length).toBeGreaterThan(0);
+    expect(everyPhotoUndefined).toBe(true);
+  });
+});
 
 describe('Where ▸ debounced auto-fly on a typed place (no submit)', () => {
   afterEach(() => {
