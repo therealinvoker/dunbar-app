@@ -12,6 +12,7 @@ import { AppState, InteractionManager, Platform } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
+import { DesktopCalendarConnectBridge } from '@/components/DesktopCalendarConnectBridge';
 import { DesktopInfoAnswerBridge } from '@/components/DesktopInfoAnswerBridge';
 import { DesktopInfoSuggestionsBridge } from '@/components/DesktopInfoSuggestionsBridge';
 import { DesktopNavBridge } from '@/components/DesktopNavBridge';
@@ -302,6 +303,10 @@ export default function RootLayout() {
         <DesktopSyncBridge />
         <DesktopWriteBridge />
         <DesktopInfoAnswerBridge />
+        {/* Desktop-only: exposes window.__dunbarConnectGoogleCalendar so the shell's batch-import panel
+            "Connect Google Calendar" button can run the EXISTING importGoogleCalendar path in the app
+            view after the main-process OAuth mints tokens. No-op on native. */}
+        <DesktopCalendarConnectBridge />
         {/* FM "suggested updates" transport: stashes desktop-swept proposals into the
             `use-info-suggestions` store so the friend card's "Suggested updates" section can
             review/apply them per field. The persistent review TOAST + the pending LIST now live in the
