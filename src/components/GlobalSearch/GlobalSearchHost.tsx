@@ -83,6 +83,16 @@ export function useActiveTabName(): string | undefined {
 
   useEffect(() => {
     const unsubscribe = containerRef?.addListener?.('state', forceRerender);
+    // Re-read the root state once, now that this effect has run. This closes a
+    // desktop-web initial-mount RACE: the navigation container attaches and emits
+    // its FIRST `state` as part of the <Stack> subtree's commit, which — for a
+    // later sibling like this host — happens BEFORE this effect subscribes. So the
+    // host's first render saw a not-yet-attached ref (`getRootState()` → undefined)
+    // and, having missed that initial emit, would stay hidden FOREVER unless the
+    // user navigated (no further `state` event otherwise). Forcing one re-render
+    // after the ref is attached re-reads the now-resolved tree, so the search shows
+    // on first paint. Native was unaffected but this is equally correct there.
+    forceRerender();
     return () => unsubscribe?.();
   }, [containerRef]);
 

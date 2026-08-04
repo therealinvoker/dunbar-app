@@ -204,6 +204,24 @@ describe('GlobalSearchHost ▸ mounted with the real router', () => {
     act(() => tree.unmount());
   });
 
+  it('keeps search VISIBLE after Where → /person/[id] → navigate(/circles) (original bug)', () => {
+    const tree = mountAt('/circles');
+    expect(hasSearch(tree)).toBe(true);
+
+    act(() => router.navigate('/where'));
+    expect(hasSearch(tree)).toBe(false);
+
+    act(() => router.push('/person/1'));
+    expect(hasSearch(tree)).toBe(false);
+
+    // The exact sequence f6e653b fixed: from a profile opened over Where, tap the
+    // Circles top-bar tab — the destination tab must regain the search.
+    act(() => router.navigate('/circles'));
+    expect(hasSearch(tree)).toBe(true);
+
+    act(() => tree.unmount());
+  });
+
   it('hides search when navigating back to Where from under a profile modal', () => {
     const tree = mountAt('/circles');
     act(() => router.navigate('/where'));
