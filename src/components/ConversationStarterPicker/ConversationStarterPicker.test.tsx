@@ -20,7 +20,7 @@ jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
 // real setting-backed hook, without a live SQLite db or App Group container.
 jest.mock('@/hooks/use-custom-starters', () => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const React = require('react');
+  const React = require('react') as typeof import('react');
   return {
     useCustomStarters: () => {
       const [items, setItems] = React.useState<string[]>([]);

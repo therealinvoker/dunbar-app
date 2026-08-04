@@ -155,12 +155,12 @@ jest.mock('@/lib/contacts-writeback-bridge', () => ({
   enableContactsWriteback: (...args: unknown[]) => mockEnableContactsWriteback(...args),
   autoSyncContactsWriteback: (...args: unknown[]) => mockAutoSyncContactsWriteback(...args),
 }));
-const mockAddRelationship = jest.fn(() => Promise.resolve(null));
-const mockLinkRelationship = jest.fn(() => Promise.resolve(null));
-const mockUpdateRelationshipType = jest.fn(() => Promise.resolve());
-const mockSetRelationshipBirthday = jest.fn(() => Promise.resolve());
-const mockAddTags = jest.fn(() => Promise.resolve([]));
-const mockRemoveTag = jest.fn(() => Promise.resolve());
+const mockAddRelationship = jest.fn((..._args: unknown[]) => Promise.resolve(null));
+const mockLinkRelationship = jest.fn((..._args: unknown[]) => Promise.resolve(null));
+const mockUpdateRelationshipType = jest.fn((..._args: unknown[]) => Promise.resolve());
+const mockSetRelationshipBirthday = jest.fn((..._args: unknown[]) => Promise.resolve());
+const mockAddTags = jest.fn((..._args: unknown[]) => Promise.resolve([]));
+const mockRemoveTag = jest.fn((..._args: unknown[]) => Promise.resolve());
 
 // Reach-out is exercised in its own hook test; here it's inert except for the
 // handlers whose wiring the screen owns (long-press → the in-app compose sheet).
@@ -1186,7 +1186,7 @@ describe('PersonDetail family section', () => {
     });
     // The dialog's submit trims + parses; drive its TextInput then submit.
     const dialogInput = tree.root.findAll(
-      (n) => n.type === 'TextInput' && typeof n.props.onChangeText === 'function',
+      (n) => (n.type as string) === 'TextInput' && typeof n.props.onChangeText === 'function',
     );
     act(() => {
       dialogInput[dialogInput.length - 1].props.onChangeText('3/14/1990');

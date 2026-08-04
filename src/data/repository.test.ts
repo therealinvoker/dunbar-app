@@ -699,6 +699,7 @@ describe('rowToPerson (skip / anchor decoupling)', () => {
     inContacts: 0,
     score: 0,
     circleLocked: 0,
+    circleUpdatedAt: null,
     lastContactAt: NOW,
     contactAnchorReal: 0,
     anchorPhaseZero: 0,

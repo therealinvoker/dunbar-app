@@ -1,4 +1,5 @@
 /// <reference types="jest" />
+import type { ReactElement } from 'react';
 import { Platform, StyleSheet } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act } from 'react-test-renderer';
@@ -1178,8 +1179,10 @@ describe('Today ▸ desktop web (rail carousel)', () => {
         scrollLeft: 0,
         querySelector: () => ({ getBoundingClientRect: () => ({ width: 300 }) }),
       };
-      const createNodeMock = (el: { props: Record<string, unknown> }) =>
-        el.props['data-testid'] === TODAY_CAROUSEL_SCROLL_TESTID ? scrollMock : null;
+      const createNodeMock = (el: ReactElement) => {
+        const props = el.props as Record<string, unknown>;
+        return props['data-testid'] === TODAY_CAROUSEL_SCROLL_TESTID ? scrollMock : null;
+      };
 
       // 1. Fresh open BEFORE the async people/nudges load resolves: the deck is
       //    only the caught-up card (legitimately index 0 while empty).
