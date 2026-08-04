@@ -68,6 +68,20 @@ jest.mock('@/data/db', () => ({
   },
 }));
 
+// Fresh synchronous handle the relay-registry preservation reopens on the just-installed file.
+const mockRunSync = jest.fn((..._args: unknown[]) => undefined);
+const mockFreshCloseSync = jest.fn();
+const mockOpenDatabaseSync = jest.fn((..._args: unknown[]) => ({
+  runSync: (...args: unknown[]) => mockRunSync(...args),
+  closeSync: () => mockFreshCloseSync(),
+}));
+jest.mock('@/data/native-sqlite', () => ({
+  openDatabaseSync: (...args: unknown[]) => mockOpenDatabaseSync(...args),
+  // Re-exported by the real module and used by `@/data/store` (transitively imported); keep a no-op so
+  // the import chain resolves under jest.
+  addDatabaseChangeListener: () => ({ remove: () => {} }),
+}));
+
 /** Bytes that begin with the SQLite file magic, so `looksLikeSqlite` accepts them. */
 function sqliteBytes(size = 32): Uint8Array {
   const magic = 'SQLite format 3\u0000';
@@ -403,5 +417,79 @@ describe('db-handoff — mDNS reachability fallback (fetchRemoteSnapshot)', () =
     const { resolved } = await computeDeviceSync({ host: '192.168.1.9', port: 5051, token: 'tok' });
 
     expect(resolved).toEqual({ host: '192.168.1.9', port: 5051, token: 'tok' });
+  });
+});
+
+describe('db-handoff — relay-only registry preservation across a full-DB replace', () => {
+  beforeEach(() => {
+    mockFs.clear();
+    mockCloseSync.mockClear();
+    mockGetAllSync.mockReset();
+    mockGetAllSync.mockReturnValue([]);
+    mockRunSync.mockClear();
+    mockFreshCloseSync.mockClear();
+    mockOpenDatabaseSync.mockClear();
+  });
+
+  it('should snapshot the registry, re-assert it over the installed DB, and prune orphaned mappings', () => {
+    // The live handle holds this device's relay-only registry (circle_key + membership) — data the
+    // incoming peer bytes would otherwise wipe (these tables ride NO snapshot).
+    mockGetAllSync.mockImplementation((...args: unknown[]) => {
+      const sql = String(args[0]);
+      if (sql.includes('shared_circle_members')) {
+        return [
+          {
+            id: 'scX:m1',
+            shared_circle_id: 'scX',
+            participant_id: 'm1',
+            display_name: 'Me',
+            public_key: 'pk-me',
+            role: 'owner',
+            status: 'active',
+            joined_at: 0,
+          },
+        ];
+      }
+      if (sql.includes('shared_circles')) {
+        return [
+          {
+            id: 'scX',
+            name: 'Inner Pool',
+            created_by: 'm1',
+            created_at: 0,
+            my_role: 'owner',
+            circle_key: 'KEY',
+            op_cursor: 7,
+          },
+        ];
+      }
+      return [];
+    });
+
+    installDatabaseBytes(sqliteBytes());
+
+    // The registry was READ before the live handle closed.
+    const snapshotSqls = mockGetAllSync.mock.calls.map((c) => String(c[0]));
+    expect(snapshotSqls).toEqual(
+      expect.arrayContaining(['SELECT * FROM shared_circles', 'SELECT * FROM shared_circle_members']),
+    );
+
+    // The just-installed file was reopened and each registry row re-asserted (local-wins union), then
+    // the stale-mapping prune ran; the fresh handle was closed.
+    const runSqls = mockRunSync.mock.calls.map((c) => String(c[0]));
+
+    expect(runSqls.some((s) => /INSERT OR REPLACE INTO shared_circles \(/.test(s))).toBe(true);
+    expect(runSqls.some((s) => /INSERT OR REPLACE INTO shared_circle_members \(/.test(s))).toBe(true);
+    expect(runSqls.some((s) => /DELETE FROM settings WHERE key LIKE 'shared_circle_for:%'/.test(s))).toBe(true);
+    expect(mockOpenDatabaseSync).toHaveBeenCalledTimes(1);
+    expect(mockFreshCloseSync).toHaveBeenCalledTimes(1);
+  });
+
+  it('should NOT reopen the DB when there is no registry to preserve (the common path)', () => {
+    // Default getAllSync → [] (empty registry) means nothing to preserve — no reopen, no extra work.
+    installDatabaseBytes(sqliteBytes());
+
+    expect(mockOpenDatabaseSync).not.toHaveBeenCalled();
+    expect(mockRunSync).not.toHaveBeenCalled();
   });
 });

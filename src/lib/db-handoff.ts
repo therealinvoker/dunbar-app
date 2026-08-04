@@ -449,15 +449,93 @@ export async function fetchFullDbBytes(
   return bytes;
 }
 
+// ── RELAY-ONLY REGISTRY PRESERVATION (across a full-DB replace) ──────────────
+// `shared_circles` + `shared_circle_members` are this device's LOCAL relay state — the circle content
+// KEY (`circleKey`, stored nowhere else) plus the membership the shared-circles sync needs. They are
+// DELIBERATELY excluded from the device-sync snapshot (see `readLocalSnapshot`), yet a full-DB replace
+// (`installDatabaseBytes`, the `mode=fulldb` mirror) swaps in the PEER's whole DB — whose copy of these
+// tables is the peer's own rows, not ours. Without preservation the peer's bytes clobber this device's
+// registry while the `shared_circle_for:*` mapping (carried in the synced `settings`) survives, so the
+// board keeps a column marked "shared" whose registry + key are gone. We snapshot the registry BEFORE
+// the swap and re-assert it AFTER (reopening the freshly-installed file), mirroring the desktop's
+// `hydrateFromBytes` — so a full-DB replace treats these relay-only tables as device-local, exactly as
+// the JSON snapshot does.
+const RELAY_REGISTRY_TABLES = ['shared_circles', 'shared_circle_members'] as const;
+
+type RegistrySnapshot = Record<string, Record<string, unknown>[]>;
+
+/** Read this device's relay-only registry rows before the swap drops them. [] per table on any error. */
+function snapshotRelayRegistry(): RegistrySnapshot {
+  const snapshot: RegistrySnapshot = {};
+  const handle = expoDb as { getAllSync?: (sql: string) => Record<string, unknown>[] } | null;
+  for (const table of RELAY_REGISTRY_TABLES) {
+    try {
+      snapshot[table] = handle?.getAllSync?.(`SELECT * FROM ${table}`) ?? [];
+    } catch {
+      // A fresh/unseeded DB may not have the table yet — treat as an empty registry.
+      snapshot[table] = [];
+    }
+  }
+  return snapshot;
+}
+
+/**
+ * Re-assert a snapshotted registry over the freshly-installed DB (LOCAL-WINS UNION): restore every row
+ * the peer's bytes dropped, keep any the peer additionally carried, overwrite a row present on both with
+ * THIS device's copy (INSERT OR REPLACE), and prune any `shared_circle_for:*` mapping now left without a
+ * registry row. Reopens the newly-written file via a fresh synchronous handle (the module `expoDb` was
+ * closed by {@link installDatabaseBytes}, and the reload reopens later) and closes it again. Best-effort
+ * and idempotent; a no-op when the registry was empty, so the common (no shared circles) path never
+ * pays for a reopen. Native-only.
+ */
+function restoreRelayRegistry(snapshot: RegistrySnapshot): void {
+  const hasRows = RELAY_REGISTRY_TABLES.some((t) => (snapshot[t]?.length ?? 0) > 0);
+  if (!hasRows) return;
+  try {
+    const { openDatabaseSync } = require('@/data/native-sqlite') as typeof import('@/data/native-sqlite');
+    const fresh = openDatabaseSync('dunbar.db') as unknown as {
+      runSync: (sql: string, params?: unknown[]) => unknown;
+      closeSync?: () => void;
+    };
+    try {
+      for (const table of RELAY_REGISTRY_TABLES) {
+        for (const row of snapshot[table] ?? []) {
+          const cols = Object.keys(row);
+          if (cols.length === 0) continue;
+          const placeholders = cols.map(() => '?').join(', ');
+          fresh.runSync(
+            `INSERT OR REPLACE INTO ${table} (${cols.join(', ')}) VALUES (${placeholders})`,
+            cols.map((c) => row[c]),
+          );
+        }
+      }
+      // Drop mappings whose shared circle has no registry row (already-diverged cleanup + a mapping that
+      // rode the snapshot onto a device with no matching registry). Kept if a row was just restored.
+      fresh.runSync(
+        "DELETE FROM settings WHERE key LIKE 'shared_circle_for:%' AND value NOT IN (SELECT id FROM shared_circles)",
+      );
+    } finally {
+      fresh.closeSync?.();
+    }
+  } catch {
+    // Best-effort — a preservation hiccup must not break adopting the peer's DB.
+  }
+}
+
 /**
  * Install pulled bytes as the live database file. Closes the current expo-sqlite handle, removes any
  * WAL/SHM sidecars (so a stale journal can't be replayed over the new file), and writes the bytes to
  * the canonical DB path. A reload (see {@link ingestFullDbFromLan}) then reopens on the new file and
  * re-runs `createSchema()`/migrations. Native-only.
+ *
+ * Preserves the relay-only registry (`shared_circles`/`shared_circle_members`) across the swap so a
+ * genuinely-shared circle keeps its registry + `circleKey`, and prunes any stale `shared_circle_for:*`
+ * mapping — see {@link RELAY_REGISTRY_TABLES}. The registry snapshot is read BEFORE the handle closes.
  */
 export function installDatabaseBytes(bytes: Uint8Array): void {
   if (Platform.OS === 'web') throw new Error('Full-DB ingest is a native-only operation.');
   if (!looksLikeSqlite(bytes)) throw new Error('Refusing to install non-SQLite bytes as the database.');
+  const registrySnapshot = snapshotRelayRegistry();
   try {
     (expoDb as { closeSync?: () => void } | null)?.closeSync?.();
   } catch {
@@ -480,6 +558,9 @@ export function installDatabaseBytes(bytes: Uint8Array): void {
   }
   target.create({ intermediates: true });
   target.write(bytes);
+  // Re-assert this device's relay registry over the just-installed peer DB (local-wins union) and prune
+  // stale shared-circle mappings. No-op when there was no registry (the common path).
+  restoreRelayRegistry(registrySnapshot);
 }
 
 export type IngestResult = { bytes: number };
