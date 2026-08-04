@@ -8,6 +8,7 @@ import { Button } from '@/components/Button';
 import { CirclePicker } from '@/components/CirclePicker';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { ContactsWritebackPrompt } from '@/components/ContactsWritebackPrompt';
+import { PrimaryEmailPicker } from '@/components/PrimaryEmailPicker';
 import type { InfoRequest, Person } from '@/data/types';
 import { CONTACTS_WRITEBACK_PROMPT_SEEN_KEY } from '@/lib/contacts-writeback-prompt';
 
@@ -89,6 +90,7 @@ jest.mock('expo-router', () => ({
 // prefixed names are allowed inside the hoisted jest.mock factory.
 const mockSetCircle = jest.fn((_id: string, _circle: string) => Promise.resolve());
 const mockSetNote = jest.fn((_id: string, _note: string) => Promise.resolve());
+const mockSetPrimaryEmail = jest.fn((_id: string, _email: string) => Promise.resolve());
 const mockSetPersonPhoto = jest.fn((_id: string, _photoUri: string | undefined) => Promise.resolve());
 // Deleting from the detail screen goes through the undo-capturing hide, so the
 // root-mounted toast can offer a real reversal after the screen navigates away.
@@ -101,6 +103,7 @@ jest.mock('@/data/repository', () => ({
   undoHide: (undo: unknown) => mockUndoHide(undo),
   setCircle: (id: string, circle: string) => mockSetCircle(id, circle),
   setContactDetail: jest.fn(),
+  setPrimaryEmail: (id: string, email: string) => mockSetPrimaryEmail(id, email),
   setNote: (id: string, note: string) => mockSetNote(id, note),
   setPersonName: jest.fn(),
   setPersonPhoto: (id: string, photoUri: string | undefined) => mockSetPersonPhoto(id, photoUri),
@@ -1806,5 +1809,118 @@ describe('PersonDetail · contacts write-back opt-in trigger', () => {
     expect(mockSetSetting).toHaveBeenCalledWith(CONTACTS_WRITEBACK_PROMPT_SEEN_KEY, '1');
     expect(mockEnableContactsWriteback).not.toHaveBeenCalled();
     expect(visible).toBe(false);
+  });
+});
+
+// The email row becomes a primary-email dropdown ONLY when the friend owns more
+// than one address (primary on the person row + extras from contact_points).
+describe('PersonDetail primary-email dropdown', () => {
+  const emailRow = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance | undefined =>
+    tree.root.findAll(
+      (n) =>
+        typeof n.props.accessibilityLabel === 'string' &&
+        n.props.accessibilityLabel.startsWith('Primary email,') &&
+        typeof n.props.onPress === 'function',
+    )[0];
+
+  beforeEach(() => {
+    mockSetPrimaryEmail.mockClear();
+    mockContactPoints = [];
+    mockPersonValue = mockPerson;
+    jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    mockContactPoints = [];
+    mockPersonValue = mockPerson;
+  });
+
+  it('should render a plain (non-dropdown) email row for a single email', () => {
+    mockPersonValue = { ...mockPerson, email: 'ryanh@loi.vc' };
+    mockContactPoints = [
+      makeContactPoint({ id: 'e1', kind: 'email', value: 'ryanh@loi.vc', isPrimary: true }),
+    ];
+
+    const tree = render();
+
+    const dropdown = emailRow(tree);
+    const picker = tree.root.findByType(PrimaryEmailPicker);
+
+    expect(dropdown).toBeUndefined();
+    expect(picker.props.visible).toBe(false);
+  });
+
+  it('should render a dropdown trigger when the friend has multiple emails', () => {
+    mockPersonValue = { ...mockPerson, email: 'ryanh@loi.vc' };
+    mockContactPoints = [
+      makeContactPoint({ id: 'e1', kind: 'email', value: 'ryanh@loi.vc', isPrimary: true }),
+      makeContactPoint({ id: 'e2', kind: 'email', value: 'ryan@personal.com', isPrimary: false }),
+    ];
+
+    const tree = render();
+
+    const dropdown = emailRow(tree);
+    const picker = tree.root.findByType(PrimaryEmailPicker);
+
+    expect(dropdown).toBeDefined();
+    expect(picker.props.emails).toEqual(['ryanh@loi.vc', 'ryan@personal.com']);
+    expect(picker.props.current).toBe('ryanh@loi.vc');
+  });
+
+  it('should open the picker when the email dropdown is tapped', () => {
+    mockPersonValue = { ...mockPerson, email: 'ryanh@loi.vc' };
+    mockContactPoints = [
+      makeContactPoint({ id: 'e1', kind: 'email', value: 'ryanh@loi.vc', isPrimary: true }),
+      makeContactPoint({ id: 'e2', kind: 'email', value: 'ryan@personal.com', isPrimary: false }),
+    ];
+
+    const tree = render();
+    act(() => {
+      emailRow(tree)!.props.onPress();
+    });
+
+    const picker = tree.root.findByType(PrimaryEmailPicker);
+
+    expect(picker.props.visible).toBe(true);
+  });
+
+  it('should persist the chosen email as primary and close the picker', () => {
+    mockPersonValue = { ...mockPerson, email: 'ryanh@loi.vc' };
+    mockContactPoints = [
+      makeContactPoint({ id: 'e1', kind: 'email', value: 'ryanh@loi.vc', isPrimary: true }),
+      makeContactPoint({ id: 'e2', kind: 'email', value: 'ryan@personal.com', isPrimary: false }),
+    ];
+
+    const tree = render();
+    act(() => {
+      emailRow(tree)!.props.onPress();
+    });
+    act(() => {
+      tree.root.findByType(PrimaryEmailPicker).props.onSelect('ryan@personal.com');
+    });
+
+    const picker = tree.root.findByType(PrimaryEmailPicker);
+
+    expect(mockSetPrimaryEmail).toHaveBeenCalledWith('p1', 'ryan@personal.com');
+    expect(picker.props.visible).toBe(false);
+  });
+
+  it('should be a no-op when the already-primary email is picked', () => {
+    mockPersonValue = { ...mockPerson, email: 'ryanh@loi.vc' };
+    mockContactPoints = [
+      makeContactPoint({ id: 'e1', kind: 'email', value: 'ryanh@loi.vc', isPrimary: true }),
+      makeContactPoint({ id: 'e2', kind: 'email', value: 'ryan@personal.com', isPrimary: false }),
+    ];
+
+    const tree = render();
+    act(() => {
+      emailRow(tree)!.props.onPress();
+    });
+    act(() => {
+      tree.root.findByType(PrimaryEmailPicker).props.onSelect('ryanh@loi.vc');
+    });
+
+    expect(mockSetPrimaryEmail).not.toHaveBeenCalled();
   });
 });

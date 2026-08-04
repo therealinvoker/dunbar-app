@@ -996,6 +996,95 @@ export async function setContactDetail(
 }
 
 /**
+ * Promote one of a person's KNOWN emails to be their canonical PRIMARY — the value
+ * the Mail action launches and every reader treats as "the" email (`people.email`).
+ * Used by the person-detail email dropdown when a friend owns several addresses.
+ *
+ * Swapping never loses an address: the OUTGOING primary is preserved as a
+ * `contact_points` row (deduped by {@link contactPointKey}) before the incoming one
+ * takes its place, and the `is_primary` flags across the person's email points are
+ * mirrored to match the new primary — so the additive `contact_points` snapshot a
+ * device sync unions stays consistent with the person row. The edit is stamped via
+ * {@link manualEditPatch} so a re-import / sync conflict resolves in its favour,
+ * exactly like {@link setContactDetail}. No-op on a null DB, a blank/invalid value,
+ * an unknown person, or when the value is already the primary.
+ */
+export async function setPrimaryEmail(personId: string, value: string): Promise<void> {
+  if (!db) return;
+  const database = db;
+  const normalized = normalizeEmail(value);
+  if (!normalized) return;
+  const chosenKey = contactPointKey('email', normalized);
+  if (!chosenKey) return;
+
+  const person = database
+    .select({ email: schema.people.email })
+    .from(schema.people)
+    .where(eq(schema.people.id, personId))
+    .get();
+  if (!person) return;
+
+  const currentPrimary = person.email?.trim() ? (normalizeEmail(person.email) ?? person.email.trim()) : '';
+  const currentKey = currentPrimary ? contactPointKey('email', currentPrimary) : null;
+  // Already the primary — nothing to do (also guards the no-value-change path).
+  if (currentKey && currentKey === chosenKey) return;
+
+  runBatched(() => {
+    const now = Date.now();
+    const emailRows = database
+      .select()
+      .from(schema.contactPoints)
+      .where(and(eq(schema.contactPoints.personId, personId), eq(schema.contactPoints.kind, 'email')))
+      .all();
+
+    // Preserve the OUTGOING primary as a contact point so the swap can't drop it,
+    // unless it's already represented in `contact_points`.
+    if (currentPrimary && currentKey) {
+      const already = emailRows.some((r) => contactPointKey('email', r.value) === currentKey);
+      if (!already) {
+        const normalizedKey = currentKey.slice(currentKey.indexOf(':') + 1);
+        database
+          .insert(schema.contactPoints)
+          .values({
+            id: `cp_${personId}_email_${normalizedKey}`,
+            personId,
+            kind: 'email',
+            value: currentPrimary,
+            normalizedKey,
+            isPrimary: 0,
+            label: null,
+            createdAt: now,
+          })
+          .onConflictDoNothing()
+          .run();
+      }
+    }
+
+    // Promote the chosen email on the person row — the authoritative primary.
+    database
+      .update(schema.people)
+      .set({ email: normalized, ...manualEditPatch(personId, ['email']) })
+      .where(eq(schema.people.id, personId))
+      .run();
+
+    // Mirror `is_primary` on the email points: the row matching the new primary is
+    // flagged 1, every other email point 0 (only writing rows whose flag changes).
+    for (const r of emailRows) {
+      const isChosen = contactPointKey('email', r.value) === chosenKey;
+      if ((r.isPrimary === 1) !== isChosen) {
+        database
+          .update(schema.contactPoints)
+          .set({ isPrimary: isChosen ? 1 : 0 })
+          .where(eq(schema.contactPoints.id, r.id))
+          .run();
+      }
+    }
+
+    bumpVersion();
+  });
+}
+
+/**
  * Save (or clear) a person's postal/mailing address. An empty/whitespace value
  * clears it (stored as NULL). Mailing address doesn't affect scoring, so this
  * only writes the column and bumps the reactive store.

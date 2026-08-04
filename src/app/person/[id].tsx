@@ -27,6 +27,7 @@ import { Grabber } from '@/components/Grabber';
 import { InputDialog } from '@/components/InputDialog';
 import { PersonSharedCircles } from '@/components/PersonSharedCircles';
 import { Pill } from '@/components/Pill';
+import { PrimaryEmailPicker } from '@/components/PrimaryEmailPicker';
 import { type CircleKey, Fonts, type Palette, Radius, Spacing } from '@/constants/theme';
 import { RelationshipLabelPicker } from '@/components/RelationshipLabelPicker';
 import { Screen } from '@/components/Screen';
@@ -49,6 +50,7 @@ import {
   setNote,
   setPersonName,
   setPersonPhoto,
+  setPrimaryEmail,
   setRelationshipBirthday,
   setSetting,
   undoHide,
@@ -149,7 +151,13 @@ export default function PersonDetail() {
   // below; we surface only the EXTRA numbers/emails here, read-only (v1).
   const contactPoints = useContactPoints(id);
   const extraPhones = contactPoints.filter((cp) => cp.kind === 'phone' && !cp.isPrimary);
-  const extraEmails = contactPoints.filter((cp) => cp.kind === 'email' && !cp.isPrimary);
+  // Every email the friend owns (primary first, as `getContactPoints` orders
+  // them). When there's more than one, the email row becomes a dropdown that
+  // lets the user pick which address is the DEFAULT (primary); a lone email
+  // keeps the plain inline-editable row.
+  const emailPoints = contactPoints.filter((cp) => cp.kind === 'email');
+  const emailAddresses = emailPoints.map((cp) => cp.value);
+  const hasMultipleEmails = emailPoints.length > 1;
   // The best reachable email for a "Text" reach-out fallback: the primary
   // (`person.email`) when set, otherwise the first contact-point email. Lets a
   // phone-less friend whose only address is a SECONDARY email still route to
@@ -190,6 +198,8 @@ export default function PersonDetail() {
   const [pendingCircle, setPendingCircle] = useState<CircleKey | null>(null);
   const [lastCircle, setLastCircle] = useState<CircleKey | undefined>(person?.circle);
   const [editingField, setEditingField] = useState<'phone' | 'email' | 'mailing' | null>(null);
+  // The primary-email dropdown (only reachable when a friend owns >1 email).
+  const [emailPickerOpen, setEmailPickerOpen] = useState(false);
   const [editingName, setEditingName] = useState(false);
   // Last (person, field, value) we fired the desktop auto write-back for. A single save often fires
   // BOTH onSubmitEditing AND onBlur (blurOnSubmit) in the same commit, and a field can be re-saved
@@ -413,6 +423,18 @@ export default function PersonDetail() {
     fireAutoSync(field, value);
   };
 
+  // Pick which of the friend's emails is the DEFAULT (primary) from the dropdown.
+  // Promotes it on the person row (the value the Mail action + Assistant use), then
+  // mirrors the email edit's desktop write-back so the Mac Contacts card stays in
+  // step. A no-op when the chosen address is already primary.
+  const choosePrimaryEmail = (email: string) => {
+    setEmailPickerOpen(false);
+    if (email === person.email) return;
+    void setPrimaryEmail(person.id, email);
+    void maybePromptContactsWriteback();
+    fireAutoSync('email', email);
+  };
+
   // Birthday is structured, so it's edited through a small text dialog
   // (M/D or M/D/Y) rather than an inline field. An empty submit clears it.
   const saveBirthday = (value: string) => {
@@ -632,9 +654,19 @@ export default function PersonDetail() {
         ))}
         <Pressable
           style={[styles.contactRow, styles.contactDivider]}
-          onPress={() => startEditField('email')}
+          onPress={() => (hasMultipleEmails ? setEmailPickerOpen(true) : startEditField('email'))}
           accessibilityRole="button"
-          accessibilityLabel={person.email ? 'Edit email' : 'Add email'}>
+          accessibilityState={hasMultipleEmails ? { expanded: emailPickerOpen } : undefined}
+          accessibilityHint={
+            hasMultipleEmails ? 'Opens a list to choose your primary email' : undefined
+          }
+          accessibilityLabel={
+            hasMultipleEmails
+              ? `Primary email, ${person.email ?? 'none'}. Choose from ${emailPoints.length} emails`
+              : person.email
+                ? 'Edit email'
+                : 'Add email'
+          }>
           <Muted style={styles.contactLabel}>Email</Muted>
           {editingField === 'email' ? (
             <TextInput
@@ -651,23 +683,25 @@ export default function PersonDetail() {
               accessibilityLabel="Email"
               style={styles.contactInput}
             />
-          ) : person.email ? (
-            <Body style={styles.contactValue} numberOfLines={1}>
-              {person.email}
-            </Body>
           ) : (
-            <Body style={styles.contactPlaceholder}>Add email</Body>
+            // With several emails the value doubles as a dropdown trigger (caret
+            // affordance); a lone email keeps the plain right-aligned value.
+            <View style={styles.emailValueWrap}>
+              {person.email ? (
+                <Body style={styles.contactValue} numberOfLines={1}>
+                  {person.email}
+                </Body>
+              ) : (
+                <Body style={styles.contactPlaceholder}>Add email</Body>
+              )}
+              {hasMultipleEmails ? (
+                <Body style={styles.emailCaret} accessibilityElementsHidden importantForAccessibility="no">
+                  ⌄
+                </Body>
+              ) : null}
+            </View>
           )}
         </Pressable>
-        {/* Extra emails (read-only in v1), same rationale as extra phones. */}
-        {extraEmails.map((cp) => (
-          <View key={cp.id} style={[styles.contactRow, styles.contactDivider]}>
-            <Muted style={styles.contactLabel}>{cp.label ?? 'Email'}</Muted>
-            <Body style={styles.contactValue} numberOfLines={1}>
-              {cp.value}
-            </Body>
-          </View>
-        ))}
         <Pressable
           style={[styles.contactRow, styles.contactDivider]}
           onPress={() => startEditField('mailing')}
@@ -1133,6 +1167,14 @@ export default function PersonDetail() {
         onCancel={() => setFamilyTypeEditId(null)}
       />
 
+      <PrimaryEmailPicker
+        visible={emailPickerOpen}
+        emails={emailAddresses}
+        current={person.email}
+        onSelect={choosePrimaryEmail}
+        onCancel={() => setEmailPickerOpen(false)}
+      />
+
       <InputDialog
         visible={familyBirthdayId != null}
         title="Family member’s birthday"
@@ -1307,6 +1349,18 @@ const makeStyles = (c: Palette) =>
     fontSize: 14,
     color: c.ink,
     textAlign: 'right',
+  },
+  emailValueWrap: {
+    flexShrink: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: 6,
+  },
+  emailCaret: {
+    fontSize: 15,
+    lineHeight: 15,
+    color: c.faint,
   },
   contactPlaceholder: {
     flexShrink: 1,
