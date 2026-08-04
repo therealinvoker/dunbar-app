@@ -49,6 +49,7 @@ jest.mock('./db-handoff', () => ({
   commitDeviceSync: jest.fn(),
   startFullDbServer: jest.fn(),
   requestPeerConverge: jest.fn(),
+  pushFullDbToPeer: jest.fn(),
 }));
 
 let SQL: SqlJsStatic;
@@ -113,6 +114,9 @@ function makeDeps(overrides: Partial<Parameters<typeof runPairedCallHome>[0]> = 
     keepAwake: jest.fn(),
     releaseWake: jest.fn(),
     onConvergeServing: jest.fn(),
+    // Default the DURABLE push to "unavailable" (false) so the fallback PULL path is exercised by the
+    // existing converge tests; push-success tests override this to resolve true.
+    pushDb: jest.fn().mockResolvedValue(false),
     ...overrides,
   } as Parameters<typeof runPairedCallHome>[0] & {
     computeSync: jest.Mock;
@@ -127,6 +131,7 @@ function makeDeps(overrides: Partial<Parameters<typeof runPairedCallHome>[0]> = 
     keepAwake: jest.Mock;
     releaseWake: jest.Mock;
     onConvergeServing: jest.Mock;
+    pushDb: jest.Mock;
   };
 }
 
@@ -609,5 +614,110 @@ describe('runPairedCallHome — converge return-leg keep-alive (anti-suspend)', 
 
     expect(deps.releaseWake).toHaveBeenCalledTimes(1);
     expect(deps.onConvergeServing).not.toHaveBeenCalled();
+  });
+});
+
+describe('runPairedCallHome — converge return-leg PUSH (durable outbound)', () => {
+  const withDelta = () => {
+    const local = { ...emptySnapshot(), people: [person('p1')] };
+    const merged = { ...emptySnapshot(), people: [person('p1'), person('p2')] };
+    return jest.fn().mockResolvedValue({
+      result: { merged, conflicts: [], stats: emptyStats },
+      remote: emptySnapshot(),
+      local,
+      resolved: { host: '10.0.0.5', port: 7000, token: 'tok' },
+    });
+  };
+
+  it('should PUSH the union to the desktop and, on success, SKIP the fragile pull entirely', async () => {
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    const deps = makeDeps({
+      computeSync: withDelta(),
+      pushDb: jest.fn().mockResolvedValue(true), // desktop hydrated the pushed bytes
+    });
+
+    await runPairedCallHome(deps);
+
+    expect(deps.pushDb).toHaveBeenCalledTimes(1);
+    expect(deps.pushDb).toHaveBeenCalledWith({ host: '10.0.0.5', port: 7000, token: 'tok' }, {});
+    // A successful push means the desktop is already converged — the inbound pull server is never stood up.
+    expect(deps.startServer).not.toHaveBeenCalled();
+    expect(deps.requestConverge).not.toHaveBeenCalled();
+  });
+
+  it('should hold the wake lock around the push and release it (balanced) with no scheduled teardown', async () => {
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    const deps = makeDeps({
+      computeSync: withDelta(),
+      pushDb: jest.fn().mockResolvedValue(true),
+    });
+
+    await runPairedCallHome(deps);
+
+    expect(deps.keepAwake).toHaveBeenCalledTimes(1);
+    // Push finishes synchronously inside the call-home, so the lock is released now — not deferred to a
+    // grace-window teardown — and no "keep open" cue is needed (nothing inbound will follow).
+    expect(deps.releaseWake).toHaveBeenCalledTimes(1);
+    expect(deps.scheduleServerStop).not.toHaveBeenCalled();
+    expect(deps.onConvergeServing).not.toHaveBeenCalled();
+  });
+
+  it('should acquire the wake lock BEFORE attempting the push', async () => {
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    const deps = makeDeps({
+      computeSync: withDelta(),
+      pushDb: jest.fn().mockResolvedValue(true),
+    });
+
+    await runPairedCallHome(deps);
+    const keepOrder = deps.keepAwake.mock.invocationCallOrder[0];
+    const pushOrder = deps.pushDb.mock.invocationCallOrder[0];
+
+    expect(keepOrder).toBeLessThan(pushOrder);
+  });
+
+  it('should FALL BACK to the pull path when the push fails or the desktop is too old', async () => {
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    const deps = makeDeps({
+      computeSync: withDelta(),
+      pushDb: jest.fn().mockResolvedValue(false), // push unsupported/failed → clean fallback
+    });
+
+    await runPairedCallHome(deps);
+
+    expect(deps.pushDb).toHaveBeenCalledTimes(1);
+    // Fallback: the legacy pull path stands up the server, asks the desktop to pull, and cues the user.
+    expect(deps.startServer).toHaveBeenCalledTimes(1);
+    expect(deps.requestConverge).toHaveBeenCalledTimes(1);
+    expect(deps.onConvergeServing).toHaveBeenCalledTimes(1);
+  });
+
+  it('should try the push BEFORE standing up the pull server (push-first ordering)', async () => {
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    const deps = makeDeps({
+      computeSync: withDelta(),
+      pushDb: jest.fn().mockResolvedValue(false),
+    });
+
+    await runPairedCallHome(deps);
+    const pushOrder = deps.pushDb.mock.invocationCallOrder[0];
+    const serverOrder = deps.startServer.mock.invocationCallOrder[0];
+
+    expect(pushOrder).toBeLessThan(serverOrder);
+  });
+
+  it('should still fall back (and release the wake lock) when the push THROWS unexpectedly', async () => {
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    const deps = makeDeps({
+      computeSync: withDelta(),
+      // pushDb is contracted not to throw, but a surprise must not skip the fallback or pin the screen.
+      pushDb: jest.fn().mockRejectedValue(new Error('unexpected')),
+      requestConverge: jest.fn().mockResolvedValue(false), // non-ack → immediate teardown → wake released
+    });
+
+    await runPairedCallHome(deps);
+
+    expect(deps.startServer).toHaveBeenCalledTimes(1); // fell back despite the throw
+    expect(deps.releaseWake).toHaveBeenCalledTimes(1);
   });
 });

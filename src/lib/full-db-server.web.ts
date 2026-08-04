@@ -1,4 +1,4 @@
-import type { FullDbServerHandle } from './full-db-server.native';
+import type { FullDbServerHandle, PushResult } from './full-db-server.native';
 
 /**
  * Web/desktop stub for the native LAN server. The desktop (Electron) owns its own DB and serves it
@@ -7,7 +7,7 @@ import type { FullDbServerHandle } from './full-db-server.native';
  * `.native.ts` sibling for the web target.
  */
 
-export type { FullDbServerHandle };
+export type { FullDbServerHandle, PushResult };
 
 export async function resolveLanHost(): Promise<string | null> {
   return null;
@@ -17,5 +17,12 @@ export function startFullDbServer(): Promise<FullDbServerHandle> {
   throw new Error(
     'Serving the DB over the LAN is a native-only capability (needs react-native-tcp-socket + a dev ' +
       'client). On desktop the Electron shell serves its own database instead.',
+  );
+}
+
+export function pushFullDb(): Promise<PushResult> {
+  throw new Error(
+    'Pushing the DB over the LAN is a native-only capability (needs react-native-tcp-socket). On ' +
+      'desktop the Electron shell converges its own database instead.',
   );
 }

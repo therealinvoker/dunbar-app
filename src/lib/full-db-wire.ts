@@ -39,6 +39,17 @@ export const SYNC_SNAPSHOT_PATH = '/sync-snapshot.json';
 export const SYNC_CONVERGE_PATH = '/sync-converge';
 
 /**
+ * Durable converge RETURN-LEG: instead of the merger asking the peer to pull its union back (a fragile
+ * INBOUND connection into an app iOS may have suspended), the merger PUSHES its whole DB to the peer
+ * with `POST /sync-push?token=…` — an OUTBOUND transfer that completes inside the active call-home,
+ * before the OS can suspend the app. The peer hydrates the pushed bytes exactly as it would a pulled
+ * converge. Guarded by the peer's SAME one-time token. An older peer without this route answers 404, so
+ * the caller cleanly falls back to the {@link SYNC_CONVERGE_PATH} pull. Kept in sync with
+ * dunbar-desktop's `lib/dbServe.js`.
+ */
+export const SYNC_PUSH_PATH = '/sync-push';
+
+/**
  * DNS-SD service type the DESKTOP advertises (and the phone browses for) over mDNS/Bonjour, so the
  * phone can discover the Mac's REAL reachable LAN address + port at connect time — the fallback when
  * the QR/deep-link's baked-in host is a stale/unroutable IP (VPN/Docker/`utun`). Kept byte-for-byte in
@@ -185,6 +196,46 @@ export function buildSyncDevicesDeepLink(params: {
 export function buildSyncSnapshotUrl(params: { host: string; port: number | string; token: string }): string {
   const { host, port, token } = params;
   return `http://${host}:${port}${SYNC_SNAPSHOT_PATH}?token=${encodeURIComponent(token)}`;
+}
+
+/** Build the LAN URL the merger POSTs its full DB to on the peer (`/sync-push`). */
+export function buildPushUrl(params: { host: string; port: number | string; token: string }): string {
+  const { host, port, token } = params;
+  return `http://${host}:${port}${SYNC_PUSH_PATH}?token=${encodeURIComponent(String(token))}`;
+}
+
+/**
+ * Build the HTTP/1.1 request head (request-line + headers + blank line) for the outbound full-DB PUSH,
+ * ready to write on a raw socket before streaming the binary body. `Connection: close` so the peer's
+ * response ends cleanly at EOF; the token rides the query string exactly as the GET routes expect.
+ */
+export function buildPushRequestHead(params: {
+  host: string;
+  port: number | string;
+  token: string;
+  contentLength: number;
+}): string {
+  const { host, port, token, contentLength } = params;
+  return [
+    `POST ${SYNC_PUSH_PATH}?token=${encodeURIComponent(String(token))} HTTP/1.1`,
+    `Host: ${host}:${port}`,
+    'Content-Type: application/octet-stream',
+    `Content-Length: ${contentLength}`,
+    'Connection: close',
+    '',
+    '',
+  ].join('\r\n');
+}
+
+/**
+ * Parse the numeric status code from a raw HTTP response's status-line (first line), e.g. `HTTP/1.1 200
+ * OK` → 200. Returns null when the buffer doesn't yet contain a parseable status-line, so the push
+ * client can wait for more bytes. Pure + dependency-free (mirrors {@link parseRequestTarget}).
+ */
+export function parseHttpStatusLine(raw: string): number | null {
+  const firstLine = raw.split(/\r?\n/, 1)[0] ?? '';
+  const match = /^HTTP\/\d(?:\.\d)?\s+(\d{3})\b/.exec(firstLine);
+  return match ? Number(match[1]) : null;
 }
 
 /** The merger's own LAN coords, sent to the peer's `/sync-converge` so it can pull the union back. */

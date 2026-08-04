@@ -18,6 +18,7 @@ import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import {
   commitDeviceSync,
   computeDeviceSync,
+  pushFullDbToPeer,
   requestPeerConverge,
   startFullDbServer,
 } from './db-handoff';
@@ -131,6 +132,12 @@ export type CallHomeDeps = {
   commit?: typeof commitDeviceSync;
   startServer?: typeof startFullDbServer;
   requestConverge?: typeof requestPeerConverge;
+  /**
+   * DURABLE converge return-leg: PUSH our merged DB to the desktop OUTBOUND (finishes inside the active
+   * call-home, before iOS can suspend us). Returns true when the desktop hydrated; false to fall back to
+   * the {@link startServer} + {@link requestConverge} pull (older desktop / push failure). Injectable.
+   */
+  pushDb?: typeof pushFullDbToPeer;
   /** Navigate to the existing review surface (import.tsx) for a prompt decision. */
   navigateToReview: (coords: ReviewCoords) => void;
   /** epoch-ms clock, injectable for deterministic tests. */
@@ -165,20 +172,46 @@ export type CallHomeDeps = {
 };
 
 /**
- * Close the loop so the desktop ends holding the same union: stand up the phone's LAN server (now
- * serving the merged union) and call the desktop's `/sync-converge` with our coords. Keeps serving for
- * a grace window so the desktop's async pull can finish, then stops. Never throws — a converge hiccup
- * must not undo the already-committed local union.
+ * Close the loop so the desktop ends holding the same union. Two strategies, best-first:
+ *
+ *   1. PUSH (durable): POST our merged DB to the desktop OUTBOUND (`pushDb`). This completes INSIDE the
+ *      active call-home — before iOS can suspend the app — so it isn't exposed to the suspension that
+ *      blacks out the inbound pull. When the desktop hydrates (2xx) we're done.
+ *   2. PULL (fallback): if push fails or the desktop is too old (404), stand up the phone's ephemeral
+ *      LAN server and ask the desktop to `/sync-converge` pull it back, keeping it alive for a grace
+ *      window (the legacy path — fragile to backgrounding, but a correct fallback for old desktops).
+ *
+ * The whole thing is wrapped in a wake lock (from {@link acquireConvergeWakeDefault}) so an idle
+ * auto-lock can't suspend us mid-transfer. Never throws — a converge hiccup must not undo the
+ * already-committed local union.
  */
 async function closeLoop(
   deps: Required<Pick<CallHomeDeps, 'startServer' | 'requestConverge'>> &
-    Pick<CallHomeDeps, 'scheduleServerStop' | 'keepAwake' | 'releaseWake' | 'onConvergeServing'>,
+    Pick<CallHomeDeps, 'scheduleServerStop' | 'keepAwake' | 'releaseWake' | 'onConvergeServing' | 'pushDb'>,
   desktop: ReviewCoords,
 ): Promise<void> {
   const keepAwake = deps.keepAwake ?? acquireConvergeWakeDefault;
   const releaseWake = deps.releaseWake ?? releaseConvergeWakeDefault;
   const notifyServing = deps.onConvergeServing ?? (() => showInfoPill(CONVERGE_KEEP_OPEN_NOTICE));
+  const pushDb = deps.pushDb ?? pushFullDbToPeer;
 
+  // Hold the app awake for the WHOLE window (push attempt → optional fallback pull → teardown) so an
+  // idle auto-lock can't suspend us and black out the return-leg.
+  keepAwake();
+
+  // STRATEGY 1 — durable outbound push. Finishes synchronously here (we await it), so a success means
+  // the desktop already hydrated; nothing inbound is needed and we can release immediately.
+  try {
+    const pushed = await pushDb(desktop, {});
+    if (pushed) {
+      releaseWake();
+      return;
+    }
+  } catch {
+    // pushDb is contracted not to throw, but guard anyway so a surprise can't skip the wake release.
+  }
+
+  // STRATEGY 2 — legacy pull fallback (old desktop with no /sync-push, or a failed push).
   let handle: FullDbServerHandle | null = null;
   // Teardown ALWAYS releases the wake lock — whether we stop early (no host / non-ack / throw) or after
   // the grace window — so a converge can never leave the screen pinned awake.
@@ -191,9 +224,6 @@ async function closeLoop(
     releaseWake();
   };
   try {
-    // Hold the app awake for the WHOLE window (server up → desktop's inbound pull → teardown) so an idle
-    // auto-lock can't suspend us and black out the return-leg the desktop needs to reach back into.
-    keepAwake();
     handle = await deps.startServer();
     if (!handle.host) {
       stop();
@@ -308,6 +338,7 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
           keepAwake: deps.keepAwake,
           releaseWake: deps.releaseWake,
           onConvergeServing: deps.onConvergeServing,
+          pushDb: deps.pushDb,
         },
         { host: resolved.host, port: resolved.port, token: paired.token },
       );

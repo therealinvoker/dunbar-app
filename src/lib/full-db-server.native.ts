@@ -4,10 +4,12 @@ import TcpSocket from 'react-native-tcp-socket';
 import {
   buildFullDbDeepLink,
   buildHttpResponseHead,
+  buildPushRequestHead,
   buildSyncDevicesDeepLink,
   type ConvergeCoords,
   generateToken,
   parseConvergeParams,
+  parseHttpStatusLine,
   parseRequestTarget,
   planLanResponse,
   utf8ToBytes,
@@ -224,4 +226,132 @@ export async function startFullDbServer(opts: {
       }
     },
   };
+}
+
+/** Outcome of a full-DB PUSH: the peer's HTTP status. `code` on a rejection distinguishes fallbackable. */
+export type PushResult = { status: number };
+
+/** Error thrown by {@link pushFullDb}, tagged so the caller can tell "peer too old" from a real failure. */
+export type PushError = Error & {
+  /** `EUNSUPPORTED` (peer 404 — no push route → fall back to pull), `EHTTP` (other non-2xx), else socket code. */
+  code?: string;
+  status?: number;
+};
+
+/**
+ * Phase 2 — full-DB sync, NATIVE OUTBOUND PUSH (phone → desktop). The DURABLE converge return-leg: the
+ * phone opens an OUTBOUND connection to the desktop and `POST`s its whole (already-merged) DB to
+ * `/sync-push`, so the transfer completes INSIDE the active call-home — before iOS can suspend the app —
+ * instead of relying on the desktop reaching back into the phone's ephemeral server (the leg that goes
+ * dark when the app backgrounds). Reuses the SAME token + the SAME backpressure-gated chunked writer as
+ * the inbound server so a multi-MB body transmits in full without outrunning the OS send buffer.
+ *
+ * Resolves with the peer's 2xx status once the desktop has hydrated. Rejects (never hangs) on a socket
+ * error, a non-2xx status, or the overall timeout; a 404 is tagged `code:'EUNSUPPORTED'` so an older
+ * desktop without the route triggers a clean fallback to the legacy pull rather than a hard failure.
+ *
+ * NOT OTA-SAFE to introduce the dependency, but `react-native-tcp-socket` is ALREADY linked (the inbound
+ * server uses it), so calling its CLIENT API here is pure JS and ships in an OTA.
+ */
+export async function pushFullDb(opts: {
+  host: string;
+  port: number | string;
+  token: string;
+  bytes: Uint8Array;
+  /** Overall deadline for connect + upload + the peer's hydrate response. Generous for a multi-MB LAN push. */
+  timeoutMs?: number;
+}): Promise<PushResult> {
+  const host = opts.host;
+  const port = typeof opts.port === 'number' ? opts.port : Number(opts.port);
+  const timeoutMs = opts.timeoutMs ?? 60_000;
+  const total = opts.bytes.length;
+  const head = buildPushRequestHead({ host, port, token: opts.token, contentLength: total });
+
+  return new Promise<PushResult>((resolve, reject) => {
+    let settled = false;
+    let responseRaw = '';
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const startedAt = Date.now();
+
+    const cleanup = (socket: { destroy?: () => void }) => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      try {
+        socket.destroy?.();
+      } catch {
+        // already gone
+      }
+    };
+    const fail = (socket: { destroy?: () => void }, err: PushError) => {
+      if (settled) return;
+      settled = true;
+      cleanup(socket);
+      reject(err);
+    };
+    const succeed = (socket: { destroy?: () => void }, status: number) => {
+      if (settled) return;
+      settled = true;
+      cleanup(socket);
+      console.log(`[sync] phone -> /sync-push ${total} bytes to ${host}:${port} → ${status} in ${Date.now() - startedAt}ms`);
+      resolve({ status });
+    };
+
+    const socket = TcpSocket.createConnection({ host, port }, () => {
+      // Connected — write the head, then stream the body in WRITE_CHUNK_BYTES slices, advancing only on
+      // each write's completion callback (backpressure) so a multi-MB push never outruns the send buffer.
+      let offset = 0;
+      const pump = (err?: Error): void => {
+        if (settled) return;
+        if (err) {
+          fail(socket, err as PushError);
+          return;
+        }
+        if (offset >= total) return; // body fully written — await the peer's response
+        const next = Math.min(offset + WRITE_CHUNK_BYTES, total);
+        const chunk = opts.bytes.subarray(offset, next);
+        offset = next;
+        socket.write(chunk, undefined, pump);
+      };
+      socket.write(head, undefined, (err?: Error) => {
+        if (err) {
+          fail(socket, err as PushError);
+          return;
+        }
+        pump();
+      });
+    });
+
+    timer = setTimeout(() => {
+      const err: PushError = new Error(`push timed out after ${timeoutMs}ms`);
+      err.code = 'ETIMEDOUT';
+      fail(socket, err);
+    }, timeoutMs);
+
+    socket.on('data', (data: string | Uint8Array) => {
+      responseRaw += typeof data === 'string' ? data : String(data);
+      const status = parseHttpStatusLine(responseRaw);
+      if (status == null) return; // wait for the full status-line
+      if (status >= 200 && status < 300) {
+        succeed(socket, status);
+      } else {
+        const err: PushError = new Error(`push rejected: HTTP ${status}`);
+        // 404 ⇒ the peer predates the push route → fall back to the pull; any other non-2xx is a real failure.
+        err.code = status === 404 ? 'EUNSUPPORTED' : 'EHTTP';
+        err.status = status;
+        console.warn(`[sync] phone -> /sync-push rejected by ${host}:${port} → HTTP ${status}`);
+        fail(socket, err);
+      }
+    });
+    socket.on('error', (err: unknown) => {
+      fail(socket, err instanceof Error ? (err as PushError) : new Error(describe(err)));
+    });
+    socket.on('close', () => {
+      if (settled) return;
+      const status = parseHttpStatusLine(responseRaw);
+      if (status != null && status >= 200 && status < 300) succeed(socket, status);
+      else fail(socket, new Error('push connection closed before a response'));
+    });
+  });
 }

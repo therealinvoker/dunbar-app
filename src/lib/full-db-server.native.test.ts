@@ -3,13 +3,26 @@
 // requests through the connection handler to prove the phone serves `/sync-snapshot.json`, answers the
 // closed-loop `/sync-converge`, advertises the right deep link, and rejects bad tokens/paths.
 
-import { startFullDbServer } from './full-db-server.native';
+import { pushFullDb, startFullDbServer } from './full-db-server.native';
 
 jest.mock('expo-network', () => ({
   getIpAddressAsync: jest.fn(async () => '192.168.1.50'),
 }));
 
 type Handler = (...args: unknown[]) => void;
+
+/** OUTBOUND client seam for {@link pushFullDb}: the last socket `createConnection` handed back + its opts. */
+type FakeClient = {
+  on: (ev: string, cb: Handler) => void;
+  write: (chunk: string | Uint8Array, encoding?: unknown, cb?: (err?: Error) => void) => void;
+  destroy: () => void;
+  emit: (ev: string, arg?: unknown) => void;
+  writes: (string | Uint8Array)[];
+  destroyCalls: number;
+  failNextWrite?: Error;
+};
+let lastClient: FakeClient | null = null;
+let lastConnectOpts: { host?: string; port?: number } | null = null;
 
 type WriteCb = (err?: Error) => void;
 type FakeSocket = {
@@ -38,8 +51,40 @@ jest.mock('react-native-tcp-socket', () => ({
         close: jest.fn(),
       };
     },
+    // OUTBOUND client for the durable push. Real RN fires 'connect' on a LATER tick (after the socket is
+    // returned), so we defer connectCb with setTimeout(0) — the connect callback then sees the assigned
+    // `socket` const. Built inline (no out-of-scope helper) to satisfy jest's mock-factory guard.
+    createConnection: (opts: { host?: string; port?: number }, connectCb?: () => void) => {
+      const handlers: Record<string, Handler> = {};
+      const client: FakeClient = {
+        writes: [],
+        destroyCalls: 0,
+        on: (ev, cb) => {
+          handlers[ev] = cb;
+        },
+        // Mirror the server's backpressure model: the write completion callback fires once the bytes are
+        // taken, and pushFullDb pumps the NEXT chunk from it — so the whole body flushes before we read.
+        write: (chunk, _encoding, cb) => {
+          client.writes.push(chunk);
+          const err = client.failNextWrite;
+          client.failNextWrite = undefined;
+          if (typeof cb === 'function') cb(err);
+        },
+        destroy: () => {
+          client.destroyCalls += 1;
+        },
+        emit: (ev, arg) => handlers[ev]?.(arg),
+      };
+      lastClient = client;
+      lastConnectOpts = opts;
+      setTimeout(() => connectCb?.(), 0);
+      return client;
+    },
   },
 }));
+
+/** Let the deferred connect fire (a setTimeout(0) scheduled BEFORE this one) + its synchronous writes. */
+const flushConnect = () => new Promise((r) => setTimeout(r, 0));
 
 function makeSocket(): FakeSocket {
   const handlers: Record<string, Handler> = {};
@@ -103,7 +148,14 @@ function request(raw: string): RequestResult {
 
 afterEach(() => {
   connectionHandler = null;
+  lastClient = null;
+  lastConnectOpts = null;
 });
+
+/** Total byte length across the streamed body writes (skips the head at index 0). */
+function bodyBytesWritten(writes: (string | Uint8Array)[]): number {
+  return writes.slice(1).reduce((n, w) => n + (typeof w === 'string' ? w.length : w.length), 0);
+}
 
 describe('startFullDbServer (native)', () => {
   it('serves the JSON snapshot for GET /sync-snapshot.json and advertises the syncdevices deep link', async () => {
@@ -258,6 +310,76 @@ describe('startFullDbServer (native)', () => {
     expect(badToken.head).toContain('403');
     expect(badToken.body).toBe('');
     expect(badPath.head).toContain('404');
+  });
+});
+
+describe('pushFullDb (native OUTBOUND)', () => {
+  it('POSTs the whole DB in backpressure-gated chunks and resolves on a 2xx response', async () => {
+    // A multi-MB body (intentionally NOT a chunk multiple) must flush in FULL, streamed across many
+    // writes — the same discipline the inbound server proves, now for the outbound push.
+    const bytes = new Uint8Array(3 * 1024 * 1024 + 777).fill(9);
+
+    const p = pushFullDb({ host: '10.0.0.9', port: 5051, token: 'secret', bytes });
+    await flushConnect();
+    const client = lastClient!;
+
+    expect(lastConnectOpts).toEqual({ host: '10.0.0.9', port: 5051 });
+    expect(String(client.writes[0])).toContain('POST /sync-push?token=secret HTTP/1.1');
+    expect(String(client.writes[0])).toContain(`Content-Length: ${bytes.length}`);
+    expect(client.writes.length).toBeGreaterThan(2); // head + many body chunks (streamed, not one write)
+    expect(bodyBytesWritten(client.writes)).toBe(bytes.length); // FULL body, no truncation
+
+    client.emit('data', 'HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{"ok":true}');
+    const result = await p;
+
+    expect(result.status).toBe(200);
+    expect(client.destroyCalls).toBeGreaterThan(0); // socket cleaned up after success
+  });
+
+  it('rejects when the socket errors, so the caller falls back to the pull', async () => {
+    const p = pushFullDb({ host: 'h', port: 1, token: 't', bytes: new Uint8Array([1, 2, 3]) });
+    await flushConnect();
+
+    lastClient!.emit('error', new Error('ECONNREFUSED'));
+
+    await expect(p).rejects.toThrow('ECONNREFUSED');
+  });
+
+  it('rejects a 404 with code EUNSUPPORTED so an older desktop cleanly triggers the pull fallback', async () => {
+    const p = pushFullDb({ host: 'h', port: 1, token: 't', bytes: new Uint8Array([1]) });
+    await flushConnect();
+
+    lastClient!.emit('data', 'HTTP/1.1 404 Not Found\r\n\r\n');
+
+    await expect(p).rejects.toMatchObject({ code: 'EUNSUPPORTED', status: 404 });
+  });
+
+  it('rejects a non-2xx (500) as a real failure (code EHTTP)', async () => {
+    const p = pushFullDb({ host: 'h', port: 1, token: 't', bytes: new Uint8Array([1]) });
+    await flushConnect();
+
+    lastClient!.emit('data', 'HTTP/1.1 500 Internal Server Error\r\n\r\n{"ok":false}');
+
+    await expect(p).rejects.toMatchObject({ code: 'EHTTP', status: 500 });
+  });
+
+  it('rejects when a body write fails mid-transfer (never hangs)', async () => {
+    const p = pushFullDb({ host: 'h', port: 1, token: 't', bytes: new Uint8Array(200_000).fill(1) });
+    // Fail the very first write (the head) — set before the deferred connect fires the writes. The
+    // rejection lands during the connect tick, so attach the expectation NOW (before yielding) to catch
+    // it rather than leaving it momentarily unhandled.
+    lastClient!.failNextWrite = new Error('EPIPE broken pipe');
+
+    await expect(p).rejects.toThrow('EPIPE');
+  });
+
+  it('rejects when the connection closes before any response arrives', async () => {
+    const p = pushFullDb({ host: 'h', port: 1, token: 't', bytes: new Uint8Array([1]) });
+    await flushConnect();
+
+    lastClient!.emit('close');
+
+    await expect(p).rejects.toThrow('closed before a response');
   });
 });
 

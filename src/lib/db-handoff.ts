@@ -393,6 +393,47 @@ export async function requestPeerConverge(
 }
 
 /**
+ * Merger → peer: DURABLE converge return-leg. PUSH this device's whole (already-merged) DB to the peer
+ * via `POST /sync-push` — an OUTBOUND transfer that finishes INSIDE the active call-home, so it isn't
+ * exposed to the iOS suspension that kills the inbound pull (the desktop reaching back into the phone's
+ * ephemeral server). Reads the live consistent bytes exactly like the server body, then hands them to
+ * the native push client. Resolves true when the peer hydrated (2xx); returns false — never throws —
+ * when the peer predates the route (404) or the push fails, so the caller can cleanly fall back to
+ * {@link requestPeerConverge}'s pull without disturbing the merger's already-applied local union.
+ */
+export async function pushFullDbToPeer(
+  peer: ConvergeCoords,
+  opts: { timeoutMs?: number } = {},
+): Promise<boolean> {
+  const { pushFullDb } = require('./full-db-server') as typeof import('./full-db-server.native');
+  let bytes: Uint8Array;
+  try {
+    bytes = readDatabaseSnapshotBytes().bytes;
+  } catch (err) {
+    console.warn('[sync] push: could not read local DB bytes — falling back to pull', err);
+    return false;
+  }
+  try {
+    const { status } = await pushFullDb({
+      host: String(peer.host),
+      port: peer.port,
+      token: String(peer.token),
+      bytes,
+      timeoutMs: opts.timeoutMs,
+    });
+    console.log(`[sync] push → ${peer.host}:${peer.port}/sync-push OK (${status}) · ${bytes.length} bytes`);
+    return true;
+  } catch (err) {
+    const code = (err as { code?: string })?.code;
+    console.warn(
+      `[sync] push → ${peer.host}:${peer.port}/sync-push failed (${code ?? 'ERR'}) — falling back to pull`,
+      err,
+    );
+    return false;
+  }
+}
+
+/**
  * Start the phone's "Sync devices" LAN server (NATIVE-ONLY). Serves the live JSON snapshot + full DB +
  * suppressed list under one one-time token, advertises a `mode=syncdevices` deep link, and — when a
  * peer that merged the union calls back on `/sync-converge` — pulls that union so THIS phone converges
