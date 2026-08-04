@@ -427,6 +427,45 @@ describe('UpcomingBirthdays', () => {
     expect(mockedAddTouchpoint).toHaveBeenCalledWith('b', 'text');
   });
 
+  it('should text friends with a phone and fall back to email for phone-less friends on Wish all', async () => {
+    mockPeople = [
+      { id: 'a', name: 'Alice Adams', phone: '+15551234567' },
+      { id: 'b', name: 'Bob Brown', email: 'bob@example.com' },
+      { id: 'c', name: 'Carol Clark' },
+    ];
+    const tree = render(
+      <UpcomingBirthdays
+        birthdays={[
+          birthday({ id: 'a', name: 'Alice Adams', daysUntil: 1 }),
+          birthday({ id: 'b', name: 'Bob Brown', daysUntil: 2 }),
+          birthday({ id: 'c', name: 'Carol Clark', daysUntil: 3 }),
+        ]}
+      />,
+    );
+
+    await act(async () => {
+      findButton(tree, (l) => l.startsWith('Wish all'))!.props.onPress();
+    });
+
+    const emailArgs = mockComposeEmail.mock.calls[0][0];
+
+    expect(mockedSendSMS).toHaveBeenCalledTimes(1);
+    expect(mockedAddTouchpoint).toHaveBeenCalledWith('a', 'text');
+    expect(emailArgs.to).toBe('bob@example.com');
+    expect(mockedAddTouchpoint).toHaveBeenCalledWith('b', 'email');
+    expect(mockedAddTouchpoint).not.toHaveBeenCalledWith('c', 'text');
+    expect(mockedAddTouchpoint).not.toHaveBeenCalledWith('c', 'email');
+  });
+
+  it('should size the Find-birthdays Assistant button to its content, not the full column width', () => {
+    const tree = render(<UpcomingBirthdays birthdays={[birthday()]} />);
+
+    const footer = pressableByLabel(tree, "Find your friends' birthdays with the assistant");
+    const flat = StyleSheet.flatten(footer.props.style) as { alignSelf?: string };
+
+    expect(flat.alignSelf).toBe('flex-start');
+  });
+
   it('should open the Assistant with birthday pre-selected but editable (no lock) from the footer', () => {
     const tree = render(<UpcomingBirthdays birthdays={[birthday()]} />);
 

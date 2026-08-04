@@ -18,10 +18,11 @@ import { Avatar } from '@/components/Avatar';
 import { Card } from '@/components/Card';
 import { Dialog } from '@/components/Dialog';
 import { NotificationScopeSheet } from '@/components/NotificationScopeSheet';
-import { SidePanel } from '@/components/SidePanel';
+import { Popover } from '@/components/Popover';
 import { Body, Eyebrow, Muted, Title } from '@/components/Text';
+import { Toggle } from '@/components/Toggle';
 import { type CircleKey, lightCardLift, type Palette, Radius, Spacing } from '@/constants/theme';
-import { addTouchpoint } from '@/data/repository';
+import { addTouchpoint, setSetting } from '@/data/repository';
 import { bumpVersion } from '@/data/store';
 import { useAssistant } from '@/hooks/use-assistant';
 import { useEmailComposer } from '@/hooks/use-email-composer';
@@ -35,7 +36,7 @@ import { BIRTHDAY_WISH_SUBJECT, buildBirthdayWish } from '@/lib/birthday-copy';
 import type { UpcomingBirthdayContact } from '@/lib/birthdays';
 import { resolveChannel } from '@/lib/broadcast';
 import { emailOutcomeCountsAsSent } from '@/lib/email-client';
-import { isCircleIncluded, parseScope } from '@/lib/circle-scope';
+import { isCircleIncluded, parseScope, serializeScope } from '@/lib/circle-scope';
 import {
   INSIGHTS_COMMIT_THRESHOLD,
   INSIGHTS_FAR_SWIPE_BAND,
@@ -153,6 +154,25 @@ export function UpcomingBirthdays({ birthdays, onSelectFriend, selection }: Prop
   // Default (absent) ⇒ every circle on except Network / the intake inbox.
   const filterScope = parseScope(useSetting(INSIGHTS_BIRTHDAY_FILTER_SCOPE_SETTING));
   const [filterOpen, setFilterOpen] = useState(false);
+
+  // Circles the FILTER popover offers: the real rings + terminal Network group,
+  // minus the transient intake ("New") inbox (not a user-managed circle).
+  const scopeCircles = useMemo(
+    () => circles.filter((v) => v.key !== INTAKE_CIRCLE_KEY),
+    [circles],
+  );
+
+  // Flip one circle's inclusion in the persisted filter scope; `useSetting`
+  // re-reads the blob so the list updates live as toggles flip.
+  const toggleFilterCircle = useCallback(
+    (key: string, included: boolean) => {
+      void setSetting(
+        INSIGHTS_BIRTHDAY_FILTER_SCOPE_SETTING,
+        serializeScope({ ...filterScope, [key]: !included }),
+      );
+    },
+    [filterScope],
+  );
 
   const selectionMode = selection?.selectionMode ?? false;
   const removedIds = selection?.removedIds;
@@ -424,25 +444,45 @@ export function UpcomingBirthdays({ birthdays, onSelectFriend, selection }: Prop
         </Pressable>
       ) : null}
 
-      {/* Birthday circle filter. Web: a right-hand SidePanel (the scope sheet is a
-          tall, scrollable settings body that needs a bounded-height container);
-          native keeps the page-sheet Modal. */}
+      {/* Birthday circle filter. Web: a themed Popover anchored next to the Filter
+          button (like the other desktop pickers, e.g. PrimaryEmailPicker) with a
+          compact per-circle toggle list; native keeps the page-sheet Modal with
+          the fuller NotificationScopeSheet. */}
       {Platform.OS === 'web' ? (
-        <SidePanel
-          visible={filterOpen}
-          onClose={() => setFilterOpen(false)}
-          label="Filter by circle">
-          <NotificationScopeSheet
-            eyebrow="Birthdays"
-            headline="Filter by circle"
-            subhead="Choose which circles appear in your upcoming birthdays."
-            scopeSetting={INSIGHTS_BIRTHDAY_FILTER_SCOPE_SETTING}
-            scopeLabelPrefix="Show birthdays"
-            scopeHint="On for every circle except Network by default. New circles start on."
-            onChange={() => {}}
-            onClose={() => setFilterOpen(false)}
-          />
-        </SidePanel>
+        <Popover visible={filterOpen} onClose={() => setFilterOpen(false)}>
+          <View style={styles.filterBody}>
+            <Eyebrow style={styles.filterEyebrow}>Birthdays</Eyebrow>
+            <Title style={styles.filterHeading}>Filter by circle</Title>
+            <Muted style={styles.filterSubhead}>
+              Choose which circles appear in your upcoming birthdays.
+            </Muted>
+            <View style={styles.filterList}>
+              {scopeCircles.map((circle, i) => {
+                const included = isCircleIncluded(circle.key, filterScope);
+                return (
+                  <View key={circle.key} style={[styles.filterRow, i > 0 && styles.filterDivider]}>
+                    <View style={[styles.filterDot, { backgroundColor: circle.color }]} />
+                    <Title style={styles.filterRowLabel} numberOfLines={1}>
+                      {circle.label}
+                    </Title>
+                    <Toggle
+                      value={included}
+                      onValueChange={() => toggleFilterCircle(circle.key, included)}
+                      accessibilityLabel={`Show birthdays for ${circle.label}`}
+                    />
+                  </View>
+                );
+              })}
+            </View>
+            <Pressable
+              onPress={() => setFilterOpen(false)}
+              accessibilityRole="button"
+              accessibilityLabel="Done filtering birthdays"
+              style={styles.filterDone}>
+              <Body style={styles.filterDoneText}>Done</Body>
+            </Pressable>
+          </View>
+        </Popover>
       ) : (
         <Modal
           visible={filterOpen}
@@ -760,10 +800,66 @@ const makeStyles = (c: Palette) =>
     empty: {
       marginTop: 4,
     },
+    // ── Web-only compact filter popover body (native uses NotificationScopeSheet). ──
+    filterBody: {
+      paddingTop: 2,
+    },
+    filterEyebrow: {
+      marginTop: 4,
+    },
+    filterHeading: {
+      fontSize: 18,
+      marginTop: 4,
+    },
+    filterSubhead: {
+      fontSize: 13,
+      marginTop: 6,
+      marginBottom: Spacing.md,
+    },
+    filterList: {
+      borderWidth: 1,
+      borderColor: c.border,
+      borderRadius: Radius.md,
+      overflow: 'hidden',
+    },
+    filterRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+      paddingHorizontal: 13,
+      paddingVertical: 12,
+    },
+    filterDivider: {
+      borderTopWidth: 1,
+      borderTopColor: c.border,
+    },
+    filterDot: {
+      width: 12,
+      height: 12,
+      borderRadius: Radius.pill,
+    },
+    filterRowLabel: {
+      flex: 1,
+      fontSize: 15,
+    },
+    filterDone: {
+      alignItems: 'center',
+      paddingVertical: 12,
+      marginTop: Spacing.md,
+    },
+    filterDoneText: {
+      fontWeight: '600',
+      color: c.accent,
+    },
     assistantFooter: {
+      // Form-fit: size to its label instead of spanning the full column (mirrors
+      // the other content-width Assistant CTAs). `flex-start` keeps it left-aligned
+      // under the birthday list.
+      alignSelf: 'flex-start',
       alignItems: 'center',
       marginTop: Spacing.md,
       paddingVertical: 11,
+      paddingHorizontal: Spacing.lg,
       borderRadius: Radius.md,
       borderWidth: 1,
       borderColor: c.borderStrong,
