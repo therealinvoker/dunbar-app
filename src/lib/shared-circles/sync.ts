@@ -46,6 +46,7 @@ import {
   type RequestSigner,
 } from '@/lib/shared-circles/relay-client';
 import { getSetting, setSetting } from '@/data/repository';
+import { bumpVersion } from '@/data/store';
 
 /** Settings key prefix holding the epoch-ms of the last successful pull per circle. */
 export const SHARED_CIRCLE_LAST_PULL_PREFIX = 'shared_circle_last_pull:';
@@ -345,6 +346,17 @@ export async function pullAndApply(sharedCircleId: string): Promise<number> {
     // fetches new ops. Done even when every op was skipped, since those seqs are
     // permanently rejected and re-fetching them wastes work.
     if (pulled.latest > since) await setOpCursor(sharedCircleId, pulled.latest);
+    // A pull that actually WROTE a contribution changed local state the same way
+    // a local contribute/withdraw does — so bump the store version to invalidate
+    // the version-reactive derived views (useSharedCircleRosters +
+    // useSharedCircleIndicators). Without this, a contribution landed by a
+    // background/foreground relay pull (e.g. a peer's add, or this device
+    // re-materializing its own contribution after a full-DB hydrate wiped the
+    // relay-only table) doesn't render on the circles board until some UNRELATED
+    // action bumps the version — the reported "friend added to a shared circle
+    // only appears after I move an unrelated contact". Bump once per batch (not
+    // per op), and only when something was applied, so a no-op pull stays silent.
+    if (applied > 0) bumpVersion();
     return applied;
   } catch {
     // Best-effort background work — never surface an error.

@@ -35,11 +35,15 @@ jest.mock('@/lib/shared-circles/relay-client', () => ({
   getOps: jest.fn(),
   postOps: jest.fn(),
 }));
+// The store version bump is a side effect `pullAndApply` fires when a pull
+// actually writes a contribution, so the version-reactive board views refresh.
+jest.mock('@/data/store', () => ({ bumpVersion: jest.fn() }));
 
 /* eslint-disable import/first */
 import nacl from 'tweetnacl';
 
 import * as store from '@/data/shared-circles';
+import { bumpVersion } from '@/data/store';
 import { participantIdFromPublicKey, toBase64 } from '@/lib/shared-circles/crypto';
 import * as relay from '@/lib/shared-circles/relay-client';
 import type { RelayMember, RelayOp } from '@/lib/shared-circles/relay-client';
@@ -344,6 +348,9 @@ describe('pullAndApply orchestrator', () => {
     expect(applied).toBe(1);
     expect(mockStore.upsertSharedCircleContribution).toHaveBeenCalledTimes(1);
     expect(mockStore.setOpCursor).toHaveBeenCalledWith('circle-1', 1);
+    // A pull that wrote a contribution bumps the store version so the pooled
+    // roster + "Shared with …" indicator refresh WITHOUT an unrelated action.
+    expect(bumpVersion).toHaveBeenCalledTimes(1);
   });
 
   it('should skip a forged op but still advance the cursor past it', async () => {
@@ -364,6 +371,9 @@ describe('pullAndApply orchestrator', () => {
     expect(applied).toBe(0);
     expect(mockStore.upsertSharedCircleContribution).not.toHaveBeenCalled();
     expect(mockStore.setOpCursor).toHaveBeenCalledWith('circle-1', 1);
+    // Nothing was written (only a forged op, skipped), so no re-render is needed:
+    // advancing the cursor alone must NOT bump the version.
+    expect(bumpVersion).not.toHaveBeenCalled();
   });
 
   it('should no-op when throttled within the window', async () => {
