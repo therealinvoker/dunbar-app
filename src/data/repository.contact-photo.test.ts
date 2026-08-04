@@ -22,7 +22,7 @@ import { isRecentlyUpdated } from '@/lib/new-and-updated';
 import { DDL } from './ddl';
 import * as schema from './schema';
 import { createSqlJsClient, type SqlJsClient } from './sqljs-driver';
-import { applyContactPhotoUpdate } from './repository';
+import { applyContactPhotoUpdate, applyInfoAnswerToPerson } from './repository';
 
 let mockClient: SqlJsClient | null = null;
 let mockDrizzle: ReturnType<typeof drizzle> | null = null;
@@ -83,7 +83,10 @@ function migrateToCurrentSchema(client: SqlJsClient): void {
 }
 
 /** Insert a minimal person row, optionally in a given circle / with an existing photo. */
-function seedPerson(id: string, { circle = 'friends', photoUri }: { circle?: string; photoUri?: string } = {}): void {
+function seedPerson(
+  id: string,
+  { circle = 'friends', photoUri }: { circle?: string; photoUri?: string | null } = {},
+): void {
   mockDrizzle!
     .insert(schema.people)
     .values({
@@ -181,5 +184,31 @@ describe('applyContactPhotoUpdate (Capability A — photo change → friend upda
     expect(blank).toBe(false);
     expect(unknown).toBe(false);
     expect(person.photoUri).toBe(PHOTO_A); // untouched
+  });
+});
+
+describe('applyInfoAnswerToPerson photo (Capability B — shared vCard avatar, fill-empty)', () => {
+  it('should fill an empty photo from a shared card AND stamp info_updated_at', async () => {
+    seedPerson('p1', { photoUri: null });
+    const floor = Date.now();
+
+    const applied = await applyInfoAnswerToPerson('p1', { photo: PHOTO_A });
+
+    const person = readPerson('p1');
+    expect(applied).toBe(true);
+    expect(person.photoUri).toBe(PHOTO_A);
+    expect(person.infoUpdatedAt).toBeGreaterThanOrEqual(floor);
+    expect(isRecentlyUpdated(person.infoUpdatedAt, Date.now())).toBe(true);
+  });
+
+  it('should NOT clobber an existing photo — a photo-only shared card for someone who has one is a no-op', async () => {
+    seedPerson('p1', { photoUri: PHOTO_A });
+
+    const applied = await applyInfoAnswerToPerson('p1', { photo: PHOTO_B });
+
+    const person = readPerson('p1');
+    expect(applied).toBe(false); // nothing else to apply, photo protected → no-op
+    expect(person.photoUri).toBe(PHOTO_A); // existing avatar untouched
+    expect(person.infoUpdatedAt).toBeNull(); // no stamp
   });
 });

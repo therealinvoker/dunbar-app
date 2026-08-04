@@ -15,13 +15,14 @@ export type BirthdayValue = { month: number; day: number; year: number | null };
 
 /**
  * A friend's submitted answers as they travel back from the backend: the
- * canonical requested `InfoField`s plus an always-allowed `name` extra (the
- * friend's own display name, editable on the form). `name` is deliberately NOT
- * an `InfoField` — it is never a "requested field" and must not affect the
- * missing-fields candidate logic; it only flows through to update the person's
- * name on apply.
+ * canonical requested `InfoField`s plus always-allowed extras. `name` (the
+ * friend's own display name) and `photo` (a shared-vCard avatar as a `data:`
+ * URI) are deliberately NOT `InfoField`s — they are never "requested fields"
+ * and must not affect the missing-fields candidate logic; they only flow
+ * through to update the person on apply (`photo` is fill-empty only, so a shared
+ * card never clobbers an existing avatar).
  */
-export type InfoAnswers = Partial<Record<InfoField, unknown>> & { name?: unknown };
+export type InfoAnswers = Partial<Record<InfoField, unknown>> & { name?: unknown; photo?: unknown };
 
 /** An outbound info request (mirrors the `info_requests` row, decoded for app use). */
 export type InfoRequest = {

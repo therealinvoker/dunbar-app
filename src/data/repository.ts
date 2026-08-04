@@ -1771,6 +1771,7 @@ export async function applyInfoAnswerToPerson(
       circle: schema.people.circle,
       mailingAddress: schema.people.mailingAddress,
       manualEditedAt: schema.people.manualEditedAt,
+      photoUri: schema.people.photoUri,
     })
     .from(schema.people)
     .where(eq(schema.people.id, trimmed))
@@ -1790,6 +1791,17 @@ export async function applyInfoAnswerToPerson(
     birthdayProtected: manualEdits.birthday != null,
   });
   const nameUpdate = infoAnswerNameUpdate(answers, person.name);
+  // A shared vCard can carry a PHOTO. Apply it FILL-EMPTY only — a spontaneously-shared card gives us
+  // a friend's avatar when we have none, but never overwrites a photo the user already has (Apple
+  // Contacts, a prior card, or a manual pick). Photos aren't a ManualEditField, so fill-empty is the
+  // safe "don't clobber" policy here. When applied it rides the same placement patch below, so it
+  // stamps info_updated_at and surfaces in "New and Updated" exactly like the other fields.
+  const photoAnswer = typeof answers.photo === 'string' ? answers.photo.trim() : '';
+  const storedPhoto = photoAnswer && !person.photoUri ? toStoredPhotoUri(photoAnswer) : undefined;
+  const photoPatch = storedPhoto
+    ? { photoUri: storedPhoto, photoThumb: (await buildThumbnail(storedPhoto)) ?? null }
+    : {};
+  const photoApplied = !!storedPhoto;
   const addressApplied = typeof updates.mailingAddress === 'string' && updates.mailingAddress.trim() !== '';
   const appliedProvenanceFields: ManualEditField[] = [];
   if (typeof updates.email === 'string' && updates.email.trim() !== '') appliedProvenanceFields.push('email');
@@ -1803,11 +1815,13 @@ export async function applyInfoAnswerToPerson(
     ...updates,
     ...(nameUpdate ?? {}),
     ...addressProvenancePatch,
+    ...photoPatch,
     ...infoAnswerPlacementPatch(person.circle, now),
   };
 
-  // Nothing validated to apply (all fields protected/empty) → no-op, no reactive churn.
-  if (Object.keys(updates).length === 0 && nameUpdate == null) return false;
+  // Nothing validated to apply (all fields protected/empty, no name, no fillable photo) → no-op, no
+  // reactive churn.
+  if (Object.keys(updates).length === 0 && nameUpdate == null && !photoApplied) return false;
 
   runBatched(() => {
     database.update(schema.people).set(peopleUpdate).where(eq(schema.people.id, trimmed)).run();
