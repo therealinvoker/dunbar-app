@@ -4,6 +4,7 @@ import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act } from 'react-test-renderer';
 
 import { TODAY_CAROUSEL_SCROLL_TESTID } from '@/components/TodayCarousel/TodayCarousel.web';
+import { TODAY_CARD_HEIGHT } from '@/components/TodayConnectCard';
 import { ASSISTANT_INTRO_TITLE } from '@/lib/assistant-intro';
 import { BIRTHDAY_ENABLED_SETTING } from '@/lib/birthdays';
 import type { Person } from '@/data/types';
@@ -54,7 +55,9 @@ jest.mock('@/components/TodayConnectCard', () => {
     });
   };
   TodayConnectCard.displayName = 'TodayConnectCard';
-  return { CELEBRATE_HOLD_MS: 1000, CELEBRATE_FADE_MS: 320, TodayConnectCard };
+  // Mirror the real module's exported fixed card height (see TodayConnectCard.tsx:
+  // `TODAY_CARD_HEIGHT`) so the deck's message cards can match it under test.
+  return { CELEBRATE_HOLD_MS: 1000, CELEBRATE_FADE_MS: 320, TODAY_CARD_HEIGHT: 460, TodayConnectCard };
 });
 
 // The Assistant launcher opens a modal + records the intro; the deck only cares
@@ -367,6 +370,26 @@ describe('Today ▸ deck assembly', () => {
       expect(swipeStyle.width).toBe('auto');
       expect(assistantStyle.alignSelf).toBe('center');
       expect(assistantStyle.width).toBe('auto');
+    });
+
+    it('should size the caught-up card to the friend-card height so carousel cards match', () => {
+      const tree = render();
+
+      // The caught-up Card must carry the SAME fixed height the friend cards use
+      // (TODAY_CARD_HEIGHT), so neighbours render equal-height in the peek
+      // carousel rather than the message card being shorter/taller than a friend
+      // card. Find the card surface that both flattens to that height AND wraps
+      // the caught-up title.
+      const matchedHeightCards = tree.root.findAll((node) => {
+        const flat = StyleSheet.flatten(node.props.style) as { height?: number } | undefined;
+        return (
+          !!flat &&
+          flat.height === TODAY_CARD_HEIGHT &&
+          node.findAll((d) => d.props.children === CAUGHT_UP_TITLE).length > 0
+        );
+      });
+
+      expect(matchedHeightCards.length).toBeGreaterThan(0);
     });
 
     it('should trigger the assistant launcher from CTA 2, matching the old promo action', () => {

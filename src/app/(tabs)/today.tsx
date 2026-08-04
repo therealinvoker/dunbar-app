@@ -18,6 +18,7 @@ import { Display, DisplayEm, Eyebrow, Muted } from '@/components/Text';
 import {
   CELEBRATE_FADE_MS,
   CELEBRATE_HOLD_MS,
+  TODAY_CARD_HEIGHT,
   TodayConnectCard,
 } from '@/components/TodayConnectCard';
 import { TodayCarousel } from '@/components/TodayCarousel';
@@ -1071,7 +1072,13 @@ const makeStyles = (c: Palette) =>
       paddingHorizontal: Spacing.xl,
     },
     messageCard: {
+      // Match the friend cards' fixed height (`TODAY_CARD_HEIGHT`) so the
+      // caught-up / all-done message cards render the SAME size as their
+      // neighbours in the carousel peek layout — no shorter/taller box as you
+      // page between them. Content is centered vertically within that height.
+      height: TODAY_CARD_HEIGHT,
       alignItems: 'center',
+      justifyContent: 'center',
       gap: 12,
       paddingVertical: Spacing.xxxl,
       paddingHorizontal: Spacing.xl,
