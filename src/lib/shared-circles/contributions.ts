@@ -17,6 +17,7 @@
  */
 
 import {
+  getSharedCircle,
   getSharedCircleContribution,
   sharedContributionRowId,
   upsertSharedCircleContribution,
@@ -130,6 +131,23 @@ export async function saveSharedContribution(
 ): Promise<boolean> {
   const identity = await getOrCreateParticipantIdentity();
   if (!identity) return false;
+  // ORPHAN GUARD: a LIVE contribution is only ever syncable when a local
+  // `shared_circles` registry row exists for this circle — that row holds the
+  // circle key + membership that `publishContributionChange` (and `pullAndApply`)
+  // need. The `shared_circle_for:<localKey>` mapping that makes the board treat a
+  // column as "shared" rides the device-sync snapshot, but the relay-only
+  // `shared_circles`/`shared_circle_members` registry is DELIBERATELY excluded
+  // from it, and a full-DB phone→desktop hydrate recreates those tables EMPTY. So
+  // the mapping can outlive the registry, and every drag / auto-contribute /
+  // profile-toggle into that column would otherwise mint a local row that can
+  // never leave the device (`getSharedCircle` → null inside publish), showing in
+  // the pool yet never reaching a peer. Refuse to create such an orphan. A
+  // tombstone (withdraw) is still allowed through so an EXISTING orphan card can
+  // be cleared even after the registry is gone.
+  if (!change.deleted) {
+    const circle = await getSharedCircle(sharedCircleId);
+    if (!circle) return false;
+  }
   const id = sharedContributionRowId(
     sharedCircleId,
     `${identity.participantId}:${change.localContribId}`,

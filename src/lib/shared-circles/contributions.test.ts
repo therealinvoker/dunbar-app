@@ -3,9 +3,11 @@ jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
 
 const mockUpsert = jest.fn();
 const mockGet = jest.fn();
+const mockGetCircle = jest.fn();
 jest.mock('@/data/shared-circles', () => ({
   upsertSharedCircleContribution: (...args: unknown[]) => mockUpsert(...args),
   getSharedCircleContribution: (...args: unknown[]) => mockGet(...args),
+  getSharedCircle: (...args: unknown[]) => mockGetCircle(...args),
   sharedContributionRowId: (sharedCircleId: string, wireId: string) =>
     `${sharedCircleId}:${wireId}`,
 }));
@@ -142,6 +144,9 @@ describe('saveSharedContribution', () => {
   beforeEach(() => {
     mockUpsert.mockReset().mockResolvedValue(undefined);
     mockGet.mockReset().mockResolvedValue(null);
+    // A registered shared circle exists by default so the orphan guard passes;
+    // the orphan-specific tests below override this to `null`.
+    mockGetCircle.mockReset().mockResolvedValue({ id: 'circle-1', circleKey: 'k', myRole: 'owner' });
     mockPublish.mockReset().mockResolvedValue(1);
     mockBumpVersion.mockReset();
     mockGetIdentity.mockReset().mockResolvedValue({
@@ -205,6 +210,37 @@ describe('saveSharedContribution', () => {
     expect(mockUpsert).not.toHaveBeenCalled();
     expect(mockPublish).not.toHaveBeenCalled();
     expect(mockBumpVersion).not.toHaveBeenCalled();
+  });
+
+  // ORPHAN GUARD: without a local shared_circles registry row the contribution
+  // could never be published (publishContributionChange no-ops on a missing
+  // circle), so writing it would only mint a local row that shows in the pool
+  // yet never reaches a peer — the exact "live contributions, empty registry"
+  // gap that stopped a shared circle from ever propagating to the phone.
+  it('should refuse to write a LIVE contribution when no shared circle registry row exists', async () => {
+    mockGetCircle.mockResolvedValue(null);
+    const change = buildConsentedContribution(source, { name: true, phone: false, email: false, note: false }, NOW);
+
+    const ok = await saveSharedContribution('circle-1', change!);
+
+    expect(ok).toBe(false);
+    expect(mockUpsert).not.toHaveBeenCalled();
+    expect(mockPublish).not.toHaveBeenCalled();
+    expect(mockBumpVersion).not.toHaveBeenCalled();
+  });
+
+  // A tombstone must still land even after the registry is gone so a user can
+  // clear an EXISTING orphan card from the pool (the publish simply no-ops).
+  it('should still write a tombstone (deleted) contribution when no registry row exists', async () => {
+    mockGetCircle.mockResolvedValue(null);
+    const change = buildConsentedContribution(source, { name: true, phone: false, email: false, note: false }, NOW);
+
+    const ok = await saveSharedContribution('circle-1', { ...change!, deleted: true });
+
+    expect(ok).toBe(true);
+    const [row] = mockUpsert.mock.calls[0] as [Record<string, unknown>];
+    expect(row.deleted).toBe(1);
+    expect(mockBumpVersion).toHaveBeenCalledTimes(1);
   });
 });
 
