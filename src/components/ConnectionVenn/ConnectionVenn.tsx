@@ -1,10 +1,23 @@
-import { StyleSheet, View } from 'react-native';
+import { Platform, StyleSheet, View } from 'react-native';
 import Svg, { Circle, Text as SvgText } from 'react-native-svg';
 
 import { Muted } from '@/components/Text';
-import { Spacing } from '@/constants/theme';
+import { Fonts, Spacing } from '@/constants/theme';
 import { useColors, useIsDark } from '@/hooks/use-theme';
 import type { ConnectionOverlap } from '@/lib/connection-overlap';
+
+/**
+ * Sans family for the region-count numbers. An SVG `<text>` with no `font-family`
+ * falls back to the browser default — a SERIF (Times) — on web, which clashes
+ * with the app's sans UI. `react-native-svg` passes `fontFamily` straight to the
+ * SVG `font-family` attribute, so on web a bare `'System'` wouldn't resolve in a
+ * browser; use an explicit system-sans stack there and the app's sans token
+ * (`Fonts.sans`) on native so the counts match the `Body`/`Muted` text.
+ */
+const COUNT_FONT_FAMILY =
+  Platform.OS === 'web'
+    ? 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif'
+    : Fonts.sans;
 
 type ConnectorColors = { contacts: string; calendar: string; messages: string };
 
@@ -117,6 +130,7 @@ export function ConnectionVenn({ overlap, size = 280 }: Props) {
             x={region.x}
             y={region.y + countFont * 0.35}
             fill={region.value > 0 ? c.ink : c.faintest}
+            fontFamily={COUNT_FONT_FAMILY}
             fontSize={countFont}
             fontWeight="700"
             textAnchor="middle">

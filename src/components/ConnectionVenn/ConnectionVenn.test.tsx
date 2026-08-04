@@ -3,6 +3,7 @@ import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 import { Circle, Text as SvgText } from 'react-native-svg';
 
 import { Muted } from '@/components/Text';
+import { Fonts } from '@/constants/theme';
 import type { ConnectionOverlap } from '@/lib/connection-overlap';
 
 import { ConnectionVenn } from './ConnectionVenn';
@@ -56,6 +57,22 @@ describe('ConnectionVenn', () => {
     const labels = svgTextValues(tree);
 
     expect(labels).toEqual(['3', '2', '1', '4', '5', '6', '7']);
+  });
+
+  it('should render the region counts in a sans (non-serif) font family', () => {
+    const tree = render(<ConnectionVenn overlap={OVERLAP} />);
+
+    const fontFamilies = tree.root
+      .findAllByType(SvgText)
+      .map((n: ReactTestInstance) => n.props.fontFamily);
+
+    // Every count sets an explicit sans family (the app sans token under Jest's
+    // native path) so the browser never falls back to its default SVG serif.
+    expect(fontFamilies).toHaveLength(7);
+    for (const family of fontFamilies) {
+      expect(family).toBe(Fonts.sans);
+      expect(String(family)).not.toMatch(/serif|Newsreader|Times/i);
+    }
   });
 
   it('should render a legend entry with the total for each connector', () => {
