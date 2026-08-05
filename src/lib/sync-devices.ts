@@ -10,6 +10,7 @@
  */
 
 import { eq } from 'drizzle-orm';
+import type { SQLiteTable } from 'drizzle-orm/sqlite-core';
 
 import { refreshCirclesCache } from '@/data/circles';
 import { db, expoDb } from '@/data/db';
@@ -29,6 +30,7 @@ import type {
 import { bumpVersion } from '@/data/store';
 import { orphanCirclePersonIds, TERMINAL_CIRCLE_KEY } from '@/lib/circles';
 import type { DbSnapshot } from '@/lib/db-merge';
+import { type PreparedClient, upsertRows } from '@/lib/snapshot-upsert';
 
 /**
  * Current wire version of the sync-snapshot payload (bump on any shape change).
@@ -152,6 +154,24 @@ export { orphanCirclePersonIds };
 export function applyMergedSnapshot(merged: DbSnapshot): void {
   if (!db || !expoDb) return;
   const database = db;
+  const client = expoDb as unknown as PreparedClient;
+
+  /**
+   * Upsert a whole table through ONE prepared statement per column shape instead of rebuilding the
+   * same SQL per row — the change that took a production-sized apply from ~6.9s of JS query-building
+   * down to a fraction of it (see `snapshot-upsert.ts`). `fallback` is the ORIGINAL Drizzle call,
+   * used verbatim if the generator can't faithfully reproduce a table's defaults, so behaviour is
+   * identical either way and a future schema addition degrades instead of writing wrong data.
+   */
+  const upsertAll = <T extends Record<string, unknown>>(
+    table: SQLiteTable,
+    conflictColumnName: string,
+    rows: readonly T[],
+    fallback: (row: T) => void,
+  ): void => {
+    if (upsertRows(client, table, conflictColumnName, rows)) return;
+    for (const row of rows) fallback(row);
+  };
 
   const localPeopleIds = database.select({ id: schema.people.id }).from(schema.people).all().map((r) => r.id);
   const localTpIds = database.select({ id: schema.touchpoints.id }).from(schema.touchpoints).all().map((r) => r.id);
@@ -198,48 +218,48 @@ export function applyMergedSnapshot(merged: DbSnapshot): void {
     );
 
   expoDb.withTransactionSync(() => {
-    for (const p of merged.people) {
-      database.insert(schema.people).values(p).onConflictDoUpdate({ target: schema.people.id, set: p }).run();
-    }
-    for (const s of merged.suppressed) {
+    upsertAll(schema.people, 'id', merged.people, (p) =>
+      database.insert(schema.people).values(p).onConflictDoUpdate({ target: schema.people.id, set: p }).run(),
+    );
+    upsertAll(schema.suppressedIdentities, 'key', merged.suppressed, (s) =>
       database
         .insert(schema.suppressedIdentities)
         .values(s)
         .onConflictDoUpdate({ target: schema.suppressedIdentities.key, set: s })
-        .run();
-    }
-    for (const t of merged.touchpoints) {
-      database.insert(schema.touchpoints).values(t).onConflictDoUpdate({ target: schema.touchpoints.id, set: t }).run();
-    }
+        .run(),
+    );
+    upsertAll(schema.touchpoints, 'id', merged.touchpoints, (t) =>
+      database.insert(schema.touchpoints).values(t).onConflictDoUpdate({ target: schema.touchpoints.id, set: t }).run(),
+    );
     // Upsert ALL circles INCLUDING tombstoned ones so a soft-delete persists locally
     // (and rides the next snapshot onward for convergence with a third device).
-    for (const c of merged.circles) {
-      database.insert(schema.circles).values(c).onConflictDoUpdate({ target: schema.circles.key, set: c }).run();
-    }
-    for (const s of merged.settings) {
-      database.insert(schema.settings).values(s).onConflictDoUpdate({ target: schema.settings.key, set: s }).run();
-    }
-    for (const cp of mergedContactPoints) {
+    upsertAll(schema.circles, 'key', merged.circles, (c) =>
+      database.insert(schema.circles).values(c).onConflictDoUpdate({ target: schema.circles.key, set: c }).run(),
+    );
+    upsertAll(schema.settings, 'key', merged.settings, (s) =>
+      database.insert(schema.settings).values(s).onConflictDoUpdate({ target: schema.settings.key, set: s }).run(),
+    );
+    upsertAll(schema.contactPoints, 'id', mergedContactPoints, (cp) =>
       database
         .insert(schema.contactPoints)
         .values(cp)
         .onConflictDoUpdate({ target: schema.contactPoints.id, set: cp })
-        .run();
-    }
-    for (const rel of mergedRelationships) {
+        .run(),
+    );
+    upsertAll(schema.relationships, 'id', mergedRelationships, (rel) =>
       database
         .insert(schema.relationships)
         .values(rel)
         .onConflictDoUpdate({ target: schema.relationships.id, set: rel })
-        .run();
-    }
-    for (const pt of mergedPersonTags) {
+        .run(),
+    );
+    upsertAll(schema.personTags, 'id', mergedPersonTags, (pt) =>
       database
         .insert(schema.personTags)
         .values(pt)
         .onConflictDoUpdate({ target: schema.personTags.id, set: pt })
-        .run();
-    }
+        .run(),
+    );
     for (const id of peopleToDelete) {
       database.delete(schema.people).where(eq(schema.people.id, id)).run();
     }
@@ -259,20 +279,20 @@ export function applyMergedSnapshot(merged: DbSnapshot): void {
     // — a circle absent from the union is one only the OTHER device holds; deleting it here
     // would break copy-not-move. Local-wins on collision was already resolved in the merge, so
     // an existing local circle's row (and its per-device opCursor) is written back unchanged.
-    for (const sc of mergedSharedCircles) {
+    upsertAll(schema.sharedCircles, 'id', mergedSharedCircles, (sc) =>
       database
         .insert(schema.sharedCircles)
         .values(sc)
         .onConflictDoUpdate({ target: schema.sharedCircles.id, set: sc })
-        .run();
-    }
-    for (const m of mergedSharedCircleMembers) {
+        .run(),
+    );
+    upsertAll(schema.sharedCircleMembers, 'id', mergedSharedCircleMembers, (m) =>
       database
         .insert(schema.sharedCircleMembers)
         .values(m)
         .onConflictDoUpdate({ target: schema.sharedCircleMembers.id, set: m })
-        .run();
-    }
+        .run(),
+    );
     // Repoint orphaned members onto Network. Only the circle key changes — the
     // lock and `circleUpdatedAt` stamp are deliberately left as-is.
     for (const id of orphanIds) {
@@ -305,5 +325,15 @@ export function applyMergedSnapshot(merged: DbSnapshot): void {
   // tombstoned row and RESURRECT it on the next merge. Must run BEFORE `bumpVersion`
   // so subscribers re-read the refreshed list rather than the stale one.
   refreshCirclesCache();
+  // Same hazard, wider blast radius: `settings` rides every snapshot, and the theme / name-order /
+  // display-name / linked-contact / profile / self-person stores each cache their setting in a
+  // module-level `let` hydrated once at startup, behind their OWN listener set rather than the DB
+  // store. Without this they keep serving pre-sync values until the app is relaunched — and unlike the
+  // circles list, nothing else would ever correct them. Lazy-required to keep the hooks graph off this
+  // module's import path (same reason as the heal above), and like `refreshCirclesCache` it must run
+  // BEFORE `bumpVersion` so subscribers re-read refreshed values.
+  const { refreshCachesAfterSync } =
+    require('@/lib/post-sync-refresh') as typeof import('@/lib/post-sync-refresh');
+  refreshCachesAfterSync();
   bumpVersion();
 }
