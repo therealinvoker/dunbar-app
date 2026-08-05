@@ -1,5 +1,14 @@
 import { useRouter } from 'expo-router';
-import { Modal, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { useMemo } from 'react';
+import {
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  useWindowDimensions,
+  View,
+} from 'react-native';
 
 import { CircleList } from '@/components/CircleList';
 import { Pill } from '@/components/Pill';
@@ -7,7 +16,7 @@ import { Popover } from '@/components/Popover';
 import { Body, Muted, Title } from '@/components/Text';
 import { type CircleKey, type Palette, Radius, Spacing } from '@/constants/theme';
 import type { PersonSharedCircleLink } from '@/hooks/use-person-shared-circles';
-import { useColors, useThemedStyles } from '@/hooks/use-theme';
+import { useCircleColors, useColors, useThemedStyles } from '@/hooks/use-theme';
 import { INTAKE_CIRCLE_KEY } from '@/lib/circles';
 
 /**
@@ -16,6 +25,111 @@ import { INTAKE_CIRCLE_KEY } from '@/lib/circles';
  * someone INTO it — so it's excluded from every move-to picker.
  */
 const MOVE_EXCLUDE_KEYS: readonly CircleKey[] = [INTAKE_CIRCLE_KEY];
+
+/**
+ * PURE: the circle keys the PERSONAL list must drop so a circle that is also a SHARED pool is
+ * listed once, under "Shared circles", instead of twice.
+ *
+ * A local circle mapped to a shared circle (`shared_circle_for:<key>`) has two identities — a
+ * personal circle in the registry AND a pooled shared circle — and the picker renders both
+ * sections from independent sources, so it showed the same circle in each (with different dots:
+ * the personal row paints the ring color, the shared row the accent). The shared row is the
+ * richer one (it carries the Shared badge and the contribute/Remove action), so it wins.
+ *
+ * The `current` circle is NEVER dropped: hiding the person's own assignment would leave the
+ * picker with no checked row and no way to see where they actually sit. In that (rare) case the
+ * circle legitimately reads twice — once as "this is their personal circle", once as "they are /
+ * aren't in the pool" — which are genuinely different facts.
+ */
+export function personalCircleExcludeKeys(
+  sharedCircles: readonly PersonSharedCircleLink[] | undefined,
+  current: CircleKey | undefined,
+): CircleKey[] {
+  const mapped = (sharedCircles ?? [])
+    .map((link) => link.localCircleKey)
+    .filter((key): key is string => !!key && key !== current);
+  return [...MOVE_EXCLUDE_KEYS, ...mapped];
+}
+
+/**
+ * PURE: the picker's heading.
+ *
+ * "Move <name> to…" is only honest when every row in the picker is a move. Once the shared section
+ * is present, tapping there copies the person into a pool and leaves their circle alone, so the
+ * heading steps back to naming the subject and each section states its own verb.
+ */
+export function pickerTitle(name: string | undefined, hasSharedSection: boolean): string {
+  if (!name) return 'Circles';
+  return hasSharedSection ? `${name}’s circles` : `Move ${name} to…`;
+}
+
+/**
+ * Share of the viewport height the whole picker may occupy. Deliberately well under the web
+ * Popover's own 85vh cap so the card never needs its OWN scrollbar on top of the list's — one
+ * scroll region, and Cancel (which sits outside the list) can never be scrolled out of reach.
+ * The remaining quarter keeps the surface behind it visible, so this still reads as a modal rather
+ * than a full-screen sheet.
+ */
+const PICKER_VIEWPORT_FRACTION = 0.75;
+
+/**
+ * Vertical space the picker's own chrome needs outside the scrolling list: the header row
+ * (`headerRow` padding + the ＋ New circle button), the pinned Cancel (`cancel` padding + label),
+ * the card's `Spacing.md` padding top and bottom, and the inter-row gaps. Measured from the styles
+ * at the bottom of this file — a layout budget, not a spacing value, hence not a token.
+ */
+const PICKER_CHROME_HEIGHT = 90 + Spacing.md * 2;
+
+/** Floor: roughly three circle rows, so even a very short viewport still shows a usable list. */
+const PICKER_MIN_LIST_HEIGHT = 200;
+
+/**
+ * PURE: how tall the picker's scrolling list may get on a viewport of `viewportHeight`.
+ *
+ * Was a flat 380px, which fit exactly six circle rows — so on this user's screen the entire
+ * "Shared circles" section sat below the fold, and the section's own top divider was the last thing
+ * visible, reading as "the list ends here". Shared circles were effectively undiscoverable. Sizing
+ * against the viewport instead means the common case fits on both the desktop drawer and a phone,
+ * while the list stays scrollable for anyone whose registry outgrows any height we could pick.
+ */
+export function pickerListMaxHeight(viewportHeight: number): number {
+  const budget = Math.round(viewportHeight * PICKER_VIEWPORT_FRACTION) - PICKER_CHROME_HEIGHT;
+  return Math.max(PICKER_MIN_LIST_HEIGHT, budget);
+}
+
+/**
+ * PURE: what the shared row's trailing action reads.
+ *
+ * Both directions NAME their action, because the two look identical otherwise and a row with no
+ * trailing text reads as a label rather than a control — which is exactly why the add direction went
+ * unnoticed even though it has always been wired. "Copy" (not "Move"/"Add") is deliberate: a pooled
+ * contribution leaves the person's personal circle alone.
+ */
+export function sharedRowActionLabel(isMember: boolean): string {
+  return isMember ? '✓ Remove' : '+ Copy';
+}
+
+/**
+ * PURE: the shared row's accessibility label — current state first, then what a tap does.
+ *
+ * The add direction spells out that it won't move the person, since that is the one thing users have
+ * actually been burned by (see the copy-not-move fix in `77a87b9`). An unjoined circle explains the
+ * blocker instead of offering an action it could never carry out.
+ */
+export function sharedRowAccessibilityLabel(
+  who: string,
+  circleName: string,
+  isMember: boolean,
+  onThisDevice: boolean,
+): string {
+  if (!onThisDevice) {
+    return `${circleName}. Shared, but not on this device yet — join it before you can copy anyone in.`;
+  }
+  if (isMember) {
+    return `${who} is in the ${circleName} shared circle. Tap to remove them from it.`;
+  }
+  return `${circleName} shared circle. Tap to copy ${who} into it. Their own circle won't change.`;
+}
 
 type Props = {
   visible: boolean;
@@ -53,6 +167,8 @@ export function CirclePicker({
 }: Props) {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
+  const circleColors = useCircleColors();
+  const { height: viewportHeight } = useWindowDimensions();
   const router = useRouter();
 
   const addCircle = () => {
@@ -63,13 +179,25 @@ export function CirclePicker({
 
   const who = name ?? 'this person';
 
+  // Circles that are ALSO shared pools are listed once, in the shared section below — see
+  // `personalCircleExcludeKeys`.
+  const excludeKeys = useMemo(
+    () => personalCircleExcludeKeys(sharedCircles, current),
+    [sharedCircles, current],
+  );
+
   // Shared inner content — identical on native and web so the two branches stay
   // in sync. Native wraps it in the bottom-sheet chrome; web (desktop) renders it
   // in a Popover anchored to the trigger.
   const body = (
     <>
+      {/* With a shared section the title spans BOTH lists, so it can't say "Move … to" any more:
+          tapping a shared circle copies the person into a pool and moves nobody. It names the
+          subject instead and each section carries its own verb ("Move to" / "Shared circles").
+          Without a shared section (the Today card) every row really is a move, so the original,
+          more direct title stands. */}
       <View style={styles.headerRow}>
-        <Title style={styles.heading}>{name ? `Move ${name} to…` : 'Move to circle'}</Title>
+        <Title style={styles.heading}>{pickerTitle(name, Boolean(sharedCircles))}</Title>
         <Pressable
           onPress={addCircle}
           style={styles.addBtn}
@@ -80,12 +208,21 @@ export function CirclePicker({
         </Pressable>
       </View>
 
-      <ScrollView style={styles.options} showsVerticalScrollIndicator={false}>
+      {/* Sized against the viewport (see `pickerListMaxHeight`) so the personal circles AND the
+          shared section fit on screen together in the common case. The scroll indicator is left ON
+          here — unlike the app's other short lists — because this list genuinely overflows for
+          anyone with a few custom circles, and hiding it is what let the shared section disappear
+          with nothing to suggest there was more below. Cancel lives OUTSIDE this ScrollView so it
+          stays reachable no matter how tall the list gets. */}
+      <ScrollView style={[styles.options, { maxHeight: pickerListMaxHeight(viewportHeight) }]}>
         {/* The live registry (built-ins + user-created) drives the options
             via CircleList's default, so a newly-added circle appears here.
             The intake ("New Friends") circle is excluded — it's never a
-            move destination. */}
-        <CircleList selected={current} onSelect={onSelect} excludeKeys={MOVE_EXCLUDE_KEYS} />
+            move destination — as is any circle already listed below as a
+            shared pool (see `personalCircleExcludeKeys`). The label carries the
+            "move" verb the title used to, scoped to the section it's true of. */}
+        {sharedCircles ? <Muted style={styles.sectionLabel}>Move to</Muted> : null}
+        <CircleList selected={current} onSelect={onSelect} excludeKeys={excludeKeys} />
 
         {/* Shared (pooled) circles this device belongs to, folded into the same
             picker so ALL circle membership — personal and shared — is managed in
@@ -97,7 +234,15 @@ export function CirclePicker({
             prop entirely (a picker with no shared support) renders nothing. */}
         {sharedCircles ? (
           <View style={styles.sharedSection}>
-            <Muted style={styles.sharedSectionLabel}>Shared circles</Muted>
+            <Muted style={styles.sectionLabel}>Shared circles</Muted>
+            {/* Spell out the copy-not-move semantics where the tap happens. Users have been burned
+                by the opposite (a shared-circle drop used to really move people — see `77a87b9`),
+                and the two sections sitting in one picker invite exactly that assumption. */}
+            {sharedCircles.length > 0 ? (
+              <Muted style={styles.sharedCaption}>
+                Copies them into the pool. Their circle above doesn&apos;t change.
+              </Muted>
+            ) : null}
             {sharedCircles.length === 0 ? (
               // Empty state: the device belongs to no shared circles at all, so there is
               // nothing to contribute to. Say so rather than leaving a bare header.
@@ -115,7 +260,8 @@ export function CirclePicker({
                 return (
                   <View
                     key={link.sharedCircleId}
-                    accessibilityLabel={`${link.name}. Shared, but not on this device yet.`}
+                    accessibilityState={{ disabled: true }}
+                    accessibilityLabel={sharedRowAccessibilityLabel(who, link.name, false, false)}
                     style={[styles.sharedRow, styles.sharedRowInert]}>
                     <View style={[styles.sharedDot, { backgroundColor: c.faint }]} />
                     <View style={styles.sharedText}>
@@ -134,22 +280,33 @@ export function CirclePicker({
                   onPress={() => onToggleShared?.(link.sharedCircleId, !selected)}
                   accessibilityRole="button"
                   accessibilityState={{ selected }}
-                  accessibilityLabel={
-                    selected
-                      ? `Sharing ${who} with ${link.name}. Tap to stop.`
-                      : `Tap to share ${who} with ${link.name}.`
-                  }
+                  accessibilityLabel={sharedRowAccessibilityLabel(who, link.name, selected, true)}
                   style={[styles.sharedRow, selected && styles.sharedRowActive]}>
-                  <View style={[styles.sharedDot, { backgroundColor: c.accent }]} />
+                  {/* Wear the mapped local circle's RING color when there is one. The shared row
+                      now stands in for the personal row we dropped above, so painting it the
+                      generic accent made one circle look like two differently-coloured ones. */}
+                  <View
+                    style={[
+                      styles.sharedDot,
+                      {
+                        backgroundColor: link.localCircleKey
+                          ? (circleColors[link.localCircleKey]?.color ?? c.accent)
+                          : c.accent,
+                      },
+                    ]}
+                  />
                   <View style={styles.sharedText}>
                     <Title style={styles.sharedName} numberOfLines={1}>
                       {link.name}
                     </Title>
                     <Pill label="Shared" tone="calm" />
                   </View>
-                  {/* A joined-and-sharing row names its action outright — "remove from a shared
-                      circle" is the thing users come here for, and a bare ✓ never said it. */}
-                  {selected ? <Body style={styles.sharedCheck}>✓ Remove</Body> : null}
+                  {/* BOTH directions name their action. The add direction has always been wired,
+                      but rendered no trailing text at all — so a row you could copy someone into
+                      looked like a plain label, which is why it read as unavailable. */}
+                  <Body style={selected ? styles.sharedRemove : styles.sharedCopy}>
+                    {sharedRowActionLabel(selected)}
+                  </Body>
                 </Pressable>
               );
             })}
@@ -231,9 +388,10 @@ const makeStyles = (c: Palette) =>
       fontWeight: '700',
       fontSize: 13,
     },
-    // Cap the list height so a long registry stays scrollable inside the sheet.
+    // The height cap is applied inline from `pickerListMaxHeight(viewportHeight)` — it depends on
+    // the viewport, which a static StyleSheet can't see.
     options: {
-      maxHeight: 380,
+      flexGrow: 0,
     },
     // The shared-circles group sits below the personal circle list, set apart by a
     // top divider so the two membership models read as distinct within one picker.
@@ -243,12 +401,20 @@ const makeStyles = (c: Palette) =>
       borderTopWidth: 1,
       borderTopColor: c.border,
     },
-    sharedSectionLabel: {
+    // Shared by both group headers ("Move to" / "Shared circles") so the two membership models are
+    // labelled identically and neither reads as the odd one out.
+    sectionLabel: {
       paddingHorizontal: 12,
       paddingTop: 8,
       paddingBottom: 4,
       fontSize: 12,
       fontWeight: '600',
+    },
+    sharedCaption: {
+      paddingHorizontal: 12,
+      paddingBottom: 6,
+      fontSize: 12,
+      lineHeight: 16,
     },
     // Mirrors CircleList's option row so shared rows sit flush with the personal
     // circles above; the "Shared" badge is what tells them apart.
@@ -292,10 +458,18 @@ const makeStyles = (c: Palette) =>
       fontSize: 15,
       flexShrink: 1,
     },
-    sharedCheck: {
+    // "✓ Remove" is the live/undo state — accent-weighted, matching the row's filled background.
+    sharedRemove: {
       color: c.accent,
-      fontSize: 16,
+      fontSize: 14,
       fontWeight: '700',
+    },
+    // "+ Copy" is an offer, not a state, so it sits back in the muted tone. Same slot and metrics as
+    // Remove so the two never shift the row's layout as it toggles.
+    sharedCopy: {
+      color: c.muted,
+      fontSize: 14,
+      fontWeight: '600',
     },
     cancel: {
       alignItems: 'center',

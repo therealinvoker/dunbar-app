@@ -44,6 +44,15 @@ export type PersonSharedCircleLink = {
   /** true when the local user has a LIVE contribution of this person in that circle */
   isMember: boolean;
   /**
+   * The LOCAL circle key mapped to this shared circle via `shared_circle_for:<key>`, when one
+   * exists. A circle reached this way is BOTH a personal circle in the registry and a shared pool,
+   * so it would otherwise appear twice in the person-detail picker — once per identity. Callers
+   * use this to fold the two into the single "Shared circles" row (see `CirclePicker`) and to
+   * borrow the local circle's ring color for the shared pill. Absent for a shared circle no local
+   * circle points at (joined via invite without ever being mapped).
+   */
+  localCircleKey?: string;
+  /**
    * False for a circle this device knows is SHARED (some live local circle maps to it) but has
    * never JOINED — the relay-only `shared_circles` registry row hasn't materialized here. Such a
    * link can't be contributed to or withdrawn from, so it surfaces read-only as "Not on this
@@ -88,6 +97,10 @@ export function usePersonSharedCircles(personId: string | undefined): PersonShar
     const identity = await getOrCreateParticipantIdentity().catch(() => null);
     const myId = identity?.participantId ?? '';
     const circles = await listSharedCircles().catch(() => []);
+    // Every live `shared_circle_for:<key>` mapping, keyed by the shared-circle id it points at.
+    // Read once up front so BOTH branches below can name the local circle behind a shared one.
+    const mappings = await listLiveSharedCircleMappings().catch(() => []);
+    const mappedBySharedId = new Map(mappings.map((m) => [m.sharedCircleId, m]));
     const next: PersonSharedCircleLink[] = [];
     for (const circle of circles) {
       const row = myId
@@ -97,6 +110,7 @@ export function usePersonSharedCircles(personId: string | undefined): PersonShar
         sharedCircleId: circle.id,
         name: circle.name,
         isMember: !!row && !row.deleted,
+        localCircleKey: mappedBySharedId.get(circle.id)?.circleKey,
         onThisDevice: true,
       });
     }
@@ -105,13 +119,14 @@ export function usePersonSharedCircles(personId: string | undefined): PersonShar
     // read-only "Not on this device yet" row (named for its local circle) rather than dropping it —
     // the same degradation the shared-circle detail screen makes instead of "Circle not found".
     const joined = new Set(next.map((l) => l.sharedCircleId));
-    for (const mapping of await listLiveSharedCircleMappings().catch(() => [])) {
+    for (const mapping of mappings) {
       if (joined.has(mapping.sharedCircleId)) continue;
       joined.add(mapping.sharedCircleId);
       next.push({
         sharedCircleId: mapping.sharedCircleId,
         name: mapping.label,
         isMember: false,
+        localCircleKey: mapping.circleKey,
         onThisDevice: false,
       });
     }

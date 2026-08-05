@@ -1,8 +1,15 @@
 /// <reference types="jest" />
-import { Modal, Platform } from 'react-native';
+import { Dimensions, Modal, Platform, ScrollView, StyleSheet } from 'react-native';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
-import { CirclePicker } from './CirclePicker';
+import {
+  CirclePicker,
+  personalCircleExcludeKeys,
+  pickerListMaxHeight,
+  pickerTitle,
+  sharedRowAccessibilityLabel,
+  sharedRowActionLabel,
+} from './CirclePicker';
 
 // The theme + circle-registry hooks reach through the repository to the
 // SQLite-backed db, which has no native binding under Jest. Stub it to the
@@ -30,6 +37,12 @@ function render(element: React.ReactElement): TestRenderer.ReactTestRenderer {
   });
   return tree;
 }
+
+/** True when any node in this subtree renders `needle` as literal text. */
+const hasChildText = (node: ReactTestInstance, needle: string): boolean =>
+  node.findAll((n) => n.children.some((c) => typeof c === 'string' && c.includes(needle)), {
+    deep: true,
+  }).length > 0;
 
 // Circle rows are the buttons carrying an `accessibilityState.selected` boolean.
 const rows = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
@@ -89,6 +102,10 @@ describe('CirclePicker shared circles', () => {
     { sharedCircleId: 'sc-a', name: 'Book club', isMember: true },
     { sharedCircleId: 'sc-b', name: 'Soccer', isMember: false },
   ];
+  // The exact wording each direction announces (asserted verbatim in the wording tests below).
+  const REMOVE_LABEL = 'Ada is in the Book club shared circle. Tap to remove them from it.';
+  const COPY_LABEL =
+    "Soccer shared circle. Tap to copy Ada into it. Their own circle won't change.";
 
   const byLabel = (
     tree: TestRenderer.ReactTestRenderer,
@@ -101,6 +118,14 @@ describe('CirclePicker shared circles', () => {
   const hasText = (tree: TestRenderer.ReactTestRenderer, needle: string): boolean =>
     tree.root.findAll((n) => n.children.some((c) => typeof c === 'string' && c.includes(needle)))
       .length > 0;
+
+  /** Rows offering to copy someone into a pool (the add direction). */
+  const copyRows = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
+    tree.root.findAll(
+      (n) =>
+        typeof n.props.accessibilityLabel === 'string' &&
+        n.props.accessibilityLabel.includes('Tap to copy'),
+    );
 
   it('should render a distinct, Shared-badged row per shared circle', () => {
     const tree = render(
@@ -115,8 +140,8 @@ describe('CirclePicker shared circles', () => {
       />,
     );
 
-    const sharedOn = byLabel(tree, 'Sharing Ada with Book club. Tap to stop.');
-    const sharedOff = byLabel(tree, 'Tap to share Ada with Soccer.');
+    const sharedOn = byLabel(tree, REMOVE_LABEL);
+    const sharedOff = byLabel(tree, COPY_LABEL);
 
     // Reuses the app's existing "Shared" badge language to set them apart.
     expect(sharedOn).toBeDefined();
@@ -140,7 +165,7 @@ describe('CirclePicker shared circles', () => {
     );
 
     act(() => {
-      byLabel(tree, 'Tap to share Ada with Soccer.')!.props.onPress();
+      byLabel(tree, COPY_LABEL)!.props.onPress();
     });
 
     expect(onToggleShared).toHaveBeenCalledWith('sc-b', true);
@@ -163,7 +188,7 @@ describe('CirclePicker shared circles', () => {
     );
 
     act(() => {
-      byLabel(tree, 'Sharing Ada with Book club. Tap to stop.')!.props.onPress();
+      byLabel(tree, REMOVE_LABEL)!.props.onPress();
     });
 
     expect(onToggleShared).toHaveBeenCalledWith('sc-a', false);
@@ -175,11 +200,7 @@ describe('CirclePicker shared circles', () => {
       <CirclePicker visible name="Ada" current="inner" onSelect={jest.fn()} onCancel={jest.fn()} />,
     );
 
-    const sharedRows = tree.root.findAll(
-      (n) =>
-        typeof n.props.accessibilityLabel === 'string' &&
-        n.props.accessibilityLabel.startsWith('Tap to share'),
-    );
+    const sharedRows = copyRows(tree);
 
     expect(sharedRows).toHaveLength(0);
   });
@@ -216,14 +237,12 @@ describe('CirclePicker shared circles', () => {
     );
 
     const explains = hasText(tree, 'not in any shared circles yet');
-    const sharedRows = tree.root.findAll(
-      (n) =>
-        typeof n.props.accessibilityLabel === 'string' &&
-        n.props.accessibilityLabel.startsWith('Tap to share'),
-    );
+    const sharedRows = copyRows(tree);
 
     expect(explains).toBe(true);
     expect(sharedRows).toHaveLength(0);
+    // With nothing to copy into, the additive caption would be explaining a section that isn't there.
+    expect(hasText(tree, 'Copies them into the pool')).toBe(false);
   });
 
   it('should render every shared circle when the person belongs to several at once', () => {
@@ -242,8 +261,8 @@ describe('CirclePicker shared circles', () => {
       />,
     );
 
-    const bookClub = byLabel(tree, 'Sharing Ada with Book club. Tap to stop.');
-    const soccer = byLabel(tree, 'Sharing Ada with Soccer. Tap to stop.');
+    const bookClub = byLabel(tree, REMOVE_LABEL);
+    const soccer = byLabel(tree, 'Ada is in the Soccer shared circle. Tap to remove them from it.');
 
     expect(bookClub).toBeDefined();
     expect(soccer).toBeDefined();
@@ -279,5 +298,377 @@ describe('CirclePicker shared circles', () => {
     expect(explains).toBe(true);
     expect(toggles).toHaveLength(0);
     expect(onToggleShared).not.toHaveBeenCalled();
+  });
+
+  // The add direction was always wired, but a non-member row rendered no trailing text at all — so
+  // a row you could copy someone into looked like a plain label. Both directions now name their
+  // action, in the same slot, so the two states differ at a glance.
+  it('should offer a named Copy action on a pool the person is not in', () => {
+    const tree = render(
+      <CirclePicker
+        visible
+        name="Ada"
+        current="inner"
+        onSelect={jest.fn()}
+        onCancel={jest.fn()}
+        sharedCircles={sharedLinks}
+        onToggleShared={jest.fn()}
+      />,
+    );
+
+    const offersCopy = hasText(tree, '+ Copy');
+    const offersRemove = hasText(tree, '✓ Remove');
+
+    expect(offersCopy).toBe(true);
+    expect(offersRemove).toBe(true);
+  });
+
+  it('should mark only the pools the person is in as selected', () => {
+    const tree = render(
+      <CirclePicker
+        visible
+        name="Ada"
+        current="inner"
+        onSelect={jest.fn()}
+        onCancel={jest.fn()}
+        sharedCircles={sharedLinks}
+        onToggleShared={jest.fn()}
+      />,
+    );
+
+    const member = byLabel(tree, REMOVE_LABEL);
+    const notMember = byLabel(tree, COPY_LABEL);
+
+    expect(member!.props.accessibilityState.selected).toBe(true);
+    expect(notMember!.props.accessibilityState.selected).toBe(false);
+  });
+
+  it('should never offer a copy into a pool this device has not joined', () => {
+    const tree = render(
+      <CirclePicker
+        visible
+        name="Ada"
+        current="inner"
+        onSelect={jest.fn()}
+        onCancel={jest.fn()}
+        sharedCircles={[
+          { sharedCircleId: 'sc-c', name: 'Cabin crew', isMember: false, onThisDevice: false },
+        ]}
+        onToggleShared={jest.fn()}
+      />,
+    );
+
+    // No key to publish under means the copy could never leave the device, so the row offers
+    // nothing — and says why rather than sitting there mutely.
+    expect(copyRows(tree)).toHaveLength(0);
+    expect(hasText(tree, '+ Copy')).toBe(false);
+    expect(
+      tree.root.findAll(
+        (n) =>
+          typeof n.props.accessibilityLabel === 'string' &&
+          n.props.accessibilityLabel.includes('Cabin crew'),
+      )[0].props.accessibilityLabel,
+    ).toBe(
+      'Cabin crew. Shared, but not on this device yet — join it before you can copy anyone in.',
+    );
+  });
+
+  // The picker's title used to read "Move Ada to…", which is true of the personal list above and
+  // flatly wrong about the shared section: tapping there copies someone into a pool and moves
+  // nobody. Users have been burned by exactly that confusion before (see `77a87b9`).
+  it('should not claim to MOVE anyone, and should say copies are additive', () => {
+    const tree = render(
+      <CirclePicker
+        visible
+        name="Ada"
+        current="inner"
+        onSelect={jest.fn()}
+        onCancel={jest.fn()}
+        sharedCircles={sharedLinks}
+        onToggleShared={jest.fn()}
+      />,
+    );
+
+    const titlesTheSubject = hasText(tree, 'Ada’s circles');
+    const scopesTheMoveVerb = hasText(tree, 'Move to');
+    const explainsTheCopy = hasText(tree, 'Copies them into the pool');
+
+    expect(titlesTheSubject).toBe(true);
+    expect(scopesTheMoveVerb).toBe(true);
+    expect(explainsTheCopy).toBe(true);
+    expect(hasText(tree, 'Move Ada to')).toBe(false);
+  });
+});
+
+// The list used to be capped at a flat 380px — exactly six circle rows — so the whole "Shared
+// circles" section sat below the fold and shared circles were undiscoverable. It's sized against
+// the viewport now, but must stay a modal (not a full-screen sheet) and must stay scrollable.
+describe('pickerTitle', () => {
+  it('should keep the move wording when every row really is a move', () => {
+    const personalOnly = pickerTitle('Ada', false);
+
+    expect(personalOnly).toBe('Move Ada to…');
+  });
+
+  it('should drop the move wording once a shared section can only be copied into', () => {
+    const withShared = pickerTitle('Ada', true);
+
+    expect(withShared).not.toMatch(/move/i);
+    expect(withShared).toContain('Ada');
+  });
+
+  it('should fall back to a plain heading with no name', () => {
+    const unnamed = pickerTitle(undefined, true);
+
+    expect(unnamed).toBe('Circles');
+  });
+});
+
+describe('pickerListMaxHeight', () => {
+  it('should give a typical phone or desktop viewport more room than the old flat cap', () => {
+    const onPhone = pickerListMaxHeight(812);
+    const onDesktop = pickerListMaxHeight(900);
+
+    expect(onPhone).toBeGreaterThan(380);
+    expect(onDesktop).toBeGreaterThan(380);
+  });
+
+  it('should grow with the viewport', () => {
+    const short = pickerListMaxHeight(700);
+    const tall = pickerListMaxHeight(1100);
+
+    expect(tall).toBeGreaterThan(short);
+  });
+
+  it('should leave room around the modal rather than filling the viewport', () => {
+    const viewportHeight = 900;
+
+    const listHeight = pickerListMaxHeight(viewportHeight);
+
+    // Even before the header and the pinned Cancel are added, the list alone stays well clear of
+    // the full height — so the surface behind it still shows and this reads as a modal.
+    expect(listHeight).toBeLessThan(viewportHeight * 0.8);
+  });
+
+  it('should never collapse the list on a very short viewport', () => {
+    const tiny = pickerListMaxHeight(200);
+
+    // Roughly three rows: a cramped list still beats an empty one.
+    expect(tiny).toBeGreaterThanOrEqual(200);
+  });
+});
+
+describe('CirclePicker layout', () => {
+  const sharedLinks = [{ sharedCircleId: 'sc-a', name: 'Book club', isMember: false }];
+
+  it('should cap the scrolling list against the viewport, not a fixed height', () => {
+    const tree = render(
+      <CirclePicker
+        visible
+        name="Ada"
+        current="inner"
+        onSelect={jest.fn()}
+        onCancel={jest.fn()}
+        sharedCircles={sharedLinks}
+        onToggleShared={jest.fn()}
+      />,
+    );
+
+    const scroll = tree.root.findByType(ScrollView);
+    const { maxHeight } = StyleSheet.flatten(scroll.props.style) as { maxHeight?: number };
+
+    expect(maxHeight).toBe(pickerListMaxHeight(Dimensions.get('window').height));
+  });
+
+  it('should scroll the shared section into the same list as the personal circles', () => {
+    const tree = render(
+      <CirclePicker
+        visible
+        name="Ada"
+        current="inner"
+        onSelect={jest.fn()}
+        onCancel={jest.fn()}
+        sharedCircles={sharedLinks}
+        onToggleShared={jest.fn()}
+      />,
+    );
+
+    const scroll = tree.root.findByType(ScrollView);
+    const sharedRowsInList = scroll.findAll(
+      (n) =>
+        typeof n.props.accessibilityLabel === 'string' &&
+        n.props.accessibilityLabel.includes('Book club'),
+    );
+
+    // Reachable by scrolling rather than clipped away entirely.
+    expect(sharedRowsInList.length).toBeGreaterThan(0);
+  });
+
+  it('should keep Cancel outside the scroll area so it is always reachable', () => {
+    const onCancel = jest.fn();
+    const tree = render(
+      <CirclePicker
+        visible
+        name="Ada"
+        current="inner"
+        onSelect={jest.fn()}
+        onCancel={onCancel}
+        sharedCircles={sharedLinks}
+        onToggleShared={jest.fn()}
+      />,
+    );
+
+    const scroll = tree.root.findByType(ScrollView);
+    const cancels = tree.root.findAll(
+      (n) => typeof n.props.onPress === 'function' && hasChildText(n, 'Cancel'),
+    );
+
+    expect(cancels.length).toBeGreaterThan(0);
+    // However tall the list gets, Cancel can never be scrolled out of view.
+    expect(scroll.findAll((n) => hasChildText(n, 'Cancel'))).toHaveLength(0);
+
+    act(() => {
+      cancels[0].props.onPress();
+    });
+
+    expect(onCancel).toHaveBeenCalled();
+  });
+});
+
+describe('sharedRowActionLabel', () => {
+  it('should name the action in both directions', () => {
+    const forMember = sharedRowActionLabel(true);
+    const forNonMember = sharedRowActionLabel(false);
+
+    // "Copy" — not "Move" or "Add" — because a pooled contribution leaves the personal circle alone.
+    expect(forNonMember).toBe('+ Copy');
+    expect(forMember).toBe('✓ Remove');
+  });
+});
+
+describe('sharedRowAccessibilityLabel', () => {
+  it('should state the membership and the removal a tap performs', () => {
+    const label = sharedRowAccessibilityLabel('Ada', 'Book club', true, true);
+
+    expect(label).toBe('Ada is in the Book club shared circle. Tap to remove them from it.');
+  });
+
+  it('should promise the copy will not move the person', () => {
+    const label = sharedRowAccessibilityLabel('Ada', 'Soccer', false, true);
+
+    expect(label).toBe(
+      "Soccer shared circle. Tap to copy Ada into it. Their own circle won't change.",
+    );
+  });
+
+  it('should explain the blocker for a pool that is not on this device', () => {
+    const label = sharedRowAccessibilityLabel('Ada', 'Cabin crew', false, false);
+
+    expect(label).toBe(
+      'Cabin crew. Shared, but not on this device yet — join it before you can copy anyone in.',
+    );
+  });
+});
+
+// A local circle mapped to a shared circle (`shared_circle_for:<key>`) is ONE circle wearing two
+// hats, and the picker used to list it under both — "VCs" in the personal list AND "VCs" under
+// Shared circles, with different dots because the two sections coloured it differently. The shared
+// row is the richer one, so it wins and the personal duplicate is dropped.
+describe('personalCircleExcludeKeys', () => {
+  it('should always drop the intake circle', () => {
+    const excluded = personalCircleExcludeKeys(undefined, 'inner');
+
+    expect(excluded).toContain('new');
+  });
+
+  it('should drop a personal circle that is also a shared pool', () => {
+    const excluded = personalCircleExcludeKeys(
+      [{ sharedCircleId: 'sc-a', name: 'VCs', isMember: true, localCircleKey: 'circle_vcs' }],
+      'friends',
+    );
+
+    expect(excluded).toContain('circle_vcs');
+  });
+
+  it('should keep a shared circle that has no local circle behind it', () => {
+    const excluded = personalCircleExcludeKeys(
+      [{ sharedCircleId: 'sc-a', name: 'Book club', isMember: true }],
+      'friends',
+    );
+
+    expect(excluded).toEqual(['new']);
+  });
+
+  it('should keep the person’s own circle listed even when it is a shared pool', () => {
+    const excluded = personalCircleExcludeKeys(
+      [{ sharedCircleId: 'sc-a', name: 'VCs', isMember: true, localCircleKey: 'circle_vcs' }],
+      'circle_vcs',
+    );
+
+    expect(excluded).not.toContain('circle_vcs');
+  });
+
+  it('should drop every mapped circle when several are shared at once', () => {
+    const excluded = personalCircleExcludeKeys(
+      [
+        { sharedCircleId: 'sc-a', name: 'VCs', isMember: true, localCircleKey: 'circle_vcs' },
+        { sharedCircleId: 'sc-b', name: 'Cabin crew', isMember: false, localCircleKey: 'circle_cc' },
+      ],
+      'friends',
+    );
+
+    expect(excluded).toContain('circle_vcs');
+    expect(excluded).toContain('circle_cc');
+  });
+});
+
+describe('CirclePicker dedupe of mapped circles', () => {
+  const labels = (tree: TestRenderer.ReactTestRenderer): string[] =>
+    rows(tree).map((r) => r.props.accessibilityLabel as string);
+
+  it('should list a mapped circle only under Shared circles, not twice', () => {
+    const tree = render(
+      <CirclePicker
+        visible
+        name="Ada"
+        current="friends"
+        onSelect={jest.fn()}
+        onCancel={jest.fn()}
+        sharedCircles={[
+          { sharedCircleId: 'sc-a', name: 'Close', isMember: true, localCircleKey: 'close' },
+        ]}
+        onToggleShared={jest.fn()}
+      />,
+    );
+
+    // The personal list no longer offers it as a move destination…
+    const personal = labels(tree).filter((label) => label.startsWith('Close'));
+    // …but the shared row still does everything it did.
+    const shared = tree.root.findAll(
+      (n) => n.props.accessibilityLabel === 'Ada is in the Close shared circle. Tap to remove them from it.',
+    );
+
+    expect(personal).toHaveLength(0);
+    expect(shared.length).toBeGreaterThan(0);
+  });
+
+  it('should keep listing the mapped circle the person is actually in', () => {
+    const tree = render(
+      <CirclePicker
+        visible
+        name="Ada"
+        current="close"
+        onSelect={jest.fn()}
+        onCancel={jest.fn()}
+        sharedCircles={[
+          { sharedCircleId: 'sc-a', name: 'Close', isMember: true, localCircleKey: 'close' },
+        ]}
+        onToggleShared={jest.fn()}
+      />,
+    );
+
+    const personal = labels(tree).filter((label) => label.startsWith('Close'));
+
+    expect(personal.length).toBeGreaterThan(0);
   });
 });

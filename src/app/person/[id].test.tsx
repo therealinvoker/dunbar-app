@@ -65,7 +65,13 @@ jest.mock('@/components/SidePanel', () => {
 // this screen suite can assert the picker wiring without any shared-circle/db work.
 // `mock`-prefixed names are allowed inside the hoisted jest.mock factory.
 const mockToggleSharedCircle = jest.fn();
-let mockSharedCircleLinks: { sharedCircleId: string; name: string; isMember: boolean }[] = [];
+let mockSharedCircleLinks: {
+  sharedCircleId: string;
+  name: string;
+  isMember: boolean;
+  localCircleKey?: string;
+  onThisDevice?: boolean;
+}[] = [];
 jest.mock('@/hooks/use-person-shared-circles', () => ({
   usePersonSharedCircles: () => ({
     links: mockSharedCircleLinks,
@@ -310,6 +316,19 @@ const circleRow = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
       typeof n.props.onPress === 'function',
   )[0];
 
+// A pressable row inside the open CirclePicker whose accessibility label contains `needle` — used
+// to drive the shared-circle rows through their real press handler rather than the picker's props.
+const pickerRowMatching = (
+  tree: TestRenderer.ReactTestRenderer,
+  needle: string,
+): ReactTestInstance =>
+  tree.root.findByType(CirclePicker).findAll(
+    (n) =>
+      typeof n.props.accessibilityLabel === 'string' &&
+      n.props.accessibilityLabel.includes(needle) &&
+      typeof n.props.onPress === 'function',
+  )[0];
+
 // The stop-sharing confirmation (distinct from the remove-from-Dunbar one).
 const unshareDialog = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
   tree.root.findAll(
@@ -550,12 +569,92 @@ describe('PersonDetail shared circles in the picker', () => {
     expect(unshareDialog(tree).props.visible).toBe(false);
   });
 
-  it('should badge the Circle row as Shared while the friend is pooled into a shared circle', () => {
+  // REGRESSION GUARD for `77a87b9` ("I moved a contact to the VCs shared group and they fully
+  // MOVED"): contributing someone to a shared pool is a COPY. These drive the real rendered rows
+  // rather than poking the picker's props, so the whole tap path is covered.
+  it('should copy into the pool and leave the personal circle alone', () => {
+    const tree = render();
+
+    act(() => {
+      circleRow(tree).props.onPress();
+    });
+    act(() => {
+      pickerRowMatching(tree, 'Tap to copy').props.onPress();
+    });
+
+    // The pooled contribution is made…
+    expect(mockToggleSharedCircle).toHaveBeenCalledWith('sc-b', true);
+    // …and `people.circle` is never rewritten — not by this screen, and not by the hook (whose add
+    // path only reads the person and writes a contribution row).
+    expect(mockSetCircle).not.toHaveBeenCalled();
+    // The Circle row still reports the SAME personal circle, now alongside the pool.
+    expect(circleRow(tree).props.accessibilityLabel).toContain('Circle: Inner');
+  });
+
+  it('should copy without a confirmation — adding to a pool is reversible and additive', () => {
+    const tree = render();
+
+    act(() => {
+      circleRow(tree).props.onPress();
+    });
+    act(() => {
+      pickerRowMatching(tree, 'Tap to copy').props.onPress();
+    });
+
+    // Only the destructive direction (removing someone from everyone else's pool) asks first.
+    expect(unshareDialog(tree).props.visible).toBe(false);
+  });
+
+  it('should remove from the pool and leave the personal circle alone', () => {
+    const tree = render();
+
+    act(() => {
+      circleRow(tree).props.onPress();
+    });
+    act(() => {
+      pickerRowMatching(tree, 'Tap to remove them from it').props.onPress();
+    });
+    act(() => {
+      unshareDialog(tree).props.onConfirm();
+    });
+
+    expect(mockToggleSharedCircle).toHaveBeenCalledWith('sc-a', false);
+    expect(mockSetCircle).not.toHaveBeenCalled();
+    expect(circleRow(tree).props.accessibilityLabel).toContain('Circle: Inner');
+  });
+
+  it('should not copy anyone into a pool this device has not joined', () => {
+    mockSharedCircleLinks = [
+      { sharedCircleId: 'sc-z', name: 'Cabin crew', isMember: false, onThisDevice: false },
+    ];
+
+    const tree = render();
+
+    act(() => {
+      circleRow(tree).props.onPress();
+    });
+
+    const offers = tree.root.findAll(
+      (n) =>
+        typeof n.props.accessibilityLabel === 'string' &&
+        n.props.accessibilityLabel.includes('Cabin crew') &&
+        typeof n.props.onPress === 'function',
+    );
+
+    expect(offers).toHaveLength(0);
+    expect(mockToggleSharedCircle).not.toHaveBeenCalled();
+    expect(mockSetCircle).not.toHaveBeenCalled();
+  });
+
+  // The row NAMES the pool ("Book club") rather than saying the bare word "Shared" — which pool a
+  // friend is contributed to is the useful fact, and it's the one the old badge threw away.
+  it('should name the shared circle on the Circle row while the friend is pooled into it', () => {
     const tree = render();
 
     const label = circleRow(tree).props.accessibilityLabel;
 
-    expect(label).toContain('Shared with 1 shared circle');
+    expect(label).toBe('Circle: Inner. Shared into Book club. Tap to change.');
+    expect(hasText(tree, 'Book club')).toBe(true);
   });
 
   it('should NOT badge the Circle row as Shared when the friend is in no shared circle', () => {
@@ -566,6 +665,75 @@ describe('PersonDetail shared circles in the picker', () => {
     const label = circleRow(tree).props.accessibilityLabel;
 
     expect(label).toBe('Circle: Inner. Tap to change.');
+  });
+});
+
+// Issue 2 edge cases: several pools at once, and a pool this device knows about only by mapping.
+describe('PersonDetail Circle row shared pills', () => {
+  beforeEach(() => {
+    jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
+  });
+
+  afterEach(() => {
+    mockSharedCircleLinks = [];
+    jest.restoreAllMocks();
+  });
+
+  it('should name the first pool and count the rest when a friend is in several', () => {
+    mockSharedCircleLinks = [
+      { sharedCircleId: 'sc-a', name: 'VCs', isMember: true },
+      { sharedCircleId: 'sc-b', name: 'Book club', isMember: true },
+      { sharedCircleId: 'sc-c', name: 'Soccer', isMember: true },
+    ];
+
+    const tree = render();
+
+    const label = circleRow(tree).props.accessibilityLabel;
+
+    // Visually: "VCs" + "+2". The reader still hears all three.
+    expect(hasText(tree, 'VCs')).toBe(true);
+    expect(hasText(tree, '+2')).toBe(true);
+    expect(label).toBe('Circle: Inner. Shared into VCs, Book club, Soccer. Tap to change.');
+  });
+
+  it('should ignore a shared circle this device has never joined', () => {
+    mockSharedCircleLinks = [
+      { sharedCircleId: 'sc-c', name: 'Cabin crew', isMember: true, onThisDevice: false },
+    ];
+
+    const tree = render();
+
+    const label = circleRow(tree).props.accessibilityLabel;
+
+    // No contribution can exist in a circle we never joined, so the row says nothing about it
+    // rather than claiming a membership the device can't back up.
+    expect(label).toBe('Circle: Inner. Tap to change.');
+    expect(hasText(tree, 'Cabin crew')).toBe(false);
+  });
+
+  it('should fall back to "Shared" for a pool with no usable name', () => {
+    mockSharedCircleLinks = [{ sharedCircleId: 'sc-d', name: '   ', isMember: true }];
+
+    const tree = render();
+
+    const label = circleRow(tree).props.accessibilityLabel;
+
+    expect(label).toBe('Circle: Inner. Shared into Shared. Tap to change.');
+    expect(hasText(tree, 'Shared')).toBe(true);
+  });
+
+  it('should still open the picker when the row is tapped', () => {
+    mockSharedCircleLinks = [
+      { sharedCircleId: 'sc-a', name: 'VCs', isMember: true, localCircleKey: 'circle_vcs' },
+    ];
+
+    const tree = render();
+
+    act(() => {
+      circleRow(tree).props.onPress();
+    });
+
+    expect(tree.root.findByType(CirclePicker).props.visible).toBe(true);
   });
 });
 

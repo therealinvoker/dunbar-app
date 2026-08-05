@@ -117,6 +117,63 @@ export function touchpointToggleLabel(hidden: number, expanded: boolean): string
 }
 
 /**
+ * How many shared circles the Circle row NAMES before collapsing the rest into a "+N" pill. The
+ * row is a single line shared with the label and the personal-circle pill (and only ~440px wide in
+ * the desktop drawer), so naming one and counting the rest keeps it readable while still saying
+ * that more exist. The picker — one tap away — is where the full list lives.
+ */
+export const SHARED_PILL_LIMIT = 1;
+
+/** One shared-circle chip on the Circle row. */
+export type SharedCirclePill = {
+  /** the shared circle id (React key) */
+  id: string;
+  /** what the chip reads */
+  label: string;
+  /** the mapped LOCAL circle key, when there is one, so the chip can wear its ring color */
+  circleKey?: string;
+};
+
+/**
+ * PURE: the shared-circle chips the Circle row should render for a person, plus how many are
+ * collapsed behind the "+N" overflow and the full name list for the accessibility label.
+ *
+ * Only LIVE pooled memberships count. A link the person isn't contributed to is not a fact about
+ * them, and a circle flagged `onThisDevice: false` was never joined here — it can hold no
+ * contribution at all, so it can never be a membership (the hook already forces `isMember: false`
+ * for those; this guards it explicitly so the row can't render a chip for a circle whose only
+ * "name" is a local label standing in for one we don't have). A blank/whitespace name falls back
+ * to "Shared" so a nameless registry row degrades to the old generic badge rather than an empty
+ * chip or "undefined".
+ */
+export function sharedCirclePills(
+  links: readonly PersonSharedCircleLink[],
+  limit: number = SHARED_PILL_LIMIT,
+): { pills: SharedCirclePill[]; overflow: number; names: string[] } {
+  const live = links.filter((link) => link.isMember && link.onThisDevice !== false);
+  const named = live.map((link) => ({
+    id: link.sharedCircleId,
+    label: link.name.trim() || 'Shared',
+    circleKey: link.localCircleKey,
+  }));
+  return {
+    pills: named.slice(0, Math.max(0, limit)),
+    overflow: Math.max(0, named.length - Math.max(0, limit)),
+    names: named.map((pill) => pill.label),
+  };
+}
+
+/**
+ * PURE: the Circle row's accessibility label. Names the personal circle first (the row's primary
+ * value), then EVERY shared pool the friend is contributed to — including the ones the visible
+ * row collapses behind "+N", so a screen reader is never told less than the eye can see.
+ */
+export function circleRowLabel(circleLabel: string, sharedNames: readonly string[]): string {
+  if (sharedNames.length === 0) return `Circle: ${circleLabel}. Tap to change.`;
+  return `Circle: ${circleLabel}. Shared into ${sharedNames.join(', ')}. Tap to change.`;
+}
+
+/**
  * PURE: the case-insensitive identity key for an email address — the normalized
  * form when parseable, else a trimmed/lowercased fallback. Used to dedupe and
  * reconcile the optimistic extra-email list against the store (parallels the
@@ -244,9 +301,13 @@ export default function PersonDetail() {
   // route `id` (always defined) so the hook count stays stable across the
   // loading→loaded transition (above the early `if (!person)` return).
   const { links: sharedCircleLinks, toggle: toggleSharedCircle } = usePersonSharedCircles(id);
-  // How many shared circles this friend is currently pooled into — drives the "Shared" badge on
-  // the Circle row so shared membership is visible without opening the picker.
-  const sharedMemberCount = sharedCircleLinks.filter((link) => link.isMember).length;
+  // The shared pools this friend is contributed to, NAMED on the Circle row so shared membership
+  // is legible without opening the picker (see `sharedCirclePills`).
+  const {
+    pills: sharedPills,
+    overflow: sharedOverflow,
+    names: sharedNames,
+  } = useMemo(() => sharedCirclePills(sharedCircleLinks), [sharedCircleLinks]);
 
   const [pickerVisible, setPickerVisible] = useState(false);
   const [confirmHide, setConfirmHide] = useState(false);
@@ -837,23 +898,29 @@ export default function PersonDetail() {
             opens the one place ALL circle membership is managed, personal and shared. It wiggles
             once on first runs to hint it's tappable, and reflects the optimistic pick instantly
             (selectedMeta) while a change is in flight. The value keeps the ring-coloured Pill —
-            the app's established way of naming a circle — and gains a "Shared" badge whenever
-            this friend is pooled into at least one shared circle. */}
+            the app's established way of naming a circle — preceded by a NAMED, outlined pill per
+            shared pool this friend is contributed to ("VCs" rather than a generic "Shared"), so
+            the row says which pool, not merely that one exists. Outlined vs filled keeps the two
+            kinds apart at a glance even when a shared pool wears its own circle's colour. */}
         <Animated.View style={circleWiggle}>
           <Pressable
             style={styles.contactRow}
             onPress={() => setPickerVisible(true)}
             accessibilityRole="button"
-            accessibilityLabel={
-              sharedMemberCount > 0
-                ? `Circle: ${selectedMeta.label}. Shared with ${sharedMemberCount} shared ${
-                    sharedMemberCount === 1 ? 'circle' : 'circles'
-                  }. Tap to change.`
-                : `Circle: ${selectedMeta.label}. Tap to change.`
-            }>
+            accessibilityLabel={circleRowLabel(selectedMeta.label, sharedNames)}>
             <Muted style={styles.contactLabel}>Circle</Muted>
             <View style={styles.circleValueWrap}>
-              {sharedMemberCount > 0 ? <Pill label="Shared" tone="calm" /> : null}
+              {sharedPills.map((pill) => (
+                <Pill
+                  key={pill.id}
+                  label={pill.label}
+                  outline
+                  color={pill.circleKey ? circleColors[pill.circleKey]?.color : undefined}
+                  tone="calm"
+                />
+              ))}
+              {/* The rest are counted, not named — the picker lists them all. */}
+              {sharedOverflow > 0 ? <Pill label={`+${sharedOverflow}`} outline tone="calm" /> : null}
               <Pill
                 label={selectedMeta.label}
                 color={circleColors[selectedCircle]?.color ?? circle.color}

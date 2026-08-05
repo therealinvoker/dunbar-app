@@ -118,9 +118,41 @@ describe('usePersonSharedCircles', () => {
 
     expect(ready).toBe(true);
     expect(links).toEqual([
-      { sharedCircleId: 'sc-a', name: 'Family', isMember: true, onThisDevice: true },
-      { sharedCircleId: 'sc-b', name: 'Work', isMember: false, onThisDevice: true },
+      {
+        sharedCircleId: 'sc-a',
+        name: 'Family',
+        isMember: true,
+        localCircleKey: 'inner',
+        onThisDevice: true,
+      },
+      {
+        sharedCircleId: 'sc-b',
+        name: 'Work',
+        isMember: false,
+        localCircleKey: 'close',
+        onThisDevice: true,
+      },
     ]);
+  });
+
+  // The local circle behind a shared one is what lets the person-detail picker fold the circle's two
+  // identities into ONE row instead of listing it under both Personal and Shared.
+  it('should report the local circle a shared circle is mapped from', async () => {
+    const handle = await renderPersonSharedCircles('p1');
+
+    const { links } = handle.current;
+
+    expect(links.find((l) => l.sharedCircleId === 'sc-a')?.localCircleKey).toBe('inner');
+  });
+
+  it('should leave the local circle unset for a shared circle nothing maps to', async () => {
+    mockListMappings.mockResolvedValue([]);
+
+    const handle = await renderPersonSharedCircles('p1');
+
+    const { links } = handle.current;
+
+    expect(links.find((l) => l.sharedCircleId === 'sc-a')?.localCircleKey).toBeUndefined();
   });
 
   it('should surface a shared-but-unjoined circle as a read-only link named for its local circle', async () => {
@@ -139,6 +171,7 @@ describe('usePersonSharedCircles', () => {
       sharedCircleId: 'sc-z',
       name: 'Cabin crew',
       isMember: false,
+      localCircleKey: 'cabin',
       onThisDevice: false,
     });
   });
