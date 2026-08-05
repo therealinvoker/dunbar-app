@@ -54,6 +54,8 @@ const BOOKKEEPING_TABLES = new Set(['paired_desktop', 'import_events']);
  *
  * NOTE this only governs the change-detection GATE. These rows still ride the sync snapshot exactly as
  * before; `mergeSettings` resolves them local-wins, so a device never adopts a peer's cursor.
+ *
+ * See {@link DEVICE_LOCAL_SETTING_PREFIXES} for the same bar applied to keys that embed a runtime id.
  */
 const DEVICE_LOCAL_SETTING_KEYS = new Set([
   // Count of cold starts on THIS device, gating the first-run hint window.
@@ -71,9 +73,29 @@ const DEVICE_LOCAL_SETTING_KEYS = new Set([
   'last_nudge_variant',
 ]);
 
+/**
+ * The same admission bar as {@link DEVICE_LOCAL_SETTING_KEYS}, for key FAMILIES whose exact key isn't
+ * knowable ahead of time because it embeds a runtime id.
+ *
+ * Kept as an explicit prefix list rather than a loose pattern so it stays as auditable as the exact-match
+ * set: a prefix admits only keys that a single module builds by concatenating its own constant with an id
+ * it owns.
+ */
+const DEVICE_LOCAL_SETTING_PREFIXES = [
+  // `shared_circle_last_pull:<sharedCircleId>` — the per-circle throttle cursor for THIS device's relay
+  // poll (`SHARED_CIRCLE_LAST_PULL_PREFIX` in `lib/shared-circles/sync.ts`). It is written with a FRESH
+  // `Date.now()` every time the 3-minute window opens, so unlike a re-asserted flag the identical-value
+  // guard in `setSetting` can never absorb it: any foreground more than 3 minutes after the previous one
+  // dirtied the gate from inside the maintenance block that races the call-home, and the pass that
+  // followed re-pulled the whole ~17.7MB snapshot instead of probing. Per-device by construction — a
+  // peer's poll timestamp would wrongly suppress this device's own poll.
+  'shared_circle_last_pull:',
+];
+
 /** Whether a `settings` write to `key` is per-device bookkeeping — see {@link DEVICE_LOCAL_SETTING_KEYS}. */
 export function isDeviceLocalSettingKey(key: string): boolean {
-  return DEVICE_LOCAL_SETTING_KEYS.has(key);
+  if (DEVICE_LOCAL_SETTING_KEYS.has(key)) return true;
+  return DEVICE_LOCAL_SETTING_PREFIXES.some((prefix) => key.startsWith(prefix));
 }
 
 /**

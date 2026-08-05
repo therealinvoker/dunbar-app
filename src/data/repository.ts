@@ -4637,12 +4637,32 @@ export async function bulkAddPeople(
     // Yield between chunks so the UI can paint the progress it was just given.
     await new Promise((res) => setTimeout(res, 0));
   }
-  // Backfill the contact flag for rows imported before this column existed, so
-  // a re-import scores long-standing contacts correctly.
+  // Backfill the contact flag for rows imported before this column existed, so a re-import scores
+  // long-standing contacts correctly.
+  //
+  // The `in_contacts <> 1` predicate is load-bearing, not an optimization. Without it this is a blanket
+  // rewrite of EVERY `source='contacts'` row on every import — on a converged book that is thousands of
+  // writes that change nothing (measured: 3,409 rows rewritten with 0 actually needing the flag). SQLite's
+  // update hook fires per row regardless of whether the value changed, and that hook is what advances the
+  // USER-DATA counter the paired call-home reads to decide whether it may offer its cheap
+  // `/sync-digest.json` probe. So the redundant sweep silently withheld the probe and forced a full ~17.7MB
+  // snapshot pull on the next pass — note that the `bumpVersion()` below is already carefully guarded on
+  // `added || refreshed`, but guarding the REACTIVE store does nothing for the native change hook, which
+  // only sees rows touched. `importContacts` runs on every foreground while any contact photo is still an
+  // ephemeral cache path (see `backfillEphemeralContactPhotos`), so on such a device this was per-foreground
+  // churn, and once-a-day churn everywhere else via `autoSyncContacts`.
+  //
+  // `IS NULL` is kept alongside it because the column was added by migration: `<> 1` alone evaluates to NULL
+  // (not true) for a legacy NULL and would skip exactly the rows this backfill exists to repair.
   database
     .update(schema.people)
     .set({ inContacts: 1 })
-    .where(eq(schema.people.source, 'contacts'))
+    .where(
+      and(
+        eq(schema.people.source, 'contacts'),
+        or(isNull(schema.people.inContacts), ne(schema.people.inContacts, 1)),
+      ),
+    )
     .run();
   // Only bump when something subscribers care about changed — a no-op re-import
   // (no new people, no photo/note diffs) must not force a full list re-render.

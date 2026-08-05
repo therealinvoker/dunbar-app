@@ -237,6 +237,31 @@ describe('store — per-device settings keys', () => {
     expect(deviceLocal).toHaveLength(7);
     expect(stillCounted).toEqual([]);
   });
+
+  it('should classify the shared-circle poll cursor family by prefix', () => {
+    // `shared_circle_last_pull:<sharedCircleId>` embeds a runtime id, so it can't be pinned by exact match.
+    // It is written with a FRESH `Date.now()` whenever its 3-minute throttle window opens — the one shape
+    // the identical-value guard in `setSetting` can never absorb — which made it a per-foreground gate
+    // dirtier from inside the maintenance block that races the call-home.
+    const pollCursors = [
+      'shared_circle_last_pull:JwHEBsfRn1q7wx02PGUfCbKG',
+      'shared_circle_last_pull:STyZlRoMnLv1CVrBup8cH9K5',
+    ].filter(isDeviceLocalSettingKey);
+    // Sibling shared-circle keys are NOT admitted: they name the pooled circle itself (its relay id, its
+    // tombstone, its join stamp), which the peer legitimately reads, and each is written once by a user
+    // action rather than by a timer.
+    const stillCounted = [
+      'shared_circle_for:circle_1785263029695_0dgbp',
+      'shared_circle_for_at:circle_1785263029695_0dgbp',
+      'shared_circle_for_tomb:circle_1785877259756_fk2ts',
+      'shared_circle_deleted:STyZlRoMnLv1CVrBup8cH9K5',
+      'shared_circle_relay_registered:JwHEBsfRn1q7wx02PGUfCbKG',
+      'shared_circle_identity',
+    ].filter(isDeviceLocalSettingKey);
+
+    expect(pollCursors).toHaveLength(2);
+    expect(stillCounted).toEqual([]);
+  });
 });
 
 // The paired call-home pairs a re-hydrated digest against "the counter at launch". It used to SNAPSHOT
