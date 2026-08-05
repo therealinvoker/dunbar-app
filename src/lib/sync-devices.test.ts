@@ -1,3 +1,9 @@
+import type { CircleKey } from '@/constants/theme';
+import * as schema from '@/data/schema';
+import type { PersonRow, SuppressedIdentityRow } from '@/data/schema';
+
+import { type DbSnapshot, mergeDatabases } from './db-merge';
+import { planUpsert } from './snapshot-upsert';
 import {
   orphanCirclePersonIds,
   parseSnapshotPayload,
@@ -263,5 +269,165 @@ describe('orphanCirclePersonIds', () => {
     const orphans = orphanCirclePersonIds(people, circles);
 
     expect(orphans).toEqual(['ghost']); // a missing circle row is a genuine orphan even if locked/stamped
+  });
+});
+
+/**
+ * WIRE-LEVEL guard for the restore-beats-tombstone rule (`resolveHiddenState` + the tombstone sweep in
+ * `db-merge.ts`).
+ *
+ * `db-merge.test.ts` already proves the RULE against hand-built snapshots, but every one of those
+ * fixtures is a plain in-memory object: nothing there exercises the hops the rule actually depends on
+ * in production — serialize (`toSnapshotPayload` → `JSON.stringify`, what the desktop's
+ * `readSnapshotJson()` mirrors), parse (`parseSnapshotPayload`), merge, then WRITE
+ * (`applyMergedSnapshot`'s prepared upsert). `restored_at` is the single value keeping a deliberately
+ * restored person visible against a suppression list that is grow-only ACROSS devices — it can never be
+ * deleted, only outranked — so if the stamp were dropped at any hop the peer would see only the
+ * tombstone and hide someone the user brought back, permanently and unresolvably. These tests pin every
+ * hop end to end so a change to the envelope, the parser, or the upsert generator fails here instead of
+ * silently burying a friend.
+ */
+describe('restore-vs-tombstone across the sync wire', () => {
+  const NOW = 1_700_000_000_000;
+  const DAY = 24 * 60 * 60 * 1000;
+
+  const person = (over: Partial<PersonRow> = {}): PersonRow =>
+    ({
+      id: 'p1',
+      name: 'Test Person',
+      initials: 'TP',
+      circle: 'friends' as CircleKey,
+      cadence: 'Weekly',
+      channelLabel: '',
+      email: 'restored@example.com',
+      phone: null,
+      photoUri: null,
+      photoThumb: null,
+      emailCount: 0,
+      messageCount: 0,
+      inContacts: 0,
+      score: 0,
+      circleLocked: 0,
+      circleUpdatedAt: null,
+      // Deliberately NOT `NOW`, so the restore stamp is the only field carrying that value and the
+      // upsert-binding assertion below can count it unambiguously.
+      lastContactAt: NOW - DAY,
+      contactAnchorReal: 0,
+      anchorPhaseZero: 0,
+      note: null,
+      noteTone: null,
+      preferredTextChannel: null,
+      contactNote: null,
+      mailingAddress: null,
+      linkedinUrl: null,
+      birthdayMonth: null,
+      birthdayDay: null,
+      birthdayYear: null,
+      snoozedUntil: null,
+      repsTexts: 0,
+      repsCalls: 0,
+      repsInPerson: 0,
+      source: 'contacts',
+      hidden: 0,
+      hiddenAt: null,
+      restoredAt: null,
+      createdAt: NOW - 30 * DAY,
+      enteredNewAt: null,
+      infoUpdatedAt: null,
+      addedLat: null,
+      addedLng: null,
+      demotedLastContactAt: null,
+      demotedAnchorPhaseZero: null,
+      manualEditedAt: null,
+      ...over,
+    }) as PersonRow;
+
+  const tombstone = (createdAt: number): SuppressedIdentityRow =>
+    ({ key: 'email:restored@example.com', kind: 'email', createdAt }) as SuppressedIdentityRow;
+
+  const snapshot = (over: Partial<DbSnapshot> = {}): DbSnapshot =>
+    ({ ...emptySnapshot, ...over }) as DbSnapshot;
+
+  /** Exactly what a peer does: serialize the snapshot to the `/sync-snapshot.json` body and read it back. */
+  const overTheWire = (snap: DbSnapshot): DbSnapshot =>
+    parseSnapshotPayload(JSON.stringify(toSnapshotPayload(snap)));
+
+  it('should keep a person whose restore is NEWER than the tombstone visible after a wire round-trip', () => {
+    // The peer holds the deletion (stale hidden row + the tombstone it can never drop); this device
+    // holds the restore. The restore is the later intent, so the union must keep them visible.
+    const local = snapshot({
+      people: [person({ hidden: 0, hiddenAt: null, restoredAt: NOW })],
+    });
+    const remote = snapshot({
+      people: [person({ hidden: 1, hiddenAt: NOW - 10 * DAY, restoredAt: null })],
+      suppressed: [tombstone(NOW - 10 * DAY)],
+    });
+
+    const merged = mergeDatabases(overTheWire(local), overTheWire(remote)).merged.people[0];
+
+    expect(merged.hidden).toBe(0);
+    // The stamp itself must survive too — a merged row that lost it would be re-hidden by the very
+    // next sync, since the tombstone is still in the (grow-only) union.
+    expect(merged.restoredAt).toBe(NOW);
+  });
+
+  it('should still carry the restore stamp when the merged row is written back by the apply upsert', () => {
+    // `applyMergedSnapshot` upserts through `snapshot-upsert`, whose DO UPDATE SET lists ONLY the
+    // columns present on the row. A merged row missing `restoredAt` would leave this device's stale
+    // value in place, so the stamp must reach the SET clause with the merged value bound.
+    const local = snapshot({ people: [person({ hidden: 0, hiddenAt: null, restoredAt: NOW })] });
+    const remote = snapshot({
+      people: [person({ hidden: 1, hiddenAt: NOW - 10 * DAY })],
+      suppressed: [tombstone(NOW - 10 * DAY)],
+    });
+    const merged = mergeDatabases(overTheWire(local), overTheWire(remote)).merged.people[0];
+
+    const plan = planUpsert(schema.people, 'id', merged as unknown as Record<string, unknown>);
+    const restoredAtParams = plan.params.filter((p) => p === NOW);
+
+    expect(plan.sql).toContain('"restored_at" = ?');
+    // Bound twice: once in VALUES (insert) and once in DO UPDATE SET (conflict) — never a default.
+    expect(restoredAtParams).toHaveLength(2);
+  });
+
+  it('should converge on a second wire round-trip (re-serving the union cannot re-hide them)', () => {
+    // Both devices end up serving the union. Feeding it back through the envelope must reach the same
+    // answer, or the pair would oscillate between visible and hidden on every call-home.
+    const local = snapshot({ people: [person({ hidden: 0, hiddenAt: null, restoredAt: NOW })] });
+    const remote = snapshot({
+      people: [person({ hidden: 1, hiddenAt: NOW - 10 * DAY })],
+      suppressed: [tombstone(NOW - 10 * DAY)],
+    });
+    const union = mergeDatabases(overTheWire(local), overTheWire(remote)).merged;
+
+    const reMerged = mergeDatabases(overTheWire(union), overTheWire(union)).merged.people[0];
+
+    expect(reMerged.hidden).toBe(0);
+    expect(reMerged.restoredAt).toBe(NOW);
+  });
+
+  it('should still hide a person whose tombstone is NEWER than the restore (control)', () => {
+    // The deletion is the later intent. The wire hops must not soften a genuine delete.
+    const local = snapshot({
+      people: [person({ hidden: 0, hiddenAt: null, restoredAt: NOW - 10 * DAY })],
+    });
+    const remote = snapshot({ suppressed: [tombstone(NOW)] });
+
+    const merged = mergeDatabases(overTheWire(local), overTheWire(remote)).merged.people[0];
+
+    expect(merged.hidden).toBe(1);
+  });
+
+  it('should still hide a person with NO restore stamp on the wire at all (control)', () => {
+    // The fail-safe branch, and the only one a peer predating `restored_at` can reach: an absent field
+    // must read as "no restore on record" and leave the tombstone in charge.
+    const legacy = person({ hidden: 0, hiddenAt: null });
+    delete (legacy as Partial<PersonRow>).restoredAt;
+    const local = snapshot({ people: [legacy] });
+    const remote = snapshot({ suppressed: [tombstone(NOW - 10 * DAY)] });
+
+    const merged = mergeDatabases(overTheWire(local), overTheWire(remote)).merged.people[0];
+
+    expect(merged.hidden).toBe(1);
   });
 });
