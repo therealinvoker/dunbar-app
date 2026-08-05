@@ -1,7 +1,9 @@
 import type { Person } from '@/data/types';
 
 import {
+  buildPeopleByIdentity,
   buildPersonHaystack,
+  handleIdentityKey,
   personMatchesAllTerms,
   personMatchesQuery,
 } from './person-search';
@@ -165,5 +167,67 @@ describe('buildPersonHaystack', () => {
     const haystack = buildPersonHaystack(person);
 
     expect(haystack).toBe('ada lovelace');
+  });
+});
+
+describe('handleIdentityKey', () => {
+  it('should key a phone handle on its last 10 digits (country-code robust)', () => {
+    const withCountryCode = handleIdentityKey('+1 (604) 257-7173');
+    const plain = handleIdentityKey('604-257-7173');
+
+    expect(withCountryCode).toBe('phone:6042577173');
+    expect(plain).toBe('phone:6042577173');
+  });
+
+  it('should key an email handle on its lowercased address', () => {
+    const key = handleIdentityKey('  Warwick.Holland@RBC.com ');
+
+    expect(key).toBe('email:warwick.holland@rbc.com');
+  });
+
+  it('should return null for a blank or unusable handle', () => {
+    const blank = handleIdentityKey('   ');
+    const missing = handleIdentityKey(undefined);
+    const tooShort = handleIdentityKey('123');
+
+    expect(blank).toBe(null);
+    expect(missing).toBe(null);
+    expect(tooShort).toBe(null);
+  });
+});
+
+describe('buildPeopleByIdentity', () => {
+  it('should index people by their primary phone and email so a handle resolves the owner', () => {
+    const warwick = makePerson({
+      id: 'contact_x',
+      name: 'Warwick Holland',
+      phone: '+1 604 257 7173',
+      email: 'warwick.holland@rbc.com',
+    });
+    const byIdentity = buildPeopleByIdentity([warwick]);
+
+    const byPhone = byIdentity.get(handleIdentityKey('+16042577173') ?? '');
+    const byEmail = byIdentity.get(handleIdentityKey('warwick.holland@rbc.com') ?? '');
+
+    expect(byPhone).toBe(warwick);
+    expect(byEmail).toBe(warwick);
+  });
+
+  it('should let the first person win a shared identity key (stable with list order)', () => {
+    const first = makePerson({ id: 'a', name: 'Ada', phone: '604-257-7173' });
+    const second = makePerson({ id: 'b', name: 'Grace', phone: '+1-604-257-7173' });
+
+    const byIdentity = buildPeopleByIdentity([first, second]);
+    const resolved = byIdentity.get('phone:6042577173');
+
+    expect(resolved).toBe(first);
+  });
+
+  it('should skip people with no usable phone or email', () => {
+    const nameOnly = makePerson({ id: 'n', name: 'No Contact', phone: undefined, email: undefined });
+
+    const byIdentity = buildPeopleByIdentity([nameOnly]);
+
+    expect(byIdentity.size).toBe(0);
   });
 });

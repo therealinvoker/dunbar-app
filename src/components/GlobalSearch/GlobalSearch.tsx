@@ -26,7 +26,7 @@ import { useDisplayName } from '@/hooks/use-name-order';
 import { showSuccessToast } from '@/hooks/use-success-toast';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { type MessageHit, splitSnippetTerms, tokenizeQuery } from '@/lib/messages-bridge';
-import { personMatchesQuery } from '@/utils/person-search';
+import { buildPeopleByIdentity, handleIdentityKey, personMatchesQuery } from '@/utils/person-search';
 
 /** Most people to list in the web dropdown at once — a scannable slice, not the whole book. */
 const MAX_RESULTS = 8;
@@ -136,6 +136,13 @@ function WebGlobalSearch({ styles, top }: { styles: Styles; top: number }) {
     for (const p of people) if (p?.id && !map.has(p.id)) map.set(p.id, p);
     return map;
   }, [people]);
+
+  // Secondary index by strong identity (primary phone/email) so a MESSAGE hit
+  // whose attributed `personId` names a DIFFERENT row than the contact that
+  // carries the avatar — a message-import `imp_<phone>` row vs the Contacts
+  // `contact_…` row, or a not-yet-merged duplicate — still resolves to the known
+  // person (and shows their photo) via the handle the message came from.
+  const peopleByHandle = useMemo(() => buildPeopleByIdentity(people), [people]);
 
   const friendResults = useMemo(() => {
     if (!q) return [];
@@ -342,7 +349,15 @@ function WebGlobalSearch({ styles, top }: { styles: Styles; top: number }) {
             <View accessibilityRole="menu" accessibilityLabel={MESSAGES_GROUP_LABEL}>
               <Muted style={styles.groupCaption}>{MESSAGES_GROUP_LABEL}</Muted>
               {messages.hits.map((hit) => {
-                const person = peopleById.get(hit.personId);
+                // Resolve the hit to a known person by id first, then fall back to
+                // the handle the message came from — so the row renders the SAME
+                // shared Avatar (photo when the person has one, monogram otherwise)
+                // as the Friends rows, even when the hit was attributed to a
+                // different person row than the one holding the avatar. A hit that
+                // resolves to nobody keeps the initials monogram from its name.
+                const person =
+                  peopleById.get(hit.personId) ??
+                  peopleByHandle.get(handleIdentityKey(hit.handle) ?? '');
                 const segments = splitSnippetTerms(hit.snippet, terms);
                 const groupLabel = hit.isGroup
                   ? `Group · ${hit.chatName ?? 'Group chat'}`
@@ -355,7 +370,7 @@ function WebGlobalSearch({ styles, top }: { styles: Styles; top: number }) {
                     accessibilityLabel={`Open ${hit.personName} — message match`}
                     style={styles.resultRow}>
                     <Avatar
-                      id={hit.personId}
+                      id={person?.id ?? hit.personId}
                       initials={person?.initials ?? initialsFrom(hit.personName)}
                       photoUri={person?.photoUri}
                       size={34}

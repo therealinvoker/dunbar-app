@@ -1,4 +1,5 @@
 import type { Person } from '@/data/types';
+import { normalizeEmail, phoneKey } from '@/lib/format';
 
 /**
  * Extra, caller-supplied strings folded into a person's search haystack — data
@@ -77,4 +78,55 @@ export function personMatchesAllTerms(
   if (terms.length === 0) return false;
   const haystack = buildPersonHaystack(person, extras);
   return terms.every((term) => haystack.includes(term.trim().toLowerCase()));
+}
+
+/**
+ * Namespaced STRONG-IDENTITY key for a raw handle (a phone number or an email
+ * address), mirroring the keys the repository dedupes people on:
+ * `phone:<last-10-digits>` (robust to country codes, via {@link phoneKey}) and
+ * `email:<lowercased>` (via {@link normalizeEmail}). Returns `null` when the
+ * handle isn't a usable phone/email, so it can never false-match a person.
+ *
+ * Used to resolve a MESSAGE-search hit back to a known {@link Person} by the
+ * handle the message came from: the hit's attributed `personId` can name a
+ * DIFFERENT row than the contact that actually carries the avatar (a
+ * message-import `imp_<phone>` row vs the Contacts `contact_…` row, or a
+ * not-yet-merged duplicate), so an id-only lookup misses the photo.
+ */
+export function handleIdentityKey(handle: string | null | undefined): string | null {
+  const raw = typeof handle === 'string' ? handle.trim() : '';
+  if (!raw) return null;
+  if (raw.includes('@')) {
+    const email = normalizeEmail(raw);
+    return email ? `email:${email}` : null;
+  }
+  const phone = phoneKey(raw);
+  return phone ? `phone:${phone}` : null;
+}
+
+/**
+ * Index `people` by their strong identities (primary phone + email) so a caller
+ * can resolve a raw handle to the owning {@link Person} via
+ * {@link handleIdentityKey}. First writer wins on a shared key (stable with list
+ * order), matching the repository's contact index. Only fields that exist on
+ * `Person` are used (the primary phone/email), so a hit on a person's SECONDARY
+ * contact point won't resolve here — that person still resolves by id, the
+ * primary path.
+ */
+export function buildPeopleByIdentity(people: readonly Person[]): Map<string, Person> {
+  const byIdentity = new Map<string, Person>();
+  for (const person of people) {
+    if (!person) continue;
+    const phone = phoneKey(person.phone ?? '');
+    if (phone) {
+      const key = `phone:${phone}`;
+      if (!byIdentity.has(key)) byIdentity.set(key, person);
+    }
+    const email = normalizeEmail(person.email);
+    if (email) {
+      const key = `email:${email}`;
+      if (!byIdentity.has(key)) byIdentity.set(key, person);
+    }
+  }
+  return byIdentity;
 }

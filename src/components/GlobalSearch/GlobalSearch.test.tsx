@@ -214,6 +214,63 @@ describe('GlobalSearch (web)', () => {
     expect(emphasized.length).toBeGreaterThan(0);
   });
 
+  it('should render the matched person\u2019s photo in a message result row (shared avatar)', () => {
+    // The person is known and has a photo, so the message row shows the SAME
+    // avatar the Friends rows use — a photo, not the initials monogram.
+    mockPeopleList.push(person({ id: 'a', name: 'Ada Lovelace', photoUri: 'data:image/png;base64,PHOTOA' }));
+    mockMessageState.hits = [makeHit({ personId: 'a', personName: 'Ada Lovelace' })];
+    const tree = render();
+
+    act(() => searchInput(tree).props.onChangeText('coffee'));
+
+    const photos = tree.root.findAll((n) => n.props?.source?.uri === 'data:image/png;base64,PHOTOA');
+
+    expect(photos.length).toBeGreaterThan(0);
+  });
+
+  it('should resolve the person by the message handle when the hit\u2019s personId does not match', () => {
+    // Real data: a message hit can be attributed to a DIFFERENT person row than
+    // the contact that carries the avatar (e.g. an imported `imp_<phone>` row vs
+    // the Contacts row, or a not-yet-merged duplicate). The handle still resolves
+    // the known person so the photo shows.
+    mockPeopleList.push(
+      person({
+        id: 'contact_x',
+        name: 'Warwick Holland',
+        phone: '+16042577173',
+        email: 'warwick.holland@rbc.com',
+        photoUri: 'data:image/png;base64,PHOTOW',
+      }),
+    );
+    mockMessageState.hits = [
+      makeHit({ personId: 'imp_999', personName: 'Warwick Holland', handle: 'warwick.holland@rbc.com' }),
+    ];
+    const tree = render();
+
+    act(() => searchInput(tree).props.onChangeText('coffee'));
+
+    const photos = tree.root.findAll((n) => n.props?.source?.uri === 'data:image/png;base64,PHOTOW');
+
+    expect(photos.length).toBeGreaterThan(0);
+  });
+
+  it('should fall back to the initials monogram when a message hit resolves to no known person', () => {
+    // An unresolvable hit (a raw handle with no contact) keeps rendering sensibly:
+    // the initials monogram from the hit's name, and no photo.
+    mockMessageState.hits = [
+      makeHit({ personId: 'nobody', personName: 'Zed Zephyr', handle: '+1-000-000-0000' }),
+    ];
+    const tree = render();
+
+    act(() => searchInput(tree).props.onChangeText('coffee'));
+
+    const monogram = tree.root.findAll((n) => n.props?.children === 'ZZ');
+    const anyPhoto = tree.root.findAll((n) => typeof n.props?.source?.uri === 'string');
+
+    expect(monogram.length).toBeGreaterThan(0);
+    expect(anyPhoto.length).toBe(0);
+  });
+
   it('should deep-link to the clicked THREAD when a message hit is selected', () => {
     mockMessageState.hits = [
       makeHit({ personId: 'z', personName: 'Zoe Zed', chatId: 12, messageRowId: 99, macSeconds: 555 }),
