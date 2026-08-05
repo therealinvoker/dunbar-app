@@ -1096,6 +1096,78 @@ describe('mergeDatabases — circle last-write-wins (newer manual move wins, sil
   });
 });
 
+describe('mergeDatabases — circle case-3 neither-locked convergence (symmetric inner-wins)', () => {
+  // The latent non-convergent hole: `circleUpdatedAt` equal/NULL on both sides AND neither side pinned
+  // (legacy rows never moved since stamping shipped; auto-sorted rows, which never stamp/lock). The old
+  // tail kept "local", so each device kept its own answer and the pair NEVER converged. The fix is a
+  // deterministic, symmetric tiebreak (inner / lower CIRCLE_MERGE_RANK wins), left UNPINNED.
+  const neitherLocked = (localCircle: CircleKey, remoteCircle: CircleKey) => ({
+    local: snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', circle: localCircle, circleLocked: 0, circleUpdatedAt: null })],
+    }),
+    remote: snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', circle: remoteCircle, circleLocked: 0, circleUpdatedAt: null })],
+    }),
+  });
+
+  it('should converge: swapping local/remote yields the IDENTICAL circle, lock, and stamp', () => {
+    // Local is the OUTER circle here, so the old "keep local" would have picked `network` on this device
+    // and `close` on the peer — a pair that never converged. Inner-wins picks `close` on BOTH.
+    const { local, remote } = neitherLocked('network', 'close');
+
+    const onDeviceA = mergeDatabases(local, remote).merged.people[0];
+    const onDeviceB = mergeDatabases(remote, local).merged.people[0]; // sides swapped
+
+    expect(onDeviceA.circle).toBe(onDeviceB.circle);
+    expect(onDeviceA.circleLocked).toBe(onDeviceB.circleLocked);
+    expect(onDeviceA.circleUpdatedAt).toBe(onDeviceB.circleUpdatedAt);
+  });
+
+  it('should pick the INNER (lower CIRCLE_MERGE_RANK) circle regardless of which side holds it', () => {
+    const { local: outerLocal, remote: innerRemote } = neitherLocked('network', 'close');
+    const { local: innerLocal, remote: outerRemote } = neitherLocked('close', 'network');
+
+    const remoteInnerWins = mergeDatabases(outerLocal, innerRemote).merged.people[0];
+    const localInnerWins = mergeDatabases(innerLocal, outerRemote).merged.people[0];
+
+    expect(remoteInnerWins.circle).toBe('close');
+    expect(localInnerWins.circle).toBe('close');
+  });
+
+  it('should leave the auto-resolved row UNPINNED (circleLocked 0) with a NULL stamp carried', () => {
+    const { local, remote } = neitherLocked('network', 'close');
+
+    const survivor = mergeDatabases(local, remote).merged.people[0];
+
+    expect(survivor.circle).toBe('close');
+    expect(survivor.circleLocked).toBe(0);
+    expect(survivor.circleUpdatedAt).toBeNull();
+  });
+
+  it('should stay idempotent: re-merging the auto-resolved union does not flip the circle', () => {
+    const { local, remote } = neitherLocked('network', 'close');
+
+    const union = mergeDatabases(local, remote).merged;
+    const resynced = mergeDatabases(union, remote).merged.people[0];
+    const resyncedSwapped = mergeDatabases(remote, union).merged.people[0];
+
+    expect(resynced.circle).toBe('close');
+    expect(resynced.circleLocked).toBe(0);
+    expect(resyncedSwapped.circle).toBe('close');
+  });
+
+  it('should still SURFACE the disagreement as a conflict (visibility preserved, just auto-resolved)', () => {
+    const { local, remote } = neitherLocked('network', 'close');
+
+    const result = mergeDatabases(local, remote);
+    const [conflict] = result.conflicts;
+
+    expect(result.conflicts).toHaveLength(1);
+    expect(conflict.locked).toBeNull();
+    expect(conflict.suggested).toBeNull();
+  });
+});
+
 describe('mergeDatabases — circle choice is authoritative (Inner-on-phone vs Close-on-desktop)', () => {
   // The reported bug: a friend is INNER on the phone (local) and CLOSE on the desktop (remote); the
   // user elects to keep them in INNER during sync, but the desktop keeps CLOSE. These tests pin the

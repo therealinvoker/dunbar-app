@@ -562,7 +562,8 @@ type CircleDecision = {
  *                                                      the NULL side is "oldest".
  *   3. Both NULL, or the two stamps are exactly equal → fall back to today's DETERMINISTIC default and
  *      surface the disagreement as a legacy {@link CircleConflict} (one-side-locked → that side; both
- *      locked → innermost; neither → local). This is the ONLY branch that can still prompt, and only
+ *      locked → innermost; neither → innermost too, left unpinned). This is the ONLY branch that can
+ *      still prompt, and only
  *      for pure-legacy rows that have never been re-moved since the upgrade.
  *
  * Determinism/convergence: cases 1–2 pick the winner from the DATA (the larger stamp), independent of
@@ -636,7 +637,7 @@ function resolveCircle(
   // DETERMINISTIC default and SURFACE the legacy conflict. Determinism is preserved byte-for-byte:
   //   - exactly one side locked → that (pinned) side,
   //   - both locked            → the innermost circle (never demote a pinned person),
-  //   - neither locked         → keep local for now (idempotent), unpinned, until the user decides.
+  //   - neither locked         → the innermost circle too (symmetric auto-resolve), left UNPINNED.
   if (localLocked !== remoteLocked) {
     const chosen = localLocked ? local : remote;
     return { circle: chosen.circle, circleLocked: 1, circleUpdatedAt: chosen.circleUpdatedAt ?? null, conflict };
@@ -646,7 +647,26 @@ function resolveCircle(
       CIRCLE_MERGE_RANK[local.circle] <= CIRCLE_MERGE_RANK[remote.circle] ? local : remote;
     return { circle: inner.circle, circleLocked: 1, circleUpdatedAt: inner.circleUpdatedAt ?? null, conflict };
   }
-  return { circle: local.circle, circleLocked: 0, circleUpdatedAt: localTs, conflict };
+  // Neither side locked and undecidable by timestamp: resolve with the SAME deterministic, symmetric
+  // tiebreak the both-locked branch uses — the inner (lower CIRCLE_MERGE_RANK) circle wins — instead of
+  // the old non-symmetric "keep local", which let each device keep its own answer so the pair NEVER
+  // converged. Kept UNPINNED (circleLocked: 0): neither side pinned, so this is an auto-resolution, not
+  // a user pin (pinning would change behavior for auto-sorted rows). Distinct circle keys always carry
+  // distinct ranks, but guard the (here-impossible) equal-rank case with a stable tiebreak on the circle
+  // KEY so the choice can never fall back to an asymmetric local-vs-remote pick. `circleUpdatedAt` is
+  // equal/NULL on both sides in this branch, so the chosen side's stamp is byte-identical whichever side
+  // is "local" — both devices produce the same survivor and converge.
+  const localRank = CIRCLE_MERGE_RANK[local.circle];
+  const remoteRank = CIRCLE_MERGE_RANK[remote.circle];
+  const inner =
+    localRank !== remoteRank
+      ? localRank < remoteRank
+        ? local
+        : remote
+      : local.circle <= remote.circle
+        ? local
+        : remote;
+  return { circle: inner.circle, circleLocked: 0, circleUpdatedAt: inner.circleUpdatedAt ?? null, conflict };
 }
 
 /** A stable key for a conflict/resolution: the first grouping key of the survivor, else the id. */
