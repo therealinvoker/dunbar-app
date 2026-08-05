@@ -47,6 +47,18 @@ export function initDatabaseSync(): void {
   // the registry down. Idempotent — once healed the mapping is gone, so it's a
   // cheap no-op on later launches (and returns immediately when nothing is deleted).
   healDeletedSharedCircleMappings();
+  // Clean up ORPHANED pooled contributions — `shared_circle_contributions` rows whose
+  // `shared_circle_id` has no local `shared_circles` registry AND is no live `shared_circle_for`
+  // mapping target (e.g. left under a DEAD original circle id after its mapping was repointed to a
+  // re-created circle). They can never render or be adopted, so tombstone them (deleted=1 + fresh
+  // updated_at) via the synced contribution writer so the withdrawal rides the row-level LWW
+  // preservation to the phone and never revives. Runs AFTER the ghost-mapping heal so the two don't
+  // fight, and is conservatively gated so a genuinely-shared "not on this device yet" circle is never
+  // pruned. Idempotent — once tombstoned, later launches find nothing. Lazy-required to dodge a
+  // circles/init → shared-circles/relay/crypto import cycle. Fire-and-forget (never fails startup).
+  const { pruneOrphanedSharedContributions } =
+    require('@/lib/shared-circles/contributions') as typeof import('@/lib/shared-circles/contributions');
+  void pruneOrphanedSharedContributions();
   seedIfNeeded();
   // Recover emails that older imports left buried in the name field. Idempotent
   // and bounded by a `LIKE '%@%'` prefilter, so it's a cheap no-op once done.

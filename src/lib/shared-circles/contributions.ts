@@ -19,6 +19,9 @@
 import {
   getSharedCircle,
   getSharedCircleContribution,
+  listLiveSharedCircleMappingTargets,
+  listLiveSharedContributions,
+  listSharedCircleRegistryIds,
   sharedContributionRowId,
   upsertSharedCircleContribution,
 } from '@/data/shared-circles';
@@ -213,4 +216,80 @@ export async function withdrawSharedContribution(
   };
   await saveSharedContribution(sharedCircleId, change);
   return true;
+}
+
+/**
+ * HEAL: tombstone ORPHANED pooled contributions — `shared_circle_contributions` rows whose
+ * `shared_circle_id`:
+ *   (a) has NO local `shared_circles` registry row (raw registry, incl. tombstoned rows), AND
+ *   (b) is NOT the current `shared_circle_for:<k>` mapping target of any NON-deleted local circle, AND
+ *   (c) is not already tombstoned (`deleted = 1`).
+ * Such a row can never render and can never be adopted (no registry, not a live mapping target), yet it
+ * lingers in the pool forever — e.g. contributions left under a DEAD original circle id after the local
+ * circle's `shared_circle_for` mapping was repointed to a re-created circle's new id, so the old id has
+ * no registry anywhere (not on this device, a peer, the relay, or any backup).
+ *
+ * ORDERING GUARANTEE: run this AFTER auto-join registry adoption (see `applyMergedSnapshot`, which calls
+ * it once `mergeSharedCircles`/`mergeSharedCircleMembers` have upserted the peer's registry). A circle
+ * that WILL be adopted from a peer already holds a `shared_circles` row by the time this runs, so it
+ * fails gate (a) and is NEVER pruned. The gate is deliberately conservative: it prunes ONLY an id with
+ * no local registry AND no live mapping target, so even a mis-ordered call errs toward NOT pruning.
+ *
+ * TOMBSTONE, NOT DELETE (why this converges): a raw `DELETE` would let a peer's still-live copy re-add
+ * the row on the next full-DB sync (the exact "contributions reappear" the row-level preservation in
+ * `4eda813`/`0e46d6c` guards against). Instead we UPSERT `deleted = 1` + a FRESH `updated_at = now` via
+ * the SAME writer `saveSharedContribution` uses ({@link upsertSharedCircleContribution}), so the
+ * tombstone WINS by last-writer-wins in the contribution-preservation union and propagates to the peer
+ * (and never revives on a later hydrate). Preserves each row's own `id` + `contributorId` — this is not
+ * a new contribution, just a withdrawal of an existing orphan — and clears PII the tombstone no longer
+ * needs (mirroring {@link withdrawSharedContribution}). Publishes NO relay op: an orphan has no registry
+ * → no key, so there is nothing to publish; the device-sync full-DB LWW path is what carries it.
+ *
+ * All DB reads go through the `@/data/shared-circles` repository accessors (NOT a direct `@/data/db`
+ * import) so this stays on the same layering as the rest of the module and tests can mock the data
+ * layer cleanly. Idempotent + DB-guarded: already-tombstoned rows are skipped (gate c), so a re-run
+ * tombstones nothing and returns 0; a no-op with no database. Returns the number of rows tombstoned.
+ * Integrates with the `92edcca` ghost-mapping heal (that one tears down a DELETED circle's whole
+ * registry; this one clears contributions whose id has NO registry at all) and the `34ec337`/`4878f3b`
+ * auto-join adoption.
+ */
+export async function pruneOrphanedSharedContributions(now: number = Date.now()): Promise<number> {
+  // (a) ids with a registry row (incl. tombstoned) — never orphaned. This is also every circle just
+  // adopted via auto-join, which is why running after registry adoption is safe.
+  // (b) ids that are the current mapping target of a NON-deleted local circle — a genuinely shared
+  // column whose registry simply hasn't materialized here yet ("Not on this device yet"), NOT an orphan.
+  const [registryIds, liveMappingTargets, liveContributions] = await Promise.all([
+    listSharedCircleRegistryIds(),
+    listLiveSharedCircleMappingTargets(),
+    listLiveSharedContributions(),
+  ]);
+  const protectedIds = new Set<string>([...registryIds, ...liveMappingTargets]);
+
+  // (c) LIVE contribution rows under an id in neither set → orphaned. Already-tombstoned rows are
+  // excluded by the accessor, so a re-run finds nothing.
+  const orphans = liveContributions.filter((row) => !protectedIds.has(row.sharedCircleId));
+  if (orphans.length === 0) return 0;
+
+  for (const row of orphans) {
+    // Withdraw the orphan through the SAME local writer saveSharedContribution uses: deleted = 1 +
+    // updated_at = now, keyed by the row's OWN id/contributorId. Rides the row-level LWW preservation.
+    await upsertSharedCircleContribution({
+      id: row.id,
+      sharedCircleId: row.sharedCircleId,
+      contributorId: row.contributorId,
+      // A tombstone still carries a name (as withdrawSharedContribution keeps one); its content no
+      // longer matters once `deleted` hides the row everywhere. Every other field is cleared.
+      name: row.name,
+      phone: null,
+      email: null,
+      note: null,
+      photoThumb: null,
+      updatedAt: now,
+      deleted: 1,
+      contributorLocalPersonId: row.contributorLocalPersonId ?? null,
+    });
+  }
+  // Refresh version-reactive subscribers (the pool/board) now the orphans are gone.
+  bumpVersion();
+  return orphans.length;
 }

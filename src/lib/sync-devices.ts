@@ -317,5 +317,16 @@ export function applyMergedSnapshot(merged: DbSnapshot): void {
     }
   });
 
+  // ORPHAN-PRUNE HEAL — runs AFTER the transaction above committed the auto-joined `shared_circles`
+  // registry, so a circle just adopted from the peer already has a registry row and is NEVER pruned
+  // (see pruneOrphanedSharedContributions's ordering guarantee). It tombstones only pooled contributions
+  // whose circle id has no local registry AND is no live mapping target — rows that can never render or
+  // be adopted. Lazy-required to dodge a sync-devices → shared-circles/relay/crypto import cycle and to
+  // keep that stack off the module-init path. Fire-and-forget: the tombstone writes complete on this
+  // tick and bump the store themselves; a heal hiccup must never fail the sync apply.
+  const { pruneOrphanedSharedContributions } =
+    require('@/lib/shared-circles/contributions') as typeof import('@/lib/shared-circles/contributions');
+  void pruneOrphanedSharedContributions();
+
   bumpVersion();
 }

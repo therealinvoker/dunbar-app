@@ -9,7 +9,7 @@
  * database (web export / no host DB), so callers can run unguarded.
  */
 
-import { and, asc, eq, like } from 'drizzle-orm';
+import { and, asc, eq, isNull, like } from 'drizzle-orm';
 
 import { db } from '@/data/db';
 import * as schema from '@/data/schema';
@@ -153,6 +153,47 @@ export async function listSharedCircles(): Promise<SharedCircleRow[]> {
   if (tombs.length === 0) return rows;
   const deleted = new Set(tombs.map((t) => t.key.slice(SHARED_CIRCLE_DELETED_PREFIX.length)));
   return rows.filter((r) => !deleted.has(r.id));
+}
+
+/**
+ * Every shared-circle id with a RAW registry row — INCLUDING ids carrying a delete tombstone (unlike
+ * {@link listSharedCircles}, which hides tombstoned circles). This is the "does a registry row exist at
+ * all?" gate the orphan-contribution heal keys off (`pruneOrphanedSharedContributions`): a row's mere
+ * presence, tombstoned or not, means its pooled contributions are NOT orphans (the ghost-mapping heal
+ * owns tearing down a deleted circle's registry). DB-guarded → [].
+ */
+export async function listSharedCircleRegistryIds(): Promise<string[]> {
+  if (!db) return [];
+  return db.select({ id: schema.sharedCircles.id }).from(schema.sharedCircles).all().map((r) => r.id);
+}
+
+/**
+ * The set of shared-circle ids that some NON-deleted local circle currently points at via a
+ * `shared_circle_for:<localCircleKey>` mapping — i.e. genuinely-shared columns, even when their
+ * relay-only registry hasn't materialized on this device yet ("Not on this device yet"). Used by the
+ * orphan-contribution heal to protect such ids from pruning. A mapping under a SOFT-DELETED circle is
+ * excluded (the `92edcca` ghost-mapping heal owns that teardown), so a contribution stranded under a
+ * deleted circle's id stays prunable. Matches ONLY the `shared_circle_for:` mapping keys — the `_at` /
+ * `_tomb` companions have `_` (not `:`) after `for`, so the `LIKE` never catches them. DB-guarded → [].
+ */
+export async function listLiveSharedCircleMappingTargets(): Promise<string[]> {
+  if (!db) return [];
+  const liveCircleKeys = new Set(
+    db
+      .select({ key: schema.circles.key })
+      .from(schema.circles)
+      .where(isNull(schema.circles.deletedAt))
+      .all()
+      .map((r) => r.key),
+  );
+  const MAP_PREFIX = 'shared_circle_for:';
+  return db
+    .select({ key: schema.settings.key, value: schema.settings.value })
+    .from(schema.settings)
+    .where(like(schema.settings.key, `${MAP_PREFIX}%`))
+    .all()
+    .filter((m) => m.value && liveCircleKeys.has(m.key.slice(MAP_PREFIX.length)))
+    .map((m) => m.value);
 }
 
 /** One shared circle by id, or `null` when unknown / no database. */
@@ -403,6 +444,21 @@ export async function listSharedCircleContributions(
     .from(schema.sharedCircleContributions)
     .where(where)
     .orderBy(asc(schema.sharedCircleContributions.name))
+    .all();
+}
+
+/**
+ * Every LIVE (non-tombstoned) contribution across ALL circles, regardless of which circle it belongs
+ * to. The orphan-contribution heal ({@link pruneOrphanedSharedContributions}) scans these once and
+ * partitions them against the live registry/mapping ids, so it can find rows stranded under a
+ * shared-circle id that no longer exists anywhere. DB-guarded → [].
+ */
+export async function listLiveSharedContributions(): Promise<SharedCircleContributionRow[]> {
+  if (!db) return [];
+  return db
+    .select()
+    .from(schema.sharedCircleContributions)
+    .where(eq(schema.sharedCircleContributions.deleted, 0))
     .all();
 }
 
