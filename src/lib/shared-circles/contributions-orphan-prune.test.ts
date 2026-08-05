@@ -41,7 +41,12 @@ jest.mock('@/lib/shared-circles/sync', () => ({ publishContributionChange: jest.
 // bumpVersion is the version-reactive refresh the pool/board subscribe to; assert it rather than let it
 // touch the real store.
 const mockBumpVersion = jest.fn();
-jest.mock('@/data/store', () => ({ bumpVersion: (...args: unknown[]) => mockBumpVersion(...args) }));
+jest.mock('@/data/store', () => ({
+  bumpVersion: (...args: unknown[]) => mockBumpVersion(...args),
+  // applyMergedSnapshot brackets its transaction in this scope to suppress the store's user-data version
+  // churn; the store isn't loaded here, so pass through and just run the apply body.
+  runWhileApplyingSyncSnapshot: <T,>(fn: () => T): T => fn(),
+}));
 
 // The pure-JS asm.js build loads under Jest (the WASM build can't instantiate in the sandbox); it's the
 // same SQLite engine, so this exercises the real Drizzle write path.

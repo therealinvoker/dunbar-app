@@ -27,7 +27,7 @@ import type {
   SuppressedIdentityRow,
   TouchpointRow,
 } from '@/data/schema';
-import { bumpVersion } from '@/data/store';
+import { bumpVersion, runWhileApplyingSyncSnapshot } from '@/data/store';
 import { orphanCirclePersonIds, TERMINAL_CIRCLE_KEY } from '@/lib/circles';
 import type { DbSnapshot } from '@/lib/db-merge';
 import { type PreparedClient, upsertRows } from '@/lib/snapshot-upsert';
@@ -154,6 +154,9 @@ export { orphanCirclePersonIds };
 export function applyMergedSnapshot(merged: DbSnapshot): void {
   if (!db || !expoDb) return;
   const database = db;
+  // Capture the narrowed non-null client so the `runWhileApplyingSyncSnapshot` closure below keeps the
+  // guard's narrowing (a mutable module binding widens back to `| null` inside a nested function).
+  const liveDb = expoDb;
   const client = expoDb as unknown as PreparedClient;
 
   /**
@@ -217,91 +220,101 @@ export function applyMergedSnapshot(merged: DbSnapshot): void {
         !mergedSettingKeys.has(k),
     );
 
-  expoDb.withTransactionSync(() => {
-    upsertAll(schema.people, 'id', merged.people, (p) =>
-      database.insert(schema.people).values(p).onConflictDoUpdate({ target: schema.people.id, set: p }).run(),
-    );
-    upsertAll(schema.suppressedIdentities, 'key', merged.suppressed, (s) =>
-      database
-        .insert(schema.suppressedIdentities)
-        .values(s)
-        .onConflictDoUpdate({ target: schema.suppressedIdentities.key, set: s })
-        .run(),
-    );
-    upsertAll(schema.touchpoints, 'id', merged.touchpoints, (t) =>
-      database.insert(schema.touchpoints).values(t).onConflictDoUpdate({ target: schema.touchpoints.id, set: t }).run(),
-    );
-    // Upsert ALL circles INCLUDING tombstoned ones so a soft-delete persists locally
-    // (and rides the next snapshot onward for convergence with a third device).
-    upsertAll(schema.circles, 'key', merged.circles, (c) =>
-      database.insert(schema.circles).values(c).onConflictDoUpdate({ target: schema.circles.key, set: c }).run(),
-    );
-    upsertAll(schema.settings, 'key', merged.settings, (s) =>
-      database.insert(schema.settings).values(s).onConflictDoUpdate({ target: schema.settings.key, set: s }).run(),
-    );
-    upsertAll(schema.contactPoints, 'id', mergedContactPoints, (cp) =>
-      database
-        .insert(schema.contactPoints)
-        .values(cp)
-        .onConflictDoUpdate({ target: schema.contactPoints.id, set: cp })
-        .run(),
-    );
-    upsertAll(schema.relationships, 'id', mergedRelationships, (rel) =>
-      database
-        .insert(schema.relationships)
-        .values(rel)
-        .onConflictDoUpdate({ target: schema.relationships.id, set: rel })
-        .run(),
-    );
-    upsertAll(schema.personTags, 'id', mergedPersonTags, (pt) =>
-      database
-        .insert(schema.personTags)
-        .values(pt)
-        .onConflictDoUpdate({ target: schema.personTags.id, set: pt })
-        .run(),
-    );
-    for (const id of peopleToDelete) {
-      database.delete(schema.people).where(eq(schema.people.id, id)).run();
-    }
-    for (const id of tpToDelete) {
-      database.delete(schema.touchpoints).where(eq(schema.touchpoints.id, id)).run();
-    }
-    for (const id of cpToDelete) {
-      database.delete(schema.contactPoints).where(eq(schema.contactPoints.id, id)).run();
-    }
-    for (const id of relToDelete) {
-      database.delete(schema.relationships).where(eq(schema.relationships.id, id)).run();
-    }
-    for (const id of tagToDelete) {
-      database.delete(schema.personTags).where(eq(schema.personTags.id, id)).run();
-    }
-    // AUTO-JOIN: adopt the peer's shared-circle registry + roster (key included). UPSERT-only
-    // — a circle absent from the union is one only the OTHER device holds; deleting it here
-    // would break copy-not-move. Local-wins on collision was already resolved in the merge, so
-    // an existing local circle's row (and its per-device opCursor) is written back unchanged.
-    upsertAll(schema.sharedCircles, 'id', mergedSharedCircles, (sc) =>
-      database
-        .insert(schema.sharedCircles)
-        .values(sc)
-        .onConflictDoUpdate({ target: schema.sharedCircles.id, set: sc })
-        .run(),
-    );
-    upsertAll(schema.sharedCircleMembers, 'id', mergedSharedCircleMembers, (m) =>
-      database
-        .insert(schema.sharedCircleMembers)
-        .values(m)
-        .onConflictDoUpdate({ target: schema.sharedCircleMembers.id, set: m })
-        .run(),
-    );
-    // Repoint orphaned members onto Network. Only the circle key changes — the
-    // lock and `circleUpdatedAt` stamp are deliberately left as-is.
-    for (const id of orphanIds) {
-      database.update(schema.people).set({ circle: TERMINAL_CIRCLE_KEY }).where(eq(schema.people.id, id)).run();
-    }
-    // Drop the shared-circle mapping / revived-delete-tomb rows the merge dropped (see above).
-    for (const key of staleSharedSettingKeys) {
-      database.delete(schema.settings).where(eq(schema.settings.key, key)).run();
-    }
+  // This apply UPSERTS every user-data row to make the local DB equal the pulled union — even when the
+  // merge already matches — so on a converged idle sync it still writes thousands of rows, each firing
+  // the native change listener SYNCHRONOUSLY. Those writes are the sync's OWN rewrite, not a user edit,
+  // so they must NOT advance the store's user-data version: bracketing the transaction with
+  // `runWhileApplyingSyncSnapshot` keeps `getUserDataVersion()` stable across the apply, which is what
+  // lets the paired call-home re-arm its digest probe on the very next pass instead of re-pulling the
+  // whole ~17MB snapshot forever (see store.ts / paired-callhome.ts). Genuine user edits happen outside
+  // this scope and still count.
+  runWhileApplyingSyncSnapshot(() => {
+    liveDb.withTransactionSync(() => {
+      upsertAll(schema.people, 'id', merged.people, (p) =>
+        database.insert(schema.people).values(p).onConflictDoUpdate({ target: schema.people.id, set: p }).run(),
+      );
+      upsertAll(schema.suppressedIdentities, 'key', merged.suppressed, (s) =>
+        database
+          .insert(schema.suppressedIdentities)
+          .values(s)
+          .onConflictDoUpdate({ target: schema.suppressedIdentities.key, set: s })
+          .run(),
+      );
+      upsertAll(schema.touchpoints, 'id', merged.touchpoints, (t) =>
+        database.insert(schema.touchpoints).values(t).onConflictDoUpdate({ target: schema.touchpoints.id, set: t }).run(),
+      );
+      // Upsert ALL circles INCLUDING tombstoned ones so a soft-delete persists locally
+      // (and rides the next snapshot onward for convergence with a third device).
+      upsertAll(schema.circles, 'key', merged.circles, (c) =>
+        database.insert(schema.circles).values(c).onConflictDoUpdate({ target: schema.circles.key, set: c }).run(),
+      );
+      upsertAll(schema.settings, 'key', merged.settings, (s) =>
+        database.insert(schema.settings).values(s).onConflictDoUpdate({ target: schema.settings.key, set: s }).run(),
+      );
+      upsertAll(schema.contactPoints, 'id', mergedContactPoints, (cp) =>
+        database
+          .insert(schema.contactPoints)
+          .values(cp)
+          .onConflictDoUpdate({ target: schema.contactPoints.id, set: cp })
+          .run(),
+      );
+      upsertAll(schema.relationships, 'id', mergedRelationships, (rel) =>
+        database
+          .insert(schema.relationships)
+          .values(rel)
+          .onConflictDoUpdate({ target: schema.relationships.id, set: rel })
+          .run(),
+      );
+      upsertAll(schema.personTags, 'id', mergedPersonTags, (pt) =>
+        database
+          .insert(schema.personTags)
+          .values(pt)
+          .onConflictDoUpdate({ target: schema.personTags.id, set: pt })
+          .run(),
+      );
+      for (const id of peopleToDelete) {
+        database.delete(schema.people).where(eq(schema.people.id, id)).run();
+      }
+      for (const id of tpToDelete) {
+        database.delete(schema.touchpoints).where(eq(schema.touchpoints.id, id)).run();
+      }
+      for (const id of cpToDelete) {
+        database.delete(schema.contactPoints).where(eq(schema.contactPoints.id, id)).run();
+      }
+      for (const id of relToDelete) {
+        database.delete(schema.relationships).where(eq(schema.relationships.id, id)).run();
+      }
+      for (const id of tagToDelete) {
+        database.delete(schema.personTags).where(eq(schema.personTags.id, id)).run();
+      }
+      // AUTO-JOIN: adopt the peer's shared-circle registry + roster (key included). UPSERT-only
+      // — a circle absent from the union is one only the OTHER device holds; deleting it here
+      // would break copy-not-move. Local-wins on collision was already resolved in the merge, so
+      // an existing local circle's row (and its per-device opCursor) is written back unchanged.
+      upsertAll(schema.sharedCircles, 'id', mergedSharedCircles, (sc) =>
+        database
+          .insert(schema.sharedCircles)
+          .values(sc)
+          .onConflictDoUpdate({ target: schema.sharedCircles.id, set: sc })
+          .run(),
+      );
+      upsertAll(schema.sharedCircleMembers, 'id', mergedSharedCircleMembers, (m) =>
+        database
+          .insert(schema.sharedCircleMembers)
+          .values(m)
+          .onConflictDoUpdate({ target: schema.sharedCircleMembers.id, set: m })
+          .run(),
+      );
+      // Repoint orphaned members onto Network. Only the circle key changes — the
+      // lock and `circleUpdatedAt` stamp are deliberately left as-is.
+      for (const id of orphanIds) {
+        database.update(schema.people).set({ circle: TERMINAL_CIRCLE_KEY }).where(eq(schema.people.id, id)).run();
+      }
+      // Drop the shared-circle mapping / revived-delete-tomb rows the merge dropped (see above).
+      for (const key of staleSharedSettingKeys) {
+        database.delete(schema.settings).where(eq(schema.settings.key, key)).run();
+      }
+    });
   });
 
   // ORPHAN-PRUNE HEAL — runs AFTER the transaction above committed the auto-joined `shared_circles`

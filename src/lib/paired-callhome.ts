@@ -484,12 +484,16 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
       await yieldThread();
       // Silently commit the unambiguous union, then close the loop so the desktop converges too.
       commit(result.merged);
-      // Pair the digest with the PRE-bookkeeping user-data version captured at the top of the pass. The
-      // commit's own row writes advance the user-data counter (asynchronously, via the change listener),
-      // so the next pass will see a moved counter, withhold the digest, and do one full verifying pass —
-      // which lands on `noop` and re-establishes the memo. That's the intended self-heal; recording a
-      // value read right after the commit can't beat it (the per-row change events haven't landed yet)
-      // and only risks pairing the digest with a partially-updated counter.
+      // Pair the digest with the user-data version captured at the top of the pass. The commit's apply
+      // (`applyMergedSnapshot`) rewrites thousands of user-data rows to equal the union, but it does so
+      // inside `runWhileApplyingSyncSnapshot`, which suppresses the change listener's user-data bumps for
+      // exactly those SYNCHRONOUSLY-delivered writes — so `getUserDataVersion()` is unchanged by the
+      // apply and `versionBefore` still names the live counter. That is what lets the NEXT idle pass find
+      // `lastMergedVersion === versionBefore` and issue the cheap digest probe instead of re-pulling the
+      // whole snapshot. (Only a genuine LOCAL user edit, made outside the apply scope, moves the counter
+      // and correctly forces a full pull.) The earlier design recorded this same `versionBefore` but let
+      // the apply churn the counter — betting on an async self-heal that never fired because the apply
+      // delivers its events synchronously, so every pass re-pulled ~17MB; suppressing the churn is the fix.
       rememberMergedPayload(synced.digest, versionBefore);
       await closeLoop(
         {

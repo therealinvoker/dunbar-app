@@ -22,9 +22,29 @@ const BOOKKEEPING_TABLES = new Set(['paired_desktop', 'import_events']);
  * bumped by explicit `bumpVersion()` bookkeeping calls): this is the "did the user actually change
  * something a sync must carry?" signal the paired call-home pairs with a payload digest to decide
  * whether an unchanged remote can be skipped. Only advanced by real row writes to non-bookkeeping
- * tables, so a paired-desktop bookkeeping write can never dirty it.
+ * tables, so a paired-desktop bookkeeping write can never dirty it — and NOT advanced by the
+ * device-sync's own snapshot apply (see {@link runWhileApplyingSyncSnapshot}), which rewrites
+ * user-data rows to equal the union it just pulled but is not a user edit a future sync must carry.
  */
 let userDataVersion = 0;
+
+/**
+ * Depth of nested {@link runWhileApplyingSyncSnapshot} scopes currently open. While > 0, the native
+ * change listener still fires the coalesced UI emit but does NOT advance {@link userDataVersion}: the
+ * rows being written are the device-sync's OWN apply of the merged snapshot, not a user edit.
+ *
+ * This is the crux of the paired call-home digest probe. `applyMergedSnapshot` upserts EVERY people /
+ * touchpoint / circle row to make the local DB equal the pulled union — unconditionally, even when the
+ * merge result already matches — so on a converged, idle sync the apply still writes thousands of rows.
+ * Each write fires the native change listener SYNCHRONOUSLY (expo-modules-core delivers events
+ * synchronously; on iOS the SQLite `update_hook` runs inline on the JS thread during the `*Sync`
+ * writes), so WITHOUT this guard every idle sync advances `userDataVersion`, the call-home's
+ * `lastMergedVersion === versionBefore` gate never holds again, `knownDigest` stays `undefined`, and the
+ * phone re-pulls the whole ~17MB snapshot forever instead of issuing the cheap `/sync-digest.json`
+ * probe. Bracketing the apply's synchronous transaction with this depth suppresses exactly its own
+ * churn while leaving genuine user edits (which happen OUTSIDE the scope) counted.
+ */
+let syncSnapshotApplyDepth = 0;
 
 // Notification batching. The DB is opened with `enableChangeListener: true`, so a
 // bulk write (e.g. a merge repointing k touchpoints) fires the native change
@@ -79,9 +99,11 @@ function emitSoon(): void {
 if (expoDb) {
   // Debounced UI bump on ANY write (Settings' "last synced" row needs to refresh on a bookkeeping
   // write too), but the USER-DATA counter advances only for non-bookkeeping tables so a `paired_desktop`
-  // write can never dirty the paired call-home's change-detection signal.
+  // write can never dirty the paired call-home's change-detection signal — and never while a device-sync
+  // snapshot apply is in flight (see {@link runWhileApplyingSyncSnapshot}), so the sync's own rewrite of
+  // user-data rows can't be mistaken for a local edit and defeat the digest probe.
   addDatabaseChangeListener((event) => {
-    if (!BOOKKEEPING_TABLES.has(event.tableName)) userDataVersion += 1;
+    if (!BOOKKEEPING_TABLES.has(event.tableName) && syncSnapshotApplyDepth === 0) userDataVersion += 1;
     emitSoon();
   });
 }
@@ -142,5 +164,26 @@ export function runBatched<T>(fn: () => T): T {
       pending = false;
       emit();
     }
+  }
+}
+
+/**
+ * Run `fn` — the device-sync's apply of a merged snapshot — with {@link userDataVersion} bumps
+ * suppressed for the rows it writes. The native change listener fires synchronously per row
+ * (expo-modules-core EventEmitter; iOS `update_hook` inline on the JS thread), so bracketing the apply's
+ * synchronous transaction suppresses exactly its own churn while genuine user edits — made OUTSIDE this
+ * scope — still advance the counter. Without this, the sync's own apply would look like a local edit and
+ * withhold the digest from the paired call-home probe on every pass (see {@link syncSnapshotApplyDepth}).
+ *
+ * UI notifications (`emitSoon`) are deliberately NOT suppressed, so the screen still refreshes after a
+ * sync. Reentrant (nested scopes share the same suppression) and always closes the scope even if `fn`
+ * throws. Returns whatever `fn` returns.
+ */
+export function runWhileApplyingSyncSnapshot<T>(fn: () => T): T {
+  syncSnapshotApplyDepth += 1;
+  try {
+    return fn();
+  } finally {
+    syncSnapshotApplyDepth -= 1;
   }
 }
