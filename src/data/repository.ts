@@ -7961,12 +7961,22 @@ export async function setSetting(key: string, value: string): Promise<void> {
     .values({ key, value })
     .onConflictDoUpdate({ target: schema.settings.key, set: { value } })
     .run();
+  // Web/desktop has no native SQLite change listener (native-sqlite.web.ts stubs it
+  // out — see store.ts), so a settings write there never auto-invalidates the store.
+  // Bump the version explicitly — like every other mutation here — so reactive
+  // `useSetting` readers (e.g. the Today ▸ Birthdays gate) re-read immediately
+  // instead of only after a full reload. On native this matches the change
+  // listener's own bump, just synchronously.
+  bumpVersion();
 }
 
 /** Remove a persisted setting so a reactive `useSetting` reader reverts to undefined. */
 export async function deleteSetting(key: string): Promise<void> {
   if (!db) return;
   db.delete(schema.settings).where(eq(schema.settings.key, key)).run();
+  // Same reactivity contract as setSetting: bump so `useSetting` readers revert
+  // to undefined immediately on web/desktop (no native change listener there).
+  bumpVersion();
 }
 
 // --- Place geocoding cache -------------------------------------------------
