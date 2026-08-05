@@ -8,7 +8,7 @@ import { TODAY_CAROUSEL_SCROLL_TESTID } from '@/components/TodayCarousel/TodayCa
 import { TODAY_CARD_HEIGHT } from '@/components/TodayConnectCard';
 import { Spacing } from '@/constants/theme';
 import { ASSISTANT_INTRO_TITLE } from '@/lib/assistant-intro';
-import { BIRTHDAY_ENABLED_SETTING } from '@/lib/birthdays';
+import { BIRTHDAY_ENABLED_SETTING, BIRTHDAY_SCOPE_SETTING } from '@/lib/birthdays';
 import type { Person } from '@/data/types';
 import { setThemePref } from '@/hooks/use-theme';
 
@@ -590,10 +590,26 @@ describe('Today ▸ deck assembly', () => {
       expect(caughtUpIndex).toBe(0);
     });
 
-    it('should surface a Network-circle birthday (matching Insights), NOT gated by per-circle scope', () => {
-      // Regression for the reported mismatch: a today-birthday person on the
-      // Network circle (default-excluded from the notification scope) shows in
-      // the Insights birthdays card and must now also lead the Today deck.
+    it('should NOT surface a Network-circle birthday by default (Network scope off by default)', () => {
+      // Regression for the reported bug: a today-birthday person on the Network
+      // circle (birthdays off by default) must be gated OUT of the Today deck.
+      mockNudges = [];
+      mockPeople = [birthdayPerson('netbday', 'Network Friend', { circle: 'network' })];
+
+      const tree = render();
+
+      const markers = collectMarkers(tree);
+      const leadingBirthday = markers.find((m) => m.type === 'person' && m.birthday);
+      const caughtUpIndex = caughtUpAt(markers);
+
+      // No in-scope birthday ⇒ no leading birthday card, and with no daily run
+      // the caught-up card leads (page 0).
+      expect(leadingBirthday).toBeUndefined();
+      expect(caughtUpIndex).toBe(0);
+    });
+
+    it('should surface a Network-circle birthday when its scope is explicitly turned on', () => {
+      mockSettings[BIRTHDAY_SCOPE_SETTING] = JSON.stringify({ network: true });
       mockNudges = [];
       mockPeople = [birthdayPerson('netbday', 'Network Friend', { circle: 'network' })];
 
@@ -606,6 +622,60 @@ describe('Today ▸ deck assembly', () => {
       expect(bdayIndex).toBeGreaterThanOrEqual(0);
       expect(bdayIndex).toBeLessThan(caughtUpAt(markers));
       expect(bdayMarker).toEqual({ type: 'person', id: 'netbday', birthday: true });
+    });
+
+    it('should NOT surface a birthday whose home circle has its scope turned off', () => {
+      // The default `birthdayPerson` sits in `friends` (on by default); turning
+      // that circle's birthday scope off must gate the card out of Today.
+      mockSettings[BIRTHDAY_SCOPE_SETTING] = JSON.stringify({ friends: false });
+      mockNudges = [];
+      mockPeople = [birthdayPerson('bday', 'Birthday Friend')];
+
+      const tree = render();
+
+      const markers = collectMarkers(tree);
+      const leadingBirthday = markers.find((m) => m.type === 'person' && m.birthday);
+      const caughtUpIndex = caughtUpAt(markers);
+
+      expect(leadingBirthday).toBeUndefined();
+      expect(caughtUpIndex).toBe(0);
+    });
+
+    it('should reactively surface the birthday when a circle scope flips on (no remount)', () => {
+      // Reactivity: `setSetting` bumps the store so `useSetting(BIRTHDAY_SCOPE_SETTING)`
+      // re-reads live. Model that here by mutating the backing settings map and
+      // re-rendering the SAME tree — the gated-out card must appear once the
+      // circle's scope flips on, without unmounting/remounting Today.
+      mockSettings[BIRTHDAY_SCOPE_SETTING] = JSON.stringify({ friends: false });
+      mockNudges = [];
+      mockPeople = [birthdayPerson('bday', 'Birthday Friend')];
+
+      let tree!: TestRenderer.ReactTestRenderer;
+      act(() => {
+        tree = TestRenderer.create(
+          <SafeAreaProvider initialMetrics={metrics}>
+            <Today />
+          </SafeAreaProvider>,
+        );
+      });
+
+      // A scoped-off friend may still surface as a normal reconnect-feed card;
+      // the bug is about the BIRTHDAY-leading card, so assert on that flag.
+      const before = collectMarkers(tree).find((m) => m.type === 'person' && m.birthday);
+
+      mockSettings[BIRTHDAY_SCOPE_SETTING] = JSON.stringify({ friends: true });
+      act(() => {
+        tree.update(
+          <SafeAreaProvider initialMetrics={metrics}>
+            <Today />
+          </SafeAreaProvider>,
+        );
+      });
+
+      const after = collectMarkers(tree).find((m) => m.type === 'person' && m.id === 'bday' && m.birthday);
+
+      expect(before).toBeUndefined();
+      expect(after).toEqual({ type: 'person', id: 'bday', birthday: true });
     });
 
     it('should dedupe a birthday-today person who is ALSO a normal nudge (one leading birthday card)', () => {

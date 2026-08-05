@@ -361,7 +361,7 @@ describe('selectBirthdaysToday', () => {
   it('should return people whose birthday is today when the master toggle is enabled', () => {
     const people = [person({ id: 'today', month: 6, day: 15 })];
 
-    const result = selectBirthdaysToday(people, true, now);
+    const result = selectBirthdaysToday(people, true, {}, now);
 
     expect(result.map((p) => p.id)).toEqual(['today']);
   });
@@ -369,24 +369,55 @@ describe('selectBirthdaysToday', () => {
   it('should return nothing when the master toggle is disabled', () => {
     const people = [person({ id: 'today', month: 6, day: 15 })];
 
-    const result = selectBirthdaysToday(people, false, now);
+    const result = selectBirthdaysToday(people, false, {}, now);
 
     expect(result).toEqual([]);
   });
 
-  it('should surface a today-birthday person REGARDLESS of circle (incl. Network / New), matching Insights', () => {
-    // The reported mismatch: a Network (or intake "New") person shows in the
-    // Insights birthdays card but was gated out of Today by the per-circle
-    // scope. Today must no longer honour that scope — every circle surfaces.
+  it('should apply the default scope (real circles on, Network / New off) when scope is unset', () => {
+    // Default/unset scope: real circles surface, but the default-excluded Network
+    // and intake "New" holding areas do not — matching the shared
+    // `isCircleIncluded` default the notification scheduler + Insights filter use.
     const people = [
       person({ id: 'network', circle: 'network', month: 6, day: 15 }),
       person({ id: 'new', circle: 'new', month: 6, day: 15 }),
       person({ id: 'inner', circle: 'inner', month: 6, day: 15 }),
     ];
 
-    const result = selectBirthdaysToday(people, true, now);
+    const result = selectBirthdaysToday(people, true, {}, now);
 
-    expect(result.map((p) => p.id)).toEqual(['network', 'new', 'inner']);
+    expect(result.map((p) => p.id)).toEqual(['inner']);
+  });
+
+  it('should hide a circle whose birthday scope is explicitly turned off', () => {
+    // The reported bug: a friend on a circle with birthdays turned off must not
+    // appear in Today. Here `friends` is flipped off while `inner` stays on.
+    const people = [
+      person({ id: 'friend', circle: 'friends', month: 6, day: 15 }),
+      person({ id: 'inner', circle: 'inner', month: 6, day: 15 }),
+    ];
+
+    const result = selectBirthdaysToday(people, true, { friends: false }, now);
+
+    expect(result.map((p) => p.id)).toEqual(['inner']);
+  });
+
+  it('should surface a Network birthday when its scope is explicitly turned on', () => {
+    // Network is off by default; an explicit override includes it (the same
+    // enabled-set rule the notification scope + Insights filter honour).
+    const people = [person({ id: 'network', circle: 'network', month: 6, day: 15 })];
+
+    const result = selectBirthdaysToday(people, true, { network: true }, now);
+
+    expect(result.map((p) => p.id)).toEqual(['network']);
+  });
+
+  it('should return nothing when in scope but the master toggle is off (master fully gates)', () => {
+    const people = [person({ id: 'inner', circle: 'inner', month: 6, day: 15 })];
+
+    const result = selectBirthdaysToday(people, false, { inner: true }, now);
+
+    expect(result).toEqual([]);
   });
 
   it('should exclude people whose birthday is not today', () => {
@@ -395,7 +426,7 @@ describe('selectBirthdaysToday', () => {
       person({ id: 'tomorrow', month: 6, day: 16 }),
     ];
 
-    const result = selectBirthdaysToday(people, true, now);
+    const result = selectBirthdaysToday(people, true, {}, now);
 
     expect(result.map((p) => p.id)).toEqual(['today']);
   });
@@ -407,7 +438,7 @@ describe('selectBirthdaysToday', () => {
       person({ id: 'today', month: 6, day: 15 }),
     ];
 
-    const result = selectBirthdaysToday(people, true, now);
+    const result = selectBirthdaysToday(people, true, {}, now);
 
     expect(result.map((p) => p.id)).toEqual(['today']);
   });
@@ -415,7 +446,7 @@ describe('selectBirthdaysToday', () => {
   it('should treat a Feb 29 birthday as today on Feb 28 of a non-leap year', () => {
     const feb28 = new Date(2027, 1, 28, 12, 0, 0).getTime(); // Feb 28, 2027 (non-leap)
 
-    const result = selectBirthdaysToday([person({ id: 'leap', month: 2, day: 29 })], true, feb28);
+    const result = selectBirthdaysToday([person({ id: 'leap', month: 2, day: 29 })], true, {}, feb28);
 
     expect(result.map((p) => p.id)).toEqual(['leap']);
   });

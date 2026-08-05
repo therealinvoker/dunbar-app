@@ -318,15 +318,16 @@ export function selectUpcomingBirthdayContacts(
  * The people whose birthday is TODAY (local calendar day), for the Today rhythm
  * deck's leading birthday cards.
  *
- * Deliberately gated ONLY by the `birthday_reminders_enabled` master toggle
- * (`enabled`) — NOT by the per-circle `birthday_scope`. This keeps Today aligned
- * with the Insights "Upcoming birthdays" card, which lists every contact with a
- * stored birthday regardless of the notification scope (it applies only its own,
- * separate Insights filter). Honouring `birthday_scope` here caused the reported
- * mismatch: a today-birthday person parked on the default-excluded Network (or
- * intake "New") circle showed in Insights but was gated out of Today. Surfacing
- * every circle makes Today a superset of what Insights can show, so "if it's an
- * Insights birthday, it's a Today birthday too". Disabled ⇒ [].
+ * Gated by BOTH the `birthday_reminders_enabled` master toggle (`enabled`) AND
+ * the per-circle `birthday_scope` (`scope`): master off ⇒ no birthdays at all;
+ * master on ⇒ only birthdays from circles whose scope is enabled. Scope is
+ * resolved with the shared `isCircleIncluded` helper — the SAME rule the
+ * notification scheduler (`selectUpcomingBirthdays`) and the Insights birthdays
+ * filter apply — so a friend whose home circle has birthdays turned off does not
+ * surface here. An unset/default circle keeps its default inclusion (on for
+ * every circle except the terminal Network group and the intake "New" inbox),
+ * so a never-configured install still shows real-circle birthdays and only hides
+ * the default-excluded Network / New holding areas. Disabled ⇒ [].
  *
  * Deduplicated by id, preserving input order (the caller decides final
  * ordering/cap). Uses the calendar-day match (Feb 29 falls back to Feb 28 in
@@ -337,6 +338,7 @@ export function selectUpcomingBirthdayContacts(
 export function selectBirthdaysToday(
   people: BirthdayPerson[],
   enabled: boolean,
+  scope: BirthdayScope,
   now: number,
 ): BirthdayPerson[] {
   if (!enabled) return [];
@@ -345,6 +347,7 @@ export function selectBirthdaysToday(
   for (const p of people) {
     if (seen.has(p.id)) continue;
     if (!isValidBirthday(p.month, p.day)) continue;
+    if (!isCircleIncluded(p.circle, scope)) continue;
     if (nextBirthdayCalendarDay(p.month, p.day, now).daysUntil !== 0) continue;
     seen.add(p.id);
     out.push(p);

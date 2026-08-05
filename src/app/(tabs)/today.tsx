@@ -30,7 +30,10 @@ import { usePeople, useSetting, useTodayData } from '@/hooks/use-dunbar-data';
 import { useColors, useIsDark, useThemedStyles } from '@/hooks/use-theme';
 import {
   BIRTHDAY_ENABLED_SETTING,
+  BIRTHDAY_SCOPE_SETTING,
+  type BirthdayScope,
   isBirthdayEnabled,
+  parseScope,
   selectBirthdaysToday,
 } from '@/lib/birthdays';
 import { desktopRailInset } from '@/lib/desktop-shell';
@@ -78,21 +81,24 @@ function dayKey(): string {
 }
 
 /**
- * The ids of people whose birthday is TODAY, gated ONLY by the Settings ▸
- * Birthdays master enable toggle (NOT the per-circle scope) so Today matches the
- * Insights "Upcoming birthdays" card — see `selectBirthdaysToday`. Kept as a
- * module-level helper so the "now" read stays out of the render body (mirrors
- * `dayKey`). Returns the shared empty set when nothing qualifies so callers can
- * keep a stable reference.
+ * The ids of people whose birthday is TODAY, gated by the Settings ▸ Birthdays
+ * master enable toggle AND the per-circle `birthday_scope` — see
+ * `selectBirthdaysToday`. Kept as a module-level helper so the "now" read stays
+ * out of the render body (mirrors `dayKey`). Returns the shared empty set when
+ * nothing qualifies so callers can keep a stable reference.
  */
-function birthdayTodayIdSet(people: Person[], enabled: boolean): ReadonlySet<string> {
+function birthdayTodayIdSet(
+  people: Person[],
+  enabled: boolean,
+  scope: BirthdayScope,
+): ReadonlySet<string> {
   if (!enabled || people.length === 0) return EMPTY;
   const candidates = people.flatMap((p) =>
     p.birthday
       ? [{ id: p.id, name: p.name, circle: p.circle, month: p.birthday.month, day: p.birthday.day }]
       : [],
   );
-  const matches = selectBirthdaysToday(candidates, enabled, Date.now());
+  const matches = selectBirthdaysToday(candidates, enabled, scope, Date.now());
   return matches.length > 0 ? new Set(matches.map((b) => b.id)) : EMPTY;
 }
 
@@ -192,13 +198,18 @@ export default function Today() {
   const { focusPerson } = useLocalSearchParams<{ focusPerson?: string }>();
   const { nudges } = useTodayData();
   const allPeople = usePeople();
-  // Settings ▸ Birthdays gate for the leading birthday cards: ONLY the master
-  // enable toggle (default ON), read reactively so toggling it updates the deck
-  // live. Deliberately NOT gated by the per-circle `birthday_scope` so Today
-  // shows the same birthdays as the Insights "Upcoming birthdays" card (which
-  // ignores that scope) — a today-birthday person on any circle, including
-  // Network / the intake "New" inbox, surfaces here. See `selectBirthdaysToday`.
+  // Settings ▸ Birthdays gate for the leading birthday cards: the master enable
+  // toggle (default ON) AND the per-circle `birthday_scope`, both read reactively
+  // so toggling either updates the deck live (see `setSetting`'s `bumpVersion`).
+  // A friend whose home circle has birthdays turned off is gated out here — the
+  // same `birthday_scope` the notification scheduler + Insights birthdays filter
+  // honour. The raw scope blob is parsed inside a memo so its object identity is
+  // stable across renders (only re-parsed when the stored value changes),
+  // keeping the birthday-set memo below from recomputing every render. See
+  // `selectBirthdaysToday`.
   const birthdayEnabled = isBirthdayEnabled(useSetting(BIRTHDAY_ENABLED_SETTING));
+  const birthdayScopeRaw = useSetting(BIRTHDAY_SCOPE_SETTING);
+  const birthdayScope = useMemo(() => parseScope(birthdayScopeRaw), [birthdayScopeRaw]);
   // The Assistant launcher for the Today "Get started" card. The card body IS
   // the explanation, so open in normal (circle) mode and skip the intro sheet
   // (it still records the intro as seen for the other surfaces).
@@ -217,14 +228,15 @@ export default function Today() {
 
   // Ids of people whose birthday is TODAY and who clear the Settings ▸ Birthdays
   // gate (enabled + in-scope circle). Recomputed on a real data change, a
-  // settings change, or a calendar-day rollover (`today` in the deps). These
-  // date-critical people lead the daily deck and bypass the ~3/day nudge cap.
+  // settings change (enable OR per-circle scope), or a calendar-day rollover
+  // (`today` in the deps). These date-critical people lead the daily deck and
+  // bypass the ~3/day nudge cap.
   const birthdayTodayIds = useMemo(
-    () => birthdayTodayIdSet(allPeople, birthdayEnabled),
+    () => birthdayTodayIdSet(allPeople, birthdayEnabled, birthdayScope),
     // `today` (the calendar-day key) is a deliberate dep so the birthday set
     // recomputes at midnight rollover even though `allPeople` is unchanged.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [allPeople, birthdayEnabled, today],
+    [allPeople, birthdayEnabled, birthdayScope, today],
   );
 
   // Freeze the day's nudge ids so logging a touchpoint (which pushes a person
