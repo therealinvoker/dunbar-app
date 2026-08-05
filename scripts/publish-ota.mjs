@@ -19,10 +19,11 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
+
+import { CHECKOUT_DIRNAME, createScratch, findStaleScratch, removeScratch } from './lib/ota-scratch.mjs';
 
 /**
  * Production OTA parameters, hardcoded rather than exposed as flags. Every value
@@ -88,6 +89,57 @@ function ok(msg) {
 function warn(msg) {
   warnings.push(msg);
   console.log(`  ${yellow('!')} ${yellow(msg)}`);
+}
+
+/**
+ * The scratch worktree currently on disk. Module-level rather than a local in
+ * `main` because a signal handler has to be able to reach it: Ctrl-C during
+ * `npm ci` kills the process before any `finally` can run, which is exactly how
+ * ~1 GB checkouts were being stranded in the temp dir.
+ */
+const scratch = { repoRoot: null, dir: null, cleaned: false };
+
+/** Scratch dirs cleanup could not remove, re-surfaced at exit with the command to finish the job. */
+const leaked = [];
+
+/**
+ * Remove the scratch worktree. Idempotent — `finally` and a signal handler both
+ * call it — and it never throws, because a cleanup problem must not replace the
+ * publish error the operator came for. It is reported as a warning instead.
+ */
+function cleanupScratch() {
+  if (scratch.cleaned || !scratch.dir) return;
+  scratch.cleaned = true;
+
+  step('Cleaning up');
+  const { removed, error } = removeScratch({ repoRoot: scratch.repoRoot, scratchDir: scratch.dir });
+  if (error) {
+    leaked.push(scratch.dir);
+    warn(`could not remove the scratch worktree: ${error.message}`);
+  } else if (removed) {
+    ok(`removed scratch worktree ${scratch.dir}`);
+  }
+}
+
+function reportLeaks() {
+  if (leaked.length === 0) return;
+  console.error(`\n${yellow(bold('Scratch worktree left on disk. Remove it with:'))}`);
+  for (const dir of leaked) {
+    console.error(`  git worktree remove --force ${join(dir, CHECKOUT_DIRNAME)} && rm -rf ${dir}`);
+  }
+  console.error('');
+}
+
+// A `try/finally` cannot cover an interrupt, so clean up on the way out and then
+// re-raise. `process.once` has already detached this listener by the time it
+// runs, so re-raising reaches node's default disposition and exits 128+signo.
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.once(signal, () => {
+    console.log(`\n  ${yellow(`${signal} received — cleaning up before exiting.`)}`);
+    cleanupScratch();
+    reportLeaks();
+    process.kill(process.pid, signal);
+  });
 }
 
 function git(args, cwd) {
@@ -255,11 +307,60 @@ function wipOnlySymbols(repoRoot) {
 
 async function confirm(question) {
   const rl = createInterface({ input: process.stdin, output: process.stdout });
+  // While readline holds the tty in raw mode, Ctrl-C arrives as a keystroke on
+  // the interface rather than as a process signal, so forward it by hand or the
+  // scratch worktree survives an abort at the confirmation prompt.
+  rl.once('SIGINT', () => {
+    rl.close();
+    process.kill(process.pid, 'SIGINT');
+  });
   try {
     const answer = await rl.question(`${question} `);
     return answer.trim().toLowerCase() === 'yes';
   } finally {
     rl.close();
+  }
+}
+
+/**
+ * Reclaim scratch worktrees stranded by earlier runs, so the leak self-heals
+ * instead of quietly costing a gigabyte per interrupted publish.
+ *
+ * Deliberately narrow: only worktrees matching this script's own temp-dir
+ * naming that also link back to this repository, and never one whose lock file
+ * names a live process. Other agents keep legitimate scratch worktrees against
+ * this repo, and deleting one mid-run would be far worse than the leak.
+ */
+function sweepStaleScratch(repoRoot) {
+  let found;
+  try {
+    found = findStaleScratch({ repoRoot });
+  } catch (error) {
+    warn(`could not scan for leftover scratch worktrees: ${error.message}`);
+    return;
+  }
+  const reportable = found.skipped.filter((entry) => entry.kind !== 'foreign');
+  const foreign = found.skipped.length - reportable.length;
+  if (found.stale.length === 0 && reportable.length === 0) return;
+
+  step('Reclaiming scratch worktrees from earlier runs');
+  const removedByKind = new Map();
+  for (const entry of found.stale) {
+    const { removed, error } = removeScratch({ repoRoot, scratchDir: entry.dir });
+    if (error) warn(`could not remove ${entry.dir}: ${error.message}`);
+    else if (removed) removedByKind.set(entry.kind, [...(removedByKind.get(entry.kind) ?? []), entry]);
+  }
+  // One line per directory is right for the handful that carry real history,
+  // and unreadable for the pile of empty dirs the old cleanup left behind.
+  for (const entries of removedByKind.values()) {
+    if (entries.length > 3) ok(`removed ${entries.length} scratch dirs — ${entries[0].reason}`);
+    else for (const entry of entries) ok(`removed ${entry.dir} — ${entry.reason}`);
+  }
+  for (const entry of reportable) {
+    console.log(`  ${dim(`kept ${entry.dir} — ${entry.reason}`)}`);
+  }
+  if (foreign > 0) {
+    console.log(`  ${dim(`kept ${foreign} scratch dir(s) that could not be attributed to this repository`)}`);
   }
 }
 
@@ -271,6 +372,7 @@ async function main() {
   }
 
   const repoRoot = git(['rev-parse', '--show-toplevel'], process.cwd());
+  scratch.repoRoot = repoRoot;
   const headSha = git(['rev-parse', 'HEAD'], repoRoot);
   const headShort = git(['rev-parse', '--short', 'HEAD'], repoRoot);
   const headSubject = git(['log', '-1', '--pretty=%s'], repoRoot);
@@ -297,6 +399,8 @@ async function main() {
   console.log(`  runtime   ${headRuntime}   environment ${OTA.environment}`);
   console.log(`  message   ${message}`);
   if (opts.dryRun) console.log(`\n  ${yellow('DRY RUN — nothing will be published.')}`);
+
+  sweepStaleScratch(repoRoot);
 
   step('Inspecting your working tree');
   const dirty = git(['status', '--porcelain'], repoRoot);
@@ -342,9 +446,13 @@ async function main() {
   let worktree = null;
   try {
     step('Creating pristine worktree at HEAD');
-    const scratch = mkdtempSync(join(tmpdir(), 'dunbar-ota-'));
-    worktree = join(scratch, 'src');
-    git(['worktree', 'add', '--detach', worktree, headSha], repoRoot);
+    worktree = createScratch({
+      repoRoot,
+      headSha,
+      onScratchDir: (dir) => {
+        scratch.dir = dir;
+      },
+    }).checkout;
     ok(`worktree at ${worktree}`);
 
     // The hard guarantee: the bundler's input is byte-for-byte HEAD.
@@ -430,16 +538,7 @@ async function main() {
       ok(`published ${headShort} to branch ${OTA.branch}`);
     }
   } finally {
-    if (worktree) {
-      step('Cleaning up');
-      try {
-        git(['worktree', 'remove', '--force', worktree], repoRoot);
-      } catch {
-        rmSync(worktree, { recursive: true, force: true });
-        git(['worktree', 'prune'], repoRoot);
-      }
-      ok('scratch worktree removed');
-    }
+    cleanupScratch();
   }
 
   if (warnings.length > 0) {
@@ -451,7 +550,9 @@ async function main() {
 
 try {
   await main();
+  reportLeaks();
 } catch (error) {
+  reportLeaks();
   if (error instanceof GuardError) {
     console.error(`\n${red(bold('✖ PUBLISH ABORTED'))}\n`);
     console.error(`  ${red(error.message)}\n`);

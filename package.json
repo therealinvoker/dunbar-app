@@ -84,6 +84,8 @@
     "publish:ota": "node ./scripts/publish-ota.mjs",
     "publish:ota:dry": "node ./scripts/publish-ota.mjs --dry-run",
     "test": "jest",
+    "test:scripts": "node --test \"scripts/**/*.test.mjs\"",
+    "posttest": "npm run test:scripts",
     "preinstall": "npx --yes only-allow npm",
     "postinstall": "patch-package"
   },
