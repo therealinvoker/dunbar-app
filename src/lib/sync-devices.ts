@@ -214,19 +214,24 @@ export function applyMergedSnapshot(merged: DbSnapshot): void {
   const orphanIds = orphanCirclePersonIds(merged.people, merged.circles);
   // Shared-circle status is resolved by LWW in the merge (see mergeSettings): when an
   // un-share wins, the merged settings OMIT the `shared_circle_for:<k>` mapping (and its
-  // `_at`). The generic settings upsert never deletes, so remove any local mapping/at row
-  // the merge dropped — otherwise the stale row (and its "shared" badge) would survive.
-  // Scoped to the mapping + share-at namespaces; the grow-only `_tomb` keys are always
-  // carried in the merged set and must never be pruned.
+  // `_at`). Additionally, `mergeDatabases` DROPS a `shared_circle_deleted:<id>` tomb it revived
+  // (a circle a paired device is still actively sharing — see its revive logic), because that
+  // grow-only, id-keyed tomb otherwise permanently vetoes auto-join and makes `listSharedCircles`
+  // hide the just-adopted circle. The generic settings upsert never deletes, so remove any local
+  // mapping / share-at / revived-delete-tomb row the merge dropped — otherwise the stale row would
+  // survive and re-block the circle. A GENUINE delete tomb stays in the merged set (not revived),
+  // so it's never pruned here; likewise the grow-only `_tomb` (un-share) keys are always carried.
   const mergedSettingKeys = new Set(merged.settings.map((s) => s.key));
-  const staleSharedMappingKeys = database
+  const staleSharedSettingKeys = database
     .select({ key: schema.settings.key })
     .from(schema.settings)
     .all()
     .map((r) => r.key)
     .filter(
       (k) =>
-        (k.startsWith('shared_circle_for:') || k.startsWith('shared_circle_for_at:')) &&
+        (k.startsWith('shared_circle_for:') ||
+          k.startsWith('shared_circle_for_at:') ||
+          k.startsWith('shared_circle_deleted:')) &&
         !mergedSettingKeys.has(k),
     );
 
@@ -311,8 +316,8 @@ export function applyMergedSnapshot(merged: DbSnapshot): void {
     for (const id of orphanIds) {
       database.update(schema.people).set({ circle: TERMINAL_CIRCLE_KEY }).where(eq(schema.people.id, id)).run();
     }
-    // Drop the shared-circle mapping rows the LWW merge un-shared (see above).
-    for (const key of staleSharedMappingKeys) {
+    // Drop the shared-circle mapping / revived-delete-tomb rows the merge dropped (see above).
+    for (const key of staleSharedSettingKeys) {
       database.delete(schema.settings).where(eq(schema.settings.key, key)).run();
     }
   });

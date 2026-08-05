@@ -2387,6 +2387,13 @@ describe('mergeDatabases — shared-circle AUTO-JOIN across the user’s own pai
 
   const deletedTomb = (id: string) => setting({ key: `shared_circle_deleted:${id}`, value: String(NOW) });
 
+  // A local personal circle that is STILL MAPPED to the shared id — i.e. the device is actively
+  // sharing VCs RIGHT NOW. Its presence (live) is what must override a stale delete tomb.
+  const VCS_CIRCLE_KEY = 'circle_vcs';
+  const mappedVcsCircle = (over: Partial<CircleRow> = {}) =>
+    circleRow({ key: VCS_CIRCLE_KEY, label: 'VCs', shortLabel: 'VCs', position: 3, isBuiltin: 0, ...over });
+  const forMapping = (id: string) => setting({ key: `shared_circle_for:${VCS_CIRCLE_KEY}`, value: id });
+
   it('should ADOPT a shared circle the peer has but this device lacks (registry + KEY), resetting opCursor to force a full relay re-pull', () => {
     const phoneLocal = snapshot({ sharedCircles: [], sharedCircleMembers: [] });
     const desktopRemote = snapshot({
@@ -2440,6 +2447,65 @@ describe('mergeDatabases — shared-circle AUTO-JOIN across the user’s own pai
     expect(circles).toHaveLength(0); // deleted circle stays gone — no auto-resurrect
     expect(members).toHaveLength(0); // and leaves no dangling roster
     expect(tomb?.value).toBe(String(NOW)); // the tombstone itself rides settings (grow-only) so both converge
+  });
+
+  it('should REVIVE + adopt a tombstoned circle the device is STILL actively sharing (a live local circle maps to it) and DROP the stale tomb', () => {
+    // The production VCs bug: a transient `shared_circle_deleted:<id>` tomb (e.g. from a startup heal on
+    // older local state) permanently vetoed auto-join even though the phone still has a LIVE local circle
+    // mapped to that shared id — i.e. it IS currently shared. The fix: the live mapping overrides the tomb,
+    // the registry + roster + KEY are adopted, and the stale tomb is dropped from the merged settings so
+    // `applyMergedSnapshot` deletes it locally (otherwise `listSharedCircles` would keep hiding the circle).
+    const phoneLocal = snapshot({
+      circles: [mappedVcsCircle()],
+      settings: [deletedTomb(VCS_ID), forMapping(VCS_ID)],
+    });
+    const desktopRemote = snapshot({
+      sharedCircles: [sharedCircle()],
+      sharedCircleMembers: [sharedMember()],
+    });
+
+    const { merged } = mergeDatabases(phoneLocal, desktopRemote);
+    const adopted = merged.sharedCircles?.find((c) => c.id === VCS_ID);
+    const roster = merged.sharedCircleMembers?.filter((m) => m.sharedCircleId === VCS_ID) ?? [];
+    const tomb = merged.settings.find((s) => s.key === `shared_circle_deleted:${VCS_ID}`);
+
+    expect(adopted?.circleKey).toBe('BASE64_CONTENT_KEY'); // registry + E2E key adopted despite the stale tomb
+    expect(roster).toHaveLength(1); // roster the board resolves pooled contributions THROUGH
+    expect(tomb).toBeUndefined(); // stale tomb dropped so both devices converge on "shared" (and it stops hiding)
+  });
+
+  it('should REVIVE regardless of merge order — the live mapping overrides the tomb whichever side holds the registry', () => {
+    const withTombAndMapping = snapshot({
+      circles: [mappedVcsCircle()],
+      settings: [deletedTomb(VCS_ID), forMapping(VCS_ID)],
+    });
+    const withRegistry = snapshot({ sharedCircles: [sharedCircle()], sharedCircleMembers: [sharedMember()] });
+
+    const ab = (mergeDatabases(withTombAndMapping, withRegistry).merged.sharedCircles ?? []).map((c) => c.id);
+    const ba = (mergeDatabases(withRegistry, withTombAndMapping).merged.sharedCircles ?? []).map((c) => c.id);
+
+    expect(ab).toContain(VCS_ID); // adopted when the tomb-side is local
+    expect(ba).toContain(VCS_ID); // adopted when the registry-side is local
+  });
+
+  it('should still BLOCK a genuinely-deleted circle — a stale mapping to a SOFT-DELETED local circle is not "actively shared", so the tomb wins', () => {
+    // Guards against over-reviving: the mapped local circle was DELETED, so it is NOT live — the tomb must
+    // still block auto-join (mirrors the STyZ ghost in the bug report that should stay dead).
+    const phoneLocal = snapshot({
+      circles: [mappedVcsCircle({ deletedAt: NOW })], // the mapped local circle is soft-deleted
+      settings: [deletedTomb(VCS_ID), forMapping(VCS_ID)],
+    });
+    const desktopRemote = snapshot({
+      sharedCircles: [sharedCircle()],
+      sharedCircleMembers: [sharedMember()],
+    });
+
+    const { merged } = mergeDatabases(phoneLocal, desktopRemote);
+    const circles = (merged.sharedCircles ?? []).filter((c) => c.id === VCS_ID);
+    const tomb = merged.settings.find((s) => s.key === `shared_circle_deleted:${VCS_ID}`);
+
+    expect(circles).toHaveLength(0); // no live mapping ⇒ genuinely deleted ⇒ stays gone
+    expect(tomb?.value).toBe(String(NOW)); // tomb preserved (converges as a real un-share)
   });
 
   it('should converge to the same SET of circles regardless of merge order (each device keeps its own cursor)', () => {

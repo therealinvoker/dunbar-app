@@ -1240,6 +1240,34 @@ function deletedSharedCircleIds(mergedSettings: readonly SettingRow[]): Set<stri
 }
 
 /**
+ * The set of shared-circle ids that are STILL ACTIVELY SHARED after the merge — i.e. some
+ * NON-DELETED local circle currently maps to them. `mergeSettings` only emits a
+ * `shared_circle_for:<circleKey>` row when the share out-ranks any un-share (share wins), so its
+ * mere presence in the merged settings means circle `<circleKey>` is currently shared; we then
+ * confirm the target circle itself is live (present in the merged registry, not soft-deleted).
+ *
+ * This is the authority a stale `shared_circle_deleted:<id>` tombstone must yield to: a circle a
+ * paired device is actively sharing RIGHT NOW is not a ghost, so auto-join must adopt it (see
+ * {@link mergeDatabases}). Ghosts with no live mapping (a real un-share) carry no row here and stay
+ * blocked by their tombstone.
+ */
+function liveSharedCircleMappingTargetIds(
+  mergedSettings: readonly SettingRow[],
+  mergedCircles: readonly CircleRow[],
+): Set<string> {
+  const liveCircleKeys = new Set(
+    mergedCircles.filter((c) => c.deletedAt == null).map((c) => c.key),
+  );
+  const ids = new Set<string>();
+  for (const s of mergedSettings) {
+    if (!s.key.startsWith(SHARED_CIRCLE_MAP_PREFIX)) continue;
+    const circleKey = s.key.slice(SHARED_CIRCLE_MAP_PREFIX.length);
+    if (s.value && liveCircleKeys.has(circleKey)) ids.add(s.value);
+  }
+  return ids;
+}
+
+/**
  * UNION the two devices' shared-circle REGISTRY rows (`shared_circles`) so a circle
  * the user joined/created on ONE of their paired devices AUTO-JOINS the other — the
  * registry row carries the per-circle content KEY (`circleKey`), the roster rides
@@ -1432,29 +1460,52 @@ export function mergeDatabases(
     }
   }
 
-  // Resolve settings first so the shared-circle union can read the merged
-  // `shared_circle_deleted:<id>` tombstones — a delete/un-share on EITHER device must
-  // block that circle from auto-materializing on this one (auto-join vs. tombstone).
+  // Resolve settings + the circle registry first so the shared-circle union can read the merged
+  // `shared_circle_deleted:<id>` tombstones AND the merged live mappings — a delete/un-share on
+  // EITHER device blocks a circle from auto-materializing (auto-join vs. tombstone).
   const mergedSettings = mergeSettings(local.settings, remote.settings, local.circles, remote.circles);
+  const mergedCircles = resolveCircleRegistry(local.circles, remote.circles, circleUpdatedAtByKey);
+
+  // A stale `shared_circle_deleted:<id>` tombstone must NOT block a circle a paired device is
+  // STILL actively sharing (a live local circle maps to it). Such a circle is not a ghost, so it
+  // REVIVES: auto-join adopts it and — because the id-keyed delete tomb is grow-only and can't be
+  // cleared cross-device by a hard delete — we DROP the stale tomb from the merged settings so both
+  // devices converge on "shared". Without this, a transient tomb (e.g. from a startup heal on older
+  // local state) would permanently veto auto-join and also make `listSharedCircles` hide the circle
+  // even after its registry row was persisted. A genuine ghost (un-shared, no live mapping) carries
+  // no live-mapping row, keeps its tombstone, and stays blocked.
   const deletedIds = deletedSharedCircleIds(mergedSettings);
+  const liveMappedIds = liveSharedCircleMappingTargetIds(mergedSettings, mergedCircles);
+  const revivedIds = new Set([...deletedIds].filter((id) => liveMappedIds.has(id)));
+  const effectiveDeletedIds = new Set([...deletedIds].filter((id) => !revivedIds.has(id)));
+  const convergedSettings = revivedIds.size
+    ? mergedSettings.filter(
+        (s) =>
+          !(
+            s.key.startsWith(SHARED_CIRCLE_DELETED_PREFIX) &&
+            revivedIds.has(s.key.slice(SHARED_CIRCLE_DELETED_PREFIX.length))
+          ),
+      )
+    : mergedSettings;
 
   const merged: DbSnapshot = {
     people: mergedPeople,
     suppressed: mergedSuppressed,
     touchpoints: mergeTouchpoints(local.touchpoints, remote.touchpoints, idRemap),
-    circles: resolveCircleRegistry(local.circles, remote.circles, circleUpdatedAtByKey),
-    settings: mergedSettings,
+    circles: mergedCircles,
+    settings: convergedSettings,
     contactPoints: mergeContactPoints(local.contactPoints, remote.contactPoints, idRemap),
     relationships: mergeRelationships(local.relationships, remote.relationships, idRemap),
     personTags: mergePersonTags(local.personTags, remote.personTags, idRemap, mergedPeople),
     // Same-user AUTO-JOIN: union the relay-only registry + roster (key included) so a
-    // shared circle held on one paired device lands on the other. Tombstone-aware +
-    // local-wins; contributions are NOT carried (relay op-log re-pull rematerializes them).
-    sharedCircles: mergeSharedCircles(local.sharedCircles, remote.sharedCircles, deletedIds),
+    // shared circle held on one paired device lands on the other. Tombstone-aware (a REVIVED,
+    // still-shared circle overrides its stale tomb) + local-wins; contributions are NOT carried
+    // (relay op-log re-pull rematerializes them).
+    sharedCircles: mergeSharedCircles(local.sharedCircles, remote.sharedCircles, effectiveDeletedIds),
     sharedCircleMembers: mergeSharedCircleMembers(
       local.sharedCircleMembers,
       remote.sharedCircleMembers,
-      deletedIds,
+      effectiveDeletedIds,
     ),
   };
 
