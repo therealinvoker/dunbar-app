@@ -9,7 +9,7 @@
  * database (web export / no host DB), so callers can run unguarded.
  */
 
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, like } from 'drizzle-orm';
 
 import { db } from '@/data/db';
 import * as schema from '@/data/schema';
@@ -22,15 +22,99 @@ import type {
   SharedCircleRow,
 } from '@/data/schema';
 
+// --- Delete / un-share tombstone (id-keyed, sync-riding) --------------------
+
+/** Settings-key prefix for the id-keyed shared-circle delete/un-share tombstone. */
+const SHARED_CIRCLE_DELETED_PREFIX = 'shared_circle_deleted:';
+
+/**
+ * PURE: the grow-only `settings` tombstone key marking a shared circle DELETED /
+ * UN-SHARED by its GLOBAL id — distinct from the localCircleKey-keyed
+ * `shared_circle_for_tomb:<k>` un-share tomb (see `sharedCircleUnshareTombKey`),
+ * which the board's shared↔personal badge merge keys off. PRESENCE of THIS key
+ * authoritatively hides the circle everywhere it would be ENUMERATED by id — the
+ * person-detail "Shared circles" picker, the board indicators, and the relay pull
+ * scheduler ({@link listSharedCircles}) — so a relay-only `shared_circles` row
+ * that lingers (delete never tore it down), is restored by a full-DB
+ * preserve/merge from a peer that lacks the delete, or is kept warm by the relay,
+ * can never resurface. Its VALUE is the epoch-ms delete time (grow-only), and it
+ * rides the ordinary device-sync `settings` union — so the delete converges
+ * across devices and stays authoritative OVER a bare (preserved) registry row.
+ */
+export const sharedCircleDeletedTombKey = (sharedCircleId: string): string =>
+  `${SHARED_CIRCLE_DELETED_PREFIX}${sharedCircleId}`;
+
+/**
+ * Write (or advance) the grow-only delete/un-share tombstone for a shared circle
+ * id (see {@link sharedCircleDeletedTombKey}), keeping the MAX of any existing
+ * stamp and `now` so a stale/earlier tomb can never regress the delete time.
+ * Written directly against `settings` (this module already reads that table for
+ * {@link isSharedCircleMappedLocally}) so it stays free of a cycle back through
+ * the repository/relay layer. Idempotent + DB-guarded.
+ */
+export async function markSharedCircleDeleted(
+  sharedCircleId: string,
+  now: number = Date.now(),
+): Promise<void> {
+  if (!db || !sharedCircleId) return;
+  const key = sharedCircleDeletedTombKey(sharedCircleId);
+  const existing = db
+    .select({ value: schema.settings.value })
+    .from(schema.settings)
+    .where(eq(schema.settings.key, key))
+    .get();
+  const prev = Number(existing?.value ?? '');
+  const at = Number.isFinite(prev) ? Math.max(prev, now) : now;
+  db.insert(schema.settings)
+    .values({ key, value: String(at) })
+    .onConflictDoUpdate({ target: schema.settings.key, set: { value: String(at) } })
+    .run();
+}
+
+/** Whether a shared circle id carries a delete/un-share tombstone. DB-guarded → false. */
+export async function isSharedCircleDeleted(sharedCircleId: string): Promise<boolean> {
+  if (!db || !sharedCircleId) return false;
+  const row = db
+    .select({ key: schema.settings.key })
+    .from(schema.settings)
+    .where(eq(schema.settings.key, sharedCircleDeletedTombKey(sharedCircleId)))
+    .get();
+  return !!row;
+}
+
+/**
+ * Clear a shared circle's delete tombstone — used ONLY when the user EXPLICITLY
+ * re-joins (or re-creates) the circle, a newer, deliberate action that legitimately
+ * revives it so the registry re-materializes and the picker/scheduler pick it back
+ * up (mirrors how a newer edit revives a soft-deleted personal circle). DB-guarded no-op.
+ */
+export async function clearSharedCircleDeletedTomb(sharedCircleId: string): Promise<void> {
+  if (!db || !sharedCircleId) return;
+  db.delete(schema.settings)
+    .where(eq(schema.settings.key, sharedCircleDeletedTombKey(sharedCircleId)))
+    .run();
+}
+
 // --- Circles ---------------------------------------------------------------
 
 /**
  * Create (or idempotently replace) a local shared-circle row. Keyed by the
  * global circle `id`, so re-running with the same id overwrites — handy when the
  * owner re-creates or a join re-materializes the circle locally.
+ *
+ * REFUSES to (re)materialize a row for a LOCALLY-tombstoned circle (see
+ * {@link sharedCircleDeletedTombKey}): a deleted/un-shared circle must never be
+ * resurrected by a stray create/sync path. An explicit re-join clears the tomb
+ * first (see `joinSharedCircle`), so a deliberate rejoin still works.
  */
 export async function createSharedCircle(input: SharedCircleInsert): Promise<void> {
   if (!db) return;
+  const tomb = db
+    .select({ key: schema.settings.key })
+    .from(schema.settings)
+    .where(eq(schema.settings.key, sharedCircleDeletedTombKey(input.id)))
+    .get();
+  if (tomb) return;
   db.insert(schema.sharedCircles)
     .values(input)
     .onConflictDoUpdate({
@@ -47,10 +131,28 @@ export async function createSharedCircle(input: SharedCircleInsert): Promise<voi
     .run();
 }
 
-/** Every shared circle this device belongs to, most-recently-created first. */
+/**
+ * Every shared circle this device belongs to, EXCLUDING any carrying a delete /
+ * un-share tombstone (see {@link sharedCircleDeletedTombKey}). This is the SINGLE
+ * gate that keeps a deleted shared circle out of the person-detail picker AND
+ * stops the pull scheduler from issuing `/ops` for it (both enumerate this list) —
+ * even when the relay-only `shared_circles` row physically lingers (delete never
+ * tore it down, or a full-DB replace from a peer restored it, or the relay keeps
+ * it warm). The grow-only, sync-riding tombstone is authoritative over the bare
+ * registry row. DB-guarded → [] with no database.
+ */
 export async function listSharedCircles(): Promise<SharedCircleRow[]> {
   if (!db) return [];
-  return db.select().from(schema.sharedCircles).all();
+  const rows = db.select().from(schema.sharedCircles).all();
+  if (rows.length === 0) return rows;
+  const tombs = db
+    .select({ key: schema.settings.key })
+    .from(schema.settings)
+    .where(like(schema.settings.key, `${SHARED_CIRCLE_DELETED_PREFIX}%`))
+    .all();
+  if (tombs.length === 0) return rows;
+  const deleted = new Set(tombs.map((t) => t.key.slice(SHARED_CIRCLE_DELETED_PREFIX.length)));
+  return rows.filter((r) => !deleted.has(r.id));
 }
 
 /** One shared circle by id, or `null` when unknown / no database. */

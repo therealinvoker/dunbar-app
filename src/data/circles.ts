@@ -1,4 +1,4 @@
-import { asc, eq, isNull } from 'drizzle-orm';
+import { asc, eq, isNotNull, isNull, like } from 'drizzle-orm';
 
 import { db, expoDb } from '@/data/db';
 import * as schema from '@/data/schema';
@@ -308,6 +308,105 @@ export async function deleteCircle(key: string, reassignToKey: string, now: numb
     }
   });
   refresh();
+  // If the deleted circle was SHARED, deleting it implies UN-SHARING: tear down its
+  // shared-circle state so it stops appearing as a shareable target (the person
+  // detail "Shared circles" picker), stops being pulled from the relay (the
+  // scheduler enumerates `listSharedCircles`), and can't be resurrected by a later
+  // relay pull or full-DB hydrate — `stopSharingCircle` drops the local registry
+  // rows, un-shares the `shared_circle_for` triad, and stamps the id-keyed delete
+  // tombstone that `listSharedCircles`/`createSharedCircle` honour authoritatively.
+  // Only entered when a `shared_circle_for:<key>` mapping actually exists, and
+  // lazily required so a plain circle delete never loads the relay/invite stack —
+  // AND to avoid a circles → invite-link → repository → circles static import cycle
+  // (the same cycle the module's other helpers are inlined to dodge). Best-effort:
+  // `stopSharingCircle` never throws.
+  const sharedMapping = database
+    .select({ value: schema.settings.value })
+    .from(schema.settings)
+    .where(eq(schema.settings.key, `shared_circle_for:${key}`))
+    .get();
+  if (sharedMapping?.value) {
+    const { stopSharingCircle } =
+      require('@/lib/shared-circles/invite-link') as typeof import('@/lib/shared-circles/invite-link');
+    await stopSharingCircle(key, now);
+  }
+  bumpVersion();
+}
+
+/**
+ * Startup heal for the PRE-FIX ghost shared circle. A circle DELETED before
+ * `deleteCircle` learned to tear down shared state leaves a live
+ * `shared_circle_for:<k>` mapping and a relay-only `shared_circles` registry row
+ * behind, so the deleted circle keeps showing in the person-detail picker and keeps
+ * being pulled from the relay every sync (a local-only delete can't win because the
+ * registry row is preserved across full-DB replaces and re-seeded by the relay).
+ * This completes the un-share for every `shared_circle_for:<k>` mapping whose LOCAL
+ * circle `<k>` is tombstoned: it stamps the AUTHORITATIVE id-keyed delete tombstone
+ * (`shared_circle_deleted:<id>`, grow-only, sync-riding — the same one `deleteCircle`
+ * now writes), stamps the localKey un-share tomb, drops the mapping triad, and tears
+ * down the registry rows. Kept in raw drizzle here (not via `stopSharingCircle`) so
+ * the synchronous startup path stays free of the circles → invite-link → repository
+ * → circles cycle. Idempotent + DB-guarded: healed mappings are deleted, so a re-run
+ * matches nothing; the fast path returns when no circle is tombstoned.
+ */
+export function healDeletedSharedCircleMappings(now: number = Date.now()): void {
+  if (!db || !expoDb) return;
+  const database = db;
+  const deletedKeys = new Set(
+    database
+      .select({ key: schema.circles.key })
+      .from(schema.circles)
+      .where(isNotNull(schema.circles.deletedAt))
+      .all()
+      .map((r) => r.key),
+  );
+  if (deletedKeys.size === 0) return;
+
+  const MAP_PREFIX = 'shared_circle_for:';
+  const ghosts = database
+    .select({ key: schema.settings.key, value: schema.settings.value })
+    .from(schema.settings)
+    .where(like(schema.settings.key, `${MAP_PREFIX}%`))
+    .all()
+    .map((m) => ({ localKey: m.key.slice(MAP_PREFIX.length), sharedId: m.value }))
+    .filter((g) => g.sharedId && deletedKeys.has(g.localKey));
+  if (ghosts.length === 0) return;
+
+  const growOnly = (key: string): void => {
+    const existing = database
+      .select({ value: schema.settings.value })
+      .from(schema.settings)
+      .where(eq(schema.settings.key, key))
+      .get();
+    const prev = Number(existing?.value ?? '');
+    const at = Number.isFinite(prev) ? Math.max(prev, now) : now;
+    database
+      .insert(schema.settings)
+      .values({ key, value: String(at) })
+      .onConflictDoUpdate({ target: schema.settings.key, set: { value: String(at) } })
+      .run();
+  };
+
+  expoDb.withTransactionSync(() => {
+    for (const { localKey, sharedId } of ghosts) {
+      // Authoritative id-keyed delete tombstone + localKey un-share tomb.
+      growOnly(`shared_circle_deleted:${sharedId}`);
+      growOnly(`shared_circle_for_tomb:${localKey}`);
+      // Drop the live mapping + its share-at companion.
+      database.delete(schema.settings).where(eq(schema.settings.key, `${MAP_PREFIX}${localKey}`)).run();
+      database.delete(schema.settings).where(eq(schema.settings.key, `shared_circle_for_at:${localKey}`)).run();
+      // Tear down the relay-only registry rows for the deleted circle.
+      database
+        .delete(schema.sharedCircleContributions)
+        .where(eq(schema.sharedCircleContributions.sharedCircleId, sharedId))
+        .run();
+      database
+        .delete(schema.sharedCircleMembers)
+        .where(eq(schema.sharedCircleMembers.sharedCircleId, sharedId))
+        .run();
+      database.delete(schema.sharedCircles).where(eq(schema.sharedCircles.id, sharedId)).run();
+    }
+  });
   bumpVersion();
 }
 

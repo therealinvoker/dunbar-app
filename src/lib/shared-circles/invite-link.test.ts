@@ -45,6 +45,8 @@ const mockUpsertMember = jest.fn();
 const mockDeleteSharedCircleLocal = jest.fn();
 const mockDeleteContributionsByContributor = jest.fn();
 const mockDeleteMember = jest.fn();
+const mockMarkSharedCircleDeleted = jest.fn();
+const mockClearSharedCircleDeletedTomb = jest.fn();
 jest.mock('@/data/shared-circles', () => ({
   createSharedCircle: (...args: unknown[]) => mockCreateSharedCircle(...args),
   getSharedCircle: (...args: unknown[]) => mockGetSharedCircle(...args),
@@ -53,6 +55,8 @@ jest.mock('@/data/shared-circles', () => ({
   deleteSharedCircleContributionsByContributor: (...args: unknown[]) =>
     mockDeleteContributionsByContributor(...args),
   deleteSharedCircleMember: (...args: unknown[]) => mockDeleteMember(...args),
+  markSharedCircleDeleted: (...args: unknown[]) => mockMarkSharedCircleDeleted(...args),
+  clearSharedCircleDeletedTomb: (...args: unknown[]) => mockClearSharedCircleDeletedTomb(...args),
 }));
 
 const mockGetSetting = jest.fn();
@@ -461,8 +465,23 @@ describe('joinSharedCircle', () => {
     mockGetIdentity.mockReset().mockResolvedValue(IDENTITY);
     mockCreateSharedCircle.mockReset().mockResolvedValue(undefined);
     mockUpsertMember.mockReset().mockResolvedValue(undefined);
+    mockClearSharedCircleDeletedTomb.mockReset().mockResolvedValue(undefined);
     mockGetInvite.mockReset();
     mockJoinInvite.mockReset();
+  });
+
+  it('should clear a prior delete tombstone so a deliberate re-join revives the circle', async () => {
+    mockGetInvite.mockResolvedValue({
+      circleId: 'c1',
+      name: 'Book club',
+      wrappedKey: 'good',
+      members: [{ participantId: 'owner-pid', publicKey: 'opk', role: 'owner', displayName: 'Ada' }],
+    });
+    mockJoinInvite.mockResolvedValue(null);
+
+    await joinSharedCircle('AbC123def456GHI789jk', 'Ryan', 2000);
+
+    expect(mockClearSharedCircleDeletedTomb).toHaveBeenCalledWith('c1');
   });
 
   it('should unwrap the key, register on the relay, and persist the circle + members locally', async () => {
@@ -518,7 +537,18 @@ describe('stopSharingCircle', () => {
     mockSetSetting.mockReset().mockResolvedValue(undefined);
     mockDeleteSetting.mockReset().mockResolvedValue(undefined);
     mockDeleteSharedCircleLocal.mockReset().mockResolvedValue(undefined);
+    mockMarkSharedCircleDeleted.mockReset().mockResolvedValue(undefined);
     mockBumpVersion.mockReset();
+  });
+
+  it('should stamp the id-keyed delete tombstone so the un-share survives sync + relay', async () => {
+    mockGetSetting.mockImplementation(async (key: string) =>
+      key === 'shared_circle_for:inner' ? 'sc1' : undefined,
+    );
+
+    await stopSharingCircle('inner', NOW);
+
+    expect(mockMarkSharedCircleDeleted).toHaveBeenCalledWith('sc1', NOW);
   });
 
   it('should stamp the un-share tombstone and drop the mapping + share-at', async () => {

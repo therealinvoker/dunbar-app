@@ -1,4 +1,9 @@
-import { ensureIntakeCircle, loadCirclesSync, seedCirclesIfNeeded } from '@/data/circles';
+import {
+  ensureIntakeCircle,
+  healDeletedSharedCircleMappings,
+  loadCirclesSync,
+  seedCirclesIfNeeded,
+} from '@/data/circles';
 import { createSchema, dropAllTables } from '@/data/db';
 import {
   backfillCalendarDottedNames,
@@ -35,6 +40,13 @@ export function initDatabaseSync(): void {
   // both fresh and upgrading installs have it before any people are read.
   ensureIntakeCircle();
   loadCirclesSync();
+  // Heal the pre-fix GHOST shared circle: a circle deleted before `deleteCircle`
+  // tore down shared state left a live `shared_circle_for` mapping + relay-only
+  // registry row behind, keeping the deleted circle in the picker and pulled from
+  // the relay every sync. This retroactively stamps the delete tombstone + tears
+  // the registry down. Idempotent — once healed the mapping is gone, so it's a
+  // cheap no-op on later launches (and returns immediately when nothing is deleted).
+  healDeletedSharedCircleMappings();
   seedIfNeeded();
   // Recover emails that older imports left buried in the name field. Idempotent
   // and bounded by a `LIKE '%@%'` prefilter, so it's a cheap no-op once done.

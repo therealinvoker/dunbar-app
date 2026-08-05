@@ -13,6 +13,7 @@ import {
   deleteCircle,
   ensureIntakeCircle,
   getCirclesSync,
+  healDeletedSharedCircleMappings,
   listCircles,
   loadCirclesSync,
   renameCircle,
@@ -45,6 +46,17 @@ jest.mock('@/data/db', () => {
 });
 
 const mockDb = jest.requireMock('@/data/db') as { __setDb: (db: unknown, expoDb: unknown) => void };
+
+// `deleteCircle` LAZILY requires this module only when the deleted circle carries a
+// `shared_circle_for:<key>` mapping (a shared circle), to tear down its shared state
+// without a circles → invite-link → repository → circles static import cycle. Mock it
+// so the delegation is asserted without loading the real relay/crypto stack.
+const mockStopSharingCircle = jest.fn((..._a: unknown[]) =>
+  Promise.resolve({ unshared: true, sharedCircleId: 'sc1' }),
+);
+jest.mock('@/lib/shared-circles/invite-link', () => ({
+  stopSharingCircle: (...a: unknown[]) => mockStopSharingCircle(...a),
+}));
 
 // The pure-JS asm.js build loads under Jest (the WASM build can't instantiate in the sandbox); it's the
 // same SQLite engine, so this exercises the real Drizzle write path — see sqljs-driver.test.ts.
@@ -186,6 +198,79 @@ describe('circle registry (real sql.js db) — last-write-wins stamping + soft-d
     expect(person?.circle_updated_at).toBe(1234);
     // Reads hide the tombstoned circle.
     expect(orderedKeys(getCirclesSync())).not.toContain('close');
+  });
+
+  it('should tear down shared-circle state when the deleted circle was shared', async () => {
+    mockStopSharingCircle.mockClear();
+    // Mark `close` as SHARED via a `shared_circle_for:<key>` mapping — the same
+    // settings row the Share flow writes. Deleting it must delegate the un-share.
+    client.runSync("INSERT INTO settings (key,value) VALUES ('shared_circle_for:close','sc1')");
+
+    await deleteCircle('close', 'network', 1234);
+
+    expect(mockStopSharingCircle).toHaveBeenCalledWith('close', 1234);
+  });
+
+  it('should NOT touch shared-circle state when the deleted circle was not shared', async () => {
+    mockStopSharingCircle.mockClear();
+
+    await deleteCircle('close', 'network', 1234);
+
+    expect(mockStopSharingCircle).not.toHaveBeenCalled();
+  });
+
+  describe('healDeletedSharedCircleMappings (pre-fix ghost recovery)', () => {
+    const seedGhost = (localKey: string, sharedId: string) => {
+      client.runSync(
+        'INSERT INTO shared_circles (id,name,created_by,created_at,my_role,circle_key,op_cursor) VALUES (?,?,?,?,?,?,0)',
+        [sharedId, 'Mest', 'owner', 1, 'owner', 'k'],
+      );
+      client.runSync('INSERT INTO settings (key,value) VALUES (?, ?)', [
+        `shared_circle_for:${localKey}`,
+        sharedId,
+      ]);
+    };
+
+    it('should tombstone + tear down a shared circle whose local circle was deleted', () => {
+      seedGhost('close', 'ghost');
+      client.runSync('UPDATE circles SET deleted_at = 1 WHERE key = ?', ['close']);
+
+      healDeletedSharedCircleMappings(4242);
+
+      const tomb = client.getFirstSync<{ value: string }>('SELECT value FROM settings WHERE key = ?', [
+        'shared_circle_deleted:ghost',
+      ]);
+      const mapping = client.getFirstSync<{ n: number }>(
+        "SELECT COUNT(*) AS n FROM settings WHERE key = 'shared_circle_for:close'",
+      );
+      const registry = client.getFirstSync<{ n: number }>('SELECT COUNT(*) AS n FROM shared_circles WHERE id = ?', [
+        'ghost',
+      ]);
+
+      expect(tomb?.value).toBe('4242');
+      expect(mapping?.n).toBe(0);
+      expect(registry?.n).toBe(0);
+    });
+
+    it('should leave a shared circle whose local circle is still live untouched', () => {
+      seedGhost('close', 'live-sc');
+
+      healDeletedSharedCircleMappings(4242);
+
+      const tomb = client.getFirstSync<{ n: number }>(
+        "SELECT COUNT(*) AS n FROM settings WHERE key = 'shared_circle_deleted:live-sc'",
+      );
+      const registry = client.getFirstSync<{ n: number }>('SELECT COUNT(*) AS n FROM shared_circles WHERE id = ?', [
+        'live-sc',
+      ]);
+
+      expect(tomb?.n).toBe(0);
+      expect(registry?.n).toBe(1);
+    });
+
+    it('should be a cheap no-op when no circle is deleted', () => {
+      expect(() => healDeletedSharedCircleMappings()).not.toThrow();
+    });
   });
 
   it('should stamp updatedAt when the intake-circle retitle actually changes the label', () => {

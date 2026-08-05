@@ -22,11 +22,13 @@
 
 import { deleteSetting, getSetting, setSetting } from '@/data/repository';
 import {
+  clearSharedCircleDeletedTomb,
   createSharedCircle,
   deleteSharedCircleContributionsByContributor,
   deleteSharedCircleLocal,
   deleteSharedCircleMember,
   getSharedCircle,
+  markSharedCircleDeleted,
   upsertSharedCircleMember,
 } from '@/data/shared-circles';
 import { bumpVersion } from '@/data/store';
@@ -365,6 +367,15 @@ export async function stopSharingCircle(
     // 3) Sever the local relay/registry linkage (best-effort, no network call).
     await deleteSharedCircleLocal(sharedCircleId);
 
+    // 4) Stamp the id-keyed delete/un-share tombstone so the un-share is
+    //    AUTHORITATIVE over a bare registry row: `listSharedCircles` filters it out
+    //    (dropping it from the picker AND stopping the pull scheduler's `/ops`
+    //    calls), `createSharedCircle` refuses to re-materialize it, and — because
+    //    the tomb rides the device-sync `settings` union (grow-only) — a relay
+    //    pull or full-DB hydrate can't resurrect the circle on this or a peer
+    //    device. Stamped at `tombAt` to stay in lockstep with the un-share time.
+    await markSharedCircleDeleted(sharedCircleId, tombAt);
+
     // The board / indicators subscribe to the store version — bump so the
     // "shared" badge clears the instant the mapping is dropped.
     bumpVersion();
@@ -565,6 +576,12 @@ export async function joinSharedCircle(
   );
   // Prefer the post-join member list (includes us); fall back to the preview.
   const members = (joined ?? preview).members ?? [];
+
+  // A deliberate re-join is a newer user action that REVIVES a circle this device
+  // had previously deleted/un-shared — clear the delete tombstone first so
+  // `createSharedCircle` will re-materialize the registry row (and the picker /
+  // scheduler pick it back up) instead of refusing it.
+  await clearSharedCircleDeletedTomb(preview.circleId);
 
   await createSharedCircle({
     id: preview.circleId,

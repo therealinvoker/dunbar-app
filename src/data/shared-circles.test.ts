@@ -34,17 +34,21 @@ jest.mock('@/data/native-sqlite', () => ({
 
 // eslint-disable-next-line import/first
 import {
+  clearSharedCircleDeletedTomb,
   createSharedCircle,
   deleteSharedCircleLocal,
   getOpCursor,
   getSharedCircle,
   getSharedCircleContribution,
+  isSharedCircleDeleted,
   isSharedCircleMappedLocally,
   listSharedCircleContributions,
   listSharedCircleMembers,
   listSharedCircles,
   localContribIdOf,
+  markSharedCircleDeleted,
   setOpCursor,
+  sharedCircleDeletedTombKey,
   sharedContributionRowId,
   upsertSharedCircleContribution,
   upsertSharedCircleMember,
@@ -112,6 +116,75 @@ describe('createSharedCircle / getSharedCircle / listSharedCircles', () => {
     const circle = await getSharedCircle('nope');
 
     expect(circle).toBeNull();
+  });
+});
+
+describe('delete / un-share tombstone (id-keyed)', () => {
+  it('should exclude a shared circle carrying a delete tombstone from the list', async () => {
+    await createSharedCircle(circleInput);
+    await createSharedCircle({ ...circleInput, id: 'circle-2', name: 'Live' });
+
+    await markSharedCircleDeleted('circle-1', 5_000);
+
+    const circles = await listSharedCircles();
+
+    expect(circles.map((c) => c.id)).toEqual(['circle-2']);
+  });
+
+  it('should filter a physically-present registry row that is tombstoned (revival-safe)', async () => {
+    // Simulate a row RESTORED by a full-DB preserve / relay pull AFTER the delete —
+    // inserted raw to bypass createSharedCircle's guard, exactly as the preservation
+    // layer's INSERT OR REPLACE would. The tombstone must still hide it.
+    client.runSync(
+      'INSERT INTO shared_circles (id,name,created_by,created_at,my_role,circle_key,op_cursor) ' +
+        "VALUES ('ghost','Mest','owner',1,'owner','k',0)",
+    );
+    await markSharedCircleDeleted('ghost', 9_000);
+
+    const circles = await listSharedCircles();
+
+    expect(circles.map((c) => c.id)).not.toContain('ghost');
+  });
+
+  it('should keep the delete tombstone grow-only (max of the existing stamp and now)', async () => {
+    await markSharedCircleDeleted('circle-1', 5_000);
+    await markSharedCircleDeleted('circle-1', 1_000);
+
+    const row = client.getFirstSync<{ value: string }>('SELECT value FROM settings WHERE key = ?', [
+      sharedCircleDeletedTombKey('circle-1'),
+    ]);
+
+    expect(row?.value).toBe('5000');
+  });
+
+  it('should refuse to re-materialize a registry row for a tombstoned circle id', async () => {
+    await markSharedCircleDeleted('circle-1', 5_000);
+
+    await createSharedCircle(circleInput);
+
+    const circle = await getSharedCircle('circle-1');
+
+    expect(circle).toBeNull();
+  });
+
+  it('should re-materialize once the delete tombstone is explicitly cleared', async () => {
+    await markSharedCircleDeleted('circle-1', 5_000);
+    await clearSharedCircleDeletedTomb('circle-1');
+
+    await createSharedCircle(circleInput);
+    const circles = await listSharedCircles();
+
+    expect(circles.map((c) => c.id)).toEqual(['circle-1']);
+  });
+
+  it('should report whether a circle id is tombstoned', async () => {
+    await markSharedCircleDeleted('circle-1', 5_000);
+
+    const deleted = await isSharedCircleDeleted('circle-1');
+    const live = await isSharedCircleDeleted('circle-2');
+
+    expect(deleted).toBe(true);
+    expect(live).toBe(false);
   });
 });
 
