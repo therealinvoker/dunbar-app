@@ -42,6 +42,9 @@ jest.mock('@/data/store', () => {
   const state = { version: 0, userDataVersion: 0 };
   return {
     __state: state,
+    // The launch baseline the cold-start digest hydrate pairs against. A constant in the real store, so
+    // it must be present here too or `paired-callhome` would bind `undefined` and never match.
+    INITIAL_USER_DATA_VERSION: 0,
     bumpVersion: jest.fn(() => {
       state.version += 1;
     }),
@@ -255,15 +258,21 @@ describe('runPairedCallHome — unchanged-payload short-circuit', () => {
     expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: undefined, yield: expect.any(Function) });
   });
 
-  it('should forget the memo when the Mac becomes unreachable', async () => {
-    // A failed pull tells us nothing about what the Mac holds now.
+  it('should KEEP the memo when the Mac becomes unreachable, so one blip does not cost the session', async () => {
+    // An unreachable pass did nothing — no body fetched, no merge, no apply, no local write — so what the
+    // memo records is still true, and the memo is only ever a hint the peer adjudicates (a Mac that moved
+    // while unreachable answers with a different digest and the full pass runs). Forgetting it here used
+    // to cost the WHOLE SESSION: `hydratePersistedDigest` re-seeds from the persisted column at most once
+    // per session, so a nulled memo could never be refilled before the next launch, and every later pass
+    // re-pulled the entire ~17.7MB snapshot.
     const computeSync = servingDigest('digest-A');
     await runPairedCallHome(makeDeps({ computeSync }));
 
     await runPairedCallHome(makeDeps({ computeSync: jest.fn().mockRejectedValue(new Error('offline')) }));
     const afterRecovery = await runPairedCallHome(makeDeps({ computeSync }));
 
-    expect(afterRecovery).toEqual({ status: 'decided', decision: 'noop' });
+    expect(afterRecovery).toEqual({ status: 'unchanged' });
+    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: 'digest-A', yield: expect.any(Function) });
   });
 
   it('should NOT remember a payload that ended in a conflict prompt', async () => {

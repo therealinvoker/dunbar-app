@@ -41,6 +41,7 @@ import type { SQLiteTable } from 'drizzle-orm/sqlite-core';
 import { type SqlJsStatic } from 'sql.js';
 
 import { addColumnIfMissing, DDL } from '@/data/ddl';
+import { setSetting } from '@/data/repository';
 import * as schema from '@/data/schema';
 import { createSqlJsClient, type SqlJsClient } from '@/data/sqljs-driver';
 import { getUserDataVersion } from '@/data/store';
@@ -517,5 +518,153 @@ describe('paired call-home digest probe — real store + real apply (production 
     expect(computeSync.mock.calls[0][1]).toEqual({ knownDigest: 'D', yield: expect.any(Function) });
     expect(outcome).toEqual({ status: 'unchanged' });
     expect(transfers.count).toBe(0);
+  });
+
+  it('re-arms the probe when a foreground routine re-asserts an UNCHANGED setting between passes', async () => {
+    // THE PER-PASS CHURN SOURCE. `settings` is genuine synced user data, so a write to it advances the
+    // user-data counter — and `setSetting`'s `ON CONFLICT DO UPDATE` used to rewrite the row even when the
+    // value was byte-identical, which SQLite counts as a row change and reports through the update hook.
+    //
+    // `_layout.tsx` runs its foreground maintenance block off the SAME `AppState` → active event as the
+    // call-home, and `syncNewContacts` re-serializes the same ~167KB `contact_snapshot_ids` list on every
+    // pass whenever the address book hasn't changed. Its write lands AFTER the pass paired its digest with
+    // `versionBefore`, so the next pass saw a moved counter, withheld the digest and re-pulled the whole
+    // ~17.7MB snapshot — self-perpetuating, exactly the observed "zero digest probes across seven
+    // consecutive passes" against a verifiably quiet desktop.
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    resetUnchangedMemoForTests();
+    const { computeSync, transfers } = servingDigestWithProbe('D');
+    const snapshotBlob = JSON.stringify(['contact-a', 'contact-b']);
+
+    // The book was already recorded on an earlier foreground — a real write, correctly counted.
+    await setSetting('contact_snapshot_ids', snapshotBlob);
+
+    // PASS 1 — full pull + auto-apply, pairing the digest with the counter as it stands.
+    const first = await runPairedCallHome(makeDeps(computeSync));
+    expect(first).toEqual({ status: 'decided', decision: 'auto-apply' });
+    expect(transfers.count).toBe(1);
+
+    // The foreground block re-asserts the IDENTICAL blob (the address book didn't change). This must not
+    // look like a local edit: nothing a sync has to carry changed.
+    await setSetting('contact_snapshot_ids', snapshotBlob);
+
+    // PASS 2 — offers the digest and settles on the cheap probe. Before the fix `knownDigest` was
+    // `undefined` here and `transfers` climbed on every pass, forever.
+    const second = await runPairedCallHome(makeDeps(computeSync));
+
+    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: 'D', yield: expect.any(Function) });
+    expect(second).toEqual({ status: 'unchanged' });
+    expect(transfers.count).toBe(1);
+  });
+
+  it('still forces a full pull when a SHARED setting genuinely CHANGES between passes', async () => {
+    // The control. Only an identical re-assert is exempt — a real change to a SHARED settings key rides
+    // the sync snapshot and must still withhold the digest so the desktop actually receives it. Uses the
+    // display name deliberately: it is one of the keys `post-sync-refresh.ts` re-reads after a merge,
+    // i.e. documented as something a peer can legitimately change. (Per-device keys like `app_run_count`
+    // and the throttle cursors are exempt by design — see `DEVICE_LOCAL_SETTING_KEYS` in `store.ts`.)
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    resetUnchangedMemoForTests();
+    const { computeSync, transfers } = servingDigestWithProbe('D');
+
+    await setSetting('user_display_name', 'Ryan');
+    await runPairedCallHome(makeDeps(computeSync));
+
+    await setSetting('user_display_name', 'Ryan H');
+    const second = await runPairedCallHome(makeDeps(computeSync));
+
+    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: undefined, yield: expect.any(Function) });
+    expect(second).toEqual({ status: 'decided', decision: 'auto-apply' });
+    expect(transfers.count).toBe(2);
+  });
+
+  it('keeps the memo across an UNREACHABLE pass, so one blip does not degrade the rest of the session', async () => {
+    // THE SESSION-LONG REGRESSION. The unreachable path used to call `invalidateUnchangedMemo()`, nulling
+    // the in-memory digest. Because `hydratePersistedDigest` re-seeds from the persisted column at most
+    // ONCE per session, nothing could ever refill it — so a single transient blip (sleeping Wi-Fi radio,
+    // brief cellular fallback, failed mDNS resolution) withheld `knownDigest` from EVERY later pass and
+    // each one re-pulled the whole ~17.7MB snapshot until the next app launch.
+    //
+    // Keeping the memo is also the correct semantics: an unreachable pass fetched nothing, merged
+    // nothing, applied nothing and wrote nothing, so "we last merged D at version V" is still true. The
+    // memo is only ever a HINT the peer adjudicates — `computeDeviceSyncCached` skips solely when the Mac
+    // vouches its current body matches the offered digest — so a Mac that moved while unreachable answers
+    // with a different digest and the full pass runs anyway.
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    resetUnchangedMemoForTests();
+    const { computeSync, transfers } = servingDigestWithProbe('D');
+
+    // PASS 1 — establishes the memo the honest way: full pull + auto-apply.
+    const first = await runPairedCallHome(makeDeps(computeSync));
+    expect(first).toEqual({ status: 'decided', decision: 'auto-apply' });
+    expect(transfers.count).toBe(1);
+
+    // PASS 2 — the Mac is unreachable even after the mDNS fallback, so `computeSync` throws. Nothing
+    // happens: no body, no merge, no apply, no local write.
+    const unreachableSync = jest.fn(async () => {
+      throw new Error('Couldn’t reach your other device');
+    });
+    const unreachableDeps = makeDeps(unreachableSync as unknown as jest.Mock);
+    const second = await runPairedCallHome(unreachableDeps);
+    expect(second).toEqual({ status: 'unreachable' });
+
+    // PASS 3 — the Mac is back. The memo survived the blip, so this pass offers the digest and settles on
+    // the cheap probe. Before the fix `knownDigest` was `undefined` here and `transfers` climbed to 2.
+    const third = await runPairedCallHome(makeDeps(computeSync));
+
+    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: 'D', yield: expect.any(Function) });
+    expect(third).toEqual({ status: 'unchanged' });
+    expect(transfers.count).toBe(1);
+  });
+
+  it('still forces a full pull when a local edit happens during an unreachable stretch', async () => {
+    // The control for the fix above: keeping the memo must not weaken the LOCAL half of the gate. A user
+    // edit made while the Mac was unreachable is a change the next reachable pass has to carry, so the
+    // digest must still be withheld — the memo's version no longer matches `versionBefore`.
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    resetUnchangedMemoForTests();
+    const { computeSync, transfers } = servingDigestWithProbe('D');
+
+    await runPairedCallHome(makeDeps(computeSync));
+
+    const unreachableSync = jest.fn(async () => {
+      throw new Error('Couldn’t reach your other device');
+    });
+    await runPairedCallHome(makeDeps(unreachableSync as unknown as jest.Mock));
+
+    // A genuine local edit while the desktop was away.
+    (dbHolder.client as SqlJsClient).runSync(
+      'INSERT INTO people (id, name, initials, circle, cadence, last_contact_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      ['p9', 'p9', 'P9', 'inner', 'monthly', 0, 0],
+    );
+
+    const afterEdit = await runPairedCallHome(makeDeps(computeSync));
+
+    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: undefined, yield: expect.any(Function) });
+    expect(afterEdit).toEqual({ status: 'decided', decision: 'auto-apply' });
+    expect(transfers.count).toBe(2);
+  });
+
+  it('leaves last_synced_at unstamped on an unreachable pass (the only phone-side trace one leaves)', async () => {
+    // Diagnostic, not just behaviour: an unreachable pass returns BEFORE
+    // `updatePairedDesktopConnection`, so the pairing record keeps the previous pass's stamp and
+    // Settings' "Paired · last synced …" row reads stale. That is the only inspectable evidence a blip
+    // leaves — the desktop sees nothing at all, because nothing ever reached it.
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    resetUnchangedMemoForTests();
+    const { computeSync } = servingDigestWithProbe('D');
+
+    await runPairedCallHome(makeDeps(computeSync));
+    const stampAfterGoodPass = readPairedDesktop()?.lastSyncedAt;
+
+    const unreachableSync = jest.fn(async () => {
+      throw new Error('Couldn’t reach your other device');
+    });
+    await runPairedCallHome(makeDeps(unreachableSync as unknown as jest.Mock));
+
+    const stampAfterBlip = readPairedDesktop()?.lastSyncedAt;
+
+    expect(stampAfterGoodPass).toBe(5000);
+    expect(stampAfterBlip).toBe(stampAfterGoodPass);
   });
 });

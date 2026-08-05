@@ -62,6 +62,28 @@ export function serializeSnapshot(ids: Iterable<string>): string {
   return JSON.stringify([...new Set(ids)]);
 }
 
+/**
+ * PURE: whether the address book's MEMBERSHIP differs from the persisted snapshot — i.e. whether
+ * re-persisting it would record anything new. Compared as sets, so a contacts read that returns the
+ * same ids in a different page order is correctly seen as unchanged.
+ *
+ * The unchanged case is the overwhelmingly common one (the book rarely changes between foregrounds),
+ * and re-persisting it is not free: `settings` rides the device-sync snapshot, so an identical rewrite
+ * still fires SQLite's update hook and advances the USER-DATA counter the paired call-home reads to
+ * decide whether it may offer its cheap `/sync-digest.json` probe. Because this runs off the same
+ * `AppState` → active event as the call-home, a per-foreground rewrite re-dirtied that counter on
+ * every pass and the probe could never fire. `newIds` already names every ADDED id; a pure size
+ * comparison then catches REMOVALS without building a second diff.
+ */
+export function snapshotMembershipChanged(
+  previousIds: Set<string>,
+  currentIds: string[],
+  newIds: string[],
+): boolean {
+  if (newIds.length > 0) return true;
+  return previousIds.size !== new Set(currentIds.filter(Boolean)).size;
+}
+
 // Coalesce overlapping foreground calls into one run.
 let inFlight = false;
 
@@ -105,7 +127,12 @@ export async function syncNewContacts(): Promise<void> {
       // retry these ids next foreground.
       await importContactsByIds(newIds, INTAKE_CIRCLE_KEY);
     }
-    await setSetting(CONTACT_SNAPSHOT_SETTING, serializeSnapshot(currentIds));
+    // Advance the snapshot only when the book's membership actually moved — see
+    // `snapshotMembershipChanged`. An unchanged book is the common case, and
+    // re-persisting it would churn the user-data signal the sync digest gate reads.
+    if (snapshotMembershipChanged(previousIds, currentIds, newIds)) {
+      await setSetting(CONTACT_SNAPSHOT_SETTING, serializeSnapshot(currentIds));
+    }
     await syncWeeklyNewContacts();
   } catch {
     // Best-effort background work — never surface an error here.

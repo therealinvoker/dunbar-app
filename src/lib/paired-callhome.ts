@@ -23,7 +23,7 @@ import {
   requestPeerConverge,
   startFullDbServer,
 } from './db-handoff';
-import { getUserDataVersion } from '@/data/store';
+import { getUserDataVersion, INITIAL_USER_DATA_VERSION } from '@/data/store';
 import { beginSyncStatus, endSyncStatus } from '@/hooks/use-sync-status';
 import { showInfoPill } from '@/hooks/use-success-toast';
 
@@ -82,8 +82,15 @@ export type CallHomeOutcome =
  *
  * When both hold, the previous pass already drove local and remote to the same union, so re-deriving
  * it can only reproduce that state. Anything that could invalidate the assumption — a local write, a
- * changed payload, an unreachable Mac, a pass that ended in a prompt rather than a settled union —
- * clears the memo, so the short-circuit can only ever skip provably-redundant work.
+ * changed payload, a pass that ended in a prompt rather than a settled union — clears the memo, so the
+ * short-circuit can only ever skip provably-redundant work.
+ *
+ * An UNREACHABLE pass deliberately does NOT clear it. Nothing happened on such a pass (no fetch, no
+ * merge, no apply, no local write), so what the memo records is still true; and because the memo is only
+ * ever a hint the peer adjudicates — `computeDeviceSyncCached` skips solely when the Mac vouches its
+ * current body matches the offered digest — a Mac that moved while unreachable simply answers with a
+ * different digest. Clearing it there cost the WHOLE SESSION, because the re-hydration below runs at most
+ * once per session and so could never refill it.
  *
  * The in-memory memo is module-scoped and dies on every relaunch. To stop each cold JS start (app
  * launch / OTA reload / iOS having killed the app) from forcing a full ~17MB pull, the digest is ALSO
@@ -98,9 +105,16 @@ let lastMergedVersion: number | null = null;
  * The user-data version at JS launch. A persisted digest is only trustworthy for a cold-start skip
  * while NOTHING has been written locally since launch, so the re-hydrated memo is paired with this
  * baseline: any local write before the first foreground moves the counter past it and withholds the
- * digest. Captured at import (userDataVersion starts at 0 and only real edits advance it).
+ * digest.
+ *
+ * Read from the store's documented origin rather than snapshotted with `getUserDataVersion()` at import
+ * time. A snapshot silently depends on WHEN this module is evaluated relative to startup's writes — today
+ * it is eagerly evaluated from `_layout.tsx`'s import graph (via `use-paired-call-home`), which is
+ * strictly before `initDatabaseSync()` runs in the first render, so the snapshot was 0 and startup's
+ * writes correctly withheld the digest. But nothing enforced that ordering, and flipping it would fold
+ * startup's writes INTO the baseline and re-arm the probe over local repairs the desktop never received.
  */
-const LAUNCH_USER_DATA_VERSION = getUserDataVersion();
+const LAUNCH_USER_DATA_VERSION = INITIAL_USER_DATA_VERSION;
 
 /** Have we tried to re-hydrate the persisted digest yet this session? (Reset by the test hook.) */
 let hydratedFromStore = false;
@@ -457,8 +471,21 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
       // non-interrupting notice (throttled info pill) so the user can tell the sync silently failed
       // instead of trusting the "Syncing…" chip that just cleared. Never a blocking alert on every open.
       onUnreachable();
-      // A failed pull tells us nothing about what the Mac holds now, so don't keep trusting the memo.
-      invalidateUnchangedMemo();
+      // KEEP THE MEMO. An unreachable pass did NOTHING: no body fetched, no merge, no apply, no local
+      // write. So "the payload we last merged digested to D at user-data version V" is exactly as true
+      // after this failure as before it, and the memo is only ever a HINT offered to the peer — never a
+      // claim about what the Mac holds now. `computeDeviceSyncCached` skips only when the Mac itself
+      // vouches that the body it would serve digests to the value we offered (or when a freshly-pulled
+      // body does), so a Mac that moved while we couldn't reach it answers with a different digest and
+      // the full pass runs. The local half of the gate (`lastMergedVersion === versionBefore`) is
+      // likewise untouched, so this can never skip an upload.
+      //
+      // Clearing it here was a session-long regression, not a one-pass cost: `hydratePersistedDigest`
+      // re-seeds from the persisted `paired_desktop.last_merged_digest` at most ONCE per session
+      // (`hydratedFromStore`), so a nulled memo could never be refilled before the next launch. One
+      // transient blip — a sleeping Wi-Fi radio, a brief cellular fallback, a failed mDNS resolution —
+      // therefore withheld `knownDigest` from EVERY later pass in the session, and each of them re-pulled
+      // the whole ~17.7MB snapshot. Leaving the memo intact is both the correct semantics and the fix.
       return { status: 'unreachable' };
     }
 

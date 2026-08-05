@@ -16,7 +16,15 @@
  * established inside the mock factories (a top-level const would still be in its TDZ at that point).
  */
 
-import { bumpVersion, getUserDataVersion, getVersion, runWhileApplyingSyncSnapshot } from './store';
+import {
+  bumpVersion,
+  getUserDataVersion,
+  getVersion,
+  INITIAL_USER_DATA_VERSION,
+  isDeviceLocalSettingKey,
+  runWhileApplyingSyncSnapshot,
+  runWhileWritingDeviceLocalSetting,
+} from './store';
 
 // `jest.mock` is hoisted above the import by babel-jest, so the real store still loads through these
 // mocks. Holders live inside the factories so they exist the moment the store reads `expoDb` and
@@ -134,6 +142,123 @@ describe('store — user-data change counter', () => {
     const result = runWhileApplyingSyncSnapshot(() => 42);
 
     expect(result).toBe(42);
+  });
+});
+
+/**
+ * `settings` is a SYNCED table, so by default a write to it is a user edit the gate must see. A handful of
+ * keys in it are per-device bookkeeping though (a launch count, throttle cursors), and those advance on
+ * their own schedule — `app_run_count` on every cold start, from `initDatabaseSync()` — which used to
+ * withhold the digest from the first pass after every launch. The exclusion has to be declared by the
+ * WRITE because the native change event carries only a table name, never the key.
+ */
+describe('store — per-device settings keys', () => {
+  it('should NOT advance getUserDataVersion for a write inside a device-local setting scope', () => {
+    const before = getUserDataVersion();
+
+    runWhileWritingDeviceLocalSetting(() => {
+      emitChange('settings');
+    });
+
+    const after = getUserDataVersion();
+    expect(after).toBe(before);
+  });
+
+  it('should still advance getUserDataVersion for an ordinary settings write', () => {
+    // The control: exempting a few keys must not exempt the table. Themes, name order, the user's profile
+    // and the shared-circle triad all live in `settings` and are genuinely shared.
+    const before = getUserDataVersion();
+
+    emitChange('settings');
+
+    const after = getUserDataVersion();
+    expect(after).toBe(before + 1);
+  });
+
+  it('should resume counting after the scope closes', () => {
+    const before = getUserDataVersion();
+
+    runWhileWritingDeviceLocalSetting(() => {
+      emitChange('settings');
+    });
+    emitChange('settings');
+
+    const after = getUserDataVersion();
+    expect(after).toBe(before + 1);
+  });
+
+  it('should restore counting even if the device-local write throws', () => {
+    const before = getUserDataVersion();
+
+    expect(() =>
+      runWhileWritingDeviceLocalSetting(() => {
+        throw new Error('write failed');
+      }),
+    ).toThrow('write failed');
+    emitChange('settings');
+
+    const after = getUserDataVersion();
+    expect(after).toBe(before + 1);
+  });
+
+  it('should classify app_run_count as device-local and a shared key as not', () => {
+    const launchCounter = isDeviceLocalSettingKey('app_run_count');
+    const themePreference = isDeviceLocalSettingKey('theme_pref');
+
+    expect(launchCounter).toBe(true);
+    expect(themePreference).toBe(false);
+  });
+
+  it('should classify every per-device cursor on the allowlist, and nothing beyond it', () => {
+    // Pinned deliberately: the set is small and explicit BY DESIGN, because wrongly excluding a shared key
+    // would silently keep real changes out of the gate. Anything added here needs the same justification —
+    // per-device by construction AND advancing without a user action (see `DEVICE_LOCAL_SETTING_KEYS`).
+    const deviceLocal = [
+      'app_run_count',
+      'contacts_last_sync',
+      'info_requests_last_pull',
+      'cal_google_synced_at',
+      'cal_sync_through',
+      'cal_backfill_through',
+      'last_nudge_variant',
+    ].filter(isDeviceLocalSettingKey);
+    // Near-misses that must stay counted: one-shot flags a user action drives, and the contacts snapshot
+    // (per-device, but it only writes when membership moved, and that same change imports `people` rows).
+    const stillCounted = [
+      'cal_perm',
+      'cal_backfill_done',
+      'connected_cal_google',
+      'contact_snapshot_ids',
+      'onboarding_complete',
+      'user_display_name',
+      'name_order',
+    ].filter(isDeviceLocalSettingKey);
+
+    expect(deviceLocal).toHaveLength(7);
+    expect(stillCounted).toEqual([]);
+  });
+});
+
+// The paired call-home pairs a re-hydrated digest against "the counter at launch". It used to SNAPSHOT
+// `getUserDataVersion()` at its own import time, which silently made that baseline depend on whether the
+// module was evaluated before or after startup's housekeeping writes — and the failure mode is invisible
+// (sync quietly gets expensive, or a local repair is never pushed). The baseline is a constant instead.
+describe('store — launch baseline for the digest gate', () => {
+  it('should be the value the counter starts at, before anything is written', () => {
+    const atLaunch = INITIAL_USER_DATA_VERSION;
+
+    expect(atLaunch).toBe(0);
+  });
+
+  it('should stay put once writes have advanced the counter past it', () => {
+    emitChange('people');
+    emitChange('touchpoints');
+
+    const atLaunch = INITIAL_USER_DATA_VERSION;
+    const live = getUserDataVersion();
+
+    expect(atLaunch).toBe(0);
+    expect(live).toBeGreaterThan(atLaunch);
   });
 });
 

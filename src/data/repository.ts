@@ -5,7 +5,13 @@ import { getCirclesSync, setCircleCadenceDays } from '@/data/circles';
 import { db, expoDb } from '@/data/db';
 import * as schema from '@/data/schema';
 import { PEOPLE, NEW_FRIENDS } from '@/data/mock';
-import { bumpVersion, getVersion, runBatched } from '@/data/store';
+import {
+  bumpVersion,
+  getVersion,
+  isDeviceLocalSettingKey,
+  runBatched,
+  runWhileWritingDeviceLocalSetting,
+} from '@/data/store';
 import type {
   BirthdayValue,
   Cadence,
@@ -181,25 +187,84 @@ export function importedTouchpointId(personId: string): string {
 }
 
 /**
+ * How many distinct ids `importedTouchpointCandidateIds` offers before giving up.
+ * One collision is the observed case (a single dedupe merge); the extra slots only
+ * exist so a person absorbed and re-created more than once still gets a row.
+ */
+const IMPORTED_TOUCHPOINT_ID_ATTEMPTS = 4;
+
+/**
+ * The ids an imported touchpoint for `personId` may occupy, best first.
+ *
+ * Ownership of an import touchpoint lives in `touchpoints.person_id`, NOT in its
+ * `import_<personId>` primary key — a dedupe merge repoints the row onto the
+ * surviving person while KEEPING its original id. So by the time a later import
+ * re-creates a person under the id that key was minted from, `import_<personId>`
+ * can already belong to a stranger, and writing through the id alone re-dates
+ * that stranger's timeline while leaving this person's timeline still empty.
+ * Suffixed fallbacks give the person their own row instead. Deterministic, so two
+ * synced devices holding the same rows mint the same id rather than two duplicates.
+ */
+function importedTouchpointCandidateIds(personId: string): string[] {
+  const base = importedTouchpointId(personId);
+  const ids = [base];
+  for (let n = 2; n <= IMPORTED_TOUCHPOINT_ID_ATTEMPTS; n += 1) ids.push(`${base}__${n}`);
+  return ids;
+}
+
+/**
+ * Pure id choice for {@link writeImportedTouchpoint}: the first candidate id that is
+ * either free or ALREADY owned by this person, given who currently holds each. Null
+ * when every candidate belongs to someone else — the caller must then write nothing
+ * rather than hijack a stranger's row (a write that would never satisfy the caller's
+ * own "does this person have a touchpoint?" guard and so would repeat forever).
+ */
+export function selectImportedTouchpointId(
+  personId: string,
+  ownerByTouchpointId: ReadonlyMap<string, string>,
+): string | null {
+  for (const id of importedTouchpointCandidateIds(personId)) {
+    const owner = ownerByTouchpointId.get(id);
+    if (owner === undefined || owner === personId) return id;
+  }
+  return null;
+}
+
+/**
  * Upsert the single neutral "Imported" touchpoint that records a person's real
- * last-contact date. Idempotent via the deterministic `import_<id>` primary key:
- * a re-import (or a re-run of the backfill) advances `occurredAt` in place, it
- * never inserts a second row. Callers must only invoke this when a REAL date was
- * resolved — never for a date-less placeholder.
+ * last-contact date. A re-import (or a re-run of the backfill) advances
+ * `occurredAt` in place on the row THIS PERSON owns; it never inserts a second row
+ * and never writes to a row a merge handed to somebody else (see
+ * {@link importedTouchpointCandidateIds}). Callers must only invoke this when a
+ * REAL date was resolved — never for a date-less placeholder.
  *
  * Writing a freshly-resolved real date also LIFTS any tombstone on the row: the
  * caller has just asserted this date is real, which is precisely the claim the
  * earlier demote denied.
+ *
+ * Returns whether a row was written, so a caller that counts repairs reports only
+ * the ones that actually landed.
  */
 function writeImportedTouchpoint(
   database: NonNullable<typeof db>,
   personId: string,
   occurredAt: number,
-): void {
+): boolean {
+  const ownerByTouchpointId = new Map(
+    database
+      .select({ id: schema.touchpoints.id, personId: schema.touchpoints.personId })
+      .from(schema.touchpoints)
+      .where(inArray(schema.touchpoints.id, importedTouchpointCandidateIds(personId)))
+      .all()
+      .map((r) => [r.id, r.personId] as const),
+  );
+  const id = selectImportedTouchpointId(personId, ownerByTouchpointId);
+  if (id === null) return false;
+
   database
     .insert(schema.touchpoints)
     .values({
-      id: importedTouchpointId(personId),
+      id,
       personId,
       kind: IMPORT_TOUCHPOINT_KIND,
       detail: IMPORT_TOUCHPOINT_DETAIL,
@@ -209,8 +274,12 @@ function writeImportedTouchpoint(
     .onConflictDoUpdate({
       target: schema.touchpoints.id,
       set: { occurredAt, demotedAt: null },
+      // Belt-and-braces against a row changing hands between the read above and
+      // this write: the upsert may only ever touch a row this person owns.
+      setWhere: eq(schema.touchpoints.personId, personId),
     })
     .run();
+  return true;
 }
 
 /**
@@ -7454,9 +7523,17 @@ export function selectImportedTouchpointBackfillIds(
  * Repair: insert exactly ONE neutral `Imported` touchpoint dated at the person's
  * `lastContactAt` (the only thing we reliably know for an old row is the date,
  * not the channel). Idempotent two ways: the candidate filter skips anyone who
- * already has a touchpoint, and `writeImportedTouchpoint` upserts a deterministic
- * `import_<id>` row — so a re-run can neither double-insert nor duplicate.
- * Returns the number of rows backfilled.
+ * already has a LIVE touchpoint, and `writeImportedTouchpoint` upserts the row
+ * this person owns — so a re-run can neither double-insert nor duplicate.
+ *
+ * The second guarantee is why the writer resolves the row by OWNERSHIP rather than
+ * by the `import_<id>` key alone. A dedupe merge repoints an import touchpoint onto
+ * the surviving person but keeps its id, so a person re-created under that id later
+ * found their key held by a stranger: the write landed on the stranger's row, this
+ * person's timeline stayed empty, and the backfill fired again on EVERY launch —
+ * each pass stamping this person's date onto the stranger and each following
+ * `reconcileImportedTouchpoints` pushing it back. Two real writes per boot, forever.
+ * Returns the number of rows actually backfilled.
  */
 export function backfillImportedContactTouchpoints(): number {
   if (!db) return 0;
@@ -7489,14 +7566,18 @@ export function backfillImportedContactTouchpoints(): number {
   if (toFill.length === 0) return 0;
 
   const dateById = new Map(candidates.map((c) => [c.id, c.lastContactAt]));
+  let filled = 0;
   for (const id of toFill) {
     const occurredAt = dateById.get(id);
     if (occurredAt === undefined) continue;
-    writeImportedTouchpoint(database, id, occurredAt);
+    if (writeImportedTouchpoint(database, id, occurredAt)) filled += 1;
   }
-  console.log(`[dunbar] backfilled ${toFill.length} imported last-contact touchpoints`);
+  // Quiet when clean: only report (and invalidate) when a row actually landed, so
+  // a launch that repaired nothing says nothing.
+  if (filled === 0) return 0;
+  console.log(`[dunbar] backfilled ${filled} imported last-contact touchpoints`);
   bumpVersion();
-  return toFill.length;
+  return filled;
 }
 
 /** What `reconcileImportedTouchpoints` should do with a single `import` touchpoint. */
@@ -7592,6 +7673,14 @@ export function isUnverifiedContactImportAnchor(row: {
  * version, and — since no row is removed — the touchpoint count stops oscillating
  * across device syncs (the deleted rows used to be resurrected by the union in
  * `mergeTouchpoints` and then re-deleted here, every single sync).
+ *
+ * The `redate` branch is only idempotent while it is the SOLE writer of an import
+ * touchpoint's date. It was not: `backfillImportedContactTouchpoints`, running
+ * right after this in init, used to address rows by their `import_<personId>` key
+ * and so could stamp a DIFFERENT person's `lastContactAt` onto a row a merge had
+ * handed to someone else — which this pass then dutifully re-dated back on the
+ * next launch, and so on forever. The backfill now resolves the row by ownership
+ * (see `writeImportedTouchpoint`), which is what makes the pair converge.
  */
 export function reconcileImportedTouchpoints(): number {
   if (!db) return 0;
@@ -7688,7 +7777,7 @@ export function reconcileImportedTouchpoints(): number {
       .run();
   }
   console.log(
-    `[dunbar] reconciled ${changed} import touchpoints (${toDemotePersonIds.length} demoted, ${toRedate.length} re-dated, 0 deleted)`,
+    `[dunbar] reconciled ${changed} import touchpoints (${toDemotePersonIds.length} demoted, ${toRedate.length} re-dated, ${toTombstoneTouchpointIds.length} tombstoned)`,
   );
   bumpVersion();
   return changed;
@@ -8033,10 +8122,31 @@ export function getSettingSync(key: string): string | undefined {
 
 export async function setSetting(key: string, value: string): Promise<void> {
   if (!db) return;
-  db.insert(schema.settings)
-    .values({ key, value })
-    .onConflictDoUpdate({ target: schema.settings.key, set: { value } })
-    .run();
+  // Skip the write when the stored value is already IDENTICAL. `ON CONFLICT DO UPDATE` rewrites the
+  // row regardless, and SQLite's update hook fires for that rewrite — which advances the store's
+  // USER-DATA counter (see `store.ts`) and so tells the paired call-home a sync-carrying local edit
+  // happened. Several foreground routines re-assert an unchanged value on EVERY pass — most
+  // expensively `syncNewContacts`, which re-serializes the same ~167KB `contact_snapshot_ids` list
+  // whenever the address book hasn't changed. That runs off the same `AppState` → active event as the
+  // call-home, so its write lands AFTER the pass paired its digest with `versionBefore`: the next pass
+  // saw a moved counter, withheld the digest, and re-pulled the whole ~17.7MB snapshot instead of
+  // probing `/sync-digest.json` — self-perpetuating, so the probe could never fire. This is a
+  // read-compare on the primary key, far cheaper than the write (and the WAL churn) it avoids.
+  const existing = db.select().from(schema.settings).where(eq(schema.settings.key, key)).get();
+  if (existing?.value !== value) {
+    // A genuinely-changing PER-DEVICE key (a launch count, a throttle cursor) has to be written, but it
+    // still isn't a user edit a sync must carry — so keep it out of the change-detection gate. See
+    // `DEVICE_LOCAL_SETTING_KEYS` in `store.ts` for the admission bar and why this can't live in the
+    // change listener (the native update hook reports a table, never a key).
+    const write = () =>
+      db!
+        .insert(schema.settings)
+        .values({ key, value })
+        .onConflictDoUpdate({ target: schema.settings.key, set: { value } })
+        .run();
+    if (isDeviceLocalSettingKey(key)) runWhileWritingDeviceLocalSetting(write);
+    else write();
+  }
   // Web/desktop has no native SQLite change listener (native-sqlite.web.ts stubs it
   // out — see store.ts), so a settings write there never auto-invalidates the store.
   // Bump the version explicitly — like every other mutation here — so reactive
@@ -8049,7 +8159,10 @@ export async function setSetting(key: string, value: string): Promise<void> {
 /** Remove a persisted setting so a reactive `useSetting` reader reverts to undefined. */
 export async function deleteSetting(key: string): Promise<void> {
   if (!db) return;
-  db.delete(schema.settings).where(eq(schema.settings.key, key)).run();
+  // Same gate exemption as `setSetting`: clearing a per-device cursor isn't a user edit either.
+  const write = () => db!.delete(schema.settings).where(eq(schema.settings.key, key)).run();
+  if (isDeviceLocalSettingKey(key)) runWhileWritingDeviceLocalSetting(write);
+  else write();
   // Same reactivity contract as setSetting: bump so `useSetting` readers revert
   // to undefined immediately on web/desktop (no native change listener there).
   bumpVersion();

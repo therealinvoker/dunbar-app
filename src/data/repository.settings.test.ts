@@ -95,6 +95,14 @@ afterEach(() => {
 
 const KEY = 'birthday_reminders_enabled';
 
+/**
+ * SQLite's connection-level row-change count — the same thing the native `onDatabaseChange` update hook
+ * fires on. Lets a test assert that a write was genuinely ELIDED rather than merely idempotent in effect.
+ */
+function totalChanges(): number {
+  return mockClient?.getFirstSync<{ n: number }>('SELECT total_changes() AS n')?.n ?? -1;
+}
+
 describe('setSetting / getSetting', () => {
   it('should persist a value that getSetting reads back', async () => {
     await setSetting(KEY, '0');
@@ -117,6 +125,50 @@ describe('setSetting / getSetting', () => {
     const before = getVersion();
 
     await setSetting(KEY, '0');
+
+    const after = getVersion();
+
+    expect(after).toBeGreaterThan(before);
+  });
+
+  it('should write NO row when the stored value is already identical', async () => {
+    // `ON CONFLICT DO UPDATE` rewrites the row even for an unchanged value, and SQLite counts that as a
+    // row change — which fires the native update hook and so advances the store's USER-DATA counter, the
+    // signal the paired call-home reads to decide whether it may offer its cheap `/sync-digest.json`
+    // probe instead of re-pulling the whole ~17.7MB snapshot. Foreground routines re-assert unchanged
+    // settings on every pass (most expensively `syncNewContacts`, re-serializing the same ~167KB
+    // `contact_snapshot_ids`), so an identical rewrite here dirtied that gate on every single pass.
+    await setSetting(KEY, '1');
+    const changesAfterRealWrite = totalChanges();
+
+    await setSetting(KEY, '1');
+    const changesAfterIdenticalWrite = totalChanges();
+
+    expect(changesAfterIdenticalWrite).toBe(changesAfterRealWrite);
+  });
+
+  it('should still write a row when the value actually differs', async () => {
+    // The control for the no-op guard: a real change must still reach the row (and so the sync snapshot).
+    await setSetting(KEY, '1');
+    const changesAfterFirstWrite = totalChanges();
+
+    await setSetting(KEY, '0');
+    const changesAfterSecondWrite = totalChanges();
+
+    const stored = await getSetting(KEY);
+
+    expect(changesAfterSecondWrite).toBeGreaterThan(changesAfterFirstWrite);
+    expect(stored).toBe('0');
+  });
+
+  it('should still bump the store version on an identical write so reactive readers stay correct', async () => {
+    // The guard skips the DB write, not the reactive notification: `useSetting` subscribers re-read off
+    // the version, and a caller that re-asserts a value it believes it just changed must not be left
+    // looking at a stale render. Cheap, and keeps the guard purely an I/O optimisation.
+    await setSetting(KEY, '1');
+    const before = getVersion();
+
+    await setSetting(KEY, '1');
 
     const after = getVersion();
 
