@@ -6,6 +6,7 @@ import { bumpVersion, runWhileApplyingSyncSnapshot } from '@/data/store';
 
 import type { FullDbServerHandle } from './full-db-server.native';
 import { clientIdentityHeaders } from './client-identity';
+import { syncDebugHeaders } from './sync-debug-header';
 import { mergeDatabases, type CircleResolution, type DbSnapshot, type MergeResult } from './db-merge';
 import {
   base64ToBytes,
@@ -192,7 +193,7 @@ async function fetchSnapshotOnce(
   try {
     res = await fetch(url, {
       signal: controller.signal,
-      headers: { Accept: 'application/json', ...clientIdentityHeaders() },
+      headers: { Accept: 'application/json', ...clientIdentityHeaders(), ...syncDebugHeaders() },
     });
   } catch {
     throw new SyncUnreachableError();
@@ -330,7 +331,7 @@ async function fetchDigestOnce(
   try {
     const res = await fetch(url, {
       signal: controller.signal,
-      headers: { Accept: 'application/json', ...clientIdentityHeaders() },
+      headers: { Accept: 'application/json', ...clientIdentityHeaders(), ...syncDebugHeaders() },
     });
     // A 404 is the expected answer from a desktop predating the route, and a 403/500 is a peer that
     // answered but can't help. All of them mean the same thing here: no digest, do the full pass.
@@ -650,7 +651,7 @@ export async function requestPeerConverge(
   try {
     const res = await fetch(url, {
       signal: controller.signal,
-      headers: { Accept: 'application/json', ...clientIdentityHeaders() },
+      headers: { Accept: 'application/json', ...clientIdentityHeaders(), ...syncDebugHeaders() },
     });
     // Surface the converge ack — OK or not — so a "combined here but not there" outcome isn't invisible.
     // The caller still degrades gracefully (guides the user to finish on the peer) if it's not OK.
@@ -764,7 +765,7 @@ export async function fetchFullDbBytes(
   try {
     res = await fetch(url, {
       signal: controller.signal,
-      headers: { Accept: 'application/octet-stream', ...clientIdentityHeaders() },
+      headers: { Accept: 'application/octet-stream', ...clientIdentityHeaders(), ...syncDebugHeaders() },
     });
   } catch {
     throw new Error('Couldn’t reach your other device — are both on the same Wi-Fi?');

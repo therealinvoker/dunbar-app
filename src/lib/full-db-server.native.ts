@@ -2,6 +2,7 @@ import * as Network from 'expo-network';
 import TcpSocket from 'react-native-tcp-socket';
 
 import { clientIdentityValue } from './client-identity';
+import { syncDebugValue } from './sync-debug-header';
 import {
   buildFullDbDeepLink,
   buildHttpResponseHead,
@@ -319,6 +320,9 @@ export async function pushFullDb(opts: {
     token: opts.token,
     contentLength: total,
     client: clientIdentityValue(),
+    // Debug-gated and empty in a normal build, so the head is byte-identical to today unless the
+    // `DUNBAR_DEBUG` flag was compiled in.
+    syncDebug: syncDebugValue(),
   });
 
   return new Promise<PushResult>((resolve, reject) => {

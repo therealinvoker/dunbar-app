@@ -18,6 +18,7 @@ import { DesktopInfoSuggestionsBridge } from '@/components/DesktopInfoSuggestion
 import { DesktopNavBridge } from '@/components/DesktopNavBridge';
 import { DesktopSyncBridge } from '@/components/DesktopSyncBridge';
 import { DesktopWriteBridge } from '@/components/DesktopWriteBridge';
+import { GlobalScrollbarStyle } from '@/components/GlobalScrollbarStyle';
 import { GlobalSearchHost } from '@/components/GlobalSearch';
 import { ImportBanner } from '@/components/ImportBanner';
 import { NewPeopleToast } from '@/components/NewPeopleToast';
@@ -49,6 +50,7 @@ import { pullInfoRequestAnswers } from '@/lib/info-request-sync';
 import { syncDailyNudgeFromSettings } from '@/lib/notifications';
 import { pullSharedCircles } from '@/lib/shared-circles/scheduler';
 import { backfillContactThumbnails } from '@/lib/thumbnail-backfill';
+import { beginUserDataVersionSpan, traceUserDataVersion } from '@/lib/user-data-version-trace';
 import {
   autoSyncContacts,
   backfillEphemeralContactPhotos,
@@ -126,64 +128,86 @@ export default function RootLayout() {
     if (!ready) return;
     const foregroundSync = () => {
       InteractionManager.runAfterInteractions(() => {
-        // Drain the intake ("New") circle of anyone left un-triaged for >7 days
-        // into Network. Pure DB maintenance (no contacts permission needed),
-        // idempotent, and best-effort — runs independently of the contacts sync.
-        void ageOutNewPeople();
-        // One-time rescue: if the rank/quota circle sort has never run on this
-        // install but people exist, run it once so nobody is stranded unsorted in
-        // the "Never"-cadence Network circle (which empties the Today feed). Gated
-        // by a persisted flag, so it never re-shuffles circles on later launches.
-        void ensureCirclesSorted();
-        void syncNewContacts().finally(() => {
-          autoSyncContacts();
-          backfillEphemeralContactPhotos();
-          backfillRemoteContactPhotos();
-          // One-time birthday backfill for existing contacts (permission-gated,
-          // idempotent); it (re)schedules birthday reminders when it populates.
-          void runBirthdayBackfill();
-          // One-time mailing-address backfill for existing contacts
-          // (permission-gated, idempotent, empty-only so it never clobbers).
-          void runAddressBackfill();
-          // Fill in inline photo thumbnails for contacts imported before the
-          // column existed, so their photos survive a device sync. Chunked,
-          // budgeted and resumable — see `thumbnail-backfill`. Runs after the
-          // photo-localizing passes above so freshly downloaded avatars are on
-          // disk and become candidates in the same session.
-          backfillContactThumbnails();
+        // Every job below is wrapped in `traceUserDataVersion`, which under `DUNBAR_DEBUG` reports how
+        // much that job advanced the USER-DATA version — the counter the paired call-home reads to decide
+        // whether it may offer its cheap `/sync-digest.json` probe instead of re-pulling the whole ~17MB
+        // snapshot. This battery runs on the SAME background→active transition as the call-home, so a job
+        // that writes on a foreground where the user changed nothing withholds the probe on every single
+        // foreground, and the only symptom is that sync stays expensive. With the flag OFF the wrapper
+        // returns the job's promise untouched, so these stay the same fire-and-forget calls in the same
+        // order they always were; with it ON it awaits each one so the delta it prints is that job's own.
+        const endSpan = beginUserDataVersionSpan('foregroundSync');
+        void (async () => {
+          // Drain the intake ("New") circle of anyone left un-triaged for >7 days
+          // into Network. Pure DB maintenance (no contacts permission needed),
+          // idempotent, and best-effort — runs independently of the contacts sync.
+          await traceUserDataVersion('ageOutNewPeople', () => ageOutNewPeople());
+          // One-time rescue: if the rank/quota circle sort has never run on this
+          // install but people exist, run it once so nobody is stranded unsorted in
+          // the "Never"-cadence Network circle (which empties the Today feed). Gated
+          // by a persisted flag, so it never re-shuffles circles on later launches.
+          await traceUserDataVersion('ensureCirclesSorted', () => ensureCirclesSorted());
+          // The contacts chain stays ONE step: the group below is gated on `syncNewContacts` SETTLING
+          // (not merely starting), so it must keep its `.finally` rather than become sibling steps.
+          await traceUserDataVersion('contactsChain', () =>
+            syncNewContacts().finally(() => {
+              void traceUserDataVersion('autoSyncContacts', () => autoSyncContacts());
+              void traceUserDataVersion('backfillEphemeralContactPhotos', () =>
+                backfillEphemeralContactPhotos(),
+              );
+              void traceUserDataVersion('backfillRemoteContactPhotos', () => backfillRemoteContactPhotos());
+              // One-time birthday backfill for existing contacts (permission-gated,
+              // idempotent); it (re)schedules birthday reminders when it populates.
+              void traceUserDataVersion('runBirthdayBackfill', () => runBirthdayBackfill());
+              // One-time mailing-address backfill for existing contacts
+              // (permission-gated, idempotent, empty-only so it never clobbers).
+              void traceUserDataVersion('runAddressBackfill', () => runAddressBackfill());
+              // Fill in inline photo thumbnails for contacts imported before the
+              // column existed, so their photos survive a device sync. Chunked,
+              // budgeted and resumable — see `thumbnail-backfill`. Runs after the
+              // photo-localizing passes above so freshly downloaded avatars are on
+              // disk and become candidates in the same session.
+              void traceUserDataVersion('backfillContactThumbnails', () => backfillContactThumbnails());
+            }),
+          );
+          await traceUserDataVersion('syncDailyNudgeFromSettings', () => syncDailyNudgeFromSettings());
+          // Poll the friend-update backend for any answered info requests, apply
+          // them, and purge the server copy. Best-effort + self-throttled, and a
+          // silent no-op until the backend secret is configured (feature ships
+          // dormant); swallow errors like the contacts sync above.
+          await traceUserDataVersion('pullInfoRequestAnswers', () => pullInfoRequestAnswers());
+          // Pull + apply new ops for every joined SHARED (pooled) circle. Mirrors
+          // the friend-update poll above: best-effort, self-throttled per circle,
+          // and a silent no-op until the relay is configured (feature ships
+          // dormant behind `isSharedCircleRelayConfigured`). Swallows its own
+          // errors like the contacts/info-request syncs.
+          await traceUserDataVersion('pullSharedCircles', () => pullSharedCircles());
+          // Refresh the iMessage extension's App Group snapshots (contacts +
+          // circles) and drain any "Add to circle" choices the sender queued from
+          // inside Messages, applying them match-or-create. Best-effort + native-
+          // only (no-op on web); each fn swallows its own errors.
+          await traceUserDataVersion('writeImessageContacts', () => writeImessageContacts());
+          await traceUserDataVersion('writeImessageCircles', () => writeImessageCircles());
+          // Refresh the user's own "Custom" starters snapshot too, so starters
+          // added on another paired device (synced into the settings table) reach
+          // the extension on the next foreground even without an in-app edit.
+          await traceUserDataVersion('writeImessageCustomStarters', () => writeImessageCustomStarters());
+          await traceUserDataVersion('drainPendingImessageCircleOps', () => drainPendingImessageCircleOps());
+          // Reschedule the in-scope birthday reminders each foreground so the
+          // window advances and reflects any newly-added/edited birthdays. Because
+          // birthday reminders now default ON, this also requests notification
+          // permission once on the first foreground where it's still undetermined.
+          await traceUserDataVersion('primeBirthdayNotifications', () => primeBirthdayNotifications());
+          // If the user linked their own contact card, re-read it by id and sync
+          // the display name when it changed. Best-effort + no-ops when nothing is
+          // linked; guards a deleted contact without clearing the saved name.
+          await traceUserDataVersion('refreshLinkedContactName', () => refreshLinkedContactName());
+          endSpan();
+        })().catch(() => {
+          // Best-effort maintenance: every job above already swallows its own errors, and under the
+          // trace flag `traceUserDataVersion` re-throws after logging the delta, so keep that from
+          // surfacing as an unhandled rejection in a diagnostic build.
         });
-        void syncDailyNudgeFromSettings();
-        // Poll the friend-update backend for any answered info requests, apply
-        // them, and purge the server copy. Best-effort + self-throttled, and a
-        // silent no-op until the backend secret is configured (feature ships
-        // dormant); swallow errors like the contacts sync above.
-        void pullInfoRequestAnswers();
-        // Pull + apply new ops for every joined SHARED (pooled) circle. Mirrors
-        // the friend-update poll above: best-effort, self-throttled per circle,
-        // and a silent no-op until the relay is configured (feature ships
-        // dormant behind `isSharedCircleRelayConfigured`). Swallows its own
-        // errors like the contacts/info-request syncs.
-        void pullSharedCircles();
-        // Refresh the iMessage extension's App Group snapshots (contacts +
-        // circles) and drain any "Add to circle" choices the sender queued from
-        // inside Messages, applying them match-or-create. Best-effort + native-
-        // only (no-op on web); each fn swallows its own errors.
-        void writeImessageContacts();
-        void writeImessageCircles();
-        // Refresh the user's own "Custom" starters snapshot too, so starters
-        // added on another paired device (synced into the settings table) reach
-        // the extension on the next foreground even without an in-app edit.
-        void writeImessageCustomStarters();
-        void drainPendingImessageCircleOps();
-        // Reschedule the in-scope birthday reminders each foreground so the
-        // window advances and reflects any newly-added/edited birthdays. Because
-        // birthday reminders now default ON, this also requests notification
-        // permission once on the first foreground where it's still undetermined.
-        void primeBirthdayNotifications();
-        // If the user linked their own contact card, re-read it by id and sync
-        // the display name when it changed. Best-effort + no-ops when nothing is
-        // linked; guards a deleted contact without clearing the saved name.
-        void refreshLinkedContactName();
       });
     };
     foregroundSync();
@@ -299,6 +323,10 @@ export default function RootLayout() {
     <GestureHandlerRootView style={{ flex: 1 }}>
       <SafeAreaProvider>
         <StatusBar style={isDark ? 'light' : 'dark'} />
+        {/* App-wide themed scrollbar (web only, no-op on native). Token-driven so
+            it follows the light/dark theme at runtime — the durable global baseline
+            behind the per-component scrollbar styles. */}
+        <GlobalScrollbarStyle />
         {isWeb ? <ThemeProvider value={navTheme}>{stack}</ThemeProvider> : stack}
         {/* Shared top-right people search, mounted ONCE for the whole app (was
             previously a sibling of `<Tabs>` inside `(tabs)/_layout`). It gates its

@@ -65,6 +65,53 @@ describe('full-db-wire — push request head', () => {
     expect(head).toContain('X-Dunbar-Client: p=ios; app=1.3.1; ota=embedded\r\n');
   });
 
+  it('should carry the sync-debug header so the desktop can log what moved the phone gate', () => {
+    const head = buildPushRequestHead({
+      host: '192.168.1.9',
+      port: 62348,
+      token: 'secret',
+      contentLength: 17,
+      syncDebug: 'fg=2; def=0; gate=withheld; job=autoSyncContacts:2',
+    });
+
+    expect(head).toContain('X-Dunbar-Sync-Debug: fg=2; def=0; gate=withheld; job=autoSyncContacts:2\r\n');
+  });
+
+  it('should omit the sync-debug header in a build without the debug flag', () => {
+    const head = buildPushRequestHead({ host: 'h', port: 1, token: 't', contentLength: 0, syncDebug: '' });
+
+    expect(head).not.toContain('X-Dunbar-Sync-Debug');
+  });
+
+  it('should strip CR/LF from the sync-debug value so it cannot split the raw request head', () => {
+    const head = buildPushRequestHead({
+      host: 'h',
+      port: 1,
+      token: 't',
+      contentLength: 0,
+      syncDebug: 'fg=2\r\nContent-Length: 999',
+    });
+
+    expect(head).toContain('X-Dunbar-Sync-Debug: fg=2Content-Length: 999\r\n');
+    expect(head.split('\r\n').filter((line) => line.startsWith('Content-Length:'))).toEqual([
+      'Content-Length: 0',
+    ]);
+  });
+
+  it('should carry both headers together on a diagnostic build push', () => {
+    const head = buildPushRequestHead({
+      host: 'h',
+      port: 1,
+      token: 't',
+      contentLength: 4,
+      client: 'p=ios; ota=embedded',
+      syncDebug: 'fg=0; def=0; gate=armed',
+    });
+
+    expect(head).toContain('X-Dunbar-Client: p=ios; ota=embedded\r\n');
+    expect(head).toContain('X-Dunbar-Sync-Debug: fg=0; def=0; gate=armed\r\n');
+  });
+
   it('should omit the identity header entirely when there is no value', () => {
     // An absent header is the desktop's "old bundle" signal, so a blank one must never be sent in its
     // place — the two must stay distinguishable.

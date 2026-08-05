@@ -280,17 +280,31 @@ export function buildPushUrl(params: { host: string; port: number | string; toke
 /** Header name carrying this device's bundle identity — mirrors `client-identity.ts`'s constant. */
 const CLIENT_IDENTITY_HEADER = 'X-Dunbar-Client';
 
+/** Header name carrying the debug-gated sync diagnostic — mirrors `sync-debug-header.ts`'s constant. */
+const SYNC_DEBUG_HEADER = 'X-Dunbar-Sync-Debug';
+
+/**
+ * Make one caller-supplied header value safe to concatenate onto the raw request head. Anything that
+ * isn't a string collapses to `''` (omitted); CR/LF is removed rather than escaped, because this string
+ * is written straight onto a socket and a newline would split the head into a second, bogus request.
+ */
+function headerValue(raw: string | null | undefined): string {
+  return typeof raw === 'string' ? raw.replace(/[\r\n]/g, '').trim() : '';
+}
+
 /**
  * Build the HTTP/1.1 request head (request-line + headers + blank line) for the outbound full-DB PUSH,
  * ready to write on a raw socket before streaming the binary body. `Connection: close` so the peer's
  * response ends cleanly at EOF; the token rides the query string exactly as the GET routes expect.
  *
- * `client` carries the bundle identity the desktop logs (see `client-identity.ts`). It is a PARAMETER
- * rather than a call into that module because this file is deliberately dependency-free (see the module
- * header) — the native push client supplies it. The value is CRLF-stripped here as well as at the
- * source: this head is raw string concatenation onto a socket, so a newline slipping through would
- * split the request rather than merely produce an odd header. Omitted entirely when empty, so an
- * unidentified push looks the same to the desktop as one from an old bundle.
+ * `client` carries the bundle identity the desktop logs (see `client-identity.ts`) and `syncDebug` the
+ * debug-gated `userDataVersion` diagnostic (see `sync-debug-header.ts`). Both are PARAMETERS rather than
+ * calls into those modules because this file is deliberately dependency-free (see the module header) —
+ * the native push client supplies them. Both values are CRLF-stripped here as well as at the source:
+ * this head is raw string concatenation onto a socket, so a newline slipping through would split the
+ * request rather than merely produce an odd header. Each is omitted entirely when empty, so an
+ * unidentified push looks the same to the desktop as one from an old bundle, and a push from a build
+ * without the debug flag carries no diagnostic rather than an empty one.
  */
 export function buildPushRequestHead(params: {
   host: string;
@@ -298,15 +312,18 @@ export function buildPushRequestHead(params: {
   token: string;
   contentLength: number;
   client?: string | null;
+  syncDebug?: string | null;
 }): string {
-  const { host, port, token, contentLength, client } = params;
-  const identity = typeof client === 'string' ? client.replace(/[\r\n]/g, '').trim() : '';
+  const { host, port, token, contentLength, client, syncDebug } = params;
+  const identity = headerValue(client);
+  const debug = headerValue(syncDebug);
   return [
     `POST ${SYNC_PUSH_PATH}?token=${encodeURIComponent(String(token))} HTTP/1.1`,
     `Host: ${host}:${port}`,
     'Content-Type: application/octet-stream',
     `Content-Length: ${contentLength}`,
     ...(identity ? [`${CLIENT_IDENTITY_HEADER}: ${identity}`] : []),
+    ...(debug ? [`${SYNC_DEBUG_HEADER}: ${debug}`] : []),
     'Connection: close',
     '',
     '',

@@ -24,6 +24,7 @@ import {
   startFullDbServer,
 } from './db-handoff';
 import { getUserDataVersion, INITIAL_USER_DATA_VERSION } from '@/data/store';
+import { recordProbeDecision } from '@/lib/user-data-version-record';
 import { beginSyncStatus, endSyncStatus } from '@/hooks/use-sync-status';
 import { showInfoPill } from '@/hooks/use-success-toast';
 
@@ -448,6 +449,15 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
     const versionBefore = readVersion();
     const knownDigest =
       lastMergedDigest !== null && lastMergedVersion === versionBefore ? lastMergedDigest : undefined;
+    // Record the comparison that just decided whether a probe goes out at all, so the sync-debug header
+    // carries the REASON to the desktop log (see `sync-debug-header.ts`). This is the one fact no
+    // desktop-side observation can recover: when the digest is withheld the phone simply doesn't ask, and
+    // "no probe arrived" looks identical to "the probe missed". Debug-gated inside the recorder.
+    recordProbeDecision({
+      versionBefore,
+      lastMergedVersion,
+      offered: knownDigest !== undefined,
+    });
 
     let synced: CachedDeviceSync;
     try {

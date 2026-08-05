@@ -45,14 +45,50 @@ import {
   type RelayOp,
   type RequestSigner,
 } from '@/lib/shared-circles/relay-client';
-import { getSetting, setSetting } from '@/data/repository';
 import { bumpVersion } from '@/data/store';
 
-/** Settings key prefix holding the epoch-ms of the last successful pull per circle. */
+/**
+ * LEGACY settings key prefix that used to hold the epoch-ms of the last pull per circle.
+ *
+ * No longer written — the throttle now lives in {@link lastPullAt}, in module memory. Kept exported
+ * because rows written by earlier builds still exist in the `settings` table (and still ride the sync
+ * snapshot) on every device that has run one; they are simply inert now, and `store.ts` still classifies
+ * the prefix as device-local so a legacy row arriving in a merge can't dirty the sync gate either.
+ */
 export const SHARED_CIRCLE_LAST_PULL_PREFIX = 'shared_circle_last_pull:';
 
 /** Poll at most this often per circle on foreground (mirrors info-request throttle). */
 export const SHARED_CIRCLE_PULL_THROTTLE_MS = 3 * 60 * 1000;
+
+/**
+ * Per-circle throttle cursor, IN MEMORY for the life of the JS runtime.
+ *
+ * WHY NOT THE `settings` TABLE, where this lived until now: `settings` is a SYNCED table, so every write
+ * to it fires the native change listener and advances the USER-DATA counter that gates the paired
+ * call-home's cheap `/sync-digest.json` probe. And this particular write is unavoidable churn — it stores
+ * a FRESH `Date.now()` each time the window opens, so unlike a re-asserted flag the identical-value guard
+ * in `setSetting` can never absorb it. Every foreground more than three minutes after the last one
+ * therefore dirtied the gate and cost the next pass a full ~17MB snapshot pull instead of a 51-byte probe.
+ *
+ * It was briefly addressed by CLASSIFYING the key as device-local so the change listener would ignore the
+ * write (`DEVICE_LOCAL_SETTING_KEYS` in `store.ts`). That classification is a SYNCHRONOUS depth counter,
+ * which only covers the write if the native change event is delivered inline with it — an assumption we
+ * cannot verify on iOS and are actively investigating. Keeping the write and relying on the suppression
+ * would mean this fix holds only if that assumption is true. Not writing at all is unconditional: there
+ * is no row, no change event, and nothing to suppress.
+ *
+ * COST of dropping persistence: the throttle no longer survives a relaunch, so a cold start re-pulls each
+ * joined circle once. That is exactly what a cold start should do — it has no in-memory state and the
+ * relay is the source of truth — and the pull is cheap (an op-cursor read that returns nothing new when
+ * the circle is idle). The throttle only ever needed to stop the ~15-job foreground battery from
+ * re-polling the relay several times a minute within one session, which module memory does completely.
+ */
+const lastPullAt = new Map<string, number>();
+
+/** Forget the in-memory throttle, so a suite's passes don't throttle each other. */
+export function resetSharedCirclePullThrottleForTests(): void {
+  lastPullAt.clear();
+}
 
 /**
  * The decrypted contribution payload carried inside an op's ciphertext. It is
@@ -292,13 +328,12 @@ export async function pullAndApply(sharedCircleId: string): Promise<number> {
   if (inFlight.has(sharedCircleId)) return 0;
   inFlight.add(sharedCircleId);
   try {
-    const lastKey = `${SHARED_CIRCLE_LAST_PULL_PREFIX}${sharedCircleId}`;
-    const lastStr = await getSetting(lastKey);
-    const last = lastStr ? Number(lastStr) : undefined;
-    if (!shouldPull(last, Date.now())) return 0;
+    if (!shouldPull(lastPullAt.get(sharedCircleId), Date.now())) return 0;
     // Advance the throttle cursor up front so an overlapping foreground doesn't
-    // re-poll within the window even if this run is slow.
-    await setSetting(lastKey, String(Date.now()));
+    // re-poll within the window even if this run is slow. In-memory only — see
+    // `lastPullAt`: this used to be a `settings` row, and writing it was the
+    // per-foreground churn that withheld the sync digest probe.
+    lastPullAt.set(sharedCircleId, Date.now());
 
     const circle = await getSharedCircle(sharedCircleId);
     if (!circle) return 0;

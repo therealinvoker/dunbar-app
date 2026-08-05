@@ -58,6 +58,7 @@ import {
   contributorIdOf,
   pullAndApply,
   resolveContributionWrite,
+  resetSharedCirclePullThrottleForTests,
   shouldPull,
   verifyAndDecodeOp,
   type ContributionOpPayload,
@@ -83,6 +84,9 @@ function makeIdentity(): TestIdentity {
 
 beforeEach(() => {
   mockSettings.clear();
+  // The per-circle pull throttle is module state (no longer a `settings` row), so it survives
+  // `clearAllMocks` and would otherwise make one test's pull throttle the next test's.
+  resetSharedCirclePullThrottleForTests();
   jest.clearAllMocks();
 });
 
@@ -377,12 +381,26 @@ describe('pullAndApply orchestrator', () => {
   });
 
   it('should no-op when throttled within the window', async () => {
-    mockSettings.set(`shared_circle_last_pull:circle-1`, String(Date.now()));
+    // The throttle is in-memory now, so it is established by an actual first pull rather than by seeding a
+    // settings row — which is the point of the change: no `settings` write, nothing to dirty the sync gate.
+    await pullAndApply('circle-1');
+    jest.clearAllMocks();
 
     const applied = await pullAndApply('circle-1');
 
     expect(applied).toBe(0);
     expect(mockRelay.getOps).not.toHaveBeenCalled();
+  });
+
+  it('should NOT write the throttle cursor to the synced settings table', async () => {
+    // Regression guard for the digest-probe gate: this cursor stores a fresh `Date.now()` every window, so
+    // as a `settings` row it advanced the user-data counter on every foreground and cost the next sync a
+    // full snapshot pull. It must never come back.
+    await pullAndApply('circle-1');
+
+    const settingKeys = [...mockSettings.keys()].filter((k) => k.startsWith('shared_circle_last_pull'));
+
+    expect(settingKeys).toEqual([]);
   });
 
   it('should no-op when the circle is unknown', async () => {

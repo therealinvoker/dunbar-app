@@ -25,12 +25,16 @@ import { loadCircleThemeSync, loadThemePrefSync } from '@/hooks/use-theme';
 import { loadUserDisplayNameSync } from '@/hooks/use-user-display-name';
 import { loadUserProfileSync } from '@/hooks/use-user-profile';
 import { clearImessageCircles, clearImessageContacts } from '@/lib/imessage-bridge';
+import { beginUserDataVersionSpan } from '@/lib/user-data-version-trace';
 
 let initialized = false;
 
 /** Create tables and seed from mock data once per app launch. Idempotent. */
 export function initDatabaseSync(): void {
   if (initialized) return;
+  // Whole-init span (`DUNBAR_DEBUG` only). Everything a cold start writes lands inside it, and the
+  // paired call-home's baseline is read after it, so this total is the head start init gives the gate.
+  const endInit = beginUserDataVersionSpan('initDatabaseSync');
   createSchema();
   // Seed/migrate the circle registry before any people are read: rhythm and
   // circle-color resolution both look the registry up synchronously. Existing
@@ -99,6 +103,13 @@ export function initDatabaseSync(): void {
   // row is deleted and the replaced anchor is stashed, so a wrong demote can be
   // undone by `restoreDemotedContactAnchors`. Idempotent — tombstoned rows leave
   // the scan entirely, so a re-run reports zero changes.
+  // Traced under `DUNBAR_DEBUG`: this pair is the one part of init that writes USER-DATA rows on a
+  // steady-state launch if it is ever non-convergent, and a write here lands BEFORE the first paired
+  // call-home reads its baseline — so it withholds the digest probe for that whole pass. Both are
+  // measured to write nothing on unchanged data; the trace is what proves it stays that way on the
+  // phone's own data, where a merge can move `lastContactAt` and legitimately give the reconcile
+  // something real to re-date.
+  const endTouchpointRepair = beginUserDataVersionSpan('init.touchpointRepair');
   reconcileImportedTouchpoints();
   // Fix installs where a real-dated import set "Last connected" WITHOUT writing
   // a touchpoint — leaving the timeline empty. Runs AFTER the import-stamp
@@ -106,6 +117,7 @@ export function initDatabaseSync(): void {
   // "Imported" touchpoint per genuinely-dated, timeline-empty real anchor.
   // Idempotent — backfilled rows gain a touchpoint and drop out next launch.
   backfillImportedContactTouchpoints();
+  endTouchpointRepair();
   loadThemePrefSync();
   loadCircleThemeSync();
   loadNameOrderSync();
@@ -125,6 +137,7 @@ export function initDatabaseSync(): void {
   // double-count. First-run hints replay while this stays within the window.
   incrementAppRunCount();
   initialized = true;
+  endInit();
 }
 
 /**
