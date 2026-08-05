@@ -11,7 +11,6 @@ import {
 } from 'react-native';
 
 import { CircleList } from '@/components/CircleList';
-import { Pill } from '@/components/Pill';
 import { Popover } from '@/components/Popover';
 import { Body, Muted, Title } from '@/components/Text';
 import { type CircleKey, type Palette, Radius, Spacing } from '@/constants/theme';
@@ -102,19 +101,20 @@ export function pickerListMaxHeight(viewportHeight: number): number {
  *
  * Both directions NAME their action, because the two look identical otherwise and a row with no
  * trailing text reads as a label rather than a control — which is exactly why the add direction went
- * unnoticed even though it has always been wired. "Copy" (not "Move"/"Add") is deliberate: a pooled
- * contribution leaves the person's personal circle alone.
+ * unnoticed even though it has always been wired.
  */
 export function sharedRowActionLabel(isMember: boolean): string {
-  return isMember ? '✓ Remove' : '+ Copy';
+  return isMember ? '✓ Remove' : '+ Add';
 }
 
 /**
  * PURE: the shared row's accessibility label — current state first, then what a tap does.
  *
- * The add direction spells out that it won't move the person, since that is the one thing users have
- * actually been burned by (see the copy-not-move fix in `77a87b9`). An unjoined circle explains the
- * blocker instead of offering an action it could never carry out.
+ * The add direction still spells out that it won't move the person. That reassurance was dropped as
+ * a visible caption (the section reads clearly enough without it), but a screen-reader user can't
+ * see the two sections sitting apart, so it's the one place the copy-not-move semantics are worth
+ * keeping in words — and it's the thing users have actually been burned by (see `77a87b9`). An
+ * unjoined circle explains the blocker instead of offering an action it could never carry out.
  */
 export function sharedRowAccessibilityLabel(
   who: string,
@@ -123,12 +123,12 @@ export function sharedRowAccessibilityLabel(
   onThisDevice: boolean,
 ): string {
   if (!onThisDevice) {
-    return `${circleName}. Shared, but not on this device yet — join it before you can copy anyone in.`;
+    return `${circleName}. Shared, but not on this device yet — join it before you can add anyone in.`;
   }
   if (isMember) {
     return `${who} is in the ${circleName} shared circle. Tap to remove them from it.`;
   }
-  return `${circleName} shared circle. Tap to copy ${who} into it. Their own circle won't change.`;
+  return `${circleName} shared circle. Tap to add ${who} to it. Their own circle won't change.`;
 }
 
 type Props = {
@@ -227,22 +227,16 @@ export function CirclePicker({
         {/* Shared (pooled) circles this device belongs to, folded into the same
             picker so ALL circle membership — personal and shared — is managed in
             one place. These are multi-select TOGGLES (a friend can be shared into
-            many at once) and are visually set apart with a "Shared" badge; tapping
-            contributes/withdraws the person via the copy-to-pool path (never a
-            personal-circle reassignment). An empty list still renders the section,
+            many at once); tapping contributes/withdraws the person via the
+            copy-to-pool path (never a personal-circle reassignment) and leaves the
+            picker OPEN, so several pools can be toggled in one sitting. The section
+            heading is the only "shared" marker — a per-row badge under a heading
+            that already says it just crowded the row. An empty list still renders the section,
             explaining that the device belongs to no shared circles; omitting the
             prop entirely (a picker with no shared support) renders nothing. */}
         {sharedCircles ? (
           <View style={styles.sharedSection}>
             <Muted style={styles.sectionLabel}>Shared circles</Muted>
-            {/* Spell out the copy-not-move semantics where the tap happens. Users have been burned
-                by the opposite (a shared-circle drop used to really move people — see `77a87b9`),
-                and the two sections sitting in one picker invite exactly that assumption. */}
-            {sharedCircles.length > 0 ? (
-              <Muted style={styles.sharedCaption}>
-                Copies them into the pool. Their circle above doesn&apos;t change.
-              </Muted>
-            ) : null}
             {sharedCircles.length === 0 ? (
               // Empty state: the device belongs to no shared circles at all, so there is
               // nothing to contribute to. Say so rather than leaving a bare header.
@@ -268,7 +262,6 @@ export function CirclePicker({
                       <Title style={styles.sharedName} numberOfLines={1}>
                         {link.name}
                       </Title>
-                      <Pill label="Shared" tone="calm" />
                     </View>
                     <Muted style={styles.sharedNote}>Not on this device yet</Muted>
                   </View>
@@ -299,7 +292,6 @@ export function CirclePicker({
                     <Title style={styles.sharedName} numberOfLines={1}>
                       {link.name}
                     </Title>
-                    <Pill label="Shared" tone="calm" />
                   </View>
                   {/* BOTH directions name their action. The add direction has always been wired,
                       but rendered no trailing text at all — so a row you could copy someone into
@@ -410,14 +402,8 @@ const makeStyles = (c: Palette) =>
       fontSize: 12,
       fontWeight: '600',
     },
-    sharedCaption: {
-      paddingHorizontal: 12,
-      paddingBottom: 6,
-      fontSize: 12,
-      lineHeight: 16,
-    },
     // Mirrors CircleList's option row so shared rows sit flush with the personal
-    // circles above; the "Shared" badge is what tells them apart.
+    // circles above; the section heading and the trailing action tell them apart.
     sharedRow: {
       flexDirection: 'row',
       alignItems: 'center',

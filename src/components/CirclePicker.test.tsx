@@ -105,7 +105,7 @@ describe('CirclePicker shared circles', () => {
   // The exact wording each direction announces (asserted verbatim in the wording tests below).
   const REMOVE_LABEL = 'Ada is in the Book club shared circle. Tap to remove them from it.';
   const COPY_LABEL =
-    "Soccer shared circle. Tap to copy Ada into it. Their own circle won't change.";
+    "Soccer shared circle. Tap to add Ada to it. Their own circle won't change.";
 
   const byLabel = (
     tree: TestRenderer.ReactTestRenderer,
@@ -119,15 +119,20 @@ describe('CirclePicker shared circles', () => {
     tree.root.findAll((n) => n.children.some((c) => typeof c === 'string' && c.includes(needle)))
       .length > 0;
 
+  /** A node rendering EXACTLY this string — the badge check, which `hasText` would match on
+   *  the "Shared circles" heading too. */
+  const hasExactText = (tree: TestRenderer.ReactTestRenderer, needle: string): boolean =>
+    tree.root.findAll((n) => n.children.some((c) => c === needle)).length > 0;
+
   /** Rows offering to copy someone into a pool (the add direction). */
   const copyRows = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
     tree.root.findAll(
       (n) =>
         typeof n.props.accessibilityLabel === 'string' &&
-        n.props.accessibilityLabel.includes('Tap to copy'),
+        n.props.accessibilityLabel.includes('Tap to add'),
     );
 
-  it('should render a distinct, Shared-badged row per shared circle', () => {
+  it('should render a row per shared circle, under the section heading alone', () => {
     const tree = render(
       <CirclePicker
         visible
@@ -143,10 +148,12 @@ describe('CirclePicker shared circles', () => {
     const sharedOn = byLabel(tree, REMOVE_LABEL);
     const sharedOff = byLabel(tree, COPY_LABEL);
 
-    // Reuses the app's existing "Shared" badge language to set them apart.
     expect(sharedOn).toBeDefined();
     expect(sharedOff).toBeDefined();
-    expect(hasText(tree, 'Shared')).toBe(true);
+    // The heading carries the "shared" framing; a per-row badge repeating it under a heading that
+    // already says so was just crowding the row out from under its own action.
+    expect(hasText(tree, 'Shared circles')).toBe(true);
+    expect(hasExactText(tree, 'Shared')).toBe(false);
   });
 
   it('should run the copy-to-pool toggle (not onSelect) when a shared circle is tapped', () => {
@@ -241,8 +248,6 @@ describe('CirclePicker shared circles', () => {
 
     expect(explains).toBe(true);
     expect(sharedRows).toHaveLength(0);
-    // With nothing to copy into, the additive caption would be explaining a section that isn't there.
-    expect(hasText(tree, 'Copies them into the pool')).toBe(false);
   });
 
   it('should render every shared circle when the person belongs to several at once', () => {
@@ -303,7 +308,7 @@ describe('CirclePicker shared circles', () => {
   // The add direction was always wired, but a non-member row rendered no trailing text at all — so
   // a row you could copy someone into looked like a plain label. Both directions now name their
   // action, in the same slot, so the two states differ at a glance.
-  it('should offer a named Copy action on a pool the person is not in', () => {
+  it('should offer a named Add action on a pool the person is not in', () => {
     const tree = render(
       <CirclePicker
         visible
@@ -316,7 +321,7 @@ describe('CirclePicker shared circles', () => {
       />,
     );
 
-    const offersCopy = hasText(tree, '+ Copy');
+    const offersCopy = hasText(tree, '+ Add');
     const offersRemove = hasText(tree, '✓ Remove');
 
     expect(offersCopy).toBe(true);
@@ -361,7 +366,7 @@ describe('CirclePicker shared circles', () => {
     // No key to publish under means the copy could never leave the device, so the row offers
     // nothing — and says why rather than sitting there mutely.
     expect(copyRows(tree)).toHaveLength(0);
-    expect(hasText(tree, '+ Copy')).toBe(false);
+    expect(hasText(tree, '+ Add')).toBe(false);
     expect(
       tree.root.findAll(
         (n) =>
@@ -369,14 +374,16 @@ describe('CirclePicker shared circles', () => {
           n.props.accessibilityLabel.includes('Cabin crew'),
       )[0].props.accessibilityLabel,
     ).toBe(
-      'Cabin crew. Shared, but not on this device yet — join it before you can copy anyone in.',
+      'Cabin crew. Shared, but not on this device yet — join it before you can add anyone in.',
     );
   });
 
   // The picker's title used to read "Move Ada to…", which is true of the personal list above and
   // flatly wrong about the shared section: tapping there copies someone into a pool and moves
-  // nobody. Users have been burned by exactly that confusion before (see `77a87b9`).
-  it('should not claim to MOVE anyone, and should say copies are additive', () => {
+  // nobody. Users have been burned by exactly that confusion before (see `77a87b9`). The explicit
+  // caption that once said so has been dropped as clutter, so the scoped "Move to" label doing the
+  // disambiguating on its own is now load-bearing.
+  it('should scope the MOVE verb to the personal list only', () => {
     const tree = render(
       <CirclePicker
         visible
@@ -391,12 +398,12 @@ describe('CirclePicker shared circles', () => {
 
     const titlesTheSubject = hasText(tree, 'Ada’s circles');
     const scopesTheMoveVerb = hasText(tree, 'Move to');
-    const explainsTheCopy = hasText(tree, 'Copies them into the pool');
 
     expect(titlesTheSubject).toBe(true);
     expect(scopesTheMoveVerb).toBe(true);
-    expect(explainsTheCopy).toBe(true);
     expect(hasText(tree, 'Move Ada to')).toBe(false);
+    // The shared section says nothing move-flavoured — its rows offer "+ Add" instead.
+    expect(hasText(tree, 'Copies them into the pool')).toBe(false);
   });
 });
 
@@ -540,8 +547,8 @@ describe('sharedRowActionLabel', () => {
     const forMember = sharedRowActionLabel(true);
     const forNonMember = sharedRowActionLabel(false);
 
-    // "Copy" — not "Move" or "Add" — because a pooled contribution leaves the personal circle alone.
-    expect(forNonMember).toBe('+ Copy');
+    // Never "Move": a pooled contribution leaves the personal circle alone.
+    expect(forNonMember).toBe('+ Add');
     expect(forMember).toBe('✓ Remove');
   });
 });
@@ -557,7 +564,7 @@ describe('sharedRowAccessibilityLabel', () => {
     const label = sharedRowAccessibilityLabel('Ada', 'Soccer', false, true);
 
     expect(label).toBe(
-      "Soccer shared circle. Tap to copy Ada into it. Their own circle won't change.",
+      "Soccer shared circle. Tap to add Ada to it. Their own circle won't change.",
     );
   });
 
@@ -565,7 +572,7 @@ describe('sharedRowAccessibilityLabel', () => {
     const label = sharedRowAccessibilityLabel('Ada', 'Cabin crew', false, false);
 
     expect(label).toBe(
-      'Cabin crew. Shared, but not on this device yet — join it before you can copy anyone in.',
+      'Cabin crew. Shared, but not on this device yet — join it before you can add anyone in.',
     );
   });
 });

@@ -13,7 +13,7 @@ import type { InfoRequest, Person } from '@/data/types';
 import { CONTACTS_WRITEBACK_PROMPT_SEEN_KEY } from '@/lib/contacts-writeback-prompt';
 import { formatPhonePretty } from '@/lib/format';
 
-import PersonDetail from './[id]';
+import PersonDetail, { circlePickerVisible } from './[id]';
 
 // No worklets runtime under Jest — stub the tiny reanimated surface the screen
 // and the wiggle hook touch. `Animated.View` is a transparent passthrough so
@@ -572,14 +572,14 @@ describe('PersonDetail shared circles in the picker', () => {
   // REGRESSION GUARD for `77a87b9` ("I moved a contact to the VCs shared group and they fully
   // MOVED"): contributing someone to a shared pool is a COPY. These drive the real rendered rows
   // rather than poking the picker's props, so the whole tap path is covered.
-  it('should copy into the pool and leave the personal circle alone', () => {
+  it('should add to the pool and leave the personal circle alone', () => {
     const tree = render();
 
     act(() => {
       circleRow(tree).props.onPress();
     });
     act(() => {
-      pickerRowMatching(tree, 'Tap to copy').props.onPress();
+      pickerRowMatching(tree, 'Tap to add').props.onPress();
     });
 
     // The pooled contribution is made…
@@ -591,14 +591,14 @@ describe('PersonDetail shared circles in the picker', () => {
     expect(circleRow(tree).props.accessibilityLabel).toContain('Circle: Inner');
   });
 
-  it('should copy without a confirmation — adding to a pool is reversible and additive', () => {
+  it('should add without a confirmation — adding to a pool is reversible and additive', () => {
     const tree = render();
 
     act(() => {
       circleRow(tree).props.onPress();
     });
     act(() => {
-      pickerRowMatching(tree, 'Tap to copy').props.onPress();
+      pickerRowMatching(tree, 'Tap to add').props.onPress();
     });
 
     // Only the destructive direction (removing someone from everyone else's pool) asks first.
@@ -623,7 +623,103 @@ describe('PersonDetail shared circles in the picker', () => {
     expect(circleRow(tree).props.accessibilityLabel).toContain('Circle: Inner');
   });
 
-  it('should not copy anyone into a pool this device has not joined', () => {
+  // The render tests below run on the native platform, where the picker has to yield the screen to
+  // the confirmation (iOS won't present two sibling Modals). Web has no such limit and is only
+  // reachable through the helper.
+  it('should leave the picker up under the confirmation on web, and only yield on native', () => {
+    const onWeb = circlePickerVisible(true, true, false);
+    const onNative = circlePickerVisible(true, true, true);
+    const closed = circlePickerVisible(false, false, false);
+
+    expect(onWeb).toBe(true);
+    expect(onNative).toBe(false);
+    expect(closed).toBe(false);
+  });
+
+  // Shared membership is a multi-select toggle — a friend can sit in several pools — so dismissing
+  // the picker after every tap forced a reopen per pool. Only a personal-circle pick (a real move,
+  // and a deliberate commit) and the picker's own Cancel close it now.
+  it('should stay open after adding to a pool, so several can be toggled in one sitting', () => {
+    const tree = render();
+
+    act(() => {
+      circleRow(tree).props.onPress();
+    });
+    act(() => {
+      pickerRowMatching(tree, 'Tap to add').props.onPress();
+    });
+
+    const picker = tree.root.findByType(CirclePicker);
+
+    expect(picker.props.visible).toBe(true);
+  });
+
+  it('should reopen onto the picker when the stop-sharing confirmation is cancelled', () => {
+    const tree = render();
+
+    act(() => {
+      circleRow(tree).props.onPress();
+    });
+    act(() => {
+      pickerRowMatching(tree, 'Tap to remove them from it').props.onPress();
+    });
+    act(() => {
+      unshareDialog(tree).props.onCancel();
+    });
+
+    const picker = tree.root.findByType(CirclePicker);
+
+    // Backing out of the confirmation returns the user where they were, mid-triage.
+    expect(picker.props.visible).toBe(true);
+    expect(mockToggleSharedCircle).not.toHaveBeenCalled();
+  });
+
+  it('should stay open after a confirmed removal', () => {
+    const tree = render();
+
+    act(() => {
+      circleRow(tree).props.onPress();
+    });
+    act(() => {
+      pickerRowMatching(tree, 'Tap to remove them from it').props.onPress();
+    });
+    act(() => {
+      unshareDialog(tree).props.onConfirm();
+    });
+
+    const picker = tree.root.findByType(CirclePicker);
+
+    expect(picker.props.visible).toBe(true);
+    expect(mockToggleSharedCircle).toHaveBeenCalledWith('sc-a', false);
+  });
+
+  it('should still close on a personal-circle pick and on Cancel', () => {
+    const tree = render();
+
+    act(() => {
+      circleRow(tree).props.onPress();
+    });
+    act(() => {
+      tree.root.findByType(CirclePicker).props.onSelect('close');
+    });
+
+    const afterMove = tree.root.findByType(CirclePicker);
+
+    expect(afterMove.props.visible).toBe(false);
+
+    act(() => {
+      circleRow(tree).props.onPress();
+    });
+    act(() => {
+      tree.root.findByType(CirclePicker).props.onCancel();
+    });
+
+    const afterCancel = tree.root.findByType(CirclePicker);
+
+    expect(afterCancel.props.visible).toBe(false);
+  });
+
+  it('should not add anyone into a pool this device has not joined', () => {
     mockSharedCircleLinks = [
       { sharedCircleId: 'sc-z', name: 'Cabin crew', isMember: false, onThisDevice: false },
     ];

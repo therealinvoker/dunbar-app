@@ -174,6 +174,25 @@ export function circleRowLabel(circleLabel: string, sharedNames: readonly string
 }
 
 /**
+ * PURE: whether the circle picker should be on screen.
+ *
+ * Toggling a shared pool no longer dismisses the picker, so `pickerOpen` stays true straight
+ * through the "Stop sharing?" confirmation — cancelling it lands the user back where they were
+ * instead of forcing a reopen. On iOS two sibling `<Modal>`s can't present at once, so there the
+ * picker yields the screen while the confirmation is up and comes straight back when it resolves,
+ * either way. Web renders both as plain overlays and has no such limit, so the picker just stays
+ * put underneath.
+ */
+export function circlePickerVisible(
+  pickerOpen: boolean,
+  confirmOpen: boolean,
+  isNative: boolean,
+): boolean {
+  if (!pickerOpen) return false;
+  return !(isNative && confirmOpen);
+}
+
+/**
  * PURE: the case-insensitive identity key for an email address — the normalized
  * form when parseable, else a trimmed/lowercased fallback. Used to dedupe and
  * reconcile the optimistic extra-email list against the store (parallels the
@@ -518,8 +537,13 @@ export default function PersonDetail() {
 
   // Shared-circle membership is a COPY into a pool, not a move: contributing is instant, but
   // WITHDRAWING pulls the friend off every other member's list, so it goes through the same
-  // confirmation the destructive "Remove from Dunbar" action uses. The picker closes first (two
-  // sibling Modals can't both present on iOS) and the write only happens on confirm.
+  // confirmation the destructive "Remove from Dunbar" action uses. The write only happens on
+  // confirm.
+  //
+  // Neither direction closes the picker. Shared membership is a multi-select toggle — a friend can
+  // be in several pools — so dismissing after every tap forced a reopen per pool. `pickerVisible`
+  // stays true right through the confirmation; see `circlePickerVisible` for how the iOS
+  // two-modal constraint is handled without actually closing it.
   const handleToggleSharedCircle = (sharedCircleId: string, next: boolean) => {
     if (next) {
       toggleSharedCircle(sharedCircleId, true);
@@ -527,7 +551,6 @@ export default function PersonDetail() {
     }
     const link = sharedCircleLinks.find((l) => l.sharedCircleId === sharedCircleId);
     if (!link) return;
-    setPickerVisible(false);
     setPendingUnshare(link);
   };
 
@@ -1547,7 +1570,7 @@ export default function PersonDetail() {
       />
 
       <CirclePicker
-        visible={pickerVisible}
+        visible={circlePickerVisible(pickerVisible, pendingUnshare != null, Platform.OS !== 'web')}
         name={displayName(person.name)}
         current={selectedCircle}
         onSelect={handleSelectCircle}
