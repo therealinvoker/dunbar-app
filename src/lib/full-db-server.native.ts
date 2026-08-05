@@ -8,13 +8,15 @@ import {
   buildSyncDevicesDeepLink,
   type ConvergeCoords,
   generateToken,
+  parseConvergeContributionsBody,
   parseConvergeParams,
+  parseHttpRequestBody,
   parseHttpResponseBody,
   parseHttpStatusLine,
   parsePushAck,
-  parseRequestTarget,
   planLanResponse,
   type PushAckContributionRow,
+  SYNC_CONVERGE_CONTRIB_PATH,
   utf8ToBytes,
 } from './full-db-wire';
 
@@ -90,6 +92,15 @@ export async function startFullDbServer(opts: {
    * converges too. The socket is answered 200 immediately; the pull runs async.
    */
   onConverge?: (merger: ConvergeCoords) => void;
+  /**
+   * PULL-BASED converge RETURN-LEG: fired when the desktop — having pulled + hydrated our `/db.sqlite`
+   * via `/sync-converge` — POSTs its merged `shared_circle_contributions` rows back to
+   * `POST /sync-converge-contributions` on this SAME server instance. Apply them with the same
+   * row-level LWW union the `/sync-push` ack uses (see `applyIncomingSharedContributions`). Absent ⇒
+   * the route 404s; the desktop's post then just fails (best-effort — it never undoes the desktop's
+   * own already-applied converge).
+   */
+  onContributions?: (rows: PushAckContributionRow[]) => void;
   host?: string | null;
   port?: number;
   token?: string;
@@ -152,26 +163,54 @@ export async function startFullDbServer(opts: {
     socket.on('data', (data: string | Uint8Array) => {
       if (handled) return;
       raw += typeof data === 'string' ? data : String(data);
-      // Wait for the full header block before deciding.
-      if (!raw.includes('\r\n\r\n') && !raw.includes('\n\n')) return;
+      // Wait for the full header block — AND, for a request carrying a body (Content-Length), the full
+      // body too — before deciding. A plain GET has no body, so this resolves as soon as the header
+      // terminator is seen, exactly as before this POST route existed.
+      const parsedReq = parseHttpRequestBody(raw);
+      if (!parsedReq) return;
       handled = true;
-      const { method, path } = parseRequestTarget(raw);
+      const { method, path, query, body } = parsedReq;
+      if (method === 'POST' && path === SYNC_CONVERGE_CONTRIB_PATH) {
+        const tokenOk = !!token && query.get('token') === token;
+        console.log(
+          `[sync] phone LAN <- POST ${path} from ${remote} · tokenOk=${tokenOk} · handler=${opts.onContributions ? 'yes' : 'NO'}`,
+        );
+        if (!tokenOk || !opts.onContributions) {
+          const errBody = utf8ToBytes('{"ok":false}');
+          send(
+            buildHttpResponseHead(tokenOk ? 404 : 403, errBody.length, 'application/json; charset=utf-8'),
+            errBody,
+            path,
+          );
+          return;
+        }
+        const rows = parseConvergeContributionsBody(body);
+        try {
+          opts.onContributions(rows);
+        } catch (err) {
+          console.warn(`[sync] onContributions handler threw for ${remote}: ${describe(err)}`);
+        }
+        console.log(`[sync] phone LAN <- POST ${path} applied ${rows.length} contribution row(s) from ${remote}`);
+        const okBody = utf8ToBytes('{"ok":true}');
+        send(buildHttpResponseHead(200, okBody.length, 'application/json; charset=utf-8'), okBody, path);
+        return;
+      }
       const plan = planLanResponse(raw, token);
       console.log(`[sync] phone LAN <- ${method} ${path} from ${remote} · plan=${plan.kind} status=${plan.status}`);
       if (plan.kind === 'fulldb') {
         // Read the DB bytes LIVE per request (a fresh consistent snapshot), never a value frozen at
         // server start — so a peer converging AFTER this device merged pulls the post-merge union.
-        let body: Uint8Array;
+        let dbBytes: Uint8Array;
         const t0 = Date.now();
         try {
-          body = opts.getBytes();
+          dbBytes = opts.getBytes();
         } catch (err) {
           console.warn(`[sync] phone LAN /db.sqlite getBytes FAILED for ${remote}: ${describe(err)}`);
           send(buildHttpResponseHead(500, 0), null, '/db.sqlite');
           return;
         }
-        console.log(`[sync] phone LAN /db.sqlite getBytes produced ${body.length} bytes in ${Date.now() - t0}ms`);
-        send(buildHttpResponseHead(200, body.length), body, '/db.sqlite');
+        console.log(`[sync] phone LAN /db.sqlite getBytes produced ${dbBytes.length} bytes in ${Date.now() - t0}ms`);
+        send(buildHttpResponseHead(200, dbBytes.length), dbBytes, '/db.sqlite');
       } else if (plan.kind === 'suppressed') {
         const json = opts.getSuppressedJson ? opts.getSuppressedJson() : '{"v":1,"suppressed":[]}';
         const bytes = utf8ToBytes(json);

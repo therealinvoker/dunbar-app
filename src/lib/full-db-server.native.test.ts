@@ -313,6 +313,109 @@ describe('startFullDbServer (native)', () => {
   });
 });
 
+describe('startFullDbServer — POST /sync-converge-contributions (pull-based converge return leg)', () => {
+  /** Build a raw POST request carrying a JSON body, with an accurate Content-Length. */
+  function postRequest(path: string, token: string, payload: unknown): string {
+    const body = JSON.stringify(payload);
+    return (
+      `POST ${path}?token=${token} HTTP/1.1\r\n` +
+      `Content-Type: application/json\r\n` +
+      `Content-Length: ${body.length}\r\n\r\n${body}`
+    );
+  }
+
+  it('applies the desktop-delivered merged rows via onContributions and acks 200', async () => {
+    const received: unknown[] = [];
+    await startFullDbServer({
+      getBytes: () => new Uint8Array([1]),
+      getSnapshotJson: () => '{"v":1,"people":[]}',
+      onContributions: (rows) => received.push(...rows),
+      token: 'secret',
+      host: '192.168.1.50',
+    });
+
+    const rows = [
+      { id: 'vcs:peer:friendA', shared_circle_id: 'vcs', updated_at: 300 },
+      { id: 'vcs:peer:friendB', shared_circle_id: 'vcs', updated_at: 400 },
+    ];
+    const res = request(postRequest('/sync-converge-contributions', 'secret', { contributions: rows }));
+
+    expect(res.head).toContain('200');
+    expect(res.body).toContain('"ok":true');
+    expect(received).toEqual(rows);
+  });
+
+  it('assembles a POST body split across multiple socket chunks before dispatching', async () => {
+    const received: unknown[] = [];
+    await startFullDbServer({
+      getBytes: () => new Uint8Array([1]),
+      getSnapshotJson: () => '{"v":1,"people":[]}',
+      onContributions: (rows) => received.push(...rows),
+      token: 'secret',
+      host: '192.168.1.50',
+    });
+
+    const rows = [{ id: 'vcs:peer:friendA', shared_circle_id: 'vcs', updated_at: 300 }];
+    const raw = postRequest('/sync-converge-contributions', 'secret', { contributions: rows });
+    const splitAt = Math.floor(raw.length / 2);
+
+    const socket = makeSocket();
+    connectionHandler!(socket);
+    socket.emit(raw.slice(0, splitAt));
+    expect(socket.writes.length).toBe(0); // must not dispatch on a partial body
+
+    socket.emit(raw.slice(splitAt));
+
+    expect(String(socket.writes[0])).toContain('200');
+    expect(received).toEqual(rows);
+  });
+
+  it('rejects a wrong token (403) and never calls onContributions', async () => {
+    const onContributions = jest.fn();
+    await startFullDbServer({
+      getBytes: () => new Uint8Array([1]),
+      getSnapshotJson: () => '{"v":1,"people":[]}',
+      onContributions,
+      token: 'secret',
+      host: '192.168.1.50',
+    });
+
+    const res = request(postRequest('/sync-converge-contributions', 'nope', { contributions: [] }));
+
+    expect(res.head).toContain('403');
+    expect(onContributions).not.toHaveBeenCalled();
+  });
+
+  it('answers 404 when no onContributions handler is wired (older/unrelated server instance)', async () => {
+    await startFullDbServer({
+      getBytes: () => new Uint8Array([1]),
+      getSnapshotJson: () => '{"v":1,"people":[]}',
+      token: 'secret',
+      host: '192.168.1.50',
+    });
+
+    const res = request(postRequest('/sync-converge-contributions', 'secret', { contributions: [] }));
+
+    expect(res.head).toContain('404');
+  });
+
+  it('does not disturb the existing GET routes (fulldb still serves after the POST route is wired)', async () => {
+    await startFullDbServer({
+      getBytes: () => new Uint8Array([1, 2, 3]),
+      getSnapshotJson: () => '{"v":1,"people":[]}',
+      onContributions: () => {},
+      token: 'secret',
+      host: '192.168.1.50',
+    });
+
+    const res = request('GET /db.sqlite?token=secret HTTP/1.1\r\nHost: x\r\n\r\n');
+
+    expect(res.head).toContain('200');
+    expect(res.head).toContain('Content-Length: 3');
+    expect(res.body.length).toBe(3);
+  });
+});
+
 describe('pushFullDb (native OUTBOUND)', () => {
   it('POSTs the whole DB in backpressure-gated chunks and resolves on a 2xx response', async () => {
     // A multi-MB body (intentionally NOT a chunk multiple) must flush in FULL, streamed across many

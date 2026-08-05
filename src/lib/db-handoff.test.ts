@@ -15,8 +15,23 @@ import {
   readSuppressedIdentitiesJson,
   requestPeerConverge,
   snapshotDatabase,
+  startFullDbServer,
 } from './db-handoff';
 import { SYNC_CONVERGE_PATH } from './full-db-wire';
+
+// The native LAN server module `startFullDbServer` (db-handoff.ts) dynamically requires — mocked so
+// this test can inspect exactly what it's wired up with (host/port/token are irrelevant here; the
+// callback wiring is what's under test), without pulling in react-native-tcp-socket/expo-network.
+const mockStartNativeServer = jest.fn(async (..._args: unknown[]) => ({
+  host: '192.168.1.50',
+  port: 1,
+  token: 't',
+  deepLink: null,
+  stop: () => {},
+}));
+jest.mock('./full-db-server', () => ({
+  startFullDbServer: (...args: unknown[]) => mockStartNativeServer(...args),
+}));
 
 // Minimal in-memory filesystem so install/write/delete can be asserted; base64Sync is fixed so the
 // snapshot-read tests stay deterministic (QkFTRTY0 === base64 of the bytes "BASE64").
@@ -597,5 +612,45 @@ describe('db-handoff — applying the desktop /sync-push ack contributions (dura
     const idCol = params[0];
 
     expect(idCol).toBe('vcs:peer:friendA');
+  });
+});
+
+describe('db-handoff — startFullDbServer wires the pull-based converge return-leg (onContributions)', () => {
+  beforeEach(() => {
+    mockLiveRunSync.mockClear();
+    mockStartNativeServer.mockClear();
+  });
+
+  it('should pass an onContributions handler that applies rows with the same LWW upsert as the /sync-push ack', async () => {
+    await startFullDbServer();
+
+    const passedOpts = mockStartNativeServer.mock.calls[0][0] as {
+      onContributions: (rows: Record<string, unknown>[]) => void;
+    };
+    passedOpts.onContributions([
+      { id: 'vcs:peer:friendA', shared_circle_id: 'vcs', contributor_id: 'peer', name: 'Friend A', updated_at: 300 },
+    ]);
+
+    const upserts = mockLiveRunSync.mock.calls
+      .map((c) => String(c[0]))
+      .filter((s) => /INSERT INTO shared_circle_contributions/.test(s));
+
+    expect(upserts).toHaveLength(1);
+  });
+
+  it('should let explicit opts (host/port/token) override the defaults without dropping onContributions', async () => {
+    await startFullDbServer({ host: '10.0.0.5', port: 5051, token: 'explicit' });
+
+    const passedOpts = mockStartNativeServer.mock.calls[0][0] as {
+      host?: string;
+      port?: number;
+      token?: string;
+      onContributions?: unknown;
+    };
+
+    expect(passedOpts.host).toBe('10.0.0.5');
+    expect(passedOpts.port).toBe(5051);
+    expect(passedOpts.token).toBe('explicit');
+    expect(typeof passedOpts.onContributions).toBe('function');
   });
 });

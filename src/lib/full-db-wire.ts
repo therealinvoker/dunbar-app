@@ -50,6 +50,20 @@ export const SYNC_CONVERGE_PATH = '/sync-converge';
 export const SYNC_PUSH_PATH = '/sync-push';
 
 /**
+ * Return-leg for the PULL-BASED converge (as opposed to {@link SYNC_PUSH_PATH}, which is the phone's
+ * OWN outbound push). When the DESKTOP is the one that PULLED the phone's full DB (`GET /db.sqlite`,
+ * triggered by a `/sync-converge` hit) and hydrated it, `shared_circle_contributions` gets a proper
+ * row-level LWW merge on the desktop's SQLite side — but that merged, larger set has no way back down
+ * to the phone (the pull is a one-way GET; the phone never sees the desktop's result). The desktop
+ * closes this gap by POSTing the merged rows back to the SAME phone LAN server it just pulled from:
+ * `POST /sync-converge-contributions?token=…` with a `{ contributions: [...] }` JSON body. The phone
+ * applies them with the SAME row-level LWW upsert the `/sync-push` ack uses (see
+ * `applyIncomingSharedContributions` in `db-handoff.ts`). Guarded by the SAME one-time token as the
+ * other endpoints. Kept in sync with dunbar-desktop's `lib/dbSync.js`.
+ */
+export const SYNC_CONVERGE_CONTRIB_PATH = '/sync-converge-contributions';
+
+/**
  * DNS-SD service type the DESKTOP advertises (and the phone browses for) over mDNS/Bonjour, so the
  * phone can discover the Mac's REAL reachable LAN address + port at connect time — the fallback when
  * the QR/deep-link's baked-in host is a stale/unroutable IP (VPN/Docker/`utun`). Kept byte-for-byte in
@@ -264,6 +278,32 @@ export function parseHttpResponseBody(raw: string): { status: number; body: stri
   return { status, body: bodySoFar };
 }
 
+/**
+ * Parse a (possibly still-arriving) raw HTTP REQUEST into its method/path/query + body, gated on a
+ * case-insensitive `Content-Length` header measured in UTF-8 bytes — the REQUEST-side mirror of
+ * {@link parseHttpResponseBody}. Returns null while the header block, or (when a length is declared)
+ * that many body bytes, haven't fully arrived — so the native LAN server (which accumulates raw socket
+ * `data` events) can keep waiting before dispatching a route that carries a body (e.g. the converge
+ * contributions POST). A plain GET has no `Content-Length`, so it resolves as soon as the header
+ * terminator is seen — unchanged from the pre-existing header-only dispatch.
+ */
+export function parseHttpRequestBody(
+  raw: string,
+): { method: string; path: string; query: URLSearchParams; body: string } | null {
+  const crlfEnd = raw.indexOf('\r\n\r\n');
+  const boundary = crlfEnd !== -1 ? crlfEnd : raw.indexOf('\n\n');
+  if (boundary === -1) return null; // headers not fully arrived yet
+  const sepLen = crlfEnd !== -1 ? 4 : 2;
+  const headerBlock = raw.slice(0, boundary);
+  const { method, path, query } = parseRequestTarget(headerBlock);
+  const bodySoFar = raw.slice(boundary + sepLen);
+  const lenMatch = /^content-length:\s*(\d+)\s*$/im.exec(headerBlock);
+  if (!lenMatch) return { method, path, query, body: bodySoFar }; // no length to gate on — best-effort
+  const expectedBytes = Number(lenMatch[1]);
+  if (byteLengthUtf8(bodySoFar) < expectedBytes) return null; // wait for the rest of the body
+  return { method, path, query, body: bodySoFar };
+}
+
 /** One raw `shared_circle_contributions` row echoed verbatim (snake_case SQL columns) over the wire. */
 export type PushAckContributionRow = Record<string, unknown>;
 
@@ -291,6 +331,40 @@ export function parsePushAck(raw: string): PushAck {
     return { ok, contributions };
   } catch {
     return { ok: false, contributions: [] };
+  }
+}
+
+/** Build the LAN URL the desktop POSTs the merged converge contributions to, on the phone server it just pulled from. */
+export function buildConvergeContributionsUrl(params: {
+  host: string;
+  port: number | string;
+  token: string;
+}): string {
+  const { host, port, token } = params;
+  return `http://${host}:${port}${SYNC_CONVERGE_CONTRIB_PATH}?token=${encodeURIComponent(String(token))}`;
+}
+
+/** Serialize the merged `shared_circle_contributions` rows into the `/sync-converge-contributions` POST body. */
+export function serializeConvergeContributions(rows: PushAckContributionRow[]): string {
+  return JSON.stringify({ contributions: rows });
+}
+
+/**
+ * Parse the `/sync-converge-contributions` POST body into rows, tolerant of malformed JSON or a
+ * missing/non-array `contributions` field — both degrade to `[]` rather than throwing, mirroring
+ * {@link parsePushAck}'s tolerance. Used by the phone's native LAN server to read the desktop's
+ * pull-based-converge return-leg payload.
+ */
+export function parseConvergeContributionsBody(raw: string): PushAckContributionRow[] {
+  try {
+    const json = JSON.parse(raw) as { contributions?: unknown };
+    return Array.isArray(json.contributions)
+      ? json.contributions.filter(
+          (row): row is PushAckContributionRow => typeof row === 'object' && row !== null,
+        )
+      : [];
+  } catch {
+    return [];
   }
 }
 

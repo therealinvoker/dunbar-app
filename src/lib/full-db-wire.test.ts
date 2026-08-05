@@ -1,6 +1,7 @@
 /// <reference types="jest" />
 import {
   base64ToBytes,
+  buildConvergeContributionsUrl,
   buildFullDbUrl,
   buildHttpResponseHead,
   buildSyncDevicesDeepLink,
@@ -9,14 +10,18 @@ import {
   FULL_DB_PATH,
   generateToken,
   looksLikeSqlite,
+  parseConvergeContributionsBody,
+  parseHttpRequestBody,
   parseHttpResponseBody,
   parsePushAck,
   parseRequestTarget,
   parseSuppressedIdentities,
   planFullDbResponse,
   planLanResponse,
+  serializeConvergeContributions,
   serializeSuppressedIdentities,
   SUPPRESSED_PATH,
+  SYNC_CONVERGE_CONTRIB_PATH,
   SYNC_CONVERGE_PATH,
   SYNC_SNAPSHOT_PATH,
   buildConvergeUrl,
@@ -414,5 +419,74 @@ describe('full-db-wire — /sync-push acknowledgement (durable return leg)', () 
     const ack = parsePushAck('not json at all');
 
     expect(ack).toEqual({ ok: false, contributions: [] });
+  });
+});
+
+describe('full-db-wire — /sync-converge-contributions (pull-based converge return leg)', () => {
+  it('should build the LAN URL with the endpoint and encoded token', () => {
+    const url = buildConvergeContributionsUrl({ host: '192.168.1.20', port: 5051, token: 'a b/c' });
+
+    expect(url).toBe(`http://192.168.1.20:5051${SYNC_CONVERGE_CONTRIB_PATH}?token=a%20b%2Fc`);
+  });
+
+  it('should round-trip merged contribution rows through serialize + parse', () => {
+    const rows = [
+      { id: 'circle:pid:1', shared_circle_id: 'circle', updated_at: 5 },
+      { id: 'circle:pid:2', shared_circle_id: 'circle', updated_at: 7 },
+    ];
+
+    const body = serializeConvergeContributions(rows);
+    const parsed = parseConvergeContributionsBody(body);
+
+    expect(JSON.parse(body)).toEqual({ contributions: rows });
+    expect(parsed).toEqual(rows);
+  });
+
+  it('should drop non-object entries and degrade a missing/non-array field to []', () => {
+    const withGarbage = parseConvergeContributionsBody(
+      JSON.stringify({ contributions: [{ id: 'ok' }, 'not-a-row', 42, null] }),
+    );
+    const missingField = parseConvergeContributionsBody(JSON.stringify({ ok: true }));
+    const badJson = parseConvergeContributionsBody('not json at all');
+
+    expect(withGarbage).toEqual([{ id: 'ok' }]);
+    expect(missingField).toEqual([]);
+    expect(badJson).toEqual([]);
+  });
+});
+
+describe('full-db-wire — parseHttpRequestBody (native LAN server request parsing)', () => {
+  it('should resolve a bodyless GET as soon as the header terminator arrives', () => {
+    const parsed = parseHttpRequestBody('GET /db.sqlite?token=secret HTTP/1.1\r\nHost: x\r\n\r\n');
+
+    expect(parsed).toEqual({
+      method: 'GET',
+      path: '/db.sqlite',
+      query: new URLSearchParams('token=secret'),
+      body: '',
+    });
+  });
+
+  it('should return null while the header block has not fully arrived', () => {
+    const parsed = parseHttpRequestBody('POST /sync-converge-contributions?token=secret HTTP/1.1\r\nContent-Length: 20\r\n');
+
+    expect(parsed).toBeNull();
+  });
+
+  it('should wait for the full Content-Length body across multiple chunks before resolving', () => {
+    const fullBody = JSON.stringify({ contributions: [{ id: 'c1', updated_at: 5 }] });
+    const head = `POST /sync-converge-contributions?token=secret HTTP/1.1\r\nContent-Length: ${byteLengthUtf8(fullBody)}\r\n\r\n`;
+    const half = Math.floor(fullBody.length / 2);
+
+    const partial = parseHttpRequestBody(head + fullBody.slice(0, half));
+    const complete = parseHttpRequestBody(head + fullBody);
+
+    expect(partial).toBeNull();
+    expect(complete).toEqual({
+      method: 'POST',
+      path: '/sync-converge-contributions',
+      query: new URLSearchParams('token=secret'),
+      body: fullBody,
+    });
   });
 });

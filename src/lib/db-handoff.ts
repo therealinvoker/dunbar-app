@@ -815,6 +815,14 @@ export function startFullDbServer(
     // Served at `GET /sync-snapshot.json` for the non-destructive "Sync devices" union. Read live per
     // request so a peer that pulls AFTER this device applied its own merge converges to the union.
     getSnapshotJson: () => readLocalSnapshotJson(),
+    // PULL-BASED converge RETURN-LEG: this is the server BOTH `paired-callhome.ts`'s pull fallback and
+    // `import.tsx`'s manual scan stand up before triggering the desktop's `/sync-converge`. When the
+    // desktop pulls + hydrates our `/db.sqlite` there, `shared_circle_contributions` gets a proper
+    // row-level LWW merge on ITS SQLite side — a merged set this device (which only served its
+    // PRE-merge bytes) never saw. The desktop POSTs that merged set back to THIS SAME server instance
+    // at `/sync-converge-contributions`; apply it with the same union `/sync-push`'s ack uses. Closes
+    // the gap left by a pull, which (unlike a push) has no return leg of its own.
+    onContributions: (rows) => applyIncomingSharedContributions(rows),
     ...opts,
   });
 }
