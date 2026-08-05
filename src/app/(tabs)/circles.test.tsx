@@ -187,6 +187,12 @@ jest.mock('@/components/DesktopNavBridge', () => ({
   DesktopNavBridge: () => null,
 }));
 
+// Every shared value the mocked `useSharedValue` hands out, in creation order. The pager's
+// UI-thread page position lives in one of these, and the mid-sync race below has to be able to
+// move it the way a real swipe does (the UI thread writes the offset BEFORE `runOnJS` delivers
+// the matching JS-side commit), so the tests reach it through here. Reset per test.
+const mockSharedValues: { value: unknown }[] = [];
+
 // No worklets runtime under Jest — stub the reanimated surface the screen and
 // its header children touch. Animated.* are transparent passthroughs and the
 // animated-style/derived hooks collapse to static values.
@@ -212,7 +218,18 @@ jest.mock('react-native-reanimated', () => {
       Image: passthrough(RN.Image, 'AnimatedImage'),
       createAnimatedComponent: (C: unknown) => C,
     },
-    useSharedValue: (v: unknown) => ({ value: v }),
+    // Held in a ref so the SAME object comes back on every render, the way the real hook
+    // behaves. Identity matters here: `circles.tsx` lists its shared values in effect
+    // dependency arrays, so a fresh object per render would re-run the pager's realign on
+    // every render rather than only when the page order actually changes.
+    useSharedValue: (v: unknown) => {
+      const ref = React.useRef(null) as { current: { value: unknown } | null };
+      if (ref.current === null) {
+        ref.current = { value: v };
+        mockSharedValues.push(ref.current);
+      }
+      return ref.current;
+    },
     useAnimatedStyle: () => ({}),
     useAnimatedProps: () => ({}),
     useDerivedValue: (fn: () => unknown) => {
@@ -1364,6 +1381,171 @@ describe('Circles pager restores the last-viewed ring after a COLD BOOT (the pos
     const remembered = await AsyncStorage.getItem(ACTIVE_CIRCLE_STORAGE_KEY);
 
     expect(remembered).toBe('inner');
+
+    act(() => tree.unmount());
+  });
+});
+
+// `useWindowDimensions()` under jest-expo, i.e. one pager page. The pager's offset is
+// `-pageIndex * width`, so this converts a page index into the offset a swipe leaves behind.
+const PAGER_PAGE_WIDTH = 750;
+
+describe('Circles pager keeps a circle change made DURING a sync', () => {
+  beforeEach(() => {
+    mockSharedValues.length = 0;
+  });
+
+  afterEach(async () => {
+    mockPeople = [];
+    mockSettings = {};
+    await AsyncStorage.clear();
+  });
+
+  // Re-render the SAME tree, the way a sync's `bumpVersion()` does: fresh people rows into the
+  // screen that is already mounted, so its state and refs survive (as opposed to a fresh
+  // `render()`, which is a cold remount).
+  const syncCommits = (tree: TestRenderer.ReactTestRenderer) => {
+    act(() => {
+      tree.update(
+        <SafeAreaProvider initialMetrics={metrics}>
+          <Circles />
+        </SafeAreaProvider>,
+      );
+    });
+  };
+
+  // The pager's UI-thread state, in the order `circles.tsx` creates it: the horizontal offset
+  // (`tx`), the gesture's start offset, and the physically visible page (`reportedPage`).
+  const pagerState = () => {
+    const [tx, , reportedPage] = mockSharedValues;
+    return { tx: tx!, reportedPage: reportedPage! };
+  };
+
+  // Move the pager the way a real swipe does — and ONLY that way. On device the gesture writes
+  // the offset on the UI thread and `useAnimatedReaction` then hands the page index to the JS
+  // thread through `runOnJS(commitActivePage)`; that hop is asynchronous, so while a sync is
+  // busy the JS-side mirror (`activeKeyRef`) still names the ring the user swiped AWAY from.
+  // The reanimated mock stubs `useAnimatedReaction` out entirely, so writing the shared values
+  // here reproduces exactly that window.
+  const swipeToPage = (idx: number) => {
+    const { tx, reportedPage } = pagerState();
+    tx.value = -idx * PAGER_PAGE_WIDTH;
+    reportedPage.value = idx;
+  };
+
+  it('should expose the pager offset and page as the first shared values (probe precondition)', async () => {
+    // Arrange — a cold boot that restores onto Close (index 1) drives BOTH pager shared values
+    // to known, distinct numbers, which is what pins the indices `pagerState` reads.
+    mockPeople = [makePerson('a', 'Ann Lee', 'inner'), makePerson('b', 'Bob Ng', 'close')];
+    await AsyncStorage.setItem(ACTIVE_CIRCLE_STORAGE_KEY, 'close');
+
+    const tree = render();
+    await act(async () => {});
+
+    const { tx, reportedPage } = pagerState();
+
+    expect(reportedPage.value).toBe(1);
+    expect(tx.value).toBe(-PAGER_PAGE_WIDTH);
+
+    act(() => tree.unmount());
+  });
+
+  it('should stay on the ring the user swiped to when the sync commits without reordering', () => {
+    // Arrange — the user is on Inner when a sync starts, then swipes to Close while it runs.
+    mockPeople = [makePerson('a', 'Ann Lee', 'inner'), makePerson('b', 'Bob Ng', 'close')];
+    const tree = render();
+
+    swipeToPage(1);
+
+    // Act — the sync commits. It only brings new PEOPLE, so the visible ring order is
+    // unchanged, but the store bump still rebuilds it as a fresh array and re-runs the realign.
+    mockPeople = [...mockPeople, makePerson('c', 'Cara Ito', 'close')];
+    syncCommits(tree);
+
+    // Assert — the pager is still parked on the ring the user chose, not dragged back to the
+    // one that was active when the sync began.
+    const { tx, reportedPage } = pagerState();
+    const page = reportedPage.value;
+    const offset = tx.value;
+
+    expect(page).toBe(1);
+    expect(offset).toBe(-PAGER_PAGE_WIDTH);
+
+    act(() => tree.unmount());
+  });
+
+  it('should follow that ring to its NEW index when the sync also reorders the pages', () => {
+    // Arrange — same mid-sync swipe from Inner to Close (index 1).
+    mockPeople = [makePerson('a', 'Ann Lee', 'inner'), makePerson('b', 'Bob Ng', 'close')];
+    const tree = render();
+
+    swipeToPage(1);
+
+    // Act — the sync files a brand-new contact into the intake circle, which prepends the "New
+    // Friends" page and shifts every ring one slot right. Close is now index 2.
+    mockPeople = [...mockPeople, makePerson('n', 'New Person', 'new')];
+    syncCommits(tree);
+
+    // Assert — the realign follows the user's ring by key instead of re-seating the ring the
+    // stale mirror still named.
+    const { tx, reportedPage } = pagerState();
+    const page = reportedPage.value;
+    const offset = tx.value;
+    const active = activeRingLabel(tree);
+
+    expect(page).toBe(2);
+    expect(offset).toBe(-2 * PAGER_PAGE_WIDTH);
+    expect(active).toBe('Close');
+
+    act(() => tree.unmount());
+  });
+
+  it('should still restore the remembered ring across a sync when the user does NOT interact', async () => {
+    // Arrange — a cold boot lands on the remembered ring (Close) and the user touches nothing.
+    // This is the behaviour the whole by-key/durable-memory machinery exists for, so the
+    // mid-sync fix above must not cost it.
+    mockPeople = [makePerson('a', 'Ann Lee', 'inner'), makePerson('b', 'Bob Ng', 'close')];
+    await AsyncStorage.setItem(ACTIVE_CIRCLE_STORAGE_KEY, 'close');
+    const tree = render();
+    await act(async () => {});
+
+    const before = activeRingLabel(tree);
+
+    expect(before).toBe('Close');
+
+    // Act — a sync commits new rows, leaving the ring order untouched.
+    mockPeople = [...mockPeople, makePerson('c', 'Cara Ito', 'close')];
+    syncCommits(tree);
+
+    // Assert — still on Close, at the same page.
+    const { reportedPage } = pagerState();
+    const after = activeRingLabel(tree);
+    const page = reportedPage.value;
+
+    expect(after).toBe('Close');
+    expect(page).toBe(1);
+
+    act(() => tree.unmount());
+  });
+
+  it('should still carry the remembered ring to its new index across a REORDERING sync when the user does NOT interact', async () => {
+    // Arrange — cold boot onto Close, no interaction at all.
+    mockPeople = [makePerson('a', 'Ann Lee', 'inner'), makePerson('b', 'Bob Ng', 'close')];
+    await AsyncStorage.setItem(ACTIVE_CIRCLE_STORAGE_KEY, 'close');
+    const tree = render();
+    await act(async () => {});
+
+    // Act — the sync prepends the intake "New Friends" page, shifting Close from 1 to 2.
+    mockPeople = [...mockPeople, makePerson('n', 'New Person', 'new')];
+    syncCommits(tree);
+
+    // Assert — the ring follows its key, exactly as before the mid-sync fix.
+    const { reportedPage } = pagerState();
+    const after = activeRingLabel(tree);
+    const page = reportedPage.value;
+
+    expect(after).toBe('Close');
+    expect(page).toBe(2);
 
     act(() => tree.unmount());
   });

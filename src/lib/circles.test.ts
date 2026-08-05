@@ -1,5 +1,6 @@
 /// <reference types="jest" />
 import {
+  BUILTIN_CIRCLE_ORDER,
   BUILTIN_CIRCLES,
   type CircleDef,
   circleAtDistance,
@@ -16,6 +17,7 @@ import {
   overdueCardTint,
   resequence,
   ringCircles,
+  sameCircleOrder,
   setRingOrder,
   sortCircles,
   visibleCircleOrder,
@@ -146,6 +148,51 @@ describe('visibleCircleOrder', () => {
     const visible = visibleCircleOrder(['inner', 'network'], { inner: 0, network: 0 });
 
     expect(visible).toEqual(['inner', 'network']);
+  });
+});
+
+describe('sameCircleOrder', () => {
+  it('should treat a rebuilt-but-identical order as unchanged', () => {
+    // The case that matters: a sync bumps the store, both surfaces recompute their page order
+    // from fresh data, and the result is a NEW array naming the same rings in the same
+    // sequence. Their realign effects skip on this, so it must not read as a reorder.
+    const same = sameCircleOrder(
+      ['inner', 'close', 'network'],
+      [...['inner', 'close', 'network']],
+    );
+    const identical = sameCircleOrder(BUILTIN_CIRCLE_ORDER, BUILTIN_CIRCLE_ORDER);
+
+    expect(same).toBe(true);
+    expect(identical).toBe(true);
+  });
+
+  it('should detect the intake page arriving at the front', () => {
+    const changed = sameCircleOrder(
+      ['inner', 'close', 'network'],
+      ['new', 'inner', 'close', 'network'],
+    );
+
+    expect(changed).toBe(false);
+  });
+
+  it('should detect a circle dropping out', () => {
+    const changed = sameCircleOrder(['new', 'inner', 'close'], ['inner', 'close']);
+
+    expect(changed).toBe(false);
+  });
+
+  it('should detect a resequence that keeps the same members', () => {
+    // Same length AND same set — only the positions moved, which is exactly the shift the
+    // realign exists to compensate for, so a length/set check alone would miss it.
+    const changed = sameCircleOrder(['inner', 'close', 'network'], ['close', 'inner', 'network']);
+
+    expect(changed).toBe(false);
+  });
+
+  it('should treat two empty orders as unchanged', () => {
+    const same = sameCircleOrder([], []);
+
+    expect(same).toBe(true);
   });
 });
 

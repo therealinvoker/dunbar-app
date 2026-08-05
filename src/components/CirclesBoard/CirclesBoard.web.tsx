@@ -45,7 +45,7 @@ import {
   YOU_DOCK_MIGRATION_V2_STORAGE_KEY,
 } from '@/lib/circle-column-groups';
 import { sortDirectionArrow } from '@/lib/circle-member-sort';
-import { INTAKE_CIRCLE_KEY, overdueCardTint } from '@/lib/circles';
+import { INTAKE_CIRCLE_KEY, overdueCardTint, sameCircleOrder } from '@/lib/circles';
 import { desktopRailInset } from '@/lib/desktop-shell';
 import { cadenceDaysLabel, relativeDayLabel } from '@/lib/format';
 import { isPersonOverdue } from '@/lib/rhythm';
@@ -1211,6 +1211,10 @@ export function CirclesBoard({
     return () => window.removeEventListener('resize', updateNavState);
   }, [updateNavState, order.length]);
 
+  // The column key sequence the board's CURRENT `scrollLeft` was laid out against, so the
+  // realign below can tell a REAL reorder from a bare store-version bump.
+  const laidOutColumnKeysRef = useRef<CircleKey[] | null>(null);
+
   // Keep the desktop board on the user's ring across a data update that REORDERS
   // the columns — a sync inserting/removing the intake "New" page, or a merged
   // circle-set change. The board is positioned by native DOM scroll, which the
@@ -1218,15 +1222,17 @@ export function CirclesBoard({
   // otherwise slide a DIFFERENT (more-inward) ring under the unchanged
   // `scrollLeft` (the reported "after a sync the desktop board jumps back to
   // Inner"). We restore the remembered anchor ring (`scrollAnchorRef`) to its
-  // exact prior viewport offset whenever the column `slots` change — falling back
+  // exact prior viewport offset whenever the column order actually changes — falling back
   // to the first column ONLY if that ring no longer exists after the merge. The
   // FIRST run just SEEDS the anchor from the current (initial) position, so the
-  // designed initial landing is untouched; a no-reorder version bump restores the
-  // identical `scrollLeft` (a no-op). A layout effect (not `useEffect`) so the
+  // designed initial landing is untouched. A layout effect (not `useEffect`) so the
   // snap lands BEFORE paint and a background sync never visibly slides the board.
   useLayoutEffect(() => {
     const el = scrollRowRef.current;
     if (!el || typeof el.querySelectorAll !== 'function') return;
+    const columnKeys = slots.flat();
+    const laidOutColumnKeys = laidOutColumnKeysRef.current;
+    laidOutColumnKeysRef.current = columnKeys;
     const anchor = scrollAnchorRef.current;
     if (anchor === null) {
       // Seed on first layout from the leftmost visible column so even a
@@ -1235,6 +1241,13 @@ export function CirclesBoard({
       captureScrollAnchor();
       return;
     }
+    // Nothing moved: a sync that only rewrites row data still rebuilds `slots` as a new
+    // array, and re-snapping on that is NOT the no-op it looks like. There is no reorder to
+    // compensate for, and forcing `scrollLeft` back onto the last-captured anchor can only
+    // undo a scroll that is still in flight — the browser dispatches `scroll` asynchronously,
+    // so `scrollAnchorRef` lags the real viewport whenever a render lands between the two.
+    // (The phone hits the same race harder; see the pager's realign in `(tabs)/circles.tsx`.)
+    if (laidOutColumnKeys && sameCircleOrder(laidOutColumnKeys, columnKeys)) return;
     const cols = Array.from(el.querySelectorAll('[data-lead-key]')) as HTMLElement[];
     const match = cols.find((col) => col.getAttribute('data-lead-key') === anchor.key) ?? null;
     if (!match) {

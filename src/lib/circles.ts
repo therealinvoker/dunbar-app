@@ -130,6 +130,22 @@ export function visibleCircleOrder(
 }
 
 /**
+ * Whether two visible-page orders name the same circles in the same sequence.
+ *
+ * Both surfaces rebuild their order from live data (`visibleCircleOrder` on the pager, the
+ * board's `effectiveOrder`), so a sync that only rewrites ROW data still yields a brand-new
+ * array with identical contents. Their realign effects key off that array, and re-snapping
+ * the viewport when nothing actually reordered can only undo a scroll/swipe that is still in
+ * flight — so both use this to skip the realign outright. Compared by KEY and position, never
+ * by identity or `position`, matching how the rest of the active-ring machinery works.
+ */
+export function sameCircleOrder(a: readonly string[], b: readonly string[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  return a.every((key, i) => key === b[i]);
+}
+
+/**
  * The non-terminal ring circles (everything the user can be "filed" into as a
  * ring). Excludes both the terminal ("Network") group and the intake ("New")
  * circle, so add/reorder/insert logic only ever sees the true rings.

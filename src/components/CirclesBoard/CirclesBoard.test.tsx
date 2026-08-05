@@ -1391,6 +1391,58 @@ describe('CirclesBoard (web) — preserves the anchored ring across a sync (trac
     act(() => tree.unmount());
   });
 
+  it('should leave the viewport alone when a sync commits WITHOUT reordering the columns', () => {
+    // Arrange — the user is anchored on Close, then scrolls on to Network. The browser
+    // dispatches `scroll` asynchronously, so there is always a window where the DOM has
+    // already moved but `scrollAnchorRef` still names the ring the user scrolled AWAY from —
+    // modelled here by moving `scrollLeft` WITHOUT firing the event.
+    const columns = layoutFor([SELF_COLUMN_KEY, 'inner', 'close', 'network']);
+    const scrollMock = makeScrollMock(() => columns);
+    let tree!: TestRenderer.ReactTestRenderer;
+    act(() => {
+      tree = TestRenderer.create(
+        <CirclesBoardWeb
+          {...makeProps({
+            order: ['inner', 'close', 'network'],
+            byCircle: { inner: [makePerson('a', 'Ada Lovelace', 'inner')], close: [], network: [] },
+            counts: { inner: 1, close: 0, network: 0 },
+          })}
+        />,
+        { createNodeMock: nodeMockFor(scrollMock) },
+      );
+    });
+
+    scrollMock.scrollLeft = 648; // Close leads the viewport, and the anchor is captured.
+    fireScroll(tree);
+    scrollMock.scrollLeft = 962; // …then on to Network, whose scroll event hasn't landed yet.
+
+    // Act — a sync commits new PEOPLE only, so the column order is untouched, but the store
+    // bump still rebuilds it as a fresh array and re-runs the realign.
+    act(() => {
+      tree.update(
+        <CirclesBoardWeb
+          {...makeProps({
+            order: ['inner', 'close', 'network'],
+            byCircle: {
+              inner: [makePerson('a', 'Ada Lovelace', 'inner')],
+              close: [makePerson('b', 'Bea Ng', 'close')],
+              network: [],
+            },
+            counts: { inner: 1, close: 1, network: 0 },
+          })}
+        />,
+      );
+    });
+
+    // Assert — nothing reordered, so there was nothing to compensate for: the board stays
+    // where the user left it instead of being dragged back to the stale anchor.
+    const restored = scrollMock.scrollLeft;
+
+    expect(restored).toBe(962);
+
+    act(() => tree.unmount());
+  });
+
   it('should fall back to the first column only when the anchored ring no longer exists after a merge', () => {
     // Arrange — a lone intake contact makes the "New" column lead; the user is
     // scrolled onto it.

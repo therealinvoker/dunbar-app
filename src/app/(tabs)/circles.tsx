@@ -89,6 +89,7 @@ import {
   INTAKE_CIRCLE_KEY,
   mixHex,
   overdueCardTint,
+  sameCircleOrder,
   TERMINAL_CIRCLE_KEY,
   visibleCircleOrder,
   withAlpha,
@@ -1312,18 +1313,24 @@ export default function Circles() {
     }
   }, [N, W, tx, reportedPage]);
 
+  // The page ORDER and width the pager's CURRENT offset was laid out against. The realign
+  // below needs both: they tell a REAL reorder apart from a bare store-version bump (which
+  // rebuilds `ORDER` as a new array with identical contents), and they are the order that
+  // `reportedPage` — a raw index — actually indexes into.
+  const laidOutRef = useRef<{ order: readonly CircleKey[]; width: number } | null>(null);
+
   // Keep the pager on the user's ring across a data update that REORDERS the
   // visible circles — a sync inserting/removing the intake "New" page, or a
   // merged circle-set change. Because the pager is positioned by a FIXED
   // index/offset, an order shift would otherwise slide a DIFFERENT ring under it
-  // (the reported "after a sync the phone jumps back to Inner"). We remember the
-  // active ring by KEY (`activeKeyRef`) and, whenever ORDER changes, SNAP the
-  // pager to that ring's NEW index — falling back to the first ring ONLY if it no
-  // longer exists after the merge. The FIRST run just seeds the remembered key,
-  // so the designed initial landing (first ring) is untouched; a no-reorder bump
-  // re-snaps to the same index (a no-op). Snap, don't animate, so a background
-  // sync never visibly slides the board.
+  // (the reported "after a sync the phone jumps back to Inner"). We resolve the ring the
+  // pager is on and SNAP it to that ring's NEW index — falling back to the first ring ONLY
+  // if it no longer exists after the merge. The FIRST run just seeds the remembered key,
+  // so the designed initial landing (first ring) is untouched. Snap, don't animate, so a
+  // background sync never visibly slides the board.
   useEffect(() => {
+    const laidOut = laidOutRef.current;
+    laidOutRef.current = { order: ORDER, width: W };
     const remembered = activeKeyRef.current;
     if (remembered === null) {
       // Seed on mount from the initial ring so even a never-swiped user (still on
@@ -1331,15 +1338,30 @@ export default function Circles() {
       activeKeyRef.current = ORDER[activePageIdx] ?? ORDER[0] ?? null;
       return;
     }
-    const idx = ORDER.indexOf(remembered);
+    // Nothing moved: a sync that only rewrites row data still rebuilds `ORDER` as a new
+    // array, and re-snapping on that is NOT the no-op it looks like. There is no reorder to
+    // compensate for, and forcing the offset back onto a remembered index can only undo a
+    // swipe that is in flight — either mid-drag, or landed on the UI thread but with its
+    // `runOnJS(commitActivePage)` still queued behind this very render (the reported
+    // "changing circle while syncing reloads on the prior one"). Leave the pager alone.
+    if (laidOut && laidOut.width === W && sameCircleOrder(laidOut.order, ORDER)) return;
+    // Which ring is the pager ACTUALLY showing? `reportedPage` is written on the UI thread
+    // the instant a swipe crosses a page boundary, whereas `activeKeyRef` only catches up
+    // once `runOnJS(commitActivePage)` reaches the JS thread — so read the LIVE position
+    // first, resolved against the order that position was laid out in, and only fall back to
+    // the remembered mirror. The physical read is only TRUSTED when it still names a live
+    // ring: it pairs an index with a separately-recorded order, and other effects (the
+    // out-of-bounds clamp above) can move one without the other, so a key that isn't in the
+    // merged order means "unusable read", never "the user's ring was deleted".
+    const physicalKey = laidOut?.order[Math.round(reportedPage.value)] ?? null;
+    const physicalIdx = physicalKey === null ? -1 : ORDER.indexOf(physicalKey);
+    const idx = physicalIdx >= 0 ? physicalIdx : ORDER.indexOf(remembered);
     const target = idx >= 0 ? idx : 0;
-    // The remembered ring vanished after the merge → default to the first ring, and prune the
-    // durable copy too so the next boot doesn't retry a circle that no longer exists.
-    if (idx < 0) {
-      const fallback = ORDER[target] ?? null;
-      activeKeyRef.current = fallback;
-      if (fallback) persistActiveCircleKey(fallback);
-    }
+    // Neither ring survived the merge → default to the first ring, and prune the durable copy
+    // too so the next boot doesn't retry a circle that no longer exists.
+    const landed = ORDER[target] ?? null;
+    activeKeyRef.current = landed;
+    if (idx < 0 && landed) persistActiveCircleKey(landed);
     setActivePageIdx(target);
     // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
     tx.value = -target * W;
