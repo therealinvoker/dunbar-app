@@ -3,8 +3,9 @@ import { StyleSheet } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act } from 'react-test-renderer';
 
-import { BrightColors } from '@/constants/theme';
+import { BrightColors, BrightDarkColors } from '@/constants/theme';
 import { beginSyncStatus, endSyncStatus } from '@/hooks/use-sync-status';
+import { setThemePref } from '@/hooks/use-theme';
 import { withAlpha } from '@/lib/circles';
 
 import { SyncStatusIndicator } from './SyncStatusIndicator';
@@ -54,6 +55,8 @@ describe('SyncStatusIndicator', () => {
   afterEach(() => {
     act(() => {
       endSyncStatus();
+      // Reset the appearance store so a dark-theme test can't leak into the next.
+      setThemePref('system');
     });
   });
 
@@ -76,7 +79,7 @@ describe('SyncStatusIndicator', () => {
     expect(json).toContain('Syncing');
   });
 
-  it('should paint the chip with a themed background at 80% opacity (20% transparent)', () => {
+  it('should paint a dark, translucent chip from the ink token in a light theme', () => {
     const tree = render();
 
     act(() => {
@@ -89,7 +92,7 @@ describe('SyncStatusIndicator', () => {
     expect(backgroundColor).toBe(expectedBackground);
   });
 
-  it('should keep the Syncing text fully opaque and themed so it stays legible', () => {
+  it('should keep the light-theme Syncing text legible on the dark chip', () => {
     const tree = render();
 
     act(() => {
@@ -99,6 +102,41 @@ describe('SyncStatusIndicator', () => {
     const { color } = StyleSheet.flatten(label?.props.style);
 
     expect(color).toBe(BrightColors.bg);
+  });
+
+  // Regression guard for the on-device bug: in dark themes `c.ink` is near-WHITE,
+  // so deriving the chip background from it painted a glaring, seemingly-opaque
+  // white block. The chip must instead stay a DARK translucent scrim in dark mode.
+  it('should keep the chip a dark translucent scrim (never near-white ink) in a dark theme', () => {
+    act(() => {
+      setThemePref('dark');
+    });
+    const tree = render();
+
+    act(() => {
+      beginSyncStatus();
+    });
+    const chip = tree.root.findAll((n) => n.props.accessibilityLiveRegion === 'polite')[0];
+    const { backgroundColor } = StyleSheet.flatten(chip?.props.style);
+
+    expect(backgroundColor).toBe(withAlpha(BrightDarkColors.surfaceAlt, 0.8));
+    // The old bug: the near-white ink token at 0.8 alpha reads as a solid white pill.
+    expect(backgroundColor).not.toBe(withAlpha(BrightDarkColors.ink, 0.8));
+  });
+
+  it('should keep the dark-theme Syncing text legible with the light ink token', () => {
+    act(() => {
+      setThemePref('dark');
+    });
+    const tree = render();
+
+    act(() => {
+      beginSyncStatus();
+    });
+    const label = tree.root.findAll((n) => n.props.numberOfLines === 1)[0];
+    const { color } = StyleSheet.flatten(label?.props.style);
+
+    expect(color).toBe(BrightDarkColors.ink);
   });
 
   it('should not block touches — the chip and its wrapper pass presses through', () => {
