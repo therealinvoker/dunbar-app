@@ -6,6 +6,15 @@ import { Body } from '@/components/Text';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
 import { useSyncStatus } from '@/hooks/use-sync-status';
 import { useThemedStyles } from '@/hooks/use-theme';
+import { withAlpha } from '@/lib/circles';
+
+/**
+ * The chip background sits at 80% opacity (20% transparent) so the content behind
+ * stays faintly visible while the sync runs. Only the background is translucent —
+ * the spinner and text keep full opacity (see `spinner`/`text` below) so the
+ * "Syncing…" message stays crisp and legible over any theme background.
+ */
+const CHIP_BG_ALPHA = 0.8;
 
 /**
  * App-wide, non-blocking "Syncing…" chip. Root-mounted in `_layout.tsx` and shown
@@ -61,7 +70,9 @@ const makeStyles = (c: Palette) =>
       paddingVertical: 8,
       paddingHorizontal: 14,
       borderRadius: Radius.lg,
-      backgroundColor: c.ink,
+      // Themed pill background at 80% opacity — translucent so content behind
+      // shows through faintly, while the text/spinner (full opacity) stay legible.
+      backgroundColor: withAlpha(c.ink, CHIP_BG_ALPHA),
       shadowColor: '#000',
       shadowOpacity: 0.18,
       shadowRadius: 12,

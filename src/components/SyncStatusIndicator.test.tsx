@@ -1,8 +1,11 @@
 /// <reference types="jest" />
+import { StyleSheet } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act } from 'react-test-renderer';
 
+import { BrightColors } from '@/constants/theme';
 import { beginSyncStatus, endSyncStatus } from '@/hooks/use-sync-status';
+import { withAlpha } from '@/lib/circles';
 
 import { SyncStatusIndicator } from './SyncStatusIndicator';
 
@@ -73,15 +76,29 @@ describe('SyncStatusIndicator', () => {
     expect(json).toContain('Syncing');
   });
 
-  it('should announce as a polite status for assistive tech', () => {
+  it('should paint the chip with a themed background at 80% opacity (20% transparent)', () => {
     const tree = render();
 
     act(() => {
       beginSyncStatus();
     });
     const chip = tree.root.findAll((n) => n.props.accessibilityLiveRegion === 'polite')[0];
+    const { backgroundColor } = StyleSheet.flatten(chip?.props.style);
+    const expectedBackground = withAlpha(BrightColors.ink, 0.8);
 
-    expect(chip?.props.role).toBe('status');
+    expect(backgroundColor).toBe(expectedBackground);
+  });
+
+  it('should keep the Syncing text fully opaque and themed so it stays legible', () => {
+    const tree = render();
+
+    act(() => {
+      beginSyncStatus();
+    });
+    const label = tree.root.findAll((n) => n.props.numberOfLines === 1)[0];
+    const { color } = StyleSheet.flatten(label?.props.style);
+
+    expect(color).toBe(BrightColors.bg);
   });
 
   it('should not block touches — the chip and its wrapper pass presses through', () => {
@@ -111,5 +128,16 @@ describe('SyncStatusIndicator', () => {
     });
 
     expect(tree.root.findAll((n) => n.props.pointerEvents === 'box-none')).toHaveLength(0);
+  });
+
+  it('should announce as a polite status for assistive tech', () => {
+    const tree = render();
+
+    act(() => {
+      beginSyncStatus();
+    });
+    const chip = tree.root.findAll((n) => n.props.accessibilityLiveRegion === 'polite')[0];
+
+    expect(chip?.props.role).toBe('status');
   });
 });
