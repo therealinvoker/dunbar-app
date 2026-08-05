@@ -192,7 +192,7 @@ describe('MessagePerson', () => {
     const input = messageInput(tree);
 
     expect(input.props.value).toContain(
-      'https://apps.apple.com/ca/app/dunbar-415e51/id6785679511?ref=ref123',
+      'https://apps.apple.com/app/id6785679511?ref=ref123',
     );
   });
 

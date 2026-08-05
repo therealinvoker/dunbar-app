@@ -11,7 +11,7 @@
 /**
  * Public invite link — the app's live App Store listing (Dunbar is out of beta).
  */
-export const INVITE_URL = 'https://apps.apple.com/ca/app/dunbar-415e51/id6785679511';
+export const INVITE_URL = 'https://apps.apple.com/app/id6785679511';
 
 /** Subject line used for an email invite. */
 export const INVITE_SUBJECT = "Thought of you — a little app that's helped me stay in touch";
