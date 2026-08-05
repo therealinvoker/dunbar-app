@@ -24,6 +24,7 @@ import type { Person } from '@/data/types';
 import type { GroupColumn } from '@/hooks/use-group-circles';
 import type { PooledContribution } from '@/hooks/use-shared-circle-rosters';
 import { resolveStoredPhotoUri } from '@/lib/avatar-path';
+import { dedupePooledContributions } from '@/lib/shared-circles/pooled-display';
 import {
   COLUMN_GROUPS_STORAGE_KEY,
   computeColumnSlots,
@@ -239,46 +240,12 @@ export function pooledInitials(name: string): string {
     .join('');
 }
 
-/**
- * PURE: a light contact match key for de-dupe — the lowercased name plus the
- * last 10 phone digits or the lowercased email. Formatting differences in the
- * phone (spaces, +1, dashes) collapse to the same key.
- */
-function contactMatchKeys(name: string, phone: string | null, email: string | null): string[] {
-  const n = name.trim().toLowerCase();
-  const keys: string[] = [];
-  if (phone) {
-    const digits = phone.replace(/\D/g, '');
-    if (digits) keys.push(`${n}|p:${digits.slice(-10)}`);
-  }
-  if (email) {
-    const e = email.trim().toLowerCase();
-    if (e) keys.push(`${n}|e:${e}`);
-  }
-  return keys;
-}
-
-/**
- * PURE: drop pooled contributions that are ALREADY shown as a personal-circle
- * card in the same column, so a person is never double-rendered. A pooled row
- * matches a member when its contributor local id equals the member's `Person`
- * id (the local user's own contributions carry that), or by name + phone/email
- * fallback (covers peers' contributions of someone you also keep locally).
- */
-export function dedupePooledContributions(
-  roster: readonly PooledContribution[],
-  members: readonly Person[],
-): PooledContribution[] {
-  if (roster.length === 0) return [];
-  const memberIds = new Set(members.map((m) => m.id));
-  const memberContact = new Set(
-    members.flatMap((m) => contactMatchKeys(m.name, m.phone ?? null, m.email ?? null)),
-  );
-  return roster.filter((r) => {
-    if (memberIds.has(r.localContribId)) return false;
-    return !contactMatchKeys(r.name, r.phone, r.email).some((k) => memberContact.has(k));
-  });
-}
+// `dedupePooledContributions` moved to `@/lib/shared-circles/pooled-display`
+// (imported above) so the native ring pager (`(tabs)/circles.tsx`) can apply
+// the SAME de-dupe rule when it renders a shared circle's pooled contributions
+// alongside its personal-ring members. Re-exported here so this module's
+// existing public surface (and this file's own test imports) is unchanged.
+export { dedupePooledContributions };
 
 /** The open action menu (from the kebab button OR a right-click), anchored at (x, y). */
 type MenuState = { person: Person; from: CircleKey; index: number; x: number; y: number };

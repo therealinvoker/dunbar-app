@@ -72,7 +72,7 @@ import { useGroupCircles } from '@/hooks/use-group-circles';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useSelfPersonId } from '@/hooks/use-self-person';
 import { useSharedCircleIndicators } from '@/hooks/use-shared-circle-indicators';
-import { useSharedCircleRosters } from '@/hooks/use-shared-circle-rosters';
+import { type PooledContribution, useSharedCircleRosters } from '@/hooks/use-shared-circle-rosters';
 import { showSuccessToast } from '@/hooks/use-success-toast';
 import { useUserDisplayName } from '@/hooks/use-user-display-name';
 import { useUserProfile } from '@/hooks/use-user-profile';
@@ -106,6 +106,11 @@ import {
 import { CIRCLES_TOUR_FLAG_KEY, shouldRunCirclesTour } from '@/lib/circles-tour';
 import { isSharedCircleRelayConfigured } from '@/lib/config';
 import { applyDragShareActions, decideDragShareActions } from '@/lib/shared-circles/auto-share';
+import {
+  buildPooledDisplayPerson,
+  dedupePooledContributions,
+  isPooledCardId,
+} from '@/lib/shared-circles/pooled-display';
 import { cadenceDaysLabel, relativeDayLabel } from '@/lib/format';
 import { buildSelfProfilePerson, SELF_PROFILE_PERSON_ID } from '@/lib/self-profile-person';
 import { isPersonOverdue } from '@/lib/rhythm';
@@ -176,6 +181,13 @@ const UNDO_SPINNER_MS = 450;
  * contexts don't get a fresh `[]` each render (which would churn the gesture).
  */
 const EMPTY_SHARED_TARGETS: readonly CircleKey[] = [];
+/**
+ * Stable empty defaults for the pooled-display computation below (see
+ * `pooledByCircle`) — module-level frozen constants so an unshared circle's
+ * "no pooled contributions" case doesn't allocate a fresh array every render.
+ */
+const EMPTY_POOLED_PEOPLE: readonly Person[] = [];
+const EMPTY_ROSTER: readonly PooledContribution[] = [];
 /**
  * How long paging is frozen after a contact move commits, covering the card
  * slide-off (~160ms) plus the coalesced reload, so a circle swipe can't fight
@@ -601,16 +613,59 @@ export default function Circles() {
   const sharedByCircle = useSharedCircleIndicators(ORDER);
 
   // The FULL pooled roster of every shared circle a visible column maps to, so
-  // the board can render pooled contributions as cards IN the shared column (not
-  // just the "Shared with …" header). Version-reactive (a contribute/withdraw
-  // bumps the store version), so cards appear/disappear immediately. Keyed by
-  // shared-circle id; the board de-dupes each column's roster against its
-  // personal members.
+  // BOTH the desktop board and the native ring pager can render pooled
+  // contributions as cards IN the shared column/page (not just the "Shared
+  // with …" header) — a circle whose only members are pooled contributions
+  // (nobody personally filed them into this ring) must still show them here,
+  // not the "Drag a card here" empty state. Version-reactive (a
+  // contribute/withdraw bumps the store version), so cards appear/disappear
+  // immediately without a manual refresh. Keyed by shared-circle id; each
+  // consumer de-dupes a column's roster against its own personal members via
+  // `dedupePooledContributions`.
   const sharedCircleIds = useMemo(
     () => Array.from(new Set(Object.values(sharedByCircle).map((s) => s.sharedCircleId))),
     [sharedByCircle],
   );
   const sharedRosters = useSharedCircleRosters(sharedCircleIds);
+
+  // NATIVE ring pager's pooled display: per visible circle key, the (already
+  // de-duped) pooled contributions rendered as read-only synthetic cards
+  // ALONGSIDE `byCircle[key]`'s personal members — see `PooledContactCard` /
+  // `isPooledCardId`. This is what fixes the "No one in <shared circle> yet"
+  // empty state for a circle whose members exist ONLY as pooled
+  // contributions: the header badge above already resolves `sharedByCircle`
+  // on native (the "Shared" badge that opens `/shared-circle/[id]`), but until
+  // now nothing fed its pooled roster into the page body itself.
+  // `pooledMetaByCardId` carries each synthetic card's origin (shared-circle
+  // id + the underlying `PooledContribution`, including `mine`) so `onOpen`
+  // can route it to the right destination without re-deriving it. Runs the
+  // SAME de-dupe (`dedupePooledContributions`) the desktop board applies to
+  // its own `members`, so a person who is both a personal-ring member and
+  // separately pooled shows once on both surfaces.
+  const { pooledByCircle, pooledMetaByCardId } = useMemo(() => {
+    const byCircleOut: Record<string, readonly Person[]> = {};
+    const meta = new Map<string, { sharedCircleId: string; contribution: PooledContribution }>();
+    for (const key of ORDER) {
+      const shared = sharedByCircle[key];
+      if (!shared) {
+        byCircleOut[key] = EMPTY_POOLED_PEOPLE;
+        continue;
+      }
+      const roster = sharedRosters[shared.sharedCircleId] ?? EMPTY_ROSTER;
+      const personal = byCircle[key] ?? EMPTY_POOLED_PEOPLE;
+      const deduped = dedupePooledContributions(roster, personal);
+      if (deduped.length === 0) {
+        byCircleOut[key] = EMPTY_POOLED_PEOPLE;
+        continue;
+      }
+      byCircleOut[key] = deduped.map((contribution) => {
+        const person = buildPooledDisplayPerson(contribution, key);
+        meta.set(person.id, { sharedCircleId: shared.sharedCircleId, contribution });
+        return person;
+      });
+    }
+    return { pooledByCircle: byCircleOut, pooledMetaByCardId: meta };
+  }, [ORDER, sharedByCircle, sharedRosters, byCircle]);
 
   // For the native swipe-to-move gesture: per SOURCE circle key, the set of
   // circle keys that are SHARED pooled circles a card there could be dropped onto
@@ -719,16 +774,21 @@ export default function Circles() {
   const sectionedByKey = useMemo(() => {
     const out: Record<string, SectionedModel<Person> | null> = {};
     for (const key of ORDER) {
+      const pooled = pooledByCircle[key] ?? EMPTY_POOLED_PEOPLE;
       // The A-Z scroller only applies to the default name-ascending sort; a
       // Z-A or Last-contacted sort renders every circle as a flat, freshly-
-      // ordered list (the members are already sorted in `byCircle`).
+      // ordered list (the members are already sorted in `byCircle`). The
+      // threshold counts personal members PLUS any pooled contributions, so a
+      // shared circle's pool can push an otherwise-small circle over the line
+      // too — `buildSectionedRows` re-sorts everything it's given, so appending
+      // the (already de-duped) pooled cards here is enough to section them.
       out[key] =
-        sortIsDefault && counts[key] > SECTION_THRESHOLD
-          ? buildSectionedRows(byCircle[key] ?? [], getPersonName)
+        sortIsDefault && (counts[key] ?? 0) + pooled.length > SECTION_THRESHOLD
+          ? buildSectionedRows([...(byCircle[key] ?? []), ...pooled], getPersonName)
           : null;
     }
     return out;
-  }, [byCircle, counts, ORDER, sortIsDefault]);
+  }, [byCircle, counts, ORDER, sortIsDefault, pooledByCircle]);
 
   // One stable `getItemLayout` per sectioned circle, closing over that model's
   // prefix-sum offsets. Rebuilt only when the models do (a membership change),
@@ -788,9 +848,26 @@ export default function Circles() {
         router.push('/profile');
         return;
       }
+      // A synthetic pooled-contribution card (see `pooledByCircle`) has no
+      // `people` row of its own to open at `/person/[id]` — resolve its ORIGIN
+      // contribution and route the SAME way the desktop board's
+      // `onOpenSharedContact` does: your OWN contribution opens the real
+      // person at its `localContribId`; a peer's opens the read-only shared-
+      // contact view (never a "Circle not found").
+      if (isPooledCardId(p.id)) {
+        const meta = pooledMetaByCardId.get(p.id);
+        if (meta) {
+          if (meta.contribution.mine) {
+            router.push(`/person/${meta.contribution.localContribId}`);
+          } else {
+            router.push({ pathname: '/shared-contact/[id]', params: { id: meta.contribution.id } });
+          }
+          return;
+        }
+      }
       router.push(`/person/${p.id}`);
     },
-    [router],
+    [router, pooledMetaByCardId],
   );
 
   // Open the single-recipient message composer. Used by the desktop-web board's
@@ -1181,6 +1258,15 @@ export default function Circles() {
       distantKey: CircleKey | null,
       orderKeys: readonly CircleKey[],
     ) => {
+      // A synthetic pooled-contribution card (see `pooledByCircle`) has no
+      // personal-circle membership to swipe-move or long-press-select — its
+      // `id` isn't a real `people` row, so handing it to `CircleContactCard`'s
+      // `onMove`/`onDelete` would write against a row that doesn't exist. It
+      // renders through its own read-only card instead; tapping still opens
+      // the right destination via `onOpen` (see `isPooledCardId` there).
+      if (isPooledCardId(info.item.id)) {
+        return <PooledContactCard person={info.item} onOpen={onOpen} />;
+      }
       const pendingDel = pendingDeletes.get(info.item.id);
       if (pendingDel) {
         return (
@@ -1708,7 +1794,14 @@ export default function Circles() {
             {ORDER.map((key, index) => {
               const view = circleMap[key];
               const label = view?.label ?? key;
-              const members = byCircle[key] ?? [];
+              // Personal-ring members PLUS this circle's (already de-duped)
+              // pooled contributions, if it's a shared circle — see
+              // `pooledByCircle`. A shared circle with ONLY pooled
+              // contributions (nobody has personally filed anyone into this
+              // ring) still renders them here instead of the empty state.
+              const pooled = pooledByCircle[key] ?? EMPTY_POOLED_PEOPLE;
+              const members =
+                pooled.length > 0 ? [...(byCircle[key] ?? []), ...pooled] : byCircle[key] ?? [];
               const sectioned = sectionedByKey[key];
               // The Network circle gets a connector filter row; when a chip is
               // selected it renders a flat, frequency-ranked, filtered list in
@@ -2676,6 +2769,61 @@ const CircleContactCard = memo(function CircleContactCard({
   a.person.intervalDays === b.person.intervalDays &&
   a.person.cadence === b.person.cadence &&
   a.person.hasRealContact === b.person.hasRealContact);
+
+/**
+ * A read-only card for a pooled shared-circle contribution rendered ALONGSIDE
+ * personal-ring members on a shared circle's page (see `pooledByCircle`).
+ * Deliberately has NO swipe-to-move gesture and NO long-press multi-select —
+ * unlike a real `CircleContactCard`, `person.id` here is a synthetic id (see
+ * `isPooledCardId`), not a `people` row, so there is nothing a drag/merge
+ * could legally write. Withdrawing a contribution you made stays available
+ * from `/shared-circle/[id]` (the pooled detail). Tapping opens the contact
+ * via `onOpen`, which resolves this card to the right destination (your own
+ * profile, or a peer's read-only shared-contact view) through
+ * `pooledMetaByCardId`.
+ */
+const PooledContactCard = memo(function PooledContactCard({
+  person,
+  onOpen,
+}: {
+  person: Person;
+  onOpen: (p: Person) => void;
+}) {
+  const styles = useThemedStyles(makeStyles);
+  const isDark = useIsDark();
+  const circleColors = useCircleColors();
+  const displayName = useDisplayName();
+
+  return (
+    <Animated.View style={styles.cardWrap} layout={LinearTransition.duration(200)}>
+      <View style={[styles.card, !isDark && styles.cardLight]}>
+        <Pressable
+          style={styles.cardInner}
+          onPress={() => onOpen(person)}
+          accessibilityRole="button"
+          accessibilityLabel={`Open ${person.name}`}
+          accessibilityHint="Shared contact pooled from a shared circle">
+          <Avatar
+            id={person.id}
+            initials={person.initials}
+            photoUri={person.photoUri}
+            size={40}
+            tint={circleColors[person.circle]?.tint}
+            ink={circleColors[person.circle]?.color}
+          />
+          <View style={styles.cardText}>
+            <Title style={styles.cardName} numberOfLines={1}>
+              {displayName(person.name)}
+            </Title>
+            <Muted style={styles.cardMeta} numberOfLines={1}>
+              Pooled contact
+            </Muted>
+          </View>
+        </Pressable>
+      </View>
+    </Animated.View>
+  );
+});
 
 const makeStyles = (c: Palette) =>
   StyleSheet.create({

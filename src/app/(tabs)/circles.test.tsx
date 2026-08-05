@@ -81,6 +81,28 @@ jest.mock('@/hooks/use-shared-circle-indicators', () => ({
   useSharedCircleIndicators: () => mockSharedByCircle,
 }));
 
+// The ring pager's pooled display (see `pooledByCircle` in `circles.tsx`) reads
+// its roster from `useSharedCircleRosters`. Mock it directly (like the
+// indicator above) so a test can seed a shared circle's POOLED contributions
+// without a real database — the `@/data/db` stub below makes the real hook a
+// permanent no-op. Empty by default ⇒ no pooled cards anywhere.
+let mockSharedRosters: Record<
+  string,
+  {
+    id: string;
+    localContribId: string;
+    name: string;
+    phone: string | null;
+    email: string | null;
+    note: string | null;
+    photoThumb: string | null;
+    mine: boolean;
+  }[]
+> = {};
+jest.mock('@/hooks/use-shared-circle-rosters', () => ({
+  useSharedCircleRosters: () => mockSharedRosters,
+}));
+
 // Group-circle columns are a desktop-only surface backed by repository reads that
 // aren't in this file's `@/data/repository` mock. Stub the hook to an inert empty
 // result so a test that flips `Platform.OS` to 'web' (exercising the web overlay
@@ -713,6 +735,180 @@ describe('Circles shared-circle header badge', () => {
 
     expect(shareBadges(tree)).toHaveLength(0);
     expect(sharedBadges(tree)).toHaveLength(0);
+  });
+});
+
+// Every text node whose flattened children read as the ring's "No one in …
+// yet. Drag a card here …" empty placeholder — used to assert it does (or
+// doesn't) show for a specific circle key.
+const emptyStatePlaceholders = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
+  tree.root.findAll((n) => {
+    const children = n.props.children;
+    if (!Array.isArray(children)) return false;
+    const joined = children.map((c) => (typeof c === 'string' ? c : '')).join('');
+    return joined.includes('No one in') && joined.includes('Drag a card here');
+  });
+
+const emptyStateShowsFor = (tree: TestRenderer.ReactTestRenderer, circleLabelLower: string): boolean =>
+  emptyStatePlaceholders(tree).some((n) => (n.props.children as unknown[]).includes(circleLabelLower));
+
+// `PooledContactCard` (a synthetic pooled-contribution card — see
+// `pooledByCircle`) and the REAL `CircleContactCard` share the same "Open
+// <name>" accessibility label but carry a DIFFERENT accessibility hint, so
+// these tell apart a person shown via their real personal-ring card from one
+// shown as a pooled card — the crux of the de-dupe assertion below.
+const pooledCardFor = (tree: TestRenderer.ReactTestRenderer, name: string): ReactTestInstance[] =>
+  tree.root.findAll(
+    (n) =>
+      n.props.accessibilityLabel === `Open ${name}` &&
+      n.props.accessibilityHint === 'Shared contact pooled from a shared circle',
+  );
+
+const personalCardFor = (tree: TestRenderer.ReactTestRenderer, name: string): ReactTestInstance[] =>
+  tree.root.findAll(
+    (n) =>
+      n.props.accessibilityLabel === `Open ${name}` &&
+      n.props.accessibilityHint === 'Press and hold to select and merge contacts',
+  );
+
+describe('Circles ring view renders a shared circle’s pooled contributions', () => {
+  afterEach(() => {
+    mockPeople = [];
+    mockSharedByCircle = {};
+    mockSharedRosters = {};
+  });
+
+  it('should render pooled contributions when a shared circle has NO personal-ring members', () => {
+    mockPeople = [];
+    mockSharedByCircle = { close: { sharedCircleId: 'sc-1', withNames: [] } };
+    mockSharedRosters = {
+      'sc-1': [
+        {
+          id: 'sc-1:me:vc1',
+          localContribId: 'vc1',
+          name: 'Jeff Lieberman',
+          phone: null,
+          email: null,
+          note: null,
+          photoThumb: null,
+          mine: true,
+        },
+        {
+          id: 'sc-1:peer:vc2',
+          localContribId: 'vc2',
+          name: 'Jennah Dohms',
+          phone: null,
+          email: null,
+          note: null,
+          photoThumb: null,
+          mine: false,
+        },
+      ],
+    };
+
+    const tree = render();
+
+    // The pool's contacts render as cards in the ring — the empty placeholder
+    // must NOT show for this (personally empty, but pooled) circle.
+    expect(textNodes(tree, 'Jeff Lieberman').length).toBeGreaterThan(0);
+    expect(textNodes(tree, 'Jennah Dohms').length).toBeGreaterThan(0);
+    expect(emptyStateShowsFor(tree, 'close')).toBe(false);
+  });
+
+  it('should render a pooled contact’s card once, even when it is also a personal-ring member (de-dupe)', () => {
+    // Jeff is BOTH a personal "close" member AND separately pooled (by local
+    // id) into the same shared circle — he must show exactly once.
+    mockPeople = [makePerson('vc1', 'Jeff Lieberman', 'close')];
+    mockSharedByCircle = { close: { sharedCircleId: 'sc-1', withNames: [] } };
+    mockSharedRosters = {
+      'sc-1': [
+        {
+          id: 'sc-1:me:vc1',
+          localContribId: 'vc1',
+          name: 'Jeff Lieberman',
+          phone: null,
+          email: null,
+          note: null,
+          photoThumb: null,
+          mine: true,
+        },
+        {
+          id: 'sc-1:peer:vc2',
+          localContribId: 'vc2',
+          name: 'Jennah Dohms',
+          phone: null,
+          email: null,
+          note: null,
+          photoThumb: null,
+          mine: false,
+        },
+      ],
+    };
+
+    const tree = render();
+
+    // Jeff shows via his REAL personal card (he's a "close" member) — NOT
+    // also as a duplicate pooled card. Jennah, who is only pooled, still
+    // shows via her pooled card.
+    expect(personalCardFor(tree, 'Jeff Lieberman').length).toBeGreaterThan(0);
+    expect(pooledCardFor(tree, 'Jeff Lieberman')).toHaveLength(0);
+    expect(pooledCardFor(tree, 'Jennah Dohms').length).toBeGreaterThan(0);
+  });
+
+  it('should leave a genuinely empty, UNSHARED circle showing the "Drag a card here" placeholder', () => {
+    mockPeople = [];
+    mockSharedByCircle = {};
+    mockSharedRosters = {};
+
+    const tree = render();
+
+    expect(emptyStateShowsFor(tree, 'close')).toBe(true);
+  });
+
+  it('should open the real person for a MINE pooled card, and the read-only shared-contact view for a peer’s', () => {
+    mockPeople = [];
+    mockSharedByCircle = { close: { sharedCircleId: 'sc-1', withNames: [] } };
+    mockSharedRosters = {
+      'sc-1': [
+        {
+          id: 'sc-1:me:vc1',
+          localContribId: 'vc1',
+          name: 'Jeff Lieberman',
+          phone: null,
+          email: null,
+          note: null,
+          photoThumb: null,
+          mine: true,
+        },
+        {
+          id: 'sc-1:peer:vc2',
+          localContribId: 'vc2',
+          name: 'Jennah Dohms',
+          phone: null,
+          email: null,
+          note: null,
+          photoThumb: null,
+          mine: false,
+        },
+      ],
+    };
+
+    const tree = render();
+    const mineCard = tree.root.findAll(
+      (n) => n.props.accessibilityLabel === 'Open Jeff Lieberman' && typeof n.props.onPress === 'function',
+    )[0];
+    const peerCard = tree.root.findAll(
+      (n) => n.props.accessibilityLabel === 'Open Jennah Dohms' && typeof n.props.onPress === 'function',
+    )[0];
+
+    act(() => mineCard.props.onPress());
+    expect(mockRouterPush).toHaveBeenCalledWith('/person/vc1');
+
+    act(() => peerCard.props.onPress());
+    expect(mockRouterPush).toHaveBeenCalledWith({
+      pathname: '/shared-contact/[id]',
+      params: { id: 'sc-1:peer:vc2' },
+    });
   });
 });
 
