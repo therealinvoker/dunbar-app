@@ -191,7 +191,9 @@ describe('MessagePerson', () => {
 
     const input = messageInput(tree);
 
-    expect(input.props.value).toContain('https://testflight.apple.com/join/URJj1Fem?ref=ref123');
+    expect(input.props.value).toContain(
+      'https://apps.apple.com/ca/app/dunbar-415e51/id6785679511?ref=ref123',
+    );
   });
 
   it('should text exactly what the user typed via SMS when Preview is tapped', async () => {
