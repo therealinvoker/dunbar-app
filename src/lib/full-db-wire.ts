@@ -277,23 +277,36 @@ export function buildPushUrl(params: { host: string; port: number | string; toke
   return `http://${host}:${port}${SYNC_PUSH_PATH}?token=${encodeURIComponent(String(token))}`;
 }
 
+/** Header name carrying this device's bundle identity — mirrors `client-identity.ts`'s constant. */
+const CLIENT_IDENTITY_HEADER = 'X-Dunbar-Client';
+
 /**
  * Build the HTTP/1.1 request head (request-line + headers + blank line) for the outbound full-DB PUSH,
  * ready to write on a raw socket before streaming the binary body. `Connection: close` so the peer's
  * response ends cleanly at EOF; the token rides the query string exactly as the GET routes expect.
+ *
+ * `client` carries the bundle identity the desktop logs (see `client-identity.ts`). It is a PARAMETER
+ * rather than a call into that module because this file is deliberately dependency-free (see the module
+ * header) — the native push client supplies it. The value is CRLF-stripped here as well as at the
+ * source: this head is raw string concatenation onto a socket, so a newline slipping through would
+ * split the request rather than merely produce an odd header. Omitted entirely when empty, so an
+ * unidentified push looks the same to the desktop as one from an old bundle.
  */
 export function buildPushRequestHead(params: {
   host: string;
   port: number | string;
   token: string;
   contentLength: number;
+  client?: string | null;
 }): string {
-  const { host, port, token, contentLength } = params;
+  const { host, port, token, contentLength, client } = params;
+  const identity = typeof client === 'string' ? client.replace(/[\r\n]/g, '').trim() : '';
   return [
     `POST ${SYNC_PUSH_PATH}?token=${encodeURIComponent(String(token))} HTTP/1.1`,
     `Host: ${host}:${port}`,
     'Content-Type: application/octet-stream',
     `Content-Length: ${contentLength}`,
+    ...(identity ? [`${CLIENT_IDENTITY_HEADER}: ${identity}`] : []),
     'Connection: close',
     '',
     '',

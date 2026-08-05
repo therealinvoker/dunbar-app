@@ -7,6 +7,7 @@ import {
   buildConvergeContributionsUrl,
   buildFullDbUrl,
   buildHttpResponseHead,
+  buildPushRequestHead,
   buildSyncDevicesDeepLink,
   buildSyncDigestUrl,
   buildSyncSnapshotUrl,
@@ -50,6 +51,46 @@ function sqliteBytes(size = 32): Uint8Array {
   for (let i = 0; i < magic.length; i += 1) buf[i] = magic.charCodeAt(i);
   return buf;
 }
+
+describe('full-db-wire — push request head', () => {
+  it('should carry the client identity header so the desktop can log which bundle pushed', () => {
+    const head = buildPushRequestHead({
+      host: '192.168.1.9',
+      port: 62348,
+      token: 'secret',
+      contentLength: 17,
+      client: 'p=ios; app=1.3.1; ota=embedded',
+    });
+
+    expect(head).toContain('X-Dunbar-Client: p=ios; app=1.3.1; ota=embedded\r\n');
+  });
+
+  it('should omit the identity header entirely when there is no value', () => {
+    // An absent header is the desktop's "old bundle" signal, so a blank one must never be sent in its
+    // place — the two must stay distinguishable.
+    const head = buildPushRequestHead({ host: 'h', port: 1, token: 't', contentLength: 0, client: '' });
+
+    expect(head).not.toContain('X-Dunbar-Client');
+  });
+
+  it('should strip CR/LF from the identity so it cannot split the raw request head', () => {
+    // This head is concatenated straight onto a TCP socket, so an embedded newline would forge headers.
+    const head = buildPushRequestHead({
+      host: 'h',
+      port: 1,
+      token: 't',
+      contentLength: 0,
+      client: 'p=ios\r\nContent-Length: 999',
+    });
+
+    expect(head).toContain('X-Dunbar-Client: p=iosContent-Length: 999\r\n');
+    // The forged text survives as inert characters INSIDE the identity value; what matters is that it
+    // never became a header line of its own, so the real Content-Length is still the only one.
+    expect(head.split('\r\n').filter((line) => line.startsWith('Content-Length:'))).toEqual([
+      'Content-Length: 0',
+    ]);
+  });
+});
 
 describe('full-db-wire — SQLite detection', () => {
   it('should accept bytes starting with the SQLite magic header', () => {

@@ -5,6 +5,7 @@ import { expoDb } from '@/data/db';
 import { bumpVersion, runWhileApplyingSyncSnapshot } from '@/data/store';
 
 import type { FullDbServerHandle } from './full-db-server.native';
+import { clientIdentityHeaders } from './client-identity';
 import { mergeDatabases, type CircleResolution, type DbSnapshot, type MergeResult } from './db-merge';
 import {
   base64ToBytes,
@@ -189,7 +190,10 @@ async function fetchSnapshotOnce(
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   let res: Response;
   try {
-    res = await fetch(url, { signal: controller.signal, headers: { Accept: 'application/json' } });
+    res = await fetch(url, {
+      signal: controller.signal,
+      headers: { Accept: 'application/json', ...clientIdentityHeaders() },
+    });
   } catch {
     throw new SyncUnreachableError();
   } finally {
@@ -324,7 +328,10 @@ async function fetchDigestOnce(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(url, { signal: controller.signal, headers: { Accept: 'application/json' } });
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: { Accept: 'application/json', ...clientIdentityHeaders() },
+    });
     // A 404 is the expected answer from a desktop predating the route, and a 403/500 is a peer that
     // answered but can't help. All of them mean the same thing here: no digest, do the full pass.
     if (!res.ok) return null;
@@ -641,7 +648,10 @@ export async function requestPeerConverge(
     `[sync] peer converge → ${peer.host}:${peer.port}/sync-converge · self=${self.host}:${self.port} · ctoken=${self.token ? 'present' : 'MISSING'}`,
   );
   try {
-    const res = await fetch(url, { signal: controller.signal, headers: { Accept: 'application/json' } });
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: { Accept: 'application/json', ...clientIdentityHeaders() },
+    });
     // Surface the converge ack — OK or not — so a "combined here but not there" outcome isn't invisible.
     // The caller still degrades gracefully (guides the user to finish on the peer) if it's not OK.
     if (res.ok) {
@@ -752,7 +762,10 @@ export async function fetchFullDbBytes(
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   let res: Response;
   try {
-    res = await fetch(url, { signal: controller.signal, headers: { Accept: 'application/octet-stream' } });
+    res = await fetch(url, {
+      signal: controller.signal,
+      headers: { Accept: 'application/octet-stream', ...clientIdentityHeaders() },
+    });
   } catch {
     throw new Error('Couldn’t reach your other device — are both on the same Wi-Fi?');
   } finally {

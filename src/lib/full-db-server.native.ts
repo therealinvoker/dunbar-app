@@ -1,6 +1,7 @@
 import * as Network from 'expo-network';
 import TcpSocket from 'react-native-tcp-socket';
 
+import { clientIdentityValue } from './client-identity';
 import {
   buildFullDbDeepLink,
   buildHttpResponseHead,
@@ -312,7 +313,13 @@ export async function pushFullDb(opts: {
   const port = typeof opts.port === 'number' ? opts.port : Number(opts.port);
   const timeoutMs = opts.timeoutMs ?? 60_000;
   const total = opts.bytes.length;
-  const head = buildPushRequestHead({ host, port, token: opts.token, contentLength: total });
+  const head = buildPushRequestHead({
+    host,
+    port,
+    token: opts.token,
+    contentLength: total,
+    client: clientIdentityValue(),
+  });
 
   return new Promise<PushResult>((resolve, reject) => {
     let settled = false;
