@@ -252,11 +252,10 @@ export function ConversationStarterPicker({ visible, onSelect, previewName, onCa
         Choose a starter to prefill your message — finish any “…” in your own words.
       </Muted>
 
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.tabs}
-        style={styles.tabsRow}>
+      {/* The category pills wrap onto multiple rows (typically two on a phone)
+          so the whole tone set is visible at once — no horizontal scrolling, and
+          it reflows responsively across widths as chips flow into new rows. */}
+      <View style={styles.tabs}>
         {CONVERSATION_STARTER_CATEGORIES.map((category) => {
           const active = category.key === activeKey;
           return (
@@ -279,7 +278,7 @@ export function ConversationStarterPicker({ visible, onSelect, previewName, onCa
           style={[styles.tab, isCustom && styles.tabActive]}>
           <Body style={[styles.tabText, isCustom && styles.tabTextActive]}>Custom</Body>
         </Pressable>
-      </ScrollView>
+      </View>
 
       {/* Theme the list's scrollbar to the active palette (web only) so it never
           falls back to the default light OS bar in dark mode — the same mechanism
@@ -386,17 +385,16 @@ const makeStyles = (c: Palette) =>
       marginTop: 6,
       marginBottom: Spacing.md,
     },
-    tabsRow: {
-      flexGrow: 0,
-    },
     tabs: {
-      // Center the pills on the cross axis and give the row real vertical
-      // breathing room so the tallest (selected) pill is never clipped top or
-      // bottom as the row scrolls horizontally.
+      // Wrap the pills onto multiple rows (two on most phone widths) so the full
+      // tone set is visible without a horizontal scroller. Center each pill on the
+      // cross axis and give the rows vertical breathing room so the tallest
+      // (selected) pill is never clipped; `gap` spaces chips within and between rows.
+      flexDirection: 'row',
+      flexWrap: 'wrap',
       alignItems: 'center',
       gap: 8,
       paddingVertical: 8,
-      paddingRight: Spacing.lg,
     },
     tab: {
       justifyContent: 'center',

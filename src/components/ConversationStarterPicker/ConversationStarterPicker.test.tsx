@@ -1,5 +1,5 @@
 /// <reference types="jest" />
-import { ScrollView, StyleSheet } from 'react-native';
+import { ScrollView, StyleSheet, View } from 'react-native';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
 import { FIRST_NAME_TOKEN } from '@/lib/broadcast';
@@ -122,33 +122,41 @@ describe('ConversationStarterPicker', () => {
     });
   });
 
-  it('should place the category tabs in a horizontal ScrollView so every category is reachable', () => {
+  it('should lay the category tabs out in a wrapping container so the whole tone set is visible without horizontal scrolling', () => {
     const tree = render();
 
+    const wrappingRows = tree.root
+      .findAllByType(View)
+      .filter((n) => StyleSheet.flatten(n.props.style)?.flexWrap === 'wrap');
     const horizontalScrollers = tree.root
       .findAllByType(ScrollView)
       .filter((n) => n.props.horizontal);
-    const tabButtons = uniqueLabelsWithPrefix(tree, '').size;
 
-    // A single horizontal scroller holds the category pills so none are clipped.
-    expect(horizontalScrollers).toHaveLength(1);
-    expect(tabButtons).toBeGreaterThan(0);
-    // Every category tab is present and reachable inside the scroller.
+    // A single wrapping row flows the pills onto multiple lines (two on a phone)
+    // instead of a single horizontally-scrolling strip.
+    expect(wrappingRows).toHaveLength(1);
+    expect(horizontalScrollers).toHaveLength(0);
+    // Every category tab is present and reachable across the wrapped rows.
     CONVERSATION_STARTER_CATEGORIES.forEach((category) => {
-      expect(byLabel(tree, `${category.label} starters`)).toBeDefined();
+      const tab = byLabel(tree, `${category.label} starters`);
+
+      expect(tab).toBeDefined();
     });
   });
 
-  it('should give the horizontal category row vertical breathing room so pills are not clipped', () => {
+  it('should center the wrapped pills and give the rows vertical breathing room so pills are not clipped', () => {
     const tree = render();
 
-    const horizontal = tree.root.findAllByType(ScrollView).filter((n) => n.props.horizontal)[0];
-    const contentStyle = StyleSheet.flatten(horizontal.props.contentContainerStyle);
+    const wrappingRow = tree.root
+      .findAllByType(View)
+      .filter((n) => StyleSheet.flatten(n.props.style)?.flexWrap === 'wrap')[0];
+    const rowStyle = StyleSheet.flatten(wrappingRow.props.style);
 
     // Pills are centered on the cross axis with real vertical padding, so the
     // tallest (selected) pill renders fully rather than being cut off.
-    expect(contentStyle.alignItems).toBe('center');
-    expect(contentStyle.paddingVertical).toBeGreaterThanOrEqual(6);
+    expect(rowStyle.flexDirection).toBe('row');
+    expect(rowStyle.alignItems).toBe('center');
+    expect(rowStyle.paddingVertical).toBeGreaterThanOrEqual(6);
   });
 
   it('should list the first category’s starters by default', () => {
