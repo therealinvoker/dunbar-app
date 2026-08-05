@@ -2,7 +2,22 @@ import { useRouter } from 'expo-router';
 import { useEffect, useRef } from 'react';
 import { AppState, InteractionManager, Platform } from 'react-native';
 
+import { getVersion } from '@/data/store';
 import { runPairedCallHome, type ReviewCoords } from '@/lib/paired-callhome';
+
+/**
+ * MINIMUM interval between FOREGROUND-triggered syncs. The design is "sync on load and on foreground",
+ * but with the desktop's digest server not yet live, every foreground still pulls the full ~17MB
+ * snapshot and flashes "Syncing…" — so a quick blur/return (pulling the notification shade, an
+ * app-switcher glance, a permission prompt: all of which fire iOS `inactive` → `active`) re-syncs
+ * needlessly. Two minutes is long enough that those seconds-long cycles collapse to no sync, yet short
+ * enough that returning after a real break still syncs promptly. It sits between the converge grace
+ * window (60s) and the unreachable-notice cooldown (10m), matching the module's existing cadence scale.
+ *
+ * This gate applies ONLY to foreground re-entry — cold load always syncs, and manual sync (Settings →
+ * `/sync-devices`) and the review surface (`import.tsx`) don't use this hook, so they always bypass it.
+ */
+export const FOREGROUND_SYNC_MIN_INTERVAL_MS = 2 * 60_000;
 
 /**
  * Wire the phone's "call home on open" (mechanism B): whenever the app becomes active — the one
@@ -17,6 +32,13 @@ import { runPairedCallHome, type ReviewCoords } from '@/lib/paired-callhome';
 export function usePairedCallHome(ready: boolean): void {
   const router = useRouter();
   const appState = useRef(AppState.currentState);
+
+  // Recency gate for FOREGROUND re-entry (see FOREGROUND_SYNC_MIN_INTERVAL_MS). `lastSyncAt` is the
+  // completion time of the last pass that actually reached the desktop; `lastSyncVersion` is the store
+  // version captured at that moment, so a later foreground can tell whether there are unpushed local
+  // edits. Both are refs (not state): updating them must never re-render or re-subscribe the listener.
+  const lastSyncAt = useRef(0);
+  const lastSyncVersion = useRef<number | null>(null);
 
   // Keep the LATEST router in a ref so the AppState listener can navigate to review without the effect
   // depending on `router`. `useRouter()` returns a NEW object reference on every navigation, so keeping
@@ -49,17 +71,41 @@ export function usePairedCallHome(ready: boolean): void {
       // Defer off the first paint so a foreground never blocks launch/UI; the orchestration guards
       // its own re-entry (the echo/loop flag), so overlapping foregrounds collapse to one pass.
       InteractionManager.runAfterInteractions(() => {
-        void runPairedCallHome({ navigateToReview });
+        void runPairedCallHome({ navigateToReview }).then((outcome) => {
+          // Arm the throttle clock ONLY when a pass actually reached the desktop (a settled/decided
+          // pass). A `not-paired` / `unreachable` / `already-running` pass did no real sync, so it must
+          // not suppress the next foreground's attempt — leaving the refs untouched keeps that foreground
+          // "due" and lets it retry promptly.
+          if (outcome.status === 'unchanged' || outcome.status === 'decided') {
+            lastSyncAt.current = Date.now();
+            // Captured AFTER the pass resolves (any auto-apply commit already bumped the version), so it
+            // reflects the just-merged state — a later foreground only reads "pending local edits" once
+            // the user actually writes something new.
+            lastSyncVersion.current = getVersion();
+          }
+        });
       });
     };
 
-    // Run once on mount (the app is already active), then on every background → active transition.
+    // Whether a FOREGROUND re-entry is due for a sync. Two ways to qualify:
+    //   1. Enough real time has passed since the last successful pass (the recency gate), OR
+    //   2. There are unpushed local edits — the store version moved since that pass — which a sync must
+    //      carry to the Mac even within the throttle window (never let the throttle swallow an upload).
+    // Before the first successful pass (`lastSyncVersion === null`) we always sync.
+    const foregroundDueForSync = () => {
+      const sinceLastSync = Date.now() - lastSyncAt.current;
+      if (sinceLastSync >= FOREGROUND_SYNC_MIN_INTERVAL_MS) return true;
+      return lastSyncVersion.current === null || getVersion() !== lastSyncVersion.current;
+    };
+
+    // Run once on mount (the app is already active) — cold load ALWAYS syncs, the throttle governs
+    // re-entry only — then on every background → active transition, subject to the recency gate.
     // Deps are `[ready]` only: navigation must NEVER re-subscribe this listener or re-fire a sync.
     callHome();
     const sub = AppState.addEventListener('change', (next) => {
       const cameToForeground = appState.current.match(/inactive|background/) && next === 'active';
       appState.current = next;
-      if (cameToForeground) callHome();
+      if (cameToForeground && foregroundDueForSync()) callHome();
     });
     return () => sub.remove();
   }, [ready]);

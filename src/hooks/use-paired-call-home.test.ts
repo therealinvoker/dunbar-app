@@ -3,7 +3,7 @@ import { createElement } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { AppState, InteractionManager, Platform, type AppStateStatus } from 'react-native';
 
-import { usePairedCallHome } from './use-paired-call-home';
+import { FOREGROUND_SYNC_MIN_INTERVAL_MS, usePairedCallHome } from './use-paired-call-home';
 
 // `runPairedCallHome` reaches for the LAN server + shared stores; mock the whole orchestration so this
 // test only asserts the TRIGGER contract (when/how often it fires), not the sync itself.
@@ -11,6 +11,12 @@ const mockRunPairedCallHome = jest.fn().mockResolvedValue({ status: 'not-paired'
 jest.mock('@/lib/paired-callhome', () => ({
   runPairedCallHome: (...args: unknown[]) => mockRunPairedCallHome(...args),
 }));
+
+// The foreground throttle reads the reactive store version to decide whether a re-entry has unpushed
+// local edits. Mock it so the trigger test never drags the real (native-backed) store in and can drive
+// the "pending local changes" signal directly.
+const mockGetVersion = jest.fn(() => 0);
+jest.mock('@/data/store', () => ({ getVersion: () => mockGetVersion() }));
 
 // Drive `useRouter()`'s reference from the test so we can simulate expo-router handing back a NEW object
 // on navigation (the regression's root cause). `mock`-prefixed names are allowed in a jest.mock factory.
@@ -43,6 +49,9 @@ function mountHost(ready: boolean): ReactTestRenderer {
 describe('usePairedCallHome', () => {
   beforeEach(() => {
     mockRunPairedCallHome.mockClear();
+    mockRunPairedCallHome.mockResolvedValue({ status: 'not-paired' });
+    mockGetVersion.mockClear();
+    mockGetVersion.mockReturnValue(0);
     mockPush.mockClear();
     mockRemove.mockClear();
     mockRouter = { push: mockPush };
@@ -73,6 +82,7 @@ describe('usePairedCallHome', () => {
       for (const root of mountedRoots.splice(0)) root.unmount();
     });
     jest.restoreAllMocks();
+    jest.useRealTimers();
     (Platform as { OS: string }).OS = originalOS;
   });
 
@@ -171,5 +181,93 @@ describe('usePairedCallHome', () => {
 
     expect(callCount).toBe(0);
     expect(appStateListener).toBeNull();
+  });
+
+  describe('foreground throttle', () => {
+    // The throttle arms only after a pass that actually reached the desktop, so the trigger contract
+    // above (which resolves `not-paired`) is unaffected. These drive a settled `unchanged` pass and
+    // control the clock + store version to prove the recency gate and its pending-edits bypass.
+
+    /** Let the `.then` that arms the throttle refs (lastSyncAt/version) run after each scheduled pass. */
+    const flushSync = async () => {
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+    };
+
+    /** Simulate a real background → active cycle so the hook sees `cameToForeground`. */
+    const foreground = () => {
+      act(() => {
+        appStateListener?.('background');
+        appStateListener?.('active');
+      });
+    };
+
+    it('should NOT re-sync on a foreground within the interval when nothing changed locally', async () => {
+      mockRunPairedCallHome.mockResolvedValue({ status: 'unchanged' });
+      jest.useFakeTimers();
+      jest.setSystemTime(0);
+      mountHost(true);
+      await flushSync();
+
+      jest.setSystemTime(FOREGROUND_SYNC_MIN_INTERVAL_MS - 1_000);
+      foreground();
+      await flushSync();
+
+      const callCount = mockRunPairedCallHome.mock.calls.length;
+
+      expect(callCount).toBe(1);
+    });
+
+    it('should re-sync on a foreground once the interval has elapsed', async () => {
+      mockRunPairedCallHome.mockResolvedValue({ status: 'unchanged' });
+      jest.useFakeTimers();
+      jest.setSystemTime(0);
+      mountHost(true);
+      await flushSync();
+
+      jest.setSystemTime(FOREGROUND_SYNC_MIN_INTERVAL_MS + 1_000);
+      foreground();
+      await flushSync();
+
+      const callCount = mockRunPairedCallHome.mock.calls.length;
+
+      expect(callCount).toBe(2);
+    });
+
+    it('should re-sync within the interval when there are pending local changes to push', async () => {
+      mockRunPairedCallHome.mockResolvedValue({ status: 'unchanged' });
+      mockGetVersion.mockReturnValue(0);
+      jest.useFakeTimers();
+      jest.setSystemTime(0);
+      mountHost(true);
+      await flushSync();
+
+      mockGetVersion.mockReturnValue(1);
+      jest.setSystemTime(5_000);
+      foreground();
+      await flushSync();
+
+      const callCount = mockRunPairedCallHome.mock.calls.length;
+
+      expect(callCount).toBe(2);
+    });
+
+    it('should NOT arm the throttle after an unreachable pass, so the next foreground retries', async () => {
+      mockRunPairedCallHome.mockResolvedValue({ status: 'unreachable' });
+      jest.useFakeTimers();
+      jest.setSystemTime(0);
+      mountHost(true);
+      await flushSync();
+
+      jest.setSystemTime(5_000);
+      foreground();
+      await flushSync();
+
+      const callCount = mockRunPairedCallHome.mock.calls.length;
+
+      expect(callCount).toBe(2);
+    });
   });
 });
