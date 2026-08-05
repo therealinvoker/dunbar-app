@@ -13,9 +13,11 @@ import {
   INTAKE_CIRCLE_KEY,
   insertCircle,
   makeCircleKey,
+  orphanCirclePersonIds,
   resequence,
   setRingOrder,
   sortCircles,
+  TERMINAL_CIRCLE_KEY,
 } from '@/lib/circles';
 
 /**
@@ -107,6 +109,20 @@ export function loadCirclesSync(): void {
 
 function refresh(): void {
   cache = readFromDb();
+}
+
+/**
+ * Re-read the cached registry from SQLite. For callers that write circle rows
+ * WITHOUT going through this module's writers — namely the device-sync apply
+ * (`applyMergedSnapshot`), which upserts the merged registry straight into the
+ * table. Without it the cache keeps serving the pre-sync list, so a circle the
+ * peer deleted stays on screen even though its row is correctly tombstoned
+ * locally, and a later `reorderCircles` can write that stale row back with a
+ * fresh `updatedAt` and revive the deletion. Idempotent and cheap (one indexed
+ * read of a table with a handful of rows).
+ */
+export function refreshCirclesCache(): void {
+  refresh();
 }
 
 /**
@@ -408,6 +424,58 @@ export function healDeletedSharedCircleMappings(now: number = Date.now()): void 
     }
   });
   bumpVersion();
+}
+
+/**
+ * Startup heal for people stranded in a TOMBSTONED circle. `applyMergedSnapshot`
+ * repoints such people to Network on every sync, but rows that predate that rule
+ * (or predate its `circleLocked` fix) are already sitting on a dead key: they
+ * render on no board and keep a deleted circle looking referenced. This applies
+ * the SAME pure rule ({@link orphanCirclePersonIds}) to the live DB so the bad
+ * state clears without waiting for — or requiring — another sync.
+ *
+ * Scoped to people whose circle is present-but-tombstoned, so the "key absent from
+ * the registry" branch can never fire here: at startup that would mean a partially
+ * seeded table, not a real orphan. Only `circle` is rewritten — `circleLocked` and
+ * `circleUpdatedAt` are preserved, so a deliberate pin still resists auto-sorting
+ * and the merge keeps resolving it by last-write-wins. Idempotent + DB-guarded:
+ * once repointed nobody matches, and it returns immediately when nothing is
+ * tombstoned. Returns how many people moved (for tests/diagnostics).
+ */
+export function healOrphanedCircleMembers(): number {
+  if (!db || !expoDb) return 0;
+  const database = db;
+  const circles = database
+    .select({ key: schema.circles.key, deletedAt: schema.circles.deletedAt })
+    .from(schema.circles)
+    .all();
+  const deletedKeys = new Set(circles.filter((c) => c.deletedAt != null).map((c) => c.key));
+  if (deletedKeys.size === 0) return 0;
+
+  const stranded = database
+    .select({
+      id: schema.people.id,
+      circle: schema.people.circle,
+      circleLocked: schema.people.circleLocked,
+      circleUpdatedAt: schema.people.circleUpdatedAt,
+    })
+    .from(schema.people)
+    .all()
+    .filter((p) => deletedKeys.has(p.circle));
+  const orphanIds = orphanCirclePersonIds(stranded, circles);
+  if (orphanIds.length === 0) return 0;
+
+  expoDb.withTransactionSync(() => {
+    for (const id of orphanIds) {
+      database
+        .update(schema.people)
+        .set({ circle: TERMINAL_CIRCLE_KEY })
+        .where(eq(schema.people.id, id))
+        .run();
+    }
+  });
+  bumpVersion();
+  return orphanIds.length;
 }
 
 /**

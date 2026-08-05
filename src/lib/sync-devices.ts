@@ -11,6 +11,7 @@
 
 import { eq } from 'drizzle-orm';
 
+import { refreshCirclesCache } from '@/data/circles';
 import { db, expoDb } from '@/data/db';
 import * as schema from '@/data/schema';
 import type {
@@ -26,7 +27,7 @@ import type {
   TouchpointRow,
 } from '@/data/schema';
 import { bumpVersion } from '@/data/store';
-import { TERMINAL_CIRCLE_KEY } from '@/lib/circles';
+import { orphanCirclePersonIds, TERMINAL_CIRCLE_KEY } from '@/lib/circles';
 import type { DbSnapshot } from '@/lib/db-merge';
 
 /**
@@ -135,51 +136,12 @@ export function staleIds(localIds: readonly string[], mergedIds: readonly string
 }
 
 /**
- * The ids of people who must be repointed to the terminal (Network) group because
- * the circle they sit in is genuinely gone. Isolated as a pure function so the
- * "apply repoints orphans to Network" guarantee is unit-testable. Callers set these
- * people's circle to the terminal key, keeping every other field (lock,
- * `circleUpdatedAt`) untouched. Deterministic: order follows `people`.
- *
- * A person is orphaned only when their `circle` key is:
- *   - ABSENT from the merged registry entirely (the circle row is simply gone), or
- *   - present-but-TOMBSTONED AND the person has no deliberate claim on it — i.e.
- *     NOT `circleLocked` and NO manual move (`circleUpdatedAt`) stamped AFTER the
- *     tombstone's `deletedAt`.
- *
- * A locked pin, or a manual move newer than the tombstone, means the user
- * deliberately (re)placed this person here, so they are NEVER orphaned — this
- * defends the same locked/newer move that {@link resolveCircleRegistry} revives
- * (the two stay consistent: with the revive, such a circle is already live, so this
- * branch rarely fires; it's kept as a belt-and-suspenders guard). A truly deleted
- * circle with only stale, unlocked referents still repoints exactly as before.
+ * The ids of people the merged registry strands in a dead circle. Re-exported from
+ * the pure circle model (`@/lib/circles`) so the device-sync apply below and the
+ * startup heal (`healOrphanedCircleMembers` in `@/data/circles`) enforce ONE rule —
+ * importing it from here would otherwise cycle back through this module.
  */
-export function orphanCirclePersonIds(
-  people: readonly {
-    id: string;
-    circle: string;
-    circleLocked?: number | null;
-    circleUpdatedAt?: number | null;
-  }[],
-  circles: readonly { key: string; deletedAt: number | null }[],
-): string[] {
-  const deletedAtByKey = new Map(circles.map((c) => [c.key, c.deletedAt]));
-  return people
-    .filter((p) => {
-      // Circle row is simply gone from the registry → genuinely orphaned.
-      if (!deletedAtByKey.has(p.circle)) return true;
-      const deletedAt = deletedAtByKey.get(p.circle) ?? null;
-      // Live circle → keep the person where they are.
-      if (deletedAt == null) return false;
-      // Present-but-tombstoned: a locked pin or a move stamped after the tombstone is
-      // a deliberate, newer placement — never orphan it.
-      if (p.circleLocked === 1) return false;
-      if (p.circleUpdatedAt != null && p.circleUpdatedAt > deletedAt) return false;
-      // Truly deleted circle with only stale, unlocked referents → repoint to Network.
-      return true;
-    })
-    .map((p) => p.id);
-}
+export { orphanCirclePersonIds };
 
 /**
  * Apply a merged snapshot to the live local DB so it exactly equals the union. Upserts every people /
@@ -333,5 +295,15 @@ export function applyMergedSnapshot(merged: DbSnapshot): void {
     require('@/lib/shared-circles/contributions') as typeof import('@/lib/shared-circles/contributions');
   void pruneOrphanedSharedContributions();
 
+  // The circle registry is served to every consumer (board, pager, pickers, ring
+  // order, cadence lookups, theme views) from an in-memory cache in `@/data/circles`
+  // that only this module's writers normally refresh. The upserts above wrote circle
+  // rows STRAIGHT to SQLite, so without this the cache keeps serving the PRE-sync
+  // list: a circle deleted on the peer arrives correctly tombstoned in the DB and
+  // still renders, on every subsequent sync, until the app is relaunched. Worse, the
+  // stale rows are writable — `reorderCircles` would stamp a fresh `updatedAt` on a
+  // tombstoned row and RESURRECT it on the next merge. Must run BEFORE `bumpVersion`
+  // so subscribers re-read the refreshed list rather than the stale one.
+  refreshCirclesCache();
   bumpVersion();
 }

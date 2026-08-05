@@ -3,9 +3,11 @@ import { drizzle } from 'drizzle-orm/expo-sqlite';
 import { type SqlJsStatic } from 'sql.js';
 
 import { BUILTIN_CIRCLES, orderedKeys } from '@/lib/circles';
+import { applyMergedSnapshot, readLocalSnapshot } from '@/lib/sync-devices';
 
 import { DDL } from './ddl';
 import * as schema from './schema';
+import type { CircleRow } from './schema';
 import { createSqlJsClient, type SqlJsClient } from './sqljs-driver';
 
 import {
@@ -14,8 +16,10 @@ import {
   ensureIntakeCircle,
   getCirclesSync,
   healDeletedSharedCircleMappings,
+  healOrphanedCircleMembers,
   listCircles,
   loadCirclesSync,
+  refreshCirclesCache,
   renameCircle,
   reorderCircles,
   seedCirclesIfNeeded,
@@ -56,6 +60,12 @@ const mockStopSharingCircle = jest.fn((..._a: unknown[]) =>
 );
 jest.mock('@/lib/shared-circles/invite-link', () => ({
   stopSharingCircle: (...a: unknown[]) => mockStopSharingCircle(...a),
+}));
+
+// `applyMergedSnapshot` (exercised by the device-sync describe below) lazily requires this to prune
+// orphaned pooled contributions. Stubbed so the sync apply doesn't drag in the relay/crypto stack.
+jest.mock('@/lib/shared-circles/contributions', () => ({
+  pruneOrphanedSharedContributions: jest.fn(() => Promise.resolve(0)),
 }));
 
 // The pure-JS asm.js build loads under Jest (the WASM build can't instantiate in the sandbox); it's the
@@ -311,5 +321,170 @@ describe('circle registry (real sql.js db) — last-write-wins stamping + soft-d
 
     expect(row?.deleted_at).toBe(321);
     expect(orderedKeys(getCirclesSync())).not.toContain('friends');
+  });
+});
+
+describe('circle registry (real sql.js db) — a peer\u2019s delete arriving over device sync', () => {
+  let SQL: SqlJsStatic;
+  let client: SqlJsClient;
+
+  const circleRow = (key: string) =>
+    client.getFirstSync<{ updated_at: number | null; deleted_at: number | null }>(
+      'SELECT updated_at, deleted_at FROM circles WHERE key = ?',
+      [key],
+    );
+
+  /** Apply the peer's registry as a real sync would: merged snapshot straight into SQLite. */
+  const syncPeerRegistry = (mutate: (c: CircleRow) => CircleRow): void => {
+    const local = readLocalSnapshot();
+    applyMergedSnapshot({ ...local, circles: local.circles.map(mutate) });
+  };
+
+  const tombstoneClose = (c: CircleRow): CircleRow =>
+    c.key === 'close' ? { ...c, deletedAt: 1234, updatedAt: 1234 } : c;
+
+  beforeAll(async () => {
+    SQL = await initSqlJs();
+  });
+
+  beforeEach(() => {
+    client = createSqlJsClient(SQL, null);
+    client.execSync(DDL);
+    mockDb.__setDb(drizzle(client as never, { schema }), client);
+    seedCirclesIfNeeded();
+    loadCirclesSync();
+  });
+
+  it('should drop a circle the peer deleted from the read path (not just from SQLite)', () => {
+    // THE BUG: the merge + local write were always correct — the phone's `circles` row was tombstoned
+    // exactly like the desktop's. But the sync apply writes rows straight to SQLite, bypassing this
+    // module's writers, so the in-memory registry cache kept serving the PRE-sync list and the deleted
+    // circle stayed on the board through every later sync until the app was relaunched.
+    syncPeerRegistry(tombstoneClose);
+
+    const row = circleRow('close');
+    const keys = orderedKeys(getCirclesSync());
+
+    expect(row?.deleted_at).toBe(1234);
+    expect(keys).not.toContain('close');
+  });
+
+  it('should keep the circle gone when the same delete syncs again', () => {
+    // Convergence: re-applying the peer's snapshot is idempotent — no resurrection on the next round.
+    syncPeerRegistry(tombstoneClose);
+    syncPeerRegistry((c) => c);
+
+    const row = circleRow('close');
+    const keys = orderedKeys(getCirclesSync());
+
+    expect(row?.deleted_at).toBe(1234);
+    expect(keys).not.toContain('close');
+  });
+
+  it('should NOT let a later reorder resurrect the synced-in tombstone', () => {
+    // The stale cache was a DATA hazard, not just a display one: `reorderCircles` re-sequences whatever
+    // the cache holds, so a tombstoned row still in it got a fresh `updatedAt` — which beats the delete
+    // in `resolveCircleRegistry` and revives the circle on BOTH devices at the next merge.
+    syncPeerRegistry(tombstoneClose);
+
+    void reorderCircles(['acquaintances', 'friends', 'inner'], 9999);
+    const row = circleRow('close');
+
+    expect(row?.deleted_at).toBe(1234);
+    expect(row?.updated_at).toBe(1234);
+  });
+
+  it('should re-read the registry from SQLite on refreshCirclesCache', () => {
+    client.runSync('UPDATE circles SET deleted_at = ?, updated_at = ? WHERE key = ?', [77, 77, 'friends']);
+
+    refreshCirclesCache();
+    const keys = orderedKeys(getCirclesSync());
+
+    expect(keys).not.toContain('friends');
+  });
+});
+
+describe('healOrphanedCircleMembers', () => {
+  let SQL: SqlJsStatic;
+  let client: SqlJsClient;
+
+  const insertPerson = (id: string, circle: string, locked: number, circleUpdatedAt: number | null): void => {
+    client.runSync(
+      'INSERT INTO people (id,name,initials,circle,cadence,channel_label,last_contact_at,created_at,' +
+        'circle_locked,circle_updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
+      [id, id, 'X', circle, 'Monthly', '', 0, 0, locked, circleUpdatedAt],
+    );
+  };
+
+  const personRow = (id: string) =>
+    client.getFirstSync<{ circle: string; circle_locked: number; circle_updated_at: number | null }>(
+      'SELECT circle, circle_locked, circle_updated_at FROM people WHERE id = ?',
+      [id],
+    );
+
+  beforeAll(async () => {
+    SQL = await initSqlJs();
+  });
+
+  beforeEach(() => {
+    client = createSqlJsClient(SQL, null);
+    client.execSync(DDL);
+    mockDb.__setDb(drizzle(client as never, { schema }), client);
+    seedCirclesIfNeeded();
+    loadCirclesSync();
+    client.runSync('UPDATE circles SET deleted_at = ?, updated_at = ? WHERE key = ?', [500, 500, 'close']);
+  });
+
+  it('should repoint a circle_locked person stranded in a tombstoned circle onto Network', () => {
+    // The Andrew Lugsdin case: locked, last moved BEFORE the circle was deleted. An earlier build
+    // exempted locked people, leaving him pinned to a dead key and off every board.
+    insertPerson('andrew', 'close', 1, 400);
+
+    const moved = healOrphanedCircleMembers();
+    const person = personRow('andrew');
+
+    expect(moved).toBe(1);
+    expect(person?.circle).toBe('network');
+  });
+
+  it('should preserve the lock and the move stamp it repoints', () => {
+    // The lock guards against AUTO-SORTING, so it must survive the repoint — we only fix the dead key.
+    insertPerson('andrew', 'close', 1, 400);
+
+    healOrphanedCircleMembers();
+    const person = personRow('andrew');
+
+    expect(person?.circle_locked).toBe(1);
+    expect(person?.circle_updated_at).toBe(400);
+  });
+
+  it('should leave a person whose move is stamped AFTER the tombstone alone', () => {
+    // That move REVIVES the circle in resolveCircleRegistry, so they already land somewhere live.
+    insertPerson('pinned', 'close', 1, 900);
+
+    const moved = healOrphanedCircleMembers();
+    const person = personRow('pinned');
+
+    expect(moved).toBe(0);
+    expect(person?.circle).toBe('close');
+  });
+
+  it('should leave people in live circles untouched', () => {
+    insertPerson('ada', 'inner', 0, null);
+
+    const moved = healOrphanedCircleMembers();
+    const person = personRow('ada');
+
+    expect(moved).toBe(0);
+    expect(person?.circle).toBe('inner');
+  });
+
+  it('should be idempotent across repeated runs', () => {
+    insertPerson('andrew', 'close', 1, 400);
+
+    healOrphanedCircleMembers();
+    const secondRun = healOrphanedCircleMembers();
+
+    expect(secondRun).toBe(0);
   });
 });

@@ -1,6 +1,7 @@
 import {
   ensureIntakeCircle,
   healDeletedSharedCircleMappings,
+  healOrphanedCircleMembers,
   loadCirclesSync,
   seedCirclesIfNeeded,
 } from '@/data/circles';
@@ -47,6 +48,11 @@ export function initDatabaseSync(): void {
   // the registry down. Idempotent — once healed the mapping is gone, so it's a
   // cheap no-op on later launches (and returns immediately when nothing is deleted).
   healDeletedSharedCircleMappings();
+  // Repoint anyone still sitting in a TOMBSTONED circle onto Network. Sync already
+  // does this per-merge, but rows stranded by an earlier build (which exempted
+  // `circleLocked` people and so left them pinned to a dead key) need clearing once.
+  // Idempotent — a healthy DB matches nothing.
+  healOrphanedCircleMembers();
   // Clean up ORPHANED pooled contributions — `shared_circle_contributions` rows whose
   // `shared_circle_id` has no local `shared_circles` registry AND is no live `shared_circle_for`
   // mapping target (e.g. left under a DEAD original circle id after its mapping was repointed to a

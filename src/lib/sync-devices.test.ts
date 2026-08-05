@@ -181,9 +181,12 @@ describe('orphanCirclePersonIds', () => {
     expect(orphans).toEqual([]);
   });
 
-  it('should NOT orphan a circle_locked person sitting in a merely-tombstoned circle', () => {
-    // Defends the same locked move resolveCircleRegistry revives: a deliberate pin must never be
-    // repointed just because the circle carries a (stale) tombstone.
+  it('should orphan a circle_locked person sitting in a tombstoned circle', () => {
+    // The lock protects a manual placement from AUTO-SORTING; it cannot protect against the circle
+    // ceasing to exist. Leaving a locked person pinned to a dead key stranded them off every board
+    // (the Andrew Lugsdin case) and kept the tombstoned circle looking referenced, so both the
+    // locked and unlocked referent are repointed. Only a move stamped AFTER the tomb is exempt —
+    // that case revives the circle in resolveCircleRegistry (covered by the next test).
     const people = [
       { id: 'locked', circle: 'vcs', circleLocked: 1, circleUpdatedAt: null },
       { id: 'loose', circle: 'vcs', circleLocked: 0, circleUpdatedAt: null },
@@ -192,7 +195,36 @@ describe('orphanCirclePersonIds', () => {
 
     const orphans = orphanCirclePersonIds(people, circles);
 
-    expect(orphans).toEqual(['loose']); // only the unlocked, unstamped referent is repointed
+    expect(orphans).toEqual(['locked', 'loose']);
+  });
+
+  it('should orphan a circle_locked person whose move predates the tombstone (Andrew Lugsdin)', () => {
+    // Exact production shape from the phone backup: locked, and still pointing at the older "Test"
+    // circle that was deleted AFTER his last manual move — so nothing revives it and he must move.
+    const people = [
+      {
+        id: 'contact_DA45B3AD-0032-4926-B392-4FF25B22E30B:ABPerson',
+        circle: 'circle_1785870634824_06w53',
+        circleLocked: 1,
+        circleUpdatedAt: 1785877055131,
+      },
+    ];
+    const circles = [{ key: 'circle_1785870634824_06w53', deletedAt: 1785877362045 }];
+
+    const orphans = orphanCirclePersonIds(people, circles);
+
+    expect(orphans).toEqual(['contact_DA45B3AD-0032-4926-B392-4FF25B22E30B:ABPerson']);
+  });
+
+  it('should NOT orphan a circle_locked person whose move is stamped AFTER the tombstone', () => {
+    // The revive case: a move newer than the tomb resurrects the circle in resolveCircleRegistry, so
+    // the person is already headed for a LIVE circle. Repointing them would undo that deliberate move.
+    const people = [{ id: 'pinned', circle: 'vcs', circleLocked: 1, circleUpdatedAt: 1785600000000 }];
+    const circles = [{ key: 'vcs', deletedAt: 1785534916398 }];
+
+    const orphans = orphanCirclePersonIds(people, circles);
+
+    expect(orphans).toEqual([]);
   });
 
   it('should NOT orphan a person whose move is stamped AFTER the tombstone', () => {

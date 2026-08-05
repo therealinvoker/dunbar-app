@@ -401,3 +401,60 @@ export function overdueCardTint(circleColor: string, surface: string, isDark: bo
 export function makeCircleKey(now: number = Date.now()): string {
   return `circle_${now}_${Math.random().toString(36).slice(2, 7)}`;
 }
+
+/** The person fields that decide whether a circle reference is orphaned. */
+export type CircleMemberRef = {
+  id: string;
+  circle: string;
+  /**
+   * Present so callers can pass their person rows straight through. DELIBERATELY
+   * NOT consulted by {@link orphanCirclePersonIds} — see its doc comment.
+   */
+  circleLocked?: number | null;
+  circleUpdatedAt?: number | null;
+};
+
+/**
+ * The ids of people who must be repointed to the terminal (Network) group because
+ * the circle they sit in is genuinely gone. Pure so the "orphans get repointed"
+ * guarantee is unit-testable, and shared by the two places that enforce it: the
+ * device-sync apply (`applyMergedSnapshot`) and the startup heal
+ * (`healOrphanedCircleMembers`). Deterministic: order follows `people`.
+ *
+ * A person is orphaned when their `circle` key is:
+ *   - ABSENT from the registry entirely (the circle row is simply gone), or
+ *   - present-but-TOMBSTONED with NO manual move (`circleUpdatedAt`) stamped AFTER
+ *     the tombstone's `deletedAt`.
+ *
+ * A move stamped after the tombstone REVIVES the circle in `resolveCircleRegistry`,
+ * so such a person is left alone and lands in a live circle — the two rules stay
+ * consistent by keying off the same stamp.
+ *
+ * `circleLocked` is deliberately NOT an exemption. The lock protects a manual
+ * placement from AUTO-SORTING; it cannot protect against the circle ceasing to
+ * exist. A locked person in a deleted circle has nowhere valid to be, so leaving
+ * them pinned to a dead key strands them off every board and keeps a tombstoned
+ * circle looking referenced. They are repointed to Network like anyone else; the
+ * lock itself (and their `circleUpdatedAt`) is preserved, so the next auto-sort
+ * still won't move them.
+ */
+export function orphanCirclePersonIds(
+  people: readonly CircleMemberRef[],
+  circles: readonly { key: string; deletedAt: number | null }[],
+): string[] {
+  const deletedAtByKey = new Map(circles.map((c) => [c.key, c.deletedAt]));
+  return people
+    .filter((p) => {
+      // Circle row is simply gone from the registry → genuinely orphaned.
+      if (!deletedAtByKey.has(p.circle)) return true;
+      const deletedAt = deletedAtByKey.get(p.circle) ?? null;
+      // Live circle → keep the person where they are.
+      if (deletedAt == null) return false;
+      // A move stamped after the tombstone is a deliberate, newer placement that
+      // revives the circle — never orphan it.
+      if (p.circleUpdatedAt != null && p.circleUpdatedAt > deletedAt) return false;
+      // Truly deleted circle with only stale referents → repoint to Network.
+      return true;
+    })
+    .map((p) => p.id);
+}
