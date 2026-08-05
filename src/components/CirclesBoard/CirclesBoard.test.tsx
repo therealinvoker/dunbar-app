@@ -1318,6 +1318,78 @@ describe('CirclesBoard (web) — preserves the anchored ring across a sync (trac
     act(() => tree.unmount());
   });
 
+  it('should keep the anchored ring under the viewport when a sync ALSO lands a new pooled contribution (the pooled-union render must never disturb the scroll-anchor restore)', () => {
+    // Arrange — "Close" is a SHARED circle already showing one pooled contact
+    // alongside its personal member; the user is scrolled onto it.
+    let columns = layoutFor([SELF_COLUMN_KEY, 'inner', 'close', 'network']);
+    const scrollMock = makeScrollMock(() => columns);
+    let tree!: TestRenderer.ReactTestRenderer;
+    act(() => {
+      tree = TestRenderer.create(
+        <CirclesBoardWeb
+          {...makeProps({
+            order: ['inner', 'close', 'network'],
+            byCircle: {
+              inner: [makePerson('a', 'Ada Lovelace', 'inner')],
+              close: [makePerson('b', 'Bea Ng', 'close')],
+              network: [],
+            },
+            counts: { inner: 1, close: 1, network: 0 },
+            sharedByCircle: { close: { sharedCircleId: 'sc-1', withNames: [] } },
+            sharedRosters: { 'sc-1': [makePooled('sc-1:me:vc1', 'Vera Rubin', { localContribId: 'vc1' })] },
+          })}
+        />,
+        { createNodeMock: nodeMockFor(scrollMock) },
+      );
+    });
+
+    // The user scrolls right until "Close" (offsetLeft 648) leads the viewport.
+    scrollMock.scrollLeft = 648;
+    fireScroll(tree);
+
+    // Act — a sync BOTH prepends the intake "New" column (shifting every ring
+    // one slot right, exactly like the plain reorder test above) AND lands a
+    // SECOND pooled contribution into "Close"'s roster — the exact combination
+    // the pooled-union render (`pooledByCircle` / `dedupePooledContributions`)
+    // introduces. The browser preserves the pixel scrollLeft (648) across the
+    // re-render.
+    columns = layoutFor([SELF_COLUMN_KEY, 'new', 'inner', 'close', 'network']);
+    act(() => {
+      tree.update(
+        <CirclesBoardWeb
+          {...makeProps({
+            order: ['new', 'inner', 'close', 'network'],
+            byCircle: {
+              new: [makePerson('n', 'New Person', 'new')],
+              inner: [makePerson('a', 'Ada Lovelace', 'inner')],
+              close: [makePerson('b', 'Bea Ng', 'close')],
+              network: [],
+            },
+            counts: { new: 1, inner: 1, close: 1, network: 0 },
+            sharedByCircle: { close: { sharedCircleId: 'sc-1', withNames: [] } },
+            sharedRosters: {
+              'sc-1': [
+                makePooled('sc-1:me:vc1', 'Vera Rubin', { localContribId: 'vc1' }),
+                makePooled('sc-1:peer:vc2', 'Jennah Dohms', { localContribId: 'vc2', mine: false }),
+              ],
+            },
+          })}
+        />,
+      );
+    });
+
+    // Assert — the board re-snaps scrollLeft to keep "Close" (now at offsetLeft
+    // 962) under the viewport — the pooled-roster change lands correctly (a
+    // second pooled card) WITHOUT disturbing the anchor restore.
+    const restored = scrollMock.scrollLeft;
+    const pooledCard = byAria(tree, 'Open shared contact Jennah Dohms')[0];
+
+    expect(restored).toBe(962);
+    expect(pooledCard).toBeDefined();
+
+    act(() => tree.unmount());
+  });
+
   it('should fall back to the first column only when the anchored ring no longer exists after a merge', () => {
     // Arrange — a lone intake contact makes the "New" column lead; the user is
     // scrolled onto it.

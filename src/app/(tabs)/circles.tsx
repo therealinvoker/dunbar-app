@@ -85,6 +85,7 @@ import {
   useThemedStyles,
 } from '@/hooks/use-theme';
 import {
+  INNER_CIRCLE_KEY,
   INTAKE_CIRCLE_KEY,
   mixHex,
   overdueCardTint,
@@ -1409,6 +1410,15 @@ export default function Circles() {
   // the Message-all action — none of them apply to an inbox — leaving just the
   // title + the swipe-to-file contact list.
   const isIntakeActive = activeKey === INTAKE_CIRCLE_KEY;
+  // The decorative header bullseye (see the JSX below) draws EVERY ring, not
+  // just the active one — the inactive rings are only dimmed (opacity 0.22),
+  // never hidden — so each ring's own brand color (Inner's is a reddish-
+  // orange/terracotta in both palettes, see `CircleColors`/`BrightCircleColors`
+  // in `constants/theme.ts`) still shows faintly behind the header on every OTHER
+  // circle's page. Scope the whole bullseye to the Inner page (the one it was
+  // designed to badge as "home") so no ring color bleeds behind another
+  // circle's header.
+  const isInnerActive = activeKey === INNER_CIRCLE_KEY;
   // The active page's sectioned model (if it's an over-threshold circle). Drives
   // whether the right-edge paging strip yields the edge to the A-Z index bar.
   const activeSectioned = sectionedByKey[activeKey] ?? null;
@@ -1614,17 +1624,23 @@ export default function Circles() {
         <View style={[styles.header, { backgroundColor: headerTint }]}>
           {/* Decorative bullseye anchored to the header's bottom-left corner
               so only its top-right quarter is revealed; faint and
-              non-interactive behind the controls. */}
-          <View style={styles.bullseye} pointerEvents="none">
-            <CirclesDiagram
-              rings={rings}
-              size={BULLSEYE_SIZE}
-              edgePadding={4}
-              centerRadiusFactor={0.12}
-              centerLabel=""
-              activeIndexSV={activeRingSV}
-            />
-          </View>
+              non-interactive behind the controls. INNER-ONLY (see
+              `isInnerActive`): it draws every ring dimmed rather than hidden,
+              so on any other page a neighbouring ring's own brand color (e.g.
+              Inner's reddish-orange) would otherwise still show faintly behind
+              that page's header. */}
+          {isInnerActive ? (
+            <View style={styles.bullseye} pointerEvents="none">
+              <CirclesDiagram
+                rings={rings}
+                size={BULLSEYE_SIZE}
+                edgePadding={4}
+                centerRadiusFactor={0.12}
+                centerLabel=""
+                activeIndexSV={activeRingSV}
+              />
+            </View>
+          ) : null}
 
           <Display style={styles.headline}>{activeLabel}</Display>
 

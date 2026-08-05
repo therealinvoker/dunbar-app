@@ -11,6 +11,7 @@ import { INTAKE_CIRCLE, overdueCardTint } from '@/lib/circles';
 
 import { SwipeGrabber } from '@/components/SwipeGrabber';
 import { requestOpenConnectSync } from '@/components/DesktopNavBridge';
+import { CirclesDiagram } from '@/components/CirclesDiagram';
 
 import Circles, { openAddContacts } from './circles';
 
@@ -1186,6 +1187,47 @@ describe('Circles pager preserves the active ring across a sync (tracked BY KEY,
     act(() => tree.unmount());
   });
 
+  it('should stay on the current ring when a sync makes the intake page appear AND lands a new pooled contribution elsewhere (the pooled-union render must never disturb the by-key restore)', () => {
+    // Arrange — everyone in real rings; "close" is a SHARED circle already
+    // showing one pooled contact, but the ACTIVE ring stays Inner (index 0).
+    mockPeople = [makePerson('a', 'Ann Lee', 'inner'), makePerson('b', 'Bob Ng', 'close')];
+    mockSharedByCircle = { close: { sharedCircleId: 'sc-1', withNames: [] } };
+    mockSharedRosters = {
+      'sc-1': [{ id: 'sc-1:me:vc1', localContribId: 'vc1', name: 'Vera Rubin', phone: null, email: null, note: null, photoThumb: null, mine: true }],
+    };
+    const tree = render();
+
+    const before = activeRingLabel(tree);
+
+    expect(before).toBe('Inner');
+
+    // Act — a sync BOTH files a new intake contact (prepending "New Friends" and
+    // shifting every ring one index right — exactly the 3fdaab3 regression) AND
+    // lands a SECOND pooled contribution into "close"'s roster — the exact
+    // combination the pooled-union render (`pooledByCircle`) introduces.
+    mockPeople = [...mockPeople, makePerson('n', 'New Person', 'new')];
+    mockSharedRosters = {
+      'sc-1': [
+        { id: 'sc-1:me:vc1', localContribId: 'vc1', name: 'Vera Rubin', phone: null, email: null, note: null, photoThumb: null, mine: true },
+        { id: 'sc-1:peer:vc2', localContribId: 'vc2', name: 'Jennah Dohms', phone: null, email: null, note: null, photoThumb: null, mine: false },
+      ],
+    };
+    rerender(tree);
+
+    // Assert — the pager stays on Inner (tracked by key), and the pooled-roster
+    // change lands correctly (a second pooled card exists) WITHOUT disturbing
+    // the by-key restore.
+    const after = activeRingLabel(tree);
+    const intakeTitles = textNodes(tree, 'New Friends');
+    const pooledCard = pooledCardFor(tree, 'Jennah Dohms');
+
+    expect(after).toBe('Inner');
+    expect(intakeTitles).toHaveLength(0);
+    expect(pooledCard.length).toBeGreaterThan(0);
+
+    act(() => tree.unmount());
+  });
+
   it('should fall back to the first ring only when the active ring no longer exists after a merge', () => {
     // Arrange — a lone intake contact makes the "New Friends" inbox the first (and
     // active) page, so the rhythm chip is hidden.
@@ -1209,6 +1251,45 @@ describe('Circles pager preserves the active ring across a sync (tracked BY KEY,
 
     expect(after).toBe('Inner');
     expect(intakeTitlesAfter).toHaveLength(0);
+
+    act(() => tree.unmount());
+  });
+});
+
+describe('Circles header bullseye diagram (decorative, Inner-only)', () => {
+  afterEach(() => {
+    mockPeople = [];
+    mockSettings = {};
+  });
+
+  it('should render the decorative bullseye when Inner is the active (first) page', () => {
+    mockPeople = [makePerson('a', 'Ann Lee', 'inner')];
+
+    const tree = render();
+    const diagram = tree.root.findAllByType(CirclesDiagram);
+
+    expect(diagram).toHaveLength(1);
+
+    act(() => tree.unmount());
+  });
+
+  it('should NOT render the bullseye on a non-Inner page — its dimmed (not hidden) rings still carry every circle\u2019s own color (e.g. Inner\u2019s reddish-orange), which would otherwise bleed behind that page\u2019s header', () => {
+    // A lone intake contact makes the "New Friends" inbox the first (and
+    // active) page — the intake page has no ring of its own, the starkest
+    // "not Inner" case the pager can open directly on (`activePageIdx` always
+    // starts at 0, so this is the only page reachable at mount besides Inner
+    // itself without simulating a swipe, which the mocked reanimated runtime
+    // under Jest can't drive — see the "preserves the active ring" suite above).
+    mockPeople = [makePerson('n', 'New Person', 'new')];
+
+    const tree = render();
+    const before = activeRingLabel(tree);
+    const intakeTitles = textNodes(tree, 'New Friends');
+    const diagram = tree.root.findAllByType(CirclesDiagram);
+
+    expect(before).toBeNull();
+    expect(intakeTitles.length).toBeGreaterThan(0);
+    expect(diagram).toHaveLength(0);
 
     act(() => tree.unmount());
   });
