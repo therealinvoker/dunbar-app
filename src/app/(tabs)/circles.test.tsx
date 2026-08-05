@@ -1,4 +1,5 @@
 /// <reference types="jest" />
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform, StyleSheet } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
@@ -7,6 +8,7 @@ import { BrightCircleColors, BrightColors } from '@/constants/theme';
 import { setCircleQuiet, setSetting } from '@/data/repository';
 import type { RelationshipRow } from '@/data/schema';
 import type { Person } from '@/data/types';
+import { ACTIVE_CIRCLE_STORAGE_KEY } from '@/lib/active-circle-memory';
 import { INTAKE_CIRCLE, overdueCardTint } from '@/lib/circles';
 
 import { SwipeGrabber } from '@/components/SwipeGrabber';
@@ -1251,6 +1253,117 @@ describe('Circles pager preserves the active ring across a sync (tracked BY KEY,
 
     expect(after).toBe('Inner');
     expect(intakeTitlesAfter).toHaveLength(0);
+
+    act(() => tree.unmount());
+  });
+});
+
+// Comfortably longer than the pager's 400ms write debounce, so a test that waits this out
+// can be sure any write the screen intended has actually reached storage.
+const ACTIVE_CIRCLE_PERSIST_DEBOUNCE_WAIT_MS = 500;
+
+describe('Circles pager restores the last-viewed ring after a COLD BOOT (the post-sync reload)', () => {
+  afterEach(async () => {
+    mockPeople = [];
+    mockSettings = {};
+    await AsyncStorage.clear();
+  });
+
+  // A cold boot is a brand-new mount with NO surviving in-memory refs — precisely what
+  // `Updates.reloadAsync()` leaves behind after a sync installs new DB bytes (and what a
+  // plain relaunch of a killed app leaves too). The by-key tracking the earlier describe
+  // covers is useless here: `activeKeyRef` starts `null` again, which is why the view kept
+  // coming back on Inner. The async flush lets the AsyncStorage read the restore awaits
+  // resolve before we read the header.
+  const coldBoot = async (): Promise<TestRenderer.ReactTestRenderer> => {
+    const tree = render();
+    await act(async () => {});
+    return tree;
+  };
+
+  it('should land on the remembered ring rather than Inner', async () => {
+    // Arrange — the previous session ended on Close, and nothing but durable storage
+    // survived the reload.
+    mockPeople = [makePerson('a', 'Ann Lee', 'inner'), makePerson('b', 'Bob Ng', 'close')];
+    await AsyncStorage.setItem(ACTIVE_CIRCLE_STORAGE_KEY, 'close');
+
+    const tree = await coldBoot();
+
+    const active = activeRingLabel(tree);
+
+    expect(active).toBe('Close');
+
+    act(() => tree.unmount());
+  });
+
+  it('should land on Inner when nothing has been remembered yet (first run)', async () => {
+    mockPeople = [makePerson('a', 'Ann Lee', 'inner'), makePerson('b', 'Bob Ng', 'close')];
+
+    const tree = await coldBoot();
+
+    const active = activeRingLabel(tree);
+
+    expect(active).toBe('Inner');
+
+    act(() => tree.unmount());
+  });
+
+  it('should fall back to Inner when the remembered circle was deleted or merged away', async () => {
+    // Arrange — the remembered key names a circle that is no longer in the live registry.
+    // Validation is BY KEY, so a tombstoned row (whose `position` can collide with a live
+    // one) can never resurface as "some other ring at that index".
+    mockPeople = [makePerson('a', 'Ann Lee', 'inner'), makePerson('b', 'Bob Ng', 'close')];
+    await AsyncStorage.setItem(ACTIVE_CIRCLE_STORAGE_KEY, 'circle_1700000000000_gone1');
+
+    const tree = await coldBoot();
+
+    const active = activeRingLabel(tree);
+
+    expect(active).toBe('Inner');
+
+    act(() => tree.unmount());
+  });
+
+  it('should fall back to Inner when the remembered value is malformed', async () => {
+    mockPeople = [makePerson('a', 'Ann Lee', 'inner'), makePerson('b', 'Bob Ng', 'close')];
+    await AsyncStorage.setItem(ACTIVE_CIRCLE_STORAGE_KEY, '  ');
+
+    const tree = await coldBoot();
+
+    const active = activeRingLabel(tree);
+
+    expect(active).toBe('Inner');
+
+    act(() => tree.unmount());
+  });
+
+  it('should not let the pager\u2019s own landing overwrite the remembered ring before the restore consumes it', async () => {
+    // Arrange — the pager necessarily renders on its default ring for the tick before the
+    // async read resolves. That transient must NOT be written back, or a slow read would
+    // race the debounce and destroy the very value it is about to restore.
+    mockPeople = [makePerson('a', 'Ann Lee', 'inner'), makePerson('b', 'Bob Ng', 'close')];
+    await AsyncStorage.setItem(ACTIVE_CIRCLE_STORAGE_KEY, 'close');
+
+    const tree = await coldBoot();
+    // Outlast the write debounce so any echoed write would have landed by now.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, ACTIVE_CIRCLE_PERSIST_DEBOUNCE_WAIT_MS));
+    });
+    const remembered = await AsyncStorage.getItem(ACTIVE_CIRCLE_STORAGE_KEY);
+
+    expect(remembered).toBe('close');
+
+    act(() => tree.unmount());
+  });
+
+  it('should prune a vanished circle from storage so the next boot stops retrying it', async () => {
+    mockPeople = [makePerson('a', 'Ann Lee', 'inner'), makePerson('b', 'Bob Ng', 'close')];
+    await AsyncStorage.setItem(ACTIVE_CIRCLE_STORAGE_KEY, 'circle_1700000000000_gone1');
+
+    const tree = await coldBoot();
+    const remembered = await AsyncStorage.getItem(ACTIVE_CIRCLE_STORAGE_KEY);
+
+    expect(remembered).toBe('inner');
 
     act(() => tree.unmount());
   });

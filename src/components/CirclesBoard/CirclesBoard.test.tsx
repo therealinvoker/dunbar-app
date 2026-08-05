@@ -40,7 +40,8 @@ import {
   YOU_SETUP_LABEL,
 } from './CirclesBoard.web';
 import { deleteCircle, renameCircle } from '@/data/repository';
-import { SELF_COLUMN_KEY } from '@/lib/circle-column-groups';
+import { ACTIVE_CIRCLE_STORAGE_KEY } from '@/lib/active-circle-memory';
+import { SELF_COLUMN_KEY, YOU_DOCK_MIGRATION_V2_STORAGE_KEY } from '@/lib/circle-column-groups';
 import type { PooledContribution } from '@/hooks/use-shared-circle-rosters';
 import type { CirclesBoardProps } from './types';
 
@@ -1431,6 +1432,178 @@ describe('CirclesBoard (web) — preserves the anchored ring across a sync (trac
     const restored = scrollMock.scrollLeft;
 
     expect(restored).toBe(0);
+
+    act(() => tree.unmount());
+  });
+});
+
+describe('CirclesBoard (web) — restores the anchored ring after a COLD BOOT (the post-sync reload)', () => {
+  // Same mock-DOM geometry as the by-key describe above: 300px columns on a 314px pitch
+  // from a 20px gutter, so `close` sits at offsetLeft 648 in a You/Inner/Close/Network board.
+  type ColMock = { getAttribute: (name: string) => string | null; offsetLeft: number; offsetWidth: number };
+
+  const layoutFor = (leadKeys: string[]): ColMock[] =>
+    leadKeys.map((key, i) => ({
+      getAttribute: (name: string) => (name === 'data-lead-key' ? key : null),
+      offsetLeft: 20 + i * 314,
+      offsetWidth: 300,
+    }));
+
+  const makeScrollMock = (getColumns: () => ColMock[]) => ({
+    scrollLeft: 0,
+    clientWidth: 628,
+    scrollWidth: 4000,
+    querySelectorAll: () => getColumns(),
+    querySelector: () => null,
+    scrollBy: jest.fn(),
+  });
+
+  const nodeMockFor = (scrollMock: unknown) => (el: ReactElement) =>
+    (el.props as { 'data-testid'?: string })['data-testid'] === CIRCLES_COLUMN_SCROLL_TESTID
+      ? scrollMock
+      : null;
+
+  let store: Map<string, string>;
+  let originalWindow: unknown;
+
+  beforeEach(() => {
+    store = new Map();
+    // Satisfy the one-time "dock You into Inner" migration up front so it can't reshape the
+    // column grouping underneath these scroll assertions — the anchor, not the layout, is
+    // what's under test here.
+    store.set(YOU_DOCK_MIGRATION_V2_STORAGE_KEY, '1');
+    originalWindow = (globalThis as { window?: unknown }).window;
+    const win = (originalWindow as Record<string, unknown> | undefined) ?? {};
+    (win as Record<string, unknown>).localStorage = {
+      getItem: (key: string): string | null => (store.has(key) ? (store.get(key) as string) : null),
+      setItem: (key: string, value: string): void => {
+        store.set(key, String(value));
+      },
+      removeItem: (key: string): void => {
+        store.delete(key);
+      },
+      clear: (): void => store.clear(),
+      key: (): string | null => null,
+      length: 0,
+    };
+    (globalThis as { window?: unknown }).window = win;
+  });
+
+  afterEach(() => {
+    const win = originalWindow as Record<string, unknown> | undefined;
+    if (win && 'localStorage' in win) delete win.localStorage;
+    (globalThis as { window?: unknown }).window = originalWindow;
+  });
+
+  // A cold boot: a FRESH mount with no surviving in-memory refs, which is what the shell's
+  // webview reload leaves behind after a sync hydrate. `scrollAnchorRef` starts over, so
+  // without a durable seed the board opens flush at the first column — the reported "after
+  // syncing, the desktop returns to Inner".
+  const coldBoot = (scrollMock: unknown): TestRenderer.ReactTestRenderer => {
+    let tree!: TestRenderer.ReactTestRenderer;
+    act(() => {
+      tree = TestRenderer.create(
+        <CirclesBoardWeb
+          {...makeProps({
+            order: ['inner', 'close', 'network'],
+            byCircle: { inner: [makePerson('a', 'Ada Lovelace', 'inner')], close: [], network: [] },
+            counts: { inner: 1, close: 0, network: 0 },
+          })}
+        />,
+        { createNodeMock: nodeMockFor(scrollMock) },
+      );
+    });
+    return tree;
+  };
+
+  it('should scroll the remembered ring back under the viewport instead of opening on the first column', () => {
+    // Arrange — the previous session left the board anchored on Close.
+    store.set(ACTIVE_CIRCLE_STORAGE_KEY, 'close');
+    const columns = layoutFor([SELF_COLUMN_KEY, 'inner', 'close', 'network']);
+    const scrollMock = makeScrollMock(() => columns);
+
+    const tree = coldBoot(scrollMock);
+
+    const restored = scrollMock.scrollLeft;
+
+    expect(restored).toBe(648);
+
+    act(() => tree.unmount());
+  });
+
+  it('should open on the first column when nothing has been remembered yet (first run)', () => {
+    const columns = layoutFor([SELF_COLUMN_KEY, 'inner', 'close', 'network']);
+    const scrollMock = makeScrollMock(() => columns);
+
+    const tree = coldBoot(scrollMock);
+
+    const restored = scrollMock.scrollLeft;
+
+    expect(restored).toBe(0);
+
+    act(() => tree.unmount());
+  });
+
+  it('should fall back to the first column when the remembered circle was deleted or merged away', () => {
+    // Arrange — the remembered key names a circle absent from the live order. Validation is
+    // BY KEY, so a tombstoned row's `position` can never stand in for it.
+    store.set(ACTIVE_CIRCLE_STORAGE_KEY, 'circle_1700000000000_gone1');
+    const columns = layoutFor([SELF_COLUMN_KEY, 'inner', 'close', 'network']);
+    const scrollMock = makeScrollMock(() => columns);
+
+    const tree = coldBoot(scrollMock);
+
+    const restored = scrollMock.scrollLeft;
+
+    expect(restored).toBe(0);
+
+    act(() => tree.unmount());
+  });
+
+  it('should fall back to the first column when the remembered value is malformed', () => {
+    store.set(ACTIVE_CIRCLE_STORAGE_KEY, '  ');
+    const columns = layoutFor([SELF_COLUMN_KEY, 'inner', 'close', 'network']);
+    const scrollMock = makeScrollMock(() => columns);
+
+    const tree = coldBoot(scrollMock);
+
+    const restored = scrollMock.scrollLeft;
+
+    expect(restored).toBe(0);
+
+    act(() => tree.unmount());
+  });
+
+  it('should keep honouring the remembered ring when a sync reorders the columns around it', () => {
+    // Arrange — a cold boot anchored on Close, which the reload then follows with a data
+    // update that prepends the intake "New" column and shifts every ring one slot right.
+    store.set(ACTIVE_CIRCLE_STORAGE_KEY, 'close');
+    let columns = layoutFor([SELF_COLUMN_KEY, 'inner', 'close', 'network']);
+    const scrollMock = makeScrollMock(() => columns);
+    const tree = coldBoot(scrollMock);
+
+    columns = layoutFor([SELF_COLUMN_KEY, 'new', 'inner', 'close', 'network']);
+    act(() => {
+      tree.update(
+        <CirclesBoardWeb
+          {...makeProps({
+            order: ['new', 'inner', 'close', 'network'],
+            byCircle: {
+              new: [makePerson('n', 'New Person', 'new')],
+              inner: [makePerson('a', 'Ada Lovelace', 'inner')],
+              close: [],
+              network: [],
+            },
+            counts: { new: 1, inner: 1, close: 0, network: 0 },
+          })}
+        />,
+      );
+    });
+
+    // Close moved from offsetLeft 648 to 962; the board follows the RING, not the pixels.
+    const restored = scrollMock.scrollLeft;
+
+    expect(restored).toBe(962);
 
     act(() => tree.unmount());
   });

@@ -1,3 +1,4 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -103,6 +104,7 @@ import {
   type SortDirection,
   sortDirectionArrow,
 } from '@/lib/circle-member-sort';
+import { readActiveCircle, writeActiveCircle } from '@/lib/active-circle-memory';
 import { CIRCLES_TOUR_FLAG_KEY, shouldRunCirclesTour } from '@/lib/circles-tour';
 import { isSharedCircleRelayConfigured } from '@/lib/config';
 import { applyDragShareActions, decideDragShareActions } from '@/lib/shared-circles/auto-share';
@@ -164,6 +166,16 @@ export function openAddContacts(router: Pick<ReturnType<typeof useRouter>, 'push
  * (name ascending — today's untouched order).
  */
 const CIRCLE_SORT_KEY = 'circle_member_sort';
+
+/**
+ * How long to wait after the active ring settles before remembering it (see
+ * `@/lib/active-circle-memory`). Debounced rather than written on every settle so a fast
+ * back-and-forth swipe across a page boundary — which can flip the rounded `reportedPage`
+ * several times in quick succession — doesn't hammer storage; only the final resting ring
+ * is persisted. A pending write is flushed on unmount so backgrounding the app right after
+ * a swipe still remembers where you were.
+ */
+const ACTIVE_CIRCLE_PERSIST_DEBOUNCE_MS = 400;
 
 /** How long the source-circle confirm strip stays fully visible before dissolving. */
 const PENDING_MOVE_HOLD_MS = 1400;
@@ -1173,19 +1185,111 @@ export default function Circles() {
     orderRef.current = ORDER;
   }, [ORDER]);
   const activeKeyRef = useRef<CircleKey | null>(null);
+  // True once the user has genuinely LANDED SOMEWHERE NEW — a swipe, or a deep link into a
+  // specific circle — as opposed to the pager re-snapping to the ring it was already on.
+  // That distinction is what makes the boot restore below safe: `AsyncStorage` is async, so
+  // a deliberate choice can beat the read, and it must win.
+  const hasUserPickedRingRef = useRef(false);
+  // Whether the boot restore has run (or been superseded). Until it has, page commits are
+  // NOT written back: the only commits possible in that window are the pager auto-landing on
+  // its default ring, and persisting those would overwrite the very value we are about to
+  // read (the debounce is 400ms — comfortably long enough for a slow read to lose the race).
+  const restoreConsumedRef = useRef(false);
+  // Debounce state for `persistActiveCircleKey`: the timer, plus the key it will write, kept
+  // so the unmount cleanup can FLUSH a pending write instead of dropping it.
+  const persistActiveCircleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingPersistRef = useRef<CircleKey | null>(null);
+  // Remember the active ring BY KEY in device-local storage (see `@/lib/active-circle-memory`
+  // for why it is AsyncStorage and not the synced `settings` table), so a full JS-bundle
+  // restart lands the user back where they were. Debounced — see the constant's doc above.
+  const persistActiveCircleKey = useCallback((key: CircleKey) => {
+    if (!restoreConsumedRef.current && !hasUserPickedRingRef.current) return;
+    pendingPersistRef.current = key;
+    if (persistActiveCircleTimerRef.current) clearTimeout(persistActiveCircleTimerRef.current);
+    persistActiveCircleTimerRef.current = setTimeout(() => {
+      persistActiveCircleTimerRef.current = null;
+      pendingPersistRef.current = null;
+      void writeActiveCircle(AsyncStorage, key);
+    }, ACTIVE_CIRCLE_PERSIST_DEBOUNCE_MS);
+  }, []);
+  useEffect(
+    () => () => {
+      if (persistActiveCircleTimerRef.current) {
+        clearTimeout(persistActiveCircleTimerRef.current);
+        persistActiveCircleTimerRef.current = null;
+      }
+      // Flush rather than drop: swiping and immediately backgrounding the app should still
+      // be remembered, and this is the last chance to write it.
+      const pending = pendingPersistRef.current;
+      pendingPersistRef.current = null;
+      if (pending) void writeActiveCircle(AsyncStorage, pending);
+    },
+    [],
+  );
   // Commit a settled page index to React state AND remember its ring KEY, so the
   // realign effect below can find that ring again after the order changes.
-  const commitActivePage = useCallback((idx: number) => {
-    setActivePageIdx(idx);
-    const key = orderRef.current[idx];
-    if (key) activeKeyRef.current = key;
-  }, []);
+  const commitActivePage = useCallback(
+    (idx: number) => {
+      setActivePageIdx(idx);
+      const key = orderRef.current[idx];
+      if (!key) return;
+      // A commit landing on a DIFFERENT ring than the one already tracked is the user
+      // arriving somewhere new. The pager's own re-snaps (the by-key realign below, and the
+      // restore itself) always commit the ring `activeKeyRef` already holds, so they read as
+      // "same ring" and leave the restore free to run.
+      if (activeKeyRef.current !== null && key !== activeKeyRef.current) {
+        hasUserPickedRingRef.current = true;
+      }
+      activeKeyRef.current = key;
+      persistActiveCircleKey(key);
+    },
+    [persistActiveCircleKey],
+  );
   useAnimatedReaction(
     () => Math.round(reportedPage.value),
     (cur, prev) => {
       if (cur !== prev) runOnJS(commitActivePage)(cur);
     },
   );
+
+  // Seed the by-key tracking above from DURABLE storage, once, on mount. `activeKeyRef` only
+  // survives an in-place data refresh; a full JS-bundle restart — `reloadApp()` after a sync
+  // hydrate, or simply relaunching a killed app — wipes it, which is why the view kept coming
+  // back on Inner. The remembered key is validated against the LIVE circle order (never an
+  // index or `position`, which tombstoned rows duplicate) and anything stale resolves to the
+  // Inner fallback, in which case the designed initial landing is left untouched.
+  useEffect(() => {
+    let cancelled = false;
+    void readActiveCircle(AsyncStorage, orderRef.current).then(({ key, restored }) => {
+      if (cancelled) return;
+      restoreConsumedRef.current = true;
+      if (!restored) {
+        // Prune a missing/malformed/vanished value so the next boot doesn't retry it.
+        if (key) void writeActiveCircle(AsyncStorage, key);
+        return;
+      }
+      // A swipe or deep link beat the read — the user's own choice wins.
+      if (hasUserPickedRingRef.current || key === null) return;
+      const idx = orderRef.current.indexOf(key);
+      if (idx < 0) return;
+      // Set the tracked key BEFORE snapping so the resulting page commit reads as the same
+      // ring (see `commitActivePage`) rather than as the user moving.
+      activeKeyRef.current = key;
+      setActivePageIdx(idx);
+      // Reanimated shared values; `.value` assignment is the intended mutation API. (No
+      // `react-hooks/immutability` disable needed here, unlike the effect bodies elsewhere in
+      // this file — these run inside an async callback, which the rule doesn't police.)
+      tx.value = -idx * W;
+      reportedPage.value = idx;
+    });
+    return () => {
+      cancelled = true;
+    };
+    // Mount-only: this restores the BOOT-time ring exactly once. The order is read through
+    // `orderRef` at resolution time (so a registry that loads late is still matched), and
+    // re-running on later ORDER changes would fight the by-key realign effect below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // When the visible page count shrinks — e.g. the intake ("New") circle empties
   // and drops out of ORDER — keep the pager within bounds so it never rests on
@@ -1224,8 +1328,13 @@ export default function Circles() {
     }
     const idx = ORDER.indexOf(remembered);
     const target = idx >= 0 ? idx : 0;
-    // The remembered ring vanished after the merge → default to the first ring.
-    if (idx < 0) activeKeyRef.current = ORDER[target] ?? null;
+    // The remembered ring vanished after the merge → default to the first ring, and prune the
+    // durable copy too so the next boot doesn't retry a circle that no longer exists.
+    if (idx < 0) {
+      const fallback = ORDER[target] ?? null;
+      activeKeyRef.current = fallback;
+      if (fallback) persistActiveCircleKey(fallback);
+    }
     setActivePageIdx(target);
     // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
     tx.value = -target * W;

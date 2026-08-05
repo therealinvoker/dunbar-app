@@ -23,6 +23,11 @@ import { deleteCircle, renameCircle } from '@/data/repository';
 import type { Person } from '@/data/types';
 import type { GroupColumn } from '@/hooks/use-group-circles';
 import type { PooledContribution } from '@/hooks/use-shared-circle-rosters';
+import {
+  readActiveCircleSync,
+  type SyncActiveCircleStore,
+  writeActiveCircleSync,
+} from '@/lib/active-circle-memory';
 import { resolveStoredPhotoUri } from '@/lib/avatar-path';
 import { dedupePooledContributions } from '@/lib/shared-circles/pooled-display';
 import {
@@ -200,6 +205,30 @@ const SAMPLE_PERSON = { name: 'Alex Rivera', initials: 'AR', meta: 'Sample conta
 /** Stable empty default for the optional `groupColumns` prop (referential identity). */
 const NO_GROUP_COLUMNS: readonly GroupColumn[] = [];
 
+/**
+ * How long to wait after the last scroll event before remembering the anchored ring (see
+ * `@/lib/active-circle-memory`). A scroll gesture — and its momentum tail — fires `onScroll`
+ * continuously, so only the final resting column should reach storage.
+ */
+const ACTIVE_CIRCLE_PERSIST_DEBOUNCE_MS = 400;
+
+/**
+ * This webview's own `localStorage`, or `null` when there is no DOM storage to talk to —
+ * the RN test renderer, SSR, or a browser that throws on the property itself (some
+ * private-mode configurations). Resolving the BACKEND here keeps the platform check next to
+ * the platform, while all read/validate/write logic stays in `@/lib/active-circle-memory`,
+ * shared with the native pager. Same store the purely-visual `COLUMN_GROUPS_STORAGE_KEY`
+ * layout state already uses, and equally never synced to the phone.
+ */
+function localActiveCircleStore(): SyncActiveCircleStore | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
 /** What we're currently dragging — held in a ref so the native DnD `dragover`/`drop`
  *  (which can't read `dataTransfer` payload during `dragover`) still knows the source.
  *  `sample` marks the illustrative empty-board card so its drop settles visually
@@ -339,9 +368,22 @@ export function CirclesBoard({
   // re-render, so an order shift needs the same re-snap the pager gets. We
   // remember the anchored ring key PLUS its pixel offset from the scroll edge at
   // capture, so the realign can restore the EXACT viewport (a no-reorder version
-  // bump restores the identical `scrollLeft` — a no-op). `null` until the first
-  // scroll/realign seeds it, so the initial landing (first column) is untouched.
-  const scrollAnchorRef = useRef<{ key: CircleKey; delta: number } | null>(null);
+  // bump restores the identical `scrollLeft` — a no-op). Seeded from DURABLE storage rather
+  // than `null`, so a full PAGE RELOAD restores the ring too: the shell reloads this webview
+  // after a sync hydrate (and on any relaunch), which wipes this ref along with every other
+  // in-memory value, leaving the board on its first column — the reported "after a sync the
+  // desktop jumps back to Inner". The seed is computed ONCE (lazy `useState`, so we don't
+  // touch `localStorage` on every render) and validated against the live `order`, so a
+  // deleted/merged-away circle falls through to `null` = today's "seed from the current
+  // position" behavior, leaving the designed initial landing untouched. `delta: 0` parks the
+  // restored column flush against the viewport's left edge: the exact prior pixel offset
+  // isn't recoverable after a reload, and per the anchor contract the RING is what matters —
+  // the offset is refined back to the real value on the first realign below.
+  const [initialScrollAnchor] = useState<{ key: CircleKey; delta: number } | null>(() => {
+    const { key, restored } = readActiveCircleSync(localActiveCircleStore(), order);
+    return restored && key ? { key, delta: 0 } : null;
+  });
+  const scrollAnchorRef = useRef<{ key: CircleKey; delta: number } | null>(initialScrollAnchor);
   // The absolutely-positioned SAMPLE-card overlay. We drive its glide with the
   // Web Animations API (see the animation effect below) rather than a CSS
   // `var()`-in-`@keyframes` animation, so we need a handle to the element.
@@ -1097,13 +1139,46 @@ export function CirclesBoard({
     scrollAnchorRef.current = { key: key as CircleKey, delta: left - scrollLeft };
   }, []);
 
+  // Debounce state for `persistActiveCircleKey`: the timer plus the key it will write, kept
+  // so the unmount cleanup can FLUSH a pending write rather than drop it (scrolling and
+  // immediately closing the window should still be remembered).
+  const persistActiveCircleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingPersistRef = useRef<CircleKey | null>(null);
+  // Remember the anchored ring BY KEY so a full page reload can restore it (see the
+  // `scrollAnchorRef` seed above). Debounced — see the constant's doc. Best-effort: the
+  // module swallows write failures (private mode, quota), which only costs the next reload
+  // its restore.
+  const persistActiveCircleKey = useCallback((key: CircleKey) => {
+    pendingPersistRef.current = key;
+    if (persistActiveCircleTimerRef.current) clearTimeout(persistActiveCircleTimerRef.current);
+    persistActiveCircleTimerRef.current = setTimeout(() => {
+      persistActiveCircleTimerRef.current = null;
+      pendingPersistRef.current = null;
+      writeActiveCircleSync(localActiveCircleStore(), key);
+    }, ACTIVE_CIRCLE_PERSIST_DEBOUNCE_MS);
+  }, []);
+  useEffect(
+    () => () => {
+      if (persistActiveCircleTimerRef.current) {
+        clearTimeout(persistActiveCircleTimerRef.current);
+        persistActiveCircleTimerRef.current = null;
+      }
+      const pending = pendingPersistRef.current;
+      pendingPersistRef.current = null;
+      if (pending) writeActiveCircleSync(localActiveCircleStore(), pending);
+    },
+    [],
+  );
+
   // Live scroll handler: keep the chevron enabled/disabled state honest AND
   // record the user's anchored ring, so a background sync that reorders the
   // columns can snap the SAME ring back under the viewport.
   const handleScrollRow = useCallback(() => {
     updateNavState();
     captureScrollAnchor();
-  }, [updateNavState, captureScrollAnchor]);
+    const anchored = scrollAnchorRef.current;
+    if (anchored) persistActiveCircleKey(anchored.key);
+  }, [updateNavState, captureScrollAnchor, persistActiveCircleKey]);
 
   // Page the horizontal column row by ONE circle at a time. The pitch is the live
   // (responsive) column width + the inter-column gap, measured from the first
@@ -1169,6 +1244,12 @@ export function CirclesBoard({
       scrollAnchorRef.current = null;
       captureScrollAnchor();
       updateNavState();
+      // Prune the durable copy too, so a later reload doesn't keep retrying (and missing)
+      // the vanished key. Cast, not just annotate: `captureScrollAnchor()` reseeds the ref
+      // internally, which TS's control-flow analysis can't see through — it otherwise still
+      // treats this read as the literal `null` assigned four lines up.
+      const reseeded = scrollAnchorRef.current as { key: CircleKey; delta: number } | null;
+      if (reseeded) persistActiveCircleKey(reseeded.key);
       return;
     }
     const left = typeof match.offsetLeft === 'number' ? match.offsetLeft : 0;
@@ -1184,6 +1265,7 @@ export function CirclesBoard({
     // stays exact, then refresh the chevron state.
     scrollAnchorRef.current = { key: anchor.key, delta: left - nextScrollLeft };
     updateNavState();
+    persistActiveCircleKey(anchor.key);
     // Reacts to column ORDER/layout changes only (via `slots`), never to its own
     // scroll writes — a plain user scroll updates the anchor through
     // `handleScrollRow`, so it must not re-trigger this snap.
