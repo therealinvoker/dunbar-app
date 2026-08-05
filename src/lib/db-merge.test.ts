@@ -5,6 +5,8 @@ import type {
   PersonTagRow,
   RelationshipRow,
   SettingRow,
+  SharedCircleMemberRow,
+  SharedCircleRow,
   SuppressedIdentityRow,
   TouchpointRow,
 } from '@/data/schema';
@@ -13,6 +15,8 @@ import {
   type CircleResolution,
   type DbSnapshot,
   mergeDatabases,
+  mergeSharedCircleMembers,
+  mergeSharedCircles,
   NOTE_MERGE_SEPARATOR,
   resolveCircleRegistry,
   resolveHiddenState,
@@ -2348,5 +2352,151 @@ describe('mergeDatabases — shared-circle status last-write-wins (shared_circle
     expect(merged.theme).toBe('dark'); // generic keys: local still wins on a clash (unchanged)
     expect(merged.hour).toBe('9'); // remote-only generic key carried
     expect(merged[mapKey('inner')]).toBeUndefined(); // triad resolved: newer tomb un-shares
+  });
+});
+
+describe('mergeDatabases — shared-circle AUTO-JOIN across the user’s own paired devices', () => {
+  // The device that HOLDS a shared circle hands its RELAY-only registry (the content KEY included) +
+  // roster to the peer over the trusted device-sync snapshot, so the peer AUTO-JOINS. These prove the
+  // union adopts a peer-only circle (both directions), preserves an existing circle's per-device cursor,
+  // never fuses/duplicates a shared-on-both circle, and — critically — never resurrects a tombstoned one.
+  const VCS_ID = 'JwHEBsfRn1q7wx02PGUfCbKG'; // the production circle id from the bug report
+
+  const sharedCircle = (over: Partial<SharedCircleRow> = {}): SharedCircleRow => ({
+    id: VCS_ID,
+    name: 'VCs',
+    createdBy: 'ownerPubKey',
+    createdAt: NOW,
+    myRole: 'owner',
+    circleKey: 'BASE64_CONTENT_KEY',
+    opCursor: 7,
+    ...over,
+  });
+
+  const sharedMember = (over: Partial<SharedCircleMemberRow> = {}): SharedCircleMemberRow => ({
+    id: `${VCS_ID}:ownerPubKey`,
+    sharedCircleId: VCS_ID,
+    participantId: 'ownerPubKey',
+    displayName: 'Owner',
+    publicKey: 'ownerVerifyKey',
+    role: 'owner',
+    status: 'active',
+    joinedAt: NOW,
+    ...over,
+  });
+
+  const deletedTomb = (id: string) => setting({ key: `shared_circle_deleted:${id}`, value: String(NOW) });
+
+  it('should ADOPT a shared circle the peer has but this device lacks (registry + KEY), resetting opCursor to force a full relay re-pull', () => {
+    const phoneLocal = snapshot({ sharedCircles: [], sharedCircleMembers: [] });
+    const desktopRemote = snapshot({
+      sharedCircles: [sharedCircle({ opCursor: 42 })],
+      sharedCircleMembers: [sharedMember()],
+    });
+
+    const { merged } = mergeDatabases(phoneLocal, desktopRemote);
+    const adopted = merged.sharedCircles?.find((c) => c.id === VCS_ID);
+    const roster = merged.sharedCircleMembers?.filter((m) => m.sharedCircleId === VCS_ID) ?? [];
+
+    expect(adopted?.circleKey).toBe('BASE64_CONTENT_KEY'); // the E2E key rode the trusted channel
+    expect(adopted?.opCursor).toBe(0); // reset so the newly-joined device re-pulls every pooled op
+    expect(roster).toHaveLength(1); // roster the board resolves pooled contributions THROUGH
+  });
+
+  it('should adopt in the OTHER direction too (peer-only circle lands when this device is the one that has it locally absent)', () => {
+    // Symmetric proof: whichever snapshot is `remote`, its circle lands in the merged union.
+    const hasCircle = snapshot({ sharedCircles: [sharedCircle()], sharedCircleMembers: [sharedMember()] });
+    const lacksCircle = snapshot({ sharedCircles: [], sharedCircleMembers: [] });
+
+    const merged = mergeDatabases(lacksCircle, hasCircle).merged;
+    const ids = (merged.sharedCircles ?? []).map((c) => c.id);
+
+    expect(ids).toEqual([VCS_ID]);
+  });
+
+  it('should keep THIS device’s row (and its per-device opCursor) on a collision — local-wins, no duplicate', () => {
+    const phoneLocal = snapshot({ sharedCircles: [sharedCircle({ opCursor: 99 })] });
+    const desktopRemote = snapshot({ sharedCircles: [sharedCircle({ opCursor: 3 })] });
+
+    const merged = mergeDatabases(phoneLocal, desktopRemote).merged;
+    const rows = (merged.sharedCircles ?? []).filter((c) => c.id === VCS_ID);
+
+    expect(rows).toHaveLength(1); // unioned by id — never fused/duplicated
+    expect(rows[0]?.opCursor).toBe(99); // local cursor preserved (never regressed by the peer's)
+  });
+
+  it('should NOT resurrect a tombstoned circle — a shared_circle_deleted:<id> in either side blocks auto-join', () => {
+    const phoneLocal = snapshot({ settings: [deletedTomb(VCS_ID)] }); // phone deleted VCs
+    const desktopRemote = snapshot({
+      sharedCircles: [sharedCircle()],
+      sharedCircleMembers: [sharedMember()],
+    });
+
+    const { merged } = mergeDatabases(phoneLocal, desktopRemote);
+    const circles = (merged.sharedCircles ?? []).filter((c) => c.id === VCS_ID);
+    const members = (merged.sharedCircleMembers ?? []).filter((m) => m.sharedCircleId === VCS_ID);
+    const tomb = merged.settings.find((s) => s.key === `shared_circle_deleted:${VCS_ID}`);
+
+    expect(circles).toHaveLength(0); // deleted circle stays gone — no auto-resurrect
+    expect(members).toHaveLength(0); // and leaves no dangling roster
+    expect(tomb?.value).toBe(String(NOW)); // the tombstone itself rides settings (grow-only) so both converge
+  });
+
+  it('should converge to the same SET of circles regardless of merge order (each device keeps its own cursor)', () => {
+    const a = snapshot({ sharedCircles: [sharedCircle({ opCursor: 5 })], sharedCircleMembers: [sharedMember()] });
+    const b = snapshot({ sharedCircles: [], sharedCircleMembers: [] });
+
+    const ab = (mergeDatabases(a, b).merged.sharedCircles ?? []).map((c) => c.id).sort();
+    const ba = (mergeDatabases(b, a).merged.sharedCircles ?? []).map((c) => c.id).sort();
+
+    expect(ab).toEqual(ba); // same set of circles either way
+  });
+});
+
+describe('mergeSharedCircles / mergeSharedCircleMembers — unit (tombstone-aware union)', () => {
+  const circle = (id: string, over: Partial<SharedCircleRow> = {}): SharedCircleRow => ({
+    id,
+    name: id,
+    createdBy: 'k',
+    createdAt: NOW,
+    myRole: 'member',
+    circleKey: `key_${id}`,
+    opCursor: 10,
+    ...over,
+  });
+
+  it('drops tombstoned ids from both local and remote, adopts remote-only with a reset cursor, and keeps local rows verbatim', () => {
+    const local = [circle('keep', { opCursor: 55 })];
+    const remote = [circle('adopt', { opCursor: 20 }), circle('dead')];
+    const deleted = new Set(['dead']);
+
+    const result = mergeSharedCircles(local, remote, deleted);
+    const byId = Object.fromEntries(result.map((c) => [c.id, c]));
+
+    expect(Object.keys(byId).sort()).toEqual(['adopt', 'keep']); // 'dead' dropped by the tombstone
+    expect(byId.keep.opCursor).toBe(55); // local kept verbatim
+    expect(byId.adopt.opCursor).toBe(0); // remote-only adopted with a reset cursor
+  });
+
+  it('drops members of a tombstoned circle and local-wins on an id collision', () => {
+    const member = (id: string, circleId: string, display: string): SharedCircleMemberRow => ({
+      id,
+      sharedCircleId: circleId,
+      participantId: id,
+      displayName: display,
+      publicKey: 'pk',
+      role: 'member',
+      status: 'active',
+      joinedAt: NOW,
+    });
+    const local = [member('m1', 'live', 'LOCAL')];
+    const remote = [member('m1', 'live', 'REMOTE'), member('m2', 'dead', 'X')];
+    const deleted = new Set(['dead']);
+
+    const result = mergeSharedCircleMembers(local, remote, deleted);
+    const byId = Object.fromEntries(result.map((m) => [m.id, m]));
+
+    expect(Object.keys(byId).sort()).toEqual(['m1']); // m2 dropped (its circle is tombstoned)
+    expect(byId.m1.displayName).toBe('LOCAL'); // local wins on collision
   });
 });

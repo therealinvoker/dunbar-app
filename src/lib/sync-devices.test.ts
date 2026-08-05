@@ -80,6 +80,37 @@ describe('toSnapshotPayload / parseSnapshotPayload', () => {
     expect(parsed.personTags).toEqual([tag]);
   });
 
+  it('should carry the shared-circle REGISTRY + roster (key included) through the envelope for AUTO-JOIN', () => {
+    const sharedCircle = {
+      id: 'JwHEBsfRn1q7wx02PGUfCbKG',
+      name: 'VCs',
+      createdBy: 'ownerPubKey',
+      createdAt: 1,
+      myRole: 'owner' as const,
+      circleKey: 'BASE64_CONTENT_KEY',
+      opCursor: 7,
+    };
+    const member = {
+      id: 'JwHEBsfRn1q7wx02PGUfCbKG:ownerPubKey',
+      sharedCircleId: 'JwHEBsfRn1q7wx02PGUfCbKG',
+      participantId: 'ownerPubKey',
+      displayName: 'Owner',
+      publicKey: 'ownerVerifyKey',
+      role: 'owner' as const,
+      status: 'active' as const,
+      joinedAt: 1,
+    };
+
+    const parsed = parseSnapshotPayload(
+      JSON.stringify(
+        toSnapshotPayload({ ...emptySnapshot, sharedCircles: [sharedCircle], sharedCircleMembers: [member] }),
+      ),
+    );
+
+    expect(parsed.sharedCircles).toEqual([sharedCircle]); // the E2E key rides the trusted channel
+    expect(parsed.sharedCircleMembers).toEqual([member]);
+  });
+
   it('should tolerate a payload missing whole tables by defaulting to empty arrays', () => {
     // A v1 peer's body has neither `relationships` nor several other tables.
     const parsed = parseSnapshotPayload(JSON.stringify({ v: 1, settings: [{ key: 'k', value: 'v' }] }));
@@ -90,6 +121,9 @@ describe('toSnapshotPayload / parseSnapshotPayload', () => {
     // The new tables degrade to an empty list rather than crashing the merge.
     expect(parsed.relationships).toEqual([]);
     expect(parsed.personTags).toEqual([]);
+    // A peer predating the shared-circle registry simply has no auto-join state to hand over.
+    expect(parsed.sharedCircles).toEqual([]);
+    expect(parsed.sharedCircleMembers).toEqual([]);
   });
 
   it('should throw on a body that is not JSON at all', () => {

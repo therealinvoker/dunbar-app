@@ -173,6 +173,46 @@ describe('hasSnapshotDelta — does applying the merge change anything locally',
 
     expect(changed).toBe(true);
   });
+
+  it('should treat a newly-adopted shared circle as a delta so an AUTO-JOIN-only sync is not silently dropped as noop', () => {
+    // The auto-join case: the phone already has the mapping + contributions, so the ONLY change from the
+    // sync is the merge adopting the shared_circles registry (+ key). If this didn't count as a delta,
+    // decideSyncAction would return 'noop' and the phone would never auto-join.
+    const sharedCircle = {
+      id: 'JwHEBsfRn1q7wx02PGUfCbKG',
+      name: 'VCs',
+      createdBy: 'k',
+      createdAt: 1,
+      myRole: 'owner',
+      circleKey: 'K',
+      opCursor: 0,
+    } as unknown as NonNullable<DbSnapshot['sharedCircles']>[number];
+    const local = { ...emptySnapshot(), sharedCircles: [] };
+    const merged = { ...emptySnapshot(), sharedCircles: [sharedCircle] };
+
+    const changed = hasSnapshotDelta(local, merged);
+
+    expect(changed).toBe(true);
+  });
+
+  it('should treat a newly-adopted shared circle MEMBER as a delta too', () => {
+    const member = {
+      id: 'c:pk',
+      sharedCircleId: 'c',
+      participantId: 'pk',
+      displayName: 'X',
+      publicKey: 'pk',
+      role: 'member',
+      status: 'active',
+      joinedAt: 1,
+    } as unknown as NonNullable<DbSnapshot['sharedCircleMembers']>[number];
+    const local = { ...emptySnapshot(), sharedCircleMembers: [] };
+    const merged = { ...emptySnapshot(), sharedCircleMembers: [member] };
+
+    const changed = hasSnapshotDelta(local, merged);
+
+    expect(changed).toBe(true);
+  });
 });
 
 describe('hasEnrichmentDelta — incoming Assistant family/relationship rows', () => {

@@ -20,6 +20,8 @@ import type {
   PersonTagRow,
   RelationshipRow,
   SettingRow,
+  SharedCircleMemberRow,
+  SharedCircleRow,
   SuppressedIdentityRow,
   TouchpointRow,
 } from '@/data/schema';
@@ -31,14 +33,18 @@ import type { DbSnapshot } from '@/lib/db-merge';
  * Current wire version of the sync-snapshot payload (bump on any shape change).
  *
  * v1 → v2: added the additive `relationships` table.
- * v2 → v3: added the additive `personTags` table. The envelope is
+ * v2 → v3: added the additive `personTags` table.
+ * v3 → v4: added the additive `sharedCircles` + `sharedCircleMembers` REGISTRY tables so
+ * a shared circle held on one paired device AUTO-JOINS the other (key + roster carried
+ * over the SAME trusted device-sync channel; same-user only). The envelope is
  * forward/back-compatible field-by-field ({@link parseSnapshotPayload} tolerates any
  * missing table), so each bump is INFORMATIONAL: an older peer simply sends no
- * `personTags` and receives none — no crash, no data loss. A v3 peer merging an older
- * peer's snapshot preserves its own local tags (the union carries this device's rows).
- * Kept in lockstep with the desktop mirror's `SYNC_SNAPSHOT_VERSION`.
+ * `sharedCircles`/`sharedCircleMembers` and receives none — no crash, no data loss. A v4
+ * peer merging an older peer's snapshot preserves its own local registry (the union
+ * carries this device's rows). Kept in lockstep with the desktop mirror's
+ * `SYNC_SNAPSHOT_VERSION`.
  */
-export const SYNC_SNAPSHOT_VERSION = 3 as const;
+export const SYNC_SNAPSHOT_VERSION = 4 as const;
 
 /** The JSON envelope served at `GET /sync-snapshot.json` and parsed on the peer. */
 export type SyncSnapshotPayload = { v: typeof SYNC_SNAPSHOT_VERSION } & DbSnapshot;
@@ -59,6 +65,8 @@ export function readLocalSnapshot(): DbSnapshot {
       contactPoints: [],
       relationships: [],
       personTags: [],
+      sharedCircles: [],
+      sharedCircleMembers: [],
     };
   }
   return {
@@ -70,6 +78,11 @@ export function readLocalSnapshot(): DbSnapshot {
     contactPoints: db.select().from(schema.contactPoints).all(),
     relationships: db.select().from(schema.relationships).all(),
     personTags: db.select().from(schema.personTags).all(),
+    // Relay-only REGISTRY carried for same-user AUTO-JOIN (key + roster). The pooled
+    // `shared_circle_contributions` are still NOT snapshotted here — they ride the
+    // full-DB path and the relay op-log the newly-joined device re-pulls.
+    sharedCircles: db.select().from(schema.sharedCircles).all(),
+    sharedCircleMembers: db.select().from(schema.sharedCircleMembers).all(),
   };
 }
 
@@ -103,6 +116,10 @@ export function parseSnapshotPayload(text: string): DbSnapshot {
     relationships: arr<RelationshipRow>(json?.relationships),
     // Absent from a peer predating the person_tags table → empty list.
     personTags: arr<PersonTagRow>(json?.personTags),
+    // Absent from a peer predating the shared-circle registry tables → empty list
+    // (that peer simply has no auto-join state to hand over).
+    sharedCircles: arr<SharedCircleRow>(json?.sharedCircles),
+    sharedCircleMembers: arr<SharedCircleMemberRow>(json?.sharedCircleMembers),
   };
 }
 
@@ -182,6 +199,11 @@ export function applyMergedSnapshot(merged: DbSnapshot): void {
   const localRelIds = database.select({ id: schema.relationships.id }).from(schema.relationships).all().map((r) => r.id);
   const mergedPersonTags = merged.personTags ?? [];
   const localTagIds = database.select({ id: schema.personTags.id }).from(schema.personTags).all().map((r) => r.id);
+  // Shared-circle REGISTRY is UPSERT-only (never delete a row the peer lacks) so a circle
+  // stays on the device that owns it — copy-not-move. The merge already dropped tombstoned
+  // circles and reset a newly-adopted circle's opCursor to force a full relay re-pull.
+  const mergedSharedCircles = merged.sharedCircles ?? [];
+  const mergedSharedCircleMembers = merged.sharedCircleMembers ?? [];
   const peopleToDelete = staleIds(localPeopleIds, merged.people.map((p) => p.id));
   const tpToDelete = staleIds(localTpIds, merged.touchpoints.map((t) => t.id));
   const cpToDelete = staleIds(localCpIds, mergedContactPoints.map((cp) => cp.id));
@@ -265,6 +287,24 @@ export function applyMergedSnapshot(merged: DbSnapshot): void {
     }
     for (const id of tagToDelete) {
       database.delete(schema.personTags).where(eq(schema.personTags.id, id)).run();
+    }
+    // AUTO-JOIN: adopt the peer's shared-circle registry + roster (key included). UPSERT-only
+    // — a circle absent from the union is one only the OTHER device holds; deleting it here
+    // would break copy-not-move. Local-wins on collision was already resolved in the merge, so
+    // an existing local circle's row (and its per-device opCursor) is written back unchanged.
+    for (const sc of mergedSharedCircles) {
+      database
+        .insert(schema.sharedCircles)
+        .values(sc)
+        .onConflictDoUpdate({ target: schema.sharedCircles.id, set: sc })
+        .run();
+    }
+    for (const m of mergedSharedCircleMembers) {
+      database
+        .insert(schema.sharedCircleMembers)
+        .values(m)
+        .onConflictDoUpdate({ target: schema.sharedCircleMembers.id, set: m })
+        .run();
     }
     // Repoint orphaned members onto Network. Only the circle key changes — the
     // lock and `circleUpdatedAt` stamp are deliberately left as-is.

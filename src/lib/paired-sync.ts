@@ -127,7 +127,12 @@ export function hasSnapshotDelta(local: DbSnapshot, merged: DbSnapshot): boolean
     tablesDiffer({ rows: local.settings, keyOf: (r) => r.key }, merged.settings) ||
     tablesDiffer({ rows: local.suppressed, keyOf: (r) => r.key }, merged.suppressed) ||
     tablesDiffer({ rows: local.contactPoints, keyOf: (r) => r.id }, merged.contactPoints) ||
-    tablesDiffer({ rows: local.relationships, keyOf: (r) => r.id }, merged.relationships)
+    tablesDiffer({ rows: local.relationships, keyOf: (r) => r.id }, merged.relationships) ||
+    // Registry adoption (same-user AUTO-JOIN) IS a real delta: without these, a sync whose ONLY change
+    // is the phone adopting a shared circle's registry + roster (key included) would read as an empty
+    // delta and no-op — the phone would never auto-join. Keyed by row id (both tables' primary key).
+    tablesDiffer({ rows: local.sharedCircles, keyOf: (r) => r.id }, merged.sharedCircles) ||
+    tablesDiffer({ rows: local.sharedCircleMembers, keyOf: (r) => r.id }, merged.sharedCircleMembers)
   );
 }
 

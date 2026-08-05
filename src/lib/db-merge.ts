@@ -39,6 +39,8 @@ import type {
   PersonTagRow,
   RelationshipRow,
   SettingRow,
+  SharedCircleMemberRow,
+  SharedCircleRow,
   SuppressedIdentityRow,
   TouchpointRow,
 } from '@/data/schema';
@@ -80,6 +82,28 @@ export type DbSnapshot = {
    * every current local snapshot.
    */
   personTags?: PersonTagRow[];
+  /**
+   * SHARED-circle REGISTRY rows (`shared_circles`) — the per-circle content KEY
+   * (`circleKey`), owner/member role, and op cursor. Carried so the user's OWN paired
+   * devices AUTO-JOIN a shared circle one of them created/joined: whichever device holds
+   * the circle hands the registry (key included) to the peer over the SAME trusted device-
+   * sync channel that already moves the whole DB. Same-user only — phone + desktop share
+   * one participant identity (in `settings`), so adopting the peer's row (key + role) is
+   * coherent. OPTIONAL so a peer predating this field parses cleanly to an absent list
+   * (the union then just keeps this device's own circles). Unioned by
+   * {@link mergeSharedCircles} (tombstone-aware, local-wins on collision). The pooled
+   * `shared_circle_contributions` are DELIBERATELY still NOT carried here — they ride the
+   * full-DB path + the relay op log the newly-joined device re-pulls.
+   */
+  sharedCircles?: SharedCircleRow[];
+  /**
+   * SHARED-circle MEMBER rows (`shared_circle_members`) — the roster the board resolves
+   * pooled contributions THROUGH (a contribution's `contributorId` → a member's public
+   * key). OPTIONAL for the SAME reason as {@link sharedCircles}; unioned by
+   * {@link mergeSharedCircleMembers}. Without these an auto-joined circle would have a key
+   * but no members, so pooled ops couldn't be verified/attributed.
+   */
+  sharedCircleMembers?: SharedCircleMemberRow[];
 };
 
 /** Which device a value/choice came from. */
@@ -1193,6 +1217,103 @@ export function resolveCircleRegistry(
 }
 
 /**
+ * Settings-key prefix for the id-keyed shared-circle DELETE / UN-SHARE tombstone
+ * (`shared_circle_deleted:<sharedCircleId>`, see `sharedCircleDeletedTombKey`).
+ * Inlined here (not imported from the data layer) to keep this pure module free of
+ * a cycle back through the repository — the same discipline `sync-devices.ts` and
+ * `shared-circles.ts` use for the `shared_circle_for*` prefixes. PRESENCE of the
+ * key (its value is the epoch-ms delete time) authoritatively blocks a circle from
+ * (re)materializing, so the auto-join union below drops any circle/member whose id
+ * carries a tombstone in the MERGED settings.
+ */
+const SHARED_CIRCLE_DELETED_PREFIX = 'shared_circle_deleted:';
+
+/** The set of shared-circle ids carrying a delete/un-share tombstone in the merged settings. */
+function deletedSharedCircleIds(mergedSettings: readonly SettingRow[]): Set<string> {
+  const ids = new Set<string>();
+  for (const s of mergedSettings) {
+    if (s.key.startsWith(SHARED_CIRCLE_DELETED_PREFIX)) {
+      ids.add(s.key.slice(SHARED_CIRCLE_DELETED_PREFIX.length));
+    }
+  }
+  return ids;
+}
+
+/**
+ * UNION the two devices' shared-circle REGISTRY rows (`shared_circles`) so a circle
+ * the user joined/created on ONE of their paired devices AUTO-JOINS the other — the
+ * registry row carries the per-circle content KEY (`circleKey`), the roster rides
+ * {@link mergeSharedCircleMembers}, and both travel the SAME trusted device-sync
+ * snapshot the whole DB already does. Same-user, device-to-device only: phone +
+ * desktop share one participant identity (persisted in `settings`), so adopting the
+ * peer's owner/member row — key and role included — is coherent.
+ *
+ * Rules:
+ *   - DROP any circle whose id carries a delete/un-share tombstone in the merged
+ *     settings (`deletedIds`) so a deleted circle can NEVER auto-resurrect — this is
+ *     what keeps auto-join and the `shared_circle_deleted:<id>` tombstone from
+ *     fighting (mirrors `createSharedCircle`'s tomb refusal + `listSharedCircles`'
+ *     filter).
+ *   - LOCAL-WINS on an id collision (both devices already hold the circle): keep THIS
+ *     device's row verbatim — same circle, same key, and its per-device relay
+ *     `opCursor` must not be regressed. Matches the local-wins registry preservation
+ *     the full-DB replace already uses.
+ *   - ADOPT a remote-only circle (the auto-join case), but RESET `opCursor` to 0 so the
+ *     freshly-joined device re-pulls the whole op log from the relay and materializes
+ *     every pooled contribution (exactly what `joinSharedCircle` does), rather than
+ *     trusting the peer's cursor and skipping ops it never saw.
+ *
+ * NOT symmetric by design, and it needn't be: `local` is always the device applying the
+ * union (`mergeDatabases(local, remote)`), each device runs its own merge, and `opCursor`
+ * is inherently per-device local state — so both devices still converge on the same SET of
+ * circles (union minus tombstones), each just keeping its own cursor. Registry rows are
+ * UPSERT-only downstream (never deleted by a peer that lacks the row), preserving copy-not-move.
+ */
+export function mergeSharedCircles(
+  local: SharedCircleRow[] | undefined,
+  remote: SharedCircleRow[] | undefined,
+  deletedIds: ReadonlySet<string>,
+): SharedCircleRow[] {
+  const byId = new Map<string, SharedCircleRow>();
+  for (const c of local ?? []) {
+    if (deletedIds.has(c.id)) continue;
+    byId.set(c.id, c);
+  }
+  for (const c of remote ?? []) {
+    if (deletedIds.has(c.id) || byId.has(c.id)) continue;
+    // Remote-only → newly adopted: re-pull the full op log by resetting the cursor.
+    byId.set(c.id, { ...c, opCursor: 0 });
+  }
+  return [...byId.values()];
+}
+
+/**
+ * UNION the two devices' shared-circle MEMBER rows (`shared_circle_members`) so an
+ * auto-joined circle (see {@link mergeSharedCircles}) also carries the roster the board
+ * resolves pooled contributions THROUGH (a contribution's `contributorId` is matched to a
+ * member's public key to verify + attribute its ops). Keyed by the row id
+ * (`<sharedCircleId>:<participantId>`); LOCAL-WINS on a collision (idempotent re-sync).
+ * Members of a TOMBSTONED circle are dropped so a deleted circle leaves no dangling roster.
+ * UPSERT-only downstream, so a member the peer lacks is never deleted (copy-not-move).
+ */
+export function mergeSharedCircleMembers(
+  local: SharedCircleMemberRow[] | undefined,
+  remote: SharedCircleMemberRow[] | undefined,
+  deletedIds: ReadonlySet<string>,
+): SharedCircleMemberRow[] {
+  const byId = new Map<string, SharedCircleMemberRow>();
+  for (const m of remote ?? []) {
+    if (deletedIds.has(m.sharedCircleId)) continue;
+    byId.set(m.id, m);
+  }
+  for (const m of local ?? []) {
+    if (deletedIds.has(m.sharedCircleId)) continue;
+    byId.set(m.id, m); // local wins on collision
+  }
+  return [...byId.values()];
+}
+
+/**
  * Compute the non-destructive UNION of `local` and `remote`.
  *
  * Pass `resolution` (from the conflict UI) on the SECOND call to apply the user's circle choices;
@@ -1311,15 +1432,30 @@ export function mergeDatabases(
     }
   }
 
+  // Resolve settings first so the shared-circle union can read the merged
+  // `shared_circle_deleted:<id>` tombstones — a delete/un-share on EITHER device must
+  // block that circle from auto-materializing on this one (auto-join vs. tombstone).
+  const mergedSettings = mergeSettings(local.settings, remote.settings, local.circles, remote.circles);
+  const deletedIds = deletedSharedCircleIds(mergedSettings);
+
   const merged: DbSnapshot = {
     people: mergedPeople,
     suppressed: mergedSuppressed,
     touchpoints: mergeTouchpoints(local.touchpoints, remote.touchpoints, idRemap),
     circles: resolveCircleRegistry(local.circles, remote.circles, circleUpdatedAtByKey),
-    settings: mergeSettings(local.settings, remote.settings, local.circles, remote.circles),
+    settings: mergedSettings,
     contactPoints: mergeContactPoints(local.contactPoints, remote.contactPoints, idRemap),
     relationships: mergeRelationships(local.relationships, remote.relationships, idRemap),
     personTags: mergePersonTags(local.personTags, remote.personTags, idRemap, mergedPeople),
+    // Same-user AUTO-JOIN: union the relay-only registry + roster (key included) so a
+    // shared circle held on one paired device lands on the other. Tombstone-aware +
+    // local-wins; contributions are NOT carried (relay op-log re-pull rematerializes them).
+    sharedCircles: mergeSharedCircles(local.sharedCircles, remote.sharedCircles, deletedIds),
+    sharedCircleMembers: mergeSharedCircleMembers(
+      local.sharedCircleMembers,
+      remote.sharedCircleMembers,
+      deletedIds,
+    ),
   };
 
   return {
