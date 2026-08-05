@@ -167,6 +167,108 @@ describe('recordCalendarMeetings — multi-account ingestion into Where', () => 
   });
 });
 
+describe('recordCalendarMeetings — attendees who are already someone in the graph', () => {
+  /**
+   * Insert a person the way another importer would have — a NON-`cal_` id, which
+   * is the whole point: `cal_<email>` is the only id an `onConflictDoNothing`
+   * insert can recognise.
+   */
+  function seedPerson(o: { id: string; name: string; email: string; hidden?: 0 | 1 }): void {
+    client.execSync(
+      `INSERT INTO people (id, name, initials, circle, cadence, channel_label, email,
+         last_contact_at, source, created_at, hidden)
+       VALUES ('${o.id}', '${o.name}', 'XX', 'network', 'yearly', '', '${o.email}',
+         0, 'contacts', 1, ${o.hidden ?? 0})`,
+    );
+  }
+
+  const countPeople = (): number =>
+    client.getAllSync<{ n: number }>('SELECT COUNT(*) AS n FROM people')[0].n;
+
+  const personIdOf = (email: string): string | undefined =>
+    client.getAllSync<{ person_id: string }>(
+      `SELECT person_id FROM touchpoints WHERE id LIKE 'cal_${email}_%'`,
+    )[0]?.person_id;
+
+  it('should NOT create a duplicate person when the attendee is an existing HIDDEN person', async () => {
+    seedPerson({ id: 'contact_ABC', name: 'Ryan Holmes', email: 'ryanh@loi.vc', hidden: 1 });
+
+    await recordCalendarMeetings([
+      { email: 'ryanh@loi.vc', name: 'ryanh', occurredAt: 1_000, location: 'Cafe A' },
+    ]);
+
+    const people = countPeople();
+    const owner = personIdOf('ryanh@loi.vc');
+
+    expect(people).toBe(1);
+    expect(owner).toBe('contact_ABC');
+  });
+
+  it('should NOT un-hide the existing person it attached the meeting to', async () => {
+    seedPerson({ id: 'contact_ABC', name: 'Ryan Holmes', email: 'ryanh@loi.vc', hidden: 1 });
+
+    await recordCalendarMeetings([
+      { email: 'ryanh@loi.vc', name: 'Ryan Holmes', occurredAt: 1_000 },
+    ]);
+
+    const [row] = client.getAllSync<{ hidden: number; name: string }>(
+      "SELECT hidden, name FROM people WHERE id = 'contact_ABC'",
+    );
+
+    expect(row.hidden).toBe(1);
+    expect(row.name).toBe('Ryan Holmes');
+  });
+
+  it('should still create a person for a genuinely NEW attendee (control)', async () => {
+    seedPerson({ id: 'contact_ABC', name: 'Ryan Holmes', email: 'ryanh@loi.vc', hidden: 1 });
+
+    await recordCalendarMeetings([
+      { email: 'brand.new@x.com', name: 'Brand New', occurredAt: 2_000 },
+    ]);
+
+    const [row] = client.getAllSync<{ id: string; hidden: number }>(
+      "SELECT id, hidden FROM people WHERE email = 'brand.new@x.com'",
+    );
+    const owner = personIdOf('brand.new@x.com');
+
+    expect(row.id).toBe('cal_brand.new@x.com');
+    expect(row.hidden).toBe(0);
+    expect(owner).toBe('cal_brand.new@x.com');
+  });
+
+  it('should keep the people count stable across repeated passes (the sync-churn regression)', async () => {
+    // The live bug: every calendar pass re-minted `cal_<email>` for an attendee
+    // the device-sync merge had just collapsed into an existing row, so the
+    // people count moved on EVERY sync and no pass was ever "unchanged".
+    seedPerson({ id: 'imp_paola@vueltasur.com', name: 'paola', email: 'paola@vueltasur.com', hidden: 1 });
+    const meetings = [{ email: 'paola@vueltasur.com', name: 'paola', occurredAt: 3_000 }];
+
+    await recordCalendarMeetings(meetings);
+    const afterFirst = countPeople();
+    await recordCalendarMeetings(meetings);
+    const afterSecond = countPeople();
+
+    expect(afterFirst).toBe(1);
+    expect(afterSecond).toBe(1);
+  });
+
+  it('should match an existing person by a SECONDARY email held in contact_points', async () => {
+    seedPerson({ id: 'contact_XYZ', name: 'Work Self', email: 'primary@x.com' });
+    client.execSync(
+      `INSERT INTO contact_points (id, person_id, kind, value, normalized_key, is_primary, created_at)
+       VALUES ('cp1', 'contact_XYZ', 'email', 'alt@x.com', 'alt@x.com', 0, 1)`,
+    );
+
+    await recordCalendarMeetings([{ email: 'alt@x.com', name: 'Alt', occurredAt: 4_000 }]);
+
+    const people = countPeople();
+    const owner = personIdOf('alt@x.com');
+
+    expect(people).toBe(1);
+    expect(owner).toBe('contact_XYZ');
+  });
+});
+
 describe('listCalendarMeetups — attendee avatar photos', () => {
   it("should forward a resolved photoUri for an attendee who has a stored photo", async () => {
     await recordCalendarMeetings([

@@ -5125,10 +5125,63 @@ export type CalendarMeeting = {
 };
 
 /**
+ * The person who ALREADY owns each of `emails`, across EVERY person — HIDDEN
+ * INCLUDED — keyed by the normalized email.
+ *
+ * A calendar attendee is minted under a synthetic `cal_<email>` id, so an
+ * `onConflictDoNothing` insert only ever recognises a row this importer created
+ * itself. Someone the user already has under any other id scheme (`contact_…`,
+ * `imp_…`, `manual_…`) is invisible to it and gets a duplicate row. Hidden rows
+ * must be matched too: a soft-deleted person is still that person, and skipping
+ * them re-mints a duplicate that the device-sync merge (which groups on
+ * `email:`) collapses again on the next pass — an endless people-count churn
+ * that keeps every sync "changed".
+ *
+ * Matching is EMAIL-ONLY (the only identity a calendar attendee carries) in the
+ * same `email:<normalized>` keyspace as `identityKeys` / `contactPointKey`, so a
+ * friend's SECOND address in `contact_points` resolves too. This is a lookup
+ * ONLY — nothing here writes, so a hidden person stays hidden. The importer's
+ * own `cal_<email>` row wins when it exists (steady state is unchanged);
+ * otherwise the lowest id wins so the choice is stable across passes.
+ */
+function calendarAttendeeOwners(emails: Iterable<string>): Map<string, string> {
+  const wanted = new Set(emails);
+  const owners = new Map<string, string>();
+  if (!db || wanted.size === 0) return owners;
+
+  const claim = (email: string, personId: string) => {
+    if (!wanted.has(email)) return;
+    const current = owners.get(email);
+    if (current === `cal_${email}`) return;
+    if (current == null || personId === `cal_${email}` || personId < current) {
+      owners.set(email, personId);
+    }
+  };
+
+  const rows = db
+    .select({ id: schema.people.id, email: schema.people.email })
+    .from(schema.people)
+    .all();
+  for (const r of rows) {
+    const email = normalizeEmail(r.email);
+    if (email) claim(email, r.id);
+  }
+  for (const [personId, keys] of loadContactPointKeys()) {
+    for (const email of wanted) {
+      if (keys.has(`email:${email}`)) claim(email, personId);
+    }
+  }
+  return owners;
+}
+
+/**
  * Record calendar meet-ups idempotently. Each (email, occurredAt) becomes one
  * touchpoint with a deterministic id, so re-scanning overlapping windows never
- * double-counts. Creates the backing person on first sight. Returns the emails
- * that gained a new meeting so the caller can recompute just those people.
+ * double-counts. Creates the backing person on first sight — unless that
+ * identity is ALREADY somebody in the graph (see {@link calendarAttendeeOwners}),
+ * in which case the meetings attach to them and no `cal_<email>` row is minted.
+ * Returns the emails that gained a new meeting so the caller can recompute just
+ * those people.
  *
  * Aggregate stats (reps, circle, last-contact) are NOT set here — they're
  * derived from the touchpoint ground truth by `recomputeCalendarPeople`.
@@ -5158,8 +5211,26 @@ export async function recordCalendarMeetings(
     if (!cur || (!cur.includes(' ') && cleaned.includes(' '))) bestName.set(email, cleaned);
   }
 
+  // Who each attendee ALREADY is, hidden people included — read once for the
+  // whole batch so the create-vs-attach decision is made against every person,
+  // not just the `cal_<email>` rows this importer happens to own.
+  const owners = calendarAttendeeOwners(bestName.keys());
+  /** email → the person row this batch's meetings hang off. */
+  const personIdFor = new Map<string, string>();
+
   for (const [email, name] of bestName) {
     const id = `cal_${email}`;
+    const existingId = owners.get(email);
+    if (existingId != null && existingId !== id) {
+      // Already in the graph under another id scheme. Attach their meetings to
+      // that row and mint nothing: the duplicate `cal_<email>` we used to create
+      // here is exactly what the device-sync merge kept collapsing every pass.
+      // Nothing about them is written — an intentionally hidden person stays
+      // hidden, and their name/fields stay as the user left them.
+      personIdFor.set(email, existingId);
+      continue;
+    }
+    personIdFor.set(email, id);
     const inserted = database
       .insert(schema.people)
       .values({
@@ -5209,7 +5280,7 @@ export async function recordCalendarMeetings(
       .insert(schema.touchpoints)
       .values({
         id,
-        personId: `cal_${email}`,
+        personId: personIdFor.get(email) ?? `cal_${email}`,
         kind: 'Met up',
         detail: 'met up',
         occurredAt: m.occurredAt,
@@ -5277,9 +5348,14 @@ export async function recordCalendarMeetings(
 export async function recomputeCalendarPeople(emails: string[]): Promise<void> {
   if (!db || emails.length === 0) return;
   const database = db;
+  // Resolve the same way `recordCalendarMeetings` did, so an attendee whose
+  // meetings attached to a pre-existing row is aggregated on THAT row instead of
+  // a `cal_<email>` id that was never minted. The `source = 'calendar'` guard
+  // below still keeps calendar data from overwriting a Contacts/manual person.
+  const owners = calendarAttendeeOwners(emails);
 
   for (const email of emails) {
-    const id = `cal_${email}`;
+    const id = owners.get(email) ?? `cal_${email}`;
     const agg = database
       .select({ total: count(), last: max(schema.touchpoints.occurredAt) })
       .from(schema.touchpoints)
