@@ -655,6 +655,50 @@ describe('mergeDatabases — restore vs deletion across devices', () => {
     expect(resurrected).toEqual([]);
   });
 
+  /**
+   * THE non-convergence regression. The reported symptom: one device deleted a
+   * person (dropping the row AND writing a suppression tombstone) while the peer
+   * still holds that person as a live, VISIBLE row, so every sync churned
+   * `people N→N-x · circleSig changed` and never settled. A UNION that revived
+   * the peer's visible row would oscillate forever. This proves the tombstone
+   * wins AND — critically — that the result is STABLE when re-merged against the
+   * side that STILL has the person visible (what actually happens next sync): the
+   * person stays a single HIDDEN row, the count does not grow, and nobody flips
+   * back to visible. That stability is exactly "both sides converge and stop
+   * re-pushing", i.e. the digest fast-path is no longer defeated.
+   */
+  it('should CONVERGE (not oscillate) when one side deleted a person the other still holds visible', () => {
+    // Device A (e.g. desktop) deleted the person: the row is physically GONE and a
+    // suppression tombstone records the intent. Device B (e.g. phone) still has the
+    // same identity as a live, visible row (no tombstone).
+    const deleter = snapshot({ suppressed: [suppressed({ key: 'email:churn@x.com' })] });
+    const keeper = snapshot({
+      people: [person({ id: 'churn', name: 'Churn Person', email: 'churn@x.com', hidden: 0 })],
+    });
+
+    // First sync: the tombstone must win — the person survives as a single HIDDEN row.
+    const first = mergeDatabases(deleter, keeper).merged;
+    const afterFirst = first.people.filter((p) => p.email === 'churn@x.com');
+
+    expect(afterFirst).toHaveLength(1);
+    expect(afterFirst[0].hidden).toBe(1);
+    expect(first.people.filter((p) => p.hidden === 0)).toEqual([]);
+
+    // Next sync: re-merge the converged output against the side that STILL holds the
+    // person VISIBLE with NO tombstone of its own. A revival here is the oscillation
+    // bug. The person must remain one hidden row — no revival, no count growth.
+    const second = mergeDatabases(
+      snapshot({ people: first.people, suppressed: first.suppressed }),
+      keeper,
+    ).merged;
+    const afterSecond = second.people.filter((p) => p.email === 'churn@x.com');
+
+    expect(afterSecond).toHaveLength(1);
+    expect(afterSecond[0].hidden).toBe(1);
+    expect(second.people).toHaveLength(first.people.length);
+    expect(second.people.filter((p) => p.hidden === 0)).toEqual([]);
+  });
+
   it('should keep a restored person visible against a peer that still has them hidden', () => {
     const local = snapshot({
       people: [person({ id: 'a', email: 'a@x.com', hidden: 0, hiddenAt: null, restoredAt: NOW })],
