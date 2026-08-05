@@ -671,6 +671,59 @@ describe('db-handoff — digest probe (skip the transfer on an unchanged sync)',
 
     expect(synced).toMatchObject({ unchanged: true, skippedTransfer: false });
   });
+
+  it('should yield the JS thread between the heavy compute phases on a CHANGED full-fetch pass', async () => {
+    // The responsiveness fix: after the awaited fetch, the digest hash → parse → local read → merge run
+    // as one synchronous block. A caller (the background call-home) injects a yield so RN can paint /
+    // service a tap between each phase; a changed pass reaches all four, so the yield fires four times.
+    fetchMock.mockResolvedValueOnce(okSnapshot());
+    const yieldThread = jest.fn().mockResolvedValue(undefined);
+
+    const synced = await computeDeviceSyncCached(
+      { host: '192.168.1.9', port: 5051, token: 'tok' },
+      { yield: yieldThread },
+    );
+
+    expect(synced.unchanged).toBe(false);
+    // A pure scheduling change: the merge still ran and produced the same union it does without a yield.
+    expect(synced).toMatchObject({ unchanged: false, digest: emptySnapshotDigest });
+    expect(yieldThread).toHaveBeenCalledTimes(4);
+  });
+
+  it('should yield only ONCE when the fetched body matches the known digest (parse/read/merge skipped)', async () => {
+    // The body was pulled and hashed, but it digests to what we already merged — so we return right after
+    // the hash, before parsing/reading/merging. Exactly one yield (before the hash) precedes that return.
+    // A null probe forces the FETCH+digest-match path (not the cheaper probe short-circuit).
+    const probe = jest.fn().mockResolvedValue(null);
+    fetchMock.mockResolvedValueOnce(okSnapshot());
+    const yieldThread = jest.fn().mockResolvedValue(undefined);
+
+    const synced = await computeDeviceSyncCached(
+      { host: '192.168.1.9', port: 5051, token: 'tok' },
+      { knownDigest: emptySnapshotDigest, probe, yield: yieldThread },
+    );
+
+    expect(synced).toMatchObject({ unchanged: true, skippedTransfer: false });
+    expect(yieldThread).toHaveBeenCalledTimes(1);
+  });
+
+  it('should NOT yield at all on the probe short-circuit (there is no heavy work to interleave)', async () => {
+    // The probe settles the pass before the fetch section is even reached, so the yield seam is never
+    // touched — the whole point is that this path does none of the work the yields exist to break up.
+    const probe = jest.fn().mockResolvedValue({
+      digest: emptySnapshotDigest,
+      resolved: { host: '192.168.1.9', port: 5051, token: 'tok' },
+    });
+    const yieldThread = jest.fn().mockResolvedValue(undefined);
+
+    const synced = await computeDeviceSyncCached(
+      { host: '192.168.1.9', port: 5051, token: 'tok' },
+      { knownDigest: emptySnapshotDigest, probe, yield: yieldThread },
+    );
+
+    expect(synced).toMatchObject({ unchanged: true, skippedTransfer: true });
+    expect(yieldThread).not.toHaveBeenCalled();
+  });
 });
 
 describe('db-handoff — relay-only registry preservation across a full-DB replace', () => {

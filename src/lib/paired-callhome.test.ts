@@ -228,7 +228,7 @@ describe('runPairedCallHome — unchanged-payload short-circuit', () => {
 
     expect(first).toEqual({ status: 'decided', decision: 'noop' });
     expect(second).toEqual({ status: 'unchanged' });
-    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: 'digest-A' });
+    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: 'digest-A', yield: expect.any(Function) });
   });
 
   it('should NOT short-circuit when the payload changed, even after a settled pass', async () => {
@@ -252,7 +252,7 @@ describe('runPairedCallHome — unchanged-payload short-circuit', () => {
     const outcome = await runPairedCallHome(makeDeps({ computeSync, getUserDataVersion: version }));
 
     expect(outcome).toEqual({ status: 'decided', decision: 'noop' });
-    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: undefined });
+    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: undefined, yield: expect.any(Function) });
   });
 
   it('should forget the memo when the Mac becomes unreachable', async () => {
@@ -359,7 +359,7 @@ describe('runPairedCallHome — unchanged-payload short-circuit', () => {
     const outcome = await runPairedCallHome(deps);
 
     expect(outcome).toEqual({ status: 'decided', decision: 'auto-apply' });
-    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: undefined });
+    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: undefined, yield: expect.any(Function) });
     expect(deps.pushDb).toHaveBeenCalled();
     expect(transfers.count).toBe(2);
   });
@@ -414,7 +414,7 @@ describe('runPairedCallHome — unchanged-payload short-circuit', () => {
 
     expect(persisted).toBe('digest-A');
     // The probe GET is issued on the very first post-relaunch pass, using the persisted digest…
-    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: 'digest-A' });
+    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: 'digest-A', yield: expect.any(Function) });
     // …and it settles the pass without a second full transfer.
     expect(afterRelaunch).toEqual({ status: 'unchanged' });
     expect(transfers.count).toBe(1);
@@ -431,7 +431,7 @@ describe('runPairedCallHome — unchanged-payload short-circuit', () => {
     mockStore.userDataVersion = 1; // a local edit landed before the first sync this session
     const afterRelaunch = await runPairedCallHome(makeDeps({ computeSync }));
 
-    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: undefined });
+    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: undefined, yield: expect.any(Function) });
     expect(afterRelaunch).not.toEqual({ status: 'unchanged' });
     expect(transfers.count).toBe(2);
   });
@@ -472,8 +472,9 @@ describe('runPairedCallHome', () => {
         token: 'lan-token',
         hosts: [],
       },
-      // Second argument carries the unchanged-payload short-circuit hint; cold, so nothing to offer.
-      { knownDigest: undefined },
+      // Second argument carries the unchanged-payload short-circuit hint (cold, so nothing to offer) plus
+      // the yield seam the background pass injects so the heavy compute phases don't block as one block.
+      { knownDigest: undefined, yield: expect.any(Function) },
     );
   });
 

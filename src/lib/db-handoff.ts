@@ -483,6 +483,19 @@ export async function computeDeviceSyncCached(
     probe?: SnapshotDigestProbe;
     /** Per-host timeout for the probe (defaults to {@link DIGEST_PROBE_TIMEOUT_MS}). */
     probeTimeoutMs?: number;
+    /**
+     * Release the JS thread between the heavy SYNCHRONOUS phases of a CHANGED sync (digest, parse,
+     * local read, merge). Without it those four steps run as ONE uninterrupted block after the
+     * awaited fetch — on a production DB that's the ~0.5–1s stretch during which React Native can't
+     * paint a frame or service a queued tap, which is what makes the app "feel blocked while syncing".
+     * A `setTimeout(0)` yield between them lets RN dispatch a pending touch and paint the "Syncing…"
+     * chip BETWEEN phases. PURELY a scheduling change — no data moves and no merge/apply semantics
+     * change (each phase still runs to completion, in the same order, on the same inputs). Injected
+     * only by the background call-home (`paired-callhome.ts`); the manual/QR and desktop-as-puller
+     * paths pass none and stay fully synchronous, so every existing caller and test is unaffected.
+     * Skipped entirely on the digest-probe short-circuit, which does none of this work.
+     */
+    yield?: () => Promise<void>;
   } = {},
 ): Promise<CachedDeviceSync> {
   // DESKTOP-AS-PULLER: same injected-JSON path computeDeviceSync honours (see its comment).
@@ -522,13 +535,21 @@ export async function computeDeviceSyncCached(
         },
       });
 
+  // Yield BEFORE each heavy synchronous phase (see `opts.yield`) so the JS thread can paint / service
+  // a queued tap between them instead of hashing → parsing → reading → merging as one long block.
+  const yieldThread = opts.yield;
+
+  if (yieldThread) await yieldThread();
   const digest = snapshotDigest(text);
   if (opts.knownDigest !== undefined && opts.knownDigest === digest) {
     return { unchanged: true, digest, resolved, skippedTransfer: false };
   }
 
+  if (yieldThread) await yieldThread();
   const remote = parsePulledSnapshot(text);
+  if (yieldThread) await yieldThread();
   const local = readLocalSnapshot();
+  if (yieldThread) await yieldThread();
   return { unchanged: false, digest, resolved, result: mergeDatabases(local, remote), remote, local };
 }
 

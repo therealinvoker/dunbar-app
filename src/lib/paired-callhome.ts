@@ -423,7 +423,11 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
           // No QR candidate list on a stored pairing — the primary host + mDNS fallback cover it.
           hosts: [],
         },
-        { knownDigest },
+        // Yield the JS thread between the heavy synchronous compute phases (digest/parse/read/merge)
+        // so a changed sync paints frames + services taps between them rather than blocking as one
+        // long block — the remaining "feels blocked while syncing" work after the apply was already
+        // made a single prepared-statement transaction (see snapshot-upsert.ts).
+        { knownDigest, yield: yieldThread },
       );
     } catch {
       // Truly unreachable AFTER the built-in mDNS fallback. Leave `last_synced_at` stale so Settings'
