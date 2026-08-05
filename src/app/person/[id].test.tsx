@@ -1580,16 +1580,18 @@ describe('PersonDetail tags', () => {
 
     const tree = render();
 
-    // Ordered depth-first text: the family add row must precede the Tags label,
-    // proving Tags was relocated into the card right after "+ Add a family member".
+    // Ordered depth-first text: the family add row must precede the Tags add link,
+    // proving the Tags section sits in the card right after "+ Add a family member".
+    // (The standalone "Tags" label was removed, so anchor the ordering on the
+    // "＋ Tags" add link, which still marks the start of the Tags section.)
     const strings = tree.root
       .findAll((n) => n.children.some((child) => typeof child === 'string'))
       .flatMap((n) => n.children.filter((child): child is string => typeof child === 'string'));
     const familyIdx = strings.findIndex((s) => s.includes('Family member'));
-    const tagsLabelIdx = strings.findIndex((s) => s === 'Tags');
+    const tagsLinkIdx = strings.findIndex((s) => s === '＋ Tags');
 
     expect(familyIdx).toBeGreaterThanOrEqual(0);
-    expect(tagsLabelIdx).toBeGreaterThan(familyIdx);
+    expect(tagsLinkIdx).toBeGreaterThan(familyIdx);
   });
 
   it('should add a tag from the input via the Add button (manual, no source)', () => {

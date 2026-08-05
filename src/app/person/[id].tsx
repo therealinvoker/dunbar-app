@@ -1151,7 +1151,6 @@ export default function PersonDetail() {
             plus the LinkedIn desktop import. Rendered as COMPACT removable chips + an
             inline add — the help/description text is intentionally omitted. */}
         <View style={[styles.tagsSection, styles.contactDivider]}>
-          <Muted style={styles.contactLabel}>Tags</Muted>
           {tags.length > 0 ? (
             <View style={styles.tagChipsCompact}>
               {tags.map((t) => {
@@ -1793,8 +1792,8 @@ const makeStyles = (c: Palette) =>
     color: c.accent,
   },
   // Tags now live inside the contact card (after the family rows): a compact
-  // section with a small "Tags" label above a wrapping row of compact chips + an
-  // inline add. Padding matches the contact rows so it lines up with the card.
+  // section with a wrapping row of compact chips + an inline add. Padding matches
+  // the contact rows so it lines up with the card.
   tagsSection: {
     paddingHorizontal: 15,
     paddingVertical: 13,
