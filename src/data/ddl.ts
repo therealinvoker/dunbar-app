@@ -214,13 +214,14 @@ CREATE TABLE IF NOT EXISTS import_events (
 CREATE INDEX IF NOT EXISTS import_events_created_idx ON import_events (created_at);
 
 CREATE TABLE IF NOT EXISTS paired_desktop (
-  id              TEXT PRIMARY KEY NOT NULL,
-  last_known_host TEXT,
-  last_known_port INTEGER,
-  token           TEXT NOT NULL,
-  peer_label      TEXT NOT NULL DEFAULT 'your Mac',
-  paired_at       INTEGER NOT NULL,
-  last_synced_at  INTEGER
+  id                TEXT PRIMARY KEY NOT NULL,
+  last_known_host   TEXT,
+  last_known_port   INTEGER,
+  token             TEXT NOT NULL,
+  peer_label        TEXT NOT NULL DEFAULT 'your Mac',
+  paired_at         INTEGER NOT NULL,
+  last_synced_at    INTEGER,
+  last_merged_digest TEXT
 );
 
 CREATE TABLE IF NOT EXISTS shared_circles (

@@ -199,6 +199,12 @@ export function createSchema(): void {
   ensureColumn('import_events', 'touchpoints_added', 'INTEGER');
   ensureColumn('import_events', 'circles_added', 'INTEGER');
   ensureColumn('import_events', 'peer_label', 'TEXT');
+  // Digest of the last snapshot the paired call-home fully merged, persisted on the (non-synced)
+  // paired-desktop record so a COLD JS start (app launch / OTA reload / iOS having killed the app) can
+  // offer it to the `/sync-digest.json` probe and SKIP the ~17MB pull on the very first foreground when
+  // the Mac hasn't moved — the in-memory memo alone dies on every relaunch. Nullable, net-new, and
+  // never part of `readLocalSnapshot`, so it survives relaunch without ever crossing a sync.
+  ensureColumn('paired_desktop', 'last_merged_digest', 'TEXT');
   // Circle-registry last-write-wins stamps (nullable, net-new). `updated_at` is
   // stamped on every circle EDIT (rename/reorder/cadence/color/soft-limit/add)
   // and `deleted_at` is the soft-delete tombstone `deleteCircle` sets instead of

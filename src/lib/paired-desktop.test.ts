@@ -25,6 +25,7 @@ import {
   readPairedDesktop,
   updatePairedDesktopConnection,
   writePairedDesktop,
+  writePairedDesktopMergedDigest,
 } from './paired-desktop';
 import { readLocalSnapshot, readLocalSnapshotJson } from './sync-devices';
 
@@ -86,8 +87,28 @@ describe('paired-desktop read/write/clear helpers', () => {
       peerLabel: 'your Mac',
       pairedAt: 1000,
       lastSyncedAt: 1000, // a fresh pairing IS a successful connect
+      lastMergedDigest: null, // no converged sync yet
     });
     expect(isPaired()).toBe(true);
+  });
+
+  it('should persist and read back the last merged digest for cold-start probing', async () => {
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+
+    writePairedDesktopMergedDigest('cafe-babe-42');
+
+    const record = readPairedDesktop();
+
+    expect(record?.lastMergedDigest).toBe('cafe-babe-42');
+    // The connect bookkeeping is untouched by a digest write.
+    expect(record?.lastKnownHost).toBe('h');
+    expect(record?.token).toBe('tok');
+  });
+
+  it('should NOT resurrect a forgotten pairing when persisting a merged digest', async () => {
+    writePairedDesktopMergedDigest('orphan-digest');
+
+    expect(readPairedDesktop()).toBeNull();
   });
 
   it('should default the peer label when none is supplied', () => {
@@ -145,8 +166,9 @@ describe('paired-desktop read/write/clear helpers', () => {
 
 describe('paired_desktop is EXCLUDED from the sync snapshot', () => {
   it('should never carry the paired-desktop record (token/host) into the snapshot payload', () => {
-    // A paired record AND a real person coexist in the live DB…
+    // A paired record (with a persisted merged digest) AND a real person coexist in the live DB…
     writePairedDesktop({ host: '192.168.1.42', port: 6060, token: 'super-secret-lan-token', pairedAt: 1 });
+    writePairedDesktopMergedDigest('super-secret-digest');
     (mockDb.client as SqlJsClient).runSync(
       `INSERT INTO people (id, name, initials, circle, cadence, last_contact_at, created_at)
        VALUES ('p1', 'Ada', 'A', 'inner', 'Weekly', 1000, 900)`,
@@ -160,6 +182,7 @@ describe('paired_desktop is EXCLUDED from the sync snapshot', () => {
     expect(Object.keys(snapshot)).not.toContain('pairedDesktop');
     expect(Object.keys(snapshot)).not.toContain('paired_desktop');
     expect(json).not.toContain('super-secret-lan-token');
+    expect(json).not.toContain('super-secret-digest');
     expect(json).not.toContain('paired_desktop');
     expect(json).not.toContain('192.168.1.42');
   });

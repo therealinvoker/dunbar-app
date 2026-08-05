@@ -537,6 +537,12 @@ export const pairedDesktop = sqliteTable('paired_desktop', {
   pairedAt: integer('paired_at').notNull(),
   /** epoch ms of the most recent successful call-home connect; null until the first */
   lastSyncedAt: integer('last_synced_at'),
+  /**
+   * Digest of the last snapshot the paired call-home fully merged. Persisted here (on the non-synced
+   * pairing record) so a COLD JS start can offer it to the `/sync-digest.json` probe and skip the full
+   * ~17MB pull when the Mac is unchanged; null until the first converged sync. Never synced.
+   */
+  lastMergedDigest: text('last_merged_digest'),
 });
 
 /**

@@ -5,6 +5,27 @@ import { expoDb } from '@/data/db';
 let version = 0;
 const listeners = new Set<() => void>();
 
+/**
+ * Per-device BOOKKEEPING tables: rows written purely as local sync/import housekeeping, never carried
+ * in the synced snapshot (`paired_desktop` — see `paired-desktop.ts`; `import_events` — the sync/import
+ * history). A write here says NOTHING about whether the user changed data a device sync must carry, so
+ * it must not advance {@link userDataVersion}. This is load-bearing for the paired call-home digest
+ * short-circuit: `updatePairedDesktopConnection` stamps `last_synced_at` on EVERY pass (and the native
+ * change listener fires on that same row), so if those writes moved the user-data signal the phone
+ * would re-pull the whole ~17MB snapshot every idle sync instead of skipping it (see `paired-callhome.ts`).
+ */
+const BOOKKEEPING_TABLES = new Set(['paired_desktop', 'import_events']);
+
+/**
+ * Monotonic count of USER-DATA row changes seen by the native change listener, EXCLUDING
+ * {@link BOOKKEEPING_TABLES}. Distinct from {@link version} (which drives UI re-renders and is also
+ * bumped by explicit `bumpVersion()` bookkeeping calls): this is the "did the user actually change
+ * something a sync must carry?" signal the paired call-home pairs with a payload digest to decide
+ * whether an unchanged remote can be skipped. Only advanced by real row writes to non-bookkeeping
+ * tables, so a paired-desktop bookkeeping write can never dirty it.
+ */
+let userDataVersion = 0;
+
 // Notification batching. The DB is opened with `enableChangeListener: true`, so a
 // bulk write (e.g. a merge repointing k touchpoints) fires the native change
 // listener once PER ROW — each a separate `emit()` — on top of any explicit
@@ -56,8 +77,13 @@ function emitSoon(): void {
 }
 
 if (expoDb) {
-  // Debounced: a bulk or rapid sequence of row writes coalesces into one bump.
-  addDatabaseChangeListener(() => emitSoon());
+  // Debounced UI bump on ANY write (Settings' "last synced" row needs to refresh on a bookkeeping
+  // write too), but the USER-DATA counter advances only for non-bookkeeping tables so a `paired_desktop`
+  // write can never dirty the paired call-home's change-detection signal.
+  addDatabaseChangeListener((event) => {
+    if (!BOOKKEEPING_TABLES.has(event.tableName)) userDataVersion += 1;
+    emitSoon();
+  });
 }
 
 export function subscribe(cb: () => void): () => void {
@@ -69,6 +95,16 @@ export function subscribe(cb: () => void): () => void {
 
 export function getVersion(): number {
   return version;
+}
+
+/**
+ * The USER-DATA change signal (see {@link userDataVersion}): advances only on real writes to
+ * non-bookkeeping tables. The paired call-home reads this — NOT {@link getVersion} — to tell whether
+ * anything a sync must carry changed since the last merge, so its per-pass `last_synced_at` bookkeeping
+ * write can't fool it into re-pulling an unchanged snapshot.
+ */
+export function getUserDataVersion(): number {
+  return userDataVersion;
 }
 
 /** Manual invalidation for environments without a change listener (e.g. web). */

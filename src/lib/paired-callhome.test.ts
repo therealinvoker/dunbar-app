@@ -31,7 +31,26 @@ jest.mock('@/data/db', () => ({
   },
   hasDatabase: true,
 }));
-jest.mock('@/data/store', () => ({ bumpVersion: jest.fn(), getVersion: jest.fn(() => 0) }));
+// Model the store's TWO counters faithfully so the digest short-circuit's dependence on the right one
+// can't regress silently: `bumpVersion()` (which `updatePairedDesktopConnection` / the persist-digest
+// write call) advances the UI `version` ONLY, exactly like the real bookkeeping path; the USER-DATA
+// counter is separate and moves only when a test simulates a real local edit. Keying the short-circuit
+// off `version` (the old bug) would let the per-pass bookkeeping write re-dirty it and stop skipping.
+// The state lives INSIDE the factory (exposed as `__state`) so `paired-callhome`'s import-time launch
+// baseline read runs before any outer `const` is initialised; the suite grabs the same object below.
+jest.mock('@/data/store', () => {
+  const state = { version: 0, userDataVersion: 0 };
+  return {
+    __state: state,
+    bumpVersion: jest.fn(() => {
+      state.version += 1;
+    }),
+    getVersion: jest.fn(() => state.version),
+    getUserDataVersion: jest.fn(() => state.userDataVersion),
+  };
+});
+const mockStore = (jest.requireMock('@/data/store') as { __state: { version: number; userDataVersion: number } })
+  .__state;
 // Mock the shared toast store so the DEFAULT honest-status notifier can be asserted without a real
 // subscriber. Only the default-path tests (which don't inject `onUnreachable`) exercise this.
 jest.mock('@/hooks/use-success-toast', () => ({ showInfoPill: jest.fn() }));
@@ -64,6 +83,8 @@ beforeEach(() => {
   client.execSync(DDL);
   mockDb.client = client;
   mockDb.drizzle = drizzle(client as never, { schema });
+  mockStore.version = 0;
+  mockStore.userDataVersion = 0;
 });
 
 const emptySnapshot = (): DbSnapshot => ({
@@ -226,9 +247,9 @@ describe('runPairedCallHome — unchanged-payload short-circuit', () => {
     const computeSync = servingDigest('digest-A');
     const version = jest.fn<number, []>().mockReturnValue(7);
 
-    await runPairedCallHome(makeDeps({ computeSync, getStoreVersion: version }));
-    version.mockReturnValue(8); // a local write bumped the store
-    const outcome = await runPairedCallHome(makeDeps({ computeSync, getStoreVersion: version }));
+    await runPairedCallHome(makeDeps({ computeSync, getUserDataVersion: version }));
+    version.mockReturnValue(8); // a local write advanced the user-data counter
+    const outcome = await runPairedCallHome(makeDeps({ computeSync, getUserDataVersion: version }));
 
     expect(outcome).toEqual({ status: 'decided', decision: 'noop' });
     expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: undefined });
@@ -324,17 +345,17 @@ describe('runPairedCallHome — unchanged-payload short-circuit', () => {
   });
 
   it('should still PUSH local changes when the remote has not moved — skipping a download never skips an upload', async () => {
-    // The load-bearing safety property. A local write bumps the store version, which withholds
+    // The load-bearing safety property. A local write advances the user-data counter, which withholds
     // `knownDigest`, which means the probe is never even reachable on that pass — so the full pull, merge
     // and push all still happen and this device's changes reach the Mac.
     const { computeSync, transfers } = servingDigestWithProbe('digest-A', {
       merged: { ...emptySnapshot(), people: [person('p1')] },
     });
     const version = jest.fn<number, []>().mockReturnValue(7);
-    await runPairedCallHome(makeDeps({ computeSync, getStoreVersion: version }));
+    await runPairedCallHome(makeDeps({ computeSync, getUserDataVersion: version }));
 
     version.mockReturnValue(8); // a local edit landed since the last pass
-    const deps = makeDeps({ computeSync, getStoreVersion: version });
+    const deps = makeDeps({ computeSync, getUserDataVersion: version });
     const outcome = await runPairedCallHome(deps);
 
     expect(outcome).toEqual({ status: 'decided', decision: 'auto-apply' });
@@ -344,17 +365,74 @@ describe('runPairedCallHome — unchanged-payload short-circuit', () => {
   });
 
   it('should resume skipping on the pass AFTER a local change has been pushed', async () => {
-    // Once the local write is settled the store version is re-paired with the digest, so idle passes go
-    // back to costing ~nothing — the optimisation self-heals rather than being lost for the session.
+    // Once the local write is settled the user-data counter is re-paired with the digest, so idle passes
+    // go back to costing ~nothing — the optimisation self-heals rather than being lost for the session.
     const { computeSync, transfers } = servingDigestWithProbe('digest-A');
     const version = jest.fn<number, []>().mockReturnValue(7);
-    await runPairedCallHome(makeDeps({ computeSync, getStoreVersion: version }));
+    await runPairedCallHome(makeDeps({ computeSync, getUserDataVersion: version }));
 
     version.mockReturnValue(8);
-    await runPairedCallHome(makeDeps({ computeSync, getStoreVersion: version }));
-    const afterSettling = await runPairedCallHome(makeDeps({ computeSync, getStoreVersion: version }));
+    await runPairedCallHome(makeDeps({ computeSync, getUserDataVersion: version }));
+    const afterSettling = await runPairedCallHome(makeDeps({ computeSync, getUserDataVersion: version }));
 
     expect(afterSettling).toEqual({ status: 'unchanged' });
+    expect(transfers.count).toBe(2);
+  });
+
+  it('should keep skipping across idle passes even though the pairing bookkeeping write churns the UI store version', async () => {
+    // DEFECT B regression guard. `updatePairedDesktopConnection` writes `paired_desktop` + bumps the UI
+    // store version on EVERY pass (and on a device the native change listener echoes that same row write).
+    // The digest short-circuit must key off the USER-DATA counter — which those bookkeeping writes do NOT
+    // move — or every idle pass re-pulls the whole ~17MB body (the bug). No `getUserDataVersion` override
+    // here: the real (mocked) store is exercised, so the churn is live.
+    const { computeSync, transfers } = servingDigestWithProbe('digest-A');
+
+    const first = await runPairedCallHome(makeDeps({ computeSync }));
+    const idle = [];
+    for (let i = 0; i < 5; i += 1) idle.push(await runPairedCallHome(makeDeps({ computeSync })));
+
+    // The UI store version really did move every pass (proving the bookkeeping churn is live)…
+    expect(mockStore.version).toBeGreaterThan(1);
+    // …yet only the first pass transferred; every idle pass after it settled on the probe alone.
+    expect(first).toEqual({ status: 'decided', decision: 'noop' });
+    expect(idle).toEqual(Array.from({ length: 5 }, () => ({ status: 'unchanged' })));
+    expect(transfers.count).toBe(1);
+  });
+
+  it('should skip the FIRST unchanged sync after a relaunch using the digest persisted last session', async () => {
+    // DEFECT A regression guard. The in-memory memo dies on relaunch, but the digest persisted on the
+    // (non-synced) paired record survives — so a cold start can still offer it to the probe and skip.
+    const { computeSync, transfers } = servingDigestWithProbe('digest-A');
+
+    // Session 1: a normal converged pass persists the merged digest.
+    await runPairedCallHome(makeDeps({ computeSync }));
+    const persisted = readPairedDesktop()?.lastMergedDigest;
+
+    // Simulate a relaunch: the in-memory memo (and the hydration flag) reset, the persisted digest lives on.
+    resetUnchangedMemoForTests();
+    const afterRelaunch = await runPairedCallHome(makeDeps({ computeSync }));
+
+    expect(persisted).toBe('digest-A');
+    // The probe GET is issued on the very first post-relaunch pass, using the persisted digest…
+    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: 'digest-A' });
+    // …and it settles the pass without a second full transfer.
+    expect(afterRelaunch).toEqual({ status: 'unchanged' });
+    expect(transfers.count).toBe(1);
+  });
+
+  it('should NOT skip after a relaunch when a local edit landed before the first foreground sync', async () => {
+    // The persisted digest is only safe to offer while nothing was written locally since launch. A local
+    // edit moves the user-data counter past the launch baseline, so the stale digest must be withheld and
+    // the pass must fall through to a full verifying pull — never a false skip that strands an upload.
+    const { computeSync, transfers } = servingDigestWithProbe('digest-A');
+    await runPairedCallHome(makeDeps({ computeSync })); // session 1 persists digest-A
+
+    resetUnchangedMemoForTests(); // relaunch
+    mockStore.userDataVersion = 1; // a local edit landed before the first sync this session
+    const afterRelaunch = await runPairedCallHome(makeDeps({ computeSync }));
+
+    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: undefined });
+    expect(afterRelaunch).not.toEqual({ status: 'unchanged' });
     expect(transfers.count).toBe(2);
   });
 });

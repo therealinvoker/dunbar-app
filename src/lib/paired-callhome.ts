@@ -23,7 +23,7 @@ import {
   requestPeerConverge,
   startFullDbServer,
 } from './db-handoff';
-import { getVersion } from '@/data/store';
+import { getUserDataVersion } from '@/data/store';
 import { beginSyncStatus, endSyncStatus } from '@/hooks/use-sync-status';
 import { showInfoPill } from '@/hooks/use-success-toast';
 
@@ -31,6 +31,7 @@ import type { FullDbServerHandle } from './full-db-server.native';
 import {
   readPairedDesktop,
   updatePairedDesktopConnection,
+  writePairedDesktopMergedDigest,
 } from './paired-desktop';
 import {
   beginPairedSync,
@@ -64,8 +65,12 @@ export type CallHomeOutcome =
  *
  * Two conditions must BOTH hold, because an unchanged remote says nothing about local edits:
  *   - the Mac's payload digests to `lastMergedDigest` (the Mac hasn't moved), AND
- *   - the reactive store version still equals `lastMergedVersion` (nothing was written locally since —
- *     every local write bumps it, including the sync's own apply).
+ *   - the USER-DATA change counter still equals `lastMergedVersion` (nothing that a sync must carry was
+ *     written locally since). We pair the digest with `getUserDataVersion()` — NOT the UI store version
+ *     — precisely because this pass's own `updatePairedDesktopConnection` bookkeeping write (and its
+ *     native change-listener echo) bump the UI version on EVERY pass; keying off that would re-dirty the
+ *     signal every time and defeat the short-circuit entirely (the bug this replaces). The user-data
+ *     counter excludes those bookkeeping tables, so only a real local edit withholds the digest.
  *
  * The FIRST condition is established without downloading anything when the Mac is new enough to answer
  * the `/sync-digest.json` probe (see {@link computeDeviceSyncCached}) — that's what takes an unchanged
@@ -78,17 +83,51 @@ export type CallHomeOutcome =
  * When both hold, the previous pass already drove local and remote to the same union, so re-deriving
  * it can only reproduce that state. Anything that could invalidate the assumption — a local write, a
  * changed payload, an unreachable Mac, a pass that ended in a prompt rather than a settled union —
- * clears the memo, so the short-circuit can only ever skip provably-redundant work. Module-scoped and
- * memory-only: a relaunch starts cold and does one full pass, which is also what re-establishes the
- * memo after any change.
+ * clears the memo, so the short-circuit can only ever skip provably-redundant work.
+ *
+ * The in-memory memo is module-scoped and dies on every relaunch. To stop each cold JS start (app
+ * launch / OTA reload / iOS having killed the app) from forcing a full ~17MB pull, the digest is ALSO
+ * persisted on the (non-synced) paired-desktop record and re-hydrated on the first pass of a session,
+ * paired with the launch-baseline user-data version — so a cold start can offer it to the probe and
+ * skip when the Mac hasn't moved and nothing was written locally since launch.
  */
 let lastMergedDigest: string | null = null;
 let lastMergedVersion: number | null = null;
 
-/** Forget the short-circuit memo so the next pass does a full merge. */
+/**
+ * The user-data version at JS launch. A persisted digest is only trustworthy for a cold-start skip
+ * while NOTHING has been written locally since launch, so the re-hydrated memo is paired with this
+ * baseline: any local write before the first foreground moves the counter past it and withholds the
+ * digest. Captured at import (userDataVersion starts at 0 and only real edits advance it).
+ */
+const LAUNCH_USER_DATA_VERSION = getUserDataVersion();
+
+/** Have we tried to re-hydrate the persisted digest yet this session? (Reset by the test hook.) */
+let hydratedFromStore = false;
+
+/** Mirror of the digest currently persisted on disk, so idle passes don't rewrite an identical value. */
+let persistedDigest: string | null = null;
+
+/** Forget the IN-MEMORY short-circuit memo so the next pass does a full merge. Leaves the persisted digest. */
 function invalidateUnchangedMemo(): void {
   lastMergedDigest = null;
   lastMergedVersion = null;
+}
+
+/**
+ * On the FIRST pass of a session, seed the cold in-memory memo from the digest persisted last session
+ * (on the non-synced paired-desktop record), paired with the launch baseline. Idempotent per session.
+ * Only seeds when the in-memory memo is genuinely cold, so it never clobbers a memo an earlier pass
+ * already established.
+ */
+function hydratePersistedDigest(storedDigest: string | null): void {
+  if (hydratedFromStore) return;
+  hydratedFromStore = true;
+  persistedDigest = storedDigest;
+  if (lastMergedDigest === null && storedDigest !== null) {
+    lastMergedDigest = storedDigest;
+    lastMergedVersion = LAUNCH_USER_DATA_VERSION;
+  }
 }
 
 /**
@@ -106,11 +145,20 @@ function rememberMergedPayload(digest: string | undefined, version: number): voi
   }
   lastMergedDigest = digest;
   lastMergedVersion = version;
+  // Persist so a cold start can offer this digest to the probe. Only write when it actually changed —
+  // an idle Mac re-records the SAME digest every pass, and re-writing it each time would be a wasted
+  // SQLite write + change-listener churn. A bookkeeping write, so it never dirties the user-data signal.
+  if (persistedDigest !== digest) {
+    writePairedDesktopMergedDigest(digest);
+    persistedDigest = digest;
+  }
 }
 
-/** Exposed for tests so a suite can start from a known-cold memo. */
+/** Exposed for tests so a suite can start from a known-cold memo (as if freshly relaunched). */
 export function resetUnchangedMemoForTests(): void {
   invalidateUnchangedMemo();
+  hydratedFromStore = false;
+  persistedDigest = null;
 }
 
 /** How long the phone keeps serving its union after triggering the desktop converge (mirrors import.tsx). */
@@ -193,10 +241,12 @@ export type CallHomeDeps = {
   computeSync?: typeof computeDeviceSyncCached;
   commit?: typeof commitDeviceSync;
   /**
-   * Read the reactive store version — the "has anything been written locally?" signal the
-   * unchanged-payload short-circuit pairs with the payload digest. Injectable so tests can drive it.
+   * Read the USER-DATA change counter — the "has anything a sync must carry been written locally?"
+   * signal the unchanged-payload short-circuit pairs with the payload digest. Deliberately the
+   * user-data counter (not the UI store version), so this pass's own `last_synced_at` bookkeeping write
+   * can't dirty it. Injectable so tests can drive it.
    */
-  getStoreVersion?: () => number;
+  getUserDataVersion?: () => number;
   startServer?: typeof startFullDbServer;
   requestConverge?: typeof requestPeerConverge;
   /**
@@ -334,7 +384,7 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
 
   const computeSync = deps.computeSync ?? computeDeviceSyncCached;
   const commit = deps.commit ?? commitDeviceSync;
-  const readVersion = deps.getStoreVersion ?? getVersion;
+  const readVersion = deps.getUserDataVersion ?? getUserDataVersion;
   const startServer = deps.startServer ?? startFullDbServer;
   const requestConverge = deps.requestConverge ?? requestPeerConverge;
   const now = deps.now ?? Date.now;
@@ -350,8 +400,14 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
     onSyncStart();
     await yieldThread();
 
-    // Offer the digest of the payload we last merged ONLY while nothing has been written locally
-    // since. A local edit makes the union genuinely different even against an identical remote, so in
+    // On the first pass of a session, re-hydrate the digest persisted last session so a COLD start can
+    // still offer it to the probe (the in-memory memo died on relaunch). Seeded against the launch
+    // baseline, so a local write since launch withholds it below.
+    hydratePersistedDigest(paired.lastMergedDigest);
+
+    // Offer the digest of the payload we last merged ONLY while nothing that a sync must carry has been
+    // written locally since (the user-data counter, unmoved by this pass's own last-synced bookkeeping
+    // write). A local edit makes the union genuinely different even against an identical remote, so in
     // that case we withhold the digest and force the full pass.
     const versionBefore = readVersion();
     const knownDigest =
@@ -396,6 +452,12 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
       console.log(
         `[sync] call-home unchanged — ${synced.skippedTransfer ? 'skipped the snapshot transfer (digest probe)' : 'fetched then matched the digest'}`,
       );
+      // Re-record against the PRE-bookkeeping version so the skip can REPEAT: nothing was written this
+      // pass, so `versionBefore` is still the live user-data version, and pairing the digest with it lets
+      // the next idle pass short-circuit again (and re-persists it for the next cold start). Recording a
+      // post-bookkeeping `readVersion()` here would be identical now that bookkeeping no longer moves the
+      // counter, but `versionBefore` states the intent directly.
+      rememberMergedPayload(synced.digest, versionBefore);
       return { status: 'unchanged' };
     }
 
@@ -418,10 +480,13 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
       await yieldThread();
       // Silently commit the unambiguous union, then close the loop so the desktop converges too.
       commit(result.merged);
-      // The commit just wrote (and bumped the store), so pair the digest with the version as it
-      // stands AFTER the write — that is the state a later "nothing changed locally" check compares
-      // against. Recorded before the converge, which only pushes what we already hold.
-      rememberMergedPayload(synced.digest, readVersion());
+      // Pair the digest with the PRE-bookkeeping user-data version captured at the top of the pass. The
+      // commit's own row writes advance the user-data counter (asynchronously, via the change listener),
+      // so the next pass will see a moved counter, withhold the digest, and do one full verifying pass —
+      // which lands on `noop` and re-establishes the memo. That's the intended self-heal; recording a
+      // value read right after the commit can't beat it (the per-row change events haven't landed yet)
+      // and only risks pairing the digest with a partially-updated counter.
+      rememberMergedPayload(synced.digest, versionBefore);
       await closeLoop(
         {
           startServer,
@@ -441,9 +506,9 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
       invalidateUnchangedMemo();
       deps.navigateToReview({ host: resolved.host, port: resolved.port, token: paired.token });
     } else if (decision === 'noop') {
-      // Already identical — the merge changed nothing, so this payload is genuinely "merged" and a
-      // repeat of it can be short-circuited.
-      rememberMergedPayload(synced.digest, readVersion());
+      // Already identical — the merge changed nothing (no local write this pass), so pair the digest
+      // with the pre-bookkeeping `versionBefore` and a repeat of it can be short-circuited.
+      rememberMergedPayload(synced.digest, versionBefore);
     } else {
       // 'full-preview' can't occur here (paired === true), but never leave a stale memo behind.
       invalidateUnchangedMemo();

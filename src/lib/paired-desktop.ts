@@ -39,6 +39,12 @@ export type PairedDesktop = {
   pairedAt: number;
   /** epoch ms of the most recent successful call-home connect; null until the first */
   lastSyncedAt: number | null;
+  /**
+   * Digest of the last snapshot the paired call-home fully merged, or null until the first converged
+   * sync. Persisted here (never synced) so a COLD JS start can offer it to the digest probe and skip
+   * the full ~17MB pull on the first foreground when the Mac hasn't moved (see `paired-callhome.ts`).
+   */
+  lastMergedDigest: string | null;
 };
 
 /** The fields a caller supplies when persisting a new pairing (written automatically on a successful connect). */
@@ -60,6 +66,7 @@ type PairedDesktopDbRow = {
   peer_label: string;
   paired_at: number;
   last_synced_at: number | null;
+  last_merged_digest: string | null;
 };
 
 /** Coerce a host/port pair to a nullable numeric port (QR params arrive as strings). */
@@ -76,7 +83,7 @@ function toPort(port: number | string | null | undefined): number | null {
 export function readPairedDesktop(): PairedDesktop | null {
   if (!expoDb) return null;
   const rows = expoDb.getAllSync<PairedDesktopDbRow>(
-    'SELECT id, last_known_host, last_known_port, token, peer_label, paired_at, last_synced_at ' +
+    'SELECT id, last_known_host, last_known_port, token, peer_label, paired_at, last_synced_at, last_merged_digest ' +
       'FROM paired_desktop WHERE id = ? LIMIT 1',
     [PAIRED_DESKTOP_ID],
   );
@@ -90,6 +97,7 @@ export function readPairedDesktop(): PairedDesktop | null {
     peerLabel: row.peer_label ?? DEFAULT_PEER_LABEL,
     pairedAt: row.paired_at,
     lastSyncedAt: row.last_synced_at ?? null,
+    lastMergedDigest: row.last_merged_digest ?? null,
   };
 }
 
@@ -145,6 +153,24 @@ export function updatePairedDesktopConnection(coords: {
     'UPDATE paired_desktop SET last_known_host = ?, last_known_port = ?, last_synced_at = ? WHERE id = ?',
     [coords.host ?? null, toPort(coords.port), syncedAt, PAIRED_DESKTOP_ID],
   );
+  bumpVersion();
+}
+
+/**
+ * Persist the digest of the snapshot the paired call-home just fully merged onto the (non-synced)
+ * pairing record, so a COLD JS start can offer it to the `/sync-digest.json` probe and skip the full
+ * ~17MB pull when the Mac is unchanged (see `paired-callhome.ts`). No-op when the phone isn't paired
+ * (never resurrects a forgotten pairing) or no DB is open. This is a bookkeeping write to a
+ * non-synced table, so it does NOT advance the user-data change signal the short-circuit relies on
+ * (see `data/store.ts` `BOOKKEEPING_TABLES`).
+ */
+export function writePairedDesktopMergedDigest(digest: string): void {
+  if (!expoDb) return;
+  if (!isPaired()) return;
+  expoDb.runSync('UPDATE paired_desktop SET last_merged_digest = ? WHERE id = ?', [
+    digest,
+    PAIRED_DESKTOP_ID,
+  ]);
   bumpVersion();
 }
 
