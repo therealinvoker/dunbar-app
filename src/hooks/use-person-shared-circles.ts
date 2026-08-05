@@ -21,7 +21,11 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 
 import { hasDatabase } from '@/data/db';
 import { getPerson } from '@/data/repository';
-import { getSharedCircleContribution, listSharedCircles } from '@/data/shared-circles';
+import {
+  getSharedCircleContribution,
+  listLiveSharedCircleMappings,
+  listSharedCircles,
+} from '@/data/shared-circles';
 import { resolveShareableAvatarThumb } from '@/lib/avatar-thumbnail';
 import { getVersion, subscribe } from '@/data/store';
 import {
@@ -39,6 +43,14 @@ export type PersonSharedCircleLink = {
   name: string;
   /** true when the local user has a LIVE contribution of this person in that circle */
   isMember: boolean;
+  /**
+   * False for a circle this device knows is SHARED (some live local circle maps to it) but has
+   * never JOINED — the relay-only `shared_circles` registry row hasn't materialized here. Such a
+   * link can't be contributed to or withdrawn from, so it surfaces read-only as "Not on this
+   * device yet" instead of being silently dropped. True (the default when omitted) for every
+   * joined circle.
+   */
+  onThisDevice?: boolean;
 };
 
 export type PersonSharedCircles = {
@@ -54,6 +66,9 @@ export function usePersonSharedCircles(personId: string | undefined): PersonShar
   const [links, setLinks] = useState<PersonSharedCircleLink[]>([]);
   const [ready, setReady] = useState(false);
   const activeRef = useRef(true);
+  // Mirrors `links` for the toggle's not-joined guard, so reading the current
+  // links there doesn't make the callback identity churn on every reload.
+  const linksRef = useRef<PersonSharedCircleLink[]>([]);
   // Reload on any store-version bump so a link made on the board (drag onto a
   // shared circle) is reflected in these chips too — both paths write through
   // saveSharedContribution, which bumps the version.
@@ -64,6 +79,7 @@ export function usePersonSharedCircles(personId: string | undefined): PersonShar
     // nothing to resolve, so skip all async work (mirrors useSharedCircleIndicators).
     if (!hasDatabase || !personId) {
       if (activeRef.current) {
+        linksRef.current = [];
         setLinks([]);
         setReady(true);
       }
@@ -81,9 +97,26 @@ export function usePersonSharedCircles(personId: string | undefined): PersonShar
         sharedCircleId: circle.id,
         name: circle.name,
         isMember: !!row && !row.deleted,
+        onThisDevice: true,
+      });
+    }
+    // Genuinely-shared circles this device never JOINED: a live local circle maps to the id, but
+    // the relay-only registry row is absent, so `listSharedCircles` can't see it. Surface each as a
+    // read-only "Not on this device yet" row (named for its local circle) rather than dropping it —
+    // the same degradation the shared-circle detail screen makes instead of "Circle not found".
+    const joined = new Set(next.map((l) => l.sharedCircleId));
+    for (const mapping of await listLiveSharedCircleMappings().catch(() => [])) {
+      if (joined.has(mapping.sharedCircleId)) continue;
+      joined.add(mapping.sharedCircleId);
+      next.push({
+        sharedCircleId: mapping.sharedCircleId,
+        name: mapping.label,
+        isMember: false,
+        onThisDevice: false,
       });
     }
     if (activeRef.current) {
+      linksRef.current = next;
       setLinks(next);
       setReady(true);
     }
@@ -107,6 +140,11 @@ export function usePersonSharedCircles(personId: string | undefined): PersonShar
   const toggle = useCallback(
     (sharedCircleId: string, next: boolean) => {
       if (!hasDatabase || !personId) return;
+      // A circle this device hasn't JOINED has no registry row, so it has no content key to
+      // publish under — contributing would only mint a local row that can never leave the device
+      // (`saveSharedContribution`'s orphan guard refuses it anyway). Stay inert instead.
+      const known = linksRef.current.find((l) => l.sharedCircleId === sharedCircleId);
+      if (known && !known.onThisDevice) return;
       // Optimistic: flip the local membership immediately so the chip responds to
       // the tap without waiting for the write + reconcile round-trip.
       setLinks((prev) =>

@@ -177,23 +177,52 @@ export async function listSharedCircleRegistryIds(): Promise<string[]> {
  * `_tomb` companions have `_` (not `:`) after `for`, so the `LIKE` never catches them. DB-guarded → [].
  */
 export async function listLiveSharedCircleMappingTargets(): Promise<string[]> {
+  return (await listLiveSharedCircleMappings()).map((m) => m.sharedCircleId);
+}
+
+/** One `shared_circle_for:<localCircleKey>` mapping under a NON-deleted local circle. */
+export type LiveSharedCircleMapping = {
+  /** the LOCAL circle key the mapping hangs off */
+  circleKey: string;
+  /** that local circle's display label — the only name available for a circle whose relay-only
+   *  registry hasn't materialized here yet ("Not on this device yet") */
+  label: string;
+  /** the shared-circle id the local circle points at */
+  sharedCircleId: string;
+};
+
+/**
+ * Every live `shared_circle_for:<localCircleKey>` mapping paired with its local circle's LABEL —
+ * the richer read behind {@link listLiveSharedCircleMappingTargets}. A mapping whose
+ * `sharedCircleId` has no `shared_circles` registry row is the "Not on this device yet" case: the
+ * column is genuinely shared (the mapping rode the device-sync settings triad) but this device
+ * never JOINED the relay-only circle, so the only name we can show is the local circle's own.
+ * Same gates as the targets read — NON-deleted local circles only, and ONLY the `shared_circle_for:`
+ * keys (the `_at` / `_tomb` companions have `_` after `for`, so the `LIKE` never catches them).
+ * DB-guarded → [].
+ */
+export async function listLiveSharedCircleMappings(): Promise<LiveSharedCircleMapping[]> {
   if (!db) return [];
-  const liveCircleKeys = new Set(
+  const liveCircles = new Map(
     db
-      .select({ key: schema.circles.key })
+      .select({ key: schema.circles.key, label: schema.circles.label })
       .from(schema.circles)
       .where(isNull(schema.circles.deletedAt))
       .all()
-      .map((r) => r.key),
+      .map((r) => [r.key, r.label] as const),
   );
   const MAP_PREFIX = 'shared_circle_for:';
-  return db
+  const out: LiveSharedCircleMapping[] = [];
+  for (const m of db
     .select({ key: schema.settings.key, value: schema.settings.value })
     .from(schema.settings)
     .where(like(schema.settings.key, `${MAP_PREFIX}%`))
-    .all()
-    .filter((m) => m.value && liveCircleKeys.has(m.key.slice(MAP_PREFIX.length)))
-    .map((m) => m.value);
+    .all()) {
+    const circleKey = m.key.slice(MAP_PREFIX.length);
+    if (!m.value || !liveCircles.has(circleKey)) continue;
+    out.push({ circleKey, label: liveCircles.get(circleKey) ?? circleKey, sharedCircleId: m.value });
+  }
+  return out;
 }
 
 /** One shared circle by id, or `null` when unknown / no database. */

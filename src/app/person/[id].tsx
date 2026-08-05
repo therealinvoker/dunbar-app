@@ -70,7 +70,10 @@ import {
 } from '@/hooks/use-dunbar-data';
 import { useFirstRunWiggle } from '@/hooks/use-first-run-wiggle';
 import { useDisplayName } from '@/hooks/use-name-order';
-import { usePersonSharedCircles } from '@/hooks/use-person-shared-circles';
+import {
+  type PersonSharedCircleLink,
+  usePersonSharedCircles,
+} from '@/hooks/use-person-shared-circles';
 import { useReachOut } from '@/hooks/use-reach-out';
 import { useCircleColors, useColors, useThemedStyles } from '@/hooks/use-theme';
 import { showUndoToast } from '@/hooks/use-undo-toast';
@@ -241,9 +244,16 @@ export default function PersonDetail() {
   // route `id` (always defined) so the hook count stays stable across the
   // loading→loaded transition (above the early `if (!person)` return).
   const { links: sharedCircleLinks, toggle: toggleSharedCircle } = usePersonSharedCircles(id);
+  // How many shared circles this friend is currently pooled into — drives the "Shared" badge on
+  // the Circle row so shared membership is visible without opening the picker.
+  const sharedMemberCount = sharedCircleLinks.filter((link) => link.isMember).length;
 
   const [pickerVisible, setPickerVisible] = useState(false);
   const [confirmHide, setConfirmHide] = useState(false);
+  // The shared circle whose pooled contribution is pending a "stop sharing" confirmation. Held
+  // here (not inside the picker) because a nested Modal-in-Modal doesn't present reliably on iOS:
+  // the picker closes first, then this dialog takes over.
+  const [pendingUnshare, setPendingUnshare] = useState<PersonSharedCircleLink | null>(null);
   // Optimistic circle selection: reflect the tapped circle immediately, before
   // the DB write + store round-trip lands, so the highlighted segment doesn't
   // lag behind the tap. `lastCircle` tracks the last authoritative value so we
@@ -443,6 +453,29 @@ export default function PersonDetail() {
     if (key === selectedCircle) return;
     setPendingCircle(key);
     void setCircle(person.id, key).catch(() => setPendingCircle(null));
+  };
+
+  // Shared-circle membership is a COPY into a pool, not a move: contributing is instant, but
+  // WITHDRAWING pulls the friend off every other member's list, so it goes through the same
+  // confirmation the destructive "Remove from Dunbar" action uses. The picker closes first (two
+  // sibling Modals can't both present on iOS) and the write only happens on confirm.
+  const handleToggleSharedCircle = (sharedCircleId: string, next: boolean) => {
+    if (next) {
+      toggleSharedCircle(sharedCircleId, true);
+      return;
+    }
+    const link = sharedCircleLinks.find((l) => l.sharedCircleId === sharedCircleId);
+    if (!link) return;
+    setPickerVisible(false);
+    setPendingUnshare(link);
+  };
+
+  // Confirmed: withdraw ONLY the pooled contribution. The friend's personal circle is untouched —
+  // no `setCircle` here — mirroring the copy-not-move semantics of contributing them.
+  const confirmUnshare = () => {
+    const link = pendingUnshare;
+    setPendingUnshare(null);
+    if (link) toggleSharedCircle(link.sharedCircleId, false);
   };
 
   const startEditNote = () => {
@@ -790,22 +823,6 @@ export default function PersonDetail() {
               <Display style={styles.name}>{displayName(displayedName)}</Display>
             </Pressable>
           )}
-          {/* The circle badge under the name is the picker launcher: tap it to
-              move this person to a different circle. It wiggles once on first
-              runs to hint it's tappable, and reflects the optimistic pick
-              instantly (selectedMeta) while a change is in flight. */}
-          <Animated.View style={[styles.circleBadge, circleWiggle]}>
-            <Pressable
-              onPress={() => setPickerVisible(true)}
-              hitSlop={8}
-              accessibilityRole="button"
-              accessibilityLabel={`Circle: ${selectedMeta.label}. Tap to change.`}>
-              <Pill
-                label={selectedMeta.label}
-                color={circleColors[selectedCircle]?.color ?? circle.color}
-              />
-            </Pressable>
-          </Animated.View>
         </View>
       </View>
 
@@ -815,8 +832,37 @@ export default function PersonDetail() {
       <SuggestedUpdates person={person} />
 
       <Card padded={false} style={styles.contactCard}>
+        {/* Circle leads the contact card as a plain labelled row (label left, value right —
+            exactly like Phone/Email/Address below) and doubles as the picker launcher: tapping it
+            opens the one place ALL circle membership is managed, personal and shared. It wiggles
+            once on first runs to hint it's tappable, and reflects the optimistic pick instantly
+            (selectedMeta) while a change is in flight. The value keeps the ring-coloured Pill —
+            the app's established way of naming a circle — and gains a "Shared" badge whenever
+            this friend is pooled into at least one shared circle. */}
+        <Animated.View style={circleWiggle}>
+          <Pressable
+            style={styles.contactRow}
+            onPress={() => setPickerVisible(true)}
+            accessibilityRole="button"
+            accessibilityLabel={
+              sharedMemberCount > 0
+                ? `Circle: ${selectedMeta.label}. Shared with ${sharedMemberCount} shared ${
+                    sharedMemberCount === 1 ? 'circle' : 'circles'
+                  }. Tap to change.`
+                : `Circle: ${selectedMeta.label}. Tap to change.`
+            }>
+            <Muted style={styles.contactLabel}>Circle</Muted>
+            <View style={styles.circleValueWrap}>
+              {sharedMemberCount > 0 ? <Pill label="Shared" tone="calm" /> : null}
+              <Pill
+                label={selectedMeta.label}
+                color={circleColors[selectedCircle]?.color ?? circle.color}
+              />
+            </View>
+          </Pressable>
+        </Animated.View>
         <Pressable
-          style={styles.contactRow}
+          style={[styles.contactRow, styles.contactDivider]}
           onPress={() => startEditField('phone')}
           accessibilityRole="button"
           accessibilityLabel={displayedPhone ? 'Edit phone' : 'Add phone'}>
@@ -1440,7 +1486,17 @@ export default function PersonDetail() {
         onSelect={handleSelectCircle}
         onCancel={() => setPickerVisible(false)}
         sharedCircles={sharedCircleLinks}
-        onToggleShared={toggleSharedCircle}
+        onToggleShared={handleToggleSharedCircle}
+      />
+
+      <ConfirmDialog
+        visible={pendingUnshare != null}
+        title={`Stop sharing ${displayName(person.name)}?`}
+        message={`They'll be removed from the ${pendingUnshare?.name ?? ''} shared circle for everyone in it. ${displayName(person.name)} stays in your ${selectedMeta.label} circle and nothing on their card changes.`}
+        confirmLabel="Stop sharing"
+        destructive
+        onCancel={() => setPendingUnshare(null)}
+        onConfirm={confirmUnshare}
       />
 
       <InputDialog
@@ -1561,6 +1617,9 @@ const makeStyles = (c: Palette) =>
     flexDirection: 'row',
     alignItems: 'center',
     gap: 14,
+    // Separates the header from whatever follows (the Suggested updates card, else the contact
+    // card). Previously carried by the circle badge that used to sit under the name.
+    marginBottom: Spacing.md,
   },
   headerText: {
     flex: 1,
@@ -1581,16 +1640,18 @@ const makeStyles = (c: Palette) =>
     borderBottomWidth: 1,
     borderBottomColor: c.borderStrong,
   },
-  // Keep the tappable badge sized to its content so it stays a small chip (not a
-  // full-width button); the Animated wrapper carries the first-run wiggle. The
-  // bottom margin separates the badge from the next section (e.g. the Suggested
-  // updates card) so it doesn't sit cramped against it.
-  circleBadge: {
-    alignSelf: 'flex-start',
-    marginBottom: Spacing.md,
-  },
   contactCard: {
     marginTop: Spacing.xl,
+  },
+  // Right-hand value of the Circle row: the ring-coloured circle pill, preceded by the "Shared"
+  // badge when this friend is pooled somewhere. Mirrors `emailValueWrap` so it sits flush with the
+  // right-aligned values of every other contact row.
+  circleValueWrap: {
+    flexShrink: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: 6,
   },
   pendingRow: {
     flexDirection: 'row',

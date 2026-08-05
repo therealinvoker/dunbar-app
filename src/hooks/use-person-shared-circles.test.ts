@@ -29,9 +29,11 @@ jest.mock('@/data/repository', () => ({
 
 const mockListCircles = jest.fn();
 const mockGetContribution = jest.fn();
+const mockListMappings = jest.fn();
 jest.mock('@/data/shared-circles', () => ({
   listSharedCircles: (...a: unknown[]) => mockListCircles(...a),
   getSharedCircleContribution: (...a: unknown[]) => mockGetContribution(...a),
+  listLiveSharedCircleMappings: (...a: unknown[]) => mockListMappings(...a),
 }));
 
 const mockSave = jest.fn();
@@ -97,6 +99,12 @@ beforeEach(() => {
     .mockImplementation(async (circleId: string) =>
       circleId === 'sc-a' ? { id: 'sc-a:me:p1', deleted: 0 } : null,
     );
+  // Both registry circles are also mapped from a local circle — the ordinary joined case, which
+  // must add no extra links. Tests that care drive an UNJOINED mapping explicitly.
+  mockListMappings.mockReset().mockResolvedValue([
+    { circleKey: 'inner', label: 'Inner', sharedCircleId: 'sc-a' },
+    { circleKey: 'close', label: 'Close', sharedCircleId: 'sc-b' },
+  ]);
   mockSave.mockReset().mockResolvedValue(true);
   mockWithdraw.mockReset().mockResolvedValue(true);
   mockIdentity.mockReset().mockResolvedValue({ participantId: 'me' });
@@ -110,9 +118,45 @@ describe('usePersonSharedCircles', () => {
 
     expect(ready).toBe(true);
     expect(links).toEqual([
-      { sharedCircleId: 'sc-a', name: 'Family', isMember: true },
-      { sharedCircleId: 'sc-b', name: 'Work', isMember: false },
+      { sharedCircleId: 'sc-a', name: 'Family', isMember: true, onThisDevice: true },
+      { sharedCircleId: 'sc-b', name: 'Work', isMember: false, onThisDevice: true },
     ]);
+  });
+
+  it('should surface a shared-but-unjoined circle as a read-only link named for its local circle', async () => {
+    mockListMappings.mockResolvedValue([
+      { circleKey: 'inner', label: 'Inner', sharedCircleId: 'sc-a' },
+      { circleKey: 'cabin', label: 'Cabin crew', sharedCircleId: 'sc-z' },
+    ]);
+
+    const handle = await renderPersonSharedCircles('p1');
+
+    const { links } = handle.current;
+
+    // `sc-z` has no registry row on this device, so `listSharedCircles` can't see it — it still
+    // shows, flagged so the UI can explain rather than dead-end.
+    expect(links).toContainEqual({
+      sharedCircleId: 'sc-z',
+      name: 'Cabin crew',
+      isMember: false,
+      onThisDevice: false,
+    });
+  });
+
+  it('should never contribute to or withdraw from a circle that is not on this device', async () => {
+    mockListMappings.mockResolvedValue([
+      { circleKey: 'cabin', label: 'Cabin crew', sharedCircleId: 'sc-z' },
+    ]);
+    const handle = await renderPersonSharedCircles('p1');
+
+    await act(async () => {
+      handle.current.toggle('sc-z', true);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(mockSave).not.toHaveBeenCalled();
+    expect(mockWithdraw).not.toHaveBeenCalled();
   });
 
   it('should look up membership with the circle-scoped wire id', async () => {
@@ -166,6 +210,23 @@ describe('usePersonSharedCircles', () => {
 
     expect(mockWithdraw).toHaveBeenCalledWith('sc-a', 'p1');
     expect(mockSave).not.toHaveBeenCalled();
+  });
+
+  it('should withdraw the POOLED contribution only, leaving the person record untouched', async () => {
+    const handle = await renderPersonSharedCircles('p1');
+    mockGetPerson.mockClear();
+
+    await act(async () => {
+      handle.current.toggle('sc-a', false);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // A withdraw is a tombstone on one circle's contribution row — it never reads or rewrites the
+    // person (whose personal circle assignment therefore cannot change), and never touches sc-b.
+    expect(mockWithdraw).toHaveBeenCalledTimes(1);
+    expect(mockWithdraw).toHaveBeenCalledWith('sc-a', 'p1');
+    expect(mockGetPerson).not.toHaveBeenCalled();
   });
 
   it('should reload when the store version bumps (a link made on the board drag path)', async () => {

@@ -42,6 +42,8 @@ import {
   getSharedCircleContribution,
   isSharedCircleDeleted,
   isSharedCircleMappedLocally,
+  listLiveSharedCircleMappings,
+  listLiveSharedCircleMappingTargets,
   listSharedCircleContributions,
   listSharedCircleMembers,
   listSharedCircles,
@@ -220,6 +222,57 @@ describe('isSharedCircleMappedLocally', () => {
     const mapped = await isSharedCircleMappedLocally('shared-abc');
 
     expect(mapped).toBe(false);
+  });
+});
+
+describe('listLiveSharedCircleMappings', () => {
+  const setSettingRow = (key: string, value: string) =>
+    client.execSync(
+      `INSERT INTO settings (key, value) VALUES ('${key}', '${value}') ` +
+        `ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
+    );
+
+  const insertCircle = (key: string, label: string, deletedAt: number | null = null) =>
+    client.execSync(
+      `INSERT INTO circles (key, label, short_label, position, cadence_days, created_at, deleted_at) ` +
+        `VALUES ('${key}', '${label}', '${label}', 1, 30, 1, ${deletedAt ?? 'NULL'})`,
+    );
+
+  it('should pair each live mapping with its local circle label', async () => {
+    insertCircle('cabin', 'Cabin crew');
+    setSettingRow('shared_circle_for:cabin', 'shared-abc');
+
+    const mappings = await listLiveSharedCircleMappings();
+
+    expect(mappings).toEqual([{ circleKey: 'cabin', label: 'Cabin crew', sharedCircleId: 'shared-abc' }]);
+  });
+
+  it('should skip a mapping hanging off a soft-deleted circle', async () => {
+    insertCircle('cabin', 'Cabin crew', 123);
+    setSettingRow('shared_circle_for:cabin', 'shared-abc');
+
+    const mappings = await listLiveSharedCircleMappings();
+
+    expect(mappings).toEqual([]);
+  });
+
+  it('should ignore the _at / _tomb companion keys', async () => {
+    insertCircle('cabin', 'Cabin crew');
+    setSettingRow('shared_circle_for_at:cabin', '1700000000000');
+    setSettingRow('shared_circle_for_tomb:cabin', '1700000000000');
+
+    const mappings = await listLiveSharedCircleMappings();
+
+    expect(mappings).toEqual([]);
+  });
+
+  it('should keep reporting just the ids through listLiveSharedCircleMappingTargets', async () => {
+    insertCircle('cabin', 'Cabin crew');
+    setSettingRow('shared_circle_for:cabin', 'shared-abc');
+
+    const targets = await listLiveSharedCircleMappingTargets();
+
+    expect(targets).toEqual(['shared-abc']);
   });
 });
 

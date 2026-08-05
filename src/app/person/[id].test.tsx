@@ -300,15 +300,87 @@ function render(): TestRenderer.ReactTestRenderer {
   return tree;
 }
 
-// The circle badge under the name doubles as the picker launcher: it's the only
+// The "Circle" row in the contact card doubles as the picker launcher: it's the only
 // button whose label announces the current circle and invites a tap to change it.
-const circleBadge = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
+const circleRow = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
   tree.root.findAll(
     (n) =>
       typeof n.props.accessibilityLabel === 'string' &&
       n.props.accessibilityLabel.startsWith('Circle: ') &&
       typeof n.props.onPress === 'function',
   )[0];
+
+// The stop-sharing confirmation (distinct from the remove-from-Dunbar one).
+const unshareDialog = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
+  tree.root.findAll(
+    (n) => n.type === ConfirmDialog && n.props.confirmLabel === 'Stop sharing',
+  )[0];
+
+// The contact card's row labels in RENDER order, so a test can assert where a row sits
+// relative to its neighbours (Circle must lead, above Phone).
+const CONTACT_ROW_LABELS = new Set(['Circle', 'Phone', 'Email', 'Address', 'Birthday', 'Notes']);
+const contactLabelsInOrder = (tree: TestRenderer.ReactTestRenderer): string[] => {
+  const out: string[] = [];
+  const walk = (node: unknown): void => {
+    if (typeof node === 'string') {
+      if (CONTACT_ROW_LABELS.has(node)) out.push(node);
+      return;
+    }
+    if (Array.isArray(node)) {
+      node.forEach(walk);
+      return;
+    }
+    if (node && typeof node === 'object') walk((node as { children?: unknown }).children);
+  };
+  walk(tree.toJSON());
+  return out;
+};
+
+describe('PersonDetail circle row', () => {
+  beforeEach(() => {
+    jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('should render the circle as the first contact-card row, above Phone', () => {
+    const tree = render();
+
+    const labels = contactLabelsInOrder(tree);
+
+    expect(labels[0]).toBe('Circle');
+    expect(labels.indexOf('Circle')).toBeLessThan(labels.indexOf('Phone'));
+  });
+
+  it('should no longer render the circle as a bare badge under the name', () => {
+    const tree = render();
+
+    // The old header badge was a lone pill with no label beside it. The relocated control is a
+    // labelled contact row, so the launcher itself now renders the "Circle" label.
+    const rowTexts = circleRow(tree)
+      .findAll((n) => typeof n.props.children === 'string')
+      .map((n) => n.props.children as string);
+
+    expect(rowTexts).toContain('Circle');
+  });
+
+  it('should pair a "Circle" label with a right-aligned circle name', () => {
+    const tree = render();
+
+    const row = circleRow(tree);
+    const valueWrap = row.findAll(
+      (n) => StyleSheet.flatten(n.props.style)?.justifyContent === 'flex-end',
+    )[0];
+    const pillLabels = valueWrap
+      .findAll((n) => typeof n.props.children === 'string')
+      .map((n) => n.props.children as string);
+
+    expect(contactLabelsInOrder(tree)).toContain('Circle');
+    expect(pillLabels).toContain('Inner');
+  });
+});
 
 describe('PersonDetail circle picker', () => {
   beforeEach(() => {
@@ -334,7 +406,7 @@ describe('PersonDetail circle picker', () => {
     const tree = render();
 
     act(() => {
-      circleBadge(tree).props.onPress();
+      circleRow(tree).props.onPress();
     });
 
     const picker = tree.root.findByType(CirclePicker);
@@ -346,7 +418,7 @@ describe('PersonDetail circle picker', () => {
     const tree = render();
 
     act(() => {
-      circleBadge(tree).props.onPress();
+      circleRow(tree).props.onPress();
     });
     act(() => {
       tree.root.findByType(CirclePicker).props.onSelect('close');
@@ -355,7 +427,7 @@ describe('PersonDetail circle picker', () => {
     expect(mockSetCircle).toHaveBeenCalledWith('p1', 'close');
     // The badge reflects the optimistic pick immediately, before any store
     // round-trip, and the picker closes.
-    const badge = circleBadge(tree);
+    const badge = circleRow(tree);
     const picker = tree.root.findByType(CirclePicker);
 
     expect(badge.props.accessibilityLabel).toBe('Circle: Close. Tap to change.');
@@ -366,7 +438,7 @@ describe('PersonDetail circle picker', () => {
     const tree = render();
 
     act(() => {
-      circleBadge(tree).props.onPress();
+      circleRow(tree).props.onPress();
     });
     act(() => {
       tree.root.findByType(CirclePicker).props.onSelect('inner');
@@ -406,13 +478,13 @@ describe('PersonDetail shared circles in the picker', () => {
     expect(showsOldCard).toBe(false);
   });
 
-  it('should hand the picker the shared circle links + the copy-to-pool toggle', () => {
+  it('should hand the picker the shared circle links so shared membership is visible there', () => {
     const tree = render();
 
     const picker = tree.root.findByType(CirclePicker);
 
     expect(picker.props.sharedCircles).toBe(mockSharedCircleLinks);
-    expect(picker.props.onToggleShared).toBe(mockToggleSharedCircle);
+    expect(typeof picker.props.onToggleShared).toBe('function');
   });
 
   it('should contribute to the pool (not reassign the personal circle) when a shared circle is toggled', () => {
@@ -428,15 +500,72 @@ describe('PersonDetail shared circles in the picker', () => {
     expect(mockSetCircle).not.toHaveBeenCalled();
   });
 
-  it('should withdraw the contribution when an already-shared circle is toggled off', () => {
+  it('should confirm before withdrawing, naming the circle and promising the personal circle is kept', () => {
     const tree = render();
 
     act(() => {
       tree.root.findByType(CirclePicker).props.onToggleShared('sc-a', false);
     });
 
+    const confirm = unshareDialog(tree);
+    const picker = tree.root.findByType(CirclePicker);
+
+    // Nothing is withdrawn on the tap alone, and the picker steps aside for the dialog
+    // (two sibling Modals can't both present on iOS).
+    expect(mockToggleSharedCircle).not.toHaveBeenCalled();
+    expect(picker.props.visible).toBe(false);
+    expect(confirm.props.visible).toBe(true);
+    expect(confirm.props.message).toContain('Book club');
+    expect(confirm.props.message).toMatch(/stays in your Inner circle/i);
+  });
+
+  it('should withdraw ONLY the pooled contribution once the removal is confirmed', () => {
+    const tree = render();
+
+    act(() => {
+      tree.root.findByType(CirclePicker).props.onToggleShared('sc-a', false);
+    });
+    act(() => {
+      unshareDialog(tree).props.onConfirm();
+    });
+
+    // The withdraw runs against exactly that circle, and the friend's PERSONAL circle is never
+    // touched — removing a pooled contribution is not a circle reassignment.
     expect(mockToggleSharedCircle).toHaveBeenCalledWith('sc-a', false);
     expect(mockSetCircle).not.toHaveBeenCalled();
+    expect(circleRow(tree).props.accessibilityLabel).toContain('Circle: Inner');
+  });
+
+  it('should withdraw nothing when the removal is cancelled', () => {
+    const tree = render();
+
+    act(() => {
+      tree.root.findByType(CirclePicker).props.onToggleShared('sc-a', false);
+    });
+    act(() => {
+      unshareDialog(tree).props.onCancel();
+    });
+
+    expect(mockToggleSharedCircle).not.toHaveBeenCalled();
+    expect(unshareDialog(tree).props.visible).toBe(false);
+  });
+
+  it('should badge the Circle row as Shared while the friend is pooled into a shared circle', () => {
+    const tree = render();
+
+    const label = circleRow(tree).props.accessibilityLabel;
+
+    expect(label).toContain('Shared with 1 shared circle');
+  });
+
+  it('should NOT badge the Circle row as Shared when the friend is in no shared circle', () => {
+    mockSharedCircleLinks = [{ sharedCircleId: 'sc-b', name: 'Soccer', isMember: false }];
+
+    const tree = render();
+
+    const label = circleRow(tree).props.accessibilityLabel;
+
+    expect(label).toBe('Circle: Inner. Tap to change.');
   });
 });
 
@@ -1026,8 +1155,12 @@ describe('PersonDetail remove + undo', () => {
         typeof n.props.onPress === 'function',
     )[0];
 
+  // The card mounts several ConfirmDialogs (remove-from-Dunbar, stop-sharing); pick the
+  // remove-from-Dunbar one by its title.
   const confirmDialog = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
-    tree.root.findByType(ConfirmDialog);
+    tree.root.findAll(
+      (n) => n.type === ConfirmDialog && n.props.title === 'Remove Jane Doe?',
+    )[0];
 
   beforeEach(() => {
     mockHideContactWithUndo.mockClear();

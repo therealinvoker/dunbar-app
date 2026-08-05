@@ -183,4 +183,101 @@ describe('CirclePicker shared circles', () => {
 
     expect(sharedRows).toHaveLength(0);
   });
+
+  it('should name the withdraw action on a row the person is already shared into', () => {
+    const tree = render(
+      <CirclePicker
+        visible
+        name="Ada"
+        current="inner"
+        onSelect={jest.fn()}
+        onCancel={jest.fn()}
+        sharedCircles={sharedLinks}
+        onToggleShared={jest.fn()}
+      />,
+    );
+
+    const namesTheAction = hasText(tree, 'Remove');
+
+    expect(namesTheAction).toBe(true);
+  });
+
+  it('should explain the empty state when the person is in no shared circles', () => {
+    const tree = render(
+      <CirclePicker
+        visible
+        name="Ada"
+        current="inner"
+        onSelect={jest.fn()}
+        onCancel={jest.fn()}
+        sharedCircles={[]}
+        onToggleShared={jest.fn()}
+      />,
+    );
+
+    const explains = hasText(tree, 'not in any shared circles yet');
+    const sharedRows = tree.root.findAll(
+      (n) =>
+        typeof n.props.accessibilityLabel === 'string' &&
+        n.props.accessibilityLabel.startsWith('Tap to share'),
+    );
+
+    expect(explains).toBe(true);
+    expect(sharedRows).toHaveLength(0);
+  });
+
+  it('should render every shared circle when the person belongs to several at once', () => {
+    const tree = render(
+      <CirclePicker
+        visible
+        name="Ada"
+        current="inner"
+        onSelect={jest.fn()}
+        onCancel={jest.fn()}
+        sharedCircles={[
+          { sharedCircleId: 'sc-a', name: 'Book club', isMember: true },
+          { sharedCircleId: 'sc-b', name: 'Soccer', isMember: true },
+        ]}
+        onToggleShared={jest.fn()}
+      />,
+    );
+
+    const bookClub = byLabel(tree, 'Sharing Ada with Book club. Tap to stop.');
+    const soccer = byLabel(tree, 'Sharing Ada with Soccer. Tap to stop.');
+
+    expect(bookClub).toBeDefined();
+    expect(soccer).toBeDefined();
+  });
+
+  // A circle that is genuinely shared but never JOINED here has no registry row (so no content
+  // key) — it degrades to the same "Not on this device yet" explanation the shared-circle detail
+  // screen shows, rather than vanishing or offering a toggle that could never publish.
+  it('should render a shared-but-unjoined circle as an inert "Not on this device yet" row', () => {
+    const onToggleShared = jest.fn();
+    const tree = render(
+      <CirclePicker
+        visible
+        name="Ada"
+        current="inner"
+        onSelect={jest.fn()}
+        onCancel={jest.fn()}
+        sharedCircles={[
+          { sharedCircleId: 'sc-c', name: 'Cabin crew', isMember: false, onThisDevice: false },
+        ]}
+        onToggleShared={onToggleShared}
+      />,
+    );
+
+    const explains = hasText(tree, 'Not on this device yet');
+    const toggles = tree.root.findAll(
+      (n) =>
+        typeof n.props.accessibilityLabel === 'string' &&
+        n.props.accessibilityLabel.includes('Cabin crew') &&
+        typeof n.props.onPress === 'function',
+    );
+
+    expect(explains).toBe(true);
+    expect(toggles).toHaveLength(0);
+    expect(onToggleShared).not.toHaveBeenCalled();
+  });
 });

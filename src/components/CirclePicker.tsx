@@ -92,13 +92,42 @@ export function CirclePicker({
             one place. These are multi-select TOGGLES (a friend can be shared into
             many at once) and are visually set apart with a "Shared" badge; tapping
             contributes/withdraws the person via the copy-to-pool path (never a
-            personal-circle reassignment). Renders nothing when the device belongs
-            to no shared circles. */}
-        {sharedCircles && sharedCircles.length > 0 ? (
+            personal-circle reassignment). An empty list still renders the section,
+            explaining that the device belongs to no shared circles; omitting the
+            prop entirely (a picker with no shared support) renders nothing. */}
+        {sharedCircles ? (
           <View style={styles.sharedSection}>
             <Muted style={styles.sharedSectionLabel}>Shared circles</Muted>
+            {sharedCircles.length === 0 ? (
+              // Empty state: the device belongs to no shared circles at all, so there is
+              // nothing to contribute to. Say so rather than leaving a bare header.
+              <Muted style={styles.sharedEmpty}>
+                You&apos;re not in any shared circles yet. Share a circle to pool contacts with
+                someone.
+              </Muted>
+            ) : null}
             {sharedCircles.map((link) => {
               const selected = link.isMember;
+              // A circle that's shared but never joined here has no key to publish under, so it
+              // reads as an explanation instead of a toggle (the shared-circle detail screen makes
+              // the same "Not on this device yet" degradation).
+              if (link.onThisDevice === false) {
+                return (
+                  <View
+                    key={link.sharedCircleId}
+                    accessibilityLabel={`${link.name}. Shared, but not on this device yet.`}
+                    style={[styles.sharedRow, styles.sharedRowInert]}>
+                    <View style={[styles.sharedDot, { backgroundColor: c.faint }]} />
+                    <View style={styles.sharedText}>
+                      <Title style={styles.sharedName} numberOfLines={1}>
+                        {link.name}
+                      </Title>
+                      <Pill label="Shared" tone="calm" />
+                    </View>
+                    <Muted style={styles.sharedNote}>Not on this device yet</Muted>
+                  </View>
+                );
+              }
               return (
                 <Pressable
                   key={link.sharedCircleId}
@@ -118,7 +147,9 @@ export function CirclePicker({
                     </Title>
                     <Pill label="Shared" tone="calm" />
                   </View>
-                  {selected ? <Body style={styles.sharedCheck}>✓</Body> : null}
+                  {/* A joined-and-sharing row names its action outright — "remove from a shared
+                      circle" is the thing users come here for, and a bare ✓ never said it. */}
+                  {selected ? <Body style={styles.sharedCheck}>✓ Remove</Body> : null}
                 </Pressable>
               );
             })}
@@ -231,6 +262,20 @@ const makeStyles = (c: Palette) =>
     },
     sharedRowActive: {
       backgroundColor: c.surfaceAlt,
+    },
+    // A shared-but-unjoined row is informational, not tappable — dim it so it never reads as an
+    // available destination.
+    sharedRowInert: {
+      opacity: 0.6,
+    },
+    sharedNote: {
+      fontSize: 12,
+    },
+    sharedEmpty: {
+      paddingHorizontal: 12,
+      paddingBottom: 8,
+      fontSize: 12.5,
+      lineHeight: 18,
     },
     sharedDot: {
       width: 12,
