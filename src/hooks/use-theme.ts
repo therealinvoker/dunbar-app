@@ -12,6 +12,8 @@ import {
   DarkColors,
   LightColors,
   type Palette,
+  type RingEmphasis,
+  ringEmphasisFor,
 } from '@/constants/theme';
 import { getCirclesSync } from '@/data/circles';
 import { getSettingSync, setSetting } from '@/data/repository';
@@ -111,6 +113,15 @@ export function useColors(): Palette {
  */
 export function useIsDark(): boolean {
   return useResolvedDark();
+}
+
+/**
+ * Emphasis levels for the concentric rings diagram, resolved for the active
+ * appearance (see `RingEmphasis`). Follows the same light/dark preference as
+ * `useColors`, so the focused/recessive contrast holds on both backgrounds.
+ */
+export function useRingEmphasis(): RingEmphasis {
+  return ringEmphasisFor(useResolvedDark());
 }
 
 /**

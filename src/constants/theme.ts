@@ -200,6 +200,52 @@ export function circlePaletteFor(theme: CircleTheme): CirclePalette {
   return theme === 'bright' ? BrightCircleColors : EarthtoneCircleColors;
 }
 
+/**
+ * How strongly each ring of the concentric diagram (`CirclesDiagram`) reads.
+ * The diagram always draws EVERY ring in its own circle color, so the gap
+ * between the focused ring and the rest is the only thing keeping a
+ * neighbouring circle's brand color (e.g. Inner's terracotta/red) from reading
+ * as a stray colored arc behind another circle's header. Keep `inactive` deep
+ * enough that it reads as structure rather than as an artifact.
+ *
+ * Read through `useRingEmphasis()` so it follows the resolved light/dark
+ * palette — a recessive stroke needs slightly more opacity to stay perceptible
+ * against a dark background than against a cream/white one.
+ */
+export type RingEmphasisLevel = { readonly opacity: number; readonly strokeWidth: number };
+export type RingEmphasis = {
+  /** The focused ring: full strength and visibly thicker than its neighbours. */
+  readonly active: RingEmphasisLevel;
+  /** Every other ring: present, but decisively recessive. */
+  readonly inactive: RingEmphasisLevel;
+  /** No focus at all (highlighting off, or a page with no ring of its own). */
+  readonly uniform: RingEmphasisLevel;
+  /**
+   * The center "you" disc. Always fully lit — it is the diagram's anchor, not
+   * one of the selectable rings, so it never dims with the active index.
+   */
+  readonly centerOpacity: number;
+};
+
+export const LightRingEmphasis: RingEmphasis = {
+  active: { opacity: 1, strokeWidth: 2.8 },
+  inactive: { opacity: 0.12, strokeWidth: 1 },
+  uniform: { opacity: 0.55, strokeWidth: 1.4 },
+  centerOpacity: 1,
+};
+
+export const DarkRingEmphasis: RingEmphasis = {
+  active: { opacity: 1, strokeWidth: 2.8 },
+  inactive: { opacity: 0.16, strokeWidth: 1 },
+  uniform: { opacity: 0.55, strokeWidth: 1.4 },
+  centerOpacity: 1,
+};
+
+/** Resolve the ring emphasis levels for the active appearance. */
+export function ringEmphasisFor(dark: boolean): RingEmphasis {
+  return dark ? DarkRingEmphasis : LightRingEmphasis;
+}
+
 /** The four curated circles drawn as rings (closest → outermost). Excludes Network. */
 export const RING_KEYS = ['inner', 'close', 'friends', 'acquaintances'] as const satisfies readonly CircleKey[];
 

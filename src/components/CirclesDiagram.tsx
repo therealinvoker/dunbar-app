@@ -2,10 +2,13 @@ import { View } from 'react-native';
 import Animated, { type SharedValue, useAnimatedProps } from 'react-native-reanimated';
 import Svg, { Circle, G, Text as SvgText } from 'react-native-svg';
 
-import { Fonts } from '@/constants/theme';
-import { useColors } from '@/hooks/use-theme';
+import { Fonts, type RingEmphasisLevel } from '@/constants/theme';
+import { useColors, useRingEmphasis } from '@/hooks/use-theme';
 
 const AnimatedCircle = Animated.createAnimatedComponent(Circle);
+// The emphasis (opacity) rides on the group so a ring and its label recede
+// together; only the stroke weight is animated on the circle itself.
+const AnimatedG = Animated.createAnimatedComponent(G);
 
 export type Ring = {
   label: string;
@@ -48,8 +51,14 @@ type Props = {
 
 /**
  * Concentric "Dunbar circles" diagram. Rings are drawn outer -> inner (the
- * `rings` prop is expected outermost-first) with a filled terracotta "You" node
- * at the center. Labels sit near the top of each ring.
+ * `rings` prop is expected outermost-first) with a filled accent "You" node at
+ * the center. Labels sit near the top of each ring.
+ *
+ * Emphasis contract when highlighting is on (`activeIndex`/`activeIndexSV`):
+ * the focused ring is fully lit and thick, every other ring stays drawn but
+ * deeply recessive, and the center node is always fully lit whichever ring is
+ * focused. All three levels come from the theme (`useRingEmphasis`) so they
+ * hold in both the Earthtone and Bright palettes, light and dark.
  */
 export function CirclesDiagram({
   size = 320,
@@ -63,6 +72,7 @@ export function CirclesDiagram({
   activeIndexSV,
 }: Props) {
   const c = useColors();
+  const emphasis = useRingEmphasis();
   const cx = size / 2;
   const cy = size / 2;
   // Leave headroom at the top so the outermost ring's label isn't clipped.
@@ -91,6 +101,8 @@ export function CirclesDiagram({
                 key={`${ring.label}-${i}`}
                 index={i}
                 activeIndexSV={activeIndexSV}
+                active={emphasis.active}
+                inactive={emphasis.inactive}
                 cx={cx}
                 cy={cy}
                 r={r}
@@ -104,18 +116,16 @@ export function CirclesDiagram({
           // When highlighting, the active ring reads bright + thick and the rest
           // recede; otherwise every ring renders uniformly (legacy behavior).
           const isActive = highlighting && i === activeIndex;
-          const strokeWidth = highlighting ? (isActive ? 2.6 : 1.2) : 1.4;
-          const opacity = highlighting ? (isActive ? 1 : 0.22) : 0.55;
+          const level = highlighting ? (isActive ? emphasis.active : emphasis.inactive) : emphasis.uniform;
           return (
-            <G key={`${ring.label}-${i}`}>
+            <G key={`${ring.label}-${i}`} opacity={level.opacity}>
               <Circle
                 cx={cx}
                 cy={cy}
                 r={r}
                 stroke={stroke}
-                strokeWidth={strokeWidth}
+                strokeWidth={level.strokeWidth}
                 fill="none"
-                opacity={opacity}
               />
               <SvgText
                 x={cx}
@@ -131,7 +141,11 @@ export function CirclesDiagram({
           );
         })}
 
-        <Circle cx={cx} cy={cy} r={centerR} fill={c.accent} />
+        {/* The center node never follows the active index: it is the diagram's
+            anchor, so it stays fully lit on every page. In the header bullseye
+            — anchored to the header's bottom-left corner so only its top-right
+            quarter shows — this disc IS the always-lit innermost quarter. */}
+        <Circle cx={cx} cy={cy} r={centerR} fill={c.accent} opacity={emphasis.centerOpacity} />
         <SvgText
           x={cx}
           y={cy + centerLabelFontSize / 3}
@@ -147,14 +161,17 @@ export function CirclesDiagram({
 }
 
 /**
- * A single ring whose emphasis follows `activeIndexSV` on the UI thread: bright
- * and thick when it is the active index, dim and thin otherwise. Driving the
- * stroke via `useAnimatedProps` lets a swipe move the highlight every frame
- * without a React re-render.
+ * A single ring whose emphasis follows `activeIndexSV` on the UI thread: fully
+ * lit and thick when it is the active index, deeply recessive otherwise (the
+ * `active`/`inactive` levels come from the theme). Driving both the group
+ * opacity and the stroke weight via `useAnimatedProps` lets a swipe move the
+ * highlight every frame without a React re-render.
  */
 function ActiveRing({
   index,
   activeIndexSV,
+  active,
+  inactive,
   cx,
   cy,
   r,
@@ -165,6 +182,8 @@ function ActiveRing({
 }: {
   index: number;
   activeIndexSV: SharedValue<number>;
+  active: RingEmphasisLevel;
+  inactive: RingEmphasisLevel;
   cx: number;
   cy: number;
   r: number;
@@ -173,16 +192,15 @@ function ActiveRing({
   labelY: number;
   label: string;
 }) {
-  const animatedProps = useAnimatedProps(() => {
-    const isActive = activeIndexSV.value === index;
-    return {
-      strokeWidth: isActive ? 2.6 : 1.2,
-      opacity: isActive ? 1 : 0.22,
-    };
-  });
+  const groupProps = useAnimatedProps(() => ({
+    opacity: activeIndexSV.value === index ? active.opacity : inactive.opacity,
+  }));
+  const circleProps = useAnimatedProps(() => ({
+    strokeWidth: activeIndexSV.value === index ? active.strokeWidth : inactive.strokeWidth,
+  }));
   return (
-    <G>
-      <AnimatedCircle cx={cx} cy={cy} r={r} stroke={stroke} fill="none" animatedProps={animatedProps} />
+    <AnimatedG animatedProps={groupProps}>
+      <AnimatedCircle cx={cx} cy={cy} r={r} stroke={stroke} fill="none" animatedProps={circleProps} />
       <SvgText
         x={cx}
         y={labelY}
@@ -193,6 +211,6 @@ function ActiveRing({
         textAnchor="middle">
         {label}
       </SvgText>
-    </G>
+    </AnimatedG>
   );
 }

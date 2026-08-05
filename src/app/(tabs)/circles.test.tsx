@@ -1256,7 +1256,7 @@ describe('Circles pager preserves the active ring across a sync (tracked BY KEY,
   });
 });
 
-describe('Circles header bullseye diagram (decorative, Inner-only)', () => {
+describe('Circles header bullseye diagram (decorative, on every page)', () => {
   afterEach(() => {
     mockPeople = [];
     mockSettings = {};
@@ -1273,7 +1273,7 @@ describe('Circles header bullseye diagram (decorative, Inner-only)', () => {
     act(() => tree.unmount());
   });
 
-  it('should NOT render the bullseye on a non-Inner page — its dimmed (not hidden) rings still carry every circle\u2019s own color (e.g. Inner\u2019s reddish-orange), which would otherwise bleed behind that page\u2019s header', () => {
+  it('should render the bullseye on a non-Inner page too — every ring stays drawn, and the diagram itself recesses the ones that are not the active circle', () => {
     // A lone intake contact makes the "New Friends" inbox the first (and
     // active) page — the intake page has no ring of its own, the starkest
     // "not Inner" case the pager can open directly on (`activePageIdx` always
@@ -1283,13 +1283,38 @@ describe('Circles header bullseye diagram (decorative, Inner-only)', () => {
     mockPeople = [makePerson('n', 'New Person', 'new')];
 
     const tree = render();
-    const before = activeRingLabel(tree);
+    const activeRing = activeRingLabel(tree);
     const intakeTitles = textNodes(tree, 'New Friends');
     const diagram = tree.root.findAllByType(CirclesDiagram);
 
-    expect(before).toBeNull();
+    expect(activeRing).toBeNull();
     expect(intakeTitles.length).toBeGreaterThan(0);
-    expect(diagram).toHaveLength(0);
+    expect(diagram).toHaveLength(1);
+
+    act(() => tree.unmount());
+  });
+
+  it('should hand the bullseye every ring plus the shared value that lights the active one, so the emphasis follows a swipe instead of a re-render', () => {
+    mockPeople = [makePerson('n', 'New Person', 'new')];
+
+    const tree = render();
+    const { rings, activeIndexSV } = tree.root.findByType(CirclesDiagram).props;
+
+    expect(rings.length).toBeGreaterThan(1);
+    expect(activeIndexSV).toBeDefined();
+
+    act(() => tree.unmount());
+  });
+
+  it('should color every bullseye ring from the active circle palette', () => {
+    mockPeople = [makePerson('a', 'Ann Lee', 'inner')];
+    const paletteColors = Object.values(BrightCircleColors).map((set) => set.color);
+
+    const tree = render();
+    const { rings } = tree.root.findByType(CirclesDiagram).props;
+    const offPalette = rings.filter((ring: { color?: string }) => !paletteColors.includes(ring.color ?? ''));
+
+    expect(offPalette).toHaveLength(0);
 
     act(() => tree.unmount());
   });

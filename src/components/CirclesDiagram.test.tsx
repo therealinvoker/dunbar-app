@@ -1,7 +1,8 @@
 /// <reference types="jest" />
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
+import type { SharedValue } from 'react-native-reanimated';
 
-import { Fonts } from '@/constants/theme';
+import { BrightColors, Fonts, LightRingEmphasis } from '@/constants/theme';
 
 import { CirclesDiagram } from './CirclesDiagram';
 
@@ -59,6 +60,42 @@ const labelNodes = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =
     (n) => n.props.textAnchor === 'middle' && n.parent?.props.textAnchor !== 'middle',
   );
 
+/**
+ * Each mocked svg primitive spreads its props through a composite node and the
+ * host view beneath it, so a naive `findAll` reports every element twice. Keep
+ * only the topmost node of each matching chain.
+ */
+const topmost = (
+  tree: TestRenderer.ReactTestRenderer,
+  match: (node: ReactTestInstance) => boolean,
+): ReactTestInstance[] => tree.root.findAll((n) => match(n) && !(n.parent && match(n.parent)));
+
+/** The group wrapping each ring; carries the ring's emphasis opacity. */
+const ringGroups = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
+  topmost(tree, (n) => n.props.opacity !== undefined && n.props.fill === undefined);
+
+/** The stroked ring outlines (the center node is filled, so it's excluded). */
+const ringOutlines = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
+  topmost(tree, (n) => n.props.fill === 'none');
+
+/** The filled center "You" disc. */
+const centerNode = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
+  topmost(tree, (n) => n.props.r !== undefined && n.props.fill !== undefined && n.props.fill !== 'none')[0];
+
+/**
+ * The UI-thread groups/outlines of the `activeIndexSV` path. The mocked
+ * reanimated runtime resolves `useAnimatedProps` eagerly, so the emphasis the
+ * worklet would push to the UI thread is readable as a plain `animatedProps`.
+ */
+const animatedRingGroups = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
+  topmost(tree, (n) => n.props.animatedProps?.opacity !== undefined);
+
+const animatedRingOutlines = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
+  topmost(tree, (n) => n.props.animatedProps?.strokeWidth !== undefined);
+
+/** A stand-in for the pager's shared value holding the active ring index. */
+const sharedIndex = (value: number) => ({ value }) as SharedValue<number>;
+
 describe('CirclesDiagram', () => {
   it('should draw a label for every ring plus the center node', () => {
     const tree = render();
@@ -82,5 +119,134 @@ describe('CirclesDiagram', () => {
     const serifLabels = labelNodes(tree).filter((n) => n.props.fontFamily === Fonts.serif);
 
     expect(serifLabels).toHaveLength(0);
+  });
+});
+
+/**
+ * The emphasis contract the header bullseye depends on: every ring is always
+ * drawn, the center node is always fully lit, and the focused ring is separated
+ * from the rest by enough contrast that no other circle's brand color reads as
+ * a stray colored arc.
+ */
+describe('CirclesDiagram ring emphasis', () => {
+  it('should still draw every ring when one of them is focused', () => {
+    const tree = render({ activeIndex: 2 });
+
+    const outlines = ringOutlines(tree);
+
+    expect(outlines).toHaveLength(rings.length);
+  });
+
+  it('should fully light the focused ring and deeply recess every other one', () => {
+    const tree = render({ activeIndex: 2 });
+
+    const opacities = ringGroups(tree).map((n) => n.props.opacity);
+    const widths = ringOutlines(tree).map((n) => n.props.strokeWidth);
+
+    expect(opacities).toEqual([
+      LightRingEmphasis.inactive.opacity,
+      LightRingEmphasis.inactive.opacity,
+      LightRingEmphasis.active.opacity,
+      LightRingEmphasis.inactive.opacity,
+    ]);
+    expect(widths).toEqual([
+      LightRingEmphasis.inactive.strokeWidth,
+      LightRingEmphasis.inactive.strokeWidth,
+      LightRingEmphasis.active.strokeWidth,
+      LightRingEmphasis.inactive.strokeWidth,
+    ]);
+  });
+
+  it('should separate the focused ring from the rest decisively enough that an unfocused ring never reads as a stray colored arc', () => {
+    const { active, inactive } = LightRingEmphasis;
+
+    const contrast = active.opacity / inactive.opacity;
+
+    expect(active.opacity).toBe(1);
+    expect(inactive.opacity).toBeLessThanOrEqual(0.15);
+    expect(contrast).toBeGreaterThanOrEqual(6);
+  });
+
+  it('should keep the center node fully lit whichever ring is focused', () => {
+    const onInner = render({ activeIndex: 3 });
+    const onOuter = render({ activeIndex: 0 });
+    const noFocus = render({ activeIndex: null });
+
+    const innerCenter = centerNode(onInner).props.opacity;
+    const outerCenter = centerNode(onOuter).props.opacity;
+    const unfocusedCenter = centerNode(noFocus).props.opacity;
+
+    expect(innerCenter).toBe(LightRingEmphasis.centerOpacity);
+    expect(outerCenter).toBe(LightRingEmphasis.centerOpacity);
+    expect(unfocusedCenter).toBe(LightRingEmphasis.centerOpacity);
+  });
+
+  it('should recess every ring when no ring is focused', () => {
+    const tree = render({ activeIndex: null });
+
+    const opacities = ringGroups(tree).map((n) => n.props.opacity);
+
+    expect(opacities).toEqual(Array(rings.length).fill(LightRingEmphasis.inactive.opacity));
+  });
+
+  it('should render every ring uniformly when highlighting is off', () => {
+    const tree = render();
+
+    const opacities = ringGroups(tree).map((n) => n.props.opacity);
+
+    expect(opacities).toEqual(Array(rings.length).fill(LightRingEmphasis.uniform.opacity));
+  });
+
+  it('should source the center node and every ring color from the theme rather than from literals', () => {
+    const tree = render({ activeIndex: 2 });
+
+    const center = centerNode(tree).props.fill;
+    const strokes = ringOutlines(tree).map((n) => n.props.stroke);
+
+    expect(center).toBe(BrightColors.accent);
+    expect(strokes).toEqual(rings.map((r) => r.color));
+  });
+});
+
+/**
+ * The header bullseye drives the focus from a Reanimated shared value so a
+ * swipe between circles re-emphasises on the UI thread, without a re-render.
+ */
+describe('CirclesDiagram ring emphasis driven by a shared value', () => {
+  it('should draw every ring and fully light only the one the shared value points at', () => {
+    const tree = render({ activeIndexSV: sharedIndex(1) });
+
+    const opacities = animatedRingGroups(tree).map((n) => n.props.animatedProps.opacity);
+    const widths = animatedRingOutlines(tree).map((n) => n.props.animatedProps.strokeWidth);
+
+    expect(opacities).toEqual([
+      LightRingEmphasis.inactive.opacity,
+      LightRingEmphasis.active.opacity,
+      LightRingEmphasis.inactive.opacity,
+      LightRingEmphasis.inactive.opacity,
+    ]);
+    expect(widths).toEqual([
+      LightRingEmphasis.inactive.strokeWidth,
+      LightRingEmphasis.active.strokeWidth,
+      LightRingEmphasis.inactive.strokeWidth,
+      LightRingEmphasis.inactive.strokeWidth,
+    ]);
+  });
+
+  it('should recess every ring when the shared value points at a page with no ring of its own', () => {
+    const tree = render({ activeIndexSV: sharedIndex(-1) });
+
+    const opacities = animatedRingGroups(tree).map((n) => n.props.animatedProps.opacity);
+
+    expect(opacities).toEqual(Array(rings.length).fill(LightRingEmphasis.inactive.opacity));
+  });
+
+  it('should keep the center node fully lit even when the shared value points at no ring', () => {
+    const tree = render({ activeIndexSV: sharedIndex(-1), centerLabel: '' });
+
+    const center = centerNode(tree);
+
+    expect(center.props.opacity).toBe(LightRingEmphasis.centerOpacity);
+    expect(center.props.fill).toBe(BrightColors.accent);
   });
 });
