@@ -333,7 +333,60 @@ describe('pushFullDb (native OUTBOUND)', () => {
     const result = await p;
 
     expect(result.status).toBe(200);
+    expect(result.contributions).toEqual([]); // bare ack — nothing to apply back
     expect(client.destroyCalls).toBeGreaterThan(0); // socket cleaned up after success
+  });
+
+  it('resolves with the desktop post-merge contribution rows carried in the ack (durable return leg)', async () => {
+    const p = pushFullDb({ host: 'h', port: 1, token: 't', bytes: new Uint8Array([1]) });
+    await flushConnect();
+
+    const rows = [
+      { id: 'vcs:peer:friendA', shared_circle_id: 'vcs', updated_at: 300 },
+      { id: 'vcs:peer:friendB', shared_circle_id: 'vcs', updated_at: 400 },
+    ];
+    const ackBody = JSON.stringify({ ok: true, contributions: rows });
+    lastClient!.emit('data', `HTTP/1.1 200 OK\r\nContent-Length: ${ackBody.length}\r\n\r\n${ackBody}`);
+
+    const result = await p;
+
+    expect(result.status).toBe(200);
+    expect(result.contributions).toEqual(rows);
+  });
+
+  it('waits for the FULL ack body across multiple chunks before resolving (Content-Length gated)', async () => {
+    const p = pushFullDb({ host: 'h', port: 1, token: 't', bytes: new Uint8Array([1]) });
+    await flushConnect();
+
+    const rows = [{ id: 'vcs:peer:friendA', shared_circle_id: 'vcs', updated_at: 300 }];
+    const ackBody = JSON.stringify({ ok: true, contributions: rows });
+    const head = `HTTP/1.1 200 OK\r\nContent-Length: ${ackBody.length}\r\n\r\n`;
+    const splitAt = Math.floor(ackBody.length / 2);
+
+    // First chunk carries the headers + only half the body — must NOT resolve yet.
+    lastClient!.emit('data', head + ackBody.slice(0, splitAt));
+    let settled = false;
+    void p.then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+
+    // Second chunk completes the body — now it resolves with the full, correctly-parsed rows.
+    lastClient!.emit('data', ackBody.slice(splitAt));
+    const result = await p;
+
+    expect(result.contributions).toEqual(rows);
+  });
+
+  it('degrades an older desktop bare `{"ok":true}` ack to an empty contributions array', async () => {
+    const p = pushFullDb({ host: 'h', port: 1, token: 't', bytes: new Uint8Array([1]) });
+    await flushConnect();
+
+    lastClient!.emit('data', 'HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{"ok":true}');
+    const result = await p;
+
+    expect(result.contributions).toEqual([]);
   });
 
   it('rejects when the socket errors, so the caller falls back to the pull', async () => {

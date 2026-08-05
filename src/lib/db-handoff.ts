@@ -2,6 +2,7 @@ import { Directory, File, Paths } from 'expo-file-system';
 import { Platform } from 'react-native';
 
 import { expoDb } from '@/data/db';
+import { bumpVersion } from '@/data/store';
 
 import type { FullDbServerHandle } from './full-db-server.native';
 import { mergeDatabases, type CircleResolution, type DbSnapshot, type MergeResult } from './db-merge';
@@ -15,6 +16,7 @@ import {
   FULL_DB_PATH,
   isRoutableIPv4,
   looksLikeSqlite,
+  type PushAckContributionRow,
   serializeSuppressedIdentities,
   type SuppressedIdentityWire,
 } from './full-db-wire';
@@ -447,7 +449,7 @@ export async function pushFullDbToPeer(
   // + reload to appear; the desktop logs the SAME payload immediately on receipt). Never disturbs the push.
   logOutgoingSharedContributions(bytes.length);
   try {
-    const { status } = await pushFullDb({
+    const { status, contributions } = await pushFullDb({
       host: String(peer.host),
       port: peer.port,
       token: String(peer.token),
@@ -455,6 +457,10 @@ export async function pushFullDbToPeer(
       timeoutMs: opts.timeoutMs,
     });
     console.log(`[sync] push → ${peer.host}:${peer.port}/sync-push OK (${status}) · ${bytes.length} bytes`);
+    // DURABLE RETURN LEG: apply the desktop's post-merge pooled contributions the ack just carried back
+    // (see applyIncomingSharedContributions) — otherwise this device is left with only its own pre-push
+    // rows even though the desktop's merge produced a larger union (see module docs above).
+    applyIncomingSharedContributions(contributions);
     return true;
   } catch (err) {
     const code = (err as { code?: string })?.code;
@@ -647,23 +653,7 @@ function restoreRelayRegistry(snapshot: RegistrySnapshot): void {
       // newer remote edit/tombstone is never clobbered by an older local row, and a re-sync is
       // idempotent (equal stamps → no-op). Runs LAST so a restored registry is already in place.
       for (const row of snapshot[SHARED_CONTRIB_TABLE] ?? []) {
-        const cols = Object.keys(row);
-        if (cols.length === 0 || !cols.includes('updated_at')) continue;
-        // Canonicalize the id to the circle-scoped Case-B form (`<circle>:<pid>:<local>`) BEFORE
-        // re-inserting, mirroring the SCOPE_SHARED_CONTRIBUTION_IDS migration. A snapshot taken from a
-        // pre-migration row would otherwise resurrect the legacy `<pid>:<local>` id that the freshly
-        // installed bytes' migration just rewrote — leaving a duplicate.
-        const circleId = typeof row.shared_circle_id === 'string' ? row.shared_circle_id : '';
-        const rawId = String(row.id);
-        const scopedId = circleId && !rawId.startsWith(`${circleId}:`) ? `${circleId}:${rawId}` : rawId;
-        const placeholders = cols.map(() => '?').join(', ');
-        const updates = cols.filter((c) => c !== 'id').map((c) => `${c} = excluded.${c}`).join(', ');
-        fresh.runSync(
-          `INSERT INTO ${SHARED_CONTRIB_TABLE} (${cols.join(', ')}) VALUES (${placeholders}) ` +
-            `ON CONFLICT(id) DO UPDATE SET ${updates} ` +
-            `WHERE excluded.updated_at > ${SHARED_CONTRIB_TABLE}.updated_at`,
-          cols.map((c) => (c === 'id' ? scopedId : row[c])),
-        );
+        upsertContributionRowLww(fresh, row);
       }
     } finally {
       fresh.closeSync?.();
@@ -671,6 +661,70 @@ function restoreRelayRegistry(snapshot: RegistrySnapshot): void {
   } catch {
     // Best-effort — a preservation hiccup must not break adopting the peer's DB.
   }
+}
+
+/**
+ * Row-level last-writer-wins upsert of ONE `shared_circle_contributions` row via any `runSync`-capable
+ * handle: INSERT the row if its (canonicalized) id is absent, and on a collision OVERWRITE only when
+ * `row.updated_at` is strictly newer than what's already there. Shared by {@link restoreRelayRegistry}
+ * (re-asserting THIS device's pre-swap snapshot over a freshly-installed peer DB) and
+ * {@link applyIncomingSharedContributions} (applying rows the desktop's `/sync-push` ack just handed
+ * back) — the two places this device's pooled contributions ever get merged with a peer's. Best-effort
+ * per row; a malformed row (missing `id`/`updated_at`) or a thrown `runSync` is swallowed so one bad
+ * row can't abort the rest.
+ */
+function upsertContributionRowLww(
+  handle: { runSync: (sql: string, params?: unknown[]) => unknown },
+  row: Record<string, unknown>,
+): void {
+  const cols = Object.keys(row);
+  if (cols.length === 0 || !cols.includes('updated_at') || !cols.includes('id')) return;
+  // Canonicalize the id to the circle-scoped Case-B form (`<circle>:<pid>:<local>`) BEFORE re-inserting,
+  // mirroring the SCOPE_SHARED_CONTRIBUTION_IDS migration. A row carrying the legacy `<pid>:<local>`
+  // form would otherwise resurrect an id the local schema's migration already rewrote — a duplicate.
+  const circleId = typeof row.shared_circle_id === 'string' ? row.shared_circle_id : '';
+  const rawId = String(row.id);
+  const scopedId = circleId && !rawId.startsWith(`${circleId}:`) ? `${circleId}:${rawId}` : rawId;
+  const placeholders = cols.map(() => '?').join(', ');
+  const updates = cols.filter((c) => c !== 'id').map((c) => `${c} = excluded.${c}`).join(', ');
+  try {
+    handle.runSync(
+      `INSERT INTO ${SHARED_CONTRIB_TABLE} (${cols.join(', ')}) VALUES (${placeholders}) ` +
+        `ON CONFLICT(id) DO UPDATE SET ${updates} ` +
+        `WHERE excluded.updated_at > ${SHARED_CONTRIB_TABLE}.updated_at`,
+      cols.map((c) => (c === 'id' ? scopedId : row[c])),
+    );
+  } catch {
+    // Best-effort per row — one malformed row must not abort the rest.
+  }
+}
+
+/**
+ * Apply the desktop's post-merge `shared_circle_contributions` rows returned in the `/sync-push`
+ * acknowledgement (the DURABLE return leg — see {@link pushFullDbToPeer} and `parsePushAck` in
+ * `full-db-wire.ts`) onto THIS device's LIVE database, with the SAME row-level last-writer-wins union
+ * {@link restoreRelayRegistry} applies across a full-DB replace: insert a row this device lacks, and on
+ * an id collision overwrite ONLY when the incoming row is strictly newer.
+ *
+ * This closes the propagation gap: after a push, only the tables riding the lightweight JSON snapshot
+ * (people/circles/touchpoints/settings, merged by `commitDeviceSync`) converged bidirectionally —
+ * `shared_circle_contributions` rides NO snapshot (it's device-local for that path, by design), so the
+ * desktop's larger merged pool (rows from OTHER contributors this device never pushed) had no way back
+ * down. Unlike {@link restoreRelayRegistry}, this writes through the LIVE `expoDb` handle directly (no
+ * reopen) — the push doesn't swap the local DB, so the module-level handle is already open. Best-effort:
+ * a closed/missing DB or an empty `rows` list is a silent no-op, never a throw.
+ */
+export function applyIncomingSharedContributions(rows: PushAckContributionRow[]): void {
+  if (rows.length === 0) return;
+  const handle = expoDb as { runSync?: (sql: string, params?: unknown[]) => unknown } | null;
+  if (!handle || typeof handle.runSync !== 'function') return;
+  for (const row of rows) {
+    upsertContributionRowLww(handle as { runSync: (sql: string, params?: unknown[]) => unknown }, row);
+  }
+  // The native change listener (enableChangeListener: true) fires per-row on a real device, but bump
+  // explicitly too (mirrors paired-desktop.ts) so the "shared circles" screens refresh even in a host
+  // without that listener wired (e.g. the desktop's own sql.js-backed app view, if it ever pushes).
+  bumpVersion();
 }
 
 /**

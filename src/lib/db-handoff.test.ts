@@ -1,5 +1,6 @@
 /// <reference types="jest" />
 import {
+  applyIncomingSharedContributions,
   buildFullDbDeepLink,
   computeDeviceSync,
   fetchFullDbBytes,
@@ -60,11 +61,13 @@ jest.mock('expo-file-system', () => {
 const mockExecSync = jest.fn();
 const mockCloseSync = jest.fn();
 const mockGetAllSync = jest.fn((..._args: unknown[]) => [] as unknown[]);
+const mockLiveRunSync = jest.fn((..._args: unknown[]) => undefined);
 jest.mock('@/data/db', () => ({
   expoDb: {
     execSync: (...args: unknown[]) => mockExecSync(...args),
     closeSync: () => mockCloseSync(),
     getAllSync: (...args: unknown[]) => mockGetAllSync(...args),
+    runSync: (...args: unknown[]) => mockLiveRunSync(...args),
   },
 }));
 
@@ -543,5 +546,56 @@ describe('db-handoff — relay-only registry preservation across a full-DB repla
 
     expect(mockOpenDatabaseSync).toHaveBeenCalledTimes(1);
     expect(contribUpserts).toHaveLength(1);
+  });
+});
+
+describe('db-handoff — applying the desktop /sync-push ack contributions (durable return leg)', () => {
+  beforeEach(() => {
+    mockLiveRunSync.mockClear();
+  });
+
+  it('should upsert every returned row onto the LIVE handle with the same row-level LWW guard', () => {
+    const rows = [
+      { id: 'vcs:peer:friendA', shared_circle_id: 'vcs', contributor_id: 'peer', name: 'Friend A', updated_at: 300, deleted: 0 },
+      { id: 'vcs:peer:friendB', shared_circle_id: 'vcs', contributor_id: 'peer', name: 'Friend B', updated_at: 400, deleted: 0 },
+    ];
+
+    applyIncomingSharedContributions(rows);
+
+    const upserts = mockLiveRunSync.mock.calls
+      .map((c) => String(c[0]))
+      .filter((s) => /INSERT INTO shared_circle_contributions/.test(s));
+
+    expect(upserts).toHaveLength(2);
+    expect(
+      upserts.every(
+        (s) =>
+          /ON CONFLICT\(id\) DO UPDATE SET/.test(s) &&
+          /WHERE excluded\.updated_at > shared_circle_contributions\.updated_at/.test(s),
+      ),
+    ).toBe(true);
+  });
+
+  it('should be a silent no-op for an empty row list (bare ack, nothing to apply)', () => {
+    applyIncomingSharedContributions([]);
+
+    expect(mockLiveRunSync).not.toHaveBeenCalled();
+  });
+
+  it('should skip a malformed row (missing updated_at) without throwing or touching the DB', () => {
+    applyIncomingSharedContributions([{ id: 'vcs:peer:friendA', shared_circle_id: 'vcs' }]);
+
+    expect(mockLiveRunSync).not.toHaveBeenCalled();
+  });
+
+  it('should scope a legacy unscoped id to the circle-prefixed form before upserting', () => {
+    applyIncomingSharedContributions([
+      { id: 'peer:friendA', shared_circle_id: 'vcs', contributor_id: 'peer', name: 'Friend A', updated_at: 300 },
+    ]);
+
+    const [, params] = mockLiveRunSync.mock.calls[0] as [string, unknown[]];
+    const idCol = params[0];
+
+    expect(idCol).toBe('vcs:peer:friendA');
   });
 });

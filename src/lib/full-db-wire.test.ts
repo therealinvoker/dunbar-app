@@ -9,6 +9,8 @@ import {
   FULL_DB_PATH,
   generateToken,
   looksLikeSqlite,
+  parseHttpResponseBody,
+  parsePushAck,
   parseRequestTarget,
   parseSuppressedIdentities,
   planFullDbResponse,
@@ -350,5 +352,67 @@ describe('full-db-wire — mDNS discovery selection', () => {
     );
 
     expect(picked).toBeNull();
+  });
+});
+
+describe('full-db-wire — /sync-push acknowledgement (durable return leg)', () => {
+  it('should parse a bare-ack HTTP response (older desktop, no contributions)', () => {
+    const raw = 'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n{"ok":true}';
+
+    const parsed = parseHttpResponseBody(raw);
+
+    expect(parsed).toEqual({ status: 200, body: '{"ok":true}' });
+  });
+
+  it('should wait for the rest of the body when Content-Length says more bytes are coming', () => {
+    const raw = 'HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\n{"ok":true,"contributions":[';
+
+    const parsed = parseHttpResponseBody(raw);
+
+    expect(parsed).toBeNull();
+  });
+
+  it('should return null while the header block itself has not fully arrived', () => {
+    const parsed = parseHttpResponseBody('HTTP/1.1 200 OK\r\nContent-Length: 12\r\n');
+
+    expect(parsed).toBeNull();
+  });
+
+  it('should parse the full ack once Content-Length bytes have all arrived, even split across chunks', () => {
+    const body = JSON.stringify({ ok: true, contributions: [{ id: 'c1', updated_at: 5 }] });
+    const raw = `HTTP/1.1 200 OK\r\nContent-Length: ${byteLengthUtf8(body)}\r\n\r\n${body}`;
+
+    const parsed = parseHttpResponseBody(raw);
+
+    expect(parsed).toEqual({ status: 200, body });
+  });
+
+  it('should extract ok+contributions from a well-formed ack body', () => {
+    const rows = [
+      { id: 'circle:pid:1', shared_circle_id: 'circle', updated_at: 5 },
+      { id: 'circle:pid:2', shared_circle_id: 'circle', updated_at: 7 },
+    ];
+
+    const ack = parsePushAck(JSON.stringify({ ok: true, contributions: rows }));
+
+    expect(ack).toEqual({ ok: true, contributions: rows });
+  });
+
+  it('should degrade a bare `{"ok":true}` ack to an empty contributions array', () => {
+    const ack = parsePushAck('{"ok":true}');
+
+    expect(ack).toEqual({ ok: true, contributions: [] });
+  });
+
+  it('should drop non-object entries from a malformed contributions array', () => {
+    const ack = parsePushAck(JSON.stringify({ ok: true, contributions: [{ id: 'ok' }, 'not-a-row', 42, null] }));
+
+    expect(ack).toEqual({ ok: true, contributions: [{ id: 'ok' }] });
+  });
+
+  it('should degrade unparseable JSON to a failed, empty ack instead of throwing', () => {
+    const ack = parsePushAck('not json at all');
+
+    expect(ack).toEqual({ ok: false, contributions: [] });
   });
 });

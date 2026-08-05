@@ -238,6 +238,62 @@ export function parseHttpStatusLine(raw: string): number | null {
   return match ? Number(match[1]) : null;
 }
 
+/**
+ * Parse a (possibly still-arriving) raw HTTP response into its status + body, gated on a
+ * case-insensitive `Content-Length` header measured in UTF-8 BYTES (via {@link byteLengthUtf8}, not
+ * JS string length — a body with multi-byte characters, e.g. an accented contributor name, would
+ * otherwise never satisfy a naive `.length` comparison). Returns null while the header block or that
+ * many body bytes haven't fully arrived yet, so a chunked client (the push socket) can keep waiting
+ * for the next `data` event instead of acting on a truncated body. When no `Content-Length` header is
+ * present, resolves as soon as the status-line is visible (best-effort, mirrors the pre-existing
+ * status-only behaviour for routes — e.g. a bare 403/404 — that omit an explicit length).
+ */
+export function parseHttpResponseBody(raw: string): { status: number; body: string } | null {
+  const crlfEnd = raw.indexOf('\r\n\r\n');
+  const boundary = crlfEnd !== -1 ? crlfEnd : raw.indexOf('\n\n');
+  if (boundary === -1) return null; // headers not fully arrived yet
+  const sepLen = crlfEnd !== -1 ? 4 : 2;
+  const headerBlock = raw.slice(0, boundary);
+  const status = parseHttpStatusLine(headerBlock);
+  if (status == null) return null;
+  const bodySoFar = raw.slice(boundary + sepLen);
+  const lenMatch = /^content-length:\s*(\d+)\s*$/im.exec(headerBlock);
+  if (!lenMatch) return { status, body: bodySoFar }; // no length to gate on — best-effort
+  const expectedBytes = Number(lenMatch[1]);
+  if (byteLengthUtf8(bodySoFar) < expectedBytes) return null; // wait for the rest of the body
+  return { status, body: bodySoFar };
+}
+
+/** One raw `shared_circle_contributions` row echoed verbatim (snake_case SQL columns) over the wire. */
+export type PushAckContributionRow = Record<string, unknown>;
+
+/** The parsed `/sync-push` acknowledgement body: the ok signal plus any returned contribution rows. */
+export type PushAck = { ok: boolean; contributions: PushAckContributionRow[] };
+
+/**
+ * Parse the `/sync-push` acknowledgement body. The DURABLE return leg (see `pushFullDb` in
+ * `full-db-server.native.ts`): on success the desktop's ack now carries its post-merge pooled
+ * `shared_circle_contributions` (see dunbar-desktop's `appdb.readSharedCircleContributionsWire` +
+ * `lib/dbServe.js`) so the phone — which only pushed its OWN pre-merge rows — receives the desktop's
+ * larger merged set too. Tolerant: malformed JSON, a non-object body, or a non-array `contributions`
+ * field all degrade to `{ ok: false, contributions: [] }` rather than throwing, so a hiccup on this
+ * leg can never break the push itself (the push already durably delivered this device's own data).
+ */
+export function parsePushAck(raw: string): PushAck {
+  try {
+    const json = JSON.parse(raw) as { ok?: unknown; contributions?: unknown };
+    const ok = json.ok === true;
+    const contributions = Array.isArray(json.contributions)
+      ? json.contributions.filter(
+          (row): row is PushAckContributionRow => typeof row === 'object' && row !== null,
+        )
+      : [];
+    return { ok, contributions };
+  } catch {
+    return { ok: false, contributions: [] };
+  }
+}
+
 /** The merger's own LAN coords, sent to the peer's `/sync-converge` so it can pull the union back. */
 export type ConvergeCoords = { host: string; port: number | string; token: string };
 

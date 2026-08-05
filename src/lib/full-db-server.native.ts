@@ -9,9 +9,12 @@ import {
   type ConvergeCoords,
   generateToken,
   parseConvergeParams,
+  parseHttpResponseBody,
   parseHttpStatusLine,
+  parsePushAck,
   parseRequestTarget,
   planLanResponse,
+  type PushAckContributionRow,
   utf8ToBytes,
 } from './full-db-wire';
 
@@ -228,8 +231,13 @@ export async function startFullDbServer(opts: {
   };
 }
 
-/** Outcome of a full-DB PUSH: the peer's HTTP status. `code` on a rejection distinguishes fallbackable. */
-export type PushResult = { status: number };
+/**
+ * Outcome of a full-DB PUSH: the peer's HTTP status, plus any pooled `shared_circle_contributions`
+ * rows the peer's ack carried back (the DURABLE return leg — see `parsePushAck`). `contributions` is
+ * always an array (empty when the peer reported none or predates this ack shape). `code` on a
+ * rejection distinguishes fallbackable failures.
+ */
+export type PushResult = { status: number; contributions: PushAckContributionRow[] };
 
 /** Error thrown by {@link pushFullDb}, tagged so the caller can tell "peer too old" from a real failure. */
 export type PushError = Error & {
@@ -290,12 +298,20 @@ export async function pushFullDb(opts: {
       cleanup(socket);
       reject(err);
     };
-    const succeed = (socket: { destroy?: () => void }, status: number) => {
+    const succeed = (socket: { destroy?: () => void }, status: number, body: string) => {
       if (settled) return;
       settled = true;
       cleanup(socket);
-      console.log(`[sync] phone -> /sync-push ${total} bytes to ${host}:${port} → ${status} in ${Date.now() - startedAt}ms`);
-      resolve({ status });
+      // DURABLE RETURN LEG: parse the desktop's post-merge `shared_circle_contributions` rows out of
+      // the ack body (see `parsePushAck`) — this is what lets the desktop's larger merged set (rows
+      // from other contributors this device never pushed) reach the phone. An older desktop's bare
+      // `{"ok":true}` (or a parse hiccup) degrades to an empty array, never throwing.
+      const { contributions } = parsePushAck(body);
+      console.log(
+        `[sync] phone -> /sync-push ${total} bytes to ${host}:${port} → ${status} in ${Date.now() - startedAt}ms` +
+          (contributions.length > 0 ? ` · received ${contributions.length} contribution row(s) back` : ''),
+      );
+      resolve({ status, contributions });
     };
 
     const socket = TcpSocket.createConnection({ host, port }, () => {
@@ -331,10 +347,14 @@ export async function pushFullDb(opts: {
 
     socket.on('data', (data: string | Uint8Array) => {
       responseRaw += typeof data === 'string' ? data : String(data);
-      const status = parseHttpStatusLine(responseRaw);
-      if (status == null) return; // wait for the full status-line
+      // Gate on the FULL body (byte-accurate via Content-Length), not just the status-line: the ack
+      // may now carry a JSON array of contribution rows, so resolving on the first visible status-line
+      // (the pre-existing behaviour) would hand `succeed` a truncated body on a multi-chunk response.
+      const parsed = parseHttpResponseBody(responseRaw);
+      if (!parsed) return; // headers or body not fully arrived yet — wait for the next chunk
+      const { status, body } = parsed;
       if (status >= 200 && status < 300) {
-        succeed(socket, status);
+        succeed(socket, status, body);
       } else {
         const err: PushError = new Error(`push rejected: HTTP ${status}`);
         // 404 ⇒ the peer predates the push route → fall back to the pull; any other non-2xx is a real failure.
@@ -349,8 +369,11 @@ export async function pushFullDb(opts: {
     });
     socket.on('close', () => {
       if (settled) return;
-      const status = parseHttpStatusLine(responseRaw);
-      if (status != null && status >= 200 && status < 300) succeed(socket, status);
+      // Fallback for a response whose body never satisfied parseHttpResponseBody's Content-Length gate
+      // (e.g. a bare error status with no length header) — use whatever's parseable, body best-effort.
+      const parsed = parseHttpResponseBody(responseRaw);
+      const status = parsed ? parsed.status : parseHttpStatusLine(responseRaw);
+      if (status != null && status >= 200 && status < 300) succeed(socket, status, parsed ? parsed.body : '');
       else fail(socket, new Error('push connection closed before a response'));
     });
   });
