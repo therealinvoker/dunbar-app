@@ -1411,10 +1411,28 @@ describe('Circles header bullseye diagram (decorative, on every page)', () => {
     mockPeople = [makePerson('n', 'New Person', 'new')];
 
     const tree = render();
-    const { rings, activeIndexSV } = tree.root.findByType(CirclesDiagram).props;
+    const { rings, activeKeySV } = tree.root.findByType(CirclesDiagram).props;
 
     expect(rings.length).toBeGreaterThan(1);
-    expect(activeIndexSV).toBeDefined();
+    expect(activeKeySV).toBeDefined();
+
+    act(() => tree.unmount());
+  });
+
+  // Guards the fix for the two-lit-rings report: the bullseye resolves its
+  // active ring by circle KEY, so every ring must carry the key it represents.
+  // Without this the diagram falls back to lighting nothing (a key can only
+  // match its own ring), which is how a position-based match came to light a
+  // neighbouring circle's ring instead of the active one.
+  it('should hand every bullseye ring the circle key it represents, matching the live registry', () => {
+    mockPeople = [makePerson('a', 'Ann Lee', 'inner')];
+
+    const tree = render();
+    const { rings } = tree.root.findByType(CirclesDiagram).props;
+    const keys = rings.map((ring: { circleKey?: string }) => ring.circleKey);
+
+    expect(keys.every((key: string | undefined) => typeof key === 'string' && key.length > 0)).toBe(true);
+    expect(new Set(keys).size).toBe(keys.length);
 
     act(() => tree.unmount());
   });

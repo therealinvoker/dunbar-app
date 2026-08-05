@@ -15,6 +15,13 @@ export type Ring = {
   /** outer radius as a fraction of the max radius (0..1) */
   r: number;
   color?: string;
+  /**
+   * The circle KEY this ring represents. When present it — not the ring's
+   * position — is what `activeKeySV` matches against, so a ring list whose
+   * order or membership differs from the pager's pages can never light a
+   * neighbouring circle's ring.
+   */
+  circleKey?: string;
 };
 
 type Props = {
@@ -40,13 +47,19 @@ type Props = {
    */
   activeIndex?: number | null;
   /**
-   * UI-thread driver for the active ring: a shared value holding the index into
-   * `rings` to emphasise (`-1`/out-of-range dims all rings). When provided, the
-   * highlight tracks this value on the UI thread — so a swipe-driven pager can
-   * move it every frame without triggering a React re-render — and takes
-   * precedence over `activeIndex`.
+   * UI-thread driver for the active ring, BY KEY: a shared value holding the
+   * circle KEY to emphasise (`null`, or any key that matches no ring, dims every
+   * ring). When provided, the highlight tracks this value on the UI thread — so a
+   * swipe-driven pager can move it every frame without triggering a React
+   * re-render — and takes precedence over `activeIndex`.
+   *
+   * Resolving by key (not by an index into `rings`) is deliberate: the pager's
+   * page order and the ring list can legitimately differ — the intake "New"
+   * page has no ring, and reordering during a sync shifts every page — so an
+   * index would light whichever ring happens to sit at that slot in the OTHER
+   * list. A key can only ever match its own ring.
    */
-  activeIndexSV?: SharedValue<number>;
+  activeKeySV?: SharedValue<string | null>;
 };
 
 /**
@@ -54,7 +67,7 @@ type Props = {
  * `rings` prop is expected outermost-first) with a filled accent "You" node at
  * the center. Labels sit near the top of each ring.
  *
- * Emphasis contract when highlighting is on (`activeIndex`/`activeIndexSV`):
+ * Emphasis contract when highlighting is on (`activeIndex`/`activeKeySV`):
  * the focused ring is fully lit and thick, every other ring stays drawn but
  * deeply recessive, and the center node is always fully lit whichever ring is
  * focused. All three levels come from the theme (`useRingEmphasis`) so they
@@ -69,7 +82,7 @@ export function CirclesDiagram({
   centerRadiusFactor = 0.16,
   centerLabelFontSize = 15,
   activeIndex,
-  activeIndexSV,
+  activeKeySV,
 }: Props) {
   const c = useColors();
   const emphasis = useRingEmphasis();
@@ -94,13 +107,15 @@ export function CirclesDiagram({
           const stroke = ring.color ?? c.faintest;
           const labelFill = ring.color ?? c.faint;
           // Shared-value driver wins: the active ring tracks a swipe on the UI
-          // thread (bright + thick), the rest recede — no React re-render.
-          if (activeIndexSV) {
+          // thread (bright + thick), the rest recede — no React re-render. The
+          // match is BY KEY, so the ring lit is always the one for the circle
+          // whose key the pager reports — never a neighbour that shares its slot.
+          if (activeKeySV) {
             return (
               <ActiveRing
                 key={`${ring.label}-${i}`}
-                index={i}
-                activeIndexSV={activeIndexSV}
+                circleKey={ring.circleKey}
+                activeKeySV={activeKeySV}
                 active={emphasis.active}
                 inactive={emphasis.inactive}
                 cx={cx}
@@ -161,15 +176,16 @@ export function CirclesDiagram({
 }
 
 /**
- * A single ring whose emphasis follows `activeIndexSV` on the UI thread: fully
- * lit and thick when it is the active index, deeply recessive otherwise (the
- * `active`/`inactive` levels come from the theme). Driving both the group
- * opacity and the stroke weight via `useAnimatedProps` lets a swipe move the
- * highlight every frame without a React re-render.
+ * A single ring whose emphasis follows `activeKeySV` on the UI thread, matched
+ * BY KEY: fully lit and thick when the shared value equals this ring's
+ * `circleKey`, deeply recessive otherwise (the `active`/`inactive` levels come
+ * from the theme). Driving both the group opacity and the stroke weight via
+ * `useAnimatedProps` lets a swipe move the highlight every frame without a React
+ * re-render. A ring with no `circleKey` never lights (nothing can match it).
  */
 function ActiveRing({
-  index,
-  activeIndexSV,
+  circleKey,
+  activeKeySV,
   active,
   inactive,
   cx,
@@ -180,8 +196,8 @@ function ActiveRing({
   labelY,
   label,
 }: {
-  index: number;
-  activeIndexSV: SharedValue<number>;
+  circleKey: string | undefined;
+  activeKeySV: SharedValue<string | null>;
   active: RingEmphasisLevel;
   inactive: RingEmphasisLevel;
   cx: number;
@@ -193,10 +209,16 @@ function ActiveRing({
   label: string;
 }) {
   const groupProps = useAnimatedProps(() => ({
-    opacity: activeIndexSV.value === index ? active.opacity : inactive.opacity,
+    opacity:
+      circleKey !== undefined && activeKeySV.value === circleKey
+        ? active.opacity
+        : inactive.opacity,
   }));
   const circleProps = useAnimatedProps(() => ({
-    strokeWidth: activeIndexSV.value === index ? active.strokeWidth : inactive.strokeWidth,
+    strokeWidth:
+      circleKey !== undefined && activeKeySV.value === circleKey
+        ? active.strokeWidth
+        : inactive.strokeWidth,
   }));
   return (
     <AnimatedG animatedProps={groupProps}>

@@ -1111,8 +1111,18 @@ export default function Circles() {
           reportedPage.value = pageFromOffset(tx.value, W, N);
         })
         .onEnd((e) => {
-          // Move still settling — leave the page where it is (no snap fight).
-          if (settleSV.value) return;
+          // A contact move is still settling. Skip the velocity-based paging so
+          // the two don't fight — but still resolve to a WHOLE page. The header
+          // title and the bullseye both name the page `reportedPage` points at,
+          // so leaving the row parked between two pages makes them describe a
+          // circle other than the one actually on screen (the reported "shows
+          // the wrong title"), and it stays wrong until the next gesture.
+          if (settleSV.value) {
+            const settled = Math.max(0, Math.min(N - 1, Math.round(-tx.value / W)));
+            tx.value = withTiming(-settled * W, { duration: 240 });
+            reportedPage.value = settled;
+            return;
+          }
           const min = -(N - 1) * W;
           const current = -tx.value / W;
           let target = Math.round(current);
@@ -1148,26 +1158,21 @@ export default function Circles() {
   const rings = useMemo(() => {
     const count = diagramCircles.length;
     return diagramCircles
-      .map((v, i) => ({ label: '', r: ringRadius(i, count), color: v.color }))
+      .map((v, i) => ({ label: '', r: ringRadius(i, count), color: v.color, circleKey: v.key }))
       .reverse();
   }, [diagramCircles]);
-  // Map the live carousel page → the matching ring index (outermost-first) on
-  // the UI thread. Diagram rings are innermost-first, so a page maps to
-  // outermost-first index `count - 1 - diagramIndex` (Network, the last ring
-  // page, lights the outermost ring). The intake ("New") page has no ring, so it
-  // maps to -1 (nothing highlighted). Tracks the swipe with no re-render.
-  const ringIndexByPage = useMemo(() => {
-    const count = diagramCircles.length;
-    return ORDER.map((key) => {
-      if (key === INTAKE_CIRCLE_KEY) return -1;
-      const di = diagramCircles.findIndex((v) => v.key === key);
-      return di === -1 ? -1 : count - 1 - di;
-    });
-  }, [ORDER, diagramCircles]);
-  const activeRingSV = useDerivedValue(() => {
-    const idx = ringIndexByPage[reportedPage.value];
-    return idx === undefined ? -1 : idx;
-  }, [ringIndexByPage]);
+  // The active circle KEY for the header bullseye, resolved on the UI thread from
+  // the PHYSICALLY VISIBLE page (`reportedPage`) against the CURRENT page order.
+  // Passed to `CirclesDiagram`, which lights the ring whose own key matches — BY
+  // KEY, never by an index into the ring list — so the bright ring is always the
+  // circle the visible page (and the list below it) is actually showing, and can
+  // never be a neighbour that merely shares an index across the two lists. Tracks
+  // a swipe with no React re-render; the intake ("New") page yields a key with no
+  // ring, so only the always-lit centre wedge shows there.
+  const activeKeySV = useDerivedValue<CircleKey | null>(
+    () => ORDER[reportedPage.value] ?? null,
+    [ORDER],
+  );
 
   // React mirror of the active page so the header can render the current
   // circle's title (which the old page dots used to indicate). Updated only
@@ -1725,7 +1730,7 @@ export default function Circles() {
               so only its top-right quarter is revealed; faint and
               non-interactive behind the controls. Drawn on EVERY page: the
               always-lit center disc is the visible innermost quarter, the
-              active circle's ring follows `activeRingSV` on the UI thread and
+              active circle's ring follows `activeKeySV` (by key) on the UI thread and
               reads bright, and every other ring stays deeply recessed (see the
               theme's `RingEmphasis`) so no neighbouring circle's brand color
               reads as a stray arc behind this page's header. */}
@@ -1736,7 +1741,7 @@ export default function Circles() {
               edgePadding={4}
               centerRadiusFactor={0.12}
               centerLabel=""
-              activeIndexSV={activeRingSV}
+              activeKeySV={activeKeySV}
             />
           </View>
 

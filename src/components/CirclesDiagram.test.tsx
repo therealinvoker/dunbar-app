@@ -36,10 +36,10 @@ jest.mock('react-native-svg', () => {
 });
 
 const rings = [
-  { label: 'Acquaintances', r: 1, color: '#a' },
-  { label: 'Friends', r: 0.72, color: '#b' },
-  { label: 'Close', r: 0.48, color: '#c' },
-  { label: 'Inner', r: 0.28, color: '#d' },
+  { label: 'Acquaintances', r: 1, color: '#a', circleKey: 'acquaintances' },
+  { label: 'Friends', r: 0.72, color: '#b', circleKey: 'friends' },
+  { label: 'Close', r: 0.48, color: '#c', circleKey: 'close' },
+  { label: 'Inner', r: 0.28, color: '#d', circleKey: 'inner' },
 ];
 
 function render(props: Partial<React.ComponentProps<typeof CirclesDiagram>> = {}) {
@@ -83,7 +83,7 @@ const centerNode = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
   topmost(tree, (n) => n.props.r !== undefined && n.props.fill !== undefined && n.props.fill !== 'none')[0];
 
 /**
- * The UI-thread groups/outlines of the `activeIndexSV` path. The mocked
+ * The UI-thread groups/outlines of the `activeKeySV` path. The mocked
  * reanimated runtime resolves `useAnimatedProps` eagerly, so the emphasis the
  * worklet would push to the UI thread is readable as a plain `animatedProps`.
  */
@@ -93,8 +93,8 @@ const animatedRingGroups = (tree: TestRenderer.ReactTestRenderer): ReactTestInst
 const animatedRingOutlines = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
   topmost(tree, (n) => n.props.animatedProps?.strokeWidth !== undefined);
 
-/** A stand-in for the pager's shared value holding the active ring index. */
-const sharedIndex = (value: number) => ({ value }) as SharedValue<number>;
+/** A stand-in for the pager's shared value holding the active circle KEY. */
+const sharedKey = (value: string | null) => ({ value }) as SharedValue<string | null>;
 
 describe('CirclesDiagram', () => {
   it('should draw a label for every ring plus the center node', () => {
@@ -214,7 +214,7 @@ describe('CirclesDiagram ring emphasis', () => {
  */
 describe('CirclesDiagram ring emphasis driven by a shared value', () => {
   it('should draw every ring and fully light only the one the shared value points at', () => {
-    const tree = render({ activeIndexSV: sharedIndex(1) });
+    const tree = render({ activeKeySV: sharedKey('friends') });
 
     const opacities = animatedRingGroups(tree).map((n) => n.props.animatedProps.opacity);
     const widths = animatedRingOutlines(tree).map((n) => n.props.animatedProps.strokeWidth);
@@ -234,7 +234,7 @@ describe('CirclesDiagram ring emphasis driven by a shared value', () => {
   });
 
   it('should recess every ring when the shared value points at a page with no ring of its own', () => {
-    const tree = render({ activeIndexSV: sharedIndex(-1) });
+    const tree = render({ activeKeySV: sharedKey(null) });
 
     const opacities = animatedRingGroups(tree).map((n) => n.props.animatedProps.opacity);
 
@@ -242,11 +242,51 @@ describe('CirclesDiagram ring emphasis driven by a shared value', () => {
   });
 
   it('should keep the center node fully lit even when the shared value points at no ring', () => {
-    const tree = render({ activeIndexSV: sharedIndex(-1), centerLabel: '' });
+    const tree = render({ activeKeySV: sharedKey(null), centerLabel: '' });
 
     const center = centerNode(tree);
 
     expect(center.props.opacity).toBe(LightRingEmphasis.centerOpacity);
     expect(center.props.fill).toBe(BrightColors.accent);
+  });
+
+  // The reported bug: on "Friendz!" the bullseye lit TWO rings, and neither was
+  // the active circle's. Measuring the arc radii in the screenshot against the
+  // computed ring radii put the lit arcs at ring slots 1 and 3 while the active
+  // circle sat at slot 4 — the signature of matching by POSITION across two
+  // lists (the pager's pages and the diagram's rings) that don't share an order.
+  // Matching by key makes the ring lit provably the active circle's own.
+  it('should light the ring for the active KEY even when its slot differs from the page order', () => {
+    // A ring list whose order/membership does not line up with the pager's pages:
+    // an index-based match would light whatever sits at the active page's slot.
+    const tree = render({ activeKeySV: sharedKey('close') });
+
+    const lit = animatedRingGroups(tree)
+      .map((n, i) => ({ key: rings[i]!.circleKey, opacity: n.props.animatedProps.opacity }))
+      .filter((r) => r.opacity === LightRingEmphasis.active.opacity);
+
+    expect(lit).toEqual([{ key: 'close', opacity: LightRingEmphasis.active.opacity }]);
+  });
+
+  it('should never light more than one ring at a time', () => {
+    const tree = render({ activeKeySV: sharedKey('inner') });
+
+    const litCount = animatedRingGroups(tree).filter(
+      (n) => n.props.animatedProps.opacity === LightRingEmphasis.active.opacity,
+    ).length;
+
+    expect(litCount).toBe(1);
+  });
+
+  it('should recess a ring that carries no key, since nothing can match it', () => {
+    const keyless = [{ label: 'Orphan', r: 0.5, color: '#e' }];
+
+    let tree!: TestRenderer.ReactTestRenderer;
+    act(() => {
+      tree = TestRenderer.create(<CirclesDiagram rings={keyless} activeKeySV={sharedKey(null)} />);
+    });
+    const opacities = animatedRingGroups(tree).map((n) => n.props.animatedProps.opacity);
+
+    expect(opacities).toEqual([LightRingEmphasis.inactive.opacity]);
   });
 });
