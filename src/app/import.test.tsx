@@ -69,6 +69,13 @@ jest.mock('@/lib/paired-desktop', () => ({
   writePairedDesktop: (...args: unknown[]) => mockWritePairedDesktop(...args),
 }));
 
+// After a fresh-pair merge+apply the screen seeds the paired call-home digest probe. Mock the helper so
+// the wiring is assertable without dragging the call-home module graph into this route test.
+const mockSeedMergedDigestForFreshPair = jest.fn();
+jest.mock('@/lib/paired-callhome', () => ({
+  seedMergedDigestForFreshPair: (...args: unknown[]) => mockSeedMergedDigestForFreshPair(...args),
+}));
+
 /** A local/merged snapshot pair with a known row-count delta. */
 const snapshot = (people: number, circles: number, touchpoints: number) => ({
   people: new Array(people).fill({}),
@@ -187,6 +194,8 @@ describe('ImportFromMac route', () => {
     mockRequestPeerConverge.mockResolvedValue(true);
     mockRecordDeviceSync.mockClear();
     mockRecordDeviceSync.mockResolvedValue(undefined);
+    mockWritePairedDesktop.mockClear();
+    mockSeedMergedDigestForFreshPair.mockClear();
     mockParams = {};
     // Default: run the deferred (post-paint) commit + converge synchronously within the same act().
     runFramesSync();
@@ -257,6 +266,23 @@ describe('ImportFromMac route', () => {
     expect(mockComputeDeviceMerge).not.toHaveBeenCalled();
     expect(mockCommitDeviceSync).toHaveBeenCalledWith(merged);
     expect(mockStartFullDbServer).toHaveBeenCalledTimes(1);
+  });
+
+  it('should seed the call-home digest probe from the pulled body after a fresh-pair sync', async () => {
+    // A completed pairing must prime the digest probe so the FIRST automatic call-home can skip the full
+    // ~17.7MB seeding pull. The screen seeds the digest of the EXACT body it just merged (the same value
+    // `/sync-digest.json` reports) via `seedMergedDigestForFreshPair`.
+    mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
+    mockComputeDeviceSync.mockResolvedValue({
+      result: { conflicts: [], stats: emptyStats, merged: { people: [] } },
+      local: { people: [] },
+      remote: { people: [] },
+      digest: 'abc-123',
+    });
+
+    await renderScreen();
+
+    expect(mockSeedMergedDigestForFreshPair).toHaveBeenCalledWith('abc-123');
   });
 
   it('should land on a single final "combined" screen after a no-conflict sync', async () => {

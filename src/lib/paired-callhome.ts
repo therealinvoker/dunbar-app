@@ -154,6 +154,28 @@ function rememberMergedPayload(digest: string | undefined, version: number): voi
   }
 }
 
+/**
+ * Seed the unchanged-payload memo + persisted digest from a FRESH PAIR's first successful merge+apply
+ * (the QR/review flow in `import.tsx`). A brand-new pairing otherwise leaves
+ * `paired_desktop.last_merged_digest` NULL, so the FIRST automatic call-home can't probe (its gate
+ * needs a known digest) and must do one full ~17.7MB seeding pull before the probe can ever fire. This
+ * primes both halves at once so the very next call-home — including the first after a cold start — can
+ * offer the digest to `/sync-digest.json` and skip that pull when the Mac hasn't moved.
+ *
+ * Reuses the SAME {@link rememberMergedPayload} the background pass uses, so the in-memory memo and the
+ * persisted column stay in lockstep (no new chicken-and-egg where the column is set but the memo is
+ * stale). `digest` MUST be computed with {@link snapshotDigest} over the exact `/sync-snapshot.json`
+ * body the peer served — i.e. `computeDeviceSync(...).digest` — so a later probe compares like-for-like
+ * and can actually match. Paired with the CURRENT user-data version: the fresh-pair apply runs inside
+ * `runWhileApplyingSyncSnapshot` (so it hasn't advanced the counter), which lets a later same-session
+ * pass with no user edit find `lastMergedVersion === versionBefore` and probe. Persistence relies on
+ * `writePairedDesktopMergedDigest`'s `isPaired()` guard (the caller writes the pairing first), so it's a
+ * no-op when unpaired.
+ */
+export function seedMergedDigestForFreshPair(digest: string): void {
+  rememberMergedPayload(digest, getUserDataVersion());
+}
+
 /** Exposed for tests so a suite can start from a known-cold memo (as if freshly relaunched). */
 export function resetUnchangedMemoForTests(): void {
   invalidateUnchangedMemo();

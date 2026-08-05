@@ -404,6 +404,14 @@ export async function computeDeviceSync(
    * reachable host. Defaults to the passed params (injected/desktop path).
    */
   resolved: { host: string; port: number | string; token: string };
+  /**
+   * Digest of the EXACT `/sync-snapshot.json` body this pull consumed — the same value the desktop's
+   * `/sync-digest.json` reports and {@link computeDeviceSyncCached} records as `synced.digest`. Returned
+   * so a fresh pairing can seed the call-home probe with a like-for-like digest (see
+   * `seedMergedDigestForFreshPair` in `paired-callhome.ts`); a later probe can then MATCH it and skip
+   * the full pull when the Mac hasn't moved.
+   */
+  digest: string;
 }> {
   // DESKTOP-AS-PULLER: the Electron app view can't CORS-fetch the phone's LAN server, so the desktop's
   // main process pulls the snapshot over Node and hands it to the app view on `__dunbarSyncRemoteJson`.
@@ -411,16 +419,20 @@ export async function computeDeviceSync(
   // the peer directly as before.
   const injected = (globalThis as { __dunbarSyncRemoteJson?: string }).__dunbarSyncRemoteJson;
   let resolved = { host: String(params.host), port: params.port, token: String(params.token) };
-  const remote =
+  // Keep the RAW body text (not just the parsed snapshot) so we can digest the exact bytes the peer
+  // served — parsing loses the byte form the digest is defined over.
+  const text =
     typeof injected === 'string' && injected.length > 0
-      ? parseSnapshotPayload(injected)
-      : await fetchRemoteSnapshot(params, opts.timeoutMs, {
+      ? injected
+      : await fetchRemoteSnapshotText(params, opts.timeoutMs, {
           onResolved: (coords) => {
             resolved = coords;
           },
         });
+  const remote = parsePulledSnapshot(text);
+  const digest = snapshotDigest(text);
   const local = readLocalSnapshot();
-  return { result: mergeDatabases(local, remote), remote, local, resolved };
+  return { result: mergeDatabases(local, remote), remote, local, resolved, digest };
 }
 
 /** The coords a snapshot was actually pulled from (QR host, a candidate, or the mDNS-discovered one). */

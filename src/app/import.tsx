@@ -20,6 +20,7 @@ import {
   startFullDbServer,
 } from '@/lib/db-handoff';
 import { parseHostsParam } from '@/lib/full-db-wire';
+import { seedMergedDigestForFreshPair } from '@/lib/paired-callhome';
 import { writePairedDesktop } from '@/lib/paired-desktop';
 import { CIRCLE_RESOLUTION_ALL } from '@/lib/db-merge';
 import type { CircleConflict, CircleResolution, DbSnapshot, MergeResult, MergeStats, SyncSide } from '@/lib/db-merge';
@@ -125,8 +126,11 @@ export default function ImportFromMac() {
   );
 
   // The pulled peer snapshot + local snapshot from the union computation, held so a conflict
-  // resolution can re-merge and apply WITHOUT re-fetching.
-  const syncData = useRef<{ local: DbSnapshot; remote: DbSnapshot } | null>(null);
+  // resolution can re-merge and apply WITHOUT re-fetching. `digest` is the digest of the EXACT
+  // `/sync-snapshot.json` body we pulled (from `computeDeviceSync`) — carried so a completed pairing can
+  // seed the call-home probe with the same value a later `/sync-digest.json` will report (see
+  // `seedProbeDigest`).
+  const syncData = useRef<{ local: DbSnapshot; remote: DbSnapshot; digest: string } | null>(null);
 
   // The coords the peer snapshot was actually pulled from — the QR host, or the mDNS-discovered one
   // when the QR host was unreachable. The convergence return hop targets THIS (reachable) host, so a
@@ -186,6 +190,21 @@ export default function ImportFromMac() {
     writePairedDesktop({ host: host ? String(host) : null, port, token: String(token), peerLabel: 'your Mac' });
   };
 
+  // Prime the paired call-home DIGEST PROBE right after a fresh pairing's first merge+apply. Without
+  // this, a brand-new pairing leaves `paired_desktop.last_merged_digest` NULL, so the FIRST automatic
+  // call-home can't probe and must do a full ~17.7MB seeding pull before the fast-path can ever engage.
+  // Seeds the digest of the EXACT body we just pulled (`syncData.current.digest`) — the same value
+  // `/sync-digest.json` reports — into both the in-memory memo and the persisted pairing column, so the
+  // very next call-home (including the first after a cold start) can skip the pull when the Mac hasn't
+  // moved. Native + paired only (mirrors `persistPairing`, and MUST run after it so the `isPaired()`
+  // guard passes); a no-op without a digest (older compute path).
+  const seedProbeDigest = () => {
+    if (Platform.OS === 'web') return;
+    const digest = syncData.current?.digest;
+    if (!digest) return;
+    seedMergedDigestForFreshPair(digest);
+  };
+
   // Guards the async apply against a double-submit: once an apply path has advanced the UI, a second
   // tap (the resolver/structure/summary button before it unmounts, or a repeated mount) must NOT
   // commit the union a second time. Set on the FIRST advance; never reset (no path returns to a
@@ -233,6 +252,10 @@ export default function ImportFromMac() {
       // Pairing is automatic: the connect+converge succeeded and the union is committed, so ALWAYS
       // persist the pairing now (no separate opt-in). From here the phone auto-calls-home on open.
       persistPairing();
+      // …and seed the call-home digest probe from the body we just merged, so that first auto-call-home
+      // can take the cheap `/sync-digest.json` fast path instead of a full seeding pull. Must follow
+      // `persistPairing` (the persisted write is guarded by `isPaired()`).
+      seedProbeDigest();
       // Record the sync in Settings ▸ Import history — only once the union is actually committed, so
       // success only, exactly one row per user-initiated sync, and never the peer's converge leg.
       // Deltas are measured against the PRE-merge local snapshot. Fire-and-forget and self-contained.
@@ -325,7 +348,7 @@ export default function ImportFromMac() {
     let active = true;
     (async () => {
       try {
-        const { result, remote, local, resolved } = await computeDeviceSync({
+        const { result, remote, local, resolved, digest } = await computeDeviceSync({
           host: host ?? '',
           port: port ?? '',
           token: token ?? '',
@@ -333,7 +356,7 @@ export default function ImportFromMac() {
           // host's network failure before mDNS. Absent on old-desktop QRs → [] (back-compat).
           hosts: parseHostsParam(hosts),
         });
-        syncData.current = { local, remote };
+        syncData.current = { local, remote, digest };
         // Prefer the coords the snapshot was actually pulled from (QR host, or the mDNS-discovered one
         // when the QR host was unreachable); keep the QR seed if none was reported.
         if (resolved) resolvedCoords.current = resolved;

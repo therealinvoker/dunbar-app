@@ -302,7 +302,7 @@ describe('db-handoff — closed-loop convergence transport', () => {
   });
 
   it('should merge an INJECTED remote snapshot without fetching (desktop-as-puller path)', async () => {
-    (globalThis as { __dunbarSyncRemoteJson?: string }).__dunbarSyncRemoteJson = JSON.stringify({
+    const injected = JSON.stringify({
       v: 1,
       people: [],
       suppressed: [],
@@ -310,11 +310,15 @@ describe('db-handoff — closed-loop convergence transport', () => {
       circles: [],
       settings: [],
     });
+    (globalThis as { __dunbarSyncRemoteJson?: string }).__dunbarSyncRemoteJson = injected;
 
-    const { result } = await computeDeviceSync({ host: 'unused', port: 0, token: 'x' });
+    const { result, digest } = await computeDeviceSync({ host: 'unused', port: 0, token: 'x' });
 
     expect(fetchMock).not.toHaveBeenCalled();
     expect(result.merged.people).toEqual([]);
+    // The returned digest is over the EXACT body consumed — the same value a later `/sync-digest.json`
+    // reports — so a fresh-pair seed can prime the probe to match on the next pass.
+    expect(digest).toBe(snapshotDigest(injected));
   });
 });
 

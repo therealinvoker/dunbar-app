@@ -35,8 +35,8 @@ import * as schema from '@/data/schema';
 import { createSqlJsClient, type SqlJsClient } from '@/data/sqljs-driver';
 import { getUserDataVersion } from '@/data/store';
 import type { DbSnapshot } from './db-merge';
-import { resetUnchangedMemoForTests, runPairedCallHome } from './paired-callhome';
-import { writePairedDesktop } from './paired-desktop';
+import { resetUnchangedMemoForTests, runPairedCallHome, seedMergedDigestForFreshPair } from './paired-callhome';
+import { readPairedDesktop, writePairedDesktop } from './paired-desktop';
 import { applyMergedSnapshot } from './sync-devices';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -353,5 +353,32 @@ describe('paired call-home digest probe — real store + real apply (production 
     expect(computeSync.mock.calls[2][1]).toEqual({ knownDigest: undefined, yield: expect.any(Function) });
     expect(third).toEqual({ status: 'decided', decision: 'auto-apply' });
     expect(transfers.count).toBe(2);
+  });
+
+  it('lets the FIRST call-home after a fresh pairing probe (no full seeding pull) from the seeded digest', async () => {
+    // THE FRESH-PAIR GAP. A brand-new pairing (import.tsx's QR/review flow) writes the pairing record but
+    // leaves `last_merged_digest` NULL, so without a seed the first automatic call-home cannot probe
+    // (`knownDigest` is undefined) and must do one full ~17.7MB seeding pull before the fast path can ever
+    // engage. import.tsx now seeds the digest of the EXACT body it just merged via
+    // `seedMergedDigestForFreshPair`, priming BOTH the persisted column (for a later cold start) and the
+    // in-memory memo (for this same launch) with the same value a later `/sync-digest.json` reports.
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    resetUnchangedMemoForTests();
+    const { computeSync, transfers } = servingDigestWithProbe('D');
+
+    // The fresh-pair seed — as import.tsx runs it right after the first merge+apply.
+    seedMergedDigestForFreshPair('D');
+
+    // Persisted on the (non-synced) pairing record, so the FIRST cold-start call-home can offer it too.
+    const persisted = readPairedDesktop()?.lastMergedDigest;
+    expect(persisted).toBe('D');
+
+    // The very next call-home offers the seeded digest to the probe and settles on it — WITHOUT the full
+    // seeding pull the unseeded first pass would have forced (transfers stays at 0).
+    const outcome = await runPairedCallHome(makeDeps(computeSync));
+
+    expect(computeSync.mock.calls[0][1]).toEqual({ knownDigest: 'D', yield: expect.any(Function) });
+    expect(outcome).toEqual({ status: 'unchanged' });
+    expect(transfers.count).toBe(0);
   });
 });
