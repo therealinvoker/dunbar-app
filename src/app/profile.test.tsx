@@ -3,9 +3,10 @@ import { Platform } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
+import { DarkColors, LightColors } from '@/constants/theme';
 import type { Person } from '@/data/types';
 
-import Profile from './profile';
+import Profile, { ADDRESS_SCROLL_ID, addressScrollbarCss } from './profile';
 
 // On web the screen wraps its content in a desktop-only `SidePanel`, whose
 // default (native) build renders `null`. Stub it to pass children straight
@@ -204,6 +205,31 @@ beforeEach(() => {
   mockCreateManualPerson.mockReset().mockResolvedValue('test-person-1');
   mockSetCircle.mockReset().mockResolvedValue(undefined);
   mockCreateInfoRequest.mockReset().mockResolvedValue(undefined);
+});
+
+describe('Profile Address scrollbar theming', () => {
+  it('should scope the multiline Address field with the themed-scrollbar id', () => {
+    const tree = render();
+
+    const address = tree.root.find((n) => n.props.accessibilityLabel === 'Mailing address');
+
+    // The id wires the field to the CSS in `addressScrollbarCss`, which targets it.
+    expect(address.props.id).toBe(ADDRESS_SCROLL_ID);
+  });
+
+  it('should build themed-scrollbar CSS scoped to the Address id, following the palette', () => {
+    const darkCss = addressScrollbarCss(DarkColors);
+    const lightCss = addressScrollbarCss(LightColors);
+
+    // Scoped by id, both layers present (standard scrollbar-color + WebKit pseudo-elements).
+    expect(darkCss).toContain(`#${ADDRESS_SCROLL_ID}::-webkit-scrollbar`);
+    expect(darkCss).toContain('scrollbar-width: thin');
+    // Token-driven, so the thumb color follows the active light/dark palette
+    // (a subtle translucent bar in both modes) instead of the OS light default.
+    expect(darkCss).toContain(`scrollbar-color: ${DarkColors.borderStrong} transparent`);
+    expect(lightCss).toContain(`scrollbar-color: ${LightColors.borderStrong} transparent`);
+    expect(darkCss).not.toBe(lightCss);
+  });
 });
 
 describe('Profile modal', () => {

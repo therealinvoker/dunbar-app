@@ -10,6 +10,15 @@ import type { PopoverProps } from './types';
 const EDGE_MARGIN = 8;
 
 /**
+ * Sit ABOVE the SidePanel drawer (scrim 1000 / panel 1001) so the picker is never painted behind
+ * the drawer it opens over. Exported because the backdrop below is a transparent full-viewport
+ * click target: anything meant to receive clicks OVER an open popover (a modal confirmation) has to
+ * out-rank it, and `Dialog.web` asserts that against these numbers.
+ */
+export const POPOVER_BACKDROP_Z_INDEX = 1100;
+export const POPOVER_CARD_Z_INDEX = 1101;
+
+/**
  * Most recent pointer-down position. A popover opened from a trigger anchors here
  * (the user just clicked the trigger), so we get "near the trigger" placement with
  * no ref threading through the value-returning pickers.
@@ -133,12 +142,10 @@ export function Popover({ visible, onClose, children, anchorRef, width, placemen
 
   if (!visible) return null;
 
-  // Sit ABOVE the SidePanel drawer (scrim 1000 / panel 1001) so the picker is
-  // never painted behind the drawer it opens over.
   const backdropStyle: CSSProperties = {
     position: 'fixed',
     inset: 0,
-    zIndex: 1100,
+    zIndex: POPOVER_BACKDROP_Z_INDEX,
     background: 'transparent',
   };
 
@@ -146,7 +153,7 @@ export function Popover({ visible, onClose, children, anchorRef, width, placemen
     position: 'fixed',
     left: pos?.left ?? -9999,
     top: pos?.top ?? -9999,
-    zIndex: 1101,
+    zIndex: POPOVER_CARD_Z_INDEX,
     // A fixed width (when the caller pins one) keeps the card from narrowing and sliding sideways as
     // its content shrinks; otherwise it sizes to content between a sensible min/max.
     ...(width != null ? { width, maxWidth: '92vw' } : { minWidth: 240, maxWidth: 'min(92vw, 420px)' }),

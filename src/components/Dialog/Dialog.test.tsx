@@ -2,8 +2,13 @@
 import { View } from 'react-native';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
+import {
+  POPOVER_BACKDROP_Z_INDEX,
+  POPOVER_CARD_Z_INDEX,
+} from '@/components/Popover/Popover.web';
+
 import { Dialog as DialogNative } from './Dialog';
-import { Dialog as DialogWeb } from './Dialog.web';
+import { Dialog as DialogWeb, DIALOG_Z_INDEX } from './Dialog.web';
 
 // The web dialog portals its scrim to <body> via react-dom's `createPortal` (so
 // its `position: fixed` escapes any transformed ancestor — e.g. the SidePanel
@@ -68,6 +73,30 @@ describe('Dialog (native stub)', () => {
     const json = tree.toJSON();
 
     expect(json).toBeNull();
+  });
+});
+
+// A Popover paints a TRANSPARENT full-viewport backdrop that dismisses it on any outside mousedown.
+// So this is not decoration: whichever of the two is higher wins the hit-test across the ENTIRE
+// screen, and a dialog underneath one is visible but unclickable. That is exactly what happened to
+// the circle picker's "Stop sharing?" confirmation — clicking its confirm button dismissed the
+// picker instead of confirming, because the popover's backdrop got the click.
+describe('Dialog (web) layering over an open Popover', () => {
+  it('should out-rank a popover backdrop so a dialog over one receives its own clicks', () => {
+    expect(DIALOG_Z_INDEX).toBeGreaterThan(POPOVER_BACKDROP_Z_INDEX);
+    expect(DIALOG_Z_INDEX).toBeGreaterThan(POPOVER_CARD_Z_INDEX);
+  });
+
+  it('should render the scrim at that rank', () => {
+    const tree = renderWeb(
+      <DialogWeb visible onClose={jest.fn()}>
+        {child}
+      </DialogWeb>,
+    );
+
+    const scrim = tree.root.findAll((n) => n.props?.['aria-hidden'] === true)[0];
+
+    expect(scrim.props.style.zIndex).toBe(DIALOG_Z_INDEX);
   });
 });
 

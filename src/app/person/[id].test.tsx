@@ -474,7 +474,9 @@ describe('PersonDetail circle picker', () => {
 describe('PersonDetail shared circles in the picker', () => {
   beforeEach(() => {
     mockSetCircle.mockClear();
-    mockToggleSharedCircle.mockClear();
+    // reset, not clear: one test below installs an implementation that mutates the links, and
+    // `mockClear` would leave it in place for every test after it.
+    mockToggleSharedCircle.mockReset();
     mockSharedCircleLinks = [
       { sharedCircleId: 'sc-a', name: 'Book club', isMember: true },
       { sharedCircleId: 'sc-b', name: 'Soccer', isMember: false },
@@ -674,7 +676,18 @@ describe('PersonDetail shared circles in the picker', () => {
     expect(mockToggleSharedCircle).not.toHaveBeenCalled();
   });
 
-  it('should stay open after a confirmed removal', () => {
+  // The exact sequence the user reported closing the picker: ✓ Remove → Stop sharing. The confirm
+  // has to leave the picker up with that row flipped back to + Add, and must never route through
+  // the picker's own dismiss.
+  it('should stay open after a confirmed removal, with the row flipped back to + Add', () => {
+    // Reflect the withdrawal in the hook's links so the row's real re-render can be asserted,
+    // rather than trusting a static fixture to represent post-removal state.
+    mockToggleSharedCircle.mockImplementation((sharedCircleId: string, next: boolean) => {
+      mockSharedCircleLinks = mockSharedCircleLinks.map((l) =>
+        l.sharedCircleId === sharedCircleId ? { ...l, isMember: next } : l,
+      );
+    });
+
     const tree = render();
 
     act(() => {
@@ -691,6 +704,10 @@ describe('PersonDetail shared circles in the picker', () => {
 
     expect(picker.props.visible).toBe(true);
     expect(mockToggleSharedCircle).toHaveBeenCalledWith('sc-a', false);
+    // The row is now an add affordance — the withdrawal landed and the picker is still usable.
+    // `visible` still true is the observable proof the dismiss path never ran; it's the only thing
+    // the picker's `onCancel` does.
+    expect(pickerRowMatching(tree, 'Tap to add')).toBeDefined();
   });
 
   it('should still close on a personal-circle pick and on Cancel', () => {

@@ -73,6 +73,13 @@ const TEST_CONTACT_ID_KEY = 'test_contact_id';
 const TEST_CONTACT_NAME = 'Dunbar Test';
 
 /**
+ * DOM id set on the multiline Address <textarea> (web) so the themed-scrollbar
+ * CSS can target it. The address wraps to several lines and the field is a fixed,
+ * short height, so it grows a scrollbar — see {@link addressScrollbarCss}.
+ */
+export const ADDRESS_SCROLL_ID = 'dunbar-profile-address-scroll';
+
+/**
  * Ensure the single, reusable "Dunbar Test" contact exists and lives in the
  * intake ("New Friends") circle so a self-test lands somewhere visible.
  * Reuses the contact across taps via `test_contact_id` — creating a fresh one
@@ -471,7 +478,14 @@ export default function Profile() {
           </View>
           <View style={[styles.fieldRow, styles.fieldDivider]}>
             <Muted style={styles.fieldLabel}>Address</Muted>
+            {/* The multiline address renders as a <textarea> on web; its scrollbar
+                would otherwise fall back to the OS light default (a white bar over
+                the dark surface). Theme it to the active palette (web only) with
+                the same token-driven, id-scoped mechanism the conversation list /
+                starter picker use. No-op on native, where the OS draws the bar. */}
+            {Platform.OS === 'web' ? <style>{addressScrollbarCss(c)}</style> : null}
             <TextInput
+              id={ADDRESS_SCROLL_ID}
               value={addressDraft}
               onChangeText={setAddressDraft}
               onBlur={() => setMailingAddress(addressDraft)}
@@ -582,6 +596,37 @@ export default function Profile() {
   }
 
   return content;
+}
+
+/**
+ * Themed-scrollbar CSS for the multiline Address <textarea> (WEB ONLY), reusing
+ * the SAME mechanism as the conversation list (`conversationScrollbarCss`), the
+ * conversation-starter list, and the Circles board scrollers: the STANDARD
+ * `scrollbar-width` / `scrollbar-color` (honored by the desktop Electron/Chromium
+ * shell and Firefox) PLUS the `::-webkit-scrollbar` pseudo-elements for older
+ * WebKit. Token-driven — a thin `borderStrong` thumb on a transparent track with
+ * a `muted` hover — so it FOLLOWS the active light/dark palette (a subtle
+ * translucent bar in both modes) instead of the OS light default. Scoped to the
+ * field by its DOM id so it never touches other scrollers.
+ */
+export function addressScrollbarCss(c: Palette): string {
+  const sel = `#${ADDRESS_SCROLL_ID}`;
+  return `
+${sel} {
+  scrollbar-width: thin;
+  scrollbar-color: ${c.borderStrong} transparent;
+}
+${sel}::-webkit-scrollbar { width: 10px; height: 10px; }
+${sel}::-webkit-scrollbar-track { background: transparent; }
+${sel}::-webkit-scrollbar-thumb {
+  background: ${c.borderStrong};
+  border-radius: 8px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+${sel}::-webkit-scrollbar-thumb:hover { background: ${c.muted}; }
+${sel}::-webkit-scrollbar-corner { background: transparent; }
+`;
 }
 
 const makeStyles = (c: Palette) =>

@@ -36,6 +36,21 @@ function dialogScrollbarCss(borderStrong: string, muted: string): string {
 }
 
 /**
+ * Where a modal dialog sits in the web overlay ladder.
+ *
+ * Above the `Popover` (backdrop 1100 / card 1101), because a Popover paints a TRANSPARENT
+ * full-viewport backdrop that dismisses it on any outside mousedown. A dialog opened from a
+ * still-open popover — the circle picker's "Stop sharing?" confirmation, say — was visible THROUGH
+ * that backdrop but sat beneath it at 1000, so every click on the dialog (including its confirm
+ * button) was swallowed by the popover's backdrop and read as "dismiss the popover" instead. A
+ * modal confirmation is the most foreground thing on screen and has to hit-test that way.
+ *
+ * Still below the Circles board's drag layer (1200/1201), which is deliberately on top of
+ * everything while a card is in flight.
+ */
+export const DIALOG_Z_INDEX = 1150;
+
+/**
  * Web-only dialog: centers its children over a dimmed scrim. Dismissed by
  * outside-click (the scrim) or Escape. The child supplies its own card chrome, so
  * this only provides the scrim, centering, and a fade-in.
@@ -79,7 +94,7 @@ export function Dialog({
   const scrimStyle: CSSProperties = {
     position: 'fixed',
     inset: 0,
-    zIndex: 1000,
+    zIndex: DIALOG_Z_INDEX,
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
