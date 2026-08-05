@@ -8,7 +8,13 @@ import {
   personalizeStarter,
 } from '@/lib/conversation-starters';
 
-import { ConversationStarterPicker } from './ConversationStarterPicker';
+import { type Palette } from '@/constants/theme';
+
+import {
+  ConversationStarterPicker,
+  STARTER_LIST_SCROLL_ID,
+  starterListScrollbarCss,
+} from './ConversationStarterPicker';
 
 // The theme hook reaches through the repository to the SQLite-backed db, which
 // has no native binding under Jest. Stub it to the no-db path so the component
@@ -295,5 +301,50 @@ describe('ConversationStarterPicker', () => {
     const starterButton = byLabel(tree, `Use starter: ${preview}`);
 
     expect(starterButton).toBeUndefined();
+  });
+
+  it('should scroll only the starter list — the scroll container wraps the list, not the header or tabs', () => {
+    const tree = render();
+
+    const scrollers = tree.root.findAllByType(ScrollView).filter((n) => !n.props.horizontal);
+    const listScroller = scrollers[0];
+    const startersInsideScroller = listScroller
+      ? listScroller.findAll(
+          (n) =>
+            typeof n.props.accessibilityLabel === 'string' &&
+            n.props.accessibilityLabel.startsWith('Use starter: '),
+        )
+      : [];
+    const wrappingTabsInsideScroller = listScroller
+      ? listScroller
+          .findAllByType(View)
+          .filter((n) => StyleSheet.flatten(n.props.style)?.flexWrap === 'wrap')
+      : [];
+    const headingInsideScroller = listScroller
+      ? listScroller.findAll((n) => n.props.children === 'Pick something to say')
+      : [];
+
+    // Exactly ONE bounded vertical scroll region, and it is the starter list
+    // (tagged with the themed-scrollbar id) — so the surrounding sheet chrome
+    // never grows its own scrollbar.
+    expect(scrollers).toHaveLength(1);
+    expect(listScroller?.props.id).toBe(STARTER_LIST_SCROLL_ID);
+    // The starters live INSIDE the scroller; the header and category tabs do NOT.
+    expect(startersInsideScroller.length).toBeGreaterThan(0);
+    expect(wrappingTabsInsideScroller).toHaveLength(0);
+    expect(headingInsideScroller).toHaveLength(0);
+  });
+
+  it('should theme the starter list scrollbar to the active palette, scoped to the list', () => {
+    const palette = { borderStrong: '#AABBCC', muted: '#112233' } as unknown as Palette;
+
+    const css = starterListScrollbarCss(palette);
+
+    // Scoped to the list by its DOM id, and driven by palette tokens (never a
+    // hardcoded OS default) so it follows the active light/dark theme.
+    expect(css).toContain(`#${STARTER_LIST_SCROLL_ID}`);
+    expect(css).toContain('scrollbar-color: #AABBCC transparent');
+    expect(css).toContain('background: #AABBCC');
+    expect(css).toContain('background: #112233');
   });
 });
