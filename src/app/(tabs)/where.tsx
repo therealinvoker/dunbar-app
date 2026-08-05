@@ -1,3 +1,4 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -70,6 +71,13 @@ import {
   type PlaceMarker,
 } from '@/lib/place-markers';
 import {
+  readCardCollapsed,
+  readCardCollapsedSync,
+  type SyncCardStore,
+  writeCardCollapsed,
+  writeCardCollapsedSync,
+} from '@/lib/where-card-memory';
+import {
   locationSearchResults,
   type LocationSearchResult,
 } from '@/lib/where-location-search';
@@ -116,15 +124,28 @@ const THUMB_LABEL_WIDTH = 108;
  */
 const EVENT_DETAIL_MAX_WIDTH = 640;
 /**
- * Settings key remembering whether the inline event-digest overlay was left
- * collapsed (`'1'`) or expanded (`'0'`) so the choice is restored on the next
- * app session. Stored in the local SQLite `settings` table via the repository
- * helpers (same OTA-safe, per-device backend the calendar tokens use — works
- * identically on native and the Electron/desktop web build, no native module).
- * Intentionally PER-DEVICE: each device remembers its own last state and it is
- * never synced across paired devices.
+ * First-run default for the inline event-detail card when NOTHING is remembered:
+ * MINIMIZED (collapsed) on mobile — the requested "minimized by default" — and
+ * EXPANDED on the desktop/web build, which has the room to show the full digest.
+ * A saved preference always wins over this on both platforms. Evaluated at
+ * render/read time (not module load) so it tracks the active platform.
  */
-const CARD_COLLAPSED_SETTING_KEY = 'where_event_digest_collapsed';
+function cardDefaultCollapsed(): boolean {
+  return Platform.OS !== 'web';
+}
+
+/**
+ * The desktop/web synchronous KV store for the card preference. Native persists to
+ * `AsyncStorage` (async); the desktop/web build reads/writes `window.localStorage`
+ * SYNCHRONOUSLY so the state initializer can seed the remembered value before the
+ * first paint (no flash of the wrong state). See `@/lib/where-card-memory` for why
+ * this is a DEVICE-LOCAL store and never the synced `settings` table. Returns
+ * `null` when `localStorage` is unavailable, which the helpers treat as "fall back
+ * to the default".
+ */
+function webCardStore(): SyncCardStore | null {
+  return typeof window !== 'undefined' && window.localStorage ? window.localStorage : null;
+}
 /** Width (px) of the desktop-only "Friends here" right rail. */
 const FRIENDS_RAIL_WIDTH = 320;
 /** DOM id on the rail's roster ScrollView (web) so the themed-scrollbar CSS can
@@ -228,30 +249,54 @@ export default function Where() {
   // (just the event title) instead of its full date/title/description/address/
   // attendee stack. This is the SINGLE SOURCE OF TRUTH for rendering the card.
   //
-  // Seeded SYNCHRONOUSLY from the persisted per-device preference so entering the
-  // Where screen restores the user's last EXPLICIT choice with no flash of the
-  // wrong state. A saved preference always wins on BOTH platforms. When there is
-  // NO saved preference, the first-run default is platform-specific: MINIMIZED on
-  // mobile (native) and EXPANDED on desktop/web (Electron). The write side is
-  // deliberately narrow: only the explicit chevron toggle persists (see
-  // `toggleCardCollapsed`) — the transient auto-collapse-on-pan/zoom must NOT
-  // overwrite the remembered preference.
-  const [cardCollapsed, setCardCollapsed] = useState(() => {
-    const saved = getSettingSync(CARD_COLLAPSED_SETTING_KEY);
-    if (saved === '1') return true; // user explicitly minimized
-    if (saved === '0') return false; // user explicitly expanded
-    // First-run default: minimized on mobile, expanded on desktop/web.
-    return Platform.OS !== 'web';
-  });
+  // Persistence is DEVICE-LOCAL and never synced (see `@/lib/where-card-memory`):
+  // the desktop/web build reads `localStorage` SYNCHRONOUSLY here so the last
+  // choice paints with no flash of the wrong state. Native has no synchronous KV
+  // store, so it seeds the platform default (MINIMIZED on mobile) and refines it
+  // from `AsyncStorage` in the restore effect below — defaulting COLLAPSED means
+  // the only possible async correction is collapsed→expanded, never the jarring
+  // expanded→collapsed snap-shut. A saved preference always wins over the default.
+  const [cardCollapsed, setCardCollapsed] = useState<boolean>(() =>
+    Platform.OS === 'web'
+      ? readCardCollapsedSync(webCardStore(), cardDefaultCollapsed())
+      : cardDefaultCollapsed(),
+  );
+  // Guard so a slow native restore can't clobber a choice the user has already
+  // made this session: once the chevron has been tapped, the mount-time restore
+  // stops applying (mirrors `hasUserPickedRingRef` in `circles.tsx`).
+  const cardChoiceMadeRef = useRef(false);
+  // NATIVE restore, mount-only: `AsyncStorage` is async, so the initial render
+  // used the platform default above; refine it to the remembered value now. Skips
+  // desktop/web, which already seeded synchronously. The tabs stay mounted, so an
+  // in-session tab switch keeps the live in-memory state — this only re-seeds a
+  // genuinely fresh session (cold boot or the post-sync `reloadApp()` restart).
+  useEffect(() => {
+    if (Platform.OS === 'web') return;
+    let cancelled = false;
+    void readCardCollapsed(AsyncStorage, cardDefaultCollapsed()).then((collapsed) => {
+      if (cancelled || cardChoiceMadeRef.current) return;
+      setCardCollapsed(collapsed);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   // The user's EXPLICIT open/minimize of the digest — the ONLY path that persists
-  // the choice. We remember exactly what the user chose so it survives an app
-  // restart. (Auto-collapse on map pan/zoom is intentionally excluded, see
-  // `collapseCardOnMapMove`.) Fire-and-forget write: rendering is driven off the
-  // in-memory `cardCollapsed`, so the async persistence never blocks the toggle.
+  // the choice, and DEVICE-LOCALLY (`AsyncStorage` on native, `localStorage` on
+  // desktop/web) so it can never ride the sync snapshot. We remember exactly what
+  // the user chose so it survives an app restart. (Auto-collapse on map pan/zoom
+  // is intentionally excluded, see `collapseCardOnMapMove`.) Fire-and-forget write
+  // on native: rendering is driven off the in-memory `cardCollapsed`, so the async
+  // persistence never blocks the toggle.
   const toggleCardCollapsed = useCallback((): void => {
+    cardChoiceMadeRef.current = true;
     setCardCollapsed((collapsed) => {
       const next = !collapsed;
-      void setSetting(CARD_COLLAPSED_SETTING_KEY, next ? '1' : '0');
+      if (Platform.OS === 'web') {
+        writeCardCollapsedSync(webCardStore(), next);
+      } else {
+        void writeCardCollapsed(AsyncStorage, next);
+      }
       return next;
     });
   }, []);

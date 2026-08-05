@@ -1,11 +1,12 @@
 /// <reference types="jest" />
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform, StyleSheet, TextInput } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act } from 'react-test-renderer';
 
 import { Avatar } from '@/components/Avatar';
 import type { WhereMapProps } from '@/components/WhereMap/WhereMap';
-import { getSettingSync, setSetting } from '@/data/repository';
+import { WHERE_CARD_COLLAPSED_STORAGE_KEY } from '@/lib/where-card-memory';
 import type { Meetup } from '@/lib/where-timeline';
 
 import Where from './where';
@@ -208,25 +209,32 @@ const okCoord = (location: string, coord: { lat: number; lng: number }) => ({
   geocodedAt: 0,
 });
 
-// Typed handles on the mocked settings helpers so persistence can be driven and
-// asserted per test. Mirrors the (non-exported) constant key in where.tsx.
-const mockGetSettingSync = getSettingSync as jest.Mock;
-const mockSetSetting = setSetting as jest.Mock;
-const CARD_COLLAPSED_SETTING_KEY = 'where_event_digest_collapsed';
-
-// Jest runs as mobile (`Platform.OS === 'ios'`), where the first-run digest
-// default is now COLLAPSED. Most suites intend to start from an EXPANDED card, so
-// the shared setup returns an explicit saved '0' FOR THE DIGEST KEY ONLY — a saved
-// preference wins on every platform, so this keeps those suites expanded without
-// per-test edits. Every OTHER key still returns undefined (the slider-hint and
-// other reads depend on that). The first-run platform split (unset → collapsed on
-// mobile, expanded on desktop/web) is covered by dedicated tests below.
-beforeEach(() => {
-  mockGetSettingSync.mockImplementation((key) =>
-    key === CARD_COLLAPSED_SETTING_KEY ? '0' : undefined,
-  );
-  mockSetSetting.mockClear();
+// The card's collapse preference is now DEVICE-LOCAL (AsyncStorage on native), not
+// the synced `settings` table — see `@/lib/where-card-memory`. Clear it before
+// every test so each starts from a clean device: with nothing stored, Jest's
+// mobile platform (`Platform.OS === 'ios'`) defaults the card COLLAPSED.
+beforeEach(async () => {
+  await AsyncStorage.clear();
 });
+
+// Seed the remembered card state for the NEXT mount, as a prior session would have
+// left it (`true` collapsed / `false` expanded).
+async function seedCardCollapsed(collapsed: boolean): Promise<void> {
+  await AsyncStorage.setItem(WHERE_CARD_COLLAPSED_STORAGE_KEY, collapsed ? '1' : '0');
+}
+
+// Read back the persisted card state ('1' collapsed / '0' expanded / null unset).
+function readStoredCard(): Promise<string | null> {
+  return AsyncStorage.getItem(WHERE_CARD_COLLAPSED_STORAGE_KEY);
+}
+
+// Render, then let the NATIVE async restore of the card state resolve so the card
+// reflects the seeded (or default) preference before assertions run.
+async function renderRestored(): Promise<TestRenderer.ReactTestRenderer> {
+  const tree = render();
+  await flush();
+  return tree;
+}
 
 describe('Where ▸ place search geocode + pan', () => {
   afterEach(() => {
@@ -520,6 +528,12 @@ function hasWidthBoundedNode(
 }
 
 describe('Where ▸ event info is inline (no separate detail view)', () => {
+  // The inline layout is only visible when the card is EXPANDED; seed the remembered
+  // "expanded" state so the native restore opens it before these assertions run.
+  beforeEach(async () => {
+    await seedCardCollapsed(false);
+  });
+
   afterEach(() => {
     mockMeetups = [];
     mockPlaceCoords = [];
@@ -529,10 +543,10 @@ describe('Where ▸ event info is inline (no separate detail view)', () => {
     mockWhereMap.renderCount = 0;
   });
 
-  it('should show the full URL title wrapped (not clamped) inside the width-bounded card', () => {
+  it('should show the full URL title wrapped (not clamped) inside the width-bounded card', async () => {
     mockMeetups = [makeMeetup({ titles: [LONG_URL_TITLE] })];
 
-    const tree = render();
+    const tree = await renderRestored();
 
     const urlNodes = tree.root.findAll((n) => n.props?.children === LONG_URL_TITLE);
 
@@ -544,10 +558,10 @@ describe('Where ▸ event info is inline (no separate detail view)', () => {
     expect(hasWidthBoundedNode(tree, EVENT_DETAIL_MAX_WIDTH)).toBe(true);
   });
 
-  it('should NOT open a separate detail view when the event card is tapped', () => {
+  it('should NOT open a separate detail view when the event card is tapped', async () => {
     mockMeetups = [makeMeetup()];
 
-    const tree = render();
+    const tree = await renderRestored();
 
     // The old "Show full meeting details" opener and its dismissable modal are gone
     // — there is no separate detail view to open, so tapping the card does nothing.
@@ -562,7 +576,7 @@ describe('Where ▸ event info is inline (no separate detail view)', () => {
     expect(dismissers).toHaveLength(0);
   });
 
-  it('should render the full attendee list, address, and description inline (no "… and N more")', () => {
+  it('should render the full attendee list, address, and description inline (no "… and N more")', async () => {
     mockMeetups = [
       makeMeetup({
         location: 'JW Marriott Parq Vancouver, 39 Smithe St, Vancouver, BC',
@@ -574,7 +588,7 @@ describe('Where ▸ event info is inline (no separate detail view)', () => {
       }),
     ];
 
-    const tree = render();
+    const tree = await renderRestored();
     const text = textContent(tree);
 
     // Every attendee is listed inline on the card — not collapsed behind a summary.
@@ -588,6 +602,12 @@ describe('Where ▸ event info is inline (no separate detail view)', () => {
 });
 
 describe('Where ▸ inline event card collapse toggle', () => {
+  // These exercise the toggle mechanics from an EXPANDED starting point, so seed the
+  // remembered "expanded" state (the mobile first-run default is collapsed).
+  beforeEach(async () => {
+    await seedCardCollapsed(false);
+  });
+
   afterEach(() => {
     mockMeetups = [];
     mockPlaceCoords = [];
@@ -604,7 +624,7 @@ describe('Where ▸ inline event card collapse toggle', () => {
   const hasLabel = (tree: TestRenderer.ReactTestRenderer, label: string): boolean =>
     findByLabel(tree, label).length > 0;
 
-  it('should default to expanded, showing full details and a collapse affordance', () => {
+  it('should show full details and a collapse affordance when expanded', async () => {
     mockMeetups = [
       makeMeetup({
         titles: ['2026 LMS3889 AGM'],
@@ -613,7 +633,7 @@ describe('Where ▸ inline event card collapse toggle', () => {
       }),
     ];
 
-    const tree = render();
+    const tree = await renderRestored();
     const showsCollapse = hasLabel(tree, 'Collapse event details');
     const showsExpand = hasLabel(tree, 'Expand event details');
     const text = textContent(tree);
@@ -624,7 +644,7 @@ describe('Where ▸ inline event card collapse toggle', () => {
     expect(text).toContain('Rick Alder');
   });
 
-  it('should collapse to a single title row, hiding the address and attendees', () => {
+  it('should collapse to a single title row, hiding the address and attendees', async () => {
     mockMeetups = [
       makeMeetup({
         titles: ['2026 LMS3889 AGM'],
@@ -633,7 +653,7 @@ describe('Where ▸ inline event card collapse toggle', () => {
       }),
     ];
 
-    const tree = render();
+    const tree = await renderRestored();
     const toggle = findByLabel(tree, 'Collapse event details')[0];
 
     act(() => {
@@ -649,7 +669,7 @@ describe('Where ▸ inline event card collapse toggle', () => {
     expect(text).not.toContain('Rick Alder');
   });
 
-  it('should restore the full details when expanded again', () => {
+  it('should restore the full details when expanded again', async () => {
     mockMeetups = [
       makeMeetup({
         titles: ['2026 LMS3889 AGM'],
@@ -658,7 +678,7 @@ describe('Where ▸ inline event card collapse toggle', () => {
       }),
     ];
 
-    const tree = render();
+    const tree = await renderRestored();
 
     act(() => {
       findByLabel(tree, 'Collapse event details')[0].props.onPress();
@@ -702,27 +722,11 @@ describe('Where ▸ event card collapse preference persists across sessions', ()
     ];
   };
 
-  it('should restore the card COLLAPSED on mount when the setting is "1"', () => {
-    mockGetSettingSync.mockReturnValue('1');
+  it('should restore the card COLLAPSED on mount when the device remembers "1"', async () => {
+    await seedCardCollapsed(true);
     meetupWithDetails();
 
-    const tree = render();
-    const showsExpand = hasLabel(tree, 'Expand event details');
-    const text = textContent(tree);
-
-    expect(mockGetSettingSync).toHaveBeenCalledWith(CARD_COLLAPSED_SETTING_KEY);
-    expect(showsExpand).toBe(true);
-    expect(text).not.toContain("8999B Trudy's Landing");
-    expect(text).not.toContain('Rick Alder');
-  });
-
-  it('should default the card MINIMIZED on mobile when the setting is unset', () => {
-    // Jest runs as mobile (`Platform.OS === 'ios'`), where an unset preference now
-    // defaults to COLLAPSED — no saved '0'/'1' to honor.
-    mockGetSettingSync.mockReturnValue(undefined);
-    meetupWithDetails();
-
-    const tree = render();
+    const tree = await renderRestored();
     const showsExpand = hasLabel(tree, 'Expand event details');
     const text = textContent(tree);
 
@@ -731,11 +735,25 @@ describe('Where ▸ event card collapse preference persists across sessions', ()
     expect(text).not.toContain('Rick Alder');
   });
 
-  it('should default the card EXPANDED on desktop/web when the setting is unset', () => {
-    // Desktop = the web build (Electron). With no saved preference, the first-run
-    // default is EXPANDED. Force `Platform.OS` to 'web' just for this render, then
-    // restore it so the rest of the (mobile) suite is unaffected.
-    mockGetSettingSync.mockReturnValue(undefined);
+  it('should default the card MINIMIZED on mobile when nothing is remembered', async () => {
+    // Jest runs as mobile (`Platform.OS === 'ios'`); an unset device-local
+    // preference defaults to COLLAPSED (the requested "minimized by default").
+    meetupWithDetails();
+
+    const tree = await renderRestored();
+    const showsExpand = hasLabel(tree, 'Expand event details');
+    const text = textContent(tree);
+
+    expect(showsExpand).toBe(true);
+    expect(text).not.toContain("8999B Trudy's Landing");
+    expect(text).not.toContain('Rick Alder');
+  });
+
+  it('should default the card EXPANDED on desktop/web when nothing is remembered', () => {
+    // Desktop = the web build (Electron). With no saved preference the first-run
+    // default is EXPANDED, and the web path seeds it SYNCHRONOUSLY (no async
+    // restore), so a plain `render()` already reflects it. Force `Platform.OS` to
+    // 'web' just for this render, then restore it so the mobile suite is unaffected.
     meetupWithDetails();
     const originalOS = Platform.OS;
     Platform.OS = 'web';
@@ -753,61 +771,92 @@ describe('Where ▸ event card collapse preference persists across sessions', ()
     }
   });
 
-  it('should restore the card EXPANDED (open) on mount when the setting is "0"', () => {
-    mockGetSettingSync.mockReturnValue('0');
+  it('should restore the card EXPANDED (open) on mount when the device remembers "0"', async () => {
+    await seedCardCollapsed(false);
     meetupWithDetails();
 
-    const tree = render();
+    const tree = await renderRestored();
     const showsCollapse = hasLabel(tree, 'Collapse event details');
 
     expect(showsCollapse).toBe(true);
   });
 
-  it('should persist the collapsed value when the chevron minimizes the card', () => {
+  it('should restore EXPANDED after a simulated fresh session that last left it open', async () => {
+    // Prior session ended EXPANDED and remounting simulates a fresh app launch:
+    // the card comes back expanded (full details + a collapse affordance).
+    await seedCardCollapsed(false);
     meetupWithDetails();
 
-    const tree = render();
+    const tree = await renderRestored();
+    const text = textContent(tree);
+
+    expect(hasLabel(tree, 'Collapse event details')).toBe(true);
+    expect(text).toContain("8999B Trudy's Landing");
+    expect(text).toContain('Rick Alder');
+  });
+
+  it('should persist the collapsed value device-locally when the chevron minimizes the card', async () => {
+    await seedCardCollapsed(false);
+    meetupWithDetails();
+
+    const tree = await renderRestored();
     const toggle = findByLabel(tree, 'Collapse event details')[0];
 
     act(() => {
       toggle.props.onPress();
     });
+    await flush();
 
-    expect(mockSetSetting).toHaveBeenCalledWith(CARD_COLLAPSED_SETTING_KEY, '1');
+    const stored = await readStoredCard();
+
+    expect(stored).toBe('1');
   });
 
-  it('should persist the expanded value when the chevron re-opens the card', () => {
-    mockGetSettingSync.mockReturnValue('1');
+  it('should persist the expanded value device-locally when the chevron re-opens the card', async () => {
+    await seedCardCollapsed(true);
     meetupWithDetails();
 
-    const tree = render();
+    const tree = await renderRestored();
     const toggle = findByLabel(tree, 'Expand event details')[0];
 
     act(() => {
       toggle.props.onPress();
     });
+    await flush();
 
-    expect(mockSetSetting).toHaveBeenCalledWith(CARD_COLLAPSED_SETTING_KEY, '0');
+    const stored = await readStoredCard();
+
+    expect(stored).toBe('0');
   });
 
-  it('should NOT persist the transient auto-collapse on a map pan/zoom', () => {
+  it('should NOT persist the transient auto-collapse on a map pan/zoom', async () => {
+    await seedCardCollapsed(false);
     meetupWithDetails();
     mockPlaceCoords = [okCoord("8999B Trudy's Landing", PORTLAND)];
 
-    const tree = render();
+    const tree = await renderRestored();
 
     act(() => {
       mockWhereMap.props?.onUserPanZoom?.();
     });
+    await flush();
+
+    const stored = await readStoredCard();
 
     // The card still folds visually, but the user's remembered preference (open)
-    // is untouched — only an explicit chevron toggle writes to settings.
+    // is untouched — only an explicit chevron toggle writes device-local storage.
     expect(hasLabel(tree, 'Expand event details')).toBe(true);
-    expect(mockSetSetting).not.toHaveBeenCalled();
+    expect(stored).toBe('0');
   });
 });
 
 describe('Where ▸ event card auto-collapses on map pan/zoom', () => {
+  // The auto-collapse only bites an EXPANDED card, so seed the remembered "expanded"
+  // state (the mobile first-run default is collapsed).
+  beforeEach(async () => {
+    await seedCardCollapsed(false);
+  });
+
   afterEach(() => {
     mockMeetups = [];
     mockPlaceCoords = [];
@@ -835,10 +884,10 @@ describe('Where ▸ event card auto-collapses on map pan/zoom', () => {
     mockPlaceCoords = [okCoord('Portland, OR', PORTLAND)];
   };
 
-  it('should auto-collapse an expanded card when the user pans/zooms the map', () => {
+  it('should auto-collapse an expanded card when the user pans/zooms the map', async () => {
     setupGeocodedMeetup();
 
-    const tree = render();
+    const tree = await renderRestored();
 
     // Precondition: the card renders EXPANDED (a collapse affordance + full details).
     expect(hasLabel(tree, 'Collapse event details')).toBe(true);
@@ -857,10 +906,10 @@ describe('Where ▸ event card auto-collapses on map pan/zoom', () => {
     expect(text).not.toContain('Rick Alder');
   });
 
-  it('should leave an already-collapsed card collapsed on a pan/zoom', () => {
+  it('should leave an already-collapsed card collapsed on a pan/zoom', async () => {
     setupGeocodedMeetup();
 
-    const tree = render();
+    const tree = await renderRestored();
 
     // Manually collapse first, then simulate a pan/zoom.
     act(() => {
@@ -876,10 +925,10 @@ describe('Where ▸ event card auto-collapses on map pan/zoom', () => {
     expect(textContent(tree)).not.toContain('Rick Alder');
   });
 
-  it('should still allow a manual re-expand after an auto-collapse', () => {
+  it('should still allow a manual re-expand after an auto-collapse', async () => {
     setupGeocodedMeetup();
 
-    const tree = render();
+    const tree = await renderRestored();
 
     act(() => {
       mockWhereMap.props?.onUserPanZoom?.();
