@@ -286,6 +286,10 @@ export default function PersonDetail() {
   const [extraDraft, setExtraDraft] = useState('');
   const [addingEmail, setAddingEmail] = useState(false);
   const [addEmailDraft, setAddEmailDraft] = useState('');
+  // Whether the Tags add affordance (input + Add button) is revealed. Gated
+  // behind a "＋ Tags" link so adding a tag mirrors the email/family add flow:
+  // collapsed by default (chips still show), expanded on tap.
+  const [addingTag, setAddingTag] = useState(false);
   const [editingName, setEditingName] = useState(false);
   // Last (person, field, value) we fired the desktop auto write-back for. A single save often fires
   // BOTH onSubmitEditing AND onBlur (blurOnSubmit) in the same commit, and a field can be re-saved
@@ -455,10 +459,17 @@ export default function PersonDetail() {
   // case-insensitive in the repository) and clear the field. The reactive `useTags`
   // reflects the write immediately once the repository bumps the store; a blank draft
   // is a no-op. Manual adds carry NO source (null) — distinct from a 'linkedin' import.
+  const startAddTag = () => {
+    setTagDraft('');
+    setAddingTag(true);
+  };
   const addTagFromDraft = () => {
     const tag = tagDraft.trim();
-    if (!tag) return;
+    // Collapse the input back to the "＋ Tags" link after a commit, mirroring the
+    // email/family add affordances (a blank submit just collapses, no write).
+    setAddingTag(false);
     setTagDraft('');
+    if (!tag) return;
     void addTags(person.id, [tag]);
   };
   const removeTagChip = (tag: string) => void removeTag(person.id, tag);
@@ -981,7 +992,7 @@ export default function PersonDetail() {
               onPress={startAddEmail}
               accessibilityRole="button"
               accessibilityLabel="Add another email">
-              <Body style={styles.familyAddText}>＋ Add email</Body>
+              <Body style={styles.familyAddText}>＋ Email</Body>
             </Pressable>
           )
         ) : null}
@@ -1133,7 +1144,7 @@ export default function PersonDetail() {
           accessibilityRole="button"
           accessibilityLabel="Add family member"
           style={[styles.contactRow, styles.contactDivider]}>
-          <Body style={styles.familyAddText}>＋ Add family member</Body>
+          <Body style={styles.familyAddText}>＋ Family member</Body>
         </Pressable>
         {/* Tags live in the contact card, directly after the family rows: free-form
             labels (skills, experience, job titles, interests) from manual adds here
@@ -1141,50 +1152,69 @@ export default function PersonDetail() {
             inline add — the help/description text is intentionally omitted. */}
         <View style={[styles.tagsSection, styles.contactDivider]}>
           <Muted style={styles.contactLabel}>Tags</Muted>
-          <View style={styles.tagChipsCompact}>
-            {tags.map((t) => {
-              // A meeting-city GUESS is a low-confidence inferred home, not a
-              // user-entered label — mark it approximate so it reads as a hint.
-              const approximate = t.source === 'meeting-guess';
-              return (
-                <View key={t.tag} style={styles.tagChipCompact}>
-                  <Body style={styles.tagChipCompactText} numberOfLines={1}>
-                    {approximate ? `~ ${t.tag}` : t.tag}
-                  </Body>
-                  <Pressable
-                    onPress={() => removeTagChip(t.tag)}
-                    hitSlop={8}
-                    accessibilityRole="button"
-                    accessibilityLabel={
-                      approximate ? `Remove approximate location ${t.tag}` : `Remove tag ${t.tag}`
-                    }
-                    style={styles.tagChipRemove}>
-                    <Body style={styles.tagChipRemoveText}>×</Body>
-                  </Pressable>
-                </View>
-              );
-            })}
-            <TextInput
-              value={tagDraft}
-              onChangeText={setTagDraft}
-              onSubmitEditing={addTagFromDraft}
-              placeholder="Add a tag…"
-              placeholderTextColor={c.faintest}
-              returnKeyType="done"
-              blurOnSubmit={false}
-              autoCapitalize="none"
-              accessibilityLabel="Add a tag"
-              style={styles.tagInputCompact}
-            />
+          {tags.length > 0 ? (
+            <View style={styles.tagChipsCompact}>
+              {tags.map((t) => {
+                // A meeting-city GUESS is a low-confidence inferred home, not a
+                // user-entered label — mark it approximate so it reads as a hint.
+                const approximate = t.source === 'meeting-guess';
+                return (
+                  <View key={t.tag} style={styles.tagChipCompact}>
+                    <Body style={styles.tagChipCompactText} numberOfLines={1}>
+                      {approximate ? `~ ${t.tag}` : t.tag}
+                    </Body>
+                    <Pressable
+                      onPress={() => removeTagChip(t.tag)}
+                      hitSlop={8}
+                      accessibilityRole="button"
+                      accessibilityLabel={
+                        approximate ? `Remove approximate location ${t.tag}` : `Remove tag ${t.tag}`
+                      }
+                      style={styles.tagChipRemove}>
+                      <Body style={styles.tagChipRemoveText}>×</Body>
+                    </Pressable>
+                  </View>
+                );
+              })}
+            </View>
+          ) : null}
+          {/* The add affordance is gated behind a "＋ Tags" link, mirroring the
+              "＋ Email" / "＋ Family member" rows above: tapping it reveals the
+              input + Add button (autofocused); the existing chips stay visible. */}
+          {addingTag ? (
+            <View style={styles.tagAddRow}>
+              <TextInput
+                value={tagDraft}
+                onChangeText={setTagDraft}
+                onSubmitEditing={addTagFromDraft}
+                placeholder="Add a tag…"
+                placeholderTextColor={c.faintest}
+                returnKeyType="done"
+                blurOnSubmit={false}
+                autoFocus
+                autoCapitalize="none"
+                accessibilityLabel="Add a tag"
+                style={styles.tagInputCompact}
+              />
+              <Pressable
+                onPress={addTagFromDraft}
+                hitSlop={6}
+                accessibilityRole="button"
+                accessibilityLabel="Add tag"
+                style={[styles.tagAddBtnCompact, !tagDraft.trim() && styles.tagAddBtnDisabled]}>
+                <Body style={styles.tagAddBtnText}>Add</Body>
+              </Pressable>
+            </View>
+          ) : (
             <Pressable
-              onPress={addTagFromDraft}
+              onPress={startAddTag}
               hitSlop={6}
               accessibilityRole="button"
               accessibilityLabel="Add tag"
-              style={[styles.tagAddBtnCompact, !tagDraft.trim() && styles.tagAddBtnDisabled]}>
-              <Body style={styles.tagAddBtnText}>Add</Body>
+              style={styles.tagAddLink}>
+              <Body style={styles.familyAddText}>＋ Tags</Body>
             </Pressable>
-          </View>
+          )}
         </View>
       </Card>
 
@@ -1775,6 +1805,19 @@ const makeStyles = (c: Palette) =>
     flexWrap: 'wrap',
     alignItems: 'center',
     gap: 6,
+  },
+  // The revealed add row (input + Add button) once the "＋ Tags" link is tapped.
+  tagAddRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  // The collapsed "＋ Tags" link (same blue accent link treatment as the "＋ Email"
+  // / "＋ Family member" rows via familyAddText). Kept to its content so the tap
+  // target sits on the link, not the full card width.
+  tagAddLink: {
+    alignSelf: 'flex-start',
+    paddingVertical: 2,
   },
   tagChipCompact: {
     flexDirection: 'row',

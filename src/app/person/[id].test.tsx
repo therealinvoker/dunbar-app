@@ -1510,17 +1510,69 @@ describe('PersonDetail tags', () => {
   });
 
   // Tags moved into the contact card as compact chips; the old fuller treatment's
-  // description/help text is intentionally gone. The add affordance still shows.
+  // description/help text is intentionally gone. The add affordance still shows
+  // (now gated behind the "＋ Tags" link, so it's revealed on tap).
   it('should not render the tags description/help text', () => {
     mockTags = [];
 
     const tree = render();
+    act(() => {
+      pressLabel(tree, 'Add tag')!.props.onPress();
+    });
 
     const showsOldPrompt = hasText(tree, 'Add tags like skills, interests, or job titles.');
     const input = tagInput(tree);
 
     expect(showsOldPrompt).toBe(false);
     expect(input).toBeDefined();
+  });
+
+  it('should keep the Tags input hidden until the "＋ Tags" link is tapped, then reveal it', () => {
+    mockTags = [];
+
+    const tree = render();
+    const before = tagInput(tree);
+
+    act(() => {
+      pressLabel(tree, 'Add tag')!.props.onPress();
+    });
+
+    const after = tagInput(tree);
+
+    expect(before).toBeUndefined();
+    expect(after).toBeDefined();
+  });
+
+  it('should keep existing tag chips visible while the add input stays collapsed', () => {
+    mockTags = [{ tag: 'Investor', source: null }];
+
+    const tree = render();
+
+    const input = tagInput(tree);
+    const showsChip = hasText(tree, 'Investor');
+    const addLink = pressLabel(tree, 'Add tag');
+
+    expect(input).toBeUndefined();
+    expect(showsChip).toBe(true);
+    expect(addLink).toBeDefined();
+  });
+
+  it('should collapse the add input back to the "＋ Tags" link after a tag is added', () => {
+    const tree = render();
+
+    act(() => {
+      pressLabel(tree, 'Add tag')!.props.onPress();
+    });
+    act(() => {
+      tagInput(tree).props.onChangeText('Investor');
+    });
+    act(() => {
+      pressLabel(tree, 'Add tag')!.props.onPress();
+    });
+
+    const input = tagInput(tree);
+
+    expect(input).toBeUndefined();
   });
 
   it('should render Tags inside the contact card, after the "Add family member" row', () => {
@@ -1533,7 +1585,7 @@ describe('PersonDetail tags', () => {
     const strings = tree.root
       .findAll((n) => n.children.some((child) => typeof child === 'string'))
       .flatMap((n) => n.children.filter((child): child is string => typeof child === 'string'));
-    const familyIdx = strings.findIndex((s) => s.includes('Add family member'));
+    const familyIdx = strings.findIndex((s) => s.includes('Family member'));
     const tagsLabelIdx = strings.findIndex((s) => s === 'Tags');
 
     expect(familyIdx).toBeGreaterThanOrEqual(0);
@@ -1543,6 +1595,9 @@ describe('PersonDetail tags', () => {
   it('should add a tag from the input via the Add button (manual, no source)', () => {
     const tree = render();
 
+    act(() => {
+      pressLabel(tree, 'Add tag')!.props.onPress();
+    });
     act(() => {
       tagInput(tree).props.onChangeText('Investor');
     });
@@ -1557,6 +1612,9 @@ describe('PersonDetail tags', () => {
     const tree = render();
 
     act(() => {
+      pressLabel(tree, 'Add tag')!.props.onPress();
+    });
+    act(() => {
       tagInput(tree).props.onChangeText('Designer');
     });
     act(() => {
@@ -1569,6 +1627,9 @@ describe('PersonDetail tags', () => {
   it('should ignore a blank/whitespace-only tag', () => {
     const tree = render();
 
+    act(() => {
+      pressLabel(tree, 'Add tag')!.props.onPress();
+    });
     act(() => {
       tagInput(tree).props.onChangeText('   ');
     });
@@ -1597,15 +1658,62 @@ describe('PersonDetail tags', () => {
     mockTags = [{ tag: 'Product Manager', source: 'linkedin' }];
 
     const tree = render();
+    // Collapsed: the "＋ Tags" expander itself carries a button role + label.
+    const expander = pressLabel(tree, 'Add tag');
+    const expanderRole = expander?.props.accessibilityRole;
+    act(() => {
+      expander!.props.onPress();
+    });
 
     const input = tagInput(tree);
     const addBtn = pressLabel(tree, 'Add tag');
     const removeBtn = pressLabel(tree, 'Remove tag Product Manager');
 
+    expect(expanderRole).toBe('button');
     expect(input.props.accessibilityLabel).toBe('Add a tag');
     expect(addBtn?.props.accessibilityRole).toBe('button');
     expect(removeBtn?.props.accessibilityRole).toBe('button');
     expect(removeBtn?.props.accessibilityLabel).toBe('Remove tag Product Manager');
+  });
+});
+
+// The three "＋ <Noun>" add-links in the contact card must read consistently and
+// share the same blue accent link treatment (familyAddText → c.accent).
+describe('PersonDetail add-link consistency', () => {
+  beforeEach(() => {
+    // A primary email must exist for the "add another email" link to render.
+    mockPersonValue = { ...mockPerson, email: 'jane@doe.com' };
+    mockContactPoints = [];
+    mockTags = [];
+    jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
+  });
+
+  afterEach(() => {
+    mockPersonValue = mockPerson;
+    mockContactPoints = [];
+    jest.restoreAllMocks();
+  });
+
+  it('should render the add-links as "＋ Email", "＋ Family member", and "＋ Tags"', () => {
+    const tree = render();
+
+    const showsEmail = hasText(tree, '＋ Email');
+    const showsFamily = hasText(tree, '＋ Family member');
+    const showsTags = hasText(tree, '＋ Tags');
+
+    expect(showsEmail).toBe(true);
+    expect(showsFamily).toBe(true);
+    expect(showsTags).toBe(true);
+  });
+
+  it('should no longer render the old "＋ Add …" wording for the add-links', () => {
+    const tree = render();
+
+    const showsOldEmail = hasText(tree, '＋ Add email');
+    const showsOldFamily = hasText(tree, '＋ Add family member');
+
+    expect(showsOldEmail).toBe(false);
+    expect(showsOldFamily).toBe(false);
   });
 });
 
